@@ -454,3 +454,29 @@ prepare产生的cause，继续使用原request custody、joint wait preflight与
 §24已完成：13项定向测试、kernel888与完整正式门通过；v11正常两批source/CryptoReady和
 RawStore Ready/301条Drain回归通过。精确tick仲裁由host authority/真实IPC测试证明，未冒充
 实际Cancel trap命中deadline的运行证据。
+
+
+## 25. Invocation观察期限复用发起授权的上界
+
+§22的候选grace不采用。推荐将执行期限与观察授权分开：Invocation object的operation deadline
+仍取请求中的唯一deadline，Reply/expiry/Cancel终局竞争不变；Start铸造Invocation handle时，
+其Wait/Cancel/TakeResult授权deadline取当时caller的exact Endpoint grant deadline。DelegatedCall
+再与已核验parent Reply grant deadline取交集。两者必须在同一ClockEpoch，不能只比较ticks。
+这里复用的是发起授权的既有时间上界，不是父Invocation的operation deadline，也不引入新profile
+参数、now+grace、长期cleanup对象或无限授权。
+
+该值在Start prepare中固定，经PreparedCallerInvocation贯穿ordinary/formal/bulk commit；
+后续不再读取live Endpoint/provider来推导或刷新这个时间界限，不因source handle关闭或收窄
+回溯改写已签发grant。现有formal调用来源/路由校验仍保留，Unhealthy TakeResult也不随之开放。
+Invocation保留自己的revocation和generation约束，固定rights/budget/depth仍按既有mint规则，
+不能把Endpoint interface的operation budget照搬给Invocation。Close仍不使用grant。
+
+Endpoint grant若本身等于operation deadline，就没有额外观察余量，调用方须在既有授权内读取或
+取得更长的Endpoint lease；此方案不保证任意延迟都可领取。grant permits的截止仍采用现有
+inclusive边界，不改变security通用时间语义；只有operation terminal继续在now >= deadline到期。
+
+InvocationGrantDigest已承诺完整Endpoint和delegated Reply grants，但推导规则改变仍需明确落契约。
+实施时提升grant digest domain至v3，并加入effective observation deadline，保留原operation deadline
+字段；同步native ABI和调度文档对“绑定同一deadline”的表述。公开wire不增加字段或操作。
+先完成§24，再用真实Start/Wait/TakeResult及delegated交集、过期/撤销、source handle关闭不追溯
+等行为验证。当前为已审查的后续实施方向，尚未修改grant mint；不把本节当作期限债务已关闭。

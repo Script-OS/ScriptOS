@@ -116,7 +116,7 @@ Reply的epoch/sequence为1/1、1/2，Entropy两次TakeResult/Close成功并进�
 普通成功TakeResult/Close与RawStore Ready回归通过；provider退出注入后，PM在Unhealthy入口
 先停机，尚未验证Entropy的Unhealthy Close返回。v11修正精确deadline当刻Cancel的到期仲裁，
 两批Reply/TakeResult/Close、CryptoReady与301条Drain/RawStore Ready回归通过。整代收尾与
-终局读取授权仍未闭合。
+终局读取授权仍未闭合；后续采用临时决策§25的既有source grant交集，尚未实施。
 下一步独立闭合终局授权寿命、copy失败/source留存、精确容量耗尽
 first-failure与D90/PM teardown。2.2/2.7/2.8仍不勾选；历史六根证据不代签七根目标。
 
