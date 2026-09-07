@@ -442,6 +442,29 @@ GDB 在 acquire 返回处取 `RawBootError::Store(SourceReclaimFailed)`（bytes 
 `rfence-source-reservation-error/`；后两者保存实际错误观察，不是故障注入。
 
 
+**HS 初始化帧收束与首个 VU 取指（2026-09-07）**：平台初始化移入不可内联的
+`initialize_formal_platform`，其 inventory/frame-ledger scratch 在进入 raw boot 前释放；原顺序和
+同一 D121 authority 不变。调用者 frame 从 90,432 降至 **16 bytes**，初始化 helper 为 90,400 bytes。
+真实 source reservation 返回点 SP=`0x802d4df0`，栈顶=`0x802e31f0`，当前使用 **58,368/131,072 bytes**；
+source reservation 成功，原 frame pool 覆盖点消失。完整正式门 **exit 0**，kernel 843 项、SoS 59,520-byte
+bootstrap 与 33 runtime ROOT 均保持通过。新 boot SHA-256 为
+`c72178a8d47fc508fcd2d09683296dc7a169b32d8bee0b2d4039fa9fde122f45`，kernel/profile/raw 未变。
+证据在 `hs-init-stack/` 与 `hs-init-stack-source-reservation/`。
+诊断构建使用 stable rustc 的 `RUSTC_BOOTSTRAP=1 -Z emit-stack-sizes`；已对比全部 allocated sections
+的地址、大小和内容与正式 boot ELF 相同，仅增加 metadata。复用现有 walker 时 HS `_start` 仍缺
+precompiled `memcpy` stack size，trap root 缺 `panic_bounds_check` size，并存在未分类 indirect/jump-table
+边；因此 **完整 HS 调用深度仍未证明**，不能以该单点 58,368 bytes 代替。输入/拒绝报告见 `hs-stack-proof/`。
+正常 QEMU 到达 SoS `formal_restore_leaf`（kernel `+0x424`），证明 RFENCE 成功并完成首次 ASID switch。
+独立故障运行将首个 RFENCE 的 mask 从 vHart 1（2）改为 vHart 0（1），返回 `a0=-3/a1=0`，未把物理
+hart 0 误作 guest route；见 `hs-init-stack-invalid-route/`。正常运行随后在 PM entry VA `0x8b17a000`
+取指失败：HS `scause=20`，`htval=0x31080000` 指向 GPA **`0xc4200000`**，即 resident arena 首页。
+实际 G-stage leaf=`0x23a800d7`（flags `0xd7`，RW+NX），root=`0x8e800000`、mid=`0x8e80e000`；
+与正文规定的固定 RW+NX resident megapage 一致。证据在 `hs-init-stack-first-vu/` 与 `hs-init-stack-resident-pte/`。
+这暴露 SYSTEM executable resident 与固定 NX pool 的架构冲突；选项及建议记在 design 的 Open Questions，
+等待用户裁决，不自行给 pool 增加 X 或新增 HS 页级权限权威。尚无成功执行的 PM VU 指令、MM Ready、
+六根或 CryptoReady 证据，2.2/2.3/2.5 保持未完成。
+
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，
