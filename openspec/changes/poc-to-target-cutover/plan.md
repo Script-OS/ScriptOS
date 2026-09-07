@@ -527,8 +527,16 @@ SHA-256=`f47e675df19fbfebfb9b46fdd883e483040c5175230daebdfff23fb0331b0dcf`，raw
 `eb77395e24c5344990820bd8402cdb8ebfdec61782042873487bf3169c19376a`。真实 QEMU 中 MM
 RuntimeContract 已通过并发出 Ready 请求；随后 `scrub_backing` 写控制页 `0xc4000000` 触发
 VS store fault 15，尚未提交 MM Ready，见 `mm-endpoint-runtime/`。根因是三页控制窗口只在 bootstrap
-root 映射，而此时使用 MM root；共享内核映射与同步切换的取舍已列入 design 待裁决。Ready 后同类 namespace
-假设另行核对；其 journal 已退休，不能复用本修复的权威来源。2.2 继续未完成。
+root 映射，而此时使用 MM root；共享内核映射与同步切换的取舍已列入 design 待裁决。Ready 后的 namespace
+假设也已独立修正：从当前 MM table 解析对象，并以既有 Published route 校验 provider、接口/版本、
+operation set 和 sealed package/workspace 身份；共用 wait commit 在 mutation 前重查该路由，保留
+原 table snapshot/capability/WaitSource/revocation 校验，不使用退休 journal 或新增状态。新增 host
+回归覆盖 local slot 4 对象 slot 0 和六类身份漂移；完整正式门 **845/845**、HS **122,896**、SoS
+**59,520** 与 33 runtime ROOT 通过。新证据 `active-mm-endpoint/` 的 kernel SHA-256=
+`22be8658a11f2b4717c180640bbd62142c6ceafc4e1a2b7563891f286aa6bb7a`，raw=
+`75f9a120efb61e57012a2b9ea83bea222a00051313b0c9c0ac134709f4c5c1ce`；
+`active-mm-endpoint-runtime/` 复验 pre-Ready 新 commit 检查通过，仍在同一控制页 store fault 停止。
+host fixture 只证明 table/route 身份校验，不能代签尚不可达的完整 active-MM dispatcher；2.2 继续未完成。
 
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。

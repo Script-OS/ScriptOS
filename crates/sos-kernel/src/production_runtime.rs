@@ -8445,13 +8445,14 @@ where
         let table = lifecycle.process_handle_table(current.process())?;
         let rights = Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
         let capability = *table.resolve(raw, HandleType::Endpoint, rights)?;
-        let endpoint = shared::system_boot::mm_system_memory_endpoint_handle()
-            .decode()
-            .and_then(|parts| ObjectRef::new(HandleType::Endpoint, parts.slot, parts.generation))
-            .ok_or(KernelStatus::StalePermit)?;
-        if capability.object != endpoint {
-            return Err(KernelStatus::StalePermit);
-        }
+        // After MM Ready the materializer journal is retired. Resolve the local selector
+        // through its live table, then authenticate the published provider route.
+        let route = {
+            let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            EndpointAuthority::new(endpoints, waits).route(capability.object)?
+        };
+        validate_formal_active_mm_endpoint_route(route, current.process(), trap.caller_identity)?;
         let endpoint_arena = unsafe { &*core::ptr::addr_of!((*target).endpoints) };
         let source = endpoint_arena.resolve_wait_source(
             capability.object,
@@ -8567,6 +8568,16 @@ where
         if live_capability != waited_capability {
             return Err(KernelStatus::StalePermit);
         }
+        let route = {
+            let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            EndpointAuthority::new(endpoints, waits).route(live_capability.object)?
+        };
+        validate_formal_active_mm_endpoint_route(
+            route,
+            trap.current_process,
+            trap.caller_identity,
+        )?;
         let endpoint_arena = unsafe { &*core::ptr::addr_of!((*target).endpoints) };
         let live_source = endpoint_arena.resolve_wait_source(
             waited_capability.object,
@@ -12741,6 +12752,73 @@ mod tests {
                 shared::memory_service::MmSystemMemoryProviderStatus::Pending,
             ))
         );
+    }
+
+    #[test]
+    fn formal_mm_endpoint_identity_uses_local_table_and_published_provider_route() {
+        let mut endpoints = SmallEndpoints::new();
+        let mut waits = SmallWaits::new();
+        let mut caller_table = SmallTable::new();
+        let mut provider_table = SmallTable::new();
+        let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
+        let provider = start_live_small(&mut life, 31);
+        let identity = life.sealed_caller(provider).unwrap();
+        for _ in 0..4 {
+            provider_table
+                .issue(
+                    provider,
+                    small_grant(
+                        Rights::NONE,
+                        Deadline::new(200, 1),
+                        RevocationStamp::new(1, 1),
+                    ),
+                )
+                .unwrap();
+        }
+        let (endpoint, _, provider_handle) = setup_mm_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        assert_eq!(
+            provider_handle,
+            shared::system_boot::mm_system_memory_endpoint_handle()
+        );
+        assert_ne!(provider_handle.decode().unwrap().slot, endpoint.slot);
+        let capability = provider_table
+            .resolve(
+                provider_handle,
+                HandleType::Endpoint,
+                canonical_mm_provider_wait_rights(),
+            )
+            .unwrap();
+        assert_eq!(capability.object, endpoint);
+        let route = EndpointAuthority::new(&mut endpoints, &mut waits)
+            .route(capability.object)
+            .unwrap();
+        assert_eq!(
+            validate_formal_active_mm_endpoint_route(route, provider, identity),
+            Ok(())
+        );
+        for field in 0..6 {
+            let mut stale = route;
+            match field {
+                0 => stale.provider = object(HandleType::Process, provider.slot + 1),
+                1 => stale.publication.interface_id[0] ^= 1,
+                2 => stale.publication.interface_revision ^= 1,
+                3 => stale.publication.operation_set_id ^= 1,
+                4 => stale.publication.package_instance_id[0] ^= 1,
+                5 => stale.publication.workspace_id[0] ^= 1,
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                validate_formal_active_mm_endpoint_route(stale, provider, identity),
+                Err(KernelStatus::StalePermit),
+            );
+        }
     }
 
     #[test]
