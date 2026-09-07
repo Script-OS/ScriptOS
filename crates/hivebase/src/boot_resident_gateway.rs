@@ -412,12 +412,22 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
         request: BootResidentGatewayParts,
         request_digest: [u8; 32],
         binding: BootResidentGatewayBinding,
-        source: BootResidentGatewaySource<'_>,
+        source: Option<BootResidentGatewaySource<'_>>,
         data: &mut D,
     ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
         if request.owner != ResidentGatewayOwner::SoS
             || request.status != ResidentGatewayStatus::Request
             || digest_is_zero(&request_digest)
+        {
+            return Err(BootResidentGatewayFatal::LedgerInvariant);
+        }
+        // Frozen retains the exact binding and resident ledger, but no source. Check this
+        // before replay so an old Acquire/Initialize/Seal cannot regain authority after close.
+        if source.is_none()
+            && !matches!(
+                request.operation,
+                ResidentGatewayOperation::Scrub | ResidentGatewayOperation::AbortAcquire
+            )
         {
             return Err(BootResidentGatewayFatal::LedgerInvariant);
         }
@@ -451,7 +461,7 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
         }
         if request.boot_generation != binding.boot_generation
             || request.source_lease_epoch != binding.source_lease_epoch
-            || source.bundle_digest != binding.bundle_digest
+            || source.is_some_and(|source| source.bundle_digest != binding.bundle_digest)
         {
             return self.record_global_error(
                 request,
@@ -465,6 +475,7 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
                 self.acquire(request, request_digest, binding, data)
             }
             ResidentGatewayOperation::Initialize => {
+                let source = source.ok_or(BootResidentGatewayFatal::LedgerInvariant)?;
                 self.initialize(request, request_digest, binding, source, data)
             }
             ResidentGatewayOperation::Seal => self.seal(request, request_digest, binding, data),
@@ -1380,7 +1391,7 @@ impl ProductionBootResidentLedgerLease {
         request: BootResidentGatewayParts,
         request_digest: [u8; 32],
         binding: BootResidentGatewayBinding,
-        source: BootResidentGatewaySource<'_>,
+        source: Option<BootResidentGatewaySource<'_>>,
         data: &mut D,
     ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
         // SAFETY: the move-only lease is stored only in the decision-hart composite owner.
@@ -1446,6 +1457,7 @@ mod tests {
         pages: [[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES]; SLOTS],
         scratch: [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
         scratch_scrubs: usize,
+        resident_zeroes: [usize; SLOTS],
     }
 
     impl<const SLOTS: usize> FixtureDataPlane<SLOTS> {
@@ -1454,16 +1466,19 @@ mod tests {
                 pages: [[0; BOOT_RESIDENT_GATEWAY_PAGE_BYTES]; SLOTS],
                 scratch: [0; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
                 scratch_scrubs: 0,
+                resident_zeroes: [0; SLOTS],
             }
         }
     }
 
     impl<const SLOTS: usize> BootResidentDataPlane for FixtureDataPlane<SLOTS> {
         fn zero_resident_page(&mut self, slot: usize) -> Result<(), BootResidentGatewayFatal> {
-            self.pages
+            let page = self
+                .pages
                 .get_mut(slot)
-                .ok_or(BootResidentGatewayFatal::DataPlaneInvariant)?
-                .fill(0);
+                .ok_or(BootResidentGatewayFatal::DataPlaneInvariant)?;
+            page.fill(0);
+            self.resident_zeroes[slot] += 1;
             Ok(())
         }
 
@@ -1607,7 +1622,7 @@ mod tests {
     ) -> [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES] {
         let (_, digest) = encoded_request(request);
         ledger
-            .exchange(request, digest, binding(), source(), data)
+            .exchange(request, digest, binding(), Some(source()), data)
             .unwrap()
     }
 
@@ -1620,8 +1635,18 @@ mod tests {
     ) -> [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES] {
         let (_, digest) = encoded_request(request);
         ledger
-            .exchange(request, digest, binding, source, data)
+            .exchange(request, digest, binding, Some(source), data)
             .unwrap()
+    }
+
+    fn run_without_source<const SLOTS: usize>(
+        ledger: &mut BootResidentOperationLedger<SLOTS>,
+        data: &mut FixtureDataPlane<SLOTS>,
+        request: BootResidentGatewayParts,
+        binding: BootResidentGatewayBinding,
+    ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
+        let (_, digest) = encoded_request(request);
+        ledger.exchange(request, digest, binding, None, data)
     }
 
     fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
@@ -1928,6 +1953,123 @@ mod tests {
     }
 
     #[test]
+    fn frozen_cleanup_preserves_release_guards_and_rejects_materialization_replay() {
+        let mut ledger = BootResidentOperationLedger::<2>::for_test();
+        let mut data = FixtureDataPlane::<2>::new();
+        let (words, transfer_digest) = one_page_stream();
+        let mut acquire = transport(ResidentGatewayOperation::Acquire, 1);
+        acquire.source_bytes = (words.len() * 8) as u32;
+        assert_eq!(
+            response_parts(&run(&mut ledger, &mut data, acquire)).status,
+            ResidentGatewayStatus::Success
+        );
+        load_words(&mut data.scratch, &words);
+        let mut initialize = transport(ResidentGatewayOperation::Initialize, 2);
+        initialize.target_operation = 1;
+        initialize.content_policy = ResidentGatewayContentPolicy::ImportBytes;
+        initialize.source_bytes = acquire.source_bytes;
+        initialize.source_digest =
+            boot_resident_gateway_scratch_digest(initialize.source_bytes, &data.scratch).unwrap();
+        assert_eq!(
+            response_parts(&run(&mut ledger, &mut data, initialize)).status,
+            ResidentGatewayStatus::Success
+        );
+        let mut seal = transport(ResidentGatewayOperation::Seal, 3);
+        seal.resident_generation = 0;
+        seal.address_space_slot = 0;
+        seal.address_space_generation = 0;
+        seal.source_bytes = 0;
+        seal.page_count = 1;
+        seal.transfer_digest = transfer_digest;
+        assert_eq!(
+            response_parts(&run(&mut ledger, &mut data, seal)).status,
+            ResidentGatewayStatus::Success
+        );
+        let mut uninitialized = semantic(ResidentGatewayOperation::Acquire, 4);
+        uninitialized.resident_slot = 1;
+        assert_eq!(
+            response_parts(&run(&mut ledger, &mut data, uninitialized)).status,
+            ResidentGatewayStatus::Success
+        );
+        data.pages[1].fill(0x55);
+
+        // No source is supplied from here onward, including for successful-operation retries.
+        let pages_before = data.pages;
+        let scratch_before = data.scratch;
+        let zeroes_before = data.resident_zeroes;
+        for mut request in [acquire, initialize, seal] {
+            assert_eq!(
+                run_without_source(&mut ledger, &mut data, request, binding()),
+                Err(BootResidentGatewayFatal::LedgerInvariant)
+            );
+            request.operation_id += 10;
+            assert_eq!(
+                run_without_source(&mut ledger, &mut data, request, binding()),
+                Err(BootResidentGatewayFatal::LedgerInvariant)
+            );
+        }
+        assert_eq!(ledger.last_operation_id, 4);
+        assert_eq!(data.pages, pages_before);
+        assert_eq!(data.scratch, scratch_before);
+        assert_eq!(data.resident_zeroes, zeroes_before);
+
+        let mut scrub = transport(ResidentGatewayOperation::Scrub, 5);
+        scrub.source_bytes = 0;
+        scrub.target_operation = 1;
+        let mut wrong_generation = scrub;
+        wrong_generation.resident_generation = 2;
+        assert_eq!(
+            response_parts(
+                &run_without_source(&mut ledger, &mut data, wrong_generation, binding()).unwrap()
+            )
+            .status,
+            ResidentGatewayStatus::InvalidRequest
+        );
+        let mut abort = semantic(ResidentGatewayOperation::AbortAcquire, 6);
+        abort.resident_slot = 1;
+        abort.target_operation = 4;
+        let mut wrong_target = abort;
+        wrong_target.target_operation = 1;
+        assert_eq!(
+            response_parts(
+                &run_without_source(&mut ledger, &mut data, wrong_target, binding()).unwrap()
+            )
+            .status,
+            ResidentGatewayStatus::InvalidRequest
+        );
+        let mut wrong_binding = scrub;
+        wrong_binding.operation_id = 7;
+        wrong_binding.source_lease_epoch += 1;
+        assert_eq!(
+            response_parts(
+                &run_without_source(&mut ledger, &mut data, wrong_binding, binding()).unwrap()
+            )
+            .status,
+            ResidentGatewayStatus::InvalidRequest
+        );
+        assert_eq!(data.pages, pages_before);
+        assert_eq!(data.resident_zeroes, zeroes_before);
+
+        scrub.operation_id = 8;
+        abort.operation_id = 9;
+        for request in [scrub, abort] {
+            let response = run_without_source(&mut ledger, &mut data, request, binding()).unwrap();
+            assert_eq!(
+                response_parts(&response).status,
+                ResidentGatewayStatus::Success
+            );
+            let zeroes = data.resident_zeroes;
+            assert_eq!(
+                run_without_source(&mut ledger, &mut data, request, binding()).unwrap(),
+                response
+            );
+            assert_eq!(data.resident_zeroes, zeroes);
+        }
+        assert!(data.pages.iter().flatten().all(|byte| *byte == 0));
+        assert_eq!(data.resident_zeroes, zeroes_before.map(|count| count + 1));
+    }
+
+    #[test]
     fn semantic_copy_and_zero_are_derived_from_the_authenticated_bundle() {
         let (bundle, image_digest) = semantic_bundle();
         let bundle_digest = boot_bundle_digest(&bundle);
@@ -2009,13 +2151,15 @@ mod tests {
         let mut ledger = BootResidentOperationLedger::<1>::for_test();
         let mut data = FixtureDataPlane::<1>::new();
 
-        let acquire = semantic(ResidentGatewayOperation::Acquire, 1);
+        let mut acquire = semantic(ResidentGatewayOperation::Acquire, 1);
+        acquire.mapping_index = 2;
         assert_eq!(
             response_parts(&run_with(&mut ledger, &mut data, acquire, binding, source)).status,
             ResidentGatewayStatus::Success
         );
         let mut initialize = semantic(ResidentGatewayOperation::Initialize, 2);
         initialize.target_operation = 1;
+        initialize.mapping_index = 2;
         initialize.content_policy = ResidentGatewayContentPolicy::ZeroPrivate;
         initialize.object_slot = 6;
         initialize.object_generation = 1;
@@ -2048,8 +2192,10 @@ mod tests {
 
         let mut scrub = semantic(ResidentGatewayOperation::Scrub, 3);
         scrub.target_operation = 1;
+        scrub.mapping_index = 2;
         assert_eq!(
-            response_parts(&run_with(&mut ledger, &mut data, scrub, binding, source)).status,
+            response_parts(&run_without_source(&mut ledger, &mut data, scrub, binding).unwrap())
+                .status,
             ResidentGatewayStatus::WrongState
         );
         ledger.preflight_unpin(pin).unwrap();
@@ -2057,7 +2203,8 @@ mod tests {
 
         scrub.operation_id = 4;
         assert_eq!(
-            response_parts(&run_with(&mut ledger, &mut data, scrub, binding, source)).status,
+            response_parts(&run_without_source(&mut ledger, &mut data, scrub, binding).unwrap())
+                .status,
             ResidentGatewayStatus::Success
         );
         assert!(data.pages[0].iter().all(|byte| *byte == 0));

@@ -358,6 +358,28 @@ source authority 的 Materialized 状态不再提供 source bytes，aperture 也
 `target/c3-test-generation-20260907/` 下）。2.2/2.3/2.5 均保持未完成，没有 PM-first 或 CryptoReady 成功结论。
 
 
+**Frozen resident cleanup 实测（2026-09-07）**：HS resident exchange 在 `Bound` 继续使用 live source；
+在 `Frozen` 从已有冻结回执取原 binding，仅允许不依赖 source 的 `Scrub/AbortAcquire`。
+其余三个操作在旧响应查找之前 fail closed；清零验证 SourceClosed 页表，未恢复 source leaves。
+原 generation/target/page identity/DMA pin 和 operation tombstone 检查保持在同一 release 路径。
+resident ledger 原模块经临时 host harness 执行 **6/6**：使用源码中提取的 device 数据类型/trait，
+覆盖 Frozen 操作拒绝、source epoch/generation/target 漂移、清零与 exact retry、DMA pin 拒绝。
+同时修正原 DMA test 的 ZeroPrivate mapping fixture（应指向 plan 的 mapping 2）。
+此 harness 不执行 HS 硬件 owner，不等于 HiveBase 全库 host test；脚本/日志在 `frozen-cleanup-host/`。
+完整 formal host/cross/ELF/debt/signed raw **exit 0**，SoS 仍为 59,664/65,536 bytes，33 个 runtime ROOT 全部通过。
+HiveBase formal cross check 与 boot release build 通过。保持上一 checkpoint 的 SoS ELF 和 signed raw
+不变，新 boot SHA-256 为 `51970d90c5743975bd55a35f73c61273ad798c28f477265ddd1b495577da611c`。
+真实 QEMU 仍因原 100ms 窗口得到 PM `AuthorityRejected(DeadlineExceeded)`，随后在 kernel `+0x43a8e`
+取得 `Ok(BootPublishedRollbackOutcome::Retired(_))`（Result tag=1），ledger phase 仍为 `Unhealthy`（11）。
+不再触发此前 HS resident trap rejection，也没有发送 pre-Frozen source rollback。
+证据见 `target/c3-test-generation-20260907/frozen-cleanup/` 与 `frozen-cleanup-qemu/`；
+此证据只关闭 PM-start-failure 的 post-Frozen resident 清理停点，未覆盖 MM Ready、PM lost 或 CryptoReady。
+独立计时在 seal 的 `rdtime a3` 后（kernel `+0x4514`）取得 222,024,780 ticks，
+PM `start_pm` 入参（`+0x120d2`）取得 224,689,680 ticks/epoch 1，差值为 **2,664,900 ticks = 266.49ms**。
+证据见 `launch-window-timing/`。这是带 GDB 断点的单次观测，不能当无调试器最坏耗时；
+下一参数切片仍保持一次 seal snapshot 和签名 deadline 语义，并验证最后一个 root 的实际 admission。
+
+
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 

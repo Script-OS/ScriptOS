@@ -343,9 +343,13 @@ impl BootPrivateApertureMap {
 
     #[cfg(target_arch = "riscv64")]
     fn zero_resident_page(&mut self, slot: usize) -> Result<(), BootResidentGatewayFatal> {
-        if self.state != ApertureState::SourceLive || validate_live_mapping(self).is_err() {
-            return Err(BootResidentGatewayFatal::DataPlaneInvariant);
+        // Resident backing outlives source closure: Frozen cleanup must validate the closed
+        // mapping rather than require or restore source leaves.
+        match self.state {
+            ApertureState::SourceLive => validate_live_mapping(self),
+            ApertureState::SourceClosed => validate_closed_mapping(self),
         }
+        .map_err(|_| BootResidentGatewayFatal::DataPlaneInvariant)?;
         self.resident
             .zero_page(slot)
             .map_err(|_| BootResidentGatewayFatal::DataPlaneInvariant)
@@ -604,15 +608,6 @@ impl BootPrivateSession {
             self.state,
             BootPrivateSessionState::Presented { .. } | BootPrivateSessionState::Bound { .. }
         )
-    }
-
-    fn bound_receipt(&self) -> Option<InventoryBoundReceipt> {
-        match self.state {
-            BootPrivateSessionState::Bound { receipt, .. } => Some(receipt),
-            BootPrivateSessionState::Presented { .. }
-            | BootPrivateSessionState::Frozen(_)
-            | BootPrivateSessionState::Failed(_) => None,
-        }
     }
 
     fn exact_retry(
@@ -1074,7 +1069,7 @@ impl BootPrivateHandoffOwner {
         }
     }
 
-    /// Process the resident function only while the source handoff session is formally Bound.
+    /// Bound permits materialization; Frozen permits only source-independent resident release.
     /// The response is written after all backing/scratch effects and ledger publication complete.
     pub(crate) fn resident_exchange(
         &mut self,
@@ -1082,22 +1077,29 @@ impl BootPrivateHandoffOwner {
         hgatp_root: usize,
     ) -> Result<(), BootPrivateHandoffOwnerError> {
         self.validate_trap_provenance(workspace, hgatp_root)?;
-        let bound = self
-            .session
-            .bound_receipt()
-            .ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?;
-        let source = self
-            .source
-            .kernel_materialization_source()
-            .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
-        let lease = source.presentation().lease();
-        if lease.boot_attempt() != bound.boot_attempt()
-            || lease.physical_slot_generation() != bound.physical_slot_generation()
-            || lease.source_lease_epoch() != bound.source_lease_epoch()
-            || lease.bundle_digest() != bound.bundle_digest()
-        {
-            return Err(BootPrivateHandoffOwnerError::InvalidBacking);
-        }
+        let (bound, source) = match self.session.state {
+            BootPrivateSessionState::Bound { receipt, .. } => {
+                let source = self
+                    .source
+                    .kernel_materialization_source()
+                    .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
+                let lease = source.presentation().lease();
+                if lease.boot_attempt() != receipt.boot_attempt()
+                    || lease.physical_slot_generation() != receipt.physical_slot_generation()
+                    || lease.source_lease_epoch() != receipt.source_lease_epoch()
+                    || lease.bundle_digest() != receipt.bundle_digest()
+                {
+                    return Err(BootPrivateHandoffOwnerError::InvalidBacking);
+                }
+                let source = BootResidentGatewaySource::new(lease.bundle_digest(), source.bytes())
+                    .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
+                (receipt, Some(source))
+            }
+            BootPrivateSessionState::Frozen(receipt) => (receipt.bound(), None),
+            BootPrivateSessionState::Presented { .. } | BootPrivateSessionState::Failed(_) => {
+                return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+            }
+        };
         let binding = BootResidentGatewayBinding::new(
             bound.boot_generation(),
             bound.source_lease_epoch(),
@@ -1105,8 +1107,6 @@ impl BootPrivateHandoffOwner {
             workspace,
         )
         .ok_or(BootPrivateHandoffOwnerError::ResidentGateway)?;
-        let source = BootResidentGatewaySource::new(lease.bundle_digest(), source.bytes())
-            .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
         let mut request_bytes = [0u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
         self.page.read_page_into(&mut request_bytes);
         let request = BootResidentGatewayPage::parse_digest_verified(&request_bytes)

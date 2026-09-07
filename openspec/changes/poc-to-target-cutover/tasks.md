@@ -13,7 +13,7 @@
 经回滚和 BindGeneration 栈切片后为 59,664/65,536 bytes；33 个 runtime ROOT 全部 ≤24,576 bytes。
 正式 host/cross/ELF/debt/signed raw 门通过，kernel 842 项测试通过；未放宽栈预算。
 D126 exact `2 << 32`、HS stvec 对齐和 runtime CSR 消费者已修复。
-LaunchAuthority 从 4 槽对齐现有 C3 六根需求；新镜像已到 PM StartCommit，但返回 DeadlineExceeded；其 Frozen 后回滚又被 HS ResidentExchange 拒绝，2.2 保持未完成。
+LaunchAuthority 从 4 槽对齐现有 C3 六根需求；新镜像已到 PM StartCommit，但原 100ms 窗口返回 DeadlineExceeded。Frozen resident 清理入口已修复，真实 QEMU 回滚到 typed Retired、ledger 保持 Unhealthy；启动窗口待实测修正，2.2 保持未完成。
 2.1 已完成，2.3 代码/host/ELF 通过但 D90 运行故障证据未齐；2.4 已审计、尚未实施。
 HS 完整栈深度门仍需独立补齐，不能由 SoS 栈门代签。
 

@@ -155,13 +155,20 @@ BackingLive -> AbortAcquire -> Aborted tombstone
 - `AbortAcquire`：只允许尚未进入content/VS binding的BackingLive。它清零并关闭target operation，不能
   代替已发布PTE后的Scrub。
 
+上述 materialization 操作只在 source session 为 `Bound` 时准入。`Frozen` 已经关闭 source，
+但保留原 binding、resident ledger 与 control/resident mapping，因此仍允许 `Scrub/AbortAcquire`。
+它们从冻结回执取出原 generation/source epoch/bundle digest，不读取或重新映射 source bytes；
+清零前必须验证 source leaves 已关闭且 control/resident mapping 仍属于当前 owner。
+`Frozen` 后的 `Acquire/Initialize/Seal` 在查找旧成功响应之前即 fail closed，不能借 exact retry
+重新取得 materialization 权限。`Presented/Failed` 不开放 resident exchange。
+
 同一operation id与完全相同request message digest重试必须返回相同terminal response；同id任一字段
 不同必须`Conflict`或fail closed。content拒绝保留BackingLive；原operation重试仍返回原拒绝，调用方只能在
 同一backing/identity上以更高operation id提交纠正后的Initialize，不能分配第二页。Scrubbed/Aborted
 tombstone至少保留到SoS消费response并开始更高generation Acquire；复用后旧
 重试只能`Stale`，不能重新产生旧receipt。
 
-operation id是当前Bound session的全局单调序列，不是per-slot计数。成功的`CopySealed`、
+operation id是当前binding的全局单调序列，Frozen清理沿用同一序列，不是per-slot计数。成功的`CopySealed`、
 `Initialize(Transport)`与whole-window `Seal`直接使用各自operation id作为nonzero seal epoch；因此成功
 response重放不会另铸epoch，也不需要第二个计数authority。generation达到`u32::MAX`并完成Scrub/Abort后，
 该slot永久Retired；operation id达到`u64::MAX`后整个session不再接受新operation。
