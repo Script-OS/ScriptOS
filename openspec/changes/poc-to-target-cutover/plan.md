@@ -402,6 +402,25 @@ canonical profile 由现有六根 ELF producer 重新生成，diff 只有六个 
 
 
 
+**PM publication snapshot 校验修正（2026-09-07）**：保留 receipt 中 materialization 时的
+BootStaged snapshot，也保留 raw table hash 的状态/mobility 区分。首次 PM VU 和 Clock→Ready
+窗口改为验证精确 publication 变换：Occupied 中仅接受 Owned，StartPermit 必须 CoordinatorPinned，
+其余 capability 必须 Movable；只在哈希流中还原 BootStaged 和 receipt 的原 StartPermit operation。
+完整槽位、generation、object、grant 与空槽状态仍参与比较，不写回 table、不新增 receipt。
+kernel host **843/843**，新增对抗测试覆盖 11 类 table 漂移，真实 PM materialization receipt
+测试确认发布前后 raw hash 不同但精确变换校验成功。完整 formal host/cross/ELF/debt/signed raw
+**exit 0**，完整 `_start` **59,520/65,536 bytes**，33 个 runtime ROOT 全部 ≤24,576 bytes。
+证据 `target/c3-test-generation-20260907/boot-publication/`：
+- SoS ELF SHA-256 `596a33a538a223968520f0acf818685f7e00e730343c9af83b879d425a922c40`；
+- boot ELF 和 profile 与 launch-window checkpoint 相同；
+- signed raw SHA-256 `857bf5c5104d18611bac19370ab1696ee5a867591fe50fa337f2db683c584008`。
+真实 QEMU 已越过原 snapshot 拒绝并进入 lifecycle 的首次地址空间切换；在 kernel `+0x34698`
+的 SBI RFENCE（EID `0x52464e43`、FID 2）ecall 被 HS boot trap 拒绝，`scause=10`。
+该调用位于 VM ASID switch 的 hardware closure 之前，尚未命中 first VU restore。
+证据见 `boot-publication-first-vu/` 的 GDB/UART 日志；下一切片独立核对 RFENCE admission，
+2.2/2.3/2.5 保持未完成，不把此处推进写成 PM VU 或六根运行通过。
+
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

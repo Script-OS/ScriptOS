@@ -14845,6 +14845,13 @@ mod tests {
                 Deadline::new(1_001, 9),
             )
             .expect("Frozen generation must StartCommit PM first");
+        let receipt = ledger.root_materialization_receipt(0).unwrap();
+        let table = lifecycle.process_handle_table(fact.process).unwrap();
+        assert_ne!(table.snapshot_id(), receipt.initial_handle_table());
+        assert_eq!(
+            table.validate_boot_publication(receipt.start_permit(), receipt.initial_handle_table()),
+            Ok(())
+        );
         assert_eq!(ledger.phase(), BootGenerationPhase::Active);
         assert_eq!(ledger.health().unwrap().started_mask, 1);
         assert_eq!(fact.process, boot.initial_handle_object(0, 0).unwrap());

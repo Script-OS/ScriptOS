@@ -352,12 +352,60 @@ impl<const N: usize> HandleTable<N> {
     /// Fixed-cost provenance snapshot used by IPC dispatch. It never replaces
     /// live handle resolution or revocation checks.
     pub fn snapshot_id(&self) -> HandleTableSnapshotId {
+        self.snapshot_id_projected(Ok)
+            .expect("the identity projection cannot reject a slot")
+    }
+
+    /// Verify the exact boot publication transform against the sealed BootStaged table.
+    /// This does not change the current table's identity or authorize any handle use. Only
+    /// Occupied slots may be projected back, and every StartPermit must already be pinned.
+    pub(crate) fn validate_boot_publication(
+        &self,
+        operation: ObjectRef,
+        staged_snapshot: HandleTableSnapshotId,
+    ) -> Result<(), KernelStatus> {
+        validate_initial_operation(operation)?;
+        let projected = self.snapshot_id_projected(|slot| match slot {
+            Slot::Occupied {
+                generation,
+                mut capability,
+            } => {
+                let expected_mobility = if capability.object.kind == HandleType::StartPermit {
+                    Mobility::CoordinatorPinned
+                } else {
+                    Mobility::Movable
+                };
+                if capability.mobility != expected_mobility
+                    || capability.retention != Retention::Owned
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                capability.mobility = Mobility::Movable;
+                Ok(Slot::BootStaged {
+                    generation,
+                    capability,
+                    operation,
+                })
+            }
+            Slot::Vacant { .. } | Slot::Retired => Ok(slot),
+            _ => Err(KernelStatus::StalePermit),
+        })?;
+        if projected != staged_snapshot {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    fn snapshot_id_projected(
+        &self,
+        project: impl Fn(Slot) -> Result<Slot, KernelStatus>,
+    ) -> Result<HandleTableSnapshotId, KernelStatus> {
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"ScriptOS HandleTableSnapshot v2\0");
         hasher.update(&(N as u64).to_le_bytes());
         for (index, slot) in self.slots.iter().enumerate() {
             hasher.update(&(index as u64).to_le_bytes());
-            match *slot {
+            match project(*slot)? {
                 Slot::Vacant { next_generation } => {
                     hasher.update(&[0]);
                     hasher.update(&next_generation.to_le_bytes());
@@ -413,7 +461,7 @@ impl<const N: usize> HandleTable<N> {
                 }
             }
         }
-        HandleTableSnapshotId(*hasher.finalize().as_bytes())
+        Ok(HandleTableSnapshotId(*hasher.finalize().as_bytes()))
     }
 
     /// Freeze every releasable observation for a typed final release.  Unpublished staging is
@@ -5033,6 +5081,114 @@ mod tests {
         assert!(target
             .resolve(published[0], HandleType::Process, READ)
             .is_ok());
+    }
+
+    #[test]
+    fn boot_publication_matches_only_the_exact_pin_and_publish_transform() {
+        let operation = object(HandleType::StartPermit, 70, 1);
+        let mut target: HandleTable<4> = HandleTable::new();
+        let mut prepared = [
+            Some(
+                PreparedBootInitialHandle::from_typed_producer(
+                    0,
+                    object(HandleType::Process, 71, 1),
+                    grant(READ, 0),
+                )
+                .unwrap(),
+            ),
+            Some(
+                PreparedBootInitialHandle::from_typed_producer(
+                    2,
+                    object(HandleType::StartPermit, 72, 1),
+                    grant(READ, 0),
+                )
+                .unwrap(),
+            ),
+        ];
+        preflight_boot_initial_handles(&target, operation, &prepared).unwrap();
+        commit_boot_initial_handles(&mut target, operation, &mut prepared);
+        let staged = target.snapshot_id();
+        assert_eq!(
+            target.validate_boot_publication(operation, staged),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(pin_boot_staged_start_permits(&mut target, operation), 1);
+        assert_eq!(
+            target.validate_boot_publication(operation, staged),
+            Err(KernelStatus::StalePermit)
+        );
+        let mut handles = [RawHandle::INVALID; 2];
+        publish_boot_initial_handles(&mut target, operation, &mut handles);
+        let published = target.snapshot_id();
+        assert_ne!(published, staged);
+        assert_eq!(target.validate_boot_publication(operation, staged), Ok(()));
+        assert_eq!(target.snapshot_id(), published);
+        assert_eq!(
+            target.validate_boot_publication(operation, published),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            target.validate_boot_publication(object(HandleType::StartPermit, 70, 2), staged),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let original = target.slots;
+        for mutation in 0..11 {
+            target.slots = original;
+            match mutation {
+                0 => {
+                    if let Slot::Occupied { capability, .. } = &mut target.slots[2] {
+                        capability.mobility = Mobility::Movable;
+                    }
+                }
+                1 => {
+                    if let Slot::Occupied { capability, .. } = &mut target.slots[0] {
+                        capability.object.generation += 1;
+                    }
+                }
+                2 => {
+                    if let Slot::Occupied { capability, .. } = &mut target.slots[0] {
+                        capability.grant = grant(Rights::NONE, 0);
+                    }
+                }
+                3 => {
+                    if let Slot::Occupied { generation, .. } = &mut target.slots[0] {
+                        *generation += 1;
+                    }
+                }
+                4 => target.slots[0] = Slot::Vacant { next_generation: 2 },
+                5 => target.slots.swap(0, 1),
+                6 => target.slots[3] = Slot::Vacant { next_generation: 2 },
+                7 => target.slots[3] = Slot::Retired,
+                8 => target.slots[3] = original[0],
+                9 => {
+                    if let Slot::Occupied { capability, .. } = &mut target.slots[0] {
+                        capability.retention = Retention::Borrowed(BorrowScopeId::new(1).unwrap());
+                    }
+                }
+                10 => {
+                    if let Slot::Occupied {
+                        generation,
+                        capability,
+                    } = original[0]
+                    {
+                        target.slots[0] = Slot::BootStaged {
+                            generation,
+                            capability,
+                            operation,
+                        };
+                    }
+                }
+                _ => unreachable!(),
+            }
+            let before = target.snapshot_id();
+            assert_eq!(
+                target.validate_boot_publication(operation, staged),
+                Err(KernelStatus::StalePermit),
+                "mutation {mutation}"
+            );
+            assert_eq!(target.snapshot_id(), before);
+        }
     }
 
     #[test]

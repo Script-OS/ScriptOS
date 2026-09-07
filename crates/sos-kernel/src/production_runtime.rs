@@ -3818,11 +3818,15 @@ where
             || pm_receipt.launch_operation() != start.launch
             || pm_receipt.final_layout_digest() != start.initial_layout_seal_digest
             || lifecycle.start_fact(start.process)? != start
-            || lifecycle.initial_handle_table_snapshot(start.process)?
-                != pm_receipt.initial_handle_table()
         {
             return Err(KernelStatus::StalePermit);
         }
+        lifecycle
+            .process_handle_table(start.process)?
+            .validate_boot_publication(
+                pm_receipt.start_permit(),
+                pm_receipt.initial_handle_table(),
+            )?;
         lifecycle.enter_formal_first_vu(
             start,
             decision_vhart,
@@ -5369,8 +5373,8 @@ where
     /// `table` is projected directly from the artifact's `FormalPublicationState`; this method
     /// deliberately does not ask lifecycle publication for another table reference. The immutable
     /// lifecycle borrow is used only for the current execution and StartFact; the caller-projected
-    /// table is compared directly with the materializer's sealed initial snapshot.
-    /// The snapshot equality is intentionally scoped to Clock -> Ready and immediate Ready replay:
+    /// table is checked against the exact publication transform of the sealed BootStaged snapshot.
+    /// This check is intentionally scoped to Clock -> Ready and immediate Ready replay:
     /// later PM operations such as Close(StartPermit) legitimately change the table and require the
     /// next dispatcher slice's wider post-bootstrap validator.
     #[cfg(target_arch = "riscv64")]
@@ -5392,9 +5396,7 @@ where
         let start = lifecycle.start_fact(current.process())?;
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let (_, receipt) = ledger.active_started_root_runtime_facts(start)?;
-        if table.snapshot_id() != receipt.initial_handle_table() {
-            return Err(KernelStatus::StalePermit);
-        }
+        table.validate_boot_publication(receipt.start_permit(), receipt.initial_handle_table())?;
         Ok(start)
     }
 

@@ -10,10 +10,10 @@
 ## 1. C3 栈与调用图证明（ABI-5 / BOOT-1 / LIFE-1）
 
 2026-09-07：1.1–1.3 已完成。完整 bootstrap 门已改从 `_start` 计入入口父帧，
-经回滚和 BindGeneration 栈切片后为 59,664/65,536 bytes；33 个 runtime ROOT 全部 ≤24,576 bytes。
-正式 host/cross/ELF/debt/signed raw 门通过，kernel 842 项测试通过；未放宽栈预算。
+经回滚和 BindGeneration 栈切片后为 59,520/65,536 bytes；33 个 runtime ROOT 全部 ≤24,576 bytes。
+正式 host/cross/ELF/debt/signed raw 门通过，kernel 843 项测试通过；未放宽栈预算。
 D126 exact `2 << 32`、HS stvec 对齐和 runtime CSR 消费者已修复。
-LaunchAuthority 已对齐 C3 六根；Frozen resident 清理已真实 QEMU 回滚到 typed Retired、ledger 保持 Unhealthy。机器 epoch 3 将共享启动窗口改为 10 秒，正式门通过，PM StartCommit 实测成功；first-VU wrapper 随后返回 StalePermit，尚未执行 PM VU，2.2 保持未完成。
+LaunchAuthority 已对齐 C3 六根；Frozen resident 清理已真实 QEMU 回滚到 typed Retired、ledger 保持 Unhealthy。机器 epoch 3 将共享启动窗口改为 10 秒，正式门通过，PM StartCommit 实测成功；publication 前后 snapshot 校验已修正并实测进入首次 ASID switch，随后 RFENCE ecall 被 HS 拒绝，尚未执行 PM VU，2.2 保持未完成。
 2.1 已完成，2.3 代码/host/ELF 通过但 D90 运行故障证据未齐；2.4 已审计、尚未实施。
 HS 完整栈深度门仍需独立补齐，不能由 SoS 栈门代签。
 

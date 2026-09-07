@@ -2522,6 +2522,12 @@ resolve/Close/IPC transfer 全部不可达；它计入 pending/unpublished stagi
 preflight 全部成功后，lifecycle 才不可失败地写入各 root 的唯一 production table；正式 boot
 StartCommit 在 Process Live 线性化点把它们直接变为 `Occupied`，不经过另一个可观察阶段。
 
+materialization receipt 保留 publication 前的 `BootStaged` snapshot；发布后的 raw snapshot 因
+slot 状态和 StartPermit pin 改变而不同。首次 PM VU 与 Clock→Ready 的初始表校验，应只读核对
+这次精确变换：所有已发布项仍为 Owned，StartPermit 已 CoordinatorPinned，其余项仍为 Movable；
+按原 receipt 的 StartPermit operation 投影回 BootStaged 后，完整 table hash 必须等于封存值。
+投影不写回、不改变 raw snapshot，也不代替 live resolve；PM 后续合法修改初始表后不再适用此窄校验。
+
 prepublication rollback 顺序同样固定：先对 exact root table 做全量只读核对，确认其中只有该
 StartPermit 的 `BootStaged` set；随后撤下 slots、保持从未公开的 target generation 不变，并经
 联合 object router 对每个 producer-owned reference 精确 release；再把 LaunchAuthority 的 staged
