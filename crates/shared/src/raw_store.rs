@@ -8068,6 +8068,24 @@ impl RawStoreTreeClosureVerifier {
         }
     }
 
+    /// Discard the current walk in its existing storage. Replacing this large verifier with
+    /// `Self::new()` can materialize its pending journal on the caller's bounded stack.
+    pub fn reset(&mut self) {
+        self.pending.fill(None);
+        self.pending_count = 0;
+        self.active = false;
+        self.kind = RawStoreTreeKind::Allocation;
+        self.root_offset = 0;
+        self.root_digest.fill(0);
+        self.committed_capacity_bytes = 0;
+        self.maximum_page_count = 0;
+        self.page_count = 0;
+        self.leaf_count = 0;
+        self.first_key = None;
+        self.last_key = None;
+        self.last_receipt_domain = None;
+    }
+
     pub fn begin(
         &mut self,
         kind: RawStoreTreeKind,
@@ -21960,6 +21978,39 @@ mod tests {
         assert_eq!(closure.leaf_count(), 2);
         assert_eq!(closure.first_key(), first_entry[..40]);
         assert_eq!(closure.last_key(), second_entry[..40]);
+
+        // Abandon a partially consumed walk, then reuse the same storage for a different root.
+        verifier
+            .begin(RawStoreTreeKind::Object, root_offset, root_digest, CAPACITY)
+            .unwrap();
+        verifier.consume(&root).unwrap();
+        verifier.consume(&first).unwrap();
+        verifier.reset();
+        assert_eq!(
+            verifier.next_request(),
+            Err(RawStoreFormatError::TreeWalkWrongState)
+        );
+        assert_eq!(
+            verifier.finish(),
+            Err(RawStoreFormatError::TreeWalkWrongState)
+        );
+        assert!(verifier.pending.iter().all(Option::is_none));
+        assert_eq!(verifier.root_digest, [0; 32]);
+        verifier
+            .begin(
+                RawStoreTreeKind::Object,
+                second_offset,
+                second_digest,
+                CAPACITY,
+            )
+            .unwrap();
+        verifier.consume(&second).unwrap();
+        let restarted = verifier.finish().unwrap();
+        assert_eq!(restarted.root_offset(), second_offset);
+        assert_eq!(restarted.page_count(), 1);
+        assert_eq!(restarted.leaf_count(), 1);
+        assert_eq!(restarted.first_key(), second_entry[..40]);
+        assert_eq!(restarted.last_key(), second_entry[..40]);
     }
 
     #[cfg(feature = "raw-store-format")]

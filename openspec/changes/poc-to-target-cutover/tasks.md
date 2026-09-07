@@ -25,7 +25,7 @@ HS canonical 完整栈门已闭合：决策 hart 的 `_start` 含保留父帧、
 
 - [x] 1.4 补 HS 完整 bootstrap/运行 trap 调用深度门：计入 `_start` 父帧和 `_enter_formal_boot_kernel` 保存、trap 恢复的同一 HS continuation；补齐 precompiled helper metadata 与 indirect/jump-table 证明，拒绝 UNKNOWN/missing-size。完整最深链须满足原 128KiB，不能以初始化帧收束或单点 SP 替代。
 
-D124 启动期 PLIC pending closure 已补齐，模型测试与正式门通过；QEMU 已越过 block/RNG StartCommit，MM runtime Clock::Now 的 phase validator 已修复，QEMU 已完成两次 MemoryControl/回复；Wait sequence-only成功解码已修复，QEMU block已提交RootReady；ordinary provider Endpoint Wait已接入，847项kernel测试和正式门通过，QEMU已提交block/RNG RootReady并切出；PM恢复后的MM表数量误拒绝已修，QEMU已启动raw-store/entropy；下一阻塞为raw-store入口158,256-byte单帧超过64KiB用户栈。runtime fn23 的 disabled-source completion 已作为独立切片修正并通过模型/正式门，真实 IRQ/ACK 证据仍待推进。
+D124 启动期 PLIC pending closure 已补齐，模型测试与正式门通过；QEMU 已越过 block/RNG StartCommit，MM runtime Clock::Now 的 phase validator 已修复，QEMU 已完成两次 MemoryControl/回复；Wait sequence-only成功解码已修复，QEMU block已提交RootReady；ordinary provider Endpoint Wait已接入，847项kernel测试和正式门通过，QEMU已提交block/RNG RootReady并切出；PM恢复后的MM表数量误拒绝已修，QEMU已启动raw-store/entropy；raw-store verifier已原地reset，入口单帧降至47,328并实测通过首Clock/两次bulk获取；仍需先收束boot-session父子帧叠加超限，再闭合DescribeNamespace无附件RPC。runtime fn23 的 disabled-source completion 已作为独立切片修正并通过模型/正式门，真实 IRQ/ACK 证据仍待推进。
 
 ## 2. C3 启动、运行与失败闭包
 

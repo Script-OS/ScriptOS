@@ -621,6 +621,21 @@ raw-store/entropy StartCommit。证据 `pm-mm-table/`、`pm-mm-table-runtime/`�
 该入口的实际调用链，不能扩大栈预算或用 host 结果代签运行。六根 Ready/CryptoReady 尚未成立。
 
 
+**Raw Store verifier 原地复用（2026-09-07）**：两个既有静态 tree verifier 各 43,320 bytes；
+原先用 `new()` 覆盖它们会在调用者栈构造完整临时值。新增既有 verifier 的原地 reset，替换
+13 处覆盖，保持 pending journal、计数、range/receipt 状态与构造器语义一致。部分遍历 reset 后
+重新完成另一根的行为测试通过；正式 host/cross/ELF/debt/signed raw 门通过，kernel 848。
+原 producer 重生成 exact-six profile，仅 raw-store 四项镜像身份改变。证据 `raw-reset/`、
+`raw-reset-runtime/`：raw-store ELF SHA-256=`b19ee3c5e2fc9ef2f6ca4f6a06955e8e30089d328319ed57adb818262291beb3`，
+profile=`3fe7df85be7cc19000b418cc0975858d8dcbd0d8c521b5a6adb3e1ba62371dbd`。
+入口单帧降到 47,328 bytes；QEMU 已通过首个 Clock、boot context 和两次 bulk window 获取，
+随后 block DescribeNamespace 被现有 MM 专用 Endpoint selector 拒绝，发出 ReadyFailed(7)。
+这只关闭已实测的首次入口越界，不是 raw-store 全栈证明：对应相同 PT_LOAD 的诊断 metadata
+仍证明 main + plan_boot_session ≥75,360、main + promote_after_durable ≥65,904 bytes。
+下一独立栈切片缩短 mount/plan/promotion 的父帧生命周期；之后按既有 typed 契约闭合无附件
+DescribeNamespace Start/Wait/Receive/Reply/TakeResult/Close。bulk I/O 不混入该 RPC 切片。
+
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

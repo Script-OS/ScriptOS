@@ -3223,7 +3223,7 @@ fn verify_one_tree(
 ) -> Result<(), RawStoreFormatError> {
     // SAFETY: all mount verification is serial on the sole pre-Ready root thread.
     let walker = unsafe { &mut *TREE_WALKER.0.get() };
-    *walker = RawStoreTreeClosureVerifier::new();
+    walker.reset();
     let result = (|| {
         walker.begin(kind, root.offset(), root.digest(), committed_capacity_bytes)?;
         while let Some(request) = walker.next_request()? {
@@ -3239,7 +3239,7 @@ fn verify_one_tree(
         }
         physical.close_tree(walker.finish()?)
     })();
-    *walker = RawStoreTreeClosureVerifier::new();
+    walker.reset();
     result
 }
 
@@ -3260,8 +3260,8 @@ fn verify_object_closure(
     // returning path. Distinct roots need two independently advancing DFS journals for the merge.
     let current_walker = unsafe { &mut *TREE_WALKER.0.get() };
     let base_walker = unsafe { &mut *SECONDARY_TREE_WALKER.0.get() };
-    *current_walker = RawStoreTreeClosureVerifier::new();
-    *base_walker = RawStoreTreeClosureVerifier::new();
+    current_walker.reset();
+    base_walker.reset();
     let result = verify_object_closure_with_walkers(
         geometry,
         read_buffer,
@@ -3273,8 +3273,8 @@ fn verify_object_closure(
         current_walker,
         base_walker,
     );
-    *current_walker = RawStoreTreeClosureVerifier::new();
-    *base_walker = RawStoreTreeClosureVerifier::new();
+    current_walker.reset();
+    base_walker.reset();
     result
 }
 
@@ -3499,7 +3499,7 @@ fn verify_current_ref_tree(
 ) -> Result<(), RawStoreFormatError> {
     // SAFETY: this is the sole serial pre-Ready consumer of the primary journal.
     let walker = unsafe { &mut *TREE_WALKER.0.get() };
-    *walker = RawStoreTreeClosureVerifier::new();
+    walker.reset();
     let result = (|| {
         let object_tree =
             current_object_tree.ok_or(RawStoreFormatError::IncompletePhysicalPageClaims)?;
@@ -3524,7 +3524,7 @@ fn verify_current_ref_tree(
         let tree = walker.finish()?;
         physical.close_tree(tree)?;
 
-        *walker = RawStoreTreeClosureVerifier::new();
+        walker.reset();
         walker.begin(
             RawStoreTreeKind::Ref,
             root.offset(),
@@ -3576,7 +3576,7 @@ fn verify_current_ref_tree(
         }
         physical.close_current_ref_bindings()
     })();
-    *walker = RawStoreTreeClosureVerifier::new();
+    walker.reset();
     result
 }
 
@@ -3696,7 +3696,7 @@ fn verify_current_receipt_tree(
 ) -> Result<Option<RawStoreWalkedReceiptEntry>, RawStoreFormatError> {
     // SAFETY: this is the sole serial pre-Ready consumer of the primary journal.
     let walker = unsafe { &mut *TREE_WALKER.0.get() };
-    *walker = RawStoreTreeClosureVerifier::new();
+    walker.reset();
     let result = (|| {
         walker.begin(
             RawStoreTreeKind::Receipt,
@@ -3734,7 +3734,7 @@ fn verify_current_receipt_tree(
         physical.close_tree(walker.finish()?)?;
         Ok(matching)
     })();
-    *walker = RawStoreTreeClosureVerifier::new();
+    walker.reset();
     result
 }
 
@@ -3759,10 +3759,10 @@ fn verify_allocation_inventory(
         unsafe { &mut (&mut *SEGMENT_LEDGER.0.get())[..segment_count] };
     // SAFETY: the same single-thread, pre-Ready rule gives the walker exclusive serial access.
     let walker = unsafe { &mut *TREE_WALKER.0.get() };
-    *walker = RawStoreTreeClosureVerifier::new();
+    walker.reset();
     let result =
         verify_allocation_with_scratch(geometry, read_buffer, selection, segment_scratch, walker);
-    *walker = RawStoreTreeClosureVerifier::new();
+    walker.reset();
     result
 }
 
