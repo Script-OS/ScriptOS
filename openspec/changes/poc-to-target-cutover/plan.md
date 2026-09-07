@@ -499,6 +499,26 @@ source-extracted aperture 发布/关闭/损坏校验测试 1/1 通过。boot SHA
 2.2/2.3/2.5 均未勾选。
 
 
+**Published StartPermit 的运行期撤销校验（2026-09-07）**：PM Ready 后首个 MM permit WaitOne
+返回 `OperationDenied`。真实 ELF 断点排除了身份、PM ready mask、handoff Prepared、WaitSource
+等前置，`prepare_wait_control` 实际返回 Err(7)。根因是 runtime adapter 误用了只接受
+`BootPermitObservation::Reserved` 的 staging revocation query；PM StartCommit 已将该 observation
+发布为 `Published`。新增严格的只读 published query，验证 BootServiceSet issuer、同代 Live owner、
+Published/coordinator 身份和 table pin，再读取同一 authority 的当前撤销戳；四个 runtime
+wait prepare/commit recheck 调用点同步使用它，原 staging 校验保持 Reserved-only。
+回归覆盖 Reserved 拒绝、Published 成功、错误 owner、解绑拒绝、重新 pin、撤销戳更新和旧 grant
+拒绝。完整正式门通过，kernel **844/844**、HS **122,896/131,072**、SoS **59,520/65,536** 与
+33 runtime ROOT 保持通过。证据 `published-permit/`；boot/profile 同上一 checkpoint，kernel SHA-256=
+`f1b82c023c1ab0b514aaa5563258b804adf79eb53d4bdd2bf682fdf990aeb8d2`，raw=
+`0216bd9ac5ffee6758d9cf0d605ca4fd34e01d94c574b279abfe0d218c9e8740`。
+QEMU 现已完成 PM Ready、MM permit WaitOne、MM StartCommit 与 permit Close，随后切换到 MM VU；
+见 `published-permit-runtime/`。MM 在 Ready 前 RuntimeContract 的一 tick endpoint Wait 后收到
+`StalePermit`，报告 `BootRootReadyFailed(stage=5,status=17)` 并进入 fail-stop；尚未 MM Ready。
+该独立检查继续定位，2.2/2.3/2.5 保持未完成。旧拒绝证据在 `resident-execute-runtime/`、
+`resident-mm-permit-reject/`、`resident-mm-wait-result/`；其中公共拒绝块未命中的诊断由 GDB 中断
+后观察原 runtime stop，不能把日志标题误作该断点命中。
+
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

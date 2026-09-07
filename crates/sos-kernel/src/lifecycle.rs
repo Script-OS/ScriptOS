@@ -5465,6 +5465,63 @@ impl<
         }
     }
 
+    /// Read the live revocation stamp for a published BootServiceSet StartPermit observation.
+    ///
+    /// The prepublication staging path above deliberately accepts only `Reserved`; after the
+    /// coordinator StartCommit the same observation is `Published` and remains in the
+    /// coordinator's exact pinned table.  Runtime wait parsing uses this entry to observe the
+    /// current authority epoch without reopening staging or treating a published permit as a
+    /// generic lifecycle capability.
+    pub(crate) fn boot_lifecycle_published_permit_current_revocation(
+        &self,
+        owner: ObjectRef,
+        permit: ObjectRef,
+    ) -> Result<RevocationStamp, KernelStatus> {
+        let permit_slot = self
+            .locate_permit(permit)
+            .map_err(map_permit_locate_error)?;
+        let (boot_generation, published_owner, coordinator) = match self.permits[permit_slot] {
+            PermitSlot::Prepared {
+                issuer:
+                    PermitIssuer::BootServiceSet {
+                        generation: boot_generation,
+                    },
+                boot_observation:
+                    BootPermitObservation::Published {
+                        owner: published_owner,
+                    },
+                coordinator,
+                ..
+            } => (boot_generation, published_owner, coordinator),
+            PermitSlot::Prepared { .. } => return Err(KernelStatus::OperationDenied),
+            PermitSlot::Consumed { .. } | PermitSlot::Aborted { .. } => {
+                return Err(KernelStatus::StalePermit)
+            }
+            PermitSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
+            PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
+        };
+        if published_owner != owner || coordinator != Some(owner) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let owner_start = self.start_fact(owner)?;
+        if owner_start.issuer
+            != (PermitIssuer::BootServiceSet {
+                generation: boot_generation,
+            })
+            || owner_start.context.process != owner
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let table = self.publication.handles(owner.slot as usize);
+        table
+            .preflight_pin_start_permit(permit)
+            .map_err(|_| KernelStatus::OperationDenied)?;
+        if !matches!(table.start_permit_is_coordinator_pinned(permit), Ok(true)) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.boot_permit_revocation(permit)
+    }
+
     fn validate_boot_launch_draft(&self, draft: &BootRootLaunchDraft) -> Result<(), KernelStatus> {
         if !matches!(
             self.processes[draft.process_slot],
@@ -24230,6 +24287,111 @@ mod tests {
         auth.commit_boot_root_handle_staging(&pm, staging, &mut retry);
         let abort = auth.prepare_boot_root_handle_abort(&pm).unwrap();
         auth.commit_boot_root_handle_abort(abort, &mut external);
+    }
+
+    #[test]
+    fn published_boot_permit_runtime_revocation_requires_exact_live_coordinator() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let generation = BootGenerationId::new(91).unwrap();
+        let pm = boot_draft(
+            &mut auth,
+            generation,
+            RootRoleId::new(1).unwrap(),
+            LaunchOperationId::new(501).unwrap(),
+            2,
+        );
+        let child = boot_draft(
+            &mut auth,
+            generation,
+            RootRoleId::new(2).unwrap(),
+            LaunchOperationId::new(502).unwrap(),
+            0,
+        );
+        let permit_bounds = GrantBounds::new(Rights::NONE, Deadline::new(90, 3), 0, 0);
+        let self_handle = auth
+            .prepare_boot_process_self_handle(&pm, 0, bounds(READ, 0))
+            .unwrap();
+        let child_handle = auth
+            .prepare_boot_root_start_permit_handle(&pm, &child, 1, permit_bounds)
+            .unwrap();
+
+        // Runtime observation is closed while the exact permit is only reserved for staging.
+        assert_eq!(
+            auth.boot_lifecycle_published_permit_current_revocation(pm.process(), child.permit()),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let mut handles = [Some(self_handle), Some(child_handle)];
+        let staging = auth
+            .prepare_boot_root_handle_staging(&pm, &handles)
+            .unwrap();
+        auth.commit_boot_root_handle_staging(&pm, staging, &mut handles);
+        let initial_table = auth.handles(pm.process()).unwrap().snapshot_id();
+        let start_plan = auth
+            .preflight_boot_start_commit(
+                &pm,
+                None,
+                initial_table,
+                &FakeObjects::new(),
+                Deadline::new(50, 3),
+            )
+            .unwrap();
+        auth.commit_boot_start_with(
+            start_plan,
+            BootStartPublicationEffects {
+                provides_ipc: false,
+                requires_device_reclaim: false,
+            },
+            |_, _| {},
+        );
+
+        let stamp = auth
+            .boot_lifecycle_published_permit_current_revocation(pm.process(), child.permit())
+            .unwrap();
+        assert_ne!(stamp.authority, 0);
+        assert_eq!(stamp.epoch, 0);
+        assert_eq!(
+            auth.boot_lifecycle_current_revocation(pm.process(), child.permit()),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            auth.boot_lifecycle_published_permit_current_revocation(coordinator(), child.permit()),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        {
+            let coordinator_table = auth.publication.handles_mut(pm.process.slot as usize);
+            coordinator_table.commit_unpin_start_permit(child.permit());
+        }
+        assert_eq!(
+            auth.boot_lifecycle_published_permit_current_revocation(pm.process(), child.permit()),
+            Err(KernelStatus::OperationDenied)
+        );
+        {
+            let coordinator_table = auth.publication.handles_mut(pm.process.slot as usize);
+            coordinator_table
+                .preflight_pin_start_permit(child.permit())
+                .unwrap();
+            coordinator_table.commit_pin_start_permit(child.permit());
+        }
+
+        auth.set_authority_revocation_epoch(child.authority(), 1)
+            .unwrap();
+        let revoked_stamp = auth
+            .boot_lifecycle_published_permit_current_revocation(pm.process(), child.permit())
+            .unwrap();
+        assert_ne!(revoked_stamp, stamp);
+        assert_eq!(revoked_stamp.epoch, 1);
+        let raw = RawHandle::new(1, 1, HandleType::StartPermit).unwrap();
+        let capability = auth
+            .handles(pm.process())
+            .unwrap()
+            .resolve(raw, HandleType::StartPermit, Rights::NONE)
+            .unwrap();
+        assert!(capability
+            .grant
+            .permits(Rights::NONE, Deadline::new(50, 3), 0, revoked_stamp)
+            .is_err());
     }
 
     /// Host mechanism fixture 的可信 caller identity；production 由 trap 从

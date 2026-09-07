@@ -303,7 +303,7 @@ where
 {
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
         self.lifecycle
-            .boot_lifecycle_current_revocation(self.owner, object)
+            .boot_lifecycle_published_permit_current_revocation(self.owner, object)
     }
 
     fn buffer_len(&self, _object: ObjectRef) -> Result<usize, KernelStatus> {
@@ -8794,8 +8794,8 @@ where
             return Err(KernelStatus::OperationDenied);
         }
         let wait_source = ledger.resolve_start_permit_wait_source(permit, interests)?;
-        let waited_revocation =
-            lifecycle.boot_lifecycle_current_revocation(current.process(), permit)?;
+        let waited_revocation = lifecycle
+            .boot_lifecycle_published_permit_current_revocation(current.process(), permit)?;
         let mm_receipt = ledger
             .root_materialization_receipt(shared::system_boot::C3_MM_ROOT_INDEX as usize)
             .map_err(|_| KernelStatus::StalePermit)?;
@@ -8942,8 +8942,8 @@ where
             return Err(KernelStatus::WrongState);
         }
         let source = ledger.resolve_start_permit_wait_source(permit, interests)?;
-        let waited_revocation =
-            lifecycle.boot_lifecycle_current_revocation(current.process(), permit)?;
+        let waited_revocation = lifecycle
+            .boot_lifecycle_published_permit_current_revocation(current.process(), permit)?;
         let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
         waits.source_snapshot(source)?;
         let (target_start, address_space) = match scheduler_target {
@@ -9056,8 +9056,8 @@ where
                 }
                 let live_source =
                     ledger.resolve_start_permit_wait_source(live_object, interests)?;
-                let live_revocation =
-                    lifecycle.boot_lifecycle_current_revocation(owner, live_object)?;
+                let live_revocation = lifecycle
+                    .boot_lifecycle_published_permit_current_revocation(owner, live_object)?;
                 if Some(live_source) != wait_source || Some(live_revocation) != waited_revocation {
                     return Err(KernelStatus::StalePermit);
                 }
