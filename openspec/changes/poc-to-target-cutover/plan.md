@@ -670,6 +670,19 @@ raw TakeResult/Close；随后 raw 开始首个 anchor 读取，211 的 Process S
 2.2/2.3/2.5 继续未完成。
 
 
+**普通根控制快照生命周期（2026-09-07）**：Snapshot/BufferClose 改用共同 ordinary-root
+execution/start/receipt 校验，canonical ProcessSelf 选择覆盖 block/RNG/raw/entropy；driver 包装
+继续只准 block/RNG，Device 和 Device Wait 的准入不变。快照既有 Process 权限、CurrentUserRange、
+deadline/revocation、失败回收以及 typed Buffer Close 保留，未新增 authority/scratch。
+四根句柄映射正例与 PM/MM 拒绝、原源码顺序门通过；kernel 852 和完整 formal 门通过，33 runtime
+ROOT、HS/SoS 原预算保持。证据 `ordinary-snapshot/`、`ordinary-snapshot-runtime/`，kernel SHA-256=
+`ccc3cd2c57d32223e8c517c07a803150027e144e872bde1be6b7071cacbeb449`；profile/六根 ELF 与 raw-phase 相同。
+QEMU raw trap211 Snapshot 成功，212 已发出带一个附件的 block Read，213 关闭控制快照；该 Read
+仍按当前无附件准入返回 UnsupportedOperation(5)，214 发出 ReadyFailed(5)。下一切片按已定 bulk
+custody/映射契约闭合真实 Read，不能放宽 NoBulk Receive 或用直接映射旁路替代；六根/CryptoReady、
+raw mount/全栈与 D90/恢复证据继续待完成，2.2/2.3/2.5 不勾选。
+
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

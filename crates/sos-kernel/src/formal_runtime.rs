@@ -6585,8 +6585,8 @@ unsafe fn formal_handle_ordinary_snapshot_control_buffer(
 ) -> ! {
     let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
     let expected_target =
-        match unsafe { FormalRuntime::rebind_formal_current_driver_root(runtime, execution) } {
-            Ok((_, _, expected_target, _)) => expected_target,
+        match unsafe { FormalRuntime::rebind_formal_current_ordinary_root(runtime, execution) } {
+            Ok((_, _, expected_target)) => expected_target,
             Err(status) => {
                 return_formal_reply(
                     runtime,
@@ -6981,7 +6981,7 @@ unsafe fn formal_handle_ordinary_buffer_close(
     request: shared::kernel_abi::CapInvokeRequest,
 ) -> ! {
     let result =
-        match unsafe { FormalRuntime::rebind_formal_current_driver_root(runtime, execution) } {
+        match unsafe { FormalRuntime::rebind_formal_current_ordinary_root(runtime, execution) } {
             Ok(_) => {
                 let publication = unsafe { &mut *publication };
                 let table = publication
@@ -12113,7 +12113,7 @@ mod tests {
             .expect("snapshot leaf must end before MM Start leaf");
         let leaf = &source[leaf_start..leaf_end];
         let rebind = leaf
-            .find("rebind_formal_current_driver_root")
+            .find("rebind_formal_current_ordinary_root")
             .expect("snapshot leaf must rebind exact current root");
         let prepare = leaf
             .find("prepare_formal_snapshot_control_buffer_source")
@@ -12298,7 +12298,7 @@ mod tests {
             .expect("Buffer close leaf must end before ClockNow leaf");
         let buffer_leaf = &source[buffer_start..buffer_end];
         let close_rebind = buffer_leaf
-            .find("rebind_formal_current_driver_root")
+            .find("rebind_formal_current_ordinary_root")
             .expect("Buffer close leaf must rebind exact current root");
         let close_dispatch = buffer_leaf
             .find("dispatch_formal_buffer_close")

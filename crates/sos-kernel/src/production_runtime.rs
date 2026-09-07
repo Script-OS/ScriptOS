@@ -5766,10 +5766,10 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn rebind_formal_current_driver_root(
+    pub(crate) unsafe fn rebind_formal_current_ordinary_root(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
-    ) -> Result<(StartFact, u32, RawHandle, RawHandle), KernelStatus> {
+    ) -> Result<(StartFact, u32, RawHandle), KernelStatus> {
         let (current, is_mm) = unsafe { Self::validate_formal_current_active_root_trap(target) }?;
         if is_mm {
             return Err(KernelStatus::OperationDenied);
@@ -5800,18 +5800,12 @@ where
         {
             return Err(KernelStatus::StalePermit);
         }
-        let (expected_process, expected_device) =
-            formal_active_driver_root_handles(receipt.root_index())
-                .ok_or(KernelStatus::OperationDenied)?;
-        Ok((
-            start,
-            receipt.root_index(),
-            expected_process,
-            expected_device,
-        ))
+        let (expected_process, _) = Self::formal_ordinary_root_handles(receipt.root_index())
+            .ok_or(KernelStatus::OperationDenied)?;
+        Ok((start, receipt.root_index(), expected_process))
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     fn formal_ordinary_root_handles(root_index: u32) -> Option<(RawHandle, RawHandle)> {
         use shared::system_boot::*;
         Some(match root_index {
@@ -5830,6 +5824,21 @@ where
             C3_ENTROPY_ROOT_INDEX => (entropy_process_self_handle(), entropy_boot_clock_handle()),
             _ => return None,
         })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn rebind_formal_current_driver_root(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+    ) -> Result<(StartFact, u32, RawHandle, RawHandle), KernelStatus> {
+        let (start, root_index, expected_process) =
+            unsafe { Self::rebind_formal_current_ordinary_root(target, execution) }?;
+        let (driver_process, expected_device) =
+            formal_active_driver_root_handles(root_index).ok_or(KernelStatus::OperationDenied)?;
+        if driver_process != expected_process {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok((start, root_index, expected_process, expected_device))
     }
 
     /// Prepare the sole ordinary Active-root IPC Start admitted by the current formal artifact.
@@ -10544,6 +10553,50 @@ mod tests {
             shared::system_boot::C3_ENTROPY_ROOT_INDEX,
         ] {
             assert_eq!(formal_active_driver_root_handles(root), None);
+        }
+    }
+
+    #[test]
+    fn formal_ordinary_root_handles_cover_control_snapshot_roots() {
+        for (root_index, expected_process, expected_clock) in [
+            (
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                shared::system_boot::block_driver_process_self_handle(),
+                shared::system_boot::block_driver_boot_clock_handle(),
+            ),
+            (
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                shared::system_boot::rng_driver_process_self_handle(),
+                shared::system_boot::rng_driver_boot_clock_handle(),
+            ),
+            (
+                shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                shared::system_boot::raw_store_process_self_handle(),
+                shared::system_boot::raw_store_boot_clock_handle(),
+            ),
+            (
+                shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                shared::system_boot::entropy_process_self_handle(),
+                shared::system_boot::entropy_boot_clock_handle(),
+            ),
+        ] {
+            assert_eq!(
+                ProductionRuntimeAuthority::<TestPublication>::formal_ordinary_root_handles(
+                    root_index,
+                ),
+                Some((expected_process, expected_clock))
+            );
+        }
+        for root_index in [
+            shared::system_boot::C3_PM_ROOT_INDEX,
+            shared::system_boot::C3_MM_ROOT_INDEX,
+        ] {
+            assert_eq!(
+                ProductionRuntimeAuthority::<TestPublication>::formal_ordinary_root_handles(
+                    root_index,
+                ),
+                None
+            );
         }
     }
 
