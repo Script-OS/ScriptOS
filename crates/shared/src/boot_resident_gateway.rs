@@ -37,6 +37,10 @@ const RECEIPT_DIGEST_START: usize = 368;
 const RESOURCE_WORKSPACE_START: usize = 400;
 const CANONICAL_BYTES: usize = 408;
 
+#[cfg(feature = "boot-handoff")]
+const ZERO_CANONICAL_TAIL: [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES - CANONICAL_BYTES] =
+    [0; BOOT_RESIDENT_GATEWAY_PAGE_BYTES - CANONICAL_BYTES];
+
 const _: () = {
     assert!(BOOT_RESIDENT_GATEWAY_HEADER_BYTES + BOOT_RESIDENT_GATEWAY_BODY_BYTES == 408);
     assert!(BOOT_RESIDENT_GATEWAY_PAGE_BYTES == 4096);
@@ -328,7 +332,7 @@ impl BootResidentGatewayPage {
     ) -> Result<(), BootResidentGatewayError> {
         validate_parts(&self.parts)?;
         bytes.fill(0);
-        encode_fields(bytes, &self.parts);
+        encode_fields(&mut bytes[..CANONICAL_BYTES], &self.parts);
         #[cfg(feature = "boot-handoff")]
         {
             let digest = message_digest(bytes);
@@ -805,10 +809,8 @@ fn decode_fields(bytes: &[u8]) -> Result<BootResidentGatewayParts, BootResidentG
     Ok(parts)
 }
 
-fn encode_fields(
-    bytes: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
-    parts: &BootResidentGatewayParts,
-) {
+fn encode_fields(bytes: &mut [u8], parts: &BootResidentGatewayParts) {
+    assert!(bytes.len() >= CANONICAL_BYTES);
     bytes[0..8].copy_from_slice(&BOOT_RESIDENT_GATEWAY_MAGIC);
     put_u16(bytes, 8, BOOT_RESIDENT_GATEWAY_VERSION);
     put_u16(bytes, 10, BOOT_RESIDENT_GATEWAY_HEADER_BYTES as u16);
@@ -852,6 +854,7 @@ fn encode_fields(
 }
 
 #[cfg(feature = "boot-handoff")]
+#[inline(never)]
 fn message_digest(bytes: &[u8]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(BOOT_RESIDENT_GATEWAY_DIGEST_DOMAIN);
@@ -864,11 +867,12 @@ fn message_digest(bytes: &[u8]) -> [u8; 32] {
 #[cfg(feature = "boot-handoff")]
 fn success_receipt_digest_unchecked(mut parts: BootResidentGatewayParts) -> [u8; 32] {
     parts.receipt_digest = [0; 32];
-    let mut bytes = [0u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
+    let mut bytes = [0u8; CANONICAL_BYTES];
     encode_fields(&mut bytes, &parts);
     let mut hasher = blake3::Hasher::new();
     hasher.update(BOOT_RESIDENT_GATEWAY_RECEIPT_DOMAIN);
     hasher.update(&bytes);
+    hasher.update(&ZERO_CANONICAL_TAIL);
     *hasher.finalize().as_bytes()
 }
 
@@ -1095,6 +1099,20 @@ mod tests {
             .encode()
             .unwrap();
         assert!(BootResidentGatewayPage::parse_digest_verified(&response_bytes).is_ok());
+        assert!(response_bytes[CANONICAL_BYTES..]
+            .iter()
+            .all(|byte| *byte == 0));
+
+        let mut reference_page = response_bytes;
+        reference_page[MESSAGE_DIGEST_START..MESSAGE_DIGEST_END].fill(0);
+        reference_page[RECEIPT_DIGEST_START..RECEIPT_DIGEST_START + 32].fill(0);
+        let mut reference_hasher = blake3::Hasher::new();
+        reference_hasher.update(BOOT_RESIDENT_GATEWAY_RECEIPT_DOMAIN);
+        let reference_receipt = *reference_hasher
+            .update(&reference_page)
+            .finalize()
+            .as_bytes();
+        assert_eq!(response.receipt_digest, reference_receipt);
 
         let mut different_workspace = response;
         different_workspace.resource_workspace =
