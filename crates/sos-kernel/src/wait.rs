@@ -171,6 +171,13 @@ enum SourceSlot {
     Retired,
 }
 
+/// Exact vacant slot selected under the caller's mutation gate. No source is allocated until
+/// commit; the same WaitCore must remain unchanged between preparation and commit.
+#[must_use]
+pub(crate) struct PreparedWaitSource {
+    source: WaitSourceId,
+}
+
 impl SourceSlot {
     const fn fresh() -> Self {
         Self::Vacant { next_generation: 1 }
@@ -892,6 +899,11 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
     }
 
     pub fn create_source(&mut self) -> Result<WaitSourceId, KernelStatus> {
+        let prepared = self.preflight_create_source()?;
+        Ok(self.commit_create_source(prepared))
+    }
+
+    pub(crate) fn preflight_create_source(&self) -> Result<PreparedWaitSource, KernelStatus> {
         let slot = self
             .sources
             .iter()
@@ -901,15 +913,28 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
             SourceSlot::Vacant { next_generation } => next_generation,
             SourceSlot::Live { .. } | SourceSlot::Retired => unreachable!(),
         };
-        self.sources[slot] = SourceSlot::Live {
-            generation,
+        Ok(PreparedWaitSource {
+            source: WaitSourceId {
+                slot: slot as u32,
+                generation,
+            },
+        })
+    }
+
+    pub(crate) fn commit_create_source(&mut self, prepared: PreparedWaitSource) -> WaitSourceId {
+        let source = prepared.source;
+        assert_eq!(
+            self.sources[source.slot as usize],
+            SourceSlot::Vacant {
+                next_generation: source.generation,
+            }
+        );
+        self.sources[source.slot as usize] = SourceSlot::Live {
+            generation: source.generation,
             readiness: 0,
             sequence: 0,
         };
-        Ok(WaitSourceId {
-            slot: slot as u32,
-            generation,
-        })
+        source
     }
 
     /// 第一次 poll、WaitId/registration 预留和挂载。返回 Prepared 后，调用者仍是
@@ -4183,6 +4208,33 @@ mod tests {
             ),
             Ok(WaitStart::Prepared(_))
         ));
+    }
+
+    #[test]
+    fn prepared_source_has_no_effect_until_commit_and_preserves_generation() {
+        let mut core = WaitCore::<1, 1, 1>::new();
+        let original = core.create_source().unwrap();
+        core.destroy_source(original).unwrap();
+        let discarded = core.preflight_create_source().unwrap();
+        assert_eq!(discarded.source.slot, original.slot);
+        assert_eq!(discarded.source.generation, original.generation + 1);
+        let next = core.commit_create_source(core.preflight_create_source().unwrap());
+        assert_eq!(next, discarded.source);
+        assert_eq!(core.source_snapshot(next), Ok((0, 0)));
+        assert!(matches!(
+            core.preflight_create_source(),
+            Err(KernelStatus::ResourceExhausted)
+        ));
+    }
+
+    #[test]
+    #[should_panic]
+    fn prepared_source_rejects_vacant_slot_aba() {
+        let mut core = WaitCore::<1, 1, 1>::new();
+        let stale = core.preflight_create_source().unwrap();
+        let source = core.create_source().unwrap();
+        core.destroy_source(source).unwrap();
+        core.commit_create_source(stale);
     }
 
     #[test]

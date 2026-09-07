@@ -99,16 +99,16 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 
 本节给出开工依据；§2.3 的带日期记录只证明当时的 checkpoint。后来的审计若撤销旧证据，
 必须更新本节，不能要求接手者从日志末尾猜当前结论。文档对账后已在合入 main 的基线上
-完成正式 host/cross/ELF 调用图复测；当前 33 个 root/probe 均有 numeric depth，
-栈门仍因数值超限失败，尚未进入 signed raw/QEMU。
+完成正式 host/cross/ELF 调用图复测；32 个 runtime ROOT 与独立 bootstrap ROOT 均有
+numeric depth，栈门通过；尚无 signed raw/QEMU 证据。
 
 | 范围 | 当前事实 | 尚缺的完成证据 |
 |---|---|---|
 | C1/C2 | 已达到各自 mechanism phase exit；仍保留长期任务 ACTIVE/IMPLEMENTED 状态 | C3 production binding、后续故障门、C7 删除；不重新开 C1/C2 主线 |
 | C3 工件 | 六个 Native root source/artifact producer、exact-six checked profile、无参 machine manifest、6/5/26 bundle/raw builder 已存在；Entropy 已有真实 provider loop | 不能用工件存在代替 signed raw image、实际 materialize/StartCommit 或 QEMU CryptoReady |
-| C3 正式入口 | 唯一 formal runtime owner 已包含 PM/MM/ordinary root、MM bootstrap/Ready、wait/idle、IPC 与 Device/interrupt 接线；当前 host/cross/ELF/debt 与栈门通过 | Device local tail、D90 dispatcher/跨栈尾段、PM 整代 teardown 及 signed raw/QEMU 运行与恢复证据仍未闭合 |
-| 首个 P0：调用图与栈 | 1.1–1.3 已完成：bootstrap 62,592 bytes；两个 StartCommit 已进入 enforced ROOT，32 个 runtime ROOT 全部 ≤24,576 bytes；无 BLOCKED/UNKNOWN | 后续代码变更继续重建同一 ELF 栈门，保持 32KiB source stack 的 8KiB 余量；栈闭合不等于 C3 出口 |
-| 独立 P0：Device StartCommit | 存在 HS lease 已 Live 后才创建本地 WaitSource 的失败窗口 | 按下方 Split P0 关闭首个 HS effect 后的可失败 publication；不与栈优化混改 |
+| C3 正式入口 | 唯一 formal runtime owner 已包含 PM/MM/ordinary root、MM bootstrap/Ready、wait/idle、IPC 与 Device/interrupt 接线；当前 host/cross/ELF/debt 与栈门通过 | D90 dispatcher/跨栈尾段、PM 整代 teardown 及 signed raw/QEMU 运行与恢复证据仍未闭合 |
+| 首个 P0：调用图与栈 | 1.1–1.3 已完成；2.1 复测 bootstrap 62,736 bytes；两个 StartCommit 已进入 enforced ROOT，32 个 runtime ROOT 全部 ≤24,576 bytes；无 BLOCKED/UNKNOWN | 后续代码变更继续重建同一 ELF 栈门，保持 32KiB source stack 的 8KiB 余量；栈闭合不等于 C3 出口 |
+| 独立 P0：Device StartCommit | 2.1 已闭合：HS 前 effect-free 准备 exact WaitSource，lease 成功后不可失败地 arm；重入复用原 source | host 容量耗尽/同身份重入与 ELF 栈门通过；不代替外部 lease 的 QEMU 故障证据 |
 | B3d | stage-only harness 已存在；没有可签字的外部 key-backed signed raw/QEMU 证据 | 栈与相应启动安全门先通过，再取得合法外部 signing key，构建、回读认证 raw image，运行 exact-six happy path；key 不是唯一阻塞 |
 | B3e 与 PM teardown | ordinary terminal 有 host 语义 checkpoint；PM 已有的 loss coordinator 只覆盖早期窗口 | B3e 的 dispatcher/scratch/跨栈不可失败尾段与 artifact 门；随后闭合已启动 MM/ordinary roots 时的 PM whole-generation teardown，再证明故障恢复 |
 
@@ -184,8 +184,26 @@ producer/profile、RV64 build、ELF/uaccess、extractor/walker 正反 fixtures �
 最终 ELF SHA-256：`4f5b9cde23259a82e5effca2fe99854c19196913d7dff726f18cc87aa51cea34`。
 ELF、生成 profile、完整 graph、function ranges、disassembly、固定 walker/extractor 与重算脚本
 保存在本机 `/tmp/scriptos-c3-runtime-review/iteration18/`；复算与正式门一致。
-下一步执行独立 **2.1 Device StartCommit local tail**；然后按前置推进 B3d、ordinary D90 和
-PM 整代 teardown。外部 key 只阻塞依赖它的 signed raw/QEMU 切片，不阻塞独立 host/ELF 工作。
+
+**2.1 Device local tail checkpoint（2026-09-07）**：`WaitCore::preflight_create_source`
+只读选定 exact vacant slot/generation；同一 gate 中 HS 不接触 WaitCore，成功后
+`commit_create_source` 与 Device arm 不可失败地完成。gateway 失败直接丢弃未生效的 token，
+沿用原 operation/resolution owner；Live pending 重入只接受原始空、无注册的 exact source，
+即使其余 source 容量耗尽也直接复用。不扩容，不新增 persistent phase，不释放 Live Device。
+生产 fixture 验证容量不足时 HS 调用为零、既有 StartFailed/typed Device return；lease-success
+重入保留 Device binding、StartPermit 和空 termination fact；另覆盖 ambiguous operation/resolution
+重试、source 非零快照拒绝及 vacant/live source ABA。最终 kernel host **839/839**。
+完整 `verify-formal-abi.sh` 的 host/cross/ELF/debt 门通过；32 个 runtime ROOT 深度与 1.3 相同，
+最大仍为 **24,576 bytes**，bootstrap 为 **62,736 bytes**，预算均未改变。
+ELF SHA-256：`e58376c0319172b0502c8e91d3940a32f6f97644ffbf4ea81c699a2e851a97f8`；
+kernel image 仍为 **7,110,656 bytes**，exact-six checked profile 不变。冻结工件及独立调用图
+复现位于 `/tmp/scriptos-device-tail-review/`；完整门日志为
+`/tmp/scriptos-device-tail-formal.log`，补强后的最终 host 日志为
+`/tmp/scriptos-device-tail-host-final.log`。完整脚本仍只因缺外部 boot signing key 以 exit 2
+停在 signed raw-image 门；不勾选 2.2、不声称 QEMU 已运行。
+
+下一步执行 **2.3 ordinary D90** 的独立 host/ELF 工作，再闭合 PM 整代 teardown。
+2.2 B3d 仍等待合法外部 boot signing key；该条件只阻塞依赖它的 signed raw/QEMU 切片。
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

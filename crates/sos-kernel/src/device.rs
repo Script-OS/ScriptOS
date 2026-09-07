@@ -19,7 +19,7 @@ use crate::lifecycle::{
     AddressSpaceId, BootGenerationId, ExitOperationId, LifecycleEpoch, MemoryObjectId, RootRoleId,
     SealedCaller, SecurityScopeId, StartFact, WorkspaceId,
 };
-use crate::wait::{PreparedReadinessBatch, WaitCore, WaitSourceId, WakeBatch};
+use crate::wait::{PreparedReadinessBatch, PreparedWaitSource, WaitCore, WaitSourceId, WakeBatch};
 use security::{GrantBounds, GrantCeiling, RevocationStamp, Rights};
 pub use shared::device_gateway::{
     DeviceApertureId, DeviceClass, DeviceGatewayOperationId, DeviceInterruptClaimGrant,
@@ -157,6 +157,19 @@ pub(crate) struct PreparedBootDeviceActivation {
     generation: u32,
     reservation: BootDeviceReservation,
     resolution: PhysicalDeviceResolution,
+}
+
+/// Private StartCommit proof; the same Device/WaitCore gate spans preparation, lease activation
+/// and commit. Only that activation may change the Device, and it cannot mutate WaitCore.
+#[must_use]
+pub(crate) struct PreparedBootDeviceWaitSource {
+    device: ObjectRef,
+    source: BootDeviceWaitSource,
+}
+
+enum BootDeviceWaitSource {
+    New(PreparedWaitSource),
+    Existing(WaitSourceId),
 }
 
 /// Device activation 需要同时固定的 Live StartCommit 主体。`SealedCaller` 负责
@@ -2737,9 +2750,97 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             .ok_or(KernelStatus::UnsupportedOperation)
     }
 
-    /// Create the Device wait facet before the object becomes reachable through Native. This is
-    /// an internal BootGeneration/mechanism operation; it does not publish a Device handle or a
-    /// wait route by itself.
+    /// Close local capacity and replay checks before the first HS call. Dropping the proof on a
+    /// gateway error has no effect and leaves the exact activation attempt with its existing owner.
+    pub(crate) fn preflight_boot_interrupt_wait_source<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+        device: ObjectRef,
+    ) -> Result<PreparedBootDeviceWaitSource, KernelStatus> {
+        let interrupt = match &self.devices[self.locate(device)?] {
+            DeviceSlot::BootReserved { .. } => DeviceInterruptFacet::Unarmed,
+            DeviceSlot::Live { record, .. } if record.boot_reservation.is_some() => {
+                record.interrupt
+            }
+            DeviceSlot::Live { .. } => return Err(KernelStatus::AlreadyCompleted),
+            DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
+                return Err(KernelStatus::ProviderDead);
+            }
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        };
+        let source = match interrupt {
+            DeviceInterruptFacet::Unarmed => {
+                BootDeviceWaitSource::New(waits.preflight_create_source()?)
+            }
+            DeviceInterruptFacet::Armed {
+                source,
+                route: None,
+                pending: None,
+            } => {
+                if waits.source_snapshot(source)? != (0, 0) {
+                    return Err(KernelStatus::StalePermit);
+                }
+                waits.preflight_destroy_unregistered_source(source)?;
+                BootDeviceWaitSource::Existing(source)
+            }
+            DeviceInterruptFacet::Armed { .. } | DeviceInterruptFacet::Closing { .. } => {
+                return Err(KernelStatus::ProviderDead);
+            }
+        };
+        Ok(PreparedBootDeviceWaitSource { device, source })
+    }
+
+    /// Infallible local tail after lease success. Native cannot observe the facet until the same
+    /// StartCommit publishes its Process; no interrupt route is opened here.
+    pub(crate) fn commit_boot_interrupt_wait_source<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+        prepared: PreparedBootDeviceWaitSource,
+    ) -> WaitSourceId {
+        let slot = self
+            .locate_live(prepared.device)
+            .expect("boot activation retains the exact Device generation");
+        let DeviceSlot::Live { record, .. } = &mut self.devices[slot] else {
+            unreachable!();
+        };
+        assert!(record.boot_reservation.is_some());
+        match prepared.source {
+            BootDeviceWaitSource::New(plan) => {
+                assert_eq!(record.interrupt, DeviceInterruptFacet::Unarmed);
+                let source = waits.commit_create_source(plan);
+                record.interrupt = DeviceInterruptFacet::Armed {
+                    source,
+                    route: None,
+                    pending: None,
+                };
+                source
+            }
+            BootDeviceWaitSource::Existing(source) => {
+                assert_eq!(
+                    record.interrupt,
+                    DeviceInterruptFacet::Armed {
+                        source,
+                        route: None,
+                        pending: None,
+                    }
+                );
+                assert_eq!(waits.source_snapshot(source), Ok((0, 0)));
+                source
+            }
+        }
+    }
+
+    /// Fixture setup for an already-live Device. Production boot uses the joint preflight/commit
+    /// above so source capacity cannot fail after acquiring a physical lease.
+    #[cfg(test)]
     pub(crate) fn arm_interrupt_wait_source<
         const THREADS: usize,
         const SOURCES: usize,
@@ -5090,6 +5191,26 @@ mod tests {
             devices.current_revocation(device),
             Ok(reserved.grant().revocation)
         );
+        let mut waits = WaitCore::<1, 1, 1>::new();
+        let plan = devices
+            .preflight_boot_interrupt_wait_source(&waits, device)
+            .unwrap();
+        let source = devices.commit_boot_interrupt_wait_source(&mut waits, plan);
+        waits.publish_readiness(source, 1).unwrap();
+        assert!(matches!(
+            devices.preflight_boot_interrupt_wait_source(&waits, device),
+            Err(KernelStatus::StalePermit)
+        ));
+        // A retained facet must prove its exact source is still live. Slot reuse cannot turn an
+        // old facet into a successful AlreadyCompleted replay.
+        waits.destroy_source(source).unwrap();
+        let replacement = waits.create_source().unwrap();
+        assert_eq!(replacement.slot, source.slot);
+        assert_ne!(replacement.generation, source.generation);
+        assert!(matches!(
+            devices.preflight_boot_interrupt_wait_source(&waits, device),
+            Err(KernelStatus::StaleHandle)
+        ));
     }
 
     #[test]

@@ -2925,6 +2925,11 @@ fn finish_post_mm_publication<
     }
 
     if let Some(device) = boot_device {
+        // No WaitCore mutation occurs across this synchronous gateway call. Select its exact
+        // slot before even the read-only HS resolution; lease success leaves only local commits.
+        let wait_source = devices
+            .preflight_boot_interrupt_wait_source(endpoints.wait_core_mut(), device)
+            .map_err(BootRootStartError::AuthorityRejected)?;
         if let Err(status) =
             activate_boot_reserved_device(device_gateway, device_operations, devices, device)
         {
@@ -2933,14 +2938,7 @@ fn finish_post_mm_publication<
             }
             return Err(BootRootStartError::AuthorityRejected(status));
         }
-        // Arm before Process Live so Native cannot observe an unarmed Device handle. This does
-        // not open PLIC/IMSIC or the Device trap; it only consumes the generation WaitCore slot.
-        match devices.arm_interrupt_wait_source(endpoints.wait_core_mut(), device) {
-            Ok(_) | Err(KernelStatus::AlreadyCompleted) => {}
-            Err(status) => {
-                return Err(BootRootStartError::AuthorityRejected(status));
-            }
-        }
+        devices.commit_boot_interrupt_wait_source(endpoints.wait_core_mut(), wait_source);
     }
 
     let initial_handle_table = lifecycle_plan.initial_handle_table();

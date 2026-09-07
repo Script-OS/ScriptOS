@@ -7843,6 +7843,17 @@ mod tests {
 
     #[test]
     fn boot_device_survives_prepublication_crash_and_exact_start_retry() {
+        boot_device_survives_prepublication_crash_and_exact_start_retry_case(false);
+    }
+
+    #[test]
+    fn boot_device_armed_source_survives_prepublication_crash_and_exact_start_retry() {
+        boot_device_survives_prepublication_crash_and_exact_start_retry_case(true);
+    }
+
+    fn boot_device_survives_prepublication_crash_and_exact_start_retry_case(
+        arm_interrupt_source: bool,
+    ) {
         let bytes = semantic_three_root_device_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
@@ -7996,6 +8007,21 @@ mod tests {
             Ok(service_device)
         );
         assert!(devices.boot_publication_pending(service_device).unwrap());
+        let activation_binding = devices.binding(service_device).unwrap();
+        let activation_spec = devices.boot_reservation_spec(service_device).unwrap();
+        let interrupt_source = arm_interrupt_source.then(|| {
+            let source = devices
+                .arm_interrupt_wait_source(endpoint_authority.wait_core_mut(), service_device)
+                .unwrap();
+            assert_eq!(
+                endpoint_authority.wait_core_mut().source_snapshot(source),
+                Ok((0, 0))
+            );
+            // A replay with an already-armed facet must work even with no remaining source
+            // capacity, proving it neither allocates nor replaces the retained source.
+            while endpoint_authority.wait_core_mut().create_source().is_ok() {}
+            source
+        });
         let activation_calls = calls.get();
         assert_ne!(activation_calls, 0);
 
@@ -8040,6 +8066,18 @@ mod tests {
         );
         assert_eq!(calls.get(), activation_calls);
         assert!(devices.boot_publication_pending(service_device).unwrap());
+        assert_eq!(devices.binding(service_device), Ok(activation_binding));
+        assert_eq!(
+            devices.boot_reservation_spec(service_device),
+            Ok(activation_spec)
+        );
+        assert_eq!(ledger.root_termination_fact(service_process), Ok(None));
+        if let Some(source) = interrupt_source {
+            assert_eq!(
+                endpoint_authority.wait_core_mut().source_snapshot(source),
+                Ok((0, 0))
+            );
+        }
 
         let (started, device_started) = start_post_mm_root(
             &mut ledger,
@@ -8065,8 +8103,23 @@ mod tests {
         assert_eq!(ledger.health().unwrap().started_mask, 0b111);
         assert!(endpoint_authority.publication(service_endpoint).is_ok());
         assert_eq!(devices.boot_publication_pending(service_device), Ok(false));
-        assert!(devices.binding(service_device).is_ok());
+        assert_eq!(devices.binding(service_device), Ok(activation_binding));
+        assert_eq!(ledger.root_termination_fact(service_process), Ok(None));
         assert_eq!(devices.reference_count(service_device), Ok(1));
+        if let Some(source) = interrupt_source {
+            assert_eq!(
+                devices.interrupt_wait_source(
+                    service_device,
+                    DEVICE_CONTROL,
+                    DEVICE_READY_INTERRUPT_PENDING,
+                ),
+                Ok(source)
+            );
+            assert_eq!(
+                endpoint_authority.wait_core_mut().source_snapshot(source),
+                Ok((0, 0))
+            );
+        }
         assert_eq!(lifecycle.start_fact(service_process), Ok(*started.value()));
     }
 
@@ -15329,6 +15382,15 @@ mod tests {
 
     #[test]
     fn production_post_mm_device_root_starts_after_mm_ready_without_driver_ready() {
+        production_post_mm_device_root_start_case(false);
+    }
+
+    #[test]
+    fn production_post_mm_device_start_wait_source_capacity_is_terminal_before_hs() {
+        production_post_mm_device_root_start_case(true);
+    }
+
+    fn production_post_mm_device_root_start_case(exhaust_wait_sources: bool) {
         let FrozenProductionThreeRootBoot {
             mut ledger,
             mut boot,
@@ -15363,7 +15425,7 @@ mod tests {
             Err(KernelStatus::StalePermit)
         );
         let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
-        let (transport, _calls) = FixtureBootDeviceGateway::new();
+        let (transport, calls) = FixtureBootDeviceGateway::new();
         let mut device_owner = DeviceGenerationOwnerSlot::vacant();
         device_owner
             .arm(
@@ -15477,6 +15539,59 @@ mod tests {
             mm_process
         );
         assert_eq!(mm_fact.process, mm_process);
+
+        if exhaust_wait_sources {
+            let mut occupied_wait_sources = std::vec::Vec::new();
+            while let Ok(source) = endpoints.wait_core_mut().create_source() {
+                occupied_wait_sources.push(source);
+            }
+            assert!(!occupied_wait_sources.is_empty());
+            assert_eq!(calls.get(), 0);
+
+            let failure = boot
+                .start_production_post_mm_root(
+                    &mut ledger,
+                    lifecycle.as_mut(),
+                    &mut endpoints,
+                    &mut publication_permits,
+                    objects.devices_mut(),
+                    &mut fault,
+                    &mut resident,
+                    &mut device_owner,
+                    pm_process,
+                    driver_permit,
+                    Deadline::new(1_001, 9),
+                    &mut new_boot_start_scratch::<3>(),
+                )
+                .unwrap_err();
+            assert_eq!(
+                failure.error(),
+                BootRootStartError::AuthorityRejected(KernelStatus::ResourceExhausted)
+            );
+            assert_eq!(calls.get(), 0);
+            assert_eq!(ledger.phase(), BootGenerationPhase::Unhealthy);
+            assert_eq!(
+                ledger.health().unwrap().unhealthy,
+                Some((2, BootGenerationUnhealthyReason::RootStartFailed))
+            );
+            let termination = lifecycle.termination_fact(driver_process).unwrap();
+            assert_eq!(termination.cause, TerminationCause::StartFailed);
+            assert_eq!(
+                ledger.root_termination_fact(driver_process),
+                Ok(Some(termination))
+            );
+            assert_eq!(
+                objects.devices().current_revocation(driver_device),
+                Err(KernelStatus::StaleHandle)
+            );
+            assert!(device_owner.is_armed());
+            for source in occupied_wait_sources {
+                endpoints.wait_core_mut().destroy_source(source).unwrap();
+            }
+            core::mem::forget(boot);
+            core::mem::forget(resident);
+            return;
+        }
 
         let started = boot
             .start_production_post_mm_root(

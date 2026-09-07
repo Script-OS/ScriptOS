@@ -4852,6 +4852,10 @@ mod tests {
         let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(41).unwrap();
         let mut devices = DeviceAuthority::<2, 2>::new();
         let device = reserve_boot_device(&mut devices);
+        let mut waits = WaitCore::<1, 1, 1>::new();
+        let wait_plan = devices
+            .preflight_boot_interrupt_wait_source(&waits, device)
+            .unwrap();
         gateway.transport.malformed_window = true;
         gateway.transport.fail_abort = true;
         assert_eq!(
@@ -4863,6 +4867,20 @@ mod tests {
         assert_eq!(operation.raw(), 41);
         assert_eq!(resolution.physical_device(), gateway.transport.physical);
         assert_eq!(devices.binding(device), Err(KernelStatus::StalePermit));
+
+        // An ambiguous lease leaves only the existing activation owner. Its discarded local
+        // preflight neither allocates a source nor consumes its generation on reconciliation.
+        drop(wait_plan);
+        let unused = waits.create_source().unwrap();
+        assert_eq!(unused.generation, 1);
+        waits.destroy_source(unused).unwrap();
+        let wait_plan = devices
+            .preflight_boot_interrupt_wait_source(&waits, device)
+            .unwrap();
+        assert_eq!(
+            devices.boot_activation_attempt(device),
+            Ok(Some((operation, resolution)))
+        );
 
         let calls = gateway.transport.calls;
         gateway.transport.wrong_resolution_digest = true;
@@ -4876,6 +4894,10 @@ mod tests {
         // potentially drifted resolver to reinterpret the old attempt.
         assert_eq!(gateway.transport.calls - calls, 6);
         assert!(!gateway.reconciliation_required());
+        let source = devices.commit_boot_interrupt_wait_source(&mut waits, wait_plan);
+        assert_eq!(source.slot, unused.slot);
+        assert_eq!(source.generation, unused.generation + 1);
+        assert_eq!(waits.source_snapshot(source), Ok((0, 0)));
         assert_eq!(
             devices.binding(device).unwrap().physical_device,
             gateway.transport.physical
