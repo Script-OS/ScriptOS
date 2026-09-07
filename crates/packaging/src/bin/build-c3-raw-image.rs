@@ -5,16 +5,16 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use build_c3_common::{
-    build_exact_six_root_artifacts, collect_arguments, read_file, reject_unknown, take_nonzero_u64,
-    take_path, take_u64, ExactSixRootArguments, EXACT_SIX_ROOT_USAGE,
+    build_exact_seven_root_artifacts, collect_arguments, read_file, reject_unknown,
+    take_nonzero_u64, take_path, take_u64, ExactSevenRootArguments, EXACT_SEVEN_ROOT_USAGE,
 };
-use packaging::c3_generation::{assemble_exact_six_c3_boot_bundle, C3_KERNEL_IMAGE_OBJECT_INDEX};
+use packaging::c3_generation::{assemble_exact_seven_c3_boot_bundle, C3_KERNEL_IMAGE_OBJECT_INDEX};
 use packaging::kernel_elf::{build_kernel_elf_artifact, KernelElfBuildPolicy};
-use packaging::raw_image::write_exact_six_c3_raw_image;
+use packaging::raw_image::write_exact_seven_c3_raw_image;
 
 #[derive(Debug)]
 struct Arguments {
-    roots: ExactSixRootArguments,
+    roots: ExactSevenRootArguments,
     kernel_elf: PathBuf,
     kernel_stack_bytes: u64,
     kernel_page_table_bytes: u64,
@@ -40,7 +40,7 @@ fn main() {
 }
 
 fn run(arguments: Arguments) -> Result<(), String> {
-    let roots = build_exact_six_root_artifacts(&arguments.roots)?;
+    let roots = build_exact_seven_root_artifacts(&arguments.roots)?;
     let kernel_elf = read_file(&arguments.kernel_elf, "formal kernel ELF")?;
     let kernel = build_kernel_elf_artifact(
         &kernel_elf,
@@ -51,9 +51,10 @@ fn run(arguments: Arguments) -> Result<(), String> {
         },
     )
     .map_err(|error| format!("formal kernel artifact rejected: {error:?}"))?;
-    let assembly = assemble_exact_six_c3_boot_bundle(
+    let assembly = assemble_exact_seven_c3_boot_bundle(
         &roots.pm,
         &roots.mm,
+        &roots.audit,
         &roots.block,
         &roots.rng,
         &roots.raw_store,
@@ -61,8 +62,8 @@ fn run(arguments: Arguments) -> Result<(), String> {
         &kernel,
         arguments.generation_sequence,
     )
-    .map_err(|error| format!("exact-six C3 bundle rejected: {error:?}"))?;
-    write_exact_six_c3_raw_image(
+    .map_err(|error| format!("exact-seven C3 bundle rejected: {error:?}"))?;
+    write_exact_seven_c3_raw_image(
         &assembly,
         &arguments.boot_signing_key,
         &arguments.output,
@@ -73,7 +74,7 @@ fn run(arguments: Arguments) -> Result<(), String> {
 
 fn parse_arguments(arguments: impl Iterator<Item = OsString>) -> Result<Arguments, String> {
     let mut arguments = collect_arguments(arguments)?;
-    let roots = ExactSixRootArguments::take_from(&mut arguments)?;
+    let roots = ExactSevenRootArguments::take_from(&mut arguments)?;
     let kernel_elf = take_path(&mut arguments, "--kernel-elf")?;
     let kernel_stack_bytes =
         take_u64(&mut arguments, "--kernel-stack-bytes", "kernel stack bytes")?;
@@ -105,7 +106,7 @@ fn parse_arguments(arguments: impl Iterator<Item = OsString>) -> Result<Argument
 
 fn usage() -> String {
     format!(
-        "usage: build-c3-raw-image {EXACT_SIX_ROOT_USAGE} \
+        "usage: build-c3-raw-image {EXACT_SEVEN_ROOT_USAGE} \
 --kernel-elf PATH --kernel-stack-bytes BYTES --kernel-page-table-bytes BYTES \
 --generation-sequence N --boot-signing-key PKCS8.der --output PATH --image-bytes BYTES"
     )
@@ -146,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_only_complete_exact_six_raw_inputs() {
+    fn parses_only_complete_exact_seven_raw_inputs() {
         let arguments = parse_arguments(valid_arguments().into_iter()).unwrap();
         assert_eq!(arguments.roots.pm_elf, PathBuf::from("pm.elf"));
         assert_eq!(arguments.kernel_elf, PathBuf::from("formal-sos.elf"));

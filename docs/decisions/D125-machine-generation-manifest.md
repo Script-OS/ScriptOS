@@ -104,7 +104,7 @@ policy字段。
 ## C3 exact-six generated source 与原子构建闭包（2026-08-31）
 
 C3 的 exact-six root policy 以仓库内固定路径
-`machines/qemu-virt-m1-c3-exact-six-profile.rs` 保存。它是 manifest compiler 从六个完整 root artifact
+`machines/qemu-virt-m1-c3-exact-seven-profile.rs` 保存。它是 manifest compiler 从六个完整 root artifact
 确定性生成、供审阅并与 machine generation 同一提交更新的 typed Rust source，不是手写 digest 表、
 临时环境变量指向的任意文件、bundle parser 输出或运行时配置。生成器只能按
 `PM / MM / block / rng / raw-store / Entropy` 顺序接收六个完整 artifact，逐个运行现有 artifact
@@ -128,7 +128,7 @@ digest 或运行时 receipt。CI/正式构建先重新生成到临时文件并�
 artifact 与 machine generation 漂移，必须在编译 formal target 之前失败，而不是自动采用未审阅输出。
 
 当前仓库已经落地该门：受审阅的
-`machines/qemu-virt-m1-c3-exact-six-profile.rs` 已存在，`machines/qemu-virt-m1-c3.rs`
+`machines/qemu-virt-m1-c3-exact-seven-profile.rs` 已存在，`machines/qemu-virt-m1-c3.rs`
 只直接包含它并公开唯一无参 `manifest()` / `kernel_bootstrap_policy()`。
 `c3_profile` emitter 的临时输出必须与固定 source 逐字节相等，外部 profile、manifest
 或运行时选择都不再是 production 构造面。这一 byte-compare 只证明 root

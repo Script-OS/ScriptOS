@@ -9,7 +9,8 @@ use core::mem::MaybeUninit;
 
 use crate::capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef};
 use crate::lifecycle::{
-    BootGenerationId, ChargeOwner, ExecutionSubject, PermitIssuer, SealedCaller,
+    AddressSpaceId, BootGenerationId, ChargeOwner, ExecutionSubject, LifecycleEpoch, PermitIssuer,
+    RootRoleId, SealedCaller, StartFact,
 };
 use crate::wait::{PreparedReadinessBatch, WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
 use security::{Deadline, RevocationStamp, Rights};
@@ -17,8 +18,8 @@ use shared::audit_record::InvocationAuditRecord as WireInvocationAuditRecord;
 pub use shared::invocation_policy::BulkTerminalDisposition;
 pub use shared::kernel_abi::INVOCATION_TERMINAL;
 use shared::kernel_abi::{
-    HandleType, InvokeMode, KernelStatus, OperationId, MAX_DESCRIPTOR_WORDS,
-    MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
+    HandleType, InvokeMode, KernelStatus, OperationId, RawHandle, AUDIT_STREAM_READABLE,
+    AUDIT_STREAM_RIGHT_WAIT, MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
 };
 
 /// Invocation interface revision 1 的 rights。位义只属于该 interface。
@@ -851,10 +852,51 @@ impl InvocationSlot {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AuditStreamBinding {
+    object: ObjectRef,
+    generation: BootGenerationId,
+    root_index: u32,
+    role: RootRoleId,
+    process: ObjectRef,
+    lifecycle_epoch: LifecycleEpoch,
+    address_space: AddressSpaceId,
+    initial_handle_table: Option<HandleTableSnapshotId>,
+    record_capacity: u64,
+    revocation: RevocationStamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AuditStreamObservation {
+    Vacant {
+        next_generation: u32,
+    },
+    Minted(AuditStreamBinding),
+    Prepared(AuditStreamBinding),
+    Active {
+        binding: AuditStreamBinding,
+        source: WaitSourceId,
+        start: StartFact,
+    },
+    Retired,
+}
+
+impl AuditStreamObservation {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+pub(crate) struct PreparedAuditStreamActivation {
+    binding: AuditStreamBinding,
+    source: crate::wait::PreparedWaitSource,
+}
+
 pub struct InvocationArena<const N: usize> {
     slots: [InvocationSlot; N],
     audit_slots: [InvocationAuditSlot; N],
     charge_slots: [InvocationChargeSlot; N],
+    audit_stream: AuditStreamObservation,
     next_audit_event_sequence: u64,
     audit_admission: Option<(BootGenerationId, u64, WaitSourceId)>,
 }
@@ -865,6 +907,7 @@ impl<const N: usize> InvocationArena<N> {
             slots: [InvocationSlot::fresh(); N],
             audit_slots: [InvocationAuditSlot::vacant(); N],
             charge_slots: [InvocationChargeSlot::vacant(); N],
+            audit_stream: AuditStreamObservation::fresh(),
             next_audit_event_sequence: 1,
             audit_admission: None,
         }
@@ -883,6 +926,7 @@ impl<const N: usize> InvocationArena<N> {
                 audits.add(index).write(InvocationAuditSlot::vacant());
                 charges.add(index).write(InvocationChargeSlot::vacant());
             }
+            core::ptr::addr_of_mut!((*this).audit_stream).write(AuditStreamObservation::fresh());
             core::ptr::addr_of_mut!((*this).next_audit_event_sequence).write(1);
             core::ptr::addr_of_mut!((*this).audit_admission).write(None);
         }
@@ -908,6 +952,9 @@ impl<const N: usize> InvocationArena<N> {
         &self,
         object: ObjectRef,
     ) -> Result<RevocationStamp, KernelStatus> {
+        if object.kind == HandleType::AuditStream {
+            return self.audit_stream_revocation(object);
+        }
         validate_typed_ref(object, HandleType::Invocation)?;
         match self.slots.get(object.slot as usize) {
             Some(InvocationSlot::Live(live)) if live.generation == object.generation => {
@@ -926,6 +973,9 @@ impl<const N: usize> InvocationArena<N> {
         granted_rights: Rights,
         interests: u32,
     ) -> Result<crate::wait::WaitSourceId, KernelStatus> {
+        if object.kind == HandleType::AuditStream {
+            return self.audit_stream_wait_source(object, granted_rights, interests);
+        }
         validate_typed_ref(object, HandleType::Invocation)?;
         let live = match self.slots.get(object.slot as usize) {
             Some(InvocationSlot::Live(live)) if live.generation == object.generation => live,
@@ -942,11 +992,250 @@ impl<const N: usize> InvocationArena<N> {
         }
         Ok(live.wait_source)
     }
+
+    fn audit_stream_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+        validate_audit_stream_ref(object)?;
+        match self.audit_stream {
+            AuditStreamObservation::Minted(binding) | AuditStreamObservation::Prepared(binding)
+                if binding.object == object =>
+            {
+                Ok(binding.revocation)
+            }
+            AuditStreamObservation::Active { binding, .. } if binding.object == object => {
+                Ok(binding.revocation)
+            }
+            AuditStreamObservation::Vacant { .. }
+            | AuditStreamObservation::Retired
+            | AuditStreamObservation::Minted(_)
+            | AuditStreamObservation::Prepared(_)
+            | AuditStreamObservation::Active { .. } => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    fn audit_stream_wait_source(
+        &self,
+        object: ObjectRef,
+        granted_rights: Rights,
+        interests: u32,
+    ) -> Result<WaitSourceId, KernelStatus> {
+        validate_audit_stream_ref(object)?;
+        if !granted_rights.contains(Rights::from_bits(AUDIT_STREAM_RIGHT_WAIT))
+            || granted_rights.bits() & !shared::kernel_abi::AUDIT_STREAM_KNOWN_RIGHTS != 0
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if interests != AUDIT_STREAM_READABLE {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        match self.audit_stream {
+            AuditStreamObservation::Active {
+                binding, source, ..
+            } if binding.object == object => Ok(source),
+            _ => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    /// Mint the sole generation-local AuditStream observation. This records the authoritative
+    /// revocation stamp before initial-handle staging; the table snapshot is sealed separately.
+    pub(crate) fn mint_audit_stream(
+        &mut self,
+        generation: BootGenerationId,
+        root_index: u32,
+        role: RootRoleId,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        address_space: AddressSpaceId,
+        record_capacity: u64,
+    ) -> Result<ObjectRef, KernelStatus> {
+        validate_typed_ref(process, HandleType::Process)?;
+        if generation.raw() == 0
+            || role.raw() == 0
+            || lifecycle_epoch.raw() == 0
+            || address_space.generation == 0
+            || record_capacity == 0
+            || record_capacity
+                .checked_mul(shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES as u64)
+                .is_none()
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if self.audit_admission.is_some()
+            || self.next_audit_event_sequence != 1
+            || self
+                .slots
+                .iter()
+                .any(|slot| !matches!(slot, InvocationSlot::Vacant { .. }))
+            || self
+                .audit_slots
+                .iter()
+                .any(|slot| !matches!(slot, InvocationAuditSlot::Vacant))
+            || self
+                .charge_slots
+                .iter()
+                .any(|slot| !matches!(slot, InvocationChargeSlot::Vacant))
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let next_generation = match self.audit_stream {
+            AuditStreamObservation::Vacant { next_generation }
+                if next_generation != 0 && next_generation as u64 <= RawHandle::GENERATION_MASK =>
+            {
+                next_generation
+            }
+            AuditStreamObservation::Vacant { .. } | AuditStreamObservation::Retired => {
+                return Err(KernelStatus::ResourceExhausted)
+            }
+            AuditStreamObservation::Minted(_)
+            | AuditStreamObservation::Prepared(_)
+            | AuditStreamObservation::Active { .. } => return Err(KernelStatus::OperationDenied),
+        };
+        let object = ObjectRef::new(HandleType::AuditStream, 0, next_generation)
+            .expect("validated AuditStream generation must be representable");
+        let revocation = RevocationStamp::new(
+            RawHandle::new(object.slot, object.generation, object.kind)
+                .expect("validated AuditStream object must encode")
+                .raw(),
+            1,
+        );
+        self.audit_stream = AuditStreamObservation::Minted(AuditStreamBinding {
+            object,
+            generation,
+            root_index,
+            role,
+            process,
+            lifecycle_epoch,
+            address_space,
+            initial_handle_table: None,
+            record_capacity,
+            revocation,
+        });
+        Ok(object)
+    }
+
+    /// Seal the exact initial-handle table snapshot after staging has committed.
+    pub(crate) fn commit_audit_initial_table_binding(
+        &mut self,
+        object: ObjectRef,
+        initial_handle_table: HandleTableSnapshotId,
+    ) -> Result<(), KernelStatus> {
+        validate_audit_stream_ref(object)?;
+        let AuditStreamObservation::Minted(mut binding) = self.audit_stream else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if binding.object != object {
+            return Err(KernelStatus::StaleHandle);
+        }
+        binding.initial_handle_table = Some(initial_handle_table);
+        self.audit_stream = AuditStreamObservation::Prepared(binding);
+        Ok(())
+    }
+
+    pub(crate) fn preflight_audit_unpublished_return(
+        &self,
+        object: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        validate_audit_stream_ref(object)?;
+        match self.audit_stream {
+            AuditStreamObservation::Minted(binding) | AuditStreamObservation::Prepared(binding)
+                if binding.object == object =>
+            {
+                Ok(())
+            }
+            AuditStreamObservation::Minted(_)
+            | AuditStreamObservation::Prepared(_)
+            | AuditStreamObservation::Active { .. }
+            | AuditStreamObservation::Vacant { .. }
+            | AuditStreamObservation::Retired => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    fn release_active_audit_stream(&mut self, object: ObjectRef) {
+        validate_audit_stream_ref(object).expect("AuditStream release type must be exact");
+        let binding = match self.audit_stream {
+            AuditStreamObservation::Active { binding, .. } if binding.object == object => binding,
+            _ => panic!("release requires an exact live AuditStream observation"),
+        };
+        // The readiness source and audit admission intentionally remain generation-owned until
+        // reboot; only the sole user observation is revoked and its object generation advances.
+        self.audit_stream = next_audit_stream_state(binding.object.generation);
+    }
 }
 
 impl<const N: usize> Default for InvocationArena<N> {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl<const N: usize> ObjectAccess for InvocationArena<N> {
+    fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+        InvocationArena::current_revocation(self, object)
+    }
+
+    fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
+        self.current_revocation(object)?;
+        Err(KernelStatus::WrongHandleType)
+    }
+
+    fn read_buffer_exact(&self, object: ObjectRef, _output: &mut [u8]) -> Result<(), KernelStatus> {
+        self.current_revocation(object)?;
+        Err(KernelStatus::WrongHandleType)
+    }
+
+    fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::AuditStream {
+            self.current_revocation(object)?;
+            return Err(KernelStatus::OperationDenied);
+        }
+        Err(KernelStatus::UnsupportedOperation)
+    }
+
+    fn release(&mut self, object: ObjectRef) {
+        if object.kind == HandleType::AuditStream {
+            match self.audit_stream {
+                AuditStreamObservation::Minted(binding)
+                | AuditStreamObservation::Prepared(binding)
+                    if binding.object == object =>
+                {
+                    self.audit_stream = next_audit_stream_state(object.generation);
+                }
+                AuditStreamObservation::Active { binding, .. } if binding.object == object => {
+                    self.release_active_audit_stream(object);
+                }
+                _ => debug_assert!(false, "release requires an exact AuditStream object"),
+            }
+        } else {
+            debug_assert!(false, "InvocationArena does not own this object kind");
+        }
+    }
+}
+
+impl<const N: usize> WaitObjectAccess for InvocationArena<N> {
+    fn resolve_wait_source(
+        &self,
+        object: ObjectRef,
+        granted_rights: Rights,
+        interests: u32,
+    ) -> Result<WaitSourceId, KernelStatus> {
+        InvocationArena::resolve_wait_source(self, object, granted_rights, interests)
+    }
+}
+
+fn validate_audit_stream_ref(object: ObjectRef) -> Result<(), KernelStatus> {
+    validate_typed_ref(object, HandleType::AuditStream)?;
+    if object.slot != 0 {
+        return Err(KernelStatus::InvalidHandle);
+    }
+    Ok(())
+}
+
+fn next_audit_stream_state(generation: u32) -> AuditStreamObservation {
+    if generation as u64 >= RawHandle::GENERATION_MASK {
+        AuditStreamObservation::Retired
+    } else {
+        AuditStreamObservation::Vacant {
+            next_generation: generation + 1,
+        }
     }
 }
 
@@ -980,8 +1269,156 @@ impl<
         Self { arena, waits }
     }
 
+    /// Preflight the source reservation for the materialized AuditStream observation. The
+    /// observation remains Prepared and this method performs no arena or WaitCore mutation.
+    pub(crate) fn preflight_audit_stream_activation(
+        &self,
+        object: ObjectRef,
+        generation: BootGenerationId,
+        root_index: u32,
+        role: RootRoleId,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        address_space: AddressSpaceId,
+        initial_handle_table: HandleTableSnapshotId,
+    ) -> Result<PreparedAuditStreamActivation, KernelStatus> {
+        validate_typed_ref(process, HandleType::Process)?;
+        validate_audit_stream_ref(object)?;
+        let binding = match self.arena.audit_stream {
+            AuditStreamObservation::Prepared(binding) if binding.object == object => binding,
+            AuditStreamObservation::Prepared(_) => return Err(KernelStatus::StaleHandle),
+            AuditStreamObservation::Minted(_)
+            | AuditStreamObservation::Active { .. }
+            | AuditStreamObservation::Vacant { .. }
+            | AuditStreamObservation::Retired => return Err(KernelStatus::OperationDenied),
+        };
+        if binding.generation != generation
+            || binding.root_index != root_index
+            || binding.role != role
+            || binding.process != process
+            || binding.lifecycle_epoch != lifecycle_epoch
+            || binding.address_space != address_space
+            || binding.initial_handle_table != Some(initial_handle_table)
+            || self.arena.audit_admission.is_some()
+            || self.arena.next_audit_event_sequence != 1
+            || self
+                .arena
+                .slots
+                .iter()
+                .any(|slot| !matches!(slot, InvocationSlot::Vacant { .. }))
+            || self
+                .arena
+                .audit_slots
+                .iter()
+                .any(|slot| !matches!(slot, InvocationAuditSlot::Vacant))
+            || self
+                .arena
+                .charge_slots
+                .iter()
+                .any(|slot| !matches!(slot, InvocationChargeSlot::Vacant))
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let source = self.waits.preflight_create_source()?;
+        Ok(PreparedAuditStreamActivation { binding, source })
+    }
+
+    /// Publish the source and AuditStream observation after every outer StartCommit preflight.
+    /// All checks are assertions because the prepared source and StartFact are linear tokens
+    /// held under the same authority gate; there is no fallible tail after the first mutation.
+    pub(crate) fn commit_audit_stream_activation(
+        &mut self,
+        prepared: PreparedAuditStreamActivation,
+        start: StartFact,
+    ) -> ObjectRef {
+        let binding = match self.arena.audit_stream {
+            AuditStreamObservation::Prepared(binding) if binding == prepared.binding => binding,
+            _ => panic!("prepared AuditStream observation changed before commit"),
+        };
+        assert_eq!(start.process, binding.process);
+        assert_eq!(start.context.process, binding.process);
+        assert_eq!(start.lifecycle_epoch, binding.lifecycle_epoch);
+        assert_eq!(start.address_space, binding.address_space);
+        assert_eq!(
+            start.issuer,
+            PermitIssuer::BootServiceSet {
+                generation: binding.generation,
+            }
+        );
+        assert_eq!(
+            start.context.subject,
+            ExecutionSubject::BootRoot {
+                generation: binding.generation,
+                role: binding.role,
+            }
+        );
+        let source = self.waits.commit_create_source(prepared.source);
+        assert!(self.arena.audit_admission.is_none());
+        self.arena.audit_admission = Some((binding.generation, binding.record_capacity, source));
+        self.arena.audit_stream = AuditStreamObservation::Active {
+            binding,
+            source,
+            start,
+        };
+        binding.object
+    }
+
+    /// Revalidate the immutable Audit root binding before Drain or Wait consumption.
+    pub(crate) fn authorize_audit_stream(
+        &self,
+        object: ObjectRef,
+        start: &StartFact,
+        generation: BootGenerationId,
+        root_index: u32,
+        role: RootRoleId,
+        initial_handle_table: HandleTableSnapshotId,
+    ) -> Result<WaitSourceId, KernelStatus> {
+        validate_audit_stream_ref(object)?;
+        let (binding, source, active_start) = match self.arena.audit_stream {
+            AuditStreamObservation::Active {
+                binding,
+                source,
+                start,
+            } if binding.object == object => (binding, source, start),
+            AuditStreamObservation::Active { .. } => return Err(KernelStatus::StaleHandle),
+            _ => return Err(KernelStatus::StaleHandle),
+        };
+        if *start != active_start
+            || binding.generation != generation
+            || binding.root_index != root_index
+            || binding.role != role
+            || binding.initial_handle_table != Some(initial_handle_table)
+            || start.process != binding.process
+            || start.context.process != binding.process
+            || start.lifecycle_epoch != binding.lifecycle_epoch
+            || start.address_space != binding.address_space
+            || start.context.subject
+                != (ExecutionSubject::BootRoot {
+                    generation: binding.generation,
+                    role: binding.role,
+                })
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let (admission_generation, admission_capacity, admission_source) = self
+            .arena
+            .audit_admission
+            .ok_or(KernelStatus::AuditUnavailable)?;
+        if admission_generation != binding.generation
+            || admission_capacity != binding.record_capacity
+            || admission_source != source
+        {
+            return Err(KernelStatus::AuditUnavailable);
+        }
+        self.waits
+            .source_snapshot(source)
+            .map_err(|_| KernelStatus::AuditUnavailable)?;
+        Ok(source)
+    }
+
     /// Bind one generation's materialized audit capacity and its kernel-owned readiness source.
     /// The caller remains responsible for proving the spool reservation before entering this gate.
+    #[cfg(test)]
     pub(crate) fn bind_generation_audit_admission(
         &mut self,
         generation: BootGenerationId,
@@ -2720,20 +3157,35 @@ impl<
     > ObjectAccess for InvocationAuthority<'_, INVOCATIONS, THREADS, SOURCES, REGISTRATIONS>
 {
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+        if object.kind == HandleType::AuditStream {
+            return self.arena.current_revocation(object);
+        }
         Ok(self.locate(object)?.revocation)
     }
 
     fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
+        if object.kind == HandleType::AuditStream {
+            self.arena.current_revocation(object)?;
+            return Err(KernelStatus::WrongHandleType);
+        }
         self.locate(object)?;
         Err(KernelStatus::WrongHandleType)
     }
 
     fn read_buffer_exact(&self, object: ObjectRef, _output: &mut [u8]) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::AuditStream {
+            self.arena.current_revocation(object)?;
+            return Err(KernelStatus::WrongHandleType);
+        }
         self.locate(object)?;
         Err(KernelStatus::WrongHandleType)
     }
 
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::AuditStream {
+            self.arena.current_revocation(object)?;
+            return Err(KernelStatus::OperationDenied);
+        }
         let live = *self.locate(object)?;
         let references = live
             .references
@@ -2746,6 +3198,10 @@ impl<
     }
 
     fn release(&mut self, object: ObjectRef) {
+        if object.kind == HandleType::AuditStream {
+            self.arena.release(object);
+            return;
+        }
         let live = match self.locate(object) {
             Ok(live) => *live,
             Err(_) => {
@@ -2809,6 +3265,10 @@ fn deadline_result(deadline: Deadline, now: Deadline) -> Option<InvocationResult
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lifecycle::{
+        BoundExecutionContext, InitialGrantDigest, LaunchOperationId, PackageInstanceId,
+        WorkspaceGeneration, WorkspaceId,
+    };
     use crate::wait::{ThreadKey, WaitCommit, WaitSpec, WaitStart};
 
     type Arena = InvocationArena<4>;
@@ -2820,6 +3280,38 @@ mod tests {
 
     fn revocation() -> RevocationStamp {
         RevocationStamp::new(9, 1)
+    }
+
+    fn audit_start_fact(
+        process: ObjectRef,
+        generation: BootGenerationId,
+        role: RootRoleId,
+        lifecycle_epoch: LifecycleEpoch,
+        address_space: AddressSpaceId,
+    ) -> StartFact {
+        let workspace = WorkspaceGeneration {
+            workspace: WorkspaceId::new(2).unwrap(),
+            generation: 1,
+        };
+        let package_instance = PackageInstanceId::new(3).unwrap();
+        StartFact {
+            process,
+            thread: object(HandleType::Thread, 2),
+            launch: LaunchOperationId::new(4).unwrap(),
+            lifecycle_epoch,
+            initial_grant_digest: InitialGrantDigest::from_bytes([1; 32]),
+            initial_layout_seal_digest: [2; 32],
+            address_space,
+            issuer: PermitIssuer::BootServiceSet { generation },
+            context: BoundExecutionContext {
+                subject: ExecutionSubject::BootRoot { generation, role },
+                workspace,
+                package_instance,
+                process,
+            },
+            abi_revision: shared::kernel_abi::KERNEL_ABI_REVISION,
+            start_commit_sequence: 1,
+        }
     }
 
     fn sealed(process: ObjectRef) -> SealedCaller {
@@ -4367,5 +4859,128 @@ mod tests {
         );
         authority.release(queued);
         assert_eq!(authority.result(queued), Err(KernelStatus::StaleHandle));
+    }
+
+    #[test]
+    fn audit_stream_materialization_activation_and_release_are_generation_scoped() {
+        let mut waits = Core::new();
+        let mut arena = Arena::new();
+        let generation = BootGenerationId::new(7).unwrap();
+        let role = RootRoleId::new(9).unwrap();
+        let process = object(HandleType::Process, 1);
+        let lifecycle_epoch = LifecycleEpoch::new(3).unwrap();
+        let address_space = AddressSpaceId::new(4, 1).unwrap();
+        let table = crate::capability::HandleTable::<1>::new().snapshot_id();
+        let object = arena
+            .mint_audit_stream(
+                generation,
+                2,
+                role,
+                process,
+                lifecycle_epoch,
+                address_space,
+                64,
+            )
+            .unwrap();
+        assert_eq!(
+            arena.resolve_wait_source(
+                object,
+                Rights::from_bits(AUDIT_STREAM_RIGHT_WAIT),
+                AUDIT_STREAM_READABLE
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+        arena
+            .commit_audit_initial_table_binding(object, table)
+            .unwrap();
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        assert_eq!(
+            authority
+                .preflight_audit_stream_activation(
+                    object,
+                    generation,
+                    2,
+                    RootRoleId::new(10).unwrap(),
+                    process,
+                    lifecycle_epoch,
+                    address_space,
+                    table,
+                )
+                .err(),
+            Some(KernelStatus::OperationDenied)
+        );
+        let prepared = authority
+            .preflight_audit_stream_activation(
+                object,
+                generation,
+                2,
+                role,
+                process,
+                lifecycle_epoch,
+                address_space,
+                table,
+            )
+            .unwrap();
+        let start = audit_start_fact(process, generation, role, lifecycle_epoch, address_space);
+        let live = authority.commit_audit_stream_activation(prepared, start);
+        let source = authority
+            .authorize_audit_stream(object, &start, generation, 2, role, table)
+            .unwrap();
+        assert_eq!(
+            authority.resolve_wait_source(
+                object,
+                Rights::from_bits(AUDIT_STREAM_RIGHT_WAIT),
+                AUDIT_STREAM_READABLE
+            ),
+            Ok(source)
+        );
+        let mut wrong_start = start;
+        wrong_start.start_commit_sequence += 1;
+        assert_eq!(
+            authority.authorize_audit_stream(object, &wrong_start, generation, 2, role, table),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(live, object);
+        authority.release(object);
+        assert_eq!(
+            authority.current_revocation(object),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert!(authority.waits.source_snapshot(source).is_ok());
+        assert_eq!(
+            authority.arena.mint_audit_stream(
+                generation,
+                2,
+                role,
+                process,
+                lifecycle_epoch,
+                address_space,
+                64,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
+    fn audit_stream_unpublished_return_advances_observation_generation() {
+        let mut arena = Arena::new();
+        let process = object(HandleType::Process, 1);
+        let generation = BootGenerationId::new(7).unwrap();
+        let role = RootRoleId::new(9).unwrap();
+        let epoch = LifecycleEpoch::new(3).unwrap();
+        let address_space = AddressSpaceId::new(4, 1).unwrap();
+        let first = arena
+            .mint_audit_stream(generation, 2, role, process, epoch, address_space, 1)
+            .unwrap();
+        arena.preflight_audit_unpublished_return(first).unwrap();
+        ObjectAccess::release(&mut arena, first);
+        assert_eq!(
+            arena.current_revocation(first),
+            Err(KernelStatus::StaleHandle)
+        );
+        let second = arena
+            .mint_audit_stream(generation, 2, role, process, epoch, address_space, 1)
+            .unwrap();
+        assert_eq!(second.generation, first.generation + 1);
     }
 }

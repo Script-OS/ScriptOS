@@ -5,10 +5,10 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 
 use build_c3_common::{
-    build_exact_six_root_artifacts, collect_arguments, reject_unknown, ExactSixRootArguments,
-    EXACT_SIX_ROOT_USAGE,
+    build_exact_seven_root_artifacts, collect_arguments, reject_unknown, ExactSevenRootArguments,
+    EXACT_SEVEN_ROOT_USAGE,
 };
-use packaging::c3_profile::emit_exact_six_profile_source;
+use packaging::c3_profile::emit_exact_seven_profile_source;
 
 fn main() {
     let arguments = match parse_arguments(env::args_os().skip(1)) {
@@ -25,17 +25,18 @@ fn main() {
     }
 }
 
-fn run(arguments: ExactSixRootArguments) -> Result<(), String> {
-    let roots = build_exact_six_root_artifacts(&arguments)?;
-    let source = emit_exact_six_profile_source(
+fn run(arguments: ExactSevenRootArguments) -> Result<(), String> {
+    let roots = build_exact_seven_root_artifacts(&arguments)?;
+    let source = emit_exact_seven_profile_source(
         &roots.pm,
         &roots.mm,
+        &roots.audit,
         &roots.block,
         &roots.rng,
         &roots.raw_store,
         &roots.entropy,
     )
-    .map_err(|error| format!("exact-six profile projection rejected: {error:?}"))?;
+    .map_err(|error| format!("exact-seven profile projection rejected: {error:?}"))?;
     io::stdout()
         .write_all(source.as_bytes())
         .and_then(|()| io::stdout().flush())
@@ -44,15 +45,15 @@ fn run(arguments: ExactSixRootArguments) -> Result<(), String> {
 
 fn parse_arguments(
     arguments: impl Iterator<Item = OsString>,
-) -> Result<ExactSixRootArguments, String> {
+) -> Result<ExactSevenRootArguments, String> {
     let mut arguments = collect_arguments(arguments)?;
-    let roots = ExactSixRootArguments::take_from(&mut arguments)?;
+    let roots = ExactSevenRootArguments::take_from(&mut arguments)?;
     reject_unknown(&arguments)?;
     Ok(roots)
 }
 
 fn usage() -> String {
-    format!("usage: build-c3-profile-source {EXACT_SIX_ROOT_USAGE}")
+    format!("usage: build-c3-profile-source {EXACT_SEVEN_ROOT_USAGE}")
 }
 
 #[cfg(test)]
@@ -74,9 +75,10 @@ mod tests {
     }
 
     #[test]
-    fn parses_exact_six_closed_world_inputs() {
+    fn parses_exact_seven_closed_world_inputs() {
         let arguments = parse_arguments(valid_arguments().into_iter()).unwrap();
         assert_eq!(arguments.pm_elf, PathBuf::from("pm.elf"));
+        assert_eq!(arguments.audit_elf, PathBuf::from("audit.elf"));
         assert_eq!(arguments.raw_store_elf, PathBuf::from("raw-store.elf"));
         assert_eq!(arguments.stack_bytes, 65536);
         assert_eq!(arguments.system_workspace_id, 9);

@@ -238,3 +238,45 @@ Audit直接Drain到其spool，不增加第二个control buffer或MM bulk window�
 入口，共用原映射/current/resident检查，保留其他入口及descriptor上限。它不替代typed授权。
 source/admission安装须纳入真实materialization和initial-handle的联合准备/提交，继续核对
 Frozen/Published与未发布rollback顺序，不能先绑定再把外层失败当作可忽略。具体见wire设计§8。
+
+## 9. Audit observation 在 StartCommit 启用
+
+物化阶段只 mint 本代唯一 AuditStream，绑定真实 Audit root draft、address space、lifecycle epoch
+和 spool 容量；初始表 staging 后再绑定实际 table snapshot。此时尚不能 Drain/Wait，也没有安装
+累计 admission。此前的物化、初始 handle 或 PM 启动失败仍可按原 unpublished rollback 归还观察对象。
+
+Audit StartCommit 在检查依赖已 Ready、初始表和全部发布资源后，预检唯一 WaitSource；随后在同一
+不可失败尾段提交 source、累计 admission 和 Active observation，再发布 Runnable。Audit 本身没有
+Endpoint/Device；其后 block/rng 必须等 Audit Ready 才能启动，因此没有普通 Invocation 抢在启用
+之前。若将来允许更早的 PM IPC，必须同时修改此启动依赖证明，不能暗中提前消费未绑定额度。
+
+这把“spool 已经真实物化”和“允许消费额度”分成两个已有启动阶段，不增加第二份队列或 manager。
+Active observation 只授予该 Audit 的 exact StartFact；死亡或最终释放只撤销观察权，内部 source 和
+终局记录仍留存至本代结束，供其余 D90 终结继续使用。启用后不允许换消费者、重新绑定或返还额度。
+本节是本轮采用的接线决策；运行验证结果另记，不能以设计文本代替生产成功证据。
+
+## 10. spool 恰好填满不主动终止 Audit
+
+累计 admission 与 spool 都是2048条。第2048条成功交付后，合法记录已全部留存，不能仅因
+剩余空间为零就让已Ready的Audit退出。采用停止构造Drain目标、继续既有有限Wait的处理，
+不覆盖旧记录，也不新增满载公开状态。第2049次普通Invocation仍由原准入点在effect前拒绝；
+容量耗尽导致generation Unhealthy的接线继续独立验证，不能用消费者主动退出代替。
+
+
+## 11. 七根启动顺序与实际预算
+
+PM启动MM后的首个阻塞点固定为Audit的StartPermit；MM Ready仍唤醒PM，PM随后StartCommit Audit。
+旧block专用等待改成Audit精确等待，不将这段启动特殊路径泛化为任意root。真实签名工件已证明
+Audit占352页，整代878/1024页，无需扩大resident pool。QEMU已到Audit Ready、空源Wait和6次
+656-byte Drain成功；Entropy尚因独立期限不匹配失败，不能把当前结果写成七根启动完成。
+
+## 12. 容量失败不能伪造成Audit死亡（下一切片推荐）
+
+第2048次成功create只代表已占满额度；若没有第2049次申请，不发生新失败。第2049次申请的
+真实事实是generation审计容量耗尽，Audit仍可能继续保存已准入的记录，不能为复用RootLost
+枚举而主动杀Audit或伪造其TerminationFact。采用区分root failure与generation capacity failure
+的first-failure事实，保留已有各根D90独立槽与首次原因不覆盖规则；不使用哨兵root index。
+
+生产接线必须取得精确capacity/attempted sequence及当前generation证据，在同一预检/提交门
+记录容量失败；不能仅凭同时代表未绑定和内部source异常的AuditUnavailable推断原因。
+具体代码尚未实施，须结合2.4的Unhealthy收尾闭合；这项不会扩大spool或返还admission额度。

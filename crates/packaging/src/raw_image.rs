@@ -93,11 +93,11 @@ impl From<io::Error> for RawImageBuildError {
     }
 }
 
-/// Sign one already verified exact-six C3 assembly and publish a new raw image atomically.
+/// Sign one already verified exact-seven C3 assembly and publish a new raw image atomically.
 ///
 /// The opaque assembly is the only accepted bundle input. This function rebinds it to the unique
 /// no-argument machine manifest before reading the boot signing key or creating a temporary file.
-pub fn write_exact_six_c3_raw_image(
+pub fn write_exact_seven_c3_raw_image(
     assembly: &C3BootBundleAssembly,
     boot_signing_key_path: &Path,
     output_path: &Path,

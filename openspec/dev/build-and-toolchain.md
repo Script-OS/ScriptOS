@@ -90,7 +90,7 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
 - C3 正式 host 构建闭包由两个不可交换的入口组成。
   `build-c3-profile-source` 从 exact `PM/MM/block/rng/raw-store/Entropy` 六个 ELF、共同 SYSTEM
   workspace generation 和锁定 build/provenance 输入构造完整 artifacts，产生 typed source；
-  formal gate 只在该输出与`machines/qemu-virt-m1-c3-exact-six-profile.rs`逐字节相等后
+  formal gate 只在该输出与`machines/qemu-virt-m1-c3-exact-seven-profile.rs`逐字节相等后
   才编译machine-bound HiveBase/SoS。这一compare只绑定semantic/machine profile，detached
   BuildProvenance由artifact producer独立验证，不进入generated source或bundle。
   `build-c3-raw-image` 不接受外部bundle/manifest/profile；它在同一host进程内重建六根、

@@ -82,7 +82,7 @@ pub const FORMAL_NON_IPC_STACK_RESERVE_BYTES: usize = 8 * 1024;
 const KERNEL_STACK_BYTES: usize = FORMAL_RUNTIME_KERNEL_STACK_BYTES;
 const FORMAL_IPC_LIVE_SET_LIMIT_BYTES: usize = FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES;
 const FORMAL_IPC_LIVE_SET_BYTES: usize =
-    core::mem::size_of::<PreparedBoundedReceive<4, 5, PRODUCTION_THREAD_SLOTS>>()
+    core::mem::size_of::<PreparedBoundedReceive<4, 6, PRODUCTION_THREAD_SLOTS>>()
         + core::mem::size_of::<PreparedFormalFutureWakeBatch>()
         + core::mem::size_of::<CurrentUserRangePermit<'static>>();
 const FORMAL_TERMINAL_PUBLICATION_LIVE_SET_BYTES: usize =
@@ -6789,6 +6789,9 @@ unsafe fn formal_handle_ordinary_capability(
                 request,
             )
         },
+        (_, Some(HandleType::AuditStream)) => unsafe {
+            formal_handle_audit_drain(runtime, execution, trapped_frame, continuation, request)
+        },
         (
             shared::kernel_abi::PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
             Some(HandleType::Process),
@@ -6820,6 +6823,25 @@ unsafe fn formal_handle_ordinary_capability(
             formal_trap_failure(KernelStatus::UnsupportedOperation),
         ),
     }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_audit_drain(
+    runtime: *mut FormalRuntime,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let result =
+        match unsafe { FormalRuntime::dispatch_formal_audit_drain(runtime, execution, request) } {
+            Ok([a1, a2, a3]) => TrapResultWords {
+                words: [KernelStatus::Success as u64, a1, a2, a3],
+            },
+            Err(status) => formal_trap_failure(status),
+        };
+    return_formal_reply(runtime, execution, trapped_frame, continuation, result)
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -7584,6 +7606,16 @@ unsafe fn formal_handle_wait(
                 ),
             };
             match kind {
+                HandleType::AuditStream => unsafe {
+                    formal_handle_audit_wait(
+                        runtime,
+                        publication,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        request,
+                    )
+                },
                 HandleType::Endpoint => unsafe {
                     formal_handle_active_endpoint_wait(
                         runtime,
@@ -7681,7 +7713,7 @@ unsafe fn formal_handle_wait(
                 }
             } else {
                 unsafe {
-                    formal_handle_pm_bootstrap_block_wait(
+                    formal_handle_pm_bootstrap_audit_wait(
                         runtime,
                         publication,
                         execution,
@@ -8072,7 +8104,7 @@ unsafe fn formal_handle_ordinary_device_wait(
         ),
     };
     if let Err(status) =
-        crate::production_runtime::validate_formal_ordinary_device_wait_deadline(now, request)
+        crate::production_runtime::validate_formal_object_wait_deadline(now, request)
     {
         return_formal_reply(
             runtime,
@@ -8174,6 +8206,190 @@ unsafe fn formal_handle_ordinary_device_wait(
                     formal_trap_failure(status),
                 ),
             };
+        (prepared_target_start, publication_plan, commit)
+    };
+    match (publication_plan, commit) {
+        (None, crate::production_runtime::FormalOrdinaryWaitCommit::Immediate(result)) => {
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+        }
+        (
+            None,
+            crate::production_runtime::FormalOrdinaryWaitCommit::Waiting {
+                wait,
+                address_space: Some(address_space),
+                target_start: None,
+            },
+        ) => {
+            let publication_plan = resumable_plan.unwrap_or_else(|| formal_runtime_stop());
+            let current_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+            commit_formal_trap_block(current_frame, continuation);
+            unsafe {
+                commit_formal_resumable_wait_deschedule(
+                    runtime,
+                    publication,
+                    publication_plan,
+                    address_space,
+                    wait,
+                )
+            }
+        }
+        (None, crate::production_runtime::FormalOrdinaryWaitCommit::Waiting { .. }) => {
+            formal_runtime_stop()
+        }
+        (Some(publication_plan), commit) => match commit {
+            crate::production_runtime::FormalOrdinaryWaitCommit::Immediate(result) => {
+                return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+            }
+            crate::production_runtime::FormalOrdinaryWaitCommit::Waiting {
+                wait,
+                address_space,
+                target_start: Some(committed_target),
+            } => {
+                if Some(committed_target) != prepared_target_start {
+                    formal_runtime_stop();
+                }
+                unsafe {
+                    commit_formal_active_wait(
+                        runtime,
+                        publication,
+                        execution,
+                        continuation,
+                        publication_plan,
+                        address_space.unwrap_or_else(|| formal_runtime_stop()),
+                        wait,
+                    )
+                }
+            }
+            crate::production_runtime::FormalOrdinaryWaitCommit::Waiting {
+                target_start: None,
+                ..
+            } => formal_runtime_stop(),
+        },
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_audit_wait(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::WaitControlRequest,
+) -> ! {
+    let now = match unsafe { FormalRuntime::formal_boot_now(runtime) } {
+        Ok(now) => now,
+        Err(status) => return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        ),
+    };
+    if let Err(status) =
+        crate::production_runtime::validate_formal_object_wait_deadline(now, request)
+    {
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+
+    let target = match unsafe { &*publication }.preflight_formal_next_ready_target() {
+        Ok(target) => Some(target),
+        Err(KernelStatus::WouldBlock) => None,
+        Err(status) => return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        ),
+    };
+    let scheduler_target = target.as_ref().map(|target| {
+        (
+            target.process(),
+            target.thread(),
+            target.address_space_satp(),
+        )
+    });
+    let resumable_plan = if target.is_none() {
+        Some(
+            match unsafe { &*publication }.preflight_formal_resumable_deschedule(execution) {
+                Ok(plan) => plan,
+                Err(status) => return_formal_reply(
+                    runtime,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                ),
+            },
+        )
+    } else {
+        None
+    };
+    let (prepared_target_start, publication_plan, commit) = {
+        let prepared = match unsafe {
+            FormalRuntime::preflight_formal_audit_wait(
+                runtime,
+                execution,
+                request,
+                scheduler_target,
+            )
+        } {
+            Ok(prepared) => prepared,
+            Err(status) => return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                formal_trap_failure(status),
+            ),
+        };
+        let prepared_target_start = prepared.target_start();
+        let publication_plan = match (&target, prepared_target_start) {
+            (Some(target), Some(target_start)) => Some(
+                match unsafe { &*publication }.preflight_formal_active_wait_switch(
+                    execution,
+                    target,
+                    target_start,
+                    target.address_space_satp(),
+                ) {
+                    Ok(plan) => plan,
+                    Err(status) => return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    ),
+                },
+            ),
+            (None, _) => None,
+            (Some(_), None) => return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                formal_trap_failure(KernelStatus::StalePermit),
+            ),
+        };
+        let commit = match unsafe { FormalRuntime::commit_formal_audit_wait(runtime, prepared) } {
+            Ok(commit) => commit,
+            Err(status) => return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                formal_trap_failure(status),
+            ),
+        };
         (prepared_target_start, publication_plan, commit)
     };
     match (publication_plan, commit) {
@@ -8680,7 +8896,7 @@ unsafe fn formal_handle_pm_active_child_wait(
 
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
-unsafe fn formal_handle_pm_bootstrap_block_wait(
+unsafe fn formal_handle_pm_bootstrap_audit_wait(
     runtime: *mut FormalRuntime,
     publication: *mut FormalPublicationState,
     execution: &FormalFirstVuExecution,
@@ -8690,7 +8906,7 @@ unsafe fn formal_handle_pm_bootstrap_block_wait(
 ) -> ! {
     let mut prepared = MaybeUninit::uninit();
     if let Err(status) = unsafe {
-        FormalRuntime::preflight_formal_block_wait_switch_into(
+        FormalRuntime::preflight_formal_audit_wait_switch_into(
             runtime,
             execution,
             request,
@@ -12003,7 +12219,7 @@ mod tests {
         assert!(classifier.contains("formal_handle_mm_pre_ready_wait("));
         assert!(classifier.contains("formal_handle_active_endpoint_wait("));
         assert!(classifier.contains("formal_handle_pm_active_child_wait("));
-        assert!(classifier.contains("formal_handle_pm_bootstrap_block_wait("));
+        assert!(classifier.contains("formal_handle_pm_bootstrap_audit_wait("));
         assert!(classifier.contains("HandleType::Invocation"));
         assert!(classifier.contains("HandleType::Device"));
         assert!(classifier.contains("formal_current_pm_is_post_mm"));
@@ -12117,19 +12333,19 @@ mod tests {
             ),
             (
                 "formal_handle_pm_active_child_wait",
-                "formal_handle_pm_bootstrap_block_wait",
+                "formal_handle_pm_bootstrap_audit_wait",
                 &[
                     "preflight_formal_active_pm_wait_into",
                     "commit_formal_block_wait_in_place",
                     "formal_trap_hardware_matches",
                 ],
-                &["preflight_formal_block_wait_switch"],
+                &["preflight_formal_audit_wait_switch"],
             ),
             (
-                "formal_handle_pm_bootstrap_block_wait",
+                "formal_handle_pm_bootstrap_audit_wait",
                 "formal_handle_boot_root_ready",
                 &[
-                    "preflight_formal_block_wait_switch_into",
+                    "preflight_formal_audit_wait_switch_into",
                     "preflight_formal_wait_switch",
                     "commit_formal_block_wait_in_place",
                     "formal_trap_hardware_matches",
@@ -12147,9 +12363,7 @@ mod tests {
             "formal_handle_ordinary_device_wait",
             "formal_handle_mm_pre_ready_wait",
         );
-        let deadline = device
-            .find("validate_formal_ordinary_device_wait_deadline")
-            .unwrap();
+        let deadline = device.find("validate_formal_object_wait_deadline").unwrap();
         let scheduler = device.find("preflight_formal_next_ready_target").unwrap();
         let wait = device
             .find("preflight_formal_ordinary_device_wait")
@@ -12158,11 +12372,11 @@ mod tests {
         assert!(deadline < scheduler && scheduler < wait && wait < commit);
 
         let bootstrap = leaf(
-            "formal_handle_pm_bootstrap_block_wait",
+            "formal_handle_pm_bootstrap_audit_wait",
             "formal_handle_boot_root_ready",
         );
         let wait = bootstrap
-            .find("preflight_formal_block_wait_switch_into")
+            .find("preflight_formal_audit_wait_switch_into")
             .unwrap();
         let publication = bootstrap.find("preflight_formal_wait_switch").unwrap();
         let hardware = bootstrap.find("formal_trap_hardware_matches").unwrap();
@@ -12185,7 +12399,7 @@ mod tests {
             .find("formal_boot_now")
             .expect("Device wait must obtain the trusted current time");
         let deadline = admission
-            .find("validate_formal_ordinary_device_wait_deadline(now, request)")
+            .find("validate_formal_object_wait_deadline(now, request)")
             .expect("Device wait must resolve epoch and expiry immediately");
         let lifecycle = admission
             .find("let lifecycle")
@@ -12225,7 +12439,7 @@ mod tests {
             .find("waits.source_snapshot(wait_source)")
             .expect("the saved WaitSource must remain live");
         let mutation = route
-            .find("commit_formal_ordinary_device_wait_with_objects")
+            .find("commit_formal_object_wait")
             .expect("the existing WaitCore composite must be the only mutation tail");
         assert!(execution < generation);
         assert!(generation < root);

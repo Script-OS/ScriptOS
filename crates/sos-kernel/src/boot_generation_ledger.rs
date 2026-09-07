@@ -10099,12 +10099,14 @@ mod runtime_gate_tests {
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut devices = DeviceAuthority::<4, 4>::new();
 
+        let mut audit_invocations = crate::invocation::InvocationArena::<4>::new();
         let result = boot_start::terminate_boot_pm(
             &mut ledger,
             &mut lifecycle,
             &mut endpoints,
             &mut publication_permits,
             &mut handoff,
+            &mut audit_invocations,
             &mut memory_control,
             &mut machine_facets,
             &mut devices,

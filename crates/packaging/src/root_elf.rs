@@ -25,6 +25,7 @@ use crate::{
 const DRIVER_DMA_START_SYMBOL: &[u8] = b"__scriptos_driver_dma_start";
 const RAW_STORE_READ_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_raw_store_read_buffer_start";
 const RAW_STORE_WRITE_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_raw_store_write_buffer_start";
+const AUDIT_SPOOL_START_SYMBOL: &[u8] = b"__scriptos_audit_spool_start";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RootElfBuildPolicy {
@@ -48,6 +49,8 @@ pub struct RootElfArtifact {
     pub raw_store_bulk_mapping_indices: Option<[u32; 2]>,
     /// Entropy mode only: state, source scratch and ordinary control mapping indices.
     pub entropy_mapping_indices: Option<[u32; 3]>,
+    /// Audit mode only: exact zero-file-byte RW+NX spool mapping.
+    pub audit_spool_mapping_index: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +60,8 @@ pub struct EntropyRootElfBuildPolicy {
     pub package_revision_digest: [u8; 32],
     pub entry_contract: EntryContractId,
 }
+
+pub type AuditRootElfBuildPolicy = EntropyRootElfBuildPolicy;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RootElfBuildError {
@@ -78,6 +83,7 @@ pub enum RootElfBuildError {
     InvalidDriverDmaWindow,
     InvalidRawStoreBulkWindows,
     InvalidEntropyWindow,
+    InvalidAuditSpool,
     SizeOverflow,
     Plan(BootRootEncodeError),
 }
@@ -144,10 +150,35 @@ pub fn build_entropy_root_elf_artifact(
     )
 }
 
+pub fn build_audit_root_elf_artifact(
+    elf: &[u8],
+    policy: AuditRootElfBuildPolicy,
+) -> Result<RootElfArtifact, RootElfBuildError> {
+    if policy.stack_bytes < ROOT_PAGE_BYTES
+        || policy.stack_bytes % ROOT_PAGE_BYTES != 0
+        || policy.package_revision_digest == [0; 32]
+    {
+        return Err(RootElfBuildError::InvalidPolicy);
+    }
+    build_root_elf_artifact_with_mode(
+        elf,
+        RootElfBuildPolicy {
+            root_image_bytes_object: policy.root_image_bytes_object,
+            stack_bytes: policy.stack_bytes,
+            package_revision_digest: policy.package_revision_digest,
+            entry_contract: policy.entry_contract,
+            driver_dma_page_count: None,
+            raw_store_bulk_buffer_page_count: None,
+        },
+        RootElfMode::Audit,
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RootElfMode {
     Default,
     Entropy,
+    Audit,
 }
 
 fn build_root_elf_artifact_with_mode(
@@ -162,7 +193,7 @@ fn build_root_elf_artifact_with_mode(
         return Err(RootElfBuildError::InvalidPolicy);
     }
     let has_raw_store_bulk = policy.raw_store_bulk_buffer_page_count.is_some();
-    if matches!(mode, RootElfMode::Entropy)
+    if matches!(mode, RootElfMode::Entropy | RootElfMode::Audit)
         && (policy.driver_dma_page_count.is_some() || has_raw_store_bulk)
     {
         return Err(RootElfBuildError::InvalidPolicy);
@@ -179,6 +210,8 @@ fn build_root_elf_artifact_with_mode(
             b"__scriptos_entropy_source_scratch_start",
             b"__scriptos_entropy_control_start",
         ]
+    } else if matches!(mode, RootElfMode::Audit) {
+        &[AUDIT_SPOOL_START_SYMBOL]
     } else if policy.driver_dma_page_count.is_some() {
         &[DRIVER_DMA_START_SYMBOL]
     } else if policy.raw_store_bulk_buffer_page_count.is_some() {
@@ -236,6 +269,37 @@ fn build_root_elf_artifact_with_mode(
             return Err(RootElfBuildError::InvalidEntropyWindow);
         }
         Some(found)
+    } else {
+        None
+    };
+    let audit_spool_mapping_index = if matches!(mode, RootElfMode::Audit) {
+        let declared_start =
+            template.required_absolute_symbols[0].ok_or(RootElfBuildError::InvalidAuditSpool)?;
+        let mut exact = None;
+        for (index, mapping) in template.mappings.iter().enumerate() {
+            let shape = mapping.relative_offset == declared_start
+                && mapping.source_offset == 0
+                && mapping.source_bytes == 0
+                && mapping.read
+                && mapping.write
+                && !mapping.execute
+                && mapping.memory_bytes == shared::system_boot::AUDIT_SPOOL_BYTES
+                && mapping.alignment >= ROOT_PAGE_BYTES;
+            if shape && exact.replace(index).is_some() {
+                return Err(RootElfBuildError::InvalidAuditSpool);
+            }
+        }
+        let index = exact.ok_or(RootElfBuildError::InvalidAuditSpool)?;
+        if index == template.entry_mapping_index
+            || template
+                .mappings
+                .iter()
+                .enumerate()
+                .any(|(found, mapping)| mapping.write && found != index)
+        {
+            return Err(RootElfBuildError::InvalidAuditSpool);
+        }
+        Some(index as u32)
     } else {
         None
     };
@@ -451,6 +515,7 @@ fn build_root_elf_artifact_with_mode(
         driver_dma_mapping_index,
         raw_store_bulk_mapping_indices,
         entropy_mapping_indices,
+        audit_spool_mapping_index,
     })
 }
 
@@ -942,6 +1007,58 @@ pub(crate) mod tests {
         elf[0x3130..0x3130 + symbol_name.len()].copy_from_slice(symbol_name);
         elf[0x3160..0x3160 + section_names.len()].copy_from_slice(section_names);
         elf
+    }
+
+    pub(crate) fn audit_fixture_elf() -> Vec<u8> {
+        let mut elf = driver_fixture_elf();
+        // Remove the driver's ordinary writable page; Audit owns only its spool.
+        elf.copy_within(
+            ELF_HEADER_BYTES + 3 * PROGRAM_HEADER_BYTES
+                ..ELF_HEADER_BYTES + 5 * PROGRAM_HEADER_BYTES,
+            ELF_HEADER_BYTES + 2 * PROGRAM_HEADER_BYTES,
+        );
+        put_u16(&mut elf, 56, 4);
+        put_u64(
+            &mut elf,
+            ELF_HEADER_BYTES + 2 * PROGRAM_HEADER_BYTES + 40,
+            shared::system_boot::AUDIT_SPOOL_BYTES,
+        );
+        let old_name = b"\0__scriptos_driver_dma_start\0";
+        let new_name = b"\0__scriptos_audit_spool_start\0";
+        elf[0x3130..0x3130 + old_name.len()].fill(0);
+        elf[0x3130..0x3130 + new_name.len()].copy_from_slice(new_name);
+        put_u64(&mut elf, 0x3000 + 2 * 64 + 32, new_name.len() as u64);
+        elf
+    }
+
+    #[test]
+    fn audit_spool_requires_the_unique_named_exact_zeroed_mapping() {
+        let policy = AuditRootElfBuildPolicy {
+            root_image_bytes_object: 11,
+            stack_bytes: 64 * 1024,
+            package_revision_digest: [0xA6; 32],
+            entry_contract: shared::system_boot::AUDIT_ENTRY_CONTRACT_ID,
+        };
+        let artifact = build_audit_root_elf_artifact(&audit_fixture_elf(), policy).unwrap();
+        let mapping_index = artifact.audit_spool_mapping_index.unwrap();
+        let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
+        let mapping = plan.mapping(mapping_index as usize).unwrap();
+        assert_eq!(mapping.kind, RootImageMappingKind::ZeroedPrivate);
+        assert_eq!(mapping.memory_bytes, shared::system_boot::AUDIT_SPOOL_BYTES);
+        assert!(mapping.permissions.read());
+        assert!(mapping.permissions.write());
+        assert!(!mapping.permissions.execute());
+
+        let mut wrong_size = audit_fixture_elf();
+        put_u64(
+            &mut wrong_size,
+            ELF_HEADER_BYTES + 2 * PROGRAM_HEADER_BYTES + 40,
+            shared::system_boot::AUDIT_SPOOL_BYTES - ROOT_PAGE_BYTES,
+        );
+        assert_eq!(
+            build_audit_root_elf_artifact(&wrong_size, policy).unwrap_err(),
+            RootElfBuildError::InvalidAuditSpool
+        );
     }
 
     pub(crate) fn raw_store_fixture_elf() -> Vec<u8> {

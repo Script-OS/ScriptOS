@@ -2,7 +2,7 @@
 //! StartStageHandles → StartCommit → Process Live + Thread Ready → D90
 //! freeze/reclaim/finalize` 的 host-testable 提交点。
 //!
-//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v5.1.md` §4.3；本模块
+//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v6.1.md` §4.3；本模块
 //! 只实现其状态机，不重写 wire。StartPrepare 原子完成 AddressSpace
 //! `sealed-unbound -> DraftBound`、分配 Draft Process/Thread、seal StartPermit
 //! 并安装 a1=ProcessHandle / a2=StartPermit 到 caller table；StartCommit 拆成
@@ -15649,7 +15649,32 @@ impl<
         bytes: usize,
         access: CurrentUserAccess,
     ) -> Result<CurrentUserRangePermit<'_>, KernelStatus> {
-        if local_va == 0 || bytes == 0 || bytes > PROCESS_CONTROL_BUFFER_MAX_BYTES as usize {
+        if bytes > PROCESS_CONTROL_BUFFER_MAX_BYTES as usize {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        self.prepare_bounded_current_user_range(local_va, bytes, access)
+    }
+
+    /// Audit Drain is the only 656-byte copyout. Its typed authorization must precede this
+    /// current-execution proof; ProcessSelf and ordinary IPC retain their 480-byte ceiling.
+    pub(crate) fn prepare_current_audit_record_write(
+        &self,
+        local_va: u64,
+    ) -> Result<CurrentUserRangePermit<'_>, KernelStatus> {
+        self.prepare_bounded_current_user_range(
+            local_va,
+            shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES,
+            CurrentUserAccess::Write,
+        )
+    }
+
+    fn prepare_bounded_current_user_range(
+        &self,
+        local_va: u64,
+        bytes: usize,
+        access: CurrentUserAccess,
+    ) -> Result<CurrentUserRangePermit<'_>, KernelStatus> {
+        if local_va == 0 || bytes == 0 {
             return Err(KernelStatus::InvalidDescriptor);
         }
         let bytes_u64 = u64::try_from(bytes).map_err(|_| KernelStatus::InvalidDescriptor)?;
@@ -15716,7 +15741,7 @@ impl<
         let last_page = last & !(vm::PAGE_SIZE - 1);
         let page_count = ((last_page - first_page) / vm::PAGE_SIZE + 1) as usize;
         if page_count > 2 {
-            // 480-byte ABI ceiling guarantees at most two pages; reaching this branch means
+            // Both bounded entries guarantee at most two pages; reaching this branch means
             // the size/range contract and mechanism have drifted apart.
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -18787,7 +18812,10 @@ impl<
                 HandleType::StartPermit => {
                     self.preflight_terminal_start_permit_observation(plan.object())?
                 }
-                HandleType::Endpoint | HandleType::Invocation | HandleType::Reply => {}
+                HandleType::Endpoint
+                | HandleType::Invocation
+                | HandleType::Reply
+                | HandleType::AuditStream => {}
                 HandleType::Buffer
                 | HandleType::Device
                 | HandleType::Clock
@@ -18804,7 +18832,10 @@ impl<
             for plan in handles[..handle_count].iter().flatten() {
                 if matches!(
                     plan.object().kind,
-                    HandleType::Endpoint | HandleType::Invocation | HandleType::Reply
+                    HandleType::Endpoint
+                        | HandleType::Invocation
+                        | HandleType::Reply
+                        | HandleType::AuditStream
                 ) {
                     router.current_revocation(plan.object())?;
                 }
@@ -19585,7 +19616,7 @@ impl<
     /// 计算 InitialGrantDigest（审计 only）：domain-separated BLAKE3-256。
     /// 按目标 slot 升序遍历 staging；失败与 staged-grant 重查同源。
     ///
-    /// canonical 字节格式（native-abi-v5.1.md §4.3，与文档逐字节一致）：
+    /// canonical 字节格式（native-abi-v6.1.md §4.3，与文档逐字节一致）：
     /// 域分离串 `"ScriptOS InitialGrantDigest v1\0"`，随后每条 staged grant
     /// （目标 slot 升序）依次编码：target slot(u64 LE)、target slot
     /// generation(u32 LE)、object slot(u32 LE)、object type(u16 LE)、object
@@ -33961,7 +33992,7 @@ mod tests {
 
     #[test]
     fn digest_is_deterministic_and_domain_separated() {
-        // 独立重算 canonical 编码（native-abi-v5.1.md §4.3 文档格式），验证
+        // 独立重算 canonical 编码（native-abi-v6.1.md §4.3 文档格式），验证
         // StartFact digest = golden：target slot(u64) + target slot
         // generation(u32) + object slot(u32) + type(u16) + object
         // generation(u32) + rights/deadline/budget/delegation/revocation/mode。
@@ -34676,6 +34707,82 @@ mod tests {
         assert_eq!(permit.page(1).unwrap().mapping(), entry.id);
         assert_eq!(permit.page(1).unwrap().resident(), second_resident);
         assert_eq!(permit.page(2), None);
+    }
+
+    #[test]
+    fn audit_record_write_checks_both_pages_without_widening_control_ranges() {
+        let (mut auth, fact) = current_fake_auth();
+        let (root, entry) = match auth.address_spaces[fact.address_space.slot as usize] {
+            AddressSpaceSlot::Live { root, layout, .. } => (
+                root,
+                *layout_record(&layout, testutil::FIXTURE_ENTRY).unwrap(),
+            ),
+            _ => unreachable!(),
+        };
+        let local_va = entry.base + vm::PAGE_SIZE - 16;
+        assert_eq!(
+            auth.prepare_current_audit_record_write(local_va).err(),
+            Some(KernelStatus::InvalidUserBuffer)
+        );
+        // The fixture's two code pages become an ordinary writable range for this copy test.
+        let writable = vm::PagePerms {
+            read: true,
+            write: true,
+            execute: false,
+        };
+        for page in [entry.base, entry.base + vm::PAGE_SIZE] {
+            auth.vm.protect_4k(root, page, writable).unwrap();
+        }
+        if let AddressSpaceSlot::Live { ref mut layout, .. } =
+            auth.address_spaces[fact.address_space.slot as usize]
+        {
+            let record = layout
+                .mappings
+                .iter_mut()
+                .flatten()
+                .find(|record| record.id == entry.id)
+                .unwrap();
+            record.write = true;
+            record.execute = false;
+        }
+        let permit = auth.prepare_current_audit_record_write(local_va).unwrap();
+        assert_eq!(
+            permit.bytes(),
+            shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES
+        );
+        assert_eq!(permit.page_count(), 2);
+        assert_eq!(permit.access(), CurrentUserAccess::Write);
+        assert_eq!(permit.process(), fact.process);
+        drop(permit);
+        assert_eq!(
+            auth.prepare_current_user_range(
+                local_va,
+                shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES,
+                CurrentUserAccess::Write
+            )
+            .err(),
+            Some(KernelStatus::InvalidDescriptor)
+        );
+        auth.vm
+            .protect_4k(
+                root,
+                entry.base + vm::PAGE_SIZE,
+                vm::PagePerms {
+                    read: true,
+                    write: false,
+                    execute: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            auth.prepare_current_audit_record_write(local_va).err(),
+            Some(KernelStatus::InvalidUserBuffer)
+        );
+        assert_eq!(
+            auth.prepare_current_audit_record_write(u64::MAX - 655)
+                .err(),
+            Some(KernelStatus::InvalidDescriptor)
+        );
     }
 
     #[test]

@@ -839,7 +839,7 @@ impl ObjectAccess for BootMemoryHandoffAuthority {
 
 /// Boot handle producer/StartCommit 使用的窄 router。handoff object 只到达其专属
 /// authority；其它类型继续由既有 typed object composite 解释。
-pub(crate) struct BootObjectRouter<'a, O, D = O> {
+pub(crate) struct BootObjectRouter<'a, O, D = O, A = O> {
     objects: &'a mut O,
     handoff: &'a mut BootMemoryHandoffAuthority,
     memory_control: Option<&'a mut MemoryControlAuthority>,
@@ -848,9 +848,10 @@ pub(crate) struct BootObjectRouter<'a, O, D = O> {
     /// Device then falls back to the enclosing production object authority rather than touching a
     /// generation owner whose DMA/MMIO lifecycle is already closed.
     devices: Option<&'a mut D>,
+    audit: Option<&'a mut A>,
 }
 
-impl<'a, O, D> BootObjectRouter<'a, O, D> {
+impl<'a, O, D> BootObjectRouter<'a, O, D, O> {
     pub(crate) fn new(
         objects: &'a mut O,
         handoff: &'a mut BootMemoryHandoffAuthority,
@@ -863,6 +864,7 @@ impl<'a, O, D> BootObjectRouter<'a, O, D> {
             memory_control: None,
             machine_facets,
             devices: Some(devices),
+            audit: None,
         }
     }
 
@@ -879,12 +881,61 @@ impl<'a, O, D> BootObjectRouter<'a, O, D> {
             memory_control: Some(memory_control),
             machine_facets,
             devices,
+            audit: None,
+        }
+    }
+}
+
+impl<'a, O> BootObjectRouter<'a, O, O, O> {
+    /// Published final release has no generation-local Device facet.  This constructor keeps
+    /// that absence explicit; Device is handled by `objects` through the fallback below.
+    pub(crate) fn new_runtime_with_memory_control(
+        objects: &'a mut O,
+        handoff: &'a mut BootMemoryHandoffAuthority,
+        memory_control: &'a mut MemoryControlAuthority,
+        machine_facets: &'a mut BootMachineFacetAuthority,
+    ) -> Self {
+        Self::new_with_memory_control(objects, handoff, memory_control, machine_facets, None)
+    }
+}
+
+impl<'a, O, D, A> BootObjectRouter<'a, O, D, A> {
+    pub(crate) fn new_with_audit_without_memory_control(
+        objects: &'a mut O,
+        handoff: &'a mut BootMemoryHandoffAuthority,
+        machine_facets: &'a mut BootMachineFacetAuthority,
+        devices: &'a mut D,
+        audit: &'a mut A,
+    ) -> Self {
+        Self {
+            objects,
+            handoff,
+            memory_control: None,
+            machine_facets,
+            devices: Some(devices),
+            audit: Some(audit),
         }
     }
 
-    /// Typed final-release preflight for the boot-owned object kinds.  Committed handoff is the
-    /// only releasable handoff observation; MemoryControl deliberately has no R1 retirement
-    /// path, so Active/Revoking (and all non-terminal construction phases) fail closed.
+    pub(crate) fn new_with_audit(
+        objects: &'a mut O,
+        handoff: &'a mut BootMemoryHandoffAuthority,
+        memory_control: &'a mut MemoryControlAuthority,
+        machine_facets: &'a mut BootMachineFacetAuthority,
+        devices: Option<&'a mut D>,
+        audit: &'a mut A,
+    ) -> Self {
+        Self {
+            objects,
+            handoff,
+            memory_control: Some(memory_control),
+            machine_facets,
+            devices,
+            audit: Some(audit),
+        }
+    }
+
+    /// Typed final-release preflight for the boot-owned object kinds.
     pub(crate) fn preflight_published_final_release(
         &self,
         object: ObjectRef,
@@ -892,6 +943,7 @@ impl<'a, O, D> BootObjectRouter<'a, O, D> {
     where
         O: ObjectAccess,
         D: ObjectAccess,
+        A: ObjectAccess,
     {
         match object.kind {
             HandleType::BootMemoryHandoff => self.handoff.committed_fact(object).map(|_| ()),
@@ -913,25 +965,20 @@ impl<'a, O, D> BootObjectRouter<'a, O, D> {
                 Some(devices) => devices.current_revocation(object).map(|_| ()),
                 None => self.objects.current_revocation(object).map(|_| ()),
             },
+            HandleType::AuditStream => self
+                .audit
+                .as_ref()
+                .ok_or(KernelStatus::WrongHandleType)?
+                .current_revocation(object)
+                .map(|_| ()),
             _ => self.objects.current_revocation(object).map(|_| ()),
         }
     }
 }
 
-impl<'a, O> BootObjectRouter<'a, O> {
-    /// Published final release has no generation-local Device facet.  This constructor keeps
-    /// that absence explicit; Device is handled by `objects` through the fallback below.
-    pub(crate) fn new_runtime_with_memory_control(
-        objects: &'a mut O,
-        handoff: &'a mut BootMemoryHandoffAuthority,
-        memory_control: &'a mut MemoryControlAuthority,
-        machine_facets: &'a mut BootMachineFacetAuthority,
-    ) -> Self {
-        Self::new_with_memory_control(objects, handoff, memory_control, machine_facets, None)
-    }
-}
-
-impl<O: ObjectAccess, D: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O, D> {
+impl<O: ObjectAccess, D: ObjectAccess, A: ObjectAccess> ObjectAccess
+    for BootObjectRouter<'_, O, D, A>
+{
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
         match object.kind {
             HandleType::BootMemoryHandoff => self.handoff.current_revocation(object),
@@ -947,6 +994,11 @@ impl<O: ObjectAccess, D: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O, 
                 Some(devices) => devices.current_revocation(object),
                 None => self.objects.current_revocation(object),
             },
+            HandleType::AuditStream => self
+                .audit
+                .as_ref()
+                .ok_or(KernelStatus::WrongHandleType)?
+                .current_revocation(object),
             _ => self.objects.current_revocation(object),
         }
     }
@@ -958,6 +1010,7 @@ impl<O: ObjectAccess, D: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O, 
             | HandleType::HiveBaseGateway
             | HandleType::Clock
             | HandleType::Device => Err(KernelStatus::WrongHandleType),
+            HandleType::AuditStream => Err(KernelStatus::WrongHandleType),
             _ => self.objects.buffer_len(object),
         }
     }
@@ -969,6 +1022,7 @@ impl<O: ObjectAccess, D: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O, 
             | HandleType::HiveBaseGateway
             | HandleType::Clock
             | HandleType::Device => Err(KernelStatus::WrongHandleType),
+            HandleType::AuditStream => Err(KernelStatus::WrongHandleType),
             _ => self.objects.read_buffer_exact(object, output),
         }
     }
@@ -986,6 +1040,11 @@ impl<O: ObjectAccess, D: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O, 
                 Some(devices) => devices.retain(object),
                 None => self.objects.retain(object),
             },
+            HandleType::AuditStream => self
+                .audit
+                .as_mut()
+                .ok_or(KernelStatus::WrongHandleType)?
+                .retain(object),
             _ => self.objects.retain(object),
         }
     }
@@ -1007,6 +1066,11 @@ impl<O: ObjectAccess, D: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O, 
                 Some(devices) => devices.release(object),
                 None => self.objects.release(object),
             },
+            HandleType::AuditStream => self
+                .audit
+                .as_mut()
+                .expect("a sealed table containing AuditStream requires its typed arena")
+                .release(object),
             _ => self.objects.release(object),
         }
     }

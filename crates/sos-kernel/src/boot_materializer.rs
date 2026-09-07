@@ -32,7 +32,10 @@ use shared::{
     },
     kernel_abi::{AbsoluteDeadline, HandleType, KernelStatus, MmInitializationFailureStage},
     memory_security::MemorySecurityClass,
-    system_boot::MM_BOOT_IMPORT_MAX_BYTES,
+    system_boot::{
+        AUDIT_SPOOL_PAGES, AUDIT_SPOOL_RECORD_BYTES, AUDIT_SPOOL_RECORD_CAPACITY,
+        C3_AUDIT_ROOT_INDEX, MM_BOOT_IMPORT_MAX_BYTES,
+    },
 };
 
 use security::{Deadline, GrantBounds, GrantCeiling, Rights};
@@ -79,6 +82,7 @@ use crate::{
         ResidentContentReceipt, ResidentPageAuthority, ResidentPageSource, ResidentScrubRequest,
         ScrubbedResidentReceipt, UnpublishedFaultRollbackFact,
     },
+    invocation::InvocationArena,
     invocation_policy::InvocationPolicySetKey,
     lifecycle::{
         AddressSpaceId, AddressSpacePhase, AssemblyRevision, BootGenerationId, BootRootLaunchDraft,
@@ -3546,6 +3550,79 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
     /// Resolve the complete signed InitialHandle graph while the authenticated source and all
     /// unpublished launch drafts are still jointly owned. Provider Endpoints are created first;
     /// the second pass then produces every root capability in canonical root/record order.
+    fn prepare_audit_stream_handle<const INVOCATIONS: usize>(
+        &self,
+        root_index: usize,
+        _handle_index: usize,
+        intent: InitialHandleIntent,
+        bounds: GrantBounds,
+        invocations: &mut InvocationArena<INVOCATIONS>,
+    ) -> Result<PreparedBootInitialHandle, BootMaterializerError> {
+        let root = self
+            .blueprint
+            .root(root_index)
+            .ok_or(BootMaterializerError::WrongRoot)?;
+        if root.root_index != C3_AUDIT_ROOT_INDEX
+            || intent.resource_key != 0
+            || intent.source_root_index != shared::boot_root::NO_ROOT_INDEX
+            || AUDIT_SPOOL_RECORD_BYTES != shared::kernel_abi::AUDIT_STREAM_RECORD_BYTES
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        let mut spool_count = 0usize;
+        for record in self.objects.iter().flatten().copied() {
+            if record.root_index == root.root_index
+                && record.kind == MappingObjectKind::Anonymous
+                && record.source == BootMemoryObjectSource::ZeroFill
+                && record.page_count == u64::from(AUDIT_SPOOL_PAGES)
+                && record.size == u64::from(AUDIT_SPOOL_PAGES) * ROOT_PAGE_BYTES
+                && record.read
+                && record.write
+                && !record.execute
+                && record.share == PageShareMode::Private
+            {
+                spool_count += 1;
+            }
+        }
+        if spool_count != 1
+            || self
+                .live_page_facts
+                .iter()
+                .flatten()
+                .filter(|fact| fact.identity().root_index() == root.root_index)
+                .count()
+                != root.resident_pages() as usize
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        let draft = self.root_launch_draft(root_index)?;
+        let object = invocations
+            .mint_audit_stream(
+                self.generation,
+                root.root_index,
+                root.role,
+                draft.process(),
+                draft.lifecycle_epoch(),
+                draft.address_space(),
+                AUDIT_SPOOL_RECORD_CAPACITY,
+            )
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let revocation = invocations
+            .current_revocation(object)
+            .expect("freshly minted AuditStream has an exact live revocation");
+        match PreparedBootInitialHandle::from_typed_producer(
+            intent.target_slot,
+            object,
+            GrantCeiling::new(bounds, revocation),
+        ) {
+            Ok(prepared) => Ok(prepared),
+            Err(status) => {
+                invocations.release(object);
+                Err(BootMaterializerError::AuthorityRejected(status))
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_initial_handle_producers<
         const PROCESSES: usize,
@@ -3564,6 +3641,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const PUBLICATION_PERMITS: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
+        const INVOCATIONS: usize,
     >(
         &mut self,
         transaction: &mut BootGenerationMaterialization<'_, '_>,
@@ -3590,6 +3668,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
     ) -> Result<(), BootMaterializerError> {
         if self.phase != BootMaterializerPhase::LaunchDraftsPrepared
             || self.endpoint_count != 0
@@ -3793,6 +3872,13 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                             device_profile,
                             devices,
                         )?,
+                        BootHandleSourceKind::AuditStream => self.prepare_audit_stream_handle(
+                            root_index,
+                            handle_index,
+                            intent,
+                            bounds,
+                            invocations,
+                        )?,
                     };
                     self.initial_handle_objects[journal_index] = Some(prepared.object());
                     self.initial_handles[journal_index] = Some(prepared);
@@ -3823,6 +3909,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     memory_control,
                     machine_facets,
                     devices,
+                    invocations,
                 )?;
                 Err(error)
             }
@@ -3849,6 +3936,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const PUBLICATION_PERMITS: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
+        const INVOCATIONS: usize,
     >(
         &mut self,
         lifecycle: &mut StartCommitAuthority<
@@ -3874,6 +3962,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
     ) -> Result<(), BootMaterializerError> {
         if self.phase != BootMaterializerPhase::InitialHandleProducersPrepared {
             return Err(BootMaterializerError::WrongPhase);
@@ -3910,6 +3999,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                         memory_control,
                         machine_facets,
                         devices,
+                        invocations,
                     )?;
                     return Err(BootMaterializerError::AuthorityRejected(status));
                 }
@@ -3951,6 +4041,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     devices
                         .bind_boot_initial_handle_table(object, snapshot)
                         .expect("staged boot Device must accept its exact root table snapshot");
+                } else if object.kind == HandleType::AuditStream {
+                    invocations
+                        .commit_audit_initial_table_binding(object, snapshot)
+                        .expect("staged AuditStream must bind its exact root table snapshot");
                 }
             }
         }
@@ -3979,6 +4073,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const PUBLICATION_PERMITS: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
+        const INVOCATIONS: usize,
     >(
         &mut self,
         lifecycle: &mut StartCommitAuthority<
@@ -4004,6 +4099,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
     ) -> Result<(), BootMaterializerError> {
         if self.phase == BootMaterializerPhase::InitialHandleProducersPrepared {
             self.preflight_complete_initial_handle_cleanup(
@@ -4022,6 +4118,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 memory_control,
                 machine_facets,
                 devices,
+                invocations,
             );
         }
         if self.phase != BootMaterializerPhase::InitialHandlesStaged {
@@ -4063,12 +4160,13 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             return Err(error);
         }
         self.commit_endpoint_permit_abort(publication_permits, &permit_generations);
-        let mut router = BootObjectRouter::new_with_memory_control(
+        let mut router = BootObjectRouter::new_with_audit(
             endpoints,
             handoff,
             memory_control,
             machine_facets,
             Some(devices),
+            invocations,
         );
         for root_index in (0..prepared_roots).rev() {
             let plan = unsafe { plans[root_index].assume_init_read() };
@@ -4101,6 +4199,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const PUBLICATION_PERMITS: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
+        const INVOCATIONS: usize,
     >(
         &mut self,
         ledger: &BootGenerationLedger,
@@ -4127,6 +4226,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
     ) -> Result<bool, BootMaterializerError> {
         match self.phase {
             BootMaterializerPhase::InitialHandleProducersPrepared
@@ -4140,6 +4240,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     memory_control,
                     machine_facets,
                     devices,
+                    invocations,
                 )?;
                 Ok(true)
             }
@@ -4172,6 +4273,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const PUBLICATION_PERMITS: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
+        const INVOCATIONS: usize,
     >(
         &mut self,
         transaction: &BootGenerationMaterialization<'_, '_>,
@@ -4198,6 +4300,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
     ) -> Result<bool, BootMaterializerError> {
         match self.phase {
             BootMaterializerPhase::InitialHandleProducersPrepared
@@ -4230,6 +4333,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     memory_control,
                     machine_facets,
                     devices,
+                    invocations,
                 )?;
                 Ok(true)
             }
@@ -4332,6 +4436,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const PUBLICATION_PERMITS: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
+        const INVOCATIONS: usize,
     >(
         &mut self,
         ledger: &mut BootGenerationLedger,
@@ -4358,6 +4463,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
     ) -> Result<bool, BootMaterializerError> {
         match self.phase {
             BootMaterializerPhase::PmStartFailed => {}
@@ -4504,6 +4610,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                         machine_facets.preflight_unpublished_return(object)
                     }
                     HandleType::Device => devices.preflight_unpublished_return(object),
+                    HandleType::AuditStream => {
+                        invocations.preflight_audit_unpublished_return(object)
+                    }
                     HandleType::Process | HandleType::StartPermit | HandleType::Endpoint => Ok(()),
                     _ => Err(KernelStatus::WrongHandleType),
                 };
@@ -4524,12 +4633,13 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             }
         }
         {
-            let mut router = BootObjectRouter::new_with_memory_control(
+            let mut router = BootObjectRouter::new_with_audit(
                 endpoints,
                 handoff,
                 memory_control,
                 machine_facets,
                 Some(devices),
+                invocations,
             );
             for root_index in (0..root_count).rev() {
                 if root_index == pm_root_index {
@@ -5076,6 +5186,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const DEVICE_ATTACHMENTS: usize,
         const RESIDENT_PAGES: usize,
         const RESIDENT_ATTACHMENTS: usize,
+        const INVOCATIONS: usize,
     >(
         &mut self,
         ledger: &mut BootGenerationLedger,
@@ -5099,6 +5210,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         handoff: &mut BootMemoryHandoffAuthority,
+        invocations: &mut InvocationArena<INVOCATIONS>,
         memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
@@ -5123,6 +5235,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             endpoints,
             publication_permits,
             handoff,
+            invocations,
             memory_control,
             machine_facets,
             devices,
@@ -7317,6 +7430,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const PUBLICATION_PERMITS: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
+        const INVOCATIONS: usize,
     >(
         &mut self,
         lifecycle: &mut StartCommitAuthority<
@@ -7342,6 +7456,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
     ) -> Result<(), BootMaterializerError> {
         self.preflight_complete_initial_handle_cleanup(
             endpoints,
@@ -7369,6 +7484,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     ) {
                         lifecycle
                             .preflight_return_unstaged_boot_lifecycle_handle(draft, prepared)
+                            .map_err(BootMaterializerError::AuthorityRejected)?;
+                    } else if prepared.object().kind == HandleType::AuditStream {
+                        invocations
+                            .preflight_audit_unpublished_return(prepared.object())
                             .map_err(BootMaterializerError::AuthorityRejected)?;
                     }
                 }
@@ -7399,6 +7518,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                         prepared.return_to_producer(machine_facets)
                     }
                     HandleType::Device => prepared.return_to_producer(devices),
+                    HandleType::AuditStream => prepared.return_to_producer(invocations),
                     _ => unreachable!("only implemented typed boot producers enter the journal"),
                 }
                 self.initial_handle_objects[index] = None;

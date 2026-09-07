@@ -20,7 +20,8 @@ use shared::{
 };
 
 use crate::root_elf::{
-    build_root_elf_artifact, RootElfArtifact, RootElfBuildError, RootElfBuildPolicy,
+    build_audit_root_elf_artifact, build_root_elf_artifact, AuditRootElfBuildPolicy,
+    RootElfArtifact, RootElfBuildError, RootElfBuildPolicy,
 };
 
 const SYSTEM_ROOT_PACKAGE_REVISION_DOMAIN: &[u8] = b"ScriptOS SYSTEM Root PackageRevision v2\0";
@@ -62,6 +63,7 @@ pub struct SystemRootPackagePolicy {
     pub driver_dma_page_count: Option<u32>,
     /// Deployment-time admission requirement for the raw-store read/write bulk mappings.
     pub raw_store_bulk_buffer_page_count: Option<u32>,
+    pub audit_spool: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +73,7 @@ pub struct SystemRootPackageArtifact {
     pub image: Vec<u8>,
     pub driver_dma_mapping_index: Option<u32>,
     pub raw_store_bulk_mapping_indices: Option<[u32; 2]>,
+    pub audit_spool_mapping_index: Option<u32>,
     pub build_provenance_attestation: [u8; BUILD_PROVENANCE_BYTES],
 }
 
@@ -106,23 +109,44 @@ pub fn build_system_root_package_artifact(
         policy.entry_contract,
         policy.ready_contract_digest,
     )?;
+    let artifact = if policy.audit_spool {
+        if policy.driver_dma_page_count.is_some()
+            || policy.raw_store_bulk_buffer_page_count.is_some()
+        {
+            return Err(SystemRootPackageBuildError::Root(
+                RootElfBuildError::InvalidPolicy,
+            ));
+        }
+        build_audit_root_elf_artifact(
+            elf,
+            AuditRootElfBuildPolicy {
+                root_image_bytes_object: policy.root_image_bytes_object,
+                stack_bytes: policy.stack_bytes,
+                package_revision_digest,
+                entry_contract: policy.entry_contract,
+            },
+        )?
+    } else {
+        build_root_elf_artifact(
+            elf,
+            RootElfBuildPolicy {
+                root_image_bytes_object: policy.root_image_bytes_object,
+                stack_bytes: policy.stack_bytes,
+                package_revision_digest,
+                entry_contract: policy.entry_contract,
+                driver_dma_page_count: policy.driver_dma_page_count,
+                raw_store_bulk_buffer_page_count: policy.raw_store_bulk_buffer_page_count,
+            },
+        )?
+    };
     let RootElfArtifact {
         plan,
         image,
         driver_dma_mapping_index,
         raw_store_bulk_mapping_indices,
         entropy_mapping_indices: _,
-    } = build_root_elf_artifact(
-        elf,
-        RootElfBuildPolicy {
-            root_image_bytes_object: policy.root_image_bytes_object,
-            stack_bytes: policy.stack_bytes,
-            package_revision_digest,
-            entry_contract: policy.entry_contract,
-            driver_dma_page_count: policy.driver_dma_page_count,
-            raw_store_bulk_buffer_page_count: policy.raw_store_bulk_buffer_page_count,
-        },
-    )?;
+        audit_spool_mapping_index,
+    } = artifact;
     let build_provenance_attestation =
         build_provenance_attestation(package_revision_digest, provenance)?;
     Ok(SystemRootPackageArtifact {
@@ -131,6 +155,7 @@ pub fn build_system_root_package_artifact(
         image,
         driver_dma_mapping_index,
         raw_store_bulk_mapping_indices,
+        audit_spool_mapping_index,
         build_provenance_attestation,
     })
 }
@@ -291,6 +316,7 @@ mod tests {
             ready_contract_digest: [0x52; 32],
             driver_dma_page_count: None,
             raw_store_bulk_buffer_page_count: None,
+            audit_spool: false,
         }
     }
 
@@ -333,8 +359,8 @@ mod tests {
         assert_eq!(
             artifact.package_revision_digest,
             [
-                94, 24, 224, 91, 60, 171, 58, 213, 66, 68, 195, 251, 126, 220, 3, 25, 100, 147, 53,
-                22, 59, 14, 11, 149, 17, 180, 65, 82, 235, 21, 154, 253,
+                237, 113, 143, 222, 28, 149, 63, 175, 222, 8, 127, 248, 235, 28, 196, 139, 20, 21,
+                166, 60, 164, 14, 97, 94, 41, 133, 43, 137, 78, 172, 110, 48,
             ]
         );
         let view = shared::build_provenance::BuildProvenanceView::parse(

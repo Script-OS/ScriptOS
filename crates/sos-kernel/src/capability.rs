@@ -182,7 +182,10 @@ impl Capability {
 const fn requires_typed_terminal(kind: HandleType) -> bool {
     matches!(
         kind,
-        HandleType::StartPermit | HandleType::BootMemoryHandoff | HandleType::MemoryControl
+        HandleType::StartPermit
+            | HandleType::BootMemoryHandoff
+            | HandleType::MemoryControl
+            | HandleType::AuditStream
     )
 }
 
@@ -1504,6 +1507,11 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
         if capability.is_borrowed() {
             return Err(KernelStatus::OperationDenied);
         }
+        // AuditStream is a sole generation-local observation. It can only be consumed by its
+        // typed Drain/Wait path; no table transfer may create a second consumer or owner.
+        if capability.object.kind == HandleType::AuditStream {
+            return Err(KernelStatus::OperationDenied);
+        }
         // BootMemoryHandoff/MemoryControl 没有普通 table-to-table transfer 语义。它们只能由
         // generation-local typed producer 直接 BootStage 到 exact SYSTEM MM table。
         if matches!(
@@ -2034,7 +2042,7 @@ pub(crate) fn pin_boot_staged_start_permits<const T: usize>(
 
 /// StartCommit digest 收集用的只读 staging 视图（不发布任何 mutation）。
 /// `target_generation` 是目标槽在该次 staging 预留时的 generation——digest
-/// 因此携带 exact 目标槽身份（native-abi-v5.1.md §4.3 canonical 字节格式）。
+/// 因此携带 exact 目标槽身份（native-abi-v6.1.md §4.3 canonical 字节格式）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StagedGrantView {
     pub target_slot: u32,
@@ -2336,6 +2344,7 @@ pub(crate) fn prepare_request_attachments_same<O: ObjectAccess, const N: usize>(
                     | HandleType::MemoryControl
                     | HandleType::Device
                     | HandleType::StartPermit
+                    | HandleType::AuditStream
             )
         {
             return Err(KernelStatus::OperationDenied);
@@ -4446,6 +4455,72 @@ mod tests {
             .duplicate(file, bounds(READ, 0), &mut objects)
             .unwrap();
         assert!(table.resolve(dup, HandleType::File, READ).is_ok());
+    }
+
+    #[test]
+    fn audit_stream_is_nontransferable_and_typed_terminal_only() {
+        let mut table: HandleTable<3> = HandleTable::new();
+        let audit = table
+            .issue(object(HandleType::AuditStream, 0, 1), grant(READ, 0))
+            .unwrap();
+        let mut objects = FakeObjects::new();
+        assert_eq!(
+            table.restrict(audit, bounds(READ, 0)),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            table.duplicate(audit, bounds(READ, 0), &mut objects),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            table.close(audit, &mut objects),
+            Err(KernelStatus::OperationDenied)
+        );
+        let mut target: HandleTable<2> = HandleTable::new();
+        for mode in [
+            TransferMode::Borrow,
+            TransferMode::Move,
+            TransferMode::Delegate,
+            TransferMode::DelegateExact,
+        ] {
+            let expected = if matches!(mode, TransferMode::Borrow | TransferMode::DelegateExact) {
+                KernelStatus::InvalidDescriptor
+            } else {
+                KernelStatus::OperationDenied
+            };
+            assert_eq!(
+                prepare_initial_handles(
+                    &mut table,
+                    &mut target,
+                    &[TransferRequest {
+                        source: audit,
+                        mode,
+                        requested: bounds(READ, 0),
+                    }],
+                    launch_operation(3, 1),
+                    &mut objects,
+                ),
+                Err(expected)
+            );
+            assert_eq!(
+                prepare_request_attachments(
+                    &mut table,
+                    &mut target,
+                    &[TransferRequest {
+                        source: audit,
+                        mode,
+                        requested: bounds(READ, 0),
+                    }],
+                    object(HandleType::Invocation, 30, 1),
+                    &mut objects,
+                    Deadline::new(50, 3),
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+        assert_eq!(table.occupied(), 1);
+        assert_eq!(target.occupied(), 0);
+        assert_eq!(objects.retains, 0);
     }
 
     #[test]

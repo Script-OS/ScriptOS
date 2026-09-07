@@ -20,11 +20,12 @@ FORMAL_KERNEL_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/sos-kernel-f
 FORMAL_NATIVE_PROBE_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-native-contract-probe"
 FORMAL_PM_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-pm"
 FORMAL_MM_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-mm"
+FORMAL_AUDIT_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-audit"
 FORMAL_BLOCK_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-block"
 FORMAL_RNG_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-rng"
 FORMAL_ENTROPY_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-entropy"
 FORMAL_RAW_STORE_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-raw-store"
-FORMAL_CHECKED_C3_PROFILE_SOURCE=machines/qemu-virt-m1-c3-exact-six-profile.rs
+FORMAL_CHECKED_C3_PROFILE_SOURCE=machines/qemu-virt-m1-c3-exact-seven-profile.rs
 FORMAL_ROOT_STACK_BYTES=65536
 FORMAL_SYSTEM_WORKSPACE_ID=1
 FORMAL_SYSTEM_WORKSPACE_GENERATION=1
@@ -55,6 +56,10 @@ FORMAL_ENTROPY_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
     -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
     -C link-arg=-Tcrates/runtime-native/entropy-linker.ld"
+FORMAL_AUDIT_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
+    -C link-arg=-pie -C link-arg=--no-dynamic-linker \
+    -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
+    -C link-arg=-Tcrates/runtime-native/audit-linker.ld"
 FORMAL_NATIVE_CARGO_CONTRACT="-Z json-target-spec; -Z build-std=core,compiler_builtins; -Z build-std-features=compiler-builtins-mem"
 
 if ! command -v rustup >/dev/null 2>&1; then
@@ -211,8 +216,8 @@ env \
     -p runtime-native --release --target "$FORMAL_NATIVE_TARGET" \
     --bin scriptos-native-contract-probe
 
-# The six C3 SYSTEM roots use the same target/runtime contract as ordinary Native VU code. They
-# are built first so the checked exact-six machine profile can be regenerated before formal boot.
+# The seven C3 SYSTEM roots use the same target/runtime contract as ordinary Native VU code. They
+# are built first so the checked exact-seven machine profile can be regenerated before formal boot.
 env \
     RUSTC="$FORMAL_RUSTC_BIN" \
     RUSTFLAGS="$FORMAL_NATIVE_CODEGEN_CONTRACT" \
@@ -222,6 +227,18 @@ env \
     -Z build-std-features=compiler-builtins-mem \
     -p scriptos-system-services --release --target "$FORMAL_NATIVE_TARGET" \
     --bin scriptos-pm --bin scriptos-mm
+
+# Audit owns one exact writable spool PT_LOAD. Its linker contract is an authenticated input to
+# the checked profile and must stay separate from ordinary root writable mappings.
+env \
+    RUSTC="$FORMAL_RUSTC_BIN" \
+    RUSTFLAGS="$FORMAL_AUDIT_CODEGEN_CONTRACT" \
+    "$FORMAL_CARGO_BIN" build \
+    -Z json-target-spec \
+    -Z build-std=core,compiler_builtins \
+    -Z build-std-features=compiler-builtins-mem \
+    -p scriptos-system-services --release --target "$FORMAL_NATIVE_TARGET" \
+    --bin scriptos-audit
 
 # Device drivers use the same Native target but a stricter linker contract: the dedicated DMA
 # PT_LOAD is producer input and must never be merged into ordinary BSS/data.
@@ -247,7 +264,7 @@ env \
     -p scriptos-system-services --release --target "$FORMAL_NATIVE_TARGET" \
     --bin scriptos-raw-store
 
-# Entropy is the sixth exact-six SYSTEM root and has three exact writable pages as producer-visible
+# Entropy is the seventh exact-seven SYSTEM root and has three exact writable pages as producer-visible
 # ELF input. Generation reachability still depends on the later formal/raw closure in this gate.
 env \
     RUSTC="$FORMAL_RUSTC_BIN" \
@@ -269,6 +286,10 @@ if [ ! -f "$FORMAL_PM_ELF" ]; then
 fi
 if [ ! -f "$FORMAL_MM_ELF" ]; then
     echo "formal MM SYSTEM root ELF missing after build: $FORMAL_MM_ELF" >&2
+    exit 1
+fi
+if [ ! -f "$FORMAL_AUDIT_ELF" ]; then
+    echo "formal Audit SYSTEM root ELF missing after build: $FORMAL_AUDIT_ELF" >&2
     exit 1
 fi
 if [ ! -f "$FORMAL_BLOCK_ELF" ]; then
@@ -311,14 +332,15 @@ trap 'trap - EXIT HUP INT TERM; cleanup_formal_artifacts; exit 143' TERM
 FORMAL_PROVENANCE_KEY="$FORMAL_ARTIFACT_DIR/formal-provenance-test-key.der"
 printf '\060\056\002\001\000\060\005\006\003\053\145\160\004\042\004\040\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123' > "$FORMAL_PROVENANCE_KEY"
 
-# D125's checked machine profile is generated from these exact six root ELFs. Byte equality is the
+# D125's checked machine profile is generated from these exact seven root ELFs. Byte equality is the
 # linearization gate: formal boot and SoS builds may begin only after the fixed machine source has
 # proved that it describes this build's artifacts and canonical policy inputs exactly.
-FORMAL_GENERATED_C3_PROFILE_SOURCE="$FORMAL_ARTIFACT_DIR/qemu-virt-m1-c3-exact-six-profile.rs"
+FORMAL_GENERATED_C3_PROFILE_SOURCE="$FORMAL_ARTIFACT_DIR/qemu-virt-m1-c3-exact-seven-profile.rs"
 env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --bin build-c3-profile-source -- \
     --pm-elf "$FORMAL_PM_ELF" \
     --mm-elf "$FORMAL_MM_ELF" \
+    --audit-elf "$FORMAL_AUDIT_ELF" \
     --block-elf "$FORMAL_BLOCK_ELF" \
     --rng-elf "$FORMAL_RNG_ELF" \
     --raw-store-elf "$FORMAL_RAW_STORE_ELF" \
@@ -333,6 +355,8 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --cargo-contract "$FORMAL_NATIVE_CARGO_CONTRACT" \
     --ordinary-codegen-contract "$FORMAL_NATIVE_CODEGEN_CONTRACT" \
     --ordinary-linker-script crates/runtime-native/linker.ld \
+    --audit-codegen-contract "$FORMAL_AUDIT_CODEGEN_CONTRACT" \
+    --audit-linker-script crates/runtime-native/audit-linker.ld \
     --driver-codegen-contract "$FORMAL_DRIVER_CODEGEN_CONTRACT" \
     --driver-linker-script crates/runtime-native/driver-linker.ld \
     --raw-codegen-contract "$FORMAL_RAW_STORE_CODEGEN_CONTRACT" \
@@ -347,7 +371,7 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --provenance-signing-key "$FORMAL_PROVENANCE_KEY" \
     > "$FORMAL_GENERATED_C3_PROFILE_SOURCE"
 if ! cmp -s "$FORMAL_GENERATED_C3_PROFILE_SOURCE" "$FORMAL_CHECKED_C3_PROFILE_SOURCE"; then
-    echo "generated exact-six C3 profile does not match $FORMAL_CHECKED_C3_PROFILE_SOURCE" >&2
+    echo "generated exact-seven C3 profile does not match $FORMAL_CHECKED_C3_PROFILE_SOURCE" >&2
     exit 1
 fi
 
@@ -1011,10 +1035,12 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         formal_handle_pm_mm_permit_wait \
         formal_handle_ordinary_invocation_wait \
         formal_handle_ordinary_device_wait \
+        formal_handle_audit_wait \
+        formal_handle_audit_drain \
         formal_handle_mm_pre_ready_wait \
         formal_handle_active_endpoint_wait \
         formal_handle_pm_active_child_wait \
-        formal_handle_pm_bootstrap_block_wait \
+        formal_handle_pm_bootstrap_audit_wait \
         formal_handle_ordinary_capability \
         formal_handle_ordinary_invoke_start \
         formal_handle_ordinary_invocation_cancel \
@@ -2253,6 +2279,7 @@ raw_store_shape_counts() {
 verify_native_vu_elf "$FORMAL_NATIVE_PROBE_ELF" "formal Native contract probe"
 verify_native_vu_elf "$FORMAL_PM_ELF" "formal PM SYSTEM root"
 verify_native_vu_elf "$FORMAL_MM_ELF" "formal MM SYSTEM root"
+verify_native_vu_elf "$FORMAL_AUDIT_ELF" "formal Audit SYSTEM root"
 verify_native_vu_elf "$FORMAL_BLOCK_ELF" "formal block SYSTEM root"
 verify_native_vu_elf "$FORMAL_RNG_ELF" "formal rng SYSTEM root"
 verify_native_vu_elf "$FORMAL_ENTROPY_ELF" "formal entropy SYSTEM root"
@@ -2401,13 +2428,13 @@ EOF
     echo "raw-store shape counter self-check failed on hidden-staging sample" >&2
     exit 1
 }
-if "$NM_BIN" -a "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" "$FORMAL_BLOCK_ELF" "$FORMAL_RNG_ELF" "$FORMAL_ENTROPY_ELF" "$FORMAL_RAW_STORE_ELF" | rg -q \
+if "$NM_BIN" -a "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" "$FORMAL_AUDIT_ELF" "$FORMAL_BLOCK_ELF" "$FORMAL_RNG_ELF" "$FORMAL_ENTROPY_ELF" "$FORMAL_RAW_STORE_ELF" | rg -q \
     'sos_services|service_pm|pid_message|scenario|run_rotation|read_boot_mode|GuestContext'
 then
     echo "formal SYSTEM root retains a frozen legacy runtime symbol" >&2
     exit 1
 fi
-if strings "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" "$FORMAL_BLOCK_ELF" "$FORMAL_RNG_ELF" "$FORMAL_ENTROPY_ELF" "$FORMAL_RAW_STORE_ELF" | rg -q \
+if strings "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" "$FORMAL_AUDIT_ELF" "$FORMAL_BLOCK_ELF" "$FORMAL_RNG_ELF" "$FORMAL_ENTROPY_ELF" "$FORMAL_RAW_STORE_ELF" | rg -q \
     'VERIFY|run_rotation|read_boot_mode|guest A|guest B|workspace A|workspace B'
 then
     echo "formal SYSTEM root retains a frozen legacy runtime string" >&2
@@ -2442,7 +2469,7 @@ expect_absolute_symbol() {
     fi
 }
 
-expect_absolute_symbol 0000000000000005 SOS_KERNEL_ABI_REVISION
+expect_absolute_symbol 0000000000000006 SOS_KERNEL_ABI_REVISION
 expect_absolute_symbol 0000000000000001 SOS_NATIVE_TRAP_ABI
 expect_absolute_symbol 0000000000000000 SOS_CALL_CAP_INVOKE
 expect_absolute_symbol 0000000000000001 SOS_CALL_WAIT_CONTROL
@@ -2517,6 +2544,7 @@ rustfmt --edition 2021 --check \
     crates/system-services/src/lib.rs \
     crates/system-services/src/bin/process-manager.rs \
     crates/system-services/src/bin/memory-manager.rs \
+    crates/system-services/src/bin/audit.rs \
     crates/system-services/src/bin/block-driver.rs \
     crates/system-services/src/bin/rng-driver.rs \
     crates/system-services/src/bin/entropy.rs \
@@ -2528,7 +2556,7 @@ git diff --check
 echo "formal ABI host/cross/ELF/debt enforced gates passed"
 
 # The checked profile source above is generated output and is verified by exact byte comparison,
-# not rewritten by rustfmt. The final raw-image process rebuilds all six roots plus kernel objects
+# not rewritten by rustfmt. The final raw-image process rebuilds all seven roots plus kernel objects
 # 24/25 from the same canonical inputs and performs the second artifact/profile reconciliation.
 if [ -z "${SCRIPTOS_C3_BOOT_SIGNING_KEY:-}" ]; then
     echo "formal C3 raw-image verification requires SCRIPTOS_C3_BOOT_SIGNING_KEY=PKCS8.der" >&2
@@ -2552,6 +2580,7 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --bin build-c3-raw-image -- \
     --pm-elf "$FORMAL_PM_ELF" \
     --mm-elf "$FORMAL_MM_ELF" \
+    --audit-elf "$FORMAL_AUDIT_ELF" \
     --block-elf "$FORMAL_BLOCK_ELF" \
     --rng-elf "$FORMAL_RNG_ELF" \
     --raw-store-elf "$FORMAL_RAW_STORE_ELF" \
@@ -2566,6 +2595,8 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --cargo-contract "$FORMAL_NATIVE_CARGO_CONTRACT" \
     --ordinary-codegen-contract "$FORMAL_NATIVE_CODEGEN_CONTRACT" \
     --ordinary-linker-script crates/runtime-native/linker.ld \
+    --audit-codegen-contract "$FORMAL_AUDIT_CODEGEN_CONTRACT" \
+    --audit-linker-script crates/runtime-native/audit-linker.ld \
     --driver-codegen-contract "$FORMAL_DRIVER_CODEGEN_CONTRACT" \
     --driver-linker-script crates/runtime-native/driver-linker.ld \
     --raw-codegen-contract "$FORMAL_RAW_STORE_CODEGEN_CONTRACT" \
@@ -2594,5 +2625,11 @@ if [ "$FORMAL_RAW_IMAGE_ACTUAL_BYTES" -ne "$FORMAL_RAW_IMAGE_BYTES" ]; then
     echo "formal C3 raw image size mismatch: expected $FORMAL_RAW_IMAGE_BYTES, got $FORMAL_RAW_IMAGE_ACTUAL_BYTES" >&2
     exit 1
 fi
+
+# The signed producer and the runtime verifier must agree on this exact machine generation.
+# This fixture authenticates the completed image before applying the kernel's root semantics.
+env RUSTC="$RUSTC_BIN" SCRIPTOS_FORMAL_C3_RAW_IMAGE="$FORMAL_RAW_IMAGE" \
+    "$CARGO_BIN" test -p sos-kernel --lib --release --features formal-c3 \
+    formal_signed_raw_image_passes_kernel_root_semantics
 
 echo "formal ABI host/cross/ELF/debt and signed raw-image gates passed"

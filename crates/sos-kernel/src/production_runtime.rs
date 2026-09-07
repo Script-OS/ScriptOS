@@ -217,7 +217,7 @@ pub const PRODUCTION_WAIT_SOURCES: usize =
     PRODUCTION_ENDPOINTS + PRODUCTION_INVOCATIONS + MAX_BOOT_ROOTS + PRODUCTION_DEVICES + 1;
 pub const PRODUCTION_WAIT_REGISTRATIONS: usize = PRODUCTION_THREAD_SLOTS * MAX_WAIT_SPECS as usize;
 /// Every exact C3 boot root retains one LaunchAuthority for its lifecycle.  The production
-/// authority pool therefore has one slot per root in the six-root roster.
+/// authority pool therefore has one slot per root in the seven-root roster.
 pub const PRODUCTION_LAUNCH_AUTHORITIES: usize = shared::system_boot::C3_SYSTEM_ROOT_COUNT as usize;
 
 pub type ProductionWaitCore =
@@ -637,6 +637,28 @@ pub(crate) enum FormalOrdinaryWaitCommit {
         address_space: Option<PreparedAddressSpaceSwitch>,
         target_start: Option<StartFact>,
     },
+}
+
+/// Audit has no provider Endpoint or Invocation observation. Its only wait identity is the
+/// exact generation-owned stream and the current root that received the initial capability.
+#[cfg(target_arch = "riscv64")]
+pub(crate) struct PreparedFormalAuditWait {
+    current: FormalFirstVuExecution,
+    start: StartFact,
+    generation: BootGenerationId,
+    capability: Capability,
+    source: WaitSourceId,
+    request: WaitControlRequest,
+    now: Deadline,
+    address_space: Option<PreparedAddressSpaceSwitch>,
+    target_start: Option<StartFact>,
+}
+
+#[cfg(target_arch = "riscv64")]
+impl PreparedFormalAuditWait {
+    pub(crate) const fn target_start(&self) -> Option<StartFact> {
+        self.target_start
+    }
 }
 
 /// Narrow ordinary driver-root WaitOne proof for the root's canonical Device. The token remains
@@ -1545,7 +1567,7 @@ fn validate_formal_ordinary_device_binding(
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
-pub(crate) fn validate_formal_ordinary_device_wait_deadline(
+pub(crate) fn validate_formal_object_wait_deadline(
     now: Deadline,
     request: WaitControlRequest,
 ) -> Result<Deadline, KernelStatus> {
@@ -2985,7 +3007,7 @@ fn commit_formal_ordinary_invocation_wait_with_ipc<
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
-fn commit_formal_ordinary_device_wait_with_objects<
+fn commit_formal_object_wait<
     O: ObjectAccess + WaitObjectAccess,
     const HANDLES: usize,
     const THREADS: usize,
@@ -3559,6 +3581,7 @@ where
                 lifecycle,
                 &mut endpoint_authority,
                 publication_permits,
+                unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) },
                 memory_control,
                 devices,
                 fault,
@@ -3628,6 +3651,7 @@ where
                 lifecycle,
                 &mut endpoint_authority,
                 publication_permits,
+                unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) },
                 memory_control,
                 devices,
                 fault,
@@ -3870,6 +3894,7 @@ where
             fault,
             &mut endpoint_authority,
             publication_permits,
+            unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) },
             memory_control,
             objects,
             resident,
@@ -3909,6 +3934,7 @@ where
             fault,
             &mut endpoint_authority,
             publication_permits,
+            unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) },
             memory_control,
             objects,
             resident,
@@ -4048,6 +4074,7 @@ where
             let publication_permits = &mut *core::ptr::addr_of_mut!((*target).publication_permits);
             let memory_control = &mut *core::ptr::addr_of_mut!((*target).memory_control);
             let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+            let invocations = &mut *core::ptr::addr_of_mut!((*target).invocations);
             let mut endpoint_authority = EndpointAuthority::new(endpoints, waits);
             (&mut *boot).commit_production_residents(
                 transaction,
@@ -4058,6 +4085,7 @@ where
                 publication_permits,
                 memory_control,
                 objects.devices_mut(),
+                invocations,
             )
         };
 
@@ -5276,7 +5304,7 @@ where
     }
 
     /// Prove that the PM publication token names the one still-blocked wait on the canonical
-    /// block-driver permit.  This must complete before MM closes its import window: publishing
+    /// Audit permit.  This must complete before MM closes its import window: publishing
     /// Ready later wakes that source and therefore has no recoverable "wrong waiter" path.
     #[cfg(target_arch = "riscv64")]
     pub(crate) unsafe fn preflight_formal_mm_ready_wait(
@@ -5288,10 +5316,9 @@ where
         if lifecycle.start_fact(pm_start.process)? != pm_start {
             return Err(KernelStatus::StalePermit);
         }
-        let raw = shared::system_boot::pm_child_start_permit(
-            shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
-        )
-        .ok_or(KernelStatus::StalePermit)?;
+        let raw =
+            shared::system_boot::pm_child_start_permit(shared::system_boot::C3_AUDIT_ROOT_INDEX)
+                .ok_or(KernelStatus::StalePermit)?;
         let permit = lifecycle.resolve_process_handle_object(
             pm_start.process,
             raw,
@@ -5300,7 +5327,7 @@ where
         )?;
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let plan = ledger.active_root_plan_for_permit(pm_start.process, permit)?;
-        if plan.root_index() != shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX {
+        if plan.root_index() != shared::system_boot::C3_AUDIT_ROOT_INDEX {
             return Err(KernelStatus::StalePermit);
         }
         let source = ledger.resolve_start_permit_wait_source(permit, START_PERMIT_READY_MASK)?;
@@ -5933,6 +5960,7 @@ where
     fn formal_ordinary_root_handles(root_index: u32) -> Option<(RawHandle, RawHandle)> {
         use shared::system_boot::*;
         Some(match root_index {
+            C3_AUDIT_ROOT_INDEX => (audit_process_self_handle(), audit_boot_clock_handle()),
             C3_BLOCK_DRIVER_ROOT_INDEX => (
                 block_driver_process_self_handle(),
                 block_driver_boot_clock_handle(),
@@ -8493,7 +8521,7 @@ where
         scheduler_target: Option<(ObjectRef, ObjectRef, usize)>,
     ) -> Result<PreparedFormalOrdinaryDeviceWait, KernelStatus> {
         let now = unsafe { Self::formal_boot_now(target) }?;
-        let deadline = validate_formal_ordinary_device_wait_deadline(now, request)?;
+        let deadline = validate_formal_object_wait_deadline(now, request)?;
         let (caller_start, caller_root_index, _expected_process, expected_device) =
             unsafe { Self::rebind_formal_current_driver_root(target, execution) }?;
         let (waited_handle, interests) =
@@ -8691,7 +8719,7 @@ where
         }
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         waits.source_snapshot(wait_source)?;
-        commit_formal_ordinary_device_wait_with_objects(
+        commit_formal_object_wait(
             table,
             objects,
             waits,
@@ -8700,6 +8728,239 @@ where
             now,
             address_space,
             target_start,
+        )
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    unsafe fn resolve_formal_audit_authority(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        handle: RawHandle,
+        required: Rights,
+        deadline: Deadline,
+    ) -> Result<(StartFact, BootGenerationId, Capability, WaitSourceId), KernelStatus> {
+        let (start, root_index, _) =
+            unsafe { Self::rebind_formal_current_ordinary_root(target, execution) }?;
+        if root_index != shared::system_boot::C3_AUDIT_ROOT_INDEX
+            || handle != shared::system_boot::audit_stream_handle()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let generation = ledger.active_runtime_generation()?;
+        let (_, receipt) = ledger.active_started_root_runtime_facts(start)?;
+        let table = lifecycle.process_handle_table(start.process)?;
+        table.validate_boot_publication(receipt.start_permit(), receipt.initial_handle_table())?;
+        let capability = *table.resolve(handle, HandleType::AuditStream, required)?;
+        if table.unique_occupied_handle_for_object(capability.object)? != Some((handle, capability))
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let authority = InvocationAuthority::new(invocations, waits);
+        let source = authority.authorize_audit_stream(
+            capability.object,
+            &start,
+            generation,
+            root_index,
+            receipt.role(),
+            receipt.initial_handle_table(),
+        )?;
+        capability
+            .grant
+            .permits(
+                required,
+                deadline,
+                1,
+                authority.current_revocation(capability.object)?,
+            )
+            .map_err(map_grant_use_error)?;
+        Ok((start, generation, capability, source))
+    }
+
+    /// One interrupt-disabled copyout transaction. All rejection paths retain the terminal
+    /// record and readiness; only a complete 656-byte user copy consumes the prepared slot.
+    #[cfg(target_arch = "riscv64")]
+    #[inline(never)]
+    pub(crate) unsafe fn dispatch_formal_audit_drain(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+    ) -> Result<[u64; 3], KernelStatus> {
+        use shared::kernel_abi::*;
+        if request.control.operation().0 >= META_OPERATION_CLOSE.0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if request.control.operation() != AUDIT_STREAM_OPERATION_DRAIN {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        if request.control.mode() != InvokeMode::Receive
+            || request.control.inline_count() != 2
+            || request.control.attachment_count() != 0
+            || request.deadline != AbsoluteDeadline::new(0, 0)
+            || request.descriptor != RawHandle::INVALID
+            || request.inline_words[1] != AUDIT_STREAM_RECORD_BYTES
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        let (start, _, _, _) = unsafe {
+            Self::resolve_formal_audit_authority(
+                target,
+                execution,
+                request.target,
+                Rights::from_bits(AUDIT_STREAM_RIGHT_DRAIN),
+                now,
+            )
+        }?;
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let mut authority = InvocationAuthority::new(invocations, waits);
+        let mut prepared = MaybeUninit::uninit();
+        unsafe { authority.prepare_terminal_audit_drain_into(prepared.as_mut_ptr())? };
+        let prepared = unsafe { prepared.assume_init() };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let permit = lifecycle.prepare_current_audit_record_write(request.inline_words[0])?;
+        if permit.process() != start.process
+            || permit.thread() != start.thread
+            || permit.address_space() != start.address_space
+            || permit.lifecycle_epoch() != start.lifecycle_epoch
+            || permit.address_space_satp() != execution.address_space_satp()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mut encoded = [0u8; shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES];
+        prepared
+            .record()
+            .to_wire_record()?
+            .encode_into(&mut encoded)
+            .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        authority.revalidate_terminal_audit_drain(&prepared)?;
+        crate::uaccess::copy_to_current_user(permit, &encoded)?;
+        let _ = authority.commit_terminal_audit_drain(prepared);
+        Ok([AUDIT_STREAM_RECORD_BYTES, 0, 0])
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_audit_wait(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: WaitControlRequest,
+        scheduler_target: Option<(ObjectRef, ObjectRef, usize)>,
+    ) -> Result<PreparedFormalAuditWait, KernelStatus> {
+        let (handle, interests) = match request.arguments {
+            WaitArguments::One {
+                target, interests, ..
+            } if request.control.operation() == shared::kernel_abi::WaitOperation::WaitOne
+                && request.control.spec_count() == 0 =>
+            {
+                (target, interests)
+            }
+            _ => return Err(KernelStatus::InvalidDescriptor),
+        };
+        if interests != shared::kernel_abi::AUDIT_STREAM_READABLE {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        let deadline = validate_formal_object_wait_deadline(now, request)?;
+        let (start, generation, capability, source) = unsafe {
+            Self::resolve_formal_audit_authority(
+                target,
+                execution,
+                handle,
+                Rights::from_bits(shared::kernel_abi::AUDIT_STREAM_RIGHT_WAIT),
+                deadline,
+            )
+        }?;
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let current = lifecycle.current_formal_execution()?;
+        let (target_start, address_space) = match scheduler_target {
+            Some((process, thread, satp)) => {
+                let (start, address_space) = unsafe {
+                    Self::preflight_formal_active_wait_target(
+                        target, execution, process, thread, satp,
+                    )
+                }?;
+                (Some(start), Some(address_space))
+            }
+            None => {
+                let old_space = ObjectRef::new(
+                    HandleType::AddressSpace,
+                    start.address_space.slot,
+                    start.address_space.generation,
+                )
+                .ok_or(KernelStatus::StalePermit)?;
+                let hart = lifecycle.current_formal_virtual_hart(&current)?;
+                (
+                    None,
+                    Some(lifecycle.preflight_address_space_switch(Some(old_space), None, hart)?),
+                )
+            }
+        };
+        Ok(PreparedFormalAuditWait {
+            current,
+            start,
+            generation,
+            capability,
+            source,
+            request,
+            now,
+            address_space,
+            target_start,
+        })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_audit_wait(
+        target: *mut Self,
+        prepared: PreparedFormalAuditWait,
+    ) -> Result<FormalOrdinaryWaitCommit, KernelStatus> {
+        let handle = match prepared.request.arguments {
+            WaitArguments::One { target, .. } => target,
+            _ => return Err(KernelStatus::InvalidDescriptor),
+        };
+        let live = unsafe {
+            Self::resolve_formal_audit_authority(
+                target,
+                &prepared.current,
+                handle,
+                Rights::from_bits(shared::kernel_abi::AUDIT_STREAM_RIGHT_WAIT),
+                Deadline::new(
+                    prepared.request.deadline.ticks,
+                    prepared.request.deadline.clock_epoch,
+                ),
+            )
+        }?;
+        if live
+            != (
+                prepared.start,
+                prepared.generation,
+                prepared.capability,
+                prepared.source,
+            )
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let table = lifecycle.process_handle_table(prepared.start.process)?;
+        let invocations = unsafe { &*core::ptr::addr_of!((*target).invocations) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let thread = ThreadKey::new(
+            prepared.current.thread().slot,
+            prepared.current.thread().generation,
+        )
+        .ok_or(KernelStatus::StalePermit)?;
+        commit_formal_object_wait(
+            table,
+            invocations,
+            waits,
+            thread,
+            prepared.request,
+            prepared.now,
+            prepared.address_space,
+            prepared.target_start,
         )
     }
 
@@ -9189,6 +9450,7 @@ where
             lifecycle,
             &mut endpoints,
             publication_permits,
+            unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) },
             devices,
             fault,
             resident,
@@ -10077,14 +10339,14 @@ where
     /// lifecycle/publication/AddressSpace/VM check must complete before the caller runs
     /// `prepare_wait_control`, because that operation may publish Registering state.
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn preflight_formal_block_wait_switch(
+    pub(crate) unsafe fn preflight_formal_audit_wait_switch(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: WaitControlRequest,
     ) -> Result<PreparedFormalBootWaitSwitch, KernelStatus> {
         let mut output = MaybeUninit::uninit();
         unsafe {
-            Self::preflight_formal_block_wait_switch_into(
+            Self::preflight_formal_audit_wait_switch_into(
                 target,
                 execution,
                 request,
@@ -10095,7 +10357,7 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn preflight_formal_block_wait_switch_into(
+    pub(crate) unsafe fn preflight_formal_audit_wait_switch_into(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: WaitControlRequest,
@@ -10120,7 +10382,7 @@ where
             || interests != START_PERMIT_READY_MASK
             || raw
                 != shared::system_boot::pm_child_start_permit(
-                    shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                    shared::system_boot::C3_AUDIT_ROOT_INDEX,
                 )
                 .ok_or(KernelStatus::StalePermit)?
         {
@@ -10148,13 +10410,13 @@ where
         )?;
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let trap = FormalWaitTrapIdentity::capture(lifecycle, ledger, &current)?;
-        let block = ledger.active_root_plan_for_permit(current.process(), permit)?;
+        let audit = ledger.active_root_plan_for_permit(current.process(), permit)?;
         let health = ledger.health().ok_or(KernelStatus::WrongState)?;
         let expected_started = (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
             | (1u16 << shared::system_boot::C3_MM_ROOT_INDEX);
         let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
         let memory_control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
-        if block.root_index() != shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
+        if audit.root_index() != shared::system_boot::C3_AUDIT_ROOT_INDEX
             || health.started_mask != expected_started
             || health.ready_mask != (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
             || !boot.mm_started()
@@ -10754,7 +11016,7 @@ mod tests {
     >;
 
     #[test]
-    fn production_launch_authority_capacity_matches_exact_six_roots() {
+    fn production_launch_authority_capacity_matches_exact_seven_roots() {
         struct NoopResidentPageLifecycle;
 
         impl crate::lifecycle::ResidentPageLifecycle for NoopResidentPageLifecycle {
@@ -10768,16 +11030,16 @@ mod tests {
             fn commit_release(&mut self, _site: crate::lifecycle::ResidentReleaseSite) {}
         }
 
-        assert_eq!(PRODUCTION_LAUNCH_AUTHORITIES, 6);
+        assert_eq!(PRODUCTION_LAUNCH_AUTHORITIES, 7);
         let mut authority: ProductionLifeAuthority<TestPublication> =
             ProductionLifeAuthority::new(TestPublication::new());
         let generation = BootGenerationId::new(1).unwrap();
-        let initial_handles = [7, 5, 5, 5, 5, 5];
-        let mut spaces = [None; 6];
-        let mut prepared: [Option<crate::lifecycle::PreparedBootLaunchCapacity>; 6] =
+        let initial_handles = [8, 5, 3, 5, 5, 5, 5];
+        let mut spaces = [None; 7];
+        let mut prepared: [Option<crate::lifecycle::PreparedBootLaunchCapacity>; 7] =
             core::array::from_fn(|_| None);
 
-        for root_index in 0..6 {
+        for root_index in 0..7 {
             let space = authority.address_space_begin().unwrap();
             let capacity = authority
                 .reserve_boot_root_launch_capacity(
@@ -10791,20 +11053,20 @@ mod tests {
             prepared[root_index] = Some(capacity);
         }
 
-        // A seventh root must fail at the authority boundary while its Building AddressSpace
+        // A eighth root must fail at the authority boundary while its Building AddressSpace
         // remains independently reclaimable.
-        let seventh_space = authority.address_space_begin().unwrap();
+        let eighth_space = authority.address_space_begin().unwrap();
         assert!(matches!(
             authority.reserve_boot_root_launch_capacity(
-                seventh_space,
+                eighth_space,
                 generation,
-                RootRoleId::new(7).unwrap(),
+                RootRoleId::new(8).unwrap(),
                 5,
             ),
             Err(KernelStatus::ResourceExhausted)
         ));
         authority
-            .abort_building_address_space(seventh_space, &mut NoopResidentPageLifecycle)
+            .abort_building_address_space(eighth_space, &mut NoopResidentPageLifecycle)
             .unwrap();
 
         // Aborting one exact capacity returns its authority slot and AddressSpace backing for
@@ -10843,7 +11105,7 @@ mod tests {
             .abort_building_address_space(recycled_space, &mut NoopResidentPageLifecycle)
             .unwrap();
 
-        for root_index in 1..6 {
+        for root_index in 1..7 {
             authority
                 .abort_boot_root_launch_capacity(prepared[root_index].take().unwrap())
                 .map_err(|(status, _)| status)
@@ -12544,12 +12806,12 @@ mod tests {
         );
 
         assert_eq!(
-            validate_formal_ordinary_device_wait_deadline(Deadline::new(10, 1), pending),
+            validate_formal_object_wait_deadline(Deadline::new(10, 1), pending),
             Ok(Deadline::new(100, 1))
         );
         for ticks in [10, 9] {
             assert_eq!(
-                validate_formal_ordinary_device_wait_deadline(
+                validate_formal_object_wait_deadline(
                     Deadline::new(10, 1),
                     WaitControlRequest {
                         deadline: AbsoluteDeadline::new(ticks, 1),
@@ -12560,7 +12822,7 @@ mod tests {
             );
         }
         assert_eq!(
-            validate_formal_ordinary_device_wait_deadline(
+            validate_formal_object_wait_deadline(
                 Deadline::new(10, 1),
                 WaitControlRequest {
                     deadline: AbsoluteDeadline::new(9, 2),
@@ -12710,7 +12972,7 @@ mod tests {
                 .publish_readiness(fixture.source, interests)
                 .unwrap();
             assert!(matches!(
-                commit_formal_ordinary_device_wait_with_objects(
+                commit_formal_object_wait(
                     &fixture.table,
                     &fixture.objects,
                     &mut fixture.waits,
@@ -12729,7 +12991,7 @@ mod tests {
         }
 
         let mut blocked = device_wait_fixture(DeviceClass::Block, DEVICE_CONTROL);
-        let wait = match commit_formal_ordinary_device_wait_with_objects(
+        let wait = match commit_formal_object_wait(
             &blocked.table,
             &blocked.objects,
             &mut blocked.waits,
@@ -12763,7 +13025,7 @@ mod tests {
             let mut changed = device_wait_fixture(DeviceClass::Block, DEVICE_CONTROL);
             changed.waits.publish_readiness(changed.source, 0).unwrap();
             assert!(matches!(
-                commit_formal_ordinary_device_wait_with_objects(
+                commit_formal_object_wait(
                     &changed.table,
                     &changed.objects,
                     &mut changed.waits,
@@ -12784,7 +13046,7 @@ mod tests {
         for timed_deadline in [Deadline::new(10, 1), Deadline::new(9, 1)] {
             let mut timed = device_wait_fixture(DeviceClass::Block, DEVICE_CONTROL);
             assert!(matches!(
-                commit_formal_ordinary_device_wait_with_objects(
+                commit_formal_object_wait(
                     &timed.table,
                     &timed.objects,
                     &mut timed.waits,

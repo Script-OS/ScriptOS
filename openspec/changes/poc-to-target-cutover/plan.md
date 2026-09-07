@@ -99,15 +99,19 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 
 **2026-09-08执行更新**：用户授权未逐项决策按推荐推进并写临时记录。[D131](../../../docs/decisions/D131-startup-audit-collection.md)
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
-取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码和已验证signed raw仍是六根，
-kernel878、35个runtime ROOT正式回归通过。单条audit Drain准备/提交、有界启动重试、formal HS
-VU/VS身份恢复、656-byte codec、只读事实投影及generation Audit Wait联合机制已完成；Entropy的
-Ready前MM请求也已补齐4次上限并更新ReadyContract v2。累计准入现默认未绑定即拒绝，
-预算按既有event sequence累计且不退款；生产真实Audit预留/绑定尚未接入，新六根QEMU在block
-首个MM Invoke返回AuditUnavailable并ReadyFailed，已不具备两次Read成功前缀。此前projection
-切片两次Read及HS切片两种IRQ来源是各自历史工件的证据，不转移到新代码。
-下一切片闭合Native6 typed Drain/Wait、实际spool额度/物化绑定、用户copyout、Unhealthy联合门及七根artifact；
-不能把下面历史六根工件/栈门视为D131目标完成。
+取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码已切为 Native6 /
+InitialHandlePlan4 / canonical七根；typed AuditStream Drain/Wait、真实328页spool、StartCommit
+联合启用和未发布回滚已接入。完整host/cross/ELF/debt/signed raw门通过：kernel882项，37个
+runtime ROOT全部满足24,576-byte门，完整入口59,712/65,536 bytes；新增实际签名镜像的kernel
+root语义检查通过。真实物化为829 semantic + 49 import = 878/1024页，未扩大resident pool。
+
+冻结工件`target/c3-test-generation-20260907/audit-seven-v3/`及对应runtime目录记录本次证据。
+QEMU已验证PM/MM/Audit/block/rng Ready、七根StartCommit、6次656-byte Drain成功与空源Wait。
+Entropy首次MM请求误用2,500,000-tick窗口，超过MM的1,000,000-tick publication限制，四次
+拒绝后真实ReadyFailed；其后Unhealthy路径恢复Audit、下一trap拒绝并停机，尚未形成整代收尾。
+下一步修正Entropy调用契约，继续mount/CryptoReady，再闭合copy失败/source留存、精确容量耗尽
+first-failure与D90/PM teardown。2.2/2.7/2.8仍不勾选；历史六根证据不代签七根目标。
+
 
 本节给出开工依据；§2.3 的带日期记录只证明当时的 checkpoint。后来的审计若撤销旧证据，
 必须更新本节，不能要求接手者从日志末尾猜当前结论。文档对账后已在合入 main 的基线上
@@ -119,7 +123,7 @@ D126 已按用户裁决对齐 RV64 并通过真实入口正反例；HS stvec 对
 | 范围 | 当前事实 | 尚缺的完成证据 |
 |---|---|---|
 | C1/C2 | 已达到各自 mechanism phase exit；仍保留长期任务 ACTIVE/IMPLEMENTED 状态 | C3 production binding、后续故障门、C7 删除；不重新开 C1/C2 主线 |
-| C3 工件 | 六个 Native root source/artifact producer、exact-six checked profile、无参 machine manifest、6/5/26 bundle/raw builder 已存在；Entropy 已有真实 provider loop | 不能用工件存在代替 signed raw image、实际 materialize/StartCommit 或 QEMU CryptoReady |
+| C3 工件 | 七个 Native root真实ELF/artifact、exact-seven checked profile、7/6/30签名bundle与kernel实际root语义门已通过；实际物化878/1024页 | mount/CryptoReady及故障/恢复验收尚未通过 |
 | C3 正式入口 | 唯一 formal runtime owner 已包含 PM/MM/ordinary root、MM bootstrap/Ready、wait/idle、IPC 与 Device/interrupt 接线；当前 host/cross/ELF/debt 与栈门通过 | ordinary D90 正式故障运行、PM 整代 teardown 及 signed raw/QEMU 运行与恢复证据仍未闭合 |
 | 首个 P0：调用图与栈 | 1.1–1.3 已完成；已补齐入口父帧并完成回滚/BindGeneration 切片，完整 `_start` 为 59,664/65,536 bytes；两个 StartCommit 与实际 idle continuation 已进入 enforced ROOT，33 个 runtime ROOT 全部 ≤24,576 bytes；无 BLOCKED/UNKNOWN | 后续代码变更继续重建同一 ELF 栈门，保持 32KiB source stack 的 8KiB 余量；栈闭合不等于 C3 出口 |
 | 独立 P0：Device StartCommit | 2.1 已闭合：HS 前 effect-free 准备 exact WaitSource，lease 成功后不可失败地 arm；重入复用原 source | host 容量耗尽/同身份重入与 ELF 栈门通过；不代替外部 lease 的 QEMU 故障证据 |
@@ -2319,7 +2323,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `BootMaterializerRollback v1`不编码ExecutionContext，本切片不改；后续SystemSecret必须在这些已升级
   domain之上再次换版，不能在同一版本加入class。
   v4/envelope-v1 decoder、target和所有正式Native root
-  package identity已在同一切片删除/重生，没有保留双轨。`native-abi-v5.1.md`现已记录
+  package identity已在同一切片删除/重生，没有保留双轨。`native-abi-v6.1.md`现已记录
   仓库唯一wire，旧文档路径和全部现行引用也已原子刷新。
 - **Progress（2026-08-29，Native ABI v5 identity/wire hard-cut gate完成）**：
   `KERNEL_ABI_REVISION=5`、`ReceivedInvocationEnvelope v2`与192/400-byte边界已进入shared decoder、
@@ -4272,7 +4276,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   兼容分支。两个generation都按`root artifacts -> manifest/policy -> formal kernel ->
   bundle/signature/raw image`闭合，避免policy/hash自引用。
 - **Decision（2026-08-31，exact-six generated source与host闭包）**：C3 profile的唯一持久源固定为
-  仓库内受审阅的`machines/qemu-virt-m1-c3-exact-six-profile.rs`。生成器只能消费按
+  仓库内受审阅的`machines/qemu-virt-m1-c3-exact-seven-profile.rs`。生成器只能消费按
   `PM/MM/block/rng/raw-store/Entropy`顺序构造的六个完整artifact并运行现有profile verifier，不能接收
   裸role/dependency/digest/profile列表；machine source直接include该文件并恢复唯一无参`manifest()`，
   删除调用方传入任意typed profile的过渡入口。object layout固定为每root四对象
@@ -6816,3 +6820,31 @@ loader/Action 变体或占位任务。已确认目标不等于完整启动/调�
 8. 可观察的完成证据。
 
 任务完成时必须回填：实现文件、测试名/命令、QEMU/恢复证据、仍存在的限制和 debt scan 变化。不要继续把数百行逐次调试记录写进本计划；真正影响架构的结论进入对应架构正文，取舍进入 ADR，ABI 数值进入对应规格，普通调试过程留在 Git commit/issue。
+
+
+### 2026-09-08 Native6 / Audit七根生产接线 checkpoint（2.7/2.8未完成）
+
+AuditStream33采用exact Drain/Wait wire，非转移/复制/Restrict对象；唯一观察权在Audit的
+StartCommit不可失败尾段安装admission/source并绑定exact StartFact，死亡只撤销观察权。
+Drain直接复制656字节到Audit私有spool，完整copy成功后消费source；保留其他control入口480字节。
+Audit ELF为6 code + 1 rodata + 328 spool + 1 startup + 16 stack = 352页；整个generation
+40个MemoryObject、829 semantic页、24,797 import words即49页，合计878/1024，余146页。
+
+实际镜像检查补获Audit BootClock初始策略漏MachineFacet的问题；已修复且正式门直接认证并
+校验真实raw bundle的kernel root语义。PM在MM启动后的首个阻塞许可由block改为Audit，MM Ready
+仍切回PM并唤醒exact Audit permit；未放宽为任意root，未修改通用拓扑或调度策略。
+
+正式门`audit-seven-v3/formal.log`通过shared239/kernel882/packaging67/runtime-native25/
+system-services6/security11/entropy21/layout9，以及独立真实raw语义测试。37条runtime ROOT
+全部≤24,576 bytes，MM first Ready恰为24,576，bootstrap为59,712；均未提高预算。
+身份及完整输入保存在该目录`sha256.txt`和`audit-seven-v3-runtime/run.py`：
+
+- kernel `e5fc30f0adcab4dcccd9535344d8c457a4299b78f7b647673350ea6394ef88ef`；
+- profile `7bb316bec279b12e4d26809f305cbbbd682ceb9c80469755f6c7a9240af0adb3`；
+- raw `a24725257322ec421f84bb6f28a5f80c8167227fcb363bd44852c7d0e902064a`。
+
+QEMU trace：MM Ready trap16、Audit Start18/Ready24、空Drain25/Wait27；六次成功Drain为
+72/120/153/183/208/218，逐次返回[656,0,0]；七根均StartCommit，block/rng已Ready。
+Entropy MM op4的四次请求立即DeadlineExceeded，237末次后238 ReadyFailed(ResourceExhausted)，
+239在Unhealthy后的Audit trap停机。此证据不冒充mount/CryptoReady、跨64记录或完整D90收尾；
+精确容量failure、copy故障、消费者退出及2.4整代收尾继续分别闭合。运行副本已删除，输入raw保留。

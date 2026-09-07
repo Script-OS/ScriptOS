@@ -2398,6 +2398,11 @@ pub fn object_digest(kind: BootObjectKind, bytes: &[u8]) -> [u8; 32] {
     boot_object_digest(kind, bytes)
 }
 
+#[cfg(all(test, feature = "formal-c3"))]
+#[allow(dead_code)]
+#[path = "../../../machines/qemu-virt-m1-c3.rs"]
+mod formal_test_machine;
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -2563,6 +2568,51 @@ mod tests {
     use std::rc::Rc;
     use std::vec;
     use std::vec::Vec;
+
+    #[cfg(feature = "formal-c3")]
+    #[test]
+    fn formal_signed_raw_image_passes_kernel_root_semantics() {
+        let Some(path) = std::env::var_os("SCRIPTOS_FORMAL_C3_RAW_IMAGE") else {
+            return;
+        };
+        let image = std::fs::read(path).unwrap();
+        let manifest = super::formal_test_machine::manifest();
+        manifest.validate().unwrap();
+        let slot = manifest.slots()[0];
+        let block_bytes = manifest.logical_block_bytes() as usize;
+        let slot_start = slot.start_lba() as usize * block_bytes;
+        let roster = shared::boot_slot::TrustedBootRoster::new(
+            manifest.machine_policy_epoch(),
+            manifest.trusted_keys(),
+        )
+        .unwrap();
+        let header = shared::boot_slot::authenticate_boot_slot_header(
+            &image[slot_start..slot_start + shared::boot_slot::BOOT_SLOT_HEADER_BLOCK_BYTES],
+            slot.bytes(manifest.logical_block_bytes()).unwrap(),
+            roster,
+        )
+        .unwrap();
+        let begin = slot_start + header.bundle_offset as usize;
+        let bundle = &image[begin..begin + header.bundle_bytes as usize];
+        shared::boot_slot::verify_boot_slot_payload(header, bundle).unwrap();
+        // Host-only receipt for an authenticated fixture. This does not create a live boot attempt.
+        let receipt = BootBundleAuthenticityReceipt::new(
+            1,
+            header.physical_slot_generation,
+            manifest.machine_policy_epoch(),
+            header.generation_sequence,
+            header.bundle_bytes,
+            header.bundle_digest,
+        )
+        .unwrap();
+        let authenticated = verify_authenticated_boot_bundle(bundle, receipt).unwrap();
+        let policy = ManifestBootRootPolicy::new(
+            manifest.machine_policy_epoch(),
+            manifest.boot_service_set_policy(),
+        )
+        .unwrap();
+        verify_boot_root_plans(authenticated, &policy).unwrap();
+    }
 
     fn new_boot_start_scratch<const PUBLICATION_PERMITS: usize>(
     ) -> BootStartScratch<PUBLICATION_PERMITS> {
@@ -6025,6 +6075,7 @@ mod tests {
     fn sample_same_generation_second_draft_rollback_completions(
         bytes: &[u8],
     ) -> [CompletionRecord; 2] {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let authenticated = verify_authenticated_boot_bundle(bytes, receipt(bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
         let source =
@@ -6065,6 +6116,7 @@ mod tests {
                     &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
+                    &mut audit_invocations,
                 ),
                 Err(BootMaterializerError::AuthorityRejected(
                     KernelStatus::ResourceExhausted
@@ -6115,6 +6167,7 @@ mod tests {
                     &mut retry_memory_control,
                     &mut retry_machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
+                    &mut audit_invocations,
                 ),
                 Err(BootMaterializerError::AuthorityRejected(
                     KernelStatus::ResourceExhausted
@@ -6150,6 +6203,7 @@ mod tests {
         fault: &mut FaultDispatchAuthority<2, 2, 8>,
         resident: &mut MaterializerPages,
     ) -> [u32; 2] {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let authenticated = verify_authenticated_boot_bundle(bytes, receipt(bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
         let source =
@@ -6185,6 +6239,7 @@ mod tests {
                     &mut retry_memory_control,
                     &mut retry_machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
+                    &mut audit_invocations,
                 )
                 .unwrap();
             retry_materializer
@@ -6196,6 +6251,7 @@ mod tests {
                     &mut retry_memory_control,
                     &mut retry_machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
+                    &mut audit_invocations,
                 )
                 .unwrap();
             retry_materializer
@@ -6210,6 +6266,7 @@ mod tests {
                     &mut retry_memory_control,
                     &mut retry_machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
+                    &mut audit_invocations,
                 )
                 .unwrap();
         }
@@ -6235,6 +6292,7 @@ mod tests {
 
     #[test]
     fn pm_first_composite_publishes_auxiliary_facts_before_ready_thread() {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
@@ -6277,6 +6335,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         assert_eq!(
@@ -6302,6 +6361,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         let resident_receipt = materializer
@@ -6364,6 +6424,7 @@ mod tests {
 
     #[test]
     fn mm_start_waits_for_typed_pm_ready_then_arms_handoff_before_thread_ready() {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
@@ -6404,6 +6465,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -6422,6 +6484,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
@@ -6930,6 +6993,7 @@ mod tests {
 
     #[test]
     fn mm_initialization_failure_is_bounded_nonterminal_diagnostic() {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
@@ -6970,6 +7034,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -6986,6 +7051,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         materializer
@@ -7189,6 +7255,7 @@ mod tests {
 
     #[test]
     fn post_mm_root_start_uses_ledger_and_authority_owned_producer_sets() {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
@@ -7229,6 +7296,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -7248,6 +7316,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         materializer
@@ -7394,6 +7463,7 @@ mod tests {
             &mut endpoint_authority,
             &mut publication_permits,
             &mut handoff,
+            &mut audit_invocations,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
             &mut fault,
@@ -7446,6 +7516,7 @@ mod tests {
             &mut endpoint_authority,
             &mut publication_permits,
             &mut handoff,
+            &mut audit_invocations,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
             &mut fault,
@@ -7854,6 +7925,7 @@ mod tests {
     fn boot_device_survives_prepublication_crash_and_exact_start_retry_case(
         arm_interrupt_source: bool,
     ) {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_three_root_device_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
@@ -7897,6 +7969,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut devices,
+                &mut audit_invocations,
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -7922,6 +7995,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut devices,
+                &mut audit_invocations,
             )
             .unwrap();
         let service_table = materializer.initial_handle_snapshot(2).unwrap();
@@ -8032,6 +8106,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut audit_invocations,
                 &mut machine_facets,
                 &mut devices,
                 &mut fault,
@@ -8048,6 +8123,7 @@ mod tests {
             &mut endpoint_authority,
             &mut publication_permits,
             &mut handoff,
+            &mut audit_invocations,
             &mut machine_facets,
             &mut devices,
             &mut fault,
@@ -8085,6 +8161,7 @@ mod tests {
             &mut endpoint_authority,
             &mut publication_permits,
             &mut handoff,
+            &mut audit_invocations,
             &mut machine_facets,
             &mut devices,
             &mut fault,
@@ -8125,6 +8202,7 @@ mod tests {
 
     #[test]
     fn staged_boot_device_rollback_uses_typed_router_and_advances_generation() {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_three_root_device_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
@@ -8166,6 +8244,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut devices,
+                &mut audit_invocations,
             )
             .unwrap();
         let device = materializer.initial_handle_object(2, 3).unwrap();
@@ -8178,6 +8257,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut devices,
+                &mut audit_invocations,
             )
             .unwrap();
         assert!(devices.current_revocation(device).is_ok());
@@ -8220,6 +8300,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut devices,
+                &mut audit_invocations,
             )
             .is_err());
         assert_eq!(
@@ -8251,6 +8332,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut devices,
+                &mut audit_invocations,
             ),
             Ok(true),
             "normal producer/staging failure must normalize while root-view leases remain ledger-owned"
@@ -8264,6 +8346,7 @@ mod tests {
 
     #[test]
     fn post_mm_root_close_aborts_boot_staged_producers_and_poisons_generation() {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
@@ -8304,6 +8387,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -8323,6 +8407,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         materializer
@@ -8420,6 +8505,7 @@ mod tests {
             &mut endpoint_authority,
             &mut publication_permits,
             &mut handoff,
+            &mut audit_invocations,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
             &mut fault,
@@ -8494,6 +8580,7 @@ mod tests {
             &mut endpoint_authority,
             &mut publication_permits,
             &mut handoff,
+            &mut audit_invocations,
             &mut memory_control,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
@@ -8528,6 +8615,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut audit_invocations,
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
@@ -8556,6 +8644,7 @@ mod tests {
             &mut endpoint_authority,
             &mut publication_permits,
             &mut handoff,
+            &mut audit_invocations,
             &mut memory_control,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
@@ -8574,6 +8663,7 @@ mod tests {
 
     #[test]
     fn generic_post_mm_close_requires_exact_started_root_and_only_releases_pm_observation() {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
@@ -8614,6 +8704,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -8631,6 +8722,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         materializer
@@ -8730,6 +8822,7 @@ mod tests {
             &mut endpoint_authority,
             &mut publication_permits,
             &mut handoff,
+            &mut audit_invocations,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
             &mut fault,
@@ -8792,6 +8885,7 @@ mod tests {
 
     #[test]
     fn pm_loss_atomically_cleans_unstarted_roots_and_publishes_terminal_readiness() {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
@@ -8835,6 +8929,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -8853,6 +8948,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         materializer
@@ -8982,6 +9078,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut audit_invocations,
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
@@ -9051,6 +9148,7 @@ mod tests {
             &mut endpoint_authority,
             &mut publication_permits,
             &mut handoff,
+            &mut audit_invocations,
             &mut memory_control,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
@@ -9122,6 +9220,7 @@ mod tests {
             &mut endpoint_authority,
             &mut publication_permits,
             &mut handoff,
+            &mut audit_invocations,
             &mut memory_control,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
@@ -9145,6 +9244,7 @@ mod tests {
 
     #[test]
     fn pm_ready_failure_records_first_cause_and_returns_all_unstarted_producers() {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
@@ -9185,6 +9285,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -9204,6 +9305,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         materializer
@@ -9244,6 +9346,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut audit_invocations,
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
@@ -9271,6 +9374,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut audit_invocations,
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
@@ -9368,6 +9472,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut audit_invocations,
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
@@ -9389,6 +9494,7 @@ mod tests {
                     &mut endpoint_authority,
                     &mut publication_permits,
                     &mut handoff,
+                    &mut audit_invocations,
                     &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
@@ -9410,6 +9516,7 @@ mod tests {
                     &mut endpoint_authority,
                     &mut publication_permits,
                     &mut handoff,
+                    &mut audit_invocations,
                     &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
@@ -9427,6 +9534,7 @@ mod tests {
 
     #[test]
     fn mm_start_recheck_failure_releases_handoff_and_unpins_pm_permit_terminally() {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
@@ -9467,6 +9575,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -9482,6 +9591,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         materializer
@@ -9686,6 +9796,7 @@ mod tests {
             &mut endpoint_authority,
             &mut publication_permits,
             &mut handoff,
+            &mut audit_invocations,
             &mut memory_control,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
@@ -9726,6 +9837,7 @@ mod tests {
             &mut endpoint_authority,
             &mut publication_permits,
             &mut handoff,
+            &mut audit_invocations,
             &mut memory_control,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
@@ -9747,6 +9859,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut audit_invocations,
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
@@ -9768,6 +9881,7 @@ mod tests {
 
     #[test]
     fn pm_start_recheck_failure_is_terminal_and_publishes_no_auxiliary_authority() {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
@@ -9808,6 +9922,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -9825,6 +9940,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             )
             .unwrap();
         materializer
@@ -9944,6 +10060,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             ),
             Ok(true)
         );
@@ -9961,6 +10078,7 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
             ),
             Ok(false)
         );
@@ -10194,6 +10312,7 @@ mod tests {
 
     #[test]
     fn typed_producer_failure_reclaims_the_unpublished_endpoint_graph() {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
@@ -10236,6 +10355,7 @@ mod tests {
                     &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
+                    &mut audit_invocations,
                 ),
                 Err(BootMaterializerError::AuthorityRejected(
                     KernelStatus::ResourceExhausted
@@ -10283,6 +10403,7 @@ mod tests {
 
     #[test]
     fn post_draft_scrub_failure_enters_root_views_rollback_pending_and_retries() {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
@@ -10326,6 +10447,7 @@ mod tests {
                     &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
+                    &mut audit_invocations,
                 ),
                 Err(BootMaterializerError::AuthorityRejected(
                     KernelStatus::ResourceExhausted
@@ -10551,6 +10673,7 @@ mod tests {
                     &mut retry_memory_control,
                     &mut retry_machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
+                    &mut audit_invocations,
                 ),
                 Err(BootMaterializerError::AuthorityRejected(
                     KernelStatus::ResourceExhausted
@@ -10612,6 +10735,7 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(8 * 1024 * 1024)
             .spawn(|| {
+                let mut audit_invocations = InvocationArena::<4>::new();
                 let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
                 let sample_second_completion =
                     sample_same_generation_second_draft_rollback_completions(&bytes)[0];
@@ -10658,6 +10782,7 @@ mod tests {
                             &mut memory_control,
                             &mut machine_facets,
                             &mut DeviceAuthority::<0, 0>::new(),
+                            &mut audit_invocations,
                         ),
                         Err(BootMaterializerError::AuthorityRejected(
                             KernelStatus::ResourceExhausted
@@ -10714,6 +10839,7 @@ mod tests {
                             &mut retry_memory_control,
                             &mut retry_machine_facets,
                             &mut DeviceAuthority::<0, 0>::new(),
+                            &mut audit_invocations,
                         ),
                         Err(BootMaterializerError::AuthorityRejected(
                             KernelStatus::ResourceExhausted
@@ -10797,6 +10923,7 @@ mod tests {
 
     #[test]
     fn same_generation_pure_early_rollback_preserves_latest_completion_tombstone() {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
@@ -10837,6 +10964,7 @@ mod tests {
                     &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
+                    &mut audit_invocations,
                 ),
                 Err(BootMaterializerError::AuthorityRejected(
                     KernelStatus::ResourceExhausted
@@ -11565,6 +11693,7 @@ mod tests {
 
     #[test]
     fn published_pages_rollback_aborts_full_preflight_and_resumes_after_scrub_failure() {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
@@ -11824,6 +11953,7 @@ mod tests {
                     &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
+                    &mut audit_invocations,
                 )
                 .unwrap();
             endpoint = materializer.initial_handle_object(0, 2).unwrap();
@@ -11868,6 +11998,7 @@ mod tests {
                     &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
+                    &mut audit_invocations,
                 )
                 .unwrap();
             assert_ne!(
@@ -11914,6 +12045,7 @@ mod tests {
                     &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
+                    &mut audit_invocations,
                 ),
                 Ok(true)
             );
@@ -11927,6 +12059,7 @@ mod tests {
                     &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
+                    &mut audit_invocations,
                 ),
                 Ok(false),
                 "same-generation retry must not abort permits or advance object generations twice"
@@ -14115,6 +14248,7 @@ mod tests {
 
     #[test]
     fn unpublished_boot_state_cannot_commit_residents() {
+        let mut audit_invocations = crate::invocation::InvocationArena::<4>::new();
         let mut boot = ProductionBootGenerationState::heap_new();
         let mut resident = ProductionResidentPageState::heap_new();
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
@@ -14155,6 +14289,7 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
+                &mut audit_invocations,
                 &mut entropy,
                 &mut clock,
                 &mut gateway,
@@ -14167,6 +14302,7 @@ mod tests {
 
     #[test]
     fn failed_production_materialization_keeps_transaction_until_exact_terminal_retry() {
+        let mut audit_invocations = crate::invocation::InvocationArena::<4>::new();
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let presented = presented_page_for(&bytes);
         let mut ledger = heap_ledger();
@@ -14207,6 +14343,7 @@ mod tests {
                     &mut publication_permits,
                     &mut memory_control,
                     objects.devices_mut(),
+                    &mut audit_invocations,
                     &mut entropy,
                     &mut clock,
                     &mut gateway,
@@ -14226,6 +14363,7 @@ mod tests {
                     &mut fault,
                     &mut endpoints,
                     &mut publication_permits,
+                    &mut audit_invocations,
                     &mut memory_control,
                     &mut objects,
                     pages,
@@ -14246,6 +14384,7 @@ mod tests {
                 &mut fault,
                 &mut endpoints,
                 &mut publication_permits,
+                &mut audit_invocations,
                 &mut memory_control,
                 &mut objects,
                 pages,
@@ -14342,6 +14481,7 @@ mod tests {
 
     #[test]
     fn published_page_failure_retries_bounded_cleanup_with_live_transaction() {
+        let mut audit_invocations = crate::invocation::InvocationArena::<4>::new();
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let presented = presented_page_for(&bytes);
         let mut ledger = heap_ledger();
@@ -14382,6 +14522,7 @@ mod tests {
                     &mut publication_permits,
                     &mut memory_control,
                     objects.devices_mut(),
+                    &mut audit_invocations,
                     &mut entropy,
                     &mut unavailable_clock,
                     &mut gateway,
@@ -14406,6 +14547,7 @@ mod tests {
                     &mut fault,
                     &mut endpoints,
                     &mut publication_permits,
+                    &mut audit_invocations,
                     &mut memory_control,
                     &mut objects,
                     pages,
@@ -14433,6 +14575,7 @@ mod tests {
                     &mut fault,
                     &mut endpoints,
                     &mut publication_permits,
+                    &mut audit_invocations,
                     &mut memory_control,
                     &mut objects,
                     pages,
@@ -14462,6 +14605,7 @@ mod tests {
 
     #[test]
     fn production_resident_commit_and_freeze_reach_roots_materialized() {
+        let mut audit_invocations = crate::invocation::InvocationArena::<4>::new();
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let presented = presented_page_for(&bytes);
         let mut ledger = heap_ledger();
@@ -14500,6 +14644,7 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
+                &mut audit_invocations,
                 &mut entropy,
                 &mut clock,
                 &mut gateway,
@@ -14530,6 +14675,7 @@ mod tests {
     }
 
     fn freeze_production_boot() -> FrozenProductionBoot {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let presented = presented_page_for(&bytes);
         let mut ledger = heap_ledger();
@@ -14569,6 +14715,7 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
+                &mut audit_invocations,
                 &mut entropy,
                 &mut clock,
                 &mut gateway,
@@ -14677,6 +14824,7 @@ mod tests {
         policy: &ThreeRootPolicy,
         dma_workspace: bool,
     ) -> FrozenProductionThreeRootBoot {
+        let mut audit_invocations = InvocationArena::<4>::new();
         let presented = presented_page_for(&bytes);
         let mut ledger = heap_ledger();
         let mut boot = ProductionBootGenerationState::heap_new();
@@ -14719,6 +14867,7 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 objects.devices_mut(),
+                &mut audit_invocations,
                 &mut entropy,
                 &mut clock,
                 &mut gateway,
@@ -14744,6 +14893,7 @@ mod tests {
 
     #[test]
     fn production_pm_start_before_frozen_is_rejected() {
+        let mut audit_invocations = crate::invocation::InvocationArena::<4>::new();
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let presented = presented_page_for(&bytes);
         let mut ledger = heap_ledger();
@@ -14783,6 +14933,7 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
+                &mut audit_invocations,
                 &mut entropy,
                 &mut clock,
                 &mut gateway,
@@ -15654,6 +15805,7 @@ mod tests {
             Err(KernelStatus::StalePermit)
         );
         let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        let mut audit_invocations = InvocationArena::<4>::new();
         let (transport, calls) = FixtureBootDeviceGateway::new();
         let mut device_owner = DeviceGenerationOwnerSlot::vacant();
         device_owner
@@ -15671,6 +15823,7 @@ mod tests {
                 lifecycle.as_mut(),
                 &mut endpoints,
                 &mut publication_permits,
+                &mut audit_invocations,
                 objects.devices_mut(),
                 &mut fault,
                 &mut resident,
@@ -15729,6 +15882,7 @@ mod tests {
                 lifecycle.as_mut(),
                 &mut endpoints,
                 &mut publication_permits,
+                &mut audit_invocations,
                 objects.devices_mut(),
                 &mut fault,
                 &mut resident,
@@ -15783,6 +15937,7 @@ mod tests {
                     lifecycle.as_mut(),
                     &mut endpoints,
                     &mut publication_permits,
+                    &mut audit_invocations,
                     objects.devices_mut(),
                     &mut fault,
                     &mut resident,
@@ -15828,6 +15983,7 @@ mod tests {
                 lifecycle.as_mut(),
                 &mut endpoints,
                 &mut publication_permits,
+                &mut audit_invocations,
                 objects.devices_mut(),
                 &mut fault,
                 &mut resident,
@@ -15892,6 +16048,7 @@ mod tests {
                 lifecycle.as_mut(),
                 &mut endpoints,
                 &mut publication_permits,
+                &mut audit_invocations,
                 objects.devices_mut(),
                 &mut fault,
                 &mut resident,
@@ -15970,6 +16127,7 @@ mod tests {
         let driver_process = boot.initial_handle_object(2, 0).unwrap();
         let driver_device = boot.initial_handle_object(2, 3).unwrap();
         let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        let mut audit_invocations = InvocationArena::<4>::new();
         let (transport, _calls) = FixtureBootDeviceGateway::with_interrupt();
         let mut device_owner = DeviceGenerationOwnerSlot::vacant();
         device_owner
@@ -16035,6 +16193,7 @@ mod tests {
                 lifecycle.as_mut(),
                 &mut endpoints,
                 &mut publication_permits,
+                &mut audit_invocations,
                 objects.devices_mut(),
                 &mut fault,
                 &mut resident,
@@ -16166,6 +16325,7 @@ mod tests {
         let driver_process = boot.initial_handle_object(2, 0).unwrap();
         let driver_device = boot.initial_handle_object(2, 3).unwrap();
         let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        let mut audit_invocations = InvocationArena::<4>::new();
         let (transport, _calls) = FixtureBootDeviceGateway::new();
         let mut device_owner = DeviceGenerationOwnerSlot::vacant();
         device_owner
@@ -16231,6 +16391,7 @@ mod tests {
                 lifecycle.as_mut(),
                 &mut endpoints,
                 &mut publication_permits,
+                &mut audit_invocations,
                 objects.devices_mut(),
                 &mut fault,
                 &mut resident,
@@ -16401,6 +16562,7 @@ mod tests {
         let mm_process = boot.initial_handle_object(1, 0).unwrap();
         let owner_process = boot.initial_handle_object(2, 0).unwrap();
         let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        let mut audit_invocations = InvocationArena::<4>::new();
         let (transport, _calls) = FixtureBootDeviceGateway::new();
         let mut device_owner = DeviceGenerationOwnerSlot::vacant();
         device_owner
@@ -16466,6 +16628,7 @@ mod tests {
                 lifecycle.as_mut(),
                 &mut endpoints,
                 &mut publication_permits,
+                &mut audit_invocations,
                 objects.devices_mut(),
                 &mut fault,
                 &mut resident,
@@ -16838,6 +17001,7 @@ mod tests {
         assert_eq!(driver_layout_client.kind, HandleType::Endpoint);
         assert_eq!(driver_device.kind, HandleType::Device);
         let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        let mut audit_invocations = InvocationArena::<4>::new();
         let dma_page = Rc::new(RefCell::new([0u8; DMA_CONTROL_PAGE_BYTES]));
         let (transport, calls) = FixtureBootDeviceGateway::with_dma(dma_page.clone());
         let mut device_owner = DeviceGenerationOwnerSlot::vacant();
@@ -16909,6 +17073,7 @@ mod tests {
                 lifecycle.as_mut(),
                 &mut endpoints,
                 &mut publication_permits,
+                &mut audit_invocations,
                 objects.devices_mut(),
                 &mut fault,
                 &mut resident,

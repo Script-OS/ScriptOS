@@ -39,3 +39,7 @@ path = "src/bin/entropy.rs"
 [[bin]]
 name = "scriptos-raw-store"
 path = "src/bin/raw-store.rs"
+
+[[bin]]
+name = "scriptos-audit"
+path = "src/bin/audit.rs"

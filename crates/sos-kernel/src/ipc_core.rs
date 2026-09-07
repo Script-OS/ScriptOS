@@ -5942,15 +5942,24 @@ impl<O: ObjectAccess, const ENDPOINTS: usize, const QUEUE: usize, const INVOCATI
         match object.kind {
             HandleType::Endpoint => self.endpoints.current_revocation(object),
             HandleType::Invocation => self.invocations.current_revocation(object),
+            HandleType::AuditStream => self.invocations.current_revocation(object),
             _ => self.external.current_revocation(object),
         }
     }
 
     fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
+        if object.kind == HandleType::AuditStream {
+            self.invocations.current_revocation(object)?;
+            return Err(KernelStatus::WrongHandleType);
+        }
         self.external.buffer_len(object)
     }
 
     fn read_buffer_exact(&self, object: ObjectRef, output: &mut [u8]) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::AuditStream {
+            self.invocations.current_revocation(object)?;
+            return Err(KernelStatus::WrongHandleType);
+        }
         self.external.read_buffer_exact(object, output)
     }
 
@@ -5978,6 +5987,10 @@ impl<O: ObjectAccess, const ENDPOINTS: usize, const QUEUE: usize, const INVOCATI
                     .resolve_wait_source(object, granted_rights, interests)
             }
             HandleType::Invocation => {
+                self.invocations
+                    .resolve_wait_source(object, granted_rights, interests)
+            }
+            HandleType::AuditStream => {
                 self.invocations
                     .resolve_wait_source(object, granted_rights, interests)
             }
@@ -6033,6 +6046,7 @@ impl<
         match object.kind {
             HandleType::Endpoint => self.endpoints.current_revocation(object),
             HandleType::Invocation => self.invocations.current_revocation(object),
+            HandleType::AuditStream => self.invocations.current_revocation(object),
             HandleType::Reply => self.replies.current_revocation(object),
             _ => self.external.current_revocation(object),
         }
@@ -6054,6 +6068,9 @@ impl<
             HandleType::Invocation => {
                 InvocationAuthority::new(self.invocations, self.waits).retain(object)
             }
+            HandleType::AuditStream => {
+                InvocationAuthority::new(self.invocations, self.waits).retain(object)
+            }
             HandleType::Reply => self.replies.retain(object),
             _ => self.external.retain(object),
         }
@@ -6065,6 +6082,9 @@ impl<
                 EndpointAuthority::new(self.endpoints, self.waits).release(object)
             }
             HandleType::Invocation => {
+                InvocationAuthority::new(self.invocations, self.waits).release(object)
+            }
+            HandleType::AuditStream => {
                 InvocationAuthority::new(self.invocations, self.waits).release(object)
             }
             HandleType::Reply => match self.replies.release(object) {
@@ -6094,6 +6114,7 @@ impl<
         match object.kind {
             HandleType::Endpoint => self.endpoints.current_revocation(object),
             HandleType::Invocation => self.invocations.current_revocation(object),
+            HandleType::AuditStream => self.invocations.current_revocation(object),
             HandleType::Reply => self.replies.current_revocation(object),
             _ => Err(KernelStatus::WrongHandleType),
         }
@@ -6119,6 +6140,9 @@ impl<
             HandleType::Invocation => {
                 InvocationAuthority::new(self.invocations, self.waits).retain(object)
             }
+            HandleType::AuditStream => {
+                InvocationAuthority::new(self.invocations, self.waits).retain(object)
+            }
             HandleType::Reply => self.replies.retain(object),
             _ => Err(KernelStatus::WrongHandleType),
         }
@@ -6130,6 +6154,9 @@ impl<
                 EndpointAuthority::new(self.endpoints, self.waits).release(object)
             }
             HandleType::Invocation => {
+                InvocationAuthority::new(self.invocations, self.waits).release(object)
+            }
+            HandleType::AuditStream => {
                 InvocationAuthority::new(self.invocations, self.waits).release(object)
             }
             HandleType::Reply => match self.replies.release(object) {

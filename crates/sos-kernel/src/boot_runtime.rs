@@ -71,6 +71,7 @@ use crate::{
         FaultDispatchAuthority, ProductionResidentPageAuthority, ResidentCapabilityKey,
         ResidentPageAuthority,
     },
+    invocation::InvocationArena,
     lifecycle::{
         AddressSpaceId, BootGenerationId, ExecutionSubject, PermitIssuer, ProcessHandleTableAccess,
         ProcessPublicationAccess, ResidentPageLifecycle, ResidentReleaseSite, StartCommitAuthority,
@@ -560,6 +561,7 @@ impl ProductionBootGenerationState {
         const PUBLICATION_PERMITS: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
+        const INVOCATIONS: usize,
     >(
         &mut self,
         transaction: &mut BootGenerationMaterialization<'_, '_>,
@@ -590,6 +592,7 @@ impl ProductionBootGenerationState {
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         memory_control: &mut MemoryControlAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
     ) -> Result<BootResidentMaterializationReceipt, KernelStatus> {
         if !self.initialized {
             return Err(KernelStatus::WrongState);
@@ -621,6 +624,7 @@ impl ProductionBootGenerationState {
                 memory_control,
                 &mut self.machine_facets,
                 devices,
+                invocations,
             )
             .map_err(materializer_status)?;
         materializer
@@ -632,6 +636,7 @@ impl ProductionBootGenerationState {
                 memory_control,
                 &mut self.machine_facets,
                 devices,
+                invocations,
             )
             .map_err(materializer_status)?;
         materializer
@@ -664,6 +669,7 @@ impl ProductionBootGenerationState {
         const PUBLICATION_PERMITS: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
+        const INVOCATIONS: usize,
     >(
         &mut self,
         transaction: &mut BootGenerationMaterialization<'_, '_>,
@@ -694,6 +700,7 @@ impl ProductionBootGenerationState {
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         memory_control: &mut MemoryControlAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
         entropy: &mut E,
         clock: &mut C,
         gateway: &mut G,
@@ -724,6 +731,7 @@ impl ProductionBootGenerationState {
                 memory_control,
                 &mut self.machine_facets,
                 devices,
+                invocations,
             )
             .map_err(materializer_status)?;
         materializer
@@ -735,6 +743,7 @@ impl ProductionBootGenerationState {
                 memory_control,
                 &mut self.machine_facets,
                 devices,
+                invocations,
             )
             .map_err(materializer_status)?;
         materializer
@@ -824,7 +833,7 @@ impl ProductionBootGenerationState {
     /// Production PM D90 projection. The PM-specific handoff and machine-facet authorities stay
     /// private to this wrapper; the caller supplies only the disjoint outer production facets.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn terminate_production_pm<PUB>(
+    pub(crate) fn terminate_production_pm<PUB, const INVOCATIONS: usize>(
         &mut self,
         ledger: &mut BootGenerationLedger,
         lifecycle: &mut ProductionLifeAuthority<PUB>,
@@ -837,6 +846,7 @@ impl ProductionBootGenerationState {
             PRODUCTION_WAIT_REGISTRATIONS,
         >,
         publication_permits: &mut PublicationPermitArena<PRODUCTION_PUBLICATION_PERMITS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
         memory_control: &mut MemoryControlAuthority,
         devices: &mut DeviceAuthority<PRODUCTION_DEVICES, PRODUCTION_DEVICE_ATTACHMENTS>,
         fault: &mut ProductionFaultAuthority,
@@ -867,6 +877,7 @@ impl ProductionBootGenerationState {
             endpoints,
             publication_permits,
             &mut self.handoff,
+            invocations,
             memory_control,
             &mut self.machine_facets,
             devices,
@@ -883,7 +894,7 @@ impl ProductionBootGenerationState {
     /// Production PM ReadyFailed projection. `fail_pm_ready` owns the materializer transition to
     /// `PmReadyFailurePending`; this wrapper never exposes its journal to the trap caller.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn terminate_production_pm_ready_failed<PUB>(
+    pub(crate) fn terminate_production_pm_ready_failed<PUB, const INVOCATIONS: usize>(
         &mut self,
         ledger: &mut BootGenerationLedger,
         lifecycle: &mut ProductionLifeAuthority<PUB>,
@@ -896,6 +907,7 @@ impl ProductionBootGenerationState {
             PRODUCTION_WAIT_REGISTRATIONS,
         >,
         publication_permits: &mut PublicationPermitArena<PRODUCTION_PUBLICATION_PERMITS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
         memory_control: &mut MemoryControlAuthority,
         devices: &mut DeviceAuthority<PRODUCTION_DEVICES, PRODUCTION_DEVICE_ATTACHMENTS>,
         fault: &mut ProductionFaultAuthority,
@@ -924,6 +936,7 @@ impl ProductionBootGenerationState {
             endpoints,
             publication_permits,
             &mut self.handoff,
+            invocations,
             memory_control,
             &mut self.machine_facets,
             devices,
@@ -1345,6 +1358,7 @@ impl ProductionBootGenerationState {
         const PUBLICATION_PERMITS: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
+        const INVOCATIONS: usize,
         T: DeviceGatewayTransport,
         P: DmaControlPageAccess,
     >(
@@ -1369,6 +1383,7 @@ impl ProductionBootGenerationState {
             WAIT_REGISTRATIONS,
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
         fault: &mut FaultDispatchAuthority<
             THREADS,
@@ -1399,6 +1414,7 @@ impl ProductionBootGenerationState {
             endpoints,
             publication_permits,
             &mut self.handoff,
+            invocations,
             &mut self.machine_facets,
             devices,
             fault,
@@ -1445,6 +1461,7 @@ impl ProductionBootGenerationState {
         const DEVICE_ATTACHMENTS: usize,
         const RESIDENT_PAGES: usize,
         const RESIDENT_ATTACHMENTS: usize,
+        const INVOCATIONS: usize,
     >(
         &mut self,
         transaction: &mut BootGenerationMaterialization<'_, '_>,
@@ -1472,6 +1489,7 @@ impl ProductionBootGenerationState {
             WAIT_REGISTRATIONS,
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
         memory_control: &mut MemoryControlAuthority,
         objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
         resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
@@ -1508,6 +1526,7 @@ impl ProductionBootGenerationState {
             memory_control,
             &mut self.machine_facets,
             objects.devices_mut(),
+            invocations,
         )?;
         let waits = endpoints.wait_core_mut();
         transaction.rollback_published_pages_step(
@@ -1547,6 +1566,7 @@ impl ProductionBootGenerationState {
         const DEVICE_ATTACHMENTS: usize,
         const RESIDENT_PAGES: usize,
         const RESIDENT_ATTACHMENTS: usize,
+        const INVOCATIONS: usize,
     >(
         &mut self,
         transaction: &mut BootGenerationMaterialization<'_, '_>,
@@ -1574,6 +1594,7 @@ impl ProductionBootGenerationState {
             WAIT_REGISTRATIONS,
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
         memory_control: &mut MemoryControlAuthority,
         objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
         resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
@@ -1610,6 +1631,7 @@ impl ProductionBootGenerationState {
             memory_control,
             &mut self.machine_facets,
             objects.devices_mut(),
+            invocations,
         )?;
         let waits = endpoints.wait_core_mut();
         transaction.rollback_published_pages_step(
@@ -1650,6 +1672,7 @@ impl ProductionBootGenerationState {
         const DEVICE_ATTACHMENTS: usize,
         const RESIDENT_PAGES: usize,
         const RESIDENT_ATTACHMENTS: usize,
+        const INVOCATIONS: usize,
     >(
         &mut self,
         ledger: &mut BootGenerationLedger,
@@ -1677,6 +1700,7 @@ impl ProductionBootGenerationState {
             WAIT_REGISTRATIONS,
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
         memory_control: &mut MemoryControlAuthority,
         objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
         resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
@@ -1700,6 +1724,7 @@ impl ProductionBootGenerationState {
             memory_control,
             &mut self.machine_facets,
             objects.devices_mut(),
+            invocations,
         )?;
         if !normalized_pm {
             materializer.normalize_unpublished_initial_handle_state(
@@ -1711,6 +1736,7 @@ impl ProductionBootGenerationState {
                 memory_control,
                 &mut self.machine_facets,
                 objects.devices_mut(),
+                invocations,
             )?;
         }
         let waits = endpoints.wait_core_mut();

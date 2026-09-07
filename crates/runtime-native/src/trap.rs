@@ -15,7 +15,8 @@ use shared::kernel_abi::{
     DeviceDmaBindDescriptor, DeviceMmioMapDescriptor, InvocationResultEnvelope, InvokeMode,
     KernelCall, KernelStatus, MmInitializationFailureStage, OperationId,
     ProcessBootContextObservation, RawHandle, TrapRequestWords, WaitArguments, WaitControlRequest,
-    WaitControlWord, WaitOperation, BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE,
+    WaitControlWord, WaitOperation, AUDIT_STREAM_OPERATION_DRAIN, AUDIT_STREAM_READABLE,
+    AUDIT_STREAM_RECORD_BYTES, BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE,
     BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW, CLOCK_OPERATION_NOW,
     DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA,
     DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE, DEVICE_OPERATION_MAP_MMIO,
@@ -109,6 +110,19 @@ impl TrapCall {
             TrapRequestWords { words },
             DecodedKernelRequest::WaitControl(request),
         )
+    }
+
+    /// Copy and consume the oldest terminal capsule from the generation-scoped AuditStream.
+    pub fn audit_stream_drain(target: RawHandle, local_va: u64) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::AuditStream)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(AUDIT_STREAM_OPERATION_DRAIN, InvokeMode::Receive, 2, 0)
+                .expect("AuditStream::Drain fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [local_va, AUDIT_STREAM_RECORD_BYTES],
+            descriptor: RawHandle::INVALID,
+        })
     }
 
     /// Construct the canonical BootMonotonic Clock v1 `Now` invocation. Its zero deadline is part
@@ -1112,6 +1126,18 @@ impl TrapCall {
         Self::wait_one(target, INVOCATION_TERMINAL, expected_sequence, deadline)
     }
 
+    pub fn wait_audit_stream_readable(
+        target: RawHandle,
+        expected_sequence: u64,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::AuditStream)?;
+        if deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::wait_one(target, AUDIT_STREAM_READABLE, expected_sequence, deadline)
+    }
+
     /// Wait for one provider-side Endpoint request. Receive remains a separate atomic delivery
     /// operation so no user output address survives while this Thread is parked.
     pub fn wait_endpoint_request(
@@ -1241,6 +1267,26 @@ pub enum KernelCallError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KernelCallSuccess {
     pub words: [u64; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditStreamDrainSuccess {
+    copied_bytes: u64,
+}
+
+impl AuditStreamDrainSuccess {
+    pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        if result.words != [AUDIT_STREAM_RECORD_BYTES, 0, 0] {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Ok(Self {
+            copied_bytes: result.words[0],
+        })
+    }
+
+    pub const fn copied_bytes(self) -> u64 {
+        self.copied_bytes
+    }
 }
 
 pub fn process_boot_context_from_call_success(
@@ -1679,6 +1725,12 @@ impl IpcWaitResult {
         Self::from_call_success_with_mask(result, ENDPOINT_REQUEST_AVAILABLE)
     }
 
+    pub fn from_audit_stream_call_success(
+        result: KernelCallSuccess,
+    ) -> Result<Self, KernelCallError> {
+        Self::from_call_success_with_mask(result, AUDIT_STREAM_READABLE)
+    }
+
     pub const fn readiness_sequence(self) -> u64 {
         self.readiness_sequence
     }
@@ -1887,6 +1939,61 @@ mod tests {
     extern crate std;
 
     use super::*;
+
+    #[test]
+    fn audit_stream_calls_and_success_are_exact() {
+        let stream = RawHandle::new(7, 3, HandleType::AuditStream).unwrap();
+        let drain = TrapCall::audit_stream_drain(stream, 0x20_000).unwrap();
+        assert_eq!(drain.call(), KernelCall::CapInvoke);
+        assert_eq!(
+            drain.words().words,
+            [
+                stream.raw(),
+                CapInvokeControl::new(AUDIT_STREAM_OPERATION_DRAIN, InvokeMode::Receive, 2, 0)
+                    .unwrap()
+                    .raw(),
+                0,
+                0,
+                0x20_000,
+                AUDIT_STREAM_RECORD_BYTES,
+                0,
+            ]
+        );
+        assert_eq!(
+            TrapCall::audit_stream_drain(stream, 0),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::audit_stream_drain(
+                RawHandle::new(7, 3, HandleType::Invocation).unwrap(),
+                0x20_000,
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
+        assert_eq!(
+            AuditStreamDrainSuccess::from_call_success(KernelCallSuccess {
+                words: [AUDIT_STREAM_RECORD_BYTES, 0, 0]
+            })
+            .unwrap()
+            .copied_bytes(),
+            AUDIT_STREAM_RECORD_BYTES
+        );
+        for words in [[655, 0, 0], [656, 1, 0], [656, 0, 1]] {
+            assert_eq!(
+                AuditStreamDrainSuccess::from_call_success(KernelCallSuccess { words }),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
+        }
+
+        let deadline = AbsoluteDeadline::new(100, 6);
+        assert!(TrapCall::wait_audit_stream_readable(stream, 9, deadline).is_ok());
+        assert!(
+            IpcWaitResult::from_audit_stream_call_success(KernelCallSuccess {
+                words: [0, 10, u64::from(AUDIT_STREAM_READABLE) << 32]
+            })
+            .is_ok()
+        );
+    }
     #[test]
     fn wait_decoders_preserve_sequence_changes_with_cleared_readiness() {
         // Two endpoint dequeues can advance the source to sequence 4 with an empty queue.

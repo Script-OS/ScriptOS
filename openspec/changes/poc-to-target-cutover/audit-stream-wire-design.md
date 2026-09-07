@@ -1,9 +1,8 @@
 # D131 AuditStream Native 6 wire design
 
-> **待实施设计，当前不启用。** 本文定义下一次 Native ABI major hard cut 的
-> generation-scoped `AuditStream` typed handle、单条 `Drain` 和 `Wait` wire。
-> 当前仓库的 Native ABI v5.1 仍拒绝 reserved handle tag 33，当前 C3 仍是六根；
-> 本文不修改 v5 decoder，也不把独立的 `audit-record-v1.1` codec 误称为公开调用接口。
+> **本轮实施中的设计。** Native major 6 与 InitialHandlePlan v4 已进入源码硬切，
+> generation-scoped AuditStream、Drain/Wait 和七根工件正在共同接线验证。
+> `audit-record-v1.1` 保持独立 codec 版本；完整正式门和真实七根运行结果通过前不标记生产完成。
 
 本文与 [D131](../../../docs/decisions/D131-startup-audit-collection.md)、
 [IPC 启动审计正文](../../../docs/architecture/kernel/ipc.md#启动审计收集d131) 和

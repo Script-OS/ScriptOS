@@ -33,7 +33,8 @@ use shared::invocation_policy::{
     InvocationTransferModeSet,
 };
 use shared::kernel_abi::{
-    HandleType, InvokeMode, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    HandleType, InvokeMode, AUDIT_STREAM_INTERFACE_ID, AUDIT_STREAM_INTERFACE_REVISION,
+    AUDIT_STREAM_KNOWN_RIGHTS, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
     BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION, BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
     BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, CLOCK_RIGHT_READ_NOW,
     MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, MEMORY_CONTROL_INTERFACE_ID,
@@ -66,6 +67,7 @@ use shared::raw_store_service::{
     RAW_STORE_SERVICE_OPERATION_SET_ID,
 };
 use shared::system_boot::{
+    AUDIT_BOOT_CLOCK_SLOT, AUDIT_INITIAL_HANDLE_COUNT, AUDIT_PROCESS_SELF_SLOT, AUDIT_STREAM_SLOT,
     BLOCK_DRIVER_BOOT_CLOCK_SLOT, BLOCK_DRIVER_DEVICE_RIGHTS, BLOCK_DRIVER_DEVICE_SLOT,
     BLOCK_DRIVER_MEMORY_CLIENT_RIGHTS, BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT,
     BLOCK_DRIVER_PROCESS_SELF_SLOT, BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT,
@@ -91,14 +93,14 @@ use shared::system_boot::{
     RNG_DRIVER_SOURCE_PROVIDER_RIGHTS,
 };
 
-mod exact_six_profile {
-    include!("qemu-virt-m1-c3-exact-six-profile.rs");
+mod exact_seven_profile {
+    include!("qemu-virt-m1-c3-exact-seven-profile.rs");
 }
 
 pub const MACHINE_POLICY_EPOCH: u64 = 3;
 pub const LOGICAL_BLOCK_BYTES: u32 = 512;
 pub const CANDIDATE_ATTEMPT_CEILING: u32 = 3;
-/// A finite ten-second window from the common launch seal through all six root admissions.
+/// A finite ten-second window from the common launch seal through all seven root admissions.
 /// This covers Frozen and the PM/MM startup handshake; individual StartCommit calls never
 /// refresh it. It is independent of MM's per-invocation execution budget.
 pub const SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS: u64 = 10 * BOOT_MONOTONIC_TICKS_PER_SECOND;
@@ -110,6 +112,10 @@ pub const C3_MAX_STACK_RANDOM_PADDING: u64 = 0x100;
 /// Exact deployment contract for the `mm-v4.1` initial table. These values are signed plan and
 /// machine-policy inputs; they are not global Native ABI slots or runtime-minted authority.
 pub const MM_GRANT_POLICY_REVISION: u32 = 4;
+pub const AUDIT_GRANT_POLICY_REVISION: u32 = 1;
+pub const AUDIT_PROCESS_SELF_OPERATION_BUDGET: u64 = 1;
+pub const AUDIT_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
+pub const AUDIT_STREAM_OPERATION_BUDGET: u64 = 1;
 pub const MM_SYSTEM_MEMORY_RESOURCE_KEY: u64 = 0x534f_534d_5052_5201;
 pub const MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS: u32 = 4;
 pub const MM_PROCESS_SELF_OPERATION_BUDGET: u64 =
@@ -447,6 +453,70 @@ pub const ENTROPY_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; ENTROPY_INITIAL_
         interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
     },
 ];
+
+pub const AUDIT_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; AUDIT_INITIAL_HANDLE_COUNT] = [
+    InitialHandleIntent {
+        target_slot: AUDIT_PROCESS_SELF_SLOT,
+        source_kind: BootHandleSourceKind::ProcessSelf,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: PROCESS_SELF_INTERFACE_REVISION,
+        rights: shared::kernel_abi::PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT,
+        operation_budget: AUDIT_PROCESS_SELF_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: PROCESS_SELF_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: AUDIT_BOOT_CLOCK_SLOT,
+        source_kind: BootHandleSourceKind::BootMonotonicClock,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+        rights: CLOCK_RIGHT_READ_NOW,
+        operation_budget: AUDIT_BOOT_CLOCK_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: AUDIT_STREAM_SLOT,
+        source_kind: BootHandleSourceKind::AuditStream,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: AUDIT_STREAM_INTERFACE_REVISION,
+        rights: AUDIT_STREAM_KNOWN_RIGHTS,
+        operation_budget: AUDIT_STREAM_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: AUDIT_STREAM_INTERFACE_ID,
+    },
+];
+
+pub fn audit_initial_handle_policies(
+    initial_handle_plan_digest: [u8; 32],
+) -> Option<[MachineInitialHandlePolicy; AUDIT_INITIAL_HANDLE_COUNT]> {
+    if initial_handle_plan_digest == [0; 32] {
+        return None;
+    }
+    let mut handles = [MachineInitialHandlePolicy {
+        initial_handle_plan_digest,
+        handle_index: 0,
+        deadline_window_ticks: SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS,
+        publication: MachineHandlePublicationProfile::None,
+    }; AUDIT_INITIAL_HANDLE_COUNT];
+    let mut index = 0;
+    while index < handles.len() {
+        handles[index].handle_index = index as u32;
+        index += 1;
+    }
+    handles[shared::system_boot::AUDIT_BOOT_CLOCK_SLOT as usize].publication =
+        MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
+            operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+            facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
+        });
+    Some(handles)
+}
 
 pub fn entropy_initial_handle_policies(
     initial_handle_plan_digest: [u8; 32],
@@ -1297,7 +1367,7 @@ pub fn manifest() -> MachineGenerationManifest<'static, 'static> {
         KERNEL_DEVICE_APERTURE,
         CANDIDATE_ATTEMPT_CEILING,
         &TRUSTED_KEYS,
-        exact_six_profile::profile(),
+        exact_seven_profile::profile(),
     )
     .expect("the canonical C3 machine generation is structurally valid");
     manifest

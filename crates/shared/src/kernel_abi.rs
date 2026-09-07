@@ -1,15 +1,15 @@
-//! ScriptOS Native kernel ABI revision 5 的线级契约。
+//! ScriptOS Native kernel ABI revision 6 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v5.1.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v6.md`。
 
 use core::mem::{align_of, size_of};
 
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 5;
+pub const KERNEL_ABI_REVISION: u32 = 6;
 
 /// Native ELF manifest 中声明的 trap ABI class。
 #[repr(u16)]
@@ -169,9 +169,12 @@ pub enum HandleType {
     /// 所有权线性移交给 exact SYSTEM MM。只允许 kernel-private boot producer
     /// 铸造，不存在普通创建、复制、委托或 Borrow 路径。
     ///
-    /// 21..=31 为后续通用核心对象保留；33..=63 为后续启动期/系统线性
+    /// 21..=31 为后续通用核心对象保留；34..=63 为后续启动期/系统线性
     /// authority 保留。保留 tag 必须继续 decode 为 unknown，不能产生占位对象。
     BootMemoryHandoff = 32,
+    /// Generation-scoped kernel audit terminal stream. Only the canonical Audit root receives
+    /// this non-transferable observation.
+    AuditStream = 33,
 }
 
 impl HandleType {
@@ -198,10 +201,22 @@ impl HandleType {
             19 => Some(Self::Device),
             20 => Some(Self::MemoryControl),
             32 => Some(Self::BootMemoryHandoff),
+            33 => Some(Self::AuditStream),
             _ => None,
         }
     }
 }
+
+pub const AUDIT_STREAM_INTERFACE_ID: [u64; 2] = [0x534f_5341_5544_4954, 0x0000_0000_0000_0001];
+pub const AUDIT_STREAM_INTERFACE_REVISION: u32 = 1;
+pub const AUDIT_STREAM_OPERATION_SET_ID: u64 = 0x534f_5341_5544_0001;
+pub const AUDIT_STREAM_OPERATION_DRAIN: OperationId = OperationId(1);
+pub const AUDIT_STREAM_RIGHT_DRAIN: u64 = 1 << 0;
+pub const AUDIT_STREAM_RIGHT_WAIT: u64 = 1 << 1;
+pub const AUDIT_STREAM_KNOWN_RIGHTS: u64 = AUDIT_STREAM_RIGHT_DRAIN | AUDIT_STREAM_RIGHT_WAIT;
+pub const AUDIT_STREAM_READABLE: u32 = 1 << 0;
+pub const AUDIT_STREAM_RECORD_BYTES: u64 =
+    crate::audit_record::INVOCATION_AUDIT_RECORD_BYTES as u64;
 
 /// 调用方可见的非伪造对象引用。
 ///
@@ -285,7 +300,7 @@ pub const META_OPERATION_RESTRICT: OperationId = OperationId(0xffff_ff01);
 pub const META_OPERATION_DUPLICATE: OperationId = OperationId(0xffff_ff02);
 
 /// LaunchAuthority / StartPermit are kernel-intrinsic interfaces. Their operation numbers are
-/// part of Native ABI revision 5 and therefore live in the shared wire schema rather than in a
+/// part of Native ABI revision 6 and therefore live in the shared wire schema rather than in a
 /// kernel implementation module.
 pub const LAUNCH_AUTHORITY_OPERATION_START_PREPARE: OperationId = OperationId(1);
 pub const START_PERMIT_OPERATION_STAGE_HANDLES: OperationId = OperationId(1);
@@ -1427,9 +1442,9 @@ impl AbsoluteDeadline {
 
 /// 每次调用允许直接放在 `a4..a5` 的小参数数量。
 pub const MAX_INLINE_WORDS: u8 = 2;
-/// revision 5 的每次调用 attachment 上限。
+/// revision 6 的每次调用 attachment 上限。
 pub const MAX_HANDLE_ATTACHMENTS: u8 = 8;
-/// revision 5 invocation descriptor 中的额外 `u64` 参数上限。
+/// revision 6 invocation descriptor 中的额外 `u64` 参数上限。
 pub const MAX_DESCRIPTOR_WORDS: u16 = 16;
 /// canonical header + 16 words + 8 attachments 的最大精确窗口。
 pub const MAX_INVOCATION_DESCRIPTOR_BYTES: u32 = 32 + 16 * 8 + 8 * 40;
@@ -1464,7 +1479,7 @@ pub const INVOCATION_RESULT_ENVELOPE_HEADER_BYTES: usize = 48;
 /// Header plus the maximum delivered caller-local handle array.
 pub const INVOCATION_RESULT_ENVELOPE_MAX_BYTES: usize =
     INVOCATION_RESULT_ENVELOPE_HEADER_BYTES + MAX_HANDLE_ATTACHMENTS as usize * 8;
-/// revision 5 的单次 wait-many 目标上限。
+/// revision 6 的单次 wait-many 目标上限。
 pub const MAX_WAIT_SPECS: u8 = 16;
 
 /// `StartPermit` 的内在 wait facet：exact StartAfter 依赖已全部 Ready，
@@ -1478,7 +1493,7 @@ pub const START_PERMIT_READY_MASK: u32 =
 /// `cap_invoke.a1` 的位级控制字。
 ///
 /// 低到高依次为 operation:32、mode:8、inline_count:8、attachment_count:8、
-/// flags:8。revision 5 的 flags 必须为 0。
+/// flags:8。revision 6 的 flags 必须为 0。
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CapInvokeControl(u64);
@@ -1566,7 +1581,7 @@ impl WaitOperation {
 
 /// `wait_control.a0` 的位级控制字。
 ///
-/// operation:8、spec_count:8、flags:16、reserved:32；revision 5 中 flags 与
+/// operation:8、spec_count:8、flags:16、reserved:32；revision 6 中 flags 与
 /// reserved 都必须为 0。
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1797,7 +1812,7 @@ pub struct GrantRestriction {
     pub operation_budget_ceiling: u64,
     pub deadline_epoch: u32,
     pub delegation_depth: u8,
-    /// revision 5 必须全部为 0。
+    /// revision 6 必须全部为 0。
     pub reserved: [u8; 3],
 }
 
@@ -1879,7 +1894,7 @@ impl GrantRestriction {
 pub struct InvocationDescriptorHeader {
     pub abi_revision: u32,
     pub header_bytes: u16,
-    /// revision 5 只允许 [`INVOCATION_DESCRIPTOR_DELEGATED`]。
+    /// revision 6 只允许 [`INVOCATION_DESCRIPTOR_DELEGATED`]。
     pub flags: u16,
     pub word_count: u16,
     pub attachment_count: u16,
@@ -2629,7 +2644,7 @@ impl InvocationResultEnvelope {
 pub struct WaitSpec {
     pub target: RawHandle,
     pub interests: u32,
-    /// revision 5 必须为 0。
+    /// revision 6 必须为 0。
     pub flags: u32,
     pub expected: u64,
     pub user_key: u64,
@@ -2978,6 +2993,24 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
+        (HandleType::AuditStream, AUDIT_STREAM_OPERATION_DRAIN)
+            if control.mode() != InvokeMode::Receive
+                || control.inline_count() != 2
+                || control.attachment_count() != 0
+                || deadline != AbsoluteDeadline::new(0, 0)
+                || words[4] == 0
+                || words[5] != AUDIT_STREAM_RECORD_BYTES
+                || words[4].checked_add(words[5]).is_none()
+                || descriptor != RawHandle::INVALID =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::AuditStream, operation)
+            if operation.0 < META_OPERATION_CLOSE.0
+                && operation != AUDIT_STREAM_OPERATION_DRAIN =>
+        {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
         (HandleType::Reply, REPLY_OPERATION_COMMIT)
             if control.mode() != InvokeMode::Blocking
                 || control.inline_count() != 2
@@ -3250,11 +3283,12 @@ mod tests {
     }
 
     #[test]
-    fn v5_handle_type_partitions_are_exact_and_reserved_tags_fail_closed() {
+    fn v6_handle_type_partitions_are_exact_and_reserved_tags_fail_closed() {
         assert_eq!(HandleType::EnvView as u16, 18);
         assert_eq!(HandleType::Device as u16, 19);
         assert_eq!(HandleType::MemoryControl as u16, 20);
         assert_eq!(HandleType::BootMemoryHandoff as u16, 32);
+        assert_eq!(HandleType::AuditStream as u16, 33);
         assert_eq!(HandleType::from_tag(18), Some(HandleType::EnvView));
         assert_eq!(HandleType::from_tag(19), Some(HandleType::Device));
         assert_eq!(HandleType::from_tag(20), Some(HandleType::MemoryControl));
@@ -3262,11 +3296,65 @@ mod tests {
             HandleType::from_tag(32),
             Some(HandleType::BootMemoryHandoff)
         );
+        assert_eq!(HandleType::from_tag(33), Some(HandleType::AuditStream));
         assert_eq!(HandleType::from_tag(21), None);
         assert_eq!(HandleType::from_tag(31), None);
-        assert_eq!(HandleType::from_tag(33), None);
+        assert_eq!(HandleType::from_tag(34), None);
         assert_eq!(HandleType::from_tag(63), None);
         assert_eq!(HandleType::from_tag(64), None);
+    }
+
+    #[test]
+    fn audit_stream_drain_has_one_exact_receive_shape() {
+        let target = RawHandle::new(7, 3, HandleType::AuditStream).unwrap();
+        let control =
+            CapInvokeControl::new(AUDIT_STREAM_OPERATION_DRAIN, InvokeMode::Receive, 2, 0).unwrap();
+        let canonical = TrapRequestWords {
+            words: [
+                target.raw(),
+                control.raw(),
+                0,
+                0,
+                0x20_000,
+                AUDIT_STREAM_RECORD_BYTES,
+                0,
+            ],
+        };
+        assert!(matches!(
+            decode_request(KernelCall::CapInvoke as u64, canonical),
+            Ok(DecodedKernelRequest::CapInvoke(_))
+        ));
+        for (word, value) in [
+            (2, 1),
+            (3, 1),
+            (4, 0),
+            (5, 655),
+            (6, RawHandle::new(1, 1, HandleType::Buffer).unwrap().raw()),
+        ] {
+            let mut malformed = canonical;
+            malformed.words[word] = value;
+            assert_eq!(
+                decode_request(KernelCall::CapInvoke as u64, malformed),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+        let unknown = TrapRequestWords {
+            words: [
+                target.raw(),
+                CapInvokeControl::new(OperationId(2), InvokeMode::Receive, 2, 0)
+                    .unwrap()
+                    .raw(),
+                0,
+                0,
+                0x20_000,
+                AUDIT_STREAM_RECORD_BYTES,
+                0,
+            ],
+        };
+        assert_eq!(
+            decode_request(KernelCall::CapInvoke as u64, unknown),
+            Err(KernelStatus::UnsupportedOperation)
+        );
     }
 
     #[test]
@@ -3608,7 +3696,7 @@ mod tests {
     }
 
     #[test]
-    fn audit_and_reentrancy_statuses_remain_exact_v5_transport_errors() {
+    fn audit_and_reentrancy_statuses_remain_exact_v6_transport_errors() {
         assert_eq!(KernelStatus::AuditUnavailable as u64, 20);
         assert_eq!(
             KernelStatus::from_raw(20),

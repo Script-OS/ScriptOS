@@ -6,7 +6,8 @@
 use crate::boot_bundle::{MAX_BOOT_BUNDLE_BYTES, MAX_BOOT_OBJECTS};
 use crate::device_gateway::{DEVICE_INTERFACE_ID, DEVICE_INTERFACE_REVISION, DEVICE_KNOWN_RIGHTS};
 use crate::kernel_abi::{
-    ExecutionClass, TrapAbiClass, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    ExecutionClass, TrapAbiClass, AUDIT_STREAM_INTERFACE_ID, AUDIT_STREAM_INTERFACE_REVISION,
+    AUDIT_STREAM_KNOWN_RIGHTS, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
     BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION, CLOCK_RIGHT_READ_NOW, MEMORY_CONTROL_INTERFACE_ID,
     MEMORY_CONTROL_INTERFACE_REVISION, MEMORY_CONTROL_KNOWN_RIGHTS,
 };
@@ -34,8 +35,8 @@ pub const BOOT_EXECUTION_CONTEXT_VERSION: u16 = 1;
 pub const BOOT_EXECUTION_CONTEXT_BYTES: usize = 128;
 pub const BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT: u32 = 1;
 
-pub const INITIAL_HANDLE_PLAN_MAGIC: [u8; 8] = *b"SOSIHPL3";
-pub const INITIAL_HANDLE_PLAN_VERSION: u16 = 3;
+pub const INITIAL_HANDLE_PLAN_MAGIC: [u8; 8] = *b"SOSIHPL4";
+pub const INITIAL_HANDLE_PLAN_VERSION: u16 = 4;
 pub const INITIAL_HANDLE_PLAN_HEADER_BYTES: usize = 64;
 pub const INITIAL_HANDLE_RECORD_BYTES: usize = 64;
 pub const MAX_INITIAL_HANDLE_ENTRIES: usize = 32;
@@ -592,6 +593,9 @@ pub enum BootHandleSourceKind {
     /// Exact SYSTEM MM root-pinned runtime kernel-control requirement. The plan carries only
     /// MemoryControl v3 interface/rights/budget intent; every runtime binding is kernel-minted.
     MemoryControl = 9,
+    /// Exact generation-scoped AuditStream requirement. The runtime object and source are
+    /// kernel-minted; the signed plan carries only its fixed interface and grant ceiling.
+    AuditStream = 10,
 }
 
 impl BootHandleSourceKind {
@@ -606,6 +610,7 @@ impl BootHandleSourceKind {
             7 => Some(Self::BootMemoryHandoff),
             8 => Some(Self::Device),
             9 => Some(Self::MemoryControl),
+            10 => Some(Self::AuditStream),
             _ => None,
         }
     }
@@ -853,6 +858,19 @@ fn validate_handle_shape(intent: InitialHandleIntent) -> Result<(), BootRootPlan
                 || intent.interface_revision != MEMORY_CONTROL_INTERFACE_REVISION
                 || intent.interface_id != MEMORY_CONTROL_INTERFACE_ID
                 || intent.rights != MEMORY_CONTROL_KNOWN_RIGHTS
+                || intent.operation_budget == 0
+                || intent.delegation_depth != 0
+                || intent.resource_units != 0
+            {
+                return Err(BootRootPlanError::InvalidHandleEntry);
+            }
+        }
+        BootHandleSourceKind::AuditStream => {
+            if intent.resource_key != 0
+                || intent.source_root_index != NO_ROOT_INDEX
+                || intent.interface_revision != AUDIT_STREAM_INTERFACE_REVISION
+                || intent.interface_id != AUDIT_STREAM_INTERFACE_ID
+                || intent.rights != AUDIT_STREAM_KNOWN_RIGHTS
                 || intent.operation_budget == 0
                 || intent.delegation_depth != 0
                 || intent.resource_units != 0
@@ -1466,6 +1484,57 @@ mod tests {
         put_u16(&mut v2, 8, 2);
         assert_eq!(
             InitialHandlePlanView::parse(&v2).unwrap_err(),
+            BootRootPlanError::InvalidMagic
+        );
+    }
+
+    #[test]
+    fn audit_stream_intent_is_exact_root_pinned_and_v3_is_rejected() {
+        let record = INITIAL_HANDLE_PLAN_HEADER_BYTES;
+        let mut stream = valid_handle_plan();
+        put_u16(
+            &mut stream,
+            record + 4,
+            BootHandleSourceKind::AuditStream as u16,
+        );
+        put_u32(&mut stream, record + 16, NO_ROOT_INDEX);
+        put_u32(&mut stream, record + 20, AUDIT_STREAM_INTERFACE_REVISION);
+        put_u64(&mut stream, record + 24, AUDIT_STREAM_KNOWN_RIGHTS);
+        put_u64(&mut stream, record + 32, 1);
+        put_u64(&mut stream, record + 48, AUDIT_STREAM_INTERFACE_ID[0]);
+        put_u64(&mut stream, record + 56, AUDIT_STREAM_INTERFACE_ID[1]);
+        assert_eq!(
+            InitialHandlePlanView::parse(&stream)
+                .unwrap()
+                .intent(0)
+                .unwrap()
+                .source_kind,
+            BootHandleSourceKind::AuditStream
+        );
+
+        for offset in [8usize, 16, 40, 44] {
+            let mut malformed = stream.clone();
+            malformed[record + offset] = 1;
+            assert_eq!(
+                InitialHandlePlanView::parse(&malformed).unwrap_err(),
+                BootRootPlanError::InvalidHandleEntry
+            );
+        }
+        let mut wrong_rights = stream.clone();
+        put_u64(
+            &mut wrong_rights,
+            record + 24,
+            crate::kernel_abi::AUDIT_STREAM_RIGHT_DRAIN,
+        );
+        assert_eq!(
+            InitialHandlePlanView::parse(&wrong_rights).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
+        );
+        let mut v3 = stream;
+        v3[0..8].copy_from_slice(b"SOSIHPL3");
+        put_u16(&mut v3, 8, 3);
+        assert_eq!(
+            InitialHandlePlanView::parse(&v3).unwrap_err(),
             BootRootPlanError::InvalidMagic
         );
     }

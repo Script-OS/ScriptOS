@@ -1,8 +1,8 @@
 # kernel ABI
 
-> 状态：仓库当前VU v5.1逐字规格 = [`native-abi-v5.1.md`](native-abi-v5.1.md)；D109已经以原子
-> 无兼容切片完成Native ABI v5.1 / Receive envelope v2，本文件与全部链接已同步切换，不保留
-> v4 decoder或并行规格。RandomInterface可以在该唯一wire上继续实现，但仍须等待C3/C7完成production激活。
+> 状态：当前 VU 规格为 [`native-abi-v6.1.md`](native-abi-v6.1.md)，Native major 6 新增
+> AuditStream typed Drain/Wait；ReceivedInvocationEnvelope v2 与 AuditRecord v1.1 独立版本化。
+> 七根生产接线正在验证，不以 wire 固定代替启动成功证据，不保留旧 major decoder。
 > HiveBase 第一次进入 SoS kernel 的独立机器契约 =
 > [`kernel-bootstrap-abi-v1.1.md`](kernel-bootstrap-abi-v1.1.md)。二者不是同一 revision domain，
 > 不保留旧 VU ABI 或 QEMU loader 兼容路径。
@@ -12,6 +12,5 @@
 > Rust 侧可执行定义 = `crates/shared/src/kernel_abi.rs`。
 > 版本命名统一遵循 [`../versioning.md`](../versioning.md)。
 
-D131的单条InvocationTerminal记录使用独立的
-[`audit-record-v1.1.md`](audit-record-v1.1.md)。当前仅固定codec；AuditStream的typed handle、
-Drain/Wait及下一Native major尚未接线，不能把该记录规格当成v5已支持的新调用。
+D131 的单条 InvocationTerminal 记录使用独立的
+[`audit-record-v1.1.md`](audit-record-v1.1.md)；typed AuditStream 的寄存器、授权和等待契约见 Native v6.1。

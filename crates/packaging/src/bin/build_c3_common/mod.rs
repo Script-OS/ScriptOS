@@ -6,18 +6,20 @@ use std::path::{Path, PathBuf};
 use ed25519_dalek::pkcs8::DecodePrivateKey;
 use ed25519_dalek::SigningKey;
 use packaging::c3_system_boot::{
-    build_block_driver_root_artifact, build_entropy_root_artifact, build_mm_root_artifact,
-    build_pm_root_artifact, build_raw_store_root_artifact, build_rng_driver_root_artifact,
-    C3SystemRootArtifact, C3SystemRootBuildPolicy,
+    build_audit_root_artifact, build_block_driver_root_artifact, build_entropy_root_artifact,
+    build_mm_root_artifact, build_pm_root_artifact, build_raw_store_root_artifact,
+    build_rng_driver_root_artifact, C3SystemRootArtifact, C3SystemRootBuildPolicy,
 };
 use packaging::entropy_root::{EntropyRootArtifact, EntropyRootBuildPolicy};
 use packaging::system_root_package::{NativeBuildContract, SystemRootBuildProvenance};
 
-pub(crate) const EXACT_SIX_ROOT_USAGE: &str = "--pm-elf PATH --mm-elf PATH --block-elf PATH \
+pub(crate) const EXACT_SEVEN_ROOT_USAGE: &str =
+    "--pm-elf PATH --mm-elf PATH --audit-elf PATH --block-elf PATH \
 --rng-elf PATH --raw-store-elf PATH --entropy-elf PATH --stack-bytes BYTES \
 --system-workspace-id ID --workspace-generation N --identity-policy-revision N \
 --charge-policy-revision N --compiler-contract TEXT --target-spec PATH --cargo-contract TEXT \
 --ordinary-codegen-contract TEXT --ordinary-linker-script PATH \
+--audit-codegen-contract TEXT --audit-linker-script PATH \
 --driver-codegen-contract TEXT --driver-linker-script PATH \
 --raw-codegen-contract TEXT --raw-linker-script PATH \
 --entropy-codegen-contract TEXT --entropy-linker-script PATH \
@@ -28,17 +30,19 @@ pub(crate) const EXACT_SIX_ROOT_USAGE: &str = "--pm-elf PATH --mm-elf PATH --blo
 const C3_OBJECTS_PER_ROOT: u32 = 4;
 const PM_ROOT_INDEX: u32 = 0;
 const MM_ROOT_INDEX: u32 = 1;
-const BLOCK_ROOT_INDEX: u32 = 2;
-const RNG_ROOT_INDEX: u32 = 3;
-const RAW_STORE_ROOT_INDEX: u32 = 4;
-const ENTROPY_ROOT_INDEX: u32 = 5;
+const AUDIT_ROOT_INDEX: u32 = 2;
+const BLOCK_ROOT_INDEX: u32 = 3;
+const RNG_ROOT_INDEX: u32 = 4;
+const RAW_STORE_ROOT_INDEX: u32 = 5;
+const ENTROPY_ROOT_INDEX: u32 = 6;
 
 pub(crate) type ArgumentMap = BTreeMap<String, OsString>;
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ExactSixRootArguments {
+pub(crate) struct ExactSevenRootArguments {
     pub(crate) pm_elf: PathBuf,
     pub(crate) mm_elf: PathBuf,
+    pub(crate) audit_elf: PathBuf,
     pub(crate) block_elf: PathBuf,
     pub(crate) rng_elf: PathBuf,
     pub(crate) raw_store_elf: PathBuf,
@@ -52,6 +56,7 @@ pub(crate) struct ExactSixRootArguments {
     target_spec: PathBuf,
     cargo_contract: String,
     ordinary_build: BuildClassArguments,
+    audit_build: BuildClassArguments,
     driver_build: BuildClassArguments,
     raw_build: BuildClassArguments,
     entropy_build: BuildClassArguments,
@@ -69,20 +74,22 @@ struct BuildClassArguments {
     linker_script: PathBuf,
 }
 
-pub(crate) struct ExactSixRootArtifacts {
+pub(crate) struct ExactSevenRootArtifacts {
     pub(crate) pm: C3SystemRootArtifact,
     pub(crate) mm: C3SystemRootArtifact,
+    pub(crate) audit: C3SystemRootArtifact,
     pub(crate) block: C3SystemRootArtifact,
     pub(crate) rng: C3SystemRootArtifact,
     pub(crate) raw_store: C3SystemRootArtifact,
     pub(crate) entropy: EntropyRootArtifact,
 }
 
-impl ExactSixRootArguments {
+impl ExactSevenRootArguments {
     pub(crate) fn take_from(arguments: &mut ArgumentMap) -> Result<Self, String> {
         Ok(Self {
             pm_elf: take_path(arguments, "--pm-elf")?,
             mm_elf: take_path(arguments, "--mm-elf")?,
+            audit_elf: take_path(arguments, "--audit-elf")?,
             block_elf: take_path(arguments, "--block-elf")?,
             rng_elf: take_path(arguments, "--rng-elf")?,
             raw_store_elf: take_path(arguments, "--raw-store-elf")?,
@@ -122,6 +129,14 @@ impl ExactSixRootArguments {
                     "ordinary codegen contract",
                 )?,
                 linker_script: take_path(arguments, "--ordinary-linker-script")?,
+            },
+            audit_build: BuildClassArguments {
+                codegen_contract: take_nonempty_text(
+                    arguments,
+                    "--audit-codegen-contract",
+                    "audit codegen contract",
+                )?,
+                linker_script: take_path(arguments, "--audit-linker-script")?,
             },
             driver_build: BuildClassArguments {
                 codegen_contract: take_nonempty_text(
@@ -219,11 +234,12 @@ impl ExactSixRootArguments {
     }
 }
 
-pub(crate) fn build_exact_six_root_artifacts(
-    arguments: &ExactSixRootArguments,
-) -> Result<ExactSixRootArtifacts, String> {
+pub(crate) fn build_exact_seven_root_artifacts(
+    arguments: &ExactSevenRootArguments,
+) -> Result<ExactSevenRootArtifacts, String> {
     let pm_elf = read_file(&arguments.pm_elf, "PM ELF")?;
     let mm_elf = read_file(&arguments.mm_elf, "MM ELF")?;
+    let audit_elf = read_file(&arguments.audit_elf, "Audit ELF")?;
     let block_elf = read_file(&arguments.block_elf, "block-driver ELF")?;
     let rng_elf = read_file(&arguments.rng_elf, "RNG-driver ELF")?;
     let raw_store_elf = read_file(&arguments.raw_store_elf, "raw-store ELF")?;
@@ -238,6 +254,8 @@ pub(crate) fn build_exact_six_root_artifacts(
         &arguments.driver_build.linker_script,
         "driver linker script",
     )?;
+    let audit_linker_script =
+        read_file(&arguments.audit_build.linker_script, "audit linker script")?;
     let raw_linker_script = read_file(&arguments.raw_build.linker_script, "raw linker script")?;
     let entropy_linker_script = read_file(
         &arguments.entropy_build.linker_script,
@@ -269,6 +287,17 @@ pub(crate) fn build_exact_six_root_artifacts(
         ),
     )
     .map_err(|error| format!("MM root artifact rejected: {error:?}"))?;
+    let audit = build_audit_root_artifact(
+        &audit_elf,
+        arguments.root_policy(AUDIT_ROOT_INDEX),
+        arguments.provenance(
+            &signing_key,
+            &target_spec,
+            &arguments.audit_build.codegen_contract,
+            &audit_linker_script,
+        ),
+    )
+    .map_err(|error| format!("Audit root artifact rejected: {error:?}"))?;
     let block = build_block_driver_root_artifact(
         &block_elf,
         arguments.root_policy(BLOCK_ROOT_INDEX),
@@ -314,9 +343,10 @@ pub(crate) fn build_exact_six_root_artifacts(
     )
     .map_err(|error| format!("entropy root artifact rejected: {error:?}"))?;
 
-    Ok(ExactSixRootArtifacts {
+    Ok(ExactSevenRootArtifacts {
         pm,
         mm,
+        audit,
         block,
         rng,
         raw_store,
@@ -466,6 +496,8 @@ pub(crate) fn valid_test_arguments() -> Vec<OsString> {
         "pm.elf",
         "--mm-elf",
         "mm.elf",
+        "--audit-elf",
+        "audit.elf",
         "--block-elf",
         "block.elf",
         "--rng-elf",
@@ -494,6 +526,10 @@ pub(crate) fn valid_test_arguments() -> Vec<OsString> {
         "ordinary codegen exact",
         "--ordinary-linker-script",
         "ordinary.ld",
+        "--audit-codegen-contract",
+        "audit codegen exact",
+        "--audit-linker-script",
+        "audit.ld",
         "--driver-codegen-contract",
         "driver codegen exact",
         "--driver-linker-script",

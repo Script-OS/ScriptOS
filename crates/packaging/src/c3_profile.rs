@@ -20,7 +20,7 @@ use shared::{
 
 use crate::{c3_system_boot::C3SystemRootArtifact, entropy_root::EntropyRootArtifact};
 
-/// Failure while projecting six complete artifacts into the generated typed source.
+/// Failure while projecting seven complete artifacts into the generated typed source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum C3ProfileSourceError {
     InvalidArtifact { root_index: usize },
@@ -33,11 +33,12 @@ pub enum C3ProfileSourceError {
 /// Build the only accepted C3 profile input and emit deterministic Rust source for it.
 ///
 /// The argument order is the canonical root-table order. No caller-provided role, dependency,
-/// digest or profile list is accepted; every field is obtained by revalidating the six complete
+/// digest or profile list is accepted; every field is obtained by revalidating the seven complete
 /// producer artifacts.
-pub fn emit_exact_six_profile_source<'a>(
+pub fn emit_exact_seven_profile_source<'a>(
     pm: &'a C3SystemRootArtifact,
     mm: &'a C3SystemRootArtifact,
+    audit: &'a C3SystemRootArtifact,
     block: &'a C3SystemRootArtifact,
     rng: &'a C3SystemRootArtifact,
     raw_store: &'a C3SystemRootArtifact,
@@ -48,22 +49,26 @@ pub fn emit_exact_six_profile_source<'a>(
             .map_err(|_| C3ProfileSourceError::InvalidArtifact { root_index: 0 })?,
         mm.machine_boot_root_profile()
             .map_err(|_| C3ProfileSourceError::InvalidArtifact { root_index: 1 })?,
-        block
+        audit
             .machine_boot_root_profile()
             .map_err(|_| C3ProfileSourceError::InvalidArtifact { root_index: 2 })?,
-        rng.machine_boot_root_profile()
+        block
+            .machine_boot_root_profile()
             .map_err(|_| C3ProfileSourceError::InvalidArtifact { root_index: 3 })?,
+        rng.machine_boot_root_profile()
+            .map_err(|_| C3ProfileSourceError::InvalidArtifact { root_index: 4 })?,
         raw_store
             .machine_boot_root_profile()
-            .map_err(|_| C3ProfileSourceError::InvalidArtifact { root_index: 4 })?,
+            .map_err(|_| C3ProfileSourceError::InvalidArtifact { root_index: 5 })?,
         entropy
             .machine_boot_root_profile()
-            .map_err(|_| C3ProfileSourceError::InvalidArtifact { root_index: 5 })?,
+            .map_err(|_| C3ProfileSourceError::InvalidArtifact { root_index: 6 })?,
     ];
 
     let plans = [
         pm.plan(),
         mm.plan(),
+        audit.plan(),
         block.plan(),
         rng.plan(),
         raw_store.plan(),
@@ -77,15 +82,23 @@ pub fn emit_exact_six_profile_source<'a>(
         }
     }
 
-    validate_exact_six(&profiles)?;
+    validate_exact_seven(&profiles)?;
     BootServiceSetPolicyProfile::new(&profiles).ok_or(C3ProfileSourceError::InvalidProfile)?;
     emit_source(&profiles)
 }
 
-fn validate_exact_six(
-    profiles: &[MachineBootRootProfile<'_>; 6],
+fn validate_exact_seven(
+    profiles: &[MachineBootRootProfile<'_>; 7],
 ) -> Result<(), C3ProfileSourceError> {
-    let expected_dependencies = [0, 1u16 << 0, 1u16 << 1, 1u16 << 1, 1u16 << 2, 1u16 << 3];
+    let expected_dependencies = [
+        0,
+        1u16 << 0,
+        1u16 << 1,
+        1u16 << 2,
+        1u16 << 2,
+        1u16 << 3,
+        1u16 << 4,
+    ];
     for (index, profile) in profiles.iter().copied().enumerate() {
         if profile.root_role_id != shared::system_boot::C3_ROOT_ROLE_IDS[index]
             || (index == 0) != profile.pm_genesis
@@ -100,9 +113,9 @@ fn validate_exact_six(
     Ok(())
 }
 
-fn emit_source(profiles: &[MachineBootRootProfile<'_>; 6]) -> Result<String, C3ProfileSourceError> {
+fn emit_source(profiles: &[MachineBootRootProfile<'_>; 7]) -> Result<String, C3ProfileSourceError> {
     let mut source = String::new();
-    source.push_str("// Generated from six validated C3 root artifacts; do not edit.\n");
+    source.push_str("// Generated from seven validated C3 root artifacts; do not edit.\n");
     source.push('\n');
 
     for (root_index, profile) in profiles.iter().copied().enumerate() {
@@ -141,7 +154,7 @@ fn emit_source(profiles: &[MachineBootRootProfile<'_>; 6]) -> Result<String, C3P
     }
 
     source.push_str(
-        "static C3_ROOTS: [shared::boot_policy::MachineBootRootProfile<'static>; 6] = [\n",
+        "static C3_ROOTS: [shared::boot_policy::MachineBootRootProfile<'static>; 7] = [\n",
     );
     for (root_index, profile) in profiles.iter().copied().enumerate() {
         emit_root(&mut source, root_index, profile)?;
@@ -151,7 +164,7 @@ fn emit_source(profiles: &[MachineBootRootProfile<'_>; 6]) -> Result<String, C3P
         "pub fn profile() -> shared::boot_policy::BootServiceSetPolicyProfile<'static> {\n",
     );
     source.push_str(
-        "    match shared::boot_policy::BootServiceSetPolicyProfile::new(&C3_ROOTS) {\n        Some(profile) => profile,\n        None => panic!(\"generated exact-six C3 profile is structurally valid\"),\n    }\n}\n",
+        "    match shared::boot_policy::BootServiceSetPolicyProfile::new(&C3_ROOTS) {\n        Some(profile) => profile,\n        None => panic!(\"generated exact-seven C3 profile is structurally valid\"),\n    }\n}\n",
     );
     Ok(source)
 }
@@ -449,6 +462,7 @@ fn handle_type(value: HandleType) -> Result<&'static str, C3ProfileSourceError> 
         HandleType::Device => "shared::kernel_abi::HandleType::Device",
         HandleType::MemoryControl => "shared::kernel_abi::HandleType::MemoryControl",
         HandleType::BootMemoryHandoff => "shared::kernel_abi::HandleType::BootMemoryHandoff",
+        HandleType::AuditStream => "shared::kernel_abi::HandleType::AuditStream",
     })
 }
 
@@ -563,9 +577,9 @@ mod tests {
     use super::*;
     use crate::{
         c3_system_boot::{
-            build_block_driver_root_artifact, build_entropy_root_artifact, build_mm_root_artifact,
-            build_pm_root_artifact, build_raw_store_root_artifact, build_rng_driver_root_artifact,
-            C3SystemRootBuildPolicy,
+            build_audit_root_artifact, build_block_driver_root_artifact,
+            build_entropy_root_artifact, build_mm_root_artifact, build_pm_root_artifact,
+            build_raw_store_root_artifact, build_rng_driver_root_artifact, C3SystemRootBuildPolicy,
         },
         entropy_root::EntropyRootBuildPolicy,
         system_root_package::{NativeBuildContract, SystemRootBuildProvenance},
@@ -603,6 +617,7 @@ mod tests {
     struct Artifacts {
         pm: C3SystemRootArtifact,
         mm: C3SystemRootArtifact,
+        audit: C3SystemRootArtifact,
         block: C3SystemRootArtifact,
         rng: C3SystemRootArtifact,
         raw_store: C3SystemRootArtifact,
@@ -623,28 +638,34 @@ mod tests {
             provenance(&signing_key),
         )
         .unwrap();
-        let block = build_block_driver_root_artifact(
-            &crate::root_elf::tests::driver_fixture_elf(),
+        let audit = build_audit_root_artifact(
+            &crate::root_elf::tests::audit_fixture_elf(),
             root_policy(11),
             provenance(&signing_key),
         )
         .unwrap();
-        let rng = build_rng_driver_root_artifact(
+        let block = build_block_driver_root_artifact(
             &crate::root_elf::tests::driver_fixture_elf(),
             root_policy(15),
             provenance(&signing_key),
         )
         .unwrap();
+        let rng = build_rng_driver_root_artifact(
+            &crate::root_elf::tests::driver_fixture_elf(),
+            root_policy(19),
+            provenance(&signing_key),
+        )
+        .unwrap();
         let raw_store = build_raw_store_root_artifact(
             &crate::root_elf::tests::raw_store_fixture_elf(),
-            root_policy(19),
+            root_policy(23),
             provenance(&signing_key),
         )
         .unwrap();
         let entropy = build_entropy_root_artifact(
             &crate::root_elf::tests::entropy_fixture_elf(),
             EntropyRootBuildPolicy {
-                root_image_bytes_object: 23,
+                root_image_bytes_object: 27,
                 stack_bytes: 64 * 1024,
                 system_workspace_id: 9,
                 workspace_generation: 7,
@@ -657,6 +678,7 @@ mod tests {
         Artifacts {
             pm,
             mm,
+            audit,
             block,
             rng,
             raw_store,
@@ -665,9 +687,10 @@ mod tests {
     }
 
     fn emit(artifacts: &Artifacts) -> Result<String, C3ProfileSourceError> {
-        emit_exact_six_profile_source(
+        emit_exact_seven_profile_source(
             &artifacts.pm,
             &artifacts.mm,
+            &artifacts.audit,
             &artifacts.block,
             &artifacts.rng,
             &artifacts.raw_store,
@@ -676,15 +699,16 @@ mod tests {
     }
 
     #[test]
-    fn exact_six_source_is_deterministic_and_contains_nested_policy() {
+    fn exact_seven_source_is_deterministic_and_contains_nested_policy() {
         let artifacts = artifacts();
         let first = emit(&artifacts).unwrap();
         assert_eq!(first, emit(&artifacts).unwrap());
-        assert!(first.contains("MachineBootRootProfile<'static>; 6"));
+        assert!(first.contains("MachineBootRootProfile<'static>; 7"));
         assert!(first.contains("C3_ROOT_0_HANDLES"));
-        assert!(first.contains("C3_ROOT_2_DMA"));
-        assert!(first.contains("C3_ROOT_4_BULK"));
-        assert!(first.contains("C3_ROOT_5_HANDLES"));
+        assert!(first.contains("C3_ROOT_2_HANDLES"));
+        assert!(first.contains("C3_ROOT_3_DMA"));
+        assert!(first.contains("C3_ROOT_5_BULK"));
+        assert!(first.contains("C3_ROOT_6_HANDLES"));
         assert!(!first.contains("BootBundle"));
         assert!(!first.contains("provenance"));
         assert!(!first.contains("PrivateKey"));
@@ -694,9 +718,10 @@ mod tests {
     #[test]
     fn canonical_argument_order_and_unique_roots_are_required() {
         let artifacts = artifacts();
-        let wrong_order = emit_exact_six_profile_source(
+        let wrong_order = emit_exact_seven_profile_source(
             &artifacts.mm,
             &artifacts.pm,
+            &artifacts.audit,
             &artifacts.block,
             &artifacts.rng,
             &artifacts.raw_store,
@@ -707,9 +732,10 @@ mod tests {
             Err(C3ProfileSourceError::InvalidArtifact { root_index: 0 })
         );
 
-        let duplicate = emit_exact_six_profile_source(
+        let duplicate = emit_exact_seven_profile_source(
             &artifacts.pm,
             &artifacts.pm,
+            &artifacts.audit,
             &artifacts.block,
             &artifacts.rng,
             &artifacts.raw_store,
@@ -732,9 +758,10 @@ mod tests {
         .unwrap();
         let artifacts = artifacts();
         assert_eq!(
-            emit_exact_six_profile_source(
+            emit_exact_seven_profile_source(
                 &wrong_pm,
                 &artifacts.mm,
+                &artifacts.audit,
                 &artifacts.block,
                 &artifacts.rng,
                 &artifacts.raw_store,
@@ -757,9 +784,10 @@ mod tests {
         .unwrap();
         let artifacts = artifacts();
         assert_eq!(
-            emit_exact_six_profile_source(
+            emit_exact_seven_profile_source(
                 &artifacts.pm,
                 &wrong_mm,
+                &artifacts.audit,
                 &artifacts.block,
                 &artifacts.rng,
                 &artifacts.raw_store,

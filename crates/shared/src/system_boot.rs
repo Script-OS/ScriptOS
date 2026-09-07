@@ -31,9 +31,9 @@ use crate::random_service::{
 use crate::{
     device_gateway::DEVICE_KNOWN_RIGHTS,
     kernel_abi::{
-        BulkBufferProfileKey, DmaWindowProfileKey, HandleType, RawHandle, BUFFER_RIGHT_READ,
-        BUFFER_RIGHT_WRITE, ENDPOINT_RIGHT_INVOKE, ENDPOINT_RIGHT_RECEIVE,
-        ENDPOINT_RIGHT_WAIT_RECEIVE, PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT,
+        BulkBufferProfileKey, DmaWindowProfileKey, HandleType, RawHandle, AUDIT_STREAM_RIGHT_DRAIN,
+        AUDIT_STREAM_RIGHT_WAIT, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, ENDPOINT_RIGHT_INVOKE,
+        ENDPOINT_RIGHT_RECEIVE, ENDPOINT_RIGHT_WAIT_RECEIVE, PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT,
         PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
     },
     startup_abi::EntryContractId,
@@ -78,13 +78,28 @@ use crate::{
     },
 };
 
-pub const C3_SYSTEM_ROOT_COUNT: u32 = 6;
+pub const C3_SYSTEM_ROOT_COUNT: u32 = 7;
 pub const C3_PM_ROOT_INDEX: u32 = 0;
 pub const C3_MM_ROOT_INDEX: u32 = 1;
-pub const C3_BLOCK_DRIVER_ROOT_INDEX: u32 = 2;
-pub const C3_RNG_DRIVER_ROOT_INDEX: u32 = 3;
-pub const C3_RAW_STORE_ROOT_INDEX: u32 = 4;
-pub const C3_ENTROPY_ROOT_INDEX: u32 = 5;
+pub const C3_AUDIT_ROOT_INDEX: u32 = 2;
+pub const C3_BLOCK_DRIVER_ROOT_INDEX: u32 = 3;
+pub const C3_RNG_DRIVER_ROOT_INDEX: u32 = 4;
+pub const C3_RAW_STORE_ROOT_INDEX: u32 = 5;
+pub const C3_ENTROPY_ROOT_INDEX: u32 = 6;
+
+pub const AUDIT_PROCESS_SELF_SLOT: u32 = 0;
+pub const AUDIT_BOOT_CLOCK_SLOT: u32 = 1;
+pub const AUDIT_STREAM_SLOT: u32 = 2;
+pub const AUDIT_INITIAL_HANDLE_COUNT: usize = 3;
+pub const AUDIT_STREAM_RIGHTS: u64 = AUDIT_STREAM_RIGHT_DRAIN | AUDIT_STREAM_RIGHT_WAIT;
+pub const AUDIT_SPOOL_RECORD_CAPACITY: u64 = 2048;
+pub const AUDIT_SPOOL_RECORD_BYTES: u64 = crate::audit_record::INVOCATION_AUDIT_RECORD_BYTES as u64;
+pub const AUDIT_SPOOL_BYTES: u64 = AUDIT_SPOOL_RECORD_CAPACITY * AUDIT_SPOOL_RECORD_BYTES;
+pub const AUDIT_SPOOL_PAGES: u32 = 328;
+pub const AUDIT_READY_STATE_COLLECTING: u32 = 1;
+pub const AUDIT_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Audit Collector ReadyContract v1\0";
+pub const AUDIT_FAILURE_DOMAIN: &[u8] = b"ScriptOS Audit Collector Failure v1\0";
+const _: () = assert!(AUDIT_SPOOL_BYTES == AUDIT_SPOOL_PAGES as u64 * 4096);
 
 /// D131: one initial request plus at most three retries for the existing retryable pre-Ready
 /// MM requests and raw-store page I/O. This is a service policy, not a kernel grant extension.
@@ -133,7 +148,7 @@ pub const SCRIPTOS_NATIVE_RV64_SEMANTIC_PROFILE_ID: [u8; 32] =
     *b"SOS.Native.RV64IMAC.lp64.v1\0\0\0\0\0";
 
 /// C3 root roles are generation-local and deliberately equal to `root_index + 1`.
-pub const C3_ROOT_ROLE_IDS: [u64; C3_SYSTEM_ROOT_COUNT as usize] = [1, 2, 3, 4, 5, 6];
+pub const C3_ROOT_ROLE_IDS: [u64; C3_SYSTEM_ROOT_COUNT as usize] = [1, 2, 3, 4, 5, 6, 7];
 
 #[cfg(feature = "boot-handoff")]
 pub const RAW_STORE_BOOT_DOMAIN_POLICY_REVISION: u32 = 1;
@@ -171,6 +186,12 @@ pub const MM_ENTRY_CONTRACT_ID: EntryContractId = match EntryContractId::new(*b"
     Some(value) => value,
     None => panic!("the SYSTEM MM EntryContract identifier must be non-zero"),
 };
+
+pub const AUDIT_ENTRY_CONTRACT_ID: EntryContractId =
+    match EntryContractId::new(*b"SOS.AUD.BOOT.v1!") {
+        Some(value) => value,
+        None => panic!("the Audit EntryContract identifier must be non-zero"),
+    };
 
 pub const BLOCK_DRIVER_ENTRY_CONTRACT_ID: EntryContractId =
     match EntryContractId::new(*b"SOS.BLK.BOOT.v1!") {
@@ -402,6 +423,39 @@ pub const fn mm_process_self_handle() -> RawHandle {
     ) {
         Some(value) => value,
         None => panic!("the canonical SYSTEM MM ProcessSelf handle must be representable"),
+    }
+}
+
+pub const fn audit_process_self_handle() -> RawHandle {
+    match RawHandle::new(
+        AUDIT_PROCESS_SELF_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Process,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical Audit ProcessSelf handle must be representable"),
+    }
+}
+
+pub const fn audit_boot_clock_handle() -> RawHandle {
+    match RawHandle::new(
+        AUDIT_BOOT_CLOCK_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Clock,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical Audit Clock handle must be representable"),
+    }
+}
+
+pub const fn audit_stream_handle() -> RawHandle {
+    match RawHandle::new(
+        AUDIT_STREAM_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::AuditStream,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical AuditStream handle must be representable"),
     }
 }
 
@@ -765,6 +819,32 @@ pub const fn raw_store_memory_endpoint_handle() -> RawHandle {
 #[cfg(feature = "boot-handoff")]
 pub fn pm_ready_contract_digest() -> [u8; 32] {
     *blake3::hash(PM_READY_CONTRACT_DOMAIN).as_bytes()
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn audit_ready_contract_digest() -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(AUDIT_READY_CONTRACT_DOMAIN);
+    hasher.update(&C3_AUDIT_ROOT_INDEX.to_le_bytes());
+    hasher.update(&C3_ROOT_ROLE_IDS[C3_AUDIT_ROOT_INDEX as usize].to_le_bytes());
+    hasher.update(&AUDIT_ENTRY_CONTRACT_ID.bytes());
+    hasher.update(&audit_process_self_handle().raw().to_le_bytes());
+    hasher.update(&audit_boot_clock_handle().raw().to_le_bytes());
+    hasher.update(&audit_stream_handle().raw().to_le_bytes());
+    hasher.update(&AUDIT_STREAM_RIGHTS.to_le_bytes());
+    hasher.update(&AUDIT_SPOOL_RECORD_CAPACITY.to_le_bytes());
+    hasher.update(&AUDIT_SPOOL_RECORD_BYTES.to_le_bytes());
+    hasher.update(&AUDIT_READY_STATE_COLLECTING.to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn audit_failure_digest(stage: u32, status: u32) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(AUDIT_FAILURE_DOMAIN);
+    hasher.update(&stage.to_le_bytes());
+    hasher.update(&status.to_le_bytes());
+    *hasher.finalize().as_bytes()
 }
 
 #[cfg(feature = "boot-handoff")]
@@ -1195,7 +1275,7 @@ mod tests {
             assert_eq!(parts.kind, expected_kind);
         }
 
-        assert_eq!(C3_BLOCK_DRIVER_ROOT_INDEX, 2);
+        assert_eq!(C3_BLOCK_DRIVER_ROOT_INDEX, 3);
         assert_eq!(BLOCK_DRIVER_QUEUE_SIZE, 8);
         assert_eq!(BLOCK_DRIVER_DMA_PROFILE_KEY.raw(), 1);
         assert_eq!(BLOCK_DRIVER_DMA_PAGE_COUNT, 2);
@@ -1206,6 +1286,26 @@ mod tests {
         );
         assert_eq!(BLOCK_DRIVER_FORBIDDEN_FEATURES, 1 << 5);
         assert_eq!(BLOCK_DRIVER_DEVICE_RIGHTS, DEVICE_KNOWN_RIGHTS);
+    }
+
+    #[test]
+    fn audit_initial_handles_and_spool_are_exact() {
+        let handles = [
+            (audit_process_self_handle(), HandleType::Process),
+            (audit_boot_clock_handle(), HandleType::Clock),
+            (audit_stream_handle(), HandleType::AuditStream),
+        ];
+        assert_eq!(handles.len(), AUDIT_INITIAL_HANDLE_COUNT);
+        for (slot, (handle, expected_kind)) in handles.into_iter().enumerate() {
+            let parts = handle.decode().unwrap();
+            assert_eq!(parts.slot, slot as u32);
+            assert_eq!(parts.generation, BOOT_INITIAL_HANDLE_GENERATION);
+            assert_eq!(parts.kind, expected_kind);
+        }
+        assert_eq!(C3_AUDIT_ROOT_INDEX, 2);
+        assert_eq!(AUDIT_SPOOL_BYTES, 1_343_488);
+        assert_eq!(AUDIT_SPOOL_PAGES, 328);
+        assert_ne!(audit_ready_contract_digest(), [0; 32]);
     }
 
     #[test]
@@ -1224,7 +1324,7 @@ mod tests {
             assert_eq!(parts.generation, BOOT_INITIAL_HANDLE_GENERATION);
             assert_eq!(parts.kind, expected_kind);
         }
-        assert_eq!(C3_RNG_DRIVER_ROOT_INDEX, 3);
+        assert_eq!(C3_RNG_DRIVER_ROOT_INDEX, 4);
         assert_eq!(RNG_DRIVER_QUEUE_SIZE, 8);
         assert_eq!(RNG_DRIVER_DMA_PROFILE_KEY.raw(), 1);
         assert_eq!(RNG_DRIVER_DMA_PAGE_COUNT, 2);
@@ -1341,8 +1441,8 @@ mod tests {
             assert_eq!(parts.generation, BOOT_INITIAL_HANDLE_GENERATION);
             assert_eq!(parts.kind, expected_kind);
         }
-        assert_eq!(C3_RAW_STORE_ROOT_INDEX, 4);
-        assert_eq!(C3_ENTROPY_ROOT_INDEX, 5);
+        assert_eq!(C3_RAW_STORE_ROOT_INDEX, 5);
+        assert_eq!(C3_ENTROPY_ROOT_INDEX, 6);
         #[cfg(feature = "boot-handoff")]
         {
             assert!(raw_store_boot_domain_bindings_are_canonical(
