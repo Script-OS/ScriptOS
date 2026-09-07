@@ -175,6 +175,13 @@ source health失败时进入`DegradedNoEntropy`，已经seed后失去source则�
 
 ### 2.23.8 M1 定量 profile 与实现顺序
 
+D131启动收集窗口内，Entropy在Ready前向MM取得source BulkBufferWindow的逻辑请求最多4次
+attempt（首次加3次重试），复用既有C3 bootstrap预算。每次保留相同request identity并取得原
+有限deadline；只重试既有Pending、Cancelled、DeadlineExceeded或ClockEpochMismatch分类。
+第4次仍未完成则按SourceWindow/ResourceExhausted报告ReadyFailed，不发第5次Invoke，也不作
+末次yield。次数进入Entropy ReadyContract v2与对应artifact/profile。这个限制只作用于取得初始
+窗口，不改变Ready(Unseeded)、DegradedNoEntropy或长期reseed的状态机，不把Ready冒充CryptoReady。
+
 M1 定量值已经由 [`RandomInterface v1.1`](../../interfaces/service-protocols/random-interface-v1.1.md)
 固定：HMAC_DRBG-SHA-256、256-bit strength、两个连续4096-byte batch完成首次seed、64KiB单请求、
 65,536次Generate/64MiB/600秒/clock-epoch-change任一先到即hard reseed、global queue 16、

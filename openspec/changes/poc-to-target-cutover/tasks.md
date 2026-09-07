@@ -61,7 +61,7 @@ kernel864、35 runtime ROOT及完整正式门通过，Cancel为21,888/24,576 byt
 - [x] 2.7d 接入Terminal source到canonical record的只读投影：在SealedCaller持有唯一身份编码投影，Receive/MM请求/audit复用；拒绝错误Process kind，完整保留终局字段，编码不消费source。20项Invocation测试、kernel870及完整正式门通过，signed raw/QEMU两次Read前缀回归通过；不提前启用AuditStream。
 - [x] 2.7e 累计审计准入机制：InvocationArena默认未绑定即拒绝，用既有event sequence约束整代累计条数；成功create消耗，abort/Drain/Close不退款，绑定重入不重置，拒绝额度变更/换代/sequence溢出。Invocation24/kernel874与完整正式门通过；QEMU证实六根首次Invoke因未绑定返回AuditUnavailable。生产真实绑定与Unhealthy接线仍在2.7/2.8闭合。
 - [x] 2.7f Audit等待源联合机制：累计准入安装同时预留唯一generation WaitSource；首Terminal在单条/bounded Receive联合batch发布可读，最后Drain在成功交付后exact清level且不增sequence。安装失败无半状态、真实waiter唤醒、多个终局只发布一边、prepare后source/最后性变化拒绝均通过；kernel878、35 runtime ROOT及签名镜像正式门通过，QEMU回归MM Ready/首次Invoke未绑定拒绝。此机制不提前启用v5 reserved33，typed用户copyout与七根真实安装继续在2.7/2.8。
-- [ ] 2.7g 补齐Entropy Ready前MM请求的4-attempt边界：复用已有helper、保留原request identity/错误分类，更新ReadyContract和真实artifact/profile并验证无第五次请求。Ready后的首次CryptoReady、Degraded和长期reseed共用loop的预算语义另按既有Entropy契约核对，不把全代累计记录额度当成服务有限退出证明。
+- [x] 2.7g 补齐Entropy Ready前MM请求的4-attempt边界：复用已有helper、保留原request identity/错误分类；ReadyContract v2绑定次数、真实artifact/profile已重生。公共重试的无第五次请求/无末次yield测试、Entropy6项、shared236/kernel878及完整正式门通过，QEMU未绑定拒绝前缀回归；不声称实际Entropy重试trap已可达。Ready后的首次CryptoReady、Degraded和长期reseed共用loop的预算语义另按既有Entropy契约核对，不把全代累计记录额度当成服务有限退出证明。
 - [ ] 2.7 固定AuditStream公开wire、BootWired spool上界与SYSTEM终止预留；实现exact handle/generation、copyout和Wait联合交付。验证：partial copy/stale/容量耗尽均保留source，terminal尾段不新增可失败步骤，Audit死亡不反锁D90。
 - [ ] 2.8 最小Audit root与七根generation接线：真实ELF/artifact、MM后Audit前置、PM initial permits、profile/bundle全等重生；QEMU跨越原64-slot上限并完成mount/CryptoReady，保留消费者停顿/退出与有界失败证据。
 

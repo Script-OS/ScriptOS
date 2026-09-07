@@ -42,7 +42,7 @@ use runtime_native::{
     StartupContext,
 };
 #[cfg(target_os = "scriptos")]
-use scriptos_system_services::kernel_call_failure_status;
+use scriptos_system_services::{kernel_call_failure_status, retry_bootstrap_request};
 #[cfg(target_os = "scriptos")]
 use shared::{
     entropy_source::{
@@ -1205,28 +1205,29 @@ fn wait_invocation_for_reap(
 
 #[cfg(target_os = "scriptos")]
 fn call_mm_until_terminal(request: MmSystemMemoryRequest) -> MmSystemMemoryReply {
-    loop {
-        let deadline =
-            service_deadline(ENTROPY_RANDOM_CALL_DEADLINE_TICKS).unwrap_or_else(|error| {
-                fail_before_ready(
-                    EntropyFailureStage::Clock,
-                    kernel_call_failure_status(error),
-                )
-            });
-        match call_mm_once(request, deadline) {
-            Ok(MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Pending))
-            | Err(KernelCallError::Kernel(
-                KernelStatus::Cancelled
-                | KernelStatus::DeadlineExceeded
-                | KernelStatus::ClockEpochMismatch,
-            )) => yield_once(),
-            Ok(reply) => return reply,
-            Err(error) => fail_before_ready(
-                EntropyFailureStage::SourceWindow,
-                kernel_call_failure_status(error),
-            ),
-        }
-    }
+    retry_bootstrap_request(
+        || {
+            let deadline =
+                service_deadline(ENTROPY_RANDOM_CALL_DEADLINE_TICKS).unwrap_or_else(|error| {
+                    fail_before_ready(
+                        EntropyFailureStage::Clock,
+                        kernel_call_failure_status(error),
+                    )
+                });
+            match call_mm_once(request, deadline) {
+                Ok(MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Pending))
+                | Err(KernelCallError::Kernel(
+                    KernelStatus::Cancelled
+                    | KernelStatus::DeadlineExceeded
+                    | KernelStatus::ClockEpochMismatch,
+                )) => Ok(None),
+                Ok(reply) => Ok(Some(reply)),
+                Err(error) => Err(kernel_call_failure_status(error)),
+            }
+        },
+        yield_once,
+    )
+    .unwrap_or_else(|status| fail_before_ready(EntropyFailureStage::SourceWindow, status))
 }
 
 #[cfg(target_os = "scriptos")]

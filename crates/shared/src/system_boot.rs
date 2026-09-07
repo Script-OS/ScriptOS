@@ -123,7 +123,7 @@ pub const ENTROPY_RANDOM_PROVIDER_RIGHTS: u64 =
 pub const ENTROPY_MEMORY_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
 pub const ENTROPY_SOURCE_BULK_OPERATION_BUDGET: u64 = 1;
 
-pub const ENTROPY_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Entropy Service ReadyContract v1\0";
+pub const ENTROPY_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Entropy Service ReadyContract v2\0";
 pub const ENTROPY_FAILURE_DOMAIN: &[u8] = b"ScriptOS Entropy Service Failure v1\0";
 
 /// Canonical runtime-semantic target profile used by the current Native RV64 SYSTEM roots.
@@ -614,6 +614,7 @@ pub const fn entropy_memory_client_handle() -> RawHandle {
 pub fn entropy_ready_contract_digest() -> [u8; 32] {
     entropy_ready_contract_digest_with_facts(
         MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+        C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS,
         ENTROPY_SOURCE_BUFFER_RIGHTS,
         ENTROPY_RANDOM_BUFFER_RIGHTS,
         BulkTerminalDisposition::ReturnOnAnyTerminal,
@@ -625,6 +626,7 @@ pub fn entropy_ready_contract_digest() -> [u8; 32] {
 #[cfg(feature = "boot-handoff")]
 fn entropy_ready_contract_digest_with_facts(
     acquire_bulk_buffer_window: crate::kernel_abi::OperationId,
+    bootstrap_max_request_attempts: u32,
     source_buffer_rights: u64,
     random_buffer_rights: u64,
     source_fill_batch: BulkTerminalDisposition,
@@ -642,6 +644,7 @@ fn entropy_ready_contract_digest_with_facts(
     ] {
         hasher.update(&handle.raw().to_le_bytes());
     }
+    hasher.update(&bootstrap_max_request_attempts.to_le_bytes());
     hasher.update(&RANDOM_SERVICE_INTERFACE_ID[0].to_le_bytes());
     hasher.update(&RANDOM_SERVICE_INTERFACE_ID[1].to_le_bytes());
     hasher.update(&RANDOM_SERVICE_INTERFACE_REVISION.to_le_bytes());
@@ -1240,6 +1243,19 @@ mod tests {
             first,
             entropy_ready_contract_digest_with_facts(
                 MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS - 1,
+                ENTROPY_SOURCE_BUFFER_RIGHTS,
+                ENTROPY_RANDOM_BUFFER_RIGHTS,
+                BulkTerminalDisposition::ReturnOnAnyTerminal,
+                BulkTerminalDisposition::NoBulk,
+                BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+            )
+        );
+        assert_ne!(
+            first,
+            entropy_ready_contract_digest_with_facts(
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS,
                 ENTROPY_SOURCE_BUFFER_RIGHTS,
                 ENTROPY_RANDOM_BUFFER_RIGHTS,
                 BulkTerminalDisposition::NoBulk,
@@ -1251,6 +1267,7 @@ mod tests {
             first,
             entropy_ready_contract_digest_with_facts(
                 MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS,
                 ENTROPY_SOURCE_BUFFER_RIGHTS,
                 ENTROPY_RANDOM_BUFFER_RIGHTS,
                 BulkTerminalDisposition::ReturnOnAnyTerminal,
@@ -1262,6 +1279,7 @@ mod tests {
             first,
             entropy_ready_contract_digest_with_facts(
                 MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS,
                 ENTROPY_SOURCE_BUFFER_RIGHTS,
                 ENTROPY_RANDOM_BUFFER_RIGHTS,
                 BulkTerminalDisposition::ReturnOnAnyTerminal,
@@ -1273,6 +1291,7 @@ mod tests {
             first,
             entropy_ready_contract_digest_with_facts(
                 crate::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+                C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS,
                 ENTROPY_SOURCE_BUFFER_RIGHTS,
                 ENTROPY_RANDOM_BUFFER_RIGHTS,
                 BulkTerminalDisposition::ReturnOnAnyTerminal,
@@ -1284,6 +1303,7 @@ mod tests {
             first,
             entropy_ready_contract_digest_with_facts(
                 MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS,
                 BUFFER_RIGHT_READ,
                 ENTROPY_RANDOM_BUFFER_RIGHTS,
                 BulkTerminalDisposition::ReturnOnAnyTerminal,
@@ -1295,6 +1315,7 @@ mod tests {
             first,
             entropy_ready_contract_digest_with_facts(
                 MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS,
                 ENTROPY_SOURCE_BUFFER_RIGHTS,
                 BUFFER_RIGHT_WRITE,
                 BulkTerminalDisposition::ReturnOnAnyTerminal,

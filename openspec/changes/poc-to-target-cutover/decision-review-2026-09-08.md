@@ -218,3 +218,9 @@ RNG允许一个virtio completion只交付1..remaining字节，因此4096-byte成
 completion；IRQ/Device/ACK本身不是新Invocation，不把每次completion重复算成审计记录。
 依据为system-services entropy.rs的入口、start_source/finish_source/finish_attempt和
 call_mm_until_terminal，entropy-core ingest的PendingSeed/连续pair转换，以及validate_rng_completion。
+
+2.7g已完成。Entropy的初始MM请求改用原retry_bootstrap_request，不新增计数器或重复分类层；
+原request在closure外保留，每次使用原deadline window和原暂态分类。Entropy ReadyContract
+从v1升v2并包含次数，digest变异测试确认次数变化会改变身份；其余ReadyContract保持原值。
+公共重试行为测试、Entropy6项和shared236/kernel878/完整正式门通过，工件身份按原producer重生。
+QEMU回归仍停在更早的首次Invoke未绑定拒绝，不能将它写成Entropy四次请求或CryptoReady运行证明。

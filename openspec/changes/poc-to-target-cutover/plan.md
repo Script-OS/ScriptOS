@@ -101,7 +101,8 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码和已验证signed raw仍是六根，
 kernel878、35个runtime ROOT正式回归通过。单条audit Drain准备/提交、有界启动重试、formal HS
-VU/VS身份恢复、656-byte codec、只读事实投影及generation Audit Wait联合机制已完成。累计准入现默认未绑定即拒绝，
+VU/VS身份恢复、656-byte codec、只读事实投影及generation Audit Wait联合机制已完成；Entropy的
+Ready前MM请求也已补齐4次上限并更新ReadyContract v2。累计准入现默认未绑定即拒绝，
 预算按既有event sequence累计且不退款；生产真实Audit预留/绑定尚未接入，新六根QEMU在block
 首个MM Invoke返回AuditUnavailable并ReadyFailed，已不具备两次Read成功前缀。此前projection
 切片两次Read及HS切片两种IRQ来源是各自历史工件的证据，不转移到新代码。
@@ -999,6 +1000,25 @@ reseed共用循环，没有总SeedAttempt上限，需保持CryptoReady/Degraded/
 收束有限C3出口。正常首次CryptoReady增加1个MM请求和2个4096-byte RNG请求，前述formatter
 1GiB正常已核对路径合计1345条；累计准入仍约束所有成功create，没有以服务循环代替其保留保证。
 详情与推荐取舍见临时决策文档§7，不混入本轮已冻结源码。
+
+**Entropy初始MM请求预算（2026-09-08，2.7g）**：唯一Ready前AcquireBulkBufferWindow现复用
+已有retry_bootstrap_request，最多4次attempt、最多3次yield；保持同一request identity、每次
+原有限window及Pending/Cancelled/DeadlineExceeded/ClockEpochMismatch分类。耗尽按
+SourceWindow/ResourceExhausted报告ReadyFailed，其他错误立即结束。未修改Ready后的source loop、
+Degraded或reseed状态机，不新增计数器。Entropy ReadyContract v2将次数纳入digest，已有变异
+测试增加次数变化证明；其余五个ReadyContract不变。profile原producer重生23个身份字段，其中
+6个plan、6个context、6个package、4个image、1个Ready digest；root数、拓扑、权限、资源不变。
+
+Entropy binary现有6项、system-services lib25项（含无第五attempt/无末次yield、第四次成功及fatal
+立即传播）、shared236、kernel878均通过；完整host/cross/8项HS检查/35 runtime ROOT/debt/signed raw
+门通过。HS/SoS链仍为122,896/59,744 bytes，运行入口预算不变。冻结
+`target/c3-test-generation-20260907/entropy-attempts/`：kernel SHA-256=
+`11bdf5ddb2d008f3c87c5b60c348dba4003771b704e1963b62f60e663fb471e1`，profile=
+`0502661d7d14f8a5629c763c25e38e422806a87c742f9de9ececf796e2ac635e`，完整manifest/formal.log已保留。
+只读QEMU `entropy-attempts-irq-runtime/`再次提交MM Ready，trap31 Invoke返回AuditUnavailable20
+且其余返回words为零，trap32 ReadyFailed20，trap33 RNG Clock到既有stop；HS VU0/VS1103、1104次
+返回模式断言通过，脚本/trace保留、运行raw副本清理。它证明重建工件前缀回归，不证明Entropy
+请求已执行或CryptoReady成功。下一步仍是typed AuditStream/真实spool/七根接线，不再扩展重试helper。
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
