@@ -2766,6 +2766,43 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
             )
         });
 
+    let admitted = verify_mount(geometry, read_buffer);
+    let mounted = commit_boot_session(geometry, write_buffer, admitted);
+    // C3 deliberately authorizes no raw-store client domain, so no ObjectPut stream or staging
+    // mapping exists in this generation. C4 supplies both together in its own root package.
+    let mut staging_pages: [[u8; PAGE_BYTES]; 0] = [];
+    // SAFETY: this distinct ordinary-BSS scratch is private to the same sole root thread. The
+    // service owner keeps the only mutable reference and scrubs it before releasing the owner.
+    let transfer_scratch = unsafe { &mut *TRANSFER_SCRATCH.0.get() };
+    // SAFETY: this exact mutation metadata scratch is private to the sole root thread and is
+    // disjoint from block, staging and transfer mappings.
+    let mutation_scratch = unsafe { &mut *MUTATION_SCRATCH.0.get() };
+    let owner = RawStoreServiceOwner::new(
+        boot_context,
+        geometry,
+        read_buffer,
+        write_buffer,
+        mounted,
+        &mut staging_pages,
+        transfer_scratch,
+        mutation_scratch,
+    )
+    .unwrap_or_else(|_| {
+        fail_before_ready(
+            RawStoreBootstrapFailureStage::Ready,
+            KernelStatus::InvalidDescriptor,
+        )
+    });
+    owner.publish_ready_and_serve()
+}
+
+#[cfg(target_os = "scriptos")]
+// Keep mount-local pages and verifier state out of the entry and durable-plan frames.
+#[inline(never)]
+fn verify_mount(
+    geometry: RawStoreGeometry,
+    read_buffer: RawHandle,
+) -> RawStoreAdmittedGeneration<'static> {
     let mut anchor_a = [0; RAW_STORE_PAGE_BYTES];
     read_page(
         geometry,
@@ -2837,7 +2874,7 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
             )
         });
 
-    let admitted = if selection.anchor().last_transaction_offset == 0 {
+    if selection.anchor().last_transaction_offset == 0 {
         physical.finish_formatter().unwrap_or_else(|_| {
             fail_before_ready(
                 RawStoreBootstrapFailureStage::PhysicalClosure,
@@ -2932,8 +2969,17 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
                 KernelStatus::InvalidDescriptor,
             )
         })
-    };
+    }
+}
 
+#[cfg(target_os = "scriptos")]
+// Keep durable-plan construction and promotion out of the long-lived service entry frame.
+#[inline(never)]
+fn commit_boot_session(
+    geometry: RawStoreGeometry,
+    write_buffer: RawHandle,
+    admitted: RawStoreAdmittedGeneration<'static>,
+) -> RawStoreAdmittedGeneration<'static> {
     // SAFETY: the admitted-generation owner still holds the only pre-Ready borrow of the segment
     // ledger. This distinct metadata scratch is likewise private to the sole root thread.
     let authoring = unsafe { &mut *ALLOCATION_AUTHORING.0.get() };
@@ -2955,38 +3001,12 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
             KernelStatus::InvalidDescriptor,
         )
     });
-    let mounted = plan.promote_after_durable().unwrap_or_else(|_| {
+    plan.promote_after_durable().unwrap_or_else(|_| {
         fail_before_ready(
             RawStoreBootstrapFailureStage::OwnerPromotion,
             KernelStatus::InvalidDescriptor,
         )
-    });
-    // C3 deliberately authorizes no raw-store client domain, so no ObjectPut stream or staging
-    // mapping exists in this generation. C4 supplies both together in its own root package.
-    let mut staging_pages: [[u8; PAGE_BYTES]; 0] = [];
-    // SAFETY: this distinct ordinary-BSS scratch is private to the same sole root thread. The
-    // service owner keeps the only mutable reference and scrubs it before releasing the owner.
-    let transfer_scratch = unsafe { &mut *TRANSFER_SCRATCH.0.get() };
-    // SAFETY: this exact mutation metadata scratch is private to the sole root thread and is
-    // disjoint from block, staging and transfer mappings.
-    let mutation_scratch = unsafe { &mut *MUTATION_SCRATCH.0.get() };
-    let owner = RawStoreServiceOwner::new(
-        boot_context,
-        geometry,
-        read_buffer,
-        write_buffer,
-        mounted,
-        &mut staging_pages,
-        transfer_scratch,
-        mutation_scratch,
-    )
-    .unwrap_or_else(|_| {
-        fail_before_ready(
-            RawStoreBootstrapFailureStage::Ready,
-            KernelStatus::InvalidDescriptor,
-        )
-    });
-    owner.publish_ready_and_serve()
+    })
 }
 
 #[cfg(target_os = "scriptos")]

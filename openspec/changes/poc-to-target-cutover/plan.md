@@ -636,6 +636,21 @@ profile=`3fe7df85be7cc19000b418cc0975858d8dcbd0d8c521b5a6adb3e1ba62371dbd`。
 DescribeNamespace Start/Wait/Receive/Reply/TakeResult/Close。bulk I/O 不混入该 RPC 切片。
 
 
+**Raw Store 启动帧生命周期（2026-09-07）**：将既有 mount 验证与 boot-session durable commit
+分别提取为顺序调用的 `verify_mount` / `commit_boot_session`，保持 admitted owner 按值传递、
+静态 ledger 的唯一借用、durability 和 Ready 顺序。目标 main/verify/commit 帧分别为
+7,392/34,448/24,080 bytes；已知 main+commit+plan 为 59,504、main+commit+promotion 为
+50,048 bytes，关闭原先确定的父帧叠加超限。诊断 metadata 与 canonical ELF 的全部 PT_LOAD
+布局和字节相同；完整调用图仍有局部 jump-table 与输入相关 BLAKE3 递归界限未证明，不能据此
+宣称 raw-store 全链栈安全。完整 formal 门保持 kernel 848、原 HS/SoS/runtime 栈预算与 debt 门。
+证据 `raw-phase/`、`raw-phase-runtime/`：raw ELF SHA-256=
+`88dc215c2d706162efb359634ac8d9d94f9d2923cde5edb33b5eb52a69ed96dc`，profile=
+`0d01919170361256fe2f4d3440247c5dd94e0ff8735e91f3eeca14b6cc815d34`。
+原 producer 只更新 raw 四项镜像身份；signed-image QEMU 复验已通过两次 bulk 获取，仍在
+DescribeNamespace Start 被 MM selector 拒绝（ReadyFailed 7）。下一切片闭合该无附件 RPC；
+完整 mount/boot-session 运行与 raw 原生调用图证明仍待推进，2.2/2.3/2.5 保持未完成。
+
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，
