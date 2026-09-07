@@ -5,6 +5,8 @@
 //! Endpoint 队列、ReplyHandle 与 attachment transfer 由 `ipc_core` 在本状态机之上
 //! 组合；本模块不重复持有 HandleTable，也不实现 production trap dispatcher。
 
+use core::mem::MaybeUninit;
+
 use crate::capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef};
 use crate::lifecycle::{ChargeOwner, ExecutionSubject, PermitIssuer, SealedCaller};
 use crate::wait::{PreparedReadinessBatch, WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
@@ -757,6 +759,23 @@ impl<const N: usize> InvocationArena<N> {
             audit_slots: [InvocationAuditSlot::vacant(); N],
             charge_slots: [InvocationChargeSlot::vacant(); N],
             next_audit_event_sequence: 1,
+        }
+    }
+
+    pub(crate) fn init_in_place(out: &mut MaybeUninit<Self>) {
+        let this = out.as_mut_ptr();
+        // SAFETY: every fixed-capacity slot and scalar is initialized once before publication.
+        unsafe {
+            let slots = core::ptr::addr_of_mut!((*this).slots).cast::<InvocationSlot>();
+            let audits = core::ptr::addr_of_mut!((*this).audit_slots).cast::<InvocationAuditSlot>();
+            let charges =
+                core::ptr::addr_of_mut!((*this).charge_slots).cast::<InvocationChargeSlot>();
+            for index in 0..N {
+                slots.add(index).write(InvocationSlot::fresh());
+                audits.add(index).write(InvocationAuditSlot::vacant());
+                charges.add(index).write(InvocationChargeSlot::vacant());
+            }
+            core::ptr::addr_of_mut!((*this).next_audit_event_sequence).write(1);
         }
     }
 

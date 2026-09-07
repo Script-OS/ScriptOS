@@ -2774,7 +2774,10 @@ where
                     .cast::<MaybeUninit<ProductionLifeAuthority<PUB>>>(),
                 publication,
             );
-            core::ptr::addr_of_mut!((*target).fault).write(ProductionFaultAuthority::unarmed());
+            ProductionFaultAuthority::init_in_place(
+                &mut *core::ptr::addr_of_mut!((*target).fault)
+                    .cast::<MaybeUninit<ProductionFaultAuthority>>(),
+            );
             BootGenerationLedger::init_into(
                 &mut *core::ptr::addr_of_mut!((*target).boot_generation)
                     .cast::<MaybeUninit<BootGenerationLedger>>(),
@@ -2787,8 +2790,14 @@ where
                 &mut *core::ptr::addr_of_mut!((*target).resident)
                     .cast::<MaybeUninit<ProductionResidentPageState>>(),
             );
-            core::ptr::addr_of_mut!((*target).waits).write(ProductionWaitCore::new());
-            core::ptr::addr_of_mut!((*target).objects).write(ProductionObjects::new());
+            ProductionWaitCore::init_in_place(
+                &mut *core::ptr::addr_of_mut!((*target).waits)
+                    .cast::<MaybeUninit<ProductionWaitCore>>(),
+            );
+            ProductionObjects::init_in_place(
+                &mut *core::ptr::addr_of_mut!((*target).objects)
+                    .cast::<MaybeUninit<ProductionObjects>>(),
+            );
             MemoryControlAuthority::init_into(
                 &mut *core::ptr::addr_of_mut!((*target).memory_control)
                     .cast::<MaybeUninit<MemoryControlAuthority>>(),
@@ -2797,11 +2806,22 @@ where
             // DMA page token until the exact Frozen BootGeneration arms it.
             core::ptr::addr_of_mut!((*target).device_generation)
                 .write(ProductionDeviceGenerationOwner::vacant());
-            core::ptr::addr_of_mut!((*target).endpoints).write(ProductionEndpoints::new());
-            core::ptr::addr_of_mut!((*target).invocations).write(ProductionInvocations::new());
-            core::ptr::addr_of_mut!((*target).replies).write(ProductionReplies::new());
-            core::ptr::addr_of_mut!((*target).publication_permits)
-                .write(ProductionPublicationPermits::new());
+            ProductionEndpoints::init_in_place(
+                &mut *core::ptr::addr_of_mut!((*target).endpoints)
+                    .cast::<MaybeUninit<ProductionEndpoints>>(),
+            );
+            ProductionInvocations::init_in_place(
+                &mut *core::ptr::addr_of_mut!((*target).invocations)
+                    .cast::<MaybeUninit<ProductionInvocations>>(),
+            );
+            ProductionReplies::init_in_place(
+                &mut *core::ptr::addr_of_mut!((*target).replies)
+                    .cast::<MaybeUninit<ProductionReplies>>(),
+            );
+            ProductionPublicationPermits::init_in_place(
+                &mut *core::ptr::addr_of_mut!((*target).publication_permits)
+                    .cast::<MaybeUninit<ProductionPublicationPermits>>(),
+            );
         }
     }
 

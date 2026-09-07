@@ -7,6 +7,8 @@
 //! host-testable composite；正式 4KiB G-stage 与私有 MMIO transport 已接入 formal owner，
 //! IOMMU-or-bounce backend、production generation owner/trap 可达性仍待后续闭合。
 
+use core::mem::MaybeUninit;
+
 use crate::boot_generation_ledger::DeviceGatewayOperationAuthority;
 use crate::capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef};
 use crate::fault::{
@@ -1206,6 +1208,18 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
         }
     }
 
+    pub(crate) fn init_in_place(out: &mut MaybeUninit<Self>) {
+        assert!(PINS <= u32::MAX as usize);
+        let this = out.as_mut_ptr();
+        // SAFETY: each slot is initialized exactly once before publication.
+        unsafe {
+            let slots = core::ptr::addr_of_mut!((*this).slots).cast::<DmaPinSlot>();
+            for index in 0..PINS {
+                slots.add(index).write(DmaPinSlot::fresh());
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_pin<const RESIDENTS: usize, const RESIDENT_ATTACHMENTS: usize>(
         &mut self,
@@ -2229,6 +2243,23 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         Self {
             devices: [DeviceSlot::fresh(); DEVICES],
             attachments: [AttachmentSlot::fresh(); ATTACHMENTS],
+        }
+    }
+
+    pub(crate) fn init_in_place(out: &mut MaybeUninit<Self>) {
+        assert!(DEVICES <= u32::MAX as usize);
+        assert!(ATTACHMENTS <= u32::MAX as usize);
+        let this = out.as_mut_ptr();
+        // SAFETY: every fixed-capacity slot is initialized exactly once before publication.
+        unsafe {
+            let devices = core::ptr::addr_of_mut!((*this).devices).cast::<DeviceSlot>();
+            let attachments = core::ptr::addr_of_mut!((*this).attachments).cast::<AttachmentSlot>();
+            for index in 0..DEVICES {
+                devices.add(index).write(DeviceSlot::fresh());
+            }
+            for index in 0..ATTACHMENTS {
+                attachments.add(index).write(AttachmentSlot::fresh());
+            }
         }
     }
 

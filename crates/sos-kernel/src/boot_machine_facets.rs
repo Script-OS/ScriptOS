@@ -117,6 +117,20 @@ impl BootMachineFacetAuthority {
         }
     }
 
+    pub(crate) fn init_in_place(out: &mut core::mem::MaybeUninit<Self>) {
+        let ptr = out.as_mut_ptr();
+        // SAFETY: the boot owner supplies unpublished final storage. Write one vacant slot
+        // at a time so the complete facet arena is never materialized on the bootstrap stack.
+        unsafe {
+            let slots = core::ptr::addr_of_mut!((*ptr).slots).cast::<BootMachineFacetSlot>();
+            for index in 0..MAX_BOOT_MACHINE_FACETS {
+                slots
+                    .add(index)
+                    .write(BootMachineFacetSlot::Vacant { next_generation: 1 });
+            }
+        }
+    }
+
     pub(crate) fn mint_gateway(
         &mut self,
         binding: BootMachineFacetBinding,

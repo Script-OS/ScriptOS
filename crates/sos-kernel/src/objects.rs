@@ -7,6 +7,8 @@
 //! 已有各自的 VS/HS authority composite seam，formal G-stage/MMIO private transport 也已闭合；
 //! IOMMU-or-bounce backend 与 production generation owner/trap adapter 尚未原子接线。
 
+use core::mem::MaybeUninit;
+
 use crate::buffer::{
     BufferArena, BulkBufferBinding, BulkBufferCustodyPhase, BulkBufferMappingPublicationReceipt,
     BulkBufferMappingTerminalReceipt, ClosedBulkBufferTerminal, PreparedBulkBufferCustody,
@@ -23,7 +25,7 @@ use crate::lifecycle::{AddressSpaceId, LifecycleEpoch};
 use crate::wait::{WaitObjectAccess, WaitSourceId};
 use security::Deadline;
 use security::{RevocationStamp, Rights};
-use shared::kernel_abi::{HandleType, KernelStatus, VirtualLayoutReservationId};
+use shared::kernel_abi::{HandleType, KernelStatus, RawHandle, VirtualLayoutReservationId};
 
 /// Typed object-router facet for the generation-local BootMonotonic Clock view. The caller
 /// supplies the one kernel-owned snapshot already used by the dispatch gate; implementations
@@ -78,6 +80,29 @@ impl<
             buffers: BufferArena::new(),
             devices: DeviceAuthority::new(),
             dma_pins: DmaPinAuthority::new(),
+        }
+    }
+
+    pub(crate) fn init_in_place(out: &mut MaybeUninit<Self>) {
+        assert!(BUFFERS <= RawHandle::SLOT_MASK as usize + 1);
+        assert!(DEVICES <= u32::MAX as usize);
+        assert!(DEVICE_ATTACHMENTS <= u32::MAX as usize);
+        assert!(PRODUCTION_DMA_PINS <= u32::MAX as usize);
+        let this = out.as_mut_ptr();
+        // SAFETY: each nested authority is initialized exactly once before publication.
+        unsafe {
+            BufferArena::init_in_place(
+                &mut *core::ptr::addr_of_mut!((*this).buffers)
+                    .cast::<MaybeUninit<BufferArena<BUFFERS, BYTES>>>(),
+            );
+            DeviceAuthority::init_in_place(
+                &mut *core::ptr::addr_of_mut!((*this).devices)
+                    .cast::<MaybeUninit<DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>>>(),
+            );
+            DmaPinAuthority::init_in_place(
+                &mut *core::ptr::addr_of_mut!((*this).dma_pins)
+                    .cast::<MaybeUninit<DmaPinAuthority<PRODUCTION_DMA_PINS>>>(),
+            );
         }
     }
 

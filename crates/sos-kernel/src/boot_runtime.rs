@@ -275,7 +275,10 @@ impl ProductionBootGenerationState {
             core::ptr::addr_of_mut!((*ptr).resident_gateway).write(MaybeUninit::uninit());
             core::ptr::addr_of_mut!((*ptr).initialized).write(false);
             core::ptr::addr_of_mut!((*ptr).handoff).write(BootMemoryHandoffAuthority::new());
-            core::ptr::addr_of_mut!((*ptr).machine_facets).write(BootMachineFacetAuthority::new());
+            BootMachineFacetAuthority::init_in_place(
+                &mut *core::ptr::addr_of_mut!((*ptr).machine_facets)
+                    .cast::<MaybeUninit<BootMachineFacetAuthority>>(),
+            );
         }
     }
 

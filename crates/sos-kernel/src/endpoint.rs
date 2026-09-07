@@ -4,6 +4,8 @@
 //! sender/PID。组合层 publish 必须消费 assembler/BootServiceSet 密封的
 //! [`PublicationPermitId`]；生产路径不存在省略 exact policy seal 的直接发布入口。
 
+use core::mem::MaybeUninit;
+
 use crate::capability::{ObjectAccess, ObjectRef};
 use crate::invocation::PolicySetDigest;
 use crate::invocation_policy::{InvocationPolicyRegistry, PolicySetSeal};
@@ -162,6 +164,17 @@ impl<const N: usize> PublicationPermitArena<N> {
     pub const fn new() -> Self {
         Self {
             slots: [PublicationPermitSlot::fresh(); N],
+        }
+    }
+
+    pub(crate) fn init_in_place(out: &mut MaybeUninit<Self>) {
+        let this = out.as_mut_ptr();
+        // SAFETY: each slot is initialized exactly once before publication.
+        unsafe {
+            let slots = core::ptr::addr_of_mut!((*this).slots).cast::<PublicationPermitSlot>();
+            for index in 0..N {
+                slots.add(index).write(PublicationPermitSlot::fresh());
+            }
         }
     }
 
@@ -510,6 +523,18 @@ impl<const N: usize, const QUEUE: usize> EndpointArena<N, QUEUE> {
         assert!(QUEUE > 0);
         Self {
             slots: [EndpointSlot::fresh(); N],
+        }
+    }
+
+    pub(crate) fn init_in_place(out: &mut MaybeUninit<Self>) {
+        assert!(QUEUE > 0);
+        let this = out.as_mut_ptr();
+        // SAFETY: each slot is initialized exactly once before publication.
+        unsafe {
+            let slots = core::ptr::addr_of_mut!((*this).slots).cast::<EndpointSlot<QUEUE>>();
+            for index in 0..N {
+                slots.add(index).write(EndpointSlot::fresh());
+            }
         }
     }
 

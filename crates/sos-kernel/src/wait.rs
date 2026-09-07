@@ -6,6 +6,8 @@
 //! 当前实现是可独立 host test 的单 gate 状态机；SMP 阶段必须给这同一状态机加锁/
 //! 原子化，不能另写一个快路径。
 
+use core::mem::MaybeUninit;
+
 use crate::capability::{HandleTable, ObjectAccess, ObjectRef, BUFFER_READ};
 use security::{Deadline, GrantUseError, Rights};
 use shared::kernel_abi::{
@@ -488,6 +490,26 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
             waits: [WaitEntry::fresh(); THREADS],
             sources: [SourceSlot::fresh(); SOURCES],
             registrations: [Registration::vacant(); REGISTRATIONS],
+        }
+    }
+
+    pub(crate) fn init_in_place(out: &mut MaybeUninit<Self>) {
+        let this = out.as_mut_ptr();
+        // SAFETY: every fixed-capacity slot is initialized exactly once before publication.
+        unsafe {
+            let waits = core::ptr::addr_of_mut!((*this).waits).cast::<WaitEntry>();
+            let sources = core::ptr::addr_of_mut!((*this).sources).cast::<SourceSlot>();
+            let registrations =
+                core::ptr::addr_of_mut!((*this).registrations).cast::<Registration>();
+            for index in 0..THREADS {
+                waits.add(index).write(WaitEntry::fresh());
+            }
+            for index in 0..SOURCES {
+                sources.add(index).write(SourceSlot::fresh());
+            }
+            for index in 0..REGISTRATIONS {
+                registrations.add(index).write(Registration::vacant());
+            }
         }
     }
 

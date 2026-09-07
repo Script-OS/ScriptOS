@@ -6766,6 +6766,31 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         }
     }
 
+    /// Initialize the fixed fault journals directly in their final owner storage. The by-value
+    /// `unarmed` constructor would otherwise create the complete per-thread/per-address-space
+    /// aggregate on the production runtime initialization stack.
+    pub(crate) fn init_in_place(out: &mut MaybeUninit<Self>) {
+        let this = out.as_mut_ptr();
+        // SAFETY: every field and journal slot is written exactly once before publication.
+        unsafe {
+            core::ptr::addr_of_mut!((*this).capability_key).write(FaultReplyKeyState::Unarmed);
+            let threads = core::ptr::addr_of_mut!((*this).threads).cast::<FaultWaitSlot>();
+            for index in 0..THREADS {
+                threads.add(index).write(FaultWaitSlot::Idle {
+                    next_thread_generation: 1,
+                    next_fault_generation: 1,
+                });
+            }
+            let address_spaces = core::ptr::addr_of_mut!((*this).address_spaces)
+                .cast::<AddressSpaceFaultSlot<VIEWS>>();
+            for index in 0..ADDRESS_SPACES {
+                address_spaces
+                    .add(index)
+                    .write(AddressSpaceFaultSlot::vacant());
+            }
+        }
+    }
+
     /// 一次性 arm：全零 key 和任何 re-arm 都 fail closed。
     pub fn arm(&mut self, capability_key: FaultCapabilityKey) -> Result<(), KernelStatus> {
         if capability_key.0.iter().all(|byte| *byte == 0) {

@@ -5,6 +5,8 @@
 //! 与 WaitCore gate 时完成。ReplyHandle 数值或 provider payload 不能选择 caller、
 //! endpoint 或 CallId。
 
+use core::mem::MaybeUninit;
+
 use crate::capability::ObjectRef;
 use crate::invocation::InvocationReplyBinding;
 use security::{RevocationStamp, Rights};
@@ -51,6 +53,17 @@ impl<const N: usize> ReplyArena<N> {
     pub const fn new() -> Self {
         Self {
             slots: [ReplySlot::fresh(); N],
+        }
+    }
+
+    pub(crate) fn init_in_place(out: &mut MaybeUninit<Self>) {
+        let this = out.as_mut_ptr();
+        // SAFETY: every slot is initialized exactly once before publication.
+        unsafe {
+            let slots = core::ptr::addr_of_mut!((*this).slots).cast::<ReplySlot>();
+            for index in 0..N {
+                slots.add(index).write(ReplySlot::fresh());
+            }
         }
     }
 

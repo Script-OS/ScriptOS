@@ -6,6 +6,8 @@
 //! transfer 绕过 PTE/TLB 权限。真实页表 mutation 仍属于 lifecycle/VM outer gate；本模块
 //! 不从 receipt、wire 或 Buffer bytes 猜测映射已经完成。
 
+use core::mem::MaybeUninit;
+
 use crate::{
     capability::{map_grant_use_error, HandleTable, ObjectAccess, ObjectRef, BUFFER_READ},
     device::{DmaPinId, PinnedDmaBufferReceipt},
@@ -744,6 +746,18 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         assert!(N <= RawHandle::SLOT_MASK as usize + 1);
         Self {
             slots: [BufferSlot::fresh(); N],
+        }
+    }
+
+    pub(crate) fn init_in_place(out: &mut MaybeUninit<Self>) {
+        assert!(N <= RawHandle::SLOT_MASK as usize + 1);
+        let this = out.as_mut_ptr();
+        // SAFETY: each slot is initialized exactly once before publication.
+        unsafe {
+            let slots = core::ptr::addr_of_mut!((*this).slots).cast::<BufferSlot<BYTES>>();
+            for index in 0..N {
+                slots.add(index).write(BufferSlot::fresh());
+            }
         }
     }
 
