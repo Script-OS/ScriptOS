@@ -76,3 +76,8 @@ Terminal Provider 禁止输入并撤销 session endpoints，assembler 停止 `Bo
 关闭 session/env overlay 并恢复 trusted login presentation。`shutdown` 必须走独立的
 MachineShutdownOperation。后续存在多个 workspace/session 时，`exit` 仅关闭当前 TerminalSession，
 `logout` 才撤销可用于跨 workspace 重新 admission 的认证会话；两者在 M1 不预建空壳 API。
+
+直接 RPC 命令是 D71 保留的长期目标（2026-09-07 用户确认）：shell 经 assembler 解析的 Action
+可以直接调用已绑定 provider 的 typed operation，无需包装二进制。M1 先验收 package entrypoint
+启动轨；直接 RPC 的参数、标准流、取消与 completion 契约后续与 assembler 一起设计，不借 shell
+builtin 绕过授权。完整边界见 `architecture/foundations/authority-and-trust.md`。

@@ -5,19 +5,10 @@
 
 ## 15. 当前执行窗口
 
-当前只允许推进 `P1-CLOSED-WORLD-BUILD`；表中 P1 五项共同构成一次 cutover 的机制
-闭包，其他阶段不得接入 production runtime：
-
-| 顺序 | Task | 当前动作 |
-|---|---|---|
-| 1 | P0-A | 已完成本计划重写 |
-| 2 | ABI-5 | hard-cut输入门已完成；以 formal ABI v5.1、Received envelope v2 与完整 workspace generation 身份链作为C3唯一Native输入 |
-| 3 | P0-B/P0-C | 两者已实现第一条外部 ABI/债务门；继续迁出 production VERIFY 场景 |
-| 4 | CORE-1 | 第一轮纵向切换已实现并通过 T0/T2/T3；补 T4/T5 后才能 VERIFIED |
-| 5 | AUTH-1 | generational handle 与可信 CallerContext |
-| 6 | WAIT-1 | wait/time/AtomicWait |
-| 7 | IPC-1 | EndpointHandle 调用闭环 |
-| 8 | LIFE-1 | StartCommit + D90 + completion |
+当前唯一 ActiveBatch 是 `C3-D90-ENTROPY-SIX-ROOT-CLOSURE`。
+开工状态见 [plan §2.1](../plan.md#21-当前执行快照2026-09-07-核对代码基线-36a8a03)，
+可执行切片见 [tasks.md](../tasks.md)。P0-A 已完成，C1/C2 已到机制出口；
+尚未 VERIFIED 的长期机制任务只按 C3 的真实消费者收口，不按旧 P1 列表从头执行。
 
 **生产切换规则（D112）**：production 不允许双 dispatcher、按服务 strangler、旧
 PM/loader bridge、内核临时启动器或“用旧路径装载 new-ABI probe”。旧 POC 继续由
@@ -32,8 +23,8 @@ Git 保存；新闭包只能在 host/cross tests 和独立 test BootGeneration �
 | C1 机制闭包 | ABI-5、CORE-1、AUTH-1、WAIT-1、IPC-1、LIFE-1 全部 host/cross 可测；typed LaunchAuthority/StartPermit 取代 generic KernelPermit | 无旧 PID/地址输入的机制测试；Start/D90/IPC/wait 失败原子性闭合 |
 | C2 资源与内存机制闭包 | DEV-1 single-pass DTB inventory substrate；MM-1、MM-2 minimal、PAGER-1、PAGER-2 anonymous/stack slice；全 DTB RAM ranges/hart/device identity 的有界、失败闭合 consumer；sealed-unbound AddressSpace、per-AS random layout、系统 stack、逐 fault pager | host/cross + resource-only QEMU harness 证明 D121 parser/inventory/authority 集合对账、全部 enabled hart online mechanism、RAM 账本与 remote shootdown；独立地址空间 PC/SP/W^X/guard/pager 负向全过；不要求尚不存在的正式 BootGeneration/normal workspace data plane |
 | C3 引导、存储与六根 substrate 闭包 | raw boot slot、load-ready SoS kernel pair、HiveBase typed boot workspace/VS-Bare bootstrap、PM-first BOOT-1、把 Discovered inventory 绑定/冻结到 exact BootGeneration；先闭合D90 production caller和published/unpublished final closure，再完成Entropy真实root，最后生成`PM/MM/block/rng/raw-store/Entropy` exact六根profile、signed bundle和raw image；C3 raw-store只mount/recovery，零client domain、零put staging | 六根test BootGeneration的kernel与roots均来自同一raw slot且只先PM；QEMU loader不供bytes；block完整合法LBA可达，raw-store重挂载/unclean recovery可验证，virtio-rng→Entropy Ready/CryptoReady有真实consumer；不建立normal workspace |
-| C4 十根 machine generation 与首执行闭包 | 新generation在C3六根后原子加入Package Store、Identity、Credential、bootstrap assembler，同时hard cut raw-store四domain/put staging、`BootstrapPackageCatalog` digest、exact十根profile和第一个normal workspace；再接ASM-1/NATIVE-1/PAGER-2最小sealed-package路径 | 同一signed input的exact十根BootGeneration启动，catalog经Package Store receipt被assembler消费，默认单normal workspace由真实PackageRevision/Action启动首个Native程序；无optional root、dummy role或C3/C4兼容分支 |
-| C5 用户闭包 | IDENTITY-1 trusted terminal integration、VFS-1/2/3/4 minimal、STREAM-1、TERM-1/SHELL-1 minimal、POWER-1/2/3 | test generation 到 `InteractiveGateReady` 后，以真实 credential 依次完成 exact workspace admission、assembly/env/namespace、detached TerminalSession、shell StartCommit、ControllerReady 与 seat attach；shell/env/cwd/symlink/容量/pipeline 可用，失败与 exit 回到 trusted login，凭据不随 snapshot 回滚，持久重启和 clean shutdown 可验证 |
+| C4 十根 machine generation 与无用户准备 | 新 generation 在 C3 六根后原子加入 Package Store、Identity、Credential、bootstrap assembler，同时 hard cut raw-store 四 domain/put staging、catalog digest 与 exact 十根 profile；构建/验证普通 Native artifact 和装配输入 | 同一 signed input 的十根启动，Identity/Credential 控制面恢复，Package Store catalog receipt 被 assembler 消费；空库保持无用户，不要求用户 admission、normal 用户环境激活或首个普通程序启动 |
+| C5 用户闭包 | IDENTITY-1 首用户/认证、ASM-1/NATIVE-1 首次普通用户执行、trusted terminal integration、VFS-1/2/3/4 minimal、STREAM-1、TERM-1/SHELL-1 minimal、POWER-1/2/3 | test generation 到 `InteractiveGateReady` 后，空库先经 trusted seat/CryptoReady 建立首用户并返回登录，再以真实 credential 依次完成 exact workspace admission、assembly/env/namespace、detached TerminalSession、shell StartCommit、ControllerReady 与 seat attach；shell/env/cwd/symlink/容量/pipeline 可用，失败与 exit 回到 trusted login，凭据不随 snapshot 回滚，持久重启和 clean shutdown 可验证 |
 | C6 Cutover rehearsal | 外部 harness 对完整 test BootGeneration 执行 T0–T4/T6 与 D121 `-m/-smp/block-size` 资源矩阵；debt scan 生成“切换删除清单” | 不依赖 production mode branch；DTB/input 与 inventory/authority 集合逐项相等；所有 cutover 输入/输出/rollback 都可重复 |
 | C7 原子 production cutover | 同一变更启用 0/1/2 和新 BootGeneration，删除旧 0–12、Message、分散 DTB 解析、固定 RAM/hart 集猜测/virtio/capacity、固定地址/flat loader、FAT executable、NORMAL/VERIFY/A/V/D/N 分支与旧 harness | 只有一个 runtime 世界；M1 验收从正式启动路径全绿，debt 对应项为 0 |
 
@@ -55,22 +46,32 @@ SRST 或 test exit mode 留进 production kernel。
 
 | 阶段 | 入口（构建内容） | 前置门（可进入） | 出口锚点（完成门） | 强依赖 |
 |---|---|---|---|---|
-| C1 机制闭包 | ABI-5、CORE-1、AUTH-1、WAIT-1、IPC-1、LIFE-1 全部 host/cross 可测；typed LaunchAuthority/StartPermit 取代 generic KernelPermit | P0 绿色基线（`c581511`，债务门 exit 0）；当前v4机制证据可复用，但target wire必须按ABI-5/Received envelope v2无兼容重生 | 无旧 PID/地址输入的机制测试；Start/D90/IPC/wait 失败原子性闭合；StartPermit 首次 staging coordinator pin、D90 闭包 abort 与最后 release hook 有对抗性证据 | P0-A/B/C |
+| C1 机制闭包 | ABI-5、CORE-1、AUTH-1、WAIT-1、IPC-1、LIFE-1 全部 host/cross 可测；typed LaunchAuthority/StartPermit 取代 generic KernelPermit | P0 绿色基线（`c581511`，债务门 exit 0）；历史 v4 机制证据仅可按适用边界复用；target wire 必须以 ABI-5/Received envelope v2 无兼容重建 | 无旧 PID/地址输入的机制测试；Start/D90/IPC/wait 失败原子性闭合；StartPermit 首次 staging coordinator pin、D90 闭包 abort 与最后 release hook 有对抗性证据 | P0-A/B/C |
 | C2 资源与内存机制闭包 | DEV-1 single-pass DTB inventory substrate；MM-1、MM-2 minimal、PAGER-1、PAGER-2 anonymous/stack slice；全 DTB RAM ranges/hart/device identity 的有界、失败闭合 consumer；sealed-unbound AddressSpace、per-AS random layout、系统 stack、逐 fault pager；code mapping 先用 typed sealed fixture | C1 出口 | host/cross + resource-only QEMU harness 证明 D121 parser/inventory/authority 集合对账、全部 enabled hart online mechanism、RAM 账本与 remote shootdown；独立地址空间 PC/SP/W^X/guard/pager 负向全过；不要求尚不存在的正式 BootGeneration/normal workspace data plane | C1 |
-| C3 引导、存储与六根 substrate 闭包 | D90 production caller/final closure→Entropy真实root→`PM/MM/block/rng/raw-store/Entropy` exact六根profile、formal kernel、signed bundle与raw image；raw-store只mount/recovery，零client domain、零put staging | C2 出口 + ABI-5 hard cut全绿；五个既有root已按ABI v5/RootImagePlan v3重建，D90 host core只是无production caller checkpoint | exact六根test BootGeneration均来自同一raw slot且只先PM；QEMU loader不供bytes；block数据面、raw-store mount/recovery和Entropy真实loop有QEMU证据；不建立normal workspace | C2 + ABI-5 + DEV-1 + LIFE-1 production closure |
-| C4 十根 machine generation 与首执行闭包 | 新generation原子加入Package Store、Identity、Credential、bootstrap assembler，同时hard cut raw-store四domain/put staging、catalog digest、exact十根profile、第一个normal workspace和ASM-1/NATIVE-1最小路径 | C3 出口；已确认的D92-B完成ordinary requirement schema/corpus hard cut，provenance roster/epoch完成显式设计门 | catalog receipt驱动单normal workspace装配，首个真实PackageRevision/Action启动；无optional root、dummy role、FAT executable source或兼容分支 | C3 |
-| C5 用户闭包 | IDENTITY-1 trusted terminal integration、VFS-1/2/3/4 minimal、STREAM-1、TERM-1/SHELL-1 minimal、POWER-1/2/3 | C3 + C4 出口 | test generation 到 `InteractiveGateReady` 后，以真实 credential 依次完成 exact workspace admission、assembly/env/namespace、detached TerminalSession、shell StartCommit、ControllerReady 与 seat attach；失败与 exit 回到 trusted login，凭据不随 snapshot 回滚，持久重启和 clean shutdown 可验证 | C3 + C4；POWER 收口依赖 C5 其它项 |
+| C3 引导、存储与六根 substrate 闭包 | D90 production caller/final closure→Entropy真实root→`PM/MM/block/rng/raw-store/Entropy` exact六根profile、formal kernel、signed bundle与raw image；raw-store只mount/recovery，零client domain、零put staging | C2 出口 + ABI-5 hard-cut 机制门；root artifacts 使用唯一 ABI v5/RootImagePlan v3 输入；本阶段的 production/D90/ELF 当前缺口见 §15.2.1 | exact六根test BootGeneration均来自同一raw slot且只先PM；QEMU loader不供bytes；block数据面、raw-store mount/recovery和Entropy真实loop有QEMU证据；不建立normal workspace | C2 + ABI-5 + DEV-1 + LIFE-1 production closure |
+| C4 十根 machine generation 与无用户准备 | Package/Identity/Credential/assembler、四 domain/staging、catalog 与普通 Native/装配输入 | C3 出口；D92 ordinary requirement schema/corpus hard cut 和 provenance roster/epoch 设计门闭合 | exact 十根无用户准备与 catalog receipt 消费有真实证据；不以默认用户、预置 credential 或 harness admission 代替后续 C5 | C3 |
+| C5 用户闭包 | IDENTITY-1 首用户/认证、ASM-1/NATIVE-1 首次普通用户执行、trusted terminal integration、VFS-1/2/3/4 minimal、STREAM-1、TERM-1/SHELL-1 minimal、POWER-1/2/3 | C3 + C4 出口 | test generation 到 `InteractiveGateReady` 后，空库先经 trusted seat/CryptoReady 建立首用户并返回登录，再以真实 credential 依次完成 exact workspace admission、assembly/env/namespace、detached TerminalSession、shell StartCommit、ControllerReady 与 seat attach；失败与 exit 回到 trusted login，凭据不随 snapshot 回滚，持久重启和 clean shutdown 可验证 | C3 + C4；POWER 收口依赖 C5 其它项 |
 | C6 Cutover rehearsal | 外部 harness 对完整 test BootGeneration 执行 T0–T4/T6 与 D121 资源矩阵；建立旧断言→新测试覆盖映射表；debt scan 生成“切换删除清单”；回滚演练 | C5 出口 | 不依赖 production mode branch；QEMU DTB/input 与 resource inventory/authority 集合相等；所有 cutover 输入/输出/rollback 都可重复；覆盖映射无缺口 | C1–C5 |
 
 C7 前置门 = C6 出口全绿 + 覆盖映射无缺口 + 回滚演练通过 + 切换删除清单与待提交内容一致。
+这里要求替代切片已 IMPLEMENTED 并通过 M1 适用的 test-generation 验收，不要求旧路径已删除的
+完整 VERIFIED，也不要求 M1 外功能/T5 先完成。C7 删除并复验后按 plan §2.2 回填 M1 与长期状态。
 
-### 15.2.1 当前 phase 游标（2026-08-29）
+C4/C5 边界按 2026-09-07 用户裁决与 D125/D128 修正：C4 不需要可信终端或 User admission，
+只验证十根无用户准备；C5 用包含 Terminal Provider 的新 exact generation 完成首用户与首次执行。
+运行期 handle/permit/身份不跨代继承，不能以 optional root 或默认 UserId 衔接两阶段。
+
+### 15.2.1 当前 phase 游标（2026-09-07）
 
 | 阶段 | 状态事实 | 证据边界 |
 |---|---|---|
-| C1 | **MECHANISM EXIT / ABI-5 HARD-CUT GATE COMPLETE** | v5身份链、Received envelope v2、boot digest换域、五个现有root重建及host/RISC-V/ScriptOS-target/ELF/debt门已闭合；production激活仍只能随C3/C7推进 |
-| C2 | **EXIT REACHED** | 4KiB AddressSpace/W^X/guard、random layout、anonymous/stack fault、exact resident-page authority 的 host/cross 门闭合；resource-only QEMU 对 `-smp 1/2/4` exact enabled/online/remote translation+I-cache ACK，以及 `-m 512M/1024M` 全 RAM extent ledger/高位帧往返完成对账 |
-| C3 | **ACTIVE, D90 PRODUCTION CLOSURE / EXACT SIX-ROOT BUNDLE GATED** | ABI-5、RootImagePlan v3、LayoutMappingSet v6与SOSMMI5已是唯一输入；现有五root已以显式Ordinary class重建，D90/fault owner proof只到达无production caller的host checkpoint。固定顺序是：先把published/unpublished final release、completion ack和Native fatal trap收进唯一production aggregate；再让Entropy从ReadyFailed哨兵变为真实provider loop；最后聚合exact六根profile、formal kernel、signed bundle/raw image并完成PM-first QEMU启动。Package/Identity/Credential/assembler与catalog不在C3预建 |
+| C1 | **MECHANISM EXIT / ABI-5 HARD-CUT GATE COMPLETE** | 保留已完成的机制与 ABI hard-cut 证据；不表示当前全部 formal ELF gate 通过 |
+| C2 | **EXIT REACHED** | 保留 4KiB/W^X/guard/pager、RAM extent 与 enabled/online/remote ACK 的 resource-only 证据；不等于 BootGeneration/QEMU 全链完成 |
+| C3 | **ACTIVE / STACK GATE AND RUNTIME RECOVERY INCOMPLETE** | exact-six 工件、Entropy loop 和 formal PM/MM/ordinary 入口已存在。当前阻塞是最新 extractor 下的调用图/栈门，以及 Device local tail、ordinary D90 和 PM 整代 teardown 的剩余闭包；signed raw/QEMU 尚未验收，不能把外部 key 写成唯一阻塞 |
+| C4 | **未开窗；无用户准备边界已确认** | 2026-09-07 用户确认保留十根、首次用户执行移至 C5；仍须 C3 出口及 D92 ordinary requirement/provenance 设计门 |
+
+当前状态与下一切片以 plan §2.1 为准，本表只投影 phase；历史 checkpoint 不反向覆盖当前门。
+C3 通过以前不能重建或填充 C4 占位 root；C3 通过之后仍须先关闭 C4 ordinary requirement/provenance 设计门。
 
 这里的 `EXIT REACHED` 是本节定义的 closed-world **phase exit**，不是对应长期 task 的
 `VERIFIED`，更不是可部署 runtime：production trap/driver/pager binding、normal workspace、
@@ -97,14 +98,14 @@ C7 前置门 = C6 出口全绿 + 覆盖映射无缺口 + 回滚演练通过 + �
 - **RootProcessSpec**：role、Wired AddressSpace/stack plan、grant/StartPermit 集、`StartAfter` DAG 边；root 数量不硬编码；root 失败 → generation unhealthy → 受控重启；原地 restart/role lease/multi-generation 后置。
 - **PM genesis**：PM 的 InitialHandleTable 由 boot verifier 预 seal exact StartPermit（D113：scoped `LaunchAuthority` + 线性 Move-only `StartPermit`；`StartPrepare`/`StartStageHandles`/`StartCommit` 三 operation；AddressSpace `InitialLayoutSeal` + permit-internal `InitialThreadPlan`；`StartFact` digest 只进审计，不作为运行期授权）。PM 只按 DAG 消费其余 exact StartPermit：不扫描镜像、不填身份、不选择普通 provider。
 - **M1 约束（D114）**：每次只激活一个exact machine generation；C3是headless六根
-  substrate，C4才以新的exact十根generation加入Package Store与首个normal workspace。
+  substrate，C4以新的exact十根generation加入Package Store等控制面并完成无用户准备；C5才在真实 admission 后激活 normal 用户环境。
   交互generation还必须包含Terminal Provider；root失败走unhealthy→受控重启，不做原地替换。
 
 ## 15.4 ABI probe 以普通 PackageRevision/Action 回归（2026-08-23 固化）
 
 - **形态**：探针是普通 test `PackageRevision`（Native ELF 或探针 Action），由 **test BootGeneration** 的 AssemblyRevision 装配；不内嵌 production kernel、不占固定 HPA、无模式字节、无内核注入（ClockEpoch/mtime 快照不再由内核写入）。
 - **运行**：随正式启动链（BOOT-1 → PM → assembler）作为普通 Action 启动；经公开 ABI（`cap_invoke`/`wait_control`/`current_execution`）执行并由外部 harness 观测。
-- **证据**：旧 `ABI-S1 anchor` 文案不回归；改为 harness 对 formal 事件的结构化断言。C1/C2 期间 formal ABI 由 host/cross/ELF 门覆盖（P0 修复后已重新全绿）；C3 起经 test generation 获得 QEMU 闭环。
+- **证据**：旧 `ABI-S1 anchor` 文案不回归；改为 harness 对 formal 事件的结构化断言。C1/C2 期间 formal ABI 由 host/cross/ELF 门覆盖（P0 修复后已重新全绿）；C3/C4 的 root 闭包按其阶段门取 QEMU 证据；本节所述普通 PackageRevision/Action probe 从 C5 的真实用户执行路径取得 QEMU 证据。
 - **提交纪律**：任何模块提交必须有 closed-world consumer 或 harness；不得为早期 QEMU 证据把 probe 或新组件桥接到旧 production runtime。
 
 ## 15.5 旧 VERIFY 断言 → 新测试覆盖映射（C6 建表，2026-08-23 固化框架）

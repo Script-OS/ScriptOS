@@ -7,13 +7,14 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 
 | Change | 定位 | 状态 |
 |---|---|---|
-| [`poc-to-target-cutover/`](poc-to-target-cutover/proposal.md) | **实施程序总纲（umbrella）**：POC → 目标架构，一次 runtime cutover。`plan.md` 逐字继承原 `docs/PLAN.md`（任务规格 P0–P8 + 全局任务状态账本 §2）；`milestones/closed-world-cutover.md` 为当前执行窗口（C1–C7 与 phase 游标）。 | C3 ACTIVE（见 closed-world §15.2.1） |
+| [`poc-to-target-cutover/`](poc-to-target-cutover/proposal.md) | **实施程序总纲（umbrella）**：`plan.md` 由原 `docs/PLAN.md` 迁入并持续维护，保存 P0–P8 长期规格和 §2 当前状态；`tasks.md` 只列当前窗口的可执行切片。 | C3 ACTIVE：调用图/栈门与恢复闭包未完成；C4 无用户准备边界已确认（见 D125/D128） |
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 
-- 「一次 runtime cutover」（D112）：P0–P8 共享一个原子切换终点，closed-world 文档明确警告各阶段是构建/证据里程碑、**不是可独立部署的 runtime 版本**；按阶段拆 change 会暗示可独立交付。
+- 「一次 runtime cutover」（D112）：C1–C6 的 M1 替代切片共享 C7 原子切换，阶段是构建/证据里程碑，**不是可独立部署的 runtime 版本**。P0–P8 还保存 M1 后任务，不能把全部长期功能误设为 C7 前置。
 - §0–§5（当前结论、完成的定义十六条、基线、模块边界、依赖主链）与 §2 全局任务账本是跨阶段共享上下文，拆散会丢失跨阶段依赖视图。
 - 阶段窗口成熟时，**可以从 plan.md 对应章节再 propose 独立 change**（例如 C3 六根、C7 cutover rehearsal），并在 archive 时回链本 umbrella。
+- 当前 tasks 清单完成后更新下一窗口，不自动归档 umbrella。C7/M1 是中间交付；归档须满足 plan §1 完整目标与 FINAL-2，并迁移仍有效的入口、修复引用。
 
 ## 里程碑事实的位置
 

@@ -2,8 +2,10 @@
 
 > 本 change 是**实施程序总纲**（umbrella）：把现有 POC 迁移到目标架构，以一次 runtime cutover 收束。
 > 目标架构与安全不变量的单一权威在 `docs/architecture/`；线级 ABI 在 `docs/interfaces/`；
-> 完整任务规格与任务状态账本在本目录 [`plan.md`](plan.md)（逐字继承原 `docs/PLAN.md`）；
+> 完整任务规格与任务状态账本在本目录 [`plan.md`](plan.md)（由原 `docs/PLAN.md` 迁入并持续维护）；
 > 当前执行窗口在 [`milestones/closed-world-cutover.md`](milestones/closed-world-cutover.md)。
+> [`tasks.md`](tasks.md) 只投影当前 C3 的执行切片；C7/M1 是中间交付，后置任务保留在 plan。
+> 当前窗口完成不代表 umbrella 完成；归档须满足 plan §1 完整目标与 FINAL-2，并迁移入口引用。
 > 本 change 不创建 openspec spec delta：能力需求以 `docs/architecture` + `docs/interfaces` 为单一权威（`.openspec.yaml` 已设 `skip_specs: true`）。
 
 ## Why
@@ -13,7 +15,8 @@
 ## What Changes
 
 - **增量构建、一次 runtime cutover**（D112）：在 production runtime 之外固定 formal ABI、kernel mechanism、服务、SDK 与测试；新闭包只在 host/cross tests 与独立 test BootGeneration 中运行。
-- **Closed-world 构建阶段 C1–C7**：机制闭包 → 资源与内存机制闭包 → 六根 substrate → 十根 machine generation 与首执行 → 用户闭包 → cutover rehearsal → 原子 production cutover（阶段定义与前置门见 [`milestones/closed-world-cutover.md`](milestones/closed-world-cutover.md) §15.1/§15.2）。
+- **Closed-world 构建阶段 C1–C7**：机制闭包 → 资源与内存机制闭包 → 六根 substrate → 十根 machine generation 与无用户准备 → 首次用户执行与交互闭包 → cutover rehearsal → 原子 production cutover（阶段定义与前置门见 [`milestones/closed-world-cutover.md`](milestones/closed-world-cutover.md) §15.1/§15.2）。
+  2026-09-07 用户确认 C4 保留十根、只完成无用户准备；首次用户执行在 C5 的 trusted enrollment/admission 路径验收，见 D125/D128。
 - **原子切换删除旧世界**：同一变更启用 formal ABI 0/1/2 与新 BootGeneration，删除旧 0–12/PID Message/固定映射/QEMU loader/VERIFY production path（C7 删除清单见 closed-world §15.6）。
 - **任务体系 P0–P8**：权威重置 → formal ABI 与微内核主干 → DTB/内存/pager/设备 → 可信启动/熵/身份/包/装配/双轨执行 → VFS → env/stdio/terminal/shell → workspace stop/power → 剩余安全与资源服务 → 最终收敛（任务规格见 [`plan.md`](plan.md) §6–§14）。
 - M1 范围裁决（哪些任务进 M1、十二条件验收集）见 `docs/roadmap/milestones/m1.md`（D111）；本 change 不复制其内容。

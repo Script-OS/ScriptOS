@@ -1,59 +1,41 @@
 # Tasks: poc-to-target-cutover
 
-> 本文件是**阶段级进度索引**；逐任务的状态真值与证据等级在 [`plan.md`](plan.md) §2「任务状态和证据等级」，
-> 阶段门与 phase 游标在 [`milestones/closed-world-cutover.md`](milestones/closed-world-cutover.md) §15.2.1。
-> 勾选前必须满足对应任务的 Required gates 与 [`../../dev/implementation-guidelines.md`](../../dev/implementation-guidelines.md) §7 完成门。
+> 本文件是当前 **C3-D90-ENTROPY-SIX-ROOT-CLOSURE** 窗口的执行清单。
+> 开工先读 [plan §2](plan.md#2-任务状态和证据等级) 的当前快照、
+> [phase 游标](milestones/closed-world-cutover.md#1521-当前-phase-游标2026-09-07) 与
+> [M1 归属](../../../docs/roadmap/milestones/m1.md)。下列切片不是长期任务的 VERIFIED 标签。
+> 每次只执行前置门已满足的一项；完成时同次回填 plan 当前状态、证据和下一步。
+> 外部条件只阻塞依赖它的切片：例如 2.2 缺 signing key 时，2.3/2.4 的独立 host/ELF 工作仍可按既有前置推进，不能勾选 2.2 或伪造 QEMU 证据。
 
-## 1. P0 权威重置与测试边界（plan §6）
+## 1. C3 栈与调用图证明（ABI-5 / BOOT-1 / LIFE-1）
 
-- [ ] 1.1 P0-A 重写权威计划（已完成于本计划重写；plan §6/P0-A）——验证：`docs/architecture/` 与 plan 自洽。
-- [ ] 1.2 P0-B 把 VERIFY 迁出生产服务——验证：生产服务无场景分支/模式字节（debt 类别 `production_verify`/`embedded_scenario` 归零路径）。
-- [ ] 1.3 P0-C 基线与架构违规扫描——验证：`crates/boot/check-architecture-debt.sh` exit 0（P0 基线 `c581511`）。
+- [ ] 1.1 关闭 final ELF 的 exact local-jump/callee 分类缺口，重新取得 runtime roots、两个 StartCommit probe 和 bootstrap root 的保守 numeric call-depth；继续拒绝无证明的间接调用和递归。验证：现有 walker 正反 fixtures、真实 RV64 ELF，记录 hottest path；数值超限留给后续对应切片，不以分类完成宣称栈门全绿。
+- [ ] 1.2 在 1.1 的实测路径上逐项收束 bootstrap 大 frame，使 formal_bootstrap_root_active 的完整 bootstrap 栈域不超过 D126 的 64KiB，并进入 enforced ROOT。每条超限链独立提交；验证：真实 ELF call-depth、原有 host 语义门，无新增内存权威或放宽阈值。
+- [ ] 1.3 在 1.1 的实测路径上收束 runtime 与两个 StartCommit probe，使所有 source-stack 路径满足 24KiB 预算、32KiB stack 保留 8KiB 余量；两个 probe 进入 enforced ROOT。验证：默认 formal 栈门没有 BLOCKED/UNKNOWN，生命周期/Reply/Wait 发布原子性回归保持通过。
 
-## 2. P1 formal ABI 与微内核主干（plan §7；C1 机制闭包）
+## 2. C3 启动、运行与失败闭包
 
-- [ ] 2.1 ABI-5 Native kernel ABI v5.1（hard cut 门已完成；plan §7/ABI-5）——验证：`crates/boot/verify-formal-abi.sh` 全绿。
-- [ ] 2.2 CORE-1 Process/Thread/trap frame（第一轮纵向切换已过 T0/T2/T3；补 T4/T5）——验证：对应 host/cross 测试 + T5 并发矩阵。
-- [ ] 2.3 AUTH-1 generational handle table/ExecutionContext/Grant provenance——验证：plan §7/AUTH-1 Required gates。
-- [ ] 2.4 WAIT-1 统一 wait core/BootMonotonic/AtomicWait——验证：plan §7/WAIT-1 Required gates。
-- [ ] 2.5 IPC-1 EndpointHandle capability IPC——验证：plan §7/IPC-1 Required gates。
-- [ ] 2.6 LIFE-1 StartCommit/D90/completion——验证：plan §7/LIFE-1 Required gates；C1 出口锚点（closed-world §15.2）。
+- [ ] 2.1 独立关闭 Device StartCommit local tail：在首个 HS effect 前准备 exact WaitSource，或按已定契约保持同一 reconciliation owner。验证：WaitSource 容量耗尽时 HS 调用为零；lease-success 重入时 operation/Device/StartPermit 保持一致，不伪造 StartFailed 清理；对应 ELF 栈门保持通过。细节见 plan 的 Split P0。
+- [ ] 2.2 B3d：在适用的启动安全与栈门通过、合法外部 signing key 可用后，走现有正式 build 链生成并回读认证 exact-six signed raw image，再运行 stage-only harness。验证：PM-first、MM Ready、block/rng/raw-store/Entropy 真实运行与 CryptoReady；记录 raw image/ELF/profile 身份及 QEMU 输入，不把 happy-path 当故障恢复完成。
+- [ ] 2.3 B3e：将 ordinary SYSTEM root terminal 的既有 host 语义接入同一 dispatcher，闭合 source Thread 栈预检、idle 栈上的不可失败 D90/publication/AS 尾段和 scratch 清理。验证：原 host 对抗门、真实 ELF 两个栈域证明与正式入口故障证据；不在此项扩张 PM 整代 teardown。
+- [ ] 2.4 在 2.3 后闭合 PM whole-generation teardown：处理 MM/ordinary root 已启动后的 PM 丢失及 Unhealthy 收尾，按既有 ledger 事实有界推进。验证：所有 WaitSource/Endpoint/AS/device/completion closure，禁止用户 Thread 在 barrier 后再次 Running；不新增公开 phase 或 teardown cursor。
+- [ ] 2.5 汇合前述证据，完成 C3 的 root failure、published/unpublished final release、raw-store 重挂载/unclean recovery 和恢复验收。验证：closed-world §15.2 C3 出口逐项有证据，formal gate 通过；不建立 normal workspace，不用 host/ELF 结果代签 QEMU。
 
-## 3. P2 DTB 资源、内存、pager 与受控设备数据面（plan §8；C2 资源与内存机制闭包）
+## 3. 窗口交接
 
-- [ ] 3.1 DEV-1 DeviceHandle/MMIO/DMA/block data plane + single-pass DTB inventory substrate——验证：resource-only QEMU 对账（closed-world §15.2/C2）。
-- [ ] 3.2 MM-1 4KiB AddressSpace/ASID/PTE primitive——验证：plan §8/MM-1 gates。
-- [ ] 3.3 MM-2 minimal（commitment 四态 + VirtualLayoutRegistry + code/stack ASLR）——验证：独立地址空间 PC/SP/W^X/guard/pager 负向全过。
-- [ ] 3.4 PAGER-1 exact PagerBinding 逐 fault IPC；3.5 PAGER-2 anonymous/stack slice——验证：plan §8/PAGER-1/2 gates。
+- [ ] 3.1 C3 出口满足后，同次回填 plan §2 和 phase 游标；核对 D125/D128 已确认的 C4 无用户准备边界及 D92 requirement/provenance 设计门，再把已获准的下一窗口切片投影到本文件。若 C4 设计门未闭合，只记录 C3 出口，不自行补身份或终端旁路，也不归档 umbrella。
 
-## 4. P3 可信启动、熵、身份、包、装配与双轨执行（plan §9；C3 六根 → C4 十根）
+## 后续 backlog（不是当前 apply 待办）
 
-- [ ] 4.1 C3：D90 production caller/published-unpublished final closure → Entropy 真实 root → exact 六根 profile（PM/MM/block/rng/raw-store/Entropy）+ signed bundle/raw image + PM-first QEMU 启动——验证：closed-world §15.2/C3 出口锚点。
-- [ ] 4.2 C4：原子加入 Package Store/Identity/Credential/bootstrap assembler + catalog digest + 首个 normal workspace——验证：closed-world §15.2/C4 出口锚点。
-- [ ] 4.3 STORE-1/RNG-1/IDENTITY-1/PKG-1/ASM-1/NATIVE-1/WASM-1 按 plan §9 任务规格推进——验证：各任务 Required gates；M1 归属见 `docs/roadmap/milestones/m1.md` §1.1。
+| 窗口 | 任务与开窗条件 |
+|---|---|
+| C4 | IDENTITY-1、PKG-1、ASM-1、NATIVE-1；C3 出口和 ordinary schema/provenance 门先闭合；只验收十根无用户准备 |
+| Native heap consumer | MEM-HEAP-1 的 D122/M1 切片随 NATIVE-1 消费开窗；不属于 C3，无权以当前 caller-arena 原型代替 |
+| C5 | VFS-1/2/3/4 minimal、ENV-1、STREAM-1、TERM-1、SHELL-1、POWER-1/2/3；连同 IDENTITY/ASM/NATIVE 首用户与首次普通执行，按已确认身份/终端依赖交付 |
+| C6 | 适用 T0–T4/T6、D121 资源矩阵、旧断言覆盖映射、删除清单与回滚演练 |
+| C7/M1 | FINAL-1 的 M1 删除切片与正式启动路径 M1 1–12 复验，不等待完整任务 VERIFIED 或 M1 外特性 |
+| M1 后 | WASM-1、FOCUS-1、IDENTITY-2、AUDIT-1、DEV-2、NET-1 和各任务的后置部分；完整 T5、FINAL-1 全量门及 FINAL-2 |
 
-## 5. P4 VFS、namespace 与持久数据语义（plan §10；C5 用户闭包组成部分）
-
-- [ ] 5.1 VFS-1/2/3/4 minimal——验证：plan §10 各任务 gates；M1 验收集第 7 条。
-
-## 6. P5 workspace env、stdio、terminal、focus 与 shell（plan §11；C5）
-
-- [ ] 6.1 ENV-1/STREAM-1/TERM-1/SHELL-1 minimal（FOCUS-1 属 M1 外）——验证：closed-world §15.2/C5 出口锚点（InteractiveGateReady → admission → session → ControllerReady → seat attach）。
-
-## 7. P6 workspace stop 与整机 power（plan §12；C5）
-
-- [ ] 7.1 POWER-1/2/3 单 workspace 形态——验证：durable flush + BootSessionClosed 证明 clean 关机（M1 验收集第 10 条）。
-
-## 8. P7 剩余安全与资源服务（plan §13；M1 外为主）
-
-- [ ] 8.1 IDENTITY-2/AUDIT-1/DEV-2/NET-1——验证：plan §13 各任务 gates；开窗前核对 M1 外归属与 deferred 触发条件。
-
-## 9. P6 rehearsal 与 P8 收敛（closed-world C6/C7；plan §14）
-
-- [ ] 9.1 C6 cutover rehearsal：T0–T4/T6 + D121 资源矩阵全过、旧断言→新测试覆盖映射无缺口、生成切换删除清单、回滚演练——验证：closed-world §15.2/C6 出口锚点。
-- [ ] 9.2 C7 原子 production cutover + FINAL-1 删除 POC 兼容面——验证：唯一 runtime 世界；M1 验收从正式启动路径全绿；debt 对应项为 0（closed-world §15.1/C7）。
-- [ ] 9.3 FINAL-2 权威文档与可复现手册——验证：plan §14/FINAL-2 gates（全链接无死链、干净 checkout 可复现构建/运行/恢复）。
-
-## 10. M1 收敛门（跨阶段；`docs/roadmap/milestones/m1.md` §3.1）
-
-- [ ] 10.1 必需全量 + 最小切片任务的 M1 适用证据门（T0–T4 + T6 + D121 资源矩阵）全部通过；Deletes 债务类别计数归零；验收集 1–12 逐条有可观察证据——验证：`docs/roadmap/milestones/m1.md`「M1 收敛门」。
+P0-A 已完成；C1/C2 的 phase exit 和各任务已有 checkpoint 见 plan，不重新加入当前 pending tasks。
+本文件的全部切片完成只代表窗口完成。umbrella 要等 plan §1 的完整目标与 FINAL-2 达成，
+并在迁移入口、修复引用后才可归档；CLI all_done 不替代该门。

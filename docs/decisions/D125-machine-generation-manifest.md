@@ -268,11 +268,20 @@ C4是一个新machine generation的无兼容hard cut。它在上述六根之后�
 direct edges分别为`Package<-raw-store`、`Identity<-raw-store`、
 `Credential<-Identity+Entropy`、`assembler<-Package+Identity`，形成exact十根profile。
 新profile同时引入四个protected raw-store domain及其bounded put staging、canonical
-`BootstrapPackageCatalog`的exact digest和第一个normal workspace装配路径。catalog只携带
+`BootstrapPackageCatalog`的exact digest及默认 normal workspace 的装配输入。catalog只携带
 bootstrap assembler要评估的PackageRevision/action seed，不携带capability或AssemblyRevision；
-Package Store验证catalog receipt后，assembler才可以生成默认的单normal-workspace装配。
+Package Store验证catalog receipt后，assembler才可以验证并准备后续装配输入。
 缺失或错配必须使C4失败，不能从FAT、boot bundle普通应用或RAM store补
 executable source旁路。
+
+**2026-09-07 用户裁决（收窄 C4 出口，保留 M1 目标）**：C4 保留 exact 十根，只完成无用户
+准备；不发布用户 admission，不激活 normal 用户环境，不以普通 StartCommit 启动首个用户程序。
+Identity/Credential 可以恢复控制面状态，空库保持无用户；首用户 enrollment、初始 membership、
+正常 authentication/admission 与首次用户执行统一在 C5 的可信终端路径闭合。C5 以包含 Terminal
+Provider 的新 exact generation 消费同样受验证的包/装配输入，不继承 C4 的运行期 handle、permit
+或身份。C4 的冷启动出口因此不依赖未来终端或预置账号。该裁决取代此前“C4 十根同时闭合首个
+normal workspace/首执行”的阶段要求，不增加 root、login service 或兼容分支；权威运行语义见
+`architecture/lifecycle/boot-and-initialization.md` 与 D128。
 
 C4的D92分界已于2026-08-30按方案B硬裁决：PackageRevision固定self content、runtime semantic
 contracts与canonical requirements，exact provider revision/export只由PackageInstance/AssemblyRevision

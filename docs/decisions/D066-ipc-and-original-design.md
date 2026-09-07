@@ -122,3 +122,18 @@ C3 closed-world SYSTEM roots没有ordinary runtime package requirement。它们�
 `StartAfter`与generation-local role由BootServiceSet profile和`root_input_digest`固定，不能作为
 “boot特殊所以exact dependency仍进入PackageRevision”的例外。未来root若允许RuntimeCode依赖，必须与
 新的loader policy/BootGeneration schema原子换域，并把exact graph留在boot deployment closure。
+
+## D71/D77 长期目标补充（2026-09-07 用户确认）
+
+- **D77：每 workspace 的 kernel 选择保留。** 不同 VM workspace 长期可选不同 kernel 版本或
+  完整外来 guest OS；M1 的单 SoS kernel pair 不构成永久限制。kernel 的选择、可信分发、
+  workspace generation 绑定和失败/回滚契约后续独立设计；不引入运行期原地 kernel 热替换。
+  正文见 `architecture/lifecycle/boot-and-initialization.md` 与 MM 的外来 guest 页表边界。
+- **D71：直接 RPC 命令保留。** 命令可绑定已装配 provider 的 typed interface operation，
+  不要求为转发 RPC 新建包装二进制；M1 后置。D71 的 action alias、InterfaceId、OperationId
+  与 package dependency 命名空间仍然分离，命令文本不成为权限。参数编码、stdio、取消和
+  completion 等完整命令契约尚需独立设计，不能由当前 ASM/SHELL 实现自行补默认值。
+  正文见 `architecture/foundations/authority-and-trust.md` 与 shell 契约。
+
+理由：版本化 workspace 与服务可直接组合的长期意图不应因 M1 只实现一条可用路径而被静默
+删除；同时，保留目标不等于授权当前 C3 预建 loader、RPC adapter 或新的运行期实体。

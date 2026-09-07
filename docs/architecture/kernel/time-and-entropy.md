@@ -216,7 +216,7 @@ profile/manifest、signed bundle/raw image 一次接入 `formal-c3`，再经 mat
 现有哨兵不能冒充其中任何一步。
 
 Package Store、Identity、Credential与bootstrap assembler不属于C3。它们只在C4的新generation中与前六根
-原子形成exact十根，并同时闭合首个普通workspace；C3不得为它们预建占位root、可选分支或不可达工件。
+原子形成exact十根，完成无用户准备；首用户 enrollment/admission 与首次普通程序执行在 C5 的可信终端路径闭合（D125/D128）。C3不得为它们预建占位root、可选分支或不可达工件。
 
 当前不把Entropy塞回generic `build-system-root-artifact` host入口：那条路径仍只理解普通root、driver DMA与
 raw-store bulk约束。Entropy保持专用producer + 专用linker + formal ELF admission三件套；等 D90

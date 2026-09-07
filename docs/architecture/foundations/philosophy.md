@@ -10,7 +10,7 @@
 | # | 补充项 | 内容摘要 | 来源笔记 | 归属 |
 |---|---|---|---|---|
 | E1 | 资源治理语义 | sudo 式资源升级 = 鉴权后向 HiveBase 申请更多资源（非 root 接管）；HiveBase 可冻结/缩减空闲 workspace 资源投入远程计算；进程迁移时存储资源一并迁移；核间调度网络化的序列化安全问题 | HiveBase原始设计 | 设计方向；B2 静态配额之上演进。**MEM-1/5/6 起步**：动态 guest 相邻 grow/shrink + quota 查询（无鉴权/无冻结/无非相邻） |
-| E2 | 指令执行注册表 | 任何行为（执行/IPC/RPC）在系统指令表中按类型注册；RPC 可封装为指令而非新二进制 | SOS基本哲学 | 设计方向；Task D/F 输入 |
+| E2 | 指令执行注册表 | 任何行为（执行/IPC/RPC）在系统指令表中按类型注册；RPC 可封装为指令而非新二进制 | SOS基本哲学 | typed action/interface operation 与分离命名空间已由 D71 收束；无需包装二进制的直接 RPC 命令仍是长期目标（2026-09-07 确认），M1 后置，完整命令契约待设计 |
 | E3 | data/safe/temp 三层数据空间 | data = 经 DataGrant 暴露的用户/workspace 所有数据；safe = package-private、版本化持久状态；temp = activation-scoped 临时态 | 原始设计文档 | 已由 D74/D76 收束，见 `docs/architecture/workspace/app-deps-safe-data.md` §2.13.3 |
 | E4 | workspace 切换 freeze 语义 | 切换时有界 freeze 非 daemon；daemon/服务继续在后台配额中运行 | 原始设计文档 | 已由 D73 收束，见 `docs/architecture/workspace/lifecycle.md` §2.2 |
 | E5 | 进程与地址空间绑定 | 进程拥有独立地址空间；程序包装记录自己的区块表（内部看连续虚拟内存）；Task C 两进程共享内核页表为 POC 简化 | 系统组成讨论/内存管理草稿 | `docs/architecture/system-model/object-and-identity-model.md` §2.7；Task D 输入 |

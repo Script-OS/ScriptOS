@@ -111,3 +111,32 @@ owner 开始 raw generation transaction，不能复制 host composite、回接 l
 9. 对最终 root 执行原子 pivot；bootfs 从普通 namespace 隐藏并在不再被 bootstrap 引用时回收，`/tmp` 重新建立而不是继承 bootfs 内容。
 
 不得把 bootfs、FAT `/disk` 或临时 RAM store 当作 NORMAL 环境的持久根。恢复环境必须明确展示失败原因，并且不能把不完整环境发布成当前 AssemblyRevision。
+
+## C4 无用户准备与 C5 首次用户执行（D125/D128，2026-09-07）
+
+C4 的 exact 十根是 headless preparation generation：在 C3 六根上加入 Package Store、Identity、
+Credential、bootstrap assembler，以及 raw-store 四 domain/staging 和已验证的 catalog digest。
+Package Store 验证包与 catalog，assembler 消费 receipt 并准备装配输入；这些准备不产生用户
+LaunchAuthority，也不等于已激活的用户 AssemblyRevision。Identity/Credential 恢复控制面数据，
+空库时保持无用户，不创建默认 UserId/password，不把 BootRoot 转成 User。
+
+C4 出口只证明上述十根、持久控制面恢复和 catalog/装配输入准备闭合。不要求 trusted local seat、
+用户 admission、normal 用户环境激活或首个普通 Native 程序启动。
+
+C5 使用包含 Terminal Provider 的新 exact generation；所有运行期身份、handle、permit 都重新
+由本代合法路径建立，不能从 C4 搬运。空库时先经 trusted local seat 与 CryptoReady 完成
+IdentityBootstrapPermit 的首用户及初始 membership 事务，随后回到正常认证。再按 D128 完成
+exact workspace admission、assembly/namespace/env、普通 StartCommit 和 ControllerReady/seat attach。
+已有用户只做本代恢复与 fresh authentication/admission。首次 Native 用户执行及其失败清理在这里
+验收；机器准备成功不能提前宣布用户激活成功。
+
+## 每 workspace 的 kernel 选择（D77，长期目标，M1 后置）
+
+不同 VM workspace 长期允许选择不同 kernel 版本或完整外来 guest OS。当前 machine raw-slot
+中的唯一 SoS kernel pair 是现阶段可信 SYSTEM 启动输入，不是长期要求所有 workspace 共用同一
+kernel 的限制。HiveBase 继续管理各 workspace 的物理资源、G-stage 和设备边界；完整外来 guest
+自行处理 VS fault，SoS MM 不进入其进程页表。sandbox workspace 的隔离属性不因此变为独立 guest。
+
+kernel 的选择、分发、验证、workspace generation 绑定及失败/回滚契约尚需独立设计；M1 不增加
+第二套 kernel loader、可选 guest 分支或新包格式。用户态装配更新与 kernel 更新仍遵守 D77 的
+不同生命周期，不能把“可选 kernel”解释成运行期原地热替换。

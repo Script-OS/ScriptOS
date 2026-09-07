@@ -268,6 +268,10 @@ workspace 资源前仍需让 Identity Service 撤销/封存关联 membership rev
 
 ### 2.25.7 首个用户与安全熵
 
+C4 exact 十根只恢复 Identity/Credential 控制面并完成无用户准备；即使 store-empty，也不在
+缺少 trusted local seat 的 headless generation 中建立首用户或签发用户 admission。首用户与
+首次普通用户执行在 C5 的可信终端路径完成（D125/D128，2026-09-07 用户裁决）。
+
 Identity/Credential Service 必须存在于可登录 machine generation 的 BootServiceSet 中，
 从 SYSTEM-reserved store 恢复后再开放 normal workspace admission。它们可以与 Package
 Store 并行恢复，但 Identity 依赖 persistent store ready，凭据 enrollment/rotation 还

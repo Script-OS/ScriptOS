@@ -4,25 +4,23 @@ context: |
   Language: zh-CN
   All artifacts must be written in zh-CN.
   Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  开工前必须读取 openspec/project.md、docs/architecture/index.md、
+  openspec/dev/implementation-guidelines.md，以及本次任务对应的权威架构正文、ADR 和接口。
+  架构语义由 docs/architecture 持有，定量规格由 docs/interfaces 持有；
+  代码只证明当前实现事实，实施计划不能反向改写架构。
+  对 poc-to-target-cutover，还必须读取该 change 的 plan.md §2 当前状态、
+  milestones/closed-world-cutover.md §15.2.1 和 docs/roadmap/milestones/m1.md。
+  tasks.md 只列当前执行窗口的切片；plan.md 保存长期任务及其证据。
+  只能推进当前 ActiveBatch，先核对切片前置门，不能按 P0–P8 目录顺序重做历史任务或提前开后置任务。
+  切片勾选必须同时回填 plan 的当前状态与证据，不能把 host checkpoint 当 QEMU 或完整任务 VERIFIED。
+  当前窗口清单完成后先核对 phase exit 并更新下一窗口，不代表 umbrella 已完成或可以归档。
 
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always include a "Non-goals" section
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
-
-# Per-operation guidance (optional)
-# Add advisory guidance for how apply and archive work should be conducted.
-# This is separate from artifact rules above.
-# Example:
-#   operations:
-#     apply:
-#       guidance:
-#         - Keep test summaries concise
-#     archive:
-#       guidance:
-#         - Summarize the archive outcome before finishing
+operations:
+  apply:
+    guidance:
+      - 先区分当前状态与带日期的历史 checkpoint；旧测试数量或旧 ELF 数值不能覆盖后来的审计修正。
+      - 缺少架构决策时，只暂停依赖该决策的切片；把具体冲突交给用户，不新增旁路补齐。
+  archive:
+    guidance:
+      - poc-to-target-cutover 的归档门是 plan.md §1 的完整目标及 FINAL-2 完成，不是当前窗口清单或 C7/M1 单独完成。
+      - 归档前必须迁移仍有效的任务权威入口并修复引用；不得让全仓链接指向已移动的 plan.md。

@@ -69,7 +69,7 @@ WorkspaceAdmissionHandle 后才能为该 UserId 派生 LaunchAuthority。
 
 ```text
 AssemblyRevision
-├── Actions              alias -> PackageInstance + Entrypoint
+├── Actions              alias -> PackageInstance + Entrypoint（当前执行轨；长期直接 RPC 见下）
 ├── PackageInstances     PackageRevision + resolved bindings + loader + realm policy
 ├── ContentBindings      consumer + DependencySlotId -> exact provider revision/export
 ├── ServiceBindings      consumer + InterfaceId -> provider instance
@@ -94,3 +94,16 @@ AssemblyRevision、ActionHandle与任何binding-sensitive LoadPlan必须改变�
 assembler 的 inspect 操作可以向有 `WorkspaceInspect` 权限的管理工具展示 PackageId、revision hash、签名状态、依赖闭包、provider binding、保留原因和脱敏空间统计；它不能暴露全局 Package Store、其他 workspace 的引用或底层 raw store 路径。普通应用只看自身 `/app`、`/deps` 和获授权接口，不能枚举完整 workspace 装配图。
 
 `/bin/<alias>` 是 action endpoint：lookup 返回绑定某个 AssemblyRevision 的 `ActionHandle`，exec 时 assembler 为目标进程构造其自身 namespace。它既不是二进制文件，也不是调用者 namespace 中指向 `/app` 的 symlink。新的 lookup 读取当前激活版本；已经签发的 handle 与已运行进程继续固定旧版本，避免检查/使用竞态和隐式热替换。
+
+### 直接 RPC 命令（D71，长期目标，M1 后置）
+
+Action 长期允许直接绑定已装配 provider 的 typed interface operation，不必为了把 RPC 暴露成
+命令而创建包装二进制。选择 provider 仍属于 assembler，绑定随 AssemblyRevision 固定；action
+alias、InterfaceId、OperationId 与 package dependency key 继续分开。命令 lookup 不重新按 PID
+或运行期字符串寻找 provider，执行仍受调用者的 typed capability 与可信调用上下文约束，不能
+借 provider 身份扩大权限。
+
+上面的 PackageInstance + Entrypoint 描述当前进程启动轨，不是长期 Action 目标的封闭全集。
+直接 RPC action 的参数/结果编码、stdio、deadline/cancel、completion、授权传递与更新失效契约
+尚需独立设计和可测试规格。M1 不要求该执行形态；不得仅凭已有 cap_invoke 或 typed operation
+宣称直接 RPC 命令已经实现，也不为此预造新的 HandleType 或通用 dispatcher。

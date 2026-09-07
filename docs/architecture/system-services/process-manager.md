@@ -152,7 +152,7 @@ BootServiceSet 的 boot handoff seal。PM 负责生命周期槽、死亡事实�
 不能从 PID、root role、镜像路径、环境变量或自己的数据库补齐 ExecutionContext，
 也不能把普通 assembler permit 改造成 generation-root permit。
 
-root 集合不是内核硬编码的“五进程表”。这里说的是 C4 interactive generation 的示例：一个可登录、可交互的 machine generation 通常至少列出 SYSTEM MM、bootstrap assembler、最小 block/store、Package Store、Identity Service、Credential Service、Entropy Service，以及 SYSTEM Terminal Provider；不提供登录的 headless/recovery generation 可以按其 exact policy 省略 terminal 或用户身份入口，但不能用硬编码默认 UserId 冒充已认证 normal session。Identity/Credential roots 在 persistent store ready 后恢复；Credential enrollment/rotation 还要等待 Entropy Service `CryptoReady`，不能反向要求 PM/handle/StartCommit 先取得 secure random。Workspace Environment Service 不必进入最小 root 集：assembler 可以用声明 `NoEnvironment` 的普通 EntryContract 启动它，待它恢复 EnvRevision 后再激活需要 env 的 shell/应用。MM 的 pager-critical 工作集和替换实例预算由 BootServiceSet 固定，不能等 MM 已经 fault/死亡后再向它自己申请。普通 shell、应用、可选 provider、用户安装的 driver 和 workspace daemon 禁止进入 BootServiceSet。
+root 集合不是内核硬编码的“五进程表”。这里说的是 C5 interactive generation 的示例：一个可登录、可交互的 machine generation 通常至少列出 SYSTEM MM、bootstrap assembler、最小 block/store、Package Store、Identity Service、Credential Service、Entropy Service，以及 SYSTEM Terminal Provider；不提供登录的 headless/recovery generation 可以按其 exact policy 省略 terminal 或用户身份入口，但不能用硬编码默认 UserId 冒充已认证 normal session。Identity/Credential roots 在 persistent store ready 后恢复；Credential enrollment/rotation 还要等待 Entropy Service `CryptoReady`，不能反向要求 PM/handle/StartCommit 先取得 secure random。Workspace Environment Service 不必进入最小 root 集：assembler 可以用声明 `NoEnvironment` 的普通 EntryContract 启动它，待它恢复 EnvRevision 后再激活需要 env 的 shell/应用。MM 的 pager-critical 工作集和替换实例预算由 BootServiceSet 固定，不能等 MM 已经 fault/死亡后再向它自己申请。普通 shell、应用、可选 provider、用户安装的 driver 和 workspace daemon 禁止进入 BootServiceSet。
 
 PM 的机器启动职责在重查 exact-generation required-root/trusted-presentation Ready facts 并发布
 generation-bound `InteractiveGateReady` 后结束；该 fact 不是新的 BootGeneration phase 或授权。
@@ -170,8 +170,9 @@ raw-store、Entropy。它让Entropy Service只消费typed approved source而不�
 D90 production closure与Entropy静态 service implementation，再把 exact 六根 profile/manifest、
 signed bundle/raw image 接入 `formal-c3`，经 materialize/StartCommit 后发布 `Ready(Unseeded)`，
 随后 source loop 才能从 virtio-rng 获取批次并最终到 `CryptoReady`；不能把当前哨兵算作Ready。C4才用
-新的exact十根generation原子加入Package Store、Identity、Credential与bootstrap assembler，并同时闭合
-首个普通workspace；两代之间不保留可选root或兼容分支。Terminal、
+新的exact十根generation原子加入Package Store、Identity、Credential与bootstrap assembler，只闭合
+无用户的控制面恢复与包/装配输入准备。首次普通用户执行在 C5 通过可信 enrollment/admission
+完成；两代之间不保留可选root或兼容分支。Terminal、
 Environment和shell留到C5。root数量仍由manifest固定，不提升为kernel ABI常量。
 
 以上是目标协议，不得用单个typed mechanism或host fixture冒充整代production证据。当前`formal-c3`已经由

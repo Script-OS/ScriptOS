@@ -43,3 +43,10 @@
 - Linux ELF compatibility（D92）：只有在版本化 syscall 语义、4KiB VM/page fault、thread/futex/signal、fd/poll/socket、ELF initial stack/TLS/dynamic loader、VFS namespace 和 assembler-authoritative exec 都形成可测试契约后才允许立项；起步范围为用户态 personality/libOS 承载的静态 musl profile，不能以“ScriptOS Native ELF 已能加载”提前触发，也不能把 Linux syscall/VFS/signal policy 搬进微内核。
 - group enforcement（D120）：M1 先完成单用户真实认证、direct User grant 和 PrincipalRef schema。只有 IDENTITY-1、workspace membership epoch/revocation、VFS typed owner 与 DataGrant 已经通过故障/恢复验收后，才依次实现扁平 User→Group CRUD、group-derived grant/workspace membership、VFS group owner/DefaultCreateGroup；group nesting 必须有独立 ADR、有界展开与 cycle policy后才允许。POSIX uid/gid 映射等 Linux personality 需要时再建 adapter，不能反向成为核心身份。
 - 账户恢复与凭据 at-rest protection：只有设备根密钥、anti-rollback counter、可信恢复介质/seat、凭据轮换与 crash-atomic recovery journal 形成完整威胁模型后才允许宣称离线磁盘保密或自动账户恢复；在此之前 store corruption 进入显式 recovery，不能创建同名新 UserId 覆盖旧 owner。
+
+- 每 workspace 选择 kernel / 外来 guest OS（D77，2026-09-07 确认保留）：M1 后置。
+  当多 kernel 版本或外来 guest 成为下一可用路径时，先固定选择、可信分发、workspace generation
+  绑定、设备/内存边界与失败/回滚契约，再开实现窗口；当前 machine kernel pair 不构成长久限制。
+- 直接 RPC 命令（D71，2026-09-07 确认保留）：M1 后置。当需要把已有 typed provider operation
+  直接暴露为命令时，先固定 action binding、参数/结果、stdio、取消/completion、授权与版本失效
+  契约，再实现真实 consumer；不得仅因底层已有 IPC 就宣称已支持，也不强制创建包装二进制。
