@@ -28,6 +28,33 @@ use crate::{
 
 const BINDING_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootImportWindowBinding v1\0";
 
+#[inline(never)]
+unsafe fn write_repeated<T: Copy, const N: usize>(destination: *mut [T; N], value: T) {
+    let elements = destination.cast::<T>();
+    for index in 0..N {
+        // SAFETY: the destination is the uninitialized field and each element is written once.
+        unsafe { elements.add(index).write(value) };
+    }
+}
+
+#[inline(never)]
+unsafe fn write_none<T, const N: usize>(destination: *mut [Option<T>; N]) {
+    let elements = destination.cast::<Option<T>>();
+    for index in 0..N {
+        // SAFETY: the destination is the uninitialized field and each element is written once.
+        unsafe { elements.add(index).write(None) };
+    }
+}
+
+#[inline(never)]
+unsafe fn write_uninit<T, const N: usize>(destination: *mut [MaybeUninit<T>; N]) {
+    let elements = destination.cast::<MaybeUninit<T>>();
+    for index in 0..N {
+        // SAFETY: the destination is the uninitialized field and each element is written once.
+        unsafe { elements.add(index).write(MaybeUninit::uninit()) };
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootImportWindowPhase {
     Vacant,
@@ -305,6 +332,34 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
             facts: [None; PAGES],
             retirements: [const { MaybeUninit::uninit() }; PAGES],
             closed_pages: [const { MaybeUninit::uninit() }; PAGES],
+        }
+    }
+
+    /// Initialize directly in the materializer's final storage. The by-value `new` constructor
+    /// would otherwise place every bounded page journal on the boot caller's stack first.
+    pub(crate) fn init_in_place(out: &mut MaybeUninit<Self>) {
+        let this = out.as_mut_ptr();
+        // SAFETY: every field is written exactly once before the owner is published.
+        unsafe {
+            core::ptr::addr_of_mut!((*this).phase).write(BootImportWindowPhase::Vacant);
+            core::ptr::addr_of_mut!((*this).seed).write(None);
+            core::ptr::addr_of_mut!((*this).binding_digest).write([0; 32]);
+            core::ptr::addr_of_mut!((*this).projection).write(None);
+            core::ptr::addr_of_mut!((*this).armed).write(None);
+            core::ptr::addr_of_mut!((*this).page_count).write(0);
+            core::ptr::addr_of_mut!((*this).reserved_count).write(0);
+            core::ptr::addr_of_mut!((*this).live_count).write(0);
+            write_repeated(
+                core::ptr::addr_of_mut!((*this).page_phases),
+                BootImportWindowPagePhase::Empty,
+            );
+            write_uninit(core::ptr::addr_of_mut!((*this).reserved));
+            write_uninit(core::ptr::addr_of_mut!((*this).leaf_reservations));
+            write_uninit(core::ptr::addr_of_mut!((*this).materializing));
+            write_uninit(core::ptr::addr_of_mut!((*this).prepared_maps));
+            write_none(core::ptr::addr_of_mut!((*this).facts));
+            write_uninit(core::ptr::addr_of_mut!((*this).retirements));
+            write_uninit(core::ptr::addr_of_mut!((*this).closed_pages));
         }
     }
 

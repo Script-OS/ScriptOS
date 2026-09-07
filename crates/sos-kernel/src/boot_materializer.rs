@@ -100,6 +100,39 @@ use crate::{
     wait::{ThreadKey, WaitCore, WakeBatch},
 };
 
+/// Fill a fixed-capacity field directly in its final owner storage.
+///
+/// Repeated array expressions in the materializer initializer otherwise materialize a second
+/// aggregate on the caller's stack before `ptr::write` copies it into the journal.  The caller
+/// guarantees that `destination` points at an uninitialized array and that no observer can reach
+/// it until the loop completes.
+#[inline(never)]
+unsafe fn write_repeated<T: Copy, const N: usize>(destination: *mut [T; N], value: T) {
+    let elements = destination.cast::<T>();
+    for index in 0..N {
+        // SAFETY: `destination` identifies the uninitialized array and each index is written once.
+        unsafe { elements.add(index).write(value) };
+    }
+}
+
+#[inline(never)]
+unsafe fn write_none<T, const N: usize>(destination: *mut [Option<T>; N]) {
+    let elements = destination.cast::<Option<T>>();
+    for index in 0..N {
+        // SAFETY: the destination is the uninitialized field and each element is written once.
+        unsafe { elements.add(index).write(None) };
+    }
+}
+
+#[inline(never)]
+unsafe fn write_uninit<T, const N: usize>(destination: *mut [MaybeUninit<T>; N]) {
+    let elements = destination.cast::<MaybeUninit<T>>();
+    for index in 0..N {
+        // SAFETY: the destination is the uninitialized field and each element is written once.
+        unsafe { elements.add(index).write(MaybeUninit::uninit()) };
+    }
+}
+
 const OBJECT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootObjectSet v3\0";
 const OBJECT_REGISTRY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryObjectRegistry v3\0";
 const CAPACITY_RECEIPT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootCapacityJournal v4\0";
@@ -1317,52 +1350,44 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             core::ptr::addr_of_mut!((*this).source_lease_epoch).write(source_lease_epoch);
             core::ptr::addr_of_mut!((*this).phase)
                 .write(BootMaterializerPhase::LifecycleCapacityOpen);
-            core::ptr::addr_of_mut!((*this).root_launch_capacity)
-                .write([const { MaybeUninit::uninit() }; MAX_BOOT_ROOTS]);
-            core::ptr::addr_of_mut!((*this).root_launch_drafts)
-                .write([const { MaybeUninit::uninit() }; MAX_BOOT_ROOTS]);
-            core::ptr::addr_of_mut!((*this).root_contexts).write([None; MAX_BOOT_ROOTS]);
-            core::ptr::addr_of_mut!((*this).root_address_spaces).write([None; MAX_BOOT_ROOTS]);
+            write_uninit(core::ptr::addr_of_mut!((*this).root_launch_capacity));
+            write_uninit(core::ptr::addr_of_mut!((*this).root_launch_drafts));
+            write_repeated(core::ptr::addr_of_mut!((*this).root_contexts), None);
+            write_repeated(core::ptr::addr_of_mut!((*this).root_address_spaces), None);
             core::ptr::addr_of_mut!((*this).owned_address_space_count).write(0);
             core::ptr::addr_of_mut!((*this).reserved_launch_count).write(0);
             core::ptr::addr_of_mut!((*this).drafted_launch_count).write(0);
-            core::ptr::addr_of_mut!((*this).mapping_phases)
-                .write([BootMappingJournalPhase::Empty; OBJECTS]);
-            core::ptr::addr_of_mut!((*this).mapping_tokens)
-                .write([const { MaybeUninit::uninit() }; OBJECTS]);
-            core::ptr::addr_of_mut!((*this).prepared_mapping_tokens)
-                .write([const { MaybeUninit::uninit() }; OBJECTS]);
-            core::ptr::addr_of_mut!((*this).mapping_removal_tokens)
-                .write([const { MaybeUninit::uninit() }; OBJECTS]);
-            core::ptr::addr_of_mut!((*this).mapping_address_spaces).write([None; OBJECTS]);
-            core::ptr::addr_of_mut!((*this).mapping_records).write([None; OBJECTS]);
-            core::ptr::addr_of_mut!((*this).initial_view_tokens)
-                .write([const { MaybeUninit::uninit() }; MAX_BOOT_ROOTS]);
+            write_repeated(
+                core::ptr::addr_of_mut!((*this).mapping_phases),
+                BootMappingJournalPhase::Empty,
+            );
+            write_uninit(core::ptr::addr_of_mut!((*this).mapping_tokens));
+            write_uninit(core::ptr::addr_of_mut!((*this).prepared_mapping_tokens));
+            write_uninit(core::ptr::addr_of_mut!((*this).mapping_removal_tokens));
+            write_repeated(
+                core::ptr::addr_of_mut!((*this).mapping_address_spaces),
+                None,
+            );
+            write_repeated(core::ptr::addr_of_mut!((*this).mapping_records), None);
+            write_uninit(core::ptr::addr_of_mut!((*this).initial_view_tokens));
             core::ptr::addr_of_mut!((*this).initial_view_token_count).write(0);
-            core::ptr::addr_of_mut!((*this).page_phases)
-                .write([BootPageJournalPhase::Empty; PAGES]);
-            core::ptr::addr_of_mut!((*this).page_locations).write([None; PAGES]);
-            core::ptr::addr_of_mut!((*this).resident_tokens)
-                .write([const { MaybeUninit::uninit() }; PAGES]);
-            core::ptr::addr_of_mut!((*this).acquired_backing_tokens)
-                .write([const { MaybeUninit::uninit() }; PAGES]);
-            core::ptr::addr_of_mut!((*this).leaf_tokens)
-                .write([const { MaybeUninit::uninit() }; PAGES]);
-            core::ptr::addr_of_mut!((*this).materializing_tokens)
-                .write([const { MaybeUninit::uninit() }; PAGES]);
-            core::ptr::addr_of_mut!((*this).prepared_page_maps)
-                .write([const { MaybeUninit::uninit() }; PAGES]);
-            core::ptr::addr_of_mut!((*this).prepared_page_unmaps)
-                .write([const { MaybeUninit::uninit() }; PAGES]);
-            core::ptr::addr_of_mut!((*this).resident_install_tokens)
-                .write([const { MaybeUninit::uninit() }; PAGES]);
-            core::ptr::addr_of_mut!((*this).resident_release_tokens)
-                .write([const { MaybeUninit::uninit() }; PAGES]);
-            core::ptr::addr_of_mut!((*this).prepared_scrub_tokens)
-                .write([const { MaybeUninit::uninit() }; PAGES]);
-            core::ptr::addr_of_mut!((*this).resident_claims).write([None; PAGES]);
-            core::ptr::addr_of_mut!((*this).content_policies).write([None; PAGES]);
-            core::ptr::addr_of_mut!((*this).live_page_facts).write([None; PAGES]);
+            write_repeated(
+                core::ptr::addr_of_mut!((*this).page_phases),
+                BootPageJournalPhase::Empty,
+            );
+            write_repeated(core::ptr::addr_of_mut!((*this).page_locations), None);
+            write_uninit(core::ptr::addr_of_mut!((*this).resident_tokens));
+            write_uninit(core::ptr::addr_of_mut!((*this).acquired_backing_tokens));
+            write_uninit(core::ptr::addr_of_mut!((*this).leaf_tokens));
+            write_uninit(core::ptr::addr_of_mut!((*this).materializing_tokens));
+            write_uninit(core::ptr::addr_of_mut!((*this).prepared_page_maps));
+            write_uninit(core::ptr::addr_of_mut!((*this).prepared_page_unmaps));
+            write_uninit(core::ptr::addr_of_mut!((*this).resident_install_tokens));
+            write_uninit(core::ptr::addr_of_mut!((*this).resident_release_tokens));
+            write_uninit(core::ptr::addr_of_mut!((*this).prepared_scrub_tokens));
+            write_repeated(core::ptr::addr_of_mut!((*this).resident_claims), None);
+            write_repeated(core::ptr::addr_of_mut!((*this).content_policies), None);
+            write_repeated(core::ptr::addr_of_mut!((*this).live_page_facts), None);
             core::ptr::addr_of_mut!((*this).reserved_mapping_count).write(0);
             core::ptr::addr_of_mut!((*this).reserved_page_count).write(0);
             core::ptr::addr_of_mut!((*this).next_capacity_root_index).write(0);
@@ -1374,39 +1399,52 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             core::ptr::addr_of_mut!((*this).rollback_released_root_launches).write(0);
             core::ptr::addr_of_mut!((*this).rollback_released_address_spaces).write(0);
             core::ptr::addr_of_mut!((*this).rollback_digest_state).write(rollback_digest_state);
-            core::ptr::addr_of_mut!((*this).root_layout_digests).write([None; MAX_BOOT_ROOTS]);
-            core::ptr::addr_of_mut!((*this).root_layout_generations).write([None; MAX_BOOT_ROOTS]);
-            core::ptr::addr_of_mut!((*this).root_layout_windows).write([None; MAX_BOOT_ROOTS]);
-            core::ptr::addr_of_mut!((*this).root_initial_sp_offsets).write([None; MAX_BOOT_ROOTS]);
-            core::ptr::addr_of_mut!((*this).root_entropy_quality).write([None; MAX_BOOT_ROOTS]);
-            core::ptr::addr_of_mut!((*this).root_import_windows).write([None; MAX_BOOT_ROOTS]);
-            core::ptr::addr_of_mut!((*this).import_window).write(BootImportWindowAuthority::new());
+            write_repeated(core::ptr::addr_of_mut!((*this).root_layout_digests), None);
+            write_repeated(
+                core::ptr::addr_of_mut!((*this).root_layout_generations),
+                None,
+            );
+            write_repeated(core::ptr::addr_of_mut!((*this).root_layout_windows), None);
+            write_repeated(
+                core::ptr::addr_of_mut!((*this).root_initial_sp_offsets),
+                None,
+            );
+            write_repeated(core::ptr::addr_of_mut!((*this).root_entropy_quality), None);
+            write_repeated(core::ptr::addr_of_mut!((*this).root_import_windows), None);
+            BootImportWindowAuthority::init_in_place(
+                &mut *core::ptr::addr_of_mut!((*this).import_window)
+                    .cast::<MaybeUninit<BootImportWindowAuthority<IMPORT_PAGES>>>(),
+            );
             core::ptr::addr_of_mut!((*this).import_window_projection).write(None);
             core::ptr::addr_of_mut!((*this).import_build_cursor)
                 .write(BootImportBuildCursor::Inactive);
             core::ptr::addr_of_mut!((*this).rejected_import_backing).write(None);
             core::ptr::addr_of_mut!((*this).prepared_mm_import).write(None);
-            core::ptr::addr_of_mut!((*this).root_layout_seals).write([None; MAX_BOOT_ROOTS]);
-            core::ptr::addr_of_mut!((*this).root_seal_digests).write([None; MAX_BOOT_ROOTS]);
-            core::ptr::addr_of_mut!((*this).root_fault_rollbacks).write([None; MAX_BOOT_ROOTS]);
-            core::ptr::addr_of_mut!((*this).root_initial_handle_deadlines)
-                .write([[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS]);
-            core::ptr::addr_of_mut!((*this).initial_handles)
-                .write([const { None }; MAX_BOOT_INITIAL_HANDLES]);
-            core::ptr::addr_of_mut!((*this).initial_handle_objects)
-                .write([None; MAX_BOOT_INITIAL_HANDLES]);
-            core::ptr::addr_of_mut!((*this).root_initial_handle_snapshots)
-                .write([None; MAX_BOOT_ROOTS]);
+            write_repeated(core::ptr::addr_of_mut!((*this).root_layout_seals), None);
+            write_repeated(core::ptr::addr_of_mut!((*this).root_seal_digests), None);
+            write_repeated(core::ptr::addr_of_mut!((*this).root_fault_rollbacks), None);
+            write_repeated(
+                core::ptr::addr_of_mut!((*this).root_initial_handle_deadlines),
+                [None; MAX_INITIAL_HANDLE_ENTRIES],
+            );
+            write_none(core::ptr::addr_of_mut!((*this).initial_handles));
+            write_repeated(
+                core::ptr::addr_of_mut!((*this).initial_handle_objects),
+                None,
+            );
+            write_repeated(
+                core::ptr::addr_of_mut!((*this).root_initial_handle_snapshots),
+                None,
+            );
             core::ptr::addr_of_mut!((*this).prepared_initial_handle_count).write(0);
-            core::ptr::addr_of_mut!((*this).endpoint_journal)
-                .write([None; MAX_BOOT_INITIAL_HANDLES]);
+            write_repeated(core::ptr::addr_of_mut!((*this).endpoint_journal), None);
             core::ptr::addr_of_mut!((*this).endpoint_count).write(0);
             core::ptr::addr_of_mut!((*this).object_registry_receipt).write(None);
-            core::ptr::addr_of_mut!((*this).objects).write([None; OBJECTS]);
-            core::ptr::addr_of_mut!((*this).bulk_windows).write([None; OBJECTS]);
+            write_repeated(core::ptr::addr_of_mut!((*this).objects), None);
+            write_repeated(core::ptr::addr_of_mut!((*this).bulk_windows), None);
             core::ptr::addr_of_mut!((*this).bulk_window_count).write(0);
-            core::ptr::addr_of_mut!((*this).root_scopes).write([None; MAX_BOOT_ROOTS]);
-            core::ptr::addr_of_mut!((*this).root_receipts).write([None; MAX_BOOT_ROOTS]);
+            write_repeated(core::ptr::addr_of_mut!((*this).root_scopes), None);
+            write_repeated(core::ptr::addr_of_mut!((*this).root_receipts), None);
             core::ptr::addr_of_mut!((*this).object_count).write(0);
             core::ptr::addr_of_mut!((*this).next_root_index).write(0);
             core::ptr::addr_of_mut!((*this).next_mapping_id).write(1);
