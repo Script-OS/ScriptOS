@@ -480,3 +480,24 @@ InvocationGrantDigest已承诺完整Endpoint和delegated Reply grants，但推�
 字段；同步native ABI和调度文档对“绑定同一deadline”的表述。公开wire不增加字段或操作。
 先完成§24，再用真实Start/Wait/TakeResult及delegated交集、过期/撤销、source handle关闭不追溯
 等行为验证。当前为已审查的后续实施方向，尚未修改grant mint；不把本节当作期限债务已关闭。
+
+
+## 26. PM Unhealthy入口不能复用早期PM-loss冒充整代收尾
+
+只读审查确认v10停点有多层既有门：PM classifier拒绝unhealthy，current PM validator要求Active，
+ordinary terminal validator又明确排除PM/MM。现有PM-loss只清理unstarted roots，随后提交PM
+自身D90和ledger事实；formal deschedule也只处理当前PM，没有冻结已启动MM/ordinary roots。
+因此不采用“让PM validator接受Unhealthy”的局部修补，它会一并放开普通Invoke/Wait/Yield/Clock，
+且仍留下已启动root和资源。
+
+沿用plan中已定的GenerationTeardown私有barrier：先以exact PM provenance预检终止和generation
+admission关闭，在同一首写清current、保留既有Unhealthy首因，转kernel-owned continuation；
+随后按既有root/resource事实有界推进D90和资源closure，不增加公开phase或持久teardown cursor。
+旧PM-loss的commit位于child cleanup之后，不能直接拿来作为这个首写。首个实施机制应拆出真正
+可预检/重验的barrier证明，不能伪造已完成D90的termination receipt；生产入口须与可继续推进的
+continuation一起接通，单独PM-local验证只能覆盖没有started non-PM root的早期窗口。
+
+§23的local Close只适用于barrier之前仍合法存活的ordinary current root。barrier之后禁止任何
+用户Thread再次Running，剩余Invocation观察权应由D90释放；不能为了取得Entropy Close返回证据
+让它越过barrier。当前负向trace记录的是PM前置缺口，后续2.4验收应证明资源闭合和不再Running，
+而不是要求PM开始整代teardown后仍恢复用户态Close。本节是既定2.4边界的审查记录，尚未落代码。
