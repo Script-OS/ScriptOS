@@ -95,41 +95,59 @@ PackageRevision 的受控只读借用在 C4 首个真实 consumer 接入前补�
 consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未获新权威、unsupported shape
 结构化拒绝、失败不留下半发布状态。
 
-### 2.1 当前执行快照（2026-09-07 核对，代码基线 36a8a03）
+### 2.1 当前执行快照（2026-09-07，C3 调用图证明切片）
 
 本节给出开工依据；§2.3 的带日期记录只证明当时的 checkpoint。后来的审计若撤销旧证据，
 必须更新本节，不能要求接手者从日志末尾猜当前结论。文档对账后已在合入 main 的基线上
-运行一轮正式 host/cross/ELF 验证；栈门仍失败，尚未进入 signed raw/QEMU。
+完成正式 host/cross/ELF 调用图复测；当前 33 个 root/probe 均有 numeric depth，
+栈门仍因数值超限失败，尚未进入 signed raw/QEMU。
 
 | 范围 | 当前事实 | 尚缺的完成证据 |
 |---|---|---|
 | C1/C2 | 已达到各自 mechanism phase exit；仍保留长期任务 ACTIVE/IMPLEMENTED 状态 | C3 production binding、后续故障门、C7 删除；不重新开 C1/C2 主线 |
 | C3 工件 | 六个 Native root source/artifact producer、exact-six checked profile、无参 machine manifest、6/5/26 bundle/raw builder 已存在；Entropy 已有真实 provider loop | 不能用工件存在代替 signed raw image、实际 materialize/StartCommit 或 QEMU CryptoReady |
 | C3 正式入口 | 唯一 formal runtime owner 已包含 PM/MM/ordinary root、MM bootstrap/Ready、wait/idle、IPC 与 Device/interrupt 接线；B3a/B3b/B3c 已有相应 host/cross checkpoint | 当前 final-ELF stack/call-depth 门未通过，不能据旧构建记录宣称这些入口已安全运行 |
-| 首个 P0：调用图与栈 | 9 月 2 日修正已撤销旧 extractor 的部分 numeric OK；两个 StartCommit probe 与 bootstrap root 仍为 blocked，既有 runtime roots 也有 UNKNOWN | 先完成 exact callsite/local-jump/callee 分类，拒绝无证明的间接调用与递归；再按新 numeric hottest path 收束真实超限链。runtime 24KiB 路径预算/32KiB stack、bootstrap 64KiB 分别验收；blocked probes 全部进入 enforced ROOT |
+| 首个 P0：调用图与栈 | 1.1 已完成：30 个 runtime root 与 3 个 probe 均取得 numeric depth；27 个 runtime root 在预算内，3 个 runtime root 与全部 probe 超限，无 UNKNOWN | 按下表 hottest path 执行 1.2 bootstrap 与 1.3 runtime/StartCommit 栈收束。runtime 24KiB 路径预算/32KiB stack、bootstrap 64KiB 分别验收；三个 probe 仍不得进入 enforced ROOT |
 | 独立 P0：Device StartCommit | 存在 HS lease 已 Live 后才创建本地 WaitSource 的失败窗口 | 按下方 Split P0 关闭首个 HS effect 后的可失败 publication；不与栈优化混改 |
 | B3d | stage-only harness 已存在；没有可签字的外部 key-backed signed raw/QEMU 证据 | 栈与相应启动安全门先通过，再取得合法外部 signing key，构建、回读认证 raw image，运行 exact-six happy path；key 不是唯一阻塞 |
 | B3e 与 PM teardown | ordinary terminal 有 host 语义 checkpoint；PM 已有的 loss coordinator 只覆盖早期窗口 | B3e 的 dispatcher/scratch/跨栈不可失败尾段与 artifact 门；随后闭合已启动 MM/ordinary roots 时的 PM whole-generation teardown，再证明故障恢复 |
 
-**1.1 当前实现证据（2026-09-07，`dbd808e` 后的直接分支分类切片）**：
-`formal-call-graph.awk` 已改为从实际指令地址判断 local branch 与 exact callee，
-不再按 `<symbol>` 注释放行；跨函数条件分支也进入调用图。PC-relative callee 只接受相邻、
-寄存器一致的 AUIPC/JALR，且拒绝其他分支直接进入 JALR 绕过 AUIPC。跳入非入口、未知间接转移
-和未证明递归继续拒绝。新增 extractor 正反 fixture 与五组既有 walker fixture 通过。
-`PATH=/Users/lordcasser/.cargo/bin:$PATH bash crates/boot/verify-formal-abi.sh` 第一次运行：
-host tests（含 kernel 832 项）、固定 nightly-2026-07-20 的 RV64 构建、真实 Entropy ELF producer
-通过；在签名/QEMU 前以 exit 1 停于三项 blocked probe 与 runtime UNKNOWN。最终 extractor
-补入 AUIPC 中段入口反例后重跑 fixtures，并重新提取同一 ELF 的图；未重跑无关 host tests。
-工件为 `target/scriptos-rv64/release/sos-kernel-formal-c3`，SHA-256 为
-`0183257bdafb10a78765085caba887c7591408cd1f6fea422bfc065d29fd07fb`；本机本轮日志、反汇编、
-分类结果与 stack-size 记录保存在 `/tmp/scriptos-c3-callgraph-review/`。债务不增加门通过。
+**1.1 当前实现证据（2026-09-07，基于 `c13441f`）**：用户已确认正式 kernel 固定
+`-C jump-tables=no`，契约见 `openspec/dev/build-and-toolchain.md`；core/compiler_builtins 同步
+重建，普通 Native 包不因此禁用优化。VM leaf、resident reclaim callback 和 BootObjectRouter 的
+Device facet 改为静态分派；对象 authority、路由与状态转换不变。extractor 按同一 ELF 的
+FUNC 地址/大小保留内部 NOTYPE 标签归属，同名局部副本不按名称合并范围；`formal_entry_fail`
+补独立函数元数据，uaccess copy 计入实有的 32-byte frame。两个 VM tree walker 的现有 visited
+预检给出 `PRODUCTION_VM_POOL_PAGES + 1 = 241` 个 active frame 保守上界，包含损坏图首次
+重访时的拒绝帧；不把 Sv39 正常三层假设当作 corrupt graph 的证明。
 
-1.1 尚未完成：真实 LLVM jump-table 间接转移仍为 UNKNOWN，未得到完整 numeric hottest path。
-下一步待用户选择：正式 kernel 固定 `-C jump-tables=no` 并更新构建契约，或保留跳表并实现
-完整的边界与目标证明。此选择尚未改变代码生成；不能按跳表符号名白名单消除 UNKNOWN。
+最终 ELF 的 30 个 runtime ROOT 与 3 个 probe 全部取得 numeric depth，无 missing-size、
+unresolved-indirect 或未证明 recursive-cycle。27 个 runtime ROOT 低于 24,576 bytes；余项如下。
 
-下一步先执行 tasks.md 的调用图证明切片。bootstrap 大 frame、两个 StartCommit 超限链、
-Device local tail、ordinary D90 和 PM 整代 teardown 分别 review；不得把它们合成一个扩大范围的修复。
+| root / probe | 保守 bytes | 预算 bytes | hottest path 入口 |
+|---|---:|---:|---|
+| `formal_bootstrap_root_active` | 326704 | 65536 | `boot_to_formal_first_vu → boot_to_pm_active → begin_production_generation` |
+| `formal_handle_pm_post_mm_start_commit` | 36528 | 24576 | `dispatch_formal_post_mm_start_commit → start_production_post_mm_root → start_post_mm_root` |
+| `formal_handle_pm_start_commit` | 42480 | 24576 | `dispatch_formal_start_commit → dispatch_formal_mm_start_commit → start_production_mm` |
+| `formal_handle_ordinary_capability` | 28944 | 24576 | `formal_handle_ordinary_mm_invoke_start` |
+| `formal_handle_ordinary_mm_invoke_start` | 28848 | 24576 | `preflight_formal_ordinary_mm_invoke_start_into → prepare_invoke_start_into` |
+| `formal_handle_mm_first_boot_root_ready` | 30400 | 24576 | `dispatch_formal_mm_boot_root_ready → commit_production_mm_ready_outcome` |
+
+复现入口：`PATH=/Users/lordcasser/.cargo/bin:$PATH bash crates/boot/verify-formal-abi.sh`，
+固定 nightly-2026-07-20 / `targets/scriptos-rv64.json`。本轮六次实现迭代日志保存于
+`/tmp/scriptos-c3-callgraph-review/no-jump-tables-abi*.log`：中间迭代的范围分类错误与泛型
+编译错误均已修正，不是重试抹平 flake；只采用第六轮的最终证据。第六轮 host tests（kernel
+832 项）、RV64 build、真实 Entropy ELF producer、extractor 正反 fixtures、五组 walker fixtures
+通过；整体 exit 1 只表示上述数值超限，三个 probe 仍 BLOCKED，没有运行签名/QEMU。
+fmt、diff、架构债务不增加门通过。最终 ELF 为
+`target/scriptos-rv64/release/sos-kernel-formal-c3`，SHA-256
+`554a924413ee7fc8ef5123cd2c5d3f37e0935a049292175ffa2771f59e84bf4d`。
+可回读的完整 graph、函数范围、disassembly、各 hottest path、oversized frames 与同规则重算脚本
+保存在本机 `/tmp/scriptos-c3-callgraph-review/final/`；重算报告与第六轮一致。
+
+下一步进入 1.2，先按 bootstrap 的 `begin_production_generation` hottest chain 逐项
+消除大 aggregate 临时值；runtime/两个 StartCommit 的超限分别在 1.3 review。
+Device local tail、ordinary D90 和 PM 整代 teardown 保持各自独立切片，不提高栈阈值。
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

@@ -42,6 +42,11 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   拒绝`PT_GNU_RELRO`，因为v1尚未实现relocation后`.got` PTE降权；以后必须连同真实降权线性化点一起
   提升loader policy，不能只放宽header。普通SYSTEM root仍必须zero-relocation。该工件不能复用旧固定
   `0x85000000` linker/flat binary，也不能与legacy QEMU binary合成一个runtime-selectable image。
+- 正式 SoS kernel 的构建固定 `-C jump-tables=no`（2026-09-07 用户确认），同时对重建的
+  core/compiler_builtins 生效。switch/match 分派使用直接分支，减少最终 ELF 栈上界证明的
+  间接目标集合；不改变 Native ABI，不推广为普通用户包的代码生成限制。最终 ELF 仍须逐条
+  分类控制转移，未证明的间接调用与递归继续拒绝，不能仅凭编译选项宣称栈门通过。
+  此变化会改变代码大小、路径和 frame，必须重新测量，既有栈数值不能沿用。
 - BootServiceSet root 同样先由正式 ScriptOS Native RV64 target 生成PIE，再由host-only root
   producer变成canonical `RootImagePlan + RootImageBytes`。kernel与root共用ELF load-segment安全校验，
   但root另受当前Startup/Loader revision、non-executable stack与root mapping ceiling约束。底层

@@ -3,7 +3,15 @@
 # comments. Only exact local non-linking branches stay inside the current frame.
 # AUIPC + JALR is accepted only as an adjacent, register-matched PC-relative pair.
 # Other indirect transfers remain UNKNOWN (including compiler jump tables).
+# FUNC records from the same ELF precede the disassembly. Global NOTYPE labels
+# inside a function (uaccess fault sites) do not start another stack frame.
 BEGIN { count = 0 }
+$1 == "FUNC" {
+    start = hex($3)
+    end = start + $4
+    if (end > function_end[start]) function_end[start] = end
+    next
+}
 function hex(text,    i, digit, value) {
     sub(/^0x/, "", text)
     value = 0
@@ -19,9 +27,12 @@ function hex(text,    i, digit, value) {
     e = index($0, ">")
     if (s && e > s) {
         name = substr($0, s + 1, e - s - 1)
-        if (name !~ /^\.L/) {
+        address = hex($1)
+        if (name !~ /^\.L/ && !(address > current_start && address < current_end)) {
             current = name
-            label[hex($1)] = name
+            current_start = address
+            current_end = (address in function_end) ? function_end[address] : address
+            label[address] = name
         }
     }
     next

@@ -1971,7 +1971,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     pub fn for_each_4k_leaf(
         &self,
         root: TableRef,
-        visit: &mut dyn FnMut(u64, PagePerms) -> Result<(), VmError>,
+        visit: &mut impl FnMut(u64, PagePerms) -> Result<(), VmError>,
     ) -> Result<(), VmError> {
         self.for_each_4k_leaf_owned(root, &mut |va, perms, _| visit(va, perms))
     }
@@ -1980,7 +1980,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     pub fn for_each_4k_leaf_resident(
         &self,
         root: TableRef,
-        visit: &mut dyn FnMut(u64, PagePerms, ResidentPageId) -> Result<(), VmError>,
+        visit: &mut impl FnMut(u64, PagePerms, ResidentPageId) -> Result<(), VmError>,
     ) -> Result<(), VmError> {
         self.for_each_4k_leaf_owned(root, &mut |va, perms, owner| match owner {
             LeafOwner::Resident(resident) => visit(va, perms, resident),
@@ -1992,7 +1992,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     fn for_each_4k_leaf_owned(
         &self,
         root: TableRef,
-        visit: &mut dyn FnMut(u64, PagePerms, LeafOwner) -> Result<(), VmError>,
+        visit: &mut impl FnMut(u64, PagePerms, LeafOwner) -> Result<(), VmError>,
     ) -> Result<(), VmError> {
         let root_index = self.page_index(root)?;
         self.verify_root_supervisor_branch(root_index)?;

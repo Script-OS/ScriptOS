@@ -1,3 +1,6 @@
+FUNC	fixture_root	10	108
+FUNC	fixture_callback	80	8
+FUNC	fixture_root	90	4
 0000000000000010 <fixture_root>:
       10:      jalr ra, 0(t0)
       14:      jalr zero, 0(ra)
@@ -8,7 +11,7 @@
       24:      c.jalr a2
       26:      jal ra, 0x99
       2a:      c.j 0x2c
-000000000000002c <.Llocal>:
+000000000000002c <global_notype_fault_site>:
       2c:      c.j 0x10 <.Lmisleading>
       2e:      jal zero, 0x80
       32:      beq a0, zero, 0x80
@@ -34,3 +37,5 @@
 0000000000000080 <fixture_callback>:
       80:      jal ra, 0x80
       84:      jalr zero, 0(ra)
+0000000000000090 <fixture_root>:
+      90:      jalr zero, 0(ra)

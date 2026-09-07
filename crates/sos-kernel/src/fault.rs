@@ -4310,7 +4310,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         &self,
         seed: &PreparedAddressSpaceReclaimVmSeed,
         expected_mutation: ResidentLocalMutation,
-        visit: &mut dyn FnMut(ResidentReclaimAttachmentObservation) -> Result<(), KernelStatus>,
+        visit: &mut impl FnMut(ResidentReclaimAttachmentObservation) -> Result<(), KernelStatus>,
     ) -> Result<(), KernelStatus> {
         let teardown_key = reclaim_teardown_key_from_seed(seed)?;
         for (page_slot, slot) in self.pages.iter().enumerate() {
@@ -4353,7 +4353,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     pub(crate) fn for_each_d130_candidate_attachment(
         &self,
         seed: &PreparedAddressSpaceReclaimVmSeed,
-        visit: &mut dyn FnMut(ResidentReclaimAttachmentObservation) -> Result<(), KernelStatus>,
+        visit: &mut impl FnMut(ResidentReclaimAttachmentObservation) -> Result<(), KernelStatus>,
     ) -> Result<(), KernelStatus> {
         self.for_each_d130_candidate_attachment_with_mutation(
             seed,
@@ -4366,7 +4366,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         &self,
         seed: &PreparedAddressSpaceReclaimVmSeed,
         reservation: &PreparedResidentD130Reservation,
-        visit: &mut dyn FnMut(ResidentReclaimAttachmentObservation) -> Result<(), KernelStatus>,
+        visit: &mut impl FnMut(ResidentReclaimAttachmentObservation) -> Result<(), KernelStatus>,
     ) -> Result<(), KernelStatus> {
         self.for_each_d130_candidate_attachment_with_mutation(
             seed,
@@ -4385,7 +4385,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     pub(crate) fn for_each_reclaim_target_attachment(
         &self,
         seed: &PreparedAddressSpaceReclaimVmSeed,
-        visit: &mut dyn FnMut(ResidentReclaimAttachmentObservation) -> Result<(), KernelStatus>,
+        visit: &mut impl FnMut(ResidentReclaimAttachmentObservation) -> Result<(), KernelStatus>,
     ) -> Result<(), KernelStatus> {
         let teardown_key = reclaim_teardown_key_from_seed(seed)?;
         let address_space = teardown_key.address_space();

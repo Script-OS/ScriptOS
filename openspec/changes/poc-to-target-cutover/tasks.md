@@ -9,11 +9,11 @@
 
 ## 1. C3 栈与调用图证明（ABI-5 / BOOT-1 / LIFE-1）
 
-2026-09-07：1.1 的直接分支/exact PC-relative callee 分类已修复并通过正反 fixtures；
-真实 ELF 仍被本地跳表 UNKNOWN 阻塞，完整 numeric depth 未取得，因此维持未勾选。
-构建契约是否禁止跳表等待用户裁决，运行证据见 plan §2.1。
+2026-09-07：1.1 已完成。用户确认的无跳表 kernel 构建与 exact ELF 分类已取得全部
+33 个 root/probe 的 numeric depth；27 个 runtime root 在预算内，其余数值超限见 plan §2.1。
+三个 probe 仍 BLOCKED，下一步执行 1.2／1.3，不把分类完成当作栈预算通过。
 
-- [ ] 1.1 关闭 final ELF 的 exact local-jump/callee 分类缺口，重新取得 runtime roots、两个 StartCommit probe 和 bootstrap root 的保守 numeric call-depth；继续拒绝无证明的间接调用和递归。验证：现有 walker 正反 fixtures、真实 RV64 ELF，记录 hottest path；数值超限留给后续对应切片，不以分类完成宣称栈门全绿。
+- [x] 1.1 关闭 final ELF 的 exact local-jump/callee 分类缺口，重新取得 runtime roots、两个 StartCommit probe 和 bootstrap root 的保守 numeric call-depth；继续拒绝无证明的间接调用和递归。验证：现有 walker 正反 fixtures、真实 RV64 ELF，记录 hottest path；数值超限留给后续对应切片，不以分类完成宣称栈门全绿。
 - [ ] 1.2 在 1.1 的实测路径上逐项收束 bootstrap 大 frame，使 formal_bootstrap_root_active 的完整 bootstrap 栈域不超过 D126 的 64KiB，并进入 enforced ROOT。每条超限链独立提交；验证：真实 ELF call-depth、原有 host 语义门，无新增内存权威或放宽阈值。
 - [ ] 1.3 在 1.1 的实测路径上收束 runtime 与两个 StartCommit probe，使所有 source-stack 路径满足 24KiB 预算、32KiB stack 保留 8KiB 余量；两个 probe 进入 enforced ROOT。验证：默认 formal 栈门没有 BLOCKED/UNKNOWN，生命周期/Reply/Wait 发布原子性回归保持通过。
 

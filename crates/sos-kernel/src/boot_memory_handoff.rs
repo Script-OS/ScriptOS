@@ -839,7 +839,7 @@ impl ObjectAccess for BootMemoryHandoffAuthority {
 
 /// Boot handle producer/StartCommit 使用的窄 router。handoff object 只到达其专属
 /// authority；其它类型继续由既有 typed object composite 解释。
-pub(crate) struct BootObjectRouter<'a, O> {
+pub(crate) struct BootObjectRouter<'a, O, D = O> {
     objects: &'a mut O,
     handoff: &'a mut BootMemoryHandoffAuthority,
     memory_control: Option<&'a mut MemoryControlAuthority>,
@@ -847,15 +847,15 @@ pub(crate) struct BootObjectRouter<'a, O> {
     /// Boot construction has an explicit Device facet.  The published runtime router has none:
     /// Device then falls back to the enclosing production object authority rather than touching a
     /// generation owner whose DMA/MMIO lifecycle is already closed.
-    devices: Option<&'a mut dyn ObjectAccess>,
+    devices: Option<&'a mut D>,
 }
 
-impl<'a, O> BootObjectRouter<'a, O> {
+impl<'a, O, D> BootObjectRouter<'a, O, D> {
     pub(crate) fn new(
         objects: &'a mut O,
         handoff: &'a mut BootMemoryHandoffAuthority,
         machine_facets: &'a mut BootMachineFacetAuthority,
-        devices: &'a mut dyn ObjectAccess,
+        devices: &'a mut D,
     ) -> Self {
         Self {
             objects,
@@ -871,7 +871,7 @@ impl<'a, O> BootObjectRouter<'a, O> {
         handoff: &'a mut BootMemoryHandoffAuthority,
         memory_control: &'a mut MemoryControlAuthority,
         machine_facets: &'a mut BootMachineFacetAuthority,
-        devices: Option<&'a mut dyn ObjectAccess>,
+        devices: Option<&'a mut D>,
     ) -> Self {
         Self {
             objects,
@@ -880,17 +880,6 @@ impl<'a, O> BootObjectRouter<'a, O> {
             machine_facets,
             devices,
         }
-    }
-
-    /// Published final release has no generation-local Device facet.  This constructor keeps
-    /// that absence explicit; Device is handled by `objects` through the fallback below.
-    pub(crate) fn new_runtime_with_memory_control(
-        objects: &'a mut O,
-        handoff: &'a mut BootMemoryHandoffAuthority,
-        memory_control: &'a mut MemoryControlAuthority,
-        machine_facets: &'a mut BootMachineFacetAuthority,
-    ) -> Self {
-        Self::new_with_memory_control(objects, handoff, memory_control, machine_facets, None)
     }
 
     /// Typed final-release preflight for the boot-owned object kinds.  Committed handoff is the
@@ -902,6 +891,7 @@ impl<'a, O> BootObjectRouter<'a, O> {
     ) -> Result<(), KernelStatus>
     where
         O: ObjectAccess,
+        D: ObjectAccess,
     {
         match object.kind {
             HandleType::BootMemoryHandoff => self.handoff.committed_fact(object).map(|_| ()),
@@ -928,7 +918,20 @@ impl<'a, O> BootObjectRouter<'a, O> {
     }
 }
 
-impl<O: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O> {
+impl<'a, O> BootObjectRouter<'a, O> {
+    /// Published final release has no generation-local Device facet.  This constructor keeps
+    /// that absence explicit; Device is handled by `objects` through the fallback below.
+    pub(crate) fn new_runtime_with_memory_control(
+        objects: &'a mut O,
+        handoff: &'a mut BootMemoryHandoffAuthority,
+        memory_control: &'a mut MemoryControlAuthority,
+        machine_facets: &'a mut BootMachineFacetAuthority,
+    ) -> Self {
+        Self::new_with_memory_control(objects, handoff, memory_control, machine_facets, None)
+    }
+}
+
+impl<O: ObjectAccess, D: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O, D> {
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
         match object.kind {
             HandleType::BootMemoryHandoff => self.handoff.current_revocation(object),

@@ -358,7 +358,7 @@ env \
 env \
     RUSTC="$FORMAL_RUSTC_BIN" \
     RUSTFLAGS="-Zunstable-options -C panic=immediate-abort \
-        -Z emit-stack-sizes=y \
+        -Z emit-stack-sizes=y -C jump-tables=no \
         -C link-arg=-pie -C link-arg=--no-dynamic-linker \
         -C link-arg=-z -C link-arg=rodynamic -C link-arg=-z -C link-arg=norelro \
         -C link-arg=--build-id=none \
@@ -844,6 +844,19 @@ if [ -z "$FORMAL_BOOT_ROOT_VISIT_SYMBOL" ]; then
     echo "formal ELF does not contain one unique boot dependency visitor" >&2
     exit 1
 fi
+# Both VM tree walkers mark a table before recursing and reject a repeated or
+# out-of-pool index before further descent. Count the rejecting frame too: at
+# most POOL_PAGES + 1 frames, even for a corrupt graph deeper than Sv39.
+FORMAL_VM_POOL_PAGES=$(awk '$0 ~ /^pub const PRODUCTION_VM_POOL_PAGES: usize = [0-9]+;$/ {
+    value = $NF; sub(/;$/, "", value); print value
+}' "$REPO_ROOT/crates/sos-kernel/src/vm.rs")
+case "$FORMAL_VM_POOL_PAGES" in
+    ''|*[!0-9]*) echo "missing production VM pool bound" >&2; exit 1 ;;
+esac
+FORMAL_CALL_GRAPH_FUNCTIONS="$FORMAL_ARTIFACT_DIR/formal-call-functions.in"
+printf '%s\n' "$FORMAL_KERNEL_SYMBOLS" | awk '
+    $4 == "FUNC" && $NF != "" { printf "FUNC\t%s\t%s\t%d\n", $NF, $2, $3+0 }
+' > "$FORMAL_CALL_GRAPH_FUNCTIONS"
 FORMAL_CALL_DEPTH_GRAPH="$FORMAL_ARTIFACT_DIR/formal-call-depth.in"
 FORMAL_CALL_DEPTH_REPORT="$FORMAL_ARTIFACT_DIR/formal-call-depth.out"
 FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
@@ -855,7 +868,8 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
     printf 'BOUNDARY\t%s\n' formal_terminal_entry
     printf 'BOUNDARY\t%s\n' formal_kernel_idle_entry
     printf 'BOUNDARY\t%s\n' formal_restore_leaf
-    printf 'SIZE\t%s\t0\n' __scriptos_uaccess_copy
+    printf 'SIZE\t%s\t0\n' formal_entry_fail
+    printf 'SIZE\t%s\t32\n' __scriptos_uaccess_copy
     printf 'SIZE\t%s\t0\n' __scriptos_uaccess_load_byte
     printf 'SIZE\t%s\t0\n' __scriptos_uaccess_store_byte
     printf 'SIZE\t%s\t0\n' __scriptos_uaccess_fault_resume
@@ -866,6 +880,17 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         "$FORMAL_BLAKE3_RECURSION_SYMBOL" "$FORMAL_BLAKE3_MAX_ACTIVE_FRAMES"
     printf 'RECURSION_BOUND\t%s\t%s\n' \
         "$FORMAL_BOOT_ROOT_VISIT_SYMBOL" "$FORMAL_BOOT_ROOT_VISIT_MAX_ACTIVE_FRAMES"
+    for formal_vm_walker in verify_tree_has_no_leaves detach_tree_links; do
+        formal_vm_symbol=$(printf '%s\n' "$FORMAL_KERNEL_SYMBOLS" | awk -v name="$formal_vm_walker" '
+            $4 == "FUNC" && index($NF, name) && !seen[$NF]++ { count++; symbol = $NF }
+            END { if (count == 1) print symbol }
+        ')
+        if [ -z "$formal_vm_symbol" ]; then
+            echo "missing unique VM recursion symbol: $formal_vm_walker" >&2
+            exit 1
+        fi
+        printf 'RECURSION_BOUND\t%s\t%s\n' "$formal_vm_symbol" "$((FORMAL_VM_POOL_PAGES + 1))"
+    done
     printf '%s\n' "$FORMAL_STACK_SIZES" | awk '
         $1 ~ /^[0-9]+$/ && NF >= 2 {
             bytes = $1
@@ -881,7 +906,7 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
     printf '%s\n' "$FORMAL_KERNEL_SYMBOLS" | awk '
         $4 == "FUNC" && $NF != "" { printf "FUNC\t%s\t%s\t%d\n", $NF, $2, $3+0 }
     '
-    awk -f "$SCRIPT_DIR/formal-call-graph.awk" "$FORMAL_KERNEL_OBJDUMP"
+    awk -f "$SCRIPT_DIR/formal-call-graph.awk" "$FORMAL_CALL_GRAPH_FUNCTIONS" "$FORMAL_KERNEL_OBJDUMP"
     for formal_call_depth_root in \
         formal_handle_wait \
         formal_handle_active_sleep_wait \

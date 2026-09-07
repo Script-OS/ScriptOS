@@ -212,12 +212,15 @@ _start:
     mv      a0, sp
     call    formal_rust_entry
 
+    .size _start, .-_start
+
     .globl formal_entry_fail
+    .type formal_entry_fail, @function
 formal_entry_fail:
 .Lformal_entry_fail:
     j       .Lformal_entry_fail
 
-    .size _start, .-_start
+    .size formal_entry_fail, .-formal_entry_fail
     .option pop
 
     .section .bss.formal_bootstrap_root_fact, "aw", @nobits
