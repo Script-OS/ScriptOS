@@ -9135,6 +9135,157 @@ mod tests {
     }
 
     #[test]
+    fn no_bulk_reply_composite_abort_and_commit_preserve_ipc_visibility() {
+        struct RejectPublishedViews;
+
+        impl crate::lifecycle::PublishedViewProvider for RejectPublishedViews {
+            fn view_for_published(
+                &self,
+                _address_space: crate::lifecycle::AddressSpaceId,
+                _record: crate::lifecycle::MappingRecord,
+            ) -> Result<crate::fault::KernelMappingView, KernelStatus> {
+                Err(KernelStatus::OperationDenied)
+            }
+        }
+
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let mut objects = ObjectAuthority::<1, 128, 1, 1>::new();
+        let mut resident_pages = crate::fault::ResidentPageAuthority::<1, 1>::new(
+            crate::fault::ResidentCapabilityKey::for_test(),
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 61),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 61),
+            )
+            .unwrap()
+        else {
+            panic!("inline request must be delivered")
+        };
+        let request = ReplyRequest {
+            provider,
+            now: Deadline::new(3, 1),
+            provider_status: 9,
+            inline: [10, 11],
+            descriptor: RawHandle::INVALID,
+            attachment_count: 0,
+        };
+
+        let prepared = life
+            .prepare_reply_with_bulk_terminal(
+                &mut ipc,
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                &RejectPublishedViews,
+                &mut resident_pages,
+                reply,
+                request,
+            )
+            .unwrap();
+        assert!(prepared.reply_attempt().terminal_wait_preview().is_some());
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+        assert!(provider_table
+            .resolve(reply, HandleType::Reply, REPLY_USE)
+            .is_ok());
+        life.abort_reply_with_bulk_terminal(
+            &mut ipc,
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            &mut resident_pages,
+            prepared,
+        );
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+        assert!(provider_table
+            .resolve(reply, HandleType::Reply, REPLY_USE)
+            .is_ok());
+
+        let prepared = life
+            .prepare_reply_with_bulk_terminal(
+                &mut ipc,
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                &RejectPublishedViews,
+                &mut resident_pages,
+                reply,
+                request,
+            )
+            .unwrap();
+        life.revalidate_reply_with_bulk_terminal(
+            &mut ipc,
+            &provider_table,
+            &caller_table,
+            &objects,
+            &prepared,
+        )
+        .unwrap();
+        let committed = life.commit_reply_with_bulk_terminal(
+            &mut ipc,
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            &mut resident_pages,
+            prepared,
+        );
+        assert_eq!(committed.invocation_status, KernelStatus::Success);
+        assert_eq!(
+            provider_table.resolve(reply, HandleType::Reply, REPLY_USE),
+            Err(KernelStatus::StaleHandle)
+        );
+        let taken = ipc
+            .take_result(
+                &mut caller_table,
+                &mut objects,
+                started.invocation,
+                Deadline::new(4, 1),
+            )
+            .unwrap();
+        assert_eq!(taken.result, InvocationResult::provider(9, [10, 11], 0));
+        ipc.close_invocation_handle(&mut caller_table, &mut objects, started.invocation)
+            .unwrap();
+    }
+
+    #[test]
     fn deadline_before_receive_releases_move_without_reviving_sender() {
         let mut endpoints = Endpoints::new();
         let mut invocations = Invocations::new();

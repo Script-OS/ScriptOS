@@ -6520,6 +6520,16 @@ unsafe fn formal_handle_ordinary_capability(
                 request,
             )
         },
+        (shared::kernel_abi::BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW, Some(HandleType::Buffer)) => unsafe {
+            formal_handle_ordinary_buffer_describe_local_window(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                continuation,
+                request,
+            )
+        },
         (shared::kernel_abi::META_OPERATION_CLOSE, Some(HandleType::Buffer)) => unsafe {
             formal_handle_ordinary_buffer_close(
                 runtime,
@@ -6968,6 +6978,28 @@ unsafe fn formal_handle_ordinary_invocation_close(
             words: [KernelStatus::Success as u64, 0, 0, 0],
         },
     )
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_ordinary_buffer_describe_local_window(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let publication = unsafe { &*publication };
+    let table = publication
+        .exact_current_handles(execution)
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let result = unsafe {
+        FormalRuntime::dispatch_formal_ordinary_buffer_describe_local_window(
+            runtime, execution, table, request,
+        )
+    };
+    return_formal_reply(runtime, execution, trapped_frame, continuation, result)
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -12614,6 +12646,10 @@ mod tests {
             (
                 "formal_handle_ordinary_invocation_close",
                 "#[inline(never)]\nunsafe fn formal_handle_ordinary_invocation_close(",
+            ),
+            (
+                "formal_handle_ordinary_buffer_describe_local_window",
+                "#[inline(never)]\nunsafe fn formal_handle_ordinary_buffer_describe_local_window(",
             ),
             (
                 "formal_handle_ordinary_buffer_close",

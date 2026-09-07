@@ -7971,6 +7971,39 @@ where
         )
     }
 
+    /// Observe only the Buffer window already published for the exact current root. Its live
+    /// capability and custody journal select the mapping; the request supplies no address.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_ordinary_buffer_describe_local_window(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+        request: CapInvokeRequest,
+    ) -> TrapResultWords {
+        let result = (|| {
+            let (start, _, _) =
+                unsafe { Self::rebind_formal_current_ordinary_root(target, execution) }?;
+            if request.control.operation()
+                != shared::kernel_abi::BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW
+            {
+                return Err(KernelStatus::UnsupportedOperation);
+            }
+            let now = unsafe { Self::formal_boot_now(target) }?;
+            let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+            crate::lifecycle::route_buffer_describe_local_window(
+                start, table, objects, request, now,
+            )
+        })();
+        match result {
+            Ok([a1, a2, a3]) => TrapResultWords {
+                words: [KernelStatus::Success as u64, a1, a2, a3],
+            },
+            Err(status) => TrapResultWords {
+                words: [status as u64, 0, 0, 0],
+            },
+        }
+    }
+
     /// Ordinary SYSTEM roots use the same lifecycle clock composite as PM/MM.  The current
     /// publication supplies the live HandleTable; the initial table is provenance only and is
     /// intentionally not compared here.

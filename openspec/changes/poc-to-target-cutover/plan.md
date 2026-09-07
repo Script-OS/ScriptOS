@@ -683,6 +683,24 @@ custody/映射契约闭合真实 Read，不能放宽 NoBulk Receive 或用直接
 raw mount/全栈与 D90/恢复证据继续待完成，2.2/2.3/2.5 不勾选。
 
 
+**Bulk I/O 正式接线前提（2026-09-07）**：ordinary Buffer::DescribeLocalWindow 已接入正式
+dispatcher，复用 exact current table、ordinary StartFact/receipt 与既有 Buffer custody 查询；GVA、
+长度和权限仅取已发布 provider mapping。既有 lifecycle bulk Reply composite 拆为 prepare/abort/
+revalidate/commit，保留单一 IPC/Buffer/mapping token 和原归还顺序，使外层可在 PTE effect 前
+预检 future wake。Reply 的 Live/current 检查不影响既有 quiescent/Frozen D90 terminal。
+新增真实 NoBulk IPC roundtrip 验证 prepare/abort 不发布结果或消耗 Reply、重试后 commit/TakeResult
+完成；该补充测试与 bulk 映射原子性、prepare 失败回滚/retry、revoke scrub/ack 回归通过，日志保存
+为 `reply-seam-tests.log`。完整正式门通过 kernel 852（另新增一项上述 host 回归）、
+34 runtime ROOT，新增查询入口 16,688 bytes，HS/SoS 原 122,896/59,744 bytes 和预算不变。
+证据 `bulk-preconditions/`、`bulk-preconditions-runtime/`，kernel SHA-256=
+`c780ab9bb6f1bde625ad8b233ae63a32c90c3c4ddf9f5aee78c4b1adb3848217`；profile/六根 ELF 未变。
+QEMU 仍完整回归 namespace RPC 与控制快照前缀，raw trap212 的单附件 Read 在尚未接入的 Start
+准入返回 UnsupportedOperation，213 关闭快照、214 ReadyFailed(5)。本切片不声称新 bulk Reply
+composite 已被正式 I/O 消费，也不代签查询的运行期成功证据。下一步复用 PreparedInvokeStart
+接入附件 publication，并以 sealed policy 对已创建 Invocation 做观察重验，不能用空附件重新
+授权或伪造已回收的 source handle；Receive/terminal/cancel 的完整闭环仍须同批核实。
+2.2/2.3/2.5 继续未完成。
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

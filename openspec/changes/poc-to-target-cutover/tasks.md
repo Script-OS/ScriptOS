@@ -27,6 +27,11 @@ HS canonical 完整栈门已闭合：决策 hart 的 `_start` 含保留父帧、
 
 D124 启动期 PLIC pending closure 已补齐，模型测试与正式门通过；QEMU 已越过 block/RNG StartCommit，MM runtime Clock::Now 的 phase validator 已修复，QEMU 已完成两次 MemoryControl/回复；Wait sequence-only成功解码已修复，QEMU block已提交RootReady；ordinary provider Endpoint Wait已接入，847项kernel测试和正式门通过，QEMU已提交block/RNG RootReady并切出；PM恢复后的MM表数量误拒绝已修，QEMU已启动raw-store/entropy；raw-store verifier已原地reset，入口单帧降至47,328并实测通过首Clock/两次bulk获取；boot-session父子帧叠加已独立收束，入口帧7,392，正式门/QEMU前缀回归通过；DescribeNamespace无附件RPC已真实QEMU闭合，851项kernel测试及正式门通过；ordinary控制快照/Close已修并实测成功，852项kernel测试及正式门通过；当前到达带附件block Read的UnsupportedOperation边界，下一步接bulk I/O；完整raw调用图与mount运行仍待证明。runtime fn23 的 disabled-source completion 已作为独立切片修正并通过模型/正式门，真实 IRQ/ACK 证据仍待推进。
 
+Bulk I/O 接线前提已补：ordinary Buffer 本地窗口查询复用既有 custody，lifecycle Reply 已拆出
+prepare/abort/revalidate/commit，供页表修改前联合预检唤醒；正式门 kernel 852、34 runtime ROOT
+与原 HS/SoS 预算通过，QEMU 前缀仍回归至单附件 Read 的 UnsupportedOperation 边界。
+完整 bulk Start/Receive/terminal/cancel 与观察时 sealed policy 重验仍待接入，2.2 不勾选。
+
 ## 2. C3 启动、运行与失败闭包
 
 - [x] 2.1 独立关闭 Device StartCommit local tail：在首个 HS effect 前准备 exact WaitSource，或按已定契约保持同一 reconciliation owner。验证：WaitSource 容量耗尽时 HS 调用为零；lease-success 重入时 operation/Device/StartPermit 保持一致，不伪造 StartFailed 清理；对应 ELF 栈门保持通过。细节见 plan 的 Split P0。

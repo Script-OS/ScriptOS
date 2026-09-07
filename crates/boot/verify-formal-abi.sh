@@ -1023,6 +1023,7 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         formal_handle_ordinary_clock_now \
         formal_handle_ordinary_describe_boot_context \
         formal_handle_ordinary_device_request \
+        formal_handle_ordinary_buffer_describe_local_window \
         formal_handle_ordinary_buffer_close \
         formal_handle_provider_capability_receive \
         formal_handle_provider_capability_reply \
