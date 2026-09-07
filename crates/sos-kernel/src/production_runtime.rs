@@ -101,7 +101,7 @@ use crate::{
 #[cfg(any(test, target_arch = "riscv64"))]
 use security::RevocationStamp;
 #[cfg(any(test, target_arch = "riscv64"))]
-use shared::kernel_abi::{InvokeMode, RawHandle};
+use shared::kernel_abi::{InvokeMode, RawHandle, ENDPOINT_REQUEST_AVAILABLE};
 #[cfg(any(test, target_arch = "riscv64"))]
 use shared::kernel_abi::{
     DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA,
@@ -111,8 +111,8 @@ use shared::kernel_abi::{
 
 #[cfg(target_arch = "riscv64")]
 use shared::kernel_abi::{
-    ENDPOINT_REQUEST_AVAILABLE, META_OPERATION_CLOSE, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
-    START_PERMIT_OPERATION_COMMIT, START_PERMIT_READY_MASK,
+    META_OPERATION_CLOSE, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER, START_PERMIT_OPERATION_COMMIT,
+    START_PERMIT_READY_MASK,
 };
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -584,10 +584,10 @@ pub(crate) enum FormalEndpointWaitCommit {
     },
 }
 
-/// Narrow ordinary-root WaitOne proof for the caller-owned MM Invocation admitted by the current
-/// root->SystemMemory contract. Every fallible provenance fact is copied out of the live
-/// lifecycle/IPC graph before WaitCore is allowed to publish Registering. Commit mechanically
-/// revalidates this exact snapshot and only then consumes it through the ordinary wait path.
+/// Closed-world ordinary-root Invocation wait proof. It admits the existing exact WaitOne routes
+/// and Entropy's sole two-source RNG Invocation plus own Random Endpoint WaitMany. Every fallible
+/// provenance fact is copied out before WaitCore may publish Registering, then commit revalidates
+/// the same snapshot before using the common ordinary wait path.
 #[cfg(any(test, target_arch = "riscv64"))]
 pub(crate) struct PreparedFormalOrdinaryInvocationWait {
     address_space: Option<PreparedAddressSpaceSwitch>,
@@ -620,6 +620,21 @@ pub(crate) struct PreparedFormalOrdinaryInvocationWait {
     provider_table_snapshot: HandleTableSnapshotId,
     canonical_provider_endpoint: ObjectRef,
     route: EndpointRoute,
+    entropy_many: Option<PreparedFormalEntropyWaitMany>,
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+#[derive(Clone, Copy)]
+struct PreparedFormalEntropyWaitMany {
+    spec_buffer: RawHandle,
+    spec_buffer_capability: Capability,
+    spec_buffer_revocation: RevocationStamp,
+    specs: [shared::kernel_abi::WaitSpec; 2],
+    random_handle: RawHandle,
+    random_capability: Capability,
+    random_revocation: RevocationStamp,
+    random_source: WaitSourceId,
+    random_route: EndpointRoute,
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -1538,6 +1553,29 @@ fn validate_formal_ordinary_invocation_wait_request(
         return Err(KernelStatus::InvalidDescriptor);
     }
     Ok(target)
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_entropy_wait_many_specs(
+    root_index: u32,
+    specs: [shared::kernel_abi::WaitSpec; 2],
+) -> Result<RawHandle, KernelStatus> {
+    if root_index != shared::system_boot::C3_ENTROPY_ROOT_INDEX {
+        return Err(KernelStatus::OperationDenied);
+    }
+    if !specs[0].is_well_formed()
+        || specs[0].interests != INVOCATION_TERMINAL
+        || specs[0]
+            .target
+            .decode()
+            .is_none_or(|parts| parts.kind != HandleType::Invocation)
+        || !specs[1].is_well_formed()
+        || specs[1].target != shared::system_boot::entropy_random_provider_handle()
+        || specs[1].interests != ENDPOINT_REQUEST_AVAILABLE
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(specs[0].target)
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -8271,9 +8309,9 @@ where
         );
     }
 
-    /// Read-only admission for the sole ordinary-root Invocation WaitOne. The current root,
-    /// waited Invocation, immutable request, and MM endpoint publication are all re-derived from
-    /// kernel-owned state before WaitCore can publish Registering.
+    /// Read-only admission for one closed-world ordinary Invocation wait. The current root,
+    /// waited Invocation and provider publication are re-derived for every route; Entropy's exact
+    /// two-source wait additionally proves its own Random Endpoint before registration.
     #[cfg(target_arch = "riscv64")]
     pub(crate) unsafe fn preflight_formal_ordinary_invocation_wait(
         target: *mut Self,
@@ -8305,14 +8343,58 @@ where
             return Err(KernelStatus::StalePermit);
         }
         let caller_root_index = caller_receipt.root_index();
-        let raw = validate_formal_ordinary_invocation_wait_request(caller_root_index, request)?;
         let now = unsafe { Self::formal_boot_now(target) }?;
+        if !request.deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         if request.deadline.clock_epoch != now.clock_epoch {
             return Err(KernelStatus::ClockEpochMismatch);
         }
+        let deadline = Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
 
         let table = lifecycle.process_handle_table(current.process())?;
         let current_table_snapshot = table.snapshot_id();
+        let (raw, entropy_many_input) = match request.arguments {
+            WaitArguments::One { .. } => (
+                validate_formal_ordinary_invocation_wait_request(caller_root_index, request)?,
+                None,
+            ),
+            WaitArguments::Many {
+                spec_count: 2,
+                spec_buffer,
+            } if caller_root_index == shared::system_boot::C3_ENTROPY_ROOT_INDEX
+                && request.control.operation() == WaitOperation::WaitMany
+                && request.control.spec_count() == 2
+                && spec_buffer != RawHandle::INVALID =>
+            {
+                let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+                let capability = *table.resolve(spec_buffer, HandleType::Buffer, BUFFER_READ)?;
+                let revocation = objects.current_revocation(capability.object)?;
+                capability
+                    .grant
+                    .permits(BUFFER_READ, deadline, 0, revocation)
+                    .map_err(map_grant_use_error)?;
+                let mut bytes = [0u8; shared::kernel_abi::WaitSpec::BYTE_LEN * 2];
+                if objects.buffer_len(capability.object)? < bytes.len() {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+                objects.read_buffer_exact(capability.object, &mut bytes)?;
+                let mut first = [0u8; shared::kernel_abi::WaitSpec::BYTE_LEN];
+                first.copy_from_slice(&bytes[..shared::kernel_abi::WaitSpec::BYTE_LEN]);
+                let mut second = [0u8; shared::kernel_abi::WaitSpec::BYTE_LEN];
+                second.copy_from_slice(&bytes[shared::kernel_abi::WaitSpec::BYTE_LEN..]);
+                let specs = [
+                    shared::kernel_abi::WaitSpec::from_le_bytes(first),
+                    shared::kernel_abi::WaitSpec::from_le_bytes(second),
+                ];
+                let invocation = validate_formal_entropy_wait_many_specs(caller_root_index, specs)?;
+                (
+                    invocation,
+                    Some((spec_buffer, capability, revocation, specs)),
+                )
+            }
+            _ => return Err(KernelStatus::InvalidDescriptor),
+        };
         let waited_capability = *table.resolve(raw, HandleType::Invocation, INVOCATION_WAIT)?;
         let invocation = waited_capability.object;
         let (reply, context, audit, immutable_request, expects_reply, bulk_terminal_disposition) = {
@@ -8397,6 +8479,55 @@ where
             immutable_request,
             bulk_terminal_disposition,
         )?;
+        let entropy_many = match entropy_many_input {
+            Some((spec_buffer, spec_buffer_capability, spec_buffer_revocation, specs)) => {
+                if provider_root_index != shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX
+                    || immutable_request.operation
+                        != shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH
+                    || bulk_terminal_disposition != BulkTerminalDisposition::ReturnOnAnyTerminal
+                {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                let random_handle = shared::system_boot::entropy_random_provider_handle();
+                let rights =
+                    Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
+                let random_capability =
+                    *table.resolve(random_handle, HandleType::Endpoint, rights)?;
+                let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+                let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+                let random_route =
+                    EndpointAuthority::new(endpoints, waits).route(random_capability.object)?;
+                validate_formal_provider_endpoint_route(
+                    shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                    random_handle,
+                    random_route,
+                    current.process(),
+                    caller_identity,
+                )?;
+                let random_source = endpoints.resolve_wait_source(
+                    random_capability.object,
+                    random_capability.grant.bounds.rights,
+                    ENDPOINT_REQUEST_AVAILABLE,
+                )?;
+                let random_revocation = endpoints.current_revocation(random_capability.object)?;
+                random_capability
+                    .grant
+                    .permits(Rights::NONE, deadline, 0, random_revocation)
+                    .map_err(map_grant_use_error)?;
+                Some(PreparedFormalEntropyWaitMany {
+                    spec_buffer,
+                    spec_buffer_capability,
+                    spec_buffer_revocation,
+                    specs,
+                    random_handle,
+                    random_capability,
+                    random_revocation,
+                    random_source,
+                    random_route,
+                })
+            }
+            None => None,
+        };
 
         let (target_start, address_space) = match scheduler_target {
             Some((target_process, target_thread, target_satp)) => {
@@ -8460,6 +8591,7 @@ where
             provider_table_snapshot,
             canonical_provider_endpoint,
             route,
+            entropy_many,
         })
     }
 
@@ -8499,6 +8631,7 @@ where
             provider_table_snapshot,
             canonical_provider_endpoint,
             route,
+            entropy_many,
         } = prepared;
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
@@ -8537,10 +8670,31 @@ where
         if table.snapshot_id() != current_table_snapshot {
             return Err(KernelStatus::StalePermit);
         }
-        if validate_formal_ordinary_invocation_wait_request(caller_root_index, request)?
-            != waited_handle
-        {
-            return Err(KernelStatus::StalePermit);
+        match entropy_many {
+            None => {
+                if validate_formal_ordinary_invocation_wait_request(caller_root_index, request)?
+                    != waited_handle
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+            }
+            Some(proof) => {
+                let WaitArguments::Many {
+                    spec_count: 2,
+                    spec_buffer,
+                } = request.arguments
+                else {
+                    return Err(KernelStatus::StalePermit);
+                };
+                if request.control.operation() != WaitOperation::WaitMany
+                    || request.control.spec_count() != 2
+                    || spec_buffer != proof.spec_buffer
+                    || caller_root_index != shared::system_boot::C3_ENTROPY_ROOT_INDEX
+                    || proof.specs[0].target != waited_handle
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+            }
         }
         let live_waited = *table.resolve(waited_handle, HandleType::Invocation, INVOCATION_WAIT)?;
         if live_waited != waited_capability || live_waited.object != waited_invocation {
@@ -8645,6 +8799,60 @@ where
             immutable_request,
             bulk_terminal_disposition,
         )?;
+        if let Some(proof) = entropy_many {
+            if provider_root_index != shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX
+                || immutable_request.operation
+                    != shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH
+                || bulk_terminal_disposition != BulkTerminalDisposition::ReturnOnAnyTerminal
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let live_buffer = *table.resolve(proof.spec_buffer, HandleType::Buffer, BUFFER_READ)?;
+            let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+            if live_buffer != proof.spec_buffer_capability
+                || objects.current_revocation(live_buffer.object)? != proof.spec_buffer_revocation
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let mut bytes = [0u8; shared::kernel_abi::WaitSpec::BYTE_LEN * 2];
+            objects.read_buffer_exact(live_buffer.object, &mut bytes)?;
+            let mut first = [0u8; shared::kernel_abi::WaitSpec::BYTE_LEN];
+            first.copy_from_slice(&bytes[..shared::kernel_abi::WaitSpec::BYTE_LEN]);
+            let mut second = [0u8; shared::kernel_abi::WaitSpec::BYTE_LEN];
+            second.copy_from_slice(&bytes[shared::kernel_abi::WaitSpec::BYTE_LEN..]);
+            if [
+                shared::kernel_abi::WaitSpec::from_le_bytes(first),
+                shared::kernel_abi::WaitSpec::from_le_bytes(second),
+            ] != proof.specs
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let rights = Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
+            let live_random = *table.resolve(proof.random_handle, HandleType::Endpoint, rights)?;
+            if live_random != proof.random_capability {
+                return Err(KernelStatus::StalePermit);
+            }
+            let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            let live_route = EndpointAuthority::new(endpoints, waits).route(live_random.object)?;
+            if live_route != proof.random_route
+                || endpoints.current_revocation(live_random.object)? != proof.random_revocation
+                || endpoints.resolve_wait_source(
+                    live_random.object,
+                    live_random.grant.bounds.rights,
+                    ENDPOINT_REQUEST_AVAILABLE,
+                )? != proof.random_source
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            validate_formal_provider_endpoint_route(
+                shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                proof.random_handle,
+                live_route,
+                current_process,
+                caller_identity,
+            )?;
+        }
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
@@ -12987,6 +13195,66 @@ mod tests {
     }
 
     #[test]
+    fn formal_entropy_wait_many_pair_is_exact_and_keeps_observations() {
+        let invocation = RawHandle::new(7, 1, HandleType::Invocation).unwrap();
+        let specs = [
+            shared::kernel_abi::WaitSpec {
+                target: invocation,
+                interests: INVOCATION_TERMINAL,
+                flags: 0,
+                expected: 9,
+                user_key: 0x51,
+            },
+            shared::kernel_abi::WaitSpec {
+                target: shared::system_boot::entropy_random_provider_handle(),
+                interests: ENDPOINT_REQUEST_AVAILABLE,
+                flags: 0,
+                expected: 12,
+                user_key: 0x52,
+            },
+        ];
+        assert_eq!(
+            validate_formal_entropy_wait_many_specs(
+                shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                specs,
+            ),
+            Ok(invocation)
+        );
+        assert_eq!(
+            validate_formal_entropy_wait_many_specs(
+                shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                specs,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        for malformed in [
+            [specs[1], specs[0]],
+            [
+                shared::kernel_abi::WaitSpec {
+                    interests: 0,
+                    ..specs[0]
+                },
+                specs[1],
+            ],
+            [
+                specs[0],
+                shared::kernel_abi::WaitSpec {
+                    target: shared::system_boot::rng_driver_source_endpoint_handle(),
+                    ..specs[1]
+                },
+            ],
+        ] {
+            assert_eq!(
+                validate_formal_entropy_wait_many_specs(
+                    shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                    malformed,
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+    }
+
+    #[test]
     fn formal_ordinary_device_wait_request_is_exact_driver_waitone() {
         let block = shared::system_boot::block_driver_device_handle();
         let pending = device_wait_one_request(
@@ -15127,6 +15395,196 @@ mod tests {
                 .invocation_result(&caller_table, second.invocation),
             Err(KernelStatus::WouldBlock)
         );
+    }
+
+    #[test]
+    fn formal_ordinary_wait_many_commits_mixed_invocation_and_endpoint_sources() {
+        for winner in 0..=2 {
+            let mut endpoints = SmallEndpoints::new();
+            let mut waits = SmallWaits::new();
+            let mut invocations = SmallInvocations::with_audit_capacity_for_test(64, &mut waits);
+            let mut replies = SmallReplies::new();
+            let mut caller_table = SmallTable::new();
+            let mut provider_table = SmallTable::new();
+            let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
+            let caller = start_live_small(&mut life, 30);
+            let provider = start_live_small(&mut life, 31);
+            let caller_thread = life.start_fact(caller).unwrap().thread;
+            let thread = ThreadKey::new(caller_thread.slot, caller_thread.generation).unwrap();
+            waits.bind_thread(thread).unwrap();
+            let (_, caller_endpoint, _) = setup_mm_endpoint(
+                &mut endpoints,
+                &mut waits,
+                &mut caller_table,
+                &mut provider_table,
+                provider,
+                &life,
+            );
+            let (_random_endpoint, random_client_handle, random_provider_handle) =
+                setup_mm_endpoint(
+                    &mut endpoints,
+                    &mut waits,
+                    &mut provider_table,
+                    &mut caller_table,
+                    caller,
+                    &life,
+                );
+            let spec = MmDeviceLayoutSpec::new(2, 12, true).unwrap().to_word();
+            let started =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits)
+                    .invoke_start(
+                        &mut caller_table,
+                        &mut provider_table,
+                        &mut NoExternalObjects,
+                        &MmPolicy,
+                        &life,
+                        invoke_request(caller, caller_endpoint, 1, spec),
+                        Deadline::new(1, 1),
+                    )
+                    .unwrap();
+            let invocation = caller_table
+                .resolve(started.invocation, HandleType::Invocation, INVOCATION_WAIT)
+                .unwrap()
+                .object;
+            let specs = [
+                shared::kernel_abi::WaitSpec {
+                    target: started.invocation,
+                    interests: INVOCATION_TERMINAL,
+                    flags: 0,
+                    expected: 0,
+                    user_key: 0x51,
+                },
+                shared::kernel_abi::WaitSpec {
+                    target: random_provider_handle,
+                    interests: ENDPOINT_REQUEST_AVAILABLE,
+                    flags: 0,
+                    expected: 0,
+                    user_key: 0x52,
+                },
+            ];
+            let mut bytes = [0u8; shared::kernel_abi::WaitSpec::BYTE_LEN * 2];
+            bytes[..shared::kernel_abi::WaitSpec::BYTE_LEN]
+                .copy_from_slice(&specs[0].to_le_bytes());
+            bytes[shared::kernel_abi::WaitSpec::BYTE_LEN..]
+                .copy_from_slice(&specs[1].to_le_bytes());
+            let mut objects = crate::objects::ObjectAuthority::<2, 64>::new();
+            let spec_object = objects.mint_buffer(&bytes).unwrap();
+            let spec_revocation = objects.current_revocation(spec_object).unwrap();
+            let spec_buffer = caller_table
+                .issue(
+                    spec_object,
+                    small_grant(BUFFER_READ, Deadline::new(200, 1), spec_revocation),
+                )
+                .unwrap();
+            let request = WaitControlRequest {
+                control: WaitControlWord::new(WaitOperation::WaitMany, 2).unwrap(),
+                deadline: AbsoluteDeadline::new(100, 1),
+                arguments: WaitArguments::Many {
+                    spec_count: 2,
+                    spec_buffer,
+                },
+            };
+            let reply = InvocationAuthority::new(&mut invocations, &mut waits)
+                .reply_binding(invocation)
+                .unwrap();
+            if winner == 2 {
+                let incoming =
+                    IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits)
+                        .invoke_start(
+                            &mut provider_table,
+                            &mut caller_table,
+                            &mut NoExternalObjects,
+                            &MmPolicy,
+                            &life,
+                            invoke_request(provider, random_client_handle, 2, spec),
+                            Deadline::new(1, 1),
+                        )
+                        .unwrap();
+                assert!(incoming.wakes.as_slice().is_empty());
+                InvocationAuthority::new(&mut invocations, &mut waits)
+                    .reply(
+                        invocation,
+                        reply.authority,
+                        Deadline::new(2, 1),
+                        0,
+                        [0; 2],
+                        0,
+                    )
+                    .unwrap();
+            }
+            let commit = commit_formal_ordinary_invocation_wait_with_ipc(
+                &caller_table,
+                &objects,
+                &mut IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits),
+                thread,
+                request,
+                Deadline::new(1, 1),
+                None,
+                None,
+            )
+            .unwrap();
+            if winner == 2 {
+                assert!(matches!(
+                    commit,
+                    FormalOrdinaryWaitCommit::Immediate(TrapResultWords {
+                        words: [status, 0x51, 1, readiness],
+                    }) if status == KernelStatus::Success as u64
+                        && readiness == pack_wait_observation(0, INVOCATION_TERMINAL)
+                ));
+                continue;
+            }
+            let wait = match commit {
+                FormalOrdinaryWaitCommit::Waiting { wait, .. } => wait,
+                FormalOrdinaryWaitCommit::Immediate(result) => {
+                    panic!("both mixed sources were pending: {result:?}")
+                }
+            };
+            let wakes = if winner == 0 {
+                InvocationAuthority::new(&mut invocations, &mut waits)
+                    .reply(
+                        invocation,
+                        reply.authority,
+                        Deadline::new(2, 1),
+                        0,
+                        [0; 2],
+                        0,
+                    )
+                    .unwrap()
+            } else {
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits)
+                    .invoke_start(
+                        &mut provider_table,
+                        &mut caller_table,
+                        &mut NoExternalObjects,
+                        &MmPolicy,
+                        &life,
+                        invoke_request(provider, random_client_handle, 2, spec),
+                        Deadline::new(2, 1),
+                    )
+                    .unwrap()
+                    .wakes
+            };
+            assert_eq!(wakes.as_slice(), &[wait]);
+            let result =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits)
+                    .take_wait_result(wait)
+                    .unwrap();
+            assert_eq!(result.spec_index, winner);
+            assert_eq!(result.user_key, if winner == 0 { 0x51 } else { 0x52 });
+            assert_eq!(
+                result.readiness,
+                if winner == 0 {
+                    INVOCATION_TERMINAL
+                } else {
+                    ENDPOINT_REQUEST_AVAILABLE
+                }
+            );
+            assert_eq!(
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits,)
+                    .take_wait_result(wait),
+                Err(KernelStatus::StaleHandle)
+            );
+        }
     }
 
     type TestOwner = ProductionRuntimeAuthority<TestPublication>;

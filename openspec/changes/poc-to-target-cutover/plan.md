@@ -101,17 +101,17 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码已切为 Native6 /
 InitialHandlePlan4 / canonical七根；typed AuditStream Drain/Wait、真实328页spool、StartCommit
-联合启用和未发布回滚已接入。完整host/cross/ELF/debt/signed raw门通过：kernel885项，37个
+联合启用和未发布回滚已接入。完整host/cross/ELF/debt/signed raw门通过：kernel887项，37个
 runtime ROOT全部满足24,576-byte门，完整入口59,712/65,536 bytes；新增实际签名镜像的kernel
 root语义检查通过。真实物化为829 semantic + 49 import = 878/1024页，未扩大resident pool。
 
-冻结工件`target/c3-test-generation-20260907/audit-seven-v6/`及对应runtime目录记录当前证据。
+冻结工件`target/c3-test-generation-20260907/audit-seven-v7/`及对应runtime/milestones目录记录当前证据。
 v3已验证PM/MM/Audit/block/rng Ready、七根StartCommit、6次656-byte Drain成功与空源Wait。
 Entropy的MM请求期限、source grant寿命和误用provider-only Describe已修正，ReadyContract为v3；
-共同启动期限采用有限30秒、machine epoch4。v6已真实提交Entropy Ready、创建第一笔FillBatch，
-其双目标WaitMany尚被formal dispatcher拒绝。随后的Cancel成功，cleanup Wait暴露既有grant期限
-债务并触发Entropy退出；Unhealthy后下一MM trap仍停机，整代收尾未闭合。
-下一步接入Entropy的source/Random联合WaitMany，继续mount/CryptoReady，再闭合copy失败/source留存、精确容量耗尽
+共同启动期限采用有限30秒、machine epoch4。v7已真实提交Entropy Ready、创建第一笔FillBatch，
+双目标WaitMany成功阻塞并切换执行。RNG首次Receive被共享active-provider根白名单返回
+OperationDenied7，随后退出；低干扰运行复现相同Unhealthy停机，整代收尾未闭合。
+下一步补齐该入口的RNG身份分类，继续mount/CryptoReady，再闭合copy失败/source留存、精确容量耗尽
 first-failure与D90/PM teardown。2.2/2.7/2.8仍不勾选；历史六根证据不代签七根目标。
 
 
@@ -6872,3 +6872,27 @@ v6 trace203提交Entropy Ready，208创建FillBatch；211的双目标WaitMany返
 213真实Cancel成功，215使用fresh cleanup deadline的Wait超过原Invocation grant并失败，216
 Entropy ProcessExit后恢复MM，217被Unhealthy terminal-only门拒绝。WaitMany沿既有同一WaitCore
 契约接入；grant清理与整代收尾债务分别处理，不用此记录代签D90资源闭包或CryptoReady。
+
+
+### 2026-09-08 Entropy WaitMany生产checkpoint
+
+双目标WaitMany复用ordinary Invocation wait与唯一WaitCore；附加证明只记录原spec Buffer、
+两个wire spec及本地Random Endpoint授权，不缓存ready状态，也不增加另一套调度/队列。
+commit重验Buffer内容与capability/route后，交给既有poll/register/recheck，保留单winner和原user key。
+两个新增测试覆盖精确Entropy形状，以及真实Invocation terminal/反向Endpoint入队的阻塞唤醒、
+双ready即时首spec选择与结果单次提取；机制fixture不冒充RNG生产身份证明。
+
+v7完整正式门通过：kernel887，37个runtime ROOT均不超过24,576 bytes；Wait入口23,712，
+ordinary Invocation wait23,600，SoS入口59,712，HS122,896；resident仍为878/1024页。
+证据位于`audit-seven-v7/sha256.txt`、`audit-seven-v7-runtime/trace.live`和
+`audit-seven-v7-milestones/trace.live`：
+
+- kernel `12878fa7a5848a1b9a20196969f7252adb6da9fcfa54012f8e3ec7f2656af7f1`；
+- profile `5e8d04a2b87369e2de06f3594da6481629b623bbc0afba0c1bf4f56a8fecc21c`；
+- raw `0c489933b19d90958bbb72a6174b61ac16e26de6543d739ab47973d7ad9936ff`。
+
+实际trap211的WaitMany阻塞并切换MM，随后Audit完成第5次Drain；RNG首次Receive230返回
+OperationDenied7，231声明退出，232下一RawStore trap被Unhealthy guard停机。共享active-provider
+分类仍只包含MM/Block，精确定位为进入RNG descriptor/bulk/provenance检查之前的拒绝；下一切片
+补齐该分类。低干扰milestones同样观察Audit/block/rng/Entropy Ready、5次Drain及同一停机位置，
+CryptoReady=false。不能用本checkpoint代签两批FillBatch、mount、跨64记录或D90资源闭包。

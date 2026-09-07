@@ -7580,6 +7580,28 @@ unsafe fn formal_handle_wait(
 
     match current_route {
         FormalCurrentRoute::Ordinary => {
+            if matches!(
+                request.arguments,
+                shared::kernel_abi::WaitArguments::Many {
+                    spec_count: 2,
+                    spec_buffer,
+                } if request.control.operation() == shared::kernel_abi::WaitOperation::WaitMany
+                    && request.control.spec_count() == 2
+                    && spec_buffer != shared::kernel_abi::RawHandle::INVALID
+            ) {
+                // Production admission binds this pair to Entropy's source Invocation and its
+                // own Random Endpoint. Reuse the same atomic wait and scheduling continuation.
+                return unsafe {
+                    formal_handle_ordinary_invocation_wait(
+                        runtime,
+                        publication,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        request,
+                    )
+                };
+            }
             let kind = match request.arguments {
                 shared::kernel_abi::WaitArguments::One { target, .. }
                     if request.control.operation()

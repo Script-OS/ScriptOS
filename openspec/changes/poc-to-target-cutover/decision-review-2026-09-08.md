@@ -350,3 +350,15 @@ dispatcher返回InvalidDescriptor。采用补生产binding：同一WaitCore同�
 实际消费形状，其余输入继续拒绝，不增加第二wait队列或公开ABI。正式栈门及即时/阻塞/错误路径
 仍须独立验证。v6失败后的Cancel成功，cleanup Wait新deadline超过原grant的债务保持独立记录，
 不通过删除grant检查掩盖。
+
+
+## 19. RNG进入既有active-provider身份分类
+
+v7实际双目标WaitMany已经阻塞切换；RNG首次Receive返回OperationDenied7。共享provider身份
+入口仍只认MM/Block，因而在RNG专属wire、caller与bulk检查之前拒绝。这是既定RNG provider
+角色在外层接线的遗漏，采用补入RNG一项，不增加新身份实体或另一套Receive/Reply路径。
+
+原有active/ready、generation、StartFact/receipt、sealed identity、healthy及MemoryControl Active
+检查全部保留；MM专用wrapper仍二次限制为MM，RawStore/Entropy不随此改动开放provider协议。
+验证使用现有typed请求测试与真实Receive/Reply链，不为白名单本身再抽仅供测试的helper。
+容量失败、cleanup grant与整代Unhealthy收尾继续分开处理。
