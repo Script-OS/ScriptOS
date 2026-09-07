@@ -106,7 +106,7 @@ impl EntropySourceRequest {
             handle: self.buffer,
             rights: BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
             deadline_ticks: deadline.ticks,
-            operation_budget_ceiling: 0,
+            operation_budget_ceiling: crate::system_boot::ENTROPY_SOURCE_BULK_OPERATION_BUDGET,
             deadline_epoch: deadline.clock_epoch,
             transfer_mode: TransferMode::Borrow as u8,
             delegation_depth: 0,
@@ -299,6 +299,10 @@ mod tests {
         assert_eq!(attachment.handle, buffer());
         assert_eq!(attachment.rights, BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE);
         assert_eq!(attachment.transfer_mode, TransferMode::Borrow as u8);
+        assert_eq!(
+            attachment.operation_budget_ceiling,
+            crate::system_boot::ENTROPY_SOURCE_BULK_OPERATION_BUDGET
+        );
     }
 
     #[test]

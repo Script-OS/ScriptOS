@@ -377,7 +377,7 @@ pub const BLOCK_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS VirtIO Block Driver ReadyContract v2\0";
 pub const BLOCK_DRIVER_FAILURE_DOMAIN: &[u8] = b"ScriptOS VirtIO Block Driver Failure v1\0";
 pub const RNG_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS VirtIO RNG Driver ReadyContract v2\0";
+    b"ScriptOS VirtIO RNG Driver ReadyContract v3\0";
 pub const RNG_DRIVER_FAILURE_DOMAIN: &[u8] = b"ScriptOS VirtIO RNG Driver Failure v1\0";
 pub const RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS Persistent RawStore ReadyContract v2\0";
@@ -984,6 +984,15 @@ pub fn block_driver_failure_digest(stage: u32, status: u32) -> [u8; 32] {
 
 #[cfg(feature = "boot-handoff")]
 pub fn rng_driver_ready_contract_digest() -> [u8; 32] {
+    rng_driver_ready_contract_digest_with_source_operation_budget(
+        ENTROPY_SOURCE_BULK_OPERATION_BUDGET,
+    )
+}
+
+#[cfg(feature = "boot-handoff")]
+fn rng_driver_ready_contract_digest_with_source_operation_budget(
+    source_operation_budget: u64,
+) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(RNG_DRIVER_READY_CONTRACT_DOMAIN);
     for handle in [
@@ -1001,6 +1010,7 @@ pub fn rng_driver_ready_contract_digest() -> [u8; 32] {
     hasher.update(&ENTROPY_SOURCE_OPERATION_SET_ID.to_le_bytes());
     hasher.update(&ENTROPY_SOURCE_OPERATION_FILL_BATCH.0.to_le_bytes());
     hasher.update(&ENTROPY_SOURCE_BATCH_BYTES.to_le_bytes());
+    hasher.update(&source_operation_budget.to_le_bytes());
     hasher.update(&RNG_DRIVER_SOURCE_PROVIDER_RIGHTS.to_le_bytes());
     hasher.update(&RNG_DRIVER_RECEIVE_WINDOW_TICKS.to_le_bytes());
     hasher.update(&MM_SYSTEM_MEMORY_INTERFACE_ID[0].to_le_bytes());
@@ -1335,6 +1345,20 @@ mod tests {
         assert_eq!(RNG_DRIVER_REQUIRED_FEATURES, 1 << 32);
         assert_eq!(RNG_DRIVER_FORBIDDEN_FEATURES, 0);
         assert_eq!(RNG_DRIVER_DEVICE_RIGHTS, DEVICE_KNOWN_RIGHTS);
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn rng_ready_contract_binds_source_buffer_operation_budget() {
+        let digest = rng_driver_ready_contract_digest();
+        assert_ne!(digest, [0; 32]);
+        assert_eq!(digest, rng_driver_ready_contract_digest());
+        assert_ne!(
+            digest,
+            rng_driver_ready_contract_digest_with_source_operation_budget(
+                ENTROPY_SOURCE_BULK_OPERATION_BUDGET + 1,
+            )
+        );
     }
 
     #[cfg(feature = "boot-handoff")]

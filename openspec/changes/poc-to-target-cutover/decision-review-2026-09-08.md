@@ -374,3 +374,27 @@ MM签发source父grant及ReadyContract已采用ENTROPY_SOURCE_BULK_OPERATION_BUD
 不把Describe检查降为0，不开放owner-side Describe，不新增窗口观察API。预算是每次操作的
 授权上限，不是逐次扣减余额；既有provider Published custody/process/address-space核验全部保留。
 这是既定provider观察行为的契约对齐，成功两批和CryptoReady仍以新冻结镜像的实际运行判定。
+
+
+RNG ReadyContract同时推进v3并绑定该预算，以覆盖其Describe行为；Entropy当前v3已包含同一值，
+不再升版。RNG initial handle授权未改，不调整其grant policy revision；Endpoint policy与真实ELF
+依常规producer进入新profile身份。另发现Random服务的附件也使用预算0，待真实Random consumer
+接线单独处理，不混入本次source FillBatch修复。
+
+
+## 21. 容量失败必须由实际Invocation create传播
+
+§12下一切片采用实际create错误路径携带的内部精确capacity事实，包含generation、capacity与
+attempted sequence；仅合法下一条capacity+1代表额度用尽。未绑定、source/readiness异常、零值/
+溢出与并发audit slot压力继续保留自己的失败分类，不能统称为累计额度耗尽。
+
+不能在formal入口收到通用AuditUnavailable后补查arena推断：请求可能更早就被descriptor、route
+或policy拒绝，尚未抵达create。精确事实沿Invocation create → IPC prepare → formal错误分支传播，
+再在同一authority gate内预检并提交ledger first failure。health first failure区分Root与AuditCapacity，
+保留root termination数组；容量失败不写假的TerminationFact，也不借用PM/Audit的root index。
+
+Active转Unhealthy需联合预检未启动StartPermit的terminal wakes并实际交付；首次原因保持不覆盖，
+重放不重复transition。保留已准入Audit source/记录。当前Unhealthy并不允许普通Drain继续运行，
+因此不把“保留记录”写成“失败后仍可消费”；Audit waiter随其真实D90撤销。PM整代teardown和
+Unhealthy terminal入口收尾仍是独立闭环依赖，不能用first-failure类型重构冒充关闭2.4。
+本节为已审查的后续实施方向，尚未落代码。

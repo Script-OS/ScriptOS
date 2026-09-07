@@ -835,7 +835,7 @@ const RNG_DRIVER_SOURCE_RULE: InvocationPolicyRuleProfile = {
         HandleType::Buffer,
         InvocationTransferModeSet::BORROW,
         BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
-        0,
+        ENTROPY_SOURCE_BULK_OPERATION_BUDGET,
         0,
     );
     InvocationPolicyRuleProfile {

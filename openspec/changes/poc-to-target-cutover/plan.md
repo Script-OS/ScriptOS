@@ -105,14 +105,15 @@ InitialHandlePlan4 / canonical七根；typed AuditStream Drain/Wait、真实328�
 runtime ROOT全部满足24,576-byte门，完整入口59,712/65,536 bytes；新增实际签名镜像的kernel
 root语义检查通过。真实物化为829 semantic + 49 import = 878/1024页，未扩大resident pool。
 
-冻结工件`target/c3-test-generation-20260907/audit-seven-v8/`及对应runtime/milestones目录记录当前证据。
+冻结工件`target/c3-test-generation-20260907/audit-seven-v9/`及对应runtime/milestones/source-proof2目录记录当前证据。
 v3已验证PM/MM/Audit/block/rng Ready、七根StartCommit、6次656-byte Drain成功与空源Wait。
 Entropy的MM请求期限、source grant寿命和误用provider-only Describe已修正，ReadyContract为v3；
 共同启动期限采用有限30秒、machine epoch4。v7已真实提交Entropy Ready、创建第一笔FillBatch，
-双目标WaitMany成功阻塞并切换执行。v8补齐RNG共享provider分类后，Receive/失败Reply及
-Entropy TakeResult/Close均成功；RawStore已Ready，低干扰运行交付421条Audit记录。RNG Describe
-仍因附件operation budget为0返回OperationDenied7，CryptoReady尚未成立，整代收尾未闭合。
-下一步对齐现有source grant预算1，继续CryptoReady，再闭合copy失败/source留存、精确容量耗尽
+双目标WaitMany成功阻塞并切换执行。v9补齐RNG provider分类和source附件预算后，RNG两批
+Reply的epoch/sequence为1/1、1/2，Entropy两次TakeResult/Close成功并进入CryptoReady；同一冻结
+镜像低干扰运行还观察RawStore Ready和301条Audit记录。完整逐trap运行仍暴露短Invocation grant
+使延迟终局读取失败，整代收尾未闭合。
+下一步独立闭合终局授权寿命、copy失败/source留存、精确容量耗尽
 first-failure与D90/PM teardown。2.2/2.7/2.8仍不勾选；历史六根证据不代签七根目标。
 
 
@@ -6918,3 +6919,33 @@ journal检查无须放宽。RawStore8135真实Ready；8179是idle supervisor tim
 656-byte Drain成功；root indexes2/3/4/5/6均成功Ready，CryptoReady=false。取得mount/跨64证据后
 由host SIGINT停止observer并清理QEMU；不能写成观察目标全部达成。PM/MM沿前缀既有证据。
 2.2/2.3/2.4/2.7/2.8保持未完成，source成功两批与CryptoReady继续验证。
+
+
+### 2026-09-08 FillBatch预算对齐与CryptoReady checkpoint
+
+FillBatch descriptor及RNG source attachment policy使用现有operation budget1，RNG ReadyContract
+v3同时绑定此成本；Entropy ReadyContract v3已覆盖同值，不再升版。provider-only Published custody
+和grant权限检查保留，真实Native/profile重生。shared240/kernel887及完整正式门通过；37个runtime
+ROOT仍≤24,576，Wait23,712/ordinary Invocation wait23,600，SoS59,712/HS122,896。
+资源诊断为40 MemoryObjects、829 semantic+49 import=878/1024页，146页余量，未扩池。
+
+冻结`audit-seven-v9/sha256.txt`及resident-budget记录精确输入：
+
+- kernel `ad1a772618f9af9110805323c9faf675672041c72bf3e758da17941bbb0b0bc0`；
+- profile `92640565eea80c0b0bfe576079bc6f5b447247dc2c7132afc62025748300671e`；
+- raw `04187b5f2d519cfdf25fd1058aca2ad469febe86798e2d63e3257133c0dbf2d6`；
+- provisioned `024d907a8085e446ba4247a2418ab9eabeafc4bb6c1e0e6d0147f9111e101edf`。
+
+`audit-seven-v9-milestones/trace.live`实测Entropy CryptoReady(state3)时Drain=7，RawStore Ready时
+Drain=301，全部目标到达后正常停止observer。Crypto断点绑定Entropy ELF SHA，重新核对ecall
+0x42fe及状态写入后的0xc738，只读取状态字节，不读取熵或密钥材料。
+精简`audit-seven-v9-source-proof2/trace.live`补证RNG同一4096-byte RW窗口两批Describe成功，
+Reply epoch/sequence依次1/1、1/2且提交成功；Entropy两次TakeResult返回48-byte envelope、Close
+成功，随后同一状态进入CryptoReady。首次source-proof因GDB的只读pending属性命名冲突停止，
+属于observer错误，未算功能证据；修正只改observer属性名，guest工件未变。
+
+详细`audit-seven-v9-runtime/trace.live`另保留延迟风险：253第一批真实Success Reply，268
+Entropy TakeResult却因原Invocation grant到期返回DeadlineExceeded8，269 Close返回OperationDenied7，
+270退出，271下一Audit trap触发Unhealthy guard停机。此结果不撤销低干扰正常运行的成功事实，
+也不能被成功结果掩盖；终局读取/清理授权寿命作为下一独立切片。2.2/2.3/2.4/2.7/2.8仍不勾选，
+故障copyout/source保留、容量first-failure、D90及PM整代teardown尚未闭合。
