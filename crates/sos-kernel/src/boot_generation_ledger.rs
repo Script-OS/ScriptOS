@@ -1232,6 +1232,13 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
             .expect("materialization transaction has a blueprint")
     }
 
+    pub(crate) fn blueprint_ref(&self) -> &BootGenerationBlueprint {
+        self.source()
+            .map(BootGenerationMaterializationSource::blueprint_ref)
+            .or_else(|| self.ledger.blueprint.as_ref())
+            .expect("materialization transaction has a blueprint")
+    }
+
     /// Exact protected-source lease that remains borrowed by this transaction. Boot page
     /// identities bind this epoch before any backing exists; once resident materialization
     /// consumes the source, the transaction deliberately stops exposing it.
@@ -1347,10 +1354,12 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
     pub(crate) fn commit_verified_resident_set(
         &mut self,
         capacity: BootCapacityReservationReceipt,
-        roots: [Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
+        roots: &[Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
     ) -> Result<BootResidentMaterializationReceipt, BootGenerationLedgerError> {
         if let Some(receipt) = self.ledger.resident_receipt {
-            return if self.ledger.capacity == Some(capacity) && self.ledger.roots == roots {
+            return if self.ledger.capacity == Some(capacity)
+                && self.ledger.roots.as_slice() == roots.as_slice()
+            {
                 Ok(receipt)
             } else {
                 Err(BootGenerationLedgerError::InvalidRootReceipt)
@@ -2136,7 +2145,7 @@ impl BootGenerationLedger {
     fn validate_capacity_receipt(
         &self,
         receipt: BootCapacityReservationReceipt,
-    ) -> Result<BootGenerationBlueprint, BootGenerationLedgerError> {
+    ) -> Result<&BootGenerationBlueprint, BootGenerationLedgerError> {
         let blueprint = self.require_binding(
             receipt.generation,
             receipt.bundle_digest,
@@ -2170,6 +2179,7 @@ impl BootGenerationLedger {
         {
             return Err(BootGenerationLedgerError::InvalidRootReceipt);
         }
+        let root_count = blueprint.root_count;
         let index = receipt.root_index as usize;
         if self.roots[index].is_some() {
             return Err(BootGenerationLedgerError::DuplicateRootReceipt);
@@ -2184,7 +2194,7 @@ impl BootGenerationLedger {
             return Err(BootGenerationLedgerError::InvalidRootReceipt);
         }
         self.roots[index] = Some(receipt);
-        if self.materialized_mask() == all_roots_mask(blueprint.root_count) {
+        if self.materialized_mask() == all_roots_mask(root_count) {
             self.phase = BootGenerationPhase::RootReceiptsComplete;
         }
         self.bump_transition();
@@ -2408,11 +2418,11 @@ impl BootGenerationLedger {
         generation: BootGenerationId,
         source: &BootGenerationMaterializationSource<'_>,
         capacity: BootCapacityReservationReceipt,
-        roots: [Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
+        roots: &[Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
     ) -> Result<BootResidentMaterializationReceipt, BootGenerationLedgerError> {
         self.require_phase(BootGenerationPhase::RootViewsUnpublished)?;
         if generation != self.generation.expect("phase has generation")
-            || source.blueprint() != self.blueprint.expect("phase has blueprint")
+            || source.blueprint_ref() != self.blueprint.as_ref().expect("phase has blueprint")
             || Some(source.source_lease()) != self.source_lease
         {
             return Err(BootGenerationLedgerError::WrongSourceLease);
@@ -2431,8 +2441,6 @@ impl BootGenerationLedger {
         {
             return Err(BootGenerationLedgerError::InvalidRootReceipt);
         }
-        let mut accepted: [Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS] =
-            [None; MAX_BOOT_ROOTS];
         for (index, receipt) in roots
             .iter()
             .take(blueprint.root_count as usize)
@@ -2451,7 +2459,7 @@ impl BootGenerationLedger {
                 || receipt.root_input_digest != boot_root_input_digest(root)
                 || receipt.resident_pages != root.resident_pages()
                 || receipt.resident_attachments != root.resident_pages()
-                || accepted.iter().flatten().any(|existing| {
+                || roots[..index].iter().flatten().any(|existing| {
                     existing.process == receipt.process
                         || existing.thread == receipt.thread
                         || existing.address_space == receipt.address_space
@@ -2475,13 +2483,12 @@ impl BootGenerationLedger {
                 receipt.bundle_digest,
                 receipt.source_lease_epoch,
             )?;
-            accepted[index] = Some(receipt);
         }
         let resident = resident_set_receipt(
             generation,
             source.source_lease().source_lease_epoch(),
             blueprint,
-            &accepted,
+            roots,
         );
 
         // These milestones are internally ordered but externally atomic under the transaction's
@@ -2489,7 +2496,9 @@ impl BootGenerationLedger {
         self.capacity = Some(capacity);
         self.phase = BootGenerationPhase::CapacityReserved;
         self.bump_transition();
-        self.roots = accepted;
+        for (stored, receipt) in self.roots.iter_mut().zip(roots.iter().copied()) {
+            *stored = receipt;
+        }
         self.phase = BootGenerationPhase::RootReceiptsComplete;
         self.bump_transition();
         self.resident_receipt = Some(resident);
@@ -2522,7 +2531,7 @@ impl BootGenerationLedger {
         if generation != self.generation.expect("phase has generation") {
             return Err(BootGenerationLedgerError::WrongGeneration);
         }
-        let blueprint = source.blueprint();
+        let blueprint = source.blueprint_ref();
         let receipt = resident_set_receipt(
             generation,
             source.source_lease().source_lease_epoch(),
@@ -7227,11 +7236,14 @@ impl BootGenerationLedger {
         generation: BootGenerationId,
         bundle_digest: [u8; 32],
         source_lease_epoch: u64,
-    ) -> Result<BootGenerationBlueprint, BootGenerationLedgerError> {
+    ) -> Result<&BootGenerationBlueprint, BootGenerationLedgerError> {
         if Some(generation) != self.generation {
             return Err(BootGenerationLedgerError::WrongGeneration);
         }
-        let blueprint = self.blueprint.expect("non-empty phase has blueprint");
+        let blueprint = self
+            .blueprint
+            .as_ref()
+            .expect("non-empty phase has blueprint");
         if bundle_digest != blueprint.bundle_digest {
             return Err(BootGenerationLedgerError::WrongBundle);
         }
@@ -7714,7 +7726,7 @@ pub(crate) fn boot_root_input_digest(root: BootRootBlueprint) -> [u8; 32] {
 fn resident_set_receipt(
     generation: BootGenerationId,
     source_lease_epoch: u64,
-    blueprint: BootGenerationBlueprint,
+    blueprint: &BootGenerationBlueprint,
     roots: &[Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
 ) -> BootResidentMaterializationReceipt {
     let root_mask = all_roots_mask(blueprint.root_count);

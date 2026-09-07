@@ -261,6 +261,10 @@ impl<'a> BootGenerationMaterializationSource<'a> {
         self.blueprint
     }
 
+    pub(crate) const fn blueprint_ref(&self) -> &BootGenerationBlueprint {
+        &self.blueprint
+    }
+
     pub const fn source_lease(&self) -> BootBundleSourceLeaseReceipt {
         self.source_lease
     }

@@ -2518,7 +2518,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
 
         if self.initial_view_token_count != self.blueprint.root_count as usize
             || transaction.generation() != self.generation
-            || transaction.blueprint() != self.blueprint
+            || transaction.blueprint_ref() != &self.blueprint
         {
             return Err(BootMaterializerError::WrongPhase);
         }
@@ -4722,7 +4722,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
     ) -> Result<BootResidentMaterializationReceipt, BootMaterializerError> {
         if self.phase != BootMaterializerPhase::InitialHandlesStaged
             || transaction.generation() != self.generation
-            || transaction.blueprint() != self.blueprint
+            || transaction.blueprint_ref() != &self.blueprint
             || self.drafted_launch_count != self.blueprint.root_count as usize
             || self.reserved_launch_count != self.blueprint.root_count as usize
             || self.owned_address_space_count != self.blueprint.root_count as usize
@@ -4769,7 +4769,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             receipts[root_index] = Some(self.root_materialization_receipt(root_index, registry)?);
         }
         transaction
-            .commit_verified_resident_set(capacity, receipts)
+            .commit_verified_resident_set(capacity, &receipts)
             .map_err(BootMaterializerError::LedgerRejected)
     }
 
@@ -9427,7 +9427,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             .source_lease()
             .map_err(|_| BootMaterializerError::WrongTransaction)?;
         if transaction.generation() != self.generation
-            || transaction.blueprint() != self.blueprint
+            || transaction.blueprint_ref() != &self.blueprint
             || source_lease.boot_attempt() != self.source_boot_attempt
             || source_lease.physical_slot_generation() != self.source_physical_slot_generation
             || source_lease.source_lease_epoch() != self.source_lease_epoch
