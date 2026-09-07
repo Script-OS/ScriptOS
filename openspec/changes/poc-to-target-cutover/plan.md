@@ -101,7 +101,8 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 必须更新本节，不能要求接手者从日志末尾猜当前结论。文档对账后已在合入 main 的基线上
 完成正式 host/cross/ELF 调用图复测；33 个 runtime ROOT 与独立 bootstrap ROOT 均有
 numeric depth，SoS 栈门通过；测试 key-backed signed raw 与 QEMU stage-only 已通过，
-完整启动停在 D126 的 `vsstatus=0` 契约与 RV64 UXL 字段冲突，尚无 six-root 运行证据。
+D126 已按用户裁决对齐 RV64 并通过真实入口正反例；后续首次 VS ecall 落入 HS bootstrap trap，
+尚无 six-root 运行证据。
 
 | 范围 | 当前事实 | 尚缺的完成证据 |
 |---|---|---|
@@ -110,7 +111,7 @@ numeric depth，SoS 栈门通过；测试 key-backed signed raw 与 QEMU stage-o
 | C3 正式入口 | 唯一 formal runtime owner 已包含 PM/MM/ordinary root、MM bootstrap/Ready、wait/idle、IPC 与 Device/interrupt 接线；当前 host/cross/ELF/debt 与栈门通过 | ordinary D90 正式故障运行、PM 整代 teardown 及 signed raw/QEMU 运行与恢复证据仍未闭合 |
 | 首个 P0：调用图与栈 | 1.1–1.3 已完成；2.3 复测 bootstrap 62,736 bytes；两个 StartCommit 与实际 idle continuation 已进入 enforced ROOT，33 个 runtime ROOT 全部 ≤24,576 bytes；无 BLOCKED/UNKNOWN | 后续代码变更继续重建同一 ELF 栈门，保持 32KiB source stack 的 8KiB 余量；栈闭合不等于 C3 出口 |
 | 独立 P0：Device StartCommit | 2.1 已闭合：HS 前 effect-free 准备 exact WaitSource，lease 成功后不可失败地 arm；重入复用原 source | host 容量耗尽/同身份重入与 ELF 栈门通过；不代替外部 lease 的 QEMU 故障证据 |
-| B3d | 用户已授权生成测试 boot key；epoch 2 的 signed raw 认证回读和 stage-only QEMU 已通过；HS owner 返回副本导致的栈溢出已修复 | 待裁决 D126 的 RV64 UXL exact entry 值，再运行 PM-first、MM Ready、six-root/CryptoReady；HS 完整调用深度门另行补齐 |
+| B3d | 用户已授权生成测试 boot key；epoch 2 的 signed raw 认证回读和 stage-only QEMU 已通过；HS owner 返回副本导致的栈溢出已修复 | D126 已修正；下一步定位首次 VS ecall 的 HS trap 路由，再验证 PM-first、MM Ready、six-root/CryptoReady；HS 完整调用深度门另行补齐 |
 | B3e 与 PM teardown | ordinary dispatcher/scratch/跨栈尾段的 host/ELF 门已通过；PM loss coordinator 仍只覆盖早期窗口 | B3e 正式入口 D90/CSR 故障运行；独立推进已启动 MM/ordinary roots 时的 PM whole-generation teardown，再汇合恢复证据 |
 
 **1.1／1.2 历史 checkpoint（2026-09-07；当前状态见下方 1.3）**：正式 kernel 固定 `-C jump-tables=no`，
@@ -246,10 +247,31 @@ QEMU 11.0.3 使用现有单 hart/256MiB/modern virtio 拓扑，raw 每次从 pri
 RA=0；入口 snapshot 的 `sstatus` 与 t1 均为 `0x0000000200000000`，尚未调用 Rust entry。
 [RISC-V H 规范](https://docs.riscv.org/reference/isa/priv/hypervisor) 允许 `vsstatus.UXL` 为
 只读 VSXL 副本；当前 D126/ABI v1.1 却要求完整 `vsstatus=0`，实机无法满足。
-**待用户裁决**：将 RV64 bootstrap exact `vsstatus` 修正为 `2 << 32`（UXL=64，其余位零），
+**用户已裁决（2026-09-07）**：将 RV64 bootstrap exact `vsstatus` 修正为 `2 << 32`（UXL=64，其余位零），
 同步 producer、assembly/Rust 检查、host/ELF 故障门及契约；不掩码忽略未知位，不兼容旧零值。
-该修正尚未实施。2.2/2.3 保持未勾选；尚无 PM/MM/six-root/CryptoReady 或 D90 正式故障证据。
+修正与验证已完成，证据见下方。2.2/2.3 保持未勾选；尚无 PM/MM/six-root/CryptoReady 或 D90 正式故障证据。
 2.4 的独立架构审计已完成，代码尚未修改。
+
+**D126 RV64 对齐 checkpoint（2026-09-07）**：shared 唯一常量、HiveBase record 初始化、SoS
+assembly 与 Rust validation 均要求 exact `2 << 32`，`hstatus.VSXL` 在首次进入与每次 VS return
+显式设为 2，其余入口约束不变。D123/D126/ABI v1.1 同步，不兼容旧零值。
+实际 ELF 门验证完整 53 条入口前缀以及 exact fail-stop；旧零比较、错误 UXL、漏读、掩码、
+错误分支、提前 call 和破坏 fail-stop 共 7 个 mutation 均被拒绝。host 逐位翻转全部 64 位
+并额外拒绝零状态；kernel **841/841**，完整 formal host/cross/ELF/debt/signed raw **exit 0**。
+33 个 runtime ROOT 仍 ≤24,576 bytes，bootstrap 仍 **62,736 bytes**。已用 canonical builder
+重生成 exact-six profile，仅 raw-store root 的 3 个派生 digest 更新，root 拓扑/容量未变。
+
+实机 QEMU 在 `_enter_formal_boot_kernel` 前读取 record-owned trap frame，确认 producer 的
+`vsstatus=0x200000000`；干净输入抵达 `formal_rust_entry`。外部 GDB 分别注入 SIE、SUM、SPP、
+FS 位后，四次运行均抵达 `formal_entry_fail`，未进入 Rust；没有新增 production scenario/marker。
+精确参数、脚本、UART/GDB snapshot 与工件身份保留在
+`target/c3-test-generation-20260907/d126-qemu/`：
+- raw SHA-256 `4b70177f2a3f40999ff387ca2c9ab0a18dd4187b8a2b730af96d3931f6815fe5`；
+- boot ELF SHA-256 `65483f3358f7f7cef7482fda8249a8477104c1202833f62399ce3a6b6c7860a3`；
+- SoS ELF SHA-256 `98fac0e0f4fa651ea42c7b2ed82b80a7f6aa2ebb83e35c3b86663142430fd84a`。
+干净输入继续运行后遇到独立路由问题：`scause=10`（VS ecall），却进入 `formal_bootstrap_trap`。
+D126 修正到此闭合；下一切片定位实际 HS stvec/入口与 trap 路由，不把此结果计为 six-root 完成。
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，
@@ -3368,7 +3390,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   静态指针产生了合法的`R_RISCV_RELATIVE`，证明“formal kernel永远零relocation”不能扩展到真实内核。
   当前原位hard-cut为kernel-only sealed self-relocation：仅允许最多4096项、symbol 0/type 3、offset
   递增唯一且8字节对齐、target位于RW+NX image、addend指向image的记录；`_start`从当前PC推导base，
-  首读table前先在assembly拒绝非零`satp/sstatus/sie/stvec/sscratch`，首写前全量验证，随后不可失败
+  首读table前先在assembly拒绝非零`satp/sie/stvec/sscratch`及非 exact RV64 `vsstatus=2<<32`，首写前全量验证，随后不可失败
   应用；Rust在root fact/Gate 1前逐项复核live target，并以formal-private线性proof阻止内部旁路。
   HiveBase的mapping content fact明确只覆盖pre-entry canonical source image；现有kernel binding+group base
   已唯一封闭重定位结果，不复制第二份relocation digest或terminal wire字段。linker保留的

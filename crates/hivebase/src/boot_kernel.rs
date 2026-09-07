@@ -19,8 +19,8 @@ use shared::boot_kernel::{
     KernelBootstrapEntryRegisters, KernelBootstrapMapping, KernelBootstrapMappingKind,
     KernelBootstrapPlacementProfile, KernelBootstrapPlacementWindow, KernelBootstrapPlanError,
     KernelBootstrapPlanHeader, KernelBootstrapPlanView, KernelDeviceApertureProfile,
-    KERNEL_BOOTSTRAP_ENTRY_FEATURES_V1, KERNEL_BOOTSTRAP_MAX_MAPPINGS,
-    KERNEL_BOOTSTRAP_PLACEMENT_GROUPS, KERNEL_PAGE_BYTES,
+    KERNEL_BOOTSTRAP_ENTRY_FEATURES_V1, KERNEL_BOOTSTRAP_ENTRY_VSSTATUS,
+    KERNEL_BOOTSTRAP_MAX_MAPPINGS, KERNEL_BOOTSTRAP_PLACEMENT_GROUPS, KERNEL_PAGE_BYTES,
 };
 use shared::boot_private_handoff::{
     BOOT_PRIVATE_RESIDENT_ARENA_BASE, BOOT_PRIVATE_RESIDENT_ARENA_BYTES,
@@ -1625,6 +1625,7 @@ impl BootKernelTrapFrame {
 
     fn initialize(&mut self, receipt: KernelBootstrapReceipt) {
         *self = Self::empty();
+        self.vsstatus = KERNEL_BOOTSTRAP_ENTRY_VSSTATUS as usize;
         self.regs[2] = receipt.stack_pointer as usize;
         let entry_words = receipt.entry_registers.words();
         for (index, word) in entry_words.into_iter().enumerate() {

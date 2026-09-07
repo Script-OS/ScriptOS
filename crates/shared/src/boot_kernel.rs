@@ -28,6 +28,9 @@ pub const SCRIPTOS_KERNEL_IMAGE_ABI_REVISION: u32 = 1;
 pub const KERNEL_BOOTSTRAP_ABI_REVISION: u32 = 1;
 pub const HIVEBASE_KERNEL_LOADER_POLICY_REVISION: u32 = 1;
 pub const KERNEL_BOOTSTRAP_ENTRY_FEATURES_V1: u64 = 0;
+/// Exact RV64 VS entry status: UXL=2 (VU XLEN=64), all other bits zero. UXL is WARL and
+/// may be a read-only copy of hstatus.VSXL; a literal zero is not a valid RV64 entry contract.
+pub const KERNEL_BOOTSTRAP_ENTRY_VSSTATUS: u64 = 2 << 32;
 pub const KERNEL_BOOTSTRAP_BINDING_DIGEST_DOMAIN: &[u8] = b"ScriptOS KernelBootstrapBinding v1\0";
 pub const BOOT_GENERATION_MATERIALIZED_DIGEST_DOMAIN: &[u8] =
     b"ScriptOS BootGenerationMaterialized v1\0";

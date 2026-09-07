@@ -97,6 +97,7 @@ global_asm!(
     sp_offset = const offset_of!(FormalEntrySnapshot, initial_sp),
     satp_offset = const offset_of!(FormalEntrySnapshot, vsatp),
     status_offset = const offset_of!(FormalEntrySnapshot, vsstatus),
+    entry_vsstatus = const shared::boot_kernel::KERNEL_BOOTSTRAP_ENTRY_VSSTATUS,
     sie_offset = const offset_of!(FormalEntrySnapshot, vsie),
     stvec_offset = const offset_of!(FormalEntrySnapshot, vstvec),
     sscratch_offset = const offset_of!(FormalEntrySnapshot, vsscratch),

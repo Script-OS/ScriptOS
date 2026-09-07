@@ -10,8 +10,8 @@ use shared::boot_bundle::{BootBundleAuthenticityReceipt, BootBundleError};
 use shared::boot_kernel::{
     kernel_bootstrap_binding_digest, KernelBootstrapEntryRegisters, KernelBootstrapMappingKind,
     KernelBootstrapPlacementProfile, KernelBootstrapPlanError, KernelBootstrapPlanView,
-    KERNEL_BOOTSTRAP_IDENTITY_ADDRESS_END, KERNEL_BOOTSTRAP_MAX_MAPPINGS,
-    KERNEL_BOOTSTRAP_PLACEMENT_GROUPS, KERNEL_PAGE_BYTES,
+    KERNEL_BOOTSTRAP_ENTRY_VSSTATUS, KERNEL_BOOTSTRAP_IDENTITY_ADDRESS_END,
+    KERNEL_BOOTSTRAP_MAX_MAPPINGS, KERNEL_BOOTSTRAP_PLACEMENT_GROUPS, KERNEL_PAGE_BYTES,
 };
 use shared::boot_private_handoff::{
     BootPrivateHandoffError, BootPrivateHandoffPage, HandoffOperation, HandoffOwner, HandoffStatus,
@@ -863,7 +863,7 @@ pub fn prepare_formal_bootstrap<'source>(
     if state.current_vsatp != 0 {
         return Err(FormalBootstrapError::NotVsBare);
     }
-    if state.current_vsstatus != 0 || state.current_vsie != 0 {
+    if state.current_vsstatus != KERNEL_BOOTSTRAP_ENTRY_VSSTATUS || state.current_vsie != 0 {
         return Err(FormalBootstrapError::InterruptStateNotQuiescent);
     }
     if state.current_vstvec != 0 || state.current_vsscratch != 0 {
@@ -1618,7 +1618,7 @@ mod tests {
             current_pc: 0x4000_0000,
             current_sp: 0x6000_2ff0,
             current_vsatp: 0,
-            current_vsstatus: 0,
+            current_vsstatus: KERNEL_BOOTSTRAP_ENTRY_VSSTATUS,
             current_vsie: 0,
             current_vstvec: 0,
             current_vsscratch: 0,
@@ -1736,6 +1736,28 @@ mod tests {
             FormalBootstrapError::InvalidEntryRegisters
         );
         assert!(arena.iter().all(|word| *word == 0));
+    }
+
+    #[test]
+    fn bootstrap_status_requires_rv64_uxl_and_rejects_every_other_bit() {
+        let source = bundle();
+        let control = handoff(&source);
+        assert!(
+            prepare_formal_bootstrap(&source, &control, state(), MACHINE_DIGEST, profile()).is_ok()
+        );
+        // Covers UXL=0/32/reserved as well as interrupt, privilege, extension and unknown bits.
+        for status in core::iter::once(0)
+            .chain((0..64).map(|bit| KERNEL_BOOTSTRAP_ENTRY_VSSTATUS ^ (1u64 << bit)))
+        {
+            let mut invalid = state();
+            invalid.current_vsstatus = status;
+            assert_eq!(
+                prepare_formal_bootstrap(&source, &control, invalid, MACHINE_DIGEST, profile())
+                    .unwrap_err(),
+                FormalBootstrapError::InterruptStateNotQuiescent,
+                "status {status:#x} must be rejected before PTE preparation",
+            );
+        }
     }
 
     #[test]

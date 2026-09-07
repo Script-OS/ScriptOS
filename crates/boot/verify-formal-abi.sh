@@ -722,6 +722,61 @@ formal_normalize_disassembly() {
     '
 }
 
+# D126 validates the complete integer/CSR prefix before the first relocation read or Rust call.
+# Inspect the real entry bytes: host state validation alone cannot prove the assembly gate.
+formal_bootstrap_fail_record=$(formal_symbol_record formal_entry_fail)
+set -- $formal_bootstrap_fail_record
+formal_bootstrap_fail_hex=$1
+if [ "$2" -ne 2 ] || [ "$3" != FUNC ] || [ "$4" != GLOBAL ]; then
+    echo "formal bootstrap fail-stop has an invalid ELF shape" >&2
+    exit 1
+fi
+formal_bootstrap_fail_end=$(printf '%x' "$((0x$formal_bootstrap_fail_hex + 2))")
+formal_bootstrap_fail_target=$(printf '0x%x' "$((0x$formal_bootstrap_fail_hex))")
+formal_disassemble_range 0 "$formal_bootstrap_fail_end" \
+    | formal_normalize_disassembly > "$FORMAL_ARTIFACT_DIR/formal-bootstrap-entry.normalized"
+awk -v stop="$formal_bootstrap_fail_target" '
+    function expect(instruction) { expected[++count] = instruction }
+    BEGIN {
+        n = split("t1 t2 t3 t4 t5 t6 ra gp tp s0 s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11", regs, " ")
+        for (i = 1; i <= n; i++) expect("ort0,t0," regs[i])
+        expect("bnet0,zero," stop)
+        expect("c.mvt0,sp")
+        expect("c.addi16spsp,-208")
+        for (i = 0; i < 8; i++) expect("sda" i "," (8*i) "(sp)")
+        expect("auipct1,0")
+        expect("addit1,t1,-108")
+        expect("sdt1,64(sp)")
+        expect("sdt0,72(sp)")
+        expect("csrrst1,satp,zero")
+        expect("sdt1,80(sp)")
+        expect("bnet1,zero," stop)
+        expect("csrrst1,sstatus,zero")
+        expect("sdt1,88(sp)")
+        expect("c.lit2,1")
+        expect("c.sllit2,33")
+        expect("bnet1,t2," stop)
+        n = split("sie stvec sscratch", csrs, " ")
+        for (i = 1; i <= n; i++) {
+            expect("csrrst1," csrs[i] ",zero")
+            expect("sdt1," (88 + 8*i) "(sp)")
+            expect("bnet1,zero," stop)
+        }
+    }
+    NR <= count && $0 != expected[NR] {
+        print "formal bootstrap entry gate: unexpected instruction " NR ": " $0 > "/dev/stderr"
+        failed = 1
+    }
+    { last = $0 }
+    END {
+        if (NR < count || last != "jalzero," stop) {
+            print "formal bootstrap entry gate: missing prefix or exact self-loop" > "/dev/stderr"
+            failed = 1
+        }
+        exit failed
+    }
+' "$FORMAL_ARTIFACT_DIR/formal-bootstrap-entry.normalized"
+
 verify_formal_terminal_function_frame() {
     formal_terminal_symbol=$1
     formal_terminal_record=$(formal_symbol_record "$formal_terminal_symbol") || {

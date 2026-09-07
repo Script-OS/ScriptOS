@@ -36,6 +36,15 @@ SoS 把寄存器视为非权威execution coordinates。它必须从exact authent
 arena size及machine-private source/control profile，再建立第一份VS页表。任一不一致在PTE publication
 和private doorbell以前fail closed。
 
+首次 VS 进入的 `vsstatus` 必须精确为
+`0x0000000200000000`（`2 << 32`）：RV64 的 `UXL=2` 表示 VU XLEN=64，其余位全部为零。
+`UXL` 是 WARL 字段，具体实现可以把它做成 `hstatus.VSXL` 的只读副本，因此字面值零不是本
+ABI 的 RV64 入口状态。其余 bootstrap CSR `satp`、`sie`、`stvec` 与 `sscratch` 仍必须精确为零；
+在 VS 上下文中分别对应 VS 可见的 `vsatp`、`vsie`、`vstvec` 与 `vsscratch`。
+这是 2026-09-07 用户确认的 RV64 规范对齐修正；依据
+[RISC-V Hypervisor 规范的 vsstatus 定义](https://docs.riscv.org/reference/isa/priv/hypervisor)，
+不接受旧零值，也不通过掩码忽略未知状态位。HiveBase 同时显式设置 `hstatus.VSXL=2`。
+
 v1 plan没有第二套bootstrap virtual-address字段，因此首个Sv39 root固定把plan final GPA作为同值GVA
 映射；这样`vsatp`提交前后的PC/SP连续，source/control也保持D123固定GPA/GVA。该恒等只发生在
 kernel-private bootstrap root，不表示GPA=HPA，也不能被普通AddressSpace或用户布局继承。
@@ -110,14 +119,14 @@ aperture。四者都按左闭右开解释；任何 root、mapping 或随机 padd
 当前shared/HiveBase producer、SoS authority-free consumer mechanism及独立formal SoS ELF入口已经能建立
 bootstrap root：consumer从
 digest-verified `SourcePresented`重算bundle/object/kernel binding，验证machine-policy digest、
-PC/SP/全部v1 entry寄存器、`satp/sstatus/sie/stvec/sscratch`、placement/guard与精确arena容量，再在
+PC/SP/全部v1 entry寄存器、`satp/sie/stvec/sscratch`及精确的 `vsstatus`、placement/guard与精确arena容量，再在
 HiveBase-owned zero arena中建立U=0、W^X的identity bootstrap root。supervisor subtree seal、slot 2
 用户窗口hard-cut、`VmCore` external subtree ownership、D130 detach与普通AddressSpace接线仍是Gate 2
 前置实现，不得把bootstrap root本身冒充这些出口。formal ELF由PIC custom target与重建sysroot生成
 zero-based ET_DYN；Gate 1接入完整production graph后已经暴露Rust静态指针表产生的relative relocation，
 因此正式契约采用kernel-only self-relocation：`_start`从当前PC推导base，对sealed、无symbol、
 RW-target-only的canonical `R_RISCV_RELATIVE`表先全量验证再应用；首读table前必须已在assembly拒绝
-非零`satp/sstatus/sie/stvec/sscratch`，Rust在root fact和Gate 1前逐项复核live target并产生私有线性
+非零`satp/sie/stvec/sscratch`或不等于 `0x0000000200000000` 的 `vsstatus`，Rust在root fact和Gate 1前逐项复核live target并产生私有线性
 proof。linker保留的`.got[0] = _DYNAMIC`只允许作为exact-gated inert metadata，不是隐式relocation。
 当前v1 formal kernel构建必须显式`-z norelro`，producer继续拒绝`PT_GNU_RELRO`；在entry尚未完成
 relocation后`.got` PTE降权以前，不能把未兑现的RELRO声明当作可忽略metadata。

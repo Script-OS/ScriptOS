@@ -240,8 +240,9 @@ canonical `R_RISCV_RELATIVE`表；`_start`从当前PC推导base，在任何Rust/
 因此formal page-template门仍应保持红色，不能把它表述为BootServiceSet执行或source closure已经完成。
 
 上述source-image fact在HiveBase跳转前产生，规范上只证明未重定位page template；`_start`修改
-`.got/.data`以后不得再把它称为live-memory digest。正式入口必须先在纯汇编中拒绝非零
-`satp/sstatus/sie/stvec/sscratch`，两遍验证/应用后由Rust逐项复核live target，并生成只能沿这条路径
+`.got/.data`以后不得再把它称为live-memory digest。正式入口必须先在纯汇编中拒绝非零的
+`satp/sie/stvec/sscratch`，并拒绝不等于 `0x0000000200000000`（`2 << 32`，RV64 `UXL=2`）的
+VS 可见 `sstatus`/`vsstatus`；两遍验证/应用后由Rust逐项复核live target，并生成只能沿这条路径
 构造的formal-private线性proof；没有该proof的`BootstrapVsRootReceipt`不得进入formal root publication
 或Gate 1 runtime。现有`kernel_binding_digest + exact group bases`与sealed RELA表已经唯一决定期望结果，
 因此不新增第二份relocation digest、terminal wire字段或持久状态。

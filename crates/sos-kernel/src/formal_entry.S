@@ -71,7 +71,9 @@ _start:
     bnez    t1, .Lformal_entry_fail
     csrr    t1, sstatus
     sd      t1, {status_offset}(sp)
-    bnez    t1, .Lformal_entry_fail
+    # RV64 UXL may be read-only 2; reject every deviation from the exact v1 status.
+    li      t2, {entry_vsstatus}
+    bne     t1, t2, .Lformal_entry_fail
     csrr    t1, sie
     sd      t1, {sie_offset}(sp)
     bnez    t1, .Lformal_entry_fail

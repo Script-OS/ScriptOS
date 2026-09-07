@@ -44,7 +44,7 @@ _enter_formal_boot_kernel:
     not     t2, t2
     and     t1, t1, t2
     csrw    hvip, t1
-    li      t1, 0x180
+    li      t1, (2 << 32) | 0x180  # VSXL=64, SPV=1, SPVP=1; never reserved VSXL=0.
     csrw    hstatus, t1
     li      t1, 0x120           # SPP=1, SIE=0, SPIE=1: sret re-enables HS STIP delivery.
     csrw    sstatus, t1
@@ -157,7 +157,7 @@ _formal_boot_kernel_fail:
 
     .globl _restore_formal_boot_kernel
 _restore_formal_boot_kernel:
-    li      t1, 0x180
+    li      t1, (2 << 32) | 0x180  # Preserve the RV64 execution width on every VS return.
     csrw    hstatus, t1
     li      t1, 0x120           # SPP=1, SIE=0, SPIE=1: return to VS with HS STIP enabled.
     csrw    sstatus, t1

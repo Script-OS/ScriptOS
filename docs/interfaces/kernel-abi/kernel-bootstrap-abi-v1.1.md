@@ -35,8 +35,12 @@ self-relocation表和离线门必须同时满足：
    actual base、target和value的加法都不得溢出；
 4. `_start`从当前PC/zero-entry `_start`推导actual image base，不能相信尚未独立复核的`a1`；先完整
    扫描并证明全部记录，再从头应用，第一条写之后不得出现普通可恢复失败；
-5. `_start`在读取table以前直接读取并拒绝任一非零`satp/sstatus/sie/stvec/sscratch`；这些检查不能
-   延后到Rust，因为半完成的relocation区间不允许存在可达interrupt或trap入口；
+5. `_start`在读取table以前直接读取并核对 VS 可见的 bootstrap CSR：`vsstatus` 必须为
+   `0x0000000200000000`（`2 << 32`，`UXL=2` 即 VU XLEN=64，其余位全零），而 `satp`、`sie`、
+   `stvec` 与 `sscratch` 必须全为零；这些检查不能延后到Rust，因为半完成的relocation区间不允许
+   存在可达interrupt或trap入口。这里的 `sstatus`/`satp`/`sie`/`stvec`/`sscratch` 是 VS 模式下
+   的 CSR 访问名称，分别对应 `vsstatus`/`vsatp`/`vsie`/`vstvec`/`vsscratch`；`UXL` 是 WARL，
+   实现可以将其做成 `hstatus.VSXL` 的只读副本；
 6. table自身位于sealed R+NX mapping并由`KernelImageBytes` digest覆盖。应用完成后执行release fence，
    才允许建立`gp`和调用Rust；Rust必须用同一table、actual base和链接器边界逐项复核live target恰为
    `base + addend`，并铸造只能由这条路径产生的formal-private线性relocation proof；
@@ -76,7 +80,8 @@ HiveBase 只允许 unique decision hart 从一份 live `KernelBootstrapExecution
 | `sp` | 位于 `BootstrapStack` 可映射区，16-byte aligned；双 guard 在 G-stage 不可达 |
 | `vsatp` | Bare (`MODE=0`) |
 | `hgatp` | 指向本次 boot workspace 的完整 Sv39x4 root；VMID/root generation 与 execution record 全等 |
-| `vsstatus` | v1 exact `0`：`SIE=0`、FP/vector Off，先前 privilege 状态不得泄漏 |
+| `hstatus.VSXL` | `2`，明确选择 VS XLEN=64；首次进入与后续 VS return 均不得依赖写入保留编码 `0` 后的 WARL 回读结果 |
+| `vsstatus` | v1 exact `0x0000000200000000` (`2 << 32`)：`UXL=2` 即 VU XLEN=64，其余位全零；因此 `SIE=0`、FP/vector Off，先前 privilege 状态不得泄漏 |
 | `vsie` | v1 exact `0`；kernel 安装 trap state 前不存在已启用 VS interrupt |
 | `vstvec`/`vsscratch` | `0`；kernel 在允许 VS interrupt/exception 前自行安装 |
 | `a0` | nonzero virtual hart identity；必须等于 execution record 的 decision-vhart |
@@ -157,8 +162,8 @@ digest不完全相同，AddressSpace在任何用户PTE
 active/resident-hart账本。KPTI式最小trampoline若以后引入，必须另行重做这条线性化与trap gateway，
 不能在本ABI下隐式假设已经存在。
 
-formal ELF的`_start`先在修改前拒绝所有本应为零的整数寄存器以及非零
-`satp/sstatus/sie/stvec/sscratch`，再把raw `a0..a7`与first PC/SP一次复制进kernel-stack内部snapshot，
+formal ELF的`_start`先在修改前拒绝所有本应为零的整数寄存器、非零的`satp/sie/stvec/sscratch`以及
+不等于`0x0000000200000000`的`vsstatus`，再把raw `a0..a7`与first PC/SP一次复制进kernel-stack内部snapshot，
 随后按本节两遍规则完成唯一self-relocation，最后才建立`gp`并调用Rust。Rust在任何bootstrap PTE
 写入前再次逐项核对sealed table与全部live target，并以不可伪造的formal-private线性proof把这次
 核验接到root publication和Gate 1 runtime；该snapshot只是Rust调用边界，
