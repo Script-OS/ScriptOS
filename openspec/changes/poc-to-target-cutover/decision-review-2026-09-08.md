@@ -86,3 +86,24 @@ SPVP用于保留虚拟访存身份，不能拿guest可写的vsstatus.SPP代替�
 旧SPP=1拒绝采样位于SoS trap（V=1），新证据已补齐物理IRQ的HS入口SPP=0；不是RV/QEMU硬件
 把VU错误记录成VS。HS修复只使用原frame尾部padding中的一个word，总512 bytes不变。
 七根Audit消费者、mount累计资源证明与CryptoReady仍未闭合；下一步继续2.7，不重复请求本轮授权。
+
+单条InvocationTerminal记录采用656-byte固定LE编码，复用四份现有56-byte sealed identity投影，
+完整保留publication、delegation、预算和终局字段；不存payload，也不复制Rust struct布局。
+细则进入audit-record v1.1，先实现独立codec，公开AuditStream接线仍需Native下一major。
+复核时保留root调用的chain digest；无parent不等于无委托链事实。InterfaceId按既有身份契约拒绝零，
+opaque digest不擅自保留全零值，revocation words也不新增非零限制。2.7c现已实现，11项codec测试、
+完整正式门与signed raw/QEMU两次Read回归通过；尚未把codec接入生产Drain或启动spool。
+
+累计容量推荐进一步收束到唯一Invocation准入点，而非给每个服务叠加计数器。现有event sequence
+在abort/Drain/Close后不回退，可作为保守累计计数；但它属于arena lifetime，不能直接冒充整代额度。
+代际边界、spool真实预留及首次Invoke前arm必须连同现有generation owner闭合。该方案尚在资源
+证明中，未安装数值额度，也未把“额度不足失败”偷换成所有受支持磁盘均能mount的保证。
+
+预留时序核对：formal boot_runtime在PM开始执行前，已经通过reserve_and_materialize_roots
+为所有根逐页取得resident slot、实际gateway backing并发布/封存布局，只有最早的
+validate_production_resident_budget属于算术检查。4MiB底层extent也已由HiveBase排他claim和scrub。
+因此spool可纳入Audit root真实BootWired布局并沿用原materialization owner，不必另建物理extent
+owner；但不能把底层整块已占有误认为Audit的页已独占，必须同时进入语义页预算和backing receipt。
+PM/MM的Start/Ready都是direct boot call，不创建Invocation。后续累计额度若在Audit激活时安装，
+必须与首次可调度/用户执行同一提交边界，且未arm时统一拒绝Invoke，不能只靠CollectingReady阻止
+其他根而遗漏Audit自己的首个IPC。具体arm点仍随2.7接线固定。

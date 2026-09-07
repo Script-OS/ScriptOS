@@ -102,7 +102,8 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码和已验证signed raw仍是六根，
 kernel867、35个runtime ROOT正式回归通过；QEMU两次block Read成功，formatted mount因无audit消费者
 在ReservedPrefixRead失败。单条audit Drain准备/提交机制、有界启动重试与formal HS VU/VS身份恢复
-已完成；最新signed raw复验两次Read及两种HS IRQ来源。下一切片固定wire、资源上界、
+及656-byte单条InvocationTerminal codec已完成；最新signed raw复验两次Read，先前HS切片已验证
+两种HS IRQ来源。下一切片固定资源上界、
 Wait联合发布及七根artifact；不能把下面历史六根工件/栈门视为D131目标完成。
 
 本节给出开工依据；§2.3 的带日期记录只证明当时的 checkpoint。后来的审计若撤销旧证据，
@@ -895,6 +896,24 @@ hstatus=0x200000080，PC=0x93dd6f14；其注入的SoS trap222返回同一PC并�
 Close234/262成功。未格式化anchor导致预期ReadyFailed263（AnchorSelection7/InvalidDescriptor11），
 随后264终止；这不是完整mount/CryptoReady证据。原始trace与只读debugger脚本保留，运行镜像副本
 已清理，没有修改guest寄存器、页表或中断状态。2.7a/2.7b完成，2.2/2.7/2.8继续未完成。
+
+**D131单条记录codec（2026-09-08，2.7c）**：shared新增authority-free的656-byte显式LE
+InvocationTerminal记录，独立规格见[audit-record v1.1](../../../docs/interfaces/kernel-abi/audit-record-v1.1.md)。
+复用现有身份/时间投影，严格检查framing、reserved、presence及身份/publication一致性；root没有parent
+仍完整保留chain digest。InterfaceId拒绝零，opaque hash允许全部位型；不新增普通IPC或启用v5保留tag。
+encoder先验证再直接写目标，不引入整条临时副本；独立字节fixture与typed期望值覆盖encode/decode，
+11项codec测试通过。完整正式门shared236、kernel867、8项HS检查、35 runtime ROOT及signed raw通过，
+HS/SoS链为122,896/59,744 bytes。共享代码变化经原producer重生checked profile，只更新23项工件身份字段，
+ReadyContract等语义字段不变；没有绕过profile匹配门。
+
+冻结证据 `target/c3-test-generation-20260907/audit-codec/`：kernel SHA-256=
+`11b639da02f4c848bff78bb14bd7811fe2cd748c95da9f777eed5c1419474ffc`，profile=
+`f178cc9061db5b6d597d9999ebea344dcbc440a8f7940df6b0b93c265ff5f21f`。
+`audit-codec-irq-runtime/`真实QEMU完成Receive219/247、ACK227/255（seq1/2）、Reply229/257、
+TakeResult236/264（48-byte结果）及Close237/265。随后未格式化anchor导致预期ReadyFailed266
+（AnchorSelection7/InvalidDescriptor11），267终止。此运行HS来源为VU0/VS1189，1190次返回模式
+断言通过；不声称本次覆盖VU来源IRQ。原trace与只读脚本保留，运行镜像副本已清理。
+2.7c完成；codec尚无正式Drain消费者，不代签其运行栈、spool累计容量、七根或CryptoReady证据。
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 

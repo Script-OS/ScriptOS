@@ -1135,7 +1135,9 @@ reply 使用内核创建的一次性 continuation/`ReplyHandle`，绑定 `CallId
 **Target invariant**：AUDIT-1的最小收集部分在SYSTEM MM Ready之后、block/rng之前启动。
 唯一Audit root的InitialHandleTable持有generation-scoped typed `AuditStream`，只获得读取
 Terminal事实及Wait的权限；PM只监督Ready/退出，不读取记录。stream不是普通服务Endpoint，
-Drain不创建新Invocation，也不允许payload导入或任意provider调用。具体公开编码在接口接线前固定。
+Drain不创建新Invocation，也不允许payload导入或任意provider调用。单条InvocationTerminal编码见
+[audit-record v1.1](../../interfaces/kernel-abi/audit-record-v1.1.md)，固定656 bytes并完整保留既有事实；
+typed handle及Drain/Wait调用wire仍须在接口接线前固定。
 
 kernel拥有未交付的capsule；Audit拥有成功交付后的记录与BootWired spool，属于TCB。
 同代只有一个被授权的消费者，不允许通过普通Move/Delegate把stream交给别的服务，不支持同代

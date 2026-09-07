@@ -11,3 +11,7 @@
 > 语义与边界由 [`architecture/kernel/faults-and-interrupts.md`](../../architecture/kernel/faults-and-interrupts.md) §2.24（D110）定义；
 > Rust 侧可执行定义 = `crates/shared/src/kernel_abi.rs`。
 > 版本命名统一遵循 [`../versioning.md`](../versioning.md)。
+
+D131的单条InvocationTerminal记录使用独立的
+[`audit-record-v1.1.md`](audit-record-v1.1.md)。当前仅固定codec；AuditStream的typed handle、
+Drain/Wait及下一Native major尚未接线，不能把该记录规格当成v5已支持的新调用。

@@ -69,3 +69,10 @@ ClockEpoch变化或创建新的Invocation而重置；request id、profile key、
 AuditUnavailable；当前64个capsule没有生产消费者。该事实解释本次开窗，不是七根完成证据。
 实现须先固定公开wire与资源上界，再交付最小Audit root、七根artifact/profile/bundle，复验formal
 栈、签名raw、QEMU mount/CryptoReady、source复用、消费失败与D90；不得只放大source常数过关。
+
+### 单条记录编码（2026-09-08）
+
+采用[audit-record v1.1](../interfaces/kernel-abi/audit-record-v1.1.md)的656-byte固定LE编码，
+四个身份复用已有ReceivedCallerIdentity；完整保留CallContext与publication重复事实，严格检验
+一致性。不序列化Rust布局，不借用Native v5的reserved tag；typed stream公开接线另作major硬切。
+record codec可独立实现和验证，不能代签启动spool或D90终止记录的资源闭包。
