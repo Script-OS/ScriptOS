@@ -481,6 +481,24 @@ boot SHA-256=`255ff550e5ff3ea8657a4f78875fed8e025005c742f961127d941a09191b7127`�
 kernel/profile/raw 同上一 checkpoint。**1.4 已闭合**，其余 C3 运行与故障出口仍独立验收。
 
 
+**resident 执行权限裁决与实机验证（2026-09-07）**：用户已批准普通 resident pool 的
+G-stage RWX、4KiB VS-stage 强制用户 W^X/NX。仅 resident 两个 megapage 的发布和 live/closed
+精确校验改为 RWX；source/control、kernel image/private/stack 权限及原 owner/gateway/fence
+保持原契约，正文已同步，没有新增 HS 页级权限状态。
+改动后完整正式门通过，kernel 843 项、HS 122,896/131,072 和 SoS 全部栈门保持通过；真实
+source-extracted aperture 发布/关闭/损坏校验测试 1/1 通过。boot SHA-256=
+`d9e96e37ebb8f1ac134cbe1cf2fc4e8b5d6fbe04f77145916015a2b58fc08213`，kernel/profile/raw 未变；
+身份、日志见 `resident-execute/`。
+正常 QEMU 从 PM entry `0x8b17a000` 执行到第一条 VU ecall：VS `scause=8`、
+`sepc=0x8b17b0a0`，见 `resident-execute-first-vu/`。
+独立 fresh-raw 负向运行仅修改首次 restore frame 的 PC/SP：让 PC 指向已映射 RW+NX 栈页
+`0xad8b2f70`，得到 VS instruction page fault **12**；令原 RX code 中既有 `sd ra,104(sp)`
+写入 entry `0x8b17a000`，得到 VS store page fault **15**。两者均命中原 VS trap entry，未修改
+任何 image 指令或 PTE；见 `resident-execute-nx/`、`resident-execute-rx/`。
+因此 PM 取指阻塞和本次权限正反验证已闭合；MM Ready、六根/CryptoReady 与 D90/恢复仍待继续，
+2.2/2.3/2.5 均未勾选。
+
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

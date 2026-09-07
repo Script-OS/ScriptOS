@@ -2301,7 +2301,11 @@ backing但拥有独立状态机；resident request不能推进source/inventory s
 消费resident operation。旧codec不兼容新function，也不保留generic SBI或legacy dispatcher fallback。
 
 当前M1在进入SoS前一次性取得并清零两个D121 typed 2MiB extents，映射为同一boot-private G-stage branch
-中的4MiB resident arena；HPA永不越过HiveBase，SoS只接收4KiB-aligned GPA和typed operation receipt。
+中的4MiB resident arena，以两个RWX megapage leaf承载普通resident代码与数据；HPA永不越过
+HiveBase，SoS只接收4KiB-aligned GPA和typed operation receipt。MM决定用户mapping policy，
+SoS的4KiB VS-stage PTE与resident attachment机制强制用户W^X/NX、alias与撤销检查；
+RX用户页不可写，RW+NX用户页不可执行。HiveBase不新增页级权限生命周期，source/control、
+kernel image/private/stack的独立G-stage权限保持原契约。
 arena的whole-extent lease与formal kernel incarnation同寿命，单页scrub只撤销page operation，不拆掉
 megapage。由此root materialization、import transport、后续fault和D90都复用唯一物理pool与长期
 `ResidentPageAuthority`，而不是为启动再造allocator。正常最终teardown必须先撤整个private branch并完成

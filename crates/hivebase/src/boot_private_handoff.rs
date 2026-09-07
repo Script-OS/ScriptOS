@@ -72,6 +72,9 @@ const PTE_A: usize = 1 << 6;
 const PTE_D: usize = 1 << 7;
 const PTE_SOURCE: usize = PTE_V | PTE_R | PTE_U | PTE_A;
 const PTE_PRIVATE_RW: usize = PTE_V | PTE_R | PTE_W | PTE_U | PTE_A | PTE_D;
+// The ordinary resident pool backs both sealed code and mutable data. Its G-stage leaf is
+// intentionally RWX; VS-stage 4KiB mappings remain the W^X authority for guest execution.
+const PTE_RESIDENT_RWX: usize = PTE_PRIVATE_RW | PTE_X;
 
 const SOURCE_ROOT_INDEX: usize =
     (BOOT_PRIVATE_SOURCE_WINDOW_BASE as usize >> 30) & (ROOT_ENTRIES - 1);
@@ -290,7 +293,7 @@ pub(crate) fn commit_aperture(prepared: PreparedBootPrivateAperture) -> BootPriv
         for index in 0..RESIDENT_LEAF_COUNT {
             let host = resident_backing.host_start() + index * MEGAPAGE_BYTES;
             mid.add(RESIDENT_MID_INDEX + index)
-                .write(leaf_pte(host, PTE_PRIVATE_RW));
+                .write(leaf_pte(host, PTE_RESIDENT_RWX));
         }
         mapping_release_fence();
         root.add(SOURCE_ROOT_INDEX).write(table_pte(mid as usize));
@@ -1606,7 +1609,7 @@ fn validate_live_mapping(map: &BootPrivateApertureMap) -> Result<(), BootPrivate
         }
         for index in 0..RESIDENT_LEAF_COUNT {
             let host = resident.host_start() + index * MEGAPAGE_BYTES;
-            if mid.add(RESIDENT_MID_INDEX + index).read() != leaf_pte(host, PTE_PRIVATE_RW) {
+            if mid.add(RESIDENT_MID_INDEX + index).read() != leaf_pte(host, PTE_RESIDENT_RWX) {
                 return Err(BootPrivateApertureError::MappingCorrupt);
             }
         }
@@ -1639,7 +1642,7 @@ fn validate_closed_mapping(map: &BootPrivateApertureMap) -> Result<(), BootPriva
         }
         for index in 0..RESIDENT_LEAF_COUNT {
             let host = resident.host_start() + index * MEGAPAGE_BYTES;
-            if mid.add(RESIDENT_MID_INDEX + index).read() != leaf_pte(host, PTE_PRIVATE_RW) {
+            if mid.add(RESIDENT_MID_INDEX + index).read() != leaf_pte(host, PTE_RESIDENT_RWX) {
                 return Err(BootPrivateApertureError::MappingCorrupt);
             }
         }
@@ -1845,10 +1848,10 @@ mod tests {
                 mid.0[RESIDENT_MID_INDEX + index],
                 leaf_pte(
                     resident_backing().host_start() + index * MEGAPAGE_BYTES,
-                    PTE_PRIVATE_RW,
+                    PTE_RESIDENT_RWX,
                 )
             );
-            assert_eq!(mid.0[RESIDENT_MID_INDEX + index] & PTE_X, 0);
+            assert_ne!(mid.0[RESIDENT_MID_INDEX + index] & PTE_X, 0);
             assert_ne!(mid.0[RESIDENT_MID_INDEX + index] & (PTE_W | PTE_D), 0);
         }
 

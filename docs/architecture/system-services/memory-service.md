@@ -351,7 +351,7 @@ arena 保留连续 4MiB GPA 范围；它与 source、control、kernel placement 
 `BOOT_PRIVATE_RESIDENT_ARENA_BASE = BOOT_PRIVATE_CONTROL_WINDOW_BASE +
 BOOT_PRIVATE_CONTROL_BACKING_BYTES`（当前为`0xC420_0000`），end为`0xC460_0000`；这些常量不进入ABI。
 HiveBase 在首次进入 SoS 前从唯一 D121 ledger 取得两个 typed 2MiB extent，清零后
-以两个 RW+NX G-stage megapage leaf 一次发布；这两个 whole-extent lease 随 formal kernel incarnation
+以两个 RWX G-stage megapage leaf 一次发布；这两个 whole-extent lease 随 formal kernel incarnation
 存活，不在单页 scrub 时拆分、归还或重映射。`ResidentPageAuthority` 的 1024 个 slot 与该 arena 的
 1024 个 4KiB page 一一对应；semantic resident与temporary import transport必须共同计入这1024格，
 不能先允许1024个语义页、再在构造stream时额外申请transport页。generation admission须按actual
@@ -368,8 +368,11 @@ GPA arena，不是调用方提交的 GPA，更不是 HPA=GPA、legacy allocator 
 扩容必须先扩大 resident/VM/page-table/shootdown ceilings 并重新验证机器布局，不能靠运行时越界追加。
 
 G-stage leaf 的 `U=1` 只是 RISC-V H-extension 合法翻译要求，不表示 VU 可访问。普通 VU 仍必须经过
-SoS 管理的 VS-stage PTE；未取得 exact `ResidentPageAuthority` install plan 的 GPA 不得进入任何用户
-AddressSpace。arena 不提供永久 SoS 直映射。root image 的 zero/copy 与 import-window 写入由 HiveBase
+SoS 管理的 4KiB VS-stage PTE。普通 resident pool 的 G-stage RWX 允许同一 backing pool 承载
+代码和数据；MM 决定用户 mapping policy，SoS 的 VS PTE 与 resident attachment 机制强制用户
+W^X/NX、alias 和撤销检查：RX 用户页不可写，RW+NX 用户页不可执行。HiveBase 不新增 resident
+逐页执行权限状态；source/control、kernel image/private/stack 的独立 G-stage 权限不随之放宽。
+未取得 exact `ResidentPageAuthority` install plan 的 GPA 不得进入任何用户 AddressSpace。arena 不提供永久 SoS 直映射。root image 的 zero/copy 与 import-window 写入由 HiveBase
 通过 HS-owned extent mapping 完成，避免向 SoS 暴露 HPA 或可写全 arena。
 
 动态生成的 import stream 使用 control backing 中与 4KiB handoff mailbox 分离的第二个 4KiB scratch

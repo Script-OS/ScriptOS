@@ -35,9 +35,9 @@
 
 ## Open Questions
 
-- **C3 resident arena 的执行权限分层（2026-09-07，待用户裁决）**：真实 PM 首取指的 G-stage fault 已定位到 resident arena 首页；其固定 2MiB leaf 为 RW+NX，符合当前正文，却无法承载 BootRootMaterializer 已封存的用户 RX code。证据和 ELF 身份见 plan §2 的「HS 初始化帧收束与首个 VU 取指」。这需要修订既定边界，不能作为一个 PTE 位修补直接实施。
-  - **建议沿用现有三层分工**：普通 resident pool 的 G-stage 允许 RWX，仅表示这个 workspace 的 backing 能承载数据和代码；MM 决定用户 mapping policy，SoS 的 4KiB VS PTE 与 resident attachment 机制独占用户 W^X/NX、alias 与撤销检查。保留两个 2MiB extents、原 resident owner/gateway 和回收闭包，不新增 HS 逐页权限状态。source/control、SoS 自身 image/private/stack 的独立 G-stage 权限保持原契约；该提议不把整个 private branch 设为 RWX。接受后须同步正文、PTE 精确检查与正反测试，并验证 RW/NX 用户页仍不可执行、RX 页不可写。
-  - **另一边界是 HS 也强制 resident 页级 W^X**：需要把 pool 拆成 4KiB G-stage leaves，并在原 page operation/owner 下定义写入完成后的 RX 发布、权限代际、撤销/fence 与 scrub/reuse 顺序。这能在第二级继续限制写/执行，但会让 HS 新增页权限生命周期和相应接口；应先完整设计，不能只给 code 页临时加 X。
+- **C3 resident arena 的执行权限分层（2026-09-07，用户已批准）**：真实 PM 首取指的 G-stage fault 已定位到 resident arena 首页；其固定 2MiB leaf 为 RW+NX，符合当前正文，却无法承载 BootRootMaterializer 已封存的用户 RX code。证据和 ELF 身份见 plan §2 的「HS 初始化帧收束与首个 VU 取指」。用户已批准下述三层分工，实施时同步权限正文和正反验证。
+  - **已裁决：沿用现有三层分工**：普通 resident pool 的 G-stage 允许 RWX，仅表示这个 workspace 的 backing 能承载数据和代码；MM 决定用户 mapping policy，SoS 的 4KiB VS PTE 与 resident attachment 机制独占用户 W^X/NX、alias 与撤销检查。保留两个 2MiB extents、原 resident owner/gateway 和回收闭包，不新增 HS 逐页权限状态。source/control、SoS 自身 image/private/stack 的独立 G-stage 权限保持原契约；该裁决不把整个 private branch 设为 RWX。实施须同步正文、PTE 精确检查与正反测试，并验证 RW/NX 用户页仍不可执行、RX 页不可写。
+  - **未采用：HS 也强制 resident 页级 W^X**：需要把 pool 拆成 4KiB G-stage leaves，并在原 page operation/owner 下定义写入完成后的 RX 发布、权限代际、撤销/fence 与 scrub/reuse 顺序。这能在第二级继续限制写/执行，但会让 HS 新增页权限生命周期和相应接口；应先完整设计，不能只给 code 页临时加 X。
 - C4 冷启动冲突已于 2026-09-07 由用户裁决：保留 exact 十根，只完成无用户准备；首次 enrollment/admission 与普通用户执行移到 C5。正文与 D125/D128 已同步。
 - 每 workspace 选择 kernel/外来 guest、无需包装二进制的直接 RPC 命令均已确认保留，M1 后置，见 D77/D71 补充与 deferred 路标；其具体格式、启动/调用契约仍需后续独立设计，不在当前 C3 推定。
 - C4 开工前仍需关闭 plan PKG-1 所列 ordinary requirement schema/corpus 和 provenance roster/epoch 设计门。目标方向的确认不代替这些定量规格。
