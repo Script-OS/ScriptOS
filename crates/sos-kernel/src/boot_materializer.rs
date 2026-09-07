@@ -5222,7 +5222,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             resident,
             permit,
         )?;
-        self.finish_mm_start(
+        match self.finish_mm_start(
             ledger,
             ledger_plan,
             lifecycle,
@@ -5233,10 +5233,32 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             machine_facets,
             devices,
             fault,
-            resident,
             permit,
             now,
-        )
+        ) {
+            Ok(start) => Ok(start),
+            Err((error, ledger_plan)) => {
+                let status = match error {
+                    BootMaterializerError::AuthorityRejected(status) => status as u64,
+                    _ => KernelStatus::OperationDenied as u64,
+                };
+                let wakes = self.fail_non_pm_start(
+                    ledger,
+                    ledger_plan,
+                    lifecycle,
+                    endpoints,
+                    publication_permits,
+                    handoff,
+                    memory_control,
+                    machine_facets,
+                    devices,
+                    fault,
+                    resident,
+                    status,
+                );
+                Err(BootMaterializerStartError::new(error, wakes))
+            }
+        }
     }
 
     /// Effect-free MM terminal-boundary admission. Dependency rejection and missing cleanup
@@ -5350,8 +5372,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const PUBLICATION_PERMITS: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
-        const RESIDENTS: usize,
-        const ATTACHMENTS: usize,
     >(
         &mut self,
         ledger: &mut BootGenerationLedger,
@@ -5380,12 +5400,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
         fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
-        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
         permit: ObjectRef,
         now: Deadline,
     ) -> Result<
         BootGenerationWaitCommit<StartFact, WAIT_THREADS>,
-        BootMaterializerStartError<WAIT_THREADS>,
+        (BootMaterializerError, PreparedBootRootStart),
     > {
         assert_eq!(self.phase, BootMaterializerPhase::PmStarted);
         let pm_root_index = self.blueprint.pm_root_index as usize;
@@ -5418,25 +5437,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         macro_rules! terminal_mm_start {
             ($error:expr) => {{
                 let error = $error;
-                let status = match error {
-                    BootMaterializerError::AuthorityRejected(status) => status as u64,
-                    _ => KernelStatus::OperationDenied as u64,
-                };
-                let wakes = self.fail_non_pm_start(
-                    ledger,
-                    ledger_plan,
-                    lifecycle,
-                    endpoints,
-                    publication_permits,
-                    handoff,
-                    memory_control,
-                    machine_facets,
-                    devices,
-                    fault,
-                    resident,
-                    status,
-                );
-                return Err(BootMaterializerStartError::new(error, wakes));
+                return Err((error, ledger_plan));
             }};
         }
         macro_rules! finish_try {
