@@ -148,3 +148,18 @@ unclean recovery的成功证据、C5前durable审计和完整系统目标均保�
 block首个ReserveDeviceLayout Invoke返回AuditUnavailable20，随后ReadyFailed并进入原停止路径。
 这证明未绑定确实拒绝，未证明生产spool已预留或七根可启动。ReadyFailed后仍切向RNG并在下一次
 Clock停止，整代调度freeze/D90回收仍属2.3/2.4，不能借本次负向证据勾选完成。
+
+容量的一个可复核成功路径：对formatter产出的1GiB committed store（1023 segments、无business
+roots、last_transaction=0），allocation leaf每页41项，25个leaf+1个internal root，共26页。
+verify_mount读2个anchor、254个reserved-prefix页、26个allocation页、1023个segment header，
+合计1305次Read。formatter将26个tree页放在segment0，首次boot session再写26个tree页+1个
+transaction仍在该Active segment内，不激活新segment；因此Write为26+transaction1+anchor1=28，
+Flush为2。加DescribeNamespace1，block调用总数1336；其中Describe不重试，其余最多4次，
+上界为1+4×1335=5341。block/rng/raw-store另各有2个MM请求，正常共6、最多24次attempt。
+
+仅这些路径正常共1342条（880352 bytes，至少215页），全部请求均到第四次才成功时最多5365条
+（3519440 bytes，至少860页）。后者连加入Audit前的517页余量都容纳不了；这已是formatter输入，
+不必借假设的全盘数据扫描来说明资源冲突。计算依据为raw_store的allocation布局与
+RawStoreBootSessionPlan::write_set_page_count、raw-store的verify_mount/commit_generation_plan、
+formatter的allocation_cursor及三个服务的MM前缀。尚未包含Entropy/RNG收集与其他失败/恢复，
+不把这份局部调用数当成最终七根额度；它解释累计准入裁决为何需要明确资源失败边界。
