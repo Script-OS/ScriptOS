@@ -30,7 +30,9 @@ D124 启动期 PLIC pending closure 已补齐，模型测试与正式门通过�
 Bulk I/O 接线前提已补：ordinary Buffer 本地窗口查询复用既有 custody，lifecycle Reply 已拆出
 prepare/abort/revalidate/commit，供页表修改前联合预检唤醒；正式门 kernel 852、34 runtime ROOT
 与原 HS/SoS 预算通过，QEMU 前缀仍回归至单附件 Read 的 UnsupportedOperation 边界。
-完整 bulk Start/Receive/terminal/cancel 与观察时 sealed policy 重验仍待接入，2.2 不勾选。
+单 Borrow Buffer 的 PreparedInvokeStart 专用机制与 sealed policy 观察重验 facet 已完成，
+完整正式门 kernel 855、34 runtime ROOT/原预算通过，QEMU 原前缀回归；正式调用面尚未消费它们。
+完整 bulk Start/Receive/terminal/cancel 与观察重验仍待接入，2.2 不勾选。
 
 ## 2. C3 启动、运行与失败闭包
 

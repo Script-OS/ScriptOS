@@ -61,6 +61,20 @@ pub trait InterfacePolicyAccess {
         mode: InvokeMode,
         call_kind: InvocationCallKind,
     ) -> Result<InvocationPolicyAuthorization, KernelStatus>;
+
+    /// Re-check the scalar shape of an already-created Invocation against the same sealed
+    /// policy set. The initial `authorize` call remains the only path that validates attachment
+    /// object/mode/grant facts; terminal callers must separately compare the returned digest and
+    /// decision with the Invocation's immutable audit facts.
+    fn authorize_recorded(
+        &self,
+        _publication: EndpointPublication,
+        _request: InvocationRequest,
+        _mode: InvokeMode,
+        _call_kind: InvocationCallKind,
+    ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
+        Err(KernelStatus::UnsupportedOperation)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -351,6 +365,13 @@ pub(crate) struct PreparedInvokeStart<const THREADS: usize> {
 }
 
 impl<const THREADS: usize> PreparedInvokeStart<THREADS> {
+    /// Borrow the caller-invocation proof for the lifecycle bulk outer gate. The borrow keeps the
+    /// exact descriptor-derived attachment facts tied to this one prepared Start token; callers
+    /// must retain the token until the IPC visibility tail has committed or aborted it.
+    pub(crate) const fn caller_ref(&self) -> &PreparedCallerInvocation {
+        &self.caller
+    }
+
     pub(crate) const fn invocation(&self) -> ObjectRef {
         self.caller.invocation()
     }
@@ -1160,17 +1181,18 @@ impl<
         output: *mut PreparedInvokeStart<THREADS>,
     ) -> Result<(), KernelStatus> {
         let mut created = None;
-        match self.prepare_invoke_start_live_into(
-            caller_table,
-            provider_table,
-            external_objects,
-            policy,
-            identities,
-            request,
-            now,
-            &mut created,
-            output,
-        ) {
+        match self
+            .prepare_invoke_start_live_into::<P, O, I, CALLER_HANDLES, PROVIDER_HANDLES, false>(
+                caller_table,
+                provider_table,
+                external_objects,
+                policy,
+                identities,
+                request,
+                now,
+                &mut created,
+                output,
+            ) {
             Ok(()) => Ok(()),
             Err(status) => {
                 if let Some(token) = created {
@@ -1186,10 +1208,18 @@ impl<
         }
     }
 
-    /// Live zero-attachment Start prepare. Does not abort the invisible create.
-    #[inline(never)]
+    /// Direct-output bulk Start prepare. This shares the live caller producer and all of its
+    /// route/table/request/context/reply preflight checks, while admitting exactly one borrowed
+    /// Buffer attachment for the lifecycle-owned MM custody gate. The lifecycle remains the sole
+    /// authority for deciding whether that Buffer is actually MM-backed and mappable.
+    ///
+    /// # Safety
+    ///
+    /// `output` must be aligned writable storage for an unpublished
+    /// [`PreparedInvokeStart`], disjoint from all inputs. On error it is uninitialized and the
+    /// method has already consumed any created-invocation rollback internally.
     #[allow(clippy::too_many_arguments)]
-    unsafe fn prepare_invoke_start_live_into<
+    pub(crate) unsafe fn prepare_invoke_start_bulk_into<
         P: InterfacePolicyAccess,
         O: ObjectAccess,
         I: CallerIdentityAccess,
@@ -1204,10 +1234,62 @@ impl<
         identities: &I,
         request: InvokeStartRequest,
         now: Deadline,
+        output: *mut PreparedInvokeStart<THREADS>,
+    ) -> Result<(), KernelStatus> {
+        let mut created = None;
+        match self
+            .prepare_invoke_start_live_into::<P, O, I, CALLER_HANDLES, PROVIDER_HANDLES, true>(
+                caller_table,
+                provider_table,
+                external_objects,
+                policy,
+                identities,
+                request,
+                now,
+                &mut created,
+                output,
+            ) {
+            Ok(()) => Ok(()),
+            Err(status) => {
+                if let Some(token) = created {
+                    self.abort_created_caller_invocation(
+                        caller_table,
+                        provider_table,
+                        external_objects,
+                        token,
+                    );
+                }
+                Err(status)
+            }
+        }
+    }
+
+    /// Live Start prepare shared by the ordinary NoBulk and lifecycle-gated bulk direct-output
+    /// seams. Does not abort the invisible create.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn prepare_invoke_start_live_into<
+        P: InterfacePolicyAccess,
+        O: ObjectAccess,
+        I: CallerIdentityAccess,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+        const STAGE_ATTACHMENTS: bool,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        policy: &P,
+        identities: &I,
+        request: InvokeStartRequest,
+        now: Deadline,
         created: &mut Option<CreatedCallerAbort>,
         output: *mut PreparedInvokeStart<THREADS>,
     ) -> Result<(), KernelStatus> {
-        if request.descriptor != RawHandle::INVALID || request.request.attachment_count != 0 {
+        if !STAGE_ATTACHMENTS
+            && (request.descriptor != RawHandle::INVALID || request.request.attachment_count != 0)
+        {
             return Err(KernelStatus::UnsupportedOperation);
         }
         validate_process(request.caller)?;
@@ -1241,7 +1323,7 @@ impl<
             _,
             CALLER_HANDLES,
             PROVIDER_HANDLES,
-            false,
+            STAGE_ATTACHMENTS,
         >(
             caller_table,
             provider_table,
@@ -1260,9 +1342,17 @@ impl<
         // remaining outer fields are still unpublished, and any later error uses `created` to
         // abort the invisible Invocation without observing or dropping this partial token.
         let caller = unsafe { &*core::ptr::addr_of!((*output).caller) };
-        if caller.bulk_terminal_disposition() != BulkTerminalDisposition::NoBulk {
+        if !STAGE_ATTACHMENTS
+            && caller.bulk_terminal_disposition() != BulkTerminalDisposition::NoBulk
+        {
             *created = Some(CreatedCallerAbort::from_prepared(caller));
             return Err(KernelStatus::UnsupportedOperation);
+        }
+        if STAGE_ATTACHMENTS {
+            validate_bulk_start_prepared(caller).map_err(|error| {
+                *created = Some(CreatedCallerAbort::from_prepared(caller));
+                error
+            })?;
         }
         if let Err(error) = unsafe {
             EndpointAuthority::new(self.endpoints, self.waits)
@@ -1384,6 +1474,63 @@ impl<
         let prepared_ref = unsafe { &*prepared };
         self.revalidate_prepared_invoke_start(caller_table, provider_table, prepared_ref)
             .expect("prepared InvokeStart must remain exact at the commit boundary");
+        unsafe {
+            self.commit_prepared_invoke_start_visibility_tail(
+                caller_table,
+                provider_table,
+                prepared,
+                output,
+            );
+        }
+    }
+
+    /// Bulk counterpart of the ordinary Start visibility tail. Lifecycle must complete its
+    /// MM-backed custody/PTE commit before calling this method and keep its execution lease held
+    /// until this method returns. The ordinary commit entry deliberately remains NoBulk-only.
+    ///
+    /// # Safety
+    ///
+    /// `prepared` must point to a successful bulk prepare that remains inside the same authority
+    /// gate, and `output` must be aligned writable storage for an uninitialized result.
+    #[inline(never)]
+    pub(crate) unsafe fn commit_prepared_bulk_invoke_start_in_place<
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        prepared: *mut PreparedInvokeStart<THREADS>,
+        output: *mut InvokeStartResult<THREADS>,
+    ) {
+        let prepared_ref = unsafe { &*prepared };
+        self.revalidate_prepared_bulk_invoke_start(caller_table, provider_table, prepared_ref)
+            .expect("prepared bulk InvokeStart must remain exact at the commit boundary");
+        unsafe {
+            self.commit_prepared_invoke_start_visibility_tail(
+                caller_table,
+                provider_table,
+                prepared,
+                output,
+            );
+        }
+    }
+
+    /// Shared mechanical visibility tail for ordinary and lifecycle-gated bulk Start. Both
+    /// callers have completed their distinct revalidation before entering this helper; no
+    /// recoverable check may remain between attachment/FIFO visibility and the caller handle.
+    #[inline(never)]
+    unsafe fn commit_prepared_invoke_start_visibility_tail<
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        prepared: *mut PreparedInvokeStart<THREADS>,
+        output: *mut InvokeStartResult<THREADS>,
+    ) {
+        let prepared_ref = unsafe { &*prepared };
         let invocation = prepared_ref.caller.invocation();
         let expected_wakes = *prepared_ref.endpoint_enqueue.wakes();
         let invocation_grant = prepared_invocation_handle_grant(&prepared_ref.caller);
@@ -1446,6 +1593,42 @@ impl<
         provider_table: &InvocationPeerTable<'_, PROVIDER_HANDLES>,
         prepared: &PreparedInvokeStart<THREADS>,
     ) -> Result<(), KernelStatus> {
+        self.revalidate_prepared_invoke_start_mode::<CALLER_HANDLES, PROVIDER_HANDLES, false>(
+            caller_table,
+            provider_table,
+            prepared,
+        )
+    }
+
+    /// Bulk Start revalidation retains the generic endpoint/request/context checks and additionally
+    /// rechecks the complete staged attachment reservation set before lifecycle PTE publication.
+    pub(crate) fn revalidate_prepared_bulk_invoke_start<
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &HandleTable<CALLER_HANDLES>,
+        provider_table: &InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        prepared: &PreparedInvokeStart<THREADS>,
+    ) -> Result<(), KernelStatus> {
+        validate_bulk_start_prepared(&prepared.caller)?;
+        self.revalidate_prepared_invoke_start_mode::<CALLER_HANDLES, PROVIDER_HANDLES, true>(
+            caller_table,
+            provider_table,
+            prepared,
+        )
+    }
+
+    fn revalidate_prepared_invoke_start_mode<
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+        const ALLOW_BULK: bool,
+    >(
+        &mut self,
+        caller_table: &HandleTable<CALLER_HANDLES>,
+        provider_table: &InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        prepared: &PreparedInvokeStart<THREADS>,
+    ) -> Result<(), KernelStatus> {
         if caller_table.snapshot_id() != prepared.caller_table_snapshot {
             return Err(KernelStatus::StalePermit);
         }
@@ -1490,7 +1673,8 @@ impl<
             || prepared.caller.endpoint_epoch() != prepared.route.endpoint_epoch
             || prepared.caller.provider() != prepared.route.provider
             || prepared.caller.publication() != prepared.route.publication
-            || prepared.caller.bulk_terminal_disposition() != BulkTerminalDisposition::NoBulk
+            || (!ALLOW_BULK
+                && prepared.caller.bulk_terminal_disposition() != BulkTerminalDisposition::NoBulk)
         {
             return Err(KernelStatus::StalePermit);
         }
@@ -1504,9 +1688,23 @@ impl<
             || authority.is_pending(invocation) != Ok(true)
             || authority.reference_count(invocation) != Ok(3)
             || authority.bulk_terminal_disposition(invocation)
-                != Ok(BulkTerminalDisposition::NoBulk)
+                != Ok(prepared.caller.bulk_terminal_disposition())
         {
             return Err(KernelStatus::StalePermit);
+        }
+        if ALLOW_BULK {
+            let attachment_count = match provider_table {
+                InvocationPeerTable::SameProcess => {
+                    preflight_publish_request_attachments_same(caller_table, invocation)
+                }
+                InvocationPeerTable::Distinct(provider) => {
+                    preflight_publish_request_attachments(caller_table, *provider, invocation)
+                }
+            }
+            .map_err(|_| KernelStatus::StalePermit)?;
+            if attachment_count != prepared.caller.attachment_count {
+                return Err(KernelStatus::StalePermit);
+            }
         }
         let binding = match authority.reply_binding(invocation) {
             Ok(binding) => binding,
@@ -5536,6 +5734,27 @@ fn validate_process(process: ObjectRef) -> Result<(), KernelStatus> {
     Ok(())
 }
 
+/// The IPC bulk seam admits only the one attachment shape that the lifecycle bulk gate can
+/// consume. Object classification, custody, and mapping remain outside this mechanism boundary.
+fn validate_bulk_start_prepared(prepared: &PreparedCallerInvocation) -> Result<(), KernelStatus> {
+    if prepared.bulk_terminal_disposition() == BulkTerminalDisposition::NoBulk
+        || prepared.attachment_count != 1
+    {
+        return Err(KernelStatus::UnsupportedOperation);
+    }
+    let (object, mode, _) = prepared
+        .attachments()
+        .next()
+        .ok_or(KernelStatus::UnsupportedOperation)?;
+    if prepared.attachments().nth(1).is_some()
+        || object.kind != HandleType::Buffer
+        || mode != shared::kernel_abi::TransferMode::Borrow
+    {
+        return Err(KernelStatus::UnsupportedOperation);
+    }
+    Ok(())
+}
+
 pub(crate) fn invocation_request_from_cap(
     request: CapInvokeRequest,
     expected_interface_revision: u32,
@@ -5955,6 +6174,25 @@ mod tests {
             } else {
                 Err(KernelStatus::UnsupportedOperation)
             }
+        }
+    }
+
+    struct BulkAttachmentPolicy;
+
+    impl InterfacePolicyAccess for BulkAttachmentPolicy {
+        fn authorize(
+            &self,
+            publication: EndpointPublication,
+            request: InvocationRequest,
+            attachments: &[TransferRequest],
+            mode: InvokeMode,
+            call_kind: InvocationCallKind,
+        ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
+            let mut authorization =
+                AttachmentPolicy.authorize(publication, request, attachments, mode, call_kind)?;
+            authorization.decision.bulk_terminal_disposition =
+                BulkTerminalDisposition::ReturnOnAnyTerminal;
+            Ok(authorization)
         }
     }
 
@@ -6389,7 +6627,7 @@ mod tests {
             .find("    pub(crate) fn abort_invoke_start<")
             .expect("abort_invoke_start wrapper must exist");
         let coordinator = &source[into_start..live_start];
-        assert!(coordinator.contains("self.prepare_invoke_start_live_into("));
+        assert!(coordinator.contains("prepare_invoke_start_live_into::<"));
         assert!(coordinator.contains("self.abort_created_caller_invocation("));
         assert!(coordinator.contains("#[inline(never)]"));
         assert!(!coordinator.contains("abort_unpublished_create("));
@@ -6549,6 +6787,218 @@ mod tests {
         assert_eq!(
             ipc.wait_core().source_snapshot(source).unwrap().0,
             source_before.0 + 1
+        );
+    }
+
+    #[test]
+    fn prepared_bulk_invoke_start_uses_specialized_commit_and_aborts_future_failure() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (endpoint, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let revocation = RevocationStamp::new(50, 1);
+        let descriptor_object = object(HandleType::Buffer, 70);
+        let bulk_object = object(HandleType::Buffer, 71);
+        let descriptor = caller_table
+            .issue(
+                descriptor_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let bulk = caller_table
+            .issue(
+                bulk_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let records = [attachment(bulk, TransferMode::Borrow)];
+        let mut objects = AttachmentObjects::new(descriptor_object, &[0xBEEF], &records);
+        let request = attached_invoke_request(caller, caller_endpoint, 1, descriptor, 1);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+
+        // The original direct Start entry remains a NoBulk mechanism and rejects before touching
+        // the attachment source or either table.
+        let caller_before = caller_table.snapshot_id();
+        let provider_before = provider_table.snapshot_id();
+        assert!(matches!(
+            ipc.prepare_invoke_start(
+                &mut caller_table,
+                &mut InvocationPeerTable::Distinct(&mut provider_table),
+                &mut objects,
+                &AttachmentPolicy,
+                &life,
+                request,
+                Deadline::new(1, 1),
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        ));
+        assert_eq!(caller_table.snapshot_id(), caller_before);
+        assert_eq!(provider_table.snapshot_id(), provider_before);
+        assert_eq!(objects.retains, 0);
+
+        let source = EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits)
+            .resolve_wait_source(
+                endpoint,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                ENDPOINT_REQUEST_AVAILABLE,
+            )
+            .unwrap();
+        let source_before = ipc.wait_core().source_snapshot(source).unwrap();
+        let thread = ThreadKey::new(0, 1).unwrap();
+        ipc.wait_core_mut().bind_thread(thread).unwrap();
+        let WaitStart::Prepared(registering) = ipc
+            .wait_core_mut()
+            .prepare_wait(
+                thread,
+                &[WaitSpec {
+                    source,
+                    interests: ENDPOINT_REQUEST_AVAILABLE,
+                    observed_sequence: source_before.0,
+                    user_key: 0x51,
+                }],
+                Deadline::new(100, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        else {
+            panic!("empty endpoint must admit a registering waiter")
+        };
+        let failed_caller = caller_table.snapshot_id();
+        let failed_provider = provider_table.snapshot_id();
+        let mut failed = MaybeUninit::uninit();
+        let failed_result = unsafe {
+            ipc.prepare_invoke_start_bulk_into(
+                &mut caller_table,
+                &mut InvocationPeerTable::Distinct(&mut provider_table),
+                &mut objects,
+                &BulkAttachmentPolicy,
+                &life,
+                request,
+                Deadline::new(1, 1),
+                failed.as_mut_ptr(),
+            )
+        };
+        assert!(matches!(failed_result, Err(KernelStatus::OperationDenied)));
+        assert_eq!(caller_table.snapshot_id(), failed_caller);
+        assert_eq!(provider_table.snapshot_id(), failed_provider);
+        assert_eq!(objects.retains, objects.releases);
+        assert_eq!(ipc.wait_core().source_snapshot(source), Ok(source_before));
+        assert_eq!(
+            EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+            Ok(0)
+        );
+        assert_eq!(
+            ipc.wait_core_mut()
+                .cancel_wait(registering, CancelCause::Cancelled),
+            Ok(false)
+        );
+
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            ipc.prepare_invoke_start_bulk_into(
+                &mut caller_table,
+                &mut InvocationPeerTable::Distinct(&mut provider_table),
+                &mut objects,
+                &BulkAttachmentPolicy,
+                &life,
+                request,
+                Deadline::new(2, 1),
+                output.as_mut_ptr(),
+            )
+            .unwrap();
+        }
+        let mut prepared = unsafe { output.assume_init() };
+        assert_eq!(prepared.caller_ref().attachments().count(), 1);
+        assert_eq!(
+            prepared.caller_ref().attachments().next(),
+            Some((bulk_object, TransferMode::Borrow, Rights::from_bits(1)))
+        );
+
+        prepared.caller.bulk_terminal_disposition =
+            BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke;
+        assert_eq!(
+            ipc.revalidate_prepared_bulk_invoke_start(
+                &caller_table,
+                &InvocationPeerTable::Distinct(&mut provider_table),
+                &prepared,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        prepared.caller.bulk_terminal_disposition = BulkTerminalDisposition::ReturnOnAnyTerminal;
+
+        // The NoBulk commit entry cannot consume the bulk token; the dedicated entry performs the
+        // same visibility tail only after the lifecycle outer gate has completed its work.
+        let generic_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut output = MaybeUninit::uninit();
+            unsafe {
+                ipc.commit_prepared_invoke_start_in_place(
+                    &mut caller_table,
+                    &mut InvocationPeerTable::Distinct(&mut provider_table),
+                    &mut prepared,
+                    output.as_mut_ptr(),
+                );
+            }
+        }));
+        assert!(generic_panic.is_err());
+
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            ipc.commit_prepared_bulk_invoke_start_in_place(
+                &mut caller_table,
+                &mut InvocationPeerTable::Distinct(&mut provider_table),
+                &mut prepared,
+                output.as_mut_ptr(),
+            );
+        }
+        let started = unsafe { output.assume_init() };
+        assert!(caller_table
+            .resolve(started.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .is_ok());
+        let ReceiveResult::Delivered {
+            attachment_count,
+            attachments,
+            ..
+        } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(3, 1),
+                RevocationStamp::new(40, 1),
+            )
+            .unwrap()
+        else {
+            panic!("committed bulk Start must remain deliverable through the generic FIFO tail")
+        };
+        assert_eq!(attachment_count, 1);
+        assert_eq!(
+            provider_table
+                .resolve(attachments[0], HandleType::Buffer, Rights::from_bits(1))
+                .unwrap()
+                .object,
+            bulk_object
         );
     }
 

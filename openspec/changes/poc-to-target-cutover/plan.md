@@ -701,6 +701,22 @@ composite 已被正式 I/O 消费，也不代签查询的运行期成功证据�
 授权或伪造已回收的 source handle；Receive/terminal/cancel 的完整闭环仍须同批核实。
 2.2/2.3/2.5 继续未完成。
 
+**Bulk Start 与 policy 观察机制（2026-09-07）**：PreparedInvokeStart 新增单 Borrow Buffer 的
+专用 prepare/revalidate/commit 入口，复用原 producer、不可见 rollback 和同一 visibility tail；
+普通入口继续限制 NoBulk。bulk gate 重验 exact table/route/request/context、附件 reservation 与
+live/prepared disposition 全等；实际 MM-backed 分类、PTE/custody 和 lease 仍只由 lifecycle
+outer gate 提交。sealed policy registry 新增已创建 Invocation 的只读重验 facet，和首次完整
+authorize 共用 scalar schema；首次调用仍校验实际 attachment，观察方必须核对 immutable audit
+digest。未伪造终态已回收的 source handle，也未保存第二份 policy。
+机制测试覆盖 future wake 准备失败后的回滚、普通入口拒绝 bulk、专用交付及 disposition 漂移；
+policy 测试覆盖完整附件校验保留、记录形状与不同 digest。完整正式门 kernel 855、34 runtime
+ROOT 与原 HS/SoS 预算通过。证据 `bulk-start-core/`、`bulk-start-core-runtime/`，kernel SHA-256=
+`104cb7353d87b3c54094d733e7bbcac54ad6e32f9dee3bd7cc0a7204b66e8a6f`；profile/六根 ELF 未变。
+QEMU 原前缀回归到 raw trap212 Read 准入拒绝、213 快照关闭、214 ReadyFailed(5)。新 bulk core
+入口尚未被正式 Start 消费，该机制夹具不证明实际 PTE/custody 交付或完整原生栈。下一步接正式
+Start/观察及 Receive 的 current-provider 到期/交付失败 terminal，禁止调用 quiescent-only
+清理或在首个 effect 后继续第二次 Receive prepare。2.2/2.3/2.5 不勾选。
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

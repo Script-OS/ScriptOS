@@ -7642,6 +7642,20 @@ impl InterfacePolicyAccess for BootGenerationLedger {
             call_kind,
         )
     }
+
+    fn authorize_recorded(
+        &self,
+        publication: crate::endpoint::EndpointPublication,
+        request: InvocationRequest,
+        mode: InvokeMode,
+        call_kind: InvocationCallKind,
+    ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
+        let generation = self.active_runtime_generation()?;
+        let policies = self
+            .invocation_policies(generation)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        InterfacePolicyAccess::authorize_recorded(policies, publication, request, mode, call_kind)
+    }
 }
 
 impl Drop for BootGenerationLedger {

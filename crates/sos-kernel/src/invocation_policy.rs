@@ -318,18 +318,25 @@ impl InvocationPolicyRule {
     }
 
     fn admits(self, request: InvocationRequest, attachments: &[TransferRequest]) -> bool {
-        request.operation == self.operation
-            && request.inline_count >= self.minimum_inline_words
-            && request.inline_count <= self.maximum_inline_words
-            && request.descriptor_word_count >= self.minimum_descriptor_words
-            && request.descriptor_word_count <= self.maximum_descriptor_words
-            && request.attachment_count == self.attachment_count
+        self.admits_recorded(request)
             && attachments.len() == self.attachment_count as usize
             && self.attachments[..attachments.len()]
                 .iter()
                 .copied()
                 .zip(attachments.iter().copied())
                 .all(|(policy, transfer)| policy.admits(transfer))
+    }
+
+    /// Terminal revalidation for an Invocation whose attachment facts were already checked by
+    /// `authorize`. The policy set is append-only and its digest covers the complete attachment
+    /// policy, so this path checks only the immutable request shape and recorded count.
+    fn admits_recorded(self, request: InvocationRequest) -> bool {
+        request.operation == self.operation
+            && request.inline_count >= self.minimum_inline_words
+            && request.inline_count <= self.maximum_inline_words
+            && request.descriptor_word_count >= self.minimum_descriptor_words
+            && request.descriptor_word_count <= self.maximum_descriptor_words
+            && request.attachment_count == self.attachment_count
     }
 }
 
@@ -657,9 +664,28 @@ impl<const SETS: usize, const RULES: usize> InvocationPolicyRegistry<SETS, RULES
         mode: InvokeMode,
         call_kind: InvocationCallKind,
     ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
+        if request.attachment_count as usize != attachments.len() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let (record, rule) = self.select_rule(publication, request, mode, call_kind)?;
+        if !rule.admits(request, attachments) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Ok(InvocationPolicyAuthorization {
+            decision: rule.decision,
+            policy_set_digest: record.digest,
+        })
+    }
+
+    fn select_rule(
+        &self,
+        publication: EndpointPublication,
+        request: InvocationRequest,
+        mode: InvokeMode,
+        call_kind: InvocationCallKind,
+    ) -> Result<(PolicySetRecord, InvocationPolicyRule), KernelStatus> {
         if !request.is_well_formed()
             || request.expected_interface_revision != publication.interface_revision
-            || request.attachment_count as usize != attachments.len()
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -678,7 +704,18 @@ impl<const SETS: usize, const RULES: usize> InvocationPolicyRegistry<SETS, RULES
                     && rule.call_kind == call_kind
             })
             .ok_or(KernelStatus::UnsupportedOperation)?;
-        if !rule.admits(request, attachments) {
+        Ok((record, rule))
+    }
+
+    fn authorize_recorded_request(
+        &self,
+        publication: EndpointPublication,
+        request: InvocationRequest,
+        mode: InvokeMode,
+        call_kind: InvocationCallKind,
+    ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
+        let (record, rule) = self.select_rule(publication, request, mode, call_kind)?;
+        if !rule.admits_recorded(request) {
             return Err(KernelStatus::InvalidDescriptor);
         }
         Ok(InvocationPolicyAuthorization {
@@ -700,6 +737,16 @@ impl<const SETS: usize, const RULES: usize> InterfacePolicyAccess
         call_kind: InvocationCallKind,
     ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
         self.authorize_request(publication, request, attachments, mode, call_kind)
+    }
+
+    fn authorize_recorded(
+        &self,
+        publication: EndpointPublication,
+        request: InvocationRequest,
+        mode: InvokeMode,
+        call_kind: InvocationCallKind,
+    ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
+        self.authorize_recorded_request(publication, request, mode, call_kind)
     }
 }
 
@@ -1061,6 +1108,147 @@ mod tests {
                 InvocationCallKind::Own,
             ),
             Err(KernelStatus::UnsupportedOperation)
+        );
+    }
+
+    #[test]
+    fn recorded_policy_observation_reuses_sealed_rule_without_attachment_facts() {
+        let mut registry = InvocationPolicyRegistry::<1, 1>::new(generation());
+        registry
+            .install_set(
+                PermitIssuer::Assembler {
+                    assembly: AssemblyRevision::new(5).unwrap(),
+                },
+                key(),
+                &[bulk_rule(7, BulkTerminalDisposition::ReturnOnAnyTerminal)],
+            )
+            .unwrap();
+        let source = RawHandle::new(3, 1, HandleType::Buffer).unwrap();
+        let transfer = TransferRequest {
+            source,
+            mode: TransferMode::Borrow,
+            requested: GrantBounds::new(BUFFER_READ_WRITE, Deadline::new(8, 1), 0, 0),
+        };
+        let full = registry
+            .authorize(
+                publication(),
+                request(7, 1),
+                &[transfer],
+                InvokeMode::Start,
+                InvocationCallKind::Own,
+            )
+            .unwrap();
+        assert_eq!(
+            registry.authorize(
+                publication(),
+                request(7, 1),
+                &[],
+                InvokeMode::Start,
+                InvocationCallKind::Own,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            registry.authorize(
+                publication(),
+                request(7, 1),
+                &[TransferRequest {
+                    mode: TransferMode::Move,
+                    ..transfer
+                }],
+                InvokeMode::Start,
+                InvocationCallKind::Own,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        let observed = registry
+            .authorize_recorded(
+                publication(),
+                request(7, 1),
+                InvokeMode::Start,
+                InvocationCallKind::Own,
+            )
+            .unwrap();
+        assert_eq!(observed, full);
+        assert_ne!(
+            observed.policy_set_digest,
+            PolicySetDigest::from_authority([0; 32])
+        );
+        let mut changed_registry = InvocationPolicyRegistry::<1, 1>::new(generation());
+        changed_registry
+            .install_set(
+                PermitIssuer::Assembler {
+                    assembly: AssemblyRevision::new(5).unwrap(),
+                },
+                key(),
+                &[bulk_rule(
+                    7,
+                    BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+                )],
+            )
+            .unwrap();
+        let changed = changed_registry
+            .authorize_recorded(
+                publication(),
+                request(7, 1),
+                InvokeMode::Start,
+                InvocationCallKind::Own,
+            )
+            .unwrap();
+        assert_ne!(
+            observed.policy_set_digest, changed.policy_set_digest,
+            "the terminal caller must reject a changed sealed policy digest"
+        );
+
+        assert_eq!(
+            registry.authorize_recorded(
+                publication(),
+                request(99, 1),
+                InvokeMode::Start,
+                InvocationCallKind::Own,
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            registry.authorize_recorded(
+                publication(),
+                request(7, 1),
+                InvokeMode::Send,
+                InvocationCallKind::Own,
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        let mut wrong_interface = request(7, 1);
+        wrong_interface.expected_interface_revision += 1;
+        assert_eq!(
+            registry.authorize_recorded(
+                publication(),
+                wrong_interface,
+                InvokeMode::Start,
+                InvocationCallKind::Own,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut wrong_descriptor = request(7, 1);
+        wrong_descriptor.descriptor_word_count = 2;
+        assert_eq!(
+            registry.authorize_recorded(
+                publication(),
+                wrong_descriptor,
+                InvokeMode::Start,
+                InvocationCallKind::Own,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            registry.authorize_recorded(
+                publication(),
+                request(7, 0),
+                InvokeMode::Start,
+                InvocationCallKind::Own,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
         );
     }
 }
