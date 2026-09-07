@@ -558,6 +558,20 @@ raw=`5c952066502f5af8896e487f5f9c25a6f35777869270569ea9233be1283bb7a3`。
 尚无六根/CryptoReady、完整 active-MM/DMA runtime 与 C3 故障恢复证据，2.2/2.3/2.5 保持未完成。
 
 
+**启动期 PLIC closure（2026-09-07）**：block lease activation 的 pending 拒绝保留；D124 quiesce
+在 exact owner 预检后、queue backing 释放前，以冻结 PLIC binding 清理启动期锁存的 source。
+全局 `sstatus.SIE=0` 和整个 S-context enable bank 为零时，只启用/claim/complete 该 source；
+complete 保持 source enabled，随后恢复原 priority/disabled 并检查 pending/ISR，异常 quarantine。
+不改 per-cause `sie`、threshold 或其他 source。源码提取 PLIC 行为模型 5/5，完整 formal 门通过，
+kernel 846、HS 122,896/131,072、SoS 59,744/65,536 和 33 runtime ROOT、debt 均保持原门。
+证据 `boot-plic-v2/`、`boot-plic-v2-runtime/`、`device-close-host/`；boot SHA-256=
+`b0d0d34e36fc2b508463384f4bc92f12cd0b4d3a3e61e9069c8af9daac482e19`，kernel/profile 与控制页 checkpoint 相同。
+真实 QEMU 已越过 block、RNG StartCommit；随后 MM runtime 首个 Clock::Now 返回 WrongState(22) 并进入
+entry-contract failure（VS illegal instruction），尚未证明这两根 Ready。2.2/2.3/2.5 继续未完成。
+独立审计债务：现有 runtime fn23 在 source disabled 时写 PLIC completion，规范会忽略该写；
+应另切片纠正 completion/unmask 顺序与行为模型，不能以本次 bootstrap closure 代签 runtime ACK。
+
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

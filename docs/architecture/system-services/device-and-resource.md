@@ -105,7 +105,11 @@ transport-local adapter意外Drop必须把 exact owner推进为`BootstrapQuarant
 best-effort reset只能减少继续DMA的风险，不能释放queue/source reservation或充当closure receipt。
 旧`abort_unissued`已删除，不作为Idle快捷路径保留。正式`BootstrapQuiescing` transaction先在唯一
 physical owner记录中禁止新请求；Pending/Completed请求仍只能按原journal完成、复制和retire，随后
-reset并确认`QueueReady == 0`，清空polling interrupt status，执行DMA closure barrier，关闭exact
+reset并确认`QueueReady == 0`，清空polling interrupt status，执行DMA closure barrier。physical
+authority预检exact owner后，以冻结的PLIC binding关闭启动期锁存的pending：decision hart的
+全局`sstatus.SIE`及整个S-context enable bank必须为零；设备ISR归零后，只临时启用该source，以非零priority
+claim exact ID，在source仍enabled时complete，随后恢复disabled与原priority并复核pending/ISR归零。
+不改threshold，不claim其他source；任一异常保留queue backing并quarantine。PLIC closure成功后关闭exact
 queue reservation，最后才以resource/device revision/queue epoch/request high-water联合事实推进
 `Quiesced`。线性化顺序固定为：transport在仍持有queue backing时生成closure proposal，physical
 authority预检并冻结exact commit token，随后scrub/release queue，最后执行不可失败的owner commit；

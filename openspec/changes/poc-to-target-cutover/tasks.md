@@ -25,6 +25,8 @@ HS canonical 完整栈门已闭合：决策 hart 的 `_start` 含保留父帧、
 
 - [x] 1.4 补 HS 完整 bootstrap/运行 trap 调用深度门：计入 `_start` 父帧和 `_enter_formal_boot_kernel` 保存、trap 恢复的同一 HS continuation；补齐 precompiled helper metadata 与 indirect/jump-table 证明，拒绝 UNKNOWN/missing-size。完整最深链须满足原 128KiB，不能以初始化帧收束或单点 SP 替代。
 
+D124 启动期 PLIC pending closure 已补齐，模型测试与正式门通过；QEMU 已越过 block/RNG StartCommit，下一阻塞为 MM runtime Clock::Now 错误，尚未宣称两根 Ready。runtime fn23 completion 的 disabled-source 问题另案记录在 plan。
+
 ## 2. C3 启动、运行与失败闭包
 
 - [x] 2.1 独立关闭 Device StartCommit local tail：在首个 HS effect 前准备 exact WaitSource，或按已定契约保持同一 reconciliation owner。验证：WaitSource 容量耗尽时 HS 调用为零；lease-success 重入时 operation/Device/StartPermit 保持一致，不伪造 StartFailed 清理；对应 ELF 栈门保持通过。细节见 plan 的 Split P0。
