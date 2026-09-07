@@ -1817,7 +1817,8 @@ impl ProductionBootGenerationState {
     /// Narrow lost-success admission for the formal SYSTEM MM route.  The materializer is
     /// intentionally Retired here, so this validates the live canonical table and the two
     /// remaining authority facts directly rather than attempting to reconstruct an initial
-    /// snapshot whose vacant-slot generations may legitimately have advanced.
+    /// snapshot. Runtime Reply/Buffer handles and vacant-slot generations may have changed;
+    /// the canonical selectors must still resolve exactly once with their original rights.
     pub(crate) fn preflight_formal_c3_committed_mm_canonical_handles<const HANDLES: usize>(
         &self,
         memory_control: &MemoryControlAuthority,
@@ -1887,9 +1888,7 @@ impl ProductionBootGenerationState {
         self.handoff.committed_fact(objects[1])?;
         memory_control.active_fact(objects[2], current_start)?;
         let mut attachments = [None; HANDLES];
-        if table.snapshot_attachments(&mut attachments) != objects.len() {
-            return Err(KernelStatus::OperationDenied);
-        }
+        table.snapshot_attachments(&mut attachments);
         for object in objects {
             if attachments
                 .iter()

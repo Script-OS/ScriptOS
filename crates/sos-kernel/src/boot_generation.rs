@@ -15254,6 +15254,228 @@ mod tests {
     }
 
     #[test]
+    fn production_committed_mm_canonical_handles_allow_runtime_buffers() {
+        let FrozenProductionBoot {
+            mut ledger,
+            mut boot,
+            mut resident,
+            mut fault,
+            mut lifecycle,
+            mut endpoint_arena,
+            mut endpoint_waits,
+            mut publication_permits,
+            mut memory_control,
+            mut devices,
+        } = freeze_production_boot();
+        let pm_process = boot.initial_handle_object(0, 0).unwrap();
+        let mm_permit = boot.initial_handle_object(0, 1).unwrap();
+        let mm_process = boot.initial_handle_object(1, 0).unwrap();
+        let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        boot.start_production_pm(
+            &mut ledger,
+            lifecycle.as_mut(),
+            &mut endpoints,
+            &mut publication_permits,
+            &mut memory_control,
+            &mut devices,
+            &mut fault,
+            &mut resident,
+            Deadline::new(1_001, 9),
+        )
+        .unwrap();
+        let pm_ready = publish_production_boot_root_ready(
+            &mut ledger,
+            lifecycle.as_mut(),
+            endpoints.wait_core_mut(),
+            pm_process,
+            [0xA6; 32],
+        )
+        .unwrap();
+        assert!(pm_ready.wakes().as_slice().is_empty());
+        let mm_fact = *boot
+            .start_production_mm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                &mut devices,
+                &mut fault,
+                &mut resident,
+                mm_permit,
+                Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<1>(),
+            )
+            .unwrap()
+            .value();
+        let mut commit_output = MaybeUninit::uninit();
+        let mm_ready_outcome = boot
+            .commit_production_mm_ready_with_gateway_outcome(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut resident,
+                &mut memory_control,
+                endpoints.wait_core_mut(),
+                &mut FixtureBootResidentGateway::new(),
+                mm_process,
+                [0x73; 32],
+                &mut commit_output,
+            )
+            .unwrap();
+        assert_eq!(mm_ready_outcome, BootMaterializerCommitOutcome::Committed);
+        assert!(unsafe { commit_output.assume_init_ref() }
+            .wakes()
+            .as_slice()
+            .is_empty());
+
+        let mm_table = lifecycle.handles(mm_process).unwrap();
+        let pm_table = lifecycle.handles(pm_process).unwrap();
+        let process = mm_table
+            .unique_occupied_capability(HandleType::Process, Rights::NONE)
+            .unwrap();
+        let handoff = mm_table
+            .unique_occupied_capability(HandleType::BootMemoryHandoff, Rights::NONE)
+            .unwrap();
+        let memory_control_capability = mm_table
+            .unique_occupied_capability(HandleType::MemoryControl, Rights::NONE)
+            .unwrap();
+        let clock = pm_table
+            .unique_occupied_capability(HandleType::Clock, Rights::NONE)
+            .unwrap();
+        let endpoint = pm_table
+            .unique_occupied_capability(HandleType::Endpoint, Rights::NONE)
+            .unwrap();
+        let endpoint_grant = GrantCeiling::new(
+            GrantBounds::new(
+                Rights::from_bits(ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE),
+                endpoint.grant.bounds.deadline,
+                endpoint.grant.bounds.operation_budget_ceiling,
+                endpoint.grant.bounds.delegation_depth,
+            ),
+            endpoints.current_revocation(endpoint.object).unwrap(),
+        );
+        let process_grant = GrantCeiling::new(
+            GrantBounds::new(
+                Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER),
+                process.grant.bounds.deadline,
+                process.grant.bounds.operation_budget_ceiling,
+                process.grant.bounds.delegation_depth,
+            ),
+            process.grant.revocation,
+        );
+        let canonical = [
+            (process.object, process_grant),
+            (handoff.object, handoff.grant),
+            (
+                memory_control_capability.object,
+                memory_control_capability.grant,
+            ),
+            (clock.object, clock.grant),
+            (endpoint.object, endpoint_grant),
+        ];
+        let build_table = |entries: &[(ObjectRef, GrantCeiling)]| {
+            let mut table = HandleTable::<8>::new();
+            for (object, grant) in entries {
+                table.issue(*object, *grant).unwrap();
+            }
+            table
+        };
+        let canonical_table = build_table(&canonical);
+        assert_eq!(
+            boot.preflight_formal_c3_committed_mm_canonical_handles(
+                &memory_control,
+                mm_fact,
+                &canonical_table,
+            ),
+            Ok(())
+        );
+
+        let mut with_buffers = build_table(&canonical);
+        let extra_buffer = with_buffers
+            .issue(
+                object(HandleType::Buffer, 0xC3),
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(1_001, 9), 0, 0),
+                    RevocationStamp::new(1, 1),
+                ),
+            )
+            .unwrap();
+        assert_eq!(extra_buffer.decode().unwrap().slot, 5);
+        let second_buffer = with_buffers
+            .issue(
+                object(HandleType::Buffer, 0xC4),
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(1_001, 9), 0, 0),
+                    RevocationStamp::new(1, 1),
+                ),
+            )
+            .unwrap();
+        assert_eq!(second_buffer.decode().unwrap().slot, 6);
+        assert_eq!(
+            boot.preflight_formal_c3_committed_mm_canonical_handles(
+                &memory_control,
+                mm_fact,
+                &with_buffers,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            boot.validate_formal_c3_committed_mm_current(
+                &ledger,
+                &memory_control,
+                mm_fact,
+                &with_buffers,
+            ),
+            Ok(())
+        );
+
+        let missing_endpoint = build_table(&canonical[..4]);
+        assert_eq!(
+            boot.preflight_formal_c3_committed_mm_canonical_handles(
+                &memory_control,
+                mm_fact,
+                &missing_endpoint,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let mut wrong_rights_entries = canonical;
+        wrong_rights_entries[3].1 = GrantCeiling::new(
+            GrantBounds::new(Rights::NONE, Deadline::new(1_001, 9), 0, 0),
+            RevocationStamp::new(1, 1),
+        );
+        let wrong_rights = build_table(&wrong_rights_entries);
+        assert_eq!(
+            boot.preflight_formal_c3_committed_mm_canonical_handles(
+                &memory_control,
+                mm_fact,
+                &wrong_rights,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let duplicate_object = [
+            canonical[0],
+            canonical[1],
+            canonical[2],
+            canonical[3],
+            canonical[4],
+            canonical[4],
+        ];
+        let duplicate_object_table = build_table(&duplicate_object);
+        assert_eq!(
+            boot.preflight_formal_c3_committed_mm_canonical_handles(
+                &memory_control,
+                mm_fact,
+                &duplicate_object_table,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        core::mem::forget(boot);
+        core::mem::forget(resident);
+    }
+
+    #[test]
     fn production_mm_ready_wakes_exact_pm_wait_once() {
         let FrozenProductionThreeRootBoot {
             mut ledger,

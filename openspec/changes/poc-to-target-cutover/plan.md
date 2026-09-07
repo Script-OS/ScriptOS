@@ -608,6 +608,19 @@ QEMU 已提交 block、RNG RootReady，并分别经 provider Endpoint Wait 切�
 服务 IPC，六根 Ready/CryptoReady、重复 IRQ/ACK、D90/恢复证据仍未齐，2.2/2.3/2.5 保持未完成。
 
 
+**Committed MM 运行期句柄（2026-09-07）**：`pm-mm-table-trace/` 直接读到 MM 的七个已安装附件，
+末两项为运行期 Buffer；旧 committed helper 的恰好五项检查返回 OperationDenied(7)，导致 PM
+恢复后的身份分类失败。该 helper 现允许运行期附加句柄，保留五个 canonical selector 的精确
+rights、唯一性、无 staging、Committed handoff/Active control 与 ledger digest/receipt 检查；
+首次 Ready 的初始表预检不变。新增七句柄正例和缺失/权限/重复对象拒绝例，kernel 848 项通过；
+正式门保持原 kernel/HS/SoS 栈预算，QEMU 已越过 PM 恢复及
+raw-store/entropy StartCommit。证据 `pm-mm-table/`、`pm-mm-table-runtime/`，kernel SHA-256=
+`f2e30eba4012506007e37021c9eddf618e2228cb1fefe390a3e72c33f3d9eab0`，profile 与 wait-level 相同。
+当前阻塞为 raw-store 首条 Clock 构造前的用户栈 store fault：原 ELF `raw_store_main` 单帧
+158,256 bytes，超过部署的 65,536-byte 用户栈；这不属于已证明的 SoS/HS 栈域，下一切片收束
+该入口的实际调用链，不能扩大栈预算或用 host 结果代签运行。六根 Ready/CryptoReady 尚未成立。
+
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，
