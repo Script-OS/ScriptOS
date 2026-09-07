@@ -770,6 +770,21 @@ QEMU trap219 Receive 返回 Success、Reply handle 和 224-byte envelope；trap2
 与 D90/恢复。current-provider bulk 失败清理的硬件路径尚未被此次正常交付运行覆盖，仍需对应
 运行证据。六根/CryptoReady 与 2.2/2.3/2.5 继续未完成。
 
+**正式 bulk Reply（2026-09-07）**：正式 Reply 消费同一 PreparedReplyWithBulkTerminal carrier，
+保留 IPC/scoped MM result prepare，随后在同一 scratch 原位准备 current-provider Buffer/VM
+terminal；future wake 和原始 provenance/table/Reply/mapping 重验通过后，先完成映射归还与
+Borrow/custody 关闭，再发布 Invocation terminal 和 one-shot Reply 消费。移除上一切片临时
+NoBulk 拒绝，未添加平行 authority 或绕开原 MM DelegateExact 结果证明。block 回包依据
+已接收 Invocation 的 operation 解码：DescribeNamespace 保留容量观测，Read/Write/Flush
+只接受零载荷完成；新增测试覆盖全部 provider status、操作错配和非法附件/载荷。
+完整正式门 kernel 861、34 runtime ROOT、签名 raw-image 通过；Reply 最深链 23,280 bytes，
+仍在原 24 KiB 限额内。证据 `bulk-reply/`、`bulk-reply-runtime/`，kernel SHA-256=
+`88d6e90ddcb8f8b650fe4aaa5de6352c3f92dc3306f52a460e57e24e1a7a3a4d`；profile/六根 ELF 未变。
+QEMU trap219 Receive 成功，220 BufferDescribe 仍为 OperationDenied(7)，221 bulk Reply 返回
+Success；block 继续 Wait/Receive，raw 在228/229 TakeResult/Close，230 ReadyFailed，231 后
+runtime stop。该证据验证 provider failure 的实际 bulk Reply 归还路径，不能计为成功设备 I/O。
+下一步定位并修正 BufferDescribe 的拒绝，继续 IRQ/ACK、cancel 与 D90/恢复；2.2/2.3/2.5 不勾选。
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

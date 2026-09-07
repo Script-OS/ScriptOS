@@ -6331,6 +6331,22 @@ unsafe fn formal_handle_provider_capability_reply(
         );
     }
 
+    if let Err(status) = unsafe {
+        FormalRuntime::prepare_formal_provider_reply_bulk_terminal_in_place(runtime, prepared_slot)
+    } {
+        unsafe {
+            FormalRuntime::abort_formal_active_provider_reply_in_place(runtime, prepared_slot);
+            FormalProviderReplyScratch::empty(scratch);
+        }
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+
     let terminal_won = unsafe { &*prepared_slot }.terminal_won();
     let future_slot = unsafe {
         core::ptr::addr_of_mut!((*scratch).future_wakes).cast::<PreparedFormalFutureWakeBatch>()
@@ -12545,7 +12561,7 @@ mod tests {
             route
                 .matches("FormalRuntime::abort_formal_active_provider_reply_in_place")
                 .count(),
-            3,
+            4,
             "every post-prepare recoverable failure must abort the original token"
         );
         assert!(!route.contains("exact_current_handles_mut(execution)"));

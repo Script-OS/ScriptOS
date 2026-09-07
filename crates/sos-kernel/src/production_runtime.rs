@@ -941,19 +941,19 @@ pub(crate) struct PreparedFormalActiveProviderReply {
     reply_handle: RawHandle,
     operation: shared::kernel_abi::OperationId,
     delegated_result: Option<FormalMmDelegatedResultProof>,
-    prepared: PreparedReplyAttempt<PRODUCTION_THREAD_SLOTS>,
+    prepared: crate::lifecycle::PreparedReplyWithBulkTerminal<PRODUCTION_THREAD_SLOTS>,
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
 impl PreparedFormalActiveProviderReply {
     pub(crate) const fn terminal_won(&self) -> bool {
-        self.prepared.terminal_won()
+        self.prepared.reply_attempt().terminal_won()
     }
 
     pub(crate) fn terminal_wait_preview(
         &self,
     ) -> Option<&crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 1>> {
-        self.prepared.terminal_wait_preview()
+        self.prepared.reply_attempt().terminal_wait_preview()
     }
 }
 
@@ -1779,6 +1779,56 @@ fn validate_formal_block_namespace_reply_request(
             .ok_or(KernelStatus::InvalidDescriptor)?
     };
     Ok((request.target, reply))
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_block_reply_request(
+    request: CapInvokeRequest,
+    operation: shared::kernel_abi::OperationId,
+) -> Result<
+    (
+        RawHandle,
+        shared::block_service::BlockServiceProviderStatus,
+        [u64; 2],
+    ),
+    KernelStatus,
+> {
+    use shared::block_service::*;
+    if operation == BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE {
+        let (handle, reply) = validate_formal_block_namespace_reply_request(request)?;
+        return Ok((handle, reply.status(), reply.inline_words()));
+    }
+    if !matches!(
+        operation,
+        BLOCK_SERVICE_OPERATION_READ
+            | BLOCK_SERVICE_OPERATION_WRITE
+            | BLOCK_SERVICE_OPERATION_FLUSH
+    ) || request.control.operation() != REPLY_OPERATION_COMMIT
+        || request.control.mode() != InvokeMode::Blocking
+    {
+        return Err(KernelStatus::UnsupportedOperation);
+    }
+    if request
+        .target
+        .decode()
+        .is_none_or(|parts| parts.kind != HandleType::Reply)
+    {
+        return Err(KernelStatus::WrongHandleType);
+    }
+    if request.control.inline_count() != 2
+        || request.control.attachment_count() != 0
+        || request.inline_words != [0, 0]
+        || request.descriptor != RawHandle::INVALID
+        || !request.deadline.is_well_formed()
+        || request.deadline.clock_epoch != 0
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let status = u32::try_from(request.deadline.ticks)
+        .ok()
+        .and_then(BlockServiceProviderStatus::from_raw)
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    Ok((request.target, status, [0, 0]))
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -7263,34 +7313,7 @@ where
         let (current, generation, current_identity, provider_root_index) =
             unsafe { validate_formal_current_active_provider_service_trap(target, execution) }?;
         let now = unsafe { Self::formal_boot_now(target) }?;
-        let (reply_handle, reply_request) =
-            if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX {
-                let (handle, reply) = validate_formal_active_mm_reply_request(request)?;
-                (
-                    handle,
-                    ReplyRequest {
-                        provider: current.process(),
-                        now,
-                        provider_status: reply.provider_status as u32,
-                        inline: reply.inline,
-                        descriptor: reply.descriptor,
-                        attachment_count: reply.attachment_count,
-                    },
-                )
-            } else {
-                let (handle, reply) = validate_formal_block_namespace_reply_request(request)?;
-                (
-                    handle,
-                    ReplyRequest {
-                        provider: current.process(),
-                        now,
-                        provider_status: reply.status() as u32,
-                        inline: reply.inline_words(),
-                        descriptor: RawHandle::INVALID,
-                        attachment_count: 0,
-                    },
-                )
-            };
+        let reply_handle = request.target;
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let current_table = lifecycle.process_handle_table(current.process())?;
         let reply_capability =
@@ -7310,6 +7333,28 @@ where
                 invocation_authority.request(invocation)?,
                 invocation_authority.expects_reply(invocation)?,
             )
+        };
+        let reply_request = if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX {
+            let (_, reply) = validate_formal_active_mm_reply_request(request)?;
+            ReplyRequest {
+                provider: current.process(),
+                now,
+                provider_status: reply.provider_status as u32,
+                inline: reply.inline,
+                descriptor: reply.descriptor,
+                attachment_count: reply.attachment_count,
+            }
+        } else {
+            let (_, status, inline) =
+                validate_formal_block_reply_request(request, live_request.operation)?;
+            ReplyRequest {
+                provider: current.process(),
+                now,
+                provider_status: status as u32,
+                inline,
+                descriptor: RawHandle::INVALID,
+                attachment_count: 0,
+            }
         };
         let caller_process = live_context.origin.process;
         let caller_start = lifecycle.start_fact(caller_process)?;
@@ -7383,15 +7428,6 @@ where
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let live_bulk =
             InvocationAuthority::new(invocations, waits).bulk_terminal_disposition(invocation)?;
-        // This formal Reply tail only owns IPC cleanup. Until its lifecycle bulk terminal
-        // proof is joined here, it must not release a loan or publish a bulk terminal.
-        if live_bulk != BulkTerminalDisposition::NoBulk
-            || (&*core::ptr::addr_of!((*target).objects))
-                .bulk_buffer_for_invocation(invocation)?
-                .is_some()
-        {
-            return Err(KernelStatus::UnsupportedOperation);
-        }
         validate_formal_ordinary_invocation_wait_provenance(
             caller_blueprint.root_index,
             provider_root_index,
@@ -7511,7 +7547,9 @@ where
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        let prepared_slot = core::ptr::addr_of_mut!((*output).prepared);
+        let carrier = core::ptr::addr_of_mut!((*output).prepared);
+        crate::lifecycle::PreparedReplyWithBulkTerminal::initialize_empty_bulk(carrier);
+        let prepared_slot = crate::lifecycle::PreparedReplyWithBulkTerminal::reply_slot(carrier);
         if let Some(proof) = delegated_result {
             let mut scoped = FormalMmReplyExactResultObjects {
                 inner: objects,
@@ -7559,6 +7597,26 @@ where
         Ok(())
     }
 
+    /// Join optional bulk cleanup after the exact IPC attempt has fixed its result. This sibling
+    /// keeps the IPC parser frame off the VM prepare chain and all effects behind the wake gate.
+    #[cfg(target_arch = "riscv64")]
+    #[inline(never)]
+    pub(crate) unsafe fn prepare_formal_provider_reply_bulk_terminal_in_place(
+        target: *mut Self,
+        prepared: *mut PreparedFormalActiveProviderReply,
+    ) -> Result<(), KernelStatus> {
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+        let views = &*core::ptr::addr_of!((*target).fault);
+        let resident = (&mut *core::ptr::addr_of_mut!((*target).resident)).authority_mut()?;
+        lifecycle.prepare_reply_bulk_terminal_in_place(
+            objects,
+            views,
+            resident,
+            core::ptr::addr_of_mut!((*prepared).prepared),
+        )
+    }
+
     #[cfg(target_arch = "riscv64")]
     pub(crate) unsafe fn abort_formal_active_provider_reply_in_place(
         target: *mut Self,
@@ -7569,6 +7627,8 @@ where
         let (provider_table, caller_table) = lifecycle
             .live_tables_mut(prepared_ref.current_process, prepared_ref.caller_process)
             .expect("prepared active-provider reply must retain both live tables");
+        let provider_table = provider_table as *mut HandleTable<MAX_HANDLES_PER_PROCESS>;
+        let caller_table = caller_table as *mut HandleTable<MAX_HANDLES_PER_PROCESS>;
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
@@ -7576,10 +7636,15 @@ where
         let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
         unsafe {
-            ipc.abort_reply_attempt_in_place(
-                provider_table,
-                caller_table,
+            let resident = (&mut *core::ptr::addr_of_mut!((*target).resident))
+                .authority_mut()
+                .expect("prepared Reply retains resident authority");
+            lifecycle.abort_reply_with_bulk_terminal_in_place(
+                &mut ipc,
+                &mut *provider_table,
+                &mut *caller_table,
                 objects,
+                resident,
                 core::ptr::addr_of_mut!((*prepared).prepared),
             )
         };
@@ -7749,12 +7814,21 @@ where
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         let (provider_table, caller_table) =
             lifecycle.live_tables_mut(current.process(), prepared.caller_process)?;
+        let provider_table = provider_table as *const HandleTable<MAX_HANDLES_PER_PROCESS>;
+        let caller_table = caller_table as *const HandleTable<MAX_HANDLES_PER_PROCESS>;
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        ipc.revalidate_reply_attempt(provider_table, caller_table, &prepared.prepared)
+        let objects = &*core::ptr::addr_of!((*target).objects);
+        lifecycle.revalidate_reply_with_bulk_terminal(
+            &mut ipc,
+            &*provider_table,
+            &*caller_table,
+            objects,
+            &prepared.prepared,
+        )
     }
 
     #[cfg(target_arch = "riscv64")]
@@ -7768,6 +7842,8 @@ where
         let (provider_table, caller_table) = lifecycle
             .live_tables_mut(prepared_ref.current_process, prepared_ref.caller_process)
             .expect("prepared active-provider reply must retain both live tables");
+        let provider_table = provider_table as *mut HandleTable<MAX_HANDLES_PER_PROCESS>;
+        let caller_table = caller_table as *mut HandleTable<MAX_HANDLES_PER_PROCESS>;
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
@@ -7775,18 +7851,18 @@ where
         let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
         let prepared_slot = core::ptr::addr_of_mut!((*prepared).prepared);
-        ipc.commit_reply_preterminal(provider_table, caller_table, objects, unsafe {
-            &mut *prepared_slot
-        });
-        unsafe {
-            ipc.commit_reply_terminal_in_place(
-                provider_table,
-                caller_table,
-                objects,
-                prepared_slot,
-                output,
-            )
-        };
+        let resident = (&mut *core::ptr::addr_of_mut!((*target).resident))
+            .authority_mut()
+            .expect("prepared Reply retains resident authority");
+        lifecycle.commit_reply_with_bulk_terminal_in_place(
+            &mut ipc,
+            &mut *provider_table,
+            &mut *caller_table,
+            objects,
+            resident,
+            prepared_slot,
+            output,
+        );
     }
 
     /// Read-only admission for the sole ordinary-root Invocation WaitOne. The current root,
@@ -13240,6 +13316,89 @@ mod tests {
     }
 
     #[test]
+    fn formal_block_io_reply_is_bound_to_the_received_operation() {
+        use shared::block_service::*;
+        let target = RawHandle::new(3, 2, HandleType::Reply).unwrap();
+        for operation in [
+            BLOCK_SERVICE_OPERATION_READ,
+            BLOCK_SERVICE_OPERATION_WRITE,
+            BLOCK_SERVICE_OPERATION_FLUSH,
+        ] {
+            for raw_status in 0..=7 {
+                let request = active_mm_reply_request(
+                    target,
+                    REPLY_OPERATION_COMMIT,
+                    InvokeMode::Blocking,
+                    2,
+                    0,
+                    RawHandle::INVALID,
+                    raw_status,
+                    0,
+                    [0, 0],
+                );
+                let status = BlockServiceProviderStatus::from_raw(raw_status as u32).unwrap();
+                assert_eq!(
+                    validate_formal_block_reply_request(request, operation),
+                    Ok((target, status, [0, 0]))
+                );
+                // Namespace payload cannot be substituted for an I/O completion, even on success.
+                assert_eq!(
+                    validate_formal_block_reply_request(
+                        CapInvokeRequest {
+                            inline_words: [65_536, 4096],
+                            ..request
+                        },
+                        operation
+                    ),
+                    Err(KernelStatus::InvalidDescriptor)
+                );
+                assert_eq!(
+                    validate_formal_block_reply_request(
+                        CapInvokeRequest {
+                            descriptor: RawHandle::new(8, 1, HandleType::Buffer).unwrap(),
+                            ..request
+                        },
+                        operation
+                    ),
+                    Err(KernelStatus::InvalidDescriptor)
+                );
+                assert_eq!(
+                    validate_formal_block_reply_request(
+                        CapInvokeRequest {
+                            deadline: AbsoluteDeadline::new(8, 0),
+                            ..request
+                        },
+                        operation
+                    ),
+                    Err(KernelStatus::InvalidDescriptor)
+                );
+            }
+        }
+        let success = active_mm_reply_request(
+            target,
+            REPLY_OPERATION_COMMIT,
+            InvokeMode::Blocking,
+            2,
+            0,
+            RawHandle::INVALID,
+            0,
+            0,
+            [0, 0],
+        );
+        assert_eq!(
+            validate_formal_block_reply_request(
+                success,
+                BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            validate_formal_block_reply_request(success, shared::kernel_abi::OperationId(99)),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+    }
+
+    #[test]
     fn formal_block_namespace_reply_request_is_canonical_and_typed() {
         let target = RawHandle::new(3, 2, HandleType::Reply).unwrap();
         let request = |operation,
@@ -15786,7 +15945,7 @@ mod tests {
             .unwrap();
         let route = &source[start..end];
         assert!(route.contains("validate_formal_mm_bulk_result_proof("));
-        assert!(route.contains("ipc.revalidate_reply_attempt("));
+        assert!(route.contains("lifecycle.revalidate_reply_with_bulk_terminal("));
         assert!(!route.contains("prepare_reply_attempt("));
     }
 

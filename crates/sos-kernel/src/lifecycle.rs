@@ -4055,12 +4055,27 @@ impl<const THREADS: usize> PreparedTransportWithBulkTerminal<THREADS> {
 #[must_use = "a prepared Reply with bulk terminal must commit or abort"]
 pub(crate) struct PreparedReplyWithBulkTerminal<const THREADS: usize> {
     reply: PreparedReplyAttempt<THREADS>,
-    bulk: Option<PreparedBulkReplyTerminal>,
+    bulk: MaybeUninit<PreparedBulkReplyTerminal>,
+    has_bulk: bool,
 }
 
 impl<const THREADS: usize> PreparedReplyWithBulkTerminal<THREADS> {
     pub(crate) const fn reply_attempt(&self) -> &PreparedReplyAttempt<THREADS> {
         &self.reply
+    }
+
+    pub(crate) unsafe fn reply_slot(output: *mut Self) -> *mut PreparedReplyAttempt<THREADS> {
+        core::ptr::addr_of_mut!((*output).reply)
+    }
+
+    pub(crate) unsafe fn initialize_empty_bulk(output: *mut Self) {
+        core::ptr::addr_of_mut!((*output).bulk).write(MaybeUninit::uninit());
+        core::ptr::addr_of_mut!((*output).has_bulk).write(false);
+    }
+
+    fn bulk(&self) -> Option<&PreparedBulkReplyTerminal> {
+        self.has_bulk
+            .then(|| unsafe { self.bulk.assume_init_ref() })
     }
 }
 
@@ -9371,25 +9386,64 @@ impl<
         reply_handle: RawHandle,
         request: ReplyRequest,
     ) -> Result<PreparedReplyWithBulkTerminal<IPC_THREADS>, KernelStatus> {
-        let reply = ipc.prepare_reply_attempt(
-            provider_table,
-            caller_table,
-            objects,
-            reply_handle,
-            request,
-        )?;
-        let bulk = match objects.bulk_buffer_for_invocation(reply.invocation()) {
-            Ok(bulk) => bulk,
-            Err(error) => {
-                ipc.abort_reply_attempt(provider_table, caller_table, objects, reply);
+        let mut output: MaybeUninit<PreparedReplyWithBulkTerminal<IPC_THREADS>> =
+            MaybeUninit::uninit();
+        unsafe {
+            PreparedReplyWithBulkTerminal::initialize_empty_bulk(output.as_mut_ptr());
+            ipc.prepare_reply_attempt_into(
+                provider_table,
+                caller_table,
+                objects,
+                reply_handle,
+                request,
+                PreparedReplyWithBulkTerminal::reply_slot(output.as_mut_ptr()),
+            )?;
+            if let Err(error) = self.prepare_reply_bulk_terminal_in_place(
+                objects,
+                views,
+                resident_pages,
+                output.as_mut_ptr(),
+            ) {
+                ipc.abort_reply_attempt_in_place(
+                    provider_table,
+                    caller_table,
+                    objects,
+                    PreparedReplyWithBulkTerminal::reply_slot(output.as_mut_ptr()),
+                );
                 return Err(error);
             }
-        };
-        let Some(buffer) = bulk else {
-            return Ok(PreparedReplyWithBulkTerminal { reply, bulk: None });
+            Ok(output.assume_init())
+        }
+    }
+
+    /// Joins only the optional Buffer/VM terminal half to an already initialized IPC Reply slot.
+    /// Failure leaves the IPC attempt owned by the caller for one unified abort.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub(crate) unsafe fn prepare_reply_bulk_terminal_in_place<
+        F: PublishedViewProvider,
+        const IPC_THREADS: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        views: &F,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        prepared: *mut PreparedReplyWithBulkTerminal<IPC_THREADS>,
+    ) -> Result<(), KernelStatus> {
+        if (*prepared).has_bulk {
+            return Err(KernelStatus::WrongState);
+        }
+        let reply = &*core::ptr::addr_of!((*prepared).reply);
+        let Some(buffer) = objects.bulk_buffer_for_invocation(reply.invocation())? else {
+            return Ok(());
         };
         if !reply.terminal_won() {
-            ipc.abort_reply_attempt(provider_table, caller_table, objects, reply);
             return Err(KernelStatus::WrongState);
         }
         let terminal = match objects.prepare_bulk_buffer_terminal(
@@ -9400,14 +9454,10 @@ impl<
                 .expect("bulk reply winner must retain a terminal cause"),
         ) {
             Ok(terminal) => terminal,
-            Err(error) => {
-                ipc.abort_reply_attempt(provider_table, caller_table, objects, reply);
-                return Err(error);
-            }
+            Err(error) => return Err(error),
         };
         if let Err(error) = objects.preflight_bulk_buffer_terminal(&terminal) {
             objects.abort_bulk_buffer_terminal(terminal);
-            ipc.abort_reply_attempt(provider_table, caller_table, objects, reply);
             return Err(error);
         }
         let execution = match self.current_bulk_execution_projection(terminal.binding().provider())
@@ -9415,31 +9465,26 @@ impl<
             Ok(execution) => execution,
             Err(error) => {
                 objects.abort_bulk_buffer_terminal(terminal);
-                ipc.abort_reply_attempt(provider_table, caller_table, objects, reply);
                 return Err(error);
             }
         };
-        let mapping = match self.prepare_bulk_mapping_terminal_with_views(
+        let bulk = core::ptr::addr_of_mut!((*prepared).bulk).cast::<PreparedBulkReplyTerminal>();
+        match self.prepare_bulk_mapping_terminal_with_views_into(
             &terminal,
             views,
             resident_pages,
             execution,
+            core::ptr::addr_of_mut!((*bulk).mapping),
         ) {
-            Ok(mapping) => mapping,
+            Ok(()) => {}
             Err(error) => {
                 objects.abort_bulk_buffer_terminal(terminal);
-                ipc.abort_reply_attempt(provider_table, caller_table, objects, reply);
                 return Err(error);
             }
-        };
-
-        Ok(PreparedReplyWithBulkTerminal {
-            reply,
-            bulk: Some(PreparedBulkReplyTerminal {
-                buffer: terminal,
-                mapping,
-            }),
-        })
+        }
+        core::ptr::addr_of_mut!((*bulk).buffer).write(terminal);
+        core::ptr::addr_of_mut!((*prepared).has_bulk).write(true);
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -9475,14 +9520,68 @@ impl<
         caller_table: &mut HandleTable<CALLER_HANDLES>,
         objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
         resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
-        prepared: PreparedReplyWithBulkTerminal<IPC_THREADS>,
+        mut prepared: PreparedReplyWithBulkTerminal<IPC_THREADS>,
     ) {
-        let PreparedReplyWithBulkTerminal { reply, bulk } = prepared;
-        if let Some(bulk) = bulk {
-            self.abort_bulk_mapping_terminal(bulk.mapping, resident_pages);
-            objects.abort_bulk_buffer_terminal(bulk.buffer);
+        unsafe {
+            self.abort_reply_with_bulk_terminal_in_place(
+                ipc,
+                provider_table,
+                caller_table,
+                objects,
+                resident_pages,
+                &mut prepared,
+            )
         }
-        ipc.abort_reply_attempt(provider_table, caller_table, objects, reply);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub(crate) unsafe fn abort_reply_with_bulk_terminal_in_place<
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const IPC_THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+        const PROVIDER_HANDLES: usize,
+        const CALLER_HANDLES: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ipc: &mut IpcAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            INVOCATIONS,
+            REPLIES,
+            IPC_THREADS,
+            SOURCES,
+            REGISTRATIONS,
+        >,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        prepared: *mut PreparedReplyWithBulkTerminal<IPC_THREADS>,
+    ) {
+        if (*prepared).has_bulk {
+            (*prepared).has_bulk = false;
+            let bulk = (*prepared).bulk.assume_init_mut();
+            self.abort_bulk_mapping_terminal_in_place(&mut bulk.mapping, resident_pages);
+            objects.abort_bulk_buffer_terminal(core::ptr::addr_of!(bulk.buffer).read());
+        }
+        ipc.abort_reply_attempt_in_place(
+            provider_table,
+            caller_table,
+            objects,
+            core::ptr::addr_of_mut!((*prepared).reply),
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -9519,7 +9618,7 @@ impl<
     ) -> Result<(), KernelStatus> {
         ipc.revalidate_reply_attempt(provider_table, caller_table, &prepared.reply)?;
         let live_bulk = objects.bulk_buffer_for_invocation(prepared.reply.invocation())?;
-        match (&prepared.bulk, live_bulk) {
+        match (prepared.bulk(), live_bulk) {
             (None, None) => Ok(()),
             (Some(bulk), Some(buffer))
                 if prepared.reply.terminal_won()
@@ -9574,23 +9673,81 @@ impl<
         caller_table: &mut HandleTable<CALLER_HANDLES>,
         objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
         resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
-        prepared: PreparedReplyWithBulkTerminal<IPC_THREADS>,
+        mut prepared: PreparedReplyWithBulkTerminal<IPC_THREADS>,
     ) -> ReplyCommit<IPC_THREADS> {
-        let PreparedReplyWithBulkTerminal { mut reply, bulk } = prepared;
-        if let Some(bulk) = bulk {
-            let (receipt, lease) =
-                self.commit_bulk_mapping_terminal(bulk.mapping, &bulk.buffer, resident_pages);
-            let closed = objects.commit_bulk_buffer_terminal(bulk.buffer, receipt);
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            self.commit_reply_with_bulk_terminal_in_place(
+                ipc,
+                provider_table,
+                caller_table,
+                objects,
+                resident_pages,
+                &mut prepared,
+                output.as_mut_ptr(),
+            );
+            output.assume_init()
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub(crate) unsafe fn commit_reply_with_bulk_terminal_in_place<
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const IPC_THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+        const PROVIDER_HANDLES: usize,
+        const CALLER_HANDLES: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ipc: &mut IpcAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            INVOCATIONS,
+            REPLIES,
+            IPC_THREADS,
+            SOURCES,
+            REGISTRATIONS,
+        >,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        prepared: *mut PreparedReplyWithBulkTerminal<IPC_THREADS>,
+        output: *mut ReplyCommit<IPC_THREADS>,
+    ) {
+        let reply = core::ptr::addr_of_mut!((*prepared).reply);
+        if (*prepared).has_bulk {
+            (*prepared).has_bulk = false;
+            let bulk = (*prepared).bulk.assume_init_mut();
+            let (receipt, lease) = self.commit_bulk_mapping_terminal_in_place(
+                &mut bulk.mapping,
+                &bulk.buffer,
+                resident_pages,
+            );
+            let closed = objects
+                .commit_bulk_buffer_terminal(core::ptr::addr_of!(bulk.buffer).read(), receipt);
             objects
                 .preflight_close_bulk_buffer_terminal(&closed)
                 .expect("mapping terminal fixed the exact bulk custody journal");
-            ipc.commit_reply_preterminal(provider_table, caller_table, objects, &mut reply);
+            ipc.commit_reply_preterminal(provider_table, caller_table, objects, &mut *reply);
             objects.close_bulk_buffer_terminal(closed);
             self.release_bulk_address_space_mutation(lease);
         } else {
-            ipc.commit_reply_preterminal(provider_table, caller_table, objects, &mut reply);
+            ipc.commit_reply_preterminal(provider_table, caller_table, objects, &mut *reply);
         }
-        ipc.commit_reply_terminal(provider_table, caller_table, objects, reply)
+        ipc.commit_reply_terminal_in_place(provider_table, caller_table, objects, reply, output);
     }
 
     /// Sole synchronous Reply wrapper. Formal runtime callers use the same prepare/revalidate/
