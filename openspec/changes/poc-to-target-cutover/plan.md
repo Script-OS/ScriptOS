@@ -830,6 +830,9 @@ ReservedPrefixRead(8)/AuditUnavailable(20)；anchor选择已通过。InvocationA
 权威ipc.md已要求不丢记录，并将drain consumer/SYSTEM reserve/持久化留给AUDIT-1；不能通过放大
 队列或自动丢弃terminal记录代替消费。需先裁决C3启动期最小drain owner、持久化前的暂存与满载失败
 契约，再继续mount/CryptoReady。该依赖独立于formal Cancel接线，不改变2.2/2.3/2.5未完成状态。
+用户随后授权展开架构设计；[启动期audit设计草稿](boot-audit-design.md)已给出独立Audit root、
+原子Drain交付、易失spool、启动依赖和失败门。C3七根/C4十一根及C5前持久化是待裁决推荐，
+尚未改变六根/十根权威；持久化递归规则另列设计门，不借本轮设计授权提前实现。
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 

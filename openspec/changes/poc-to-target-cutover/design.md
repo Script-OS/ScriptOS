@@ -35,6 +35,8 @@
 
 ## Open Questions
 
+- **启动期audit drain（2026-09-08，设计待裁决）**：用户已授权展开设计。当前formatted raw mount在ReservedPrefixRead触发AuditUnavailable，生产路径无drain消费者。方案与取舍见[启动期audit设计草稿](boot-audit-design.md)；推荐独立Audit root及明确的启动期易失窗口，涉及C3/C4 root集合调整，尚未改变现有权威或授权实现。
+
 - **C3 resident arena 的执行权限分层（2026-09-07，用户已批准）**：真实 PM 首取指的 G-stage fault 已定位到 resident arena 首页；其固定 2MiB leaf 为 RW+NX，符合当前正文，却无法承载 BootRootMaterializer 已封存的用户 RX code。证据和 ELF 身份见 plan §2 的「HS 初始化帧收束与首个 VU 取指」。用户已批准下述三层分工，实施时同步权限正文和正反验证。
   - **已裁决：沿用现有三层分工**：普通 resident pool 的 G-stage 允许 RWX，仅表示这个 workspace 的 backing 能承载数据和代码；MM 决定用户 mapping policy，SoS 的 4KiB VS PTE 与 resident attachment 机制独占用户 W^X/NX、alias 与撤销检查。保留两个 2MiB extents、原 resident owner/gateway 和回收闭包，不新增 HS 逐页权限状态。source/control、SoS 自身 image/private/stack 的独立 G-stage 权限保持原契约；该裁决不把整个 private branch 设为 RWX。实施须同步正文、PTE 精确检查与正反测试，并验证 RW/NX 用户页仍不可执行、RX 页不可写。
   - **未采用：HS 也强制 resident 页级 W^X**：需要把 pool 拆成 4KiB G-stage leaves，并在原 page operation/owner 下定义写入完成后的 RX 发布、权限代际、撤销/fence 与 scrub/reuse 顺序。这能在第二级继续限制写/执行，但会让 HS 新增页权限生命周期和相应接口；应先完整设计，不能只给 code 页临时加 X。
