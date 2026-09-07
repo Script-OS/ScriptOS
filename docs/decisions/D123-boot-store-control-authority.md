@@ -219,8 +219,11 @@ bootstrap 状态机和 scheduler 均不得以两个 normal workspace 为前提�
 SoS kernel 先以 VS Bare 进入；新的 formal entry 不重新使用 legacy 固定链接地址、内嵌 P1/P2
 或 `copy_image`。HiveBase 只安装完整 G-stage execution root，SoS 随后从 plan 内独占、已清零的
 `BootstrapPageTables` mapping 建立 bootstrap `satp`：kernel code/rodata/data/stack按 plan 权限映射，
-source/control 固定 window 只以 `U=0` 挂入。普通 AddressSpace root 永远不挂 private branch。
-由于v1 plan没有第二组virtual address，bootstrap root固定以final GPA同值作为GVA；该临时恒等不
+source 固定 window 只以 `U=0` 挂入 bootstrap root。control 的三页固定 GPA 通过 D126 的
+`0x7FE0_0000/+4096/+8192` supervisor alias 访问，并随唯一共享分支进入普通 root；原
+source/control GPA 所在 private branch 不进入普通 AddressSpace，三页也不属于用户 layout。
+由于v1 plan没有第二组virtual address，plan中的kernel映射以final GPA同值作为GVA；control alias
+属于上述machine-private固定映射，不是plan扩展。kernel映射的恒等不
 表示GPA=HPA，也不替代后续正式AddressSpace随机布局。
 由于三组 placement base 只能由 HiveBase 选择，bootstrap ABI v1.1 以 `a1/a2/a3` 传入 exact
 image/stack/VS-table group base，并以`a4=revision`、`a5..a7=0`保留未来扩展；这些值只来自live

@@ -2313,12 +2313,15 @@ G-stage fence，再scrub/release extents；任何closure不确定都quarantine�
 
 control backing的首个4KiB仍只用于alternating handoff/resident request-response mailbox；紧随其后的独立
 4KiB scratch page是唯一动态content数据面，第三个4KiB是本BootGeneration唯一DMA transport control page。
-formal kernel root只把这三个exact page映射为`U=0,RW,NX`，不把剩余2MiB backing变成可寻址内核RAM。
-SoS写满scratch一页、
-tail-zero并release fence后才能doorbell；HiveBase复制/清零到exact resident HPA、计算digest、擦除scratch，
-再发布response。G-stage leaf的`U=1`不授予VU访问，普通AddressSpace仍只能通过kernel提交的VS-stage PTE
-触达arena。该scratch不是content aperture、Buffer、MemoryObject或可重映射窗口，不能被MM、driver或普通
-进程发现。
+VS Bare入口仍按原GPA读取handoff；首次建立VS分页时，bootstrap root直接把这三个exact page
+映射到kernel-only GVA `0x7FE0_0000`、`+4096`、`+8192`，权限为`U=0,RW,NX`。原GPA
+`0xC400_0000`、`+4096`、`+8192`不建立identity映射，剩余2MiB backing也不映射。这个alias属于
+D126 sealed supervisor branch 的slot 1，因此每个普通AddressSpace root都继承这三个U=0页；source
+window、原control GPA所在slot 3以及其余control backing仍不会进入普通root或用户layout。SoS写满
+alias scratch一页、tail-zero并release fence后才能doorbell；HiveBase复制/清零到exact resident HPA、计算
+digest、擦除scratch，再发布response。G-stage leaf的`U=1`不授予VU访问，普通进程仍只能通过kernel提交的
+VS-stage PTE触达自己的映射。该scratch不是content aperture、Buffer、MemoryObject或可重映射窗口，不能
+被MM、driver或普通进程发现。
 
 HiveBase resident ledger以4KiB slot为有界记录，区分semantic resident与boot transport identity，并对
 `Acquire/Initialize/Seal/Scrub/AbortAcquire`保存exact request digest和terminal tombstone。完全相同的
@@ -2748,11 +2751,12 @@ First VU 还有一个明确前置门：普通 VU leaf 的 `PTE_U` 语义不能�
 AddressSpace 中可执行。D126 必须由
 `BootstrapVsRootReceipt`封存kernel image/private、bootstrap stack与page-table arena所在的唯一
 supervisor L2 branch。C3固定kernel为L2 slot 1、普通root `LayoutWindow`为slot 2、D123
-source/control等private aperture从slot 3开始；旧exact-six用户窗口仍在slot 1，所以必须先完成一次
-无兼容machine-generation/profile hard-cut。`VmCore`一次采用这个
+source aperture与原control GPA等private aperture从slot 3开始；control mailbox、scratch、DMA三页的
+固定kernel-only alias `0x7FE0_0000`、`+4096`、`+8192`纳入slot 1的sealed supervisor branch。旧exact-six
+用户窗口仍在slot 1，所以必须先完成一次无兼容machine-generation/profile hard-cut。`VmCore`一次采用这个
 seal，并在每个AddressSpace root安装同一个external subtree entry，同时让所有普通user/MM/fault/device
-mapping与D130 walk拒绝进入该slot。AddressSpace final release只断开entry，不递归释放kernel-owned
-subtree。
+mapping与D130 walk拒绝进入该slot；alias只提供U=0 kernel mapping，不是用户layout或可选映射。AddressSpace
+final release只断开entry，不递归释放kernel-owned subtree。
 
 采用时点固定在formal runtime storage完成原位初始化以后、BootGeneration第一次
 `address_space_begin`以前：runtime从已经通过relocation proof的bootstrap receipt投影唯一

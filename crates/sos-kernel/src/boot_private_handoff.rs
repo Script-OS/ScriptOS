@@ -16,7 +16,7 @@ use shared::boot_private_handoff::{
 };
 #[cfg(target_arch = "riscv64")]
 use shared::boot_private_handoff::{
-    BootPrivateHandoffFunction, BOOT_PRIVATE_CONTROL_WINDOW_BASE, BOOT_PRIVATE_HANDOFF_EXTENSION,
+    BootPrivateHandoffFunction, BOOT_PRIVATE_CONTROL_VIRTUAL_BASE, BOOT_PRIVATE_HANDOFF_EXTENSION,
 };
 use shared::kernel_abi::KernelStatus;
 
@@ -136,7 +136,7 @@ fn exchange_encoded_request(
     {
         return None;
     }
-    let mailbox = BOOT_PRIVATE_CONTROL_WINDOW_BASE as *mut u64;
+    let mailbox = BOOT_PRIVATE_CONTROL_VIRTUAL_BASE as *mut u64;
     for (index, bytes) in request.chunks_exact(8).enumerate() {
         let word = u64::from_le_bytes(bytes.try_into().ok()?);
         // SAFETY: the formal bootstrap root maps this exact page RW, NX and U=0. The unique

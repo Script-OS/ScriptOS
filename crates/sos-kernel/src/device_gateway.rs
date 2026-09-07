@@ -3886,7 +3886,7 @@ impl DmaControlPageAccess for ProductionDmaControlPage {
     fn write_page(&mut self, page: &[u8; DMA_CONTROL_PAGE_BYTES]) -> Result<(), KernelStatus> {
         const WORD_BYTES: usize = core::mem::size_of::<u64>();
         const WORDS: usize = DMA_CONTROL_PAGE_BYTES / WORD_BYTES;
-        let base = shared::boot_private_handoff::BOOT_PRIVATE_DMA_CONTROL_BASE as *mut u64;
+        let base = shared::boot_private_handoff::BOOT_PRIVATE_DMA_CONTROL_VIRTUAL_BASE as *mut u64;
         for index in 0..WORDS {
             let offset = index * WORD_BYTES;
             let word = u64::from_le_bytes(
@@ -3904,7 +3904,8 @@ impl DmaControlPageAccess for ProductionDmaControlPage {
     fn read_page(&mut self, page: &mut [u8; DMA_CONTROL_PAGE_BYTES]) -> Result<(), KernelStatus> {
         const WORD_BYTES: usize = core::mem::size_of::<u64>();
         const WORDS: usize = DMA_CONTROL_PAGE_BYTES / WORD_BYTES;
-        let base = shared::boot_private_handoff::BOOT_PRIVATE_DMA_CONTROL_BASE as *const u64;
+        let base =
+            shared::boot_private_handoff::BOOT_PRIVATE_DMA_CONTROL_VIRTUAL_BASE as *const u64;
         for index in 0..WORDS {
             // SAFETY: same exact mapping and exclusive token contract as `write_page`.
             let word = unsafe { base.add(index).read_volatile() };
@@ -3916,7 +3917,7 @@ impl DmaControlPageAccess for ProductionDmaControlPage {
 
     fn scrub_page(&mut self) -> Result<(), KernelStatus> {
         const WORDS: usize = DMA_CONTROL_PAGE_BYTES / core::mem::size_of::<u64>();
-        let base = shared::boot_private_handoff::BOOT_PRIVATE_DMA_CONTROL_BASE as *mut u64;
+        let base = shared::boot_private_handoff::BOOT_PRIVATE_DMA_CONTROL_VIRTUAL_BASE as *mut u64;
         for index in 0..WORDS {
             // SAFETY: same exact mapping and exclusive token contract as `write_page`.
             unsafe { base.add(index).write_volatile(0) };

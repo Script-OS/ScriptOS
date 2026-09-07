@@ -46,8 +46,8 @@ ABI 的 RV64 入口状态。其余 bootstrap CSR `satp`、`sie`、`stvec` 与 `s
 不接受旧零值，也不通过掩码忽略未知状态位。HiveBase 同时显式设置 `hstatus.VSXL=2`。
 
 v1 plan没有第二套bootstrap virtual-address字段，因此首个Sv39 root固定把plan final GPA作为同值GVA
-映射；这样`vsatp`提交前后的PC/SP连续，source/control也保持D123固定GPA/GVA。该恒等只发生在
-kernel-private bootstrap root，不表示GPA=HPA，也不能被普通AddressSpace或用户布局继承。
+映射；这样`vsatp`提交前后的PC/SP连续，source保持D123固定GPA/GVA，control三页使用下述共享supervisor alias。该恒等只发生在
+kernel-private映射，不表示GPA=HPA，也不规定普通用户布局；普通root只继承下述封存的supervisor branch。
 
 ## 扩展纪律
 
@@ -90,7 +90,7 @@ prepared state 前把 digest/base 复制成并行 locals，也不得再从另一
 `kernel_binding_digest`、bootstrap root GPA、arena base/bytes、L2 index与exact root entry，随后按
 `(level, GVA prefix, table GPA)`顺序写入每个reachable table的完整512个PTE。验证同时要求所有table
 GPA位于本次arena、无alias/cycle、non-leaf只有`V`与PPN、leaf全部`U=0`且W^X，并与plan中落入slot 1
-的image/private/stack/page-table ranges逐页全等；slot 0、slot 2与slot 3都不能进入该digest。这个digest
+的image/private/stack/page-table ranges及下述三页control alias逐页全等；slot 0、slot 2与slot 3都不能进入该digest。这个digest
 只是现有receipt字段，不授权普通VM遍历或释放external table。
 
 formal runtime只把receipt投影成一次性的`BootstrapSupervisorBranchSeal`并交给`VmCore`采用；adopt
@@ -103,12 +103,21 @@ D130/final release preflight都必须从exact arena重新计算同一subtree dig
 
 这条 supervisor branch 不是“把 bootstrap root 整棵复制给进程”。C3 machine generation 固定按
 Sv39 lower-half L2 slot 分区：slot 0（`0x0000_0000..0x4000_0000`）保留机器 aperture，slot 1
-（`0x4000_0000..0x8000_0000`）只容纳三个 kernel placement group 与共享 supervisor subtree，
+（`0x4000_0000..0x8000_0000`）容纳三个 kernel placement group 与三页control alias，组成唯一共享 supervisor subtree，
 slot 2（`0x8000_0000..0xC000_0000`）是全部普通 root 的唯一 `LayoutWindow`，slot 3 从
 `0xC000_0000` 起容纳 D123 source/control、resident scratch 与 DMA control 等 boot-private
 aperture。四者都按左闭右开解释；任何 root、mapping 或随机 padding 跨 slot 即拒绝整个 generation。
 旧 exact-six 的 slot 1 用户窗口必须随 machine-policy digest、六个 root profile 与 generated source
 一次 hard-cut 到 slot 2，不保留旧窗口兼容值。
+
+2026-09-07 补充裁决：MM Ready 收尾及运行期 gateway 在当前进程页表下执行，因此 mailbox、scratch、
+DMA transport 三页纳入共享 supervisor branch。其 GPA 仍为 `0xC400_0000/+4096/+8192`，
+HiveBase backing/owner 不变；VS Bare 入口按原 GPA 读取初始 handoff，首次建立 bootstrap root 时
+直接以 `0x7FE0_0000/+4096/+8192` GVA 映射这三页，权限固定 `U=0,RW,NX`。不建立原
+control GPA identity leaf，也不映射 source window、其余 control backing 或 resident arena 到普通 root。
+三组 kernel placement windows 必须避开该三页 GVA 范围，alias 纳入原 subtree digest 与 live 重验，
+不新增 per-root owner、第二个共享分支或同步 gateway 页表切换状态。普通进程 root 中的这些
+kernel mapping 不属于用户 LayoutWindow，VU 和普通 mapping API 均不可访问或变更。
 
 普通 `AddressSpace` 只借用 receipt 封存的这一个 immutable subtree；root entry 以外的 bootstrap
 分支一律不继承。借用期间 subtree backing 仍由 kernel incarnation
@@ -120,7 +129,7 @@ aperture。四者都按左闭右开解释；任何 root、mapping 或随机 padd
 bootstrap root：consumer从
 digest-verified `SourcePresented`重算bundle/object/kernel binding，验证machine-policy digest、
 PC/SP/全部v1 entry寄存器、`satp/sie/stvec/sscratch`及精确的 `vsstatus`、placement/guard与精确arena容量，再在
-HiveBase-owned zero arena中建立U=0、W^X的identity bootstrap root。supervisor subtree seal、slot 2
+HiveBase-owned zero arena中建立U=0、W^X的bootstrap root；kernel/source恒等映射，control使用固定alias。supervisor subtree seal、slot 2
 用户窗口hard-cut、`VmCore` external subtree ownership、D130 detach与普通AddressSpace接线仍是Gate 2
 前置实现，不得把bootstrap root本身冒充这些出口。formal ELF由PIC custom target与重建sysroot生成
 zero-based ET_DYN；Gate 1接入完整production graph后已经暴露Rust静态指针表产生的relative relocation，

@@ -527,7 +527,7 @@ SHA-256=`f47e675df19fbfebfb9b46fdd883e483040c5175230daebdfff23fb0331b0dcf`，raw
 `eb77395e24c5344990820bd8402cdb8ebfdec61782042873487bf3169c19376a`。真实 QEMU 中 MM
 RuntimeContract 已通过并发出 Ready 请求；随后 `scrub_backing` 写控制页 `0xc4000000` 触发
 VS store fault 15，尚未提交 MM Ready，见 `mm-endpoint-runtime/`。根因是三页控制窗口只在 bootstrap
-root 映射，而此时使用 MM root；共享内核映射与同步切换的取舍已列入 design 待裁决。Ready 后的 namespace
+root 映射，而此时使用 MM root；用户已批准 design 中共享 supervisor alias 方案，实施证据见下。Ready 后的 namespace
 假设也已独立修正：从当前 MM table 解析对象，并以既有 Published route 校验 provider、接口/版本、
 operation set 和 sealed package/workspace 身份；共用 wait commit 在 mutation 前重查该路由，保留
 原 table snapshot/capability/WaitSource/revocation 校验，不使用退休 journal 或新增状态。新增 host
@@ -537,6 +537,25 @@ operation set 和 sealed package/workspace 身份；共用 wait commit 在 mutat
 `75f9a120efb61e57012a2b9ea83bea222a00051313b0c9c0ac134709f4c5c1ce`；
 `active-mm-endpoint-runtime/` 复验 pre-Ready 新 commit 检查通过，仍在同一控制页 store fault 停止。
 host fixture 只证明 table/route 身份校验，不能代签尚不可达的完整 active-MM dispatcher；2.2 继续未完成。
+
+
+**控制页共享 supervisor 映射（2026-09-07，用户已批准）**：mailbox/scratch/DMA 三页以
+`0x7FE00000/+4096/+8192` GVA 映射原 `0xC4000000/+4096/+8192` GPA，固定 U=0、RW+NX，
+纳入既有 D126 slot 1 seal 与每个 root 的继承/重验。首次 bootstrap root 直接建立 alias；Bare
+入口仍按原 GPA 读 handoff，分页后不保留 control GPA identity leaf。三条 transport 使用新 GVA；
+source、其余 control backing 与 resident arena 不进入普通 root；无新增 owner、共享分支或切换状态。
+bootstrap 测试验证 exact PPN/权限、前后空洞和 placement window 冲突；VM 测试验证两个 root
+继承、普通 mapping API 拒绝及 D130/final release 不改 backing。完整正式门 **846/846**、HS
+**122,896/131,072**、SoS **59,744/65,536** 和 33 runtime ROOT 全部通过，debt 未增加。
+checked exact-six profile 已由原 producer 重生，变化仅为本次 raw-store 构建身份相关摘要。
+证据 `control-alias/`：boot SHA-256=`6bfbeb5ba556fa3dc12720f9bb04e28bf52235ad9ab3e92f41c1ac0d81fd4fab`，
+kernel=`ef2daded912774af74084f090603215d2fad73171b1e6b70e332f0c8c31de797`，
+profile=`d96dc7b7e4e9193035cf27f8f460ea19041759153fe081b72102006e8569500a`，
+raw=`5c952066502f5af8896e487f5f9c25a6f35777869270569ea9233be1283bb7a3`。
+真实 `control-alias-runtime/` 已命中 MM Ready commit 并切回 PM，原 scrub store fault 消失。
+`control-alias-fetch/load/store/` 分别对 mailbox 取指、scratch 读、DMA 页写产生 VS fault 12/13/15；
+只调整初始 guest frame PC/SP 来执行已有指令，不改指令或页表。随后 PM 启动下一个根返回错误，
+尚无六根/CryptoReady、完整 active-MM/DMA runtime 与 C3 故障恢复证据，2.2/2.3/2.5 保持未完成。
 
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。

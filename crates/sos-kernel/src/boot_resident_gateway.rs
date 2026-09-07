@@ -40,8 +40,8 @@ use crate::{
 
 #[cfg(target_arch = "riscv64")]
 use shared::boot_private_handoff::{
-    BootPrivateHandoffFunction, BOOT_PRIVATE_CONTROL_SCRATCH_BASE,
-    BOOT_PRIVATE_CONTROL_WINDOW_BASE, BOOT_PRIVATE_HANDOFF_EXTENSION,
+    BootPrivateHandoffFunction, BOOT_PRIVATE_CONTROL_VIRTUAL_BASE, BOOT_PRIVATE_HANDOFF_EXTENSION,
+    BOOT_PRIVATE_SCRATCH_VIRTUAL_BASE,
 };
 
 /// The machine transport is deliberately narrower than the adapter. It can publish one scratch
@@ -74,7 +74,7 @@ impl BootResidentExchangeTransport for ProductionBootResidentExchangeTransport {
         &mut self,
         page: &[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
     ) -> Result<(), KernelStatus> {
-        let scratch = BOOT_PRIVATE_CONTROL_SCRATCH_BASE as *mut u64;
+        let scratch = BOOT_PRIVATE_SCRATCH_VIRTUAL_BASE as *mut u64;
         for (index, bytes) in page.chunks_exact(8).enumerate() {
             let word = u64::from_le_bytes(
                 bytes
@@ -94,7 +94,7 @@ impl BootResidentExchangeTransport for ProductionBootResidentExchangeTransport {
         &mut self,
         page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
     ) -> Result<(), BootResidentTransportFailure> {
-        let mailbox = BOOT_PRIVATE_CONTROL_WINDOW_BASE as *mut u64;
+        let mailbox = BOOT_PRIVATE_CONTROL_VIRTUAL_BASE as *mut u64;
         for (index, bytes) in page.chunks_exact(8).enumerate() {
             let word = u64::from_le_bytes(bytes.try_into().map_err(|_| {
                 BootResidentTransportFailure::Fatal(KernelStatus::InvalidDescriptor)

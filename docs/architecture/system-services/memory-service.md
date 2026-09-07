@@ -379,9 +379,12 @@ W^X/NX、alias 和撤销检查：RX 用户页不可写，RW+NX 用户页不可�
 page，即`BOOT_PRIVATE_CONTROL_SCRATCH_BASE = BOOT_PRIVATE_CONTROL_WINDOW_BASE + 4096`
 （当前为`0xC400_1000`）。第三页固定为同代DMA transport control page，地址为
 `BOOT_PRIVATE_DMA_CONTROL_BASE = BOOT_PRIVATE_CONTROL_WINDOW_BASE + 8192`（当前为
-`0xC400_2000`）。formal bootstrap只把mailbox、scratch、DMA这三个exact page映射为VS
-`U=0,RW,NX`，第三页之后到2MiB backing末尾保持VS unmapped；三页都不进入任何进程
-AddressSpace。SoS resident gateway adapter先写完整scratch 4KiB
+`0xC400_2000`）。VS Bare入口仍按原GPA读取handoff；首次建立bootstrap root时，直接把mailbox、
+scratch、DMA这三个exact page映射到kernel-only GVA `0x7FE0_0000`、`+4096`、`+8192`，
+权限为VS `U=0,RW,NX`。原GPA不建立identity leaf，第三页之后到2MiB backing末尾保持VS
+unmapped。这组三页的alias纳入D126 sealed supervisor branch的slot 1，
+因此每个普通进程root都继承对应的U=0 kernel mapping。source window、原control GPA所在slot 3、其余
+control backing仍不进入普通root；三页不进入用户layout，也不成为用户PTE。SoS resident gateway adapter先写完整scratch 4KiB
 payload并tail-zero，release fence后提交绑定 request digest 的doorbell；HiveBase从自己的HS mapping
 复制到exact resident page、计算content digest，再清零scratch并发布response。zero/copy/seal均不得让
 调用者提供pointer、HPA、GPA或长度上限之外的bytes。该machine-private调用是同hart同步handoff：若trap

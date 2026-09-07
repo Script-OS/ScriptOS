@@ -27,7 +27,7 @@ pub const BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES: u64 = 64 * 1024 * 1024;
 pub const BOOT_PRIVATE_CONTROL_WINDOW_BASE: u64 = 0xC400_0000;
 pub const BOOT_PRIVATE_CONTROL_BACKING_BYTES: u64 = 2 * 1024 * 1024;
 /// Kernel-only scratch page used by the resident gateway. It is distinct from the first control
-/// page and is never mapped into a VU address space.
+/// page and is never accessible to VU.
 pub const BOOT_PRIVATE_CONTROL_SCRATCH_BASE: u64 =
     BOOT_PRIVATE_CONTROL_WINDOW_BASE + BOOT_PRIVATE_HANDOFF_PAGE_BYTES as u64;
 pub const BOOT_PRIVATE_CONTROL_SCRATCH_BYTES: u64 = BOOT_PRIVATE_HANDOFF_PAGE_BYTES as u64;
@@ -37,6 +37,15 @@ pub const BOOT_PRIVATE_CONTROL_SCRATCH_BYTES: u64 = BOOT_PRIVATE_HANDOFF_PAGE_BY
 pub const BOOT_PRIVATE_DMA_CONTROL_BASE: u64 =
     BOOT_PRIVATE_CONTROL_SCRATCH_BASE + BOOT_PRIVATE_CONTROL_SCRATCH_BYTES;
 pub const BOOT_PRIVATE_DMA_CONTROL_BYTES: u64 = BOOT_PRIVATE_HANDOFF_PAGE_BYTES as u64;
+/// Paging-enabled SoS virtual addresses for the three transport pages. Their guest-physical
+/// backing remains at the control coordinates above. These U=0, RW+NX aliases live in the
+/// existing sealed supervisor branch (Sv39 L2 slot 1), outside all kernel placement windows.
+/// Bare bootstrap reads the initial handoff at its original guest-physical address.
+pub const BOOT_PRIVATE_CONTROL_VIRTUAL_BASE: u64 = 0x7FE0_0000;
+pub const BOOT_PRIVATE_SCRATCH_VIRTUAL_BASE: u64 =
+    BOOT_PRIVATE_CONTROL_VIRTUAL_BASE + BOOT_PRIVATE_HANDOFF_PAGE_BYTES as u64;
+pub const BOOT_PRIVATE_DMA_CONTROL_VIRTUAL_BASE: u64 =
+    BOOT_PRIVATE_SCRATCH_VIRTUAL_BASE + BOOT_PRIVATE_CONTROL_SCRATCH_BYTES;
 /// QEMU M1 formal-kernel resident arena. These are machine-profile placement facts rather than
 /// Native ABI addresses; HiveBase retains every host-physical address and whole-extent lease
 /// behind this guest-physical view.
@@ -51,6 +60,9 @@ pub const BOOT_PRIVATE_RESIDENT_PAGE_SLOTS: usize =
 pub const BOOT_PRIVATE_HANDOFF_EXTENSION: u64 = 0x5342_4831; // "SBH1"
 
 const _: () = {
+    assert!(BOOT_PRIVATE_CONTROL_VIRTUAL_BASE % BOOT_PRIVATE_CONTROL_BACKING_BYTES == 0);
+    assert!(BOOT_PRIVATE_CONTROL_VIRTUAL_BASE >> 30 == 1);
+    assert!((BOOT_PRIVATE_DMA_CONTROL_VIRTUAL_BASE + BOOT_PRIVATE_DMA_CONTROL_BYTES) >> 30 == 1);
     assert!(
         BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES
             == crate::boot_bundle::MAX_BOOT_BUNDLE_BYTES as u64

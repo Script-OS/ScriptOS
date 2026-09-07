@@ -2981,6 +2981,9 @@ mod tests {
     extern crate std;
 
     use super::*;
+    use shared::boot_private_handoff::{
+        BOOT_PRIVATE_CONTROL_VIRTUAL_BASE, BOOT_PRIVATE_CONTROL_WINDOW_BASE,
+    };
     use std::boxed::Box;
 
     type Core = VmCore<32>;
@@ -3034,6 +3037,121 @@ mod tests {
         };
         let seal = BootstrapSupervisorBranchSeal::from_test_arena(words, 3, root_entry);
         (arena, seal)
+    }
+
+    fn test_control_supervisor_branch() -> (Box<TestSupervisorArena>, BootstrapSupervisorBranchSeal)
+    {
+        let mut arena = Box::new(TestSupervisorArena {
+            pages: [[0; PT_ENTRIES]; 3],
+        });
+        let base = arena.pages.as_ptr() as u64;
+        let l1 = base.checked_add(PAGE_SIZE).unwrap();
+        let l0 = l1.checked_add(PAGE_SIZE).unwrap();
+        let root_entry = (l1 >> 2) | PTE_V;
+        arena.pages[0][1] = root_entry;
+        arena.pages[1][511] = (l0 >> 2) | PTE_V;
+        for page in 0..3 {
+            let gpa = BOOT_PRIVATE_CONTROL_WINDOW_BASE + page as u64 * PAGE_SIZE;
+            arena.pages[2][page] = ((gpa >> 12) << 10) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;
+        }
+        let words = unsafe {
+            // `pages` is the first and only field of the C-layout aligned backing above.
+            core::slice::from_raw_parts(arena.pages.as_ptr().cast::<u64>(), 3 * PT_ENTRIES)
+        };
+        let seal = BootstrapSupervisorBranchSeal::from_test_arena(words, 3, root_entry);
+        (arena, seal)
+    }
+
+    #[test]
+    fn control_supervisor_branch_range_is_shared_by_roots_but_not_ordinary_mapping() {
+        let (arena, seal) = test_control_supervisor_branch();
+        for page in 0..3 {
+            let pte = arena.pages[2][page];
+            assert_eq!(
+                (pte >> 10) << 12,
+                BOOT_PRIVATE_CONTROL_WINDOW_BASE + page as u64 * PAGE_SIZE
+            );
+            assert_eq!(
+                pte & (PTE_V | PTE_R | PTE_W | PTE_X | PTE_U),
+                PTE_V | PTE_R | PTE_W
+            );
+        }
+        let before = arena.pages;
+        let root_entry = seal.root_entry();
+        let mut core = Core::new();
+        core.adopt_bootstrap_supervisor_branch(seal).unwrap();
+        let first = core.alloc_root().unwrap();
+        let second = core.alloc_root().unwrap();
+        for root in [first, second] {
+            let root_page = core.page_index(root).unwrap();
+            assert_eq!(core.pages[root_page][1], root_entry);
+            assert_eq!(
+                core.verify_formal_supervisor_range(
+                    root,
+                    BOOT_PRIVATE_CONTROL_VIRTUAL_BASE,
+                    3 * PAGE_SIZE,
+                    true,
+                    true,
+                    false,
+                ),
+                Ok(())
+            );
+            assert_eq!(
+                core.verify_formal_supervisor_range(
+                    root,
+                    BOOT_PRIVATE_CONTROL_VIRTUAL_BASE,
+                    3 * PAGE_SIZE,
+                    true,
+                    true,
+                    true,
+                ),
+                Err(VmError::Corrupt)
+            );
+            assert_eq!(
+                core.verify_formal_supervisor_range(
+                    root,
+                    BOOT_PRIVATE_CONTROL_VIRTUAL_BASE + 3 * PAGE_SIZE,
+                    PAGE_SIZE,
+                    true,
+                    true,
+                    false,
+                ),
+                Err(VmError::Corrupt)
+            );
+        }
+
+        assert_eq!(
+            core.map_4k(first, BOOT_PRIVATE_CONTROL_VIRTUAL_BASE, RW),
+            Err(VmError::ReservedSupervisorRange)
+        );
+        assert_eq!(
+            core.query_perms(first, BOOT_PRIVATE_CONTROL_VIRTUAL_BASE),
+            Err(VmError::ReservedSupervisorRange)
+        );
+        assert_eq!(
+            core.protect_4k(first, BOOT_PRIVATE_CONTROL_VIRTUAL_BASE, RO),
+            Err(VmError::ReservedSupervisorRange)
+        );
+        assert_eq!(
+            core.unmap_4k(first, BOOT_PRIVATE_CONTROL_VIRTUAL_BASE),
+            Err(VmError::ReservedSupervisorRange)
+        );
+        core.free_root(second).unwrap();
+
+        let asid = core.alloc_asid(first).unwrap();
+        let ordinary = 2 * L2_SPAN;
+        core.map_4k(first, ordinary, RW).unwrap();
+        let prepared = core.prepare_detach_resident_root(first).unwrap();
+        assert_eq!(prepared.leaf_count(), 1);
+        let fact = core.commit_prepared_detach_resident_root(prepared);
+        assert_eq!(fact.leaf_count(), 1);
+        assert_eq!(core.query_perms(first, ordinary), Ok(None));
+        core.free_root(first).unwrap();
+        core.release_asid(asid).unwrap();
+        assert_eq!(
+            arena.pages, before,
+            "D130 and final root release may disconnect only local links"
+        );
     }
 
     #[test]

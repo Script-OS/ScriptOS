@@ -3,8 +3,9 @@
 //! This module is a consumer of the D123/D126 machine contract, not a placement or memory
 //! authority. HiveBase has already materialized every guest page coordinate and retains the backing owner. The SoS
 //! kernel independently validates the private source, canonical plan, entry state and machine
-//! windows, then uses only the plan-owned zeroed page-table arena to build one identity-mapped
-//! bootstrap root. Ordinary AddressSpace roots must never copy its source/control branch.
+//! windows, then uses only the plan-owned zeroed page-table arena to build the bootstrap root.
+//! Kernel/source mappings are identity-mapped; the three transport pages use supervisor aliases.
+//! Ordinary AddressSpace roots inherit only the sealed supervisor branch, never the source branch.
 
 use shared::boot_bundle::{BootBundleAuthenticityReceipt, BootBundleError};
 use shared::boot_kernel::{
@@ -15,8 +16,8 @@ use shared::boot_kernel::{
 };
 use shared::boot_private_handoff::{
     BootPrivateHandoffError, BootPrivateHandoffPage, HandoffOperation, HandoffOwner, HandoffStatus,
-    BOOT_PRIVATE_CONTROL_WINDOW_BASE, BOOT_PRIVATE_DMA_CONTROL_BASE,
-    BOOT_PRIVATE_DMA_CONTROL_BYTES, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
+    BOOT_PRIVATE_CONTROL_VIRTUAL_BASE, BOOT_PRIVATE_CONTROL_WINDOW_BASE,
+    BOOT_PRIVATE_DMA_CONTROL_BASE, BOOT_PRIVATE_DMA_CONTROL_BYTES, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
     BOOT_PRIVATE_SOURCE_WINDOW_BASE, BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES,
 };
 
@@ -103,6 +104,7 @@ pub struct FormalBootstrapMachineState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BootstrapMappingRange {
     start: u64,
+    gpa_start: u64,
     bytes: u64,
     pte_flags: u64,
 }
@@ -775,7 +777,8 @@ impl<'source> PreparedFormalBootstrap<'source> {
                 let end = range.end()?;
                 let mut address = range.start;
                 while address < end {
-                    builder.map_identity_page(address, range.pte_flags)?;
+                    let gpa = range.gpa_start + (address - range.start);
+                    builder.map_page(address, gpa, range.pte_flags)?;
                     address = address
                         .checked_add(KERNEL_PAGE_BYTES)
                         .ok_or(FormalBootstrapError::AddressOverflow)?;
@@ -951,6 +954,8 @@ pub fn prepare_formal_bootstrap<'source>(
         if group_bases[group] < window.start()
             || end > window.end()
             || group_bases[group] % group_alignments[group] != 0
+            || (window.start() < BOOT_PRIVATE_CONTROL_VIRTUAL_BASE + 3 * KERNEL_PAGE_BYTES
+                && BOOT_PRIVATE_CONTROL_VIRTUAL_BASE < window.end())
         {
             return Err(FormalBootstrapError::PlacementOutsideMachinePolicy);
         }
@@ -1010,6 +1015,7 @@ pub fn prepare_formal_bootstrap<'source>(
             &mut range_count,
             BootstrapMappingRange {
                 start,
+                gpa_start: start,
                 bytes: mapping.memory_bytes,
                 pte_flags,
             },
@@ -1020,6 +1026,7 @@ pub fn prepare_formal_bootstrap<'source>(
         &mut range_count,
         BootstrapMappingRange {
             start: BOOT_PRIVATE_SOURCE_WINDOW_BASE,
+            gpa_start: BOOT_PRIVATE_SOURCE_WINDOW_BASE,
             bytes: page.source_window_bytes(),
             pte_flags: PTE_V | PTE_R | PTE_A,
         },
@@ -1028,7 +1035,8 @@ pub fn prepare_formal_bootstrap<'source>(
         &mut ranges,
         &mut range_count,
         BootstrapMappingRange {
-            start: BOOT_PRIVATE_CONTROL_WINDOW_BASE,
+            start: BOOT_PRIVATE_CONTROL_VIRTUAL_BASE,
+            gpa_start: BOOT_PRIVATE_CONTROL_WINDOW_BASE,
             bytes: BOOT_PRIVATE_DMA_CONTROL_BASE + BOOT_PRIVATE_DMA_CONTROL_BYTES
                 - BOOT_PRIVATE_CONTROL_WINDOW_BASE,
             pte_flags: PTE_V | PTE_R | PTE_W | PTE_A | PTE_D,
@@ -1081,7 +1089,14 @@ fn push_range(
 fn validate_ranges(ranges: &[Option<BootstrapMappingRange>]) -> Result<(), FormalBootstrapError> {
     for (left_index, left) in ranges.iter().enumerate() {
         let left = left.ok_or(FormalBootstrapError::PageTableArenaInvalid)?;
-        if left.pte_flags & PTE_U != 0 || left.pte_flags & PTE_R == 0 {
+        if left.pte_flags & PTE_U != 0
+            || left.pte_flags & PTE_R == 0
+            || left.gpa_start % KERNEL_PAGE_BYTES != 0
+            || left
+                .gpa_start
+                .checked_add(left.bytes)
+                .is_none_or(|end| end > KERNEL_BOOTSTRAP_IDENTITY_ADDRESS_END)
+        {
             return Err(FormalBootstrapError::PageTableArenaInvalid);
         }
         let left_end = left.end()?;
@@ -1142,7 +1157,7 @@ struct BootstrapPageTableBuilder<'arena> {
 }
 
 impl BootstrapPageTableBuilder<'_> {
-    fn map_identity_page(&mut self, address: u64, flags: u64) -> Result<(), FormalBootstrapError> {
+    fn map_page(&mut self, address: u64, gpa: u64, flags: u64) -> Result<(), FormalBootstrapError> {
         let root_index = ((address >> 30) & 0x1ff) as usize;
         let middle_index = ((address >> 21) & 0x1ff) as usize;
         let leaf_index = ((address >> 12) & 0x1ff) as usize;
@@ -1155,7 +1170,7 @@ impl BootstrapPageTableBuilder<'_> {
         if self.words.get(slot).copied() != Some(0) {
             return Err(FormalBootstrapError::PageTableConflict);
         }
-        self.words[slot] = (address >> 2) | flags;
+        self.words[slot] = (gpa >> 2) | flags;
         Ok(())
     }
 
@@ -1633,14 +1648,20 @@ mod tests {
         let root = ((address >> 30) & 0x1ff) as usize;
         let middle = ((address >> 21) & 0x1ff) as usize;
         let leaf = ((address >> 12) & 0x1ff) as usize;
+        if arena[root] & PTE_V == 0 {
+            return 0;
+        }
         let middle_page = (((arena[root] >> 10) << 12) - arena_gpa) / 4096;
         let middle_slot = middle_page as usize * 512 + middle;
+        if arena[middle_slot] & PTE_V == 0 {
+            return 0;
+        }
         let leaf_page = (((arena[middle_slot] >> 10) << 12) - arena_gpa) / 4096;
         arena[leaf_page as usize * 512 + leaf]
     }
 
     #[test]
-    fn exact_entry_builds_one_kernel_only_identity_root() {
+    fn exact_entry_builds_kernel_root_with_exact_supervisor_transport_aliases() {
         let source = bundle();
         let control = handoff(&source);
         let prepared =
@@ -1679,28 +1700,47 @@ mod tests {
             leaf(&arena, 0x7000_0000, BOOT_PRIVATE_SOURCE_WINDOW_BASE) & (PTE_R | PTE_W | PTE_U),
             PTE_R
         );
+        for page in 0..3 {
+            let va = BOOT_PRIVATE_CONTROL_VIRTUAL_BASE + page * KERNEL_PAGE_BYTES;
+            let pte = leaf(&arena, 0x7000_0000, va);
+            assert_eq!(
+                pte & (PTE_V | PTE_R | PTE_W | PTE_X | PTE_U),
+                PTE_V | PTE_R | PTE_W
+            );
+            assert_eq!(
+                (pte >> 10) << 12,
+                BOOT_PRIVATE_CONTROL_WINDOW_BASE + page * KERNEL_PAGE_BYTES
+            );
+            assert_eq!(
+                leaf(
+                    &arena,
+                    0x7000_0000,
+                    BOOT_PRIVATE_CONTROL_WINDOW_BASE + page * KERNEL_PAGE_BYTES
+                ),
+                0
+            );
+        }
         assert_eq!(
-            leaf(&arena, 0x7000_0000, BOOT_PRIVATE_CONTROL_WINDOW_BASE) & (PTE_R | PTE_W | PTE_U),
-            PTE_R | PTE_W
+            leaf(
+                &arena,
+                0x7000_0000,
+                BOOT_PRIVATE_CONTROL_VIRTUAL_BASE - KERNEL_PAGE_BYTES
+            ),
+            0
         );
         assert_eq!(
             leaf(
                 &arena,
                 0x7000_0000,
-                shared::boot_private_handoff::BOOT_PRIVATE_CONTROL_SCRATCH_BASE,
-            ) & (PTE_R | PTE_W | PTE_X | PTE_U),
-            PTE_R | PTE_W
-        );
-        assert_eq!(
-            leaf(&arena, 0x7000_0000, BOOT_PRIVATE_DMA_CONTROL_BASE)
-                & (PTE_R | PTE_W | PTE_X | PTE_U),
-            PTE_R | PTE_W
+                BOOT_PRIVATE_CONTROL_VIRTUAL_BASE + 3 * KERNEL_PAGE_BYTES
+            ),
+            0
         );
         assert_eq!(
             leaf(
                 &arena,
                 0x7000_0000,
-                BOOT_PRIVATE_DMA_CONTROL_BASE + BOOT_PRIVATE_DMA_CONTROL_BYTES,
+                BOOT_PRIVATE_DMA_CONTROL_BASE + BOOT_PRIVATE_DMA_CONTROL_BYTES
             ),
             0
         );
@@ -1764,6 +1804,23 @@ mod tests {
     fn wrong_entry_policy_and_dirty_arena_fail_closed() {
         let source = bundle();
         let control = handoff(&source);
+        let overlapping_profile = KernelBootstrapPlacementProfile::new([
+            KernelBootstrapPlacementWindow::new(0x4000_0000, 0x6000_0000).unwrap(),
+            KernelBootstrapPlacementWindow::new(0x6000_0000, 0x7000_0000).unwrap(),
+            KernelBootstrapPlacementWindow::new(0x7000_0000, 0x8000_0000).unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(
+            prepare_formal_bootstrap(
+                &source,
+                &control,
+                state(),
+                MACHINE_DIGEST,
+                overlapping_profile
+            )
+            .unwrap_err(),
+            FormalBootstrapError::PlacementOutsideMachinePolicy,
+        );
         let mut wrong_pc = state();
         wrong_pc.current_pc += 2;
         assert_eq!(
