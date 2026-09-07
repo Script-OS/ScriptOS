@@ -592,6 +592,7 @@ verify_formal_text_symbol_pair() {
 
 verify_formal_text_symbol_pair formal_trap_entry formal_trap_entry_end
 verify_formal_text_symbol_pair formal_dispatch_entry formal_dispatch_entry_end
+verify_formal_text_symbol_pair formal_terminal_entry formal_terminal_entry_end
 verify_formal_text_symbol_pair formal_restore_leaf formal_restore_leaf_end
 verify_formal_text_symbol_pair formal_kernel_idle_entry formal_kernel_idle_entry_end
 
@@ -657,9 +658,22 @@ formal_runtime_storage_end=$((formal_runtime_storage_value + formal_runtime_stor
 formal_context_offset_hex=$(formal_absolute_offset_anchor FORMAL_CURRENT_CONTEXT_OFFSET_ANCHOR)
 formal_stack_top_offset_hex=$(formal_absolute_offset_anchor FORMAL_CURRENT_KERNEL_STACK_TOP_OFFSET_ANCHOR)
 formal_idle_stack_top_offset_hex=$(formal_absolute_offset_anchor FORMAL_KERNEL_IDLE_STACK_TOP_OFFSET_ANCHOR)
+formal_terminal_scratch_offset_hex=$(formal_absolute_offset_anchor FORMAL_TERMINAL_SCRATCH_OFFSET_ANCHOR)
+formal_terminal_scratch_state_offset_hex=$(formal_absolute_offset_anchor FORMAL_TERMINAL_SCRATCH_STATE_OFFSET_ANCHOR)
+formal_terminal_scratch_bytes_hex=$(formal_absolute_offset_anchor FORMAL_TERMINAL_SCRATCH_BYTES_ANCHOR)
+formal_terminal_scratch_align_hex=$(formal_absolute_offset_anchor FORMAL_TERMINAL_SCRATCH_ALIGN_ANCHOR)
+formal_terminal_scratch_armed_state_hex=$(formal_absolute_offset_anchor FORMAL_TERMINAL_SCRATCH_ARMED_STATE_ANCHOR)
 formal_context_target=$((formal_runtime_storage_value + 0x$formal_context_offset_hex))
 formal_stack_top_target=$((formal_runtime_storage_value + 0x$formal_stack_top_offset_hex))
 formal_idle_stack_top_target=$((formal_runtime_storage_value + 0x$formal_idle_stack_top_offset_hex))
+formal_terminal_scratch_offset=$((0x$formal_terminal_scratch_offset_hex))
+formal_terminal_scratch_state_offset=$((0x$formal_terminal_scratch_state_offset_hex))
+formal_terminal_scratch_bytes=$((0x$formal_terminal_scratch_bytes_hex))
+formal_terminal_scratch_align=$((0x$formal_terminal_scratch_align_hex))
+formal_terminal_scratch_armed_state=$((0x$formal_terminal_scratch_armed_state_hex))
+formal_terminal_scratch_target=$((formal_runtime_storage_value + formal_terminal_scratch_offset))
+formal_terminal_scratch_state_target=$((formal_runtime_storage_value + formal_terminal_scratch_state_offset))
+formal_terminal_scratch_end=$((formal_terminal_scratch_target + formal_terminal_scratch_bytes))
 if [ "$formal_context_target" -lt "$formal_runtime_storage_value" ] \
     || [ "$formal_context_target" -ge "$formal_runtime_storage_end" ] \
     || [ $((formal_context_target % 8)) -ne 0 ] \
@@ -671,7 +685,14 @@ if [ "$formal_context_target" -lt "$formal_runtime_storage_value" ] \
     || [ $((formal_idle_stack_top_target % 16)) -ne 0 ] \
     || [ "$formal_context_target" -eq "$formal_stack_top_target" ] \
     || [ "$formal_context_target" -eq "$formal_idle_stack_top_target" ] \
-    || [ "$formal_stack_top_target" -eq "$formal_idle_stack_top_target" ]
+    || [ "$formal_stack_top_target" -eq "$formal_idle_stack_top_target" ] \
+    || [ "$formal_terminal_scratch_bytes" -le 0 ] \
+    || [ "$formal_terminal_scratch_align" -ne 16 ] \
+    || [ "$formal_terminal_scratch_target" -lt "$formal_runtime_storage_value" ] \
+    || [ "$formal_terminal_scratch_end" -gt "$formal_runtime_storage_end" ] \
+    || [ $((formal_terminal_scratch_target % formal_terminal_scratch_align)) -ne 0 ] \
+    || [ "$formal_terminal_scratch_state_target" -ne "$formal_terminal_scratch_target" ] \
+    || [ "$formal_terminal_scratch_armed_state" -ne 2 ]
 then
     echo "formal SoS kernel Rust-derived storage offsets escape or misalign their storage" >&2
     exit 1
@@ -729,6 +750,7 @@ verify_formal_terminal_function_frame() {
 FORMAL_STACK_SIZES=$($READELF_BIN --stack-sizes "$FORMAL_KERNEL_ELF")
 for formal_terminal_symbol in \
     finish_formal_ordinary_terminal_after_d90 \
+    formal_terminal_continue_rust \
     commit_formal_ordinary_terminal_in_place
 do
     verify_formal_terminal_function_frame "$formal_terminal_symbol"
@@ -916,6 +938,7 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         formal_handle_mm_replay_boot_root_ready \
         formal_handle_yield \
         finish_formal_ordinary_terminal_after_d90 \
+        formal_terminal_continue_rust \
         commit_formal_ordinary_terminal_in_place \
         formal_handle_ordinary_process_exit \
         formal_handle_ordinary_ready_failed \
@@ -1049,6 +1072,8 @@ formal_normalize_disassembly < "$FORMAL_UACCESS_OBJDUMP" > "$FORMAL_UACCESS_NORM
 
 FORMAL_TRAP_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-trap.objdump"
 FORMAL_TRAP_NORMALIZED="$FORMAL_ARTIFACT_DIR/formal-trap.normalized"
+FORMAL_TERMINAL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-terminal.objdump"
+FORMAL_TERMINAL_NORMALIZED="$FORMAL_ARTIFACT_DIR/formal-terminal.normalized"
 FORMAL_RESTORE_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-restore.objdump"
 FORMAL_RESTORE_NORMALIZED="$FORMAL_ARTIFACT_DIR/formal-restore.normalized"
 FORMAL_IDLE_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-idle.objdump"
@@ -1056,6 +1081,9 @@ FORMAL_IDLE_NORMALIZED="$FORMAL_ARTIFACT_DIR/formal-idle.normalized"
 formal_disassemble_range "$formal_trap_entry_address" "$formal_trap_entry_code_end_address" \
     > "$FORMAL_TRAP_OBJDUMP"
 formal_normalize_disassembly < "$FORMAL_TRAP_OBJDUMP" > "$FORMAL_TRAP_NORMALIZED"
+formal_disassemble_range "$formal_terminal_entry_address" "$formal_terminal_entry_code_end_address" \
+    > "$FORMAL_TERMINAL_OBJDUMP"
+formal_normalize_disassembly < "$FORMAL_TERMINAL_OBJDUMP" > "$FORMAL_TERMINAL_NORMALIZED"
 formal_disassemble_range "$formal_restore_leaf_address" "$formal_restore_leaf_code_end_address" \
     > "$FORMAL_RESTORE_OBJDUMP"
 formal_normalize_disassembly < "$FORMAL_RESTORE_OBJDUMP" > "$FORMAL_RESTORE_NORMALIZED"
@@ -1158,6 +1186,7 @@ formal_assert_pcrel_target() {
 }
 
 FORMAL_TRAP_PCREL_RECORDS=$(formal_pcrel_records < "$FORMAL_TRAP_OBJDUMP")
+FORMAL_TERMINAL_PCREL_RECORDS=$(formal_pcrel_records < "$FORMAL_TERMINAL_OBJDUMP")
 FORMAL_RESTORE_PCREL_RECORDS=$(formal_pcrel_records < "$FORMAL_RESTORE_OBJDUMP")
 FORMAL_IDLE_PCREL_RECORDS=$(formal_pcrel_records < "$FORMAL_IDLE_OBJDUMP")
 FORMAL_UACCESS_PCREL_RECORDS=$(formal_pcrel_records < "$FORMAL_UACCESS_OBJDUMP")
@@ -1170,6 +1199,15 @@ formal_assert_pcrel_target "$FORMAL_TRAP_PCREL_RECORDS" t0 1 "$formal_stack_top_
 formal_assert_pcrel_target "$FORMAL_TRAP_PCREL_RECORDS" t0 2 "$formal_context_target" "trap context gate"
 formal_assert_pcrel_target "$FORMAL_TRAP_PCREL_RECORDS" t0 3 "$formal_context_target" "trap context reload"
 formal_assert_pcrel_target "$FORMAL_TRAP_PCREL_RECORDS" t1 1 "$formal_stack_top_target" "trap dispatch stack reload"
+formal_assert_pcrel_count "$FORMAL_TERMINAL_PCREL_RECORDS" a0 1 "terminal entry"
+formal_assert_pcrel_count "$FORMAL_TERMINAL_PCREL_RECORDS" t0 1 "terminal entry"
+formal_assert_pcrel_count "$FORMAL_TERMINAL_PCREL_RECORDS" sp 1 "terminal entry"
+formal_assert_pcrel_target "$FORMAL_TERMINAL_PCREL_RECORDS" a0 1 \
+    "$formal_terminal_scratch_target" "terminal singleton scratch"
+formal_assert_pcrel_target "$FORMAL_TERMINAL_PCREL_RECORDS" t0 1 \
+    "$formal_terminal_scratch_state_target" "terminal scratch state"
+formal_assert_pcrel_target "$FORMAL_TERMINAL_PCREL_RECORDS" sp 1 \
+    "$formal_idle_stack_top_target" "terminal idle stack"
 formal_assert_pcrel_target "$FORMAL_RESTORE_PCREL_RECORDS" t0 1 "$formal_context_target" "restore context gate"
 formal_assert_pcrel_target "$FORMAL_RESTORE_PCREL_RECORDS" t1 1 "$formal_stack_top_target" "restore stack publication"
 formal_assert_pcrel_target "$FORMAL_IDLE_PCREL_RECORDS" sp 1 "$formal_idle_stack_top_target" "kernel idle stack"
@@ -1686,6 +1724,114 @@ awk '
         }
     }
 ' "$FORMAL_TRAP_NORMALIZED"
+
+formal_terminal_continue_call_count=$(awk '
+    /jalr[[:space:]]+ra,/ && /<formal_terminal_continue_rust>/ { count += 1 }
+    END { print count + 0 }
+' "$FORMAL_TERMINAL_OBJDUMP")
+if [ "$formal_terminal_continue_call_count" -ne 1 ]; then
+    echo "formal terminal entry must call formal_terminal_continue_rust exactly once" >&2
+    exit 1
+fi
+
+formal_resumable_idle_end_record=$(formal_symbol_record formal_resumable_idle_entry_end) || {
+    echo "formal SoS kernel ELF is missing unique resumable idle boundary" >&2
+    exit 1
+}
+set -- $formal_resumable_idle_end_record
+formal_terminal_failstop_hex=$1
+case "$formal_terminal_failstop_hex" in
+    ''|*[!0-9a-fA-F]*)
+        echo "formal terminal fail-stop boundary has a malformed ELF address" >&2
+        exit 1
+        ;;
+esac
+formal_terminal_failstop_hex=$(printf '%x' "$((0x$formal_terminal_failstop_hex))")
+FORMAL_TERMINAL_FAILSTOP_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-terminal-failstop.objdump"
+FORMAL_TERMINAL_FAILSTOP_NORMALIZED="$FORMAL_ARTIFACT_DIR/formal-terminal-failstop.normalized"
+formal_disassemble_range "$formal_terminal_failstop_hex" \
+    "$(printf '%x' "$((0x$formal_terminal_failstop_hex + 4))")" \
+    > "$FORMAL_TERMINAL_FAILSTOP_OBJDUMP"
+formal_normalize_disassembly < "$FORMAL_TERMINAL_FAILSTOP_OBJDUMP" \
+    > "$FORMAL_TERMINAL_FAILSTOP_NORMALIZED"
+formal_terminal_failstop_instruction=$(head -n 1 "$FORMAL_TERMINAL_FAILSTOP_NORMALIZED")
+case "$formal_terminal_failstop_instruction" in
+    jalzero,0x$formal_terminal_failstop_hex) ;;
+    *)
+        echo "formal terminal fail-stop target is not a self-looping unconditional branch" >&2
+        exit 1
+        ;;
+esac
+formal_terminal_tail=$(tail -n 1 "$FORMAL_TERMINAL_NORMALIZED")
+case "$formal_terminal_tail" in
+    jalzero,0x*) formal_terminal_tail_hex=${formal_terminal_tail#jalzero,0x} ;;
+    *)
+        echo "formal terminal entry must end in an unconditional fail-stop branch" >&2
+        exit 1
+        ;;
+esac
+case "$formal_terminal_tail_hex" in
+    ''|*[!0-9a-fA-F]*)
+        echo "formal terminal fail-stop branch has a malformed target" >&2
+        exit 1
+        ;;
+esac
+if [ $((0x$formal_terminal_tail_hex)) -ne $((0x$formal_terminal_failstop_hex)) ]; then
+    echo "formal terminal entry does not end at the existing fail-stop loop" >&2
+    exit 1
+fi
+
+awk -v failstop_hex="$formal_terminal_failstop_hex" '
+    function fail(message) {
+        print "formal terminal artifact gate: " message > "/dev/stderr"
+        exit 1
+    }
+    function target(line,   fields, count, value) {
+        count = split(line, fields, ",")
+        value = fields[count]
+        sub(/^0x/, "", value)
+        sub(/^0+/, "", value)
+        if (value == "") value = "0"
+        return tolower(value)
+    }
+    {
+        lines += 1
+        code[lines] = $0
+    }
+    END {
+        if (lines != 19) {
+            fail("terminal entry must contain exactly the 19 linked instructions")
+        }
+        if (code[1] != "csrrst0,sscratch,zero" || code[2] !~ /^bnet0,zero,/) {
+            fail("terminal entry must reject a nonzero sscratch immediately")
+        }
+        if (code[3] != "csrrwzero,sie,zero" || code[4] != "csrrcizero,sstatus,2" \
+            || code[5] != "csrrst0,sstatus,zero" || code[6] != "andit0,t0,2" \
+            || code[7] !~ /^bnet0,zero,/) {
+            fail("terminal entry must clear and verify SIE/SSTATUS before scratch access")
+        }
+        if (code[8] !~ /^auipca0,-?[0-9]+$/ || code[9] !~ /^addia0,a0,-?[0-9]+$/ \
+            || code[10] !~ /^auipct0,-?[0-9]+$/ || code[11] !~ /^addit0,t0,-?[0-9]+$/) {
+            fail("terminal scratch pointers must be complete PC-relative pairs")
+        }
+        if (code[12] != "lbut1,0(t0)" \
+            || (code[13] != "c.lit0,2" && code[13] !~ /^(addi|addiw)t0,(zero|x0),2$/) \
+            || code[14] !~ /^bnet1,t0,/) {
+            fail("terminal entry must check the exact armed singleton state")
+        }
+        if (code[15] !~ /^auipcsp,-?[0-9]+$/ || code[16] !~ /^addisp,sp,-?[0-9]+$/ \
+            || code[17] !~ /^auipcra,-?[0-9]+$/ || code[18] !~ /^jalrra,-?[0-9]+\(ra\)$/) {
+            fail("terminal entry must switch to the existing idle stack before its Rust call")
+        }
+        if (code[19] !~ /^jalzero,0x[0-9a-f]+$/) {
+            fail("terminal entry must end in an unconditional fail-stop branch")
+        }
+        if (target(code[2]) != failstop_hex || target(code[7]) != failstop_hex \
+            || target(code[14]) != failstop_hex || target(code[19]) != failstop_hex) {
+            fail("all terminal rejection branches must target the existing fail-stop loop")
+        }
+    }
+' "$FORMAL_TERMINAL_NORMALIZED"
 
 awk '
     function fail(message) {

@@ -67,7 +67,7 @@ C4/C5 边界按 2026-09-07 用户裁决与 D125/D128 修正：C4 不需要可信
 |---|---|---|
 | C1 | **MECHANISM EXIT / ABI-5 HARD-CUT GATE COMPLETE** | 保留已完成的机制与 ABI hard-cut 证据；不表示当前全部 formal ELF gate 通过 |
 | C2 | **EXIT REACHED** | 保留 4KiB/W^X/guard/pager、RAM extent 与 enabled/online/remote ACK 的 resource-only 证据；不等于 BootGeneration/QEMU 全链完成 |
-| C3 | **ACTIVE / STACK GATE COMPLETE, RUNTIME RECOVERY INCOMPLETE** | 1.1–1.3 已闭合：32 个 runtime ROOT 全部 ≤24,576 bytes，两个 StartCommit 已 enforced；2.1 复测 bootstrap 62,736 bytes 已进入独立 64KiB ROOT，无 BLOCKED/UNKNOWN。当前 host/cross/ELF/debt 门通过；Device local tail 已闭合；下一项为 ordinary D90，随后 PM 整代 teardown 与运行恢复。signed raw/QEMU 尚未验收，外部 key 只阻塞依赖它的切片 |
+| C3 | **ACTIVE / STACK GATE COMPLETE, RUNTIME RECOVERY INCOMPLETE** | 1.1–1.3 已闭合；2.3 补入 idle continuation 后，33 个 runtime ROOT 全部 ≤24,576 bytes，两个 StartCommit 已 enforced；2.3 复测 bootstrap 62,736 bytes 已进入独立 64KiB ROOT，无 BLOCKED/UNKNOWN。当前 host/cross/ELF/debt 门通过；Device local tail 已闭合，ordinary D90 代码/host/ELF 已通过；独立推进 PM 整代 teardown，ordinary 正式故障运行与恢复仍未验收。signed raw/QEMU 尚未验收，外部 key 只阻塞依赖它的切片 |
 | C4 | **未开窗；无用户准备边界已确认** | 2026-09-07 用户确认保留十根、首次用户执行移至 C5；仍须 C3 出口及 D92 ordinary requirement/provenance 设计门 |
 
 当前状态与下一切片以 plan §2.1 为准，本表只投影 phase；历史 checkpoint 不反向覆盖当前门。

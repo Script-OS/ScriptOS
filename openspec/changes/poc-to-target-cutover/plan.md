@@ -99,18 +99,18 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 
 本节给出开工依据；§2.3 的带日期记录只证明当时的 checkpoint。后来的审计若撤销旧证据，
 必须更新本节，不能要求接手者从日志末尾猜当前结论。文档对账后已在合入 main 的基线上
-完成正式 host/cross/ELF 调用图复测；32 个 runtime ROOT 与独立 bootstrap ROOT 均有
+完成正式 host/cross/ELF 调用图复测；33 个 runtime ROOT 与独立 bootstrap ROOT 均有
 numeric depth，栈门通过；尚无 signed raw/QEMU 证据。
 
 | 范围 | 当前事实 | 尚缺的完成证据 |
 |---|---|---|
 | C1/C2 | 已达到各自 mechanism phase exit；仍保留长期任务 ACTIVE/IMPLEMENTED 状态 | C3 production binding、后续故障门、C7 删除；不重新开 C1/C2 主线 |
 | C3 工件 | 六个 Native root source/artifact producer、exact-six checked profile、无参 machine manifest、6/5/26 bundle/raw builder 已存在；Entropy 已有真实 provider loop | 不能用工件存在代替 signed raw image、实际 materialize/StartCommit 或 QEMU CryptoReady |
-| C3 正式入口 | 唯一 formal runtime owner 已包含 PM/MM/ordinary root、MM bootstrap/Ready、wait/idle、IPC 与 Device/interrupt 接线；当前 host/cross/ELF/debt 与栈门通过 | D90 dispatcher/跨栈尾段、PM 整代 teardown 及 signed raw/QEMU 运行与恢复证据仍未闭合 |
-| 首个 P0：调用图与栈 | 1.1–1.3 已完成；2.1 复测 bootstrap 62,736 bytes；两个 StartCommit 已进入 enforced ROOT，32 个 runtime ROOT 全部 ≤24,576 bytes；无 BLOCKED/UNKNOWN | 后续代码变更继续重建同一 ELF 栈门，保持 32KiB source stack 的 8KiB 余量；栈闭合不等于 C3 出口 |
+| C3 正式入口 | 唯一 formal runtime owner 已包含 PM/MM/ordinary root、MM bootstrap/Ready、wait/idle、IPC 与 Device/interrupt 接线；当前 host/cross/ELF/debt 与栈门通过 | ordinary D90 正式故障运行、PM 整代 teardown 及 signed raw/QEMU 运行与恢复证据仍未闭合 |
+| 首个 P0：调用图与栈 | 1.1–1.3 已完成；2.3 复测 bootstrap 62,736 bytes；两个 StartCommit 与实际 idle continuation 已进入 enforced ROOT，33 个 runtime ROOT 全部 ≤24,576 bytes；无 BLOCKED/UNKNOWN | 后续代码变更继续重建同一 ELF 栈门，保持 32KiB source stack 的 8KiB 余量；栈闭合不等于 C3 出口 |
 | 独立 P0：Device StartCommit | 2.1 已闭合：HS 前 effect-free 准备 exact WaitSource，lease 成功后不可失败地 arm；重入复用原 source | host 容量耗尽/同身份重入与 ELF 栈门通过；不代替外部 lease 的 QEMU 故障证据 |
 | B3d | stage-only harness 已存在；没有可签字的外部 key-backed signed raw/QEMU 证据 | 栈与相应启动安全门先通过，再取得合法外部 signing key，构建、回读认证 raw image，运行 exact-six happy path；key 不是唯一阻塞 |
-| B3e 与 PM teardown | ordinary terminal 有 host 语义 checkpoint；PM 已有的 loss coordinator 只覆盖早期窗口 | B3e 的 dispatcher/scratch/跨栈不可失败尾段与 artifact 门；随后闭合已启动 MM/ordinary roots 时的 PM whole-generation teardown，再证明故障恢复 |
+| B3e 与 PM teardown | ordinary dispatcher/scratch/跨栈尾段的 host/ELF 门已通过；PM loss coordinator 仍只覆盖早期窗口 | B3e 正式入口 D90/CSR 故障运行；独立推进已启动 MM/ordinary roots 时的 PM whole-generation teardown，再汇合恢复证据 |
 
 **1.1／1.2 历史 checkpoint（2026-09-07；当前状态见下方 1.3）**：正式 kernel 固定 `-C jump-tables=no`，
 core/compiler_builtins 同步重建；exact ELF extractor、uaccess frame 和 BLAKE3/root-DAG
@@ -202,7 +202,26 @@ kernel image 仍为 **7,110,656 bytes**，exact-six checked profile 不变。冻
 `/tmp/scriptos-device-tail-host-final.log`。完整脚本仍只因缺外部 boot signing key 以 exit 2
 停在 signed raw-image 门；不勾选 2.2、不声称 QEMU 已运行。
 
-下一步执行 **2.3 ordinary D90** 的独立 host/ELF 工作，再闭合 PM 整代 teardown。
+**2.3 ordinary terminal host/ELF checkpoint（2026-09-07；尚未完整验收）**：复核确认
+ProcessExitDeclare、BootRootReadyFailed 与 synchronous fatal 已复用同一 ordinary D90
+预检/跨栈提交；此次没有重造 dispatcher。`FormalTerminalScratch` 消费完成后 volatile 擦除
+全部 MaybeUninit proof/wake backing，再以 Release 发布 Empty，并分别断言嵌套 payload
+无 Drop；host 测试覆盖非法重入、提前清理、两次复用与完整擦除。
+正式 ELF 门新增 terminal entry 符号范围、scratch/state/idle-stack anchors 与 exact PC-relative
+地址检查，验证 19 条指令顺序、三个拒绝分支及尾跳都指向实际自循环 fail-stop；切栈前无
+内存写入，完整设置 idle `sp` 后才调用 Rust。真实反汇编的 8 类 mutation（提前 call、缺
+sscratch/Armed 门、store、寄存器覆盖、错误状态/分支、PC-relative 漂移）均拒绝。
+补入 `formal_terminal_continue_rust` 作为 enforced ROOT，保留全部原 ROOT：实际 idle 栈域
+为 **15,840 bytes**（含 continuation 自身 32 bytes），source outer gate 为 **18,240 bytes**；
+33 个 runtime ROOT 全部 ≤24,576 bytes，bootstrap 为 **62,736 bytes**，阈值未变。
+完整 formal host/cross/ELF/debt 门与 kernel **840/840** 通过；kernel image 仍为
+**7,110,656 bytes**，六根 profile 不变。ELF SHA-256：
+`4a553420b7a3d3960631b13d650e3d4c198f7656762457e7de3871f15456e4c7`。
+日志 `/tmp/scriptos-terminal-formal.log`；冻结 ELF、exact checker、负例及独立 graph 复现
+位于 `/tmp/scriptos-terminal-review/`。脚本仍因缺外部 boot signing key 以 exit 2 停在
+raw-image 门，**实际 D90/CSR 故障运行仍无 QEMU 证据**，2.3 保持未勾选。
+
+下一步推进 **2.4 PM whole-generation teardown** 的独立 host/ELF 工作。
 2.2 B3d 仍等待合法外部 boot signing key；该条件只阻塞依赖它的 signed raw/QEMU 切片。
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 

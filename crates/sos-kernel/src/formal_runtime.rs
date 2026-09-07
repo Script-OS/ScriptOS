@@ -473,7 +473,7 @@ impl FormalTerminalScratch {
         }
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     unsafe fn claim_writing(target: *mut Self) {
         if unsafe { &*core::ptr::addr_of!((*target).state) }
             .compare_exchange(
@@ -484,11 +484,14 @@ impl FormalTerminalScratch {
             )
             .is_err()
         {
+            #[cfg(target_arch = "riscv64")]
             formal_runtime_stop();
+            #[cfg(not(target_arch = "riscv64"))]
+            panic!("formal terminal scratch lifecycle");
         }
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     unsafe fn arm(target: *mut Self) {
         if unsafe { &*core::ptr::addr_of!((*target).state) }
             .compare_exchange(
@@ -499,11 +502,14 @@ impl FormalTerminalScratch {
             )
             .is_err()
         {
+            #[cfg(target_arch = "riscv64")]
             formal_runtime_stop();
+            #[cfg(not(target_arch = "riscv64"))]
+            panic!("formal terminal scratch lifecycle");
         }
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     unsafe fn claim_consuming(target: *mut Self) {
         if unsafe { &*core::ptr::addr_of!((*target).state) }
             .compare_exchange(
@@ -514,23 +520,32 @@ impl FormalTerminalScratch {
             )
             .is_err()
         {
+            #[cfg(target_arch = "riscv64")]
             formal_runtime_stop();
+            #[cfg(not(target_arch = "riscv64"))]
+            panic!("formal terminal scratch lifecycle");
         }
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     unsafe fn empty(target: *mut Self) {
-        if unsafe { &*core::ptr::addr_of!((*target).state) }
-            .compare_exchange(
-                TERMINAL_SCRATCH_CONSUMING,
-                TERMINAL_SCRATCH_EMPTY,
-                Ordering::Release,
-                Ordering::Acquire,
-            )
-            .is_err()
+        if unsafe { &*core::ptr::addr_of!((*target).state) }.load(Ordering::Acquire)
+            != TERMINAL_SCRATCH_CONSUMING
         {
+            #[cfg(target_arch = "riscv64")]
             formal_runtime_stop();
+            #[cfg(not(target_arch = "riscv64"))]
+            panic!("formal terminal scratch lifecycle");
         }
+        // All plans have been consumed in place and no payload reference is used again. Erase
+        // the MaybeUninit backing, including inactive wake entries and padding, before Empty
+        // permits another terminal edge to reuse it. This does not drop or reconstruct a token.
+        let bytes = target.cast::<u8>();
+        for offset in core::mem::offset_of!(Self, d90)..core::mem::size_of::<Self>() {
+            unsafe { bytes.add(offset).write_volatile(0) };
+        }
+        unsafe { &*core::ptr::addr_of!((*target).state) }
+            .store(TERMINAL_SCRATCH_EMPTY, Ordering::Release);
     }
 }
 
@@ -538,6 +553,16 @@ const _: () = {
     assert!(core::mem::align_of::<FormalTerminalScratch>() == 16);
     assert!(core::mem::offset_of!(FormalTerminalScratch, state) == 0);
     assert!(!core::mem::needs_drop::<FormalTerminalScratch>());
+    // MaybeUninit suppresses Drop, so the container assertion alone does not cover its payloads.
+    assert!(!core::mem::needs_drop::<
+        crate::production_runtime::ProductionPreparedBootRootD90,
+    >());
+    assert!(!core::mem::needs_drop::<PreparedFormalTerminalPublication>());
+    assert!(!core::mem::needs_drop::<PreparedFormalFutureWakeBatch>());
+    assert!(!core::mem::needs_drop::<PreparedFormalFutureWake>());
+    assert!(!core::mem::needs_drop::<
+        PreparedFormalOrdinaryTerminalAddressSpace,
+    >());
 };
 
 /// Operation-local storage for the ordinary MM InvokeStart route. It keeps the prepared start,
@@ -4998,8 +5023,8 @@ unsafe fn commit_formal_terminal_deschedule(
     }
 }
 
-/// Ordinary SYSTEM-root terminal tail. D90 and formal publication are already committed before
-/// entry. It consumes the exact wake batch, switches hardware/VM once, and only then publishes
+/// Ordinary SYSTEM-root terminal tail. D90 and formal publication are fully prevalidated before
+/// entry. It commits D90, consumes the exact wake batch, switches hardware/VM, then publishes
 /// the successor's final Running/current tuple; an empty successor enters resumable idle.
 #[cfg(target_arch = "riscv64")]
 #[no_mangle]
@@ -5070,7 +5095,7 @@ unsafe fn commit_formal_ordinary_terminal_in_place(
     unsafe { formal_restore_leaf() }
 }
 
-/// Shared ordinary terminal outer gate. The D90 preview is consumed first, then the formal wake
+/// Shared ordinary terminal outer gate. The D90 preview is borrowed first, then the formal wake
 /// and publication previews are fixed; only after the final current/handle/trap checks is the AS
 /// switch token created. From that point onward every operation is an infallible mechanical tail.
 #[cfg(target_arch = "riscv64")]
@@ -13239,6 +13264,50 @@ mod tests {
             MM_RECEIVE_SCRATCH_EMPTY
         );
         drop(unsafe { scratch.assume_init() });
+    }
+
+    #[test]
+    fn terminal_scratch_rejects_out_of_order_entry_and_erases_before_reuse() {
+        let mut storage = Box::<FormalTerminalScratch>::new_uninit();
+        let pointer = storage.as_mut_ptr();
+        unsafe { FormalTerminalScratch::init_in_place(pointer) };
+        let start = core::mem::offset_of!(FormalTerminalScratch, d90);
+        let len = core::mem::size_of::<FormalTerminalScratch>() - start;
+        let bytes = unsafe { pointer.cast::<u8>().add(start) };
+        let rejects = |transition: unsafe fn(*mut FormalTerminalScratch)| {
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                    transition(pointer)
+                }))
+                .is_err()
+            );
+        };
+        for _ in 0..2 {
+            // Only MaybeUninit payloads and their padding are poisoned, never live typed proofs.
+            unsafe { bytes.write_bytes(0xa5, len) };
+            rejects(FormalTerminalScratch::claim_consuming);
+            unsafe { FormalTerminalScratch::claim_writing(pointer) };
+            rejects(FormalTerminalScratch::claim_writing);
+            rejects(FormalTerminalScratch::empty);
+            assert!(unsafe { core::slice::from_raw_parts(bytes, len) }
+                .iter()
+                .all(|b| *b == 0xa5));
+            unsafe { FormalTerminalScratch::arm(pointer) };
+            rejects(FormalTerminalScratch::arm);
+            rejects(FormalTerminalScratch::empty);
+            unsafe { FormalTerminalScratch::claim_consuming(pointer) };
+            rejects(FormalTerminalScratch::claim_consuming);
+            rejects(FormalTerminalScratch::claim_writing);
+            unsafe { FormalTerminalScratch::empty(pointer) };
+            assert_eq!(
+                unsafe { &*pointer }.state.load(Ordering::Acquire),
+                TERMINAL_SCRATCH_EMPTY
+            );
+            assert!(unsafe { core::slice::from_raw_parts(bytes, len) }
+                .iter()
+                .all(|b| *b == 0));
+            rejects(FormalTerminalScratch::empty);
+        }
     }
 
     #[test]

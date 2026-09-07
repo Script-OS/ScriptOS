@@ -9,10 +9,11 @@
 
 ## 1. C3 栈与调用图证明（ABI-5 / BOOT-1 / LIFE-1）
 
-2026-09-07：1.1–1.3 已完成。32 个 runtime ROOT 全部不超过 24,576 bytes，
+2026-09-07：1.1–1.3 已完成；2.3 补入实际 idle continuation 后，33 个 runtime ROOT 全部不超过 24,576 bytes，
 两个 StartCommit 已进入 enforced ROOT；bootstrap 为独立 64KiB ROOT，当前深度 62,736 bytes。
 正式 host/cross/ELF/debt 门通过，无 BLOCKED/UNKNOWN；signed raw-image 阶段仍缺外部 boot key。
-2.1 Device local tail 已完成；下一步执行不依赖 signing key 的 2.3，不以 host/ELF 门代替 C3 运行与恢复出口。
+2.1 已完成，2.3 的代码与 host/ELF 门已通过，正式入口故障运行仍待 signed raw/QEMU。
+下一步推进 2.4 的独立 host/ELF 工作；不以这些结果代替 C3 运行与恢复出口。
 
 - [x] 1.1 关闭 final ELF 的 exact local-jump/callee 分类缺口，重新取得 runtime roots、两个 StartCommit probe 和 bootstrap root 的保守 numeric call-depth；继续拒绝无证明的间接调用和递归。验证：现有 walker 正反 fixtures、真实 RV64 ELF，记录 hottest path；数值超限留给后续对应切片，不以分类完成宣称栈门全绿。
 - [x] 1.2 在 1.1 的实测路径上逐项收束 bootstrap 大 frame，使 formal_bootstrap_root_active 的完整 bootstrap 栈域不超过 D126 的 64KiB，并进入 enforced ROOT。每条超限链独立提交；验证：真实 ELF call-depth、原有 host 语义门，无新增内存权威或放宽阈值。
@@ -22,7 +23,7 @@
 
 - [x] 2.1 独立关闭 Device StartCommit local tail：在首个 HS effect 前准备 exact WaitSource，或按已定契约保持同一 reconciliation owner。验证：WaitSource 容量耗尽时 HS 调用为零；lease-success 重入时 operation/Device/StartPermit 保持一致，不伪造 StartFailed 清理；对应 ELF 栈门保持通过。细节见 plan 的 Split P0。
 - [ ] 2.2 B3d：在适用的启动安全与栈门通过、合法外部 signing key 可用后，走现有正式 build 链生成并回读认证 exact-six signed raw image，再运行 stage-only harness。验证：PM-first、MM Ready、block/rng/raw-store/Entropy 真实运行与 CryptoReady；记录 raw image/ELF/profile 身份及 QEMU 输入，不把 happy-path 当故障恢复完成。
-- [ ] 2.3 B3e：将 ordinary SYSTEM root terminal 的既有 host 语义接入同一 dispatcher，闭合 source Thread 栈预检、idle 栈上的不可失败 D90/publication/AS 尾段和 scratch 清理。验证：原 host 对抗门、真实 ELF 两个栈域证明与正式入口故障证据；不在此项扩张 PM 整代 teardown。
+- [ ] 2.3 B3e：将 ordinary SYSTEM root terminal 的既有 host 语义接入同一 dispatcher，闭合 source Thread 栈预检、idle 栈上的不可失败 D90/publication/AS 尾段和 scratch 清理。验证：原 host 对抗门、真实 ELF 两个栈域证明与正式入口故障证据；不在此项扩张 PM 整代 teardown。当前代码、840 项 host 与 33 个 runtime ROOT 已通过；正式入口故障运行尚无证据，暂不勾选。
 - [ ] 2.4 在 2.3 后闭合 PM whole-generation teardown：处理 MM/ordinary root 已启动后的 PM 丢失及 Unhealthy 收尾，按既有 ledger 事实有界推进。验证：所有 WaitSource/Endpoint/AS/device/completion closure，禁止用户 Thread 在 barrier 后再次 Running；不新增公开 phase 或 teardown cursor。
 - [ ] 2.5 汇合前述证据，完成 C3 的 root failure、published/unpublished final release、raw-store 重挂载/unclean recovery 和恢复验收。验证：closed-world §15.2 C3 出口逐项有证据，formal gate 通过；不建立 normal workspace，不用 host/ELF 结果代签 QEMU。
 
