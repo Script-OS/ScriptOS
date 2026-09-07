@@ -321,6 +321,14 @@ resident 预算独立复核为 476 个语义页 + 30 个 MM import 页 = 506/102
 向上页对齐为 `0x1e000`，与 GDB 返回一致。VM/resident 容量未修改。新增测试与全部 kernel host **842/842** 通过；当前完整入口栈门仍在修复，尚未生成本轮 signed raw。
 
 
+**bootstrap 回滚栈切片（2026-09-07）**：保持四处 import close 的先后和错误门，
+将 draft detach、draft finalization、ledger-owned rollback、sealed-layout rollback 的现有局部
+计划数组放入各自不可内联的私有函数；不新增状态或跨调用计划。kernel host **842/842** 通过，
+33 个 runtime ROOT 仍通过。完整 `_start` 深度由 70,080 降至 **66,048 bytes**，现在最深路径
+转为 BindGeneration 编码，仍超 64KiB 512 bytes；1.2 保持未完成，未运行签名或 QEMU。
+本轮 ELF 和 formal 失败报告保存在 `target/c3-test-generation-20260907/rollback-stack-slice/`。
+
+
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 

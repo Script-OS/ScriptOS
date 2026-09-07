@@ -10,7 +10,7 @@
 ## 1. C3 栈与调用图证明（ABI-5 / BOOT-1 / LIFE-1）
 
 2026-09-07：1.1/1.3 已完成，1.2 因入口父帧漏算重新打开；2.3 补入实际 idle continuation 后，33 个 runtime ROOT 全部不超过 24,576 bytes，
-两个 StartCommit 已进入 enforced ROOT；bootstrap 原子根为 62,736 bytes，但从 `_start` 计入 208 + 7,136 bytes 父帧后为 70,080 bytes，超过 64KiB；正在切片修复。
+两个 StartCommit 已进入 enforced ROOT；bootstrap 原子根为 62,736 bytes，但从 `_start` 计入 208 + 7,136 bytes 父帧后为 70,080 bytes，超过 64KiB；回滚切片后为 66,048 bytes，BindGeneration 链仍超 512 bytes。
 正式 host/cross/ELF/debt/signed raw 门通过；用户授权的测试 boot key 已配置，QEMU stage-only 已通过。
 HS owner 按值返回导致的启动栈溢出已修复；HS 完整调用深度门仍需单独补齐。
 2.1 已完成，2.3 的代码与 host/ELF 门已通过。D126 已按用户裁决修正为 exact `2 << 32`，
