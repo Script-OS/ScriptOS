@@ -3397,15 +3397,31 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     fn canonicalize_attachment_set(
         attachments: &[Option<ResidentAttachment>; ATTACHMENTS],
     ) -> Result<(usize, [Option<ResidentAttachment>; ATTACHMENTS]), KernelStatus> {
-        let mut canonical: [Option<ResidentAttachment>; ATTACHMENTS] = [None; ATTACHMENTS];
+        let (count, indices) = Self::canonicalize_attachment_indices(attachments)?;
+        let mut canonical = [None; ATTACHMENTS];
+        for (destination, index) in indices[..count].iter().copied().enumerate() {
+            canonical[destination] = attachments[index];
+        }
+        Ok((count, canonical))
+    }
+
+    #[inline(never)]
+    fn canonicalize_attachment_indices(
+        attachments: &[Option<ResidentAttachment>; ATTACHMENTS],
+    ) -> Result<(usize, [usize; ATTACHMENTS]), KernelStatus> {
+        let mut canonical = [0usize; ATTACHMENTS];
         let mut count = 0usize;
-        for attachment in attachments.iter().flatten().copied() {
+        for (index, attachment) in attachments.iter().enumerate() {
+            let Some(attachment) = *attachment else {
+                continue;
+            };
             if attachment.gva & (vm::PAGE_SIZE - 1) != 0 {
                 return Err(KernelStatus::OperationDenied);
             }
             let mut insert = count;
             while insert > 0 {
-                let prev = canonical[insert - 1].expect("canonical prefix is dense");
+                let prev_index = canonical[insert - 1];
+                let prev = attachments[prev_index].expect("canonical prefix is dense");
                 let prev_key = (
                     prev.address_space.slot,
                     prev.address_space.generation,
@@ -3426,10 +3442,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 if prev_key <= next_key {
                     break;
                 }
-                canonical[insert] = Some(prev);
+                canonical[insert] = prev_index;
                 insert -= 1;
             }
-            canonical[insert] = Some(attachment);
+            canonical[insert] = index;
             count += 1;
         }
         Ok((count, canonical))
@@ -4411,8 +4427,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             let Some(ResidentPageSlot::Live { attachments, .. }) = self.pages.get(page_slot) else {
                 return Err(KernelStatus::StaleHandle);
             };
-            let (_, canonical) = Self::canonicalize_attachment_set(attachments)?;
-            for attachment in canonical.into_iter().flatten() {
+            let (count, canonical) = Self::canonicalize_attachment_indices(attachments)?;
+            for index in canonical[..count].iter().copied() {
+                let attachment = attachments[index].expect("canonical index must remain present");
                 if attachment.address_space != address_space {
                     continue;
                 }
