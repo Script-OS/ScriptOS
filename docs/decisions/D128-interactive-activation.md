@@ -14,3 +14,7 @@
 authentication/admission 和普通用户执行移到 C5。C4 不含 Terminal Provider，因此其出口不能
 以默认身份或测试注入绕过 D128；C5 的可信终端与用户激活事务不变。machine profile 的对应裁决
 见 D125，完整运行语义见 `architecture/lifecycle/boot-and-initialization.md`。
+
+2026-09-08依据用户授权采用D131：C4目标增加既有Audit角色后为十一根，仍只做无用户准备；
+C5首次用户激活前增加覆盖本代启动记录的durable audit checkpoint及可用持久sink门。
+这不把认证/准入交给PM，也不改变失败激活与机器健康分离的规则。

@@ -1,6 +1,6 @@
 # Tasks: poc-to-target-cutover
 
-> 本文件是当前 **C3-D90-ENTROPY-SIX-ROOT-CLOSURE** 窗口的执行清单。
+> 本文件是当前 **C3-D90-AUDIT-ENTROPY-SEVEN-ROOT-CLOSURE** 窗口的执行清单。
 > 开工先读 [plan §2](plan.md#2-任务状态和证据等级) 的当前快照、
 > [phase 游标](milestones/closed-world-cutover.md#1521-当前-phase-游标2026-09-07) 与
 > [M1 归属](../../../docs/roadmap/milestones/m1.md)。下列切片不是长期任务的 VERIFIED 标签。
@@ -45,11 +45,18 @@ kernel864、35 runtime ROOT及完整正式门通过，Cancel为21,888/24,576 byt
 
 ## 2. C3 启动、运行与失败闭包
 
+2026-09-08：用户授权按推荐采用D131；目标改为七根，现有六根运行记录仍只是历史证据。
+取舍见[临时决策记录](decision-review-2026-09-08.md)。2.6–2.8是2.2的启动审计前置；
+持久化递归协议不混入当前收集实现，作为C5首次用户激活前硬门。
+
 - [x] 2.1 独立关闭 Device StartCommit local tail：在首个 HS effect 前准备 exact WaitSource，或按已定契约保持同一 reconciliation owner。验证：WaitSource 容量耗尽时 HS 调用为零；lease-success 重入时 operation/Device/StartPermit 保持一致，不伪造 StartFailed 清理；对应 ELF 栈门保持通过。细节见 plan 的 Split P0。
-- [ ] 2.2 B3d：在适用的启动安全与栈门通过、合法外部 signing key 可用后，走现有正式 build 链生成并回读认证 exact-six signed raw image，再运行 stage-only harness。验证：PM-first、MM Ready、block/rng/raw-store/Entropy 真实运行与 CryptoReady；记录 raw image/ELF/profile 身份及 QEMU 输入，不把 happy-path 当故障恢复完成。
+- [ ] 2.2 B3d：在适用的启动安全与栈门及D131收集前置通过、合法外部 signing key 可用后，走正式 build 链生成并回读认证 exact-seven signed raw image，再运行 stage-only harness。验证：PM-first、MM Ready、Audit CollectingReady、block/rng/raw-store/Entropy 真实运行与 CryptoReady；记录 raw image/ELF/profile 身份及 QEMU 输入，不把 happy-path 当故障恢复完成。
 - [ ] 2.3 B3e：将 ordinary SYSTEM root terminal 的既有 host 语义接入同一 dispatcher，闭合 source Thread 栈预检、idle 栈上的不可失败 D90/publication/AS 尾段和 scratch 清理。验证：原 host 对抗门、真实 ELF 两个栈域证明与正式入口故障证据；不在此项扩张 PM 整代 teardown。当前代码、840 项 host 与 33 个 runtime ROOT 已通过；正式入口故障运行尚无证据，暂不勾选。
 - [ ] 2.4 在 2.3 后闭合 PM whole-generation teardown：处理 MM/ordinary root 已启动后的 PM 丢失及 Unhealthy 收尾，按既有 ledger 事实有界推进。验证：所有 WaitSource/Endpoint/AS/device/completion closure，禁止用户 Thread 在 barrier 后再次 Running；不新增公开 phase 或 teardown cursor。
 - [ ] 2.5 汇合前述证据，完成 C3 的 root failure、published/unpublished final release、raw-store 重挂载/unclean recovery 和恢复验收。验证：closed-world §15.2 C3 出口逐项有证据，formal gate 通过；不建立 normal workspace，不用 host/ELF 结果代签 QEMU。
+- [ ] 2.6 D131最小Drain机制：在既有Invocation audit source上拆出单条prepare/revalidate/commit；不提前释放source，不增加公开ABI或第二队列。验证：空/Active-only、较早Active与较晚Terminal、失败不消费、stale slot/EventId、成功后复用；机制证据不代签copyout或生产consumer。
+- [ ] 2.7 固定AuditStream公开wire、BootWired spool上界与SYSTEM终止预留；实现exact handle/generation、copyout和Wait联合交付。验证：partial copy/stale/容量耗尽均保留source，terminal尾段不新增可失败步骤，Audit死亡不反锁D90。
+- [ ] 2.8 最小Audit root与七根generation接线：真实ELF/artifact、MM后Audit前置、PM initial permits、profile/bundle全等重生；QEMU跨越原64-slot上限并完成mount/CryptoReady，保留消费者停顿/退出与有界失败证据。
 
 ## 3. 窗口交接
 
@@ -59,7 +66,7 @@ kernel864、35 runtime ROOT及完整正式门通过，Cancel为21,888/24,576 byt
 
 | 窗口 | 任务与开窗条件 |
 |---|---|
-| C4 | IDENTITY-1、PKG-1、ASM-1、NATIVE-1；C3 出口和 ordinary schema/provenance 门先闭合；只验收十根无用户准备 |
+| C4 | IDENTITY-1、PKG-1、ASM-1、NATIVE-1；C3 出口和 ordinary schema/provenance 门先闭合；只验收十一根无用户准备 |
 | Native heap consumer | MEM-HEAP-1 的 D122/M1 切片随 NATIVE-1 消费开窗；不属于 C3，无权以当前 caller-arena 原型代替 |
 | C5 | VFS-1/2/3/4 minimal、ENV-1、STREAM-1、TERM-1、SHELL-1、POWER-1/2/3；连同 IDENTITY/ASM/NATIVE 首用户与首次普通执行，按已确认身份/终端依赖交付 |
 | C6 | 适用 T0–T4/T6、D121 资源矩阵、旧断言覆盖映射、删除清单与回滚演练 |

@@ -1,7 +1,9 @@
 # 启动期 audit drain 设计草稿
 
-> 2026-09-08。用户已授权展开设计；以下推荐项尚未裁决，不修改现有六根/十根权威，
-> 也不授权实现新 Audit root。批准后先同步架构正文、ADR、machine generation 与阶段门。
+> 2026-09-08原方案论证。用户随后授权未逐项决策按推荐推进，以下两项推荐已由
+> [D131](../../../docs/decisions/D131-startup-audit-collection.md)采用；复核入口为
+> [临时决策记录](decision-review-2026-09-08.md)。本文保留选择过程，正式语义和第一版单条Drain
+> 以IPC正文/D131为准；七根实现与定量资源门仍未完成。
 
 ## 当前问题
 
@@ -163,10 +165,10 @@ durable成功至少要求raw-store原子事务/flush receipt与exact batch对账
 5. 持久化/self-accounting规则单独设计/实现，在首次用户激活前通过掉电、重复batch、Reply丢失、
    raw-store失败及恶意请求借用维护规则的对抗门。
 
-## 本轮需要裁决的内容
+## 已按授权采用的本轮决策
 
-- 是否批准独立Audit root，并相应将C3六根改七根、C4十根改十一根？
-- 是否接受C3启动期明确的易失保留窗口，要求持久审计在C5首次用户激活前完成？
+- 独立Audit root，C3六根改七根、C4十根改十一根。
+- C3启动期明确易失保留窗口，持久审计在C5首次用户激活前完成。
 
 持久化的递归处理已列为独立硬门，但本轮不把尚未展开的wire、SYSTEM额度或storage receipt
 伪装成已定规格。若选择维持原root数，应转而明确批准PM承担启动期drain与spool职责，并接受

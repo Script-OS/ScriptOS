@@ -71,10 +71,10 @@
 | `VERIFIED` | 所有验收门通过，旧路径已删除，文档和状态表已回填 |
 | `BLOCKED` | 架构输入或外部条件确实缺失；必须写明证据，不能用来代替困难实现 |
 
-当前唯一 `ActiveBatch = C3-D90-ENTROPY-SIX-ROOT-CLOSURE`。C1 formal runtime mechanism 与
+当前唯一 `ActiveBatch = C3-D90-AUDIT-ENTROPY-SEVEN-ROOT-CLOSURE`。C1 formal runtime mechanism 与
 C2 resource/MM mechanism 已于 2026-08-24 到达各自的 **phase exit**；当前 batch 只允许
-把这些机制与 BOOT-1、STORE-1、RNG-1 合成为同一个 raw BootGeneration /
-PM-first / exact六根 SYSTEM substrate闭包。ABI-5、AUTH-1、WAIT-1、IPC-1、LIFE-1、
+把这些机制与 BOOT-1、STORE-1、RNG-1、D131最小AUDIT-1收集合成为同一个 raw BootGeneration /
+PM-first / exact七根 SYSTEM substrate闭包。ABI-5、AUTH-1、WAIT-1、IPC-1、LIFE-1、
 MM-1、MM-2、PAGER-1、PAGER-2、DEV-1 保持 `ACTIVE`，仅表示它们尚需完成 C3 production
 binding、后续故障证据和 C7 旧路径删除；**不表示 C1/C2 phase 被重新打开**。CORE-1、
 P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。IDENTITY-1、PKG-1
@@ -88,7 +88,7 @@ fail-closed。已经 host-verified、尚无 production caller 的 typed core 到
 即停止扩展，不因缺少多 owner、多 workspace、多 Thread、SMP 深层竞争、通用 file-backed/CoW、
 任意 pager backing 或性能快路径而滞留 C3。这里的四层判定固定为：offline ELF/service-core/
 producer contract 可构建；provenance 完整的 root package artifact（PackageRevision、
-RootImagePlan/Image 与 signed BuildProvenance）形成；six-root generation binding；QEMU production
+RootImagePlan/Image 与 signed BuildProvenance）形成；当前目标的seven-root generation binding；QEMU production
 reachable。
 D90 在 C3 只先闭合 SYSTEM root 的启动失败、退出、资源不提前复用和可恢复回滚；普通
 PackageRevision 的受控只读借用在 C4 首个真实 consumer 接入前补齐；其余 D130 泛化留在对应
@@ -96,6 +96,13 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 结构化拒绝、失败不留下半发布状态。
 
 ### 2.1 当前执行快照（2026-09-07，C3 调用图证明切片）
+
+**2026-09-08执行更新**：用户授权未逐项决策按推荐推进并写临时记录。[D131](../../../docs/decisions/D131-startup-audit-collection.md)
+已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
+取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码和已验证signed raw仍是六根，
+kernel864、35个runtime ROOT正式门通过；QEMU两次block Read成功，formatted mount因无audit消费者
+在ReservedPrefixRead失败。下一切片是单条audit Drain准备/提交机制，其后固定wire、资源上界、
+Wait联合发布及七根artifact；不能把下面历史六根工件/栈门视为D131目标完成。
 
 本节给出开工依据；§2.3 的带日期记录只证明当时的 checkpoint。后来的审计若撤销旧证据，
 必须更新本节，不能要求接手者从日志末尾猜当前结论。文档对账后已在合入 main 的基线上
@@ -833,6 +840,8 @@ ReservedPrefixRead(8)/AuditUnavailable(20)；anchor选择已通过。InvocationA
 用户随后授权展开架构设计；[启动期audit设计草稿](boot-audit-design.md)已给出独立Audit root、
 原子Drain交付、易失spool、启动依赖和失败门。C3七根/C4十一根及C5前持久化是待裁决推荐，
 尚未改变六根/十根权威；持久化递归规则另列设计门，不借本轮设计授权提前实现。
+随后用户授权按推荐作默认决策，上述待裁决状态由D131与本节顶部执行更新取代；
+保留本段作为设计演进记录，不再把用户逐项确认当作开工前置。
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 

@@ -1,5 +1,9 @@
 # MachineGenerationManifest、信任根注入与默认单 workspace（D125）
 
+> **2026-09-08目标更新**：[D131](D131-startup-audit-collection.md)依据用户授权加入独立Audit root，
+> C3改为七根、C4改为十一根。本文带日期的exact-six生成源、对象索引及实测状态保留为历史实现证据；
+> 新generation的canonical顺序/依赖/对象索引以D131为准，不能继续按旧六根目标验收。
+
 > 状态：**已确认**（2026-08-25）。受保护 boot store 与 raw-slot 启动事务见
 > [`D123`](D123-boot-store-control-authority.md)，平台资源摘要见
 > [`D121`](D121-dtb-resource-adaptation.md)，production block transport 见

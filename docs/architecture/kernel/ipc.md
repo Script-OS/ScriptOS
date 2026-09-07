@@ -1130,6 +1130,56 @@ INTERSECT gateway/workspace boundary policy
 
 reply 使用内核创建的一次性 continuation/`ReplyHandle`，绑定 `CallId`、caller、provider endpoint epoch 和 deadline。只有当前 invocation 可消费一次；超时、取消、provider 死亡或首次 reply 后即失效。禁止 provider 向 caller PID 另发一条消息冒充回复。
 
+### 启动审计收集（D131）
+
+**Target invariant**：AUDIT-1的最小收集部分在SYSTEM MM Ready之后、block/rng之前启动。
+唯一Audit root的InitialHandleTable持有generation-scoped typed `AuditStream`，只获得读取
+Terminal事实及Wait的权限；PM只监督Ready/退出，不读取记录。stream不是普通服务Endpoint，
+Drain不创建新Invocation，也不允许payload导入或任意provider调用。具体公开编码在接口接线前固定。
+
+kernel拥有未交付的capsule；Audit拥有成功交付后的记录与BootWired spool，属于TCB。
+同代只有一个被授权的消费者，不允许通过普通Move/Delegate把stream交给别的服务，不支持同代
+替换消费者或跨代复用handle。stream退出/撤销由现有generation和D90生命周期关闭，不能产生无owner日志。
+
+第一实现采用单条完整记录的有界Drain，复用当前source，暂不引入batch游标或额外日志队列：
+
+- prepare选择现有Terminal中EventId最小的一项，固定exact slot、EventId及完整不可变记录快照。
+  较早的Active不可消费，但不阻止较后的Terminal；slot/index本身不构成交付权。
+- 外层在任何copy或source effect前联合预检当前generation、exact handle/grant/revocation、source
+  快照、Audit可写resident目标、copy资源及Wait publication。source被复用、已被消费或内容漂移均拒绝。
+- 完整copyout成功后，才在同一不可失败尾段消费source并发布结果/可读状态；失败保持source不变。
+  部分copy可能留下目标字节，但只有成功返回确认的完整记录才构成交付，失败目标必须忽略，重试
+  覆盖完整记录。不能由用户提交count/digest释放source。
+- Audit在Drain前按固定编码上限预留spool空位。成功后即承担保存责任，不能事后以spool不足把
+  已交付记录当作仍在kernel。空source只报告不可读；copy失败、stale和容量不足都不能推进cursor。
+
+AuditEventId是创建顺序，不是完成顺序。消费者保存实际交付顺序；不得从一次读到的较大EventId
+推定较小ID已全部结束，也不得把尚Active的gap当作丢失。内部按值take仅是机制测试便利入口，
+生产交付必须消费上述事务事实，不能copy前先释放source。
+
+AuditStream复用WaitCore的level/sequence：存在Terminal则可读；最后一项成功Drain使其不可读。
+首个Terminal的readiness发布必须纳入现有terminal联合prepare/revalidate；Drain同样预检其
+readiness转换。不可失败terminal尾段不能新做可失败source注册、唤醒分配或用户copy。
+全source被Active占满时没有可读Terminal，不伪造可读事件；新调用在effect前AuditUnavailable。
+消费者获得有界调度进展，每次恢复仍有工作上限，不引入SYSTEM无限运行或PM偶尔poll的依赖。
+
+spool与SYSTEM终止额度在generation发布前真实预留。容量需覆盖受支持geometry/recovery输入、
+其他根的并发前缀、失败清理和实验出口；不能先选一个能跑的常数再声称有界。
+普通调用不得消耗终止额度。Audit死亡或source满载时，D90整代终止不得等待Audit排空，
+也不得依赖新的普通capsule；终止事实在独立预留中保留至整代回收，具体分区/编码须在接线前固定。
+spool耗尽时停止Drain并使generation Unhealthy，不覆盖、丢弃或无界扩容。
+
+C3只承诺有限test generation中的易失保留：正常启动观察到mount/CryptoReady，故障/恢复实验
+各有有限出口，不支持无限运行或普通用户工作负载。断电/回收可能丢失这段记录，不能报告持久审计。
+同一Audit角色在C5首次用户激活前必须接入持久sink并以durable checkpoint覆盖启动记录；
+Audit写raw-store所产生的递归审计必须在独立self-accounting协议中闭合，当前不豁免普通IPC。
+长期privacy/hash-chain/query仍由AUDIT-1负责，不进入kernel。
+
+**Current implementation evidence / Migration debt（2026-09-08）**：64-capsule生产source没有消费者，
+formatted raw mount在ReservedPrefixRead返回AuditUnavailable。现有六根镜像、host tests与按值take
+不证明本节收集闭包。公开wire、容量证明、Audit root、Wait联合发布、七根签名工件及QEMU/D90
+证据按[D131](../../decisions/D131-startup-audit-collection.md)分步实施，不放宽原栈/资源门。
+
 ### 2.16.7 本地 `Invoke` direct handoff
 
 direct handoff 是同一 SoS 微内核内 `Invoke` 的可选快路径，不是新的安全模型。满足 operation 允许、provider 可运行、调用链/资源/审计均有余量、没有跨 workspace gateway 且 endpoint 未要求排队串行化时，内核可以绕过一次普通调度选择：

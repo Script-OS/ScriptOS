@@ -89,5 +89,6 @@
 | D128 | PM 在 required roots/trusted presentation Ready 后发布 generation-bound `InteractiveGateReady` fact；bootstrap assembler 内部以可重入激活循环串联认证、exact workspace admission、detached TerminalSession、shell StartCommit、ControllerReady 与 seat attach。M1 不新增 login root；后续跨 workspace 可复用窄认证状态但必须 fresh admission | [`D128-interactive-activation.md`](D128-interactive-activation.md) |
 | D129 | 正式版本名统一为 `vMAJOR.MINOR`；major 是破坏性变化，minor 只允许兼容新增。现有 `xxx-vN` 迁移为 `xxx-vN.1`；wire 整数与 magic/domain 仍表达 major，不能借 minor 偷用 reserved bytes | [`D129-interface-versioning.md`](D129-interface-versioning.md) |
 | D130 | D90 AddressSpace reclaim由kernel-local lifecycle/VM/resident/HiveBase composite完成；raw reclaim enum与caller-writable bool删除，opaque receipt只在实际PTE closure、逐页分型scrub/recycle和root/ASID回收后原地消费。共享只读页保留，Private/SystemSecret页必须擦除；boot rollback复用同一机制 | [`D130-address-space-reclaim.md`](D130-address-space-reclaim.md) |
+| D131 | 独立Audit root提前承担启动收集，C3七根/C4十一根；C3仅有界易失保留，C5首次用户激活前必须完成持久化；kernel-local Drain/Wait联合交付，不以普通IPC递归消费audit source | [`D131-startup-audit-collection.md`](D131-startup-audit-collection.md) |
 
 这些文件共同组成 §4 的 ADR 记录；本索引只负责导航与取代链摘要，不能被当成 D56–D130 正文的替代品。

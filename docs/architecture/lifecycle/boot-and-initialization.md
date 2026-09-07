@@ -90,7 +90,8 @@ owner 开始 raw generation transaction，不能复制 host composite、回接 l
    teardown；kernel 复用正常 D90、IPC、AddressSpace/PTE、resident、Device 与 handoff closure，
    materializer只交付其 journal。资源在 exact terminal receipt 前不得复用，且不在同一
    BootGeneration 替换 MM；不保留 `MmReadyFailure*` 专用整代状态机；
-5. PM 在 MM Ready 后继续按 DAG 启动其余 bootstrap roots；block服务建立唯一受控的数据面并向exact
+5. PM 在 MM Ready 后先按D131启动独立Audit root；其Collecting Ready证明有界易失spool和
+   kernel-local AuditStream消费可用。随后才按DAG启动block/rng及其余bootstrap roots。block服务建立唯一受控的数据面并向exact
    raw-store root发布normal namespace geometry。raw-store按
    [`raw-store-v1.1`](../../interfaces/storage-formats/raw-store-v1.1.md)选择anchor、验证metadata闭包，提交
    durable `Open/RecoveredOpen` 后才发布Ready；未知或空介质不得由NORMAL启动路径自动format；
@@ -112,15 +113,20 @@ owner 开始 raw generation transaction，不能复制 host composite、回接 l
 
 不得把 bootfs、FAT `/disk` 或临时 RAM store 当作 NORMAL 环境的持久根。恢复环境必须明确展示失败原因，并且不能把不完整环境发布成当前 AssemblyRevision。
 
-## C4 无用户准备与 C5 首次用户执行（D125/D128，2026-09-07）
+## C3 启动审计、C4 无用户准备与 C5 首次用户执行（D125/D128/D131）
 
-C4 的 exact 十根是 headless preparation generation：在 C3 六根上加入 Package Store、Identity、
+C3的exact七根为`PM/MM/Audit/block/rng/raw-store/Entropy`。Audit只有启动收集职责，raw-store仍
+零client domain/零put staging；C3是有界test generation，正常观察止于CryptoReady，故障实验分别
+给出有限出口与预算。spool满载或Audit退出使generation Unhealthy；D90不能等待死亡消费者。
+这段记录是易失的，断电或整代回收可能丢失。交付所有权和预留规则见[IPC审计](../kernel/ipc.md#启动审计收集d131)。
+
+C4 的 exact 十一根是 headless preparation generation：在 C3 七根上加入 Package Store、Identity、
 Credential、bootstrap assembler，以及 raw-store 四 domain/staging 和已验证的 catalog digest。
 Package Store 验证包与 catalog，assembler 消费 receipt 并准备装配输入；这些准备不产生用户
 LaunchAuthority，也不等于已激活的用户 AssemblyRevision。Identity/Credential 恢复控制面数据，
 空库时保持无用户，不创建默认 UserId/password，不把 BootRoot 转成 User。
 
-C4 出口只证明上述十根、持久控制面恢复和 catalog/装配输入准备闭合。不要求 trusted local seat、
+C4 出口只证明上述十一根、持久控制面恢复和 catalog/装配输入准备闭合。不要求 trusted local seat、
 用户 admission、normal 用户环境激活或首个普通 Native 程序启动。
 
 C5 使用包含 Terminal Provider 的新 exact generation；所有运行期身份、handle、permit 都重新
@@ -129,6 +135,10 @@ IdentityBootstrapPermit 的首用户及初始 membership 事务，随后回到�
 exact workspace admission、assembly/namespace/env、普通 StartCommit 和 ControllerReady/seat attach。
 已有用户只做本代恢复与 fresh authentication/admission。首次 Native 用户执行及其失败清理在这里
 验收；机器准备成功不能提前宣布用户激活成功。
+
+C5首次用户激活前还必须由本代Audit完成覆盖启动记录的durable checkpoint，并保持可用持久sink；
+C4可以提前实施，但C5不能跳过。审计写入的self-accounting递归协议是独立设计/验收硬门，
+不是普通IPC免审计开关。D131只提前最小AUDIT-1闭包，不要求M1完成全量审计查询/隐私策略。
 
 ## 每 workspace 的 kernel 选择（D77，长期目标，M1 后置）
 

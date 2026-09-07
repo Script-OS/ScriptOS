@@ -1,0 +1,56 @@
+# 2026-09-08 临时决策记录
+
+用户授权：尚未逐项决策的部分按推荐方案推进，记录在此，供次日集中复核。
+以下是该授权下采用的默认决策，不表示用户已逐条审阅；用户后续调整时同步权威正文、ADR与实现。
+本文件保存取舍和复核入口，正式语义仍由架构正文与接口规格持有。
+
+## 1. 启动审计由独立 Audit root 收集
+
+采用已有AUDIT-1角色的最小收集部分。Audit拥有审计读取权限和启动暂存；PM只监督其生命周期，
+HiveBase不增加日志持久化或SoS策略。C3改为七根，C4改为十一根；不保留可选Audit或六/七根兼容分支。
+
+canonical顺序是`PM / MM / Audit / block / rng / raw-store / Entropy`。
+Audit放在index2，后续索引顺移，以继续使用现有“依赖只指向前序root”的拓扑校验；
+没有为保留旧索引新增通用DAG重排。C4在这七根后按原顺序加入四个控制面服务。
+
+理由：生产InvocationArena的64个audit capsule没有消费者，已格式化raw-store在mount时耗尽。
+PM临时存储会增加PM的全局观察权并引入后续交接；独立Audit的权限和长期owner一致。
+影响：root artifact、PM初始permit表、machine profile、签名bundle均需重新生成。
+旧六根测试结果只保留为历史证据，不能代签七根闭包。
+
+## 2. C3只承诺有界易失保留，C5前闭合持久化
+
+C3正常启动观察在CryptoReady checkpoint结束，故障/恢复实验各有自己的有限出口与预算。
+spool由machine资源预算预先落实，不覆盖、丢弃或无限扩容。raw-store继续零client domain、零put staging。
+这段记录可能因断电或整代回收丢失；不承诺启动第一条IPC起的断电零丢失，也不宣称可无限运行。
+
+在C5首次用户激活前，同一Audit角色必须接入持久sink，并以durable checkpoint覆盖启动记录。
+Audit写raw-store产生审计的递归问题单独列为硬门；当前不引入普通IPC的审计豁免。
+Audit死亡或source满载时，D90终止不能等待Audit排空，也不能依赖新的普通audit capsule。
+
+## 3. 收集接口是kernel-local Drain/Wait
+
+AuditStream只读取内核已有的Terminal事实。普通Audit Endpoint既无法读取内核source，
+其调用又会产生新capsule，因此不采用服务向Audit发普通IPC来替代kernel drain。
+
+第一实现切片采用单条记录的prepare/revalidate/commit接缝：先固定exact source slot、EventId和完整
+记录，再由外层预检copyout及Wait publication，成功交付后才释放source。失败copy产生的部分目标字节
+不构成交付。Active不可读取；较早Active不能阻止后面的Terminal。
+单条交付是有界Drain的最小实现，不增加batch游标或提前优化；公开wire与资源数值在接线前固定。
+
+## 4. 超时取消债务的处理边界
+
+核对结果：当前Invocation handle grant直接沿用operation deadline；通用授权以及Wait都明确检查
+handle自身deadline。现有文档没有规定一个可用于超时后Cancel/TakeResult的独立观察期限。
+因此这不是可以直接删掉时间检查的机械修复。保留通用Grant检查，不造无限deadline；
+先推进已闭合的启动审计方案，再单独设计Invocation执行期限与终局观察权限的分层。
+已提交Cancel接线不代表超时清理完成，真实超时/ClockEpochMismatch运行证据仍缺。
+
+## 复核入口与实现状态
+
+- [D131](../../../docs/decisions/D131-startup-audit-collection.md)：启动审计的正式取代链与约束。
+- [IPC审计正文](../../../docs/architecture/kernel/ipc.md)：所有权、交付、等待和失败不变量。
+- [原方案论证](boot-audit-design.md)：比较PM、独立Audit与kernel/HiveBase方案。
+- [plan §2](plan.md)：构建、源码和QEMU证据；这里的决策不自动使C3验收通过。
+
+当前代码仍是六根generation，Audit root和公开AuditStream尚未接入；后续每个实现切片回填plan/tasks。
