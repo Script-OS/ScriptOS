@@ -101,7 +101,8 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码和已验证signed raw仍是六根，
 kernel867、35个runtime ROOT正式回归通过；QEMU两次block Read成功，formatted mount因无audit消费者
-在ReservedPrefixRead失败。单条audit Drain准备/提交机制已完成，下一切片固定wire、资源上界、
+在ReservedPrefixRead失败。单条audit Drain准备/提交机制、有界启动重试与formal HS VU/VS身份恢复
+已完成；最新signed raw复验两次Read及两种HS IRQ来源。下一切片固定wire、资源上界、
 Wait联合发布及七根artifact；不能把下面历史六根工件/栈门视为D131目标完成。
 
 本节给出开工依据；§2.3 的带日期记录只证明当时的 checkpoint。后来的审计若撤销旧证据，
@@ -875,6 +876,25 @@ trap222后进入SoS assembly拒绝环，未完成两次Read。保留原trace与�
 sstatus=0x200000120（SPP=1）。源码确认formal HS恢复尾固定sstatus.SPP=1，物理IRQ打断VU时
 没有保留原privilege；先前IRQ恰在VS idle时的成功证据不能覆盖这个分支。此独立D126恢复缺陷
 拆为2.7b，不能通过放宽SoS的SPP拒绝检查解决。2.7a暂不勾选，待该修复后的真实块读回归。
+
+**D126 formal HS恢复VU/VS（2026-09-08）**：HS trap在host状态恢复前要求硬件SPV=1并
+保存sstatus.SPP；原record frame尾部使用一个word，总大小仍512 bytes，现有host/CSR offsets不动。
+首次初始化为VS，后续SRET以保存位构造SPP和SPVP，保留SPV=1、VSXL=2与既有中断策略；
+不读取guest vsstatus.SPP，也不放宽SoS拒绝。两个新增ELF变异检查拒绝固定SPP和跳过SPV来源检查；
+8项HS汇编门、kernel867、完整35 runtime ROOT/signed raw/debt正式回归通过，HS/SoS链仍为
+122,896/59,744 bytes。证据 `hs-guest-mode/`，boot ELF SHA-256=
+`42a6c2552997936339eb3ee2cda748514f32b7281ffe6aef1a4c54a7bc494681`；kernel/profile/六个service
+与bootstrap-attempts完全一致，排除了通过改变服务内容规避原IRQ时序的问题。
+
+`hs-guest-mode-irq-runtime/`同步观察真实HS入口、saved SPP与最终HS SRET：1次VU来源、1184次
+VS来源、含首次入口共1186次返回的模式断言全部通过。VU物理SEIP的HS状态为SPP=0、
+hstatus=0x200000080，PC=0x93dd6f14；其注入的SoS trap222返回同一PC并保存原a0..a3。
+第二次物理SEIP在VS trap entry PC=0x43db6260到达，SPP=1、hstatus=0x200000180，也正确恢复。
+注意旧失败trace的SPP=1采样在SoS（V=1），是旧HS错误恢复后的结果，不是硬件VU→HS的原值。
+两次block Receive219/244、ACK224/252（seq1/2）、Reply226/254成功；raw TakeResult233/261及
+Close234/262成功。未格式化anchor导致预期ReadyFailed263（AnchorSelection7/InvalidDescriptor11），
+随后264终止；这不是完整mount/CryptoReady证据。原始trace与只读debugger脚本保留，运行镜像副本
+已清理，没有修改guest寄存器、页表或中断状态。2.7a/2.7b完成，2.2/2.7/2.8继续未完成。
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 

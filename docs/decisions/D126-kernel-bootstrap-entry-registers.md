@@ -45,6 +45,14 @@ ABI 的 RV64 入口状态。其余 bootstrap CSR `satp`、`sie`、`stvec` 与 `s
 [RISC-V Hypervisor 规范的 vsstatus 定义](https://docs.riscv.org/reference/isa/priv/hypervisor)，
 不接受旧零值，也不通过掩码忽略未知状态位。HiveBase 同时显式设置 `hstatus.VSXL=2`。
 
+2026-09-08运行期补充：首次进入固定VS；后续物理中断可能打断VS或VU，不能把首次入口的
+`SPP=1`固定值沿用于每次恢复。formal HS入口在恢复host continuation之前检查硬件
+`hstatus.SPV=1`，把此次硬件`sstatus.SPP`保存到record-owned frame；返回时以该位构造
+`sstatus.SPP`和`hstatus.SPVP`，维持`SPV=1, VSXL=2`及既有HS中断使能策略。
+该位只取自HS trap硬件状态，不能从guest可写的`vsstatus.SPP`推断。SoS对意外VS来源的普通
+trap拒绝不变。依据[RISC-V H规范§14.1.6.4](https://docs.riscv.org/reference/isa/v20260120/priv/hypervisor.html)，
+HS SRET由SPV和SPP共同决定返回身份；这是既有隔离语义修复，不增加公开ABI或grant。
+
 v1 plan没有第二套bootstrap virtual-address字段，因此首个Sv39 root固定把plan final GPA作为同值GVA
 映射；这样`vsatp`提交前后的PC/SP连续，source保持D123固定GPA/GVA，control三页使用下述共享supervisor alias。该恒等只发生在
 kernel-private映射，不表示GPA=HPA，也不规定普通用户布局；普通root只继承下述封存的supervisor branch。

@@ -126,6 +126,11 @@ HiveBase 的 entry assembly 只能接收 execution record 内嵌的 `BootKernelT
 一次 `sret`。execution record 在 `sret` 前已经从 Published 单向推进到 Entered；汇编错误、意外
 返回或部分 CSR 写入都不能重新进入，也不能回退到 legacy guest。
 
+上述首次进入的VS身份不能用于后续每一次trap恢复。物理中断可能打断VU代码；formal HS入口
+须先检查硬件`hstatus.SPV=1`，在恢复host状态前保存硬件`sstatus.SPP`，返回时据此恢复VU/VS，
+同时保留`hstatus.VSXL=2`。guest的`vsstatus.SPP`不表示被HS打断时的当前身份，不能用作该事实。
+此运行期修正见D126；record-private保存字段不进入本公开bootstrap寄存器或wire。
+
 ## 3. 建立 SoS bootstrap root
 
 本ABI的bootstrap stack下限固定为`SOS_BOOTSTRAP_MIN_STACK_BYTES = 64KiB`，只覆盖HiveBase进入kernel

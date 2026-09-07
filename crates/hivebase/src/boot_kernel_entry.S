@@ -124,6 +124,15 @@ _boot_kernel_trap_entry:
     csrr    t1, vsepc
     sd      t1, 0x130(t0)
 
+    # All guest GPRs are saved. Capture the hardware origin before loading host sstatus.
+    # A physical IRQ can interrupt VU as well as VS; guest vsstatus.SPP is not this fact.
+    csrr    t1, hstatus
+    andi    t1, t1, 0x80
+    beqz    t1, _formal_boot_kernel_fail
+    csrr    t1, sstatus
+    andi    t1, t1, 0x100
+    sd      t1, 0x1e0(t0)
+
     # Restore the exact HS continuation; no scheduler or legacy context is consulted.
     ld      sp, 0x158(t0)
     ld      ra, 0x160(t0)
@@ -169,9 +178,11 @@ _formal_boot_kernel_fail:
     .globl _restore_formal_boot_kernel
     .type _restore_formal_boot_kernel, @function
 _restore_formal_boot_kernel:
-    li      t1, (2 << 32) | 0x180  # Preserve the RV64 execution width on every VS return.
+    ld      t2, 0x1e0(t0)       # Trusted hardware SPP, or first-entry VS from initialize().
+    li      t1, (2 << 32) | 0x80 # VSXL=64, SPV=1; SPVP follows the saved guest privilege.
+    or      t1, t1, t2
     csrw    hstatus, t1
-    li      t1, 0x120           # SPP=1, SIE=0, SPIE=1: return to VS with HS STIP enabled.
+    ori     t1, t2, 0x20        # SPP=interrupted mode, SIE=0, SPIE=1; no VU-to-VS promotion.
     csrw    sstatus, t1
     ld      t1, 0x100(t0)
     csrw    sepc, t1

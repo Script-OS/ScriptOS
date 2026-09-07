@@ -110,6 +110,12 @@ csrrs t1,vsscratch,zero
 sd t1,296(t0)
 csrrs t1,vsepc,zero
 sd t1,304(t0)
+csrrs t1,hstatus,zero
+andi t1,t1,128
+beq t1,zero,_formal_boot_kernel_fail
+csrrs t1,sstatus,zero
+andi t1,t1,256
+sd t1,480(t0)
 ld sp,344(t0)
 ld ra,352(t0)
 ld gp,360(t0)
@@ -145,11 +151,13 @@ jal zero,_restore_formal_boot_kernel
 csrrw zero,sscratch,zero
 c.j _formal_boot_kernel_fail
 [_restore_formal_boot_kernel]
+ld t2,480(t0)
 c.li t1,1
 c.slli t1,33
-addi t1,t1,384
+addi t1,t1,128
+or t1,t1,t2
 csrrw zero,hstatus,t1
-addi t1,zero,288
+ori t1,t2,32
 csrrw zero,sstatus,t1
 ld t1,256(t0)
 csrrw zero,sepc,t1

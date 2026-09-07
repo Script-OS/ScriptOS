@@ -104,6 +104,30 @@ class ElfContractTests(unittest.TestCase):
         instructions[pcs[0]], instructions[pcs[1]] = instructions[pcs[1]], instructions[pcs[0]]
         self.assert_mutation_rejected(instructions)
 
+    def test_fixed_guest_spp_restore_is_rejected(self):
+        instructions = dict(self.instructions)
+        pc = next(
+            pc
+            for pc in self.function_pcs("_restore_formal_boot_kernel")
+            if instructions[pc][0] == "ld"
+            and instructions[pc][1].endswith(",480(t0)")
+        )
+        guest_spp_register = instructions[pc][1].split(",", 1)[0]
+        instructions[pc] = ("addi", f"{guest_spp_register},zero,256")
+        self.assert_mutation_rejected(instructions)
+
+    def test_skipping_guest_origin_check_is_rejected(self):
+        instructions = dict(self.instructions)
+        pcs = self.function_pcs("_boot_kernel_trap_entry")
+        mask_index = next(
+            index for index, pc in enumerate(pcs)
+            if instructions[pc] == ("andi", "t1,t1,128")
+        )
+        branch_pc = pcs[mask_index + 1]
+        self.assertEqual(instructions[branch_pc][0], "beq")
+        instructions[branch_pc] = ("addi", "zero,zero,0")
+        self.assert_mutation_rejected(instructions)
+
     def test_branch_relocation_is_rejected_even_with_decorative_target(self):
         instructions = dict(self.instructions)
         pc = next(

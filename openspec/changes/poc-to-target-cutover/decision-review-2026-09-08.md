@@ -48,7 +48,7 @@ handle自身deadline。现有文档没有规定一个可用于超时后Cancel/Ta
 
 ## 复核入口与实现状态
 
-容量复核补充：当前raw-store的bootstrap Read/Write/Flush和raw-store/block/rng的MM请求会刷新
+容量复核补充：本轮审计时raw-store的bootstrap Read/Write/Flush和raw-store/block/rng的MM请求会刷新
 单次deadline后继续重试，尚无总attempt上限。采用的收束方向是把逻辑操作的总尝试预算与期限
 落实到受验证的service/machine profile，耗尽按现有ReadyFailed闭包处理；作为独立切片实现，
 不把这个问题混入单条Drain。现采用每个Ready前MM请求及raw-store单页Read/Write/Flush最多4次
@@ -80,3 +80,9 @@ SPVP用于保留虚拟访存身份，不能拿guest可写的vsstatus.SPP代替�
 容量只读审计补充：walker的next_request先发I/O、consume后拒绝越界页，累计上界必须包含
 各实例可能的失败读。raw-store namespace查询直接调用start_block_invocation，绕过call_block_once；
 后续总量预算须覆盖两路，不能只在后者计数。尚未选定总量/字节值，也未新增预算实体。
+
+2.7a/2.7b现已完成：有界重试及HS保存/恢复真实VU/VS身份均通过完整正式门。QEMU同次运行
+观察到1次VU、1184次VS的HS入口，1186次SRET含首次入口的模式断言全过，两次真实块读完成。
+旧SPP=1拒绝采样位于SoS trap（V=1），新证据已补齐物理IRQ的HS入口SPP=0；不是RV/QEMU硬件
+把VU错误记录成VS。HS修复只使用原frame尾部padding中的一个word，总512 bytes不变。
+七根Audit消费者、mount累计资源证明与CryptoReady仍未闭合；下一步继续2.7，不重复请求本轮授权。

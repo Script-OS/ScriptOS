@@ -1618,6 +1618,8 @@ pub(crate) struct BootKernelTrapFrame {
     hgatp_value: usize,
     decision_hart: usize,
     host: [usize; 17],
+    /// Hardware HS sstatus.SPP captured before restoring the host continuation; never guest VS SPP.
+    guest_spp: usize,
 }
 
 impl BootKernelTrapFrame {
@@ -1636,12 +1638,14 @@ impl BootKernelTrapFrame {
             hgatp_value: 0,
             decision_hart: 0,
             host: [0; 17],
+            guest_spp: 0,
         }
     }
 
     fn initialize(&mut self, receipt: KernelBootstrapReceipt) {
         *self = Self::empty();
         self.vsstatus = KERNEL_BOOTSTRAP_ENTRY_VSSTATUS as usize;
+        self.guest_spp = 0x100; // The first entry is VS; later traps capture the interrupted mode.
         self.regs[2] = receipt.stack_pointer as usize;
         let entry_words = receipt.entry_registers.words();
         for (index, word) in entry_words.into_iter().enumerate() {
@@ -1669,6 +1673,7 @@ const _: () = {
     assert!(core::mem::offset_of!(BootKernelTrapFrame, hgatp_value) == 0x148);
     assert!(core::mem::offset_of!(BootKernelTrapFrame, decision_hart) == 0x150);
     assert!(core::mem::offset_of!(BootKernelTrapFrame, host) == 0x158);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, guest_spp) == 0x1e0);
     assert!(core::mem::size_of::<BootKernelTrapFrame>() == 512);
 };
 
