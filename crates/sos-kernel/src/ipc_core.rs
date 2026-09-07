@@ -860,6 +860,12 @@ fn readiness_preview_matches<const THREADS: usize>(
 /// Buffer mapping.
 #[must_use = "a prepared Cancel must commit inside one IPC authority gate"]
 pub(crate) struct PreparedCancelAttempt<const THREADS: usize> {
+    invocation_handle: RawHandle,
+    invocation_capability: Capability,
+    invocation_revocation: RevocationStamp,
+    caller_table_snapshot: HandleTableSnapshotId,
+    provider_table_snapshot: HandleTableSnapshotId,
+    now: Deadline,
     invocation: ObjectRef,
     terminal: PreparedInvocationTerminal,
     terminal_readiness: PreparedInvocationTerminalReadiness<THREADS>,
@@ -4690,6 +4696,30 @@ impl<
         invocation_handle: RawHandle,
         now: Deadline,
     ) -> Result<PreparedCancelAttempt<THREADS>, KernelStatus> {
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            self.prepare_cancel_attempt_into(
+                caller_table,
+                provider_table,
+                invocation_handle,
+                now,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    pub(crate) unsafe fn prepare_cancel_attempt_into<
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &HandleTable<CALLER_HANDLES>,
+        provider_table: &HandleTable<PROVIDER_HANDLES>,
+        invocation_handle: RawHandle,
+        now: Deadline,
+        output: *mut PreparedCancelAttempt<THREADS>,
+    ) -> Result<(), KernelStatus> {
         let capability =
             *caller_table.resolve(invocation_handle, HandleType::Invocation, INVOCATION_CANCEL)?;
         let revocation = self.invocations.current_revocation(capability.object)?;
@@ -4701,8 +4731,6 @@ impl<
             InvocationAuthority::new(self.invocations, self.waits).request(capability.object)?;
         let terminal = InvocationAuthority::new(self.invocations, self.waits)
             .prepare_cancel(capability.object, now)?;
-        let terminal_readiness = InvocationAuthority::new(self.invocations, self.waits)
-            .preflight_terminal_readiness(&terminal)?;
         let request_release = if request.attachment_count != 0 {
             Some(preflight_release_request_attachments(
                 provider_table,
@@ -4711,13 +4739,68 @@ impl<
         } else {
             None
         };
-        Ok(PreparedCancelAttempt::<THREADS> {
-            invocation: capability.object,
-            terminal,
-            terminal_readiness,
-            request_release,
-            preterminal_committed: false,
-        })
+        core::ptr::addr_of_mut!((*output).invocation_handle).write(invocation_handle);
+        core::ptr::addr_of_mut!((*output).invocation_capability).write(capability);
+        core::ptr::addr_of_mut!((*output).invocation_revocation).write(revocation);
+        core::ptr::addr_of_mut!((*output).caller_table_snapshot).write(caller_table.snapshot_id());
+        core::ptr::addr_of_mut!((*output).provider_table_snapshot)
+            .write(provider_table.snapshot_id());
+        core::ptr::addr_of_mut!((*output).now).write(now);
+        core::ptr::addr_of_mut!((*output).invocation).write(capability.object);
+        core::ptr::addr_of_mut!((*output).terminal).write(terminal);
+        InvocationAuthority::new(self.invocations, self.waits).preflight_terminal_readiness_into(
+            &*core::ptr::addr_of!((*output).terminal),
+            core::ptr::addr_of_mut!((*output).terminal_readiness),
+        )?;
+        core::ptr::addr_of_mut!((*output).request_release).write(request_release);
+        core::ptr::addr_of_mut!((*output).preterminal_committed).write(false);
+        Ok(())
+    }
+
+    pub(crate) unsafe fn abort_cancel_attempt_in_place(
+        &mut self,
+        prepared: *mut PreparedCancelAttempt<THREADS>,
+    ) {
+        assert!(!(*prepared).preterminal_committed);
+    }
+
+    pub(crate) fn revalidate_cancel_attempt<
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &HandleTable<CALLER_HANDLES>,
+        provider_table: &HandleTable<PROVIDER_HANDLES>,
+        prepared: &PreparedCancelAttempt<THREADS>,
+    ) -> Result<(), KernelStatus> {
+        if prepared.preterminal_committed
+            || caller_table.snapshot_id() != prepared.caller_table_snapshot
+            || provider_table.snapshot_id() != prepared.provider_table_snapshot
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let capability = *caller_table.resolve(
+            prepared.invocation_handle,
+            HandleType::Invocation,
+            INVOCATION_CANCEL,
+        )?;
+        if capability != prepared.invocation_capability || capability.object != prepared.invocation
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let revocation = self.invocations.current_revocation(prepared.invocation)?;
+        if revocation != prepared.invocation_revocation {
+            return Err(KernelStatus::StalePermit);
+        }
+        capability
+            .grant
+            .permits(INVOCATION_CANCEL, prepared.now, 1, revocation)
+            .map_err(map_grant_use_error)?;
+        if prepared.terminal.cause() != crate::invocation::InvocationTerminalCause::Cancel {
+            return Err(KernelStatus::StalePermit);
+        }
+        InvocationAuthority::new(self.invocations, self.waits)
+            .revalidate_terminal_snapshot_before_joint(&prepared.terminal)
     }
 
     pub(crate) fn commit_cancel_preterminal<O: ObjectAccess, const PROVIDER_HANDLES: usize>(
@@ -4745,10 +4828,28 @@ impl<
         &mut self,
         prepared: PreparedCancelAttempt<THREADS>,
     ) -> WakeBatch<THREADS> {
+        let mut prepared = prepared;
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            self.commit_cancel_terminal_in_place(&mut prepared, output.as_mut_ptr());
+            output.assume_init()
+        }
+    }
+
+    pub(crate) unsafe fn commit_cancel_terminal_in_place(
+        &mut self,
+        prepared: *mut PreparedCancelAttempt<THREADS>,
+        output: *mut WakeBatch<THREADS>,
+    ) {
+        let prepared = &mut *prepared;
         assert!(prepared.preterminal_committed);
         debug_assert_eq!(prepared.terminal.object(), prepared.invocation);
-        InvocationAuthority::new(self.invocations, self.waits)
-            .commit_terminal_with_readiness(prepared.terminal, prepared.terminal_readiness)
+        output.write(
+            InvocationAuthority::new(self.invocations, self.waits).commit_terminal_with_readiness(
+                core::ptr::addr_of!(prepared.terminal).read(),
+                core::ptr::addr_of!(prepared.terminal_readiness).read(),
+            ),
+        );
     }
 
     pub fn invocation_result<const HANDLES: usize>(
@@ -9508,6 +9609,36 @@ mod tests {
                 Deadline::new(1, 1),
             )
             .unwrap();
+        let mut aborted = MaybeUninit::uninit();
+        unsafe {
+            ipc.prepare_cancel_attempt_into(
+                &caller_table,
+                &provider_table,
+                started.invocation,
+                Deadline::new(2, 1),
+                aborted.as_mut_ptr(),
+            )
+            .unwrap();
+            caller_table
+                .issue(
+                    object(HandleType::Directory, 122),
+                    grant(
+                        Rights::from_bits(1),
+                        Deadline::new(200, 1),
+                        RevocationStamp::new(122, 1),
+                    ),
+                )
+                .unwrap();
+            assert_eq!(
+                ipc.revalidate_cancel_attempt(
+                    &caller_table,
+                    &provider_table,
+                    aborted.assume_init_ref(),
+                ),
+                Err(KernelStatus::StalePermit)
+            );
+            ipc.abort_cancel_attempt_in_place(aborted.as_mut_ptr());
+        }
         let mut cancel = ipc
             .prepare_cancel_attempt(
                 &caller_table,
@@ -9515,6 +9646,8 @@ mod tests {
                 started.invocation,
                 Deadline::new(2, 1),
             )
+            .unwrap();
+        ipc.revalidate_cancel_attempt(&caller_table, &provider_table, &cancel)
             .unwrap();
         assert_eq!(
             ipc.invocation_result(&caller_table, started.invocation),
@@ -9525,7 +9658,9 @@ mod tests {
             ipc.invocation_result(&caller_table, started.invocation),
             Err(KernelStatus::WouldBlock)
         );
-        ipc.commit_cancel_terminal(cancel);
+        let mut wakes = MaybeUninit::uninit();
+        unsafe { ipc.commit_cancel_terminal_in_place(&mut cancel, wakes.as_mut_ptr()) };
+        assert!(unsafe { wakes.assume_init() }.as_slice().is_empty());
         assert!(matches!(
             ipc.receive(
                 &mut provider_table,

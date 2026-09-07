@@ -38,7 +38,8 @@ MemoryControl op6 的 latent provider view 发布与幂等重验已独立补齐�
 QEMU raw Read 已取得 Invocation handle 并进入 Wait，block 在尚未闭合的 Receive 路径退出。
 bounded Receive 附件交付/失败清理与正式 bulk Reply 已接入。Block Buffer descriptor/policy
 预算已对齐为1，kernel862与完整正式门通过；QEMU两次Read的IRQ/ACK、Reply、TakeResult/Close
-成功，随后raw挂载失败。下一步核对normal namespace provisioning，独立接caller Cancel；2.2不勾选。
+成功。provisioned测试副本已通过anchor选择，随后ReservedPrefixRead触发AuditUnavailable；
+启动期audit drain消费/暂存契约需要架构裁决。caller Cancel准备接缝已完成，formal接线仍待做；2.2不勾选。
 
 ## 2. C3 启动、运行与失败闭包
 

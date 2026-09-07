@@ -75,8 +75,8 @@ use crate::fault::{
     ScrubbedResidentReceipt, UnpublishedFaultRollbackFact, UnpublishedViewLease,
 };
 use crate::ipc_core::{
-    IpcAuthority, IpcReclaimReceipt, PreparedCallerInvocation, PreparedReplyAttempt,
-    PreparedTransportTerminalAttempt, ReplyCommit, ReplyRequest,
+    IpcAuthority, IpcReclaimReceipt, PreparedCallerInvocation, PreparedCancelAttempt,
+    PreparedReplyAttempt, PreparedTransportTerminalAttempt, ReplyCommit, ReplyRequest,
 };
 use crate::objects::{BootMonotonicClockAccess, BulkBufferLocalWindowAccess, ObjectAuthority};
 use crate::vm;
@@ -4074,6 +4074,34 @@ impl<const THREADS: usize> PreparedReplyWithBulkTerminal<THREADS> {
     }
 
     fn bulk(&self) -> Option<&PreparedBulkReplyTerminal> {
+        self.has_bulk
+            .then(|| unsafe { self.bulk.assume_init_ref() })
+    }
+}
+
+/// Effect-free caller Cancel joined with optional owner-current Buffer/VM cleanup.
+#[must_use = "a prepared Cancel with bulk cleanup must commit or abort"]
+pub(crate) struct PreparedCancelWithBulkTerminal<const THREADS: usize> {
+    cancel: PreparedCancelAttempt<THREADS>,
+    bulk: MaybeUninit<PreparedBulkTransportTerminal>,
+    has_bulk: bool,
+}
+
+impl<const THREADS: usize> PreparedCancelWithBulkTerminal<THREADS> {
+    pub(crate) const fn cancel_attempt(&self) -> &PreparedCancelAttempt<THREADS> {
+        &self.cancel
+    }
+
+    pub(crate) unsafe fn cancel_slot(output: *mut Self) -> *mut PreparedCancelAttempt<THREADS> {
+        core::ptr::addr_of_mut!((*output).cancel)
+    }
+
+    pub(crate) unsafe fn initialize_empty_bulk(output: *mut Self) {
+        core::ptr::addr_of_mut!((*output).bulk).write(MaybeUninit::uninit());
+        core::ptr::addr_of_mut!((*output).has_bulk).write(false);
+    }
+
+    fn bulk(&self) -> Option<&PreparedBulkTransportTerminal> {
         self.has_bulk
             .then(|| unsafe { self.bulk.assume_init_ref() })
     }
@@ -9868,11 +9896,85 @@ impl<
         invocation_handle: RawHandle,
         now: Deadline,
     ) -> Result<crate::wait::WakeBatch<IPC_THREADS>, KernelStatus> {
-        let mut cancel =
-            ipc.prepare_cancel_attempt(caller_table, provider_table, invocation_handle, now)?;
+        let mut prepared: MaybeUninit<PreparedCancelWithBulkTerminal<IPC_THREADS>> =
+            MaybeUninit::uninit();
+        unsafe {
+            PreparedCancelWithBulkTerminal::initialize_empty_bulk(prepared.as_mut_ptr());
+            ipc.prepare_cancel_attempt_into(
+                caller_table,
+                provider_table,
+                invocation_handle,
+                now,
+                PreparedCancelWithBulkTerminal::cancel_slot(prepared.as_mut_ptr()),
+            )?;
+            if let Err(error) = self.prepare_cancel_bulk_terminal_in_place(
+                objects,
+                views,
+                resident_pages,
+                prepared.as_mut_ptr(),
+            ) {
+                self.abort_cancel_with_bulk_terminal_in_place(
+                    ipc,
+                    objects,
+                    resident_pages,
+                    prepared.as_mut_ptr(),
+                );
+                return Err(error);
+            }
+            let prepared_ref = prepared.assume_init_ref();
+            if let Err(error) = self.revalidate_cancel_with_bulk_terminal(
+                ipc,
+                caller_table,
+                provider_table,
+                objects,
+                prepared_ref,
+            ) {
+                self.abort_cancel_with_bulk_terminal_in_place(
+                    ipc,
+                    objects,
+                    resident_pages,
+                    prepared.as_mut_ptr(),
+                );
+                return Err(error);
+            }
+            let mut output = MaybeUninit::uninit();
+            self.commit_cancel_with_bulk_terminal_in_place(
+                ipc,
+                provider_table,
+                objects,
+                resident_pages,
+                prepared.as_mut_ptr(),
+                output.as_mut_ptr(),
+            );
+            Ok(output.assume_init())
+        }
+    }
+
+    /// Joins the optional owner-current Buffer/VM terminal to an initialized IPC Cancel slot.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub(crate) unsafe fn prepare_cancel_bulk_terminal_in_place<
+        F: PublishedViewProvider,
+        const IPC_THREADS: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        views: &F,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        prepared: *mut PreparedCancelWithBulkTerminal<IPC_THREADS>,
+    ) -> Result<(), KernelStatus> {
+        if (*prepared).has_bulk {
+            return Err(KernelStatus::WrongState);
+        }
+        let cancel = &*core::ptr::addr_of!((*prepared).cancel);
         let Some(buffer) = objects.bulk_buffer_for_invocation(cancel.invocation())? else {
-            ipc.commit_cancel_preterminal(provider_table, objects, &mut cancel);
-            return Ok(ipc.commit_cancel_terminal(cancel));
+            return Ok(());
         };
         let terminal = objects.prepare_bulk_buffer_terminal(
             buffer,
@@ -9890,30 +9992,177 @@ impl<
                 return Err(error);
             }
         };
-        let mapping = match self.prepare_bulk_mapping_terminal_with_views(
+        let bulk =
+            core::ptr::addr_of_mut!((*prepared).bulk).cast::<PreparedBulkTransportTerminal>();
+        match self.prepare_bulk_mapping_terminal_with_views_into(
             &terminal,
             views,
             resident_pages,
             execution,
+            core::ptr::addr_of_mut!((*bulk).mapping),
         ) {
-            Ok(mapping) => mapping,
+            Ok(()) => {}
             Err(error) => {
                 objects.abort_bulk_buffer_terminal(terminal);
                 return Err(error);
             }
-        };
+        }
+        core::ptr::addr_of_mut!((*bulk).buffer).write(terminal);
+        core::ptr::addr_of_mut!((*bulk).execution).write(execution);
+        core::ptr::addr_of_mut!((*prepared).has_bulk).write(true);
+        Ok(())
+    }
 
-        // All remaining operations are mechanical commits under the same runtime gate.
-        let (receipt, lease) =
-            self.commit_bulk_mapping_terminal(mapping, &terminal, resident_pages);
-        let closed = objects.commit_bulk_buffer_terminal(terminal, receipt);
-        objects
-            .preflight_close_bulk_buffer_terminal(&closed)
-            .expect("cancel mapping terminal fixed the bulk custody journal");
-        ipc.commit_cancel_preterminal(provider_table, objects, &mut cancel);
-        objects.close_bulk_buffer_terminal(closed);
-        self.release_bulk_address_space_mutation(lease);
-        Ok(ipc.commit_cancel_terminal(cancel))
+    #[inline(never)]
+    pub(crate) unsafe fn abort_cancel_with_bulk_terminal_in_place<
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const IPC_THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ipc: &mut IpcAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            INVOCATIONS,
+            REPLIES,
+            IPC_THREADS,
+            SOURCES,
+            REGISTRATIONS,
+        >,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        prepared: *mut PreparedCancelWithBulkTerminal<IPC_THREADS>,
+    ) {
+        if (*prepared).has_bulk {
+            (*prepared).has_bulk = false;
+            let bulk = (*prepared).bulk.assume_init_mut();
+            self.abort_bulk_mapping_terminal_in_place(&mut bulk.mapping, resident_pages);
+            objects.abort_bulk_buffer_terminal(core::ptr::addr_of!(bulk.buffer).read());
+        }
+        ipc.abort_cancel_attempt_in_place(core::ptr::addr_of_mut!((*prepared).cancel));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn revalidate_cancel_with_bulk_terminal<
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const IPC_THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ipc: &mut IpcAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            INVOCATIONS,
+            REPLIES,
+            IPC_THREADS,
+            SOURCES,
+            REGISTRATIONS,
+        >,
+        caller_table: &HandleTable<CALLER_HANDLES>,
+        provider_table: &HandleTable<PROVIDER_HANDLES>,
+        objects: &ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        prepared: &PreparedCancelWithBulkTerminal<IPC_THREADS>,
+    ) -> Result<(), KernelStatus> {
+        ipc.revalidate_cancel_attempt(caller_table, provider_table, &prepared.cancel)?;
+        let live_bulk = objects.bulk_buffer_for_invocation(prepared.cancel.invocation())?;
+        match (prepared.bulk(), live_bulk) {
+            (None, None) => Ok(()),
+            (Some(bulk), Some(buffer))
+                if buffer == bulk.buffer.buffer()
+                    && bulk.buffer.invocation() == prepared.cancel.invocation() =>
+            {
+                objects.preflight_bulk_buffer_terminal(&bulk.buffer)?;
+                let execution =
+                    self.current_bulk_execution_projection(bulk.buffer.binding().owner())?;
+                if execution != bulk.execution
+                    || !execution.is_current_space(bulk.buffer.binding().owner_space())
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                self.revalidate_bulk_mapping_terminal(&bulk.mapping, &bulk.buffer, execution)
+            }
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub(crate) unsafe fn commit_cancel_with_bulk_terminal_in_place<
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const IPC_THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+        const PROVIDER_HANDLES: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ipc: &mut IpcAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            INVOCATIONS,
+            REPLIES,
+            IPC_THREADS,
+            SOURCES,
+            REGISTRATIONS,
+        >,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        prepared: *mut PreparedCancelWithBulkTerminal<IPC_THREADS>,
+        output: *mut WakeBatch<IPC_THREADS>,
+    ) {
+        let cancel = core::ptr::addr_of_mut!((*prepared).cancel);
+        if (*prepared).has_bulk {
+            (*prepared).has_bulk = false;
+            let bulk = (*prepared).bulk.assume_init_mut();
+            let (receipt, lease) = self.commit_bulk_mapping_terminal_in_place(
+                &mut bulk.mapping,
+                &bulk.buffer,
+                resident_pages,
+            );
+            let closed = objects
+                .commit_bulk_buffer_terminal(core::ptr::addr_of!(bulk.buffer).read(), receipt);
+            objects
+                .preflight_close_bulk_buffer_terminal(&closed)
+                .expect("cancel mapping terminal fixed the bulk custody journal");
+            ipc.commit_cancel_preterminal(provider_table, objects, &mut *cancel);
+            objects.close_bulk_buffer_terminal(closed);
+            self.release_bulk_address_space_mutation(lease);
+        } else {
+            ipc.commit_cancel_preterminal(provider_table, objects, &mut *cancel);
+        }
+        ipc.commit_cancel_terminal_in_place(cancel, output);
     }
 
     #[allow(clippy::too_many_arguments)]

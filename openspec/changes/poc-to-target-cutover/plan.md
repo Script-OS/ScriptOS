@@ -799,6 +799,25 @@ provisioning。只修wire的中间 `bulk-describe-budget/` 被旧policy拒绝，
 Cancel审计另记：formal入口当前拒绝Unsupported，无bulk terminal旁路；caller Wait超时不结束
 Invocation，后续独立接既有owner-current Cancel机制。六根/CryptoReady和2.2/2.3/2.5仍未完成。
 
+**Caller Cancel 准备接缝（2026-09-08）**：现有同步 cancel_with_bulk_terminal 拆为同一
+PreparedCancelWithBulkTerminal 的IPC prepare、可选owner-current bulk prepare、abort/revalidate/commit，
+保留caller grant与双方table snapshot检查及原mapping→Borrow/custody→terminal顺序。NoBulk不创建mapping。
+IPC回归覆盖准备后table变化拒绝、abort后重新准备/提交；135项lifecycle回归、kernel862及完整正式门通过。
+证据 `bulk-cancel-seam/`。本切片尚未接formal Cancel dispatcher，也没有新Cancel runtime栈入口或真实
+bulk Cancel运行证据；terminal内部仍含按值readiness/WakeBatch，后续由实际入口ELF栈门决定是否需下沉。
+
+**当前架构输入：启动期 audit drain（2026-09-08）**：现有 provision-raw-store 生成63,488×512-byte
+normal namespace，合成到正式镜像副本的physical LBA67,584，之前的启动prefix逐字节不变；未改guest状态。
+脚本 `target/c3-test-generation-20260907/bulk-describe-policy-provision.py`，normal artifact SHA-256=
+`1f908733590af4a93d29d20ac1d71cc23568fdae0d03aa9bb7342bc8caab7ee4`，composed image SHA-256=
+`aa70ee6d98268638deaacaa65902be8e2a4b5a34d41a1f6ff4ec6aa03155f46a`。
+`bulk-provisioned-mount-diag/`在kernel ReadyFailed入口捕获完整digest，精确匹配
+ReservedPrefixRead(8)/AuditUnavailable(20)；anchor选择已通过。InvocationArena的64个audit capsule
+只在take_terminal_audit后复用，生产路径尚无消费者；现有drain调用均在测试。
+权威ipc.md已要求不丢记录，并将drain consumer/SYSTEM reserve/持久化留给AUDIT-1；不能通过放大
+队列或自动丢弃terminal记录代替消费。需先裁决C3启动期最小drain owner、持久化前的暂存与满载失败
+契约，再继续mount/CryptoReady。该依赖独立于formal Cancel接线，不改变2.2/2.3/2.5未完成状态。
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，
