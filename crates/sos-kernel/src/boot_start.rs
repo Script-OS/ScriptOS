@@ -29,12 +29,13 @@ use crate::{
         BootPublicationPermitRecord, EndpointAuthority, PreparedBootEndpointPublication,
         PreparedProviderClosingBatch, ProviderClosingBatchDisposition, PublicationPermitArena,
     },
-    fault::{FaultDispatchAuthority, FaultOrigin, ResidentPageAuthority},
+    fault::{FaultDispatchAuthority, FaultOrigin, PreparedInitialPublish, ResidentPageAuthority},
     lifecycle::{
         BootStartPublicationEffects, ExitOperationId, PreparedBootRootHandleAbort,
-        PreparedBootRootTerminalCleanup, PreparedBootStartFailure, PreparedD90ExitFreeze,
-        ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority, StartFact,
-        TerminationActor, TerminationCause, TerminationFact, MAX_LAYOUT_MAPPINGS,
+        PreparedBootRootTerminalCleanup, PreparedBootStartCommit, PreparedBootStartFailure,
+        PreparedD90ExitFreeze, ProcessHandleTableAccess, ProcessPublicationAccess,
+        StartCommitAuthority, StartFact, TerminationActor, TerminationCause, TerminationFact,
+        MAX_LAYOUT_MAPPINGS,
     },
     memory_control::{MemoryControlAuthority, PreparedMemoryControlAbort},
     wait::{PreparedWaitEventBatch, ThreadKey, WaitCore, WaitEvent, WaitSourceId, WakeBatch},
@@ -2447,35 +2448,92 @@ fn finish_post_mm_start<
         workspace: context.workspace.workspace,
         package_instance: context.package_instance,
     };
-    let publish_plan = match fault.preflight_publish_initial_views(
-        lease,
-        thread,
-        root.process(),
-        root.lifecycle_epoch(),
-        origin,
-    ) {
-        Ok(plan) => plan,
-        Err(status) => {
-            return Err(BootRootStartError::AuthorityRejected(status));
-        }
-    };
+    let publish_plan = fault
+        .preflight_publish_initial_views(
+            lease,
+            thread,
+            root.process(),
+            root.lifecycle_epoch(),
+            origin,
+        )
+        .map_err(BootRootStartError::AuthorityRejected)?;
 
     let lifecycle_plan = {
         let router = BootObjectRouter::new(endpoints, handoff, machine_facets, devices);
-        match lifecycle.preflight_boot_start_commit_from_ledger(
-            root,
-            Some(coordinator),
-            &router,
-            now,
-        ) {
-            Ok(plan) => plan,
-            Err(status) => {
-                let error = BootRootStartError::AuthorityRejected(status);
-                return Err(error);
-            }
-        }
+        lifecycle
+            .preflight_boot_start_commit_from_ledger(root, Some(coordinator), &router, now)
+            .map_err(BootRootStartError::AuthorityRejected)?
     };
 
+    finish_post_mm_publication(
+        ledger,
+        ledger_plan,
+        lifecycle,
+        lifecycle_plan,
+        endpoints,
+        publication_permits,
+        machine_facets,
+        devices,
+        fault,
+        device_operations,
+        device_gateway,
+        publish_plan,
+        &publication_records[..publication_record_count],
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[inline(never)]
+fn finish_post_mm_publication<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+    const PUBLICATION_PERMITS: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
+    T: DeviceGatewayTransport,
+>(
+    ledger: &mut BootGenerationLedger,
+    ledger_plan: PreparedBootRootStart,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    lifecycle_plan: PreparedBootStartCommit,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+    machine_facets: &mut BootMachineFacetAuthority,
+    devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    device_operations: &mut DeviceGatewayOperationAuthority,
+    device_gateway: &mut DeviceGatewaySession<T>,
+    publish_plan: PreparedInitialPublish<MAX_LAYOUT_MAPPINGS>,
+    publication_records: &[Option<BootPublicationPermitRecord>],
+) -> Result<(BootGenerationWaitCommit<StartFact, WAIT_THREADS>, bool), BootRootStartError> {
+    let root = ledger_plan.root_start();
     let provider = lifecycle_plan.process();
     let context = lifecycle_plan.context();
     let mut table_provider_endpoint_count = 0usize;
@@ -2514,15 +2572,12 @@ fn finish_post_mm_start<
         }
     }
 
-    let publication_set_matches = publication_record_count == table_provider_endpoint_count
-        && publication_records[..publication_record_count]
-            .iter()
-            .flatten()
-            .all(|record| {
-                lifecycle_plan
-                    .initial_objects()
-                    .contains(&Some(record.endpoint))
-            });
+    let publication_set_matches = publication_records.len() == table_provider_endpoint_count
+        && publication_records.iter().flatten().all(|record| {
+            lifecycle_plan
+                .initial_objects()
+                .contains(&Some(record.endpoint))
+        });
     let mut machine_objects = [None; MAX_INITIAL_HANDLE_ENTRIES];
     let machine_object_count = match machine_facets.prepared_root_objects_into(
         root.generation(),
@@ -2568,7 +2623,7 @@ fn finish_post_mm_start<
     let mut publication_plan_count = 0usize;
     let mut endpoint_plan_count = 0usize;
     for object in lifecycle_plan.initial_objects().iter().flatten().copied() {
-        if let Some(record) = publication_records[..publication_record_count]
+        if let Some(record) = publication_records
             .iter()
             .flatten()
             .find(|record| record.endpoint == object)
@@ -2609,7 +2664,7 @@ fn finish_post_mm_start<
             publication_plan_count += 1;
         }
     }
-    if endpoint_plan_count != publication_record_count {
+    if endpoint_plan_count != publication_records.len() {
         return Err(BootRootStartError::AuthorityRejected(
             KernelStatus::OperationDenied,
         ));
@@ -2639,7 +2694,7 @@ fn finish_post_mm_start<
     let fact = lifecycle.commit_boot_start_with(
         lifecycle_plan,
         BootStartPublicationEffects {
-            provides_ipc: publication_record_count != 0,
+            provides_ipc: !publication_records.is_empty(),
             requires_device_reclaim: boot_device.is_some(),
         },
         |fact, _lifecycle| {
@@ -2976,21 +3031,58 @@ mod post_mm_start_stack_tests {
             .find("fn finish_post_mm_start<")
             .expect("post-MM finish must remain source-visible");
         let end = source[start..]
-            .find("\nfn commit_abandonment<")
+            .find("\nfn finish_post_mm_publication<")
             .map(|offset| start + offset)
-            .expect("post-MM finish must have a bounded body");
+            .expect("post-MM finish must end before its publication helper");
         let body = &source[start..end];
         assert!(!body.contains("publish_terminal_readiness("));
         assert!(!body.contains("commit_publish_terminal_readiness_in_place"));
-        assert!(body.contains("commit_root_started_with_wait"));
+        assert!(body.contains("preflight_permit_start_with_wait"));
+        assert!(body.contains("preflight_publish_initial_views"));
+        assert!(body.contains("preflight_boot_start_commit_from_ledger"));
+        assert!(body.contains("finish_post_mm_publication("));
+        assert!(!body.contains("commit_boot_start_with("));
         assert!(!body.contains("commit_permit_readiness("));
         assert!(!body.contains("commit_terminal_permit_readiness("));
         assert!(!body.contains("commit_root_started_without_wait"));
-        assert!(body.contains("[Option<PreparedPostMmPublication>"));
+        assert!(!body.contains("[Option<PreparedPostMmPublication>"));
         assert!(!body.contains("[Option<PreparedBootEndpointPublication>"));
         assert!(!body.contains("[Option<PreparedBootMachineFacetActivation>"));
         assert!(!body.contains(".expect(\"boot endpoint publication preflight"));
         assert!(!body.contains(".expect(\"boot machine facet preflight"));
+        let ledger_start = body
+            .find("preflight_permit_start_with_wait")
+            .expect("ledger start preflight must remain in the outer frame");
+        let lease = body
+            .find("preflight_root_view_lease")
+            .expect("root view lease preflight must remain in the outer frame");
+        let fault = body
+            .find("preflight_publish_initial_views")
+            .expect("fault publication preflight must remain in the outer frame");
+        let process = body
+            .find("preflight_boot_start_commit_from_ledger")
+            .expect("Process preflight must remain in the outer frame");
+        let helper_call = body
+            .find("finish_post_mm_publication(")
+            .expect("publication helper call must remain in the outer frame");
+        assert!(ledger_start < lease);
+        assert!(lease < fault);
+        assert!(fault < process);
+        assert!(process < helper_call);
+
+        let helper_start = end;
+        let helper_end = source[helper_start..]
+            .find("\nfn commit_abandonment<")
+            .map(|offset| helper_start + offset)
+            .expect("post-MM publication helper must have a bounded body");
+        let helper = &source[helper_start..helper_end];
+        assert!(helper.contains("[Option<PreparedPostMmPublication>"));
+        assert!(helper.contains("commit_boot_start_with("));
+        assert!(helper.contains("commit_root_started_with_wait"));
+        assert!(
+            helper.find("commit_boot_start_with(").unwrap()
+                < helper.find("commit_root_started_with_wait").unwrap()
+        );
     }
 
     #[test]
