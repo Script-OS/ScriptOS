@@ -2446,7 +2446,7 @@ mod tests {
             abandon_post_mm_root, commit_ordinary_boot_root_d90, observe_committed_boot_mm_ready,
             prepare_ordinary_boot_root_exit_d90, prepare_ordinary_boot_root_ready_failed_d90,
             start_post_mm_root, terminate_boot_mm, terminate_boot_pm, terminate_boot_root,
-            terminate_boot_root_ready_failed, BootRootStartError,
+            terminate_boot_root_ready_failed, BootRootStartError, BootStartScratch,
         },
         capability::{
             HandleTable, ObjectAccess, ObjectRef, BUFFER_BIND_DMA, BUFFER_READ, BUFFER_READ_WRITE,
@@ -2504,6 +2504,7 @@ mod tests {
         MachineEndpointPolicyProfile, MachineFacetPolicyProfile, MachineHandlePublicationProfile,
         MachineInitialHandlePolicy,
     };
+
     use shared::boot_private_handoff::{
         boot_private_handoff_success_receipt_digest, BootInventoryBindingFacts,
         BootPrivateHandoffPage, BootPrivateHandoffParts, HandoffOperation, HandoffOwner,
@@ -2562,6 +2563,14 @@ mod tests {
     use std::rc::Rc;
     use std::vec;
     use std::vec::Vec;
+
+    fn new_boot_start_scratch<const PUBLICATION_PERMITS: usize>(
+    ) -> BootStartScratch<PUBLICATION_PERMITS> {
+        let mut storage = MaybeUninit::uninit();
+        BootStartScratch::<PUBLICATION_PERMITS>::init_in_place(&mut storage);
+        // SAFETY: init_in_place writes every scratch field before returning.
+        unsafe { storage.assume_init() }
+    }
 
     fn align_up(value: usize, alignment: usize) -> usize {
         (value + alignment - 1) & !(alignment - 1)
@@ -6482,6 +6491,7 @@ mod tests {
                     &mut resident,
                     mm_permit,
                     Deadline::new(1_001, 9),
+                    &mut new_boot_start_scratch::<1>(),
                 )
                 .unwrap_err()
                 .error(),
@@ -6559,6 +6569,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<1>(),
             )
             .unwrap();
         assert!(mm_commit.wakes().as_slice().is_empty());
@@ -7019,6 +7030,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<2>(),
             )
             .unwrap()
             .value();
@@ -7302,6 +7314,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<2>(),
             )
             .unwrap();
         assert!(mm_started.wakes().as_slice().is_empty());
@@ -7390,6 +7403,7 @@ mod tests {
             pm_process,
             service_permit,
             Deadline::new(1_001, 9),
+            &mut new_boot_start_scratch::<2>(),
         )
         .unwrap();
         assert!(!device_started);
@@ -7441,6 +7455,7 @@ mod tests {
             pm_process,
             service_permit,
             Deadline::new(1_001, 9),
+            &mut new_boot_start_scratch::<2>(),
         )
         .unwrap_err();
         assert_eq!(
@@ -7943,6 +7958,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<2>(),
             )
             .unwrap();
         assert!(mm_started.wakes().as_slice().is_empty());
@@ -8015,6 +8031,7 @@ mod tests {
             pm_process,
             service_permit,
             Deadline::new(u64::MAX, 9),
+            &mut new_boot_start_scratch::<2>(),
         )
         .unwrap_err();
         assert_eq!(
@@ -8039,6 +8056,7 @@ mod tests {
             pm_process,
             service_permit,
             Deadline::new(1_001, 9),
+            &mut new_boot_start_scratch::<2>(),
         )
         .unwrap();
         assert!(device_started);
@@ -8297,6 +8315,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<2>(),
             )
             .unwrap();
         assert!(mm_started.wakes().as_slice().is_empty());
@@ -8604,6 +8623,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<2>(),
             )
             .unwrap();
         let mut commit_output = MaybeUninit::uninit();
@@ -8666,6 +8686,7 @@ mod tests {
             pm_process,
             service_permit,
             Deadline::new(1_001, 9),
+            &mut new_boot_start_scratch::<2>(),
         )
         .unwrap();
         assert!(!device_started);
@@ -8824,6 +8845,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<2>(),
             )
             .unwrap()
             .into_parts()
@@ -9490,6 +9512,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(u64::MAX, 9),
+                &mut new_boot_start_scratch::<1>(),
             )
             .unwrap_err();
         assert_eq!(
@@ -14854,6 +14877,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<1>(),
             )
             .unwrap_err()
             .error(),
@@ -14886,6 +14910,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<1>(),
             )
             .unwrap_err()
             .error(),
@@ -14946,6 +14971,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<1>(),
             )
             .expect("PM Ready must admit SYSTEM MM StartCommit");
         assert!(mm_commit.wakes().as_slice().is_empty());
@@ -14982,6 +15008,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_002, 9),
+                &mut new_boot_start_scratch::<1>(),
             )
             .unwrap_err()
             .error(),
@@ -15045,6 +15072,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<1>(),
             )
             .unwrap()
             .value();
@@ -15219,6 +15247,7 @@ mod tests {
             &mut resident,
             mm_permit,
             Deadline::new(1_001, 9),
+            &mut new_boot_start_scratch::<3>(),
         )
         .unwrap();
 
@@ -15358,6 +15387,7 @@ mod tests {
                 pm_process,
                 driver_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<3>(),
             )
             .unwrap_err()
             .error(),
@@ -15398,6 +15428,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<3>(),
             )
             .unwrap()
             .value();
@@ -15414,6 +15445,7 @@ mod tests {
                 pm_process,
                 driver_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<3>(),
             )
             .unwrap_err()
             .error(),
@@ -15459,6 +15491,7 @@ mod tests {
                 pm_process,
                 driver_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<3>(),
             )
             .expect("MM Ready must admit the post-MM Device root");
         assert!(device_owner.is_bound());
@@ -15522,6 +15555,7 @@ mod tests {
                 pm_process,
                 driver_permit,
                 Deadline::new(1_002, 9),
+                &mut new_boot_start_scratch::<3>(),
             )
             .unwrap_err()
             .error(),
@@ -15635,6 +15669,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<3>(),
             )
             .unwrap();
         let _ = boot
@@ -15663,6 +15698,7 @@ mod tests {
                 pm_process,
                 driver_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<3>(),
             )
             .unwrap();
         let source = objects
@@ -15829,6 +15865,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<3>(),
             )
             .unwrap();
         let _ = boot
@@ -15857,6 +15894,7 @@ mod tests {
                 pm_process,
                 driver_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<3>(),
             )
             .unwrap();
         let source = objects
@@ -16062,6 +16100,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<3>(),
             )
             .unwrap();
         let _ = boot
@@ -16090,6 +16129,7 @@ mod tests {
                 pm_process,
                 owner_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<3>(),
             )
             .unwrap();
 
@@ -16442,6 +16482,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<3>(),
             )
             .unwrap();
         assert_eq!(mm_started.value().process, mm_process);
@@ -16475,6 +16516,7 @@ mod tests {
                 pm_process,
                 driver_permit,
                 Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<3>(),
             )
             .unwrap();
         assert_eq!(driver_started.value().process, driver_process);

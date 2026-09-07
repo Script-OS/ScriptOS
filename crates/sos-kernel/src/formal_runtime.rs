@@ -553,6 +553,69 @@ struct FormalMmStartScratch {
     result: MaybeUninit<InvokeStartResult<PRODUCTION_THREAD_SLOTS>>,
 }
 
+/// One trap's BootServiceSet StartCommit workspace. It retains the original publication and
+/// abort proofs without making them a second authority or a resumable journal.
+#[cfg(any(test, target_arch = "riscv64"))]
+#[repr(C, align(16))]
+struct FormalBootStartScratch {
+    state: AtomicU8,
+    operation: MaybeUninit<
+        crate::boot_start::BootStartScratch<
+            { crate::production_runtime::PRODUCTION_PUBLICATION_PERMITS },
+        >,
+    >,
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+impl FormalBootStartScratch {
+    unsafe fn init_in_place(target: *mut Self) {
+        unsafe { core::ptr::addr_of_mut!((*target).state).write(AtomicU8::new(0)) };
+    }
+
+    unsafe fn claim(target: *mut Self) {
+        assert_eq!(
+            unsafe { &*core::ptr::addr_of!((*target).state) }.compare_exchange(
+                0,
+                1,
+                Ordering::AcqRel,
+                Ordering::Acquire
+            ),
+            Ok(0),
+            "boot Start scratch reentry"
+        );
+        unsafe {
+            crate::boot_start::BootStartScratch::init_in_place(&mut *core::ptr::addr_of_mut!(
+                (*target).operation
+            ));
+        }
+    }
+
+    unsafe fn empty(target: *mut Self) {
+        assert_eq!(
+            unsafe { &*core::ptr::addr_of!((*target).state) }.load(Ordering::Acquire),
+            1
+        );
+        // The call has returned and all original plans were consumed or discarded. The backing
+        // is MaybeUninit, so erasing stale proof bytes never creates an invalid live Rust value.
+        let bytes = unsafe { core::ptr::addr_of_mut!((*target).operation).cast::<u8>() };
+        for offset in 0..core::mem::size_of::<
+            crate::boot_start::BootStartScratch<
+                { crate::production_runtime::PRODUCTION_PUBLICATION_PERMITS },
+            >,
+        >() {
+            unsafe { bytes.add(offset).write_volatile(0) };
+        }
+        unsafe { &*core::ptr::addr_of!((*target).state) }.store(0, Ordering::Release);
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+const _: () = assert!(!core::mem::needs_drop::<
+    crate::boot_start::BootStartScratch<
+        { crate::production_runtime::PRODUCTION_PUBLICATION_PERMITS },
+    >,
+>());
+
 const MM_START_SCRATCH_EMPTY: u8 = 0;
 const MM_START_SCRATCH_WRITING: u8 = 1;
 
@@ -3887,6 +3950,8 @@ struct FormalRuntimeStorage {
     #[cfg(any(test, target_arch = "riscv64"))]
     mm_start_scratch: FormalMmStartScratch,
     #[cfg(any(test, target_arch = "riscv64"))]
+    boot_start_scratch: FormalBootStartScratch,
+    #[cfg(any(test, target_arch = "riscv64"))]
     mm_reply_scratch: FormalMmReplyScratch,
     #[cfg(any(test, target_arch = "riscv64"))]
     mm_receive_scratch: FormalMmReceiveScratch,
@@ -3914,6 +3979,11 @@ impl FormalRuntimeStorage {
             #[cfg(any(test, target_arch = "riscv64"))]
             FormalMmStartScratch::init_in_place(core::ptr::addr_of_mut!(
                 (*target).mm_start_scratch
+            ));
+
+            #[cfg(any(test, target_arch = "riscv64"))]
+            FormalBootStartScratch::init_in_place(core::ptr::addr_of_mut!(
+                (*target).boot_start_scratch
             ));
 
             #[cfg(any(test, target_arch = "riscv64"))]
@@ -4052,6 +4122,20 @@ fn formal_mm_start_scratch_ptr() -> *mut FormalMmStartScratch {
         .cast::<u8>()
         .wrapping_add(FORMAL_MM_START_SCRATCH_OFFSET)
         .cast::<FormalMmStartScratch>()
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(always)]
+fn formal_boot_start_scratch_ptr() -> *mut FormalBootStartScratch {
+    FORMAL_RUNTIME_STORAGE
+        .0
+        .get()
+        .cast::<u8>()
+        .wrapping_add(core::mem::offset_of!(
+            FormalRuntimeStorage,
+            boot_start_scratch
+        ))
+        .cast::<FormalBootStartScratch>()
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -6966,9 +7050,18 @@ unsafe fn formal_handle_pm_start_commit(
             )
         },
         Ok(crate::production_runtime::FormalStartPermitRoute::Mm) => {
-            let result = match unsafe {
-                FormalRuntime::dispatch_formal_start_commit(runtime, execution, request)
-            } {
+            let scratch = formal_boot_start_scratch_ptr();
+            unsafe { FormalBootStartScratch::claim(scratch) };
+            let dispatched = unsafe {
+                FormalRuntime::dispatch_formal_mm_start_commit(
+                    runtime,
+                    execution,
+                    request,
+                    (*scratch).operation.assume_init_mut(),
+                )
+            };
+            unsafe { FormalBootStartScratch::empty(scratch) };
+            let result = match dispatched {
                 Ok(result) => result,
                 Err(status) => {
                     if let Ok((after, termination)) =
@@ -7025,9 +7118,18 @@ unsafe fn formal_handle_pm_post_mm_start_commit(
     continuation: PreparedFormalTrapContinuation,
     request: shared::kernel_abi::CapInvokeRequest,
 ) -> ! {
-    let result =
-        unsafe { FormalRuntime::dispatch_formal_post_mm_start_commit(runtime, execution, request) }
-            .unwrap_or_else(formal_trap_failure);
+    let scratch = formal_boot_start_scratch_ptr();
+    unsafe { FormalBootStartScratch::claim(scratch) };
+    let dispatched = unsafe {
+        FormalRuntime::dispatch_formal_post_mm_start_commit(
+            runtime,
+            execution,
+            request,
+            (*scratch).operation.assume_init_mut(),
+        )
+    };
+    unsafe { FormalBootStartScratch::empty(scratch) };
+    let result = dispatched.unwrap_or_else(formal_trap_failure);
     return_formal_reply(runtime, execution, trapped_frame, continuation, result)
 }
 
@@ -13137,6 +13239,33 @@ mod tests {
             MM_RECEIVE_SCRATCH_EMPTY
         );
         drop(unsafe { scratch.assume_init() });
+    }
+
+    #[test]
+    fn boot_start_scratch_rejects_reentry_and_erases_before_reuse() {
+        let mut storage = Box::<FormalBootStartScratch>::new_uninit();
+        let pointer = storage.as_mut_ptr();
+        unsafe { FormalBootStartScratch::init_in_place(pointer) };
+        for _ in 0..2 {
+            unsafe { FormalBootStartScratch::claim(pointer) };
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                    FormalBootStartScratch::claim(pointer)
+                }))
+                .is_err()
+            );
+            // The field is MaybeUninit and no operation is live: poison all backing bytes to
+            // verify that Empty erases the whole workspace, including inactive token payloads.
+            let slot = unsafe { &mut (*pointer).operation };
+            let bytes = slot.as_mut_ptr().cast::<u8>();
+            let len = core::mem::size_of_val(slot);
+            unsafe { bytes.write_bytes(0xa5, len) };
+            unsafe { FormalBootStartScratch::empty(pointer) };
+            assert_eq!(unsafe { &*pointer }.state.load(Ordering::Acquire), 0);
+            assert!(unsafe { core::slice::from_raw_parts(bytes, len) }
+                .iter()
+                .all(|b| *b == 0));
+        }
     }
 
     #[test]

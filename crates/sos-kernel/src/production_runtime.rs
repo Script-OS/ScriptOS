@@ -7778,62 +7778,13 @@ where
         Ok(classify_formal_start_permit_route(root))
     }
 
-    /// BootServiceSet-only StartCommit selected by the exact StartPermit in PM's table.
-    #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn dispatch_formal_start_commit(
-        target: *mut Self,
-        execution: &FormalFirstVuExecution,
-        request: CapInvokeRequest,
-    ) -> Result<TrapResultWords, KernelStatus> {
-        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
-        if current.process() != execution.process()
-            || current.thread() != execution.thread()
-            || current.frame() != execution.frame()
-            || request.control.operation().0 != START_PERMIT_OPERATION_COMMIT.0
-            || request.control.mode() != shared::kernel_abi::InvokeMode::Blocking
-            || request.control.inline_count() != 0
-            || request.control.attachment_count() != 0
-            || request.inline_words != [0, 0]
-            || request.descriptor != RawHandle::INVALID
-            || request.deadline.clock_epoch == 0
-        {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        let now = unsafe { Self::formal_boot_now(target) }?;
-        if request.deadline.clock_epoch != now.clock_epoch {
-            return Err(KernelStatus::ClockEpochMismatch);
-        }
-        if request.deadline.ticks < now.ticks {
-            return Err(KernelStatus::DeadlineExceeded);
-        }
-        let route = {
-            let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
-            let permit = lifecycle.resolve_process_handle_object(
-                current.process(),
-                request.target,
-                HandleType::StartPermit,
-                Rights::NONE,
-            )?;
-            let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-            let root = ledger.active_root_plan_for_permit(current.process(), permit)?;
-            classify_formal_start_permit_route(root)
-        };
-        match route {
-            FormalStartPermitRoute::Mm => unsafe {
-                Self::dispatch_formal_mm_start_commit(target, execution, request)
-            },
-            FormalStartPermitRoute::PostMm => unsafe {
-                Self::dispatch_formal_post_mm_start_commit(target, execution, request)
-            },
-        }
-    }
-
     #[cfg(target_arch = "riscv64")]
     #[inline(never)]
     pub(crate) unsafe fn dispatch_formal_post_mm_start_commit(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
+        scratch: &mut crate::boot_start::BootStartScratch<PRODUCTION_PUBLICATION_PERMITS>,
     ) -> Result<TrapResultWords, KernelStatus> {
         let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
         if current.process() != execution.process()
@@ -7900,6 +7851,7 @@ where
             current.process(),
             permit,
             now,
+            scratch,
         ) {
             Ok(commit) => commit,
             Err(error) => {
@@ -7949,10 +7901,11 @@ where
 
     #[cfg(target_arch = "riscv64")]
     #[inline(never)]
-    unsafe fn dispatch_formal_mm_start_commit(
+    pub(crate) unsafe fn dispatch_formal_mm_start_commit(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
+        scratch: &mut crate::boot_start::BootStartScratch<PRODUCTION_PUBLICATION_PERMITS>,
     ) -> Result<TrapResultWords, KernelStatus> {
         let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
         if current.process() != execution.process()
@@ -8017,6 +7970,7 @@ where
             resident,
             permit,
             now,
+            scratch,
         ) {
             Ok(commit) => commit,
             Err(error) => {

@@ -56,18 +56,19 @@ use crate::{
         BootImportWindowSeed,
     },
     boot_layout::{BootMappingPlacement, BootRootLayoutPlan},
-    boot_machine_facets::{
-        BootMachineFacetAuthority, BootMachineFacetBinding, PreparedBootMachineFacetActivation,
-    },
+    boot_machine_facets::{BootMachineFacetAuthority, BootMachineFacetBinding},
     boot_memory_handoff::{
         BootMemoryHandoffAuthority, BootObjectRouter, PreparedBootMemoryHandoffCommit,
     },
-    boot_start::{terminate_boot_pm_ready_failed_from_materializer, BootPmTerminationError},
+    boot_start::{
+        terminate_boot_pm_ready_failed_from_materializer, BootPmTerminationError, BootStartScratch,
+        PreparedBootRootPublication,
+    },
     capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef, PreparedBootInitialHandle},
     device::{BootDeviceReservationSpec, DeviceAuthority},
     endpoint::{
-        EndpointAuthority, EndpointPublication, PreparedBootEndpointPublication,
-        PublicationPermitArena, PublicationPermitId, TrampolineId,
+        EndpointAuthority, EndpointPublication, PublicationPermitArena, PublicationPermitId,
+        TrampolineId,
     },
     fault::{
         BootResidentBackingReceipt, BootResidentClaims, BootResidentContentPolicy,
@@ -153,12 +154,7 @@ struct PreparedBootStartFailureOutcome {
     endpoint_abort_count: usize,
 }
 
-/// One root-local StartCommit publication effect. Endpoint and machine-facet producers originate
-/// from the same canonical InitialHandle sequence, so they share its single bounded token array.
-enum PreparedBootRootPublication {
-    Endpoint(PreparedBootEndpointPublication),
-    MachineFacet(PreparedBootMachineFacetActivation),
-}
+const _: () = assert!(!core::mem::needs_drop::<PreparedBootStartFailureOutcome>());
 
 /// Whole-generation ledger-owned rollback witness.  It is retained only between the complete
 /// effect-free admission and the per-root infallible detach/lease rollback sequence.
@@ -5213,20 +5209,31 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
         permit: ObjectRef,
         now: Deadline,
+        scratch: &mut BootStartScratch<PUBLICATION_PERMITS>,
     ) -> Result<
         BootGenerationWaitCommit<StartFact, WAIT_THREADS>,
         BootMaterializerStartError<WAIT_THREADS>,
     > {
-        let ledger_plan = self.preflight_mm_start_terminal_boundary(
+        scratch.clear_publication_plans();
+        let ledger_plan = self.preflight_mm_start_identity(ledger, endpoints, permit)?;
+        // Identity admission and terminal-cleanup admission are siblings: the former's
+        // complete return/error storage retires before the latter walks VM/resident state.
+        // No authority changes between them, so these are the same validated launch drafts.
+        let mm_root_index = self.blueprint.mm_root_index as usize;
+        let mm_draft = self.root_launch_draft(mm_root_index)?;
+        let pm_draft = self.root_launch_draft(self.blueprint.pm_root_index as usize)?;
+        self.preflight_start_failure_available(
             ledger,
             lifecycle,
-            endpoints,
             publication_permits,
             fault,
             resident,
-            permit,
+            mm_root_index,
+            mm_draft,
+            ledger_plan.root_start(),
+            Some(pm_draft.process()),
         )?;
-        match self.finish_mm_start(
+        let result = self.finish_mm_start(
             ledger,
             ledger_plan,
             lifecycle,
@@ -5239,7 +5246,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             fault,
             permit,
             now,
-        ) {
+            scratch,
+        );
+        scratch.clear_publication_plans();
+        match result {
             Ok(start) => Ok(start),
             Err((error, ledger_plan)) => {
                 let status = match error {
@@ -5265,40 +5275,18 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         }
     }
 
-    /// Effect-free MM terminal-boundary admission. Dependency rejection and missing cleanup
-    /// authority remain retryable because neither the ledger nor any producer is mutated here.
+    /// Effect-free MM identity admission. Dependency rejection remains retryable because
+    /// neither the ledger nor any producer is mutated here.
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    fn preflight_mm_start_terminal_boundary<
-        const PROCESSES: usize,
-        const THREADS: usize,
-        const PERMITS: usize,
-        const HANDLES: usize,
-        const ADDRESS_SPACES: usize,
-        const AUTHORITIES: usize,
-        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
-        const VM_POOL: usize,
+    fn preflight_mm_start_identity<
         const ENDPOINTS: usize,
         const QUEUE: usize,
         const WAIT_THREADS: usize,
         const WAIT_SOURCES: usize,
         const WAIT_REGISTRATIONS: usize,
-        const PUBLICATION_PERMITS: usize,
-        const RESIDENTS: usize,
-        const ATTACHMENTS: usize,
     >(
         &self,
         ledger: &BootGenerationLedger,
-        lifecycle: &mut StartCommitAuthority<
-            PROCESSES,
-            THREADS,
-            PERMITS,
-            HANDLES,
-            ADDRESS_SPACES,
-            AUTHORITIES,
-            PUB,
-            VM_POOL,
-        >,
         endpoints: &EndpointAuthority<
             '_,
             ENDPOINTS,
@@ -5307,9 +5295,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             WAIT_SOURCES,
             WAIT_REGISTRATIONS,
         >,
-        publication_permits: &PublicationPermitArena<PUBLICATION_PERMITS>,
-        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
-        resident: &ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
         permit: ObjectRef,
     ) -> Result<PreparedBootRootStart, BootMaterializerStartError<WAIT_THREADS>> {
         if self.phase != BootMaterializerPhase::PmStarted {
@@ -5339,17 +5324,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         {
             return Err(BootMaterializerError::WrongRoot.into());
         }
-        self.preflight_start_failure_available(
-            ledger,
-            lifecycle,
-            publication_permits,
-            fault,
-            resident,
-            mm_root_index,
-            mm_draft,
-            root_plan,
-            Some(pm_draft.process()),
-        )?;
         Ok(ledger_plan)
     }
 
@@ -5406,6 +5380,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
         permit: ObjectRef,
         now: Deadline,
+        scratch: &mut BootStartScratch<PUBLICATION_PERMITS>,
     ) -> Result<
         BootGenerationWaitCommit<StartFact, WAIT_THREADS>,
         (BootMaterializerError, PreparedBootRootStart),
@@ -5492,8 +5467,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 .map_err(BootMaterializerError::AuthorityRejected))
         };
 
-        let mut publication_plans: [Option<PreparedBootRootPublication>;
-            MAX_INITIAL_HANDLE_ENTRIES] = [const { None }; MAX_INITIAL_HANDLE_ENTRIES];
         let mut publication_plan_count = 0usize;
         let mut endpoint_plan_count = 0usize;
         let mut handoff_object = None;
@@ -5510,7 +5483,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 })
                 .copied()
             {
-                let slot = finish_try!(publication_plans
+                let slot = finish_try!(scratch
+                    .publication_plans_mut()
                     .get_mut(publication_plan_count)
                     .ok_or(BootMaterializerError::CapacityExceeded));
                 *slot = Some(PreparedBootRootPublication::Endpoint(finish_try!(
@@ -5535,7 +5509,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     }
                 }
                 HandleType::HiveBaseGateway | HandleType::Clock => {
-                    let slot = finish_try!(publication_plans
+                    let slot = finish_try!(scratch
+                        .publication_plans_mut()
                         .get_mut(publication_plan_count)
                         .ok_or(BootMaterializerError::CapacityExceeded));
                     *slot = Some(PreparedBootRootPublication::MachineFacet(finish_try!(
@@ -5599,7 +5574,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 self.import_window
                     .arm(armed, lifecycle_view)
                     .expect("pre-sealed window must bind to the exact MM StartFact");
-                for plan in publication_plans[..publication_plan_count]
+                for plan in scratch.publication_plans_mut()[..publication_plan_count]
                     .iter_mut()
                     .filter_map(Option::take)
                 {
@@ -6483,7 +6458,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
     /// journal capacity must never leak into this stack-only token.
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn prepare_start_failure_outcome<
+    fn prepare_start_failure_outcome_into<
         const PROCESSES: usize,
         const THREADS: usize,
         const PERMITS: usize,
@@ -6515,17 +6490,26 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         draft: &BootRootLaunchDraft,
         root_plan: BootRootStartPlan,
         coordinator: Option<ObjectRef>,
-    ) -> Result<PreparedBootStartFailureOutcome, BootMaterializerError> {
+        output: &mut MaybeUninit<PreparedBootStartFailureOutcome>,
+    ) -> Result<(), BootMaterializerError> {
+        let output = output.as_mut_ptr();
         let lease = ledger
             .preflight_root_view_lease(root_plan)
             .map_err(BootMaterializerError::LedgerRejected)?;
         let table_abort = lifecycle
             .prepare_boot_root_handle_abort(draft)
             .map_err(BootMaterializerError::AuthorityRejected)?;
+        unsafe { core::ptr::addr_of_mut!((*output).table_abort).write(table_abort) };
         let start_failure = lifecycle
             .prepare_boot_start_failure(draft, coordinator)
             .map_err(BootMaterializerError::AuthorityRejected)?;
-        let mut endpoint_aborts = [None; MAX_INITIAL_HANDLE_ENTRIES];
+        unsafe {
+            core::ptr::addr_of_mut!((*output).start_failure).write(start_failure);
+            write_none(core::ptr::addr_of_mut!((*output).endpoint_aborts));
+        }
+        // The array is initialized above; the other fields are written only after their own
+        // preflights succeed. No caller observes a partial, drop-free outcome on error.
+        let endpoint_aborts = unsafe { &mut *core::ptr::addr_of_mut!((*output).endpoint_aborts) };
         let mut endpoint_abort_count = 0usize;
         for record in self.endpoint_journal[..self.endpoint_count]
             .iter()
@@ -6551,17 +6535,15 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         let detach = lifecycle
             .preflight_boot_unpublished_detach(root_plan, lease, fault, resident)
             .map_err(BootMaterializerError::AuthorityRejected)?;
+        unsafe { core::ptr::addr_of_mut!((*output).detach).write(detach) };
         let fault_rollback = fault
             .prepare_unpublished_fault_rollback(&lease)
             .map_err(BootMaterializerError::AuthorityRejected)?;
-        Ok(PreparedBootStartFailureOutcome {
-            detach,
-            fault_rollback,
-            table_abort,
-            start_failure,
-            endpoint_aborts,
-            endpoint_abort_count,
-        })
+        unsafe {
+            core::ptr::addr_of_mut!((*output).fault_rollback).write(fault_rollback);
+            core::ptr::addr_of_mut!((*output).endpoint_abort_count).write(endpoint_abort_count);
+        }
+        Ok(())
     }
 
     /// Effect-free terminal-boundary admission. The large cleanup token is deliberately dropped
@@ -6601,7 +6583,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         root_plan: BootRootStartPlan,
         coordinator: Option<ObjectRef>,
     ) -> Result<(), BootMaterializerError> {
-        drop(self.prepare_start_failure_outcome(
+        let mut output = MaybeUninit::uninit();
+        self.prepare_start_failure_outcome_into(
             ledger,
             lifecycle,
             publication_permits,
@@ -6611,8 +6594,109 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             draft,
             root_plan,
             coordinator,
-        )?);
+            &mut output,
+        )?;
         Ok(())
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn commit_non_pm_start_failure<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const PUBLICATION_PERMITS: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ledger: &mut BootGenerationLedger,
+        ledger_plan: PreparedBootRootStart,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
+        machine_facets: &mut BootMachineFacetAuthority,
+        devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+        status: u64,
+        failure_storage: &mut MaybeUninit<PreparedBootStartFailureOutcome>,
+    ) -> WakeBatch<WAIT_THREADS> {
+        // SAFETY: the sibling preflight initialized every field before this commit tail runs.
+        // Each move-only proof is consumed once below; the drop-free MaybeUninit backing is
+        // discarded after the final ledger transition.
+        let failure_outcome = unsafe { failure_storage.assume_init_mut() };
+        let root_plan = ledger_plan.root_start();
+        let root_index = root_plan.root_index() as usize;
+        lifecycle.commit_boot_unpublished_detach(
+            unsafe { core::ptr::addr_of!(failure_outcome.detach).read() },
+            resident,
+        );
+        let lease = ledger.take_root_view_lease(root_plan);
+        let fault_rollback = fault
+            .commit_unpublished_fault_rollback(lease, unsafe {
+                core::ptr::addr_of!(failure_outcome.fault_rollback).read()
+            })
+            .expect("MM start-failure preflight fixed the exact unpublished fault rollback");
+        self.root_fault_rollbacks[root_index] = Some(fault_rollback);
+
+        for (permit, generation) in failure_outcome.endpoint_aborts
+            [..failure_outcome.endpoint_abort_count]
+            .iter()
+            .flatten()
+            .copied()
+        {
+            publication_permits.commit_abort_prepared(permit, generation);
+        }
+        let mut router = BootObjectRouter::new_with_memory_control(
+            endpoints,
+            handoff,
+            memory_control,
+            machine_facets,
+            Some(devices),
+        );
+        lifecycle.commit_boot_root_handle_abort(
+            unsafe { core::ptr::addr_of!(failure_outcome.table_abort).read() },
+            &mut router,
+        );
+        let termination = lifecycle.commit_boot_start_failure(
+            unsafe { core::ptr::addr_of!(failure_outcome.start_failure).read() },
+            status,
+        );
+        let commit =
+            ledger.commit_root_start_failed(ledger_plan, termination, endpoints.wait_core_mut());
+        self.phase = BootMaterializerPhase::MmStartFailed;
+        commit.into_parts().1
     }
 
     #[inline(never)]
@@ -6675,48 +6759,35 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         let pm_draft = self
             .root_launch_draft(self.blueprint.pm_root_index as usize)
             .expect("active generation retains its exact PM launch draft");
-        let failure_outcome = self
-            .prepare_start_failure_outcome(
-                ledger,
-                lifecycle,
-                publication_permits,
-                fault,
-                resident,
-                root_index,
-                draft,
-                root_plan,
-                Some(pm_draft.process()),
-            )
-            .expect("effect-free admission proved exact non-PM terminal cleanup");
-        lifecycle.commit_boot_unpublished_detach(failure_outcome.detach, resident);
-        let lease = ledger.take_root_view_lease(root_plan);
-        let fault_rollback = fault
-            .commit_unpublished_fault_rollback(lease, failure_outcome.fault_rollback)
-            .expect("MM start-failure preflight fixed the exact unpublished fault rollback");
-        self.root_fault_rollbacks[root_index] = Some(fault_rollback);
-
-        for (permit, generation) in failure_outcome.endpoint_aborts
-            [..failure_outcome.endpoint_abort_count]
-            .iter()
-            .flatten()
-            .copied()
-        {
-            publication_permits.commit_abort_prepared(permit, generation);
-        }
-        let mut router = BootObjectRouter::new_with_memory_control(
+        let mut failure_storage = MaybeUninit::uninit();
+        self.prepare_start_failure_outcome_into(
+            ledger,
+            lifecycle,
+            publication_permits,
+            fault,
+            resident,
+            root_index,
+            draft,
+            root_plan,
+            Some(pm_draft.process()),
+            &mut failure_storage,
+        )
+        .expect("effect-free admission proved exact non-PM terminal cleanup");
+        self.commit_non_pm_start_failure(
+            ledger,
+            ledger_plan,
+            lifecycle,
             endpoints,
+            publication_permits,
             handoff,
             memory_control,
             machine_facets,
-            Some(devices),
-        );
-        lifecycle.commit_boot_root_handle_abort(failure_outcome.table_abort, &mut router);
-        let termination =
-            lifecycle.commit_boot_start_failure(failure_outcome.start_failure, status);
-        let commit =
-            ledger.commit_root_start_failed(ledger_plan, termination, endpoints.wait_core_mut());
-        self.phase = BootMaterializerPhase::MmStartFailed;
-        commit.into_parts().1
+            devices,
+            fault,
+            resident,
+            status,
+            &mut failure_storage,
+        )
     }
 
     #[inline(never)]
@@ -6776,23 +6847,32 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         let draft = self
             .root_launch_draft(root_index)
             .expect("admitted PM retains its exact launch draft");
-        let failure_outcome = self
-            .prepare_start_failure_outcome(
-                ledger,
-                lifecycle,
-                publication_permits,
-                fault,
-                resident,
-                root_index,
-                draft,
-                root_plan,
-                None,
-            )
-            .expect("effect-free admission proved exact PM terminal cleanup");
-        lifecycle.commit_boot_unpublished_detach(failure_outcome.detach, resident);
+        let mut failure_storage = MaybeUninit::uninit();
+        self.prepare_start_failure_outcome_into(
+            ledger,
+            lifecycle,
+            publication_permits,
+            fault,
+            resident,
+            root_index,
+            draft,
+            root_plan,
+            None,
+            &mut failure_storage,
+        )
+        .expect("effect-free admission proved exact PM terminal cleanup");
+        // SAFETY: successful preparation initialized every field. Each move-only proof is
+        // consumed once below; the drop-free MaybeUninit backing is then discarded.
+        let failure_outcome = unsafe { failure_storage.assume_init_mut() };
+        lifecycle.commit_boot_unpublished_detach(
+            unsafe { core::ptr::addr_of!(failure_outcome.detach).read() },
+            resident,
+        );
         let lease = ledger.take_root_view_lease(root_plan);
         let fault_rollback = fault
-            .commit_unpublished_fault_rollback(lease, failure_outcome.fault_rollback)
+            .commit_unpublished_fault_rollback(lease, unsafe {
+                core::ptr::addr_of!(failure_outcome.fault_rollback).read()
+            })
             .expect("PM start-failure preflight fixed the exact unpublished fault rollback");
         self.root_fault_rollbacks[root_index] = Some(fault_rollback);
 
@@ -6811,9 +6891,14 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             machine_facets,
             Some(devices),
         );
-        lifecycle.commit_boot_root_handle_abort(failure_outcome.table_abort, &mut router);
-        let termination =
-            lifecycle.commit_boot_start_failure(failure_outcome.start_failure, status);
+        lifecycle.commit_boot_root_handle_abort(
+            unsafe { core::ptr::addr_of!(failure_outcome.table_abort).read() },
+            &mut router,
+        );
+        let termination = lifecycle.commit_boot_start_failure(
+            unsafe { core::ptr::addr_of!(failure_outcome.start_failure).read() },
+            status,
+        );
         let commit =
             ledger.commit_pm_start_failed(ledger_plan, termination, endpoints.wait_core_mut());
         self.phase = BootMaterializerPhase::PmStartFailed;

@@ -55,7 +55,7 @@ use crate::{
     boot_resident_gateway::ProductionBootResidentGateway,
     boot_start::{
         observe_committed_boot_mm_ready, start_post_mm_root, terminate_boot_pm,
-        BootPmTerminationError, BootRootStartError, BootRootStartFailure,
+        BootPmTerminationError, BootRootStartError, BootRootStartFailure, BootStartScratch,
     },
     capability::{
         map_grant_use_error, HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS,
@@ -1053,6 +1053,7 @@ impl ProductionBootGenerationState {
         resident: &mut ProductionResidentPageState,
         permit: crate::capability::ObjectRef,
         now: Deadline,
+        scratch: &mut BootStartScratch<PUBLICATION_PERMITS>,
     ) -> Result<
         BootGenerationWaitCommit<StartFact, WAIT_THREADS>,
         BootMaterializerStartError<WAIT_THREADS>,
@@ -1078,6 +1079,7 @@ impl ProductionBootGenerationState {
             resident,
             permit,
             now,
+            scratch,
         )
     }
 
@@ -1393,6 +1395,7 @@ impl ProductionBootGenerationState {
         coordinator: ObjectRef,
         permit: ObjectRef,
         now: Deadline,
+        scratch: &mut BootStartScratch<PUBLICATION_PERMITS>,
     ) -> Result<BootGenerationWaitCommit<StartFact, WAIT_THREADS>, BootRootStartFailure<WAIT_THREADS>>
     {
         if !self.initialized {
@@ -1420,6 +1423,7 @@ impl ProductionBootGenerationState {
             coordinator,
             permit,
             now,
+            scratch,
         )?;
         if first_start && device_started {
             device_owner
