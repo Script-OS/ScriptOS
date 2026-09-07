@@ -8833,12 +8833,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     .close_empty_build()
                     .map_err(BootMaterializerError::AuthorityRejected)?;
             } else {
-                let prepared = self
-                    .import_window
-                    .prepare_building_abort(lifecycle, resident)
-                    .map_err(BootMaterializerError::AuthorityRejected)?;
                 self.import_window
-                    .commit_building_abort(prepared, lifecycle);
+                    .abort_building(lifecycle, resident)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
             }
         }
         if self.import_window.phase() == BootImportWindowPhase::Closing {

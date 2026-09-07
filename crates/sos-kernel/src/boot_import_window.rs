@@ -276,7 +276,7 @@ pub(crate) struct PreparedBootImportWindowCommit {
 }
 
 #[must_use = "a prepared pre-seal import-window abort must be committed immediately"]
-pub(crate) struct PreparedBootImportWindowBuildingAbort<const PAGES: usize> {
+struct PreparedBootImportWindowBuildingAbort<const PAGES: usize> {
     source_phase: BootImportWindowPhase,
     page_count: usize,
     unmaps: [MaybeUninit<vm::PreparedPageUnmap>; PAGES],
@@ -852,11 +852,12 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
         Ok(self.reserved_count == self.live_count)
     }
 
-    /// Prepare removal of the complete live prefix while the AddressSpace is still Building.
-    /// This is a terminal-only counterpart to the sealed/Armed close gate and cannot manufacture
-    /// an InitialLayoutSeal projection.
+    /// Prepare the complete live prefix, then commit its removal under the same mutation gate.
+    /// Keeping the one linear-token buffer local avoids returning/copying a full page array
+    /// through the materializer stack. No page is unpublished before every preflight succeeds;
+    /// this terminal-only path cannot manufacture an InitialLayoutSeal projection.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn prepare_building_abort<
+    pub(crate) fn abort_building<
         const PROCESSES: usize,
         const THREADS: usize,
         const PERMITS: usize,
@@ -868,7 +869,7 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
         const RESIDENTS: usize,
         const ATTACHMENTS: usize,
     >(
-        &self,
+        &mut self,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
             THREADS,
@@ -880,7 +881,7 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
             VM_POOL,
         >,
         resident: &ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
-    ) -> Result<PreparedBootImportWindowBuildingAbort<PAGES>, KernelStatus> {
+    ) -> Result<(), KernelStatus> {
         if !matches!(
             self.phase,
             BootImportWindowPhase::Building
@@ -930,32 +931,6 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
             plan.unmaps[index].write(unmap);
             prepared_count += 1;
         }
-        Ok(plan)
-    }
-
-    pub(crate) fn commit_building_abort<
-        const PROCESSES: usize,
-        const THREADS: usize,
-        const PERMITS: usize,
-        const HANDLES: usize,
-        const ADDRESS_SPACES: usize,
-        const AUTHORITIES: usize,
-        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
-        const VM_POOL: usize,
-    >(
-        &mut self,
-        plan: PreparedBootImportWindowBuildingAbort<PAGES>,
-        lifecycle: &mut StartCommitAuthority<
-            PROCESSES,
-            THREADS,
-            PERMITS,
-            HANDLES,
-            ADDRESS_SPACES,
-            AUTHORITIES,
-            PUB,
-            VM_POOL,
-        >,
-    ) {
         assert_eq!(self.phase, plan.source_phase);
         assert_eq!(self.live_count, plan.page_count);
         let seed = self
@@ -977,6 +952,7 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
         self.page_count = self.live_count;
         self.reserved_count = self.live_count;
         self.phase = BootImportWindowPhase::Closing;
+        Ok(())
     }
 
     pub(crate) fn close_empty_build(&mut self) -> Result<(), KernelStatus> {
