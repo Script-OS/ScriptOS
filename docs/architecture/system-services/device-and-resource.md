@@ -650,8 +650,10 @@ HS SEIE、记录同一个claim并以bit-level RMW设置VSEIP。未完成fn23以�
 pending留在controller，避免单一generation owner同时持有两条read/completion journal。
 
 function 23的preflight必须证明同一Delivered claim、source仍disabled、HS external ingress仍关闭，并从
-冻结device MMIO range读取VirtIO InterruptStatus为零。commit先写exact PLIC completion，再不可失败地记录
-`last_completed`、清旧VSEIP并恢复该source enable与HS SEIE。若这时另一个物理中断到达，HS可以记录下一条
+冻结device MMIO range读取VirtIO InterruptStatus为零。commit在HS external ingress仍关闭时，先RMW
+恢复exact source enable，I/O fence后写exact PLIC completion，再以fence确认顺序并不可失败地记录
+`last_completed`、清旧VSEIP和恢复HS SEIE。PLIC规范会忽略disabled source的completion，因此enable
+不能延后到completion之后；此窗口内全局SIE仍关闭，不允许新HS claim重入。若这时另一个物理中断到达，HS可以记录下一条
 claim并重新设置VSEIP；VS正在完成旧Ack的trap gate仍保持VS interrupt关闭，所以新claim在kernel完成
 Device pending/WaitCore清理以前不可被观察。still-asserted、未知status或身份漂移不得complete/unmask，
 原claim和mask保持可重试；相同fn23丢回复从`last_completed`返回原成功，不重复写controller completion。

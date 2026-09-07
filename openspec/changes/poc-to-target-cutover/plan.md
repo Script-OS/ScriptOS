@@ -568,8 +568,10 @@ kernel 846、HS 122,896/131,072、SoS 59,744/65,536 和 33 runtime ROOT、debt �
 `b0d0d34e36fc2b508463384f4bc92f12cd0b4d3a3e61e9069c8af9daac482e19`，kernel/profile 与控制页 checkpoint 相同。
 真实 QEMU 已越过 block、RNG StartCommit；随后 MM runtime 首个 Clock::Now 返回 WrongState(22) 并进入
 entry-contract failure（VS illegal instruction），尚未证明这两根 Ready。2.2/2.3/2.5 继续未完成。
-独立审计债务：现有 runtime fn23 在 source disabled 时写 PLIC completion，规范会忽略该写；
-应另切片纠正 completion/unmask 顺序与行为模型，不能以本次 bootstrap closure 代签 runtime ACK。
+独立 runtime fn23 切片已纠正 PLIC completion 顺序：全部原 preflight 通过后，在 HS ingress 关闭的
+同一 gate 内先 RMW 恢复 exact source enable，fence 后 complete，再记录原 last_completed 并恢复 SEIE。
+没有第二条 claim/owner，重复 tuple 仍从原 tombstone 返回。扩展 PLIC 模型 6/6、完整 formal 门通过；
+这里只证明 backend 顺序和既有软件门，重复真实 IRQ/ACK 的 QEMU 证据仍待 driver 运行路径推进。
 
 
 **MM Ready 后 Clock 路由（2026-09-07）**：`dispatch_formal_mm_clock_now` 按既有 handoff phase

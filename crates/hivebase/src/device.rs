@@ -1107,17 +1107,27 @@ impl<A: QemuInterruptAccess> DeviceInterruptBackend for QemuInterruptBackend<A> 
     ) {
         self.exact_decision_hart(binding)
             .unwrap_or_else(|_| panic!("interrupt completion requires the exact decision hart"));
+        let enable_offset = binding.enable_word_offset().expect("validated binding");
+        let enabled = self.read_controller(binding, enable_offset);
+        self.write_controller(
+            binding,
+            enable_offset,
+            enabled | binding.source_mask(),
+        );
+        self.access.order_io();
         self.write_controller(
             binding,
             binding.claim_offset().expect("validated binding"),
             binding.source_id,
         );
+        self.access.order_io();
     }
 
-    fn finish_complete(&mut self, binding: VerifiedPlicBinding, _claim: DeviceInterruptClaimGrant) {
-        let enable_offset = binding.enable_word_offset().expect("validated binding");
-        let enabled = self.read_controller(binding, enable_offset);
-        self.write_controller(binding, enable_offset, enabled | binding.source_mask());
+    fn finish_complete(
+        &mut self,
+        _binding: VerifiedPlicBinding,
+        _claim: DeviceInterruptClaimGrant,
+    ) {
         self.access.write_sie(self.access.read_sie() | SIE_SEIE);
         self.access
             .write_hvip(self.access.read_hvip() & !HVIP_VSEIP);
@@ -9160,5 +9170,44 @@ mod bootstrap_interrupt_tests {
             model.controller(CONTROLLER + binding.priority_offset().unwrap()),
             7
         );
+    }
+
+    #[test]
+    fn runtime_completion_restores_enable_before_completion_and_preserves_rmw() {
+        let (binding, mut access) = baseline();
+        access.sie = 0x20;
+        let unrelated = 1u32 << 17;
+        let enable_address = CONTROLLER + binding.enable_word_offset().unwrap();
+        access
+            .model
+            .borrow_mut()
+            .set_controller(enable_address, unrelated);
+        let claim = DeviceInterruptClaimGrant::new(
+            DeviceInterruptRouteId::new(1, 1).unwrap(),
+            PhysicalDeviceId::new(1, 1).unwrap(),
+            DeviceLeaseId::new(1, 1).unwrap(),
+            1,
+            1,
+            1,
+        )
+        .unwrap();
+        let mut backend = QemuInterruptBackend::new(access);
+        DeviceInterruptBackend::preflight_complete(&backend, binding, claim).unwrap();
+        DeviceInterruptBackend::commit_complete_controller(&mut backend, binding, claim);
+        {
+            let model = backend.access.model.borrow();
+            assert!(model.complete_while_enabled);
+            assert_eq!(model.controller(model.enable_address), unrelated | binding.source_mask());
+            assert_eq!(model.writes[0], (enable_address, unrelated | binding.source_mask()));
+            assert_eq!(
+                model.writes[1],
+                (CONTROLLER + binding.claim_offset().unwrap(), binding.source_id)
+            );
+        }
+        let writes_before_finish = backend.access.model.borrow().writes.len();
+        DeviceInterruptBackend::finish_complete(&mut backend, binding, claim);
+        assert_eq!(backend.access.model.borrow().writes.len(), writes_before_finish);
+        assert_ne!(backend.access.sie & SIE_SEIE, 0);
+        assert_eq!(backend.access.hvip & HVIP_VSEIP, 0);
     }
 }
