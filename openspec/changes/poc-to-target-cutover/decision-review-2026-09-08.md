@@ -195,3 +195,26 @@ resource_key为0；七根producer单独核对目标是index2的Audit。避免把
 Drain level转换、两终局同批唤醒Audit、准备后最后性和source变化拒绝的测试。冻结QEMU仍在
 MM Ready后的首次Invoke返回AuditUnavailable，保持未绑定拒绝；不是公开Drain/七根成功证据。
 Native6及InitialHandlePlan4的精确待实施契约见[wire设计](audit-stream-wire-design.md)。
+
+## 7. Entropy启动预算的独立缺口
+
+源码复核补上正常路径：Entropy取得一个MM BulkBufferWindow后，向RNG发两次FillBatch，
+每次完整4096 bytes。entropy-core第一批建立PendingSeed，第二批同epoch且sequence连续才进入
+CryptoReady。因此formatter 1GiB前述1342条局部正常路径再加3条，共1345条，882320 bytes，
+向上取整为216页；这还不包含未来Audit自身的启动IPC，也不代替七根物化证明。
+
+Entropy首次MM请求的call_mm_until_terminal尚未复用4-attempt helper；Ready后的首次播种与
+reseed共用SeedAttempt，每个attempt有4,000,000-tick期限、最多两次source请求，但finish_attempt
+会继续安排下一次，未设置总attempt上限。不能把已有2.7a的六个重试点外推为整个Entropy启动
+已有4次上限。累计Invocation admission仍保证已成功创建的记录有界，且AuditUnavailable在
+Entropy被归为Fatal；缺口是服务工作量/有限退出与暂态失败的容忍策略，不是允许突破全代记录额度。
+
+下一独立收束先让Entropy的Ready前MM请求沿用既有4-attempt策略，保持request identity、原暂态
+分类和未知副作用拒绝，并更新它的ReadyContract/artifact。首次CryptoReady与长期reseed/Degraded
+服务行为须按既有Entropy契约分别核对，不能直接给整个服务loop加总次数限制。这项设计与实现
+不混入已验证的2.7f Wait提交。
+
+RNG允许一个virtio completion只交付1..remaining字节，因此4096-byte成功batch可含1..4096次
+completion；IRQ/Device/ACK本身不是新Invocation，不把每次completion重复算成审计记录。
+依据为system-services entropy.rs的入口、start_source/finish_source/finish_attempt和
+call_mm_until_terminal，entropy-core ingest的PendingSeed/连续pair转换，以及validate_rng_completion。

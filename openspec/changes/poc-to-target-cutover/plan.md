@@ -994,6 +994,12 @@ trap31首次Invoke返回AuditUnavailable20且a1..a3为零，trap32 ReadyFailed20
 Native6、InitialHandlePlan4、typed AuditStream Drain/Wait及七根真实spool绑定；当前仍是v5六根、
 默认未绑定拒绝，未接用户copyout、数值spool、Audit root或耗尽Unhealthy联合门。
 
+后续容量审计发现Entropy的Ready前MM循环仍无4-attempt上限，单独列2.7g；Ready后的首次播种和
+reseed共用循环，没有总SeedAttempt上限，需保持CryptoReady/Degraded/长期恢复的职责边界后再
+收束有限C3出口。正常首次CryptoReady增加1个MM请求和2个4096-byte RNG请求，前述formatter
+1GiB正常已核对路径合计1345条；累计准入仍约束所有成功create，没有以服务循环代替其保留保证。
+详情与推荐取舍见临时决策文档§7，不混入本轮已冻结源码。
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，
