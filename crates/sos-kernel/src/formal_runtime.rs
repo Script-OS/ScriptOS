@@ -50,6 +50,9 @@ use crate::{
     boot_generation::BootRootPolicy, formal_bootstrap::RelocatedBootstrapReceipt,
     lifecycle::FormalFirstVuExecution,
 };
+// Quiescent VS handlers retain the same RV64 UXL field as the D126 entry.
+#[cfg(target_arch = "riscv64")]
+use shared::boot_kernel::KERNEL_BOOTSTRAP_ENTRY_VSSTATUS;
 #[cfg(target_arch = "riscv64")]
 use shared::kernel_abi::{
     pack_wait_observation, ENDPOINT_OPERATION_RECEIVE, INVOCATION_RESULT_ENVELOPE_REVISION,
@@ -4302,7 +4305,7 @@ where
         || !lifecycle.execution_closed()
         || lifecycle.start_fact(start.process) != Ok(start)
         || read_satp() != bootstrap_vsatp
-        || read_sstatus() != 0
+        || read_sstatus() != KERNEL_BOOTSTRAP_ENTRY_VSSTATUS
         || read_stvec() != 0
         || read_sscratch() != 0
         || read_sie() != 0
@@ -4916,7 +4919,7 @@ fn formal_trap_hardware_matches(
         || read_sie() != 0
         || read_stval() != frame.stval as u64
         || read_scause() != frame.scause as u64
-        || read_sstatus() != 0
+        || read_sstatus() != KERNEL_BOOTSTRAP_ENTRY_VSSTATUS
         || read_sepc() == 0
         || read_sepc() != frame.sepc as u64
     {
@@ -5075,7 +5078,7 @@ unsafe fn commit_formal_ordinary_terminal_in_place(
         || read_stvec() != formal_trap_entry as *const () as usize as u64
         || read_sscratch() != 0
         || read_sie() != 0
-        || read_sstatus() != 0
+        || read_sstatus() != KERNEL_BOOTSTRAP_ENTRY_VSSTATUS
     {
         formal_runtime_stop();
     }
@@ -5617,7 +5620,7 @@ unsafe fn commit_formal_active_yield(
         || read_stvec() != formal_trap_entry as *const () as usize as u64
         || read_sscratch() != 0
         || read_sie() != 0
-        || read_sstatus() != 0
+        || read_sstatus() != KERNEL_BOOTSTRAP_ENTRY_VSSTATUS
         || unsafe { &*publication }
             .exact_current_handles(&next)
             .is_err()
@@ -5655,7 +5658,7 @@ unsafe fn commit_formal_active_wait(
         || read_stvec() != formal_trap_entry as *const () as usize as u64
         || read_sscratch() != 0
         || read_sie() != 0
-        || read_sstatus() != 0
+        || read_sstatus() != KERNEL_BOOTSTRAP_ENTRY_VSSTATUS
         || unsafe { &*publication }
             .exact_current_handles(&next)
             .is_err()
@@ -8404,7 +8407,7 @@ unsafe fn formal_handle_pm_bootstrap_block_wait(
                 || read_stvec() != formal_trap_entry as *const () as usize as u64
                 || read_sscratch() != 0
                 || read_sie() != 0
-                || read_sstatus() != 0
+                || read_sstatus() != KERNEL_BOOTSTRAP_ENTRY_VSSTATUS
                 || publication.exact_current_handles(&next).is_err()
             {
                 formal_runtime_stop();
@@ -8676,7 +8679,7 @@ unsafe fn formal_handle_mm_first_boot_root_ready(
         || read_stvec() != formal_trap_entry as *const () as usize as u64
         || read_sscratch() != 0
         || read_sie() != 0
-        || read_sstatus() != 0
+        || read_sstatus() != KERNEL_BOOTSTRAP_ENTRY_VSSTATUS
         || publication_mut.exact_current_handles(&next).is_err()
     {
         formal_runtime_stop();

@@ -71,7 +71,8 @@ runtime才可继续。HiveBase terminal仍以现有
 ## 2. 第一次进入时的机器状态
 
 HiveBase 只允许 unique decision hart 从一份 live `KernelBootstrapExecutionRecord` 进入一次。
-首次 instruction retirement 前必须满足：
+首次 instruction retirement 前必须满足：后续 formal quiescent handler 若要求清洁的完整
+`vsstatus`，也必须保留这个 RV64 UXL 值；不能在启动通过后又以完整零值检查它。
 
 | 状态 | v1 exact rule |
 |---|---|
