@@ -105,10 +105,12 @@ C3仅接收集与易失保留，保留raw-store零client domain、零ObjectPut s
 不承诺这段记录可以跨断电恢复；如果要求从第一条IPC起断电零丢失，就需要独立的更早持久介质
 或可信外部sink，那是另一项机器信任/存储裁决，不能由本方案伪造。
 
-machine profile必须给出record编码上限、batch上限、spool预算及SYSTEM终止预留。spool容量
-至少覆盖受支持geometry/恢复输入下、到达收集阶段出口所需的保守IPC上界，包括mount/recovery、
-失败清理与其他根的并发前缀；先推导上界，再算页数和resident占用，不先选一个“能跑”的数字。
-不能证明容量时，在generation发布前拒绝该machine组合，不在运行中申请无界页。
+machine profile必须给出record编码上限、batch上限、spool预算及SYSTEM终止预留。按D131后续
+累计准入裁决，spool容量覆盖所有已准入Invocation；额度绑定真实BootWired空间，新retry另计，
+abort/Drain/Close不退款。容量不等于承诺任意合法metadata都可成功mount，超出本代额度在下一次
+Invocation副作用前返回AuditUnavailable并使generation Unhealthy，既有I/O不伪造回滚。
+不能证明真实预留时，在generation发布前拒绝该machine组合，不在运行中申请无界页。
+正常mount、unclean recovery和CryptoReady仍各自要求成功证据，不能用额度失败替代验收。
 SYSTEM终止预留按D131补充复用ledger每根一个TerminationFact槽（最多16根），随kernel静态存在，
 普通调用不可耗尽；不新建队列，canonical持久投影在C5门另行固定。Audit死亡或source满载时，
 整代终止不得等待Audit消费，也不得依赖分配新的普通capsule。

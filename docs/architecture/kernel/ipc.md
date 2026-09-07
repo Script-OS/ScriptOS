@@ -1165,8 +1165,16 @@ readiness转换。不可失败terminal尾段不能新做可失败source注册、
 全source被Active占满时没有可读Terminal，不伪造可读事件；新调用在effect前AuditUnavailable。
 消费者获得有界调度进展，每次恢复仍有工作上限，不引入SYSTEM无限运行或PM偶尔poll的依赖。
 
-spool与SYSTEM终止额度在generation发布前真实预留。容量需覆盖受支持geometry/recovery输入、
-其他根的并发前缀、失败清理和实验出口；不能先选一个能跑的常数再声称有界。
+spool与SYSTEM终止额度在generation发布前真实预留。按D131累计准入裁决，spool必须覆盖本代
+全部已准入Invocation；source的并发槽数与整个历史额度分开。每次成功create（包括新建的retry/
+delegated调用）计一条，未Dispatched即abort、Drain、Close或slot复用均不退款；失败预检不计数。
+唯一create点在Wait/charge/queue/publication前检查generation绑定、额度与sequence上溢；未绑定
+或额度耗尽返回AuditUnavailable，生产联合门须使generation Unhealthy而非等待消费者后补额度。
+绑定只能来自真实Audit BootWired容量与generation联合提交；同代同额度重入不重置，任何额度
+变更或换代均拒绝。C3本代持续至重启，暂不支持已发布代重新绑定。
+容量覆盖的是所有已准入事实，不保证任意合法metadata或全部暂态组合都成功启动；超预算必须
+作为资源失败保留先前I/O事实，不能声称整次mount无副作用。正常/unclean recovery/CryptoReady
+成功验收仍分别保留，不能先选一个能跑的常数再宣称全部输入可用。
 普通调用不得消耗终止额度。Audit死亡或source满载时，D90整代终止不得等待Audit排空，
 也不得依赖新的普通capsule。C3的独立终止预留复用BootGenerationLedger按canonical root index
 持有的TerminationFact槽：每根一槽、最多MAX_BOOT_ROOTS=16，随kernel ledger静态存在，

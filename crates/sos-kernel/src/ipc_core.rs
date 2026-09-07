@@ -7100,7 +7100,7 @@ mod tests {
     #[test]
     fn prepared_invoke_start_future_failure_abort_and_commit_are_atomic() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let thread = ThreadKey::new(0, 1).unwrap();
@@ -7245,7 +7245,7 @@ mod tests {
     #[test]
     fn prepared_bulk_invoke_start_uses_specialized_commit_and_aborts_future_failure() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -7457,7 +7457,7 @@ mod tests {
     #[test]
     fn prepared_invoke_start_binds_distinct_snapshot_and_same_process_exact_identity() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -7519,7 +7519,7 @@ mod tests {
         );
 
         let mut same_endpoints = Endpoints::new();
-        let mut same_invocations = Invocations::new();
+        let mut same_invocations = Invocations::with_audit_capacity_for_test(64);
         let mut same_replies = Replies::new();
         let mut same_waits = Core::new();
         let mut same_table = Table::new();
@@ -7567,7 +7567,7 @@ mod tests {
         );
 
         let mut forged_endpoints = Endpoints::new();
-        let mut forged_invocations = Invocations::new();
+        let mut forged_invocations = Invocations::with_audit_capacity_for_test(64);
         let mut forged_replies = Replies::new();
         let mut forged_waits = Core::new();
         let mut forged_caller_table = Table::new();
@@ -7622,7 +7622,7 @@ mod tests {
     #[test]
     fn prepared_take_result_abort_commit_replay_and_close_are_exact() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -7697,7 +7697,7 @@ mod tests {
     #[test]
     fn prepared_take_result_rejects_revocation_and_snapshot_drift_before_consumption() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -7794,7 +7794,7 @@ mod tests {
     #[test]
     fn prepared_take_result_delivery_abort_commit_replay_and_handles_are_exact() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -7966,7 +7966,7 @@ mod tests {
     #[test]
     fn prepared_take_result_delivery_preserves_prepare_time_failure_status() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -8095,7 +8095,7 @@ mod tests {
     fn prepared_take_result_delivery_rejects_drift_before_first_effect() {
         {
             let mut endpoints = Endpoints::new();
-            let mut invocations = Invocations::new();
+            let mut invocations = Invocations::with_audit_capacity_for_test(64);
             let mut replies = Replies::new();
             let mut waits = Core::new();
             let mut caller_table = Table::new();
@@ -8216,7 +8216,7 @@ mod tests {
 
         {
             let mut endpoints = Endpoints::new();
-            let mut invocations = Invocations::new();
+            let mut invocations = Invocations::with_audit_capacity_for_test(64);
             let mut replies = Replies::new();
             let mut waits = Core::new();
             let mut caller_table = Table::new();
@@ -8339,7 +8339,7 @@ mod tests {
 
         {
             let mut endpoints = Endpoints::new();
-            let mut invocations = Invocations::new();
+            let mut invocations = Invocations::with_audit_capacity_for_test(64);
             let mut replies = Replies::new();
             let mut waits = Core::new();
             let mut caller_table = Table::new();
@@ -8455,7 +8455,7 @@ mod tests {
     #[test]
     fn prepared_invocation_close_never_consumes_unclaimed_shared_results() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -8592,7 +8592,7 @@ mod tests {
     #[test]
     fn same_process_move_attachment_uses_one_table_and_publishes_only_at_receive() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut table = Table::new();
@@ -8700,7 +8700,7 @@ mod tests {
     #[test]
     fn prepared_invoke_is_invisible_and_abort_restores_exact_move_generation() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut table = Table::new();
@@ -8822,7 +8822,7 @@ mod tests {
     #[test]
     fn same_process_start_reserves_attachment_and_invocation_slots_before_enqueue() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut table = HandleTable::<5>::new();
@@ -8907,7 +8907,7 @@ mod tests {
     #[test]
     fn receive_sink_failure_preserves_pending_head_and_revision_publish_is_last() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -8986,7 +8986,7 @@ mod tests {
     #[test]
     fn invoke_receive_and_one_shot_reply_form_one_capability_roundtrip() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -9152,7 +9152,7 @@ mod tests {
     #[test]
     fn reply_handle_seals_a_delegated_call_chain_across_two_providers() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut origin_table = Table::new();
@@ -9415,7 +9415,7 @@ mod tests {
     #[test]
     fn invoke_start_rejects_a_process_ref_that_was_not_startcommitted() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -9450,7 +9450,7 @@ mod tests {
     #[test]
     fn duplicate_reply_handles_share_one_object_level_consumption() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -9538,7 +9538,7 @@ mod tests {
     #[test]
     fn receive_discards_cancelled_queue_entry_and_releases_its_reference() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -9642,7 +9642,7 @@ mod tests {
     #[test]
     fn receive_preserves_cleanup_result_when_next_delivery_has_no_handle_slot() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -9742,7 +9742,7 @@ mod tests {
     #[test]
     fn provider_death_drains_queue_and_terminals_every_invocation() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -9826,7 +9826,7 @@ mod tests {
     #[test]
     fn direct_invoke_aborts_non_control_buffer_before_visibility() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -9921,7 +9921,7 @@ mod tests {
     #[test]
     fn descriptor_attachments_publish_on_receive_and_borrow_ends_on_reply() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -10085,7 +10085,7 @@ mod tests {
         }
 
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -10311,7 +10311,7 @@ mod tests {
     #[test]
     fn deadline_before_receive_releases_move_without_reviving_sender() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -10413,7 +10413,7 @@ mod tests {
             ),
         ] {
             let mut endpoints = Endpoints::new();
-            let mut invocations = Invocations::new();
+            let mut invocations = Invocations::with_audit_capacity_for_test(64);
             let mut replies = Replies::new();
             let mut waits = Core::new();
             let mut caller_table = Table::new();
@@ -10534,7 +10534,7 @@ mod tests {
     #[test]
     fn revoked_attachment_rejects_queue_head_and_wakes_caller() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -10613,7 +10613,7 @@ mod tests {
     #[test]
     fn provider_death_releases_undelivered_borrow_once() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -10689,7 +10689,7 @@ mod tests {
     #[test]
     fn result_move_and_exact_delegate_are_delivered_by_one_object_level_take() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -10862,7 +10862,7 @@ mod tests {
     #[test]
     fn revoked_result_delivery_is_released_and_consumed_once() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -10970,7 +10970,7 @@ mod tests {
     #[test]
     fn successful_result_is_abandoned_when_caller_closed_its_last_observer() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -11059,7 +11059,7 @@ mod tests {
     #[test]
     fn deadline_winning_reply_restores_unpublished_result_move() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -11228,7 +11228,7 @@ mod tests {
         }
 
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -11294,7 +11294,7 @@ mod tests {
     #[test]
     fn send_enqueues_without_caller_handle_and_receive_has_no_reply() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -11408,7 +11408,7 @@ mod tests {
     #[test]
     fn send_rejects_borrow_before_any_attachment_reservation() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -11481,7 +11481,7 @@ mod tests {
     #[test]
     fn send_queue_full_is_backpressure_and_does_not_drop() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -11589,7 +11589,7 @@ mod tests {
     #[test]
     fn send_does_not_require_caller_or_provider_handle_slots() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -11674,7 +11674,7 @@ mod tests {
     #[test]
     fn audit_pressure_rejects_send_before_queue_or_handle_effects() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -11759,7 +11759,7 @@ mod tests {
     #[test]
     fn receive_delivers_send_then_invoke_from_the_same_queue() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -11857,7 +11857,7 @@ mod tests {
     #[test]
     fn receive_atomically_expires_zero_attachment_queue_head() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -11936,7 +11936,7 @@ mod tests {
     #[test]
     fn bounded_receive_bulk_delivery_prepare_and_abort_are_invisible_then_commit_attachment() {
         let mut endpoints = BoundedEndpoints::new();
-        let mut invocations = BoundedInvocations::new();
+        let mut invocations = BoundedInvocations::with_audit_capacity_for_test(64);
         let mut replies = BoundedReplies::new();
         let mut waits = BoundedCore::new();
         let mut caller_table = Table::new();
@@ -12099,7 +12099,7 @@ mod tests {
     #[test]
     fn bounded_receive_bulk_terminal_classification_never_commits_the_fifo() {
         let mut endpoints = BoundedEndpoints::new();
-        let mut invocations = BoundedInvocations::new();
+        let mut invocations = BoundedInvocations::with_audit_capacity_for_test(64);
         let mut replies = BoundedReplies::new();
         let mut waits = BoundedCore::new();
         let mut caller_table = Table::new();
@@ -12224,7 +12224,7 @@ mod tests {
     #[test]
     fn bounded_receive_stops_before_bulk_terminal_then_cleans_completed_head_and_continues() {
         let mut endpoints = BoundedEndpoints::new();
-        let mut invocations = BoundedInvocations::new();
+        let mut invocations = BoundedInvocations::with_audit_capacity_for_test(64);
         let mut replies = BoundedReplies::new();
         let mut waits = BoundedCore::new();
         let mut caller_table = Table::new();
@@ -12382,7 +12382,7 @@ mod tests {
     #[test]
     fn bounded_receive_abort_then_commits_expired_completed_and_live_prefix_atomically() {
         let mut endpoints = BoundedEndpoints::new();
-        let mut invocations = BoundedInvocations::new();
+        let mut invocations = BoundedInvocations::with_audit_capacity_for_test(64);
         let mut replies = BoundedReplies::new();
         let mut waits = BoundedCore::new();
         let mut caller_table = Table::new();
@@ -12566,7 +12566,7 @@ mod tests {
     #[test]
     fn bounded_receive_joint_batch_rejects_registering_then_wakes_wait_many_once_in_fifo_order() {
         let mut endpoints = BoundedEndpoints::new();
-        let mut invocations = BoundedInvocations::new();
+        let mut invocations = BoundedInvocations::with_audit_capacity_for_test(64);
         let mut replies = BoundedReplies::new();
         let mut waits = BoundedCore::new();
         let waiting_thread = ThreadKey::new(0, 1).unwrap();
@@ -12753,7 +12753,7 @@ mod tests {
     #[test]
     fn bounded_receive_terminal_drift_fails_stop_before_joint_endpoint_publication() {
         let mut endpoints = BoundedEndpoints::new();
-        let mut invocations = BoundedInvocations::new();
+        let mut invocations = BoundedInvocations::with_audit_capacity_for_test(64);
         let mut replies = BoundedReplies::new();
         let mut waits = BoundedCore::new();
         let mut caller_table = Table::new();
@@ -12830,7 +12830,7 @@ mod tests {
     #[test]
     fn bounded_receive_handle_table_drift_fails_stop_before_joint_publication() {
         let mut endpoints = BoundedEndpoints::new();
-        let mut invocations = BoundedInvocations::new();
+        let mut invocations = BoundedInvocations::with_audit_capacity_for_test(64);
         let mut replies = BoundedReplies::new();
         let mut waits = BoundedCore::new();
         let mut caller_table = Table::new();
@@ -12951,7 +12951,7 @@ mod tests {
     #[test]
     fn cap_invoke_start_and_send_are_typed_while_receive_copyout_stays_closed() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let thread = bind_thread(&mut waits);
@@ -13259,7 +13259,7 @@ mod tests {
     #[test]
     fn revalidate_reply_attempt_attachment_success_is_effect_free() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -13371,7 +13371,7 @@ mod tests {
     fn revalidate_reply_attempt_rejects_provider_and_caller_snapshot_drift() {
         {
             let mut endpoints = Endpoints::new();
-            let mut invocations = Invocations::new();
+            let mut invocations = Invocations::with_audit_capacity_for_test(64);
             let mut replies = Replies::new();
             let mut waits = Core::new();
             let mut caller_table = Table::new();
@@ -13454,7 +13454,7 @@ mod tests {
 
         {
             let mut endpoints = Endpoints::new();
-            let mut invocations = Invocations::new();
+            let mut invocations = Invocations::with_audit_capacity_for_test(64);
             let mut replies = Replies::new();
             let mut waits = Core::new();
             let mut caller_table = Table::new();
@@ -13539,7 +13539,7 @@ mod tests {
     #[test]
     fn revalidate_reply_attempt_snapshot_blocks_same_publish_count_drift() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -13666,7 +13666,7 @@ mod tests {
     #[test]
     fn revalidate_reply_attempt_rejects_readiness_drift_and_abort_restores() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let thread = bind_thread(&mut waits);
@@ -13830,7 +13830,7 @@ mod tests {
     #[test]
     fn revalidate_reply_attempt_already_completed_is_effect_free() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -13966,7 +13966,7 @@ mod tests {
     #[test]
     fn cap_invoke_unknown_endpoint_op_is_effect_free() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -14017,7 +14017,7 @@ mod tests {
     #[test]
     fn reply_result_attachments_fail_before_terminal_when_caller_table_is_full() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -14160,7 +14160,7 @@ mod tests {
     #[test]
     fn invoke_blocking_waits_then_matches_split_take_result() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let thread = bind_thread(&mut waits);
@@ -14261,7 +14261,7 @@ mod tests {
     #[test]
     fn invoke_blocking_deadline_terminals_wait_and_invocation_together() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let thread = bind_thread(&mut waits);
@@ -14317,7 +14317,7 @@ mod tests {
     #[test]
     fn invoke_blocking_provider_death_completes_with_provider_dead() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let thread = bind_thread(&mut waits);
@@ -14441,7 +14441,7 @@ mod tests {
     #[test]
     fn wait_many_on_endpoint_wakes_when_invoke_is_enqueued() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let thread = bind_thread(&mut waits);
@@ -14512,7 +14512,7 @@ mod tests {
     #[test]
     fn begin_provider_death_uses_canonical_destroy_source_order_for_wait_many() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let thread = bind_thread(&mut waits);
@@ -14643,7 +14643,7 @@ mod tests {
     #[test]
     fn begin_provider_death_rejects_registering_source_without_mutation() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let _waiting_thread = bind_thread(&mut waits);
@@ -14732,7 +14732,7 @@ mod tests {
     #[test]
     fn receive_blocking_waits_then_delivers_the_queued_request() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let thread = bind_thread(&mut waits);
@@ -14815,7 +14815,7 @@ mod tests {
     #[test]
     fn wait_many_rejects_invoke_only_endpoint_before_registration() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let thread = bind_thread(&mut waits);
@@ -14854,7 +14854,7 @@ mod tests {
     #[test]
     fn d90_freeze_stops_blocking_caller_without_cancelling_the_invocation() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut caller_table = Table::new();
@@ -14935,7 +14935,7 @@ mod tests {
     #[test]
     fn wait_many_two_invocations_reports_the_first_ready_spec() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let thread = bind_thread(&mut waits);
@@ -15058,7 +15058,7 @@ mod tests {
     #[test]
     fn wait_cancel_and_timeout_do_not_cancel_pending_invocations() {
         let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64);
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let thread = bind_thread(&mut waits);

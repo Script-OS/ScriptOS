@@ -8,7 +8,9 @@
 use core::mem::MaybeUninit;
 
 use crate::capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef};
-use crate::lifecycle::{ChargeOwner, ExecutionSubject, PermitIssuer, SealedCaller};
+use crate::lifecycle::{
+    BootGenerationId, ChargeOwner, ExecutionSubject, PermitIssuer, SealedCaller,
+};
 use crate::wait::{PreparedReadinessBatch, WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
 use security::{Deadline, RevocationStamp, Rights};
 use shared::audit_record::InvocationAuditRecord as WireInvocationAuditRecord;
@@ -838,6 +840,7 @@ pub struct InvocationArena<const N: usize> {
     audit_slots: [InvocationAuditSlot; N],
     charge_slots: [InvocationChargeSlot; N],
     next_audit_event_sequence: u64,
+    audit_admission: Option<(BootGenerationId, u64)>,
 }
 
 impl<const N: usize> InvocationArena<N> {
@@ -847,6 +850,7 @@ impl<const N: usize> InvocationArena<N> {
             audit_slots: [InvocationAuditSlot::vacant(); N],
             charge_slots: [InvocationChargeSlot::vacant(); N],
             next_audit_event_sequence: 1,
+            audit_admission: None,
         }
     }
 
@@ -864,7 +868,56 @@ impl<const N: usize> InvocationArena<N> {
                 charges.add(index).write(InvocationChargeSlot::vacant());
             }
             core::ptr::addr_of_mut!((*this).next_audit_event_sequence).write(1);
+            core::ptr::addr_of_mut!((*this).audit_admission).write(None);
         }
+    }
+
+    /// Install the kernel-preflighted generation and real spool capacity exactly once.
+    /// This gate does not prove materialization and deliberately provides no generation reset.
+    pub(crate) fn bind_generation_audit_admission(
+        &mut self,
+        generation: BootGenerationId,
+        record_capacity: u64,
+    ) -> Result<(), KernelStatus> {
+        if record_capacity == 0
+            || record_capacity
+                .checked_mul(shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES as u64)
+                .is_none()
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        match self.audit_admission {
+            Some(current) if current == (generation, record_capacity) => return Ok(()),
+            Some(_) => return Err(KernelStatus::OperationDenied),
+            None => {}
+        }
+        if self.next_audit_event_sequence != 1
+            || self
+                .slots
+                .iter()
+                .any(|slot| !matches!(slot, InvocationSlot::Vacant { .. }))
+            || self
+                .audit_slots
+                .iter()
+                .any(|slot| !matches!(slot, InvocationAuditSlot::Vacant))
+            || self
+                .charge_slots
+                .iter()
+                .any(|slot| !matches!(slot, InvocationChargeSlot::Vacant))
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.audit_admission = Some((generation, record_capacity));
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_audit_capacity_for_test(record_capacity: u64) -> Self {
+        let mut arena = Self::new();
+        arena
+            .bind_generation_audit_admission(BootGenerationId::new(1).unwrap(), record_capacity)
+            .unwrap();
+        arena
     }
 
     pub(crate) fn current_revocation(
@@ -1119,10 +1172,21 @@ impl<
         if binding.deadline.ticks - now.ticks > binding.policy.maximum_call_ticks {
             return Err(KernelStatus::DeadlineExceeded);
         }
-        if self.arena.next_audit_event_sequence == 0 {
-            return Err(KernelStatus::ResourceExhausted);
-        }
         Ok(())
+    }
+
+    fn preflight_audit_admission(&self) -> Result<u64, KernelStatus> {
+        let (_, capacity) = self
+            .arena
+            .audit_admission
+            .ok_or(KernelStatus::AuditUnavailable)?;
+        let sequence = self.arena.next_audit_event_sequence;
+        if sequence == 0 || sequence > capacity {
+            return Err(KernelStatus::AuditUnavailable);
+        }
+        sequence
+            .checked_add(1)
+            .ok_or(KernelStatus::AuditUnavailable)
     }
 
     fn preflight_delegation(
@@ -1303,6 +1367,7 @@ impl<
         now: Deadline,
     ) -> Result<ObjectRef, KernelStatus> {
         self.validate_create_binding(binding, now)?;
+        let next_audit_event_sequence = self.preflight_audit_admission()?;
         let delegation = match parent {
             Some(parent) => Some((parent, self.preflight_delegation(parent, binding)?)),
             None => None,
@@ -1341,11 +1406,7 @@ impl<
             clock_epoch: now.clock_epoch,
             sequence: self.arena.next_audit_event_sequence,
         };
-        self.arena.next_audit_event_sequence = self
-            .arena
-            .next_audit_event_sequence
-            .checked_add(1)
-            .unwrap_or(0);
+        self.arena.next_audit_event_sequence = next_audit_event_sequence;
         let context = match delegation {
             Some((_, (parent_call, parent_context, limit))) => {
                 delegated_context(call, event, parent_call, parent_context, binding, limit)
@@ -2697,7 +2758,7 @@ mod tests {
     }
 
     fn delegated_digest_for_workspace_generation(generation: u32) -> [u8; 32] {
-        let mut arena = Arena::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let origin = object(HandleType::Process, 1);
         let provider_a = object(HandleType::Process, 2);
@@ -2737,7 +2798,7 @@ mod tests {
 
     #[test]
     fn exact_reply_wakes_once_and_inline_result_survives_duplicate_handles() {
-        let mut arena = Arena::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let thread = ThreadKey::new(0, 1).unwrap();
         waits.bind_thread(thread).unwrap();
@@ -2878,7 +2939,7 @@ mod tests {
 
     #[test]
     fn prepare_reply_uses_provider_reply_cause_before_deadline_even_with_nonzero_status() {
-        let mut arena = Arena::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
@@ -2915,7 +2976,7 @@ mod tests {
 
     #[test]
     fn prepare_reply_uses_deadline_cause_for_expired_and_epoch_mismatched_now() {
-        let mut arena = Arena::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
@@ -2984,7 +3045,7 @@ mod tests {
 
     #[test]
     fn root_call_context_is_immutable_and_trace_survives_slot_reuse() {
-        let mut arena = Arena::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
@@ -3038,7 +3099,7 @@ mod tests {
 
     #[test]
     fn delegated_calls_inherit_provenance_bound_siblings_and_reject_active_cycles() {
-        let mut arena = Arena::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let origin = object(HandleType::Process, 1);
         let provider_a = object(HandleType::Process, 2);
@@ -3157,7 +3218,7 @@ mod tests {
 
     #[test]
     fn audit_event_sequence_exhaustion_fails_closed_without_wrap() {
-        let mut arena = Arena::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64);
         arena.next_audit_event_sequence = u64::MAX;
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
@@ -3166,20 +3227,135 @@ mod tests {
         let expected = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
         let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
 
-        let last = authority.create(expected, Deadline::new(1, 6)).unwrap();
         assert_eq!(
-            authority.call_context(last).unwrap().audit_trace.sequence,
-            u64::MAX
+            authority.create(expected, Deadline::new(1, 6)),
+            Err(KernelStatus::AuditUnavailable)
+        );
+        assert_eq!(authority.audit_occupancy(), 0);
+        assert_eq!(authority.arena.next_audit_event_sequence, u64::MAX);
+    }
+
+    #[test]
+    fn unbound_audit_admission_rejects_create_without_effects() {
+        let mut in_place = MaybeUninit::<Arena>::uninit();
+        Arena::init_in_place(&mut in_place);
+        // SAFETY: init_in_place initializes every arena field.
+        let in_place = unsafe { in_place.assume_init() };
+        assert_eq!(in_place.audit_admission, None);
+
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let expected = binding(
+            object(HandleType::Process, 1),
+            object(HandleType::Process, 2),
+            object(HandleType::Endpoint, 3),
+            9,
+            Deadline::new(100, 6),
+        );
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        assert_eq!(
+            authority.create(expected, Deadline::new(1, 6)),
+            Err(KernelStatus::AuditUnavailable)
+        );
+        assert_eq!(authority.audit_occupancy(), 0);
+        assert_eq!(authority.arena.next_audit_event_sequence, 1);
+        authority
+            .arena
+            .bind_generation_audit_admission(BootGenerationId::new(1).unwrap(), 1)
+            .unwrap();
+        assert!(authority.create(expected, Deadline::new(1, 6)).is_ok());
+    }
+
+    #[test]
+    fn failed_wait_source_allocation_does_not_consume_audit_admission() {
+        let mut arena = Arena::with_audit_capacity_for_test(1);
+        let mut waits = Core::new();
+        let released = waits.create_source().unwrap();
+        for _ in 1..8 {
+            waits.create_source().unwrap();
+        }
+        let expected = binding(
+            object(HandleType::Process, 1),
+            object(HandleType::Process, 2),
+            object(HandleType::Endpoint, 3),
+            9,
+            Deadline::new(100, 6),
+        );
+        {
+            let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+            assert_eq!(
+                authority.create(expected, Deadline::new(1, 6)),
+                Err(KernelStatus::ResourceExhausted)
+            );
+            assert_eq!(authority.arena.next_audit_event_sequence, 1);
+            assert_eq!(authority.audit_occupancy(), 0);
+        }
+        assert!(waits
+            .destroy_source(released)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        assert!(authority.create(expected, Deadline::new(1, 6)).is_ok());
+        assert_eq!(authority.arena.next_audit_event_sequence, 2);
+    }
+
+    #[test]
+    fn aborted_and_drained_records_do_not_return_audit_admission() {
+        let mut arena = Arena::with_audit_capacity_for_test(2);
+        let mut waits = Core::new();
+        let expected = binding(
+            object(HandleType::Process, 1),
+            object(HandleType::Process, 2),
+            object(HandleType::Endpoint, 3),
+            9,
+            Deadline::new(100, 6),
+        );
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let aborted = authority.create(expected, Deadline::new(1, 6)).unwrap();
+        authority.abort_unpublished_create(aborted).unwrap();
+        let terminal = authority.create(expected, Deadline::new(2, 6)).unwrap();
+        authority
+            .publish_dispatched(terminal, Deadline::new(3, 6))
+            .unwrap();
+        authority.cancel(terminal, Deadline::new(4, 6)).unwrap();
+        authority.take_terminal_audit().unwrap();
+        authority.release(terminal);
+        assert_eq!(authority.result(terminal), Err(KernelStatus::StaleHandle));
+        assert_eq!(authority.audit_occupancy(), 0);
+        assert_eq!(
+            authority.create(expected, Deadline::new(5, 6)),
+            Err(KernelStatus::AuditUnavailable)
+        );
+    }
+
+    #[test]
+    fn exact_audit_rebind_is_replay_but_change_and_overflow_are_rejected() {
+        let generation = BootGenerationId::new(1).unwrap();
+        let mut arena = Arena::with_audit_capacity_for_test(4);
+        arena.next_audit_event_sequence = 3;
+        arena
+            .bind_generation_audit_admission(generation, 4)
+            .unwrap();
+        assert_eq!(arena.next_audit_event_sequence, 3);
+        assert_eq!(
+            arena.bind_generation_audit_admission(generation, 5),
+            Err(KernelStatus::OperationDenied)
         );
         assert_eq!(
-            authority.create(expected, Deadline::new(2, 6)),
-            Err(KernelStatus::ResourceExhausted)
+            arena.bind_generation_audit_admission(BootGenerationId::new(2).unwrap(), 4),
+            Err(KernelStatus::OperationDenied)
+        );
+        let mut fresh = Arena::new();
+        assert_eq!(
+            fresh.bind_generation_audit_admission(generation, u64::MAX),
+            Err(KernelStatus::InvalidDescriptor)
         );
     }
 
     #[test]
     fn terminal_audit_drain_skips_active_holes_and_prepare_has_no_effect() {
-        let mut arena = InvocationArena::<2>::new();
+        let mut arena = InvocationArena::<2>::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
@@ -3221,7 +3397,7 @@ mod tests {
 
     #[test]
     fn stale_terminal_audit_drain_cannot_consume_reused_slot() {
-        let mut arena = InvocationArena::<1>::new();
+        let mut arena = InvocationArena::<1>::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
@@ -3259,7 +3435,7 @@ mod tests {
 
     #[test]
     fn terminal_audit_drain_commit_releases_capacity_for_reuse() {
-        let mut arena = InvocationArena::<1>::new();
+        let mut arena = InvocationArena::<1>::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
@@ -3288,7 +3464,7 @@ mod tests {
 
     #[test]
     fn audit_capsule_is_reserved_before_dispatch_and_survives_invocation_reclaim() {
-        let mut arena = InvocationArena::<1>::new();
+        let mut arena = InvocationArena::<1>::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
@@ -3366,7 +3542,7 @@ mod tests {
 
     #[test]
     fn prepared_start_audit_projects_to_complete_canonical_wire_record() {
-        let mut arena = Arena::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
@@ -3489,7 +3665,7 @@ mod tests {
 
     #[test]
     fn prepared_send_audit_projects_absent_received_time_without_consuming_source() {
-        let mut arena = Arena::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
@@ -3522,7 +3698,7 @@ mod tests {
 
     #[test]
     fn invalid_process_kind_rejects_wire_projection_without_consuming_source() {
-        let mut arena = Arena::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
@@ -3564,7 +3740,7 @@ mod tests {
 
     #[test]
     fn live_audit_binding_survives_terminal_audit_drain_and_rejects_stale_generation() {
-        let mut arena = InvocationArena::<1>::new();
+        let mut arena = InvocationArena::<1>::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
@@ -3622,7 +3798,7 @@ mod tests {
 
     #[test]
     fn per_origin_resource_reservation_cannot_be_bypassed_by_another_process() {
-        let mut arena = Arena::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let sibling_process = object(HandleType::Process, 4);
@@ -3683,7 +3859,7 @@ mod tests {
 
     #[test]
     fn closing_last_user_handle_does_not_cancel_pending_work() {
-        let mut arena = Arena::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
@@ -3718,7 +3894,7 @@ mod tests {
 
     #[test]
     fn cancel_deadline_and_provider_death_each_win_one_terminal_transition() {
-        let mut arena = Arena::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
@@ -3788,7 +3964,7 @@ mod tests {
 
     #[test]
     fn forged_reply_context_and_missing_wait_right_are_effect_free() {
-        let mut arena = Arena::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
@@ -3845,7 +4021,7 @@ mod tests {
 
     #[test]
     fn one_way_create_holds_only_continuation_and_cannot_be_replied() {
-        let mut arena = Arena::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);

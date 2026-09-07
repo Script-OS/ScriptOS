@@ -36,7 +36,8 @@ BootBundle已有变长root/dependency表与16-root容量，无需只因集合变
 ## 保证边界
 
 1. C3是有限test generation。正常启动观察止于CryptoReady，故障/恢复实验各有有界出口与预算；
-   不承诺Ready后无限运行。Audit的BootWired暂存容量须覆盖受支持输入到相应出口的保守调用上界。
+   不承诺Ready后无限运行。Audit的BootWired暂存容量须覆盖本代准入的全部调用；累计准入预算
+   与并发source容量分别约束。正常mount、unclean recovery及CryptoReady仍须各自取得成功证据。
 2. C3暂存是易失的，断电或整代回收可能丢失记录；raw-store保持零client domain/零put staging。
    spool不能覆盖、丢弃或无限扩容。资源不足在effect前拒绝，运行期无法维持收集则generation Unhealthy。
 3. SYSTEM终止预留不能被普通调用耗尽。Audit死亡或source满载时，整代终止不等待消费者，
@@ -62,7 +63,7 @@ ClockEpoch变化或创建新的Invocation而重置；request id、profile key、
 没有第五次调用，也不做一次无意义的最终yield。未知副作用、关闭/custody未闭合或Write/Flush
 不确定仍立即失败，不能以预算剩余为由重试。Ready后的请求继续继承原caller deadline，不受本补充改写。
 
-这只闭合每个逻辑请求的attempt倍数。整个mount的逻辑I/O次数与spool字节上界仍要独立证明；
+这只闭合每个逻辑请求的attempt倍数。整个mount的逻辑I/O次数与spool字节上界仍要独立核对；
 不得把“每次最多4次”当作整个启动历史只有4条记录，或当作任意输入都能在有限RAM完成收集的证明。
 
 2026-09-08代码仍是六根。真实formatted raw mount已越过anchor选择，在ReservedPrefixRead返回
@@ -86,3 +87,28 @@ ledger只接受经D90联合门绑定的TerminationFact；first-failure摘要与�
 原completion/ack闭包才能清除或替换当前最终失败事实，不保留每次attempt历史。单个fact也不代签
 完整资源cleanup completion。当前stream仅编码InvocationTerminal，C5前再固定根终止事实
 的无权限导出与durable交接；不为D90可完成性引入对用户态copyout或新分配的依赖。
+
+### 累计准入与资源不足边界（2026-09-08）
+
+有限易失spool不能承诺任意合法metadata及全部暂态重试组合都能在有限RAM内到达CryptoReady。
+1GiB是raw-store的geometry/格式上限，不是启动历史的条数上限。采用generation级累计Invocation
+准入预算：真实Audit BootWired空间须能保存每条已准入调用至多一项656-byte Terminal记录；
+重试若创建新Invocation就另计一次，未Dispatched即abort的draft仍按原语义撤回，但预算不返还。
+Drain/Close/slot复用也不返还。kernel不为用户态spool逐条分配位置，总容量证明与Audit本地保存
+责任共同保证空间；不得把64个并发capsule当成总量预算。
+
+唯一Invocation create点在Wait/charge/queue/publication副作用前检查绑定、剩余额度和sequence
+上溢，拒绝为AuditUnavailable。真正未成功的create预检不消耗额度；成功create在原不可失败
+提交尾段推进既有event sequence，以其计算累计用量，不另建计数owner。初始状态未绑定即拒绝，
+同generation及额度的重入不重置，扩大/缩小额度或换代均拒绝。C3已发布代持续至重启，暂不引入
+无重启重新绑定协议。arena标签由外层唯一generation联合门绑定，不冒充每个User subject内含代号。
+
+实际额度与编码字节数必须经Audit artifact/BootWired materialization及generation绑定后才能安装，
+并在首次Invocation前生效；没有真实预留就不能使用生产默认值或无限预算。额度耗尽的生产接线
+必须沿现有first-failure/D90使generation Unhealthy，保留已准入记录及独立根终止槽，不能等待
+Audit继续Drain后恢复额度。这里保证的是下一次调用没有新副作用，先前已提交I/O仍有效，
+不宣称能在首次I/O前预测未知磁盘的整个mount工作量，也不伪造已完成操作的回滚。
+
+这显式收紧此前“容量覆盖所有受支持geometry/recovery输入到成功出口”的表述：超出本代预算
+可因资源不足终止启动，不能把合法磁盘误报为格式错误，也不能把这种失败当作正常/恢复成功验收。
+具体machine额度和七根实际页预算仍需在接线中给出证据；C5前durable门及完整系统目标保持。

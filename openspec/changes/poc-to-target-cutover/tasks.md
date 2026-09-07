@@ -59,6 +59,7 @@ kernel864、35 runtime ROOT及完整正式门通过，Cancel为21,888/24,576 byt
 - [x] 2.7b 修复formal HS trap恢复丢失VU/VS身份：保存硬件trap前身份，SRET按RV规范恢复；保留VSXL=64与SoS SPP拒绝，验证VU/VS两种来源以及IRQ期间真实Read完成，不放宽栈预算。
 - [x] 2.7c 固定D131单条InvocationTerminal记录codec：复用56-byte身份和16-byte时间，完整656-byte显式LE布局；严格encoder/decoder和独立字节fixture。11项codec与完整正式门通过，signed raw/QEMU两次Read前缀回归通过。仅机制，不启用v5 reserved HandleType，不代签Drain/Wait或spool容量。
 - [x] 2.7d 接入Terminal source到canonical record的只读投影：在SealedCaller持有唯一身份编码投影，Receive/MM请求/audit复用；拒绝错误Process kind，完整保留终局字段，编码不消费source。20项Invocation测试、kernel870及完整正式门通过，signed raw/QEMU两次Read前缀回归通过；不提前启用AuditStream。
+- [x] 2.7e 累计审计准入机制：InvocationArena默认未绑定即拒绝，用既有event sequence约束整代累计条数；成功create消耗，abort/Drain/Close不退款，绑定重入不重置，拒绝额度变更/换代/sequence溢出。Invocation24/kernel874与完整正式门通过；QEMU证实六根首次Invoke因未绑定返回AuditUnavailable。生产真实绑定与Unhealthy接线仍在2.7/2.8闭合。
 - [ ] 2.7 固定AuditStream公开wire、BootWired spool上界与SYSTEM终止预留；实现exact handle/generation、copyout和Wait联合交付。验证：partial copy/stale/容量耗尽均保留source，terminal尾段不新增可失败步骤，Audit死亡不反锁D90。
 - [ ] 2.8 最小Audit root与七根generation接线：真实ELF/artifact、MM后Audit前置、PM initial permits、profile/bundle全等重生；QEMU跨越原64-slot上限并完成mount/CryptoReady，保留消费者停顿/退出与有界失败证据。
 

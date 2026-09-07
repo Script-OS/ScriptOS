@@ -100,12 +100,13 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 **2026-09-08执行更新**：用户授权未逐项决策按推荐推进并写临时记录。[D131](../../../docs/decisions/D131-startup-audit-collection.md)
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码和已验证signed raw仍是六根，
-kernel870、35个runtime ROOT正式回归通过；QEMU两次block Read成功，formatted mount因无audit消费者
-在ReservedPrefixRead失败。单条audit Drain准备/提交机制、有界启动重试与formal HS VU/VS身份恢复
-及656-byte单条InvocationTerminal codec已完成；Terminal到wire的只读投影及唯一身份编码已通过正式门。
-最新projection切片的signed raw已复验两次Read，先前HS切片已验证
-两种HS IRQ来源。下一切片固定资源上界、
-Wait联合发布及七根artifact；不能把下面历史六根工件/栈门视为D131目标完成。
+kernel874、35个runtime ROOT正式回归通过。单条audit Drain准备/提交、有界启动重试、formal HS
+VU/VS身份恢复、656-byte codec及只读事实投影已完成。累计准入机制现默认未绑定即拒绝，
+预算按既有event sequence累计且不退款；生产真实Audit预留/绑定尚未接入，新六根QEMU在block
+首个MM Invoke返回AuditUnavailable并ReadyFailed，已不具备两次Read成功前缀。此前projection
+切片两次Read及HS切片两种IRQ来源是各自历史工件的证据，不转移到新代码。
+下一切片闭合实际spool额度/物化绑定、Wait/copyout、Unhealthy联合门及七根artifact；
+不能把下面历史六根工件/栈门视为D131目标完成。
 
 本节给出开工依据；§2.3 的带日期记录只证明当时的 checkpoint。后来的审计若撤销旧证据，
 必须更新本节，不能要求接手者从日志末尾猜当前结论。文档对账后已在合入 main 的基线上
@@ -941,6 +942,30 @@ block33、rng31、raw-store243、Entropy39，合计477页/35个mapping。import�
 spool映射及import；spool计入语义页和对应import记录，不能漏算或在语义总数之外重复加页。
 SYSTEM终止额度按D131复用ledger每根一个当前最终TerminationFact，不新增队列，也不代签完整
 D90 cleanup completion或全部未发布attempt历史。
+
+**D131累计准入机制（2026-09-08，2.7e）**：InvocationArena仅增加generation/record capacity
+绑定，复用单调event sequence累计用量；初始未绑定即拒绝，首次安装要求arena洁净，exact replay
+不重置，额度变更和换代均拒绝。每次create先验证descriptor/deadline，再在Wait/charge等effect前
+检查绑定、额度与sequence上溢；仅成功create的原不可失败尾段推进sequence。abort、Drain、
+release/Close均不退款。byte-capacity上溢拒绝，未Dispatched draft保持原撤回语义，不新造Terminal。
+host fixtures显式调用同一绑定机制；生产无test分支/默认无限额度，安装接口本身不证明实际spool。
+Invocation24项、shared236/kernel874、8项HS检查及完整35 runtime ROOT/signed raw通过，
+HS/SoS链仍为122,896/59,744 bytes。新增对抗证据包含new/init一致未绑定、Wait source满后失败不
+烧额度、abort+Drain+release后仍耗尽、重入不退款/变额换代拒绝与sequence坏状态。独立复核通过。
+
+冻结证据 `target/c3-test-generation-20260907/audit-admission/`：kernel SHA-256=
+`79fce8dcb3c79bfc6dad242b268699fc53e6f29cfb0dd26f91d8bcee1c7e8dd8`；boot、六根ELF及profile
+均未改变，profile仍为`f178cc9061db5b6d597d9999ebea344dcbc440a8f7940df6b0b93c265ff5f21f`。
+`audit-admission-irq-runtime/`验证生产未绑定拒绝：MM Ready已提交，block首个ReserveDeviceLayout
+Invoke（trap31）返回AuditUnavailable20、其余返回word为零；trap32报告MmioLayout ReadyFailed20，
+随后切向RNG入口、trap33 Clock处进入既有formal stop。HS来源VU0/VS1103，1104次返回模式断言通过。
+只读脚本/trace保留，运行副本已清理。该证据只证明未绑定无放行与既有错误路径，不证明七根成功、
+整代调度freeze或D90完整回收；ReadyFailed后仍切至另一根的现状继续由2.3/2.4联合收尾解决。
+
+累计准入裁决明确资源失败边界：所有已准入事实必须有真实保存空间，未知磁盘的完整工作量不靠
+geometry推定，超预算在下一次Invoke前拒绝并由生产联合门使generation Unhealthy；不能以额度
+失败替代正常mount/unclean recovery/CryptoReady成功验收。2.7e机制完成；真实Audit容量、七根
+绑定、耗尽Unhealthy联合提交及Wait/Drain仍未闭合，当前不恢复六根临时放行。
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 

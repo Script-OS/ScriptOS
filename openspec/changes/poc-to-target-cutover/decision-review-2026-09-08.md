@@ -126,3 +126,25 @@ MM import为14999 words/119992 bytes/30页，启动联合占用507/1024，余517
 bundle objects代入import公式，复核后已纠正；该参数实际是每mapping一个MemoryObject。
 这个余量尚须扣除Audit全部映射与新增import，不能直接作为spool配置；Audit的spool页必须同时
 进入语义页预算和import page记录，且不能在已含Audit的语义总数之外重复加页。
+
+## 5. 有限spool采用累计准入，明确资源失败边界
+
+采用generation级Invocation总预算，额度对应已真实预留的656-byte记录空间；每个成功create占
+一条，新建retry/delegated同样计数。未Dispatched即abort仍只撤回draft，但不退款；Drain/Close
+也不补额度。复用event sequence计算累计用量，不增加第二计数owner或逐条spool分配协议。
+未绑定即拒绝；同代同额度重入不重置，额度变更和换代均拒绝，符合C3一代持续至重启的边界。
+拒绝位于下一次Invocation的Wait/charge/queue/publication effect前；此前已完成的I/O仍有效。
+生产耗尽必须使generation Unhealthy并保留原记录，D90仍使用独立ledger事实槽。
+
+这修正了我先前容量表述过强的问题：1GiB合法geometry不表示有限spool能覆盖其任意metadata和
+全部暂态组合直至成功启动。现在承诺所有已准入事实有保存空间；超预算可明确资源失败，不能
+误报磁盘格式错误、丢记录、伪造整次mount回滚或把失败记成CryptoReady通过。正常mount与
+unclean recovery的成功证据、C5前durable审计和完整系统目标均保留。实际machine额度尚未选定。
+
+2.7e先落实机制；host fixture显式绑定测试预算，不改变生产默认语义。现有六根没有Audit真实
+预留，因此将暂时在首次Invocation拒绝。后续七根真实materialization联合绑定后恢复正常进展，
+不加六/七根兼容分支或临时无限额度。这里是明确的迁移缺口，不能将之前六根QEMU成功挪用为新代码证据。
+2.7e现已完成：Invocation24项、kernel874、完整正式门/签名镜像通过；真实QEMU在MM Ready后
+block首个ReserveDeviceLayout Invoke返回AuditUnavailable20，随后ReadyFailed并进入原停止路径。
+这证明未绑定确实拒绝，未证明生产spool已预留或七根可启动。ReadyFailed后仍切向RNG并在下一次
+Clock停止，整代调度freeze/D90回收仍属2.3/2.4，不能借本次负向证据勾选完成。

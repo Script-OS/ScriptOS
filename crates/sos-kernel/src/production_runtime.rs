@@ -13958,7 +13958,7 @@ mod tests {
     #[test]
     fn formal_ordinary_invocation_wait_provenance_rejects_drifted_live_mm_start() {
         let mut endpoints = SmallEndpoints::new();
-        let mut invocations = SmallInvocations::new();
+        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64);
         let mut replies = SmallReplies::new();
         let mut waits = SmallWaits::new();
         let mut caller_table = SmallTable::new();
@@ -14238,7 +14238,7 @@ mod tests {
     #[test]
     fn formal_ordinary_invocation_wait_commit_preserves_wait_core_semantics() {
         let mut endpoints = SmallEndpoints::new();
-        let mut invocations = SmallInvocations::new();
+        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64);
         let mut replies = SmallReplies::new();
         let mut waits = SmallWaits::new();
         let mut caller_table = SmallTable::new();
@@ -15058,7 +15058,7 @@ mod tests {
     #[test]
     fn formal_mm_op1_core_fixture_closes_start_receive_reply_wait_take_and_close() {
         let mut endpoints = SmallEndpoints::new();
-        let mut invocations = SmallInvocations::new();
+        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64);
         let mut replies = SmallReplies::new();
         let mut waits = SmallWaits::new();
         let mut caller_table = SmallTable::new();
@@ -15220,7 +15220,7 @@ mod tests {
     #[test]
     fn formal_block_describe_core_fixture_closes_no_attachment_transaction() {
         let mut endpoints = SmallEndpoints::new();
-        let mut invocations = SmallInvocations::new();
+        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64);
         let mut replies = SmallReplies::new();
         let mut waits = SmallWaits::new();
         let mut caller_table = SmallTable::new();
@@ -15413,7 +15413,7 @@ mod tests {
     #[test]
     fn formal_active_mm_deadline_reply_outer_snapshot_follows_move_cleanup() {
         let mut endpoints = SmallEndpoints::new();
-        let mut invocations = SmallInvocations::new();
+        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64);
         let mut replies = SmallReplies::new();
         let mut waits = SmallWaits::new();
         let mut caller_table = SmallTable::new();
@@ -15545,7 +15545,7 @@ mod tests {
     #[test]
     fn formal_active_mm_already_completed_reply_outer_snapshot_follows_move_cleanup() {
         let mut endpoints = SmallEndpoints::new();
-        let mut invocations = SmallInvocations::new();
+        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64);
         let mut replies = SmallReplies::new();
         let mut waits = SmallWaits::new();
         let mut caller_table = SmallTable::new();
@@ -15687,7 +15687,7 @@ mod tests {
     #[test]
     fn formal_mm_op4_reply_take_result_delegates_one_buffer_and_preserves_mm_source() {
         let mut endpoints = SmallEndpoints::new();
-        let mut invocations = SmallInvocations::new();
+        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64);
         let mut replies = SmallReplies::new();
         let mut waits = SmallWaits::new();
         let mut caller_table = SmallTable::new();
@@ -15874,7 +15874,7 @@ mod tests {
     #[test]
     fn formal_mm_op3_reply_take_result_delegates_exact_dma_window_and_preserves_mm_source() {
         let mut endpoints = SmallEndpoints::new();
-        let mut invocations = SmallInvocations::new();
+        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64);
         let mut replies = SmallReplies::new();
         let mut waits = SmallWaits::new();
         let mut caller_table = SmallTable::new();

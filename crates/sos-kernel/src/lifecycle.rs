@@ -26098,7 +26098,7 @@ mod tests {
         let mut memory_control = MemoryControlAuthority::new();
         let mut facets = BootMachineFacetAuthority::new();
         let mut endpoints: EndpointArena<1, 1> = EndpointArena::new();
-        let mut invocations: InvocationArena<1> = InvocationArena::new();
+        let mut invocations: InvocationArena<1> = InvocationArena::with_audit_capacity_for_test(64);
         let mut replies: ReplyArena<1> = ReplyArena::new();
         let mut waits: WaitCore<2, 4, 4> = WaitCore::new();
         let mut router = BootObjectRouter::new_with_memory_control(
