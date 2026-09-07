@@ -518,3 +518,21 @@ revalidate本就要求delegation depth0/no parent，NoBulk prepare也从入口�
 拒绝并触及commit expect。这是既有prepare/commit接受域不一致，应独立补prepare阶段的明确
 拒绝或在将来真正开放formal delegated时完成parent proof重验；不混入此次观察期限修复，
 也不因此添加重复authority/token或扩大C3公开调用面。
+
+
+## 28. Audit Drain失败先补真实请求证据，不增加机制
+
+复核现有顺序没有发现新漏洞：terminal prepare只固定快照，current AddressSpace的完整656-byte
+write permit、编码、source重验和copyout全部成功后才consume exact slot；任何提前返回都不消费
+记录或改变readiness。最后一条成功Drain只清level，不释放generation-owned source。沿用该实现，
+不为验证增加新队列、状态或测试专用生产入口。
+
+冻结v12的`audit-seven-v12-drain-reject/`已取得真实用户请求证据：Audit首次WaitOne观察到
+READABLE/sequence1后，将下一次Drain目标依次改为未映射VA1和本进程RX代码页0x9a5a4bcc，
+两次均返回InvalidUserBuffer/零附加字。每次失败后通过原Clock和AuditStream WaitOne重新观察，
+readiness/sequence完全不变；恢复原Drain地址后Success/656 bytes，读到EventId(1,1)。随后两批
+RNG Reply/Entropy TakeResult/Close、CryptoReady、RawStore Ready及301条Drain继续通过。
+
+此证据仅覆盖copyout前的完整range/权限拒绝和随后重试。它没有触发uaccess汇编中的部分store
+故障，也没有证明Audit死亡后的D90闭包；两项仍未完成。不修改页表、ledger或kernel状态来
+替代正式路径证据。输入身份与trace摘要留在同目录observations.json，运行raw副本已清理。

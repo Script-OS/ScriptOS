@@ -117,8 +117,9 @@ Reply的epoch/sequence为1/1、1/2，Entropy两次TakeResult/Close成功并进�
 先停机，尚未验证Entropy的Unhealthy Close返回。v11修正精确deadline当刻Cancel的到期仲裁，
 两批Reply/TakeResult/Close、CryptoReady与301条Drain/RawStore Ready回归通过。v12已按临时
 决策§25用既有source grant交集签发观察期限，actual SleepUntil跨过operation deadline后，
-同一Invocation的TakeResult/Close成功；两批/CryptoReady/mount继续通过。整代收尾仍未闭合。
-下一步独立闭合copy失败/source留存、精确容量耗尽
+同一Invocation的TakeResult/Close成功；两批/CryptoReady/mount继续通过。v12-drain-reject还验证
+未映射/只读Drain失败后READABLE/sequence不变，重试交付EventId(1,1)，并完成301条Drain及
+CryptoReady/mount。整代收尾仍未闭合。下一步独立闭合partial-store fault/source留存、精确容量耗尽
 first-failure与D90/PM teardown。2.2/2.7/2.8仍不勾选；历史六根证据不代签七根目标。
 
 
@@ -7058,3 +7059,22 @@ DeadlineExceeded后，恢复原同handle的TakeResult，实际返回Success/48 b
 §25的期限分层已落实；没有承诺超过source grant期限也能读取。2.2/2.3/2.4/2.7/2.8仍未完成：
 Audit copyout/source保留、精确容量first-failure及PM整代teardown继续分开处理。barrier之后不再
 运行用户Close，剩余引用由D90关闭，不能用这次Active延迟读取代签Unhealthy资源闭包。
+
+
+### 2026-09-08 Audit Drain preflight拒绝与source保留 checkpoint
+
+冻结v12的`audit-seven-v12-drain-reject/trace.live`及`observations.json`记录了两次真实失败，
+kernel/boot/profile/provisioned raw身份与上一checkpoint相同，无代码或页表修改。Audit首次
+WaitOne返回`[0,0,1,4294967296]`，即sequence1/READABLE1。在首条Drain成功前，observer仅改
+用户请求寄存器，先把656-byte目标设为未映射VA1，再设为Audit自身RX代码地址0x9a5a4bcc；
+两次均实际返回`[12,0,0,0]`。每次失败后调用原Clock::Now取得新期限，再调用同AuditStream的
+WaitOne，返回均与基线完全一致，期间没有成功Drain。恢复原请求后返回`[0,656,0,0]`，输出
+记录revision1/length656/EventId(1,1)，成功分支计数第一次增至1。
+
+后续RNG两批Reply(1/1、1/2)、Entropy两次TakeResult/Close通过；CryptoReady在Drain6，
+RawStore Ready在Drain301。所有目标到达后停止observer，未见formal stop/fatal；输入SHA与
+trace摘要已核验，运行raw副本已删除。保留run.py/observe.py/trace.gdb用于复现。
+
+没有新增生产机制，也没有重复构建未变化的kernel；沿用v12的kernel889/完整正式门结果。
+此处证明完整range/权限preflight失败不会消费source，不能代签验证后发生的部分store fault。
+partial-copy故障、Audit死亡/D90、精确容量first-failure及PM整代teardown仍保持未完成。

@@ -80,6 +80,9 @@ v11另修精确deadline当刻Cancel仲裁，kernel888/完整正式门通过；�
 CryptoReady与RawStore Ready/301条Drain回归成功。v12已用source grant上界分离观察期限，
 kernel889/完整正式门通过；真实SleepUntil跨operation deadline后同一Invocation TakeResult/Close
 成功，两批/CryptoReady/mount保持通过。2.4整代收尾及故障闭包未齐，总任务保持未完成。
+v12补充真实Drain拒绝证据：未映射/只读目标均返回InvalidUserBuffer，失败后的WaitOne仍为
+READABLE/sequence1；恢复原地址后交付EventId(1,1)，随后CryptoReady/mount与301条Drain通过。
+这是preflight失败/source保留证据，partial-store fault、Audit死亡和容量first-failure仍待闭合。
 
 - [ ] 2.7 固定AuditStream公开wire、BootWired spool上界与SYSTEM终止预留；实现exact handle/generation、copyout和Wait联合交付。验证：partial copy/stale/容量耗尽均保留source，terminal尾段不新增可失败步骤，Audit死亡不反锁D90。
 - [ ] 2.8 最小Audit root与七根generation接线：真实ELF/artifact、MM后Audit前置、PM initial permits、profile/bundle全等重生；QEMU跨越原64-slot上限并完成mount/CryptoReady，保留消费者停顿/退出与有界失败证据。
