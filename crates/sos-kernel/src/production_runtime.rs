@@ -8211,9 +8211,11 @@ where
         let table = lifecycle.process_handle_table(current.process())?;
         let rights = Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
         let capability = *table.resolve(raw, HandleType::Endpoint, rights)?;
-        let endpoint = shared::system_boot::mm_system_memory_endpoint_handle()
-            .decode()
-            .and_then(|parts| ObjectRef::new(HandleType::Endpoint, parts.slot, parts.generation))
+        // The selector is MM-local; only the still-live pre-Ready materializer journal
+        // identifies the Endpoint arena object installed at that slot.
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        let endpoint = boot
+            .initial_handle_object(shared::system_boot::C3_MM_ROOT_INDEX as usize, 4)
             .ok_or(KernelStatus::StalePermit)?;
         if capability.object != endpoint {
             return Err(KernelStatus::StalePermit);

@@ -519,6 +519,17 @@ QEMU 现已完成 PM Ready、MM permit WaitOne、MM StartCommit 与 permit Close
 后观察原 runtime stop，不能把日志标题误作该断点命中。
 
 
+**MM Ready 前 Endpoint 身份（2026-09-07）**：本地 handle slot 4 被误当成 Endpoint arena
+object slot；真实断点中 capability.object.slot=0，原检查因此返回 StalePermit。现在从仍存活的
+materializer journal 取得 MM initial handle 4 对应对象，继续精确比对 capability，保留 wait source、
+撤销戳和 commit recheck。完整正式门与 844 项 kernel 测试通过，证据 `mm-endpoint/`；kernel
+SHA-256=`f47e675df19fbfebfb9b46fdd883e483040c5175230daebdfff23fb0331b0dcf`，raw=
+`eb77395e24c5344990820bd8402cdb8ebfdec61782042873487bf3169c19376a`。真实 QEMU 中 MM
+RuntimeContract 已通过并发出 Ready 请求；随后 `scrub_backing` 写控制页 `0xc4000000` 触发
+VS store fault 15，尚未提交 MM Ready，见 `mm-endpoint-runtime/`。Ready 后同类 namespace
+假设另行核对；其 journal 已退休，不能复用本修复的权威来源。2.2 继续未完成。
+
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，
