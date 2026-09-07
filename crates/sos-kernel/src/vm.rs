@@ -1135,9 +1135,11 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         Ok(root)
     }
 
-    /// 释放整棵页表树（叶子表先释放、根最后），随后对 exact resident-hart
-    /// 集执行全量 shootdown；确认前页池根和 ASID 均不可复用。仍有 leaf
-    /// attachment 时拒绝释放，防止绕过 ResidentPage 引用/计费归还 gate。
+    /// 释放整棵空页表树（叶子表先释放、根最后）。预检阶段以有界队列发现整棵
+    /// 本地树并拒绝 leaf/alias/cycle；随后先按反向队列清除所有本地 PTE，再对
+    /// exact resident-hart 集执行全量 shootdown，确认后才释放页表页；ASID binding
+    /// 仍由既有 owner 流程随后回收。
+    /// 外部 supervisor branch 只清 root 的本地槽位，不遍历其 backing。
     pub fn free_root(&mut self, root: TableRef) -> Result<(), VmError> {
         let root_index = self.page_index(root)?;
         self.verify_root_supervisor_branch(root_index)?;
@@ -1147,26 +1149,21 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
                 return Err(VmError::AddressSpaceActive);
             }
         }
-        let mut verify_visited = [false; POOL_PAGES];
-        self.verify_tree_has_no_leaves(root_index, root_index, &mut verify_visited)?;
-        let mut detached = [usize::MAX; POOL_PAGES];
-        let mut visited = [false; POOL_PAGES];
-        let mut detached_count = 0;
-        self.detach_tree_links(
-            root_index,
-            root_index,
-            &mut visited,
-            &mut detached,
-            &mut detached_count,
-        );
+        let mut tables = [usize::MAX; POOL_PAGES];
+        let table_count = self.verify_tree_has_no_leaves(root_index, &mut tables)?;
+        // The complete tree is preflighted and parent entries are now retired in one
+        // non-fallible pass. Every page remains allocated until the exact shootdown ACK.
+        for table in tables[..table_count].iter().rev().copied() {
+            self.pages[table].fill(0);
+        }
         if binding_slot.is_some() {
             self.shootdown(root, 0, 0);
         }
-        // Parent PTEs were invalidated before the closure, but every table page remained
-        // allocated and unreusable. Only the successful ACK makes storage release legal.
-        for table in detached.into_iter().take(detached_count) {
+        // PTEs were invalidated before the closure, but every table page remained allocated and
+        // unreusable. Only the successful ACK makes storage release legal.
+        for table in tables[..table_count].iter().rev().copied() {
             self.free_page_storage(table)
-                .expect("preflighted detached page-table storage must be releasable");
+                .expect("preflighted page-table storage must be releasable");
         }
         Ok(())
     }
@@ -2420,107 +2417,85 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         self.live_child(entry).map(|child| (child, false))
     }
 
-    /// 递归清除 parent links，但保持所有表页 allocated；post-order 结果只在
-    /// remote closure 成功后释放。`visited` 同时拒绝 child alias/cycle。
-    fn detach_tree_links(
-        &mut self,
-        table: usize,
-        root_table: usize,
-        visited: &mut [bool; POOL_PAGES],
-        detached: &mut [usize; POOL_PAGES],
-        detached_count: &mut usize,
-    ) {
-        assert!(
-            table < POOL_PAGES && !visited[table] && *detached_count < POOL_PAGES,
-            "free_root must use the complete preflighted local page-table tree"
-        );
-        visited[table] = true;
-        for slot in 0..PT_ENTRIES {
-            if table == root_table
-                && self
-                    .supervisor_branch
-                    .as_ref()
-                    .is_some_and(|seal| seal.l2_slot() == slot)
-            {
-                self.pages[table][slot] = 0;
-                continue;
-            }
-            let entry = self.pages[table][slot];
-            if entry & PTE_V != 0 && entry & PTE_PERM_MASK == 0 {
-                let child = self
-                    .live_child(entry)
-                    .expect("free_root preflighted every local child table");
-                self.detach_tree_links(child, root_table, visited, detached, detached_count);
-                self.pages[table][slot] = 0;
-            }
-        }
-        detached[*detached_count] = table;
-        *detached_count += 1;
-    }
-
     /// 预检整棵树不含 leaf，保证 `free_table` 不会中途发现 page attachment
-    /// 后留下半释放状态。
+    /// 后留下半释放状态。队列按发现顺序保存父表在子表之前，因此反向遍历
+    /// 可以在 shootdown 前完成全部本地断链，而不依赖递归深度。
     fn verify_tree_has_no_leaves(
         &self,
         table: usize,
-        root_table: usize,
-        visited: &mut [bool; POOL_PAGES],
-    ) -> Result<(), VmError> {
-        if table >= POOL_PAGES || visited[table] {
+        tables: &mut [usize; POOL_PAGES],
+    ) -> Result<usize, VmError> {
+        if table >= POOL_PAGES {
             return Err(VmError::Corrupt);
         }
-        visited[table] = true;
-        // 每张表只扫描一次 sparse ledger。这样空树回收是
-        // O(table_pages * (512 + attachments))，不会对 512 个空槽逐项重扫 ledger。
-        let mut seen_locations = [0u64; PT_ENTRIES / 64];
-        let mut has_live_attachment = false;
-        for attachment in self.leaf_attachments.iter().copied() {
-            self.validate_leaf_attachment(attachment)?;
-            if attachment.is_empty() || attachment.table() != table {
-                continue;
-            }
-            let slot = attachment.slot();
-            let bit = 1u64 << (slot % 64);
-            if seen_locations[slot / 64] & bit != 0 {
-                return Err(VmError::Corrupt);
-            }
-            seen_locations[slot / 64] |= bit;
-            if attachment.is_reserved() {
-                // free_root 与 outstanding prepare 不能并发；泄漏 reservation
-                // 必须 fail closed，不能把其路径当空树释放。
-                return Err(VmError::Corrupt);
-            }
-            let entry = self.pages[table][slot];
-            if !leaf_pte_is_live(entry)? {
-                return Err(VmError::Corrupt);
-            }
-            has_live_attachment = true;
-        }
-        if has_live_attachment {
-            return Err(VmError::LeafAttached);
-        }
-        for slot in 0..PT_ENTRIES {
-            if table == root_table
-                && self
-                    .supervisor_branch
-                    .as_ref()
-                    .is_some_and(|seal| seal.l2_slot() == slot)
-            {
-                continue;
-            }
-            let entry = self.pages[table][slot];
-            if entry & PTE_V == 0 {
-                if entry != 0 {
+        tables[0] = table;
+        let mut table_count = 1;
+        let mut cursor = 0;
+        while cursor < table_count {
+            let table = tables[cursor];
+            cursor += 1;
+            // 每张表只扫描一次 sparse ledger。这样空树回收是
+            // O(table_pages * (512 + attachments))，不会对 512 个空槽逐项重扫 ledger。
+            let mut seen_locations = [0u64; PT_ENTRIES / 64];
+            let mut has_live_attachment = false;
+            for attachment in self.leaf_attachments.iter().copied() {
+                self.validate_leaf_attachment(attachment)?;
+                if attachment.is_empty() || attachment.table() != table {
+                    continue;
+                }
+                let slot = attachment.slot();
+                let bit = 1u64 << (slot % 64);
+                if seen_locations[slot / 64] & bit != 0 {
                     return Err(VmError::Corrupt);
                 }
-                continue;
+                seen_locations[slot / 64] |= bit;
+                if attachment.is_reserved() {
+                    // free_root 与 outstanding prepare 不能并发；泄漏 reservation
+                    // 必须 fail closed，不能把其路径当空树释放。
+                    return Err(VmError::Corrupt);
+                }
+                let entry = self.pages[table][slot];
+                if !leaf_pte_is_live(entry)? {
+                    return Err(VmError::Corrupt);
+                }
+                has_live_attachment = true;
             }
-            if entry & PTE_PERM_MASK != 0 {
-                return Err(VmError::Corrupt);
+            if has_live_attachment {
+                return Err(VmError::LeafAttached);
             }
-            self.verify_tree_has_no_leaves(self.live_child(entry)?, root_table, visited)?;
+            for slot in 0..PT_ENTRIES {
+                if table == tables[0]
+                    && self
+                        .supervisor_branch
+                        .as_ref()
+                        .is_some_and(|seal| seal.l2_slot() == slot)
+                {
+                    continue;
+                }
+                let entry = self.pages[table][slot];
+                if entry & PTE_V == 0 {
+                    if entry != 0 {
+                        return Err(VmError::Corrupt);
+                    }
+                    continue;
+                }
+                if entry & PTE_PERM_MASK != 0 {
+                    return Err(VmError::Corrupt);
+                }
+                let child = self.live_child(entry)?;
+                // The queue is also the visited set.  A parent is enqueued before its children,
+                // so the same order can be traversed backwards after the preflight succeeds.
+                if tables[..table_count].contains(&child) {
+                    return Err(VmError::Corrupt);
+                }
+                if table_count == POOL_PAGES {
+                    return Err(VmError::Corrupt);
+                }
+                tables[table_count] = child;
+                table_count += 1;
+            }
         }
-        Ok(())
+        Ok(table_count)
     }
 
     fn free_page_storage(&mut self, table: usize) -> Result<(), VmError> {
@@ -3393,6 +3368,24 @@ mod tests {
             core.query_perms(root, 0x4000_0000),
             Err(VmError::StaleTable)
         );
+    }
+
+    #[test]
+    fn free_root_releases_a_deep_chain_using_the_full_pool_capacity() {
+        let mut core = VmCore::<32>::new();
+        let (root, _) = alloc_space(&mut core);
+        let mut parent = core.page_index(root).unwrap();
+        for _ in 1..32 {
+            let child = core.alloc_page().unwrap();
+            let gpa = core.table_gpa(child.index as usize).unwrap();
+            core.pages[parent][0] = ((gpa >> 12) << 10) | PTE_V;
+            parent = child.index as usize;
+        }
+        assert_eq!(core.free_pages(), 0);
+
+        core.free_root(root).unwrap();
+
+        assert_eq!(core.free_pages(), 32);
     }
 
     #[test]
@@ -4374,20 +4367,32 @@ mod tests {
         aliased.pages[root_index][0] = entry;
         aliased.pages[root_index][1] = entry;
         let free = aliased.free_pages();
+        let pages = aliased.pages;
+        let allocated = aliased.meta.map(|meta| meta.allocated);
+        let shootdowns = aliased.test_translation_closures();
         assert_eq!(aliased.free_root(root), Err(VmError::Corrupt));
         assert_eq!(
             aliased.free_pages(),
             free,
             "preflight failure is effect-free"
         );
+        assert_eq!(aliased.pages, pages);
+        assert_eq!(aliased.meta.map(|meta| meta.allocated), allocated);
+        assert_eq!(aliased.test_translation_closures(), shootdowns);
 
         let mut cyclic = VmCore::<1, 1, 1>::new();
         let (root, _) = alloc_space(&mut cyclic);
         let root_index = cyclic.page_index(root).unwrap();
         let root_gpa = cyclic.table_gpa(root_index).unwrap();
         cyclic.pages[root_index][0] = ((root_gpa >> 12) << 10) | PTE_V;
+        let pages = cyclic.pages;
+        let allocated = cyclic.meta.map(|meta| meta.allocated);
+        let shootdowns = cyclic.test_translation_closures();
         assert_eq!(cyclic.free_root(root), Err(VmError::Corrupt));
         assert_eq!(cyclic.free_pages(), 0);
+        assert_eq!(cyclic.pages, pages);
+        assert_eq!(cyclic.meta.map(|meta| meta.allocated), allocated);
+        assert_eq!(cyclic.test_translation_closures(), shootdowns);
     }
 
     #[test]

@@ -844,15 +844,6 @@ if [ -z "$FORMAL_BOOT_ROOT_VISIT_SYMBOL" ]; then
     echo "formal ELF does not contain one unique boot dependency visitor" >&2
     exit 1
 fi
-# Both VM tree walkers mark a table before recursing and reject a repeated or
-# out-of-pool index before further descent. Count the rejecting frame too: at
-# most POOL_PAGES + 1 frames, even for a corrupt graph deeper than Sv39.
-FORMAL_VM_POOL_PAGES=$(awk '$0 ~ /^pub const PRODUCTION_VM_POOL_PAGES: usize = [0-9]+;$/ {
-    value = $NF; sub(/;$/, "", value); print value
-}' "$REPO_ROOT/crates/sos-kernel/src/vm.rs")
-case "$FORMAL_VM_POOL_PAGES" in
-    ''|*[!0-9]*) echo "missing production VM pool bound" >&2; exit 1 ;;
-esac
 FORMAL_CALL_GRAPH_FUNCTIONS="$FORMAL_ARTIFACT_DIR/formal-call-functions.in"
 printf '%s\n' "$FORMAL_KERNEL_SYMBOLS" | awk '
     $4 == "FUNC" && $NF != "" { printf "FUNC\t%s\t%s\t%d\n", $NF, $2, $3+0 }
@@ -880,17 +871,6 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         "$FORMAL_BLAKE3_RECURSION_SYMBOL" "$FORMAL_BLAKE3_MAX_ACTIVE_FRAMES"
     printf 'RECURSION_BOUND\t%s\t%s\n' \
         "$FORMAL_BOOT_ROOT_VISIT_SYMBOL" "$FORMAL_BOOT_ROOT_VISIT_MAX_ACTIVE_FRAMES"
-    for formal_vm_walker in verify_tree_has_no_leaves detach_tree_links; do
-        formal_vm_symbol=$(printf '%s\n' "$FORMAL_KERNEL_SYMBOLS" | awk -v name="$formal_vm_walker" '
-            $4 == "FUNC" && index($NF, name) && !seen[$NF]++ { count++; symbol = $NF }
-            END { if (count == 1) print symbol }
-        ')
-        if [ -z "$formal_vm_symbol" ]; then
-            echo "missing unique VM recursion symbol: $formal_vm_walker" >&2
-            exit 1
-        fi
-        printf 'RECURSION_BOUND\t%s\t%s\n' "$formal_vm_symbol" "$((FORMAL_VM_POOL_PAGES + 1))"
-    done
     printf '%s\n' "$FORMAL_STACK_SIZES" | awk '
         $1 ~ /^[0-9]+$/ && NF >= 2 {
             bytes = $1
