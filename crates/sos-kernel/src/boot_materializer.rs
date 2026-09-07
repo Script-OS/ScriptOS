@@ -1144,6 +1144,10 @@ struct PreparedMmReadyAdmission {
     presented_handoff: ObjectRef,
 }
 
+// Admission plans have no release-on-drop effects. Their initialized fields are borrowed
+// in place and moved only on Closed; early rejection/retry simply discards the observations.
+const _: () = assert!(!core::mem::needs_drop::<PreparedMmReadyAdmission>());
+
 enum MmReadyPrecloseOutcome {
     Closed,
     Retry(BootMaterializerCommitOutcome),
@@ -5738,16 +5742,20 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         ready_contract_digest: [u8; 32],
         output: &mut MaybeUninit<BootGenerationWaitCommit<BootGenerationHealth, WAIT_THREADS>>,
     ) -> Result<BootMaterializerCommitOutcome, BootMaterializerError> {
-        let admission = self.prepare_mm_ready_admission(
+        let mut admission = MaybeUninit::uninit();
+        self.prepare_mm_ready_admission_into(
             handoff,
             memory_control,
             caller,
             presented_handoff,
             ready_contract_digest,
+            &mut admission,
         )?;
-        self.preflight_mm_ready_ledger_admission(ledger, &admission, waits)?;
+        // SAFETY: the effect-free producer initialized every field on success.
+        let admission = unsafe { admission.assume_init_mut() };
+        self.preflight_mm_ready_ledger_admission(ledger, admission, waits)?;
         match self.prepare_mm_ready_until_closed(
-            &admission,
+            admission,
             gateway,
             lifecycle,
             resident_gateway,
@@ -5759,9 +5767,13 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 handoff,
                 memory_control,
                 gateway,
-                PreparedMmReadyClosedPlans {
-                    handoff: admission.handoff,
-                    memory_control: admission.memory_control,
+                // Transfer each original linear plan only after Closed. The backing
+                // MaybeUninit is never read or dropped after these moves.
+                unsafe {
+                    PreparedMmReadyClosedPlans {
+                        handoff: core::ptr::addr_of!(admission.handoff).read(),
+                        memory_control: core::ptr::addr_of!(admission.memory_control).read(),
+                    }
                 },
                 waits,
                 output,
@@ -5769,17 +5781,18 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         }
     }
 
-    /// Effect-free MM admission before any external staging. The returned plans and request are
-    /// stack-only; no WaitCore token is retained because the close/scrub progress may retry.
+    /// Effect-free MM admission before any external staging. Write plans and request directly
+    /// into the caller's slot; no WaitCore token survives resumable close/scrub progress.
     #[inline(never)]
-    fn prepare_mm_ready_admission(
+    fn prepare_mm_ready_admission_into(
         &self,
         handoff: &mut BootMemoryHandoffAuthority,
         memory_control: &mut MemoryControlAuthority,
         caller: PreparedBootRootReady,
         presented_handoff: ObjectRef,
         ready_contract_digest: [u8; 32],
-    ) -> Result<PreparedMmReadyAdmission, BootMaterializerError> {
+        output: &mut MaybeUninit<PreparedMmReadyAdmission>,
+    ) -> Result<(), BootMaterializerError> {
         let start = caller.into_start_fact();
         let (_roots, registry, transfer_digest) =
             self.preflight_mm_transfer(start, presented_handoff)?;
@@ -5804,13 +5817,16 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             bulk_buffer_window_count: u32::try_from(self.bulk_window_count)
                 .map_err(|_| BootMaterializerError::CapacityExceeded)?,
         };
-        Ok(PreparedMmReadyAdmission {
-            handoff,
-            memory_control,
-            request,
-            start,
-            presented_handoff,
-        })
+        let output = output.as_mut_ptr();
+        // All fallible admission checks precede these writes to unpublished storage.
+        unsafe {
+            core::ptr::addr_of_mut!((*output).handoff).write(handoff);
+            core::ptr::addr_of_mut!((*output).memory_control).write(memory_control);
+            core::ptr::addr_of_mut!((*output).request).write(request);
+            core::ptr::addr_of_mut!((*output).start).write(start);
+            core::ptr::addr_of_mut!((*output).presented_handoff).write(presented_handoff);
+        }
+        Ok(())
     }
 
     /// Prove the eventual ledger/WaitCore transition before external MM staging. The proof is
