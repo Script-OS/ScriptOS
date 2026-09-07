@@ -613,10 +613,11 @@ pub(crate) struct PreparedFormalOrdinaryInvocationWait {
     immutable_request: InvocationRequest,
     expects_reply: bool,
     bulk_terminal_disposition: BulkTerminalDisposition,
+    provider_root_index: u32,
     provider_start: StartFact,
     provider_identity: SealedCaller,
     provider_table_snapshot: HandleTableSnapshotId,
-    canonical_mm_endpoint: ObjectRef,
+    canonical_provider_endpoint: ObjectRef,
     route: EndpointRoute,
 }
 
@@ -694,7 +695,11 @@ struct PreparedFormalOrdinaryInvocationObservation {
     immutable_request: InvocationRequest,
     expects_reply: bool,
     bulk_terminal_disposition: BulkTerminalDisposition,
-    canonical_mm_endpoint: ObjectRef,
+    provider_root_index: u32,
+    provider_start: StartFact,
+    provider_identity: SealedCaller,
+    provider_table_snapshot: HandleTableSnapshotId,
+    canonical_provider_endpoint: ObjectRef,
     route: EndpointRoute,
 }
 
@@ -715,6 +720,59 @@ impl PreparedFormalOrdinaryInvocationObservation {
             return Err(KernelStatus::StalePermit);
         }
         Ok(())
+    }
+
+    fn validate_provider_snapshot<PUB>(
+        &self,
+        lifecycle: &ProductionLifeAuthority<PUB>,
+        ledger: &BootGenerationLedger,
+    ) -> Result<RawHandle, KernelStatus>
+    where
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+    {
+        let _ =
+            formal_ordinary_invoke_client_handle(self.caller_root_index, self.provider_root_index)
+                .ok_or(KernelStatus::OperationDenied)?;
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        if health.generation != self.generation
+            || health.ready_mask & (1u16 << self.provider_root_index) == 0
+            || lifecycle.start_fact(self.provider_identity.process)? != self.provider_start
+            || lifecycle.sealed_caller(self.provider_identity.process)? != self.provider_identity
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (blueprint, receipt) = ledger.active_started_root_runtime_facts(self.provider_start)?;
+        if receipt.generation() != self.generation
+            || receipt.root_index() != self.provider_root_index
+            || blueprint.root_index != self.provider_root_index
+            || blueprint.role != receipt.role()
+            || receipt.process() != self.provider_start.process
+            || receipt.thread() != self.provider_start.thread
+            || receipt.address_space() != self.provider_start.address_space
+            || receipt.expected_context() != self.provider_start.context
+            || receipt.prepared_lifecycle_epoch() != self.provider_start.lifecycle_epoch
+            || receipt.launch_operation() != self.provider_start.launch
+            || receipt.final_layout_digest() != self.provider_start.initial_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let provider_handle = formal_provider_endpoint_contract(self.provider_root_index)
+            .ok_or(KernelStatus::OperationDenied)?
+            .0;
+        let provider_table = lifecycle.process_handle_table(self.provider_identity.process)?;
+        if provider_table.snapshot_id() != self.provider_table_snapshot
+            || provider_table
+                .resolve(
+                    provider_handle,
+                    HandleType::Endpoint,
+                    canonical_mm_provider_wait_rights(),
+                )?
+                .object
+                != self.canonical_provider_endpoint
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(provider_handle)
     }
 }
 
@@ -774,9 +832,9 @@ pub(crate) struct PreparedFormalOrdinaryInvocationClose {
     prepared: PreparedInvocationClose,
 }
 
-#[must_use = "a prepared active-MM receive must be committed or explicitly aborted"]
+#[must_use = "a prepared active-provider receive must be committed or explicitly aborted"]
 #[cfg(any(test, target_arch = "riscv64"))]
-pub(crate) struct PreparedFormalActiveMmReceive {
+pub(crate) struct PreparedFormalActiveProviderReceive {
     current_process: ObjectRef,
     current_execution_thread: ObjectRef,
     current_address_space: crate::lifecycle::AddressSpaceId,
@@ -785,8 +843,9 @@ pub(crate) struct PreparedFormalActiveMmReceive {
     current_frame: usize,
     current_kernel_stack_top: usize,
     generation: crate::lifecycle::BootGenerationId,
+    provider_root_index: u32,
     current_table_snapshot: HandleTableSnapshotId,
-    canonical_mm_endpoint: ObjectRef,
+    canonical_provider_endpoint: ObjectRef,
     route: EndpointRoute,
     endpoint_handle: RawHandle,
     reply_revocation: RevocationStamp,
@@ -797,7 +856,7 @@ pub(crate) struct PreparedFormalActiveMmReceive {
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
-impl PreparedFormalActiveMmReceive {
+impl PreparedFormalActiveProviderReceive {
     /// Return the exact inner Receive proof slot without moving its bounded aggregate.  The
     /// formal trap owns this slot through its operation-local scratch.
     pub(crate) unsafe fn prepared_slot(
@@ -853,15 +912,16 @@ impl PreparedFormalActiveMmReceive {
     }
 }
 
-#[must_use = "a prepared active-MM reply must be committed or explicitly aborted"]
+#[must_use = "a prepared active-provider reply must be committed or explicitly aborted"]
 #[cfg(any(test, target_arch = "riscv64"))]
-pub(crate) struct PreparedFormalActiveMmReply {
+pub(crate) struct PreparedFormalActiveProviderReply {
     current_process: ObjectRef,
     current_execution_thread: ObjectRef,
     current_address_space_satp: usize,
     current_frame: usize,
     current_kernel_stack_top: usize,
     generation: crate::lifecycle::BootGenerationId,
+    provider_root_index: u32,
     current_table_snapshot: HandleTableSnapshotId,
     caller_table_snapshot: HandleTableSnapshotId,
     caller_process: ObjectRef,
@@ -872,7 +932,7 @@ pub(crate) struct PreparedFormalActiveMmReply {
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
-impl PreparedFormalActiveMmReply {
+impl PreparedFormalActiveProviderReply {
     pub(crate) const fn terminal_won(&self) -> bool {
         self.prepared.terminal_won()
     }
@@ -995,13 +1055,13 @@ fn canonical_mm_provider_wait_rights() -> Rights {
 /// mutable and cannot be constructed from request payload.
 #[derive(Clone, Copy)]
 #[cfg(any(test, target_arch = "riscv64"))]
-pub(crate) struct FormalOrdinaryMmInvokeIdentities {
+pub(crate) struct FormalOrdinaryInvokeIdentities {
     caller: SealedCaller,
     provider: SealedCaller,
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
-impl CallerIdentityAccess for FormalOrdinaryMmInvokeIdentities {
+impl CallerIdentityAccess for FormalOrdinaryInvokeIdentities {
     fn sealed_caller(&self, process: ObjectRef) -> Result<SealedCaller, KernelStatus> {
         if process == self.caller.process {
             Ok(self.caller)
@@ -1018,15 +1078,15 @@ impl CallerIdentityAccess for FormalOrdinaryMmInvokeIdentities {
 /// future-wake preflight failure or consume it through the matching commit method.
 #[must_use = "a prepared formal InvokeStart must be committed or explicitly aborted"]
 #[cfg(any(test, target_arch = "riscv64"))]
-pub(crate) struct PreparedFormalOrdinaryMmInvokeStart {
+pub(crate) struct PreparedFormalOrdinaryInvokeStart {
     prepared: PreparedInvokeStart<PRODUCTION_THREAD_SLOTS>,
     caller_start: StartFact,
     provider_start: StartFact,
-    identities: FormalOrdinaryMmInvokeIdentities,
+    identities: FormalOrdinaryInvokeIdentities,
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
-impl PreparedFormalOrdinaryMmInvokeStart {
+impl PreparedFormalOrdinaryInvokeStart {
     pub(crate) const fn wait_preview(
         &self,
     ) -> &crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 1> {
@@ -1049,38 +1109,97 @@ fn formal_active_driver_root_handles(root_index: u32) -> Option<(RawHandle, RawH
     })
 }
 
-/// Authority-free shape/root admission for the first ordinary SYSTEM-root IPC operation. Root
-/// identity comes from the active BootGeneration receipt in production; this helper only maps that
-/// already-trusted index to its canonical local client handle and validates the register request.
+/// Map one trusted ordinary caller/provider pair to the caller's canonical local client selector.
+/// Provider selection must happen through this handle before operation-specific validation so
+/// colliding operation numbers cannot select a service.
 #[cfg(any(test, target_arch = "riscv64"))]
-fn validate_formal_ordinary_mm_invoke_start_request(
-    root_index: u32,
-    request: CapInvokeRequest,
-) -> Result<RawHandle, KernelStatus> {
-    let expected_target = formal_ordinary_root_memory_endpoint_handle(root_index)
-        .ok_or(KernelStatus::OperationDenied)?;
-    if request.target != expected_target {
-        return Err(KernelStatus::OperationDenied);
+pub(crate) fn formal_ordinary_invoke_client_handle(
+    caller_root_index: u32,
+    provider_root_index: u32,
+) -> Option<RawHandle> {
+    if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX {
+        return formal_ordinary_root_memory_endpoint_handle(caller_root_index);
     }
-    if !formal_ordinary_root_allows_memory_operation(root_index, request.control.operation())
-        || request.control.mode() != InvokeMode::Start
-    {
+    match (caller_root_index, provider_root_index) {
+        (
+            shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+            shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+        ) => Some(shared::system_boot::raw_store_block_endpoint_handle()),
+        _ => None,
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn formal_ordinary_invoke_provider_root(caller_root_index: u32, target: RawHandle) -> Option<u32> {
+    [
+        shared::system_boot::C3_MM_ROOT_INDEX,
+        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+    ]
+    .into_iter()
+    .find(|provider_root_index| {
+        formal_ordinary_invoke_client_handle(caller_root_index, *provider_root_index)
+            == Some(target)
+    })
+}
+
+/// Authority-free shape/root admission for one ordinary SYSTEM-root IPC Start. Root identity comes
+/// from the active BootGeneration receipt; the exact local target selects MM or block before the
+/// chosen service's operation and shape are checked.
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_ordinary_invoke_start_request(
+    caller_root_index: u32,
+    request: CapInvokeRequest,
+) -> Result<(RawHandle, u32), KernelStatus> {
+    let provider_root_index =
+        formal_ordinary_invoke_provider_root(caller_root_index, request.target)
+            .ok_or(KernelStatus::OperationDenied)?;
+    let expected_target =
+        formal_ordinary_invoke_client_handle(caller_root_index, provider_root_index)
+            .ok_or(KernelStatus::OperationDenied)?;
+    if request.control.mode() != InvokeMode::Start {
         return Err(KernelStatus::UnsupportedOperation);
     }
-    if request.control.inline_count() != 2
+    match provider_root_index {
+        shared::system_boot::C3_MM_ROOT_INDEX => {
+            if !formal_ordinary_root_allows_memory_operation(
+                caller_root_index,
+                request.control.operation(),
+            ) {
+                return Err(KernelStatus::UnsupportedOperation);
+            }
+        }
+        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => {
+            if request.control.operation()
+                != shared::block_service::BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE
+            {
+                return Err(KernelStatus::UnsupportedOperation);
+            }
+        }
+        _ => return Err(KernelStatus::OperationDenied),
+    }
+    let valid_inline = match provider_root_index {
+        shared::system_boot::C3_MM_ROOT_INDEX => {
+            request.control.inline_count() == 2
+                && formal_ordinary_mm_inline_words_are_canonical(
+                    caller_root_index,
+                    request.control.operation(),
+                    request.inline_words,
+                )
+        }
+        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => {
+            request.control.inline_count() == 0 && request.inline_words == [0, 0]
+        }
+        _ => false,
+    };
+    if !valid_inline
         || request.control.attachment_count() != 0
         || request.descriptor != RawHandle::INVALID
         || request.deadline.clock_epoch == 0
         || !request.deadline.is_well_formed()
-        || !formal_ordinary_mm_inline_words_are_canonical(
-            root_index,
-            request.control.operation(),
-            request.inline_words,
-        )
     {
         return Err(KernelStatus::InvalidDescriptor);
     }
-    Ok(expected_target)
+    Ok((expected_target, provider_root_index))
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -1200,28 +1319,44 @@ fn formal_ordinary_driver_dma_profile_key(
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
-fn validate_formal_ordinary_mm_invocation_request(
-    root_index: u32,
+fn validate_formal_ordinary_invocation_request(
+    caller_root_index: u32,
+    provider_root_index: u32,
     request: InvocationRequest,
     expects_reply: bool,
     bulk_terminal_disposition: BulkTerminalDisposition,
 ) -> Result<(), KernelStatus> {
-    let _ = formal_ordinary_root_memory_endpoint_handle(root_index)
+    let _ = formal_ordinary_invoke_client_handle(caller_root_index, provider_root_index)
+        .ok_or(KernelStatus::OperationDenied)?;
+    let (_, _, expected_revision, _) = formal_provider_endpoint_contract(provider_root_index)
         .ok_or(KernelStatus::OperationDenied)?;
     if !expects_reply
         || bulk_terminal_disposition != BulkTerminalDisposition::NoBulk
         || !request.is_well_formed()
-        || request.expected_interface_revision != MM_SYSTEM_MEMORY_INTERFACE_REVISION
-        || !formal_ordinary_root_allows_memory_operation(root_index, request.operation)
-        || request.inline_count != 2
+        || request.expected_interface_revision != expected_revision
         || request.descriptor_word_count != 0
         || request.attachment_count != 0
-        || !formal_ordinary_mm_inline_words_are_canonical(
-            root_index,
-            request.operation,
-            request.inline,
-        )
     {
+        return Err(KernelStatus::StalePermit);
+    }
+    let valid_request = match provider_root_index {
+        shared::system_boot::C3_MM_ROOT_INDEX => {
+            formal_ordinary_root_allows_memory_operation(caller_root_index, request.operation)
+                && request.inline_count == 2
+                && formal_ordinary_mm_inline_words_are_canonical(
+                    caller_root_index,
+                    request.operation,
+                    request.inline,
+                )
+        }
+        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => {
+            request.operation == shared::block_service::BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE
+                && request.inline_count == 0
+                && request.inline == [0, 0]
+        }
+        _ => false,
+    };
+    if !valid_request {
         return Err(KernelStatus::StalePermit);
     }
     Ok(())
@@ -1459,10 +1594,20 @@ fn validate_formal_ordinary_invocation_close_request(
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
-fn validate_formal_active_mm_receive_request(
+fn validate_formal_active_provider_receive_request(
+    provider_root_index: u32,
     request: CapInvokeRequest,
 ) -> Result<(u64, usize), KernelStatus> {
-    if request.target != shared::system_boot::mm_system_memory_endpoint_handle()
+    let (expected, _, _, _) = formal_provider_endpoint_contract(provider_root_index)
+        .filter(|_| {
+            matches!(
+                provider_root_index,
+                shared::system_boot::C3_MM_ROOT_INDEX
+                    | shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
+            )
+        })
+        .ok_or(KernelStatus::OperationDenied)?;
+    if request.target != expected
         || request.control.operation() != ENDPOINT_OPERATION_RECEIVE
         || request.control.mode() != InvokeMode::Receive
     {
@@ -1526,6 +1671,52 @@ fn validate_formal_active_mm_reply_request(
             attachment_count: request.control.attachment_count(),
         },
     ))
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_block_namespace_reply_request(
+    request: CapInvokeRequest,
+) -> Result<(RawHandle, shared::block_service::BlockNamespaceReply), KernelStatus> {
+    if request.control.operation() != REPLY_OPERATION_COMMIT
+        || request.control.mode() != InvokeMode::Blocking
+    {
+        return Err(KernelStatus::UnsupportedOperation);
+    }
+    if request
+        .target
+        .decode()
+        .is_none_or(|parts| parts.kind != HandleType::Reply)
+    {
+        return Err(KernelStatus::WrongHandleType);
+    }
+    if request.control.inline_count() != 2
+        || request.control.attachment_count() != 0
+        || request.descriptor != RawHandle::INVALID
+        || !request.deadline.is_well_formed()
+        || request.deadline.clock_epoch != 0
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let provider_status = shared::block_service::BlockServiceProviderStatus::from_raw(
+        u32::try_from(request.deadline.ticks).map_err(|_| KernelStatus::InvalidDescriptor)?,
+    )
+    .ok_or(KernelStatus::InvalidDescriptor)?;
+    let reply = if provider_status == shared::block_service::BlockServiceProviderStatus::Success {
+        let logical_block_bytes =
+            u32::try_from(request.inline_words[1]).map_err(|_| KernelStatus::InvalidDescriptor)?;
+        shared::block_service::BlockNamespaceReply::success(
+            request.inline_words[0],
+            logical_block_bytes,
+        )
+        .ok_or(KernelStatus::InvalidDescriptor)?
+    } else {
+        if request.inline_words != [0, 0] {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        shared::block_service::BlockNamespaceReply::failure(provider_status)
+            .ok_or(KernelStatus::InvalidDescriptor)?
+    };
+    Ok((request.target, reply))
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -2327,19 +2518,20 @@ where
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
-fn validate_formal_active_mm_received_invocation<PUB>(
+fn validate_formal_active_provider_received_invocation<PUB>(
     lifecycle: &ProductionLifeAuthority<PUB>,
     ledger: &BootGenerationLedger,
+    provider_root_index: u32,
     active_generation: crate::lifecycle::BootGenerationId,
-    canonical_mm_endpoint: ObjectRef,
+    canonical_provider_endpoint: ObjectRef,
     route: EndpointRoute,
     envelope: ReceivedInvocationEnvelope,
 ) -> Result<(), KernelStatus>
 where
     PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
 {
-    if envelope.endpoint_slot != canonical_mm_endpoint.slot
-        || envelope.endpoint_generation != canonical_mm_endpoint.generation
+    if envelope.endpoint_slot != canonical_provider_endpoint.slot
+        || envelope.endpoint_generation != canonical_provider_endpoint.generation
         || envelope.endpoint_epoch != route.endpoint_epoch
         || envelope.origin != envelope.current_sender
     {
@@ -2353,11 +2545,12 @@ where
     .ok_or(KernelStatus::StalePermit)?;
     let start = lifecycle.start_fact(process)?;
     let operation = envelope.operation;
-    let (blueprint, receipt) = if matches!(
-        operation,
-        MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
-            | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
-    ) {
+    let (blueprint, receipt) = if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX
+        && matches!(
+            operation,
+            MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+                | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+        ) {
         ledger.active_pre_ready_root_runtime_facts(start)?
     } else {
         ledger.active_started_root_runtime_facts(start)?
@@ -2383,11 +2576,43 @@ where
         active_generation,
         blueprint.root_index,
     )?;
-    validate_formal_ordinary_mm_received_request(blueprint.root_index, envelope)
+    match provider_root_index {
+        shared::system_boot::C3_MM_ROOT_INDEX => {
+            validate_formal_ordinary_mm_received_request(blueprint.root_index, envelope)
+        }
+        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => {
+            if blueprint.root_index != shared::system_boot::C3_RAW_STORE_ROOT_INDEX {
+                return Err(KernelStatus::OperationDenied);
+            }
+            if shared::block_service::BlockEndpointRequest::decode(envelope)
+                != Ok(shared::block_service::BlockEndpointRequest::DescribeNamespace)
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            Ok(())
+        }
+        _ => Err(KernelStatus::OperationDenied),
+    }
 }
 
 #[cfg(target_arch = "riscv64")]
 unsafe fn validate_formal_current_active_mm_service_trap<PUB>(
+    target: *mut ProductionRuntimeAuthority<PUB>,
+    execution: &FormalFirstVuExecution,
+) -> Result<(FormalFirstVuExecution, BootGenerationId, SealedCaller), KernelStatus>
+where
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+{
+    let (current, generation, identity, root_index) =
+        unsafe { validate_formal_current_active_provider_service_trap(target, execution) }?;
+    if root_index != shared::system_boot::C3_MM_ROOT_INDEX {
+        return Err(KernelStatus::OperationDenied);
+    }
+    Ok((current, generation, identity))
+}
+
+#[cfg(target_arch = "riscv64")]
+unsafe fn validate_formal_current_active_provider_service_trap<PUB>(
     target: *mut ProductionRuntimeAuthority<PUB>,
     execution: &FormalFirstVuExecution,
 ) -> Result<
@@ -2395,17 +2620,17 @@ unsafe fn validate_formal_current_active_mm_service_trap<PUB>(
         FormalFirstVuExecution,
         crate::lifecycle::BootGenerationId,
         SealedCaller,
+        u32,
     ),
     KernelStatus,
 >
 where
     PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
 {
-    let (current, is_mm) = unsafe {
+    let (current, _) = unsafe {
         ProductionRuntimeAuthority::<PUB>::validate_formal_current_active_root_trap(target)
     }?;
-    if !is_mm
-        || current.process() != execution.process()
+    if current.process() != execution.process()
         || current.thread() != execution.thread()
         || current.address_space_satp() != execution.address_space_satp()
         || current.frame() != execution.frame()
@@ -2431,8 +2656,17 @@ where
     let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
     let start = lifecycle.start_fact(current.process())?;
     let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
-    if blueprint.root_index != shared::system_boot::C3_MM_ROOT_INDEX
-        || receipt.root_index() != shared::system_boot::C3_MM_ROOT_INDEX
+    let root_index = receipt.root_index();
+    if !matches!(
+        root_index,
+        shared::system_boot::C3_MM_ROOT_INDEX | shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
+    ) {
+        return Err(KernelStatus::OperationDenied);
+    }
+    if health.ready_mask & (1u16 << root_index) == 0 {
+        return Err(KernelStatus::WrongState);
+    }
+    if blueprint.root_index != root_index
         || blueprint.role != receipt.role()
         || receipt.generation() != health.generation
         || receipt.process() != current.process()
@@ -2458,16 +2692,17 @@ where
     {
         return Err(KernelStatus::StalePermit);
     }
-    Ok((current, health.generation, identity))
+    Ok((current, health.generation, identity, root_index))
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_ordinary_invocation_wait_provenance(
     caller_root_index: u32,
+    provider_root_index: u32,
     current_identity: SealedCaller,
     route: EndpointRoute,
     provider_identity: SealedCaller,
-    canonical_mm_endpoint: ObjectRef,
+    canonical_provider_endpoint: ObjectRef,
     reply: InvocationReplyBinding,
     context: CallContext,
     audit: InvocationAuditBinding,
@@ -2475,6 +2710,11 @@ fn validate_formal_ordinary_invocation_wait_provenance(
     expects_reply: bool,
     bulk_terminal_disposition: BulkTerminalDisposition,
 ) -> Result<(), KernelStatus> {
+    let (_, expected_interface, expected_revision, expected_operations) =
+        formal_provider_endpoint_contract(provider_root_index)
+            .ok_or(KernelStatus::OperationDenied)?;
+    let _ = formal_ordinary_invoke_client_handle(caller_root_index, provider_root_index)
+        .ok_or(KernelStatus::OperationDenied)?;
     let current_process = current_identity.process;
     if route.provider == current_process {
         return Err(KernelStatus::OperationDenied);
@@ -2485,9 +2725,9 @@ fn validate_formal_ordinary_invocation_wait_provenance(
     if !route.publication.is_well_formed()
         || route.provider != provider_identity.process
         || route.endpoint_epoch == 0
-        || route.publication.interface_id != MM_SYSTEM_MEMORY_INTERFACE_ID
-        || route.publication.interface_revision != MM_SYSTEM_MEMORY_INTERFACE_REVISION
-        || route.publication.operation_set_id != MM_SYSTEM_MEMORY_OPERATION_SET_ID
+        || route.publication.interface_id != expected_interface
+        || route.publication.interface_revision != expected_revision
+        || route.publication.operation_set_id != expected_operations
         || route.publication.package_instance_id != [provider_identity.package_instance.raw(), 0]
         || route.publication.workspace_id != [provider_identity.workspace.workspace.raw(), 0]
         || route.publication.invocation_policy_id == 0
@@ -2498,7 +2738,7 @@ fn validate_formal_ordinary_invocation_wait_provenance(
         || reply.call != context.call
         || reply.deadline != context.deadline
         || reply.authority.provider != route.provider
-        || reply.authority.endpoint != canonical_mm_endpoint
+        || reply.authority.endpoint != canonical_provider_endpoint
         || reply.authority.endpoint_epoch != route.endpoint_epoch
         || context.origin != current_identity
         || context.current_sender != current_identity
@@ -2517,8 +2757,9 @@ fn validate_formal_ordinary_invocation_wait_provenance(
     {
         return Err(KernelStatus::StalePermit);
     }
-    validate_formal_ordinary_mm_invocation_request(
+    validate_formal_ordinary_invocation_request(
         caller_root_index,
+        provider_root_index,
         request,
         expects_reply,
         bulk_terminal_disposition,
@@ -5595,11 +5836,11 @@ where
     /// Every identity and route fact is copied from kernel-owned lifecycle/Endpoint state before
     /// `live_tables_mut` creates the one distinct caller/provider table transaction.
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn preflight_formal_ordinary_mm_invoke_start_into(
+    pub(crate) unsafe fn preflight_formal_ordinary_invoke_start_into(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
-        output: *mut PreparedFormalOrdinaryMmInvokeStart,
+        output: *mut PreparedFormalOrdinaryInvokeStart,
     ) -> Result<(), KernelStatus> {
         let (current, is_mm) = unsafe { Self::validate_formal_current_active_root_trap(target) }?;
         if is_mm
@@ -5615,9 +5856,25 @@ where
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let caller_start = lifecycle.start_fact(current.process())?;
-        let (_, caller_receipt) = ledger.active_started_root_runtime_facts(caller_start)?;
-        let expected_target =
-            validate_formal_ordinary_mm_invoke_start_request(caller_receipt.root_index(), request)?;
+        let generation = ledger.active_runtime_generation()?;
+        let (caller_blueprint, caller_receipt) =
+            ledger.active_started_root_runtime_facts(caller_start)?;
+        if caller_receipt.generation() != generation
+            || caller_blueprint.root_index != caller_receipt.root_index()
+            || caller_blueprint.role != caller_receipt.role()
+            || caller_receipt.process() != caller_start.process
+            || caller_receipt.thread() != caller_start.thread
+            || caller_receipt.address_space() != caller_start.address_space
+            || caller_receipt.expected_context() != caller_start.context
+            || caller_receipt.prepared_lifecycle_epoch() != caller_start.lifecycle_epoch
+            || caller_receipt.launch_operation() != caller_start.launch
+            || caller_receipt.final_layout_digest() != caller_start.initial_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let caller_root_index = caller_receipt.root_index();
+        let (expected_target, expected_provider_root_index) =
+            validate_formal_ordinary_invoke_start_request(caller_root_index, request)?;
         let caller_identity = lifecycle.sealed_caller(current.process())?;
         let endpoint_capability = *lifecycle.handles(current.process())?.resolve(
             expected_target,
@@ -5637,29 +5894,63 @@ where
             return Err(KernelStatus::StalePermit);
         }
         let provider_start = lifecycle.start_fact(route.provider)?;
-        let (_, provider_receipt) = ledger.active_started_root_runtime_facts(provider_start)?;
-        if provider_receipt.root_index() != shared::system_boot::C3_MM_ROOT_INDEX {
+        let (provider_blueprint, provider_receipt) =
+            ledger.active_started_root_runtime_facts(provider_start)?;
+        let provider_root_index = provider_receipt.root_index();
+        if provider_root_index != expected_provider_root_index {
             return Err(KernelStatus::OperationDenied);
         }
-        let provider_identity = lifecycle.sealed_caller(route.provider)?;
-        if route.publication.interface_id != MM_SYSTEM_MEMORY_INTERFACE_ID
-            || route.publication.interface_revision != MM_SYSTEM_MEMORY_INTERFACE_REVISION
-            || route.publication.operation_set_id != MM_SYSTEM_MEMORY_OPERATION_SET_ID
-            || route.publication.package_instance_id
-                != [provider_identity.package_instance.raw(), 0]
-            || route.publication.workspace_id != [provider_identity.workspace.workspace.raw(), 0]
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        if health.generation != generation || health.ready_mask & (1u16 << provider_root_index) == 0
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        if provider_receipt.generation() != generation
+            || provider_blueprint.root_index != provider_root_index
+            || provider_blueprint.role != provider_receipt.role()
+            || provider_receipt.process() != provider_start.process
+            || provider_receipt.thread() != provider_start.thread
+            || provider_receipt.address_space() != provider_start.address_space
+            || provider_receipt.expected_context() != provider_start.context
+            || provider_receipt.prepared_lifecycle_epoch() != provider_start.lifecycle_epoch
+            || provider_receipt.launch_operation() != provider_start.launch
+            || provider_receipt.final_layout_digest() != provider_start.initial_layout_seal_digest
         {
             return Err(KernelStatus::StalePermit);
         }
-        let identities = FormalOrdinaryMmInvokeIdentities {
+        let provider_identity = lifecycle.sealed_caller(route.provider)?;
+        let provider_handle = formal_provider_endpoint_contract(provider_root_index)
+            .ok_or(KernelStatus::OperationDenied)?
+            .0;
+        let canonical_provider_endpoint = lifecycle
+            .process_handle_table(route.provider)?
+            .resolve(
+                provider_handle,
+                HandleType::Endpoint,
+                canonical_mm_provider_wait_rights(),
+            )?
+            .object;
+        if canonical_provider_endpoint != endpoint_capability.object {
+            return Err(KernelStatus::StalePermit);
+        }
+        validate_formal_provider_endpoint_route(
+            provider_root_index,
+            provider_handle,
+            route,
+            route.provider,
+            provider_identity,
+        )?;
+        let identities = FormalOrdinaryInvokeIdentities {
             caller: caller_identity,
             provider: provider_identity,
         };
         let now = unsafe { Self::formal_boot_now(target) }?;
+        let (_, _, interface_revision, _) = formal_provider_endpoint_contract(provider_root_index)
+            .ok_or(KernelStatus::OperationDenied)?;
         let dispatch = InvokeStartRequest {
             caller: current.process(),
             endpoint: expected_target,
-            request: invocation_request_from_cap(request, MM_SYSTEM_MEMORY_INTERFACE_REVISION),
+            request: invocation_request_from_cap(request, interface_revision),
             descriptor: RawHandle::INVALID,
             deadline: Deadline::new(request.deadline.ticks, request.deadline.clock_epoch),
             invocation_revocation: minted_revocation(now),
@@ -5700,9 +5991,9 @@ where
     /// under that frame.
     #[cfg(target_arch = "riscv64")]
     #[inline(never)]
-    pub(crate) unsafe fn abort_formal_ordinary_mm_invoke_start_in_place(
+    pub(crate) unsafe fn abort_formal_ordinary_invoke_start_in_place(
         target: *mut Self,
-        prepared: *mut PreparedFormalOrdinaryMmInvokeStart,
+        prepared: *mut PreparedFormalOrdinaryInvokeStart,
     ) {
         let prepared_ref = unsafe { &*prepared };
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
@@ -5746,9 +6037,9 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn revalidate_formal_ordinary_mm_invoke_start(
+    pub(crate) unsafe fn revalidate_formal_ordinary_invoke_start(
         target: *mut Self,
-        prepared: &PreparedFormalOrdinaryMmInvokeStart,
+        prepared: &PreparedFormalOrdinaryInvokeStart,
     ) -> Result<(), KernelStatus> {
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         if lifecycle.start_fact(prepared.caller_start.process) != Ok(prepared.caller_start)
@@ -5776,9 +6067,9 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn commit_formal_ordinary_mm_invoke_start_in_place(
+    pub(crate) unsafe fn commit_formal_ordinary_invoke_start_in_place(
         target: *mut Self,
-        prepared: *mut PreparedFormalOrdinaryMmInvokeStart,
+        prepared: *mut PreparedFormalOrdinaryInvokeStart,
         output: *mut InvokeStartResult<PRODUCTION_THREAD_SLOTS>,
     ) {
         let prepared_ref = unsafe { &*prepared };
@@ -5822,12 +6113,13 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    unsafe fn preflight_formal_ordinary_invocation_observation(
+    unsafe fn preflight_formal_ordinary_invocation_observation_into(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         waited_handle: RawHandle,
         rights: Rights,
-    ) -> Result<(u32, PreparedFormalOrdinaryInvocationObservation), KernelStatus> {
+        output: *mut PreparedFormalOrdinaryInvocationObservation,
+    ) -> Result<u32, KernelStatus> {
         let (current, is_mm) = unsafe { Self::validate_formal_current_active_root_trap(target) }?;
         if is_mm
             || current.process() != execution.process()
@@ -5872,19 +6164,36 @@ where
         let provider_start = lifecycle.start_fact(reply.authority.provider)?;
         let (provider_blueprint, provider_receipt) =
             ledger.active_started_root_runtime_facts(provider_start)?;
-        if provider_receipt.generation() != generation {
-            return Err(KernelStatus::StalePermit);
-        }
-        if provider_blueprint.root_index != shared::system_boot::C3_MM_ROOT_INDEX
-            || provider_receipt.root_index() != shared::system_boot::C3_MM_ROOT_INDEX
+        let provider_root_index = provider_receipt.root_index();
+        let _ = formal_ordinary_invoke_client_handle(caller_root_index, provider_root_index)
+            .ok_or(KernelStatus::OperationDenied)?;
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        if health.generation != generation || health.ready_mask & (1u16 << provider_root_index) == 0
         {
-            return Err(KernelStatus::OperationDenied);
+            return Err(KernelStatus::WrongState);
+        }
+        let provider_handle = formal_provider_endpoint_contract(provider_root_index)
+            .ok_or(KernelStatus::OperationDenied)?
+            .0;
+        if provider_receipt.generation() != generation
+            || provider_blueprint.root_index != provider_root_index
+            || provider_blueprint.role != provider_receipt.role()
+            || provider_receipt.process() != provider_start.process
+            || provider_receipt.thread() != provider_start.thread
+            || provider_receipt.address_space() != provider_start.address_space
+            || provider_receipt.expected_context() != provider_start.context
+            || provider_receipt.prepared_lifecycle_epoch() != provider_start.lifecycle_epoch
+            || provider_receipt.launch_operation() != provider_start.launch
+            || provider_receipt.final_layout_digest() != provider_start.initial_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
         }
         let provider_identity = lifecycle.sealed_caller(reply.authority.provider)?;
         let provider_table = lifecycle.process_handle_table(reply.authority.provider)?;
-        let canonical_mm_endpoint = provider_table
+        let provider_table_snapshot = provider_table.snapshot_id();
+        let canonical_provider_endpoint = provider_table
             .resolve(
-                shared::system_boot::mm_system_memory_endpoint_handle(),
+                provider_handle,
                 HandleType::Endpoint,
                 canonical_mm_provider_wait_rights(),
             )?
@@ -5892,14 +6201,22 @@ where
         let route = {
             let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
             let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-            EndpointAuthority::new(endpoints, waits).route(canonical_mm_endpoint)?
+            EndpointAuthority::new(endpoints, waits).route(canonical_provider_endpoint)?
         };
+        validate_formal_provider_endpoint_route(
+            provider_root_index,
+            provider_handle,
+            route,
+            provider_identity.process,
+            provider_identity,
+        )?;
         validate_formal_ordinary_invocation_wait_provenance(
             caller_root_index,
+            provider_root_index,
             caller_identity,
             route,
             provider_identity,
-            canonical_mm_endpoint,
+            canonical_provider_endpoint,
             reply,
             context,
             audit,
@@ -5913,48 +6230,59 @@ where
             immutable_request,
             bulk_terminal_disposition,
         )?;
-        let _ = provider_start;
-        Ok((
-            caller_root_index,
-            PreparedFormalOrdinaryInvocationObservation {
-                current_process: current.process(),
-                current_execution_thread: current.thread(),
-                current_address_space_satp: current.address_space_satp(),
-                current_frame: current.frame(),
-                current_kernel_stack_top: current.kernel_stack_top(),
-                generation,
-                caller_start,
-                caller_root_index,
-                current_table_snapshot,
-                waited_handle,
-                waited_capability,
-                waited_invocation,
-                reply,
-                context,
-                audit,
-                immutable_request,
-                expects_reply,
-                bulk_terminal_disposition,
-                canonical_mm_endpoint,
-                route,
-            },
-        ))
+        // Write the observation in its caller-owned final slot; do not return this aggregate.
+        unsafe {
+            core::ptr::addr_of_mut!((*output).current_process).write(current.process());
+            core::ptr::addr_of_mut!((*output).current_execution_thread).write(current.thread());
+            core::ptr::addr_of_mut!((*output).current_address_space_satp)
+                .write(current.address_space_satp());
+            core::ptr::addr_of_mut!((*output).current_frame).write(current.frame());
+            core::ptr::addr_of_mut!((*output).current_kernel_stack_top)
+                .write(current.kernel_stack_top());
+            core::ptr::addr_of_mut!((*output).generation).write(generation);
+            core::ptr::addr_of_mut!((*output).caller_start).write(caller_start);
+            core::ptr::addr_of_mut!((*output).caller_root_index).write(caller_root_index);
+            core::ptr::addr_of_mut!((*output).current_table_snapshot).write(current_table_snapshot);
+            core::ptr::addr_of_mut!((*output).waited_handle).write(waited_handle);
+            core::ptr::addr_of_mut!((*output).waited_capability).write(waited_capability);
+            core::ptr::addr_of_mut!((*output).waited_invocation).write(waited_invocation);
+            core::ptr::addr_of_mut!((*output).reply).write(reply);
+            core::ptr::addr_of_mut!((*output).context).write(context);
+            core::ptr::addr_of_mut!((*output).audit).write(audit);
+            core::ptr::addr_of_mut!((*output).immutable_request).write(immutable_request);
+            core::ptr::addr_of_mut!((*output).expects_reply).write(expects_reply);
+            core::ptr::addr_of_mut!((*output).bulk_terminal_disposition)
+                .write(bulk_terminal_disposition);
+            core::ptr::addr_of_mut!((*output).provider_root_index).write(provider_root_index);
+            core::ptr::addr_of_mut!((*output).provider_start).write(provider_start);
+            core::ptr::addr_of_mut!((*output).provider_identity).write(provider_identity);
+            core::ptr::addr_of_mut!((*output).provider_table_snapshot)
+                .write(provider_table_snapshot);
+            core::ptr::addr_of_mut!((*output).canonical_provider_endpoint)
+                .write(canonical_provider_endpoint);
+            core::ptr::addr_of_mut!((*output).route).write(route);
+        }
+        Ok(caller_root_index)
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn preflight_formal_ordinary_invocation_take_result(
+    pub(crate) unsafe fn preflight_formal_ordinary_invocation_take_result_into(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
-    ) -> Result<PreparedFormalOrdinaryInvocationTakeResult, KernelStatus> {
-        let (caller_root_index, observation) = unsafe {
-            Self::preflight_formal_ordinary_invocation_observation(
+        output: *mut PreparedFormalOrdinaryInvocationTakeResult,
+    ) -> Result<(), KernelStatus> {
+        let observation_slot = core::ptr::addr_of_mut!((*output).observation);
+        let caller_root_index = unsafe {
+            Self::preflight_formal_ordinary_invocation_observation_into(
                 target,
                 execution,
                 request.target,
                 INVOCATION_TAKE_RESULT,
+                observation_slot,
             )
         }?;
+        let observation = unsafe { &*observation_slot };
         let (_, local_va, capacity) =
             validate_formal_ordinary_invocation_take_result_request(caller_root_index, request)?;
         let now = unsafe { Self::formal_boot_now(target) }?;
@@ -5976,26 +6304,26 @@ where
             ipc.abort_take_result(prepared);
             return Err(KernelStatus::InvalidUserBuffer);
         }
-        Ok(PreparedFormalOrdinaryInvocationTakeResult {
-            observation,
-            prepared,
-            now,
-            local_va,
-            encoded_len,
-        })
+        unsafe {
+            core::ptr::addr_of_mut!((*output).prepared).write(prepared);
+            core::ptr::addr_of_mut!((*output).now).write(now);
+            core::ptr::addr_of_mut!((*output).local_va).write(local_va);
+            core::ptr::addr_of_mut!((*output).encoded_len).write(encoded_len);
+        }
+        Ok(())
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn abort_formal_ordinary_invocation_take_result(
+    pub(crate) unsafe fn abort_formal_ordinary_invocation_take_result_in_place(
         target: *mut Self,
-        prepared: PreparedFormalOrdinaryInvocationTakeResult,
+        prepared: *mut PreparedFormalOrdinaryInvocationTakeResult,
     ) {
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        ipc.abort_take_result(prepared.prepared);
+        ipc.abort_take_result(unsafe { core::ptr::addr_of!((*prepared).prepared).read() });
     }
 
     #[cfg(target_arch = "riscv64")]
@@ -6019,12 +6347,26 @@ where
         if ledger.active_runtime_generation()? != observation.generation {
             return Err(KernelStatus::StalePermit);
         }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        if lifecycle.start_fact(observation.current_process)? != observation.caller_start
+            || lifecycle.sealed_caller(observation.current_process)? != observation.context.origin
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let provider_handle = observation.validate_provider_snapshot(lifecycle, ledger)?;
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-        let live_route =
-            EndpointAuthority::new(endpoints, waits).route(observation.canonical_mm_endpoint)?;
+        let live_route = EndpointAuthority::new(endpoints, waits)
+            .route(observation.canonical_provider_endpoint)?;
+        validate_formal_provider_endpoint_route(
+            observation.provider_root_index,
+            provider_handle,
+            live_route,
+            observation.provider_identity.process,
+            observation.provider_identity,
+        )?;
         let invocation_authority = InvocationAuthority::new(invocations, waits);
         let live_reply = invocation_authority.reply_binding(observation.waited_invocation)?;
         let live_context = invocation_authority.call_context(observation.waited_invocation)?;
@@ -6046,10 +6388,11 @@ where
         }
         validate_formal_ordinary_invocation_wait_provenance(
             observation.caller_root_index,
+            observation.provider_root_index,
             observation.context.origin,
             live_route,
             observation.audit.provider_identity,
-            observation.canonical_mm_endpoint,
+            observation.canonical_provider_endpoint,
             live_reply,
             live_context,
             live_audit,
@@ -6080,15 +6423,13 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn commit_formal_ordinary_invocation_take_result(
+    pub(crate) unsafe fn commit_formal_ordinary_invocation_take_result_in_place(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         table: &mut HandleTable<MAX_HANDLES_PER_PROCESS>,
-        prepared: PreparedFormalOrdinaryInvocationTakeResult,
-    ) -> (
-        [u8; shared::kernel_abi::INVOCATION_RESULT_ENVELOPE_MAX_BYTES],
-        usize,
-    ) {
+        prepared: *mut PreparedFormalOrdinaryInvocationTakeResult,
+    ) -> usize {
+        let prepared = unsafe { &mut *prepared };
         prepared
             .observation
             .validate_current_table(execution, table)
@@ -6099,11 +6440,13 @@ where
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        let committed = ipc.commit_take_result_delivery(table, objects, prepared.prepared);
+        let committed = ipc.commit_take_result_delivery(table, objects, unsafe {
+            core::ptr::addr_of!(prepared.prepared).read()
+        });
         if committed.1 != prepared.encoded_len {
             production_boot_fatal();
         }
-        committed
+        committed.1
     }
 
     #[cfg(target_arch = "riscv64")]
@@ -6112,14 +6455,18 @@ where
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
     ) -> Result<PreparedFormalOrdinaryInvocationClose, KernelStatus> {
-        let (caller_root_index, observation) = unsafe {
-            Self::preflight_formal_ordinary_invocation_observation(
+        let mut observation =
+            core::mem::MaybeUninit::<PreparedFormalOrdinaryInvocationObservation>::uninit();
+        let caller_root_index = unsafe {
+            Self::preflight_formal_ordinary_invocation_observation_into(
                 target,
                 execution,
                 request.target,
                 Rights::NONE,
+                observation.as_mut_ptr(),
             )
         }?;
+        let observation = unsafe { observation.assume_init() };
         validate_formal_ordinary_invocation_close_request(caller_root_index, request)?;
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let table = lifecycle.process_handle_table(observation.current_process)?;
@@ -6172,12 +6519,26 @@ where
         if ledger.active_runtime_generation()? != observation.generation {
             return Err(KernelStatus::StalePermit);
         }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        if lifecycle.start_fact(observation.current_process)? != observation.caller_start
+            || lifecycle.sealed_caller(observation.current_process)? != observation.context.origin
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let provider_handle = observation.validate_provider_snapshot(lifecycle, ledger)?;
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-        let live_route =
-            EndpointAuthority::new(endpoints, waits).route(observation.canonical_mm_endpoint)?;
+        let live_route = EndpointAuthority::new(endpoints, waits)
+            .route(observation.canonical_provider_endpoint)?;
+        validate_formal_provider_endpoint_route(
+            observation.provider_root_index,
+            provider_handle,
+            live_route,
+            observation.provider_identity.process,
+            observation.provider_identity,
+        )?;
         let invocation_authority = InvocationAuthority::new(invocations, waits);
         let live_reply = invocation_authority.reply_binding(observation.waited_invocation)?;
         let live_context = invocation_authority.call_context(observation.waited_invocation)?;
@@ -6199,10 +6560,11 @@ where
         }
         validate_formal_ordinary_invocation_wait_provenance(
             observation.caller_root_index,
+            observation.provider_root_index,
             observation.context.origin,
             live_route,
             observation.audit.provider_identity,
-            observation.canonical_mm_endpoint,
+            observation.canonical_provider_endpoint,
             live_reply,
             live_context,
             live_audit,
@@ -6243,15 +6605,16 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn preflight_formal_active_mm_receive_into(
+    pub(crate) unsafe fn preflight_formal_active_provider_receive_into(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
-        output: *mut PreparedFormalActiveMmReceive,
+        output: *mut PreparedFormalActiveProviderReceive,
     ) -> Result<(), KernelStatus> {
-        let (current, generation, current_identity) =
-            unsafe { validate_formal_current_active_mm_service_trap(target, execution) }?;
-        let (local_va, capacity) = validate_formal_active_mm_receive_request(request)?;
+        let (current, generation, current_identity, provider_root_index) =
+            unsafe { validate_formal_current_active_provider_service_trap(target, execution) }?;
+        let (local_va, capacity) =
+            validate_formal_active_provider_receive_request(provider_root_index, request)?;
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let current_start = lifecycle.start_fact(current.process())?;
         let table = lifecycle.process_handle_table(current.process())?;
@@ -6263,7 +6626,13 @@ where
             let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
             EndpointAuthority::new(endpoints, waits).route(endpoint_capability.object)?
         };
-        validate_formal_active_mm_endpoint_route(route, current.process(), current_identity)?;
+        validate_formal_provider_endpoint_route(
+            provider_root_index,
+            request.target,
+            route,
+            current.process(),
+            current_identity,
+        )?;
         let now = unsafe { Self::formal_boot_now(target) }?;
         let reply_revocation = minted_revocation(now);
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
@@ -6272,7 +6641,7 @@ where
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        let prepared = PreparedFormalActiveMmReceive::prepared_slot(output);
+        let prepared = PreparedFormalActiveProviderReceive::prepared_slot(output);
         ipc.prepare_bounded_receive_into::<_, MAX_HANDLES_PER_PROCESS, 4, 5>(
             table,
             objects,
@@ -6287,9 +6656,10 @@ where
             Some(encoded) => {
                 let envelope = ReceivedInvocationEnvelope::decode(encoded)?;
                 let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-                validate_formal_active_mm_received_invocation(
+                validate_formal_active_provider_received_invocation(
                     lifecycle,
                     ledger,
+                    provider_root_index,
                     generation,
                     endpoint_capability.object,
                     route,
@@ -6316,8 +6686,9 @@ where
             core::ptr::addr_of_mut!((*output).current_kernel_stack_top)
                 .write(current.kernel_stack_top());
             core::ptr::addr_of_mut!((*output).generation).write(generation);
+            core::ptr::addr_of_mut!((*output).provider_root_index).write(provider_root_index);
             core::ptr::addr_of_mut!((*output).current_table_snapshot).write(current_table_snapshot);
-            core::ptr::addr_of_mut!((*output).canonical_mm_endpoint)
+            core::ptr::addr_of_mut!((*output).canonical_provider_endpoint)
                 .write(endpoint_capability.object);
             core::ptr::addr_of_mut!((*output).route).write(route);
             core::ptr::addr_of_mut!((*output).endpoint_handle).write(request.target);
@@ -6330,25 +6701,25 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn abort_formal_active_mm_receive_in_place(
+    pub(crate) unsafe fn abort_formal_active_provider_receive_in_place(
         target: *mut Self,
-        prepared: *mut PreparedFormalActiveMmReceive,
+        prepared: *mut PreparedFormalActiveProviderReceive,
     ) {
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        let prepared = PreparedFormalActiveMmReceive::prepared_slot(prepared);
+        let prepared = PreparedFormalActiveProviderReceive::prepared_slot(prepared);
         unsafe { ipc.abort_bounded_receive_in_place(prepared) };
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn revalidate_formal_active_mm_receive(
+    pub(crate) unsafe fn revalidate_formal_active_provider_receive(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
-        prepared: &PreparedFormalActiveMmReceive,
+        prepared: &PreparedFormalActiveProviderReceive,
     ) -> Result<(), KernelStatus> {
         if execution.process() != prepared.current_process
             || execution.thread() != prepared.current_execution_thread
@@ -6369,12 +6740,20 @@ where
         {
             return Err(KernelStatus::StalePermit);
         }
+        if ledger.health().ok_or(KernelStatus::WrongState)?.ready_mask
+            & (1u16 << prepared.provider_root_index)
+            == 0
+            || formal_provider_endpoint_contract(prepared.provider_root_index).map(|c| c.0)
+                != Some(prepared.endpoint_handle)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
         let endpoint_capability = *table.resolve(
             prepared.endpoint_handle,
             HandleType::Endpoint,
             ENDPOINT_RECEIVE,
         )?;
-        if endpoint_capability.object != prepared.canonical_mm_endpoint {
+        if endpoint_capability.object != prepared.canonical_provider_endpoint {
             return Err(KernelStatus::StalePermit);
         }
         let live_route = {
@@ -6400,11 +6779,11 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn commit_formal_active_mm_receive_in_place(
+    pub(crate) unsafe fn commit_formal_active_provider_receive_in_place(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         table: &mut HandleTable<MAX_HANDLES_PER_PROCESS>,
-        prepared: *mut PreparedFormalActiveMmReceive,
+        prepared: *mut PreparedFormalActiveProviderReceive,
         output: *mut crate::ipc_core::BoundedReceiveCommitOutcome<PRODUCTION_THREAD_SLOTS>,
     ) {
         let prepared = unsafe { &mut *prepared };
@@ -6426,8 +6805,8 @@ where
             ipc.commit_bounded_receive_in_place(
                 table,
                 objects,
-                PreparedFormalActiveMmReceive::prepared_slot(
-                    prepared as *mut PreparedFormalActiveMmReceive,
+                PreparedFormalActiveProviderReceive::prepared_slot(
+                    prepared as *mut PreparedFormalActiveProviderReceive,
                 ),
                 output,
             )
@@ -6443,15 +6822,43 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn preflight_formal_active_mm_reply_into(
+    pub(crate) unsafe fn preflight_formal_active_provider_reply_into(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
-        output: *mut PreparedFormalActiveMmReply,
+        output: *mut PreparedFormalActiveProviderReply,
     ) -> Result<(), KernelStatus> {
-        let (current, generation, current_identity) =
-            unsafe { validate_formal_current_active_mm_service_trap(target, execution) }?;
-        let (reply_handle, reply) = validate_formal_active_mm_reply_request(request)?;
+        let (current, generation, current_identity, provider_root_index) =
+            unsafe { validate_formal_current_active_provider_service_trap(target, execution) }?;
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        let (reply_handle, reply_request) =
+            if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX {
+                let (handle, reply) = validate_formal_active_mm_reply_request(request)?;
+                (
+                    handle,
+                    ReplyRequest {
+                        provider: current.process(),
+                        now,
+                        provider_status: reply.provider_status as u32,
+                        inline: reply.inline,
+                        descriptor: reply.descriptor,
+                        attachment_count: reply.attachment_count,
+                    },
+                )
+            } else {
+                let (handle, reply) = validate_formal_block_namespace_reply_request(request)?;
+                (
+                    handle,
+                    ReplyRequest {
+                        provider: current.process(),
+                        now,
+                        provider_status: reply.status() as u32,
+                        inline: reply.inline_words(),
+                        descriptor: RawHandle::INVALID,
+                        attachment_count: 0,
+                    },
+                )
+            };
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let current_table = lifecycle.process_handle_table(current.process())?;
         let reply_capability =
@@ -6476,11 +6883,13 @@ where
         let caller_start = lifecycle.start_fact(caller_process)?;
         let (caller_blueprint, caller_receipt) = {
             let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-            if matches!(
-                live_request.operation,
-                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
-                    | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
-            ) {
+            if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX
+                && matches!(
+                    live_request.operation,
+                    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+                        | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+                )
+            {
                 ledger.active_pre_ready_root_runtime_facts(caller_start)?
             } else {
                 ledger.active_started_root_runtime_facts(caller_start)?
@@ -6506,14 +6915,20 @@ where
             || caller_issuer_generation != generation
             || caller_blueprint.root_index != caller_receipt.root_index()
             || caller_blueprint.role != caller_receipt.role()
-            || formal_ordinary_root_memory_endpoint_handle(caller_blueprint.root_index).is_none()
+            || formal_ordinary_invoke_client_handle(
+                caller_blueprint.root_index,
+                provider_root_index,
+            )
+            .is_none()
             || caller_role != caller_blueprint.role
         {
             return Err(KernelStatus::StalePermit);
         }
-        let canonical_mm_endpoint = current_table
+        let canonical_provider_endpoint = current_table
             .resolve(
-                shared::system_boot::mm_system_memory_endpoint_handle(),
+                formal_provider_endpoint_contract(provider_root_index)
+                    .ok_or(KernelStatus::OperationDenied)?
+                    .0,
                 HandleType::Endpoint,
                 canonical_mm_provider_wait_rights(),
             )?
@@ -6521,19 +6936,28 @@ where
         let route = {
             let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
             let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-            EndpointAuthority::new(endpoints, waits).route(canonical_mm_endpoint)?
+            EndpointAuthority::new(endpoints, waits).route(canonical_provider_endpoint)?
         };
-        validate_formal_active_mm_endpoint_route(route, current.process(), current_identity)?;
+        validate_formal_provider_endpoint_route(
+            provider_root_index,
+            formal_provider_endpoint_contract(provider_root_index)
+                .ok_or(KernelStatus::OperationDenied)?
+                .0,
+            route,
+            current.process(),
+            current_identity,
+        )?;
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let live_bulk =
             InvocationAuthority::new(invocations, waits).bulk_terminal_disposition(invocation)?;
         validate_formal_ordinary_invocation_wait_provenance(
             caller_blueprint.root_index,
+            provider_root_index,
             caller_identity,
             route,
             current_identity,
-            canonical_mm_endpoint,
+            canonical_provider_endpoint,
             live_reply,
             live_context,
             live_audit,
@@ -6543,73 +6967,85 @@ where
         )?;
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         validate_formal_ordinary_invocation_wait_policy(ledger, route, live_request, live_bulk)?;
-        let now = unsafe { Self::formal_boot_now(target) }?;
-        let delegated_result = match (reply.provider_status, live_request.operation) {
-            (
-                shared::memory_service::MmSystemMemoryProviderStatus::Success,
-                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
-            ) => {
-                let proof = validate_formal_mm_bulk_result_proof(
-                    unsafe { &mut *target },
-                    current.process(),
-                    generation,
-                    canonical_mm_endpoint,
-                    route,
-                    caller_process,
-                    caller_start,
-                    caller_identity,
-                    caller_blueprint.root_index,
-                    invocation,
-                    live_request,
-                    now,
-                )?;
-                let base = proof
-                    .binding
-                    .owner_mapping()
-                    .base
-                    .checked_add(proof.binding.window_offset())
-                    .ok_or(KernelStatus::InvalidDescriptor)?;
-                if reply.inline != [base, proof.binding.length()] {
-                    return Err(KernelStatus::InvalidDescriptor);
+        let delegated_result = if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX {
+            let reply = FormalActiveMmReplyRequest {
+                provider_status: shared::memory_service::MmSystemMemoryProviderStatus::from_raw(
+                    reply_request.provider_status,
+                )
+                .ok_or(KernelStatus::InvalidDescriptor)?,
+                inline: reply_request.inline,
+                descriptor: reply_request.descriptor,
+                attachment_count: reply_request.attachment_count,
+            };
+            match (reply.provider_status, live_request.operation) {
+                (
+                    shared::memory_service::MmSystemMemoryProviderStatus::Success,
+                    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                ) => {
+                    let proof = validate_formal_mm_bulk_result_proof(
+                        unsafe { &mut *target },
+                        current.process(),
+                        generation,
+                        canonical_provider_endpoint,
+                        route,
+                        caller_process,
+                        caller_start,
+                        caller_identity,
+                        caller_blueprint.root_index,
+                        invocation,
+                        live_request,
+                        now,
+                    )?;
+                    let base = proof
+                        .binding
+                        .owner_mapping()
+                        .base
+                        .checked_add(proof.binding.window_offset())
+                        .ok_or(KernelStatus::InvalidDescriptor)?;
+                    if reply.inline != [base, proof.binding.length()] {
+                        return Err(KernelStatus::InvalidDescriptor);
+                    }
+                    validate_formal_active_mm_reply_shape(
+                        live_request.operation,
+                        reply,
+                        Some(proof.source_handle),
+                    )?;
+                    Some(FormalMmDelegatedResultProof::Bulk(proof))
                 }
-                validate_formal_active_mm_reply_shape(
-                    live_request.operation,
-                    reply,
-                    Some(proof.source_handle),
-                )?;
-                Some(FormalMmDelegatedResultProof::Bulk(proof))
-            }
-            (
-                shared::memory_service::MmSystemMemoryProviderStatus::Success,
-                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
-            ) => {
-                let proof = validate_formal_mm_pinned_dma_result_proof(
-                    unsafe { &mut *target },
-                    current.process(),
-                    generation,
-                    canonical_mm_endpoint,
-                    route,
-                    caller_process,
-                    caller_start,
-                    caller_identity,
-                    caller_blueprint.root_index,
-                    live_request,
-                    now,
-                )?;
-                if reply.inline != [proof.caller_mapping.base, proof.caller_mapping.size] {
-                    return Err(KernelStatus::InvalidDescriptor);
+                (
+                    shared::memory_service::MmSystemMemoryProviderStatus::Success,
+                    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+                ) => {
+                    let proof = validate_formal_mm_pinned_dma_result_proof(
+                        unsafe { &mut *target },
+                        current.process(),
+                        generation,
+                        canonical_provider_endpoint,
+                        route,
+                        caller_process,
+                        caller_start,
+                        caller_identity,
+                        caller_blueprint.root_index,
+                        live_request,
+                        now,
+                    )?;
+                    if reply.inline != [proof.caller_mapping.base, proof.caller_mapping.size] {
+                        return Err(KernelStatus::InvalidDescriptor);
+                    }
+                    validate_formal_active_mm_reply_shape(
+                        live_request.operation,
+                        reply,
+                        Some(proof.source_handle),
+                    )?;
+                    Some(FormalMmDelegatedResultProof::PinnedDma(proof))
                 }
-                validate_formal_active_mm_reply_shape(
-                    live_request.operation,
-                    reply,
-                    Some(proof.source_handle),
-                )?;
-                Some(FormalMmDelegatedResultProof::PinnedDma(proof))
+                _ => {
+                    validate_formal_active_mm_reply_shape(live_request.operation, reply, None)?;
+                    None
+                }
             }
-            _ => {
-                validate_formal_active_mm_reply_shape(live_request.operation, reply, None)?;
-                None
-            }
+        } else {
+            None
         };
         if let Some(proof) = delegated_result {
             let current_table = unsafe { &*core::ptr::addr_of!((*target).lifecycle) }
@@ -6618,20 +7054,13 @@ where
             validate_formal_mm_exact_result_descriptor(
                 current_table,
                 objects,
-                reply.descriptor,
+                reply_request.descriptor,
                 proof.source_handle(),
                 proof.source_object(),
                 now,
             )?;
         }
-        let reply_request = ReplyRequest {
-            provider: current.process(),
-            now,
-            provider_status: reply.provider_status as u32,
-            inline: reply.inline,
-            descriptor: reply.descriptor,
-            attachment_count: reply.attachment_count,
-        };
+
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         let (provider_table, caller_table) =
             lifecycle.live_tables_mut(current.process(), caller_process)?;
@@ -6679,6 +7108,7 @@ where
         core::ptr::addr_of_mut!((*output).current_kernel_stack_top)
             .write(current.kernel_stack_top());
         core::ptr::addr_of_mut!((*output).generation).write(generation);
+        core::ptr::addr_of_mut!((*output).provider_root_index).write(provider_root_index);
         core::ptr::addr_of_mut!((*output).current_table_snapshot).write(current_table_snapshot);
         core::ptr::addr_of_mut!((*output).caller_table_snapshot).write(caller_table_snapshot);
         core::ptr::addr_of_mut!((*output).caller_process).write(caller_process);
@@ -6689,15 +7119,15 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn abort_formal_active_mm_reply_in_place(
+    pub(crate) unsafe fn abort_formal_active_provider_reply_in_place(
         target: *mut Self,
-        prepared: *mut PreparedFormalActiveMmReply,
+        prepared: *mut PreparedFormalActiveProviderReply,
     ) {
         let prepared_ref = unsafe { &*prepared };
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         let (provider_table, caller_table) = lifecycle
             .live_tables_mut(prepared_ref.current_process, prepared_ref.caller_process)
-            .expect("prepared active-MM reply must retain both live tables");
+            .expect("prepared active-provider reply must retain both live tables");
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
@@ -6715,19 +7145,20 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn revalidate_formal_active_mm_reply(
+    pub(crate) unsafe fn revalidate_formal_active_provider_reply(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
-        prepared: &PreparedFormalActiveMmReply,
+        prepared: &PreparedFormalActiveProviderReply,
     ) -> Result<(), KernelStatus> {
-        let (current, generation, current_identity) =
-            unsafe { validate_formal_current_active_mm_service_trap(target, execution) }?;
+        let (current, generation, current_identity, provider_root_index) =
+            unsafe { validate_formal_current_active_provider_service_trap(target, execution) }?;
         if current.process() != prepared.current_process
             || current.thread() != prepared.current_execution_thread
             || current.address_space_satp() != prepared.current_address_space_satp
             || current.frame() != prepared.current_frame
             || current.kernel_stack_top() != prepared.current_kernel_stack_top
             || generation != prepared.generation
+            || provider_root_index != prepared.provider_root_index
         {
             return Err(KernelStatus::StalePermit);
         }
@@ -6735,11 +7166,13 @@ where
         let caller_identity = lifecycle.sealed_caller(prepared.caller_process)?;
         let caller_start = lifecycle.start_fact(prepared.caller_process)?;
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        let (caller_blueprint, caller_receipt) = if matches!(
-            prepared.operation,
-            MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
-                | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
-        ) {
+        let (caller_blueprint, caller_receipt) = if provider_root_index
+            == shared::system_boot::C3_MM_ROOT_INDEX
+            && matches!(
+                prepared.operation,
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+                    | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+            ) {
             ledger.active_pre_ready_root_runtime_facts(caller_start)?
         } else {
             ledger.active_started_root_runtime_facts(caller_start)?
@@ -6747,7 +7180,11 @@ where
         if caller_receipt.generation() != generation
             || caller_blueprint.root_index != caller_receipt.root_index()
             || caller_blueprint.role != caller_receipt.role()
-            || formal_ordinary_root_memory_endpoint_handle(caller_blueprint.root_index).is_none()
+            || formal_ordinary_invoke_client_handle(
+                caller_blueprint.root_index,
+                provider_root_index,
+            )
+            .is_none()
         {
             return Err(KernelStatus::StalePermit);
         }
@@ -6760,9 +7197,11 @@ where
         }
         let reply_capability =
             *provider_table.resolve(prepared.reply_handle, HandleType::Reply, REPLY_USE)?;
-        let canonical_mm_endpoint = provider_table
+        let canonical_provider_endpoint = provider_table
             .resolve(
-                shared::system_boot::mm_system_memory_endpoint_handle(),
+                formal_provider_endpoint_contract(provider_root_index)
+                    .ok_or(KernelStatus::OperationDenied)?
+                    .0,
                 HandleType::Endpoint,
                 canonical_mm_provider_wait_rights(),
             )?
@@ -6770,9 +7209,17 @@ where
         let route = {
             let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
             let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-            EndpointAuthority::new(endpoints, waits).route(canonical_mm_endpoint)?
+            EndpointAuthority::new(endpoints, waits).route(canonical_provider_endpoint)?
         };
-        validate_formal_active_mm_endpoint_route(route, current.process(), current_identity)?;
+        validate_formal_provider_endpoint_route(
+            provider_root_index,
+            formal_provider_endpoint_contract(provider_root_index)
+                .ok_or(KernelStatus::OperationDenied)?
+                .0,
+            route,
+            current.process(),
+            current_identity,
+        )?;
         let (caller_process, invocation, immutable_request) = {
             let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
             let (invocation, _) =
@@ -6788,10 +7235,11 @@ where
             let bulk = authority.bulk_terminal_disposition(invocation)?;
             validate_formal_ordinary_invocation_wait_provenance(
                 caller_blueprint.root_index,
+                provider_root_index,
                 caller_identity,
                 route,
                 current_identity,
-                canonical_mm_endpoint,
+                canonical_provider_endpoint,
                 reply,
                 context,
                 audit,
@@ -6814,6 +7262,9 @@ where
             return Err(KernelStatus::StalePermit);
         }
         if let Some(expected) = prepared.delegated_result {
+            if provider_root_index != shared::system_boot::C3_MM_ROOT_INDEX {
+                return Err(KernelStatus::StalePermit);
+            }
             let now = unsafe { Self::formal_boot_now(target) }?;
             let actual = match expected {
                 FormalMmDelegatedResultProof::Bulk(_) => {
@@ -6821,7 +7272,7 @@ where
                         unsafe { &mut *target },
                         current.process(),
                         generation,
-                        canonical_mm_endpoint,
+                        canonical_provider_endpoint,
                         route,
                         caller_process,
                         caller_start,
@@ -6838,7 +7289,7 @@ where
                             unsafe { &mut *target },
                             current.process(),
                             generation,
-                            canonical_mm_endpoint,
+                            canonical_provider_endpoint,
                             route,
                             caller_process,
                             caller_start,
@@ -6866,16 +7317,16 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn commit_formal_active_mm_reply_in_place(
+    pub(crate) unsafe fn commit_formal_active_provider_reply_in_place(
         target: *mut Self,
-        prepared: *mut PreparedFormalActiveMmReply,
+        prepared: *mut PreparedFormalActiveProviderReply,
         output: *mut ReplyCommit<PRODUCTION_THREAD_SLOTS>,
     ) {
         let prepared_ref = unsafe { &*prepared };
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         let (provider_table, caller_table) = lifecycle
             .live_tables_mut(prepared_ref.current_process, prepared_ref.caller_process)
-            .expect("prepared active-MM reply must retain both live tables");
+            .expect("prepared active-provider reply must retain both live tables");
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
@@ -6957,20 +7408,36 @@ where
         let provider_start = lifecycle.start_fact(reply.authority.provider)?;
         let (provider_blueprint, provider_receipt) =
             ledger.active_started_root_runtime_facts(provider_start)?;
-        if provider_receipt.generation() != generation {
-            return Err(KernelStatus::StalePermit);
-        }
-        if provider_blueprint.root_index != shared::system_boot::C3_MM_ROOT_INDEX
-            || provider_receipt.root_index() != shared::system_boot::C3_MM_ROOT_INDEX
+        let provider_root_index = provider_receipt.root_index();
+        let _ = formal_ordinary_invoke_client_handle(caller_root_index, provider_root_index)
+            .ok_or(KernelStatus::OperationDenied)?;
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        if health.generation != generation || health.ready_mask & (1u16 << provider_root_index) == 0
         {
-            return Err(KernelStatus::OperationDenied);
+            return Err(KernelStatus::WrongState);
+        }
+        let provider_handle = formal_provider_endpoint_contract(provider_root_index)
+            .ok_or(KernelStatus::OperationDenied)?
+            .0;
+        if provider_receipt.generation() != generation
+            || provider_blueprint.root_index != provider_root_index
+            || provider_blueprint.role != provider_receipt.role()
+            || provider_receipt.process() != provider_start.process
+            || provider_receipt.thread() != provider_start.thread
+            || provider_receipt.address_space() != provider_start.address_space
+            || provider_receipt.expected_context() != provider_start.context
+            || provider_receipt.prepared_lifecycle_epoch() != provider_start.lifecycle_epoch
+            || provider_receipt.launch_operation() != provider_start.launch
+            || provider_receipt.final_layout_digest() != provider_start.initial_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
         }
         let provider_identity = lifecycle.sealed_caller(reply.authority.provider)?;
         let provider_table = lifecycle.process_handle_table(reply.authority.provider)?;
         let provider_table_snapshot = provider_table.snapshot_id();
-        let canonical_mm_endpoint = provider_table
+        let canonical_provider_endpoint = provider_table
             .resolve(
-                shared::system_boot::mm_system_memory_endpoint_handle(),
+                provider_handle,
                 HandleType::Endpoint,
                 canonical_mm_provider_wait_rights(),
             )?
@@ -6978,14 +7445,22 @@ where
         let route = {
             let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
             let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-            EndpointAuthority::new(endpoints, waits).route(canonical_mm_endpoint)?
+            EndpointAuthority::new(endpoints, waits).route(canonical_provider_endpoint)?
         };
+        validate_formal_provider_endpoint_route(
+            provider_root_index,
+            provider_handle,
+            route,
+            provider_identity.process,
+            provider_identity,
+        )?;
         validate_formal_ordinary_invocation_wait_provenance(
             caller_root_index,
+            provider_root_index,
             caller_identity,
             route,
             provider_identity,
-            canonical_mm_endpoint,
+            canonical_provider_endpoint,
             reply,
             context,
             audit,
@@ -7056,10 +7531,11 @@ where
             immutable_request,
             expects_reply,
             bulk_terminal_disposition,
+            provider_root_index,
             provider_start,
             provider_identity,
             provider_table_snapshot,
-            canonical_mm_endpoint,
+            canonical_provider_endpoint,
             route,
         })
     }
@@ -7094,10 +7570,11 @@ where
             immutable_request,
             expects_reply,
             bulk_terminal_disposition,
+            provider_root_index,
             provider_start,
             provider_identity,
             provider_table_snapshot,
-            canonical_mm_endpoint,
+            canonical_provider_endpoint,
             route,
         } = prepared;
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
@@ -7151,11 +7628,16 @@ where
         {
             return Err(KernelStatus::StalePermit);
         }
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        if health.generation != generation || health.ready_mask & (1u16 << provider_root_index) == 0
+        {
+            return Err(KernelStatus::WrongState);
+        }
         let (provider_blueprint, provider_receipt) =
             ledger.active_started_root_runtime_facts(provider_start)?;
         if provider_receipt.generation() != generation
-            || provider_blueprint.root_index != shared::system_boot::C3_MM_ROOT_INDEX
-            || provider_receipt.root_index() != shared::system_boot::C3_MM_ROOT_INDEX
+            || provider_blueprint.root_index != provider_root_index
+            || provider_receipt.root_index() != provider_root_index
             || provider_receipt.process() != provider_start.process
             || provider_receipt.thread() != provider_start.thread
             || provider_receipt.address_space() != provider_start.address_space
@@ -7170,22 +7652,34 @@ where
         if provider_table.snapshot_id() != provider_table_snapshot {
             return Err(KernelStatus::StalePermit);
         }
+        let provider_handle = formal_provider_endpoint_contract(provider_root_index)
+            .ok_or(KernelStatus::OperationDenied)?
+            .0;
+        let _ = formal_ordinary_invoke_client_handle(caller_root_index, provider_root_index)
+            .ok_or(KernelStatus::OperationDenied)?;
         let provider_endpoint = *provider_table.resolve(
-            shared::system_boot::mm_system_memory_endpoint_handle(),
+            provider_handle,
             HandleType::Endpoint,
             canonical_mm_provider_wait_rights(),
         )?;
-        if provider_endpoint.object != canonical_mm_endpoint {
+        if provider_endpoint.object != canonical_provider_endpoint {
             return Err(KernelStatus::StalePermit);
         }
         let live_route = {
             let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
             let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-            EndpointAuthority::new(endpoints, waits).route(canonical_mm_endpoint)?
+            EndpointAuthority::new(endpoints, waits).route(canonical_provider_endpoint)?
         };
         if live_route != route {
             return Err(KernelStatus::StalePermit);
         }
+        validate_formal_provider_endpoint_route(
+            provider_root_index,
+            provider_handle,
+            route,
+            provider_identity.process,
+            provider_identity,
+        )?;
         let (live_reply, live_context, live_audit, live_request, live_expects_reply, live_bulk) = {
             let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
             let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
@@ -7210,10 +7704,11 @@ where
         }
         validate_formal_ordinary_invocation_wait_provenance(
             caller_root_index,
+            provider_root_index,
             caller_identity,
             route,
             provider_identity,
-            canonical_mm_endpoint,
+            canonical_provider_endpoint,
             reply,
             context,
             audit,
@@ -9666,8 +10161,8 @@ mod tests {
                 word1,
             );
             assert_eq!(
-                validate_formal_ordinary_mm_invoke_start_request(root, request),
-                Ok(target)
+                validate_formal_ordinary_invoke_start_request(root, request),
+                Ok((target, shared::system_boot::C3_MM_ROOT_INDEX))
             );
         }
     }
@@ -9682,7 +10177,7 @@ mod tests {
         let raw_target = shared::system_boot::raw_store_memory_endpoint_handle();
 
         assert_eq!(
-            validate_formal_ordinary_mm_invoke_start_request(
+            validate_formal_ordinary_invoke_start_request(
                 shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                 ordinary_mm_start_request(
                     block_target,
@@ -9697,7 +10192,7 @@ mod tests {
             Err(KernelStatus::UnsupportedOperation)
         );
         assert_eq!(
-            validate_formal_ordinary_mm_invoke_start_request(
+            validate_formal_ordinary_invoke_start_request(
                 shared::system_boot::C3_ENTROPY_ROOT_INDEX,
                 ordinary_mm_start_request(
                     shared::system_boot::entropy_memory_client_handle(),
@@ -9716,7 +10211,7 @@ mod tests {
             shared::system_boot::C3_MM_ROOT_INDEX,
         ] {
             assert_eq!(
-                validate_formal_ordinary_mm_invoke_start_request(
+                validate_formal_ordinary_invoke_start_request(
                     root,
                     ordinary_mm_start_request(
                         block_target,
@@ -9732,7 +10227,7 @@ mod tests {
             );
         }
         assert_eq!(
-            validate_formal_ordinary_mm_invoke_start_request(
+            validate_formal_ordinary_invoke_start_request(
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 ordinary_mm_start_request(
                     raw_target,
@@ -9747,7 +10242,7 @@ mod tests {
             Err(KernelStatus::UnsupportedOperation)
         );
         assert_eq!(
-            validate_formal_ordinary_mm_invoke_start_request(
+            validate_formal_ordinary_invoke_start_request(
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 ordinary_mm_start_request(
                     block_target,
@@ -9762,7 +10257,7 @@ mod tests {
             Err(KernelStatus::UnsupportedOperation)
         );
         assert_eq!(
-            validate_formal_ordinary_mm_invoke_start_request(
+            validate_formal_ordinary_invoke_start_request(
                 shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                 ordinary_mm_start_request(
                     raw_target,
@@ -9777,7 +10272,7 @@ mod tests {
             Err(KernelStatus::UnsupportedOperation)
         );
         assert_eq!(
-            validate_formal_ordinary_mm_invoke_start_request(
+            validate_formal_ordinary_invoke_start_request(
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 ordinary_mm_start_request(
                     shared::system_boot::block_driver_service_endpoint_handle(),
@@ -9793,7 +10288,7 @@ mod tests {
         );
 
         assert_eq!(
-            validate_formal_ordinary_mm_invoke_start_request(
+            validate_formal_ordinary_invoke_start_request(
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 ordinary_mm_start_request(
                     block_target,
@@ -9808,7 +10303,7 @@ mod tests {
             Err(KernelStatus::UnsupportedOperation)
         );
         assert_eq!(
-            validate_formal_ordinary_mm_invoke_start_request(
+            validate_formal_ordinary_invoke_start_request(
                 shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                 ordinary_mm_start_request(
                     raw_target,
@@ -9823,7 +10318,7 @@ mod tests {
             Err(KernelStatus::UnsupportedOperation)
         );
         assert_eq!(
-            validate_formal_ordinary_mm_invoke_start_request(
+            validate_formal_ordinary_invoke_start_request(
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 ordinary_mm_start_request(
                     block_target,
@@ -9839,7 +10334,7 @@ mod tests {
         );
         for mode in [InvokeMode::Blocking, InvokeMode::Send] {
             assert_eq!(
-                validate_formal_ordinary_mm_invoke_start_request(
+                validate_formal_ordinary_invoke_start_request(
                     shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                     ordinary_mm_start_request(
                         raw_target,
@@ -9895,7 +10390,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                validate_formal_ordinary_mm_invoke_start_request(
+                validate_formal_ordinary_invoke_start_request(
                     shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                     request,
                 ),
@@ -9919,7 +10414,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            validate_formal_ordinary_mm_invoke_start_request(
+            validate_formal_ordinary_invoke_start_request(
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 wrong_inline,
             ),
@@ -9936,12 +10431,94 @@ mod tests {
         );
         no_deadline.deadline = AbsoluteDeadline::new(0, 0);
         assert_eq!(
-            validate_formal_ordinary_mm_invoke_start_request(
+            validate_formal_ordinary_invoke_start_request(
                 shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                 no_deadline,
             ),
             Err(KernelStatus::InvalidDescriptor)
         );
+    }
+
+    #[test]
+    fn formal_raw_store_block_start_selects_by_handle_before_opcode_and_shape() {
+        let target = shared::system_boot::raw_store_block_endpoint_handle();
+        let request = |target, operation, inline_count, attachment_count| CapInvokeRequest {
+            target,
+            control: shared::kernel_abi::CapInvokeControl::new(
+                operation,
+                InvokeMode::Start,
+                inline_count,
+                attachment_count,
+            )
+            .unwrap(),
+            deadline: AbsoluteDeadline::new(500, 7),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        };
+        let describe = request(
+            target,
+            shared::block_service::BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE,
+            0,
+            0,
+        );
+        assert_eq!(
+            validate_formal_ordinary_invoke_start_request(
+                shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                describe,
+            ),
+            Ok((target, shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX))
+        );
+        assert_eq!(
+            validate_formal_ordinary_invoke_start_request(
+                shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                CapInvokeRequest {
+                    target: shared::system_boot::raw_store_memory_endpoint_handle(),
+                    ..describe
+                },
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            validate_formal_ordinary_invoke_start_request(
+                shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                describe,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            validate_formal_ordinary_invoke_start_request(
+                shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                request(
+                    target,
+                    shared::block_service::BLOCK_SERVICE_OPERATION_FLUSH,
+                    0,
+                    0,
+                ),
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        for malformed in [
+            request(
+                target,
+                shared::block_service::BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE,
+                1,
+                0,
+            ),
+            request(
+                target,
+                shared::block_service::BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE,
+                0,
+                1,
+            ),
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_invoke_start_request(
+                    shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                    malformed,
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
     }
 
     #[test]
@@ -10201,13 +10778,9 @@ mod tests {
             mode: InvokeMode,
             _call_kind: InvocationCallKind,
         ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
-            if publication.interface_id == MM_SYSTEM_MEMORY_INTERFACE_ID
+            let mm_request = publication.interface_id == MM_SYSTEM_MEMORY_INTERFACE_ID
                 && publication.interface_revision == MM_SYSTEM_MEMORY_INTERFACE_REVISION
                 && publication.operation_set_id == MM_SYSTEM_MEMORY_OPERATION_SET_ID
-                && publication.invocation_policy_id == 8
-                && request.inline_count == 2
-                && request.descriptor_word_count == 0
-                && request.attachment_count == 0
                 && match request.operation {
                     MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
                     | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW => {
@@ -10225,15 +10798,25 @@ mod tests {
                         )
                     }
                     _ => false,
-                }
+                };
+            let block_describe = publication.interface_id
+                == shared::block_service::BLOCK_SERVICE_INTERFACE_ID
+                && publication.interface_revision
+                    == shared::block_service::BLOCK_SERVICE_INTERFACE_REVISION
+                && publication.operation_set_id
+                    == shared::block_service::BLOCK_SERVICE_OPERATION_SET_ID
+                && request.expected_interface_revision
+                    == shared::block_service::BLOCK_SERVICE_INTERFACE_REVISION
+                && request.operation
+                    == shared::block_service::BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE
+                && request.inline_count == 0
+                && request.inline == [0; shared::kernel_abi::MAX_INLINE_WORDS as usize];
+            if (mm_request || block_describe)
+                && publication.invocation_policy_id == 8
+                && request.descriptor_word_count == 0
+                && request.attachment_count == 0
                 && attachments.is_empty()
                 && mode == InvokeMode::Start
-                && matches!(
-                    request.operation,
-                    MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
-                        | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
-                        | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
-                )
             {
                 Ok(InvocationPolicyAuthorization {
                     decision: InvocationPolicyDecision {
@@ -10543,16 +11126,30 @@ mod tests {
         provider: ObjectRef,
         life: &SmallLife,
     ) -> (ObjectRef, RawHandle, RawHandle) {
+        let identity = life.sealed_caller(provider).unwrap();
+        setup_test_endpoint(
+            endpoints,
+            waits,
+            caller_table,
+            provider_table,
+            provider,
+            publication_for_mm(identity.package_instance.raw()),
+        )
+    }
+
+    fn setup_test_endpoint(
+        endpoints: &mut SmallEndpoints,
+        waits: &mut SmallWaits,
+        caller_table: &mut SmallTable,
+        provider_table: &mut SmallTable,
+        provider: ObjectRef,
+        publication: EndpointPublication,
+    ) -> (ObjectRef, RawHandle, RawHandle) {
         let mut authority = EndpointAuthority::new(endpoints, waits);
         let endpoint = authority.create_unpublished(provider, 2).unwrap();
         let endpoint_revocation = authority.current_revocation(endpoint).unwrap();
-        let identity = life.sealed_caller(provider).unwrap();
         authority
-            .publish_fixture(
-                endpoint,
-                provider,
-                publication_for_mm(identity.package_instance.raw()),
-            )
+            .publish_fixture(endpoint, provider, publication)
             .unwrap();
         let provider_endpoint = provider_table
             .issue(
@@ -10583,6 +11180,18 @@ mod tests {
             operation: MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
             inline_count: 2,
             inline,
+            descriptor_word_count: 0,
+            descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
+            attachment_count: 0,
+        }
+    }
+
+    fn describe_block_namespace_request() -> InvocationRequest {
+        InvocationRequest {
+            expected_interface_revision: shared::block_service::BLOCK_SERVICE_INTERFACE_REVISION,
+            operation: shared::block_service::BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE,
+            inline_count: 0,
+            inline: [0; shared::kernel_abi::MAX_INLINE_WORDS as usize],
             descriptor_word_count: 0,
             descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
             attachment_count: 0,
@@ -11598,7 +12207,7 @@ mod tests {
     }
 
     #[test]
-    fn formal_active_mm_receive_request_is_exact_receive_on_mm_endpoint() {
+    fn formal_active_provider_receive_request_uses_the_exact_provider_endpoint() {
         let target = shared::system_boot::mm_system_memory_endpoint_handle();
         let request = active_mm_receive_request(
             target,
@@ -11612,8 +12221,43 @@ mod tests {
             RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES as u64,
         );
         assert_eq!(
-            validate_formal_active_mm_receive_request(request),
+            validate_formal_active_provider_receive_request(
+                shared::system_boot::C3_MM_ROOT_INDEX,
+                request
+            ),
             Ok((0x5000, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES))
+        );
+        let block_request = CapInvokeRequest {
+            target: shared::system_boot::block_driver_service_endpoint_handle(),
+            ..request
+        };
+        assert_eq!(
+            validate_formal_active_provider_receive_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                block_request
+            ),
+            Ok((0x5000, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES))
+        );
+        assert_eq!(
+            validate_formal_active_provider_receive_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                request
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            validate_formal_active_provider_receive_request(
+                shared::system_boot::C3_MM_ROOT_INDEX,
+                block_request
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            validate_formal_active_provider_receive_request(
+                shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                block_request
+            ),
+            Err(KernelStatus::OperationDenied)
         );
         for invalid in [
             active_mm_receive_request(
@@ -11717,7 +12361,10 @@ mod tests {
             ),
         ] {
             assert!(matches!(
-                validate_formal_active_mm_receive_request(invalid),
+                validate_formal_active_provider_receive_request(
+                    shared::system_boot::C3_MM_ROOT_INDEX,
+                    invalid
+                ),
                 Err(KernelStatus::UnsupportedOperation | KernelStatus::InvalidDescriptor)
             ));
         }
@@ -11979,6 +12626,219 @@ mod tests {
     }
 
     #[test]
+    fn formal_block_namespace_reply_request_is_canonical_and_typed() {
+        let target = RawHandle::new(3, 2, HandleType::Reply).unwrap();
+        let request = |operation,
+                       mode,
+                       inline_count,
+                       attachment_count,
+                       descriptor,
+                       provider_status,
+                       reserved,
+                       inline_words| {
+            CapInvokeRequest {
+                target,
+                control: shared::kernel_abi::CapInvokeControl::new(
+                    operation,
+                    mode,
+                    inline_count,
+                    attachment_count,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline {
+                    ticks: provider_status,
+                    clock_epoch: 0,
+                    reserved,
+                },
+                inline_words,
+                descriptor,
+            }
+        };
+
+        let success = shared::block_service::BlockNamespaceReply::success(65_536, 4096).unwrap();
+        assert_eq!(
+            validate_formal_block_namespace_reply_request(request(
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                2,
+                0,
+                RawHandle::INVALID,
+                shared::block_service::BlockServiceProviderStatus::Success as u64,
+                0,
+                [65_536, 4096],
+            )),
+            Ok((target, success))
+        );
+        for status in [
+            shared::block_service::BlockServiceProviderStatus::InvalidRequest,
+            shared::block_service::BlockServiceProviderStatus::NotAuthorized,
+            shared::block_service::BlockServiceProviderStatus::QueueExhausted,
+            shared::block_service::BlockServiceProviderStatus::DeviceError,
+            shared::block_service::BlockServiceProviderStatus::Cancelled,
+            shared::block_service::BlockServiceProviderStatus::CompletionUnknown,
+            shared::block_service::BlockServiceProviderStatus::Unavailable,
+        ] {
+            assert_eq!(
+                validate_formal_block_namespace_reply_request(request(
+                    REPLY_OPERATION_COMMIT,
+                    InvokeMode::Blocking,
+                    2,
+                    0,
+                    RawHandle::INVALID,
+                    status as u64,
+                    0,
+                    [0, 0],
+                )),
+                Ok((
+                    target,
+                    shared::block_service::BlockNamespaceReply::failure(status).unwrap(),
+                ))
+            );
+        }
+
+        for malformed in [
+            request(
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                2,
+                0,
+                RawHandle::INVALID,
+                0,
+                0,
+                [0, 4096],
+            ),
+            request(
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                2,
+                0,
+                RawHandle::INVALID,
+                0,
+                0,
+                [65_536, 256],
+            ),
+            request(
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                2,
+                0,
+                RawHandle::INVALID,
+                0,
+                0,
+                [65_536, u32::MAX as u64 + 1],
+            ),
+            request(
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                2,
+                0,
+                RawHandle::INVALID,
+                1,
+                0,
+                [1, 0],
+            ),
+            request(
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                2,
+                0,
+                RawHandle::INVALID,
+                0,
+                1,
+                [0, 0],
+            ),
+            request(
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                2,
+                0,
+                RawHandle::INVALID,
+                8,
+                0,
+                [0, 0],
+            ),
+            request(
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                2,
+                0,
+                RawHandle::INVALID,
+                u64::from(u32::MAX) + 1,
+                0,
+                [0, 0],
+            ),
+            request(
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                2,
+                1,
+                RawHandle::new(8, 1, HandleType::Buffer).unwrap(),
+                0,
+                0,
+                [65_536, 4096],
+            ),
+            request(
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                2,
+                0,
+                RawHandle::new(8, 1, HandleType::Buffer).unwrap(),
+                0,
+                0,
+                [65_536, 4096],
+            ),
+        ] {
+            assert_eq!(
+                validate_formal_block_namespace_reply_request(malformed),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+
+        assert_eq!(
+            validate_formal_block_namespace_reply_request(request(
+                ENDPOINT_OPERATION_RECEIVE,
+                InvokeMode::Blocking,
+                2,
+                0,
+                RawHandle::INVALID,
+                0,
+                0,
+                [0, 0],
+            )),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            validate_formal_block_namespace_reply_request(request(
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Receive,
+                2,
+                0,
+                RawHandle::INVALID,
+                0,
+                0,
+                [0, 0],
+            )),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            validate_formal_block_namespace_reply_request(CapInvokeRequest {
+                target: RawHandle::new(3, 2, HandleType::Endpoint).unwrap(),
+                ..request(
+                    REPLY_OPERATION_COMMIT,
+                    InvokeMode::Blocking,
+                    2,
+                    0,
+                    RawHandle::INVALID,
+                    0,
+                    0,
+                    [0, 0],
+                )
+            }),
+            Err(KernelStatus::WrongHandleType)
+        );
+    }
+
+    #[test]
     fn formal_ordinary_invocation_wait_provenance_rejects_drifted_live_mm_start() {
         let mut endpoints = SmallEndpoints::new();
         let mut invocations = SmallInvocations::new();
@@ -12033,6 +12893,7 @@ mod tests {
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
                 block_root,
+                shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
                 route,
                 provider_identity,
@@ -12052,6 +12913,7 @@ mod tests {
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
                 block_root,
+                shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
                 route,
                 provider_identity,
@@ -12070,6 +12932,7 @@ mod tests {
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
                 block_root,
+                shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
                 route,
                 provider_identity,
@@ -12088,6 +12951,7 @@ mod tests {
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
                 block_root,
+                shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
                 route,
                 provider_identity,
@@ -12106,6 +12970,7 @@ mod tests {
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
                 block_root,
+                shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
                 route,
                 provider_identity,
@@ -12124,6 +12989,7 @@ mod tests {
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
                 block_root,
+                shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
                 route,
                 provider_identity,
@@ -12142,6 +13008,7 @@ mod tests {
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
                 block_root,
+                shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
                 wrong_route,
                 provider_identity,
@@ -12199,6 +13066,7 @@ mod tests {
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
                 raw_store_root,
+                shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
                 route,
                 provider_identity,
@@ -12215,6 +13083,7 @@ mod tests {
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
                 block_root,
+                shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
                 route,
                 provider_identity,
@@ -12233,6 +13102,7 @@ mod tests {
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
                 raw_store_root,
+                shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
                 route,
                 provider_identity,
@@ -13231,6 +14101,199 @@ mod tests {
     }
 
     #[test]
+    fn formal_block_describe_core_fixture_closes_no_attachment_transaction() {
+        let mut endpoints = SmallEndpoints::new();
+        let mut invocations = SmallInvocations::new();
+        let mut replies = SmallReplies::new();
+        let mut waits = SmallWaits::new();
+        let mut caller_table = SmallTable::new();
+        let mut provider_table = SmallTable::new();
+        let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live_small(&mut life, 30);
+        let provider = start_live_small(&mut life, 31);
+        let caller_thread = life.start_fact(caller).unwrap().thread;
+        let thread = ThreadKey::new(caller_thread.slot, caller_thread.generation).unwrap();
+        waits.bind_thread(thread).unwrap();
+        let provider_identity = life.sealed_caller(provider).unwrap();
+        let publication = EndpointPublication {
+            package_instance_id: [provider_identity.package_instance.raw(), 0],
+            workspace_id: [provider_identity.workspace.workspace.raw(), 0],
+            interface_id: shared::block_service::BLOCK_SERVICE_INTERFACE_ID,
+            interface_revision: shared::block_service::BLOCK_SERVICE_INTERFACE_REVISION,
+            operation_set_id: shared::block_service::BLOCK_SERVICE_OPERATION_SET_ID,
+            invocation_policy_id: 8,
+        };
+        let (endpoint, caller_endpoint, provider_endpoint) = setup_test_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            publication,
+        );
+        let started = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            ipc.invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut NoExternalObjects,
+                &MmPolicy,
+                &life,
+                invoke_request_with_operation(
+                    caller,
+                    caller_endpoint,
+                    describe_block_namespace_request(),
+                    1,
+                ),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        };
+        let invocation = caller_table
+            .resolve(started.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .unwrap()
+            .object;
+        let caller_identity = life.sealed_caller(caller).unwrap();
+        let route = EndpointAuthority::new(&mut endpoints, &mut waits)
+            .route(endpoint)
+            .unwrap();
+
+        let (reply, received_call) = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let prepared = ipc
+                .prepare_bounded_receive::<_, 12, 4, 5>(
+                    &provider_table,
+                    &NoExternalObjects,
+                    provider_endpoint,
+                    provider,
+                    Deadline::new(2, 1),
+                    RevocationStamp::new(40, 1),
+                )
+                .unwrap();
+            let envelope = shared::kernel_abi::ReceivedInvocationEnvelope::decode(
+                prepared.encoded_envelope().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                shared::block_service::BlockEndpointRequest::decode(envelope),
+                Ok(shared::block_service::BlockEndpointRequest::DescribeNamespace)
+            );
+            assert_eq!(envelope.attachment_count, 0);
+            match ipc.commit_bounded_receive(&mut provider_table, &NoExternalObjects, prepared) {
+                crate::ipc_core::ReceiveResult::Delivered { reply, call, .. } => (reply, call),
+                other => panic!("canonical block DescribeNamespace must be delivered: {other:?}"),
+            }
+        };
+        assert_eq!(received_call, started.call);
+
+        {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let mut prepared = ipc
+                .prepare_reply_attempt(
+                    &mut provider_table,
+                    &mut caller_table,
+                    &mut NoExternalObjects,
+                    reply,
+                    crate::ipc_core::ReplyRequest {
+                        provider,
+                        now: Deadline::new(3, 1),
+                        provider_status: shared::block_service::BlockServiceProviderStatus::Success
+                            as u32,
+                        inline: [65_536, 4096],
+                        descriptor: RawHandle::INVALID,
+                        attachment_count: 0,
+                    },
+                )
+                .unwrap();
+            ipc.commit_reply_preterminal(
+                &mut provider_table,
+                &mut caller_table,
+                &mut NoExternalObjects,
+                &mut prepared,
+            );
+            let commit = ipc.commit_reply_terminal(
+                &mut provider_table,
+                &mut caller_table,
+                &mut NoExternalObjects,
+                prepared,
+            );
+            assert_eq!(commit.invocation_status, KernelStatus::Success);
+        }
+
+        let authority = InvocationAuthority::new(&mut invocations, &mut waits);
+        let immutable_request = authority.request(invocation).unwrap();
+        let reply_binding = authority.reply_binding(invocation).unwrap();
+        let context = authority.call_context(invocation).unwrap();
+        let audit = authority.audit_binding(invocation).unwrap();
+        let expects_reply = authority.expects_reply(invocation).unwrap();
+        let bulk = authority.bulk_terminal_disposition(invocation).unwrap();
+        validate_formal_ordinary_invocation_wait_provenance(
+            shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+            shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+            caller_identity,
+            route,
+            provider_identity,
+            endpoint,
+            reply_binding,
+            context,
+            audit,
+            immutable_request,
+            expects_reply,
+            bulk,
+        )
+        .unwrap();
+        assert_eq!(bulk, BulkTerminalDisposition::NoBulk);
+
+        let terminal = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            commit_formal_ordinary_invocation_wait_with_ipc(
+                &caller_table,
+                &NoExternalObjects,
+                &mut ipc,
+                thread,
+                wait_one_request(started.invocation, 0, Deadline::new(100, 1)),
+                Deadline::new(4, 1),
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        assert!(matches!(terminal, FormalOrdinaryWaitCommit::Immediate(_)));
+
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let prepared = ipc
+            .prepare_take_result_delivery(
+                &caller_table,
+                &mut NoExternalObjects,
+                started.invocation,
+                Deadline::new(4, 1),
+            )
+            .unwrap();
+        let (encoded, encoded_len) =
+            ipc.commit_take_result_delivery(&mut caller_table, &mut NoExternalObjects, prepared);
+        let envelope =
+            shared::kernel_abi::InvocationResultEnvelope::decode(&encoded[..encoded_len]).unwrap();
+        assert_eq!(envelope.result_attachment_count, 0);
+        assert_eq!(envelope.delivered_attachment_count, 0);
+        assert_eq!(
+            shared::block_service::BlockNamespaceReply::decode(envelope),
+            Ok(shared::block_service::BlockNamespaceReply::success(65_536, 4096).unwrap())
+        );
+        let close = ipc
+            .prepare_invocation_close(&caller_table, started.invocation)
+            .unwrap();
+        ipc.commit_invocation_close(&mut caller_table, &mut NoExternalObjects, close);
+        assert!(matches!(
+            caller_table.resolve(started.invocation, HandleType::Invocation, Rights::NONE),
+            Err(KernelStatus::StaleHandle)
+        ));
+    }
+
+    #[test]
     fn formal_active_mm_deadline_reply_outer_snapshot_follows_move_cleanup() {
         let mut endpoints = SmallEndpoints::new();
         let mut invocations = SmallInvocations::new();
@@ -14101,10 +15164,10 @@ mod tests {
     fn formal_active_mm_reply_revalidate_uses_snapshot_revalidate_without_reprepare() {
         let source = include_str!("production_runtime.rs");
         let start = source
-            .find("pub(crate) unsafe fn revalidate_formal_active_mm_reply")
+            .find("pub(crate) unsafe fn revalidate_formal_active_provider_reply")
             .unwrap();
         let end = source[start..]
-            .find("pub(crate) unsafe fn commit_formal_active_mm_reply")
+            .find("pub(crate) unsafe fn commit_formal_active_provider_reply")
             .map(|offset| start + offset)
             .unwrap();
         let route = &source[start..end];
@@ -14117,10 +15180,10 @@ mod tests {
     fn formal_active_mm_reply_revalidate_uses_pre_ready_outer_facts_for_delegated_results() {
         let source = include_str!("production_runtime.rs");
         let start = source
-            .find("pub(crate) unsafe fn revalidate_formal_active_mm_reply")
+            .find("pub(crate) unsafe fn revalidate_formal_active_provider_reply")
             .unwrap();
         let end = source[start..]
-            .find("pub(crate) unsafe fn commit_formal_active_mm_reply")
+            .find("pub(crate) unsafe fn commit_formal_active_provider_reply")
             .map(|offset| start + offset)
             .unwrap();
         let route = &source[start..end];

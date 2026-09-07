@@ -43,7 +43,9 @@ use crate::{
 };
 
 #[cfg(any(test, target_arch = "riscv64"))]
-use crate::production_runtime::{PreparedFormalActiveMmReceive, PreparedFormalActiveMmReply};
+use crate::production_runtime::{
+    PreparedFormalActiveProviderReceive, PreparedFormalActiveProviderReply,
+};
 
 #[cfg(target_arch = "riscv64")]
 use crate::{
@@ -576,7 +578,7 @@ const _: () = {
 struct FormalMmStartScratch {
     state: AtomicU8,
     _state_padding: [u8; 15],
-    prepared: MaybeUninit<crate::production_runtime::PreparedFormalOrdinaryMmInvokeStart>,
+    prepared: MaybeUninit<crate::production_runtime::PreparedFormalOrdinaryInvokeStart>,
     future_wakes: MaybeUninit<PreparedFormalFutureWakeBatch>,
     result: MaybeUninit<InvokeStartResult<PRODUCTION_THREAD_SLOTS>>,
 }
@@ -704,7 +706,7 @@ const _: () = {
     assert!(core::mem::align_of::<FormalMmStartScratch>() == 16);
     assert!(core::mem::size_of::<FormalMmStartScratch>() % 16 == 0);
     assert!(!core::mem::needs_drop::<
-        crate::production_runtime::PreparedFormalOrdinaryMmInvokeStart,
+        crate::production_runtime::PreparedFormalOrdinaryInvokeStart,
     >());
     assert!(!core::mem::needs_drop::<PreparedFormalFutureWakeBatch>());
     assert!(!core::mem::needs_drop::<
@@ -718,10 +720,10 @@ const _: () = {
 /// prepare through trap-frame publication. No field is a recovery journal or cross-trap token.
 #[cfg(any(test, target_arch = "riscv64"))]
 #[repr(C, align(16))]
-struct FormalMmReplyScratch {
+struct FormalProviderReplyScratch {
     state: AtomicU8,
     _state_padding: [u8; 15],
-    prepared: MaybeUninit<PreparedFormalActiveMmReply>,
+    prepared: MaybeUninit<PreparedFormalActiveProviderReply>,
     future_wakes: MaybeUninit<PreparedFormalFutureWakeBatch>,
     result: MaybeUninit<ReplyCommit<PRODUCTION_THREAD_SLOTS>>,
 }
@@ -730,7 +732,7 @@ const MM_REPLY_SCRATCH_EMPTY: u8 = 0;
 const MM_REPLY_SCRATCH_WRITING: u8 = 1;
 
 #[cfg(any(test, target_arch = "riscv64"))]
-impl FormalMmReplyScratch {
+impl FormalProviderReplyScratch {
     unsafe fn init_in_place(target: *mut Self) {
         unsafe {
             core::ptr::addr_of_mut!((*target).state).write(AtomicU8::new(MM_REPLY_SCRATCH_EMPTY));
@@ -780,13 +782,13 @@ impl FormalMmReplyScratch {
 
 #[cfg(any(test, target_arch = "riscv64"))]
 const _: () = {
-    assert!(core::mem::offset_of!(FormalMmReplyScratch, state) == 0);
-    assert!(core::mem::align_of::<FormalMmReplyScratch>() == 16);
-    assert!(core::mem::size_of::<FormalMmReplyScratch>() % 16 == 0);
-    assert!(!core::mem::needs_drop::<PreparedFormalActiveMmReply>());
+    assert!(core::mem::offset_of!(FormalProviderReplyScratch, state) == 0);
+    assert!(core::mem::align_of::<FormalProviderReplyScratch>() == 16);
+    assert!(core::mem::size_of::<FormalProviderReplyScratch>() % 16 == 0);
+    assert!(!core::mem::needs_drop::<PreparedFormalActiveProviderReply>());
     assert!(!core::mem::needs_drop::<PreparedFormalFutureWakeBatch>());
     assert!(!core::mem::needs_drop::<ReplyCommit<PRODUCTION_THREAD_SLOTS>>());
-    assert!(!core::mem::needs_drop::<FormalMmReplyScratch>());
+    assert!(!core::mem::needs_drop::<FormalProviderReplyScratch>());
 };
 
 /// Operation-local storage for the active-MM Receive route.  It is same-trap scratch only: no
@@ -795,10 +797,10 @@ const _: () = {
 /// commit, so the trap never recreates a large aggregate on the kernel stack.
 #[cfg(any(test, target_arch = "riscv64"))]
 #[repr(C, align(16))]
-struct FormalMmReceiveScratch {
+struct FormalProviderReceiveScratch {
     state: AtomicU8,
     _state_padding: [u8; 15],
-    prepared: MaybeUninit<PreparedFormalActiveMmReceive>,
+    prepared: MaybeUninit<PreparedFormalActiveProviderReceive>,
     future_wakes: MaybeUninit<PreparedFormalFutureWakeBatch>,
     result: MaybeUninit<crate::ipc_core::BoundedReceiveCommitOutcome<PRODUCTION_THREAD_SLOTS>>,
 }
@@ -807,7 +809,7 @@ const MM_RECEIVE_SCRATCH_EMPTY: u8 = 0;
 const MM_RECEIVE_SCRATCH_WRITING: u8 = 1;
 
 #[cfg(any(test, target_arch = "riscv64"))]
-impl FormalMmReceiveScratch {
+impl FormalProviderReceiveScratch {
     unsafe fn init_in_place(target: *mut Self) {
         unsafe {
             core::ptr::addr_of_mut!((*target).state).write(AtomicU8::new(MM_RECEIVE_SCRATCH_EMPTY));
@@ -859,15 +861,15 @@ impl FormalMmReceiveScratch {
 
 #[cfg(any(test, target_arch = "riscv64"))]
 const _: () = {
-    assert!(core::mem::offset_of!(FormalMmReceiveScratch, state) == 0);
-    assert!(core::mem::align_of::<FormalMmReceiveScratch>() == 16);
-    assert!(core::mem::size_of::<FormalMmReceiveScratch>() % 16 == 0);
-    assert!(!core::mem::needs_drop::<PreparedFormalActiveMmReceive>());
+    assert!(core::mem::offset_of!(FormalProviderReceiveScratch, state) == 0);
+    assert!(core::mem::align_of::<FormalProviderReceiveScratch>() == 16);
+    assert!(core::mem::size_of::<FormalProviderReceiveScratch>() % 16 == 0);
+    assert!(!core::mem::needs_drop::<PreparedFormalActiveProviderReceive>());
     assert!(!core::mem::needs_drop::<PreparedFormalFutureWakeBatch>());
     assert!(!core::mem::needs_drop::<
         crate::ipc_core::BoundedReceiveCommitOutcome<PRODUCTION_THREAD_SLOTS>,
     >());
-    assert!(!core::mem::needs_drop::<FormalMmReceiveScratch>());
+    assert!(!core::mem::needs_drop::<FormalProviderReceiveScratch>());
 };
 
 impl PreparedFormalOrdinaryTerminalAddressSpace {
@@ -3980,9 +3982,9 @@ struct FormalRuntimeStorage {
     #[cfg(any(test, target_arch = "riscv64"))]
     boot_start_scratch: FormalBootStartScratch,
     #[cfg(any(test, target_arch = "riscv64"))]
-    mm_reply_scratch: FormalMmReplyScratch,
+    mm_reply_scratch: FormalProviderReplyScratch,
     #[cfg(any(test, target_arch = "riscv64"))]
-    mm_receive_scratch: FormalMmReceiveScratch,
+    mm_receive_scratch: FormalProviderReceiveScratch,
     kernel_idle_stack: KernelStack,
 }
 
@@ -4015,12 +4017,12 @@ impl FormalRuntimeStorage {
             ));
 
             #[cfg(any(test, target_arch = "riscv64"))]
-            FormalMmReplyScratch::init_in_place(core::ptr::addr_of_mut!(
+            FormalProviderReplyScratch::init_in_place(core::ptr::addr_of_mut!(
                 (*target).mm_reply_scratch
             ));
 
             #[cfg(any(test, target_arch = "riscv64"))]
-            FormalMmReceiveScratch::init_in_place(core::ptr::addr_of_mut!(
+            FormalProviderReceiveScratch::init_in_place(core::ptr::addr_of_mut!(
                 (*target).mm_receive_scratch
             ));
 
@@ -4078,21 +4080,24 @@ pub const FORMAL_MM_REPLY_SCRATCH_OFFSET: usize =
     core::mem::offset_of!(FormalRuntimeStorage, mm_reply_scratch);
 #[cfg(any(test, target_arch = "riscv64"))]
 pub const FORMAL_MM_REPLY_SCRATCH_STATE_OFFSET: usize =
-    FORMAL_MM_REPLY_SCRATCH_OFFSET + core::mem::offset_of!(FormalMmReplyScratch, state);
+    FORMAL_MM_REPLY_SCRATCH_OFFSET + core::mem::offset_of!(FormalProviderReplyScratch, state);
 #[cfg(any(test, target_arch = "riscv64"))]
-pub const FORMAL_MM_REPLY_SCRATCH_BYTES: usize = core::mem::size_of::<FormalMmReplyScratch>();
+pub const FORMAL_MM_REPLY_SCRATCH_BYTES: usize = core::mem::size_of::<FormalProviderReplyScratch>();
 #[cfg(any(test, target_arch = "riscv64"))]
-pub const FORMAL_MM_REPLY_SCRATCH_ALIGN: usize = core::mem::align_of::<FormalMmReplyScratch>();
+pub const FORMAL_MM_REPLY_SCRATCH_ALIGN: usize =
+    core::mem::align_of::<FormalProviderReplyScratch>();
 #[cfg(any(test, target_arch = "riscv64"))]
 pub const FORMAL_MM_RECEIVE_SCRATCH_OFFSET: usize =
     core::mem::offset_of!(FormalRuntimeStorage, mm_receive_scratch);
 #[cfg(any(test, target_arch = "riscv64"))]
 pub const FORMAL_MM_RECEIVE_SCRATCH_STATE_OFFSET: usize =
-    FORMAL_MM_RECEIVE_SCRATCH_OFFSET + core::mem::offset_of!(FormalMmReceiveScratch, state);
+    FORMAL_MM_RECEIVE_SCRATCH_OFFSET + core::mem::offset_of!(FormalProviderReceiveScratch, state);
 #[cfg(any(test, target_arch = "riscv64"))]
-pub const FORMAL_MM_RECEIVE_SCRATCH_BYTES: usize = core::mem::size_of::<FormalMmReceiveScratch>();
+pub const FORMAL_MM_RECEIVE_SCRATCH_BYTES: usize =
+    core::mem::size_of::<FormalProviderReceiveScratch>();
 #[cfg(any(test, target_arch = "riscv64"))]
-pub const FORMAL_MM_RECEIVE_SCRATCH_ALIGN: usize = core::mem::align_of::<FormalMmReceiveScratch>();
+pub const FORMAL_MM_RECEIVE_SCRATCH_ALIGN: usize =
+    core::mem::align_of::<FormalProviderReceiveScratch>();
 
 const _: () = {
     assert!(FORMAL_TERMINAL_SCRATCH_ALIGN == 16);
@@ -4109,14 +4114,14 @@ const _: () = {
         assert!(FORMAL_MM_REPLY_SCRATCH_STATE_OFFSET == FORMAL_MM_REPLY_SCRATCH_OFFSET);
         assert!(FORMAL_MM_REPLY_SCRATCH_ALIGN == 16);
         assert!(FORMAL_MM_REPLY_SCRATCH_BYTES % FORMAL_MM_REPLY_SCRATCH_ALIGN == 0);
-        assert!(!core::mem::needs_drop::<FormalMmReplyScratch>());
+        assert!(!core::mem::needs_drop::<FormalProviderReplyScratch>());
     }
     #[cfg(any(test, target_arch = "riscv64"))]
     {
         assert!(FORMAL_MM_RECEIVE_SCRATCH_STATE_OFFSET == FORMAL_MM_RECEIVE_SCRATCH_OFFSET);
         assert!(FORMAL_MM_RECEIVE_SCRATCH_ALIGN == 16);
         assert!(FORMAL_MM_RECEIVE_SCRATCH_BYTES % FORMAL_MM_RECEIVE_SCRATCH_ALIGN == 0);
-        assert!(!core::mem::needs_drop::<FormalMmReceiveScratch>());
+        assert!(!core::mem::needs_drop::<FormalProviderReceiveScratch>());
     }
 };
 
@@ -4168,7 +4173,7 @@ fn formal_boot_start_scratch_ptr() -> *mut FormalBootStartScratch {
 
 #[cfg(target_arch = "riscv64")]
 #[inline(always)]
-fn formal_mm_reply_scratch_ptr() -> *mut FormalMmReplyScratch {
+fn formal_provider_reply_scratch_ptr() -> *mut FormalProviderReplyScratch {
     FORMAL_RUNTIME_STORAGE
         .0
         .get()
@@ -4176,12 +4181,12 @@ fn formal_mm_reply_scratch_ptr() -> *mut FormalMmReplyScratch {
         .wrapping_add(0)
         .cast::<u8>()
         .wrapping_add(FORMAL_MM_REPLY_SCRATCH_OFFSET)
-        .cast::<FormalMmReplyScratch>()
+        .cast::<FormalProviderReplyScratch>()
 }
 
 #[cfg(target_arch = "riscv64")]
 #[inline(always)]
-fn formal_mm_receive_scratch_ptr() -> *mut FormalMmReceiveScratch {
+fn formal_provider_receive_scratch_ptr() -> *mut FormalProviderReceiveScratch {
     FORMAL_RUNTIME_STORAGE
         .0
         .get()
@@ -4189,7 +4194,7 @@ fn formal_mm_receive_scratch_ptr() -> *mut FormalMmReceiveScratch {
         .wrapping_add(0)
         .cast::<u8>()
         .wrapping_add(FORMAL_MM_RECEIVE_SCRATCH_OFFSET)
-        .cast::<FormalMmReceiveScratch>()
+        .cast::<FormalProviderReceiveScratch>()
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -5690,7 +5695,7 @@ unsafe fn formal_handle_mm_capability(
         && request.control.operation() == ENDPOINT_OPERATION_RECEIVE
     {
         return unsafe {
-            formal_handle_mm_capability_receive(
+            formal_handle_provider_capability_receive(
                 runtime,
                 publication,
                 execution,
@@ -5709,7 +5714,7 @@ unsafe fn formal_handle_mm_capability(
             .is_some_and(|parts| parts.kind == HandleType::Reply)
     {
         return unsafe {
-            formal_handle_mm_capability_reply(
+            formal_handle_provider_capability_reply(
                 runtime,
                 publication,
                 execution,
@@ -5963,7 +5968,7 @@ unsafe fn formal_handle_mm_capability_basic(
 
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
-unsafe fn formal_mm_receive_path(
+unsafe fn formal_provider_receive_path(
     runtime: *mut FormalRuntime,
     publication: *mut FormalPublicationState,
     execution: &FormalFirstVuExecution,
@@ -5989,25 +5994,25 @@ unsafe fn formal_mm_receive_path(
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request));
     let result = match decoded {
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
-            if mm_current
-                && !mm_armed
-                && request.target == shared::system_boot::mm_system_memory_endpoint_handle()
+            if ((mm_current && !mm_armed)
+                || matches!(current_route, FormalCurrentRoute::Ordinary))
                 && request.control.operation() == ENDPOINT_OPERATION_RECEIVE =>
         {
-            let scratch = formal_mm_receive_scratch_ptr();
-            unsafe { FormalMmReceiveScratch::claim_writing(scratch) };
+            let scratch = formal_provider_receive_scratch_ptr();
+            unsafe { FormalProviderReceiveScratch::claim_writing(scratch) };
             let prepared_slot = unsafe {
-                core::ptr::addr_of_mut!((*scratch).prepared).cast::<PreparedFormalActiveMmReceive>()
+                core::ptr::addr_of_mut!((*scratch).prepared)
+                    .cast::<PreparedFormalActiveProviderReceive>()
             };
             if let Err(status) = unsafe {
-                FormalRuntime::preflight_formal_active_mm_receive_into(
+                FormalRuntime::preflight_formal_active_provider_receive_into(
                     runtime,
                     execution,
                     request,
                     prepared_slot,
                 )
             } {
-                unsafe { FormalMmReceiveScratch::empty(scratch) };
+                unsafe { FormalProviderReceiveScratch::empty(scratch) };
                 return_formal_reply(
                     runtime,
                     execution,
@@ -6026,8 +6031,11 @@ unsafe fn formal_mm_receive_path(
                     .preflight_formal_future_wake_batch_into(prepared.wait_preview(), future_slot)
             } {
                 unsafe {
-                    FormalRuntime::abort_formal_active_mm_receive_in_place(runtime, prepared_slot);
-                    FormalMmReceiveScratch::empty(scratch);
+                    FormalRuntime::abort_formal_active_provider_receive_in_place(
+                        runtime,
+                        prepared_slot,
+                    );
+                    FormalProviderReceiveScratch::empty(scratch);
                 }
                 return_formal_reply(
                     runtime,
@@ -6052,11 +6060,11 @@ unsafe fn formal_mm_receive_path(
                     Ok(permit) => Some(permit),
                     Err(status) => {
                         unsafe {
-                            FormalRuntime::abort_formal_active_mm_receive_in_place(
+                            FormalRuntime::abort_formal_active_provider_receive_in_place(
                                 runtime,
                                 prepared_slot,
                             );
-                            FormalMmReceiveScratch::empty(scratch);
+                            FormalProviderReceiveScratch::empty(scratch);
                         }
                         return_formal_reply(
                             runtime,
@@ -6073,11 +6081,11 @@ unsafe fn formal_mm_receive_path(
             if let Some(permit) = permit.as_ref() {
                 if let Err(status) = prepared.validate_write_permit(execution, permit) {
                     unsafe {
-                        FormalRuntime::abort_formal_active_mm_receive_in_place(
+                        FormalRuntime::abort_formal_active_provider_receive_in_place(
                             runtime,
                             prepared_slot,
                         );
-                        FormalMmReceiveScratch::empty(scratch);
+                        FormalProviderReceiveScratch::empty(scratch);
                     }
                     return_formal_reply(
                         runtime,
@@ -6094,11 +6102,11 @@ unsafe fn formal_mm_receive_path(
                         .unwrap_or_else(|| formal_runtime_stop()),
                 ) {
                     unsafe {
-                        FormalRuntime::abort_formal_active_mm_receive_in_place(
+                        FormalRuntime::abort_formal_active_provider_receive_in_place(
                             runtime,
                             prepared_slot,
                         );
-                        FormalMmReceiveScratch::empty(scratch);
+                        FormalProviderReceiveScratch::empty(scratch);
                     }
                     return_formal_reply(
                         runtime,
@@ -6114,11 +6122,11 @@ unsafe fn formal_mm_receive_path(
                 Ok(table) => table,
                 Err(status) => {
                     unsafe {
-                        FormalRuntime::abort_formal_active_mm_receive_in_place(
+                        FormalRuntime::abort_formal_active_provider_receive_in_place(
                             runtime,
                             prepared_slot,
                         );
-                        FormalMmReceiveScratch::empty(scratch);
+                        FormalProviderReceiveScratch::empty(scratch);
                     }
                     return_formal_reply(
                         runtime,
@@ -6130,13 +6138,16 @@ unsafe fn formal_mm_receive_path(
                 }
             };
             if let Err(status) = unsafe {
-                FormalRuntime::revalidate_formal_active_mm_receive(
+                FormalRuntime::revalidate_formal_active_provider_receive(
                     runtime, execution, table, prepared,
                 )
             } {
                 unsafe {
-                    FormalRuntime::abort_formal_active_mm_receive_in_place(runtime, prepared_slot);
-                    FormalMmReceiveScratch::empty(scratch);
+                    FormalRuntime::abort_formal_active_provider_receive_in_place(
+                        runtime,
+                        prepared_slot,
+                    );
+                    FormalProviderReceiveScratch::empty(scratch);
                 }
                 return_formal_reply(
                     runtime,
@@ -6151,7 +6162,7 @@ unsafe fn formal_mm_receive_path(
                     .cast::<crate::ipc_core::BoundedReceiveCommitOutcome<PRODUCTION_THREAD_SLOTS>>()
             };
             unsafe {
-                FormalRuntime::commit_formal_active_mm_receive_in_place(
+                FormalRuntime::commit_formal_active_provider_receive_in_place(
                     runtime,
                     execution,
                     table,
@@ -6179,7 +6190,7 @@ unsafe fn formal_mm_receive_path(
                     &RECEIVED_INVOCATION_ENVELOPE_REVISION.to_le_bytes(),
                 )
                 .unwrap_or_else(|_| formal_runtime_stop());
-                unsafe { FormalMmReceiveScratch::empty(scratch) };
+                unsafe { FormalProviderReceiveScratch::empty(scratch) };
                 return_formal_reply(
                     runtime,
                     execution,
@@ -6197,7 +6208,7 @@ unsafe fn formal_mm_receive_path(
             } else {
                 // The host-only `ReceiveResult::WouldBlock` projection is likewise not built in
                 // the formal route; only its status is transported after wake publication.
-                unsafe { FormalMmReceiveScratch::empty(scratch) };
+                unsafe { FormalProviderReceiveScratch::empty(scratch) };
                 return_formal_reply(
                     runtime,
                     execution,
@@ -6214,7 +6225,7 @@ unsafe fn formal_mm_receive_path(
 
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
-unsafe fn formal_handle_mm_capability_receive(
+unsafe fn formal_handle_provider_capability_receive(
     runtime: *mut FormalRuntime,
     publication: *mut FormalPublicationState,
     execution: &FormalFirstVuExecution,
@@ -6224,7 +6235,7 @@ unsafe fn formal_handle_mm_capability_receive(
     request: shared::kernel_abi::CapInvokeRequest,
 ) -> ! {
     unsafe {
-        formal_mm_receive_path(
+        formal_provider_receive_path(
             runtime,
             publication,
             execution,
@@ -6238,7 +6249,7 @@ unsafe fn formal_handle_mm_capability_receive(
 
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
-unsafe fn formal_handle_mm_capability_reply(
+unsafe fn formal_handle_provider_capability_reply(
     runtime: *mut FormalRuntime,
     publication: *mut FormalPublicationState,
     execution: &FormalFirstVuExecution,
@@ -6252,8 +6263,9 @@ unsafe fn formal_handle_mm_capability_reply(
         FormalCurrentRoute::MmArmed | FormalCurrentRoute::MmActive
     );
     let mm_armed = matches!(current_route, FormalCurrentRoute::MmArmed);
-    if !mm_current
-        || mm_armed
+    let active_provider =
+        (mm_current && !mm_armed) || matches!(current_route, FormalCurrentRoute::Ordinary);
+    if !active_provider
         || request.control.operation() != REPLY_OPERATION_COMMIT
         || !request
             .target
@@ -6269,20 +6281,20 @@ unsafe fn formal_handle_mm_capability_reply(
         );
     }
 
-    let scratch = formal_mm_reply_scratch_ptr();
-    unsafe { FormalMmReplyScratch::claim_writing(scratch) };
+    let scratch = formal_provider_reply_scratch_ptr();
+    unsafe { FormalProviderReplyScratch::claim_writing(scratch) };
     let prepared_slot = unsafe {
-        core::ptr::addr_of_mut!((*scratch).prepared).cast::<PreparedFormalActiveMmReply>()
+        core::ptr::addr_of_mut!((*scratch).prepared).cast::<PreparedFormalActiveProviderReply>()
     };
     if let Err(status) = unsafe {
-        FormalRuntime::preflight_formal_active_mm_reply_into(
+        FormalRuntime::preflight_formal_active_provider_reply_into(
             runtime,
             execution,
             request,
             prepared_slot,
         )
     } {
-        unsafe { FormalMmReplyScratch::empty(scratch) };
+        unsafe { FormalProviderReplyScratch::empty(scratch) };
         return_formal_reply(
             runtime,
             execution,
@@ -6301,8 +6313,8 @@ unsafe fn formal_handle_mm_capability_reply(
             unsafe { &*publication }.preflight_formal_future_wake_batch_into(preview, future_slot)
         {
             unsafe {
-                FormalRuntime::abort_formal_active_mm_reply_in_place(runtime, prepared_slot);
-                FormalMmReplyScratch::empty(scratch);
+                FormalRuntime::abort_formal_active_provider_reply_in_place(runtime, prepared_slot);
+                FormalProviderReplyScratch::empty(scratch);
             }
             return_formal_reply(
                 runtime,
@@ -6330,8 +6342,8 @@ unsafe fn formal_handle_mm_capability_reply(
     });
     if !current_is_exact {
         unsafe {
-            FormalRuntime::abort_formal_active_mm_reply_in_place(runtime, prepared_slot);
-            FormalMmReplyScratch::empty(scratch);
+            FormalRuntime::abort_formal_active_provider_reply_in_place(runtime, prepared_slot);
+            FormalProviderReplyScratch::empty(scratch);
         }
         return_formal_reply(
             runtime,
@@ -6343,13 +6355,13 @@ unsafe fn formal_handle_mm_capability_reply(
     }
 
     if let Err(status) = unsafe {
-        FormalRuntime::revalidate_formal_active_mm_reply(runtime, execution, unsafe {
+        FormalRuntime::revalidate_formal_active_provider_reply(runtime, execution, unsafe {
             &*prepared_slot
         })
     } {
         unsafe {
-            FormalRuntime::abort_formal_active_mm_reply_in_place(runtime, prepared_slot);
-            FormalMmReplyScratch::empty(scratch);
+            FormalRuntime::abort_formal_active_provider_reply_in_place(runtime, prepared_slot);
+            FormalProviderReplyScratch::empty(scratch);
         }
         return_formal_reply(
             runtime,
@@ -6364,7 +6376,11 @@ unsafe fn formal_handle_mm_capability_reply(
         core::ptr::addr_of_mut!((*scratch).result).cast::<ReplyCommit<PRODUCTION_THREAD_SLOTS>>()
     };
     unsafe {
-        FormalRuntime::commit_formal_active_mm_reply_in_place(runtime, prepared_slot, result_slot)
+        FormalRuntime::commit_formal_active_provider_reply_in_place(
+            runtime,
+            prepared_slot,
+            result_slot,
+        )
     };
     let committed = unsafe { &*result_slot };
     if terminal_won {
@@ -6403,7 +6419,7 @@ unsafe fn formal_handle_mm_capability_reply(
     {
         formal_runtime_stop();
     }
-    unsafe { FormalMmReplyScratch::empty(scratch) };
+    unsafe { FormalProviderReplyScratch::empty(scratch) };
     unsafe { formal_restore_leaf() }
 }
 
@@ -6448,13 +6464,34 @@ unsafe fn formal_handle_ordinary_capability(
                 request,
             )
         },
-        (
-            shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
-            | shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
-            | shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
-            Some(HandleType::Endpoint),
-        ) => unsafe {
-            formal_handle_ordinary_mm_invoke_start(
+        (ENDPOINT_OPERATION_RECEIVE, Some(HandleType::Endpoint))
+            if request.control.mode() == shared::kernel_abi::InvokeMode::Receive =>
+        unsafe {
+            formal_handle_provider_capability_receive(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                continuation,
+                current_route,
+                request,
+            )
+        },
+        (REPLY_OPERATION_COMMIT, Some(HandleType::Reply)) => unsafe {
+            formal_handle_provider_capability_reply(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                continuation,
+                current_route,
+                request,
+            )
+        },
+        (_, Some(HandleType::Endpoint))
+            if request.control.mode() == shared::kernel_abi::InvokeMode::Start =>
+        unsafe {
+            formal_handle_ordinary_invoke_start(
                 runtime,
                 publication,
                 execution,
@@ -6584,7 +6621,7 @@ unsafe fn formal_handle_ordinary_snapshot_control_buffer(
 
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
-unsafe fn formal_handle_ordinary_mm_invoke_start(
+unsafe fn formal_handle_ordinary_invoke_start(
     runtime: *mut FormalRuntime,
     publication: *mut FormalPublicationState,
     execution: &FormalFirstVuExecution,
@@ -6596,10 +6633,10 @@ unsafe fn formal_handle_ordinary_mm_invoke_start(
     unsafe { FormalMmStartScratch::claim_writing(scratch) };
     let prepared_slot = unsafe {
         core::ptr::addr_of_mut!((*scratch).prepared)
-            .cast::<crate::production_runtime::PreparedFormalOrdinaryMmInvokeStart>()
+            .cast::<crate::production_runtime::PreparedFormalOrdinaryInvokeStart>()
     };
     if let Err(status) = unsafe {
-        FormalRuntime::preflight_formal_ordinary_mm_invoke_start_into(
+        FormalRuntime::preflight_formal_ordinary_invoke_start_into(
             runtime,
             execution,
             request,
@@ -6623,7 +6660,7 @@ unsafe fn formal_handle_ordinary_mm_invoke_start(
         future_slot,
     ) {
         unsafe {
-            FormalRuntime::abort_formal_ordinary_mm_invoke_start_in_place(runtime, prepared_slot)
+            FormalRuntime::abort_formal_ordinary_invoke_start_in_place(runtime, prepared_slot)
         };
         unsafe { FormalMmStartScratch::empty(scratch) };
         return_formal_reply(
@@ -6648,7 +6685,7 @@ unsafe fn formal_handle_ordinary_mm_invoke_start(
     });
     if !current_is_exact {
         unsafe {
-            FormalRuntime::abort_formal_ordinary_mm_invoke_start_in_place(runtime, prepared_slot)
+            FormalRuntime::abort_formal_ordinary_invoke_start_in_place(runtime, prepared_slot)
         };
         unsafe { FormalMmStartScratch::empty(scratch) };
         return_formal_reply(
@@ -6660,12 +6697,10 @@ unsafe fn formal_handle_ordinary_mm_invoke_start(
         );
     }
     if let Err(status) = unsafe {
-        FormalRuntime::revalidate_formal_ordinary_mm_invoke_start(runtime, unsafe {
-            &*prepared_slot
-        })
+        FormalRuntime::revalidate_formal_ordinary_invoke_start(runtime, unsafe { &*prepared_slot })
     } {
         unsafe {
-            FormalRuntime::abort_formal_ordinary_mm_invoke_start_in_place(runtime, prepared_slot)
+            FormalRuntime::abort_formal_ordinary_invoke_start_in_place(runtime, prepared_slot)
         };
         unsafe { FormalMmStartScratch::empty(scratch) };
         return_formal_reply(
@@ -6681,7 +6716,7 @@ unsafe fn formal_handle_ordinary_mm_invoke_start(
             .cast::<crate::ipc_core::InvokeStartResult<PRODUCTION_THREAD_SLOTS>>()
     };
     unsafe {
-        FormalRuntime::commit_formal_ordinary_mm_invoke_start_in_place(
+        FormalRuntime::commit_formal_ordinary_invoke_start_in_place(
             runtime,
             prepared_slot,
             result_slot,
@@ -6731,20 +6766,27 @@ unsafe fn formal_handle_ordinary_invocation_take_result(
     continuation: PreparedFormalTrapContinuation,
     request: shared::kernel_abi::CapInvokeRequest,
 ) -> ! {
-    let prepared = match unsafe {
-        FormalRuntime::preflight_formal_ordinary_invocation_take_result(runtime, execution, request)
+    let mut storage = MaybeUninit::<
+        crate::production_runtime::PreparedFormalOrdinaryInvocationTakeResult,
+    >::uninit();
+    let prepared_slot = storage.as_mut_ptr();
+    if let Err(status) = unsafe {
+        FormalRuntime::preflight_formal_ordinary_invocation_take_result_into(
+            runtime,
+            execution,
+            request,
+            prepared_slot,
+        )
     } {
-        Ok(prepared) => prepared,
-        Err(status) => {
-            return_formal_reply(
-                runtime,
-                execution,
-                trapped_frame,
-                continuation,
-                formal_trap_failure(status),
-            );
-        }
-    };
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+    let prepared = unsafe { &*prepared_slot };
     let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
     let permit = match lifecycle.prepare_current_user_range(
         prepared.local_va(),
@@ -6754,7 +6796,10 @@ unsafe fn formal_handle_ordinary_invocation_take_result(
         Ok(permit) => permit,
         Err(status) => {
             unsafe {
-                FormalRuntime::abort_formal_ordinary_invocation_take_result(runtime, prepared)
+                FormalRuntime::abort_formal_ordinary_invocation_take_result_in_place(
+                    runtime,
+                    prepared_slot,
+                )
             };
             return_formal_reply(
                 runtime,
@@ -6766,7 +6811,12 @@ unsafe fn formal_handle_ordinary_invocation_take_result(
         }
     };
     if let Err(status) = prepared.validate_write_permit(execution, &permit) {
-        unsafe { FormalRuntime::abort_formal_ordinary_invocation_take_result(runtime, prepared) };
+        unsafe {
+            FormalRuntime::abort_formal_ordinary_invocation_take_result_in_place(
+                runtime,
+                prepared_slot,
+            )
+        };
         return_formal_reply(
             runtime,
             execution,
@@ -6777,7 +6827,12 @@ unsafe fn formal_handle_ordinary_invocation_take_result(
     }
     if let Err(status) = write_formal_invocation_take_result_precommit(&permit, prepared.encoded())
     {
-        unsafe { FormalRuntime::abort_formal_ordinary_invocation_take_result(runtime, prepared) };
+        unsafe {
+            FormalRuntime::abort_formal_ordinary_invocation_take_result_in_place(
+                runtime,
+                prepared_slot,
+            )
+        };
         return_formal_reply(
             runtime,
             execution,
@@ -6791,7 +6846,10 @@ unsafe fn formal_handle_ordinary_invocation_take_result(
         Ok(table) => table,
         Err(status) => {
             unsafe {
-                FormalRuntime::abort_formal_ordinary_invocation_take_result(runtime, prepared)
+                FormalRuntime::abort_formal_ordinary_invocation_take_result_in_place(
+                    runtime,
+                    prepared_slot,
+                )
             };
             return_formal_reply(
                 runtime,
@@ -6804,10 +6862,15 @@ unsafe fn formal_handle_ordinary_invocation_take_result(
     };
     if let Err(status) = unsafe {
         FormalRuntime::revalidate_formal_ordinary_invocation_take_result(
-            runtime, execution, table, &prepared,
+            runtime, execution, table, prepared,
         )
     } {
-        unsafe { FormalRuntime::abort_formal_ordinary_invocation_take_result(runtime, prepared) };
+        unsafe {
+            FormalRuntime::abort_formal_ordinary_invocation_take_result_in_place(
+                runtime,
+                prepared_slot,
+            )
+        };
         return_formal_reply(
             runtime,
             execution,
@@ -6816,9 +6879,12 @@ unsafe fn formal_handle_ordinary_invocation_take_result(
             formal_trap_failure(status),
         );
     }
-    let (_encoded, encoded_len) = unsafe {
-        FormalRuntime::commit_formal_ordinary_invocation_take_result(
-            runtime, execution, table, prepared,
+    let encoded_len = unsafe {
+        FormalRuntime::commit_formal_ordinary_invocation_take_result_in_place(
+            runtime,
+            execution,
+            table,
+            prepared_slot,
         )
     };
     crate::uaccess::copy_to_current_user_part(
@@ -9090,7 +9156,7 @@ mod tests {
     #[test]
     fn formal_ordinary_mm_start_combined_stack_budget_is_bounded() {
         let combined = core::mem::size_of::<
-            crate::production_runtime::PreparedFormalOrdinaryMmInvokeStart,
+            crate::production_runtime::PreparedFormalOrdinaryInvokeStart,
         >() + core::mem::size_of::<PreparedFormalFutureWakeBatch>()
             + core::mem::size_of::<shared::kernel_abi::CapInvokeRequest>()
             + core::mem::size_of::<crate::ipc_core::InvokeStartRequest>();
@@ -11976,22 +12042,32 @@ mod tests {
         assert!(selector.contains("if !ordinary_current"));
         assert!(selector.contains("request.target.decode().map(|parts| parts.kind)"));
         assert!(selector.contains("formal_handle_ordinary_snapshot_control_buffer("));
-        assert!(selector.contains("formal_handle_ordinary_mm_invoke_start("));
+        assert!(selector.contains("formal_handle_provider_capability_receive("));
+        assert!(selector.contains("formal_handle_provider_capability_reply("));
+        assert!(selector.contains("formal_handle_ordinary_invoke_start("));
         assert!(selector.contains("formal_handle_ordinary_invocation_take_result("));
         assert!(selector.contains("formal_handle_ordinary_invocation_close("));
         assert!(selector.contains("formal_handle_ordinary_buffer_close("));
         assert!(selector.contains("formal_handle_ordinary_clock_now("));
         assert!(selector.contains("formal_handle_ordinary_describe_boot_context("));
         assert!(selector.contains("formal_handle_ordinary_device_request("));
-        assert!(selector.contains("MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW"));
+        assert!(
+            selector.contains("request.control.mode() == shared::kernel_abi::InvokeMode::Start")
+        );
         assert!(!selector.contains("preflight_formal_ordinary_invocation_take_result"));
         assert!(!selector.contains("dispatch_formal_snapshot_control_buffer("));
         let snapshot = selector
             .find("formal_handle_ordinary_snapshot_control_buffer(")
             .expect("selector must route snapshot first");
         let mm_start = selector
-            .find("formal_handle_ordinary_mm_invoke_start(")
-            .expect("selector must route MM Start");
+            .find("formal_handle_ordinary_invoke_start(")
+            .expect("selector must route ordinary Start");
+        let provider_receive = selector
+            .find("formal_handle_provider_capability_receive(")
+            .expect("selector must route provider Receive");
+        let provider_reply = selector
+            .find("formal_handle_provider_capability_reply(")
+            .expect("selector must route provider Reply");
         let take_result = selector
             .find("formal_handle_ordinary_invocation_take_result(")
             .expect("selector must route TakeResult");
@@ -12011,6 +12087,9 @@ mod tests {
             .find("formal_handle_ordinary_device_request(")
             .expect("selector must route Device fallback");
         assert!(snapshot < mm_start);
+        assert!(snapshot < provider_receive);
+        assert!(provider_receive < provider_reply);
+        assert!(provider_reply < mm_start);
         assert!(mm_start < take_result);
         assert!(take_result < invocation_close);
         assert!(invocation_close < buffer_close);
@@ -12029,7 +12108,7 @@ mod tests {
             .find("unsafe fn formal_handle_ordinary_snapshot_control_buffer(")
             .expect("snapshot leaf must exist");
         let leaf_end = source[leaf_start..]
-            .find("unsafe fn formal_handle_ordinary_mm_invoke_start(")
+            .find("unsafe fn formal_handle_ordinary_invoke_start(")
             .map(|offset| leaf_start + offset)
             .expect("snapshot leaf must end before MM Start leaf");
         let leaf = &source[leaf_start..leaf_end];
@@ -12053,7 +12132,7 @@ mod tests {
     }
 
     #[test]
-    fn formal_ordinary_mm_start_selector_and_leaf_remain_exact() {
+    fn formal_ordinary_start_selector_and_leaf_remain_exact() {
         let source = include_str!("formal_runtime.rs");
         let selector_start = source
             .find("unsafe fn formal_handle_ordinary_capability(")
@@ -12063,15 +12142,12 @@ mod tests {
             .map(|offset| selector_start + offset)
             .expect("selector must end before the first split leaf");
         let selector = &source[selector_start..selector_end];
-        assert!(selector
-            .contains("shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT"));
-        assert!(selector.contains(
-            "shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW"
-        ));
-        assert!(selector.contains(
-            "shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW"
-        ));
         assert!(selector.contains("Some(HandleType::Endpoint)"));
+        assert!(
+            selector.contains("request.control.mode() == shared::kernel_abi::InvokeMode::Start")
+        );
+        assert!(selector.contains("formal_handle_provider_capability_receive("));
+        assert!(selector.contains("formal_handle_provider_capability_reply("));
         assert!(
             selector.contains("(shared::kernel_abi::CLOCK_OPERATION_NOW, Some(HandleType::Clock))")
         );
@@ -12081,37 +12157,37 @@ mod tests {
         assert!(!selector.contains("MM_SYSTEM_MEMORY_OPERATION_RELEASE_PINNED_DMA_WINDOW"));
 
         let leaf_start = source
-            .find("unsafe fn formal_handle_ordinary_mm_invoke_start(")
-            .expect("MM Start leaf must exist");
+            .find("unsafe fn formal_handle_ordinary_invoke_start(")
+            .expect("ordinary Start leaf must exist");
         let leaf_end = source[leaf_start..]
             .find("unsafe fn formal_handle_ordinary_invocation_take_result(")
             .map(|offset| leaf_start + offset)
-            .expect("MM Start leaf must end before TakeResult leaf");
+            .expect("ordinary Start leaf must end before TakeResult leaf");
         let leaf = &source[leaf_start..leaf_end];
         let preflight = leaf
-            .find("preflight_formal_ordinary_mm_invoke_start_into")
-            .expect("MM Start leaf must preflight into scratch");
+            .find("preflight_formal_ordinary_invoke_start_into")
+            .expect("ordinary Start leaf must preflight into scratch");
         let abort = leaf
-            .find("abort_formal_ordinary_mm_invoke_start_in_place")
-            .expect("MM Start leaf must abort on wake preflight failure");
+            .find("abort_formal_ordinary_invoke_start_in_place")
+            .expect("ordinary Start leaf must abort on wake preflight failure");
         let future = leaf
             .find("preflight_formal_future_wake_batch_into")
-            .expect("MM Start leaf must preflight future wakes");
+            .expect("ordinary Start leaf must preflight future wakes");
         let current_gate = leaf
             .find("validate_formal_current_execution")
-            .expect("MM Start leaf must rebind the current execution before commit");
+            .expect("ordinary Start leaf must rebind the current execution before commit");
         let commit = leaf
-            .find("revalidate_formal_ordinary_mm_invoke_start")
-            .expect("MM Start leaf must revalidate before the commit tail");
+            .find("revalidate_formal_ordinary_invoke_start")
+            .expect("ordinary Start leaf must revalidate before the commit tail");
         let commit_in_place = leaf
-            .find("commit_formal_ordinary_mm_invoke_start_in_place")
-            .expect("MM Start leaf must commit the invocation start in place");
+            .find("commit_formal_ordinary_invoke_start_in_place")
+            .expect("ordinary Start leaf must commit the invocation start in place");
         let trap_reply = leaf
             .find("commit_formal_trap_reply(")
-            .expect("MM Start leaf must publish the trap reply");
+            .expect("ordinary Start leaf must publish the trap reply");
         let wake_commit = leaf
             .find("commit_formal_future_wake_batch_in_place")
-            .expect("MM Start leaf must commit future wakes");
+            .expect("ordinary Start leaf must commit future wakes");
         let empty = leaf[wake_commit..]
             .find("FormalMmStartScratch::empty(scratch)")
             .map(|offset| wake_commit + offset)
@@ -12130,7 +12206,7 @@ mod tests {
         assert!(wake_commit < empty);
         assert!(empty < restore);
         assert_eq!(
-            leaf.matches("abort_formal_ordinary_mm_invoke_start_in_place")
+            leaf.matches("abort_formal_ordinary_invoke_start_in_place")
                 .count(),
             3,
             "every post-prepare recoverable failure must abort the invisible Start"
@@ -12267,19 +12343,17 @@ mod tests {
     }
 
     #[test]
-    fn formal_active_mm_receive_route_preflights_future_wakes_and_copyout_before_commit() {
+    fn formal_active_provider_receive_route_preflights_future_wakes_and_copyout_before_commit() {
         let source = include_str!("formal_runtime.rs");
         let receive_start = source
-            .find("unsafe fn formal_mm_receive_path(")
+            .find("unsafe fn formal_provider_receive_path(")
             .expect("MM receive path must exist");
         let receive_arm = source[receive_start..]
-            .find(
-                "request.target == shared::system_boot::mm_system_memory_endpoint_handle()\n                && request.control.operation() == ENDPOINT_OPERATION_RECEIVE",
-            )
+            .find("request.control.operation() == ENDPOINT_OPERATION_RECEIVE")
             .map(|offset| receive_start + offset)
             .expect("formal dispatcher must route active-MM Receive");
         let reply_arm = source[receive_arm..]
-            .find("unsafe fn formal_handle_mm_capability_receive(")
+            .find("unsafe fn formal_handle_provider_capability_receive(")
             .map(|offset| receive_arm + offset)
             .expect("Receive route must end before Reply route");
         let route = &source[receive_arm..reply_arm];
@@ -12288,21 +12362,21 @@ mod tests {
                 .find(needle)
                 .expect("Receive step must remain explicit")
         };
-        let claim = position("FormalMmReceiveScratch::claim_writing");
-        let preflight = position("preflight_formal_active_mm_receive_into");
+        let claim = position("FormalProviderReceiveScratch::claim_writing");
+        let preflight = position("preflight_formal_active_provider_receive_into");
         let wake_preflight = position("preflight_formal_future_wake_batch_into");
         let permit = position("prepare_current_user_range(");
         let permit_validation = position("prepared.validate_write_permit");
         let unpublished_copy = position("write_formal_received_invocation_precommit");
         let table = position("exact_current_handles_mut(execution)");
-        let revalidate = position("revalidate_formal_active_mm_receive");
-        let commit = position("commit_formal_active_mm_receive_in_place");
+        let revalidate = position("revalidate_formal_active_provider_receive");
+        let commit = position("commit_formal_active_provider_receive_in_place");
         let compact_result = position("let committed = unsafe { &*result_slot }");
         let wake_commit = position("commit_formal_future_wake_batch_in_place");
         let delivered = position("if committed.delivered()");
         let final_revision = position("RECEIVED_INVOCATION_ENVELOPE_REVISION");
         let delivered_empty = route[final_revision..]
-            .find("FormalMmReceiveScratch::empty(scratch)")
+            .find("FormalProviderReceiveScratch::empty(scratch)")
             .map(|offset| final_revision + offset)
             .expect("Delivered Receive must release operation scratch");
         let trap_reply = route[delivered_empty..]
@@ -12327,7 +12401,7 @@ mod tests {
         let would_block_route = &route[would_block..];
         assert!(!would_block_route.contains("prepare_current_user_range("));
         assert!(route[..would_block].contains("commit_formal_future_wake_batch_in_place"));
-        assert!(route[..would_block].contains("FormalMmReceiveScratch::empty(scratch)"));
+        assert!(route[..would_block].contains("FormalProviderReceiveScratch::empty(scratch)"));
         assert!(would_block_route.contains("KernelStatus::WouldBlock"));
         assert!(!route.contains("crate::ipc_core::ReceiveResult::"));
         assert!(!route.contains("dispatch_cap_invoke("));
@@ -12341,7 +12415,7 @@ mod tests {
     fn formal_active_mm_reply_route_revalidates_once_and_returns_terminal_transport_status() {
         let source = include_str!("formal_runtime.rs");
         let reply_arm = source
-            .find("unsafe fn formal_handle_mm_capability_reply(")
+            .find("unsafe fn formal_handle_provider_capability_reply(")
             .expect("formal dispatcher must route active-MM Reply");
         let next_arm = source[reply_arm..]
             .find("unsafe fn formal_handle_ordinary_capability(")
@@ -12349,12 +12423,12 @@ mod tests {
             .expect("Reply route must end before ordinary driver snapshot route");
         let route = &source[reply_arm..next_arm];
         let position = |needle| route.find(needle).expect("Reply step must remain explicit");
-        let claim = position("FormalMmReplyScratch::claim_writing");
-        let preflight = position("preflight_formal_active_mm_reply_into");
+        let claim = position("FormalProviderReplyScratch::claim_writing");
+        let preflight = position("preflight_formal_active_provider_reply_into");
         let wake_preflight = position("preflight_formal_future_wake_batch_into");
         let hardware = position("formal_trap_hardware_matches");
-        let revalidate = position("revalidate_formal_active_mm_reply");
-        let commit = position("commit_formal_active_mm_reply_in_place");
+        let revalidate = position("revalidate_formal_active_provider_reply");
+        let commit = position("commit_formal_active_provider_reply_in_place");
         let trap_reply = position("commit_formal_trap_reply");
         let wake_commit = position("commit_formal_future_wake_batch_in_place");
         let postcheck = route[wake_commit..]
@@ -12362,7 +12436,7 @@ mod tests {
             .map(|offset| wake_commit + offset)
             .expect("Reply must revalidate current execution after wake publication");
         let empty = route[postcheck..]
-            .find("FormalMmReplyScratch::empty(scratch)")
+            .find("FormalProviderReplyScratch::empty(scratch)")
             .map(|offset| postcheck + offset)
             .expect("Reply must clear scratch before restore");
         let restore = route[empty..]
@@ -12383,7 +12457,7 @@ mod tests {
         assert!(route.contains("committed.invocation_status as u64"));
         assert_eq!(
             route
-                .matches("FormalRuntime::abort_formal_active_mm_reply_in_place")
+                .matches("FormalRuntime::abort_formal_active_provider_reply_in_place")
                 .count(),
             3,
             "every post-prepare recoverable failure must abort the original token"
@@ -12530,8 +12604,8 @@ mod tests {
                 "#[inline(never)]\nunsafe fn formal_handle_ordinary_snapshot_control_buffer(",
             ),
             (
-                "formal_handle_ordinary_mm_invoke_start",
-                "#[inline(never)]\nunsafe fn formal_handle_ordinary_mm_invoke_start(",
+                "formal_handle_ordinary_invoke_start",
+                "#[inline(never)]\nunsafe fn formal_handle_ordinary_invoke_start(",
             ),
             (
                 "formal_handle_ordinary_invocation_take_result",
@@ -13246,10 +13320,10 @@ mod tests {
     }
 
     #[test]
-    fn formal_mm_receive_scratch_returns_empty_after_operation_shapes() {
-        let mut scratch = Box::<FormalMmReceiveScratch>::new_uninit();
+    fn formal_provider_receive_scratch_returns_empty_after_operation_shapes() {
+        let mut scratch = Box::<FormalProviderReceiveScratch>::new_uninit();
         let pointer = scratch.as_mut_ptr();
-        unsafe { FormalMmReceiveScratch::init_in_place(pointer) };
+        unsafe { FormalProviderReceiveScratch::init_in_place(pointer) };
         assert_eq!(
             unsafe { &*pointer }.state_for_test(),
             MM_RECEIVE_SCRATCH_EMPTY
@@ -13258,26 +13332,26 @@ mod tests {
         // The same marker transition covers success, pre-mutation error, and replay-shaped
         // rejection; no payload or token is retained across any of these same-trap operations.
         for _ in 0..3 {
-            unsafe { FormalMmReceiveScratch::claim_writing(pointer) };
+            unsafe { FormalProviderReceiveScratch::claim_writing(pointer) };
             assert_eq!(
                 unsafe { &*pointer }.state_for_test(),
                 MM_RECEIVE_SCRATCH_WRITING
             );
-            unsafe { FormalMmReceiveScratch::empty(pointer) };
+            unsafe { FormalProviderReceiveScratch::empty(pointer) };
             assert_eq!(
                 unsafe { &*pointer }.state_for_test(),
                 MM_RECEIVE_SCRATCH_EMPTY
             );
         }
 
-        unsafe { FormalMmReceiveScratch::claim_writing(pointer) };
+        unsafe { FormalProviderReceiveScratch::claim_writing(pointer) };
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                FormalMmReceiveScratch::claim_writing(pointer)
+                FormalProviderReceiveScratch::claim_writing(pointer)
             }))
             .is_err()
         );
-        unsafe { FormalMmReceiveScratch::empty(pointer) };
+        unsafe { FormalProviderReceiveScratch::empty(pointer) };
         assert_eq!(
             unsafe { &*pointer }.state_for_test(),
             MM_RECEIVE_SCRATCH_EMPTY
@@ -13395,36 +13469,36 @@ mod tests {
     }
 
     #[test]
-    fn formal_mm_reply_scratch_returns_empty_after_operation_shapes() {
-        let mut scratch = Box::<FormalMmReplyScratch>::new_uninit();
+    fn formal_provider_reply_scratch_returns_empty_after_operation_shapes() {
+        let mut scratch = Box::<FormalProviderReplyScratch>::new_uninit();
         let pointer = scratch.as_mut_ptr();
-        unsafe { FormalMmReplyScratch::init_in_place(pointer) };
+        unsafe { FormalProviderReplyScratch::init_in_place(pointer) };
         assert_eq!(
             unsafe { &*pointer }.state_for_test(),
             MM_REPLY_SCRATCH_EMPTY
         );
 
         for _ in 0..3 {
-            unsafe { FormalMmReplyScratch::claim_writing(pointer) };
+            unsafe { FormalProviderReplyScratch::claim_writing(pointer) };
             assert_eq!(
                 unsafe { &*pointer }.state_for_test(),
                 MM_REPLY_SCRATCH_WRITING
             );
-            unsafe { FormalMmReplyScratch::empty(pointer) };
+            unsafe { FormalProviderReplyScratch::empty(pointer) };
             assert_eq!(
                 unsafe { &*pointer }.state_for_test(),
                 MM_REPLY_SCRATCH_EMPTY
             );
         }
 
-        unsafe { FormalMmReplyScratch::claim_writing(pointer) };
+        unsafe { FormalProviderReplyScratch::claim_writing(pointer) };
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                FormalMmReplyScratch::claim_writing(pointer)
+                FormalProviderReplyScratch::claim_writing(pointer)
             }))
             .is_err()
         );
-        unsafe { FormalMmReplyScratch::empty(pointer) };
+        unsafe { FormalProviderReplyScratch::empty(pointer) };
         assert_eq!(
             unsafe { &*pointer }.state_for_test(),
             MM_REPLY_SCRATCH_EMPTY

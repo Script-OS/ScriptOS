@@ -651,6 +651,25 @@ DescribeNamespace Start 被 MM selector 拒绝（ReadyFailed 7）。下一切片
 完整 mount/boot-session 运行与 raw 原生调用图证明仍待推进，2.2/2.3/2.5 保持未完成。
 
 
+**Raw Store → block 无附件 namespace RPC（2026-09-07）**：普通 Start 按可信 caller receipt 与
+canonical client handle 选择 MM/block，再校验各自 operation/shape；两服务的 op4 不再混淆。
+Invocation Wait/TakeResult/Close 重验 actual provider receipt、Ready、canonical provider table、
+publication、immutable request/context/audit 与 policy。provider Receive/Reply 复用原 IPC prepare/
+revalidate/commit 和 future-wake/copyout 顺序，block 只接受 DescribeNamespace、NoBulk/零附件及
+typed namespace reply；MM delegated result proof 仍仅在 MM 分支。新增 opcode/形状拒绝与真实
+Start→Receive→Reply→Wait→TakeResult→Close 测试，kernel 851 项和完整正式门通过。
+TakeResult 的新增观察事实曾将链推到 25,616 bytes；现直接写入调用者原有结果槽并原地消费，
+全部事实保留，降至 19,120。33 runtime ROOT 全部满足 24,576；ordinary selector 24,240、
+provider Receive 20,320、Reply 23,280，HS/SoS 为原 122,896/59,744，未放宽预算。
+证据 `describe/`、`describe-runtime/`，kernel SHA-256=
+`16e8acd81ca7d26692c19ef510a32135df48928d4b047f7e0c59c4655a6f77e6`；profile/六根 ELF 与 raw-phase 相同。
+真实 QEMU trap 194/195 为 raw Describe Start/Wait，200/201 为 block Receive/Reply，208/209 为
+raw TakeResult/Close；随后 raw 开始首个 anchor 读取，211 的 Process Snapshot 被 driver-only
+身份 rebind 拒绝，212 发出 ReadyFailed(7)。下一切片关闭普通 raw/entropy 的既定控制快照准入，
+再独立接入 bulk I/O；不以此证明 mount/boot-session、六根/CryptoReady 或完整 raw 原生栈安全。
+2.2/2.3/2.5 继续未完成。
+
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，
