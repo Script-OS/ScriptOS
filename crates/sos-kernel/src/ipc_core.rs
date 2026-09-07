@@ -1264,13 +1264,17 @@ impl<
             *created = Some(CreatedCallerAbort::from_prepared(caller));
             return Err(KernelStatus::UnsupportedOperation);
         }
-        let endpoint_enqueue = match self.preflight_caller_invocation_enqueue(caller) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                *created = Some(CreatedCallerAbort::from_prepared(caller));
-                return Err(error);
-            }
-        };
+        if let Err(error) = unsafe {
+            EndpointAuthority::new(self.endpoints, self.waits)
+                .preflight_enqueue_bound_invocation_with_readiness_into(
+                    caller.endpoint,
+                    caller.invocation,
+                    core::ptr::addr_of_mut!((*output).endpoint_enqueue),
+                )
+        } {
+            *created = Some(CreatedCallerAbort::from_prepared(caller));
+            return Err(error);
+        }
         let invocation = caller.invocation();
         let (canonical_request, context) = {
             let authority = InvocationAuthority::new(self.invocations, self.waits);
@@ -1288,7 +1292,6 @@ impl<
             InvocationPeerTable::Distinct(provider) => Some(provider.snapshot_id()),
         };
         unsafe {
-            core::ptr::addr_of_mut!((*output).endpoint_enqueue).write(endpoint_enqueue);
             core::ptr::addr_of_mut!((*output).endpoint_handle).write(request.endpoint);
             core::ptr::addr_of_mut!((*output).endpoint_capability).write(endpoint_capability);
             core::ptr::addr_of_mut!((*output).endpoint_revocation).write(endpoint_revocation);

@@ -1368,26 +1368,47 @@ impl<
         endpoint: ObjectRef,
         invocation: ObjectRef,
     ) -> Result<PreparedEndpointEnqueue<THREADS>, KernelStatus> {
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            self.preflight_enqueue_bound_invocation_with_readiness_into(
+                endpoint,
+                invocation,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    /// Prepare the endpoint and WaitCore proof in its final transaction slot.
+    ///
+    /// # Safety
+    /// `output` must be aligned writable unpublished storage, disjoint from the authorities.
+    /// Only success initializes the full token; an error must not read or drop the output.
+    pub(crate) unsafe fn preflight_enqueue_bound_invocation_with_readiness_into(
+        &self,
+        endpoint: ObjectRef,
+        invocation: ObjectRef,
+        output: *mut PreparedEndpointEnqueue<THREADS>,
+    ) -> Result<(), KernelStatus> {
         validate_ref(invocation, HandleType::Invocation)?;
         let live = *self.locate_published(endpoint)?;
         if live.queue_len == live.queue_capacity {
             return Err(KernelStatus::ResourceExhausted);
         }
-        let readiness = self.waits.preflight_publish_readiness_batch::<1>(&[(
-            live.wait_source,
-            ENDPOINT_REQUEST_AVAILABLE,
-            false,
-        )])?;
-        Ok(PreparedEndpointEnqueue {
-            endpoint,
-            invocation,
-            wait_source: live.wait_source,
-            endpoint_epoch: live.endpoint_epoch,
-            queue_head: live.queue_head,
-            queue_len: live.queue_len,
-            queue_capacity: live.queue_capacity,
-            readiness,
-        })
+        unsafe {
+            self.waits.preflight_publish_readiness_batch_into::<1>(
+                &[(live.wait_source, ENDPOINT_REQUEST_AVAILABLE, false)],
+                core::ptr::addr_of_mut!((*output).readiness),
+            )?;
+            core::ptr::addr_of_mut!((*output).endpoint).write(endpoint);
+            core::ptr::addr_of_mut!((*output).invocation).write(invocation);
+            core::ptr::addr_of_mut!((*output).wait_source).write(live.wait_source);
+            core::ptr::addr_of_mut!((*output).endpoint_epoch).write(live.endpoint_epoch);
+            core::ptr::addr_of_mut!((*output).queue_head).write(live.queue_head);
+            core::ptr::addr_of_mut!((*output).queue_len).write(live.queue_len);
+            core::ptr::addr_of_mut!((*output).queue_capacity).write(live.queue_capacity);
+        }
+        Ok(())
     }
 
     /// [`Self::preflight_enqueue_bound_invocation`] 后的不可失败 FIFO/readiness 发布。
