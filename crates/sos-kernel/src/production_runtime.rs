@@ -5008,7 +5008,19 @@ where
         let failure = |status| TrapResultWords {
             words: [status as u64, 0, 0, 0],
         };
-        let current = match unsafe { Self::validate_formal_current_mm_trap(target) } {
+        // Clock remains part of the MM service contract after Ready has consumed the import
+        // owner. Select the existing validator for that phase; later roots may already be live.
+        let validated = match unsafe { &*core::ptr::addr_of!((*target).boot) }.handoff_phase() {
+            BootMemoryHandoffPhase::Armed => unsafe {
+                Self::validate_formal_current_mm_trap(target)
+            },
+            BootMemoryHandoffPhase::Committed => unsafe {
+                validate_formal_current_active_mm_service_trap(target, execution)
+                    .map(|(current, _, _)| current)
+            },
+            _ => Err(KernelStatus::WrongState),
+        };
+        let current = match validated {
             Ok(current) => current,
             Err(status) => return failure(status),
         };

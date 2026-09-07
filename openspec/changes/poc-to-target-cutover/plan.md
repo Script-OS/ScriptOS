@@ -572,6 +572,15 @@ entry-contract failure（VS illegal instruction），尚未证明这两根 Ready
 应另切片纠正 completion/unmask 顺序与行为模型，不能以本次 bootstrap closure 代签 runtime ACK。
 
 
+**MM Ready 后 Clock 路由（2026-09-07）**：`dispatch_formal_mm_clock_now` 按既有 handoff phase
+选择 Armed 或 active-MM service validator，保留原 table/epoch/facet 路由。原 pre-Ready gate 不放宽，
+Committed 路径允许后续根已启动，并仍核对 exact MM 身份、receipt、sealed caller 与 Active MemoryControl。
+完整 formal 门通过，kernel 846、HS/SoS 栈预算和 debt 保持；`active-mm-clock/` kernel SHA-256=
+`b3b09ac95af51f3fa05f2d03abf4397de6f34d2a526b5863dc8aa74a3b3f7afb`。
+`active-mm-clock-runtime/` 已证明 MM runtime Clock 成功，随后接收并完成两次 MemoryControl/回复。
+下一阻塞是队列消费后的 Endpoint Wait 回复被 MM 解码拒绝；六根 Ready/CryptoReady 尚未成立。
+
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，
