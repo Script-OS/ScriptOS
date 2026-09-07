@@ -341,6 +341,23 @@ runtime ROOT 全部 ≤24,576 bytes，完整 **`_start` 59,664/65,536 bytes**。
 这不替代真实六根运行、D90 和 HS 栈域的独立证明。
 
 
+**新 signed raw 运行停点（2026-09-07）**：新镜像越过原四槽 reservation 阻塞，
+1013 次 HS resident request 解析成功，随后完成 CommitMaterialized/Frozen 并到达 PM StartCommit。
+实际 `start_pm` 返回 `BootMaterializerError::AuthorityRejected(DeadlineExceeded)`：kernel
+`+0x4390a` 处 Result tag=2，payload=`0x000000080000000a`，其中 KernelStatus 8 为 DeadlineExceeded。
+当前机器 launch timeout 为 1,000,000 ticks，配置时钟为 10,000,000 ticks/秒（100ms）；
+下一切片须核对从 launch draft seal 到 StartCommit 的实际耗时和既有 timeout 意图，不能简单重置已签授权 deadline。
+PM 失败后进入已存在的 unpublished rollback；HS `ResidentExchange` 随即返回
+`BootPrivateHandoffOwnerError::InvalidRequest`（tag1/error3），a0..a5 全零，a6=1、a7=SBH1。
+冻结后的 `session.bound_receipt()` 返回 None，拒绝发生在 resident parser 前；此外
+source authority 的 Materialized 状态不再提供 source bytes，aperture 也已 SourceClosed。
+这是独立的 Frozen 后 resident cleanup 闭包缺口；必须按既定 D115/D130 保留源释放边界，
+审计 source-independent scrub 的 exact binding/operation，不可只放宽 session phase。
+同一接口也被后续 MM Ready import-window scrub 使用，但本次尚未运行到 MM，不能将其算作实测。
+证据目录为 `pm-start-return/`、`resident-hs-rejection/`、`resident-hs-invalid-page/`（位于同一
+`target/c3-test-generation-20260907/` 下）。2.2/2.3/2.5 均保持未完成，没有 PM-first 或 CryptoReady 成功结论。
+
+
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
