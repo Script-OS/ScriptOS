@@ -11932,15 +11932,15 @@ impl<
             _ => return Err(KernelStatus::OperationDenied),
         }
 
-        let image = match self.processes[draft.process_slot] {
+        let image = match &self.processes[draft.process_slot] {
             ProcessSlot::Prepared {
                 generation,
                 lifecycle_epoch,
                 image,
                 permit: Some(permit),
-            } if generation == draft.process.generation
-                && lifecycle_epoch == draft.lifecycle_epoch
-                && permit == draft.permit
+            } if *generation == draft.process.generation
+                && *lifecycle_epoch == draft.lifecycle_epoch
+                && *permit == draft.permit
                 && image.thread == draft.thread
                 && image.address_space == draft.address_space =>
             {
@@ -11951,6 +11951,7 @@ impl<
         if image.plan != thread_plan || address_space != draft.address_space {
             return Err(KernelStatus::StalePermit);
         }
+        let context = image.context;
         self.recheck_authority_scope(
             draft.authority,
             authority_generation,
@@ -12082,7 +12083,7 @@ impl<
                 authority: draft.authority,
                 plan: thread_plan,
                 address_space,
-                context: image.context,
+                context,
                 abi_revision,
                 staged_count,
                 digest: InitialGrantDigest::from_bytes(*hasher.finalize().as_bytes()),
@@ -12133,13 +12134,35 @@ impl<
         effects: BootStartPublicationEffects,
         commit_auxiliary: impl FnOnce(StartFact, &Self),
     ) -> StartFact {
+        let pending = &plan.pending;
+        let reserved_space_slot = pending.address_space.slot as usize;
+        let process_slot = pending.process_slot;
+        let initial_handle_table = plan.initial_handle_table;
+        assert!(matches!(
+            self.address_space_mutations[reserved_space_slot],
+            AddressSpaceMutationSlot::Idle
+        ));
+        assert_eq!(
+            self.publication.handles(process_slot).snapshot_id(),
+            initial_handle_table
+        );
+        self.commit_boot_start_with_prevalidated(plan, effects, commit_auxiliary)
+    }
+
+    #[inline(never)]
+    fn commit_boot_start_with_prevalidated(
+        &mut self,
+        plan: PreparedBootStartCommit,
+        effects: BootStartPublicationEffects,
+        commit_auxiliary: impl FnOnce(StartFact, &Self),
+    ) -> StartFact {
         let PreparedBootStartCommit {
             pending,
             coordinator,
-            initial_handle_table,
             initial_objects,
             initial_object_count,
             published_permit_count,
+            initial_handle_table: _,
         } = plan;
         let PendingCommit {
             permit,
@@ -12165,16 +12188,6 @@ impl<
             startup_abi_revision,
             address_space_satp,
         } = pending;
-        let reserved_space_slot = address_space.slot as usize;
-        assert!(matches!(
-            self.address_space_mutations[reserved_space_slot],
-            AddressSpaceMutationSlot::Idle
-        ));
-        assert_eq!(
-            self.publication.handles(process_slot).snapshot_id(),
-            initial_handle_table
-        );
-
         let mut child_permits = [None; HANDLES];
         let mut observed_initial_objects = 0usize;
         let child_permit_count =
@@ -18441,7 +18454,7 @@ impl<
         assert_eq!(detached_count, expected_pages);
         assert_eq!(detached_attachments, expected_attachments);
         self.finish_unpublished_resident_detach(
-            bound,
+            &bound,
             detached_count,
             detached_attachments,
             resident_detach_digest,
@@ -18565,7 +18578,7 @@ impl<
     #[inline(never)]
     fn finish_unpublished_resident_detach(
         &mut self,
-        bound: UnpublishedResidentPageCommit,
+        bound: &UnpublishedResidentPageCommit,
         detached_count: u32,
         detached_attachments: u32,
         resident_detach_digest: [u8; 32],

@@ -6453,12 +6453,12 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         self.phase = BootMaterializerPhase::Retired;
     }
 
-    /// Prepare the complete terminal outcome for one root without mutating any authority. A
-    /// single root can own at most one endpoint publication per initial handle; generation-wide
-    /// journal capacity must never leak into this stack-only token.
+    /// Prepare the ledger/table/publication prefix of one terminal outcome without mutating any
+    /// authority. A single root can own at most one endpoint publication per initial handle.
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn prepare_start_failure_outcome_into<
+    fn prepare_start_failure_prefix<
+        'ledger,
         const PROCESSES: usize,
         const THREADS: usize,
         const PERMITS: usize,
@@ -6468,11 +6468,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
         const VM_POOL: usize,
         const PUBLICATION_PERMITS: usize,
-        const RESIDENTS: usize,
-        const ATTACHMENTS: usize,
     >(
         &self,
-        ledger: &BootGenerationLedger,
+        ledger: &'ledger BootGenerationLedger,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
             THREADS,
@@ -6484,14 +6482,15 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             VM_POOL,
         >,
         publication_permits: &PublicationPermitArena<PUBLICATION_PERMITS>,
-        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
-        resident: &ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
         root_index: usize,
         draft: &BootRootLaunchDraft,
         root_plan: BootRootStartPlan,
         coordinator: Option<ObjectRef>,
         output: &mut MaybeUninit<PreparedBootStartFailureOutcome>,
-    ) -> Result<(), BootMaterializerError> {
+    ) -> Result<
+        &'ledger crate::fault::UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>,
+        BootMaterializerError,
+    > {
         let output = output.as_mut_ptr();
         let lease = ledger
             .preflight_root_view_lease(root_plan)
@@ -6532,6 +6531,62 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             *slot = Some((record.publication_permit, generation));
             endpoint_abort_count += 1;
         }
+        unsafe {
+            core::ptr::addr_of_mut!((*output).endpoint_abort_count).write(endpoint_abort_count)
+        };
+        Ok(lease)
+    }
+
+    /// Prepare the complete terminal outcome for one root without mutating any authority. A
+    /// single root can own at most one endpoint publication per initial handle; generation-wide
+    /// journal capacity must never leak into this stack-only token.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_start_failure_outcome_into<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const PUBLICATION_PERMITS: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &self,
+        ledger: &BootGenerationLedger,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        publication_permits: &PublicationPermitArena<PUBLICATION_PERMITS>,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+        resident: &ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+        root_index: usize,
+        draft: &BootRootLaunchDraft,
+        root_plan: BootRootStartPlan,
+        coordinator: Option<ObjectRef>,
+        output: &mut MaybeUninit<PreparedBootStartFailureOutcome>,
+    ) -> Result<(), BootMaterializerError> {
+        let lease = self.prepare_start_failure_prefix(
+            ledger,
+            lifecycle,
+            publication_permits,
+            root_index,
+            draft,
+            root_plan,
+            coordinator,
+            output,
+        )?;
+        let output = output.as_mut_ptr();
         let detach = lifecycle
             .preflight_boot_unpublished_detach(root_plan, lease, fault, resident)
             .map_err(BootMaterializerError::AuthorityRejected)?;
@@ -6539,10 +6594,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         let fault_rollback = fault
             .prepare_unpublished_fault_rollback(&lease)
             .map_err(BootMaterializerError::AuthorityRejected)?;
-        unsafe {
-            core::ptr::addr_of_mut!((*output).fault_rollback).write(fault_rollback);
-            core::ptr::addr_of_mut!((*output).endpoint_abort_count).write(endpoint_abort_count);
-        }
+        unsafe { core::ptr::addr_of_mut!((*output).fault_rollback).write(fault_rollback) };
         Ok(())
     }
 
