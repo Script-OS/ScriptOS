@@ -964,11 +964,24 @@ probe_blocked_formal_call_depth_root \
 probe_blocked_formal_call_depth_root \
     formal_handle_pm_start_commit "MM-root StartCommit" \
     "$FORMAL_IPC_TOKEN_LIMIT_BYTES" 0
-probe_blocked_formal_call_depth_root \
-    formal_bootstrap_root_active "bootstrap root-active" \
-    "$FORMAL_KERNEL_STACK_BYTES" 1
 
 FORMAL_ENFORCED_CALL_DEPTH_FAILED=0
+# Bootstrap is an enforced root in its own D126 stack domain. Reuse the exact ELF
+# graph and boundary/recursion evidence, but never apply its 64KiB budget to traps.
+FORMAL_BOOTSTRAP_CALL_DEPTH_GRAPH="$FORMAL_ARTIFACT_DIR/formal_bootstrap_root_active.in"
+FORMAL_BOOTSTRAP_CALL_DEPTH_REPORT="$FORMAL_ARTIFACT_DIR/formal_bootstrap_root_active.out"
+awk 'BEGIN { FS = "\t" } $1 != "ROOT" && $1 != "LIMIT"' \
+    "$FORMAL_CALL_DEPTH_GRAPH" > "$FORMAL_BOOTSTRAP_CALL_DEPTH_GRAPH"
+printf 'LIMIT\t%s\nROOT\tformal_bootstrap_root_active\n' "$FORMAL_KERNEL_STACK_BYTES" \
+    >> "$FORMAL_BOOTSTRAP_CALL_DEPTH_GRAPH"
+if ! awk -v print_path=1 -v report_oversized_frames=1 \
+    -f "$SCRIPT_DIR/formal-call-depth.awk" "$FORMAL_BOOTSTRAP_CALL_DEPTH_GRAPH" \
+    > "$FORMAL_BOOTSTRAP_CALL_DEPTH_REPORT"
+then
+    FORMAL_ENFORCED_CALL_DEPTH_FAILED=1
+    echo "formal bootstrap call-depth gate failed:" >&2
+fi
+cat "$FORMAL_BOOTSTRAP_CALL_DEPTH_REPORT"
 if ! awk -f "$SCRIPT_DIR/formal-call-depth.awk" "$FORMAL_CALL_DEPTH_GRAPH" \
     > "$FORMAL_CALL_DEPTH_REPORT"
 then

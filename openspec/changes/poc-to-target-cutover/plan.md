@@ -107,46 +107,48 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 | C1/C2 | 已达到各自 mechanism phase exit；仍保留长期任务 ACTIVE/IMPLEMENTED 状态 | C3 production binding、后续故障门、C7 删除；不重新开 C1/C2 主线 |
 | C3 工件 | 六个 Native root source/artifact producer、exact-six checked profile、无参 machine manifest、6/5/26 bundle/raw builder 已存在；Entropy 已有真实 provider loop | 不能用工件存在代替 signed raw image、实际 materialize/StartCommit 或 QEMU CryptoReady |
 | C3 正式入口 | 唯一 formal runtime owner 已包含 PM/MM/ordinary root、MM bootstrap/Ready、wait/idle、IPC 与 Device/interrupt 接线；B3a/B3b/B3c 已有相应 host/cross checkpoint | 当前 final-ELF stack/call-depth 门未通过，不能据旧构建记录宣称这些入口已安全运行 |
-| 首个 P0：调用图与栈 | 1.1 已完成：30 个 runtime root 与 3 个 probe 均取得 numeric depth；27 个 runtime root 在预算内，3 个 runtime root 与全部 probe 超限，无 UNKNOWN | 按下表 hottest path 执行 1.2 bootstrap 与 1.3 runtime/StartCommit 栈收束。runtime 24KiB 路径预算/32KiB stack、bootstrap 64KiB 分别验收；三个 probe 仍不得进入 enforced ROOT |
+| 首个 P0：调用图与栈 | 1.1／1.2 已完成：bootstrap 完整路径 62,592 bytes，已进入独立 64KiB enforced ROOT；30 个 runtime root 与两个 StartCommit probe 均有 numeric depth，27 个 runtime root 在预算内，无 UNKNOWN | 继续 1.3：3 个 runtime root 与两个 StartCommit probe 仍超 24KiB 路径预算；保留 32KiB stack 的 8KiB 余量，两个 probe 尚未进入 enforced ROOT |
 | 独立 P0：Device StartCommit | 存在 HS lease 已 Live 后才创建本地 WaitSource 的失败窗口 | 按下方 Split P0 关闭首个 HS effect 后的可失败 publication；不与栈优化混改 |
 | B3d | stage-only harness 已存在；没有可签字的外部 key-backed signed raw/QEMU 证据 | 栈与相应启动安全门先通过，再取得合法外部 signing key，构建、回读认证 raw image，运行 exact-six happy path；key 不是唯一阻塞 |
 | B3e 与 PM teardown | ordinary terminal 有 host 语义 checkpoint；PM 已有的 loss coordinator 只覆盖早期窗口 | B3e 的 dispatcher/scratch/跨栈不可失败尾段与 artifact 门；随后闭合已启动 MM/ordinary roots 时的 PM whole-generation teardown，再证明故障恢复 |
 
-**1.1 当前实现证据（2026-09-07，基于 `c13441f`）**：用户已确认正式 kernel 固定
-`-C jump-tables=no`，契约见 `openspec/dev/build-and-toolchain.md`；core/compiler_builtins 同步
-重建，普通 Native 包不因此禁用优化。VM leaf、resident reclaim callback 和 BootObjectRouter 的
-Device facet 改为静态分派；对象 authority、路由与状态转换不变。extractor 按同一 ELF 的
-FUNC 地址/大小保留内部 NOTYPE 标签归属，同名局部副本不按名称合并范围；`formal_entry_fail`
-补独立函数元数据，uaccess copy 计入实有的 32-byte frame。两个 VM tree walker 的现有 visited
-预检给出 `PRODUCTION_VM_POOL_PAGES + 1 = 241` 个 active frame 保守上界，包含损坏图首次
-重访时的拒绝帧；不把 Sv39 正常三层假设当作 corrupt graph 的证明。
+**1.1／1.2 当前实现证据（2026-09-07）**：正式 kernel 固定 `-C jump-tables=no`，
+core/compiler_builtins 同步重建；exact ELF extractor、uaccess frame 和 BLAKE3/root-DAG
+递归证明沿用 1.1 的已核实规则。1.2 将 source/transaction、materializer 和 runtime arenas
+逐项写入既有 formal owner 的最终槽；transaction 结束或拒绝后擦除 source storage。
+import-window abort 在同一 frame 内准备并消费原计划；空页表回收改用原有定长数组迭代，
+保留 alias/cycle 与完整预检、断链、shootdown ACK、释放顺序，删除不再适用的两条 VM
+递归注解。resident 提交借用 blueprint/roots，保留所有 exact 比较；布局预留的临时数组
+在后续物化与 seal 前结束 lifetime。没有新增内存权威、放宽阈值或删除失败路径。
+各链已独立提交（`7a39f8b` 至 `b78df44`），新测试覆盖 source 槽拒绝/重试/擦除、满页池
+深链以及 alias/cycle 拒绝时的无副作用。
 
-最终 ELF 的 30 个 runtime ROOT 与 3 个 probe 全部取得 numeric depth，无 missing-size、
-unresolved-indirect 或未证明 recursive-cycle。27 个 runtime ROOT 低于 24,576 bytes；余项如下。
+bootstrap 从 326,704 降至 **62,592 bytes**，低于 D126 的 65,536 bytes，已成为独立
+stack domain 的 enforced ROOT；当前最热链为 `boot_to_pm_active →
+progress_failed_production_materialization → rollback_published_pages_step →
+close_import_window_before_layout_seal → abort_building → prepare_unmap_resident_4k`。
+全部 33 个 root/probe 仍为 numeric，无 missing-size、unresolved-indirect 或未证明递归。
+27 个 runtime ROOT 低于 24,576 bytes；1.3 的剩余超限如下。
 
 | root / probe | 保守 bytes | 预算 bytes | hottest path 入口 |
 |---|---:|---:|---|
-| `formal_bootstrap_root_active` | 326704 | 65536 | `boot_to_formal_first_vu → boot_to_pm_active → begin_production_generation` |
 | `formal_handle_pm_post_mm_start_commit` | 36528 | 24576 | `dispatch_formal_post_mm_start_commit → start_production_post_mm_root → start_post_mm_root` |
-| `formal_handle_pm_start_commit` | 42480 | 24576 | `dispatch_formal_start_commit → dispatch_formal_mm_start_commit → start_production_mm` |
+| `formal_handle_pm_start_commit` | 42480 | 24576 | `dispatch_formal_mm_start_commit → start_production_mm → finish_mm_start` |
 | `formal_handle_ordinary_capability` | 28944 | 24576 | `formal_handle_ordinary_mm_invoke_start` |
 | `formal_handle_ordinary_mm_invoke_start` | 28848 | 24576 | `preflight_formal_ordinary_mm_invoke_start_into → prepare_invoke_start_into` |
 | `formal_handle_mm_first_boot_root_ready` | 30400 | 24576 | `dispatch_formal_mm_boot_root_ready → commit_production_mm_ready_outcome` |
 
 复现入口：`PATH=/Users/lordcasser/.cargo/bin:$PATH bash crates/boot/verify-formal-abi.sh`，
-固定 nightly-2026-07-20 / `targets/scriptos-rv64.json`。本轮六次实现迭代日志保存于
-`/tmp/scriptos-c3-callgraph-review/no-jump-tables-abi*.log`：中间迭代的范围分类错误与泛型
-编译错误均已修正，不是重试抹平 flake；只采用第六轮的最终证据。第六轮 host tests（kernel
-832 项）、RV64 build、真实 Entropy ELF producer、extractor 正反 fixtures、五组 walker fixtures
-通过；整体 exit 1 只表示上述数值超限，三个 probe 仍 BLOCKED，没有运行签名/QEMU。
-fmt、diff、架构债务不增加门通过。最终 ELF 为
-`target/scriptos-rv64/release/sos-kernel-formal-c3`，SHA-256
-`554a924413ee7fc8ef5123cd2c5d3f37e0935a049292175ffa2771f59e84bf4d`。
-可回读的完整 graph、函数范围、disassembly、各 hottest path、oversized frames 与同规则重算脚本
-保存在本机 `/tmp/scriptos-c3-callgraph-review/final/`；重算报告与第六轮一致。
+固定 nightly-2026-07-20 / `targets/scriptos-rv64.json`。本轮最终日志为
+`/tmp/scriptos-c3-stack-formal4.log`：kernel release **834/834**、其余 host suites、RV64 build、
+真实 Entropy ELF producer、extractor/walker 正反 fixtures 通过；bootstrap enforced gate 为 OK。
+整体 exit 1 仍由上表 runtime 超限及两个 BLOCKED probe 引起，尚未运行签名/QEMU。
+fmt、diff 与架构债务不增加门通过。此 checkpoint 的 ELF SHA-256 为
+`db0992a7a65e949c932a136f7fa0f074f49219bcd13eb9caf4549430ab5192af`；ELF、完整 graph、
+函数范围、disassembly、hottest paths 与重算脚本保存于本机
+`/tmp/scriptos-c3-stack-review/iteration9/`，重算与最终门一致。
 
-下一步进入 1.2，先按 bootstrap 的 `begin_production_generation` hottest chain 逐项
-消除大 aggregate 临时值；runtime/两个 StartCommit 的超限分别在 1.3 review。
+下一步执行 1.3，按实测 runtime/StartCommit 热链消除仍存的 aggregate 复制与嵌套 lifetime。
 Device local tail、ordinary D90 和 PM 整代 teardown 保持各自独立切片，不提高栈阈值。
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
