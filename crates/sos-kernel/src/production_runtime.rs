@@ -2924,7 +2924,9 @@ where
     let root_index = receipt.root_index();
     if !matches!(
         root_index,
-        shared::system_boot::C3_MM_ROOT_INDEX | shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
+        shared::system_boot::C3_MM_ROOT_INDEX
+            | shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
+            | shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX
     ) {
         return Err(KernelStatus::OperationDenied);
     }

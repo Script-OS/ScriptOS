@@ -362,3 +362,15 @@ v7实际双目标WaitMany已经阻塞切换；RNG首次Receive返回OperationDen
 检查全部保留；MM专用wrapper仍二次限制为MM，RawStore/Entropy不随此改动开放provider协议。
 验证使用现有typed请求测试与真实Receive/Reply链，不为白名单本身再抽仅供测试的helper。
 容量失败、cleanup grant与整代Unhealthy收尾继续分开处理。
+
+
+## 20. FillBatch附件操作预算对齐既有source grant
+
+v8 RNG Receive已成功，provider Describe仍返回OperationDenied。实际不是另一处root白名单：
+FillBatch descriptor与RNG source policy把附件operation budget压为0，而Describe以cost1核验。
+MM签发source父grant及ReadyContract已采用ENTROPY_SOURCE_BULK_OPERATION_BUDGET=1。
+
+采用让descriptor和source attachment policy使用同一既有常量1，按正常producer重生身份/profile。
+不把Describe检查降为0，不开放owner-side Describe，不新增窗口观察API。预算是每次操作的
+授权上限，不是逐次扣减余额；既有provider Published custody/process/address-space核验全部保留。
+这是既定provider观察行为的契约对齐，成功两批和CryptoReady仍以新冻结镜像的实际运行判定。

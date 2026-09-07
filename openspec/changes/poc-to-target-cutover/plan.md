@@ -105,13 +105,14 @@ InitialHandlePlan4 / canonical七根；typed AuditStream Drain/Wait、真实328�
 runtime ROOT全部满足24,576-byte门，完整入口59,712/65,536 bytes；新增实际签名镜像的kernel
 root语义检查通过。真实物化为829 semantic + 49 import = 878/1024页，未扩大resident pool。
 
-冻结工件`target/c3-test-generation-20260907/audit-seven-v7/`及对应runtime/milestones目录记录当前证据。
+冻结工件`target/c3-test-generation-20260907/audit-seven-v8/`及对应runtime/milestones目录记录当前证据。
 v3已验证PM/MM/Audit/block/rng Ready、七根StartCommit、6次656-byte Drain成功与空源Wait。
 Entropy的MM请求期限、source grant寿命和误用provider-only Describe已修正，ReadyContract为v3；
 共同启动期限采用有限30秒、machine epoch4。v7已真实提交Entropy Ready、创建第一笔FillBatch，
-双目标WaitMany成功阻塞并切换执行。RNG首次Receive被共享active-provider根白名单返回
-OperationDenied7，随后退出；低干扰运行复现相同Unhealthy停机，整代收尾未闭合。
-下一步补齐该入口的RNG身份分类，继续mount/CryptoReady，再闭合copy失败/source留存、精确容量耗尽
+双目标WaitMany成功阻塞并切换执行。v8补齐RNG共享provider分类后，Receive/失败Reply及
+Entropy TakeResult/Close均成功；RawStore已Ready，低干扰运行交付421条Audit记录。RNG Describe
+仍因附件operation budget为0返回OperationDenied7，CryptoReady尚未成立，整代收尾未闭合。
+下一步对齐现有source grant预算1，继续CryptoReady，再闭合copy失败/source留存、精确容量耗尽
 first-failure与D90/PM teardown。2.2/2.7/2.8仍不勾选；历史六根证据不代签七根目标。
 
 
@@ -6896,3 +6897,24 @@ OperationDenied7，231声明退出，232下一RawStore trap被Unhealthy guard停
 分类仍只包含MM/Block，精确定位为进入RNG descriptor/bulk/provenance检查之前的拒绝；下一切片
 补齐该分类。低干扰milestones同样观察Audit/block/rng/Entropy Ready、5次Drain及同一停机位置，
 CryptoReady=false。不能用本checkpoint代签两批FillBatch、mount、跨64记录或D90资源闭包。
+
+
+### 2026-09-08 RNG provider入口与RawStore mount checkpoint
+
+v8仅补共享active-provider分类的RNG项；全部身份/Ready门保留。完整正式门通过，kernel887，
+37个runtime ROOT及SoS/HS栈预算不变。冻结工件`audit-seven-v8/sha256.txt`：
+
+- kernel `ec3adcf84d1afde1711f896aef12585860b036dc3923f1236833c815f6947282`；
+- raw `4168de09be3876f1271812d7e1887a234cebe5d5d73fbdb1667f775113bbd633`；
+- provisioned `162df7fe40b9ba8d3a27efc7c0647f3ccf232d8b700fd3919e1a2ae73b3ce608`。
+
+完整trace230 RNG Receive成功，231 provider Describe返回OperationDenied7，232成功Reply
+Unavailable5；Entropy245 TakeResult和246 Close成功，后续实际retry8159 Receive、8161失败Reply、
+8169 TakeResult、8170 Close再次完成。source附件预算0不能通过Describe cost1门，provider-only
+journal检查无须放宽。RawStore8135真实Ready；8179是idle supervisor timer进入统一trap入口后
+被调试脚本的VU-only cause筛选主动截停，不是guest fatal/Unhealthy证据。
+
+独立低干扰`audit-seven-v8-milestones/trace.live`观察RawStore Ready时Drain=300，随后总计421条
+656-byte Drain成功；root indexes2/3/4/5/6均成功Ready，CryptoReady=false。取得mount/跨64证据后
+由host SIGINT停止observer并清理QEMU；不能写成观察目标全部达成。PM/MM沿前缀既有证据。
+2.2/2.3/2.4/2.7/2.8保持未完成，source成功两批与CryptoReady继续验证。
