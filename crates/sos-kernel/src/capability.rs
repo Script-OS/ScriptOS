@@ -2786,6 +2786,45 @@ pub(crate) fn preview_request_attachment_delivery<O: ObjectAccess, const T: usiz
     preview_invocation_attachment_delivery(target, invocation, output, count)
 }
 
+/// Bind the sole request attachment to its exact published Borrow reservation, independently of
+/// its current revocation/deadline. Receive needs these identity facts even when delivery fails.
+pub(crate) fn preflight_borrowed_request_attachment<const T: usize>(
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+    object: ObjectRef,
+) -> Result<(RawHandle, Rights), KernelStatus> {
+    let scope = borrow_scope_for(invocation)?;
+    let mut selected = None;
+    for (index, slot) in target.slots.iter().enumerate() {
+        let Slot::Reserved {
+            generation,
+            capability,
+            operation,
+            mode,
+            published,
+            ..
+        } = slot
+        else {
+            continue;
+        };
+        if *operation != invocation {
+            continue;
+        }
+        if selected.is_some()
+            || !published
+            || *mode != TransferMode::Borrow
+            || capability.object != object
+            || capability.retention != Retention::Borrowed(scope)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let handle = RawHandle::new(index as u32, *generation, object.kind)
+            .ok_or(KernelStatus::StalePermit)?;
+        selected = Some((handle, capability.grant.bounds.rights));
+    }
+    selected.ok_or(KernelStatus::StalePermit)
+}
+
 /// Return the exact RawHandles that a successful TakeResult commit will publish, without changing
 /// a target slot. The caller must retain the same HandleTable/object authority gate until commit;
 /// this preview exists so result-envelope encoding and copyout capacity can be fixed before the

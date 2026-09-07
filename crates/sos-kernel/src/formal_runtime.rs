@@ -6021,14 +6021,41 @@ unsafe fn formal_provider_receive_path(
                     formal_trap_failure(status),
                 );
             }
+            if let Err(status) = unsafe {
+                FormalRuntime::prepare_formal_provider_receive_bulk_terminal_in_place(
+                    runtime,
+                    prepared_slot,
+                )
+            } {
+                unsafe {
+                    FormalRuntime::abort_formal_active_provider_receive_in_place(
+                        runtime,
+                        prepared_slot,
+                    );
+                    FormalProviderReceiveScratch::empty(scratch);
+                }
+                return_formal_reply(
+                    runtime,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                );
+            }
             let prepared = unsafe { &*prepared_slot };
             let future_slot = unsafe {
                 core::ptr::addr_of_mut!((*scratch).future_wakes)
                     .cast::<PreparedFormalFutureWakeBatch>()
             };
             if let Err(status) = unsafe {
-                (&*publication)
-                    .preflight_formal_future_wake_batch_into(prepared.wait_preview(), future_slot)
+                if let Some(preview) = prepared.bulk_terminal_wait_preview() {
+                    (&*publication).preflight_formal_future_wake_batch_into(preview, future_slot)
+                } else {
+                    (&*publication).preflight_formal_future_wake_batch_into(
+                        prepared.wait_preview(),
+                        future_slot,
+                    )
+                }
             } {
                 unsafe {
                     FormalRuntime::abort_formal_active_provider_receive_in_place(

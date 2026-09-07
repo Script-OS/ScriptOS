@@ -4034,12 +4034,18 @@ struct PreparedBulkTransportTerminal {
 #[must_use = "a prepared transport terminal with bulk cleanup must commit or abort"]
 pub(crate) struct PreparedTransportWithBulkTerminal<const THREADS: usize> {
     transport: PreparedTransportTerminalAttempt<THREADS>,
-    bulk: Option<PreparedBulkTransportTerminal>,
+    bulk: MaybeUninit<PreparedBulkTransportTerminal>,
+    has_bulk: bool,
 }
 
 impl<const THREADS: usize> PreparedTransportWithBulkTerminal<THREADS> {
     pub(crate) const fn transport_attempt(&self) -> &PreparedTransportTerminalAttempt<THREADS> {
         &self.transport
+    }
+
+    fn bulk(&self) -> Option<&PreparedBulkTransportTerminal> {
+        self.has_bulk
+            .then(|| unsafe { self.bulk.assume_init_ref() })
     }
 }
 
@@ -9771,16 +9777,50 @@ impl<
         transport: PreparedTransportTerminalAttempt<IPC_THREADS>,
         execution: Option<BulkAddressSpaceExecutionProjection>,
     ) -> Result<PreparedTransportWithBulkTerminal<IPC_THREADS>, KernelStatus> {
-        let Some(buffer) = objects.bulk_buffer_for_invocation(transport.invocation())? else {
-            return Ok(PreparedTransportWithBulkTerminal {
-                transport,
-                bulk: None,
-            });
+        let mut output: MaybeUninit<PreparedTransportWithBulkTerminal<IPC_THREADS>> =
+            MaybeUninit::uninit();
+        unsafe {
+            core::ptr::addr_of_mut!((*output.as_mut_ptr()).transport).write(transport);
+            self.prepare_transport_with_bulk_terminal_inner_into(
+                objects,
+                views,
+                resident_pages,
+                execution,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    /// Initializes the joined transport proof directly in caller-owned same-trap scratch. Error
+    /// leaves output uninitialized and rolls back any Buffer/mapping reservations acquired here.
+    #[inline(never)]
+    unsafe fn prepare_transport_with_bulk_terminal_inner_into<
+        F: PublishedViewProvider,
+        const IPC_THREADS: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        views: &F,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        execution: Option<BulkAddressSpaceExecutionProjection>,
+        output: *mut PreparedTransportWithBulkTerminal<IPC_THREADS>,
+    ) -> Result<(), KernelStatus> {
+        let transport_ref = &*core::ptr::addr_of!((*output).transport);
+        let Some(buffer) = objects.bulk_buffer_for_invocation(transport_ref.invocation())? else {
+            core::ptr::addr_of_mut!((*output).has_bulk).write(false);
+            return Ok(());
         };
         let terminal = objects.prepare_bulk_buffer_terminal(
             buffer,
-            transport.invocation(),
-            transport.terminal_cause(),
+            transport_ref.invocation(),
+            transport_ref.terminal_cause(),
         )?;
         if let Err(error) = objects.preflight_bulk_buffer_terminal(&terminal) {
             objects.abort_bulk_buffer_terminal(terminal);
@@ -9796,27 +9836,24 @@ impl<
                 }
             },
         };
-        let mapping = match self.prepare_bulk_mapping_terminal_with_views(
+        let bulk = core::ptr::addr_of_mut!((*output).bulk).cast::<PreparedBulkTransportTerminal>();
+        match self.prepare_bulk_mapping_terminal_with_views_into(
             &terminal,
             views,
             resident_pages,
             execution,
+            core::ptr::addr_of_mut!((*bulk).mapping),
         ) {
-            Ok(mapping) => mapping,
+            Ok(()) => {}
             Err(error) => {
                 objects.abort_bulk_buffer_terminal(terminal);
                 return Err(error);
             }
-        };
-
-        Ok(PreparedTransportWithBulkTerminal {
-            transport,
-            bulk: Some(PreparedBulkTransportTerminal {
-                buffer: terminal,
-                mapping,
-                execution,
-            }),
-        })
+        }
+        core::ptr::addr_of_mut!((*bulk).buffer).write(terminal);
+        core::ptr::addr_of_mut!((*bulk).execution).write(execution);
+        core::ptr::addr_of_mut!((*output).has_bulk).write(true);
+        Ok(())
     }
 
     /// Current-provider producer used by Receive transport failures. Deadline wins when the same
@@ -9858,14 +9895,76 @@ impl<
         status: KernelStatus,
         now: Deadline,
     ) -> Result<PreparedTransportWithBulkTerminal<IPC_THREADS>, KernelStatus> {
-        let transport =
-            ipc.prepare_transport_failure_attempt(provider_table, invocation, status, now)?;
-        self.prepare_transport_with_bulk_terminal_inner(
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            self.prepare_transport_failure_with_bulk_terminal_current_provider_into(
+                ipc,
+                provider_table,
+                objects,
+                views,
+                resident_pages,
+                invocation,
+                status,
+                now,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub(crate) unsafe fn prepare_transport_failure_with_bulk_terminal_current_provider_into<
+        F: PublishedViewProvider,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const IPC_THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+        const PROVIDER_HANDLES: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ipc: &mut IpcAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            INVOCATIONS,
+            REPLIES,
+            IPC_THREADS,
+            SOURCES,
+            REGISTRATIONS,
+        >,
+        provider_table: &HandleTable<PROVIDER_HANDLES>,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        views: &F,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        invocation: ObjectRef,
+        status: KernelStatus,
+        now: Deadline,
+        output: *mut PreparedTransportWithBulkTerminal<IPC_THREADS>,
+    ) -> Result<(), KernelStatus> {
+        let transport = core::ptr::addr_of_mut!((*output).transport);
+        ipc.prepare_transport_failure_attempt_into(
+            provider_table,
+            invocation,
+            status,
+            now,
+            transport,
+        )?;
+        self.prepare_transport_with_bulk_terminal_inner_into(
             objects,
             views,
             resident_pages,
-            transport,
             None,
+            output,
         )
     }
 
@@ -9906,13 +10005,68 @@ impl<
         invocation: ObjectRef,
         now: Deadline,
     ) -> Result<PreparedTransportWithBulkTerminal<IPC_THREADS>, KernelStatus> {
-        let transport = ipc.prepare_expire_attempt(provider_table, invocation, now)?;
-        self.prepare_transport_with_bulk_terminal_inner(
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            self.prepare_expire_with_bulk_terminal_current_provider_into(
+                ipc,
+                provider_table,
+                objects,
+                views,
+                resident_pages,
+                invocation,
+                now,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub(crate) unsafe fn prepare_expire_with_bulk_terminal_current_provider_into<
+        F: PublishedViewProvider,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const IPC_THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+        const PROVIDER_HANDLES: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ipc: &mut IpcAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            INVOCATIONS,
+            REPLIES,
+            IPC_THREADS,
+            SOURCES,
+            REGISTRATIONS,
+        >,
+        provider_table: &HandleTable<PROVIDER_HANDLES>,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        views: &F,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        invocation: ObjectRef,
+        now: Deadline,
+        output: *mut PreparedTransportWithBulkTerminal<IPC_THREADS>,
+    ) -> Result<(), KernelStatus> {
+        let transport = core::ptr::addr_of_mut!((*output).transport);
+        ipc.prepare_expire_attempt_into(provider_table, invocation, now, transport)?;
+        self.prepare_transport_with_bulk_terminal_inner_into(
             objects,
             views,
             resident_pages,
-            transport,
             None,
+            output,
         )
     }
 
@@ -9995,14 +10149,56 @@ impl<
         >,
         objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
         resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
-        prepared: PreparedTransportWithBulkTerminal<IPC_THREADS>,
+        mut prepared: PreparedTransportWithBulkTerminal<IPC_THREADS>,
     ) {
-        let PreparedTransportWithBulkTerminal { transport, bulk } = prepared;
-        if let Some(bulk) = bulk {
-            self.abort_bulk_mapping_terminal(bulk.mapping, resident_pages);
-            objects.abort_bulk_buffer_terminal(bulk.buffer);
+        unsafe {
+            self.abort_transport_with_bulk_terminal_in_place(
+                ipc,
+                objects,
+                resident_pages,
+                &mut prepared,
+            )
         }
-        ipc.abort_transport_terminal_attempt(transport);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub(crate) unsafe fn abort_transport_with_bulk_terminal_in_place<
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const IPC_THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ipc: &mut IpcAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            INVOCATIONS,
+            REPLIES,
+            IPC_THREADS,
+            SOURCES,
+            REGISTRATIONS,
+        >,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        prepared: *mut PreparedTransportWithBulkTerminal<IPC_THREADS>,
+    ) {
+        if (*prepared).has_bulk {
+            let bulk = (*prepared).bulk.assume_init_mut();
+            self.abort_bulk_mapping_terminal_in_place(&mut bulk.mapping, resident_pages);
+            objects.abort_bulk_buffer_terminal(core::ptr::addr_of!(bulk.buffer).read());
+        }
+        ipc.abort_transport_terminal_attempt(core::ptr::addr_of!((*prepared).transport).read());
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -10037,7 +10233,7 @@ impl<
     ) -> Result<(), KernelStatus> {
         ipc.revalidate_transport_terminal_attempt(provider_table, &prepared.transport)?;
         let live_bulk = objects.bulk_buffer_for_invocation(prepared.transport.invocation())?;
-        match (&prepared.bulk, live_bulk) {
+        match (prepared.bulk(), live_bulk) {
             (None, None) => Ok(()),
             (Some(bulk), Some(buffer))
                 if buffer == bulk.buffer.buffer()
@@ -10091,26 +10287,73 @@ impl<
         provider_table: &mut HandleTable<PROVIDER_HANDLES>,
         objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
         resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
-        prepared: PreparedTransportWithBulkTerminal<IPC_THREADS>,
+        mut prepared: PreparedTransportWithBulkTerminal<IPC_THREADS>,
     ) -> WakeBatch<IPC_THREADS> {
-        let PreparedTransportWithBulkTerminal {
-            mut transport,
-            bulk,
-        } = prepared;
-        if let Some(bulk) = bulk {
-            let (receipt, lease) =
-                self.commit_bulk_mapping_terminal(bulk.mapping, &bulk.buffer, resident_pages);
-            let closed = objects.commit_bulk_buffer_terminal(bulk.buffer, receipt);
+        unsafe {
+            self.commit_transport_with_bulk_terminal_in_place(
+                ipc,
+                provider_table,
+                objects,
+                resident_pages,
+                &mut prepared,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub(crate) unsafe fn commit_transport_with_bulk_terminal_in_place<
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const IPC_THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+        const PROVIDER_HANDLES: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ipc: &mut IpcAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            INVOCATIONS,
+            REPLIES,
+            IPC_THREADS,
+            SOURCES,
+            REGISTRATIONS,
+        >,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        prepared: *mut PreparedTransportWithBulkTerminal<IPC_THREADS>,
+    ) -> WakeBatch<IPC_THREADS> {
+        let transport = core::ptr::addr_of_mut!((*prepared).transport);
+        if (*prepared).has_bulk {
+            let bulk = (*prepared).bulk.assume_init_mut();
+            let (receipt, lease) = self.commit_bulk_mapping_terminal_in_place(
+                &mut bulk.mapping,
+                &bulk.buffer,
+                resident_pages,
+            );
+            let closed = objects
+                .commit_bulk_buffer_terminal(core::ptr::addr_of!(bulk.buffer).read(), receipt);
             objects
                 .preflight_close_bulk_buffer_terminal(&closed)
                 .expect("mapping terminal fixed the exact bulk custody journal");
-            ipc.commit_transport_terminal_preterminal(provider_table, objects, &mut transport);
+            ipc.commit_transport_terminal_preterminal(provider_table, objects, &mut *transport);
             objects.close_bulk_buffer_terminal(closed);
             self.release_bulk_address_space_mutation(lease);
         } else {
-            ipc.commit_transport_terminal_preterminal(provider_table, objects, &mut transport);
+            ipc.commit_transport_terminal_preterminal(provider_table, objects, &mut *transport);
         }
-        ipc.commit_transport_terminal(transport)
+        ipc.commit_transport_terminal(transport.read())
     }
 
     /// Sole synchronous timer wrapper; it consumes the same prepared seam as current-provider
@@ -10767,6 +11010,34 @@ impl<
         resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
         execution: BulkAddressSpaceExecutionProjection,
     ) -> Result<PreparedBulkMappingTerminal, KernelStatus> {
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            self.prepare_bulk_mapping_terminal_with_views_into(
+                prepared_buffer,
+                views,
+                resident_pages,
+                execution,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    /// Initializes the terminal proof directly in caller-owned same-trap scratch. On error the
+    /// output remains uninitialized and every reservation acquired by this call is rolled back.
+    #[inline(never)]
+    unsafe fn prepare_bulk_mapping_terminal_with_views_into<
+        F: PublishedViewProvider,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        prepared_buffer: &PreparedBulkBufferTerminal,
+        views: &F,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        execution: BulkAddressSpaceExecutionProjection,
+        output: *mut PreparedBulkMappingTerminal,
+    ) -> Result<(), KernelStatus> {
         let binding = prepared_buffer.binding();
         let reservation = binding.provider_reservation();
         let slot = reservation.slot() as usize;
@@ -10823,8 +11094,12 @@ impl<
             write: binding.owner_mapping().write,
             execute: binding.owner_mapping().execute,
         };
-        let mut pages: [Option<PreparedBulkTerminalPage>; MAX_BULK_BUFFER_MAPPING_PAGES] =
-            core::array::from_fn(|_| None);
+        let pages_ptr =
+            core::ptr::addr_of_mut!((*output).pages).cast::<Option<PreparedBulkTerminalPage>>();
+        for index in 0..MAX_BULK_BUFFER_MAPPING_PAGES {
+            pages_ptr.add(index).write(None);
+        }
+        let pages = core::slice::from_raw_parts_mut(pages_ptr, MAX_BULK_BUFFER_MAPPING_PAGES);
         let mut resident_digest = begin_bulk_resident_set_digest(
             prepared_buffer.buffer(),
             prepared_buffer.invocation(),
@@ -10998,14 +11273,12 @@ impl<
                 .err()
                 .unwrap_or(KernelStatus::OperationDenied));
         }
-        Ok(PreparedBulkMappingTerminal {
-            lease,
-            slot,
-            mapping,
-            action: prepared_buffer.action(),
-            pages,
-            page_count,
-        })
+        core::ptr::addr_of_mut!((*output).lease).write(lease);
+        core::ptr::addr_of_mut!((*output).slot).write(slot);
+        core::ptr::addr_of_mut!((*output).mapping).write(mapping);
+        core::ptr::addr_of_mut!((*output).action).write(prepared_buffer.action());
+        core::ptr::addr_of_mut!((*output).page_count).write(page_count);
+        Ok(())
     }
 
     #[cfg(test)]
@@ -11171,6 +11444,19 @@ impl<
         mut prepared: PreparedBulkMappingTerminal,
         resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
     ) {
+        unsafe { self.abort_bulk_mapping_terminal_in_place(&mut prepared, resident_pages) }
+    }
+
+    #[inline(never)]
+    unsafe fn abort_bulk_mapping_terminal_in_place<
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        prepared: *mut PreparedBulkMappingTerminal,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    ) {
+        let prepared = &mut *prepared;
         assert!(matches!(
             self.runtime_mappings[prepared.slot],
             RuntimeAddressMappingSlot::BulkPublished(found) if found == prepared.mapping
@@ -11201,7 +11487,7 @@ impl<
                     .expect("every prepared resident terminal must exist"),
             );
         }
-        self.release_bulk_address_space_mutation(prepared.lease);
+        self.release_bulk_address_space_mutation(core::ptr::addr_of!(prepared.lease).read());
     }
 
     /// Terminal 的不可失败线性化：先撤销全部 provider PTE 并完成 shootdown，再按
@@ -11220,6 +11506,29 @@ impl<
         BulkBufferMappingTerminalReceipt,
         PreparedBulkAddressSpaceMutation,
     ) {
+        unsafe {
+            self.commit_bulk_mapping_terminal_in_place(
+                &mut prepared,
+                prepared_buffer,
+                resident_pages,
+            )
+        }
+    }
+
+    #[inline(never)]
+    unsafe fn commit_bulk_mapping_terminal_in_place<
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        prepared: *mut PreparedBulkMappingTerminal,
+        prepared_buffer: &PreparedBulkBufferTerminal,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    ) -> (
+        BulkBufferMappingTerminalReceipt,
+        PreparedBulkAddressSpaceMutation,
+    ) {
+        let prepared = &mut *prepared;
         assert_eq!(prepared.action, prepared_buffer.action());
         assert_eq!(
             prepared.mapping.reservation.buffer,
@@ -11301,7 +11610,7 @@ impl<
             prepared.mapping.page_count,
             prepared.mapping.resident_set_digest,
         );
-        (receipt, prepared.lease)
+        (receipt, core::ptr::addr_of!(prepared.lease).read())
     }
 
     /// 受信 SYSTEM MM adapter 把 `VirtualLayoutRegistry` 已完成 placement 的 exact

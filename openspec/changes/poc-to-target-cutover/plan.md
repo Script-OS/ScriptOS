@@ -749,6 +749,27 @@ Receive 的实际 Buffer 附件交付与 current-provider Deadline/TransportFail
 该运行证据只证明 Start 与 caller Wait 已越过原拒绝点，仍不代表 I/O 完成、六根/CryptoReady 或恢复。
 2.2/2.3/2.5 不勾选。
 
+**正式 bounded bulk Receive（2026-09-07）**：Receive 以实际 Invocation→Buffer custody journal
+识别唯一 Borrow reservation，预览并交付同一 handle，保留 raw-store→block 的 sealed identity、
+immutable audit/policy、操作形状和精确 rights 重验。队头 bulk 到期或附件交付失败时，IPC 只给出
+NeedsBulkTerminal；已有可清理前缀则先提交前缀。正式 outer gate 在同一 trap scratch 准备
+current-provider VM/custody/transport terminal，future wake 与全部重验通过后，先撤映射、关闭
+custody 和 Borrow，再发布终态。该头留在队列供下一次 Receive 清理，不在 effect 后再次 prepare。
+新增测试覆盖交付/abort、容量失败无副作用、禁止直接提交 bulk terminal、deadline/transport
+分类和 FIFO 前缀/已完成头清理；完整 host 860、bounded Receive 9 通过。实测按值 readiness
+跨层使 Receive 达到 37,696 bytes，IPC/Invocation readiness 与 lifecycle mapping 改为原位后
+降至 22,224；34 runtime ROOT、原 HS/SoS 预算与签名 raw-image 门通过，未提高栈限额。
+最终证据 `bulk-receive-guard/`、`bulk-receive-guard-runtime/`，kernel SHA-256=
+`360850b142762df36c081982c3b11059e9bdcb16eb45c42a7b6be136b72f4b5b`，profile/六根 ELF 未变。
+QEMU trap219 Receive 返回 Success、Reply handle 和 224-byte envelope；trap220 对收到的 Buffer
+执行 DescribeLocalWindow，返回 OperationDenied(7)。随后 trap221 Reply 返回 UnsupportedOperation(5)：
+本切片同时封住尚未接 lifecycle bulk terminal 的正式普通 Reply，防止归还映射前发布终态。
+222 block 请求退出，223 entropy Clock 后仍触发 runtime stop；不能计为 I/O 完成或恢复通过。
+此前 `bulk-receive/` 诊断镜像曾暴露该 Reply 绕过问题，仅保留作拒绝前证据，不作为合格实现。
+下一独立切片先接已有 bulk Reply 事务并定位 BufferDescribe 的拒绝，再推进 IRQ/ACK、cancel
+与 D90/恢复。current-provider bulk 失败清理的硬件路径尚未被此次正常交付运行覆盖，仍需对应
+运行证据。六根/CryptoReady 与 2.2/2.3/2.5 继续未完成。
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

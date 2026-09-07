@@ -1941,6 +1941,18 @@ impl<
         &self,
         prepared: &PreparedInvocationTerminal,
     ) -> Result<PreparedInvocationTerminalReadiness<THREADS>, KernelStatus> {
+        let mut output = core::mem::MaybeUninit::uninit();
+        unsafe {
+            self.preflight_terminal_readiness_into(prepared, output.as_mut_ptr())?;
+            Ok(output.assume_init())
+        }
+    }
+
+    pub(crate) unsafe fn preflight_terminal_readiness_into(
+        &self,
+        prepared: &PreparedInvocationTerminal,
+        output: *mut PreparedInvocationTerminalReadiness<THREADS>,
+    ) -> Result<(), KernelStatus> {
         self.preflight_terminal(prepared.object, prepared.result)?;
         let live = *self.locate(prepared.object)?;
         if live.wait_source != prepared.wait_source
@@ -1949,16 +1961,12 @@ impl<
         {
             return Err(KernelStatus::StalePermit);
         }
-        let readiness = self.waits.preflight_publish_readiness_batch::<1>(&[(
-            live.wait_source,
-            INVOCATION_TERMINAL,
-            false,
-        )])?;
-        Ok(PreparedInvocationTerminalReadiness {
-            invocation: prepared.object,
-            wait_source: live.wait_source,
-            readiness,
-        })
+        core::ptr::addr_of_mut!((*output).invocation).write(prepared.object);
+        core::ptr::addr_of_mut!((*output).wait_source).write(live.wait_source);
+        self.waits.preflight_publish_readiness_batch_into(
+            &[(live.wait_source, INVOCATION_TERMINAL, false)],
+            core::ptr::addr_of_mut!((*output).readiness),
+        )
     }
 
     /// Fail-stop read-only fence for an outer multi-source transaction. It repeats every

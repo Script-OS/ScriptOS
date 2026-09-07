@@ -853,6 +853,9 @@ pub(crate) struct PreparedFormalActiveProviderReceive {
     local_va: u64,
     encoded_len: usize,
     prepared: PreparedBoundedReceive<4, 5, PRODUCTION_THREAD_SLOTS>,
+    bulk_terminal:
+        MaybeUninit<crate::lifecycle::PreparedTransportWithBulkTerminal<PRODUCTION_THREAD_SLOTS>>,
+    has_bulk_terminal: bool,
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -885,6 +888,16 @@ impl PreparedFormalActiveProviderReceive {
         &self,
     ) -> &crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 5> {
         self.prepared.wait_preview()
+    }
+
+    pub(crate) fn bulk_terminal_wait_preview(
+        &self,
+    ) -> Option<&crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 1>> {
+        self.has_bulk_terminal.then(|| {
+            unsafe { self.bulk_terminal.assume_init_ref() }
+                .transport_attempt()
+                .wait_preview()
+        })
     }
 
     #[cfg(target_arch = "riscv64")]
@@ -2633,12 +2646,9 @@ where
             if blueprint.root_index != shared::system_boot::C3_RAW_STORE_ROOT_INDEX {
                 return Err(KernelStatus::OperationDenied);
             }
-            if shared::block_service::BlockEndpointRequest::decode(envelope)
-                != Ok(shared::block_service::BlockEndpointRequest::DescribeNamespace)
-            {
-                return Err(KernelStatus::InvalidDescriptor);
-            }
-            Ok(())
+            shared::block_service::BlockEndpointRequest::decode(envelope)
+                .map(|_| ())
+                .map_err(|_| KernelStatus::InvalidDescriptor)
         }
         _ => Err(KernelStatus::OperationDenied),
     }
@@ -6852,7 +6862,16 @@ where
             reply_revocation,
             prepared,
         )?;
+        drop(ipc);
         let prepared_ref = unsafe { &*prepared };
+        Self::validate_formal_block_receive(
+            target,
+            provider_root_index,
+            generation,
+            endpoint_capability.object,
+            route,
+            prepared_ref,
+        )?;
         let encoded_len = match prepared_ref.encoded_envelope() {
             Some(encoded) => {
                 let envelope = ReceivedInvocationEnvelope::decode(encoded)?;
@@ -6867,7 +6886,6 @@ where
                     envelope,
                 )?;
                 if encoded.len() > capacity {
-                    unsafe { ipc.abort_bounded_receive_in_place(prepared) };
                     return Err(KernelStatus::InvalidUserBuffer);
                 }
                 encoded.len()
@@ -6875,6 +6893,8 @@ where
             None => 0,
         };
         unsafe {
+            core::ptr::addr_of_mut!((*output).bulk_terminal).write(MaybeUninit::uninit());
+            core::ptr::addr_of_mut!((*output).has_bulk_terminal).write(false);
             core::ptr::addr_of_mut!((*output).current_process).write(current.process());
             core::ptr::addr_of_mut!((*output).current_execution_thread).write(current.thread());
             core::ptr::addr_of_mut!((*output).current_address_space)
@@ -6901,6 +6921,152 @@ where
         Ok(())
     }
 
+    /// Read the immutable Start provenance and the exact reserved Borrow before delivery or
+    /// terminal preparation. No provider-supplied descriptor can replace these facts.
+    #[cfg(target_arch = "riscv64")]
+    unsafe fn validate_formal_block_receive(
+        target: *mut Self,
+        root: u32,
+        generation: BootGenerationId,
+        endpoint: ObjectRef,
+        route: EndpointRoute,
+        prepared: &PreparedBoundedReceive<4, 5, PRODUCTION_THREAD_SLOTS>,
+    ) -> Result<(), KernelStatus> {
+        if root != shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX {
+            return Ok(());
+        }
+        let invocation = match prepared.outcome() {
+            PreparedBoundedReceiveOutcome::Delivered { invocation, .. }
+            | PreparedBoundedReceiveOutcome::NeedsBulkTerminal { invocation, .. } => invocation,
+            PreparedBoundedReceiveOutcome::WouldBlock => return Ok(()),
+        };
+        let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        let invocations = &mut *core::ptr::addr_of_mut!((*target).invocations);
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let authority = InvocationAuthority::new(invocations, waits);
+        let reply = authority.reply_binding(invocation)?;
+        let start = lifecycle.start_fact(reply.caller)?;
+        let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
+        if receipt.generation() != generation
+            || blueprint.root_index != shared::system_boot::C3_RAW_STORE_ROOT_INDEX
+            || receipt.root_index() != blueprint.root_index
+            || receipt.role() != blueprint.role
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let request = authority.request(invocation)?;
+        let disposition = authority.bulk_terminal_disposition(invocation)?;
+        validate_formal_ordinary_invocation_wait_provenance(
+            blueprint.root_index,
+            root,
+            lifecycle.sealed_caller(reply.caller)?,
+            route,
+            lifecycle.sealed_caller(route.provider)?,
+            endpoint,
+            reply,
+            authority.call_context(invocation)?,
+            authority.audit_binding(invocation)?,
+            request,
+            authority.expects_reply(invocation)?,
+            disposition,
+        )?;
+        validate_formal_ordinary_invocation_wait_policy(ledger, route, request, disposition)?;
+        if formal_block_operation_carries_bulk(request.operation) {
+            let objects = &*core::ptr::addr_of!((*target).objects);
+            let buffer = objects
+                .bulk_buffer_for_invocation(invocation)?
+                .ok_or(KernelStatus::StalePermit)?;
+            let table = lifecycle.process_handle_table(route.provider)?;
+            let (handle, rights) = crate::capability::preflight_borrowed_request_attachment(
+                table, invocation, buffer,
+            )?;
+            let required =
+                if request.operation == shared::block_service::BLOCK_SERVICE_OPERATION_READ {
+                    BUFFER_READ_WRITE
+                } else {
+                    BUFFER_READ
+                };
+            if rights != required {
+                return Err(KernelStatus::StalePermit);
+            }
+            if let Some(encoded) = prepared.encoded_envelope() {
+                let envelope = ReceivedInvocationEnvelope::decode(encoded)?;
+                if envelope.attachments[0] != handle {
+                    return Err(KernelStatus::StalePermit);
+                }
+                use crate::objects::BulkBufferLocalWindowAccess;
+                objects.describe_local_bulk_buffer(
+                    buffer,
+                    route.provider,
+                    lifecycle.start_fact(route.provider)?.address_space,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Prepare mapping/custody cleanup in the same trap scratch, before wake or user-copy gates.
+    #[cfg(target_arch = "riscv64")]
+    #[inline(never)]
+    pub(crate) unsafe fn prepare_formal_provider_receive_bulk_terminal_in_place(
+        target: *mut Self,
+        prepared: *mut PreparedFormalActiveProviderReceive,
+    ) -> Result<(), KernelStatus> {
+        let prepared = &mut *prepared;
+        let PreparedBoundedReceiveOutcome::NeedsBulkTerminal {
+            invocation,
+            cause,
+            status,
+        } = prepared.outcome()
+        else {
+            return Ok(());
+        };
+        if prepared.has_bulk_terminal {
+            return Err(KernelStatus::WrongState);
+        }
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        // The table is a disjoint publication-owned projection; lifecycle owns the VM proofs.
+        let table = lifecycle.process_handle_table(prepared.current_process)?
+            as *const HandleTable<MAX_HANDLES_PER_PROCESS>;
+        let endpoints = &mut *core::ptr::addr_of_mut!((*target).endpoints);
+        let invocations = &mut *core::ptr::addr_of_mut!((*target).invocations);
+        let replies = &mut *core::ptr::addr_of_mut!((*target).replies);
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+        let views = &*core::ptr::addr_of!((*target).fault);
+        let resident = (&mut *core::ptr::addr_of_mut!((*target).resident)).authority_mut()?;
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        match cause {
+            crate::invocation::InvocationTerminalCause::Deadline => lifecycle
+                .prepare_expire_with_bulk_terminal_current_provider_into(
+                    &mut ipc,
+                    &*table,
+                    objects,
+                    views,
+                    resident,
+                    invocation,
+                    prepared.now,
+                    prepared.bulk_terminal.as_mut_ptr(),
+                )?,
+            crate::invocation::InvocationTerminalCause::TransportFailure => lifecycle
+                .prepare_transport_failure_with_bulk_terminal_current_provider_into(
+                    &mut ipc,
+                    &*table,
+                    objects,
+                    views,
+                    resident,
+                    invocation,
+                    status,
+                    prepared.now,
+                    prepared.bulk_terminal.as_mut_ptr(),
+                )?,
+            _ => return Err(KernelStatus::StalePermit),
+        }
+        prepared.has_bulk_terminal = true;
+        Ok(())
+    }
+
     #[cfg(target_arch = "riscv64")]
     pub(crate) unsafe fn abort_formal_active_provider_receive_in_place(
         target: *mut Self,
@@ -6911,6 +7077,21 @@ where
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let outer = &mut *prepared;
+        if outer.has_bulk_terminal {
+            outer.has_bulk_terminal = false;
+            let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+            let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+            let resident = (&mut *core::ptr::addr_of_mut!((*target).resident))
+                .authority_mut()
+                .expect("prepared Receive retains resident authority");
+            lifecycle.abort_transport_with_bulk_terminal_in_place(
+                &mut ipc,
+                objects,
+                resident,
+                outer.bulk_terminal.as_mut_ptr(),
+            );
+        }
         let prepared = PreparedFormalActiveProviderReceive::prepared_slot(prepared);
         unsafe { ipc.abort_bounded_receive_in_place(prepared) };
     }
@@ -6976,6 +7157,34 @@ where
             objects,
             &prepared.prepared,
         )?;
+        drop(ipc);
+        Self::validate_formal_block_receive(
+            target,
+            prepared.provider_root_index,
+            prepared.generation,
+            prepared.canonical_provider_endpoint,
+            prepared.route,
+            &prepared.prepared,
+        )?;
+        if prepared.has_bulk_terminal {
+            let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+            let endpoints = &mut *core::ptr::addr_of_mut!((*target).endpoints);
+            let invocations = &mut *core::ptr::addr_of_mut!((*target).invocations);
+            let replies = &mut *core::ptr::addr_of_mut!((*target).replies);
+            let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+            let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+            lifecycle.revalidate_transport_with_bulk_terminal(
+                &mut ipc,
+                table,
+                objects,
+                prepared.bulk_terminal.assume_init_ref(),
+            )?;
+        } else if matches!(
+            prepared.outcome(),
+            PreparedBoundedReceiveOutcome::NeedsBulkTerminal { .. }
+        ) {
+            return Err(KernelStatus::StalePermit);
+        }
         Ok(())
     }
 
@@ -7000,6 +7209,28 @@ where
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        if prepared.has_bulk_terminal {
+            prepared.has_bulk_terminal = false;
+            let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+            let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+            let resident = (&mut *core::ptr::addr_of_mut!((*target).resident))
+                .authority_mut()
+                .expect("prepared Receive retains resident authority");
+            let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+            let wakes = lifecycle.commit_transport_with_bulk_terminal_in_place(
+                &mut ipc,
+                table,
+                objects,
+                resident,
+                prepared.bulk_terminal.as_mut_ptr(),
+            );
+            // Keep the completed head queued. The next bounded Receive removes it and retains
+            // the Endpoint's level readiness; no second fallible prepare follows terminal effects.
+            output.write(crate::ipc_core::BoundedReceiveCommitOutcome::would_block(
+                wakes,
+            ));
+            return;
+        }
         let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
         unsafe {
@@ -7152,6 +7383,15 @@ where
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let live_bulk =
             InvocationAuthority::new(invocations, waits).bulk_terminal_disposition(invocation)?;
+        // This formal Reply tail only owns IPC cleanup. Until its lifecycle bulk terminal
+        // proof is joined here, it must not release a loan or publish a bulk terminal.
+        if live_bulk != BulkTerminalDisposition::NoBulk
+            || (&*core::ptr::addr_of!((*target).objects))
+                .bulk_buffer_for_invocation(invocation)?
+                .is_some()
+        {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
         validate_formal_ordinary_invocation_wait_provenance(
             caller_blueprint.root_index,
             provider_root_index,
