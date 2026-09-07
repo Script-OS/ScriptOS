@@ -1161,11 +1161,50 @@ impl PreparedBootPmTermination {
 /// remains pre-publication and can only be cleared by an exact rollback receipt.
 pub struct BootGenerationMaterialization<'source, 'ledger> {
     ledger: &'ledger mut BootGenerationLedger,
-    source: Option<BootGenerationMaterializationSource<'source>>,
+    source: MaybeUninit<BootGenerationMaterializationSource<'source>>,
+    source_live: bool,
     generation: BootGenerationId,
 }
 
 impl<'source> BootGenerationMaterialization<'source, '_> {
+    /// Only the live transaction exposes its source. Storage is cleared as soon as the exact
+    /// resident receipt consumes the borrow, so retained scratch cannot become a second loader.
+    fn source(&self) -> Option<&BootGenerationMaterializationSource<'source>> {
+        self.source_live
+            .then(|| unsafe { self.source.assume_init_ref() })
+    }
+
+    fn release_source(&mut self) {
+        if self.source_live {
+            unsafe { self.source.assume_init_drop() };
+            self.source_live = false;
+            // This is uninitialized storage again. Retain the pointer erasure even when the
+            // retired transaction is never read again in this kernel incarnation.
+            let bytes = self.source.as_mut_ptr().cast::<u8>();
+            for index in 0..core::mem::size_of_val(&self.source) {
+                unsafe { bytes.add(index).write_volatile(0) };
+            }
+        }
+    }
+
+    /// Erase unpublished or already-dropped transaction storage, including rejected partial
+    /// proofs. This does not release a live transaction or mutate its ledger/provider state.
+    pub(crate) fn clear_storage(out: &mut MaybeUninit<Self>) {
+        let bytes = out.as_mut_ptr().cast::<u8>();
+        for index in 0..core::mem::size_of_val(out) {
+            unsafe { bytes.add(index).write_volatile(0) };
+        }
+    }
+
+    /// # Safety
+    /// `out` must be unpublished transaction storage. The caller must initialize this source
+    /// slot completely before `begin_in_place`, and never expose a partial transaction.
+    pub(crate) unsafe fn source_slot<'slot>(
+        out: &'slot mut MaybeUninit<Self>,
+    ) -> &'slot mut MaybeUninit<BootGenerationMaterializationSource<'source>> {
+        unsafe { &mut *core::ptr::addr_of_mut!((*out.as_mut_ptr()).source) }
+    }
+
     pub const fn generation(&self) -> BootGenerationId {
         self.generation
     }
@@ -1187,8 +1226,7 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
     }
 
     pub fn blueprint(&self) -> BootGenerationBlueprint {
-        self.source
-            .as_ref()
+        self.source()
             .map(BootGenerationMaterializationSource::blueprint)
             .or(self.ledger.blueprint)
             .expect("materialization transaction has a blueprint")
@@ -1200,8 +1238,7 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
     pub fn source_lease(
         &self,
     ) -> Result<shared::boot_bundle::BootBundleSourceLeaseReceipt, BootGenerationLedgerError> {
-        self.source
-            .as_ref()
+        self.source()
             .map(BootGenerationMaterializationSource::source_lease)
             .ok_or(BootGenerationLedgerError::WrongSourceLease)
     }
@@ -1212,8 +1249,7 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
         &self,
         root_index: usize,
     ) -> Result<BootRootMaterializationSource<'source>, BootGenerationLedgerError> {
-        self.source
-            .as_ref()
+        self.source()
             .ok_or(BootGenerationLedgerError::WrongSourceLease)?
             .root(root_index)
             .map_err(|_| BootGenerationLedgerError::InvalidRootReceipt)
@@ -1226,8 +1262,7 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
         root_index: usize,
         handle_index: usize,
     ) -> Result<BootInitialHandleGrantApproval<'_>, BootGenerationLedgerError> {
-        self.source
-            .as_ref()
+        self.source()
             .ok_or(BootGenerationLedgerError::WrongSourceLease)?
             .initial_handle_approval(root_index, handle_index)
             .map_err(|_| BootGenerationLedgerError::InvalidRootReceipt)
@@ -1321,7 +1356,10 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
                 Err(BootGenerationLedgerError::InvalidRootReceipt)
             };
         }
-        let source = match self.source.as_ref() {
+        let source = match self
+            .source_live
+            .then(|| unsafe { self.source.assume_init_ref() })
+        {
             Some(source) => source,
             None => return Err(BootGenerationLedgerError::WrongSourceLease),
         };
@@ -1333,7 +1371,7 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
                 Ok(receipt) => receipt,
                 Err(error) => return Err(error),
             };
-        self.source = None;
+        self.release_source();
         Ok(receipt)
     }
 
@@ -1521,14 +1559,20 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
             return Ok(receipt);
         }
         let source = self
-            .source
-            .as_ref()
+            .source_live
+            .then(|| unsafe { self.source.assume_init_ref() })
             .ok_or(BootGenerationLedgerError::WrongSourceLease)?;
         let receipt = self
             .ledger
             .complete_resident_materialization(self.generation, source)?;
-        self.source = None;
+        self.release_source();
         Ok(receipt)
+    }
+}
+
+impl Drop for BootGenerationMaterialization<'_, '_> {
+    fn drop(&mut self) {
+        self.release_source();
     }
 }
 
@@ -1971,30 +2015,29 @@ impl BootGenerationLedger {
         Ok(root_index)
     }
 
-    pub fn begin<'source>(
-        &mut self,
-        source: BootGenerationMaterializationSource<'source>,
-    ) -> Result<
-        BootGenerationMaterialization<'source, '_>,
-        (
-            BootGenerationLedgerError,
-            BootGenerationMaterializationSource<'source>,
-        ),
-    > {
+    /// # Safety
+    /// Only `out.source` is initialized, by the complete semantic/source producer. No reference
+    /// to the enclosing transaction may exist. Error preserves that source and mutates nothing.
+    pub(crate) unsafe fn begin_in_place<'source, 'ledger>(
+        &'ledger mut self,
+        out: &mut MaybeUninit<BootGenerationMaterialization<'source, 'ledger>>,
+    ) -> Result<(), BootGenerationLedgerError> {
+        let ptr = out.as_mut_ptr();
+        let source = unsafe { (*core::ptr::addr_of!((*ptr).source)).assume_init_ref() };
         if self.phase != BootGenerationPhase::Empty || self.policy_generation.is_some() {
-            return Err((BootGenerationLedgerError::Busy, source));
+            return Err(BootGenerationLedgerError::Busy);
         }
         let raw = match self.next_generation {
             Some(raw) => raw,
-            None => return Err((BootGenerationLedgerError::GenerationIdExhausted, source)),
+            None => return Err(BootGenerationLedgerError::GenerationIdExhausted),
         };
         let generation = match BootGenerationId::new(raw) {
             Some(generation) => generation,
-            None => return Err((BootGenerationLedgerError::GenerationIdExhausted, source)),
+            None => return Err(BootGenerationLedgerError::GenerationIdExhausted),
         };
         let source_lease = source.source_lease();
         if source_lease.source_lease_epoch() <= self.last_source_lease_epoch {
-            return Err((BootGenerationLedgerError::StaleSourceLease, source));
+            return Err(BootGenerationLedgerError::StaleSourceLease);
         }
         BootGenerationPolicyRegistry::init_into(&mut self.invocation_policies, generation);
         self.policy_generation = Some(generation);
@@ -2005,11 +2048,33 @@ impl BootGenerationLedger {
         self.generation = Some(generation);
         self.phase = BootGenerationPhase::BlueprintDerived;
         self.bump_transition();
-        Ok(BootGenerationMaterialization {
-            ledger: self,
-            source: Some(source),
-            generation,
-        })
+        unsafe {
+            core::ptr::addr_of_mut!((*ptr).ledger).write(self);
+            core::ptr::addr_of_mut!((*ptr).generation).write(generation);
+            core::ptr::addr_of_mut!((*ptr).source_live).write(true);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn begin<'source>(
+        &mut self,
+        source: BootGenerationMaterializationSource<'source>,
+    ) -> Result<
+        BootGenerationMaterialization<'source, '_>,
+        (
+            BootGenerationLedgerError,
+            BootGenerationMaterializationSource<'source>,
+        ),
+    > {
+        let mut out = MaybeUninit::uninit();
+        unsafe { BootGenerationMaterialization::source_slot(&mut out) }.write(source);
+        match unsafe { self.begin_in_place(&mut out) } {
+            Ok(()) => Ok(unsafe { out.assume_init() }),
+            Err(error) => Err((error, unsafe {
+                BootGenerationMaterialization::source_slot(&mut out).assume_init_read()
+            })),
+        }
     }
 
     fn record_inventory_bound(

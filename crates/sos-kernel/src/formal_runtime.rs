@@ -3879,6 +3879,10 @@ type FormalRuntime = ProductionRuntimeAuthority<FormalProcessPublication>;
 struct FormalRuntimeStorage {
     publication: FormalPublicationState,
     runtime: FormalRuntime,
+    // Gate-1-only storage for the existing linear transaction. The type's static lifetimes
+    // describe capacity/alignment only; the composite creates and destroys shorter borrows.
+    boot_transaction:
+        MaybeUninit<crate::boot_generation_ledger::BootGenerationMaterialization<'static, 'static>>,
     terminal_scratch: FormalTerminalScratch,
     #[cfg(any(test, target_arch = "riscv64"))]
     mm_start_scratch: FormalMmStartScratch,
@@ -3901,6 +3905,7 @@ impl FormalRuntimeStorage {
             let waits = FormalRuntime::waits_ptr(runtime);
             let token = FormalProcessPublication::new(publication, waits);
             FormalRuntime::init_in_place(runtime, token);
+            core::ptr::addr_of_mut!((*target).boot_transaction).write(MaybeUninit::uninit());
 
             FormalTerminalScratch::init_in_place(core::ptr::addr_of_mut!(
                 (*target).terminal_scratch
@@ -4166,8 +4171,18 @@ where
     )
     .unwrap_or_else(|_| formal_runtime_stop());
     let runtime = unsafe { core::ptr::addr_of_mut!((*storage).runtime) };
-    let start = unsafe { FormalRuntime::boot_to_pm_active(runtime, presented_snapshot, policy) }
-        .unwrap_or_else(|_| formal_runtime_stop());
+    // SAFETY: the initialization gate uniquely owns both disjoint fields. The composite must
+    // destroy the transaction before returning or publishing runtime entry; no static borrow
+    // is created and no source pointer survives the resident/rollback closure.
+    let start = unsafe {
+        FormalRuntime::boot_to_pm_active(
+            runtime,
+            presented_snapshot,
+            policy,
+            core::ptr::addr_of_mut!((*storage).boot_transaction).cast(),
+        )
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
     let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
     let publication = unsafe { &*core::ptr::addr_of!((*storage).publication) };
     if publication.virtual_hart != decision_vhart

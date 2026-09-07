@@ -422,9 +422,19 @@ impl<const SETS: usize, const RULES: usize> InvocationPolicyRegistry<SETS, RULES
         // writes have finished.
         unsafe {
             core::ptr::addr_of_mut!((*registry).generation).write(generation);
-            core::ptr::addr_of_mut!((*registry).sets).write([None; SETS]);
+            for index in 0..SETS {
+                core::ptr::addr_of_mut!((*registry).sets)
+                    .cast::<Option<PolicySetRecord>>()
+                    .add(index)
+                    .write(None);
+            }
             core::ptr::addr_of_mut!((*registry).set_count).write(0);
-            core::ptr::addr_of_mut!((*registry).rules).write([None; RULES]);
+            for index in 0..RULES {
+                core::ptr::addr_of_mut!((*registry).rules)
+                    .cast::<Option<InvocationPolicyRule>>()
+                    .add(index)
+                    .write(None);
+            }
             core::ptr::addr_of_mut!((*registry).rule_count).write(0);
         }
     }

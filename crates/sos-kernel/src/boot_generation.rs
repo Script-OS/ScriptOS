@@ -8,6 +8,7 @@
 //! lifecycle consumers must still complete before generation binding.
 
 use core::marker::PhantomData;
+use core::mem::MaybeUninit;
 use shared::boot_bundle::{
     boot_bundle_digest, boot_object_digest, BootBundleAuthenticityReceipt, BootBundleError,
     BootBundleSourceLeaseReceipt, BootBundleView, BootObjectKind, MAX_BOOT_ROOTS,
@@ -1175,10 +1176,22 @@ pub fn verify_authenticated_boot_bundle(
 }
 
 /// Verify every versioned root object plus cross-root StartPermit/Endpoint invariants.
+#[cfg(test)]
 pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     authenticated: AuthenticatedBootBundle<'a>,
     policy: &P,
 ) -> Result<SemanticallyVerifiedBootBundle<'a>, BootGenerationVerificationError> {
+    let mut out = MaybeUninit::uninit();
+    verify_boot_root_plans_into(authenticated, policy, &mut out)?;
+    // SAFETY: the same production verifier published every field on success.
+    Ok(unsafe { out.assume_init() })
+}
+
+fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
+    authenticated: AuthenticatedBootBundle<'a>,
+    policy: &P,
+    out: &mut MaybeUninit<SemanticallyVerifiedBootBundle<'a>>,
+) -> Result<(), BootGenerationVerificationError> {
     let view = authenticated.view();
     let header = view.header();
     if !policy.allows_root_set(view) {
@@ -1188,22 +1201,69 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     let mut root_permits = [false; MAX_BOOT_ROOTS];
     let mut memory_handoff_root = None;
     let mut memory_control_root = None;
-    let mut layout_window_starts = [0u64; MAX_BOOT_ROOTS];
-    let mut layout_window_ends = [0u64; MAX_BOOT_ROOTS];
-    let mut max_stack_random_paddings = [0u64; MAX_BOOT_ROOTS];
-    let mut launch_timeout_ticks = [0u64; MAX_BOOT_ROOTS];
-    let mut initial_handle_deadline_windows = [[0u64; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
-    let mut endpoint_profiles = [[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
-    let mut machine_facet_profiles = [[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
-    let mut device_profiles = [None; MAX_BOOT_ROOTS];
-    let mut driver_dma_window_counts = [0u32; MAX_BOOT_ROOTS];
-    let mut driver_dma_window_policy_digests = [[0u8; 32]; MAX_BOOT_ROOTS];
-    let mut driver_dma_window_profiles = [[None; MAX_ROOT_IMAGE_MAPPINGS]; MAX_BOOT_ROOTS];
-    let mut bulk_buffer_window_counts = [0u32; MAX_BOOT_ROOTS];
-    let mut bulk_buffer_window_policy_digests = [[0u8; 32]; MAX_BOOT_ROOTS];
-    let mut bulk_buffer_window_profiles = [[None; MAX_ROOT_IMAGE_MAPPINGS]; MAX_BOOT_ROOTS];
+    let ptr = out.as_mut_ptr();
+    // SAFETY: initialize every semantic field in its final slot before borrowing it. The
+    // slot remains unpublished on error; none of these authority-free fields owns a resource.
+    unsafe {
+        core::ptr::addr_of_mut!((*ptr).authenticated).write(authenticated);
+        core::ptr::addr_of_mut!((*ptr).layout_window_starts).write([0u64; MAX_BOOT_ROOTS]);
+        core::ptr::addr_of_mut!((*ptr).layout_window_ends).write([0u64; MAX_BOOT_ROOTS]);
+        core::ptr::addr_of_mut!((*ptr).max_stack_random_paddings).write([0u64; MAX_BOOT_ROOTS]);
+        core::ptr::addr_of_mut!((*ptr).launch_timeout_ticks).write([0u64; MAX_BOOT_ROOTS]);
+        for row in 0..MAX_BOOT_ROOTS {
+            core::ptr::addr_of_mut!((*ptr).initial_handle_deadline_windows)
+                .cast::<[u64; MAX_INITIAL_HANDLE_ENTRIES]>()
+                .add(row)
+                .write([0u64; MAX_INITIAL_HANDLE_ENTRIES]);
+        }
+        for row in 0..MAX_BOOT_ROOTS {
+            core::ptr::addr_of_mut!((*ptr).endpoint_profiles)
+                .cast::<[Option<BootEndpointPolicyProfile>; MAX_INITIAL_HANDLE_ENTRIES]>()
+                .add(row)
+                .write([None; MAX_INITIAL_HANDLE_ENTRIES]);
+        }
+        for row in 0..MAX_BOOT_ROOTS {
+            core::ptr::addr_of_mut!((*ptr).machine_facet_profiles)
+                .cast::<[Option<BootMachineFacetPolicyProfile>; MAX_INITIAL_HANDLE_ENTRIES]>()
+                .add(row)
+                .write([None; MAX_INITIAL_HANDLE_ENTRIES]);
+        }
+        core::ptr::addr_of_mut!((*ptr).device_profiles).write([None; MAX_BOOT_ROOTS]);
+        core::ptr::addr_of_mut!((*ptr).driver_dma_window_counts).write([0u32; MAX_BOOT_ROOTS]);
+        for row in 0..MAX_BOOT_ROOTS {
+            core::ptr::addr_of_mut!((*ptr).driver_dma_window_policy_digests)
+                .cast::<[u8; 32]>()
+                .add(row)
+                .write([0u8; 32]);
+        }
+        for row in 0..MAX_BOOT_ROOTS {
+            core::ptr::addr_of_mut!((*ptr).driver_dma_window_profiles)
+                .cast::<[Option<MachineDriverDmaWindowProfile>; MAX_ROOT_IMAGE_MAPPINGS]>()
+                .add(row)
+                .write([None; MAX_ROOT_IMAGE_MAPPINGS]);
+        }
+        core::ptr::addr_of_mut!((*ptr).bulk_buffer_window_counts).write([0u32; MAX_BOOT_ROOTS]);
+        for row in 0..MAX_BOOT_ROOTS {
+            core::ptr::addr_of_mut!((*ptr).bulk_buffer_window_policy_digests)
+                .cast::<[u8; 32]>()
+                .add(row)
+                .write([0u8; 32]);
+        }
+        for row in 0..MAX_BOOT_ROOTS {
+            core::ptr::addr_of_mut!((*ptr).bulk_buffer_window_profiles)
+                .cast::<[Option<MachineBulkBufferWindowProfile>; MAX_ROOT_IMAGE_MAPPINGS]>()
+                .add(row)
+                .write([None; MAX_ROOT_IMAGE_MAPPINGS]);
+        }
+        for row in 0..MAX_BOOT_ROOTS {
+            core::ptr::addr_of_mut!((*ptr).ready_contract_digests)
+                .cast::<[u8; 32]>()
+                .add(row)
+                .write([0u8; 32]);
+        }
+    }
+    let result = unsafe { out.assume_init_mut() };
     let mut system_memory_provider_roots = [None; MAX_BOOT_ROOTS];
-    let mut ready_contract_digests = [[0u8; 32]; MAX_BOOT_ROOTS];
 
     for root_index in 0..header.root_count as usize {
         let root = view.root(root_index)?;
@@ -1253,14 +1313,14 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                 },
             );
         }
-        driver_dma_window_counts[root_index] = root_dma_windows.len() as u32;
-        driver_dma_window_policy_digests[root_index] =
+        result.driver_dma_window_counts[root_index] = root_dma_windows.len() as u32;
+        result.driver_dma_window_policy_digests[root_index] =
             driver_dma_window_policy_digest(root_dma_windows);
         for (profile_index, profile) in root_dma_windows.iter().copied().enumerate() {
-            driver_dma_window_profiles[root_index][profile_index] = Some(profile);
+            result.driver_dma_window_profiles[root_index][profile_index] = Some(profile);
         }
         if !root_dma_windows.is_empty()
-            && digest_is_zero(driver_dma_window_policy_digests[root_index])
+            && digest_is_zero(result.driver_dma_window_policy_digests[root_index])
         {
             return Err(
                 BootGenerationVerificationError::DriverDmaWindowPolicyDenied {
@@ -1294,7 +1354,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
             .ok_or(BootGenerationVerificationError::ReadyContractPolicyDenied {
                 root_index: root_index as u32,
             })?;
-        ready_contract_digests[root_index] = ready_contract_digest;
+        result.ready_contract_digests[root_index] = ready_contract_digest;
 
         let handles = parse_handle_plan(view, root_index)?;
         let handle_plan_digest = view
@@ -1311,15 +1371,15 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
             .ok_or(BootGenerationVerificationError::LaunchTimeoutPolicyDenied {
                 root_index: root_index as u32,
             })?;
-        launch_timeout_ticks[root_index] = timeout;
+        result.launch_timeout_ticks[root_index] = timeout;
         let (layout_window_start, layout_window_end, max_stack_random_padding) = policy
             .layout_window(root_index as u32, root.root_role_id)
             .ok_or(BootGenerationVerificationError::LayoutPolicyDenied {
                 root_index: root_index as u32,
             })?;
-        layout_window_starts[root_index] = layout_window_start;
-        layout_window_ends[root_index] = layout_window_end;
-        max_stack_random_paddings[root_index] = max_stack_random_padding;
+        result.layout_window_starts[root_index] = layout_window_start;
+        result.layout_window_ends[root_index] = layout_window_end;
+        result.max_stack_random_paddings[root_index] = max_stack_random_padding;
         let mut system_memory_provider_root = None;
         for handle_index in 0..handles.header().entry_count as usize {
             let intent = handles.intent(handle_index).map_err(|error| {
@@ -1361,7 +1421,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                             resource_key: intent.resource_key,
                         });
                     }
-                    endpoint_profiles[root_index][handle_index] = Some(
+                    result.endpoint_profiles[root_index][handle_index] = Some(
                         policy
                             .endpoint_profile(grant_request)
                             .filter(|profile| profile.is_well_formed())
@@ -1450,7 +1510,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                                 handle_index: handle_index as u32,
                             },
                         )?;
-                    machine_facet_profiles[root_index][handle_index] = Some(profile);
+                    result.machine_facet_profiles[root_index][handle_index] = Some(profile);
                 }
                 BootHandleSourceKind::Device => {
                     let profile = policy
@@ -1461,7 +1521,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                             root_index: root_index as u32,
                             handle_index: handle_index as u32,
                         })?;
-                    if device_profiles[root_index]
+                    if result.device_profiles[root_index]
                         .replace((handle_index as u32, profile))
                         .is_some()
                     {
@@ -1482,10 +1542,11 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                         handle_index: handle_index as u32,
                     },
                 )?;
-            initial_handle_deadline_windows[root_index][handle_index] = deadline_window_ticks;
+            result.initial_handle_deadline_windows[root_index][handle_index] =
+                deadline_window_ticks;
         }
         if !root_dma_windows.is_empty() {
-            let has_dma_device = device_profiles[root_index]
+            let has_dma_device = result.device_profiles[root_index]
                 .is_some_and(|(_, profile)| profile.grant_rights & DEVICE_RIGHT_BIND_DMA != 0);
             if !has_dma_device || system_memory_provider_root.is_none() {
                 return Err(
@@ -1521,13 +1582,13 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                     },
                 );
             }
-            bulk_buffer_window_counts[root_index] = root_bulk_windows.len() as u32;
-            bulk_buffer_window_policy_digests[root_index] =
+            result.bulk_buffer_window_counts[root_index] = root_bulk_windows.len() as u32;
+            result.bulk_buffer_window_policy_digests[root_index] =
                 bulk_buffer_window_policy_digest(root_bulk_windows);
             for (profile_index, profile) in root_bulk_windows.iter().copied().enumerate() {
-                bulk_buffer_window_profiles[root_index][profile_index] = Some(profile);
+                result.bulk_buffer_window_profiles[root_index][profile_index] = Some(profile);
             }
-            if digest_is_zero(bulk_buffer_window_policy_digests[root_index]) {
+            if digest_is_zero(result.bulk_buffer_window_policy_digests[root_index]) {
                 return Err(
                     BootGenerationVerificationError::BulkBufferWindowPolicyDenied {
                         root_index: root_index as u32,
@@ -1550,7 +1611,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     }
 
     for root_index in 0..header.root_count as usize {
-        if driver_dma_window_counts[root_index] != 0
+        if result.driver_dma_window_counts[root_index] != 0
             && system_memory_provider_roots[root_index] != Some(memory_handoff_root)
         {
             return Err(
@@ -1559,7 +1620,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                 },
             );
         }
-        if bulk_buffer_window_counts[root_index] != 0
+        if result.bulk_buffer_window_counts[root_index] != 0
             && system_memory_provider_roots[root_index] != Some(memory_handoff_root)
         {
             return Err(
@@ -1578,24 +1639,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
         }
     }
     validate_endpoint_graph(view)?;
-    Ok(SemanticallyVerifiedBootBundle {
-        authenticated,
-        layout_window_starts,
-        layout_window_ends,
-        max_stack_random_paddings,
-        launch_timeout_ticks,
-        initial_handle_deadline_windows,
-        endpoint_profiles,
-        machine_facet_profiles,
-        device_profiles,
-        driver_dma_window_counts,
-        driver_dma_window_policy_digests,
-        driver_dma_window_profiles,
-        bulk_buffer_window_counts,
-        bulk_buffer_window_policy_digests,
-        bulk_buffer_window_profiles,
-        ready_contract_digests,
-    })
+    Ok(())
 }
 
 pub(crate) fn driver_dma_window_policy_digest(
@@ -1883,16 +1927,56 @@ fn boot_resident_window_mapping_matches(
         && mapping.guard_high_bytes == 0
 }
 
+/// Build the source proof in the caller's final transaction storage. Failed verification
+/// leaves no published source and does not mutate the generation ledger or contact HiveBase.
+pub(crate) fn prepare_verified_boot_generation_source_into<'a, P: BootRootPolicy>(
+    authenticated: AuthenticatedBootBundle<'a>,
+    source_lease: BootBundleSourceLeaseReceipt,
+    policy: &P,
+    out: &mut MaybeUninit<BootGenerationMaterializationSource<'a>>,
+) -> Result<(), BootGenerationVerificationError> {
+    let ptr = out.as_mut_ptr();
+    // SAFETY: each field is disjoint aligned storage; no enclosing source reference exists
+    // until both semantic verification and lease/blueprint checks have succeeded.
+    let semantic = unsafe {
+        &mut *core::ptr::addr_of_mut!((*ptr).semantic)
+            .cast::<MaybeUninit<SemanticallyVerifiedBootBundle<'a>>>()
+    };
+    verify_boot_root_plans_into(authenticated, policy, semantic)?;
+    let semantic = unsafe { semantic.assume_init_ref() };
+    validate_source_lease(semantic, source_lease)?;
+    let blueprint = derive_boot_generation_blueprint(semantic)?;
+    unsafe {
+        core::ptr::addr_of_mut!((*ptr).blueprint).write(blueprint);
+        core::ptr::addr_of_mut!((*ptr).source_lease).write(source_lease);
+    }
+    Ok(())
+}
+
 /// Bind the bounded preflight projection to the exact borrowed source needed by materialization.
 ///
 /// Keeping these values together prevents a caller from discarding the authenticated bytes and
 /// later reloading an equal-looking image through an unauthenticated disk offset. The caller must
 /// additionally keep the HiveBase boot-source lease live until resident materialization commits;
 /// this Rust lifetime prevents ordinary memory reuse but does not itself stop device DMA.
+#[cfg(test)]
 pub fn prepare_boot_generation_materialization(
     semantic: SemanticallyVerifiedBootBundle<'_>,
     source_lease: BootBundleSourceLeaseReceipt,
 ) -> Result<BootGenerationMaterializationSource<'_>, BootGenerationVerificationError> {
+    validate_source_lease(&semantic, source_lease)?;
+    let blueprint = derive_boot_generation_blueprint(&semantic)?;
+    Ok(BootGenerationMaterializationSource {
+        semantic,
+        blueprint,
+        source_lease,
+    })
+}
+
+fn validate_source_lease(
+    semantic: &SemanticallyVerifiedBootBundle<'_>,
+    source_lease: BootBundleSourceLeaseReceipt,
+) -> Result<(), BootGenerationVerificationError> {
     let receipt = semantic.authenticated().receipt();
     if source_lease.boot_attempt() != receipt.boot_attempt() {
         return Err(BootGenerationVerificationError::SourceLeaseAttemptMismatch);
@@ -1909,12 +1993,7 @@ pub fn prepare_boot_generation_materialization(
     ) {
         return Err(BootGenerationVerificationError::SourceLeaseDigestMismatch);
     }
-    let blueprint = derive_boot_generation_blueprint(&semantic)?;
-    Ok(BootGenerationMaterializationSource {
-        semantic,
-        blueprint,
-        source_lease,
-    })
+    Ok(())
 }
 
 /// Normalize the exact signed root graph and its minimum resource demand. The projection may
@@ -13632,23 +13711,84 @@ mod tests {
         let mut ledger = heap_ledger();
         let mut boot = ProductionBootGenerationState::heap_new();
         let mut resident = ProductionResidentPageState::heap_new();
-        let result = boot.begin_production_generation_and_bind(
-            &mut ledger,
-            &mut resident,
-            bytes,
-            presented,
-            policy,
-            exchange,
-        );
-        let result = match result {
-            Ok(transaction) => {
-                let generation = transaction.generation();
-                drop(transaction);
-                Ok(generation)
-            }
-            Err(status) => Err(status),
+        let result = {
+            let result = boot.begin_production_generation_and_bind(
+                &mut ledger,
+                &mut resident,
+                bytes,
+                presented,
+                policy,
+                exchange,
+            );
+            let result = match result {
+                Ok(transaction) => {
+                    let generation = transaction.generation();
+                    drop(transaction);
+                    Ok(generation)
+                }
+                Err(status) => Err(status),
+            };
+            result
         };
         (ledger, boot, resident, result)
+    }
+
+    #[test]
+    fn production_boot_in_place_rejects_then_retries_without_retaining_source() {
+        let rejected = semantic_bundle(true, false, 0x11, [0xA5; 32]);
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let mut ledger = heap_ledger();
+        let ledger_ptr = &mut *ledger as *mut BootGenerationLedger;
+        let mut boot = ProductionBootGenerationState::heap_new();
+        let mut slot = Box::<BootGenerationMaterialization<'_, '_>>::new_uninit();
+        // Poison every byte so the test also detects reliance on BSS zeroing.
+        unsafe {
+            slot.as_mut_ptr()
+                .cast::<u8>()
+                .write_bytes(0xA5, core::mem::size_of_val(&*slot));
+        }
+        assert!(boot
+            .begin_production_generation_into(
+                unsafe { &mut *ledger_ptr },
+                &rejected,
+                &presented_page_for(&rejected),
+                &ALLOW_ROOTS,
+                &mut slot,
+            )
+            .is_err());
+        assert!(unsafe {
+            core::slice::from_raw_parts(slot.as_ptr().cast::<u8>(), core::mem::size_of_val(&*slot))
+        }
+        .iter()
+        .all(|byte| *byte == 0));
+        // SAFETY: the failed pass published no transaction; this raw reborrow mirrors the
+        // formal composite and does not overlap any live ledger reference.
+        // The failed semantic pass must leave the generation id available for this same slot.
+        boot.begin_production_generation_into(
+            unsafe { &mut *ledger_ptr },
+            &bytes,
+            &presented_page_for(&bytes),
+            &ALLOW_ROOTS,
+            &mut slot,
+        )
+        .unwrap();
+        let transaction = unsafe { slot.assume_init_mut() };
+        assert_eq!(transaction.generation().raw(), 1);
+        assert_eq!(transaction.source_lease().unwrap(), source_lease(&bytes));
+        assert_eq!(transaction.root(0).unwrap().root_role_id, 0x10);
+        unsafe { slot.assume_init_drop() };
+        let source = unsafe { BootGenerationMaterialization::source_slot(&mut slot) };
+        assert!(unsafe {
+            core::slice::from_raw_parts(
+                source.as_ptr().cast::<u8>(),
+                core::mem::size_of_val(source),
+            )
+        }
+        .iter()
+        .all(|byte| *byte == 0));
+        // Dropping local storage does not fabricate a provider rollback or clear the live ledger.
+        assert_eq!(ledger.phase(), BootGenerationPhase::BlueprintDerived);
+        assert!(!boot.is_published());
     }
 
     #[test]

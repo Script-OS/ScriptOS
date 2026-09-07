@@ -3501,7 +3501,8 @@ where
     }
 
     /// The one formal C3 Gate-1 aggregate.  The caller owns no mutable runtime projection: it
-    /// supplies only its copied SourcePresented snapshot and the immutable machine root policy.
+    /// supplies its copied SourcePresented snapshot, immutable machine root policy and the
+    /// unpublished transaction slot; that slot owns no independent runtime authority.
     /// The aggregate itself opens the fixed protected source aperture for the live transaction's
     /// short borrow. Every mutable authority below is a disjoint field of this one aggregate and
     /// remains behind the formal artifact's single-hart mutation gate.
@@ -3510,11 +3511,18 @@ where
     /// pre-Frozen rollback, or after the exact `PmStartFailed` normalizer has retired its local
     /// state into `Unhealthy`.  Any other failure is terminal here so a live source transaction
     /// can never unwind out of the composite.
+    ///
+    /// # Safety
+    /// `target` and `transaction_storage` must be disjoint, aligned, pinned storage exclusively
+    /// held by the formal initialization gate. The transaction slot must be uninitialized; no
+    /// caller may inspect it during this call or assume it initialized afterward. This composite
+    /// destroys its source and ledger borrows in place before any returning post-begin path.
     #[cfg(target_arch = "riscv64")]
     pub(crate) unsafe fn boot_to_pm_active<P>(
         target: *mut Self,
         presented_snapshot: &[u8; shared::boot_private_handoff::BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
         policy: &P,
+        transaction_storage: *mut MaybeUninit<BootGenerationMaterialization<'_, '_>>,
     ) -> Result<StartFact, KernelStatus>
     where
         P: BootRootPolicy,
@@ -3527,7 +3535,7 @@ where
         // Begin is effect-free until it has obtained the live ledger/source transaction.  A
         // rejection here owns no transaction and is therefore an ordinary terminal admission
         // result for the formal facade.
-        let mut transaction = {
+        {
             let presented =
                 shared::boot_private_handoff::BootPrivateHandoffPage::parse_digest_verified(
                     presented_snapshot,
@@ -3553,14 +3561,18 @@ where
                 )
             };
             unsafe {
-                (&mut *boot).begin_production_generation(
+                (&mut *boot).begin_production_generation_into(
                     &mut *ledger,
                     source,
                     presented_snapshot,
                     policy,
-                )?
+                    &mut *transaction_storage,
+                )?;
             }
-        };
+        }
+        // SAFETY: begin published every field in this pinned slot. The source/ledger borrows
+        // are confined to this composite and destroyed before any direct ledger projection.
+        let transaction = unsafe { (*transaction_storage).assume_init_mut() };
 
         // Bind is the one pre-resident provider side effect.  Provider absence means the exact
         // request remains retriable; every other response drift must retain the transaction and
@@ -3568,7 +3580,7 @@ where
         loop {
             let result = unsafe {
                 (&mut *boot).bind_production_generation(
-                    &mut transaction,
+                    transaction,
                     &mut *resident_state,
                     presented_snapshot,
                     &mut exchange,
@@ -3591,7 +3603,7 @@ where
             let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
             let mut endpoint_authority = EndpointAuthority::new(endpoints, waits);
             (&mut *boot).commit_production_residents(
-                &mut transaction,
+                transaction,
                 &mut *resident_state,
                 fault,
                 lifecycle,
@@ -3605,7 +3617,7 @@ where
         if let Err(status) = resident_commit {
             let rollback = loop {
                 match unsafe {
-                    Self::progress_failed_production_materialization(target, &mut transaction)
+                    Self::progress_failed_production_materialization(target, transaction)
                 } {
                     Ok(BootPublishedRollbackOutcome::Progressed) => continue,
                     Ok(BootPublishedRollbackOutcome::Retired(receipt)) => break receipt,
@@ -3618,7 +3630,10 @@ where
             if transaction.phase() != BootGenerationPhase::InventoryBound {
                 production_boot_fatal();
             }
-            drop(transaction);
+            unsafe {
+                (*transaction_storage).assume_init_drop();
+                BootGenerationMaterialization::clear_storage(&mut *transaction_storage);
+            };
             let mut rollback = rollback;
             loop {
                 match unsafe { Self::close_production_inventory_rollback(target, rollback) } {
@@ -3632,7 +3647,10 @@ where
         // A successful resident receipt consumes the Rust source borrow.  It must be dropped
         // before Frozen obtains its direct ledger projection; SourceReleasePending has no
         // rollback path.
-        drop(transaction);
+        unsafe {
+            (*transaction_storage).assume_init_drop();
+            BootGenerationMaterialization::clear_storage(&mut *transaction_storage);
+        };
         loop {
             let result = unsafe {
                 crate::boot_runtime::freeze_production_inventory(&mut *ledger, &mut exchange)

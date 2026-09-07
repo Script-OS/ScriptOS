@@ -27,8 +27,8 @@ use shared::boot_private_handoff::{
 
 use crate::{
     boot_generation::{
-        prepare_boot_generation_materialization, verify_authenticated_boot_bundle,
-        verify_boot_root_plans, BootGenerationVerificationError, BootRootPolicy,
+        prepare_verified_boot_generation_source_into, verify_authenticated_boot_bundle,
+        BootGenerationVerificationError, BootRootPolicy,
     },
     boot_generation_ledger::{
         BootGenerationHealth, BootGenerationLedger, BootGenerationLedgerError,
@@ -388,69 +388,101 @@ impl ProductionBootGenerationState {
     /// Authenticity receipt and source lease are derived from the digest-verified SourcePresented
     /// snapshot; callers cannot supply an independent lease. BindGeneration is the sole HiveBase
     /// side effect. Capacity reservation, Frozen inventory and PM StartCommit remain later slices.
-    pub(crate) fn begin_production_generation<'source, 'ledger, P>(
+    #[cfg(test)]
+    pub(crate) fn begin_production_generation<'source, 'ledger, P: BootRootPolicy>(
         &mut self,
         ledger: &'ledger mut BootGenerationLedger,
         source_bytes: &'source [u8],
         presented_snapshot: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
         policy: &P,
-    ) -> Result<BootGenerationMaterialization<'source, 'ledger>, KernelStatus>
+    ) -> Result<BootGenerationMaterialization<'source, 'ledger>, KernelStatus> {
+        let mut out = MaybeUninit::uninit();
+        self.begin_production_generation_into(
+            ledger,
+            source_bytes,
+            presented_snapshot,
+            policy,
+            &mut out,
+        )?;
+        Ok(unsafe { out.assume_init() })
+    }
+
+    pub(crate) fn begin_production_generation_into<'source, 'ledger, P>(
+        &mut self,
+        ledger: &'ledger mut BootGenerationLedger,
+        source_bytes: &'source [u8],
+        presented_snapshot: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        policy: &P,
+        out: &mut MaybeUninit<BootGenerationMaterialization<'source, 'ledger>>,
+    ) -> Result<(), KernelStatus>
     where
         P: BootRootPolicy,
     {
-        let presented = BootPrivateHandoffPage::parse_digest_verified(presented_snapshot)
-            .map_err(|_| KernelStatus::InvalidDescriptor)?;
-        let page = presented.page();
-        if !is_canonical_source_presented(page) {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        let authenticity =
-            authenticity_from_presented(page).ok_or(KernelStatus::InvalidDescriptor)?;
-        let source_lease =
-            source_lease_from_presented(page).ok_or(KernelStatus::InvalidDescriptor)?;
-        if source_bytes.len() as u64 != page.bundle_bytes() {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        let authenticated = verify_authenticated_boot_bundle(source_bytes, authenticity)
-            .map_err(verification_status)?;
-        let semantic =
-            verify_boot_root_plans(authenticated, policy).map_err(verification_status)?;
-        let source = prepare_boot_generation_materialization(semantic, source_lease)
-            .map_err(verification_status)?;
-        let blueprint = source.blueprint();
-        validate_blueprint_admission::<
-            { crate::boot_materializer::MAX_BOOT_MEMORY_OBJECTS },
-            { crate::boot_materializer::MAX_BOOT_RESIDENT_PAGES },
-        >(blueprint)
-        .map_err(materializer_status)?;
-        let semantic_pages = usize::try_from(blueprint.requirements.resident_pages())
-            .map_err(|_| KernelStatus::ResourceExhausted)?;
-        validate_production_resident_budget(
-            blueprint.root_count as usize,
-            blueprint.requirements.memory_objects as usize,
-            semantic_pages,
-            blueprint
-                .bulk_buffer_window_count_total()
-                .ok_or(KernelStatus::ResourceExhausted)?,
-        )
-        .map_err(materializer_status)?;
-        for root_index in 0..blueprint.root_count as usize {
-            let root = source
-                .root(root_index)
+        let result = (|| {
+            let ledger = ledger;
+            let presented = BootPrivateHandoffPage::parse_digest_verified(presented_snapshot)
                 .map_err(|_| KernelStatus::InvalidDescriptor)?;
-            BootLayoutPolicy::new(
-                root.blueprint.layout_window_start,
-                root.blueprint.layout_window_end,
-                root.blueprint.max_stack_random_padding,
+            let page = presented.page();
+            if !is_canonical_source_presented(page) {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            let authenticity =
+                authenticity_from_presented(page).ok_or(KernelStatus::InvalidDescriptor)?;
+            let source_lease =
+                source_lease_from_presented(page).ok_or(KernelStatus::InvalidDescriptor)?;
+            if source_bytes.len() as u64 != page.bundle_bytes() {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            let authenticated = verify_authenticated_boot_bundle(source_bytes, authenticity)
+                .map_err(verification_status)?;
+            // SAFETY: out is unpublished storage. Only its source field is initialized here;
+            // begin_in_place publishes the transaction after every local admission check succeeds.
+            let source_slot = unsafe { BootGenerationMaterialization::source_slot(out) };
+            prepare_verified_boot_generation_source_into(
+                authenticated,
+                source_lease,
+                policy,
+                source_slot,
             )
-            .ok_or(KernelStatus::InvalidDescriptor)?;
-            let _ = mapped_import_window_bytes(&blueprint, root_index)?;
+            .map_err(verification_status)?;
+            let source = unsafe { source_slot.assume_init_ref() };
+            let blueprint = source.blueprint();
+            validate_blueprint_admission::<
+                { crate::boot_materializer::MAX_BOOT_MEMORY_OBJECTS },
+                { crate::boot_materializer::MAX_BOOT_RESIDENT_PAGES },
+            >(blueprint)
+            .map_err(materializer_status)?;
+            let semantic_pages = usize::try_from(blueprint.requirements.resident_pages())
+                .map_err(|_| KernelStatus::ResourceExhausted)?;
+            validate_production_resident_budget(
+                blueprint.root_count as usize,
+                blueprint.requirements.memory_objects as usize,
+                semantic_pages,
+                blueprint
+                    .bulk_buffer_window_count_total()
+                    .ok_or(KernelStatus::ResourceExhausted)?,
+            )
+            .map_err(materializer_status)?;
+            for root_index in 0..blueprint.root_count as usize {
+                let root = source
+                    .root(root_index)
+                    .map_err(|_| KernelStatus::InvalidDescriptor)?;
+                BootLayoutPolicy::new(
+                    root.blueprint.layout_window_start,
+                    root.blueprint.layout_window_end,
+                    root.blueprint.max_stack_random_padding,
+                )
+                .ok_or(KernelStatus::InvalidDescriptor)?;
+                let _ = mapped_import_window_bytes(&blueprint, root_index)?;
+            }
+            unsafe { ledger.begin_in_place(out) }.map_err(ledger_begin_status)
+        })();
+        if result.is_err() {
+            // No live transaction was published. The partial authority-free proof can be
+            // erased without constructing or dropping an enclosing transaction.
+            BootGenerationMaterialization::clear_storage(out);
         }
-        let transaction = match ledger.begin(source) {
-            Ok(transaction) => transaction,
-            Err((error, _)) => return Err(ledger_begin_status(error)),
-        };
-        Ok(transaction)
+        result
     }
 
     /// The second production BootGeneration stage.  HiveBase BindGeneration is attempted only
