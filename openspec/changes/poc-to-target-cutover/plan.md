@@ -526,7 +526,8 @@ materializer journal 取得 MM initial handle 4 对应对象，继续精确比�
 SHA-256=`f47e675df19fbfebfb9b46fdd883e483040c5175230daebdfff23fb0331b0dcf`，raw=
 `eb77395e24c5344990820bd8402cdb8ebfdec61782042873487bf3169c19376a`。真实 QEMU 中 MM
 RuntimeContract 已通过并发出 Ready 请求；随后 `scrub_backing` 写控制页 `0xc4000000` 触发
-VS store fault 15，尚未提交 MM Ready，见 `mm-endpoint-runtime/`。Ready 后同类 namespace
+VS store fault 15，尚未提交 MM Ready，见 `mm-endpoint-runtime/`。根因是三页控制窗口只在 bootstrap
+root 映射，而此时使用 MM root；共享内核映射与同步切换的取舍已列入 design 待裁决。Ready 后同类 namespace
 假设另行核对；其 journal 已退休，不能复用本修复的权威来源。2.2 继续未完成。
 
 

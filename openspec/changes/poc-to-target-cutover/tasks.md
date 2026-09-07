@@ -16,7 +16,7 @@ D126 exact `2 << 32`、HS stvec 对齐和 runtime CSR 消费者已修复。
 LaunchAuthority 已对齐 C3 六根；Frozen resident 清理已真实 QEMU 回滚到 typed Retired、ledger 保持 Unhealthy。机器 epoch 3 将共享启动窗口改为 10 秒，正式门通过，PM StartCommit 实测成功；publication 前后 snapshot 校验已修正并实测进入首次 ASID switch，随后 RFENCE ecall 被 HS 拒绝，尚未执行 PM VU，2.2 保持未完成。
 2.1 已完成，2.3 代码/host/ELF 通过但 D90 运行故障证据未齐；2.4 已审计、尚未实施。
 RFENCE 已真实进入首次 VU restore，非法 vHart 请求返回 -3。HS 初始化 scratch 已独立收束，原越界点实测 58,368/131,072 bytes。
-用户已批准并落地普通 resident pool 的 G-stage RWX、4KiB VS-stage 强制用户 W^X/NX（design）。QEMU PM 已执行到首个 VU ecall；独立栈页取指与代码页写入分别触发 VS fault 12/15。Published permit 的运行期撤销校验已修正，844 项 kernel 测试和正式门通过；QEMU 已完成 MM StartCommit 并执行 MM bootstrap。MM Ready 前 endpoint Wait 的 handle/object namespace 混用已修复，RuntimeContract 已通过并发出 Ready 请求；Ready 收尾 scrub_backing 写控制页触发 VS store fault，继续定位。六根/CryptoReady 仍待验证。
+用户已批准并落地普通 resident pool 的 G-stage RWX、4KiB VS-stage 强制用户 W^X/NX（design）。QEMU PM 已执行到首个 VU ecall；独立栈页取指与代码页写入分别触发 VS fault 12/15。Published permit 的运行期撤销校验已修正，844 项 kernel 测试和正式门通过；QEMU 已完成 MM StartCommit 并执行 MM bootstrap。MM Ready 前 endpoint Wait 的 handle/object namespace 混用已修复，RuntimeContract 已通过并发出 Ready 请求；Ready 收尾 scrub_backing 写控制页触发 VS store fault；已定位为 bootstrap-only 控制页与当前 MM 页表之间的可达性冲突，待 design 中 gateway 映射裁决。六根/CryptoReady 仍待验证。
 HS canonical 完整栈门已闭合：决策 hart 的 `_start` 含保留父帧、panic 与 bootstrap trap 为 122,896/131,072 bytes；六项汇编变异/父帧测试通过。此门不代签 SMP secondary 栈。
 
 - [x] 1.1 关闭 final ELF 的 exact local-jump/callee 分类缺口，重新取得 runtime roots、两个 StartCommit probe 和 bootstrap root 的保守 numeric call-depth；继续拒绝无证明的间接调用和递归。验证：现有 walker 正反 fixtures、真实 RV64 ELF，记录 hottest path；数值超限留给后续对应切片，不以分类完成宣称栈门全绿。
