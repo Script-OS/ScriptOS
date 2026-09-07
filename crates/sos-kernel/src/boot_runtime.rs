@@ -2597,6 +2597,71 @@ fn reserve_and_materialize_roots<
     clock: &mut C,
     gateway: &mut G,
 ) -> Result<(), KernelStatus> {
+    reserve_boot_root_layouts(materializer, transaction, lifecycle, resident, entropy)?;
+    materializer
+        .complete_object_registry()
+        .map_err(materializer_status)?;
+    materializer
+        .prepare_mapping_records(lifecycle)
+        .map_err(materializer_status)?;
+    materializer
+        .prepare_initial_view_tokens(fault)
+        .map_err(materializer_status)?;
+    while !materializer
+        .materialize_next_backing(transaction, gateway, resident)
+        .map_err(materializer_status)?
+    {}
+    while !materializer
+        .prepare_next_page_install(transaction, lifecycle, fault, gateway, resident)
+        .map_err(materializer_status)?
+    {}
+    materializer
+        .publish_prepared_pages(transaction, lifecycle, fault, resident)
+        .map_err(materializer_status)?;
+    while !materializer
+        .materialize_next_import_window(transaction, lifecycle, gateway, resident)
+        .map_err(materializer_status)?
+    {}
+    materializer
+        .seal_published_layouts(lifecycle)
+        .map_err(materializer_status)?;
+    materializer
+        .seal_root_launch_drafts(transaction, clock, lifecycle)
+        .map_err(materializer_status)?;
+    Ok(())
+}
+
+// Keep layout reservation scratch out of the later publication/seal call chain. The
+// existing transaction and materializer journals retain every owned resource on error.
+#[inline(never)]
+fn reserve_boot_root_layouts<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    E: BootLayoutEntropySource,
+    const RESIDENTS: usize,
+    const ATTACHMENTS: usize,
+>(
+    materializer: &mut BootRootMaterializer,
+    transaction: &mut BootGenerationMaterialization<'_, '_>,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    entropy: &mut E,
+) -> Result<(), KernelStatus> {
     let blueprint = transaction.blueprint();
     let root_count = blueprint.root_count as usize;
     if root_count == 0 || root_count > MAX_BOOT_ROOTS {
@@ -2682,36 +2747,6 @@ fn reserve_and_materialize_roots<
             .commit_root(prepared)
             .map_err(materializer_status)?;
     }
-    materializer
-        .complete_object_registry()
-        .map_err(materializer_status)?;
-    materializer
-        .prepare_mapping_records(lifecycle)
-        .map_err(materializer_status)?;
-    materializer
-        .prepare_initial_view_tokens(fault)
-        .map_err(materializer_status)?;
-    while !materializer
-        .materialize_next_backing(transaction, gateway, resident)
-        .map_err(materializer_status)?
-    {}
-    while !materializer
-        .prepare_next_page_install(transaction, lifecycle, fault, gateway, resident)
-        .map_err(materializer_status)?
-    {}
-    materializer
-        .publish_prepared_pages(transaction, lifecycle, fault, resident)
-        .map_err(materializer_status)?;
-    while !materializer
-        .materialize_next_import_window(transaction, lifecycle, gateway, resident)
-        .map_err(materializer_status)?
-    {}
-    materializer
-        .seal_published_layouts(lifecycle)
-        .map_err(materializer_status)?;
-    materializer
-        .seal_root_launch_drafts(transaction, clock, lifecycle)
-        .map_err(materializer_status)?;
     Ok(())
 }
 
