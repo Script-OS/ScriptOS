@@ -7229,6 +7229,16 @@ unsafe fn formal_handle_wait(
                 ),
             };
             match kind {
+                HandleType::Endpoint => unsafe {
+                    formal_handle_active_endpoint_wait(
+                        runtime,
+                        publication,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        request,
+                    )
+                },
                 HandleType::Invocation => unsafe {
                     formal_handle_ordinary_invocation_wait(
                         runtime,
@@ -7269,7 +7279,7 @@ unsafe fn formal_handle_wait(
             )
         },
         FormalCurrentRoute::MmActive => unsafe {
-            formal_handle_mm_active_wait(
+            formal_handle_active_endpoint_wait(
                 runtime,
                 publication,
                 execution,
@@ -7919,7 +7929,9 @@ unsafe fn formal_handle_mm_pre_ready_wait(
             formal_trap_failure(KernelStatus::StalePermit),
         );
     }
-    match unsafe { FormalRuntime::commit_formal_mm_wait_in_place(runtime, prepared.as_mut_ptr()) } {
+    match unsafe {
+        FormalRuntime::commit_formal_endpoint_wait_in_place(runtime, prepared.as_mut_ptr())
+    } {
         Err(status) => return_formal_reply(
             runtime,
             execution,
@@ -7927,10 +7939,10 @@ unsafe fn formal_handle_mm_pre_ready_wait(
             continuation,
             formal_trap_failure(status),
         ),
-        Ok(crate::production_runtime::FormalMmWaitCommit::Immediate(result)) => {
+        Ok(crate::production_runtime::FormalEndpointWaitCommit::Immediate(result)) => {
             return_formal_reply(runtime, execution, trapped_frame, continuation, result)
         }
-        Ok(crate::production_runtime::FormalMmWaitCommit::Waiting {
+        Ok(crate::production_runtime::FormalEndpointWaitCommit::Waiting {
             wait,
             address_space,
             deadline: _,
@@ -7953,7 +7965,7 @@ unsafe fn formal_handle_mm_pre_ready_wait(
 
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
-unsafe fn formal_handle_mm_active_wait(
+unsafe fn formal_handle_active_endpoint_wait(
     runtime: *mut FormalRuntime,
     publication: *mut FormalPublicationState,
     execution: &FormalFirstVuExecution,
@@ -7999,7 +8011,7 @@ unsafe fn formal_handle_mm_active_wait(
     };
     let mut prepared = MaybeUninit::uninit();
     if let Err(status) = unsafe {
-        FormalRuntime::preflight_formal_active_mm_wait_into(
+        FormalRuntime::preflight_formal_active_endpoint_wait_into(
             runtime,
             execution,
             request,
@@ -8060,7 +8072,7 @@ unsafe fn formal_handle_mm_active_wait(
         );
     }
     let commit = match unsafe {
-        FormalRuntime::commit_formal_mm_wait_in_place(runtime, prepared.as_mut_ptr())
+        FormalRuntime::commit_formal_endpoint_wait_in_place(runtime, prepared.as_mut_ptr())
     } {
         Err(status) => return_formal_reply(
             runtime,
@@ -8069,18 +8081,18 @@ unsafe fn formal_handle_mm_active_wait(
             continuation,
             formal_trap_failure(status),
         ),
-        Ok(crate::production_runtime::FormalMmWaitCommit::Immediate(result)) => {
+        Ok(crate::production_runtime::FormalEndpointWaitCommit::Immediate(result)) => {
             return_formal_reply(runtime, execution, trapped_frame, continuation, result)
         }
         Ok(commit) => commit,
     };
     match (publication_plan, commit) {
-        (None, crate::production_runtime::FormalMmWaitCommit::Immediate(result)) => {
+        (None, crate::production_runtime::FormalEndpointWaitCommit::Immediate(result)) => {
             return_formal_reply(runtime, execution, trapped_frame, continuation, result)
         }
         (
             None,
-            crate::production_runtime::FormalMmWaitCommit::Waiting {
+            crate::production_runtime::FormalEndpointWaitCommit::Waiting {
                 wait,
                 address_space: Some(address_space),
                 deadline: _,
@@ -8088,8 +8100,8 @@ unsafe fn formal_handle_mm_active_wait(
             },
         ) => {
             let publication_plan = resumable_plan.unwrap_or_else(|| formal_runtime_stop());
-            let mm_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
-            commit_formal_trap_block(mm_frame, continuation);
+            let provider_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+            commit_formal_trap_block(provider_frame, continuation);
             unsafe {
                 commit_formal_resumable_wait_deschedule(
                     runtime,
@@ -8100,14 +8112,14 @@ unsafe fn formal_handle_mm_active_wait(
                 )
             }
         }
-        (None, crate::production_runtime::FormalMmWaitCommit::Waiting { .. }) => {
+        (None, crate::production_runtime::FormalEndpointWaitCommit::Waiting { .. }) => {
             formal_runtime_stop()
         }
         (Some(publication_plan), commit) => match commit {
-            crate::production_runtime::FormalMmWaitCommit::Immediate(result) => {
+            crate::production_runtime::FormalEndpointWaitCommit::Immediate(result) => {
                 return_formal_reply(runtime, execution, trapped_frame, continuation, result)
             }
-            crate::production_runtime::FormalMmWaitCommit::Waiting {
+            crate::production_runtime::FormalEndpointWaitCommit::Waiting {
                 wait,
                 address_space,
                 deadline: _,
@@ -8128,8 +8140,9 @@ unsafe fn formal_handle_mm_active_wait(
                     )
                 }
             }
-            crate::production_runtime::FormalMmWaitCommit::Waiting {
-                target_start: None, ..
+            crate::production_runtime::FormalEndpointWaitCommit::Waiting {
+                target_start: None,
+                ..
             } => formal_runtime_stop(),
         },
     }
@@ -11628,7 +11641,7 @@ mod tests {
         assert!(classifier.contains("formal_handle_ordinary_invocation_wait("));
         assert!(classifier.contains("formal_handle_ordinary_device_wait("));
         assert!(classifier.contains("formal_handle_mm_pre_ready_wait("));
-        assert!(classifier.contains("formal_handle_mm_active_wait("));
+        assert!(classifier.contains("formal_handle_active_endpoint_wait("));
         assert!(classifier.contains("formal_handle_pm_active_child_wait("));
         assert!(classifier.contains("formal_handle_pm_bootstrap_block_wait("));
         assert!(classifier.contains("HandleType::Invocation"));
@@ -11664,7 +11677,7 @@ mod tests {
             assert!(leaf.contains(required));
         }
         assert!(!leaf.contains("preflight_formal_active_pm_wait"));
-        assert!(!leaf.contains("preflight_formal_active_mm_wait"));
+        assert!(!leaf.contains("preflight_formal_active_endpoint_wait"));
         assert!(!leaf.contains("dispatch_formal_mm_permit_wait"));
     }
 
@@ -11695,7 +11708,7 @@ mod tests {
                 ],
                 &[
                     "preflight_formal_active_pm_wait",
-                    "preflight_formal_active_mm_wait",
+                    "preflight_formal_active_endpoint_wait",
                 ],
             ),
             (
@@ -11724,20 +11737,20 @@ mod tests {
             ),
             (
                 "formal_handle_mm_pre_ready_wait",
-                "formal_handle_mm_active_wait",
+                "formal_handle_active_endpoint_wait",
                 &[
                     "preflight_formal_mm_wait_into",
-                    "commit_formal_mm_wait_in_place",
+                    "commit_formal_endpoint_wait_in_place",
                     "formal_trap_hardware_matches",
                 ],
-                &["preflight_formal_active_mm_wait"],
+                &["preflight_formal_active_endpoint_wait"],
             ),
             (
-                "formal_handle_mm_active_wait",
+                "formal_handle_active_endpoint_wait",
                 "formal_handle_pm_active_child_wait",
                 &[
-                    "preflight_formal_active_mm_wait_into",
-                    "commit_formal_mm_wait_in_place",
+                    "preflight_formal_active_endpoint_wait_into",
+                    "commit_formal_endpoint_wait_in_place",
                     "formal_trap_hardware_matches",
                 ],
                 &["preflight_formal_active_pm_wait"],
@@ -11872,7 +11885,7 @@ mod tests {
         assert!(source.contains("waited_capability: Capability"));
         assert!(source.contains("wait_source: WaitSourceId"));
         let commit = source
-            .find("pub(crate) unsafe fn commit_formal_mm_wait_in_place(")
+            .find("pub(crate) unsafe fn commit_formal_endpoint_wait_in_place(")
             .expect("MM wait must commit in place");
         let end = source[commit..]
             .find("pub(crate) unsafe fn preflight_formal_mm_wait_resume(")
@@ -11902,7 +11915,10 @@ mod tests {
         assert!(capability < source_id);
         assert!(source_id < revocation);
         assert!(revocation < prepare);
-        assert!(route[prepare..].contains("production_boot_fatal()"));
+        let commit_wait = route.find("ipc.commit_wait(wait, now)").unwrap();
+        assert!(route[prepare..commit_wait].contains("current_thread, request, now)?;"));
+        assert!(!route[prepare..commit_wait].contains("production_boot_fatal()"));
+        assert!(route[commit_wait..].contains("production_boot_fatal()"));
         assert!(!route[..prepare].contains("prepare_wait_control("));
         assert!(!route[..prepare].contains("commit_wait("));
     }

@@ -551,7 +551,7 @@ pub(crate) enum FormalBootWaitCommit {
 /// exact `WaitId` publication. Commit revalidates the saved trap tuple, HandleTable snapshot,
 /// Endpoint capability/revocation and WaitSource before WaitCore may publish Registering.
 #[cfg(target_arch = "riscv64")]
-pub(crate) struct PreparedFormalMmWait {
+pub(crate) struct PreparedFormalEndpointWait {
     pub(crate) address_space: Option<PreparedAddressSpaceSwitch>,
     pub(crate) current_thread: ThreadKey,
     pub(crate) request: WaitControlRequest,
@@ -566,14 +566,14 @@ pub(crate) struct PreparedFormalMmWait {
 }
 
 #[cfg(target_arch = "riscv64")]
-impl PreparedFormalMmWait {
+impl PreparedFormalEndpointWait {
     pub(crate) const fn target_start(&self) -> Option<StartFact> {
         self.target_start
     }
 }
 
 #[cfg(target_arch = "riscv64")]
-pub(crate) enum FormalMmWaitCommit {
+pub(crate) enum FormalEndpointWaitCommit {
     Immediate(TrapResultWords),
     Waiting {
         wait: WaitId,
@@ -1734,24 +1734,83 @@ fn validate_formal_received_boot_root_identity(
     Ok(())
 }
 
+/// Canonical provider selector and publication identity for the admitted C3 roots.
 #[cfg(any(test, target_arch = "riscv64"))]
-fn validate_formal_active_mm_endpoint_route(
+fn formal_provider_endpoint_contract(root_index: u32) -> Option<(RawHandle, [u64; 2], u32, u64)> {
+    use shared::{block_service, entropy_source, random_service, raw_store_service, system_boot};
+    Some(match root_index {
+        system_boot::C3_MM_ROOT_INDEX => (
+            system_boot::mm_system_memory_endpoint_handle(),
+            MM_SYSTEM_MEMORY_INTERFACE_ID,
+            MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+            MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+        ),
+        system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => (
+            system_boot::block_driver_service_endpoint_handle(),
+            block_service::BLOCK_SERVICE_INTERFACE_ID,
+            block_service::BLOCK_SERVICE_INTERFACE_REVISION,
+            block_service::BLOCK_SERVICE_OPERATION_SET_ID,
+        ),
+        system_boot::C3_RNG_DRIVER_ROOT_INDEX => (
+            system_boot::rng_driver_source_endpoint_handle(),
+            entropy_source::ENTROPY_SOURCE_INTERFACE_ID,
+            entropy_source::ENTROPY_SOURCE_INTERFACE_REVISION,
+            entropy_source::ENTROPY_SOURCE_OPERATION_SET_ID,
+        ),
+        system_boot::C3_RAW_STORE_ROOT_INDEX => (
+            system_boot::raw_store_service_endpoint_handle(),
+            raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID,
+            raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
+            raw_store_service::RAW_STORE_SERVICE_OPERATION_SET_ID,
+        ),
+        system_boot::C3_ENTROPY_ROOT_INDEX => (
+            system_boot::entropy_random_provider_handle(),
+            random_service::RANDOM_SERVICE_INTERFACE_ID,
+            random_service::RANDOM_SERVICE_INTERFACE_REVISION,
+            random_service::RANDOM_SERVICE_OPERATION_SET_ID,
+        ),
+        _ => return None,
+    })
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_provider_endpoint_route(
+    root_index: u32,
+    handle: RawHandle,
     route: EndpointRoute,
     provider: ObjectRef,
     provider_identity: SealedCaller,
 ) -> Result<(), KernelStatus> {
-    if route.provider != provider {
-        return Err(KernelStatus::StalePermit);
+    let (expected_handle, interface, revision, operations) =
+        formal_provider_endpoint_contract(root_index).ok_or(KernelStatus::OperationDenied)?;
+    if handle != expected_handle {
+        return Err(KernelStatus::OperationDenied);
     }
-    if route.publication.interface_id != MM_SYSTEM_MEMORY_INTERFACE_ID
-        || route.publication.interface_revision != MM_SYSTEM_MEMORY_INTERFACE_REVISION
-        || route.publication.operation_set_id != MM_SYSTEM_MEMORY_OPERATION_SET_ID
+    if route.provider != provider
+        || route.publication.interface_id != interface
+        || route.publication.interface_revision != revision
+        || route.publication.operation_set_id != operations
         || route.publication.package_instance_id != [provider_identity.package_instance.raw(), 0]
         || route.publication.workspace_id != [provider_identity.workspace.workspace.raw(), 0]
     {
         return Err(KernelStatus::StalePermit);
     }
     Ok(())
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_active_mm_endpoint_route(
+    route: EndpointRoute,
+    provider: ObjectRef,
+    provider_identity: SealedCaller,
+) -> Result<(), KernelStatus> {
+    validate_formal_provider_endpoint_route(
+        shared::system_boot::C3_MM_ROOT_INDEX,
+        shared::system_boot::mm_system_memory_endpoint_handle(),
+        route,
+        provider,
+        provider_identity,
+    )
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -8159,7 +8218,7 @@ where
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: WaitControlRequest,
-    ) -> Result<PreparedFormalMmWait, KernelStatus> {
+    ) -> Result<PreparedFormalEndpointWait, KernelStatus> {
         let mut output = MaybeUninit::uninit();
         unsafe {
             Self::preflight_formal_mm_wait_into(target, execution, request, output.as_mut_ptr())
@@ -8172,7 +8231,7 @@ where
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: WaitControlRequest,
-        output: *mut PreparedFormalMmWait,
+        output: *mut PreparedFormalEndpointWait,
     ) -> Result<(), KernelStatus> {
         let current = unsafe { Self::validate_formal_current_mm_trap(target) }?;
         if current.process() != execution.process()
@@ -8252,7 +8311,7 @@ where
         let current_thread = ThreadKey::new(current.thread().slot, current.thread().generation)
             .ok_or(KernelStatus::StalePermit)?;
         unsafe {
-            output.write(PreparedFormalMmWait {
+            output.write(PreparedFormalEndpointWait {
                 address_space: Some(address_space),
                 current_thread,
                 request,
@@ -8374,19 +8433,19 @@ where
         Ok(())
     }
 
-    /// Read-only post-MM admission for MM's endpoint WaitOne.  Endpoint identity/authentication
+    /// Read-only post-MM admission for a ready root's provider Endpoint WaitOne. Identity/authentication
     /// remains exact, but the scheduling target is independently selected by publication rather
     /// than inferred from the endpoint or its eventual producer.
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn preflight_formal_active_mm_wait(
+    pub(crate) unsafe fn preflight_formal_active_endpoint_wait(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: WaitControlRequest,
         scheduler_target: Option<(ObjectRef, ObjectRef, usize)>,
-    ) -> Result<PreparedFormalMmWait, KernelStatus> {
+    ) -> Result<PreparedFormalEndpointWait, KernelStatus> {
         let mut output = MaybeUninit::uninit();
         unsafe {
-            Self::preflight_formal_active_mm_wait_into(
+            Self::preflight_formal_active_endpoint_wait_into(
                 target,
                 execution,
                 request,
@@ -8398,16 +8457,19 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn preflight_formal_active_mm_wait_into(
+    pub(crate) unsafe fn preflight_formal_active_endpoint_wait_into(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: WaitControlRequest,
         scheduler_target: Option<(ObjectRef, ObjectRef, usize)>,
-        output: *mut PreparedFormalMmWait,
+        output: *mut PreparedFormalEndpointWait,
     ) -> Result<(), KernelStatus> {
-        let (current, is_mm) = unsafe { Self::validate_formal_current_active_root_trap(target) }?;
-        if !is_mm
-            || current.process() != execution.process()
+        let (current, receipt) =
+            unsafe { Self::validate_formal_current_started_root_trap(target) }?;
+        let root_index = receipt.root_index();
+        let (expected_handle, _, _, _) =
+            formal_provider_endpoint_contract(root_index).ok_or(KernelStatus::OperationDenied)?;
+        if current.process() != execution.process()
             || current.thread() != execution.thread()
             || current.address_space_satp() != execution.address_space_satp()
             || current.frame() != execution.frame()
@@ -8427,9 +8489,7 @@ where
             }
             _ => return Err(KernelStatus::InvalidDescriptor),
         };
-        if raw != shared::system_boot::mm_system_memory_endpoint_handle()
-            || interests != ENDPOINT_REQUEST_AVAILABLE
-        {
+        if raw != expected_handle || interests != ENDPOINT_REQUEST_AVAILABLE {
             return Err(KernelStatus::OperationDenied);
         }
         if !request.deadline.is_well_formed() {
@@ -8437,11 +8497,15 @@ where
         }
         let now = unsafe { Self::formal_boot_now(target) }?;
         let deadline = Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
+        if deadline.clock_epoch != now.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let health = ledger.health().ok_or(KernelStatus::WrongState)?;
         let pm_mm = (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
             | (1u16 << shared::system_boot::C3_MM_ROOT_INDEX);
-        if health.started_mask & pm_mm != pm_mm
+        if health.ready_mask & (1u16 << root_index) == 0
+            || health.started_mask & pm_mm != pm_mm
             || health.ready_mask & pm_mm != pm_mm
             || health.unhealthy.is_some()
             || ledger.pending_source_release().is_some()
@@ -8457,14 +8521,20 @@ where
         let table = lifecycle.process_handle_table(current.process())?;
         let rights = Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
         let capability = *table.resolve(raw, HandleType::Endpoint, rights)?;
-        // After MM Ready the materializer journal is retired. Resolve the local selector
-        // through its live table, then authenticate the published provider route.
+        // Resolve the provider-local selector through its live table, then authenticate the
+        // published route against the root receipt; raw handle slots are not object slots.
         let route = {
             let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
             let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
             EndpointAuthority::new(endpoints, waits).route(capability.object)?
         };
-        validate_formal_active_mm_endpoint_route(route, current.process(), trap.caller_identity)?;
+        validate_formal_provider_endpoint_route(
+            root_index,
+            raw,
+            route,
+            current.process(),
+            trap.caller_identity,
+        )?;
         let endpoint_arena = unsafe { &*core::ptr::addr_of!((*target).endpoints) };
         let source = endpoint_arena.resolve_wait_source(
             capability.object,
@@ -8506,7 +8576,7 @@ where
         let current_thread = ThreadKey::new(current.thread().slot, current.thread().generation)
             .ok_or(KernelStatus::StalePermit)?;
         unsafe {
-            output.write(PreparedFormalMmWait {
+            output.write(PreparedFormalEndpointWait {
                 address_space,
                 current_thread,
                 request,
@@ -8523,24 +8593,24 @@ where
         Ok(())
     }
 
-    /// Commit the already-preflighted MM WaitOne through the full Endpoint+Invocation+Reply+
+    /// Commit the already-preflighted provider WaitOne through the full Endpoint+Invocation+Reply+
     /// WaitCore authority. A prepared wait is the only path that may return a resumable token;
     /// an immediate race result is taken from WaitCore before this function returns.
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn commit_formal_mm_wait(
+    pub(crate) unsafe fn commit_formal_endpoint_wait(
         target: *mut Self,
-        prepared: PreparedFormalMmWait,
-    ) -> Result<FormalMmWaitCommit, KernelStatus> {
+        prepared: PreparedFormalEndpointWait,
+    ) -> Result<FormalEndpointWaitCommit, KernelStatus> {
         let mut prepared = MaybeUninit::new(prepared);
-        unsafe { Self::commit_formal_mm_wait_in_place(target, prepared.as_mut_ptr()) }
+        unsafe { Self::commit_formal_endpoint_wait_in_place(target, prepared.as_mut_ptr()) }
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn commit_formal_mm_wait_in_place(
+    pub(crate) unsafe fn commit_formal_endpoint_wait_in_place(
         target: *mut Self,
-        prepared: *mut PreparedFormalMmWait,
-    ) -> Result<FormalMmWaitCommit, KernelStatus> {
-        let PreparedFormalMmWait {
+        prepared: *mut PreparedFormalEndpointWait,
+    ) -> Result<FormalEndpointWaitCommit, KernelStatus> {
+        let PreparedFormalEndpointWait {
             address_space,
             current_thread,
             request,
@@ -8585,7 +8655,10 @@ where
             let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
             EndpointAuthority::new(endpoints, waits).route(live_capability.object)?
         };
-        validate_formal_active_mm_endpoint_route(
+        let (_, receipt) = ledger.active_started_root_runtime_facts(trap.caller_start)?;
+        validate_formal_provider_endpoint_route(
+            receipt.root_index(),
+            waited_handle,
             route,
             trap.current_process,
             trap.caller_identity,
@@ -8606,13 +8679,14 @@ where
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        let start = match ipc.prepare_wait_control(table, objects, current_thread, request, now) {
-            Ok(start) => start,
-            Err(_) => production_boot_fatal(),
-        };
+        // Prepare errors precede WaitCore mutation, including grant rejection and exhausted
+        // registration capacity. Return them to the caller without committing scheduler/AS state.
+        let start = ipc.prepare_wait_control(table, objects, current_thread, request, now)?;
         let wait = match start {
             WaitStart::Immediate(result) => {
-                return Ok(FormalMmWaitCommit::Immediate(formal_wait_result(result)));
+                return Ok(FormalEndpointWaitCommit::Immediate(formal_wait_result(
+                    result,
+                )));
             }
             WaitStart::Prepared(wait) => wait,
         };
@@ -8624,9 +8698,11 @@ where
                 if exact != result {
                     production_boot_fatal();
                 }
-                Ok(FormalMmWaitCommit::Immediate(formal_wait_result(exact)))
+                Ok(FormalEndpointWaitCommit::Immediate(formal_wait_result(
+                    exact,
+                )))
             }
-            Ok(WaitCommit::Waiting) => Ok(FormalMmWaitCommit::Waiting {
+            Ok(WaitCommit::Waiting) => Ok(FormalEndpointWaitCommit::Waiting {
                 wait,
                 address_space,
                 deadline,
@@ -12834,6 +12910,165 @@ mod tests {
     }
 
     #[test]
+    fn formal_ordinary_provider_endpoint_routes_use_each_canonical_local_handle() {
+        let providers = [
+            (
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                shared::system_boot::block_driver_service_endpoint_handle(),
+                shared::block_service::BLOCK_SERVICE_INTERFACE_ID,
+                shared::block_service::BLOCK_SERVICE_INTERFACE_REVISION,
+                shared::block_service::BLOCK_SERVICE_OPERATION_SET_ID,
+            ),
+            (
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                shared::system_boot::rng_driver_source_endpoint_handle(),
+                shared::entropy_source::ENTROPY_SOURCE_INTERFACE_ID,
+                shared::entropy_source::ENTROPY_SOURCE_INTERFACE_REVISION,
+                shared::entropy_source::ENTROPY_SOURCE_OPERATION_SET_ID,
+            ),
+            (
+                shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                shared::system_boot::raw_store_service_endpoint_handle(),
+                shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID,
+                shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
+                shared::raw_store_service::RAW_STORE_SERVICE_OPERATION_SET_ID,
+            ),
+            (
+                shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                shared::system_boot::entropy_random_provider_handle(),
+                shared::random_service::RANDOM_SERVICE_INTERFACE_ID,
+                shared::random_service::RANDOM_SERVICE_INTERFACE_REVISION,
+                shared::random_service::RANDOM_SERVICE_OPERATION_SET_ID,
+            ),
+        ];
+
+        for (root_index, expected_handle, interface_id, interface_revision, operation_set_id) in
+            providers
+        {
+            let mut endpoints = SmallEndpoints::new();
+            let mut waits = SmallWaits::new();
+            let mut provider_table = SmallTable::new();
+            let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
+            let provider = start_live_small(&mut life, u64::from(root_index) + 31);
+            let identity = life.sealed_caller(provider).unwrap();
+            let expected_slot = expected_handle.decode().unwrap().slot;
+            for slot in 0..expected_slot {
+                provider_table
+                    .issue(
+                        object(HandleType::Process, 200 + slot),
+                        small_grant(
+                            Rights::NONE,
+                            Deadline::new(200, 1),
+                            RevocationStamp::new(1, 1),
+                        ),
+                    )
+                    .unwrap();
+            }
+            let mut authority = EndpointAuthority::new(&mut endpoints, &mut waits);
+            let endpoint = authority.create_unpublished(provider, 2).unwrap();
+            let endpoint_revocation = authority.current_revocation(endpoint).unwrap();
+            authority
+                .publish_fixture(
+                    endpoint,
+                    provider,
+                    EndpointPublication {
+                        package_instance_id: [identity.package_instance.raw(), 0],
+                        workspace_id: [identity.workspace.workspace.raw(), 0],
+                        interface_id,
+                        interface_revision,
+                        operation_set_id,
+                        invocation_policy_id: 8,
+                    },
+                )
+                .unwrap();
+            let provider_handle = provider_table
+                .issue(
+                    endpoint,
+                    small_grant(
+                        canonical_mm_provider_wait_rights(),
+                        Deadline::new(200, 1),
+                        endpoint_revocation,
+                    ),
+                )
+                .unwrap();
+            authority.retain(endpoint).unwrap();
+            assert_eq!(provider_handle, expected_handle);
+            assert_ne!(provider_handle.decode().unwrap().slot, endpoint.slot);
+
+            let capability = provider_table
+                .resolve(
+                    provider_handle,
+                    HandleType::Endpoint,
+                    canonical_mm_provider_wait_rights(),
+                )
+                .unwrap();
+            assert_eq!(capability.object, endpoint);
+            let route = authority.route(endpoint).unwrap();
+            assert_eq!(
+                validate_formal_provider_endpoint_route(
+                    root_index,
+                    provider_handle,
+                    route,
+                    provider,
+                    identity,
+                ),
+                Ok(())
+            );
+
+            let expected_parts = provider_handle.decode().unwrap();
+            let wrong_handle = RawHandle::new(
+                expected_parts.slot ^ 1,
+                expected_parts.generation,
+                expected_parts.kind,
+            )
+            .unwrap();
+            assert_eq!(
+                validate_formal_provider_endpoint_route(
+                    root_index,
+                    wrong_handle,
+                    route,
+                    provider,
+                    identity,
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(
+                validate_formal_provider_endpoint_route(
+                    shared::system_boot::C3_PM_ROOT_INDEX,
+                    provider_handle,
+                    route,
+                    provider,
+                    identity,
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+
+            for field in 0..6 {
+                let mut stale = route;
+                match field {
+                    0 => stale.provider = object(HandleType::Process, provider.slot + 1),
+                    1 => stale.publication.interface_id[0] ^= 1,
+                    2 => stale.publication.interface_revision ^= 1,
+                    3 => stale.publication.operation_set_id ^= 1,
+                    4 => stale.publication.package_instance_id[0] ^= 1,
+                    5 => stale.publication.workspace_id[0] ^= 1,
+                    _ => unreachable!(),
+                }
+                assert_eq!(
+                    validate_formal_provider_endpoint_route(
+                        root_index,
+                        provider_handle,
+                        stale,
+                        provider,
+                        identity,
+                    ),
+                    Err(KernelStatus::StalePermit)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn formal_mm_op1_core_fixture_closes_start_receive_reply_wait_take_and_close() {
         let mut endpoints = SmallEndpoints::new();
         let mut invocations = SmallInvocations::new();
@@ -14052,13 +14287,13 @@ mod tests {
     fn active_wait_keeps_observed_sequence_and_only_pre_ready_is_zero_based() {
         let source = include_str!("production_runtime.rs");
         let active_mm = source
-            .find("pub(crate) unsafe fn preflight_formal_active_mm_wait")
+            .find("pub(crate) unsafe fn preflight_formal_active_endpoint_wait")
             .unwrap();
         let active_pm = source
             .find("pub(crate) unsafe fn preflight_formal_active_pm_wait")
             .unwrap();
         let active_end = source
-            .find("pub(crate) unsafe fn commit_formal_mm_wait")
+            .find("pub(crate) unsafe fn commit_formal_endpoint_wait")
             .unwrap();
         let active = &source[active_mm..active_end];
         assert!(!active.contains("expected != 0"));
@@ -14212,7 +14447,7 @@ mod tests {
             .find("pub(crate) unsafe fn preflight_formal_active_sleep")
             .expect("active sleep must have one production preflight composite");
         let end = source[start..]
-            .find("pub(crate) unsafe fn preflight_formal_active_mm_wait")
+            .find("pub(crate) unsafe fn preflight_formal_active_endpoint_wait")
             .map(|offset| start + offset)
             .expect("active sleep must precede active MM wait");
         let route = &source[start..end];

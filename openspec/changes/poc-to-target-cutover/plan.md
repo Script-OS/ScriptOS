@@ -595,6 +595,19 @@ selector而触发driver退出。下一切片补既定provider Wait接线；Recei
 尚未证明六根Ready/CryptoReady、真实重复IRQ/ACK或D90/恢复，2.2/2.3/2.5继续未完成。
 
 
+**普通 provider Endpoint Wait（2026-09-07）**：复用 active MM 的 WaitCore、调度与 AS 切换，
+按当前 root receipt 选择 MM/block/RNG/raw-store/entropy 的 canonical provider handle 和 Published route；
+提交前重验 caller、table、capability、source/revocation，要求自身已 Ready。active deadline 在 preflight
+拒绝旧 epoch；WaitCore prepare 的 grant/容量等错误均在 mutation 前返回调用者，登记后的异常仍 fail-closed。
+四类 ordinary provider 的真实 Endpoint/local-table 正反例通过，kernel 847 项通过；完整 formal 门通过，
+33 个 runtime ROOT 保持原预算，Endpoint Wait 为 19,136/24,576 bytes，HS/SoS bootstrap 不变。
+证据 `provider-wait/`、`provider-wait-runtime/`：kernel SHA-256=
+`fb54c43ae4222c303546c22015e96be3fade0f233152b84715847576fd4acd99`，profile 与 wait-level 相同。
+QEMU 已提交 block、RNG RootReady，并分别经 provider Endpoint Wait 切出；PM 恢复后的 Clock 调用
+在 dispatcher 身份分类中 fail-stop，下一切片定位 post-MM PM validator。尚未到 raw-store/entropy 的
+服务 IPC，六根 Ready/CryptoReady、重复 IRQ/ACK、D90/恢复证据仍未齐，2.2/2.3/2.5 保持未完成。
+
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

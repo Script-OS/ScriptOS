@@ -1012,7 +1012,7 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         formal_handle_ordinary_invocation_wait \
         formal_handle_ordinary_device_wait \
         formal_handle_mm_pre_ready_wait \
-        formal_handle_mm_active_wait \
+        formal_handle_active_endpoint_wait \
         formal_handle_pm_active_child_wait \
         formal_handle_pm_bootstrap_block_wait \
         formal_handle_ordinary_capability \
