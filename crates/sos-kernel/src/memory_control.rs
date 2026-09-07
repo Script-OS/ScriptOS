@@ -1436,6 +1436,7 @@ impl MemoryControlAuthority {
         const DEVICE_ATTACHMENTS: usize,
         const RESIDENTS: usize,
         const RESIDENT_ATTACHMENTS: usize,
+        const FAULT_VIEWS: usize,
     >(
         &self,
         ledger: &BootGenerationLedger,
@@ -1460,6 +1461,7 @@ impl MemoryControlAuthority {
         >,
         objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
         resident: &ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+        fault: &mut crate::fault::FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FAULT_VIEWS>,
         request: CapInvokeRequest,
         now: Deadline,
     ) -> TrapResultWords {
@@ -1470,6 +1472,7 @@ impl MemoryControlAuthority {
             endpoints,
             objects,
             resident,
+            fault,
             request,
             now,
         ) {
@@ -1503,6 +1506,7 @@ impl MemoryControlAuthority {
         const DEVICE_ATTACHMENTS: usize,
         const RESIDENTS: usize,
         const RESIDENT_ATTACHMENTS: usize,
+        const FAULT_VIEWS: usize,
     >(
         &self,
         ledger: &BootGenerationLedger,
@@ -1527,6 +1531,7 @@ impl MemoryControlAuthority {
         >,
         objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
         resident: &ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+        fault: &mut crate::fault::FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FAULT_VIEWS>,
         request: CapInvokeRequest,
         now: Deadline,
     ) -> Result<[u64; 3], KernelStatus> {
@@ -1693,6 +1698,13 @@ impl MemoryControlAuthority {
             {
                 return Err(KernelStatus::StalePermit);
             }
+            let view = fault
+                .published_view_observation(provider_start.address_space, provider_mapping.id)?;
+            if !view.matches_record(provider_mapping)
+                || view.state != crate::fault::MappingViewState::Active
+            {
+                return Err(KernelStatus::StalePermit);
+            }
             let buffer_revocation = objects.current_revocation(buffer)?;
             let (handle, capability) = lifecycle
                 .handles(current_start.process)?
@@ -1746,6 +1758,11 @@ impl MemoryControlAuthority {
             provider_mapping,
             mode,
         )?;
+        let provider_view = fault.preflight_custody_latent_view_install(
+            provider_start.address_space,
+            provider_start.process,
+            provider_mapping,
+        )?;
         let prepared_buffer = objects
             .reserve_bulk_buffer(decoded.provider_reservation())
             .map_err(|status| {
@@ -1763,6 +1780,9 @@ impl MemoryControlAuthority {
                 status
             });
         }
+        // All fallible work is complete under the same runtime mutation gate. The lifecycle
+        // projection checked both AS generations and mutation slots; this view is still PTE-free.
+        fault.commit_dynamic_view_install(provider_view);
         let buffer = objects.commit_bulk_buffer(prepared_buffer, binding);
         let buffer_revocation = objects
             .current_revocation(buffer)

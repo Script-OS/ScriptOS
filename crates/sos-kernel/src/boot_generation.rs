@@ -16554,6 +16554,7 @@ mod tests {
             &mut endpoints,
             &mut objects,
             resident.authority_mut().unwrap(),
+            &mut fault,
             invoke(descriptor),
             Deadline::new(1_050, 9),
         );
@@ -16602,6 +16603,7 @@ mod tests {
             &mut endpoints,
             &mut objects,
             resident.authority_mut().unwrap(),
+            &mut fault,
             invoke(invalid_descriptor),
             Deadline::new(1_050, 9),
         );
@@ -16616,6 +16618,30 @@ mod tests {
             .close(invalid_descriptor, &mut objects)
             .unwrap();
 
+        let provider_space = lifecycle.start_fact(pm_process).unwrap().address_space;
+        let provider_mapping_id = crate::lifecycle::MappingId::from_runtime_layout(reservation);
+        assert_eq!(
+            fault.published_view_observation(provider_space, provider_mapping_id),
+            Err(KernelStatus::InvalidHandle)
+        );
+        let mut missing_views = FaultDispatchAuthority::<3, 3, 8>::unarmed();
+        let missing = memory_control.publish_bulk_buffer_window(
+            &ledger,
+            lifecycle.as_mut(),
+            mm_start,
+            &mut endpoints,
+            &mut objects,
+            resident.authority_mut().unwrap(),
+            &mut missing_views,
+            invoke(descriptor),
+            Deadline::new(1_050, 9),
+        );
+        assert_eq!(missing.words[0], KernelStatus::StaleHandle as u64);
+        assert!(objects
+            .bulk_buffer_for_request(generation, owner_process, 1)
+            .unwrap()
+            .is_none());
+
         let published = memory_control.publish_bulk_buffer_window(
             &ledger,
             lifecycle.as_mut(),
@@ -16623,6 +16649,7 @@ mod tests {
             &mut endpoints,
             &mut objects,
             resident.authority_mut().unwrap(),
+            &mut fault,
             invoke(descriptor),
             Deadline::new(1_050, 9),
         );
@@ -16663,6 +16690,29 @@ mod tests {
             .unwrap();
         assert_eq!(projection.owner_mapping().base, published.words[2]);
         assert_eq!(projection.provider_mapping().base, provider_gva);
+        let provider_view = fault
+            .published_view_observation(provider_space, provider_mapping_id)
+            .unwrap();
+        assert!(provider_view.matches_record(binding.provider_mapping()));
+        assert_eq!(provider_view.state, crate::fault::MappingViewState::Active);
+        assert!(
+            matches!(
+                fault.preflight_dynamic_view_install(
+                    provider_space,
+                    pm_process,
+                    binding.provider_mapping(),
+                    crate::fault::MappingViewState::Active,
+                ),
+                Err(KernelStatus::OperationDenied)
+            ),
+            "BootWired roots still reject ordinary dynamic view installation"
+        );
+        let mut non_latent = binding.provider_mapping();
+        non_latent.population = crate::lifecycle::MappingPopulation::FullyMapped;
+        assert!(matches!(
+            fault.preflight_custody_latent_view_install(provider_space, pm_process, non_latent),
+            Err(KernelStatus::InvalidDescriptor)
+        ));
 
         let replay_filler_object = objects.mint_buffer(&[0x5a]).unwrap();
         let replay_filler_revocation = objects.current_revocation(replay_filler_object).unwrap();
@@ -16686,10 +16736,15 @@ mod tests {
             &mut endpoints,
             &mut objects,
             resident.authority_mut().unwrap(),
+            &mut fault,
             invoke(descriptor),
             Deadline::new(1_060, 9),
         );
         assert_eq!(replayed.words, published.words);
+        assert_eq!(
+            fault.published_view_observation(provider_space, provider_mapping_id),
+            Ok(provider_view)
+        );
         assert_eq!(
             lifecycle.handles(mm_process).unwrap().occupied(),
             occupied_before_replay
@@ -16734,6 +16789,7 @@ mod tests {
             &mut endpoints,
             &mut objects,
             resident.authority_mut().unwrap(),
+            &mut fault,
             invoke(drifted_descriptor),
             Deadline::new(1_060, 9),
         );

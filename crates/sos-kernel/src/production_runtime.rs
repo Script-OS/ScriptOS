@@ -3341,6 +3341,7 @@ where
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let mut endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
         control.publish_bulk_buffer_window(
             ledger,
             lifecycle,
@@ -3348,6 +3349,7 @@ where
             &mut endpoint_authority,
             objects,
             resident,
+            fault,
             request,
             now,
         )

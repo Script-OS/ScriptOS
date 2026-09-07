@@ -6579,6 +6579,7 @@ pub(crate) struct InitialViewToken<const VIEWS: usize> {
 /// epoch or a recoverable publication receipt.
 #[must_use = "a prepared dynamic view install must be committed or dropped before retry"]
 pub(crate) struct PreparedDynamicViewInstall {
+    pager_mode: InitialPagerMode,
     identity: DynamicViewMutationIdentity,
     index: usize,
     view: KernelMappingView,
@@ -7807,16 +7808,43 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         record: MappingRecord,
         state: MappingViewState,
     ) -> Result<PreparedDynamicViewInstall, KernelStatus> {
-        if self.armed_key().is_none() {
-            return Err(KernelStatus::OperationDenied);
+        self.preflight_view_install::<false>(space, process, record, state)
+    }
+
+    /// MemoryControl installs only the latent provider view of a sealed bulk binding. BootWired
+    /// roots remain non-dispatchable; this records custody identity and never populates a PTE.
+    pub(crate) fn preflight_custody_latent_view_install(
+        &self,
+        space: AddressSpaceId,
+        process: ObjectRef,
+        record: MappingRecord,
+    ) -> Result<PreparedDynamicViewInstall, KernelStatus> {
+        if record.population != crate::lifecycle::MappingPopulation::CustodyLatent
+            || !record.read
+            || record.execute
+        {
+            return Err(KernelStatus::InvalidDescriptor);
         }
+        self.preflight_view_install::<true>(space, process, record, MappingViewState::Active)
+    }
+
+    fn preflight_view_install<const CUSTODY_LATENT: bool>(
+        &self,
+        space: AddressSpaceId,
+        process: ObjectRef,
+        record: MappingRecord,
+        state: MappingViewState,
+    ) -> Result<PreparedDynamicViewInstall, KernelStatus> {
         let slot = locate_registered(&self.address_spaces, space)?;
         if slot.d130_reservation.is_some() {
             return Err(KernelStatus::WouldBlock);
         }
-        if slot.phase != AddressSpaceFaultPhase::Published
-            || !matches!(slot.pager_mode, Some(InitialPagerMode::ServicePager(_)))
-        {
+        let pager_mode = slot.pager_mode.ok_or(KernelStatus::OperationDenied)?;
+        let allowed_mode = match pager_mode {
+            InitialPagerMode::ServicePager(_) => self.armed_key().is_some(),
+            InitialPagerMode::BootWired { .. } => CUSTODY_LATENT,
+        };
+        if slot.phase != AddressSpaceFaultPhase::Published || !allowed_mode {
             return Err(KernelStatus::OperationDenied);
         }
         if slot
@@ -7836,6 +7864,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         let (current_count, current_digest) = current_view_set_identity(space, slot);
         view.epoch = slot.next_epoch;
         Ok(PreparedDynamicViewInstall {
+            pager_mode,
             identity: DynamicViewMutationIdentity::new(
                 space,
                 process,
@@ -7863,8 +7892,9 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             return Err(KernelStatus::WouldBlock);
         }
         if slot.phase != AddressSpaceFaultPhase::Published
-            || !matches!(slot.pager_mode, Some(InitialPagerMode::ServicePager(_)))
-            || self.armed_key().is_none()
+            || slot.pager_mode != Some(prepared.pager_mode)
+            || (matches!(prepared.pager_mode, InitialPagerMode::ServicePager(_))
+                && self.armed_key().is_none())
             || slot
                 .owner_identity
                 .is_none_or(|(owner, _, _)| owner != prepared.identity.process())
@@ -7900,11 +7930,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         let slot = locate_registered(&self.address_spaces, space)
             .expect("dynamic install commit follows exact preflight");
         assert_eq!(slot.phase, AddressSpaceFaultPhase::Published);
-        assert!(matches!(
-            slot.pager_mode,
-            Some(InitialPagerMode::ServicePager(_))
-        ));
-        assert!(self.armed_key().is_some());
+        assert_eq!(slot.pager_mode, Some(prepared.pager_mode));
         assert_eq!(slot.next_epoch, prepared.identity.next_epoch());
         assert_eq!(prepared.view.epoch, prepared.identity.view_epoch());
         assert_eq!(prepared.identity.mapping(), prepared.view.mapping);

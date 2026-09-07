@@ -34,8 +34,10 @@ prepare/abort/revalidate/commit，供页表修改前联合预检唤醒；正式�
 完整正式门 kernel 855、34 runtime ROOT/原预算通过，QEMU 原前缀回归。
 正式 Start/观察现已消费上述机制；bulk proof 原位化后 Start 23,920 bytes，kernel 857 和完整正式门通过。
 QEMU IPC prepare 成功，provider Published mapping view 缺失导致 bulk prepare 返回 InvalidHandle(2) 并回滚。
-下一独立切片补 MemoryControl op6 的 latent provider view 发布与幂等重验；current-provider transport
-terminal 准备接缝已完成，正式 Receive/Reply/cancel 与真实 bulk 交付仍待闭合，2.2 不勾选。
+MemoryControl op6 的 latent provider view 发布与幂等重验已独立补齐，kernel 857/完整正式门通过；
+QEMU raw Read 已取得 Invocation handle 并进入 Wait，block 在尚未闭合的 Receive 路径退出。
+current-provider transport terminal 准备接缝已完成，下一步接 bounded Receive 的附件交付与失败清理，
+再闭合 Reply/cancel；2.2 不勾选。
 
 ## 2. C3 启动、运行与失败闭包
 

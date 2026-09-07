@@ -670,7 +670,10 @@ SYSTEM MM 观察 exact terminal fact并提交 acknowledgement 后，kernel才推
 `MappingRecord<MemoryObject>`；SYSTEM MM 为 exact provider AddressSpace 生成另一条覆盖 Buffer window
 的 exact RO 或 RW / NX `MappingRecord`。该provider record的population必须是
 `CustodyLatent`：runtime layout ledger已经保留整段range，但当前没有provider PTE，且它不能进入
-`InitialLayoutSeal`。record的MappingId由reservation raw值精确派生。SYSTEM MM将唯一
+`InitialLayoutSeal`。MemoryControl 在同一 Buffer provisioning 事务中将该 record 的派生 view
+登记到 FaultDispatchAuthority，并由后者分配 AS-local epoch；重复请求重验同一 view。
+BootWired 根只允许这条 CustodyLatent 登记路径，仍不启用缺页分派或普通动态 view 安装。
+record的MappingId由reservation raw值精确派生。SYSTEM MM将唯一
 `ReadBorrowed|WriteTransferred` access shape、owner
 window、provider record、Endpoint publication 与一个尚不可见的 exact Buffer ObjectRef 一次绑定为
 `BulkReserved`。provider record 的 object/page offset、

@@ -735,6 +735,20 @@ QEMU raw trap212 的 IPC prepare 成功，但 bulk mapping prepare 返回 Invali
 PublishedViewProvider。真实 bulk 交付、Receive/Reply/cancel、六根/CryptoReady 与恢复仍待闭合，
 2.2/2.3/2.5 不勾选。
 
+**latent provider view 发布（2026-09-07）**：MemoryControl op6 在已有 layout/Buffer provisioning
+事务内预检 Fault view 容量、身份和 epoch；所有可失败检查完成后，提交 latent provider view、Buffer
+和 MM-local handle。重试必须重验同一 Published view，不重复分配 epoch。BootWired 的窄安装入口
+只接受 NX CustodyLatent record，普通动态安装和缺页分派保持拒绝；没有在 Invoke 阶段伪造 view。
+既有原子/幂等测试增加 missing view authority 不留下 Buffer、实际 view 对齐 record、非法 population
+拒绝、BootWired 普通安装拒绝与 replay epoch 不变。完整正式门 kernel 857、34 runtime ROOT、
+原 HS/SoS 与 Start 23,920-byte 栈门通过。证据 `bulk-provider-view/`、`bulk-provider-view-runtime/`，
+kernel SHA-256=`f4afa6ae1a975707f8b7a98902a3d559ed97e45b22dd91242f4cc1a4fe7e07fc`；
+profile/六根 ELF 未变。QEMU raw trap212 Read 成功，213 关闭快照，214 以 Invocation handle
+`0x3000001000008` 进入 Wait；block trap219 到达 Receive，220 请求退出。下一步闭合 bounded
+Receive 的实际 Buffer 附件交付与 current-provider Deadline/TransportFailure，再接 bulk Reply/cancel。
+该运行证据只证明 Start 与 caller Wait 已越过原拒绝点，仍不代表 I/O 完成、六根/CryptoReady 或恢复。
+2.2/2.3/2.5 不勾选。
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，
