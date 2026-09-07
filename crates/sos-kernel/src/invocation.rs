@@ -309,6 +309,22 @@ enum InvocationAuditSlot {
     Terminal(InvocationAuditRecord),
 }
 
+/// Effect-free snapshot of the oldest currently drainable terminal audit capsule.
+///
+/// The token is move-only. The slot index is only a storage location; the complete event identity
+/// and record snapshot prevent a consumed slot from authorizing removal of a later occupant.
+#[must_use = "a prepared terminal audit drain must be revalidated before commit"]
+pub(crate) struct PreparedTerminalAuditDrain {
+    slot: usize,
+    record: InvocationAuditRecord,
+}
+
+impl PreparedTerminalAuditDrain {
+    pub(crate) const fn record(&self) -> &InvocationAuditRecord {
+        &self.record
+    }
+}
+
 impl InvocationAuditSlot {
     const fn vacant() -> Self {
         Self::Vacant
@@ -1477,9 +1493,24 @@ impl<
             .expect("prepared Receive delivery snapshot must remain exact");
     }
 
-    /// Drains the oldest completed trace without exposing or discarding active
-    /// calls. The slot becomes reusable only after the fact has been copied out.
-    pub fn take_terminal_audit(&mut self) -> Result<InvocationAuditRecord, KernelStatus> {
+    /// Fix the oldest completed trace without exposing or consuming it. Earlier active calls do
+    /// not block a later terminal record from being selected.
+    pub(crate) fn prepare_terminal_audit_drain(
+        &self,
+    ) -> Result<PreparedTerminalAuditDrain, KernelStatus> {
+        let mut output = MaybeUninit::uninit();
+        // SAFETY: success initializes every field; failure leaves the output unobserved.
+        unsafe { self.prepare_terminal_audit_drain_into(output.as_mut_ptr())? };
+        // SAFETY: the successful prepare above initialized the complete token.
+        Ok(unsafe { output.assume_init() })
+    }
+
+    /// Direct-output form for a later copyout outer gate's final scratch slot. This method has
+    /// no arena effect; the formal consumer must still prove its complete RV64 stack bound.
+    pub(crate) unsafe fn prepare_terminal_audit_drain_into(
+        &self,
+        output: *mut PreparedTerminalAuditDrain,
+    ) -> Result<(), KernelStatus> {
         let slot = self
             .arena
             .audit_slots
@@ -1497,8 +1528,52 @@ impl<
         let InvocationAuditSlot::Terminal(record) = self.arena.audit_slots[slot] else {
             unreachable!()
         };
-        self.arena.audit_slots[slot] = InvocationAuditSlot::Vacant;
-        Ok(record)
+        // SAFETY: the caller supplied writable storage for one token. Every field is initialized
+        // exactly once and the pointer is not read by this method.
+        unsafe {
+            core::ptr::addr_of_mut!((*output).slot).write(slot);
+            core::ptr::addr_of_mut!((*output).record).write(record);
+        }
+        Ok(())
+    }
+
+    /// Revalidate the complete source snapshot after an outer gate has prepared copyout and its
+    /// joint resources, but before the first delivery effect. Slot reuse and record drift are
+    /// stale prepared facts.
+    pub(crate) fn revalidate_terminal_audit_drain(
+        &self,
+        prepared: &PreparedTerminalAuditDrain,
+    ) -> Result<(), KernelStatus> {
+        match self.arena.audit_slots.get(prepared.slot) {
+            Some(InvocationAuditSlot::Terminal(record)) if *record == prepared.record => Ok(()),
+            Some(
+                InvocationAuditSlot::Vacant
+                | InvocationAuditSlot::Reserved(_)
+                | InvocationAuditSlot::Dispatched(_)
+                | InvocationAuditSlot::Terminal(_),
+            )
+            | None => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    /// Consume only the exact slot fixed by prepare. The outer authority gate must call this
+    /// immediately after successful revalidation, once copyout can no longer fail.
+    pub(crate) fn commit_terminal_audit_drain(
+        &mut self,
+        prepared: PreparedTerminalAuditDrain,
+    ) -> InvocationAuditRecord {
+        self.revalidate_terminal_audit_drain(&prepared)
+            .expect("terminal audit drain source must remain exact after revalidation");
+        self.arena.audit_slots[prepared.slot] = InvocationAuditSlot::Vacant;
+        prepared.record
+    }
+
+    /// Internal/test convenience wrapper. Production copyout must retain the prepared token until
+    /// the destination record is complete and only then commit it.
+    pub fn take_terminal_audit(&mut self) -> Result<InvocationAuditRecord, KernelStatus> {
+        let prepared = self.prepare_terminal_audit_drain()?;
+        self.revalidate_terminal_audit_drain(&prepared)?;
+        Ok(self.commit_terminal_audit_drain(prepared))
     }
 
     pub fn audit_occupancy(&self) -> usize {
@@ -3017,6 +3092,115 @@ mod tests {
             authority.create(expected, Deadline::new(2, 6)),
             Err(KernelStatus::ResourceExhausted)
         );
+    }
+
+    #[test]
+    fn terminal_audit_drain_skips_active_holes_and_prepare_has_no_effect() {
+        let mut arena = InvocationArena::<2>::new();
+        let mut waits = Core::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let expected = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+
+        assert!(matches!(
+            authority.prepare_terminal_audit_drain(),
+            Err(KernelStatus::WouldBlock)
+        ));
+        let active = authority.create(expected, Deadline::new(1, 6)).unwrap();
+        authority
+            .publish_dispatched(active, Deadline::new(2, 6))
+            .unwrap();
+        assert!(matches!(
+            authority.prepare_terminal_audit_drain(),
+            Err(KernelStatus::WouldBlock)
+        ));
+
+        let terminal = authority.create(expected, Deadline::new(3, 6)).unwrap();
+        authority
+            .publish_dispatched(terminal, Deadline::new(4, 6))
+            .unwrap();
+        authority.cancel(terminal, Deadline::new(5, 6)).unwrap();
+        let prepared = authority.prepare_terminal_audit_drain().unwrap();
+        assert_eq!(prepared.record().event.sequence, 2);
+        assert_eq!(authority.audit_occupancy(), 2);
+        authority
+            .revalidate_terminal_audit_drain(&prepared)
+            .unwrap();
+        drop(prepared);
+        assert_eq!(authority.audit_occupancy(), 2);
+
+        authority.cancel(active, Deadline::new(6, 6)).unwrap();
+        assert_eq!(authority.take_terminal_audit().unwrap().event.sequence, 1);
+        assert_eq!(authority.take_terminal_audit().unwrap().event.sequence, 2);
+    }
+
+    #[test]
+    fn stale_terminal_audit_drain_cannot_consume_reused_slot() {
+        let mut arena = InvocationArena::<1>::new();
+        let mut waits = Core::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let expected = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+
+        let first = authority.create(expected, Deadline::new(1, 6)).unwrap();
+        authority
+            .publish_dispatched(first, Deadline::new(2, 6))
+            .unwrap();
+        authority.cancel(first, Deadline::new(3, 6)).unwrap();
+        let stale = authority.prepare_terminal_audit_drain().unwrap();
+
+        assert_eq!(authority.take_terminal_audit().unwrap(), *stale.record());
+        assert_eq!(
+            authority.revalidate_terminal_audit_drain(&stale),
+            Err(KernelStatus::StalePermit)
+        );
+        authority.release(first);
+        let replacement = authority.create(expected, Deadline::new(4, 6)).unwrap();
+        authority
+            .publish_dispatched(replacement, Deadline::new(5, 6))
+            .unwrap();
+        authority.cancel(replacement, Deadline::new(6, 6)).unwrap();
+
+        assert_eq!(
+            authority.revalidate_terminal_audit_drain(&stale),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(authority.audit_occupancy(), 1);
+        assert_eq!(authority.take_terminal_audit().unwrap().event.sequence, 2);
+        assert_eq!(authority.audit_occupancy(), 0);
+    }
+
+    #[test]
+    fn terminal_audit_drain_commit_releases_capacity_for_reuse() {
+        let mut arena = InvocationArena::<1>::new();
+        let mut waits = Core::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let expected = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+
+        let invocation = authority.create(expected, Deadline::new(1, 6)).unwrap();
+        authority
+            .publish_dispatched(invocation, Deadline::new(2, 6))
+            .unwrap();
+        authority.cancel(invocation, Deadline::new(3, 6)).unwrap();
+        let prepared = authority.prepare_terminal_audit_drain().unwrap();
+        let expected_record = *prepared.record();
+        authority
+            .revalidate_terminal_audit_drain(&prepared)
+            .unwrap();
+        assert_eq!(
+            authority.commit_terminal_audit_drain(prepared),
+            expected_record
+        );
+        assert_eq!(authority.audit_occupancy(), 0);
+        authority.release(invocation);
+        assert!(authority.create(expected, Deadline::new(4, 6)).is_ok());
     }
 
     #[test]

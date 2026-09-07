@@ -100,8 +100,8 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 **2026-09-08执行更新**：用户授权未逐项决策按推荐推进并写临时记录。[D131](../../../docs/decisions/D131-startup-audit-collection.md)
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码和已验证signed raw仍是六根，
-kernel864、35个runtime ROOT正式门通过；QEMU两次block Read成功，formatted mount因无audit消费者
-在ReservedPrefixRead失败。下一切片是单条audit Drain准备/提交机制，其后固定wire、资源上界、
+kernel867、35个runtime ROOT正式回归通过；QEMU两次block Read成功，formatted mount因无audit消费者
+在ReservedPrefixRead失败。单条audit Drain准备/提交机制已完成，下一切片固定wire、资源上界、
 Wait联合发布及七根artifact；不能把下面历史六根工件/栈门视为D131目标完成。
 
 本节给出开工依据；§2.3 的带日期记录只证明当时的 checkpoint。后来的审计若撤销旧证据，
@@ -842,6 +842,22 @@ ReservedPrefixRead(8)/AuditUnavailable(20)；anchor选择已通过。InvocationA
 尚未改变六根/十根权威；持久化递归规则另列设计门，不借本轮设计授权提前实现。
 随后用户授权按推荐作默认决策，上述待裁决状态由D131与本节顶部执行更新取代；
 保留本段作为设计演进记录，不再把用户逐项确认当作开工前置。
+
+**D131单条Drain准备接缝（2026-09-08）**：现有InvocationArena source上的按值take已复用
+同一PreparedTerminalAuditDrain机制；token只保存exact slot与完整record，含EventId，不新增队列或
+重复authority字段。prepare/into无effect，record可只读供未来copyout，重验拒绝已消费/复用或漂移，
+不可失败commit才释放source。三项新回归覆盖空/Active-only、Active洞、prepare/drop不消费、真实
+消费与slot复用后stale、释放容量；17项invocation测试及kernel867全过。
+证据 `audit-drain-seam/`，kernel SHA-256=
+`46d6aa6c645d11fa8fcb0b4a2515b5705fd03335060847474c54b80125c0d092`，完整正式门35 runtime ROOT、
+原HS/SoS预算与signed raw通过。此次仍构建现有六根profile；未新增公开AuditStream/Wait source，
+没有Drain生产consumer、copyout故障或七根QEMU证据，2.2/2.7/2.8不勾选。
+
+**D131容量输入审计（2026-09-08）**：raw-store bootstrap Read/Write/Flush与raw-store/block/rng
+初始化MM调用会反复刷新单次deadline，没有总attempt上限；因此当前不能证明累计audit事件总量。
+64MiB盘normal namespace为7,936页/30个arena segments，254页只覆盖reserved-prefix；现有artifact
+资源profile仍支持1GiB/1023 segments。下一切片先固定有界重试及各metadata walker的逻辑请求上限，
+再由固定wire record尺寸计算spool；不从实测成功次数或64个并发capsule反推总量。
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 

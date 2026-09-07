@@ -48,9 +48,18 @@ handle自身deadline。现有文档没有规定一个可用于超时后Cancel/Ta
 
 ## 复核入口与实现状态
 
+容量复核补充：当前raw-store的bootstrap Read/Write/Flush和raw-store/block/rng的MM请求会刷新
+单次deadline后继续重试，尚无总attempt上限。采用的收束方向是把逻辑操作的总尝试预算与期限
+落实到受验证的service/machine profile，耗尽按现有ReadyFailed闭包处理；作为独立切片实现，
+不把这个问题混入单条Drain。具体上限先结合状态机和资源推导，当前没有拍定常数。
+64MiB测试盘的normal namespace为32,505,856 bytes（7,936页），arena为30个1MiB segment，
+254仅是reserved-prefix逻辑页读次数。现有raw-store artifact资源上限仍是1GiB/1023 segments；
+不能把一次成功运行的页数、设备总页数或64个并发capsule误当整个mount的累计事件上界。
+
 - [D131](../../../docs/decisions/D131-startup-audit-collection.md)：启动审计的正式取代链与约束。
 - [IPC审计正文](../../../docs/architecture/kernel/ipc.md)：所有权、交付、等待和失败不变量。
 - [原方案论证](boot-audit-design.md)：比较PM、独立Audit与kernel/HiveBase方案。
 - [plan §2](plan.md)：构建、源码和QEMU证据；这里的决策不自动使C3验收通过。
 
-当前代码仍是六根generation，Audit root和公开AuditStream尚未接入；后续每个实现切片回填plan/tasks。
+单条Drain机制已完成并通过kernel867与完整正式回归；当前仍是六根generation，Audit root和
+公开AuditStream尚未接入，没有用这些机制证据代签七根运行。后续切片继续回填plan/tasks。
