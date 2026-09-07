@@ -583,6 +583,18 @@ Committed 路径允许后续根已启动，并仍核对 exact MM 身份、receip
 下一阻塞是队列消费后的 Endpoint Wait 回复被 MM 解码拒绝；六根 Ready/CryptoReady 尚未成立。
 
 
+**Wait sequence-only 成功解码（2026-09-07）**：MM 第三次 Endpoint Wait 实际返回
+`Success/key=0/sequence=4/readiness=0`，符合 WaitCore 既定契约。IPC/Device decoder现允许该零level，
+仍拒绝未知bit、非零user key或spec index；消费者更新sequence并通过既有typed操作/重试检查状态。
+新增decoder正反例与runtime-native 10/10通过；完整formal门保持kernel 846、原栈预算与debt门。
+exact-six profile由原producer重生，仅变更受影响镜像的身份摘要。证据 `wait-level/`、`wait-level-runtime/`：
+kernel SHA-256=`fa4da1ec830b8b965e24eaa2e6bdbb140277fe03128107f4808ec2ff1f4e2450`，
+profile=`c00754405c14ba8ff0690127545e2848b4640140161fb97fb527f2376cc69959`。
+真实 QEMU MM 已继续服务，block 已提交 RootReady；随后普通 provider Endpoint Wait 尚未接入formal
+selector而触发driver退出。下一切片补既定provider Wait接线；Receive/Reply同样需按实际可达路径独立核对。
+尚未证明六根Ready/CryptoReady、真实重复IRQ/ACK或D90/恢复，2.2/2.3/2.5继续未完成。
+
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

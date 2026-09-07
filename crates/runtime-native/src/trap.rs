@@ -1621,11 +1621,7 @@ pub struct DeviceWaitResult {
 impl DeviceWaitResult {
     pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
         let (spec_index, readiness) = unpack_wait_observation(result.words[2]);
-        if result.words[0] != 0
-            || spec_index != 0
-            || readiness == 0
-            || readiness & !DEVICE_READY_MASK != 0
-        {
+        if result.words[0] != 0 || spec_index != 0 || readiness & !DEVICE_READY_MASK != 0 {
             return Err(KernelCallError::NonCanonicalSuccess);
         }
         Ok(Self {
@@ -1663,7 +1659,9 @@ impl IpcWaitResult {
         expected_readiness: u32,
     ) -> Result<Self, KernelCallError> {
         let (spec_index, readiness) = unpack_wait_observation(result.words[2]);
-        if result.words[0] != 0 || spec_index != 0 || readiness != expected_readiness {
+        // A sequence change may race with consumption and report a cleared predicate. The
+        // caller retains the new sequence and still rechecks through the typed operation.
+        if result.words[0] != 0 || spec_index != 0 || readiness & !expected_readiness != 0 {
             return Err(KernelCallError::NonCanonicalSuccess);
         }
         Ok(Self {
@@ -1889,6 +1887,43 @@ mod tests {
     extern crate std;
 
     use super::*;
+    #[test]
+    fn wait_decoders_preserve_sequence_changes_with_cleared_readiness() {
+        // Two endpoint dequeues can advance the source to sequence 4 with an empty queue.
+        let snapshot = KernelCallSuccess { words: [0, 4, 0] };
+        assert_eq!(
+            IpcWaitResult::from_endpoint_call_success(snapshot)
+                .unwrap()
+                .readiness_sequence(),
+            4,
+        );
+        assert_eq!(
+            IpcWaitResult::from_invocation_call_success(snapshot)
+                .unwrap()
+                .readiness_sequence(),
+            4,
+        );
+        let device = DeviceWaitResult::from_call_success(snapshot).unwrap();
+        assert_eq!(device.readiness_sequence(), 4);
+        assert!(!device.interrupt_pending());
+        assert!(!device.terminal());
+        for words in [[1, 4, 0], [0, 4, 1], [0, 4, 1u64 << 63]] {
+            let snapshot = KernelCallSuccess { words };
+            assert_eq!(
+                IpcWaitResult::from_endpoint_call_success(snapshot),
+                Err(KernelCallError::NonCanonicalSuccess),
+            );
+            assert_eq!(
+                IpcWaitResult::from_invocation_call_success(snapshot),
+                Err(KernelCallError::NonCanonicalSuccess),
+            );
+            assert_eq!(
+                DeviceWaitResult::from_call_success(snapshot),
+                Err(KernelCallError::NonCanonicalSuccess),
+            );
+        }
+    }
+
     use shared::{
         block_service::BlockEndpointRequest,
         device_gateway::DmaDirection,
@@ -3311,7 +3346,6 @@ mod tests {
         assert!(device_wait.terminal());
         for words in [
             [1, 23, u64::from(DEVICE_READY_INTERRUPT_PENDING) << 32],
-            [0, 23, 0],
             [0, 23, u64::from(DEVICE_READY_MASK << 1) << 32],
             [0, 23, (u64::from(DEVICE_READY_INTERRUPT_PENDING) << 32) | 1],
         ] {
