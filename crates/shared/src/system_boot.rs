@@ -86,6 +86,10 @@ pub const C3_RNG_DRIVER_ROOT_INDEX: u32 = 3;
 pub const C3_RAW_STORE_ROOT_INDEX: u32 = 4;
 pub const C3_ENTROPY_ROOT_INDEX: u32 = 5;
 
+/// D131: one initial request plus at most three retries for the existing retryable pre-Ready
+/// MM requests and raw-store page I/O. This is a service policy, not a kernel grant extension.
+pub const C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS: u32 = 4;
+
 pub const ENTROPY_PROCESS_SELF_SLOT: u32 = 0;
 pub const ENTROPY_SOURCE_CLIENT_SLOT: u32 = 1;
 pub const ENTROPY_BOOT_CLOCK_SLOT: u32 = 2;
@@ -348,13 +352,13 @@ pub const PM_FAILURE_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator Failure v1\0"
 pub const MM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry ReadyContract v4\0";
 pub const MM_FAILURE_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry Failure v3\0";
 pub const BLOCK_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS VirtIO Block Driver ReadyContract v1\0";
+    b"ScriptOS VirtIO Block Driver ReadyContract v2\0";
 pub const BLOCK_DRIVER_FAILURE_DOMAIN: &[u8] = b"ScriptOS VirtIO Block Driver Failure v1\0";
 pub const RNG_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS VirtIO RNG Driver ReadyContract v1\0";
+    b"ScriptOS VirtIO RNG Driver ReadyContract v2\0";
 pub const RNG_DRIVER_FAILURE_DOMAIN: &[u8] = b"ScriptOS VirtIO RNG Driver Failure v1\0";
 pub const RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS Persistent RawStore ReadyContract v1\0";
+    b"ScriptOS Persistent RawStore ReadyContract v2\0";
 pub const RAW_STORE_FAILURE_DOMAIN: &[u8] = b"ScriptOS Persistent RawStore Failure v1\0";
 pub const fn pm_process_self_handle() -> RawHandle {
     match RawHandle::new(
@@ -855,6 +859,7 @@ pub fn block_driver_ready_contract_digest() -> [u8; 32] {
     hasher.update(&MM_SYSTEM_MEMORY_OPERATION_SET_ID.to_le_bytes());
     hasher.update(&BLOCK_DRIVER_MEMORY_CLIENT_RIGHTS.to_le_bytes());
     hasher.update(&BLOCK_DRIVER_REQUEST_WINDOW_TICKS.to_le_bytes());
+    hasher.update(&C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS.to_le_bytes());
     hasher.update(&DEVICE_INTERFACE_ID[0].to_le_bytes());
     hasher.update(&DEVICE_INTERFACE_ID[1].to_le_bytes());
     hasher.update(&DEVICE_INTERFACE_REVISION.to_le_bytes());
@@ -917,6 +922,7 @@ pub fn rng_driver_ready_contract_digest() -> [u8; 32] {
     hasher.update(&MM_SYSTEM_MEMORY_OPERATION_SET_ID.to_le_bytes());
     hasher.update(&RNG_DRIVER_MEMORY_CLIENT_RIGHTS.to_le_bytes());
     hasher.update(&RNG_DRIVER_REQUEST_WINDOW_TICKS.to_le_bytes());
+    hasher.update(&C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS.to_le_bytes());
     hasher.update(&DEVICE_INTERFACE_ID[0].to_le_bytes());
     hasher.update(&DEVICE_INTERFACE_ID[1].to_le_bytes());
     hasher.update(&DEVICE_INTERFACE_REVISION.to_le_bytes());
@@ -1020,6 +1026,7 @@ pub fn raw_store_ready_contract_digest() -> [u8; 32] {
     );
     hasher.update(&RAW_STORE_MEMORY_CLIENT_RIGHTS.to_le_bytes());
     hasher.update(&RAW_STORE_REQUEST_WINDOW_TICKS.to_le_bytes());
+    hasher.update(&C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS.to_le_bytes());
     hasher.update(&RAW_STORE_BLOCK_READ_PROFILE_KEY.raw().to_le_bytes());
     hasher.update(&RAW_STORE_BLOCK_WRITE_PROFILE_KEY.raw().to_le_bytes());
     hasher.update(&RAW_STORE_BLOCK_BUFFER_PAGE_COUNT.to_le_bytes());

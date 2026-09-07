@@ -34,7 +34,7 @@ use scriptos_system_services::{
         BlockAdapterError, BlockCompletionOutcome, BlockEndpointAdapter, BlockQueue, BlockRequest,
         BlockTicket,
     },
-    kernel_call_failure_status, BlockBootstrapFailureStage,
+    kernel_call_failure_status, retry_bootstrap_request, BlockBootstrapFailureStage,
 };
 #[cfg(target_os = "scriptos")]
 use shared::{
@@ -727,21 +727,26 @@ fn call_mm_until_terminal(
     request: MmSystemMemoryRequest,
     stage: BlockBootstrapFailureStage,
 ) -> MmSystemMemoryReply {
-    loop {
-        let deadline = service_deadline(BLOCK_DRIVER_REQUEST_WINDOW_TICKS).unwrap_or_else(|_| {
-            fail_before_ready(BlockBootstrapFailureStage::Clock, KernelStatus::WrongState)
-        });
-        match call_mm_once(request, deadline) {
-            Ok(MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Pending))
-            | Err(KernelCallError::Kernel(
-                KernelStatus::Cancelled
-                | KernelStatus::DeadlineExceeded
-                | KernelStatus::ClockEpochMismatch,
-            )) => yield_once(),
-            Ok(reply) => return reply,
-            Err(error) => fail_before_ready(stage, kernel_call_failure_status(error)),
-        }
-    }
+    retry_bootstrap_request(
+        || {
+            let deadline =
+                service_deadline(BLOCK_DRIVER_REQUEST_WINDOW_TICKS).unwrap_or_else(|_| {
+                    fail_before_ready(BlockBootstrapFailureStage::Clock, KernelStatus::WrongState)
+                });
+            match call_mm_once(request, deadline) {
+                Ok(MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Pending))
+                | Err(KernelCallError::Kernel(
+                    KernelStatus::Cancelled
+                    | KernelStatus::DeadlineExceeded
+                    | KernelStatus::ClockEpochMismatch,
+                )) => Ok(None),
+                Ok(reply) => Ok(Some(reply)),
+                Err(error) => Err(kernel_call_failure_status(error)),
+            }
+        },
+        yield_once,
+    )
+    .unwrap_or_else(|status| fail_before_ready(stage, status))
 }
 
 #[cfg(target_os = "scriptos")]

@@ -32,7 +32,9 @@ use runtime_native::{
     StartupContext,
 };
 #[cfg(target_os = "scriptos")]
-use scriptos_system_services::{kernel_call_failure_status, RawStoreBootstrapFailureStage};
+use scriptos_system_services::{
+    kernel_call_failure_status, retry_bootstrap_request, RawStoreBootstrapFailureStage,
+};
 #[cfg(target_os = "scriptos")]
 use shared::{
     block_service::{
@@ -3855,33 +3857,38 @@ fn read_page_into_owner_buffer(
         .unwrap_or_else(|| fail_before_ready(stage, KernelStatus::InvalidDescriptor));
     let request = BlockEndpointRequest::read(lba, block_count, 0, buffer)
         .unwrap_or_else(|| fail_before_ready(stage, KernelStatus::AbiRevisionMismatch));
-    loop {
-        let deadline = service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|error| {
-            fail_before_ready(
-                RawStoreBootstrapFailureStage::Clock,
-                kernel_call_failure_status(error),
-            )
-        });
-        match call_block_once(request, deadline) {
-            Ok(reply) if reply.status() == BlockServiceProviderStatus::Success => return,
-            Ok(reply)
-                if matches!(
-                    reply.status(),
-                    BlockServiceProviderStatus::QueueExhausted
-                        | BlockServiceProviderStatus::Cancelled
-                ) =>
-            {
-                yield_once()
+    retry_bootstrap_request(
+        || {
+            let deadline =
+                service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|error| {
+                    fail_before_ready(
+                        RawStoreBootstrapFailureStage::Clock,
+                        kernel_call_failure_status(error),
+                    )
+                });
+            match call_block_once(request, deadline) {
+                Ok(reply) if reply.status() == BlockServiceProviderStatus::Success => Ok(Some(())),
+                Ok(reply)
+                    if matches!(
+                        reply.status(),
+                        BlockServiceProviderStatus::QueueExhausted
+                            | BlockServiceProviderStatus::Cancelled
+                    ) =>
+                {
+                    Ok(None)
+                }
+                Ok(reply) => Err(block_provider_failure_status(reply.status())),
+                Err(KernelCallError::Kernel(
+                    KernelStatus::Cancelled
+                    | KernelStatus::DeadlineExceeded
+                    | KernelStatus::ClockEpochMismatch,
+                )) => Ok(None),
+                Err(error) => Err(kernel_call_failure_status(error)),
             }
-            Ok(reply) => fail_before_ready(stage, block_provider_failure_status(reply.status())),
-            Err(KernelCallError::Kernel(
-                KernelStatus::Cancelled
-                | KernelStatus::DeadlineExceeded
-                | KernelStatus::ClockEpochMismatch,
-            )) => yield_once(),
-            Err(error) => fail_before_ready(stage, kernel_call_failure_status(error)),
-        }
-    }
+        },
+        yield_once,
+    )
+    .unwrap_or_else(|status| fail_before_ready(stage, status));
 }
 
 /// Runtime read path for the promoted service owner.
@@ -4134,54 +4141,64 @@ fn write_owner_buffer_page(
         .unwrap_or_else(|| fail_before_ready(stage, KernelStatus::InvalidDescriptor));
     let request = BlockEndpointRequest::write(lba, block_count, 0, buffer)
         .unwrap_or_else(|| fail_before_ready(stage, KernelStatus::AbiRevisionMismatch));
-    loop {
-        let deadline = service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|error| {
-            fail_before_ready(
-                RawStoreBootstrapFailureStage::Clock,
-                kernel_call_failure_status(error),
-            )
-        });
-        match call_block_once(request, deadline) {
-            Ok(reply) if reply.status() == BlockServiceProviderStatus::Success => return,
-            Ok(reply)
-                if matches!(
-                    reply.status(),
-                    BlockServiceProviderStatus::QueueExhausted
-                        | BlockServiceProviderStatus::Cancelled
-                ) =>
-            {
-                yield_once()
+    retry_bootstrap_request(
+        || {
+            let deadline =
+                service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|error| {
+                    fail_before_ready(
+                        RawStoreBootstrapFailureStage::Clock,
+                        kernel_call_failure_status(error),
+                    )
+                });
+            match call_block_once(request, deadline) {
+                Ok(reply) if reply.status() == BlockServiceProviderStatus::Success => Ok(Some(())),
+                Ok(reply)
+                    if matches!(
+                        reply.status(),
+                        BlockServiceProviderStatus::QueueExhausted
+                            | BlockServiceProviderStatus::Cancelled
+                    ) =>
+                {
+                    Ok(None)
+                }
+                Ok(reply) => Err(block_provider_failure_status(reply.status())),
+                Err(error) => Err(kernel_call_failure_status(error)),
             }
-            Ok(reply) => fail_before_ready(stage, block_provider_failure_status(reply.status())),
-            Err(error) => fail_before_ready(stage, kernel_call_failure_status(error)),
-        }
-    }
+        },
+        yield_once,
+    )
+    .unwrap_or_else(|status| fail_before_ready(stage, status));
 }
 
 #[cfg(target_os = "scriptos")]
 fn flush_block(stage: RawStoreBootstrapFailureStage) {
-    loop {
-        let deadline = service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|error| {
-            fail_before_ready(
-                RawStoreBootstrapFailureStage::Clock,
-                kernel_call_failure_status(error),
-            )
-        });
-        match call_block_once(BlockEndpointRequest::Flush, deadline) {
-            Ok(reply) if reply.status() == BlockServiceProviderStatus::Success => return,
-            Ok(reply)
-                if matches!(
-                    reply.status(),
-                    BlockServiceProviderStatus::QueueExhausted
-                        | BlockServiceProviderStatus::Cancelled
-                ) =>
-            {
-                yield_once()
+    retry_bootstrap_request(
+        || {
+            let deadline =
+                service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|error| {
+                    fail_before_ready(
+                        RawStoreBootstrapFailureStage::Clock,
+                        kernel_call_failure_status(error),
+                    )
+                });
+            match call_block_once(BlockEndpointRequest::Flush, deadline) {
+                Ok(reply) if reply.status() == BlockServiceProviderStatus::Success => Ok(Some(())),
+                Ok(reply)
+                    if matches!(
+                        reply.status(),
+                        BlockServiceProviderStatus::QueueExhausted
+                            | BlockServiceProviderStatus::Cancelled
+                    ) =>
+                {
+                    Ok(None)
+                }
+                Ok(reply) => Err(block_provider_failure_status(reply.status())),
+                Err(error) => Err(kernel_call_failure_status(error)),
             }
-            Ok(reply) => fail_before_ready(stage, block_provider_failure_status(reply.status())),
-            Err(error) => fail_before_ready(stage, kernel_call_failure_status(error)),
-        }
-    }
+        },
+        yield_once,
+    )
+    .unwrap_or_else(|status| fail_before_ready(stage, status));
 }
 
 #[cfg(target_os = "scriptos")]
@@ -4231,24 +4248,28 @@ fn call_mm_until_terminal(
     request: MmSystemMemoryRequest,
     stage: RawStoreBootstrapFailureStage,
 ) -> MmSystemMemoryReply {
-    loop {
-        let deadline = service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|_| {
-            fail_before_ready(
-                RawStoreBootstrapFailureStage::Clock,
-                KernelStatus::WrongState,
-            )
-        });
-        match call_mm_once(request, deadline) {
-            Ok(MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Pending))
-            | Err(KernelCallError::Kernel(
-                KernelStatus::Cancelled
-                | KernelStatus::DeadlineExceeded
-                | KernelStatus::ClockEpochMismatch,
-            )) => yield_once(),
-            Ok(reply) => return reply,
-            Err(error) => fail_before_ready(stage, kernel_call_failure_status(error)),
-        }
-    }
+    retry_bootstrap_request(
+        || {
+            let deadline = service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|_| {
+                fail_before_ready(
+                    RawStoreBootstrapFailureStage::Clock,
+                    KernelStatus::WrongState,
+                )
+            });
+            match call_mm_once(request, deadline) {
+                Ok(MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Pending))
+                | Err(KernelCallError::Kernel(
+                    KernelStatus::Cancelled
+                    | KernelStatus::DeadlineExceeded
+                    | KernelStatus::ClockEpochMismatch,
+                )) => Ok(None),
+                Ok(reply) => Ok(Some(reply)),
+                Err(error) => Err(kernel_call_failure_status(error)),
+            }
+        },
+        yield_once,
+    )
+    .unwrap_or_else(|status| fail_before_ready(stage, status))
 }
 
 #[cfg(target_os = "scriptos")]

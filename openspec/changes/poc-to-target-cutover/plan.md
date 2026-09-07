@@ -859,6 +859,23 @@ ReservedPrefixRead(8)/AuditUnavailable(20)；anchor选择已通过。InvocationA
 资源profile仍支持1GiB/1023 segments。下一切片先固定有界重试及各metadata walker的逻辑请求上限，
 再由固定wire record尺寸计算spool；不从实测成功次数或64个并发capsule反推总量。
 
+**D131有界启动重试（2026-09-08）**：六处bootstrap重试已统一为最多4次attempt，含首次；
+保留request identity、retryable分类、单次window与原失败stage。第4次仍retryable则ResourceExhausted，
+无第5次Invoke/最终yield。三个ReadyContract推进v2并绑定次数，原producer只改变block/rng/raw-store
+的镜像身份与Ready digest。shared定向7项、system-services lib25项与完整正式门通过，kernel867、
+35 runtime ROOT与HS/SoS原122,896/59,744-byte链保持；signed raw认证通过。
+证据 `bootstrap-attempts/`：kernel SHA-256=
+`2e6df8aa0586199193ef4d3781cc93ae2ec0641d698a27cb81e7cdf0e60d4118`，profile=
+`9c3be65b59a81c0abdab7646a0b14a4f37829f7817da0fc384c152e2140877d0`。
+独立源码复核未发现重试语义漂移；这些证据尚不证明实际四次故障运行、mount总量或spool容量。
+
+本generation的QEMU回归 `bootstrap-attempts-irq-runtime/` 在首个Read的driver执行期间遇到IRQ，
+trap222后进入SoS assembly拒绝环，未完成两次Read。保留原trace与脚本，运行副本已清理；
+未改guest寄存器/PTE。停点kernel+0x548，scause=interrupt9、guest sepc=0x93dd6f14、
+sstatus=0x200000120（SPP=1）。源码确认formal HS恢复尾固定sstatus.SPP=1，物理IRQ打断VU时
+没有保留原privilege；先前IRQ恰在VS idle时的成功证据不能覆盖这个分支。此独立D126恢复缺陷
+拆为2.7b，不能通过放宽SoS的SPP拒绝检查解决。2.7a暂不勾选，待该修复后的真实块读回归。
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

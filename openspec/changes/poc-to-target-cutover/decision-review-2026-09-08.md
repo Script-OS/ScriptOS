@@ -70,3 +70,13 @@ attempt（首次+3次暂态容忍），正常完成只需首次；这是一项�
 
 单条Drain机制已完成并通过kernel867与完整正式回归；当前仍是六根generation，Audit root和
 公开AuditStream尚未接入，没有用这些机制证据代签七根运行。后续切片继续回填plan/tasks。
+
+启动重试已实现并通过正式门；新signed raw的真实IRQ恰好打断VU driver，暴露了formal HS尾段
+固定SPP=1的独立缺陷。推荐并采用按硬件trap前身份恢复VU/VS，保留SoS的SPP拒绝；不能以放宽
+检查容忍错误升权。按RISC-V H规范，HS SRET由hstatus.SPV和sstatus.SPP决定V及privilege，
+SPVP用于保留虚拟访存身份，不能拿guest可写的vsstatus.SPP代替。具体修复和验证独立为2.7b。
+参考：[RISC-V H规范](https://docs.riscv.org/reference/isa/priv/hypervisor.html)。
+
+容量只读审计补充：walker的next_request先发I/O、consume后拒绝越界页，累计上界必须包含
+各实例可能的失败读。raw-store namespace查询直接调用start_block_invocation，绕过call_block_once；
+后续总量预算须覆盖两路，不能只在后者计数。尚未选定总量/字节值，也未新增预算实体。

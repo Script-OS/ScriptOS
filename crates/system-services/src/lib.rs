@@ -20,6 +20,24 @@ use shared::{
     system_boot::MM_BOOT_IMPORT_MAX_BYTES,
 };
 
+/// Run one pre-Ready logical request with the package-bound bootstrap attempt ceiling. `None` is the
+/// only retryable result; errors remain terminal and the final exhausted attempt does not yield.
+pub fn retry_bootstrap_request<T>(
+    mut attempt: impl FnMut() -> Result<Option<T>, KernelStatus>,
+    mut retry_yield: impl FnMut(),
+) -> Result<T, KernelStatus> {
+    for attempt_index in 0..shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS {
+        match attempt()? {
+            Some(value) => return Ok(value),
+            None if attempt_index + 1 < shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS => {
+                retry_yield()
+            }
+            None => {}
+        }
+    }
+    Err(KernelStatus::ResourceExhausted)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum PmBootstrapFailureStage {
@@ -189,6 +207,61 @@ pub const fn kernel_call_failure_status(error: KernelCallError) -> KernelStatus 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::cell::Cell;
+
+    #[test]
+    fn bootstrap_retry_exhaustion_has_no_fifth_attempt_or_final_yield() {
+        let attempts = Cell::new(0);
+        let yields = Cell::new(0);
+        assert_eq!(
+            retry_bootstrap_request::<u32>(
+                || {
+                    attempts.set(attempts.get() + 1);
+                    Ok(None)
+                },
+                || yields.set(yields.get() + 1),
+            ),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(attempts.get(), 4);
+        assert_eq!(yields.get(), 3);
+    }
+
+    #[test]
+    fn bootstrap_retry_can_succeed_on_the_fourth_attempt() {
+        let attempts = Cell::new(0);
+        let yields = Cell::new(0);
+        assert_eq!(
+            retry_bootstrap_request(
+                || {
+                    attempts.set(attempts.get() + 1);
+                    Ok((attempts.get() == 4).then_some(0xA5u32))
+                },
+                || yields.set(yields.get() + 1),
+            ),
+            Ok(0xA5)
+        );
+        assert_eq!(attempts.get(), 4);
+        assert_eq!(yields.get(), 3);
+    }
+
+    #[test]
+    fn bootstrap_retry_propagates_fatal_error_immediately() {
+        let attempts = Cell::new(0);
+        let yields = Cell::new(0);
+        assert_eq!(
+            retry_bootstrap_request::<u32>(
+                || {
+                    attempts.set(attempts.get() + 1);
+                    Err(KernelStatus::ProviderDead)
+                },
+                || yields.set(yields.get() + 1),
+            ),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(yields.get(), 0);
+    }
 
     #[test]
     fn boundary_corruption_is_not_downgraded_to_a_provider_error() {
