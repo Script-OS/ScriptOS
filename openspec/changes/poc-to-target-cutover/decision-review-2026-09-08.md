@@ -398,3 +398,21 @@ Active转Unhealthy需联合预检未启动StartPermit的terminal wakes并实际�
 因此不把“保留记录”写成“失败后仍可消费”；Audit waiter随其真实D90撤销。PM整代teardown和
 Unhealthy terminal入口收尾仍是独立闭环依赖，不能用first-failure类型重构冒充关闭2.4。
 本节为已审查的后续实施方向，尚未落代码。
+
+
+## 22. 终局读取授权与最后observer关闭分开收束
+
+v9已同时证明正常两批成功/CryptoReady/mount，以及逐trap延迟导致TakeResult过期的独立失败。
+进一步审查确认两个原因不同：caller Invocation grant直接复用了operation deadline；Close返回7
+则是formal split Close禁止最后observer放弃尚未领取的结果，不是Close检查了过期grant。
+通用composite Close已有release_result_attachments与commit_result_taken语义，可作为复用依据。
+
+采用先单独补齐最后observer的result abandon/attachment release事务，保留Close不等于Cancel；
+formal Close也应从exact当前本地slot/generation取得释放权，不再要求provider仍存活。不得只删除
+unclaimed保护后遗漏reservation/ref释放，必须在同一预检/提交门完成且只释放一次。Unhealthy
+入口和PM整代barrier仍按2.4闭合，不能用Close局部机制代签它们。
+
+Invocation的operation deadline继续唯一约束Reply/terminal竞争；延迟Cancel还须先考虑已到期
+terminal，不能事后改成Cancelled。独立有限cleanup grant是候选方案，但具体grace的来源与边界
+仍需下一切片验证，当前不引入新profile参数、不延长调用时限，也不删TakeResult的授权检查。
+本节明确下一实施次序及尚未落实的边界；正常链路通过不代表终局清理债务已关闭。
