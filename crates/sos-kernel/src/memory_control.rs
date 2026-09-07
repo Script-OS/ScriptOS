@@ -2330,6 +2330,23 @@ fn memory_control_bulk_profile_digest(
     registry_digest: [u8; 32],
     profiles: &[Option<MemoryControlBulkProfileBinding>],
 ) -> Result<[u8; 32], KernelStatus> {
+    // Finish the field hasher before validating each per-root projection, whose
+    // digest needs its own hasher workspace.
+    let digest = memory_control_bulk_profile_field_digest(generation, registry_digest, profiles)?;
+    validate_bulk_profile_projections(profiles)?;
+    if digest_is_zero(&digest) {
+        Err(KernelStatus::InvalidDescriptor)
+    } else {
+        Ok(digest)
+    }
+}
+
+#[inline(never)]
+fn memory_control_bulk_profile_field_digest(
+    generation: BootGenerationId,
+    registry_digest: [u8; 32],
+    profiles: &[Option<MemoryControlBulkProfileBinding>],
+) -> Result<[u8; 32], KernelStatus> {
     let mut previous = None;
     let mut hasher = blake3::Hasher::new();
     hasher.update(MEMORY_CONTROL_BULK_PROFILE_DIGEST_DOMAIN);
@@ -2368,6 +2385,13 @@ fn memory_control_bulk_profile_digest(
         hash_object_ref(&mut hasher, binding.endpoint());
     }
 
+    Ok(*hasher.finalize().as_bytes())
+}
+
+#[inline(never)]
+fn validate_bulk_profile_projections(
+    profiles: &[Option<MemoryControlBulkProfileBinding>],
+) -> Result<(), KernelStatus> {
     // Prove that the journal owns each complete canonical per-root set rather than a valid-looking
     // subset. The set digest includes count and every machine field; one root cannot splice facts
     // from another root because owner_root_index partitions the already canonical global prefix.
@@ -2396,7 +2420,16 @@ fn memory_control_bulk_profile_digest(
             return Err(KernelStatus::InvalidDescriptor);
         }
     }
-    let digest = *hasher.finalize().as_bytes();
+    Ok(())
+}
+
+fn memory_control_dma_profile_digest(
+    generation: BootGenerationId,
+    registry_digest: [u8; 32],
+    profiles: &[Option<MemoryControlDmaProfileBinding>],
+) -> Result<[u8; 32], KernelStatus> {
+    let digest = memory_control_dma_profile_field_digest(generation, registry_digest, profiles)?;
+    validate_dma_profile_projections(profiles)?;
     if digest_is_zero(&digest) {
         Err(KernelStatus::InvalidDescriptor)
     } else {
@@ -2404,7 +2437,8 @@ fn memory_control_bulk_profile_digest(
     }
 }
 
-fn memory_control_dma_profile_digest(
+#[inline(never)]
+fn memory_control_dma_profile_field_digest(
     generation: BootGenerationId,
     registry_digest: [u8; 32],
     profiles: &[Option<MemoryControlDmaProfileBinding>],
@@ -2446,7 +2480,13 @@ fn memory_control_dma_profile_digest(
         hasher.update(&binding.policy_set_digest());
         hash_object_ref(&mut hasher, binding.device());
     }
+    Ok(*hasher.finalize().as_bytes())
+}
 
+#[inline(never)]
+fn validate_dma_profile_projections(
+    profiles: &[Option<MemoryControlDmaProfileBinding>],
+) -> Result<(), KernelStatus> {
     let mut cursor = 0usize;
     while cursor < profiles.len() {
         let first = profiles[cursor].ok_or(KernelStatus::InvalidDescriptor)?;
@@ -2474,12 +2514,7 @@ fn memory_control_dma_profile_digest(
             return Err(KernelStatus::InvalidDescriptor);
         }
     }
-    let digest = *hasher.finalize().as_bytes();
-    if digest_is_zero(&digest) {
-        Err(KernelStatus::InvalidDescriptor)
-    } else {
-        Ok(digest)
-    }
+    Ok(())
 }
 
 fn hash_object_ref(hasher: &mut blake3::Hasher, object: ObjectRef) {
