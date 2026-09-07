@@ -1417,6 +1417,32 @@ pub(crate) fn dispatch_device(
     owner.device_gateway(function, arguments, workspace, hgatp_root)
 }
 
+/// Standard VS RFENCE through the entered generation's immutable single-vHart route.
+#[cfg(target_arch = "riscv64")]
+pub(crate) fn dispatch_rfence(
+    function: usize,
+    arguments: [usize; 6],
+    workspace: WorkspaceResourceIdentity,
+    hgatp_root: usize,
+) -> Result<Result<usize, usize>, BootPrivateHandoffOwnerError> {
+    if crate::context::this_hart() != crate::mp::init_hart_id() {
+        return Err(BootPrivateHandoffOwnerError::WrongHart);
+    }
+    // SAFETY: the decision hart owns this record; nested HS interrupts remain disabled.
+    let owner = unsafe { &*BOOT_PRIVATE_HANDOFF_OWNER.0.get() }
+        .as_ref()
+        .ok_or(BootPrivateHandoffOwnerError::Conflict)?;
+    owner.validate_trap_provenance(workspace, hgatp_root)?;
+    let receipt = owner.kernel.receipt();
+    Ok(crate::mp::boot_remote_fence(
+        function,
+        arguments,
+        receipt.entry_registers().decision_vhart() as usize,
+        receipt.decision_hart() as usize,
+        receipt.hgatp_value(),
+    ))
+}
+
 #[cfg(target_arch = "riscv64")]
 pub(crate) fn ingress_external_interrupt(
     workspace: WorkspaceResourceIdentity,

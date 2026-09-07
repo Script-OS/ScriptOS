@@ -1436,6 +1436,10 @@ impl KernelBootstrapReceipt {
         self.hgatp_root
     }
 
+    pub(crate) fn hgatp_value(self) -> usize {
+        formal_hgatp_value(self.hgatp_root, self.vmid)
+    }
+
     pub(crate) const fn gstage_root_generation(self) -> u64 {
         self.gstage_root_generation
     }
@@ -1468,6 +1472,7 @@ enum KernelExecutionState {
 }
 
 const FORMAL_TIME_EXTENSION: u64 = 0x5449_4d45;
+const FORMAL_RFENCE_EXTENSION: u64 = 0x5246_4e43;
 const FORMAL_TIME_FUNCTION: usize = 0;
 const FORMAL_VS_ECALL: usize = 10;
 const FORMAL_STIP: usize = (1usize << (usize::BITS - 1)) | 5;
@@ -1561,6 +1566,17 @@ fn commit_formal_timer_frame(frame: &mut BootKernelTrapFrame, plan: FormalTimerP
     }
 }
 
+fn commit_formal_rfence_frame(
+    frame: &mut BootKernelTrapFrame,
+    result: Result<usize, usize>,
+    continuation: usize,
+) {
+    frame.regs[10] = result.err().unwrap_or(0);
+    // The acknowledged host-hart mask is private transport evidence, not an SBI value.
+    frame.regs[11] = 0;
+    frame.sepc = continuation;
+}
+
 fn commit_formal_timer_plan(frame: &mut BootKernelTrapFrame, plan: FormalTimerPlan) {
     match plan {
         FormalTimerPlan::Time {
@@ -1634,7 +1650,7 @@ impl BootKernelTrapFrame {
         self.sepc = receipt.entry as usize;
         self.workspace_packed = receipt.workspace.packed();
         self.hgatp_root = receipt.hgatp_root;
-        self.hgatp_value = formal_hgatp_value(receipt.hgatp_root, receipt.vmid);
+        self.hgatp_value = receipt.hgatp_value();
         self.decision_hart = receipt.decision_hart as usize;
     }
 }
@@ -2056,6 +2072,23 @@ mod tests {
     }
 
     #[test]
+    fn formal_rfence_reply_keeps_host_ack_private_and_preserves_other_registers() {
+        for result in [Ok(1usize << 3), Err((-3isize) as usize)] {
+            let mut frame = frame();
+            frame.regs = [0xA5; 32];
+            commit_formal_rfence_frame(&mut frame, result, 0x8004);
+            assert_eq!(frame.regs[10], result.err().unwrap_or(0));
+            assert_eq!(frame.regs[11], 0);
+            assert_eq!(frame.sepc, 0x8004);
+            for (index, value) in frame.regs.iter().enumerate() {
+                if index != 10 && index != 11 {
+                    assert_eq!(*value, 0xA5);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn formal_stip_plan_preserves_pc_and_rmw_helpers_touch_only_vstip() {
         let mut frame = frame();
         let before_sepc = frame.sepc;
@@ -2083,8 +2116,8 @@ mod tests {
 }
 
 /// Enter the formal kernel from the record-embedded frame. This function has no legacy return
-/// path; only the exact boot-handoff and Device private extensions may return, and the old
-/// rotation dispatcher is unreachable.
+/// path; only the authenticated formal SBI/private extensions and admitted interrupts may return.
+/// The old rotation dispatcher is unreachable.
 pub(crate) unsafe fn enter_formal_kernel(frame: NonNull<BootKernelTrapFrame>) -> ! {
     _enter_formal_boot_kernel(frame.as_ptr())
 }
@@ -2133,6 +2166,22 @@ extern "C" fn boot_kernel_trap_handle(
             frame.regs[14] as u64,
             frame.regs[15] as u64,
         ];
+        if frame.regs[17] as u64 == FORMAL_RFENCE_EXTENSION {
+            // Validate continuation before the first fence effect. Route/root facts come from
+            // the entered execution record, never the guest mask or the legacy identity route.
+            let continuation = sepc
+                .checked_add(4)
+                .unwrap_or_else(|| crate::console::halt());
+            let result = crate::boot_private_handoff::dispatch_rfence(
+                function as usize,
+                arguments.map(|word| word as usize),
+                workspace,
+                frame.hgatp_root,
+            )
+            .unwrap_or_else(|_| crate::console::halt());
+            commit_formal_rfence_frame(frame, result, continuation);
+            return 0;
+        }
         let handled = match frame.regs[17] as u64 {
             shared::boot_private_handoff::BOOT_PRIVATE_HANDOFF_EXTENSION => {
                 crate::boot_private_handoff::dispatch_exchange(

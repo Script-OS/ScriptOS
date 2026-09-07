@@ -15,7 +15,8 @@
 D126 exact `2 << 32`、HS stvec 对齐和 runtime CSR 消费者已修复。
 LaunchAuthority 已对齐 C3 六根；Frozen resident 清理已真实 QEMU 回滚到 typed Retired、ledger 保持 Unhealthy。机器 epoch 3 将共享启动窗口改为 10 秒，正式门通过，PM StartCommit 实测成功；publication 前后 snapshot 校验已修正并实测进入首次 ASID switch，随后 RFENCE ecall 被 HS 拒绝，尚未执行 PM VU，2.2 保持未完成。
 2.1 已完成，2.3 代码/host/ELF 通过但 D90 运行故障证据未齐；2.4 已审计、尚未实施。
-HS 完整栈深度门仍需独立补齐，不能由 SoS 栈门代签。
+RFENCE 接线的 host/formal 门已通过；新 QEMU 在更早 source reservation 处确认 HS 栈越界 17,712 bytes，覆盖 frame pool，尚未执行 RFENCE。
+HS 初始化 scratch 与完整栈深度门现为运行前置阻塞，须独立收束，不能由 SoS 栈门代签。
 
 - [x] 1.1 关闭 final ELF 的 exact local-jump/callee 分类缺口，重新取得 runtime roots、两个 StartCommit probe 和 bootstrap root 的保守 numeric call-depth；继续拒绝无证明的间接调用和递归。验证：现有 walker 正反 fixtures、真实 RV64 ELF，记录 hottest path；数值超限留给后续对应切片，不以分类完成宣称栈门全绿。
 - [x] 1.2 在 1.1 的实测路径上逐项收束 bootstrap 大 frame，使从 `_start` 开始的完整 bootstrap 栈域不超过 D126 的 64KiB，并进入 enforced ROOT。每条超限链独立提交；验证：真实 ELF call-depth、原有 host 语义门，无新增内存权威或放宽阈值。

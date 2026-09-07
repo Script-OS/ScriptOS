@@ -51,6 +51,7 @@ const MAX_TARGETED_FENCE_PAGES: usize = 64;
 const MAX_GSTAGE_MUTATION_PAGES: u32 = 16;
 const MAX_GUEST_PHYSICAL_EXCLUSIVE: u64 = 1u64 << 41;
 const RFENCE_ERR_FAILED: usize = (-1isize) as usize;
+const RFENCE_ERR_NOT_SUPPORTED: usize = (-2isize) as usize;
 const RFENCE_ERR_INVALID_PARAM: usize = (-3isize) as usize;
 const RFENCE_ERR_INVALID_ADDRESS: usize = (-5isize) as usize;
 const MAX_VS_ASID: usize = u16::MAX as usize;
@@ -176,6 +177,37 @@ fn admitted_rfence_targets(mask: usize, base: usize) -> Option<usize> {
         return None;
     }
     Some(targets)
+}
+
+/// Resolve the SBI hart-mask/base pair used by the formal boot kernel.  The boot
+/// execution record owns one virtual decision hart only; unlike the legacy
+/// inventory route, no caller-provided mask may name another virtual hart.
+/// `false` is the SBI empty-mask no-op, while `true` selects the exact decision
+/// vHart and is translated to the host route by the caller.
+fn admitted_boot_rfence_target(
+    mask: usize,
+    base: usize,
+    decision_vhart: usize,
+) -> Result<bool, usize> {
+    if decision_vhart >= usize::BITS as usize {
+        return Err(RFENCE_ERR_INVALID_PARAM);
+    }
+    if base == usize::MAX {
+        // SBI's all-available form ignores mask. The formal route has exactly
+        // one vHart, so even mask=0 selects that sole target.
+        return Ok(true);
+    }
+    if mask == 0 {
+        return Ok(false);
+    }
+    if base >= usize::BITS as usize || decision_vhart < base {
+        return Err(RFENCE_ERR_INVALID_PARAM);
+    }
+    let offset = decision_vhart - base;
+    if offset >= usize::BITS as usize || mask != (1usize << offset) {
+        return Err(RFENCE_ERR_INVALID_PARAM);
+    }
+    Ok(true)
 }
 
 fn full_fence_range(start: usize, size: usize) -> bool {
@@ -557,6 +589,20 @@ fn remote_fence(
     asid: usize,
 ) -> Result<usize, usize> {
     let targets = admitted_rfence_targets(mask, base).ok_or(RFENCE_ERR_INVALID_PARAM)?;
+    remote_fence_admitted(targets, kind, hgatp, start, size, asid)
+}
+
+/// Execute the common RFENCE request/ack transport after a caller-specific route
+/// has already been authenticated.  Legacy SBI callers use the DTB-derived
+/// `admitted_rfence_targets`; formal boot uses the single decision-hart route.
+fn remote_fence_admitted(
+    targets: usize,
+    kind: usize,
+    hgatp: usize,
+    start: usize,
+    size: usize,
+    asid: usize,
+) -> Result<usize, usize> {
     if kind != RFENCE_FENCE_I && !valid_fence_range(start, size) {
         return Err(RFENCE_ERR_INVALID_ADDRESS);
     }
@@ -632,6 +678,35 @@ fn remote_fence(
     }
     // No rollback: a missing acknowledgement makes translation state ambiguous.
     Err(RFENCE_ERR_FAILED)
+}
+
+/// Service one standard SBI RFENCE request from the formal boot kernel.  The
+/// boot trap owner supplies the receipt-bound decision vHart, host hart and
+/// exact hgatp; only the mask/base operation shape remains in the trap payload.
+/// The resulting host target is therefore always the already-admitted boot
+/// route, never a guest-selected host-hart mask.
+pub(crate) fn boot_remote_fence(
+    function: usize,
+    arguments: [usize; 6],
+    decision_vhart: usize,
+    decision_hart: usize,
+    hgatp: usize,
+) -> Result<usize, usize> {
+    let kind = match function {
+        0 => RFENCE_FENCE_I,
+        1 => RFENCE_VVMA,
+        2 => RFENCE_VVMA_ASID,
+        _ => return Err(RFENCE_ERR_NOT_SUPPORTED),
+    };
+    let host_targets = admit_boot_gstage_route(decision_hart).ok_or(RFENCE_ERR_INVALID_PARAM)?;
+    let selected = admitted_boot_rfence_target(arguments[0], arguments[1], decision_vhart)?;
+    let targets = if selected { host_targets } else { 0 };
+    let asid = if kind == RFENCE_VVMA_ASID {
+        arguments[4]
+    } else {
+        0
+    };
+    remote_fence_admitted(targets, kind, hgatp, arguments[2], arguments[3], asid)
 }
 
 pub fn remote_fence_i(mask: usize, base: usize) -> Result<usize, usize> {
@@ -931,5 +1006,44 @@ pub fn prove_host_frame() {
         2 => putstr_record("[hivebase] S2-2 host_frame hart 2 ok\n"),
         3 => putstr_record("[hivebase] S2-2 host_frame hart 3 ok\n"),
         _ => putstr_record("[hivebase] S2-2 host_frame hart ? ok\n"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boot_rfence_route_accepts_only_the_exact_decision_vhart() {
+        let width = usize::BITS as usize;
+        let first = 1usize;
+        let last = width - 1;
+
+        assert_eq!(admitted_boot_rfence_target(1 << first, 0, first), Ok(true));
+        assert_eq!(admitted_boot_rfence_target(1, first, first), Ok(true));
+        assert_eq!(admitted_boot_rfence_target(1 << last, 0, last), Ok(true));
+        assert_eq!(
+            admitted_boot_rfence_target(0xfeed, usize::MAX, first),
+            Ok(true)
+        );
+        assert_eq!(admitted_boot_rfence_target(0, usize::MAX, first), Ok(true));
+        assert_eq!(admitted_boot_rfence_target(0, 0, first), Ok(false));
+
+        assert_eq!(
+            admitted_boot_rfence_target((1 << first) | (1 << (first + 1)), 0, first),
+            Err(RFENCE_ERR_INVALID_PARAM)
+        );
+        assert_eq!(
+            admitted_boot_rfence_target(1, first + 1, first),
+            Err(RFENCE_ERR_INVALID_PARAM)
+        );
+        assert_eq!(
+            admitted_boot_rfence_target(1, width, first),
+            Err(RFENCE_ERR_INVALID_PARAM)
+        );
+        assert_eq!(
+            admitted_boot_rfence_target(1, usize::MAX - 1, first),
+            Err(RFENCE_ERR_INVALID_PARAM)
+        );
     }
 }

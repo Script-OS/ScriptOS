@@ -367,7 +367,7 @@ move-only token交回 outer gate，在 provider request BorrowScope 可见或 re
 当前仍未接入 IPC outer HandleTable/Invocation visibility，因此 formal bulk attachment 继续 fail closed；
 不能把独立 mechanism test 解释为生产数据面已开放。
 
-VS kernel 使用标准 SBI RFENCE extension：remote FENCE.I、remote SFENCE.VMA 与 remote
+VS kernel 使用标准 [SBI RFENCE extension](https://docs.riscv.org/reference/sbi/v3.0/ext-rfence.html)：remote FENCE.I、remote SFENCE.VMA 与 remote
 SFENCE.VMA_ASID。HiveBase 只接受当前 workspace route 内的 virtual-hart mask/base；为每个
 目标发布不可覆盖的 request slot，目标在选定请求的 hgatp/VMID 下执行 `HFENCE.VVMA`，
 再以 release ACK 完成屏障。source 等齐 exact ACK set 后才返回 SBI success；非法 route/
@@ -382,10 +382,13 @@ workspace route 翻译，绝不能直接解释成 host hart 权限；`size = ULO
 RFENCE slot；`-smp 1/2/4` 已对账 exact translation/I-cache ACK。这只证明 transport 与
 closure 机制，不能写成 normal workspace 已可在全部 hart 调度。formal bootstrap v1 已把
 execution record 的 exact 单一 decision vHart 在 runtime 可见前导入 VM domain；这不等于已有
-Running Thread 或调度闭环。C3 仍必须让 exact BootGeneration 绑定该 per-workspace route、为可能
-并发的 workspace 分配不可冲突的 VMID，并把上述 switch composite 接到正式 trap
-scheduler；在这之前，VMID=0 与 central
-single-running-guest 只是冻结 POC 边界，不得扩展为多 hart 生产调度。
+Running Thread 或调度闭环。C3 formal RFENCE 从同一 entered record 的 receipt 取 vHart、
+decision host hart 与 hgatp/VMID，将合法 virtual mask/base 译成该唯一 host target，再复用原
+RFENCE gate/slot/ACK。all-available 也只选择此绑定，不能扩大到 DTB enabled hart 集；
+guest 收到标准 SBI success/error 与零 value，host ACK mask 不外传。
+这条固定单 hart SYSTEM route 不代表多 workspace 或多 hart 生产调度完成；扩展前仍须让
+可能并发的 workspace 持有不可冲突的 VMID，并闭合各自 route 与正式 trap scheduler。
+VMID=0 与 central single-running-guest 只属于冻结 POC 边界。
 
 **地址角色**（以后不再混用「物理」一词）：
 

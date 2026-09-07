@@ -421,6 +421,27 @@ kernel host **843/843**，新增对抗测试覆盖 11 类 table 漂移，真实 
 2.2/2.3/2.5 保持未完成，不把此处推进写成 PM VU 或六根运行通过。
 
 
+**Formal RFENCE 接线与 HS 栈阻塞（2026-09-07）**：正式 VS ecall 入口新增标准 RFENCE
+FID 0/1/2；先验证 stopped-frame provenance 与 continuation，再经唯一 entered owner 的 receipt
+取得 decision vHart/host hart/hgatp。只接受该单一 virtual route，all-available（含零 mask）也不扩权；
+复用原 RFENCE gate/slot/range/ASID/ACK，SBI 仅返回 error/零 value。未改 legacy route。
+源码提取的纯 host harness **5/5**（route、reply 与原 timer），完整 formal host/cross/ELF/debt/signed raw
+**exit 0**，kernel **843/843**，SoS `_start` **59,520 bytes** 与 33 runtime ROOT 保持通过。
+新 boot SHA-256 `e33237ce642b9fdcc7d1347de3694c136f2fd2bd4c208f4aa51dfced7f6bdadf`；
+SoS/profile/signed raw 身份与 boot-publication checkpoint 相同，证据在 `rfence/` 与 `rfence-host/`。
+两次 fresh-raw QEMU 都更早停在 protected-store，尚未到达 RFENCE；不能标记 RFENCE 运行通过。
+GDB 在 acquire 返回处取 `RawBootError::Store(SourceReclaimFailed)`（bytes `21 11`），
+在 `reserve_selected_source` 的 prepare 返回处取 `BootReservationError::Exhausted`（4）。
+此时 SP=`0x802bfcc0`，已落入 `frames::POOL+11248`；HS `_stack_top=0x802e41f0`，
+128KiB 栈底=`0x802c41f0`，越界 **17,712 bytes**。仅该调用点的已知父帧累计即
+`432 + 90,432 + 22,800 + 34,992 + 128 = 148,784 bytes`，尚未包括 prepare 内部更深调用。
+平台初始化的 90,432-byte frame 留存到 raw source 认证，静态 frame pool 被栈写覆盖；
+需要单独缩短初始化 scratch 生命周期，并补 HS 完整调用深度证明。此问题再次说明 SoS 栈门
+不能代签 HS，旧运行 checkpoint 也不能替代这一缺失安全门。2.2/2.3/2.5 均保持未完成。
+证据在 `rfence-first-vu/`、`rfence-invalid-route/`（两者未到测试目标）、`rfence-store-error/`、
+`rfence-source-reservation-error/`；后两者保存实际错误观察，不是故障注入。
+
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，
