@@ -68,11 +68,11 @@ use crate::fault::{
     KernelMappingView, MappingViewState, PagerBinding, PreparedDynamicViewInstall,
     PreparedDynamicViewRevoke, PreparedFaultD130Reservation, PreparedFaultDomainRelease,
     PreparedResidentBulkPublication, PreparedResidentBulkTerminal, PreparedResidentD130Reservation,
-    ResidentAttachment, ResidentBulkTerminalDescriptor, ResidentD130DetachSummary,
-    ResidentD130ReservationIdentity, ResidentDetachDispositionKind, ResidentDetachFact,
-    ResidentPageAuthority, ResidentReclaimAttachmentObservation, ResidentReclaimPageObservation,
-    ResidentReclaimSite, ResidentScrubRequest, ResidentTeardownKey, ScrubbedResidentReceipt,
-    UnpublishedFaultRollbackFact, UnpublishedViewLease,
+    PreparedResidentDetach, ResidentAttachment, ResidentBulkTerminalDescriptor,
+    ResidentD130DetachSummary, ResidentD130ReservationIdentity, ResidentDetachDispositionKind,
+    ResidentDetachFact, ResidentPageAuthority, ResidentReclaimAttachmentObservation,
+    ResidentReclaimPageObservation, ResidentReclaimSite, ResidentScrubRequest, ResidentTeardownKey,
+    ScrubbedResidentReceipt, UnpublishedFaultRollbackFact, UnpublishedViewLease,
 };
 use crate::ipc_core::{
     IpcAuthority, IpcReclaimReceipt, PreparedCallerInvocation, ReplyCommit, ReplyRequest,
@@ -5180,8 +5180,8 @@ impl<
         }
 
         let space_slot = self.locate_address_space(address_space)?;
-        let (root, layout) = match self.address_spaces[space_slot] {
-            AddressSpaceSlot::InitialLayoutSealed { root, layout, .. } => (root, layout),
+        let (root, layout) = match &self.address_spaces[space_slot] {
+            AddressSpaceSlot::InitialLayoutSealed { root, layout, .. } => (*root, layout),
             AddressSpaceSlot::DraftBound { .. }
             | AddressSpaceSlot::Live { .. }
             | AddressSpaceSlot::Frozen { .. }
@@ -18343,7 +18343,8 @@ impl<
         seed: &PreparedAddressSpaceReclaimVmSeed,
         seen_slots: &[u64],
     ) -> Result<(u32, u32, [u8; 32]), KernelStatus> {
-        let mut resident_set_hasher = begin_reclaim_resident_set_digest(seed);
+        let mut resident_set_hasher = blake3::Hasher::new();
+        begin_reclaim_resident_set_digest(&mut resident_set_hasher, seed);
         let mut previous_page = None;
         let mut reverse_unique_page_count = 0u32;
         let mut reverse_count = 0u32;
@@ -18534,7 +18535,8 @@ impl<
     ) -> (u32, u32, [u8; 32]) {
         let mut detached_count = 0u32;
         let mut detached_attachments = 0u32;
-        let mut detached_hasher = begin_detached_resident_digest(&bound.reclaim);
+        let mut detached_hasher = blake3::Hasher::new();
+        begin_detached_resident_digest(&mut detached_hasher, &bound.reclaim);
         let mut cursor = None;
         while let Some(page) = resident
             .next_reclaim_target_page(&bound.seed, cursor)
@@ -18603,10 +18605,11 @@ impl<
         hasher: &mut blake3::Hasher,
         page: vm::ResidentPageId,
     ) -> u32 {
-        let (page_plan, _) = resident
-            .prepare_reclaim_target_detach(seed, page)
+        let mut page_plan = MaybeUninit::<PreparedResidentDetach<RESIDENT_ATTACHMENTS>>::uninit();
+        resident
+            .prepare_reclaim_target_detach_into(seed, page, &mut page_plan)
             .expect("unpublished detach resident preflight must remain exact");
-        Self::commit_hashed_unpublished_page(resident, reclaim, hasher, page_plan)
+        Self::commit_hashed_unpublished_page(resident, reclaim, hasher, &mut page_plan)
     }
 
     #[inline(never)]
@@ -18617,14 +18620,17 @@ impl<
         resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
         reclaim: &AddressSpaceReclaimIdentity,
         hasher: &mut blake3::Hasher,
-        page_plan: crate::fault::PreparedResidentDetach<RESIDENT_ATTACHMENTS>,
+        page_plan: &mut MaybeUninit<PreparedResidentDetach<RESIDENT_ATTACHMENTS>>,
     ) -> u32 {
+        // SAFETY: the sole caller initializes this slot successfully immediately before
+        // entering the helper, and this helper consumes that plan exactly once.
+        let page_plan = unsafe { page_plan.assume_init_read() };
         let fact = resident
-            .commit_address_space_detach(page_plan)
+            .commit_address_space_detach_in_place(page_plan)
             .expect("unpublished BootRoot detach preflight fixed scrub-only disposition");
         let detached = u32::try_from(fact.detached_attachment_count())
             .expect("unpublished detach attachment count must fit u32");
-        hash_detached_resident_fact(hasher, reclaim, &fact);
+        hash_detached_resident_fact(hasher, reclaim, fact);
         detached
     }
 
@@ -19971,7 +19977,8 @@ impl<
             return Err(KernelStatus::OperationDenied);
         }
 
-        let mut resident_hasher = begin_reclaim_resident_set_digest(&seed);
+        let mut resident_hasher = blake3::Hasher::new();
+        begin_reclaim_resident_set_digest(&mut resident_hasher, &seed);
         let mut reverse_attachment_count = 0u32;
         let mut unique_page_count = 0u32;
         let mut previous_page = None;
@@ -20177,7 +20184,8 @@ impl<
             "D130 VM whole-root detach must retain the exact prepared leaf digest"
         );
 
-        let mut detached_hasher = begin_detached_resident_digest(&reclaim);
+        let mut detached_hasher = blake3::Hasher::new();
+        begin_detached_resident_digest(&mut detached_hasher, &reclaim);
         let mut detached_page_count = 0u32;
         let mut detached_attachment_count = 0u32;
         let mut cursor = None;
@@ -21274,11 +21282,12 @@ fn begin_reclaim_leaf_set_digest(seed: &PreparedAddressSpaceReclaimVmSeed) -> bl
     hasher
 }
 
-fn begin_reclaim_resident_set_digest(seed: &PreparedAddressSpaceReclaimVmSeed) -> blake3::Hasher {
-    let mut hasher = blake3::Hasher::new();
+fn begin_reclaim_resident_set_digest(
+    hasher: &mut blake3::Hasher,
+    seed: &PreparedAddressSpaceReclaimVmSeed,
+) {
     hasher.update(b"ScriptOS AddressSpaceReclaimResidentSet v2\0");
-    hash_reclaim_seed_identity(&mut hasher, seed);
-    hasher
+    hash_reclaim_seed_identity(hasher, seed);
 }
 
 fn hash_reclaim_seed_identity(
@@ -21601,11 +21610,12 @@ fn hash_reclaim_identity(hasher: &mut blake3::Hasher, reclaim: &AddressSpaceRecl
     hasher.update(&reclaim.remaining_owner_count.to_le_bytes());
 }
 
-fn begin_detached_resident_digest(reclaim: &AddressSpaceReclaimIdentity) -> blake3::Hasher {
-    let mut hasher = blake3::Hasher::new();
+fn begin_detached_resident_digest(
+    hasher: &mut blake3::Hasher,
+    reclaim: &AddressSpaceReclaimIdentity,
+) {
     hasher.update(b"ScriptOS AddressSpaceDetachedResidentSet v2\0");
-    hash_reclaim_identity(&mut hasher, reclaim);
-    hasher
+    hash_reclaim_identity(hasher, reclaim);
 }
 
 fn detached_scrubbed_seed_digest(
@@ -21983,8 +21993,8 @@ impl<
     ) -> Result<ValidatedInitialExecution, KernelStatus> {
         // DraftBound 的 layout 与真实页表根（调用方已校验 owner == process；
         // 此处任何不一致 = StalePermit，进入 terminal abort）。
-        let (layout, root) = match self.address_spaces[space_slot] {
-            AddressSpaceSlot::DraftBound { layout, root, .. } => (layout, root),
+        let (layout, root) = match &self.address_spaces[space_slot] {
+            AddressSpaceSlot::DraftBound { layout, root, .. } => (layout, *root),
             _ => return Err(KernelStatus::StalePermit),
         };
         self.validate_layout_snapshot(layout, root, plan, launch)
@@ -21995,7 +22005,7 @@ impl<
     /// 逐渐漂移的布局解释。
     fn validate_layout_snapshot(
         &self,
-        layout: SealedLayout,
+        layout: &SealedLayout,
         root: vm::TableRef,
         plan: &InitialThreadPlan,
         launch: LaunchOperationId,
@@ -24976,9 +24986,16 @@ mod tests {
         let per_page = &source[one..one + 1800];
         assert!(per_page.contains("commit_hashed_unpublished_page("));
         assert!(!per_page.contains("assert_eq!(prepared_fact"));
-        assert!(source.contains("fn commit_hashed_unpublished_page<"));
-        assert!(source.contains("commit_address_space_detach("));
-        assert!(source.contains("hash_detached_resident_fact("));
+        let hashed = source
+            .find("fn commit_hashed_unpublished_page<")
+            .expect("hashed resident page helper");
+        let hashed_end = source[hashed..]
+            .find("    /// D90：AddressSpace arena")
+            .map(|offset| hashed + offset)
+            .expect("end of hashed resident page helper");
+        let hashed_body = &source[hashed..hashed_end];
+        assert!(hashed_body.contains("commit_address_space_detach_in_place("));
+        assert!(hashed_body.contains("hash_detached_resident_fact(hasher, reclaim, fact);"));
     }
 
     #[test]
@@ -26927,7 +26944,8 @@ mod tests {
             charge_owner: testutil::fixture_charge_owner(),
         };
         let digest = |attachment| {
-            let mut resident_hasher = begin_reclaim_resident_set_digest(&seed);
+            let mut resident_hasher = blake3::Hasher::new();
+            begin_reclaim_resident_set_digest(&mut resident_hasher, &seed);
             hash_reclaim_attachment(&mut resident_hasher, attachment);
             let resident_digest = *resident_hasher.finalize().as_bytes();
             reclaim_page_set_digest(&seed, [0x11; 32], resident_digest, 1, 1)

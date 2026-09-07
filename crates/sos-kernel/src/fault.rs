@@ -3696,18 +3696,13 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     }
 
     #[inline(never)]
-    fn prepare_address_space_detach_with_mutation(
+    unsafe fn prepare_address_space_detach_with_mutation_into(
         &self,
         page: vm::ResidentPageId,
         teardown_key: ResidentTeardownKey,
         expected_mutation: ResidentLocalMutation,
-    ) -> Result<
-        (
-            PreparedResidentDetach<ATTACHMENTS>,
-            ResidentDetachFact<ATTACHMENTS>,
-        ),
-        KernelStatus,
-    > {
+        output: *mut PreparedResidentDetach<ATTACHMENTS>,
+    ) -> Result<(), KernelStatus> {
         let page_slot = page.slot_for_authority() as usize;
         let Some(ResidentPageSlot::Live {
             generation,
@@ -3784,8 +3779,54 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             remaining_attachment_count,
             attachments_before_detach,
         };
-        let prepared = PreparedResidentDetach { page_slot, fact };
-        Ok((prepared, fact))
+        // SAFETY: the caller supplies valid writable storage. All fallible validation is
+        // complete before these writes, and both fields are initialized before returning Ok.
+        core::ptr::addr_of_mut!((*output).page_slot).write(page_slot);
+        core::ptr::addr_of_mut!((*output).fact).write(fact);
+        Ok(())
+    }
+
+    fn prepare_address_space_detach_with_mutation(
+        &self,
+        page: vm::ResidentPageId,
+        teardown_key: ResidentTeardownKey,
+        expected_mutation: ResidentLocalMutation,
+    ) -> Result<
+        (
+            PreparedResidentDetach<ATTACHMENTS>,
+            ResidentDetachFact<ATTACHMENTS>,
+        ),
+        KernelStatus,
+    > {
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            self.prepare_address_space_detach_with_mutation_into(
+                page,
+                teardown_key,
+                expected_mutation,
+                output.as_mut_ptr(),
+            )?;
+            let prepared = output.assume_init_read();
+            let fact = prepared.fact;
+            Ok((prepared, fact))
+        }
+    }
+
+    pub(crate) fn prepare_reclaim_target_detach_into(
+        &self,
+        seed: &PreparedAddressSpaceReclaimVmSeed,
+        page: vm::ResidentPageId,
+        output: &mut MaybeUninit<PreparedResidentDetach<ATTACHMENTS>>,
+    ) -> Result<(), KernelStatus> {
+        let teardown_key = reclaim_teardown_key_from_seed(seed)?;
+        unsafe {
+            self.prepare_address_space_detach_with_mutation_into(
+                page,
+                teardown_key,
+                ResidentLocalMutation::Idle,
+                output.as_mut_ptr(),
+            )
+        }
     }
 
     fn validate_prepared_address_space_detach(
@@ -3899,10 +3940,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     }
 
     #[inline(never)]
-    pub(crate) fn commit_address_space_detach(
+    pub(crate) fn commit_address_space_detach_in_place(
         &mut self,
         prepared: PreparedResidentDetach<ATTACHMENTS>,
-    ) -> Result<ResidentDetachFact<ATTACHMENTS>, KernelStatus> {
+    ) -> Result<&ResidentDetachFact<ATTACHMENTS>, KernelStatus> {
         if prepared.fact.disposition() != ResidentDetachDispositionKind::RequiresScrub
             || prepared.fact.remaining_attachment_count() != 0
         {
@@ -3910,9 +3951,21 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         }
         self.validate_prepared_address_space_detach(&prepared)
             .expect("address-space detach commit requires an exact prepared token");
+        let page_slot = prepared.page_slot;
         let fact = prepared.fact;
-        self.pages[prepared.page_slot] = ResidentPageSlot::Detached { fact };
-        Ok(fact)
+        self.pages[page_slot] = ResidentPageSlot::Detached { fact };
+        match &self.pages[page_slot] {
+            ResidentPageSlot::Detached { fact } => Ok(fact),
+            _ => unreachable!("address-space detach commit stores a detached page"),
+        }
+    }
+
+    #[inline(never)]
+    pub(crate) fn commit_address_space_detach(
+        &mut self,
+        prepared: PreparedResidentDetach<ATTACHMENTS>,
+    ) -> Result<ResidentDetachFact<ATTACHMENTS>, KernelStatus> {
+        Ok(*self.commit_address_space_detach_in_place(prepared)?)
     }
 
     fn commit_address_space_detach_with_mutation(
