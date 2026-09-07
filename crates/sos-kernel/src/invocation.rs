@@ -25,6 +25,7 @@ use shared::kernel_abi::{
 pub const INVOCATION_WAIT: Rights = Rights::from_bits(1 << 0);
 pub const INVOCATION_CANCEL: Rights = Rights::from_bits(1 << 1);
 pub const INVOCATION_TAKE_RESULT: Rights = Rights::from_bits(1 << 2);
+pub(crate) const AUDIT_RECORD_READABLE: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallId {
@@ -390,6 +391,10 @@ enum InvocationAuditSlot {
 pub(crate) struct PreparedTerminalAuditDrain {
     slot: usize,
     record: InvocationAuditRecord,
+    audit_source: WaitSourceId,
+    source_sequence: u64,
+    source_readiness: u32,
+    has_other_terminal: bool,
 }
 
 impl PreparedTerminalAuditDrain {
@@ -648,6 +653,9 @@ pub(crate) struct PreparedInvocationTerminal {
     wait_source: WaitSourceId,
     source_sequence: u64,
     source_readiness: u32,
+    audit_wait_source: WaitSourceId,
+    audit_source_sequence: u64,
+    audit_source_readiness: u32,
     live: LiveInvocation,
     audit: ActiveInvocationAudit,
     charge: InvocationChargeSlot,
@@ -705,7 +713,7 @@ impl PreparedInvocationDelivery {
 pub(crate) struct PreparedInvocationTerminalReadiness<const THREADS: usize> {
     invocation: ObjectRef,
     wait_source: WaitSourceId,
-    readiness: PreparedReadinessBatch<THREADS, 1>,
+    readiness: PreparedReadinessBatch<THREADS, 2>,
 }
 
 impl<const THREADS: usize> PreparedInvocationTerminalReadiness<THREADS> {
@@ -721,7 +729,7 @@ impl<const THREADS: usize> PreparedInvocationTerminalReadiness<THREADS> {
         self.readiness.wakes()
     }
 
-    pub(crate) const fn wait_preview(&self) -> &PreparedReadinessBatch<THREADS, 1> {
+    pub(crate) const fn wait_preview(&self) -> &PreparedReadinessBatch<THREADS, 2> {
         &self.readiness
     }
 }
@@ -741,6 +749,14 @@ impl PreparedInvocationTerminal {
 
     pub(crate) const fn wait_event(&self) -> (WaitSourceId, u32, bool) {
         (self.wait_source, INVOCATION_TERMINAL, false)
+    }
+
+    pub(crate) const fn audit_wait_event(&self) -> Option<(WaitSourceId, u32, bool)> {
+        if self.audit_source_readiness == 0 {
+            Some((self.audit_wait_source, AUDIT_RECORD_READABLE, false))
+        } else {
+            None
+        }
     }
 }
 
@@ -840,7 +856,7 @@ pub struct InvocationArena<const N: usize> {
     audit_slots: [InvocationAuditSlot; N],
     charge_slots: [InvocationChargeSlot; N],
     next_audit_event_sequence: u64,
-    audit_admission: Option<(BootGenerationId, u64)>,
+    audit_admission: Option<(BootGenerationId, u64, WaitSourceId)>,
 }
 
 impl<const N: usize> InvocationArena<N> {
@@ -872,49 +888,17 @@ impl<const N: usize> InvocationArena<N> {
         }
     }
 
-    /// Install the kernel-preflighted generation and real spool capacity exactly once.
-    /// This gate does not prove materialization and deliberately provides no generation reset.
-    pub(crate) fn bind_generation_audit_admission(
-        &mut self,
-        generation: BootGenerationId,
-        record_capacity: u64,
-    ) -> Result<(), KernelStatus> {
-        if record_capacity == 0
-            || record_capacity
-                .checked_mul(shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES as u64)
-                .is_none()
-        {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        match self.audit_admission {
-            Some(current) if current == (generation, record_capacity) => return Ok(()),
-            Some(_) => return Err(KernelStatus::OperationDenied),
-            None => {}
-        }
-        if self.next_audit_event_sequence != 1
-            || self
-                .slots
-                .iter()
-                .any(|slot| !matches!(slot, InvocationSlot::Vacant { .. }))
-            || self
-                .audit_slots
-                .iter()
-                .any(|slot| !matches!(slot, InvocationAuditSlot::Vacant))
-            || self
-                .charge_slots
-                .iter()
-                .any(|slot| !matches!(slot, InvocationChargeSlot::Vacant))
-        {
-            return Err(KernelStatus::OperationDenied);
-        }
-        self.audit_admission = Some((generation, record_capacity));
-        Ok(())
-    }
-
     #[cfg(test)]
-    pub(crate) fn with_audit_capacity_for_test(record_capacity: u64) -> Self {
+    pub(crate) fn with_audit_capacity_for_test<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        record_capacity: u64,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Self {
         let mut arena = Self::new();
-        arena
+        InvocationAuthority::new(&mut arena, waits)
             .bind_generation_audit_admission(BootGenerationId::new(1).unwrap(), record_capacity)
             .unwrap();
         arena
@@ -994,6 +978,55 @@ impl<
         waits: &'a mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
     ) -> Self {
         Self { arena, waits }
+    }
+
+    /// Bind one generation's materialized audit capacity and its kernel-owned readiness source.
+    /// The caller remains responsible for proving the spool reservation before entering this gate.
+    pub(crate) fn bind_generation_audit_admission(
+        &mut self,
+        generation: BootGenerationId,
+        record_capacity: u64,
+    ) -> Result<WaitSourceId, KernelStatus> {
+        if record_capacity == 0
+            || record_capacity
+                .checked_mul(shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES as u64)
+                .is_none()
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        match self.arena.audit_admission {
+            Some((current_generation, current_capacity, source))
+                if (current_generation, current_capacity) == (generation, record_capacity) =>
+            {
+                self.waits.source_snapshot(source)?;
+                return Ok(source);
+            }
+            Some(_) => return Err(KernelStatus::OperationDenied),
+            None => {}
+        }
+        if self.arena.next_audit_event_sequence != 1
+            || self
+                .arena
+                .slots
+                .iter()
+                .any(|slot| !matches!(slot, InvocationSlot::Vacant { .. }))
+            || self
+                .arena
+                .audit_slots
+                .iter()
+                .any(|slot| !matches!(slot, InvocationAuditSlot::Vacant))
+            || self
+                .arena
+                .charge_slots
+                .iter()
+                .any(|slot| !matches!(slot, InvocationChargeSlot::Vacant))
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let prepared_source = self.waits.preflight_create_source()?;
+        let source = self.waits.commit_create_source(prepared_source);
+        self.arena.audit_admission = Some((generation, record_capacity, source));
+        Ok(source)
     }
 
     fn preflight_charge_reservation(
@@ -1176,10 +1209,29 @@ impl<
     }
 
     fn preflight_audit_admission(&self) -> Result<u64, KernelStatus> {
-        let (_, capacity) = self
+        let (_, capacity, source) = self
             .arena
             .audit_admission
             .ok_or(KernelStatus::AuditUnavailable)?;
+        let (source_sequence, readiness) = self
+            .waits
+            .source_snapshot(source)
+            .map_err(|_| KernelStatus::AuditUnavailable)?;
+        let has_terminal = self
+            .arena
+            .audit_slots
+            .iter()
+            .any(|slot| matches!(slot, InvocationAuditSlot::Terminal(_)));
+        if source_sequence > capacity
+            || readiness
+                != if has_terminal {
+                    AUDIT_RECORD_READABLE
+                } else {
+                    0
+                }
+        {
+            return Err(KernelStatus::AuditUnavailable);
+        }
         let sequence = self.arena.next_audit_event_sequence;
         if sequence == 0 || sequence > capacity {
             return Err(KernelStatus::AuditUnavailable);
@@ -1660,11 +1712,31 @@ impl<
         let InvocationAuditSlot::Terminal(record) = self.arena.audit_slots[slot] else {
             unreachable!()
         };
+        let (_, _, audit_source) = self
+            .arena
+            .audit_admission
+            .ok_or(KernelStatus::AuditUnavailable)?;
+        let (source_sequence, source_readiness) = self.waits.source_snapshot(audit_source)?;
+        if source_readiness != AUDIT_RECORD_READABLE {
+            return Err(KernelStatus::StalePermit);
+        }
+        let has_other_terminal = self
+            .arena
+            .audit_slots
+            .iter()
+            .enumerate()
+            .any(|(index, state)| {
+                index != slot && matches!(state, InvocationAuditSlot::Terminal(_))
+            });
         // SAFETY: the caller supplied writable storage for one token. Every field is initialized
         // exactly once and the pointer is not read by this method.
         unsafe {
             core::ptr::addr_of_mut!((*output).slot).write(slot);
             core::ptr::addr_of_mut!((*output).record).write(record);
+            core::ptr::addr_of_mut!((*output).audit_source).write(audit_source);
+            core::ptr::addr_of_mut!((*output).source_sequence).write(source_sequence);
+            core::ptr::addr_of_mut!((*output).source_readiness).write(source_readiness);
+            core::ptr::addr_of_mut!((*output).has_other_terminal).write(has_other_terminal);
         }
         Ok(())
     }
@@ -1676,15 +1748,30 @@ impl<
         &self,
         prepared: &PreparedTerminalAuditDrain,
     ) -> Result<(), KernelStatus> {
-        match self.arena.audit_slots.get(prepared.slot) {
-            Some(InvocationAuditSlot::Terminal(record)) if *record == prepared.record => Ok(()),
-            Some(
-                InvocationAuditSlot::Vacant
-                | InvocationAuditSlot::Reserved(_)
-                | InvocationAuditSlot::Dispatched(_)
-                | InvocationAuditSlot::Terminal(_),
-            )
-            | None => Err(KernelStatus::StalePermit),
+        let exact_record = matches!(
+            self.arena.audit_slots.get(prepared.slot),
+            Some(InvocationAuditSlot::Terminal(record)) if *record == prepared.record
+        );
+        let has_other_terminal = self
+            .arena
+            .audit_slots
+            .iter()
+            .enumerate()
+            .any(|(index, state)| {
+                index != prepared.slot && matches!(state, InvocationAuditSlot::Terminal(_))
+            });
+        if exact_record
+            && has_other_terminal == prepared.has_other_terminal
+            && self
+                .waits
+                .source_snapshot(prepared.audit_source)
+                .map_err(|_| KernelStatus::StalePermit)?
+                == (prepared.source_sequence, prepared.source_readiness)
+            && prepared.source_readiness == AUDIT_RECORD_READABLE
+        {
+            Ok(())
+        } else {
+            Err(KernelStatus::StalePermit)
         }
     }
 
@@ -1697,6 +1784,15 @@ impl<
         self.revalidate_terminal_audit_drain(&prepared)
             .expect("terminal audit drain source must remain exact after revalidation");
         self.arena.audit_slots[prepared.slot] = InvocationAuditSlot::Vacant;
+        if !prepared.has_other_terminal {
+            self.waits
+                .consume_readiness_exact(
+                    prepared.audit_source,
+                    prepared.source_sequence,
+                    AUDIT_RECORD_READABLE,
+                )
+                .expect("last audit drain must consume the exact readable source");
+        }
         prepared.record
     }
 
@@ -2125,6 +2221,26 @@ impl<
             .parent
             .and_then(|parent| self.arena.slots.get(parent.slot as usize).copied());
         let (source_sequence, source_readiness) = self.waits.source_snapshot(live.wait_source)?;
+        let (_, _, audit_wait_source) = self
+            .arena
+            .audit_admission
+            .ok_or(KernelStatus::AuditUnavailable)?;
+        let (audit_source_sequence, audit_source_readiness) =
+            self.waits.source_snapshot(audit_wait_source)?;
+        let has_terminal_audit = self
+            .arena
+            .audit_slots
+            .iter()
+            .any(|slot| matches!(slot, InvocationAuditSlot::Terminal(_)));
+        if audit_source_readiness
+            != if has_terminal_audit {
+                AUDIT_RECORD_READABLE
+            } else {
+                0
+            }
+        {
+            return Err(KernelStatus::StalePermit);
+        }
         Ok(PreparedInvocationTerminal {
             object,
             call: live.call,
@@ -2134,6 +2250,9 @@ impl<
             wait_source: live.wait_source,
             source_sequence,
             source_readiness,
+            audit_wait_source,
+            audit_source_sequence,
+            audit_source_readiness,
             live,
             audit,
             charge,
@@ -2170,8 +2289,17 @@ impl<
         }
         core::ptr::addr_of_mut!((*output).invocation).write(prepared.object);
         core::ptr::addr_of_mut!((*output).wait_source).write(live.wait_source);
+        let events = [
+            (live.wait_source, INVOCATION_TERMINAL, false),
+            (prepared.audit_wait_source, AUDIT_RECORD_READABLE, false),
+        ];
+        let event_count = if prepared.audit_source_readiness == 0 {
+            2
+        } else {
+            1
+        };
         self.waits.preflight_publish_readiness_batch_into(
-            &[(live.wait_source, INVOCATION_TERMINAL, false)],
+            &events[..event_count],
             core::ptr::addr_of_mut!((*output).readiness),
         )
     }
@@ -2217,6 +2345,23 @@ impl<
             .source_snapshot(prepared.wait_source)
             .map_err(|_| KernelStatus::StalePermit)?
             != (prepared.source_sequence, prepared.source_readiness)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        if self
+            .waits
+            .source_snapshot(prepared.audit_wait_source)
+            .map_err(|_| KernelStatus::StalePermit)?
+            != (
+                prepared.audit_source_sequence,
+                prepared.audit_source_readiness,
+            )
+            || self
+                .arena
+                .audit_slots
+                .iter()
+                .any(|slot| matches!(slot, InvocationAuditSlot::Terminal(_)))
+                != (prepared.audit_source_readiness == AUDIT_RECORD_READABLE)
         {
             return Err(KernelStatus::StalePermit);
         }
@@ -2347,6 +2492,20 @@ impl<
                 .source_snapshot(prepared.wait_source)
                 .expect("prepared terminal source must remain live after joint readiness"),
             (expected_sequence, INVOCATION_TERMINAL)
+        );
+        let expected_audit_sequence = if prepared.audit_source_readiness == 0 {
+            prepared
+                .audit_source_sequence
+                .checked_add(1)
+                .expect("prepared audit source sequence must be advanceable")
+        } else {
+            prepared.audit_source_sequence
+        };
+        assert_eq!(
+            self.waits
+                .source_snapshot(prepared.audit_wait_source)
+                .expect("generation audit source must remain live after joint readiness"),
+            (expected_audit_sequence, AUDIT_RECORD_READABLE)
         );
         // A preceding terminal in the same joint batch may already have released the same charge
         // domain (or parent reservation). Those shared snapshots were checked for every token
@@ -2758,8 +2917,8 @@ mod tests {
     }
 
     fn delegated_digest_for_workspace_generation(generation: u32) -> [u8; 32] {
-        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
         let origin = object(HandleType::Process, 1);
         let provider_a = object(HandleType::Process, 2);
         let provider_b = object(HandleType::Process, 3);
@@ -2798,8 +2957,8 @@ mod tests {
 
     #[test]
     fn exact_reply_wakes_once_and_inline_result_survives_duplicate_handles() {
-        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
         let thread = ThreadKey::new(0, 1).unwrap();
         waits.bind_thread(thread).unwrap();
         let caller = object(HandleType::Process, 1);
@@ -2939,8 +3098,8 @@ mod tests {
 
     #[test]
     fn prepare_reply_uses_provider_reply_cause_before_deadline_even_with_nonzero_status() {
-        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
@@ -2976,8 +3135,8 @@ mod tests {
 
     #[test]
     fn prepare_reply_uses_deadline_cause_for_expired_and_epoch_mismatched_now() {
-        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
@@ -3045,8 +3204,8 @@ mod tests {
 
     #[test]
     fn root_call_context_is_immutable_and_trace_survives_slot_reuse() {
-        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
@@ -3099,8 +3258,8 @@ mod tests {
 
     #[test]
     fn delegated_calls_inherit_provenance_bound_siblings_and_reject_active_cycles() {
-        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
         let origin = object(HandleType::Process, 1);
         let provider_a = object(HandleType::Process, 2);
         let provider_b = object(HandleType::Process, 3);
@@ -3218,9 +3377,9 @@ mod tests {
 
     #[test]
     fn audit_event_sequence_exhaustion_fails_closed_without_wrap() {
-        let mut arena = Arena::with_audit_capacity_for_test(64);
-        arena.next_audit_event_sequence = u64::MAX;
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
+        arena.next_audit_event_sequence = u64::MAX;
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
@@ -3260,18 +3419,49 @@ mod tests {
         assert_eq!(authority.audit_occupancy(), 0);
         assert_eq!(authority.arena.next_audit_event_sequence, 1);
         authority
-            .arena
             .bind_generation_audit_admission(BootGenerationId::new(1).unwrap(), 1)
             .unwrap();
         assert!(authority.create(expected, Deadline::new(1, 6)).is_ok());
     }
 
     #[test]
+    fn audit_installation_exhaustion_leaves_no_binding_and_replay_uses_one_source() {
+        let mut arena = Arena::new();
+        let mut waits = WaitCore::<1, 1, 1>::new();
+        let occupied = waits.create_source().unwrap();
+        let generation = BootGenerationId::new(1).unwrap();
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        assert_eq!(
+            authority.bind_generation_audit_admission(generation, 4),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(authority.arena.audit_admission, None);
+        assert_eq!(authority.arena.next_audit_event_sequence, 1);
+        assert_eq!(authority.waits.source_snapshot(occupied), Ok((0, 0)));
+        authority.waits.destroy_source(occupied).unwrap();
+        let source = authority
+            .bind_generation_audit_admission(generation, 4)
+            .unwrap();
+        assert_eq!(authority.waits.source_snapshot(source), Ok((0, 0)));
+        // Even with no free source slots, exact replay succeeds without replacing the source.
+        assert_eq!(
+            authority.waits.create_source(),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(
+            authority.bind_generation_audit_admission(generation, 4),
+            Ok(source)
+        );
+        assert_eq!(authority.waits.source_snapshot(source), Ok((0, 0)));
+        assert_eq!(authority.arena.next_audit_event_sequence, 1);
+    }
+
+    #[test]
     fn failed_wait_source_allocation_does_not_consume_audit_admission() {
-        let mut arena = Arena::with_audit_capacity_for_test(1);
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(1, &mut waits);
         let released = waits.create_source().unwrap();
-        for _ in 1..8 {
+        for _ in 1..7 {
             waits.create_source().unwrap();
         }
         let expected = binding(
@@ -3302,8 +3492,8 @@ mod tests {
 
     #[test]
     fn aborted_and_drained_records_do_not_return_audit_admission() {
-        let mut arena = Arena::with_audit_capacity_for_test(2);
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(2, &mut waits);
         let expected = binding(
             object(HandleType::Process, 1),
             object(HandleType::Process, 2),
@@ -3332,31 +3522,40 @@ mod tests {
     #[test]
     fn exact_audit_rebind_is_replay_but_change_and_overflow_are_rejected() {
         let generation = BootGenerationId::new(1).unwrap();
-        let mut arena = Arena::with_audit_capacity_for_test(4);
+        let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(4, &mut waits);
         arena.next_audit_event_sequence = 3;
-        arena
-            .bind_generation_audit_admission(generation, 4)
-            .unwrap();
-        assert_eq!(arena.next_audit_event_sequence, 3);
+        let source = arena.audit_admission.unwrap().2;
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
         assert_eq!(
-            arena.bind_generation_audit_admission(generation, 5),
+            authority
+                .bind_generation_audit_admission(generation, 4)
+                .unwrap(),
+            source
+        );
+        assert_eq!(arena.next_audit_event_sequence, 3);
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        assert_eq!(
+            authority.bind_generation_audit_admission(generation, 5),
             Err(KernelStatus::OperationDenied)
         );
         assert_eq!(
-            arena.bind_generation_audit_admission(BootGenerationId::new(2).unwrap(), 4),
+            authority.bind_generation_audit_admission(BootGenerationId::new(2).unwrap(), 4),
             Err(KernelStatus::OperationDenied)
         );
         let mut fresh = Arena::new();
+        let mut fresh_waits = Core::new();
         assert_eq!(
-            fresh.bind_generation_audit_admission(generation, u64::MAX),
+            InvocationAuthority::new(&mut fresh, &mut fresh_waits)
+                .bind_generation_audit_admission(generation, u64::MAX),
             Err(KernelStatus::InvalidDescriptor)
         );
     }
 
     #[test]
     fn terminal_audit_drain_skips_active_holes_and_prepare_has_no_effect() {
-        let mut arena = InvocationArena::<2>::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = InvocationArena::<2>::with_audit_capacity_for_test(64, &mut waits);
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
@@ -3396,9 +3595,100 @@ mod tests {
     }
 
     #[test]
-    fn stale_terminal_audit_drain_cannot_consume_reused_slot() {
-        let mut arena = InvocationArena::<1>::with_audit_capacity_for_test(64);
+    fn audit_source_publishes_only_first_terminal_and_last_drain_clears_it() {
         let mut waits = Core::new();
+        let mut arena = InvocationArena::<2>::with_audit_capacity_for_test(4, &mut waits);
+        let audit_source = arena.audit_admission.unwrap().2;
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let first = authority
+            .create(
+                binding(caller, provider, endpoint, 9, Deadline::new(100, 6)),
+                Deadline::new(1, 6),
+            )
+            .unwrap();
+        let second = authority
+            .create(
+                binding(caller, provider, endpoint, 10, Deadline::new(100, 6)),
+                Deadline::new(2, 6),
+            )
+            .unwrap();
+        authority
+            .publish_dispatched(first, Deadline::new(3, 6))
+            .unwrap();
+        authority
+            .publish_dispatched(second, Deadline::new(4, 6))
+            .unwrap();
+
+        let prepared_first = authority
+            .prepare_cancel(first, Deadline::new(5, 6))
+            .unwrap();
+        assert_eq!(
+            prepared_first.audit_wait_event(),
+            Some((audit_source, AUDIT_RECORD_READABLE, false))
+        );
+        authority.commit_terminal(prepared_first);
+        assert_eq!(authority.waits.source_snapshot(audit_source), Ok((1, 1)));
+
+        let prepared_second = authority
+            .prepare_cancel(second, Deadline::new(6, 6))
+            .unwrap();
+        assert_eq!(prepared_second.audit_wait_event(), None);
+        authority.commit_terminal(prepared_second);
+        assert_eq!(authority.waits.source_snapshot(audit_source), Ok((1, 1)));
+
+        let first_drain = authority.prepare_terminal_audit_drain().unwrap();
+        assert!(first_drain.has_other_terminal);
+        authority.commit_terminal_audit_drain(first_drain);
+        assert_eq!(authority.waits.source_snapshot(audit_source), Ok((1, 1)));
+        let last_drain = authority.prepare_terminal_audit_drain().unwrap();
+        assert!(!last_drain.has_other_terminal);
+        authority.commit_terminal_audit_drain(last_drain);
+        assert_eq!(authority.waits.source_snapshot(audit_source), Ok((1, 0)));
+    }
+
+    #[test]
+    fn prepared_last_audit_drain_stales_when_another_terminal_arrives() {
+        let mut waits = Core::new();
+        let mut arena = InvocationArena::<2>::with_audit_capacity_for_test(4, &mut waits);
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let first = authority
+            .create(
+                binding(caller, provider, endpoint, 9, Deadline::new(100, 6)),
+                Deadline::new(1, 6),
+            )
+            .unwrap();
+        let second = authority
+            .create(
+                binding(caller, provider, endpoint, 10, Deadline::new(100, 6)),
+                Deadline::new(2, 6),
+            )
+            .unwrap();
+        authority
+            .publish_dispatched(first, Deadline::new(3, 6))
+            .unwrap();
+        authority
+            .publish_dispatched(second, Deadline::new(4, 6))
+            .unwrap();
+        authority.cancel(first, Deadline::new(5, 6)).unwrap();
+        let stale = authority.prepare_terminal_audit_drain().unwrap();
+        assert!(!stale.has_other_terminal);
+        authority.cancel(second, Deadline::new(6, 6)).unwrap();
+        assert_eq!(
+            authority.revalidate_terminal_audit_drain(&stale),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn stale_terminal_audit_drain_cannot_consume_reused_slot() {
+        let mut waits = Core::new();
+        let mut arena = InvocationArena::<1>::with_audit_capacity_for_test(64, &mut waits);
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
@@ -3435,8 +3725,8 @@ mod tests {
 
     #[test]
     fn terminal_audit_drain_commit_releases_capacity_for_reuse() {
-        let mut arena = InvocationArena::<1>::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = InvocationArena::<1>::with_audit_capacity_for_test(64, &mut waits);
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
@@ -3464,8 +3754,8 @@ mod tests {
 
     #[test]
     fn audit_capsule_is_reserved_before_dispatch_and_survives_invocation_reclaim() {
-        let mut arena = InvocationArena::<1>::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = InvocationArena::<1>::with_audit_capacity_for_test(64, &mut waits);
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
@@ -3542,8 +3832,8 @@ mod tests {
 
     #[test]
     fn prepared_start_audit_projects_to_complete_canonical_wire_record() {
-        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
@@ -3665,8 +3955,8 @@ mod tests {
 
     #[test]
     fn prepared_send_audit_projects_absent_received_time_without_consuming_source() {
-        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
@@ -3698,8 +3988,8 @@ mod tests {
 
     #[test]
     fn invalid_process_kind_rejects_wire_projection_without_consuming_source() {
-        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
@@ -3740,8 +4030,8 @@ mod tests {
 
     #[test]
     fn live_audit_binding_survives_terminal_audit_drain_and_rejects_stale_generation() {
-        let mut arena = InvocationArena::<1>::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = InvocationArena::<1>::with_audit_capacity_for_test(64, &mut waits);
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
@@ -3798,8 +4088,8 @@ mod tests {
 
     #[test]
     fn per_origin_resource_reservation_cannot_be_bypassed_by_another_process() {
-        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
         let caller = object(HandleType::Process, 1);
         let sibling_process = object(HandleType::Process, 4);
         let provider = object(HandleType::Process, 2);
@@ -3859,8 +4149,8 @@ mod tests {
 
     #[test]
     fn closing_last_user_handle_does_not_cancel_pending_work() {
-        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
@@ -3894,8 +4184,8 @@ mod tests {
 
     #[test]
     fn cancel_deadline_and_provider_death_each_win_one_terminal_transition() {
-        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
@@ -3964,8 +4254,8 @@ mod tests {
 
     #[test]
     fn forged_reply_context_and_missing_wait_right_are_effect_free() {
-        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);
@@ -4021,8 +4311,8 @@ mod tests {
 
     #[test]
     fn one_way_create_holds_only_continuation_and_cannot_be_replied() {
-        let mut arena = Arena::with_audit_capacity_for_test(64);
         let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);
         let endpoint = object(HandleType::Endpoint, 3);

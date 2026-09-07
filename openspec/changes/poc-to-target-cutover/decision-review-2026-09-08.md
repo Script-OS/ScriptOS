@@ -163,3 +163,35 @@ Flush为2。加DescribeNamespace1，block调用总数1336；其中Describe不重
 RawStoreBootSessionPlan::write_set_page_count、raw-store的verify_mount/commit_generation_plan、
 formatter的allocation_cursor及三个服务的MM前缀。尚未包含Entropy/RNG收集与其他失败/恢复，
 不把这份局部调用数当成最终七根额度；它解释累计准入裁决为何需要明确资源失败边界。
+
+## 6. Audit等待源随generation存在，终局与可读通知共同提交
+
+推荐把累计准入安装移入已有InvocationAuthority门，同时创建唯一Audit WaitSource。这样没有
+额度已安装但等待源分配失败的半状态；同代重入也不会消耗第二个source。测试同样占用真实source。
+首次Terminal与Invocation通知一同预检提交；bounded Receive绕过单条wrapper，须单独把Audit
+边加进原联合batch，整个prefix最多一条，正式容量从4+1改为4+2。
+
+最后一条Drain采用现有consume_readiness_exact清level并保留sequence。它没有新事件，不能唤醒
+一个不存在的可读条件；下一次Terminal才产生新sequence。copy前同时重验所选记录、source及
+是否仍有其他Terminal，避免旧的“最后一项”判断清掉新记录的可读位。累计记录数受656倍的u64
+字节计算限制，可读边又不超过记录数，因此不需要额外sequence计数器或溢出恢复协议。
+
+Audit退出时只撤销用户能力并清理Wait注册，内部source/未交付记录保留本代至重启。这修正一个
+容易误选的收尾顺序：若Audit死亡就destroy source，其余D90的Invocation terminal会反过来依赖
+已失效的source，导致清理受阻。留存的是generation内部事实源，不是让死去的Audit继续执行。
+
+公开handle需要Native6，InitialHandlePlan新增source语义需要v4；656-byte记录codec不变。
+先完成内部Wait联合机制，再随typed dispatcher/七根工件一起硬切，当前v5不提前接受reserved33。
+
+安装时序复核：当前bind是独立arena/Wait联合机制，内部source提交后只有不可失败赋值。
+生产接线必须先完成真实spool及其余外层资源预检，安装之后不得再留可失败的启动步骤；若外层
+需要提前携带等待源证明，就复用现有PreparedWaitSource纳入该事务，不能先安装再补abort/unbind。
+初始handle沿用MemoryControl的kernel-local intent形状，source_root_index为NO_ROOT_INDEX、
+resource_key为0；七根producer单独核对目标是index2的Audit。避免把消费者当成来源provider，
+也不新设symbolic resource key。Drain成功返回656字节，沿用现有immediate-copy返回约定。
+
+2.7f现已完成：真实占用一个generation WaitSource（生产静态预算100→101），单条联合事件
+容量2，正式bounded Receive容量6。kernel878与完整正式门通过；新增安装失败/重入、终局与
+Drain level转换、两终局同批唤醒Audit、准备后最后性和source变化拒绝的测试。冻结QEMU仍在
+MM Ready后的首次Invoke返回AuditUnavailable，保持未绑定拒绝；不是公开Drain/七根成功证据。
+Native6及InitialHandlePlan4的精确待实施契约见[wire设计](audit-stream-wire-design.md)。

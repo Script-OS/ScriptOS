@@ -112,3 +112,18 @@ Audit继续Drain后恢复额度。这里保证的是下一次调用没有新副�
 这显式收紧此前“容量覆盖所有受支持geometry/recovery输入到成功出口”的表述：超出本代预算
 可因资源不足终止启动，不能把合法磁盘误报为格式错误，也不能把这种失败当作正常/恢复成功验收。
 具体machine额度和七根实际页预算仍需在接线中给出证据；C5前durable门及完整系统目标保持。
+
+### 唯一Audit等待源与终局联合提交（2026-09-08）
+
+累计准入安装复用InvocationAuthority的arena/Wait联合门，同时取得唯一内部Audit WaitSource；
+失败不留下半安装额度，重入不另建source。首个Terminal的可读边进入原terminal联合batch；
+bounded Receive自行合批，必须按整个prefix只追加一次Audit边。对应容量是单条最多2个事件、
+bounded Receive最多`PREFIX + 2`，不新建通知队列。
+
+最后一项成功Drain用既有exact level消费清零，不增加sequence；在copy前重验exact source和
+“是否还有其他Terminal”，copy成功后才不可失败地清level/释放slot。可读边数不超过已准入调用数，
+后者已有656-byte乘法上界，因此不会在有限本代预算内用尽Wait sequence。
+
+Audit死亡关闭用户读取权和Wait注册；内部source及未交付记录保留至重启，使其余D90终局仍能
+提交。source属于generation而非消费者进程的可回收存储，留存不表示允许已死消费者运行或同代替换。
+七根真实安装、typed handle和用户copyout另行接线；内部Wait机制不能冒充公开AuditStream已可用。

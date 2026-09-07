@@ -16949,7 +16949,8 @@ mod tests {
         let request_id = MmSystemMemoryRequestId::new(1).unwrap();
         let client_handle = RawHandle::new(4, 1, HandleType::Endpoint).unwrap();
         let provider_handle = RawHandle::new(4, 1, HandleType::Endpoint).unwrap();
-        let mut invocations = InvocationArena::<2>::with_audit_capacity_for_test(64);
+        let mut invocations =
+            InvocationArena::<2>::with_audit_capacity_for_test(64, &mut endpoint_waits);
         let mut replies = ReplyArena::<2>::new();
         let mut ipc_objects = ObjectAuthority::<4, 64, 0, 0>::new();
         let reply = {

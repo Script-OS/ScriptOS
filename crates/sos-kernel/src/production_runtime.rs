@@ -212,8 +212,9 @@ pub const PRODUCTION_BUFFERS: usize = PRODUCTION_PROCESS_SLOTS * 2;
 pub const PRODUCTION_CONTROL_BUFFER_BYTES: usize = PROCESS_CONTROL_BUFFER_MAX_BYTES as usize;
 pub const PRODUCTION_DEVICES: usize = 4;
 pub const PRODUCTION_DEVICE_ATTACHMENTS: usize = 16;
+// The generation owns one Audit source independently of every process/Invocation lifetime.
 pub const PRODUCTION_WAIT_SOURCES: usize =
-    PRODUCTION_ENDPOINTS + PRODUCTION_INVOCATIONS + MAX_BOOT_ROOTS + PRODUCTION_DEVICES;
+    PRODUCTION_ENDPOINTS + PRODUCTION_INVOCATIONS + MAX_BOOT_ROOTS + PRODUCTION_DEVICES + 1;
 pub const PRODUCTION_WAIT_REGISTRATIONS: usize = PRODUCTION_THREAD_SLOTS * MAX_WAIT_SPECS as usize;
 /// Every exact C3 boot root retains one LaunchAuthority for its lifecycle.  The production
 /// authority pool therefore has one slot per root in the six-root roster.
@@ -797,7 +798,7 @@ pub(crate) struct PreparedFormalOrdinaryInvocationCancel {
 impl PreparedFormalOrdinaryInvocationCancel {
     pub(crate) fn wait_preview(
         &self,
-    ) -> &crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 1> {
+    ) -> &crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 2> {
         self.prepared.cancel_attempt().wait_preview()
     }
 }
@@ -868,7 +869,7 @@ pub(crate) struct PreparedFormalActiveProviderReceive {
     now: Deadline,
     local_va: u64,
     encoded_len: usize,
-    prepared: PreparedBoundedReceive<4, 5, PRODUCTION_THREAD_SLOTS>,
+    prepared: PreparedBoundedReceive<4, 6, PRODUCTION_THREAD_SLOTS>,
     bulk_terminal:
         MaybeUninit<crate::lifecycle::PreparedTransportWithBulkTerminal<PRODUCTION_THREAD_SLOTS>>,
     has_bulk_terminal: bool,
@@ -880,7 +881,7 @@ impl PreparedFormalActiveProviderReceive {
     /// formal trap owns this slot through its operation-local scratch.
     pub(crate) unsafe fn prepared_slot(
         output: *mut Self,
-    ) -> *mut PreparedBoundedReceive<4, 5, PRODUCTION_THREAD_SLOTS> {
+    ) -> *mut PreparedBoundedReceive<4, 6, PRODUCTION_THREAD_SLOTS> {
         core::ptr::addr_of_mut!((*output).prepared)
     }
 
@@ -902,13 +903,13 @@ impl PreparedFormalActiveProviderReceive {
 
     pub(crate) const fn wait_preview(
         &self,
-    ) -> &crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 5> {
+    ) -> &crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 6> {
         self.prepared.wait_preview()
     }
 
     pub(crate) fn bulk_terminal_wait_preview(
         &self,
-    ) -> Option<&crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 1>> {
+    ) -> Option<&crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 2>> {
         self.has_bulk_terminal.then(|| {
             unsafe { self.bulk_terminal.assume_init_ref() }
                 .transport_attempt()
@@ -968,7 +969,7 @@ impl PreparedFormalActiveProviderReply {
 
     pub(crate) fn terminal_wait_preview(
         &self,
-    ) -> Option<&crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 1>> {
+    ) -> Option<&crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 2>> {
         self.prepared.reply_attempt().terminal_wait_preview()
     }
 }
@@ -7126,7 +7127,7 @@ where
         let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
         let prepared = PreparedFormalActiveProviderReceive::prepared_slot(output);
-        ipc.prepare_bounded_receive_into::<_, MAX_HANDLES_PER_PROCESS, 4, 5>(
+        ipc.prepare_bounded_receive_into::<_, MAX_HANDLES_PER_PROCESS, 4, 6>(
             table,
             objects,
             request.target,
@@ -7203,7 +7204,7 @@ where
         generation: BootGenerationId,
         endpoint: ObjectRef,
         route: EndpointRoute,
-        prepared: &PreparedBoundedReceive<4, 5, PRODUCTION_THREAD_SLOTS>,
+        prepared: &PreparedBoundedReceive<4, 6, PRODUCTION_THREAD_SLOTS>,
     ) -> Result<(), KernelStatus> {
         if root != shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX {
             return Ok(());
@@ -7425,7 +7426,7 @@ where
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        ipc.revalidate_bounded_receive::<_, MAX_HANDLES_PER_PROCESS, 4, 5>(
+        ipc.revalidate_bounded_receive::<_, MAX_HANDLES_PER_PROCESS, 4, 6>(
             table,
             objects,
             &prepared.prepared,
@@ -13958,9 +13959,9 @@ mod tests {
     #[test]
     fn formal_ordinary_invocation_wait_provenance_rejects_drifted_live_mm_start() {
         let mut endpoints = SmallEndpoints::new();
-        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64);
-        let mut replies = SmallReplies::new();
         let mut waits = SmallWaits::new();
+        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies = SmallReplies::new();
         let mut caller_table = SmallTable::new();
         let mut provider_table = SmallTable::new();
         let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
@@ -14238,9 +14239,9 @@ mod tests {
     #[test]
     fn formal_ordinary_invocation_wait_commit_preserves_wait_core_semantics() {
         let mut endpoints = SmallEndpoints::new();
-        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64);
-        let mut replies = SmallReplies::new();
         let mut waits = SmallWaits::new();
+        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies = SmallReplies::new();
         let mut caller_table = SmallTable::new();
         let mut provider_table = SmallTable::new();
         let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
@@ -15058,9 +15059,9 @@ mod tests {
     #[test]
     fn formal_mm_op1_core_fixture_closes_start_receive_reply_wait_take_and_close() {
         let mut endpoints = SmallEndpoints::new();
-        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64);
-        let mut replies = SmallReplies::new();
         let mut waits = SmallWaits::new();
+        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies = SmallReplies::new();
         let mut caller_table = SmallTable::new();
         let mut provider_table = SmallTable::new();
         let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
@@ -15097,7 +15098,7 @@ mod tests {
             let mut ipc =
                 IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
             let prepared = ipc
-                .prepare_bounded_receive::<_, 12, 4, 5>(
+                .prepare_bounded_receive::<_, 12, 4, 6>(
                     &provider_table,
                     &NoExternalObjects,
                     provider_endpoint,
@@ -15220,9 +15221,9 @@ mod tests {
     #[test]
     fn formal_block_describe_core_fixture_closes_no_attachment_transaction() {
         let mut endpoints = SmallEndpoints::new();
-        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64);
-        let mut replies = SmallReplies::new();
         let mut waits = SmallWaits::new();
+        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies = SmallReplies::new();
         let mut caller_table = SmallTable::new();
         let mut provider_table = SmallTable::new();
         let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
@@ -15280,7 +15281,7 @@ mod tests {
             let mut ipc =
                 IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
             let prepared = ipc
-                .prepare_bounded_receive::<_, 12, 4, 5>(
+                .prepare_bounded_receive::<_, 12, 4, 6>(
                     &provider_table,
                     &NoExternalObjects,
                     provider_endpoint,
@@ -15413,9 +15414,9 @@ mod tests {
     #[test]
     fn formal_active_mm_deadline_reply_outer_snapshot_follows_move_cleanup() {
         let mut endpoints = SmallEndpoints::new();
-        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64);
-        let mut replies = SmallReplies::new();
         let mut waits = SmallWaits::new();
+        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies = SmallReplies::new();
         let mut caller_table = SmallTable::new();
         let mut provider_table = SmallTable::new();
         let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
@@ -15468,7 +15469,7 @@ mod tests {
             let mut ipc =
                 IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
             let prepared = ipc
-                .prepare_bounded_receive::<_, 12, 4, 5>(
+                .prepare_bounded_receive::<_, 12, 4, 6>(
                     &provider_table,
                     &objects,
                     provider_endpoint,
@@ -15545,9 +15546,9 @@ mod tests {
     #[test]
     fn formal_active_mm_already_completed_reply_outer_snapshot_follows_move_cleanup() {
         let mut endpoints = SmallEndpoints::new();
-        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64);
-        let mut replies = SmallReplies::new();
         let mut waits = SmallWaits::new();
+        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies = SmallReplies::new();
         let mut caller_table = SmallTable::new();
         let mut provider_table = SmallTable::new();
         let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
@@ -15600,7 +15601,7 @@ mod tests {
             let mut ipc =
                 IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
             let prepared = ipc
-                .prepare_bounded_receive::<_, 12, 4, 5>(
+                .prepare_bounded_receive::<_, 12, 4, 6>(
                     &provider_table,
                     &objects,
                     provider_endpoint,
@@ -15687,9 +15688,9 @@ mod tests {
     #[test]
     fn formal_mm_op4_reply_take_result_delegates_one_buffer_and_preserves_mm_source() {
         let mut endpoints = SmallEndpoints::new();
-        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64);
-        let mut replies = SmallReplies::new();
         let mut waits = SmallWaits::new();
+        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies = SmallReplies::new();
         let mut caller_table = SmallTable::new();
         let mut provider_table = SmallTable::new();
         let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
@@ -15753,7 +15754,7 @@ mod tests {
             let mut ipc =
                 IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
             let prepared = ipc
-                .prepare_bounded_receive::<_, 12, 4, 5>(
+                .prepare_bounded_receive::<_, 12, 4, 6>(
                     &provider_table,
                     &objects,
                     provider_endpoint,
@@ -15874,9 +15875,9 @@ mod tests {
     #[test]
     fn formal_mm_op3_reply_take_result_delegates_exact_dma_window_and_preserves_mm_source() {
         let mut endpoints = SmallEndpoints::new();
-        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64);
-        let mut replies = SmallReplies::new();
         let mut waits = SmallWaits::new();
+        let mut invocations = SmallInvocations::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies = SmallReplies::new();
         let mut caller_table = SmallTable::new();
         let mut provider_table = SmallTable::new();
         let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
@@ -15938,7 +15939,7 @@ mod tests {
             let mut ipc =
                 IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
             let prepared = ipc
-                .prepare_bounded_receive::<_, 12, 4, 5>(
+                .prepare_bounded_receive::<_, 12, 4, 6>(
                     &provider_table,
                     &objects,
                     provider_endpoint,

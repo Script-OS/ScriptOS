@@ -100,12 +100,12 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 **2026-09-08执行更新**：用户授权未逐项决策按推荐推进并写临时记录。[D131](../../../docs/decisions/D131-startup-audit-collection.md)
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码和已验证signed raw仍是六根，
-kernel874、35个runtime ROOT正式回归通过。单条audit Drain准备/提交、有界启动重试、formal HS
-VU/VS身份恢复、656-byte codec及只读事实投影已完成。累计准入机制现默认未绑定即拒绝，
+kernel878、35个runtime ROOT正式回归通过。单条audit Drain准备/提交、有界启动重试、formal HS
+VU/VS身份恢复、656-byte codec、只读事实投影及generation Audit Wait联合机制已完成。累计准入现默认未绑定即拒绝，
 预算按既有event sequence累计且不退款；生产真实Audit预留/绑定尚未接入，新六根QEMU在block
 首个MM Invoke返回AuditUnavailable并ReadyFailed，已不具备两次Read成功前缀。此前projection
 切片两次Read及HS切片两种IRQ来源是各自历史工件的证据，不转移到新代码。
-下一切片闭合实际spool额度/物化绑定、Wait/copyout、Unhealthy联合门及七根artifact；
+下一切片闭合Native6 typed Drain/Wait、实际spool额度/物化绑定、用户copyout、Unhealthy联合门及七根artifact；
 不能把下面历史六根工件/栈门视为D131目标完成。
 
 本节给出开工依据；§2.3 的带日期记录只证明当时的 checkpoint。后来的审计若撤销旧证据，
@@ -966,6 +966,33 @@ Invoke（trap31）返回AuditUnavailable20、其余返回word为零；trap32报�
 geometry推定，超预算在下一次Invoke前拒绝并由生产联合门使generation Unhealthy；不能以额度
 失败替代正常mount/unclean recovery/CryptoReady成功验收。2.7e机制完成；真实Audit容量、七根
 绑定、耗尽Unhealthy联合提交及Wait/Drain仍未闭合，当前不恢复六根临时放行。
+
+**D131 Audit Wait联合机制（2026-09-08，2.7f）**：generation准入安装已移入
+InvocationAuthority，同门预检/提交唯一WaitSource；失败保持未绑定，重入不重复创建。source
+保留本代至重启，Audit进程退出不能销毁后续D90仍需的内部事实源。新调用也检查其Live状态与
+level/Terminal一致性。单条terminal的联合batch容量1→2；bounded Receive按整个prefix只加
+一次Audit边，正式容量5→6。terminal token记录exact Audit source快照并在外层提交前重验；
+首次Terminal使level可读、后续Terminal不重复推进sequence。Drain快照还记录是否有其他Terminal，
+copy前重验最后性，最后消费使用exact level清零且保留sequence。source静态预算100→101。
+
+4项新增测试及原有回归共kernel878通过；覆盖安装source满时无半状态、相同安装不耗第二slot、
+首/后续Terminal与Drain、最后性变化拒绝、两条deadline Terminal同批只发布一条Audit边并唤醒
+Audit/Invocation waiter，以及Prepare后Drain使联合快照过期、Endpoint和Invocation无新effect。
+最初默认debug全量测试在大型boot materialization fixture栈溢出；使用仓库既定release正式门后
+全部通过，没有据此修改RV64预算。shared236、8项HS检查、35 runtime ROOT、debt及signed raw
+完整门通过。HS/SoS为122,896/59,744 bytes；Cancel21,968、Receive22,320、Reply23,280、
+InvokeStart23,920，MM first Ready24,576，均保持24KiB runtime门与原8KiB余量。
+
+冻结工件`target/c3-test-generation-20260907/audit-wait/`的kernel SHA-256=
+`afa7a2a6e84951d06afac05bda2a1bca32afde481cc10f778bc9c490a21a9632`；boot、六根ELF和profile
+与上轮相同，完整manifest/formal.log已保留。`audit-wait-irq-runtime/`只读QEMU再次完成MM Ready，
+trap31首次Invoke返回AuditUnavailable20且a1..a3为零，trap32 ReadyFailed20，trap33 RNG Clock
+到原formal stop；HS VU0/VS1103、1104次返回模式断言通过。脚本与trace保留，临时raw副本清理。
+不从该负向运行推定整代freeze/D90或Audit consumer已工作。
+
+2.7f机制完成。下一生产切片按[audit-stream wire设计](audit-stream-wire-design.md)一起启用
+Native6、InitialHandlePlan4、typed AuditStream Drain/Wait及七根真实spool绑定；当前仍是v5六根、
+默认未绑定拒绝，未接用户copyout、数值spool、Audit root或耗尽Unhealthy联合门。
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 

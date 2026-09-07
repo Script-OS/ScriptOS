@@ -119,7 +119,7 @@ Ready | Running | Waiting
 - Thread 从 Created 发布 Ready 前已经按 exact slot/generation 绑定同一 owner 的 production
   WaitEntry；退出 freeze 在 handle 和地址空间 teardown 前执行
   `freeze_thread -> detach -> unbind`。当前 production build profile 已按完整 typed arena 核算为
-  100 个 WaitSource（16 Endpoint + 64 Invocation + 16 root permit + 4 Device）与 512 个 registration；
+  101 个 WaitSource（16 Endpoint + 64 Invocation + 16 root permit + 4 Device + 1 generation Audit）与 512 个 registration；
   这些只是 admission 上限，不是 ABI。旧 PID queue 和不可变 control Buffer 仍不是合法 WaitSource，
   也不能借这些容量铸造占位 source。
 - 当前退出在单 hart、kernel `SIE=0` 的临界段内执行

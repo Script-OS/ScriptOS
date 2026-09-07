@@ -774,7 +774,7 @@ Active generation 与 Endpoint/MemoryControl 实例，因此这些路由继续�
 
 当前 C3 kernel build profile 提供 16 个 Endpoint 槽，每个槽最多使用 signed plan 声明的
 `1..=64` 个 FIFO unit；64 个 Invocation 槽、64 个 Reply 槽、16 个 publication permit 槽；
-28 个最大 480-byte 的不可变 control Buffer；以及 100 个 WaitSource 和 512 个 registration。
+28 个最大 480-byte 的不可变 control Buffer；以及 101 个 WaitSource 和 512 个 registration。
 100 的组成是 `16 Endpoint + 64 Invocation + 16 root StartPermit + 4 Device interrupt`，512 则是
 `32 Thread × ABI v5 MAX_WAIT_SPECS(16)`。这些值只是当前 build 的失败闭合资源 profile，既不是
 Native ABI，也不是所有 machine generation 的固定拓扑。bundle/machine policy 必须在任何对象
@@ -1162,6 +1162,15 @@ AuditEventId是创建顺序，不是完成顺序。消费者保存实际交付�
 AuditStream复用WaitCore的level/sequence：存在Terminal则可读；最后一项成功Drain使其不可读。
 首个Terminal的readiness发布必须纳入现有terminal联合prepare/revalidate；Drain同样预检其
 readiness转换。不可失败terminal尾段不能新做可失败source注册、唤醒分配或用户copy。
+generation累计准入与唯一内部Audit WaitSource在同一InvocationAuthority门安装：source分配失败
+不安装额度、不消耗事件号，exact重入不创建新source。每次从无Terminal到可读只递增一次sequence；
+最后一项Drain使用既有exact level消费清除可读位，不制造新事件。每个新可读边至少对应一个新
+Terminal，因此sequence增长不超过累计准入条数；容量已受`656 × records`的u64溢出检查约束。
+普通terminal联合batch至多包含Invocation与Audit两个事件；bounded Receive按整个prefix只追加
+一次Audit事件，容量为`PREFIX + 2`（terminal prefix、Audit、Endpoint），不能逐terminal重复发布。
+Audit进程退出时撤销消费者grant并通过D90冻结/解除其Wait注册；内部source与未交付记录仍属于
+本代kernel，保留至重启，供后续D90 Invocation终局提交使用。不能先销毁这个source，再让其余
+终局依赖已失效的readiness发布；留存source不允许死去的Audit继续Drain或换消费者。
 全source被Active占满时没有可读Terminal，不伪造可读事件；新调用在effect前AuditUnavailable。
 消费者获得有界调度进展，每次恢复仍有工作上限，不引入SYSTEM无限运行或PM偶尔poll的依赖。
 
@@ -1192,8 +1201,9 @@ C3只承诺有限test generation中的易失保留：正常启动观察到mount/
 Audit写raw-store所产生的递归审计必须在独立self-accounting协议中闭合，当前不豁免普通IPC。
 长期privacy/hash-chain/query仍由AUDIT-1负责，不进入kernel。
 
-**Current implementation evidence / Migration debt（2026-09-08）**：64-capsule生产source没有消费者，
-formatted raw mount在ReservedPrefixRead返回AuditUnavailable。现有六根镜像、host tests与按值take
+**Current implementation evidence / Migration debt（2026-09-08）**：历史六根formatted raw mount
+因64-capsule source没有消费者而在ReservedPrefixRead返回AuditUnavailable。现行累计准入默认
+未绑定；六根没有真实Audit spool，因而更早在首次Invocation拒绝。现有六根镜像、host tests与按值take
 不证明本节收集闭包。公开wire、容量证明、Audit root、Wait联合发布、七根签名工件及QEMU/D90
 证据按[D131](../../decisions/D131-startup-audit-collection.md)分步实施，不放宽原栈/资源门。
 
