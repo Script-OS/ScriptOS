@@ -51,10 +51,17 @@ handle自身deadline。现有文档没有规定一个可用于超时后Cancel/Ta
 容量复核补充：当前raw-store的bootstrap Read/Write/Flush和raw-store/block/rng的MM请求会刷新
 单次deadline后继续重试，尚无总attempt上限。采用的收束方向是把逻辑操作的总尝试预算与期限
 落实到受验证的service/machine profile，耗尽按现有ReadyFailed闭包处理；作为独立切片实现，
-不把这个问题混入单条Drain。具体上限先结合状态机和资源推导，当前没有拍定常数。
+不把这个问题混入单条Drain。现采用每个Ready前MM请求及raw-store单页Read/Write/Flush最多4次
+attempt（首次+3次暂态容忍），正常完成只需首次；这是一项明确的失败容忍策略，不声称可克服
+持续不可用。保留原retryable分类与每次有限window，未知副作用不重试；第4次失败后不再Invoke/yield。
+相关ReadyContract统一从v1升v2，次数进入digest，真实service artifacts/profile必须同步重生。
 64MiB测试盘的normal namespace为32,505,856 bytes（7,936页），arena为30个1MiB segment，
 254仅是reserved-prefix逻辑页读次数。现有raw-store artifact资源上限仍是1GiB/1023 segments；
 不能把一次成功运行的页数、设备总页数或64个并发capsule误当整个mount的累计事件上界。
+
+只读walker审计得到的粗上界仍很大，不能直接当可用spool配置。后续必须进一步核对树/物理页
+唯一性及工作量准入边界；如果所需暂存超过机器真实资源，须在公开接口接线前收束容量方案，
+不能借“总数有限”宣称已经适配当前机器。
 
 - [D131](../../../docs/decisions/D131-startup-audit-collection.md)：启动审计的正式取代链与约束。
 - [IPC审计正文](../../../docs/architecture/kernel/ipc.md)：所有权、交付、等待和失败不变量。

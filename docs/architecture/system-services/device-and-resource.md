@@ -1,5 +1,12 @@
 # 设备与资源服务
 
+> D131启动收集补充（2026-09-08）：block/rng在Ready前申请MMIO layout与DMA window时，
+> 每个原MM request最多4次attempt（含首次），最多3次yield/retry。仍只重试既有Pending/
+> Cancelled/deadline/ClockEpoch结果，request id与profile不变；每次沿用原有限window，
+> 总次数不随重读Clock重置。耗尽以当前stage的ResourceExhausted/ReadyFailed终止root，
+> 不代替未完成的设备/D90清理。两服务ReadyContract换v2并编码attempt ceiling；
+> 运行期I/O deadline、未知副作用与精确journal恢复规则不变。
+
 > 状态：**权威设备资源契约**。本章固定 D72/D87/D121 在 HiveBase、微内核、SYSTEM
 > driver/resource service 与普通 workspace 之间的职责、DeviceHandle、MMIO/DMA
 > 映射和撤销事务。IPC 通用 handle/Buffer 语义见

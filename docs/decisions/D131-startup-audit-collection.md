@@ -49,6 +49,22 @@ BootBundle已有变长root/dependency表与16-root容量，无需只因集合变
 
 ## 当前实现证据与迁移债务
 
+### 启动期重试预算补充（2026-09-08，按同一用户授权采用）
+
+raw-store/block/rng在Ready前的MM请求，以及raw-store bootstrap单页Read/Write/Flush，
+每个逻辑请求固定最多4次attempt（含首次），即最多3次重试。正常无压力操作只需首次；
+额外三次是有限的暂态容忍策略，不承诺硬件/资源持续不可用时仍能启动。该值进入三个服务的
+ReadyContract，相关digest domain从v1推进v2，artifacts和machine profile同步重生。
+
+每次继续使用原有有限request window，但总attempt不因重读Clock、收到Pending、
+ClockEpoch变化或创建新的Invocation而重置；request id、profile key、页位置/请求内容始终不变。
+只保留此前明确定义的retryable结果；预算耗尽按当前stage报告ResourceExhausted/ReadyFailed，
+没有第五次调用，也不做一次无意义的最终yield。未知副作用、关闭/custody未闭合或Write/Flush
+不确定仍立即失败，不能以预算剩余为由重试。Ready后的请求继续继承原caller deadline，不受本补充改写。
+
+这只闭合每个逻辑请求的attempt倍数。整个mount的逻辑I/O次数与spool字节上界仍要独立证明；
+不得把“每次最多4次”当作整个启动历史只有4条记录，或当作任意输入都能在有限RAM完成收集的证明。
+
 2026-09-08代码仍是六根。真实formatted raw mount已越过anchor选择，在ReservedPrefixRead返回
 AuditUnavailable；当前64个capsule没有生产消费者。该事实解释本次开窗，不是七根完成证据。
 实现须先固定公开wire与资源上界，再交付最小Audit root、七根artifact/profile/bundle，复验formal

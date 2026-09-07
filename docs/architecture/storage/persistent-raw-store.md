@@ -398,7 +398,7 @@ profile helper本身不构造Buffer或选择mapping，只有root ELF producer证
 1. 校验EntryContract并读取BootMonotonic；通过slot 0的exact `ProcessSelf v2.1` handle取得sealed boot
    context，只接受当前raw-store role并把generation/SYSTEM workspace保存进唯一长期owner；
 2. 以不同的nonzero request id和profile key向SYSTEM MM申请read/write Buffer；Pending、调用deadline与
-   clock epoch换代只重试同一request，其他失败终止本root；
+   clock epoch换代只在D131的4次attempt总预算内重试同一request，其他失败终止本root；
 3. 逐枚要求typed success返回的Buffer handle、owner GVA和长度分别精确等于producer验证过的两个mapping
    与一页长度；返回另一种MM结果、交换/合并GVA或大小漂移全部按ABI错误失败；
 4. 通过slot 3的exact block Endpoint发起无descriptor/attachment的`DescribeNamespace`，只接受typed
@@ -467,6 +467,14 @@ transaction、第一次Flush、写exact inactive anchor、第二次Flush。每�
 reply、snapshot/invocation关闭不确定或其他kernel错误均在当前阶段失败，不换slot、generation、operation id或
 request digest。若control snapshot关闭失败但Invocation已经创建，root会先等待、TakeResult并关闭该
 Invocation，再报告失败，不能丢弃一个可能产生设备效果的调用。
+
+**D131启动重试预算**：上述Ready前的每个MM请求、单页Read、单页Write和Flush最多4次attempt，
+含首次调用；每次使用既有有限request window，总预算不随新的Invocation或Clock读取重置。
+同一逻辑操作保持原request id/profile/page/请求内容；每次完整失败清理后才可继续已有的retryable分支。
+第4次仍需重试时直接按当前bootstrap stage报告ResourceExhausted/ReadyFailed，不再发Invoke或yield。
+Write/Flush的CompletionUnknown、非规范回复、未闭合custody/handle仍立即失败；4次预算不增加重试资格。
+ReadyContract v2编码这一固定attempt ceiling，生成的machine profile必须重建；Ready后的original-deadline
+规则不变。该上限只约束attempt倍数，整个mount逻辑I/O与审计spool仍需独立资源证明。
 
 BootSession计划现在会线性消费base owner。第二次Flush成功后，正式root才在private trusted edge消费整个
 计划并原地晋升同一physical ledger：先完整预检proposed anchor/transaction/write-set、每段header/state/
