@@ -2449,7 +2449,9 @@ then
     exit 2
 fi
 
-FORMAL_RAW_IMAGE="$FORMAL_ARTIFACT_DIR/formal-c3.raw"
+# An explicit output retains the same verified image for the separate QEMU harness. The builder
+# remains the only writer and keeps its no-clobber publication contract.
+FORMAL_RAW_IMAGE=${SCRIPTOS_C3_RAW_IMAGE_OUTPUT:-"$FORMAL_ARTIFACT_DIR/formal-c3.raw"}
 env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --bin build-c3-raw-image -- \
     --pm-elf "$FORMAL_PM_ELF" \
