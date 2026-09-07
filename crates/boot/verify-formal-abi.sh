@@ -1017,6 +1017,7 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         formal_handle_pm_bootstrap_block_wait \
         formal_handle_ordinary_capability \
         formal_handle_ordinary_invoke_start \
+        formal_handle_ordinary_invocation_cancel \
         formal_handle_ordinary_invocation_take_result \
         formal_handle_ordinary_invocation_close \
         formal_handle_ordinary_snapshot_control_buffer \

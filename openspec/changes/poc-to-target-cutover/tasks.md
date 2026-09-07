@@ -39,7 +39,9 @@ QEMU raw Read 已取得 Invocation handle 并进入 Wait，block 在尚未闭合
 bounded Receive 附件交付/失败清理与正式 bulk Reply 已接入。Block Buffer descriptor/policy
 预算已对齐为1，kernel862与完整正式门通过；QEMU两次Read的IRQ/ACK、Reply、TakeResult/Close
 成功。provisioned测试副本已通过anchor选择，随后ReservedPrefixRead触发AuditUnavailable；
-启动期audit drain消费/暂存契约需要架构裁决。caller Cancel准备接缝已完成，formal接线仍待做；2.2不勾选。
+启动期audit drain消费/暂存契约需要架构裁决。caller Cancel准备接缝与formal接线已完成；
+kernel864、35 runtime ROOT及完整正式门通过，Cancel为21,888/24,576 bytes，QEMU两次Read前缀回归通过。
+真实Cancel trap尚无运行证据；过期Invocation grant与超时后Cancel的清理契约作为独立债务记录于plan，2.2不勾选。
 
 ## 2. C3 启动、运行与失败闭包
 

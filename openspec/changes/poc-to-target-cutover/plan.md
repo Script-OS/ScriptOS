@@ -806,6 +806,19 @@ IPC回归覆盖准备后table变化拒绝、abort后重新准备/提交；135项
 证据 `bulk-cancel-seam/`。本切片尚未接formal Cancel dispatcher，也没有新Cancel runtime栈入口或真实
 bulk Cancel运行证据；terminal内部仍含按值readiness/WakeBatch，后续由实际入口ELF栈门决定是否需下沉。
 
+**Formal caller Cancel 接线（2026-09-08）**：ordinary Invocation::Cancel现消费上述准备接缝，
+以既有Reply scratch承载同一trap内的准备事实；bulk与future wake全部预检、当前执行与授权重验后，
+提交mapping/Borrow/custody/terminal，再发布trap结果与唤醒。准备后的四个失败门均abort并清空scratch。
+保留原caller grant和sealed policy，不引入新的取消权限。完整正式门kernel864、35 runtime ROOT、
+原HS/SoS预算及signed raw-image通过；Cancel为21,888/24,576 bytes，Start/Receive/Reply预算不变。
+证据 `bulk-cancel-dispatch/`，kernel SHA-256=
+`47297c0854d85d459e7c6c308a9075effe67aabdfb230c858125b62afba8abef`。
+`bulk-cancel-dispatch-irq-runtime/`复验两次Read、IRQ/ACK、Reply和TakeResult/Close成功，随后仍为
+未格式化anchor的ReadyFailed(11)。这是既有I/O前缀回归，不是真实Cancel trap的运行证据。
+独立债务：Invocation handle grant沿用operation deadline，raw-store却在Wait超时后请求Cancel；
+过期grant可能拒绝该清理。当前不放宽授权或声称超时取消闭合，需单独核对取消/过期终结契约。
+真实Cancel、D90和完整mount/CryptoReady仍待验证，2.2/2.3/2.5不勾选。
+
 **当前架构输入：启动期 audit drain（2026-09-08）**：现有 provision-raw-store 生成63,488×512-byte
 normal namespace，合成到正式镜像副本的physical LBA67,584，之前的启动prefix逐字节不变；未改guest状态。
 脚本 `target/c3-test-generation-20260907/bulk-describe-policy-provision.py`，normal artifact SHA-256=

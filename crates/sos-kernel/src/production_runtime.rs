@@ -149,8 +149,8 @@ use crate::{
     fault::ResidentPageSource,
     invocation::{
         BulkTerminalDisposition, CallContext, InvocationAuditBinding, InvocationAuthority,
-        InvocationReplyBinding, InvocationRequest, INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL,
-        INVOCATION_WAIT,
+        InvocationReplyBinding, InvocationRequest, INVOCATION_CANCEL, INVOCATION_TAKE_RESULT,
+        INVOCATION_TERMINAL, INVOCATION_WAIT,
     },
     ipc_core::{
         InterfacePolicyAccess, InvocationCallKind, PreparedBoundedReceive,
@@ -784,6 +784,22 @@ pub(crate) struct PreparedFormalOrdinaryInvocationTakeResult {
     now: Deadline,
     local_va: u64,
     encoded_len: usize,
+}
+
+#[must_use = "a prepared ordinary Invocation Cancel must be committed or explicitly aborted"]
+#[cfg(any(test, target_arch = "riscv64"))]
+pub(crate) struct PreparedFormalOrdinaryInvocationCancel {
+    observation: PreparedFormalOrdinaryInvocationObservation,
+    prepared: crate::lifecycle::PreparedCancelWithBulkTerminal<PRODUCTION_THREAD_SLOTS>,
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+impl PreparedFormalOrdinaryInvocationCancel {
+    pub(crate) fn wait_preview(
+        &self,
+    ) -> &crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 1> {
+        self.prepared.cancel_attempt().wait_preview()
+    }
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -1631,6 +1647,28 @@ fn validate_formal_ordinary_invocation_take_result_request(
         return Err(KernelStatus::InvalidDescriptor);
     }
     Ok((request.target, local_va, capacity))
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_ordinary_invocation_cancel_request(
+    root_index: u32,
+    request: CapInvokeRequest,
+) -> Result<RawHandle, KernelStatus> {
+    let _ = formal_ordinary_root_memory_endpoint_handle(root_index)
+        .ok_or(KernelStatus::OperationDenied)?;
+    if request.control.operation() != shared::kernel_abi::INVOCATION_OPERATION_CANCEL {
+        return Err(KernelStatus::UnsupportedOperation);
+    }
+    if request.control.mode() != InvokeMode::Blocking
+        || request.control.inline_count() != 0
+        || request.control.attachment_count() != 0
+        || request.descriptor != RawHandle::INVALID
+        || request.deadline != AbsoluteDeadline::new(0, 0)
+        || request.inline_words != [0, 0]
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(request.target)
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -6524,6 +6562,228 @@ where
             core::ptr::addr_of_mut!((*output).route).write(route);
         }
         Ok(caller_root_index)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_ordinary_invocation_cancel_into(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+        output: *mut PreparedFormalOrdinaryInvocationCancel,
+    ) -> Result<(), KernelStatus> {
+        let observation_slot = core::ptr::addr_of_mut!((*output).observation);
+        let caller_root_index = Self::preflight_formal_ordinary_invocation_observation_into(
+            target,
+            execution,
+            request.target,
+            INVOCATION_CANCEL,
+            observation_slot,
+        )?;
+        let waited_handle =
+            validate_formal_ordinary_invocation_cancel_request(caller_root_index, request)?;
+        let observation = &*observation_slot;
+        if waited_handle != observation.waited_handle {
+            return Err(KernelStatus::StalePermit);
+        }
+        let now = Self::formal_boot_now(target)?;
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        let (caller_table, provider_table) = lifecycle.live_tables_mut(
+            observation.current_process,
+            observation.provider_identity.process,
+        )?;
+        let endpoints = &mut *core::ptr::addr_of_mut!((*target).endpoints);
+        let invocations = &mut *core::ptr::addr_of_mut!((*target).invocations);
+        let replies = &mut *core::ptr::addr_of_mut!((*target).replies);
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let carrier = core::ptr::addr_of_mut!((*output).prepared);
+        crate::lifecycle::PreparedCancelWithBulkTerminal::initialize_empty_bulk(carrier);
+        ipc.prepare_cancel_attempt_into(
+            caller_table,
+            provider_table,
+            waited_handle,
+            now,
+            crate::lifecycle::PreparedCancelWithBulkTerminal::cancel_slot(carrier),
+        )
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    #[inline(never)]
+    pub(crate) unsafe fn prepare_formal_ordinary_cancel_bulk_terminal_in_place(
+        target: *mut Self,
+        prepared: *mut PreparedFormalOrdinaryInvocationCancel,
+    ) -> Result<(), KernelStatus> {
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+        let views = &*core::ptr::addr_of!((*target).fault);
+        let resident = (&mut *core::ptr::addr_of_mut!((*target).resident)).authority_mut()?;
+        lifecycle.prepare_cancel_bulk_terminal_in_place(
+            objects,
+            views,
+            resident,
+            core::ptr::addr_of_mut!((*prepared).prepared),
+        )
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn abort_formal_ordinary_invocation_cancel_in_place(
+        target: *mut Self,
+        prepared: *mut PreparedFormalOrdinaryInvocationCancel,
+    ) {
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        let endpoints = &mut *core::ptr::addr_of_mut!((*target).endpoints);
+        let invocations = &mut *core::ptr::addr_of_mut!((*target).invocations);
+        let replies = &mut *core::ptr::addr_of_mut!((*target).replies);
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+        let resident = (&mut *core::ptr::addr_of_mut!((*target).resident))
+            .authority_mut()
+            .expect("prepared Cancel retains resident authority");
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        lifecycle.abort_cancel_with_bulk_terminal_in_place(
+            &mut ipc,
+            objects,
+            resident,
+            core::ptr::addr_of_mut!((*prepared).prepared),
+        );
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn revalidate_formal_ordinary_invocation_cancel(
+        target: *mut Self,
+        prepared: &PreparedFormalOrdinaryInvocationCancel,
+    ) -> Result<(), KernelStatus> {
+        let observation = &prepared.observation;
+        let (current, is_mm) = Self::validate_formal_current_active_root_trap(target)?;
+        if is_mm
+            || current.process() != observation.current_process
+            || current.thread() != observation.current_execution_thread
+            || current.address_space_satp() != observation.current_address_space_satp
+            || current.frame() != observation.current_frame
+            || current.kernel_stack_top() != observation.current_kernel_stack_top
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        if ledger.active_runtime_generation()? != observation.generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        if lifecycle.start_fact(observation.current_process)? != observation.caller_start
+            || lifecycle.sealed_caller(observation.current_process)? != observation.context.origin
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let provider_handle = observation.validate_provider_snapshot(lifecycle, ledger)?;
+        let (caller_table, provider_table) = lifecycle.live_tables_mut(
+            observation.current_process,
+            observation.provider_identity.process,
+        )?;
+        let caller_table = caller_table as *const HandleTable<MAX_HANDLES_PER_PROCESS>;
+        let provider_table = provider_table as *const HandleTable<MAX_HANDLES_PER_PROCESS>;
+        if *(*caller_table).resolve(
+            observation.waited_handle,
+            HandleType::Invocation,
+            INVOCATION_CANCEL,
+        )? != observation.waited_capability
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let endpoints = &mut *core::ptr::addr_of_mut!((*target).endpoints);
+        let invocations = &mut *core::ptr::addr_of_mut!((*target).invocations);
+        let replies = &mut *core::ptr::addr_of_mut!((*target).replies);
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let live_route = EndpointAuthority::new(endpoints, waits)
+            .route(observation.canonical_provider_endpoint)?;
+        validate_formal_provider_endpoint_route(
+            observation.provider_root_index,
+            provider_handle,
+            live_route,
+            observation.provider_identity.process,
+            observation.provider_identity,
+        )?;
+        let invocation_authority = InvocationAuthority::new(invocations, waits);
+        let live_reply = invocation_authority.reply_binding(observation.waited_invocation)?;
+        let live_context = invocation_authority.call_context(observation.waited_invocation)?;
+        let live_audit = invocation_authority.audit_binding(observation.waited_invocation)?;
+        let live_request = invocation_authority.request(observation.waited_invocation)?;
+        let live_expects_reply =
+            invocation_authority.expects_reply(observation.waited_invocation)?;
+        let live_bulk =
+            invocation_authority.bulk_terminal_disposition(observation.waited_invocation)?;
+        if live_route != observation.route
+            || live_reply != observation.reply
+            || live_context != observation.context
+            || live_audit != observation.audit
+            || live_request != observation.immutable_request
+            || live_expects_reply != observation.expects_reply
+            || live_bulk != observation.bulk_terminal_disposition
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        validate_formal_ordinary_invocation_wait_provenance(
+            observation.caller_root_index,
+            observation.provider_root_index,
+            observation.context.origin,
+            live_route,
+            observation.audit.provider_identity,
+            observation.canonical_provider_endpoint,
+            live_reply,
+            live_context,
+            live_audit,
+            live_request,
+            live_expects_reply,
+            live_bulk,
+        )?;
+        validate_formal_ordinary_invocation_wait_policy(
+            ledger,
+            live_route,
+            live_request,
+            live_bulk,
+        )?;
+        let objects = &*core::ptr::addr_of!((*target).objects);
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        lifecycle.revalidate_cancel_with_bulk_terminal(
+            &mut ipc,
+            &*caller_table,
+            &*provider_table,
+            objects,
+            &prepared.prepared,
+        )
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_ordinary_invocation_cancel_in_place(
+        target: *mut Self,
+        prepared: *mut PreparedFormalOrdinaryInvocationCancel,
+        output: *mut WakeBatch<PRODUCTION_THREAD_SLOTS>,
+    ) {
+        let observation = &*core::ptr::addr_of!((*prepared).observation);
+        let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+        let (_, provider_table) = lifecycle
+            .live_tables_mut(
+                observation.current_process,
+                observation.provider_identity.process,
+            )
+            .expect("prepared ordinary Cancel must retain both live tables");
+        let provider_table = provider_table as *mut HandleTable<MAX_HANDLES_PER_PROCESS>;
+        let endpoints = &mut *core::ptr::addr_of_mut!((*target).endpoints);
+        let invocations = &mut *core::ptr::addr_of_mut!((*target).invocations);
+        let replies = &mut *core::ptr::addr_of_mut!((*target).replies);
+        let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+        let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+        let resident = (&mut *core::ptr::addr_of_mut!((*target).resident))
+            .authority_mut()
+            .expect("prepared Cancel retains resident authority");
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        lifecycle.commit_cancel_with_bulk_terminal_in_place(
+            &mut ipc,
+            &mut *provider_table,
+            objects,
+            resident,
+            core::ptr::addr_of_mut!((*prepared).prepared),
+            output,
+        );
     }
 
     #[cfg(target_arch = "riscv64")]
@@ -12767,6 +13027,127 @@ mod tests {
         ] {
             assert_eq!(
                 validate_formal_ordinary_invocation_take_result_request(
+                    shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                    invalid
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+    }
+
+    #[test]
+    fn formal_ordinary_invocation_cancel_request_is_exact_canonical_wire() {
+        let target = RawHandle::new(9, 3, HandleType::Invocation).unwrap();
+        let canonical = close_request(
+            target,
+            shared::kernel_abi::INVOCATION_OPERATION_CANCEL,
+            InvokeMode::Blocking,
+            0,
+            0,
+            RawHandle::INVALID,
+            AbsoluteDeadline::new(0, 0),
+            [0, 0],
+        );
+        for root in [
+            shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+            shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+            shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+            shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_invocation_cancel_request(root, canonical),
+                Ok(target)
+            );
+        }
+        for root in [
+            shared::system_boot::C3_PM_ROOT_INDEX,
+            shared::system_boot::C3_MM_ROOT_INDEX,
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_invocation_cancel_request(root, canonical),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+        assert_eq!(
+            validate_formal_ordinary_invocation_cancel_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                close_request(
+                    target,
+                    shared::kernel_abi::META_OPERATION_CLOSE,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                    RawHandle::INVALID,
+                    AbsoluteDeadline::new(0, 0),
+                    [0, 0],
+                )
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        for invalid in [
+            close_request(
+                target,
+                shared::kernel_abi::INVOCATION_OPERATION_CANCEL,
+                InvokeMode::Receive,
+                0,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 0),
+                [0, 0],
+            ),
+            close_request(
+                target,
+                shared::kernel_abi::INVOCATION_OPERATION_CANCEL,
+                InvokeMode::Blocking,
+                1,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 0),
+                [1, 0],
+            ),
+            close_request(
+                target,
+                shared::kernel_abi::INVOCATION_OPERATION_CANCEL,
+                InvokeMode::Blocking,
+                0,
+                1,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 0),
+                [0, 0],
+            ),
+            close_request(
+                target,
+                shared::kernel_abi::INVOCATION_OPERATION_CANCEL,
+                InvokeMode::Blocking,
+                0,
+                0,
+                RawHandle::new(1, 1, HandleType::Process).unwrap(),
+                AbsoluteDeadline::new(0, 0),
+                [0, 0],
+            ),
+            close_request(
+                target,
+                shared::kernel_abi::INVOCATION_OPERATION_CANCEL,
+                InvokeMode::Blocking,
+                0,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(1, 0),
+                [0, 0],
+            ),
+            close_request(
+                target,
+                shared::kernel_abi::INVOCATION_OPERATION_CANCEL,
+                InvokeMode::Blocking,
+                0,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 0),
+                [0, 1],
+            ),
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_invocation_cancel_request(
                     shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                     invalid
                 ),

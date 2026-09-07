@@ -45,6 +45,7 @@ use crate::{
 #[cfg(any(test, target_arch = "riscv64"))]
 use crate::production_runtime::{
     PreparedFormalActiveProviderReceive, PreparedFormalActiveProviderReply,
+    PreparedFormalOrdinaryInvocationCancel,
 };
 
 #[cfg(target_arch = "riscv64")]
@@ -715,15 +716,26 @@ const _: () = {
     assert!(!core::mem::needs_drop::<FormalMmStartScratch>());
 };
 
-/// Operation-local storage for the active-MM Reply route. The authenticated Reply attempt,
+/// Operation-local storage shared by provider Reply and caller Cancel. The authenticated attempt,
 /// optional future-wake proof and existing commit result remain in one same-trap container from
 /// prepare through trap-frame publication. No field is a recovery journal or cross-trap token.
+#[cfg(any(test, target_arch = "riscv64"))]
+const FORMAL_IPC_TERMINAL_PREPARED_BYTES: usize = {
+    let reply = core::mem::size_of::<PreparedFormalActiveProviderReply>();
+    let cancel = core::mem::size_of::<PreparedFormalOrdinaryInvocationCancel>();
+    if reply > cancel {
+        reply
+    } else {
+        cancel
+    }
+};
+
 #[cfg(any(test, target_arch = "riscv64"))]
 #[repr(C, align(16))]
 struct FormalProviderReplyScratch {
     state: AtomicU8,
     _state_padding: [u8; 15],
-    prepared: MaybeUninit<PreparedFormalActiveProviderReply>,
+    prepared: MaybeUninit<[u8; FORMAL_IPC_TERMINAL_PREPARED_BYTES]>,
     future_wakes: MaybeUninit<PreparedFormalFutureWakeBatch>,
     result: MaybeUninit<ReplyCommit<PRODUCTION_THREAD_SLOTS>>,
 }
@@ -786,6 +798,20 @@ const _: () = {
     assert!(core::mem::align_of::<FormalProviderReplyScratch>() == 16);
     assert!(core::mem::size_of::<FormalProviderReplyScratch>() % 16 == 0);
     assert!(!core::mem::needs_drop::<PreparedFormalActiveProviderReply>());
+    assert!(!core::mem::needs_drop::<
+        PreparedFormalOrdinaryInvocationCancel,
+    >());
+    assert!(core::mem::align_of::<PreparedFormalOrdinaryInvocationCancel>() <= 16);
+    assert!(core::mem::align_of::<PreparedFormalActiveProviderReply>() <= 16);
+    assert!(core::mem::offset_of!(FormalProviderReplyScratch, prepared) % 16 == 0);
+    assert!(
+        core::mem::size_of::<crate::wait::WakeBatch<PRODUCTION_THREAD_SLOTS>>()
+            <= core::mem::size_of::<ReplyCommit<PRODUCTION_THREAD_SLOTS>>()
+    );
+    assert!(
+        core::mem::align_of::<crate::wait::WakeBatch<PRODUCTION_THREAD_SLOTS>>()
+            <= core::mem::align_of::<ReplyCommit<PRODUCTION_THREAD_SLOTS>>()
+    );
     assert!(!core::mem::needs_drop::<PreparedFormalFutureWakeBatch>());
     assert!(!core::mem::needs_drop::<ReplyCommit<PRODUCTION_THREAD_SLOTS>>());
     assert!(!core::mem::needs_drop::<FormalProviderReplyScratch>());
@@ -6468,6 +6494,166 @@ unsafe fn formal_handle_provider_capability_reply(
 
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
+unsafe fn formal_handle_ordinary_invocation_cancel(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let scratch = formal_provider_reply_scratch_ptr();
+    unsafe { FormalProviderReplyScratch::claim_writing(scratch) };
+    let prepared_slot = unsafe {
+        core::ptr::addr_of_mut!((*scratch).prepared)
+            .cast::<PreparedFormalOrdinaryInvocationCancel>()
+    };
+    if let Err(status) = unsafe {
+        FormalRuntime::preflight_formal_ordinary_invocation_cancel_into(
+            runtime,
+            execution,
+            request,
+            prepared_slot,
+        )
+    } {
+        unsafe { FormalProviderReplyScratch::empty(scratch) };
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+
+    if let Err(status) = unsafe {
+        FormalRuntime::prepare_formal_ordinary_cancel_bulk_terminal_in_place(runtime, prepared_slot)
+    } {
+        unsafe {
+            FormalRuntime::abort_formal_ordinary_invocation_cancel_in_place(runtime, prepared_slot);
+            FormalProviderReplyScratch::empty(scratch);
+        }
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+
+    let future_slot = unsafe {
+        core::ptr::addr_of_mut!((*scratch).future_wakes).cast::<PreparedFormalFutureWakeBatch>()
+    };
+    let preview = unsafe { &*prepared_slot }.wait_preview();
+    if let Err(status) =
+        unsafe { &*publication }.preflight_formal_future_wake_batch_into(preview, future_slot)
+    {
+        unsafe {
+            FormalRuntime::abort_formal_ordinary_invocation_cancel_in_place(runtime, prepared_slot);
+            FormalProviderReplyScratch::empty(scratch);
+        }
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+
+    let current = unsafe { FormalRuntime::validate_formal_current_execution(runtime, execution) };
+    let current_is_exact = current.as_ref().is_ok_and(|current| {
+        current.process() == execution.process()
+            && current.thread() == execution.thread()
+            && current.address_space_satp() == execution.address_space_satp()
+            && current.frame() == execution.frame()
+            && current.kernel_stack_top() == execution.kernel_stack_top()
+            && formal_trap_hardware_matches(current, trapped_frame)
+            && unsafe { &*publication }
+                .exact_current_handles(current)
+                .is_ok()
+    });
+    if !current_is_exact {
+        unsafe {
+            FormalRuntime::abort_formal_ordinary_invocation_cancel_in_place(runtime, prepared_slot);
+            FormalProviderReplyScratch::empty(scratch);
+        }
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(KernelStatus::StalePermit),
+        );
+    }
+
+    if let Err(status) = unsafe {
+        FormalRuntime::revalidate_formal_ordinary_invocation_cancel(runtime, unsafe {
+            &*prepared_slot
+        })
+    } {
+        unsafe {
+            FormalRuntime::abort_formal_ordinary_invocation_cancel_in_place(runtime, prepared_slot);
+            FormalProviderReplyScratch::empty(scratch);
+        }
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+
+    let result_slot = unsafe {
+        core::ptr::addr_of_mut!((*scratch).result)
+            .cast::<crate::wait::WakeBatch<PRODUCTION_THREAD_SLOTS>>()
+    };
+    unsafe {
+        FormalRuntime::commit_formal_ordinary_invocation_cancel_in_place(
+            runtime,
+            prepared_slot,
+            result_slot,
+        )
+    };
+    let committed = unsafe { &*result_slot };
+    if committed != unsafe { &*future_slot }.wakes() {
+        formal_runtime_stop();
+    }
+
+    let current_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+    commit_formal_trap_reply(
+        current_frame,
+        continuation,
+        TrapResultWords {
+            words: [KernelStatus::Success as u64, 0, 0, 0],
+        },
+    );
+    let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+    unsafe { &mut *publication }
+        .commit_formal_future_wake_batch_in_place(waits, unsafe { &mut *future_slot });
+
+    let after = unsafe { FormalRuntime::validate_formal_current_execution(runtime, execution) }
+        .unwrap_or_else(|_| formal_runtime_stop());
+    if after.process() != execution.process()
+        || after.thread() != execution.thread()
+        || after.address_space_satp() != execution.address_space_satp()
+        || after.frame() != execution.frame()
+        || after.kernel_stack_top() != execution.kernel_stack_top()
+        || !formal_trap_hardware_matches(&after, trapped_frame)
+        || unsafe { &*publication }
+            .exact_current_handles(&after)
+            .is_err()
+    {
+        formal_runtime_stop();
+    }
+    unsafe { FormalProviderReplyScratch::empty(scratch) };
+    unsafe { formal_restore_leaf() }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
 unsafe fn formal_handle_ordinary_capability(
     runtime: *mut FormalRuntime,
     publication: *mut FormalPublicationState,
@@ -6535,6 +6721,16 @@ unsafe fn formal_handle_ordinary_capability(
             if request.control.mode() == shared::kernel_abi::InvokeMode::Start =>
         unsafe {
             formal_handle_ordinary_invoke_start(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                continuation,
+                request,
+            )
+        },
+        (shared::kernel_abi::INVOCATION_OPERATION_CANCEL, Some(HandleType::Invocation)) => unsafe {
+            formal_handle_ordinary_invocation_cancel(
                 runtime,
                 publication,
                 execution,
@@ -12230,6 +12426,46 @@ mod tests {
     }
 
     #[test]
+    fn formal_cancel_closes_bulk_before_terminal_and_future_wake_publication() {
+        let source = include_str!("formal_runtime.rs");
+        let start = source
+            .find("unsafe fn formal_handle_ordinary_invocation_cancel(")
+            .unwrap();
+        let end = source[start..]
+            .find("unsafe fn formal_handle_ordinary_capability(")
+            .unwrap()
+            + start;
+        let leaf = &source[start..end];
+        let steps = [
+            "preflight_formal_ordinary_invocation_cancel_into",
+            "prepare_formal_ordinary_cancel_bulk_terminal_in_place",
+            "preflight_formal_future_wake_batch_into",
+            "validate_formal_current_execution",
+            "revalidate_formal_ordinary_invocation_cancel",
+            "commit_formal_ordinary_invocation_cancel_in_place",
+            "commit_formal_trap_reply",
+            "commit_formal_future_wake_batch_in_place",
+        ];
+        for pair in steps.windows(2) {
+            assert!(leaf.find(pair[0]).unwrap() < leaf.find(pair[1]).unwrap());
+        }
+        assert_eq!(
+            leaf.matches("abort_formal_ordinary_invocation_cancel_in_place")
+                .count(),
+            4
+        );
+        let published = leaf
+            .find("commit_formal_future_wake_batch_in_place")
+            .unwrap();
+        let tail = &leaf[published..];
+        assert!(
+            tail.find("FormalProviderReplyScratch::empty").unwrap()
+                < tail.find("formal_restore_leaf").unwrap()
+        );
+        assert!(!leaf.contains("ipc.cancel("));
+    }
+
+    #[test]
     fn formal_ordinary_start_selector_and_leaf_remain_exact() {
         let source = include_str!("formal_runtime.rs");
         let selector_start = source
@@ -12708,6 +12944,10 @@ mod tests {
             (
                 "formal_handle_ordinary_invoke_start",
                 "#[inline(never)]\nunsafe fn formal_handle_ordinary_invoke_start(",
+            ),
+            (
+                "formal_handle_ordinary_invocation_cancel",
+                "#[inline(never)]\nunsafe fn formal_handle_ordinary_invocation_cancel(",
             ),
             (
                 "formal_handle_ordinary_invocation_take_result",
