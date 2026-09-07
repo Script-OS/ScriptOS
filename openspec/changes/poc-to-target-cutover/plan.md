@@ -109,7 +109,7 @@ D126 已按用户裁决对齐 RV64 并通过真实入口正反例；HS stvec 对
 | C1/C2 | 已达到各自 mechanism phase exit；仍保留长期任务 ACTIVE/IMPLEMENTED 状态 | C3 production binding、后续故障门、C7 删除；不重新开 C1/C2 主线 |
 | C3 工件 | 六个 Native root source/artifact producer、exact-six checked profile、无参 machine manifest、6/5/26 bundle/raw builder 已存在；Entropy 已有真实 provider loop | 不能用工件存在代替 signed raw image、实际 materialize/StartCommit 或 QEMU CryptoReady |
 | C3 正式入口 | 唯一 formal runtime owner 已包含 PM/MM/ordinary root、MM bootstrap/Ready、wait/idle、IPC 与 Device/interrupt 接线；当前 host/cross/ELF/debt 与栈门通过 | ordinary D90 正式故障运行、PM 整代 teardown 及 signed raw/QEMU 运行与恢复证据仍未闭合 |
-| 首个 P0：调用图与栈 | 1.1–1.3 已完成；2.3 复测 bootstrap 62,736 bytes；两个 StartCommit 与实际 idle continuation 已进入 enforced ROOT，33 个 runtime ROOT 全部 ≤24,576 bytes；无 BLOCKED/UNKNOWN | 后续代码变更继续重建同一 ELF 栈门，保持 32KiB source stack 的 8KiB 余量；栈闭合不等于 C3 出口 |
+| 首个 P0：调用图与栈 | 1.1/1.3 已完成，1.2 重新打开：子根 62,736 bytes 漏算入口父帧，完整 `_start` 为 70,080 bytes（超过 64KiB）；两个 StartCommit 与实际 idle continuation 已进入 enforced ROOT，33 个 runtime ROOT 全部 ≤24,576 bytes；无 BLOCKED/UNKNOWN | 后续代码变更继续重建同一 ELF 栈门，保持 32KiB source stack 的 8KiB 余量；栈闭合不等于 C3 出口 |
 | 独立 P0：Device StartCommit | 2.1 已闭合：HS 前 effect-free 准备 exact WaitSource，lease 成功后不可失败地 arm；重入复用原 source | host 容量耗尽/同身份重入与 ELF 栈门通过；不代替外部 lease 的 QEMU 故障证据 |
 | B3d | 用户已授权生成测试 boot key；epoch 2 的 signed raw 认证回读和 stage-only QEMU 已通过；HS owner 返回副本导致的栈溢出已修复 | D126 入口与 HS trap 路由已验证；runtime CSR 对齐已补齐；下一步追踪 bootstrap 共享错误出口的真实前驱，再验证 six-root；HS 完整栈门另补 |
 | B3e 与 PM teardown | ordinary dispatcher/scratch/跨栈尾段的 host/ELF 门已通过；PM loss coordinator 仍只覆盖早期窗口 | B3e 正式入口 D90/CSR 故障运行；独立推进已启动 MM/ordinary roots 时的 PM whole-generation teardown，再汇合恢复证据 |
@@ -294,6 +294,21 @@ raw/kernel 与 D126 checkpoint 相同。继续运行后停在 `formal_runtime_st
 SoS ELF SHA-256 `36a3cb3f417ae2a25dc16011c4cbcf7371b5e64ceb1a2cb89e2018454cdaac03`，
 raw SHA-256 `9f25aef8001361000c704376cb12f818dc85f5fdc979a4f4c26a9f3814ff2d47`。
 后续仍在共享 bootstrap 错误出口停机，须追踪实际前驱分支；这些 CSR 正反例不证明完整运行或 D90。
+
+
+**完整入口栈门复核（2026-09-07）**：此前所有 62,736 bytes 记录仅覆盖
+`formal_bootstrap_root_active` 子链。冻结 runtime-status ELF 的 `_start` 仍持有 208 bytes，
+`formal_rust_entry` 仍持有 7,136 bytes，均为普通调用，4KiB SourcePresented 快照跨调用存活。
+将根改为 `_start` 并补入已由入口 ELF 检查固定的 assembly frame 后，实际 walker 报
+**FAIL _start 70080**，超过 D126 64KiB 4,544 bytes。1.2 重新打开，保留原预算继续切片；
+此前脚本 exit 0 不能作为完整入口栈的证明。
+
+**resident reservation 定位（2026-09-07）**：同一冻结工件的硬件断点证明
+storage 初始化、SourcePresented 解析成功，`reserve_boot_root_layouts` 返回
+`KernelStatus::ResourceExhausted`（14），尚未进入 mapping/backing/handle 物化阶段。
+上层 resident commit 传播同一错误，inventory rollback 返回成功后走共享停机出口。
+证据见 `target/c3-test-generation-20260907/resident-stage-trace/`；继续定位具体 reservation，
+不能从通用错误推断 resident arena 或 VM pool 容量不足。
 
 
 

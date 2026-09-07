@@ -959,6 +959,8 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
     printf 'BOUNDARY\t%s\n' formal_terminal_entry
     printf 'BOUNDARY\t%s\n' formal_kernel_idle_entry
     printf 'BOUNDARY\t%s\n' formal_restore_leaf
+    # The D126 entry prefix ELF check above fixes this assembly snapshot frame at 208 bytes.
+    printf 'SIZE\t%s\t208\n' _start
     printf 'SIZE\t%s\t0\n' formal_entry_fail
     printf 'SIZE\t%s\t32\n' __scriptos_uaccess_copy
     printf 'SIZE\t%s\t0\n' __scriptos_uaccess_load_byte
@@ -1029,11 +1031,11 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
 FORMAL_ENFORCED_CALL_DEPTH_FAILED=0
 # Bootstrap is an enforced root in its own D126 stack domain. Reuse the exact ELF
 # graph and boundary/recursion evidence, but never apply its 64KiB budget to traps.
-FORMAL_BOOTSTRAP_CALL_DEPTH_GRAPH="$FORMAL_ARTIFACT_DIR/formal_bootstrap_root_active.in"
-FORMAL_BOOTSTRAP_CALL_DEPTH_REPORT="$FORMAL_ARTIFACT_DIR/formal_bootstrap_root_active.out"
+FORMAL_BOOTSTRAP_CALL_DEPTH_GRAPH="$FORMAL_ARTIFACT_DIR/formal-bootstrap-entry.in"
+FORMAL_BOOTSTRAP_CALL_DEPTH_REPORT="$FORMAL_ARTIFACT_DIR/formal-bootstrap-entry.out"
 awk 'BEGIN { FS = "\t" } $1 != "ROOT" && $1 != "LIMIT"' \
     "$FORMAL_CALL_DEPTH_GRAPH" > "$FORMAL_BOOTSTRAP_CALL_DEPTH_GRAPH"
-printf 'LIMIT\t%s\nROOT\tformal_bootstrap_root_active\n' "$FORMAL_KERNEL_STACK_BYTES" \
+printf 'LIMIT\t%s\nROOT\t_start\n' "$FORMAL_KERNEL_STACK_BYTES" \
     >> "$FORMAL_BOOTSTRAP_CALL_DEPTH_GRAPH"
 if ! awk -v print_path=1 -v report_oversized_frames=1 \
     -f "$SCRIPT_DIR/formal-call-depth.awk" "$FORMAL_BOOTSTRAP_CALL_DEPTH_GRAPH" \
