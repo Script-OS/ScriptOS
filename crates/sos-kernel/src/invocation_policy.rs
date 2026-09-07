@@ -813,12 +813,18 @@ fn policy_set_hasher(
 mod tests {
     use super::*;
     use crate::{
-        capability::{TransferRequest, BUFFER_READ_WRITE},
+        capability::{TransferRequest, BUFFER_READ, BUFFER_READ_WRITE},
         invocation::{InvocationBudgetSet, InvocationRequest},
         lifecycle::AssemblyRevision,
     };
-    use security::{Deadline, GrantBounds};
-    use shared::kernel_abi::{RawHandle, MAX_DESCRIPTOR_WORDS, MAX_INLINE_WORDS};
+    use security::{Deadline, GrantBounds, GrantCeiling, GrantUseError, RevocationStamp};
+    use shared::{
+        block_service::BlockEndpointRequest,
+        kernel_abi::{
+            AbsoluteDeadline, HandleAttachment, InvocationDescriptorHeader, RawHandle,
+            MAX_DESCRIPTOR_WORDS, MAX_INLINE_WORDS,
+        },
+    };
 
     fn generation() -> BootGenerationId {
         BootGenerationId::new(7).unwrap()
@@ -1250,5 +1256,74 @@ mod tests {
             ),
             Err(KernelStatus::InvalidDescriptor)
         );
+    }
+
+    #[test]
+    fn qemu_block_io_descriptor_budget_matches_policy_and_source_grant() {
+        let policy = &packaging::qemu_virt_m1_c3::BLOCK_DRIVER_SERVICE_ENDPOINT_POLICY;
+        let buffer = RawHandle::new(9, 3, HandleType::Buffer).unwrap();
+        let deadline = AbsoluteDeadline::new(40, 7);
+        let now = Deadline::new(20, 7);
+        let revocation = RevocationStamp::new(5, 11);
+        let parent = GrantCeiling::new(
+            GrantBounds::new(BUFFER_READ_WRITE, Deadline::new(50, 7), 1, 1),
+            revocation,
+        );
+
+        for endpoint_request in [
+            BlockEndpointRequest::read(12, 2, 4096, buffer).unwrap(),
+            BlockEndpointRequest::write(12, 2, 4096, buffer).unwrap(),
+        ] {
+            let encoded = endpoint_request.encode_buffer_descriptor(deadline).unwrap();
+            let attachment_offset =
+                InvocationDescriptorHeader::BYTE_LEN + core::mem::size_of::<u64>();
+            let mut attachment_bytes = [0; HandleAttachment::BYTE_LEN];
+            attachment_bytes.copy_from_slice(&encoded[attachment_offset..]);
+            let transfer =
+                TransferRequest::from_wire(HandleAttachment::from_le_bytes(attachment_bytes))
+                    .unwrap();
+            let profile = policy
+                .rules
+                .iter()
+                .copied()
+                .find(|profile| profile.operation == endpoint_request.operation())
+                .unwrap();
+            let attachment_policy =
+                InvocationAttachmentPolicy::from_profile(profile.attachments[0]);
+            assert!(attachment_policy.admits(transfer));
+
+            let restricted = parent.restrict(transfer.requested).unwrap();
+            assert_eq!(restricted.permits(BUFFER_READ, now, 1, revocation), Ok(()));
+
+            let old_wire = TransferRequest {
+                requested: GrantBounds::new(
+                    transfer.requested.rights,
+                    transfer.requested.deadline,
+                    0,
+                    transfer.requested.delegation_depth,
+                ),
+                ..transfer
+            };
+            assert_eq!(
+                parent.restrict(old_wire.requested).unwrap().permits(
+                    BUFFER_READ,
+                    now,
+                    1,
+                    revocation
+                ),
+                Err(GrantUseError::BudgetExceeded)
+            );
+
+            let excessive = TransferRequest {
+                requested: GrantBounds::new(
+                    transfer.requested.rights,
+                    transfer.requested.deadline,
+                    2,
+                    transfer.requested.delegation_depth,
+                ),
+                ..transfer
+            };
+            assert!(!attachment_policy.admits(excessive));
+        }
     }
 }

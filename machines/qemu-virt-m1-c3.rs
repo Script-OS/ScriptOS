@@ -679,7 +679,7 @@ const fn block_driver_io_rule(
         HandleType::Buffer,
         InvocationTransferModeSet::BORROW,
         maximum_buffer_rights,
-        0,
+        1,
         0,
     );
     InvocationPolicyRuleProfile {

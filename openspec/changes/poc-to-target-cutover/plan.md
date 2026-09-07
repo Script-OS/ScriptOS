@@ -785,6 +785,20 @@ Success；block 继续 Wait/Receive，raw 在228/229 TakeResult/Close，230 Read
 runtime stop。该证据验证 provider failure 的实际 bulk Reply 归还路径，不能计为成功设备 I/O。
 下一步定位并修正 BufferDescribe 的拒绝，继续 IRQ/ACK、cancel 与 D90/恢复；2.2/2.3/2.5 不勾选。
 
+**Block Buffer 查询预算与真实 I/O（2026-09-08）**：Read/Write 的 shared Borrow descriptor 与
+machine block Endpoint policy 同步使用 operation ceiling=1，允许 provider 的 DescribeLocalWindow；
+这是 exact Buffer domain 内每次操作的上限，父 grant 原为1。组合回归消费真实 descriptor/policy，
+验证1通过、旧0不能Describe、2不能通过policy。完整正式门 kernel862、34 runtime ROOT、
+原HS/SoS预算及signed raw-image通过；Start/Receive/Reply仍为23,920/22,224/23,280 bytes。
+证据 `bulk-describe-policy/`、`bulk-describe-policy-irq-runtime/`，kernel SHA-256=
+`a94ce47d7eeb2d800f572772da680479b371e474d0c888134412356c8b8a78ba`；raw-store ELF与exact-six
+profile已按编码/策略变化重新生成。QEMU两次Read完成：IRQ223/251、ACK227/255返回sequence1/2，
+窗口前后查询成功，Reply229/257 provider Success，raw TakeResult236/264及Close237/265成功。
+随后266 raw ReadyFailed(status11)、267 runtime stop，尚未完成mount；下一步核对normal namespace
+provisioning。只修wire的中间 `bulk-describe-budget/` 被旧policy拒绝，仅保留诊断证据。
+Cancel审计另记：formal入口当前拒绝Unsupported，无bulk terminal旁路；caller Wait超时不结束
+Invocation，后续独立接既有owner-current Cancel机制。六根/CryptoReady和2.2/2.3/2.5仍未完成。
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

@@ -231,7 +231,8 @@ impl BlockEndpointRequest {
             handle: buffer,
             rights,
             deadline_ticks: deadline.ticks,
-            operation_budget_ceiling: 0,
+            // DescribeLocalWindow requires one operation unit before device access.
+            operation_budget_ceiling: 1,
             deadline_epoch: deadline.clock_epoch,
             transfer_mode: TransferMode::Borrow as u8,
             delegation_depth: 0,
@@ -524,6 +525,7 @@ mod tests {
             assert_eq!(attachment.rights, expected_rights);
             assert_eq!(attachment.deadline_ticks, DEADLINE.ticks);
             assert_eq!(attachment.deadline_epoch, DEADLINE.clock_epoch);
+            assert_eq!(attachment.operation_budget_ceiling, 1);
             assert_eq!(attachment.transfer_mode, TransferMode::Borrow as u8);
         }
     }
