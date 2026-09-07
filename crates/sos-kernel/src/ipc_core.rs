@@ -1235,28 +1235,39 @@ impl<
             }
         }
 
-        let caller = self
-            .prepare_caller_invocation_live::<_, _, _, CALLER_HANDLES, PROVIDER_HANDLES, false>(
-                caller_table,
-                provider_table,
-                external_objects,
-                policy,
-                identities,
-                &request,
-                now,
-                ENDPOINT_INVOKE,
-                InvokeMode::Start,
-                true,
-                created,
-            )?;
+        self.prepare_caller_invocation_live_into::<
+            _,
+            _,
+            _,
+            CALLER_HANDLES,
+            PROVIDER_HANDLES,
+            false,
+        >(
+            caller_table,
+            provider_table,
+            external_objects,
+            policy,
+            identities,
+            &request,
+            now,
+            ENDPOINT_INVOKE,
+            InvokeMode::Start,
+            true,
+            created,
+            core::ptr::addr_of_mut!((*output).caller),
+        )?;
+        // The shared producer has completed every caller-field write before this borrow. The
+        // remaining outer fields are still unpublished, and any later error uses `created` to
+        // abort the invisible Invocation without observing or dropping this partial token.
+        let caller = unsafe { &*core::ptr::addr_of!((*output).caller) };
         if caller.bulk_terminal_disposition() != BulkTerminalDisposition::NoBulk {
-            *created = Some(CreatedCallerAbort::from_prepared(&caller));
+            *created = Some(CreatedCallerAbort::from_prepared(caller));
             return Err(KernelStatus::UnsupportedOperation);
         }
-        let endpoint_enqueue = match self.preflight_caller_invocation_enqueue(&caller) {
+        let endpoint_enqueue = match self.preflight_caller_invocation_enqueue(caller) {
             Ok(prepared) => prepared,
             Err(error) => {
-                *created = Some(CreatedCallerAbort::from_prepared(&caller));
+                *created = Some(CreatedCallerAbort::from_prepared(caller));
                 return Err(error);
             }
         };
@@ -1277,7 +1288,6 @@ impl<
             InvocationPeerTable::Distinct(provider) => Some(provider.snapshot_id()),
         };
         unsafe {
-            core::ptr::addr_of_mut!((*output).caller).write(caller);
             core::ptr::addr_of_mut!((*output).endpoint_enqueue).write(endpoint_enqueue);
             core::ptr::addr_of_mut!((*output).endpoint_handle).write(request.endpoint);
             core::ptr::addr_of_mut!((*output).endpoint_capability).write(endpoint_capability);
@@ -2204,8 +2214,16 @@ impl<
         expects_reply: bool,
     ) -> Result<PreparedCallerInvocation, KernelStatus> {
         let mut created = None;
-        match self
-            .prepare_caller_invocation_live::<_, _, _, CALLER_HANDLES, PROVIDER_HANDLES, true>(
+        let mut output = core::mem::MaybeUninit::uninit();
+        match unsafe {
+            self.prepare_caller_invocation_live_into::<
+                _,
+                _,
+                _,
+                CALLER_HANDLES,
+                PROVIDER_HANDLES,
+                true,
+            >(
                 caller_table,
                 provider_table,
                 external_objects,
@@ -2217,8 +2235,10 @@ impl<
                 mode,
                 expects_reply,
                 &mut created,
-            ) {
-            Ok(prepared) => Ok(prepared),
+                output.as_mut_ptr(),
+            )
+        } {
+            Ok(()) => Ok(unsafe { output.assume_init() }),
             Err(status) => {
                 if let Some(token) = created {
                     self.abort_created_caller_invocation(
@@ -2234,9 +2254,17 @@ impl<
     }
 
     /// Live caller-invocation prepare. Does not abort a post-create failure.
+    ///
+    /// # Safety
+    ///
+    /// `output` must be aligned writable storage for an as-yet-unpublished
+    /// [`PreparedCallerInvocation`]. It must not alias any authority or input referenced by this
+    /// call. On success every field is initialized; on error the caller must not assume the
+    /// output is initialized and must consume `created`, when present, through the matching
+    /// abort path.
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn prepare_caller_invocation_live<
+    unsafe fn prepare_caller_invocation_live_into<
         P: InterfacePolicyAccess,
         O: ObjectAccess,
         I: CallerIdentityAccess,
@@ -2256,7 +2284,8 @@ impl<
         mode: InvokeMode,
         expects_reply: bool,
         created: &mut Option<CreatedCallerAbort>,
-    ) -> Result<PreparedCallerInvocation, KernelStatus> {
+        output: *mut PreparedCallerInvocation,
+    ) -> Result<(), KernelStatus> {
         if !matches!(
             (required_right, mode, expects_reply),
             (right, InvokeMode::Start, true) if right == ENDPOINT_INVOKE
@@ -2533,22 +2562,24 @@ impl<
             .bulk_terminal_disposition(invocation)
             .expect("prepared invocation must retain one exact bulk disposition");
         assert_eq!(live_disposition, policy_decision.bulk_terminal_disposition);
-        Ok(PreparedCallerInvocation {
-            caller: request.caller,
-            invocation,
-            endpoint: endpoint_capability.object,
-            endpoint_epoch: route.endpoint_epoch,
-            publication: route.publication,
-            provider: route.provider,
-            call,
-            deadline: request.deadline,
-            invocation_revocation: request.invocation_revocation,
-            bulk_terminal_disposition: live_disposition,
-            mode,
-            now,
-            attachment_count,
-            attachments: attachment_facts,
-        })
+        unsafe {
+            core::ptr::addr_of_mut!((*output).caller).write(request.caller);
+            core::ptr::addr_of_mut!((*output).invocation).write(invocation);
+            core::ptr::addr_of_mut!((*output).endpoint).write(endpoint_capability.object);
+            core::ptr::addr_of_mut!((*output).endpoint_epoch).write(route.endpoint_epoch);
+            core::ptr::addr_of_mut!((*output).publication).write(route.publication);
+            core::ptr::addr_of_mut!((*output).provider).write(route.provider);
+            core::ptr::addr_of_mut!((*output).call).write(call);
+            core::ptr::addr_of_mut!((*output).deadline).write(request.deadline);
+            core::ptr::addr_of_mut!((*output).invocation_revocation)
+                .write(request.invocation_revocation);
+            core::ptr::addr_of_mut!((*output).bulk_terminal_disposition).write(live_disposition);
+            core::ptr::addr_of_mut!((*output).mode).write(mode);
+            core::ptr::addr_of_mut!((*output).now).write(now);
+            core::ptr::addr_of_mut!((*output).attachment_count).write(attachment_count);
+            core::ptr::addr_of_mut!((*output).attachments).write(attachment_facts);
+        }
+        Ok(())
     }
 
     /// Prepared Invoke/Send 的唯一 visibility tail。所有会失败的对象、table、FIFO、
@@ -6361,9 +6392,10 @@ mod tests {
         assert!(!coordinator.contains("abort_unpublished_create("));
         assert!(!coordinator.contains("destroy_source("));
         let live = &source[live_start..abort_start];
-        assert!(live.contains(
-            "prepare_caller_invocation_live::<_, _, _, CALLER_HANDLES, PROVIDER_HANDLES, false>("
-        ));
+        assert!(live.contains("prepare_caller_invocation_live_into::<"));
+        assert!(live.contains("request.request.attachment_count != 0"));
+        assert!(live.contains("core::ptr::addr_of_mut!((*output).caller)"));
+        assert!(!live.contains("Ok(PreparedCallerInvocation {"));
         assert!(!live.contains("abort_created_caller_invocation("));
         assert!(!live.contains("abort_unpublished_create("));
         assert!(!live.contains("destroy_source("));
