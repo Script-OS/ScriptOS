@@ -109,8 +109,9 @@ machine profile必须给出record编码上限、batch上限、spool预算及SYST
 至少覆盖受支持geometry/恢复输入下、到达收集阶段出口所需的保守IPC上界，包括mount/recovery、
 失败清理与其他根的并发前缀；先推导上界，再算页数和resident占用，不先选一个“能跑”的数字。
 不能证明容量时，在generation发布前拒绝该machine组合，不在运行中申请无界页。
-SYSTEM终止预留必须在启动前落实，普通调用不可耗尽；具体slot分区与事件编码属于实现前资源
-规格门。Audit死亡或source满载时，整代终止不得等待Audit消费，也不得依赖分配新的普通capsule。
+SYSTEM终止预留按D131补充复用ledger每根一个TerminationFact槽（最多16根），随kernel静态存在，
+普通调用不可耗尽；不新建队列，canonical持久投影在C5门另行固定。Audit死亡或source满载时，
+整代终止不得等待Audit消费，也不得依赖分配新的普通capsule。
 终止事实在预留空间内保留至整代回收，仍受本节易失边界约束；不能用审计等待反锁D90闭包。
 
 - source将满：存在Terminal时保持消费者可读并按既有规则背压；若全部是尚不可交付的记录，

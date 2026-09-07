@@ -107,3 +107,22 @@ owner；但不能把底层整块已占有误认为Audit的页已独占，必须�
 PM/MM的Start/Ready都是direct boot call，不创建Invocation。后续累计额度若在Audit激活时安装，
 必须与首次可调度/用户执行同一提交边界，且未arm时统一拒绝Invoke，不能只靠CollectingReady阻止
 其他根而遗漏Audit自己的首个IPC。具体arm点仍随2.7接线固定。
+
+SYSTEM终止额度采用既有BootGenerationLedger的每根TerminationFact槽，容量MAX_BOOT_ROOTS=16，
+独立于Invocation/source/spool，无需新增queue。源码核对了StartFailed、ordinary D90、PM D90与
+exact replay路径；首次失败摘要不覆盖其他根事实。已发布代不复用，保留至重启；未发布attempt
+清槽/替换仍需原completion/ack闭包，只保留当前最终事实而非全部attempt历史。这满足C3内核易失
+终止事实的留存，单个fact不代签完整资源cleanup completion，也不能冒充canonical导出或durable
+审计。根终止事实的无权限持久投影继续留在C5门；当前InvocationTerminal stream不复制其内部attachment。
+
+下一编码接缝采用SealedCaller上的唯一ReceivedCallerIdentity投影，既有Receive与MM请求共同复用，
+audit使用同一字段映射；先检查隐含的Process kind再校验canonical字段。避免第三份身份编码顺序，
+不让invocation基础层反向依赖ipc_core。投影只读取准备好的Terminal快照，编码成功也不释放source；
+交付权仍在后续copyout/Wait联合事务中。
+2.7d现已完成，Invocation20项、kernel870、完整正式门与signed raw/QEMU两次Read回归通过。
+
+实际页数已从认证六根raw的RootImagePlan核出：477个语义页、35个MemoryObject和3个bulk window，
+MM import为14999 words/119992 bytes/30页，启动联合占用507/1024，余517页。子任务初稿将26个
+bundle objects代入import公式，复核后已纠正；该参数实际是每mapping一个MemoryObject。
+这个余量尚须扣除Audit全部映射与新增import，不能直接作为spool配置；Audit的spool页必须同时
+进入语义页预算和import page记录，且不能在已含Audit的语义总数之外重复加页。

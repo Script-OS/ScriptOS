@@ -86,11 +86,11 @@ use shared::boot_root::MAX_INITIAL_HANDLE_ENTRIES;
 use shared::kernel_abi::{
     AbsoluteDeadline, CapInvokeRequest, CurrentExecutionRequest, ExecutionClass, HandleType,
     InvokeMode, KernelStatus, MemoryControlDeviceLayoutObservation, MemoryControlDeviceLayoutPhase,
-    ProcessBootContextObservation, RawHandle, TransferMode, TrapResultWords,
-    VirtualLayoutReservationId, BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW, CLOCK_OPERATION_NOW,
-    CLOCK_RIGHT_READ_NOW, KERNEL_ABI_REVISION,
-    LAUNCH_AUTHORITY_OPERATION_START_PREPARE as OP_START_PREPARE, MAX_HANDLE_ATTACHMENTS,
-    META_OPERATION_CLOSE, PROCESS_CONTROL_BUFFER_MAX_BYTES,
+    ProcessBootContextObservation, RawHandle, ReceivedCallerIdentity, ReceivedIssuerKind,
+    ReceivedSubjectKind, TransferMode, TrapResultWords, VirtualLayoutReservationId,
+    BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW, CLOCK_OPERATION_NOW, CLOCK_RIGHT_READ_NOW,
+    KERNEL_ABI_REVISION, LAUNCH_AUTHORITY_OPERATION_START_PREPARE as OP_START_PREPARE,
+    MAX_HANDLE_ATTACHMENTS, META_OPERATION_CLOSE, PROCESS_CONTROL_BUFFER_MAX_BYTES,
     PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT, PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT,
     START_PERMIT_OPERATION_COMMIT as OP_START_COMMIT,
     START_PERMIT_OPERATION_STAGE_HANDLES as OP_START_STAGE_HANDLES,
@@ -910,6 +910,43 @@ pub struct SealedCaller {
     pub workspace: WorkspaceGeneration,
     pub package_instance: PackageInstanceId,
     pub issuer: PermitIssuer,
+}
+
+impl SealedCaller {
+    /// Read-only authority-free projection; wire identities can never reconstruct a sealed caller.
+    pub(crate) fn received_identity(self) -> Result<ReceivedCallerIdentity, KernelStatus> {
+        if self.process.kind != HandleType::Process {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let (subject_kind, subject_primary, subject_role) = match self.subject {
+            ExecutionSubject::User(user) => (ReceivedSubjectKind::User, user.raw(), 0),
+            ExecutionSubject::BootRoot { generation, role } => {
+                (ReceivedSubjectKind::BootRoot, generation.raw(), role.raw())
+            }
+        };
+        let (issuer_kind, issuer_revision) = match self.issuer {
+            PermitIssuer::Assembler { assembly } => (ReceivedIssuerKind::Assembler, assembly.raw()),
+            PermitIssuer::BootServiceSet { generation } => {
+                (ReceivedIssuerKind::BootServiceSet, generation.raw())
+            }
+        };
+        let identity = ReceivedCallerIdentity {
+            process_slot: self.process.slot,
+            process_generation: self.process.generation,
+            subject_kind,
+            issuer_kind,
+            workspace_generation: self.workspace.generation,
+            subject_primary,
+            subject_role,
+            workspace_id: self.workspace.workspace.raw(),
+            package_instance_id: self.package_instance.raw(),
+            issuer_revision,
+        };
+        identity
+            .is_well_formed()
+            .then_some(identity)
+            .ok_or(KernelStatus::InvalidDescriptor)
+    }
 }
 
 /// IPC/dispatch 查询当前 Process 的可信身份。实现必须拒绝非 Live 和伪造 Process

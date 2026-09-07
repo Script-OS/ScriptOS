@@ -76,3 +76,13 @@ AuditUnavailable；当前64个capsule没有生产消费者。该事实解释本�
 四个身份复用已有ReceivedCallerIdentity；完整保留CallContext与publication重复事实，严格检验
 一致性。不序列化Rust布局，不借用Native v5的reserved tag；typed stream公开接线另作major硬切。
 record codec可独立实现和验证，不能代签启动spool或D90终止记录的资源闭包。
+
+### SYSTEM终止预留复用既有ledger（2026-09-08）
+
+C3每根的终止额度由BootGenerationLedger既有`root_termination_facts`承担，最多16根各占一槽，
+不增加终止队列，也不从普通Invocation或Audit spool借容量。ledger跟随本代kernel内存存在，
+ledger只接受经D90联合门绑定的TerminationFact；first-failure摘要与每根终局事实分别保留。Audit死亡不会妨碍
+这些槽写入，相同终止的重入只接受exact replay。已发布代持续至重启；未发布attempt仍须完成
+原completion/ack闭包才能清除或替换当前最终失败事实，不保留每次attempt历史。单个fact也不代签
+完整资源cleanup completion。当前stream仅编码InvocationTerminal，C5前再固定根终止事实
+的无权限导出与durable交接；不为D90可完成性引入对用户态copyout或新分配的依赖。

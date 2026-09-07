@@ -11,6 +11,7 @@ use crate::capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef};
 use crate::lifecycle::{ChargeOwner, ExecutionSubject, PermitIssuer, SealedCaller};
 use crate::wait::{PreparedReadinessBatch, WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
 use security::{Deadline, RevocationStamp, Rights};
+use shared::audit_record::InvocationAuditRecord as WireInvocationAuditRecord;
 pub use shared::invocation_policy::BulkTerminalDisposition;
 pub use shared::kernel_abi::INVOCATION_TERMINAL;
 use shared::kernel_abi::{
@@ -280,6 +281,76 @@ pub struct InvocationAuditRecord {
     pub received_at: Option<Deadline>,
     pub terminal_at: Deadline,
     pub outcome: InvocationAuditOutcome,
+}
+
+impl InvocationAuditRecord {
+    /// Read-only authority-free projection; decoding the wire record cannot mint kernel facts.
+    pub(crate) fn to_wire_record(&self) -> Result<WireInvocationAuditRecord, KernelStatus> {
+        let parent_call = self
+            .context
+            .delegation
+            .parent_call
+            .map(|call| (call.slot, call.generation));
+        let record = WireInvocationAuditRecord {
+            event_clock_epoch: self.event.clock_epoch,
+            event_sequence: self.event.sequence,
+            call_slot: self.context.call.slot,
+            call_generation: self.context.call.generation,
+            origin: self.context.origin.received_identity()?,
+            current_sender: self.context.current_sender.received_identity()?,
+            caller_table_digest: self.context.caller_table.bytes(),
+            invocation_grant_digest: self.context.invocation_grant.bytes(),
+            delegation_depth: self.context.delegation.depth,
+            delegation_limit: self.context.delegation_limit,
+            parent_call,
+            delegation_chain_digest: self.context.delegation.digest,
+            charge_owner: self.context.charge_owner.received_identity()?,
+            reservation_cpu_ticks: self.context.budget.cpu_ticks,
+            reservation_resident_pages: self.context.budget.resident_pages,
+            reservation_io_bytes: self.context.budget.io_bytes,
+            reservation_io_queue_entries: self.context.budget.io_queue_entries,
+            audit_trace_clock_epoch: self.context.audit_trace.clock_epoch,
+            audit_trace_sequence: self.context.audit_trace.sequence,
+            context_deadline: shared::kernel_abi::AbsoluteDeadline::new(
+                self.context.deadline.ticks,
+                self.context.deadline.clock_epoch,
+            ),
+            revocation_authority: self.context.revocation.authority,
+            revocation_epoch: self.context.revocation.epoch,
+            provider: self.provider.received_identity()?,
+            endpoint_kind: self.endpoint.kind,
+            endpoint_slot: self.endpoint.slot,
+            endpoint_generation: self.endpoint.generation,
+            endpoint_epoch: self.endpoint_epoch,
+            provider_package_instance_id: self.provider_package_instance_id,
+            provider_workspace_id: self.provider_workspace_id,
+            interface_id: self.interface_id,
+            interface_revision: self.interface_revision,
+            operation_id: self.operation.0,
+            operation_set_id: self.operation_set_id,
+            invocation_policy_id: self.invocation_policy_id,
+            policy_set_digest: self.policy_set_digest.bytes(),
+            operation_units: self.operation_units,
+            mode: self.mode,
+            request_attachment_count: self.request_attachment_count,
+            result_attachment_count: self.outcome.result_attachment_count,
+            received_at: self.received_at.map(|deadline| {
+                shared::kernel_abi::AbsoluteDeadline::new(deadline.ticks, deadline.clock_epoch)
+            }),
+            dispatched_at: shared::kernel_abi::AbsoluteDeadline::new(
+                self.dispatched_at.ticks,
+                self.dispatched_at.clock_epoch,
+            ),
+            terminal_at: shared::kernel_abi::AbsoluteDeadline::new(
+                self.terminal_at.ticks,
+                self.terminal_at.clock_epoch,
+            ),
+            transport: self.outcome.transport,
+            provider_status: self.outcome.provider_status,
+        };
+        record.validate()?;
+        Ok(record)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3066,6 +3137,18 @@ mod tests {
             replacement_audit.context.audit_trace,
             root_audit.context.audit_trace
         );
+        let child_wire = child_audit.to_wire_record().unwrap();
+        assert_eq!(
+            child_wire.parent_call,
+            Some((
+                root_audit.context.call.slot,
+                root_audit.context.call.generation,
+            ))
+        );
+        assert_eq!(
+            child_wire.delegation_chain_digest,
+            child_audit.context.delegation.digest
+        );
 
         authority.release(root);
         authority.release(child);
@@ -3279,6 +3362,204 @@ mod tests {
             authority.call_context(next).unwrap().audit_trace.sequence,
             2
         );
+    }
+
+    #[test]
+    fn prepared_start_audit_projects_to_complete_canonical_wire_record() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let mut expected = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        expected.invocation_grant = InvocationGrantDigest::from_authority([0xB6; 32]);
+        expected.audit.policy_set_digest = PolicySetDigest::from_authority([0xC7; 32]);
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let invocation = authority.create(expected, Deadline::new(1, 6)).unwrap();
+        authority
+            .publish_dispatched(invocation, Deadline::new(2, 6))
+            .unwrap();
+        authority
+            .mark_received(invocation, Deadline::new(3, 6))
+            .unwrap();
+        authority
+            .reply(
+                invocation,
+                reply_authority(provider, endpoint, 9),
+                Deadline::new(4, 6),
+                12,
+                [0; 2],
+                1,
+            )
+            .unwrap();
+
+        let prepared = authority.prepare_terminal_audit_drain().unwrap();
+        let wire = prepared.record().to_wire_record().unwrap();
+        let mut bytes = [0u8; shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES];
+        wire.encode_into(&mut bytes).unwrap();
+        let decoded = WireInvocationAuditRecord::decode(&bytes).unwrap();
+        assert_eq!(decoded, wire);
+        assert_eq!((decoded.event_clock_epoch, decoded.event_sequence), (6, 1));
+        assert_eq!((decoded.call_slot, decoded.call_generation), (0, 1));
+        let caller_identity = sealed(caller).received_identity().unwrap();
+        assert_eq!(decoded.origin, caller_identity);
+        assert_eq!(decoded.current_sender, caller_identity);
+        assert_eq!(decoded.charge_owner, caller_identity);
+        assert_eq!(
+            decoded.provider,
+            sealed(provider).received_identity().unwrap()
+        );
+        assert_eq!(decoded.caller_table_digest, expected.caller_table.bytes());
+        assert_eq!(decoded.invocation_grant_digest, [0xB6; 32]);
+        assert_eq!((decoded.delegation_depth, decoded.delegation_limit), (0, 4));
+        assert_eq!(decoded.parent_call, None);
+        assert_eq!(
+            decoded.delegation_chain_digest,
+            prepared.record().context.delegation.digest
+        );
+        assert_eq!(
+            (
+                decoded.reservation_cpu_ticks,
+                decoded.reservation_resident_pages,
+                decoded.reservation_io_bytes,
+                decoded.reservation_io_queue_entries,
+            ),
+            (10, 1, 64, 1)
+        );
+        assert_eq!(
+            (
+                decoded.audit_trace_clock_epoch,
+                decoded.audit_trace_sequence
+            ),
+            (6, 1)
+        );
+        assert_eq!(
+            decoded.context_deadline,
+            shared::kernel_abi::AbsoluteDeadline::new(100, 6)
+        );
+        assert_eq!(
+            (decoded.revocation_authority, decoded.revocation_epoch),
+            (9, 1)
+        );
+        assert_eq!(decoded.endpoint_kind, HandleType::Endpoint);
+        assert_eq!(
+            (
+                decoded.endpoint_slot,
+                decoded.endpoint_generation,
+                decoded.endpoint_epoch
+            ),
+            (3, 1, 9)
+        );
+        assert_eq!(decoded.provider_package_instance_id, [3, 0]);
+        assert_eq!(decoded.provider_workspace_id, [2, 0]);
+        assert_eq!(decoded.interface_id, [7, 0]);
+        assert_eq!(decoded.interface_revision, 1);
+        assert_eq!(decoded.operation_id, 7);
+        assert_eq!(decoded.operation_set_id, 10);
+        assert_eq!(decoded.invocation_policy_id, 11);
+        assert_eq!(decoded.policy_set_digest, [0xC7; 32]);
+        assert_eq!(decoded.operation_units, 1);
+        assert_eq!(decoded.mode, InvokeMode::Start);
+        assert_eq!(
+            (
+                decoded.request_attachment_count,
+                decoded.result_attachment_count
+            ),
+            (0, 1)
+        );
+        assert_eq!(
+            decoded.dispatched_at,
+            shared::kernel_abi::AbsoluteDeadline::new(2, 6)
+        );
+        assert_eq!(
+            decoded.received_at,
+            Some(shared::kernel_abi::AbsoluteDeadline::new(3, 6))
+        );
+        assert_eq!(
+            decoded.terminal_at,
+            shared::kernel_abi::AbsoluteDeadline::new(4, 6)
+        );
+        assert_eq!(decoded.transport, KernelStatus::Success);
+        assert_eq!(decoded.provider_status, 12);
+        authority
+            .revalidate_terminal_audit_drain(&prepared)
+            .unwrap();
+        assert_eq!(authority.audit_occupancy(), 1);
+    }
+
+    #[test]
+    fn prepared_send_audit_projects_absent_received_time_without_consuming_source() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let mut send = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        send.expects_reply = false;
+        send.audit.mode = InvokeMode::Send;
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let invocation = authority.create(send, Deadline::new(1, 6)).unwrap();
+        authority
+            .publish_dispatched(invocation, Deadline::new(2, 6))
+            .unwrap();
+        authority
+            .complete_one_way(invocation, Deadline::new(3, 6))
+            .unwrap();
+
+        let prepared = authority.prepare_terminal_audit_drain().unwrap();
+        let wire = prepared.record().to_wire_record().unwrap();
+        let mut bytes = [0u8; shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES];
+        wire.encode_into(&mut bytes).unwrap();
+        assert_eq!(WireInvocationAuditRecord::decode(&bytes).unwrap(), wire);
+        assert_eq!(wire.mode, InvokeMode::Send);
+        assert_eq!(wire.received_at, None);
+        assert_eq!(wire.transport, KernelStatus::Success);
+        authority
+            .revalidate_terminal_audit_drain(&prepared)
+            .unwrap();
+        assert_eq!(authority.audit_occupancy(), 1);
+    }
+
+    #[test]
+    fn invalid_process_kind_rejects_wire_projection_without_consuming_source() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let expected = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let invocation = authority.create(expected, Deadline::new(1, 6)).unwrap();
+        authority
+            .publish_dispatched(invocation, Deadline::new(2, 6))
+            .unwrap();
+        authority.cancel(invocation, Deadline::new(3, 6)).unwrap();
+
+        let prepared = authority.prepare_terminal_audit_drain().unwrap();
+        for identity_index in 0..4 {
+            let mut forged = *prepared.record();
+            match identity_index {
+                0 => forged.context.origin.process.kind = HandleType::Thread,
+                1 => forged.context.current_sender.process.kind = HandleType::Thread,
+                2 => forged.context.charge_owner.process.kind = HandleType::Thread,
+                3 => forged.provider.process.kind = HandleType::Thread,
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                forged.to_wire_record(),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+        let mut zero_generation = *prepared.record();
+        zero_generation.provider.process.generation = 0;
+        assert_eq!(
+            zero_generation.to_wire_record(),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        authority
+            .revalidate_terminal_audit_drain(&prepared)
+            .unwrap();
+        assert_eq!(authority.audit_occupancy(), 1);
     }
 
     #[test]

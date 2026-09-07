@@ -72,5 +72,7 @@ decoder拒绝截断、多余tail、错revision/长度/kind、非零reserved、�
 
 test覆盖至少两个identity类别、root/delegated上下文、有/无received时间、非零provider状态，
 以及reserved、tag、identity/publication不一致、presence残留和固定边界；不能只用同一encoder
-输出回喂decoder作为唯一证据。kernel producer接缝、partial-copy、Wait/source联合提交与
-生产stack证明继续由后续2.7切片提供，本codec不自动使Audit root或七根运行完成。
+输出回喂decoder作为唯一证据。kernel producer从准备好的Terminal快照只读投影，复用
+SealedCaller的唯一身份编码；投影/编码成功不消费source，也不能反向铸造sealed caller。
+partial-copy、Wait/source联合提交与生产Drain stack证明继续由后续2.7切片提供，
+本codec及投影不自动使Audit root或七根运行完成。

@@ -652,48 +652,6 @@ impl<const PREFIX: usize, const EVENTS: usize, const THREADS: usize>
     }
 }
 
-fn received_caller_identity(
-    caller: crate::lifecycle::SealedCaller,
-) -> Result<shared::kernel_abi::ReceivedCallerIdentity, KernelStatus> {
-    let (subject_kind, subject_primary, subject_role) = match caller.subject {
-        crate::lifecycle::ExecutionSubject::User(user) => {
-            (shared::kernel_abi::ReceivedSubjectKind::User, user.raw(), 0)
-        }
-        crate::lifecycle::ExecutionSubject::BootRoot { generation, role } => (
-            shared::kernel_abi::ReceivedSubjectKind::BootRoot,
-            generation.raw(),
-            role.raw(),
-        ),
-    };
-    let (issuer_kind, issuer_revision) = match caller.issuer {
-        crate::lifecycle::PermitIssuer::Assembler { assembly } => (
-            shared::kernel_abi::ReceivedIssuerKind::Assembler,
-            assembly.raw(),
-        ),
-        crate::lifecycle::PermitIssuer::BootServiceSet { generation } => (
-            shared::kernel_abi::ReceivedIssuerKind::BootServiceSet,
-            generation.raw(),
-        ),
-    };
-    let identity = shared::kernel_abi::ReceivedCallerIdentity {
-        process_slot: caller.process.slot,
-        process_generation: caller.process.generation,
-        subject_kind,
-        issuer_kind,
-        workspace_generation: caller.workspace.generation,
-        subject_primary,
-        subject_role,
-        workspace_id: caller.workspace.workspace.raw(),
-        package_instance_id: caller.package_instance.raw(),
-        issuer_revision,
-    };
-    if identity.is_well_formed() {
-        Ok(identity)
-    } else {
-        Err(KernelStatus::InvalidDescriptor)
-    }
-}
-
 /// Build the exact immutable envelope before any Receive publication. `attachments` must come
 /// from `preview_request_attachment_delivery` while the same table/object gate is held.
 pub(crate) fn prepare_received_invocation_envelope(
@@ -736,8 +694,8 @@ pub(crate) fn prepare_received_invocation_envelope(
         endpoint_slot: endpoint.slot,
         endpoint_generation: endpoint.generation,
         endpoint_epoch,
-        origin: received_caller_identity(context.origin)?,
-        current_sender: received_caller_identity(context.current_sender)?,
+        origin: context.origin.received_identity()?,
+        current_sender: context.current_sender.received_identity()?,
         inline_words: request.inline,
         descriptor_words: request.descriptor_words,
         attachments,

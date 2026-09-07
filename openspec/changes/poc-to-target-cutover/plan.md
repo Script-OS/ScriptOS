@@ -100,9 +100,10 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 **2026-09-08执行更新**：用户授权未逐项决策按推荐推进并写临时记录。[D131](../../../docs/decisions/D131-startup-audit-collection.md)
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码和已验证signed raw仍是六根，
-kernel867、35个runtime ROOT正式回归通过；QEMU两次block Read成功，formatted mount因无audit消费者
+kernel870、35个runtime ROOT正式回归通过；QEMU两次block Read成功，formatted mount因无audit消费者
 在ReservedPrefixRead失败。单条audit Drain准备/提交机制、有界启动重试与formal HS VU/VS身份恢复
-及656-byte单条InvocationTerminal codec已完成；最新signed raw复验两次Read，先前HS切片已验证
+及656-byte单条InvocationTerminal codec已完成；Terminal到wire的只读投影及唯一身份编码已通过正式门。
+最新projection切片的signed raw已复验两次Read，先前HS切片已验证
 两种HS IRQ来源。下一切片固定资源上界、
 Wait联合发布及七根artifact；不能把下面历史六根工件/栈门视为D131目标完成。
 
@@ -914,6 +915,32 @@ TakeResult236/264（48-byte结果）及Close237/265。随后未格式化anchor�
 （AnchorSelection7/InvalidDescriptor11），267终止。此运行HS来源为VU0/VS1189，1190次返回模式
 断言通过；不声称本次覆盖VU来源IRQ。原trace与只读脚本保留，运行镜像副本已清理。
 2.7c完成；codec尚无正式Drain消费者，不代签其运行栈、spool累计容量、七根或CryptoReady证据。
+
+**D131 Terminal事实投影（2026-09-08，2.7d）**：kernel Terminal快照只读投影到既有656-byte
+wire，SealedCaller统一持有ReceivedCallerIdentity投影，Receive/MM decode删除各自重复转换。
+隐含Process kind在投影前验证，合法身份字段不变。投影/编码不消费source，不增加公开handle或队列。
+真实Start/Send、delegated parent/chain、四身份错误kind与零generation覆盖，Invocation20项、
+shared236/kernel870、8项HS检查、35 runtime ROOT、signed raw与格式检查通过；HS/SoS链保持
+122,896/59,744 bytes，所有runtime ROOT预算未变。独立复核未发现字段遗漏或错误映射。
+这只证明基础投影及原有Receive/MM路径，不代表未来正式Drain的按值构造栈已经证明。
+
+冻结证据 `target/c3-test-generation-20260907/audit-projection/`：kernel SHA-256=
+`b818d730b2fecec415237c0aa410086b0957536dc3f93d28eb6660b473f8d29f`；boot、六根ELF与checked
+profile均与audit-codec一致，profile仍为`f178cc9061db5b6d597d9999ebea344dcbc440a8f7940df6b0b93c265ff5f21f`。
+`audit-projection-irq-runtime/`完成Receive219/247、ACK227/255（seq1/2）、Reply229/257、
+TakeResult236/264及Close237/265，未格式化anchor按预期ReadyFailed266/终止267。
+HS来源VU0/VS1189，1190次返回模式断言通过；本次不提供VU来源IRQ新增证据。保留trace与只读
+脚本，运行副本已清理。2.7d完成；2.7/2.8仍需容量、Wait/copyout、Audit及七根运行。
+
+同轮资源核对从已认证audit-codec raw的真实六根RootImagePlan读取语义页：PM24、MM107、
+block33、rng31、raw-store243、Entropy39，合计477页/35个mapping。import的object_count是
+35个MemoryObject，不是26个bundle文件；`expected_stream_words(6,35,477,3)=14999`，
+119,992 bytes向上取整为30页，联合占用507/1024，余量517页。只读诊断及输出保留在
+`audit-projection/resident-budget.py`/`resident-budget.txt`，不替代原认证和canonical parser。
+这是六根加入Audit前的真实页槽余量，不是spool额度。七根须重算Audit自身code/stack/startup/
+spool映射及import；spool计入语义页和对应import记录，不能漏算或在语义总数之外重复加页。
+SYSTEM终止额度按D131复用ledger每根一个当前最终TerminationFact，不新增队列，也不代签完整
+D90 cleanup completion或全部未发布attempt历史。
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 

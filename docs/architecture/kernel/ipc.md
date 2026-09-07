@@ -1168,7 +1168,14 @@ readiness转换。不可失败terminal尾段不能新做可失败source注册、
 spool与SYSTEM终止额度在generation发布前真实预留。容量需覆盖受支持geometry/recovery输入、
 其他根的并发前缀、失败清理和实验出口；不能先选一个能跑的常数再声称有界。
 普通调用不得消耗终止额度。Audit死亡或source满载时，D90整代终止不得等待Audit排空，
-也不得依赖新的普通capsule；终止事实在独立预留中保留至整代回收，具体分区/编码须在接线前固定。
+也不得依赖新的普通capsule。C3的独立终止预留复用BootGenerationLedger按canonical root index
+持有的TerminationFact槽：每根一槽、最多MAX_BOOT_ROOTS=16，随kernel ledger静态存在，
+不与Invocation source或Audit spool共享额度。首次失败摘要不覆盖后续各根事实；相同终止只允许
+exact replay，当前已发布代的事实保留至重启。未发布root保存当前最终失败事实及cleanup completion，
+按原completion/ack与恢复协议清除或替换，不保存每次attempt历史，不能由Audit Drain清除。
+未来若加入已发布代复用，必须先固定事实交接/清除闭包；这是kernel内的结构化终止事实，不是第二条日志队列。
+当前InvocationTerminal stream不导出完整TerminationFact或其内部attachment；C5持久化门须另外
+固定其无权限投影及durable交接，不能把这些易失槽称作已持久化的审计记录。
 spool耗尽时停止Drain并使generation Unhealthy，不覆盖、丢弃或无界扩容。
 
 C3只承诺有限test generation中的易失保留：正常启动观察到mount/CryptoReady，故障/恢复实验

@@ -1870,50 +1870,13 @@ fn validate_formal_block_reply_request(
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
-fn formal_received_caller_identity(
-    caller: SealedCaller,
-) -> Result<ReceivedCallerIdentity, KernelStatus> {
-    let (subject_kind, subject_primary, subject_role) = match caller.subject {
-        crate::lifecycle::ExecutionSubject::User(id) => (ReceivedSubjectKind::User, id.raw(), 0),
-        crate::lifecycle::ExecutionSubject::BootRoot { generation, role } => {
-            (ReceivedSubjectKind::BootRoot, generation.raw(), role.raw())
-        }
-    };
-    let (issuer_kind, issuer_revision) = match caller.issuer {
-        crate::lifecycle::PermitIssuer::Assembler { assembly } => {
-            (ReceivedIssuerKind::Assembler, assembly.raw())
-        }
-        crate::lifecycle::PermitIssuer::BootServiceSet { generation } => {
-            (ReceivedIssuerKind::BootServiceSet, generation.raw())
-        }
-    };
-    let identity = ReceivedCallerIdentity {
-        process_slot: caller.process.slot,
-        process_generation: caller.process.generation,
-        subject_kind,
-        issuer_kind,
-        workspace_generation: caller.workspace.generation,
-        subject_primary,
-        subject_role,
-        workspace_id: caller.workspace.workspace.raw(),
-        package_instance_id: caller.package_instance.raw(),
-        issuer_revision,
-    };
-    if identity.is_well_formed() {
-        Ok(identity)
-    } else {
-        Err(KernelStatus::InvalidDescriptor)
-    }
-}
-
-#[cfg(any(test, target_arch = "riscv64"))]
 fn formal_decode_live_mm_request(
     request: InvocationRequest,
     caller: SealedCaller,
     endpoint: ObjectRef,
     endpoint_epoch: u64,
 ) -> Result<shared::memory_service::MmSystemMemoryRequest, KernelStatus> {
-    let identity = formal_received_caller_identity(caller)?;
+    let identity = caller.received_identity()?;
     shared::memory_service::MmSystemMemoryRequest::decode(ReceivedInvocationEnvelope {
         expects_reply: true,
         delegated: false,
