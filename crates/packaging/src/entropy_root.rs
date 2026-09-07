@@ -21,7 +21,7 @@ use shared::{
     system_boot::{
         entropy_ready_contract_digest, C3_ENTROPY_ROOT_INDEX, C3_RNG_DRIVER_ROOT_INDEX,
         C3_ROOT_ROLE_IDS, ENTROPY_ENTRY_CONTRACT_ID, ENTROPY_GRANT_POLICY_REVISION,
-        ENTROPY_INITIAL_HANDLE_COUNT, ENTROPY_SOURCE_BATCH_DEADLINE_TICKS,
+        ENTROPY_INITIAL_HANDLE_COUNT, ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS,
         ENTROPY_SOURCE_BULK_OPERATION_BUDGET, ENTROPY_SOURCE_BULK_PAGE_COUNT,
         ENTROPY_SOURCE_BULK_PROFILE_KEY, ENTROPY_SOURCE_CLIENT_SLOT,
     },
@@ -175,7 +175,8 @@ pub(crate) fn build_entropy_root_objects(
         || source_profile.page_count != ENTROPY_SOURCE_BULK_PAGE_COUNT
         || source_profile.mode != MachineBulkBufferMode::WriteTransferred
         || source_profile.buffer_operation_budget != ENTROPY_SOURCE_BULK_OPERATION_BUDGET
-        || source_profile.buffer_deadline_window_ticks != ENTROPY_SOURCE_BATCH_DEADLINE_TICKS
+        || source_profile.buffer_deadline_window_ticks
+            != ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS
     {
         return Err(EntropyRootBuildError::InvalidMachineProfile);
     }
@@ -296,7 +297,7 @@ impl EntropyRootArtifact {
             || self.source_bulk_profile.buffer_operation_budget
                 != ENTROPY_SOURCE_BULK_OPERATION_BUDGET
             || self.source_bulk_profile.buffer_deadline_window_ticks
-                != ENTROPY_SOURCE_BATCH_DEADLINE_TICKS
+                != ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS
             || plan.header().execution_class != ExecutionClass::NativeRv64Integer
             || plan.header().kernel_abi_revision != KERNEL_ABI_REVISION
             || plan.header().trap_abi_class != TrapAbiClass::ScriptOsNative

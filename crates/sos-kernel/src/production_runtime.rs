@@ -1179,6 +1179,10 @@ pub(crate) fn formal_ordinary_invoke_client_handle(
             shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
             shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
         ) => Some(shared::system_boot::raw_store_block_endpoint_handle()),
+        (
+            shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+            shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+        ) => Some(shared::system_boot::entropy_source_client_handle()),
         _ => None,
     }
 }
@@ -1188,6 +1192,7 @@ fn formal_ordinary_invoke_provider_root(caller_root_index: u32, target: RawHandl
     [
         shared::system_boot::C3_MM_ROOT_INDEX,
         shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+        shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
     ]
     .into_iter()
     .find(|provider_root_index| {
@@ -1197,8 +1202,8 @@ fn formal_ordinary_invoke_provider_root(caller_root_index: u32, target: RawHandl
 }
 
 /// Authority-free shape/root admission for one ordinary SYSTEM-root IPC Start. Root identity comes
-/// from the active BootGeneration receipt; the exact local target selects MM or block before the
-/// chosen service's operation and shape are checked.
+/// from the active BootGeneration receipt; the exact local target selects MM, block, or entropy
+/// source before the chosen service's operation and shape are checked.
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_ordinary_invoke_start_request(
     caller_root_index: u32,
@@ -1233,6 +1238,13 @@ fn validate_formal_ordinary_invoke_start_request(
                 return Err(KernelStatus::UnsupportedOperation);
             }
         }
+        shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => {
+            if request.control.operation()
+                != shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH
+            {
+                return Err(KernelStatus::UnsupportedOperation);
+            }
+        }
         _ => return Err(KernelStatus::OperationDenied),
     }
     let valid_inline = match provider_root_index {
@@ -1253,10 +1265,16 @@ fn validate_formal_ordinary_invoke_start_request(
                 request.control.inline_count() == 0 && request.inline_words == [0, 0]
             }
         }
+        shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => {
+            request.control.inline_count() == 0 && request.inline_words == [0, 0]
+        }
         _ => false,
     };
-    let bulk = provider_root_index == shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
-        && formal_block_operation_carries_bulk(request.control.operation());
+    let bulk = (provider_root_index == shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
+        && formal_block_operation_carries_bulk(request.control.operation()))
+        || (provider_root_index == shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX
+            && request.control.operation()
+                == shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH);
     let valid_descriptor = if bulk {
         request.control.attachment_count() == 1
             && request
@@ -1454,6 +1472,17 @@ fn validate_formal_ordinary_invocation_request(
                     && request.descriptor_word_count == 0
                     && request.attachment_count == 0
             }
+        }
+        shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => {
+            request.operation == shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH
+                && bulk_terminal_disposition == BulkTerminalDisposition::ReturnOnAnyTerminal
+                && request.inline_count == 0
+                && request.inline == [0, 0]
+                && request.descriptor_word_count == 1
+                && request.descriptor_words[0]
+                    .checked_add(shared::entropy_source::ENTROPY_SOURCE_BATCH_BYTES)
+                    .is_some()
+                && request.attachment_count == 1
         }
         _ => false,
     };
@@ -1727,6 +1756,7 @@ fn validate_formal_active_provider_receive_request(
                 provider_root_index,
                 shared::system_boot::C3_MM_ROOT_INDEX
                     | shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
+                    | shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX
             )
         })
         .ok_or(KernelStatus::OperationDenied)?;
@@ -1890,6 +1920,53 @@ fn validate_formal_block_reply_request(
         .and_then(BlockServiceProviderStatus::from_raw)
         .ok_or(KernelStatus::InvalidDescriptor)?;
     Ok((request.target, status, [0, 0]))
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_entropy_source_reply_request(
+    request: CapInvokeRequest,
+) -> Result<
+    (
+        RawHandle,
+        shared::entropy_source::EntropySourceProviderStatus,
+        [u64; 2],
+    ),
+    KernelStatus,
+> {
+    if request.control.operation() != REPLY_OPERATION_COMMIT
+        || request.control.mode() != InvokeMode::Blocking
+    {
+        return Err(KernelStatus::UnsupportedOperation);
+    }
+    if request
+        .target
+        .decode()
+        .is_none_or(|parts| parts.kind != HandleType::Reply)
+    {
+        return Err(KernelStatus::WrongHandleType);
+    }
+    if request.control.inline_count() != 2
+        || request.control.attachment_count() != 0
+        || request.descriptor != RawHandle::INVALID
+        || !request.deadline.is_well_formed()
+        || request.deadline.clock_epoch != 0
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let status = u32::try_from(request.deadline.ticks)
+        .ok()
+        .and_then(shared::entropy_source::EntropySourceProviderStatus::from_raw)
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    let canonical_payload = match status {
+        shared::entropy_source::EntropySourceProviderStatus::Success => {
+            request.inline_words[0] != 0 && request.inline_words[1] != 0
+        }
+        _ => request.inline_words == [0, 0],
+    };
+    if !canonical_payload {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok((request.target, status, request.inline_words))
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -2712,15 +2789,32 @@ where
         active_generation,
         blueprint.root_index,
     )?;
+    validate_formal_provider_received_request(provider_root_index, blueprint.root_index, envelope)
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_provider_received_request(
+    provider_root_index: u32,
+    caller_root_index: u32,
+    envelope: ReceivedInvocationEnvelope,
+) -> Result<(), KernelStatus> {
     match provider_root_index {
         shared::system_boot::C3_MM_ROOT_INDEX => {
-            validate_formal_ordinary_mm_received_request(blueprint.root_index, envelope)
+            validate_formal_ordinary_mm_received_request(caller_root_index, envelope)
         }
         shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => {
-            if blueprint.root_index != shared::system_boot::C3_RAW_STORE_ROOT_INDEX {
+            if caller_root_index != shared::system_boot::C3_RAW_STORE_ROOT_INDEX {
                 return Err(KernelStatus::OperationDenied);
             }
             shared::block_service::BlockEndpointRequest::decode(envelope)
+                .map(|_| ())
+                .map_err(|_| KernelStatus::InvalidDescriptor)
+        }
+        shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => {
+            if caller_root_index != shared::system_boot::C3_ENTROPY_ROOT_INDEX {
+                return Err(KernelStatus::OperationDenied);
+            }
+            shared::entropy_source::EntropySourceRequest::decode(envelope)
                 .map(|_| ())
                 .map_err(|_| KernelStatus::InvalidDescriptor)
         }
@@ -6130,8 +6224,11 @@ where
         let mut peer = InvocationPeerTable::Distinct(provider_table);
         let prepared_slot = core::ptr::addr_of_mut!((*output).prepared);
         unsafe {
-            if provider_root_index == shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
-                && formal_block_operation_carries_bulk(request.control.operation())
+            if (provider_root_index == shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
+                && formal_block_operation_carries_bulk(request.control.operation()))
+                || (provider_root_index == shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX
+                    && request.control.operation()
+                        == shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH)
             {
                 ipc.prepare_invoke_start_bulk_into(
                     caller_table,
@@ -6183,16 +6280,33 @@ where
             return Err(KernelStatus::WrongState);
         }
         let request = *prepared.prepared.request_ref();
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let (caller_blueprint, _) =
+            ledger.active_started_root_runtime_facts(prepared.caller_start)?;
+        let (provider_blueprint, _) =
+            ledger.active_started_root_runtime_facts(prepared.provider_start)?;
+        let caller_root_index = caller_blueprint.root_index;
+        let provider_root_index = provider_blueprint.root_index;
         validate_formal_ordinary_invocation_request(
-            shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
-            shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+            caller_root_index,
+            provider_root_index,
             request,
             true,
             prepared.prepared.caller_ref().bulk_terminal_disposition(),
         )?;
-        let required_rights = match request.operation {
-            shared::block_service::BLOCK_SERVICE_OPERATION_READ => BUFFER_READ_WRITE,
-            shared::block_service::BLOCK_SERVICE_OPERATION_WRITE => BUFFER_READ,
+        let required_rights = match (provider_root_index, request.operation) {
+            (
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                shared::block_service::BLOCK_SERVICE_OPERATION_READ,
+            ) => BUFFER_READ_WRITE,
+            (
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                shared::block_service::BLOCK_SERVICE_OPERATION_WRITE,
+            ) => BUFFER_READ,
+            (
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH,
+            ) => BUFFER_READ_WRITE,
             _ => return Err(KernelStatus::OperationDenied),
         };
         if prepared.prepared.caller_ref().attachments().count() != 1
@@ -7166,7 +7280,7 @@ where
         )?;
         drop(ipc);
         let prepared_ref = unsafe { &*prepared };
-        Self::validate_formal_block_receive(
+        Self::validate_formal_bulk_provider_receive(
             target,
             provider_root_index,
             generation,
@@ -7226,7 +7340,7 @@ where
     /// Read the immutable Start provenance and the exact reserved Borrow before delivery or
     /// terminal preparation. No provider-supplied descriptor can replace these facts.
     #[cfg(target_arch = "riscv64")]
-    unsafe fn validate_formal_block_receive(
+    unsafe fn validate_formal_bulk_provider_receive(
         target: *mut Self,
         root: u32,
         generation: BootGenerationId,
@@ -7234,7 +7348,11 @@ where
         route: EndpointRoute,
         prepared: &PreparedBoundedReceive<4, 6, PRODUCTION_THREAD_SLOTS>,
     ) -> Result<(), KernelStatus> {
-        if root != shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX {
+        if !matches!(
+            root,
+            shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
+                | shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX
+        ) {
             return Ok(());
         }
         let invocation = match prepared.outcome() {
@@ -7250,8 +7368,17 @@ where
         let reply = authority.reply_binding(invocation)?;
         let start = lifecycle.start_fact(reply.caller)?;
         let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
+        let expected_caller_root = match root {
+            shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => {
+                shared::system_boot::C3_RAW_STORE_ROOT_INDEX
+            }
+            shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => {
+                shared::system_boot::C3_ENTROPY_ROOT_INDEX
+            }
+            _ => unreachable!(),
+        };
         if receipt.generation() != generation
-            || blueprint.root_index != shared::system_boot::C3_RAW_STORE_ROOT_INDEX
+            || blueprint.root_index != expected_caller_root
             || receipt.root_index() != blueprint.root_index
             || receipt.role() != blueprint.role
         {
@@ -7274,7 +7401,10 @@ where
             disposition,
         )?;
         validate_formal_ordinary_invocation_wait_policy(ledger, route, request, disposition)?;
-        if formal_block_operation_carries_bulk(request.operation) {
+        if formal_block_operation_carries_bulk(request.operation)
+            || (root == shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX
+                && request.operation == shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH)
+        {
             let objects = &*core::ptr::addr_of!((*target).objects);
             let buffer = objects
                 .bulk_buffer_for_invocation(invocation)?
@@ -7283,12 +7413,13 @@ where
             let (handle, rights) = crate::capability::preflight_borrowed_request_attachment(
                 table, invocation, buffer,
             )?;
-            let required =
-                if request.operation == shared::block_service::BLOCK_SERVICE_OPERATION_READ {
-                    BUFFER_READ_WRITE
-                } else {
-                    BUFFER_READ
-                };
+            let required = match (root, request.operation) {
+                (
+                    shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                    shared::block_service::BLOCK_SERVICE_OPERATION_WRITE,
+                ) => BUFFER_READ,
+                _ => BUFFER_READ_WRITE,
+            };
             if rights != required {
                 return Err(KernelStatus::StalePermit);
             }
@@ -7296,6 +7427,15 @@ where
                 let envelope = ReceivedInvocationEnvelope::decode(encoded)?;
                 if envelope.attachments[0] != handle {
                     return Err(KernelStatus::StalePermit);
+                }
+                if root == shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX {
+                    let decoded = shared::entropy_source::EntropySourceRequest::decode(envelope)
+                        .map_err(|_| KernelStatus::StalePermit)?;
+                    if decoded.buffer_offset() != request.descriptor_words[0]
+                        || decoded.buffer() != handle
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
                 }
                 use crate::objects::BulkBufferLocalWindowAccess;
                 objects.describe_local_bulk_buffer(
@@ -7460,7 +7600,7 @@ where
             &prepared.prepared,
         )?;
         drop(ipc);
-        Self::validate_formal_block_receive(
+        Self::validate_formal_bulk_provider_receive(
             target,
             prepared.provider_root_index,
             prepared.generation,
@@ -7596,7 +7736,7 @@ where
                 descriptor: reply.descriptor,
                 attachment_count: reply.attachment_count,
             }
-        } else {
+        } else if provider_root_index == shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX {
             let (_, status, inline) =
                 validate_formal_block_reply_request(request, live_request.operation)?;
             ReplyRequest {
@@ -7607,6 +7747,20 @@ where
                 descriptor: RawHandle::INVALID,
                 attachment_count: 0,
             }
+        } else if provider_root_index == shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX
+            && live_request.operation == shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH
+        {
+            let (_, status, inline) = validate_formal_entropy_source_reply_request(request)?;
+            ReplyRequest {
+                provider: current.process(),
+                now,
+                provider_status: status as u32,
+                inline,
+                descriptor: RawHandle::INVALID,
+                attachment_count: 0,
+            }
+        } else {
+            return Err(KernelStatus::OperationDenied);
         };
         let caller_process = live_context.origin.process;
         let caller_start = lifecycle.start_fact(caller_process)?;
@@ -11558,6 +11712,118 @@ mod tests {
     }
 
     #[test]
+    fn formal_entropy_fill_batch_start_is_bound_to_rng_and_exact_bulk_shape() {
+        let target = shared::system_boot::entropy_source_client_handle();
+        let descriptor = RawHandle::new(9, 1, HandleType::Buffer).unwrap();
+        let source_buffer = RawHandle::new(10, 1, HandleType::Buffer).unwrap();
+        let wire =
+            shared::entropy_source::EntropySourceRequest::fill_batch(0, source_buffer).unwrap();
+        let encoded = wire
+            .encode_buffer_descriptor(AbsoluteDeadline::new(500, 7))
+            .unwrap();
+        assert_eq!(
+            encoded.len(),
+            shared::entropy_source::ENTROPY_SOURCE_BUFFER_DESCRIPTOR_BYTES
+        );
+        let request = CapInvokeRequest {
+            target,
+            control: shared::kernel_abi::CapInvokeControl::new(
+                wire.operation(),
+                InvokeMode::Start,
+                0,
+                1,
+            )
+            .unwrap(),
+            deadline: AbsoluteDeadline::new(500, 7),
+            inline_words: [0, 0],
+            descriptor,
+        };
+        assert_eq!(
+            validate_formal_ordinary_invoke_start_request(
+                shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                request,
+            ),
+            Ok((target, shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX))
+        );
+        for invalid in [
+            CapInvokeRequest {
+                inline_words: [1, 0],
+                ..request
+            },
+            CapInvokeRequest {
+                control: shared::kernel_abi::CapInvokeControl::new(
+                    shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH,
+                    InvokeMode::Start,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                descriptor: RawHandle::INVALID,
+                ..request
+            },
+            CapInvokeRequest {
+                target: shared::system_boot::raw_store_block_endpoint_handle(),
+                ..request
+            },
+        ] {
+            assert!(validate_formal_ordinary_invoke_start_request(
+                shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                invalid,
+            )
+            .is_err());
+        }
+        assert_eq!(
+            validate_formal_ordinary_invoke_start_request(
+                shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                request,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let mut descriptor_words = [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize];
+        descriptor_words[0] = 0;
+        let live = InvocationRequest {
+            expected_interface_revision: shared::entropy_source::ENTROPY_SOURCE_INTERFACE_REVISION,
+            operation: shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH,
+            inline_count: 0,
+            inline: [0, 0],
+            descriptor_word_count: 1,
+            descriptor_words,
+            attachment_count: 1,
+        };
+        assert_eq!(
+            validate_formal_ordinary_invocation_request(
+                shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                live,
+                true,
+                BulkTerminalDisposition::ReturnOnAnyTerminal,
+            ),
+            Ok(())
+        );
+        assert!(validate_formal_ordinary_invocation_request(
+            shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+            shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+            live,
+            true,
+            BulkTerminalDisposition::NoBulk,
+        )
+        .is_err());
+        let mut overflow = live;
+        overflow.descriptor_words[0] = u64::MAX;
+        assert_eq!(
+            validate_formal_ordinary_invocation_request(
+                shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                overflow,
+                true,
+                BulkTerminalDisposition::ReturnOnAnyTerminal,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
     fn formal_block_bulk_start_and_observation_require_the_same_wire_shape() {
         let caller = shared::system_boot::C3_RAW_STORE_ROOT_INDEX;
         let provider = shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX;
@@ -13535,6 +13801,17 @@ mod tests {
             ),
             Ok((0x5000, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES))
         );
+        let rng_request = CapInvokeRequest {
+            target: shared::system_boot::rng_driver_source_endpoint_handle(),
+            ..request
+        };
+        assert_eq!(
+            validate_formal_active_provider_receive_request(
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                rng_request
+            ),
+            Ok((0x5000, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES))
+        );
         assert_eq!(
             validate_formal_active_provider_receive_request(
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
@@ -14003,6 +14280,70 @@ mod tests {
             validate_formal_block_reply_request(success, shared::kernel_abi::OperationId(99)),
             Err(KernelStatus::UnsupportedOperation)
         );
+    }
+
+    #[test]
+    fn formal_entropy_source_reply_is_canonical() {
+        use shared::entropy_source::EntropySourceProviderStatus;
+
+        let target = RawHandle::new(3, 2, HandleType::Reply).unwrap();
+        let success = active_mm_reply_request(
+            target,
+            REPLY_OPERATION_COMMIT,
+            InvokeMode::Blocking,
+            2,
+            0,
+            RawHandle::INVALID,
+            EntropySourceProviderStatus::Success as u64,
+            0,
+            [7, 2],
+        );
+        assert_eq!(
+            validate_formal_entropy_source_reply_request(success),
+            Ok((target, EntropySourceProviderStatus::Success, [7, 2]))
+        );
+        let unavailable = active_mm_reply_request(
+            target,
+            REPLY_OPERATION_COMMIT,
+            InvokeMode::Blocking,
+            2,
+            0,
+            RawHandle::INVALID,
+            EntropySourceProviderStatus::Unavailable as u64,
+            0,
+            [0, 0],
+        );
+        assert_eq!(
+            validate_formal_entropy_source_reply_request(unavailable),
+            Ok((target, EntropySourceProviderStatus::Unavailable, [0, 0]))
+        );
+        for invalid in [
+            CapInvokeRequest {
+                inline_words: [0, 2],
+                ..success
+            },
+            CapInvokeRequest {
+                inline_words: [7, 0],
+                ..success
+            },
+            CapInvokeRequest {
+                inline_words: [7, 2],
+                ..unavailable
+            },
+            CapInvokeRequest {
+                inline_words: [7, 0],
+                ..unavailable
+            },
+            CapInvokeRequest {
+                deadline: AbsoluteDeadline::new(u64::from(u32::MAX) + 1, 0),
+                ..success
+            },
+        ] {
+            assert_eq!(
+                validate_formal_entropy_source_reply_request(invalid),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
     }
 
     #[test]
@@ -15050,6 +15391,95 @@ mod tests {
             ),
             Err(KernelStatus::StalePermit)
         );
+    }
+
+    #[test]
+    fn formal_rng_received_request_requires_entropy_and_canonical_fill_batch_wire() {
+        let generation = BootGenerationId::new(7).unwrap();
+        let role = RootRoleId::new(
+            shared::system_boot::C3_ROOT_ROLE_IDS
+                [shared::system_boot::C3_ENTROPY_ROOT_INDEX as usize],
+        )
+        .unwrap();
+        let (_, _, identity) = sealed_boot_root_identity_fixture(generation, role);
+        let buffer = RawHandle::new(9, 1, HandleType::Buffer).unwrap();
+        let mut descriptor_words = [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize];
+        descriptor_words[0] = 0;
+        let mut attachments =
+            [RawHandle::INVALID; shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize];
+        attachments[0] = buffer;
+        let envelope = ReceivedInvocationEnvelope {
+            expects_reply: true,
+            delegated: false,
+            interface_revision: shared::entropy_source::ENTROPY_SOURCE_INTERFACE_REVISION,
+            operation: shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH,
+            inline_count: 0,
+            descriptor_word_count: 1,
+            attachment_count: 1,
+            delegation_depth: 0,
+            deadline: AbsoluteDeadline::new(100, 3),
+            call_slot: 1,
+            call_generation: 1,
+            audit_trace_epoch: 1,
+            audit_trace_sequence: 1,
+            endpoint_slot: 2,
+            endpoint_generation: 1,
+            endpoint_epoch: 1,
+            origin: identity,
+            current_sender: identity,
+            inline_words: [0, 0],
+            descriptor_words,
+            attachments,
+        };
+        assert_eq!(
+            validate_formal_provider_received_request(
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                envelope,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_formal_provider_received_request(
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                envelope,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        for malformed in [
+            ReceivedInvocationEnvelope {
+                operation: shared::block_service::BLOCK_SERVICE_OPERATION_WRITE,
+                ..envelope
+            },
+            ReceivedInvocationEnvelope {
+                inline_count: 1,
+                inline_words: [1, 0],
+                ..envelope
+            },
+            ReceivedInvocationEnvelope {
+                descriptor_words: {
+                    let mut words = descriptor_words;
+                    words[0] = u64::MAX;
+                    words
+                },
+                ..envelope
+            },
+            ReceivedInvocationEnvelope {
+                attachments: [RawHandle::INVALID;
+                    shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize],
+                ..envelope
+            },
+        ] {
+            assert_eq!(
+                validate_formal_provider_received_request(
+                    shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                    shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                    malformed,
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
     }
 
     #[test]

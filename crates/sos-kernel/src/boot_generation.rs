@@ -35,7 +35,7 @@ use shared::memory_service::{MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_INT
 use shared::startup_abi::{EntryContractId, StartupDataHeader};
 use shared::system_boot::{
     C3_ENTROPY_ROOT_INDEX, C3_RNG_DRIVER_ROOT_INDEX, C3_ROOT_ROLE_IDS,
-    ENTROPY_SOURCE_BATCH_DEADLINE_TICKS, ENTROPY_SOURCE_BULK_MODE,
+    ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS, ENTROPY_SOURCE_BULK_MODE,
     ENTROPY_SOURCE_BULK_OPERATION_BUDGET, ENTROPY_SOURCE_BULK_PAGE_COUNT,
     ENTROPY_SOURCE_BULK_PROFILE_KEY, ENTROPY_SOURCE_CLIENT_RIGHTS, ENTROPY_SOURCE_CLIENT_SLOT,
     ENTROPY_SOURCE_QUEUE_UNITS,
@@ -1840,7 +1840,7 @@ fn entropy_secret_bulk_window_matches_root(
         && profile.page_count == ENTROPY_SOURCE_BULK_PAGE_COUNT
         && profile.mode == ENTROPY_SOURCE_BULK_MODE
         && profile.buffer_operation_budget == ENTROPY_SOURCE_BULK_OPERATION_BUDGET
-        && profile.buffer_deadline_window_ticks == ENTROPY_SOURCE_BATCH_DEADLINE_TICKS
+        && profile.buffer_deadline_window_ticks == ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS
         && mapping.kind == RootImageMappingKind::ZeroedPrivate
         && mapping.security_class == shared::memory_security::MemorySecurityClass::SystemSecret
         && mapping.permissions.bits() == 0b11
@@ -4440,7 +4440,7 @@ mod tests {
             page_count: ENTROPY_SOURCE_BULK_PAGE_COUNT,
             mode: ENTROPY_SOURCE_BULK_MODE,
             buffer_operation_budget: ENTROPY_SOURCE_BULK_OPERATION_BUDGET,
-            buffer_deadline_window_ticks: ENTROPY_SOURCE_BATCH_DEADLINE_TICKS,
+            buffer_deadline_window_ticks: ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS,
         }];
         assert!(bulk_buffer_windows_match_root(
             C3_ENTROPY_ROOT_INDEX,

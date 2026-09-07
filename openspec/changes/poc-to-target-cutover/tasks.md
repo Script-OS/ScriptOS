@@ -67,6 +67,11 @@ kernel864、35 runtime ROOT及完整正式门通过，Cancel为21,888/24,576 byt
 Entropy因MM请求期限超过provider限制而四次拒绝；未到mount/CryptoReady或跨64记录。
 2.7/2.8保持未完成，详细身份/trace及剩余故障门见plan当前快照。
 
+Entropy接线checkpoint：MM请求采用1M ticks，source grant独立有限寿命进入ReadyContract v3，
+共同启动窗口30秒/epoch4。Entropy→RNG的Start/Receive/Reply精确路由已接入；owner-side误用
+Describe已删除，失败TakeResult不访问source页。kernel885及完整正式门通过；v6 QEMU已提交
+Entropy Ready并成功创建FillBatch，停在双目标WaitMany尚无formal接线。CryptoReady/mount仍待验证。
+
 - [ ] 2.7 固定AuditStream公开wire、BootWired spool上界与SYSTEM终止预留；实现exact handle/generation、copyout和Wait联合交付。验证：partial copy/stale/容量耗尽均保留source，terminal尾段不新增可失败步骤，Audit死亡不反锁D90。
 - [ ] 2.8 最小Audit root与七根generation接线：真实ELF/artifact、MM后Audit前置、PM initial permits、profile/bundle全等重生；QEMU跨越原64-slot上限并完成mount/CryptoReady，保留消费者停顿/退出与有界失败证据。
 

@@ -101,15 +101,17 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码已切为 Native6 /
 InitialHandlePlan4 / canonical七根；typed AuditStream Drain/Wait、真实328页spool、StartCommit
-联合启用和未发布回滚已接入。完整host/cross/ELF/debt/signed raw门通过：kernel882项，37个
+联合启用和未发布回滚已接入。完整host/cross/ELF/debt/signed raw门通过：kernel885项，37个
 runtime ROOT全部满足24,576-byte门，完整入口59,712/65,536 bytes；新增实际签名镜像的kernel
 root语义检查通过。真实物化为829 semantic + 49 import = 878/1024页，未扩大resident pool。
 
-冻结工件`target/c3-test-generation-20260907/audit-seven-v3/`及对应runtime目录记录本次证据。
-QEMU已验证PM/MM/Audit/block/rng Ready、七根StartCommit、6次656-byte Drain成功与空源Wait。
-Entropy首次MM请求误用2,500,000-tick窗口，超过MM的1,000,000-tick publication限制，四次
-拒绝后真实ReadyFailed；其后Unhealthy路径恢复Audit、下一trap拒绝并停机，尚未形成整代收尾。
-下一步修正Entropy调用契约，继续mount/CryptoReady，再闭合copy失败/source留存、精确容量耗尽
+冻结工件`target/c3-test-generation-20260907/audit-seven-v6/`及对应runtime目录记录当前证据。
+v3已验证PM/MM/Audit/block/rng Ready、七根StartCommit、6次656-byte Drain成功与空源Wait。
+Entropy的MM请求期限、source grant寿命和误用provider-only Describe已修正，ReadyContract为v3；
+共同启动期限采用有限30秒、machine epoch4。v6已真实提交Entropy Ready、创建第一笔FillBatch，
+其双目标WaitMany尚被formal dispatcher拒绝。随后的Cancel成功，cleanup Wait暴露既有grant期限
+债务并触发Entropy退出；Unhealthy后下一MM trap仍停机，整代收尾未闭合。
+下一步接入Entropy的source/Random联合WaitMany，继续mount/CryptoReady，再闭合copy失败/source留存、精确容量耗尽
 first-failure与D90/PM teardown。2.2/2.7/2.8仍不勾选；历史六根证据不代签七根目标。
 
 
@@ -6848,3 +6850,25 @@ QEMU trace：MM Ready trap16、Audit Start18/Ready24、空Drain25/Wait27；六�
 Entropy MM op4的四次请求立即DeadlineExceeded，237末次后238 ReadyFailed(ResourceExhausted)，
 239在Unhealthy后的Audit trap停机。此证据不冒充mount/CryptoReady、跨64记录或完整D90收尾；
 精确容量failure、copy故障、消费者退出及2.4整代收尾继续分别闭合。运行副本已删除，输入raw保留。
+
+### 2026-09-08 Entropy source生产接线 checkpoint（WaitMany待接入）
+
+MM启动请求改用已有1M-tick上限；source Buffer寿命独立绑定ReadyContract v3和grant revision2。
+共同launch授权采用有限30秒/epoch4。FillBatch生产Start、bulk publication、Receive双重校验及
+canonical Reply只开放Entropy→RNG，复用现有ReturnOnAnyTerminal，不新增IPC状态或公开wire。
+
+v5真实MM op6/Reply/Entropy TakeResult均成功，随后owner-side Describe返回WrongState22；
+consumer改用MM exact窗口与成功TakeResult的terminal归还事实，保留provider-only观察权限。
+v6正式host/cross/ELF/debt/signed raw门通过，kernel885；37个runtime ROOT保持原24KiB门，
+InvokeStart23,936、Reply23,280、MM first Ready24,576，SoS入口59,712/65,536，HS122,896/131,072。
+实际resident仍为878/1024页。冻结工件及输入见`audit-seven-v6/sha256.txt`、
+`audit-seven-v6-runtime/run.py`和`observations.json`：
+
+- kernel `0e78a23868f1ce39393a6789027b5b8b70784d67249ae8001d6fe4a29f51f9b5`；
+- profile `5e8d04a2b87369e2de06f3594da6481629b623bbc0afba0c1bf4f56a8fecc21c`；
+- raw `fdc52a0adf6eab74bda71b8821403abc4db536379774e490c48fe8a327db30c5`。
+
+v6 trace203提交Entropy Ready，208创建FillBatch；211的双目标WaitMany返回InvalidDescriptor11。
+213真实Cancel成功，215使用fresh cleanup deadline的Wait超过原Invocation grant并失败，216
+Entropy ProcessExit后恢复MM，217被Unhealthy terminal-only门拒绝。WaitMany沿既有同一WaitCore
+契约接入；grant清理与整代收尾债务分别处理，不用此记录代签D90资源闭包或CryptoReady。

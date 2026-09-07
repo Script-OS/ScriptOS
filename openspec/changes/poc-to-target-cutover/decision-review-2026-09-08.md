@@ -280,3 +280,73 @@ Audit占352页，整代878/1024页，无需扩大resident pool。QEMU已到Audit
 生产接线必须取得精确capacity/attempted sequence及当前generation证据，在同一预检/提交门
 记录容量失败；不能仅凭同时代表未绑定和内部source异常的AuditUnavailable推断原因。
 具体代码尚未实施，须结合2.4的Unhealthy收尾闭合；这项不会扩大spool或返还admission额度。
+
+
+## 13. Entropy的MM启动请求采用source期限
+
+实际四次拒绝来自请求期限不匹配，尚未进入MM。source window的AcquireBulkBufferWindow采用
+已有1,000,000-tick source请求期限，保持4次attempt；2,500,000-tick随机服务期限继续属于
+random服务调用。machine增加source期限不超过MM policy的编译断言。ReadyContract已经绑定
+这两个期限、AcquireBulk operation及attempt次数，数值不变；不扩大MM policy，实际ELF身份
+和profile按producer重生。运行成功仍另行取证。
+
+
+## 14. Entropy source buffer授权寿命与单次调用期限分开
+
+source buffer在Ready前取得一次，随后跨初始两批、随机服务请求和reseed复用。它的grant不能
+用单次FillBatch的1,000,000 ticks：该值既不足以跨批次，也会拒绝后续合法Describe窗口。
+采用与其他SYSTEM bulk window一致的有限generation ceiling（u64::MAX/2 ticks），仍由
+本代revocation/D90结束授权；不滚动续期、不改变每次source/MM请求的1,000,000-tick期限。
+
+该独立寿命纳入Entropy ReadyContract v3、grant policy revision 2，并同步machine、kernel
+精确语义和packaging校验。通用MemoryControl mint算法保持。实际SourceWindow失败目前取到
+WrongState(22)，digest匹配stage4；它尚不能直接证明就是grant寿命错误，仍需追踪具体请求。
+寿命混用由源码独立证明，修正后继续查证其余生产接线，不能把静态修复冒充CryptoReady。
+
+## 15. 七根共用启动授权窗口采用30秒
+
+原10秒从共同launch seal起算，包含Frozen、PM/MM握手及后续所有根StartCommit。七根实际
+QEMU中已反复出现Entropy StartCommit的AuthorityRejected(DeadlineExceeded)，随后按现有
+RootStartFailed进入Unhealthy；低干扰运行又能越过该点，说明旧值已处于实际执行边界。
+
+采用有限30秒，machine policy epoch从3推进4。窗口仍只采样一次，StartCommit与重试不能
+刷新，不改为无限授权；单次StartCommit请求、MM/source调用期限、resident/spool和栈预算
+保持各自约束。此值是当前C3测试machine的启动预算，不是所有硬件上的完成时限承诺。
+
+保留v4详细断点的期限失败与低干扰运行证据。QEMU指令计时尝试未到VU入口，且不能正常
+接受debug interrupt/terminate，最后终止了该测试进程；不采用该结果作为guest功能或计时证明。
+后续默认计时重验30秒窗口及服务路径，2.2/2.7/2.8仍不勾选。
+
+## 16. Entropy到RNG复用现有单Buffer调用机制
+
+FillBatch的既定wire保持：Entropy是唯一caller，RNG是provider，零inline、一条offset和一个
+RW Borrow附件，ReturnOnAnyTerminal归还custody。生产Start、Receive与Reply分别重验真实
+root/endpoint、已记录的调用身份与附件、canonical状态/epoch/sequence，不增设另一套熵IPC。
+
+SourceWindow在Ready前由MM发布；Ready后两批FillBatch及后续reseed复用同一source buffer。
+当前补齐的是已定义接口的生产路由，不能把重复调用纯validator当成custody归还证据。
+实际两批完成、CryptoReady与mount仍需同一冻结镜像取证。
+
+## 17. source owner不调用provider专用DescribeLocalWindow
+
+v5真实trap已定位SourceWindow的WrongState：MM op6成功发布4096-byte source window，
+Reply与Entropy TakeResult/Close均成功；紧接着Entropy的Buffer Describe返回22并ReadyFailed。
+既有DescribeLocalWindow仅观察Published状态的provider映射，不能用于CallerOwned source。
+
+采用修正consumer：启动使用MM精确返回并已核对的owner GVA/length，终局使用已封存的
+ReturnOnAnyTerminal和成功TakeResult交付证明owner mapping已恢复；删除两处owner-side Describe。
+TakeResult未成功交付时立即传播错误，不读写或scrub可能仍在转移中的source页；成功交付后的
+非canonical envelope或Close失败仍先清理已归还的秘密再退出。RNG及random服务的provider侧
+Describe保留，不扩大公开观察API或放宽custody检查。
+
+## 18. Entropy双目标WaitMany沿既有WaitCore接入
+
+v6已越过SourceWindow并提交Ready，FillBatch Start成功；两个WaitSpec组成的WaitMany被formal
+dispatcher返回InvalidDescriptor。采用补生产binding：同一WaitCore同时等待source Invocation终局
+和本地Random Endpoint request，保持原spec index/user key/sequence与单winner语义。既有random
+规范要求等待source不阻塞接收random请求，不把consumer改成轮询、串行WaitOne或忙等。
+
+继续复用现有Invocation provenance、Endpoint provider授权和scheduler/AS提交机制；只开放当前
+实际消费形状，其余输入继续拒绝，不增加第二wait队列或公开ABI。正式栈门及即时/阻塞/错误路径
+仍须独立验证。v6失败后的Cancel成功，cleanup Wait新deadline超过原grant的债务保持独立记录，
+不通过删除grant检查掩盖。

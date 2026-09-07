@@ -41,7 +41,7 @@ use shared::{
     },
     system_boot::{
         C3_ENTROPY_ROOT_INDEX, C3_RNG_DRIVER_ROOT_INDEX, C3_ROOT_ROLE_IDS,
-        ENTROPY_SOURCE_BATCH_DEADLINE_TICKS, ENTROPY_SOURCE_BULK_MODE,
+        ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS, ENTROPY_SOURCE_BULK_MODE,
         ENTROPY_SOURCE_BULK_OPERATION_BUDGET, ENTROPY_SOURCE_BULK_PAGE_COUNT,
         ENTROPY_SOURCE_BULK_PROFILE_KEY, ENTROPY_SOURCE_CLIENT_SLOT,
     },
@@ -947,7 +947,8 @@ impl MemoryControlAuthority {
             && sealed.profile().page_count == ENTROPY_SOURCE_BULK_PAGE_COUNT
             && sealed.profile().mode == ENTROPY_SOURCE_BULK_MODE
             && sealed.profile().buffer_operation_budget == ENTROPY_SOURCE_BULK_OPERATION_BUDGET
-            && sealed.profile().buffer_deadline_window_ticks == ENTROPY_SOURCE_BATCH_DEADLINE_TICKS
+            && sealed.profile().buffer_deadline_window_ticks
+                == ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS
             && owner_mapping.binding.kind == crate::lifecycle::MappingObjectKind::Anonymous
             && owner_mapping.binding.share == PageShareMode::Private
             && owner_mapping.population == crate::lifecycle::MappingPopulation::FullyMapped
@@ -2727,7 +2728,7 @@ mod tests {
             page_count: ENTROPY_SOURCE_BULK_PAGE_COUNT,
             mode: ENTROPY_SOURCE_BULK_MODE,
             buffer_operation_budget: ENTROPY_SOURCE_BULK_OPERATION_BUDGET,
-            buffer_deadline_window_ticks: ENTROPY_SOURCE_BATCH_DEADLINE_TICKS,
+            buffer_deadline_window_ticks: ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS,
         };
         let policy_set_digest =
             bulk_buffer_window_policy_projection_digest(&[Some(profile)], 1).unwrap();

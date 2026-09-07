@@ -281,27 +281,8 @@ fn entropy_main(context: StartupContext<'static>) -> ! {
             KernelStatus::AbiRevisionMismatch,
         ),
     };
-    let source_observation = describe_buffer(
-        source_buffer,
-        service_deadline(ENTROPY_RANDOM_CALL_DEADLINE_TICKS).unwrap_or_else(|error| {
-            fail_before_ready(
-                EntropyFailureStage::Clock,
-                kernel_call_failure_status(error),
-            )
-        }),
-    )
-    .unwrap_or_else(|error| {
-        fail_before_ready(
-            EntropyFailureStage::SourceWindow,
-            kernel_call_failure_status(error),
-        )
-    });
-    if !valid_source_window(source_observation) {
-        fail_before_ready(
-            EntropyFailureStage::SourceWindow,
-            KernelStatus::AbiRevisionMismatch,
-        );
-    }
+    // AcquireBulkBufferWindow returns the exact sealed owner window above. DescribeLocalWindow
+    // is a provider-only observation and cannot describe this CallerOwned source buffer.
 
     let core = ProductionEntropyCore::production(
         boot_context.boot_generation(),
@@ -626,7 +607,7 @@ impl EntropyRuntime {
         let delivery = invoke(take)
             .and_then(InvocationTakeResultDelivery::from_call_success)
             .map_err(|error| RuntimeFailure::boundary(EntropyFailureStage::Source, error));
-        let envelope = delivery.and_then(|delivery| {
+        let envelope = delivery.map(|delivery| {
             // SAFETY: TakeResult initialized exactly this bounded prefix in the Ordinary control
             // page. It is decoded by value before the page is reused.
             let bytes = unsafe { control_prefix(delivery.envelope_bytes()) };
@@ -645,21 +626,14 @@ impl EntropyRuntime {
                     .map_err(|error| RuntimeFailure::boundary(EntropyFailureStage::Source, error))
             });
 
-        let observation = describe_buffer(
-            self.source_buffer,
-            service_deadline(ENTROPY_SOURCE_BATCH_DEADLINE_TICKS)
-                .map_err(|error| RuntimeFailure::boundary(EntropyFailureStage::Clock, error))?,
-        )
-        .map_err(|error| RuntimeFailure::boundary(EntropyFailureStage::Source, error))?;
-        if !valid_source_window(observation) {
-            return Err(RuntimeFailure::new(
-                EntropyFailureStage::Source,
-                KernelStatus::AbiRevisionMismatch,
-            ));
-        }
+        // A successful TakeResult delivery proves the invocation is terminal. This source route
+        // is sealed ReturnOnAnyTerminal, whose mapping tail restores the exact MM-issued owner
+        // window before terminal visibility. A failed TakeResult gives no such proof: propagate
+        // that failure without reading or scrubbing the possibly transferred source page.
+        let envelope = envelope?;
         if let Err(failure) = close {
-            // SAFETY: terminal cleanup restored and DescribeLocalWindow proved the exact owner
-            // mapping. Clear the returned secret before failing on the uncertain observer close.
+            // SAFETY: successful terminal delivery above proves the source owner mapping is
+            // restored. Clear the returned secret before failing on the observer close.
             unsafe { volatile_zero(source_page_ptr(), PAGE_BYTES) };
             return Err(failure);
         }
@@ -682,8 +656,8 @@ impl EntropyRuntime {
                 let instant = now()
                     .map_err(|error| RuntimeFailure::boundary(EntropyFailureStage::Clock, error));
                 let result = instant.and_then(|instant| {
-                    // SAFETY: terminal return plus the exact observation above proves this whole
-                    // source page is owner-visible. `ingest_batch` never retains the borrow.
+                    // SAFETY: successful terminal delivery proves this exact MM-issued source
+                    // page is owner-visible. `ingest_batch` never retains the borrow.
                     let batch = unsafe { &*(source_page_ptr().cast::<[u8; SOURCE_BATCH_BYTES]>()) };
                     match core.ingest_batch(
                         clock_observation(instant),
@@ -1207,8 +1181,9 @@ fn wait_invocation_for_reap(
 fn call_mm_until_terminal(request: MmSystemMemoryRequest) -> MmSystemMemoryReply {
     retry_bootstrap_request(
         || {
+            // The source window uses the source-request bound accepted by MM.
             let deadline =
-                service_deadline(ENTROPY_RANDOM_CALL_DEADLINE_TICKS).unwrap_or_else(|error| {
+                service_deadline(ENTROPY_SOURCE_BATCH_DEADLINE_TICKS).unwrap_or_else(|error| {
                     fail_before_ready(
                         EntropyFailureStage::Clock,
                         kernel_call_failure_status(error),
@@ -1347,13 +1322,6 @@ fn describe_buffer(
     invoke(call)
         .and_then(RuntimeBufferObservation::from_call_success)
         .map(RuntimeBufferObservation::get)
-}
-
-#[cfg(target_os = "scriptos")]
-fn valid_source_window(observation: BufferLocalWindowObservation) -> bool {
-    observation.gva() == source_page_address()
-        && observation.length() == ENTROPY_SOURCE_BATCH_BYTES
-        && observation.access() == BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE
 }
 
 #[cfg(target_os = "scriptos")]
