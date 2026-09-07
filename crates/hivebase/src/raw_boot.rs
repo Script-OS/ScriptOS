@@ -11,9 +11,7 @@ use crate::boot_kernel::{
     materialize_kernel_bootstrap, prepare_kernel_bootstrap, prepare_kernel_handoff,
     KernelBootstrapMachineProfile, KernelBootstrapMaterializationError,
 };
-use crate::boot_private_handoff::{
-    install_owner, BootPrivateHandoffOwner, BootPrivateHandoffOwnerError,
-};
+use crate::boot_private_handoff::{BootPrivateHandoffOwner, BootPrivateHandoffOwnerError};
 use crate::boot_reservation::{prepare_handoff_page, prepare_resident_arena, BootReservationError};
 use crate::boot_store::{
     AuthenticatedBootSlot, BootControlAuthority, BootMachinePolicy, BootReadTicket,
@@ -119,11 +117,13 @@ fn publish_formal_generation(
     let control_backing = page.mapping_backing()?;
     let kernel_handoff = prepare_kernel_handoff(kernel, source_backing, control_backing, resident)?;
     check_deadline(started)?;
-    let owner = BootPrivateHandoffOwner::publish(page, source, kernel_handoff)?;
-    install_owner(owner)?;
+    BootPrivateHandoffOwner::publish_and_install(page, source, kernel_handoff)?;
     Ok(())
 }
 
+// Keep transport/authentication temporaries out of the later kernel-owner publication frame.
+// Both stages run on the same bounded HS boot stack, but their scratch lifetimes do not overlap.
+#[inline(never)]
 fn acquire_authenticated_source(
     manifest: MachineGenerationManifest<'static, '_>,
     started: u64,

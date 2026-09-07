@@ -100,7 +100,8 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 本节给出开工依据；§2.3 的带日期记录只证明当时的 checkpoint。后来的审计若撤销旧证据，
 必须更新本节，不能要求接手者从日志末尾猜当前结论。文档对账后已在合入 main 的基线上
 完成正式 host/cross/ELF 调用图复测；33 个 runtime ROOT 与独立 bootstrap ROOT 均有
-numeric depth，栈门通过；尚无 signed raw/QEMU 证据。
+numeric depth，SoS 栈门通过；测试 key-backed signed raw 与 QEMU stage-only 已通过，
+完整启动停在 D126 的 `vsstatus=0` 契约与 RV64 UXL 字段冲突，尚无 six-root 运行证据。
 
 | 范围 | 当前事实 | 尚缺的完成证据 |
 |---|---|---|
@@ -109,7 +110,7 @@ numeric depth，栈门通过；尚无 signed raw/QEMU 证据。
 | C3 正式入口 | 唯一 formal runtime owner 已包含 PM/MM/ordinary root、MM bootstrap/Ready、wait/idle、IPC 与 Device/interrupt 接线；当前 host/cross/ELF/debt 与栈门通过 | ordinary D90 正式故障运行、PM 整代 teardown 及 signed raw/QEMU 运行与恢复证据仍未闭合 |
 | 首个 P0：调用图与栈 | 1.1–1.3 已完成；2.3 复测 bootstrap 62,736 bytes；两个 StartCommit 与实际 idle continuation 已进入 enforced ROOT，33 个 runtime ROOT 全部 ≤24,576 bytes；无 BLOCKED/UNKNOWN | 后续代码变更继续重建同一 ELF 栈门，保持 32KiB source stack 的 8KiB 余量；栈闭合不等于 C3 出口 |
 | 独立 P0：Device StartCommit | 2.1 已闭合：HS 前 effect-free 准备 exact WaitSource，lease 成功后不可失败地 arm；重入复用原 source | host 容量耗尽/同身份重入与 ELF 栈门通过；不代替外部 lease 的 QEMU 故障证据 |
-| B3d | stage-only harness 已存在；没有可签字的外部 key-backed signed raw/QEMU 证据 | 栈与相应启动安全门先通过，再取得合法外部 signing key，构建、回读认证 raw image，运行 exact-six happy path；key 不是唯一阻塞 |
+| B3d | 用户已授权生成测试 boot key；epoch 2 的 signed raw 认证回读和 stage-only QEMU 已通过；HS owner 返回副本导致的栈溢出已修复 | 待裁决 D126 的 RV64 UXL exact entry 值，再运行 PM-first、MM Ready、six-root/CryptoReady；HS 完整调用深度门另行补齐 |
 | B3e 与 PM teardown | ordinary dispatcher/scratch/跨栈尾段的 host/ELF 门已通过；PM loss coordinator 仍只覆盖早期窗口 | B3e 正式入口 D90/CSR 故障运行；独立推进已启动 MM/ordinary roots 时的 PM whole-generation teardown，再汇合恢复证据 |
 
 **1.1／1.2 历史 checkpoint（2026-09-07；当前状态见下方 1.3）**：正式 kernel 固定 `-C jump-tables=no`，
@@ -221,8 +222,34 @@ sscratch/Armed 门、store、寄存器覆盖、错误状态/分支、PC-relative
 位于 `/tmp/scriptos-terminal-review/`。脚本仍因缺外部 boot signing key 以 exit 2 停在
 raw-image 门，**实际 D90/CSR 故障运行仍无 QEMU 证据**，2.3 保持未勾选。
 
-下一步推进 **2.4 PM whole-generation teardown** 的独立 host/ELF 工作。
-2.2 B3d 仍等待合法外部 boot signing key；该条件只阻塞依赖它的 signed raw/QEMU 切片。
+**2.2 测试 generation 与真实启动 checkpoint（2026-09-07）**：用户明确授权“自己生成一个测试用的”。
+已生成随机 Ed25519 PKCS#8 DER，私钥仅保留在忽略的 `target/c3-test-keys/`，权限 0600；
+canonical machine 仅更新测试 public root/key id，policy epoch 从 1 升至 2。
+`SCRIPTOS_C3_RAW_IMAGE_OUTPUT` 可保留正式 builder 已认证回读的 raw，仍由原 builder 执行
+no-clobber publication。完整 formal host/cross/ELF/debt/signed raw 脚本 **exit 0**，kernel **840/840**。
+
+首次 QEMU 在 resident arena Drop 的 ownership 断言失败；实际 ELF 显示 HS raw 启动 frame
+98,432 bytes 嵌套 owner publish 55,872 bytes，已超过原 128KiB 启动栈并覆盖紧邻的 frame ledger。
+现把 publish/install 合为直接发布到已有唯一 owner slot，删除跨函数返回的 composite owner 副本，
+并分离 transport/authentication 临时对象；保持原栈容量、typed lease 与 aperture-first 清理。
+修复后正式链重建并通过 stage-only，raw 启动 frame 为 22,800 bytes。此证据只证明本次真实路径；
+**HS 全调用图/栈域的保守门尚未闭合**，单独记录，不以 SoS 的 33 ROOT 门代替。
+
+最终工件与日志位于 `target/c3-test-generation-20260907/`，精确输入见 `hs-fixed-inputs.json`：
+- signed raw：67,108,864 bytes，SHA-256 `16c58f86bbea90d29a47c43a13927c79a3323b8401ef91e99e0cb3d8f6084c56`；
+- boot ELF：SHA-256 `535b63fe7cc8996bb7ca111ad0d13a7f358802c9206efe236f626066ea983cd7`；
+- SoS ELF：SHA-256 `8b9a133fdc962a1fac191fcf4a1f75f6b5ba57b0b1b5ed1a54bb384849af5b62`；
+- RustSBI：锁定 SHA-256 `e176b0bb6e38bf2d8a044737fb106d52bd9a8b3f84bf138e06eeed7426408d6b`。
+
+QEMU 11.0.3 使用现有单 hart/256MiB/modern virtio 拓扑，raw 每次从 pristine image 复制。
+继续运行后的 GDB snapshot：image base `0x46616000`，PC `0x46616256` 为 `formal_entry_fail`，
+RA=0；入口 snapshot 的 `sstatus` 与 t1 均为 `0x0000000200000000`，尚未调用 Rust entry。
+[RISC-V H 规范](https://docs.riscv.org/reference/isa/priv/hypervisor) 允许 `vsstatus.UXL` 为
+只读 VSXL 副本；当前 D126/ABI v1.1 却要求完整 `vsstatus=0`，实机无法满足。
+**待用户裁决**：将 RV64 bootstrap exact `vsstatus` 修正为 `2 << 32`（UXL=64，其余位零），
+同步 producer、assembly/Rust 检查、host/ELF 故障门及契约；不掩码忽略未知位，不兼容旧零值。
+该修正尚未实施。2.2/2.3 保持未勾选；尚无 PM/MM/six-root/CryptoReady 或 D90 正式故障证据。
+2.4 的独立架构审计已完成，代码尚未修改。
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

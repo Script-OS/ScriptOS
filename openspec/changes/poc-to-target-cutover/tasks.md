@@ -11,9 +11,10 @@
 
 2026-09-07：1.1–1.3 已完成；2.3 补入实际 idle continuation 后，33 个 runtime ROOT 全部不超过 24,576 bytes，
 两个 StartCommit 已进入 enforced ROOT；bootstrap 为独立 64KiB ROOT，当前深度 62,736 bytes。
-正式 host/cross/ELF/debt 门通过，无 BLOCKED/UNKNOWN；signed raw-image 阶段仍缺外部 boot key。
-2.1 已完成，2.3 的代码与 host/ELF 门已通过，正式入口故障运行仍待 signed raw/QEMU。
-下一步推进 2.4 的独立 host/ELF 工作；不以这些结果代替 C3 运行与恢复出口。
+正式 host/cross/ELF/debt/signed raw 门通过；用户授权的测试 boot key 已配置，QEMU stage-only 已通过。
+HS owner 按值返回导致的启动栈溢出已修复；HS 完整调用深度门仍需单独补齐。
+2.1 已完成，2.3 的代码与 host/ELF 门已通过。真实启动停在 D126 的 `vsstatus=0` 与 RV64 UXL 冲突，
+待裁决 exact `2 << 32` 入口值后继续 2.2；2.4 已做独立审计，尚未实施。
 
 - [x] 1.1 关闭 final ELF 的 exact local-jump/callee 分类缺口，重新取得 runtime roots、两个 StartCommit probe 和 bootstrap root 的保守 numeric call-depth；继续拒绝无证明的间接调用和递归。验证：现有 walker 正反 fixtures、真实 RV64 ELF，记录 hottest path；数值超限留给后续对应切片，不以分类完成宣称栈门全绿。
 - [x] 1.2 在 1.1 的实测路径上逐项收束 bootstrap 大 frame，使 formal_bootstrap_root_active 的完整 bootstrap 栈域不超过 D126 的 64KiB，并进入 enforced ROOT。每条超限链独立提交；验证：真实 ELF call-depth、原有 host 语义门，无新增内存权威或放宽阈值。

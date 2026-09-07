@@ -950,13 +950,21 @@ impl BootResidentDataPlane for BootPrivateResidentDataPlane<'_> {
 
 #[cfg(target_arch = "riscv64")]
 impl BootPrivateHandoffOwner {
-    pub(crate) fn publish(
+    /// Publish directly into the one machine-boot slot. Keeping the composite owner out of a
+    /// by-value return avoids duplicating it in the caller's bounded HS boot stack frame.
+    pub(crate) fn publish_and_install(
         mut page: BootHandoffPageReservation,
         source: BootSourceLeaseAuthority,
         kernel_handoff: PreparedKernelHandoff,
-    ) -> Result<Self, BootPrivateHandoffOwnerError> {
+    ) -> Result<(), BootPrivateHandoffOwnerError> {
         if crate::context::this_hart() != crate::mp::init_hart_id() {
             return Err(BootPrivateHandoffOwnerError::WrongHart);
+        }
+        // SAFETY: the decision hart serializes this one-shot publication. Reject replacement
+        // before preparing a second live composite owner; the slot is written only at the end.
+        let slot = unsafe { &mut *BOOT_PRIVATE_HANDOFF_OWNER.0.get() };
+        if slot.is_some() {
+            return Err(BootPrivateHandoffOwnerError::Conflict);
         }
         let source_backing = source
             .current_aperture_backing()
@@ -998,7 +1006,7 @@ impl BootPrivateHandoffOwner {
         let resident_ledger = ProductionBootResidentLedgerLease::claim()
             .map_err(|_| BootPrivateHandoffOwnerError::ResidentGateway)?;
         page.write_page_from(&response);
-        Ok(Self {
+        *slot = Some(Self {
             page,
             aperture,
             device_apertures,
@@ -1009,7 +1017,8 @@ impl BootPrivateHandoffOwner {
             dma_backings: DmaBackingPinAuthority::new(),
             dma_bindings: DmaDeviceBindingAuthority::new(),
             kernel,
-        })
+        });
+        Ok(())
     }
 
     /// Linearize the one formal VS-Bare entry immediately before the assembly path installs the
@@ -1336,26 +1345,6 @@ unsafe impl Sync for BootPrivateHandoffOwnerCell {}
 #[cfg(target_arch = "riscv64")]
 static BOOT_PRIVATE_HANDOFF_OWNER: BootPrivateHandoffOwnerCell =
     BootPrivateHandoffOwnerCell(core::cell::UnsafeCell::new(None));
-
-/// Install the single machine-boot handoff owner. This is deliberately not a replace operation:
-/// a second owner is conflicting authority and is dropped fail-closed rather than retained as a
-/// compatibility generation.
-#[cfg(target_arch = "riscv64")]
-pub(crate) fn install_owner(
-    owner: BootPrivateHandoffOwner,
-) -> Result<(), BootPrivateHandoffOwnerError> {
-    if crate::context::this_hart() != crate::mp::init_hart_id() {
-        return Err(BootPrivateHandoffOwnerError::WrongHart);
-    }
-    // SAFETY: decision-hart serialization and the non-replace rule above are the complete mutable
-    // ownership proof for this one machine-boot slot.
-    let slot = unsafe { &mut *BOOT_PRIVATE_HANDOFF_OWNER.0.get() };
-    if slot.is_some() {
-        return Err(BootPrivateHandoffOwnerError::Conflict);
-    }
-    *slot = Some(owner);
-    Ok(())
-}
 
 /// Consume the one formal-entry transition from the installed composite owner. The returned state
 /// is derived from the execution record; callers cannot provide pc, sp, VMID or virtual-hart data.
