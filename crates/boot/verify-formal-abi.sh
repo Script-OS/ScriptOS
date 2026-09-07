@@ -722,6 +722,29 @@ formal_normalize_disassembly() {
     '
 }
 
+# A compressed instruction before the HS vector must not turn a direct stvec address into a
+# reserved MODE encoding. Such writes are WARL and can silently retain the bootstrap vector.
+formal_hs_trap_hex=$("$NM_BIN" -a "$FORMAL_BOOT_ELF" | awk '
+    $NF == "_boot_kernel_trap_entry" {
+        count++
+        if ($(NF - 1) != "T") exit 1
+        address = $1
+    }
+    END { if (count != 1) exit 1; print address }
+')
+if [ $((0x$formal_hs_trap_hex % 4)) -ne 0 ]; then
+    echo "formal HS trap vector is not aligned for direct stvec mode" >&2
+    exit 1
+fi
+formal_hs_trap_end=$(printf '%x' "$((0x$formal_hs_trap_hex + 4))")
+formal_hs_trap_head=$("$OBJDUMP_BIN" -d --no-show-raw-insn --no-print-imm-hex -M no-aliases \
+    --start-address="0x$formal_hs_trap_hex" --stop-address="0x$formal_hs_trap_end" \
+    "$FORMAL_BOOT_ELF" | formal_normalize_disassembly)
+if [ "$formal_hs_trap_head" != 'csrrwt0,sscratch,t0' ]; then
+    echo "formal HS stvec does not target the private trap-frame exchange" >&2
+    exit 1
+fi
+
 # D126 validates the complete integer/CSR prefix before the first relocation read or Rust call.
 # Inspect the real entry bytes: host state validation alone cannot prove the assembly gate.
 formal_bootstrap_fail_record=$(formal_symbol_record formal_entry_fail)

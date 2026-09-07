@@ -67,6 +67,8 @@ _enter_formal_boot_kernel:
     # image/stack/VS-table group bases, revision, zero features and zero extension reservation.
     j       _restore_formal_boot_kernel
 
+    # stvec.BASE is four-byte aligned even when preceding instructions use the C extension.
+    .balign 4
     .globl _boot_kernel_trap_entry
 _boot_kernel_trap_entry:
     csrrw   t0, sscratch, t0

@@ -101,7 +101,7 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 必须更新本节，不能要求接手者从日志末尾猜当前结论。文档对账后已在合入 main 的基线上
 完成正式 host/cross/ELF 调用图复测；33 个 runtime ROOT 与独立 bootstrap ROOT 均有
 numeric depth，SoS 栈门通过；测试 key-backed signed raw 与 QEMU stage-only 已通过，
-D126 已按用户裁决对齐 RV64 并通过真实入口正反例；后续首次 VS ecall 落入 HS bootstrap trap，
+D126 已按用户裁决对齐 RV64 并通过真实入口正反例；HS stvec 对齐已修复并验证真实 VS ecall 路由，
 尚无 six-root 运行证据。
 
 | 范围 | 当前事实 | 尚缺的完成证据 |
@@ -111,7 +111,7 @@ D126 已按用户裁决对齐 RV64 并通过真实入口正反例；后续首次
 | C3 正式入口 | 唯一 formal runtime owner 已包含 PM/MM/ordinary root、MM bootstrap/Ready、wait/idle、IPC 与 Device/interrupt 接线；当前 host/cross/ELF/debt 与栈门通过 | ordinary D90 正式故障运行、PM 整代 teardown 及 signed raw/QEMU 运行与恢复证据仍未闭合 |
 | 首个 P0：调用图与栈 | 1.1–1.3 已完成；2.3 复测 bootstrap 62,736 bytes；两个 StartCommit 与实际 idle continuation 已进入 enforced ROOT，33 个 runtime ROOT 全部 ≤24,576 bytes；无 BLOCKED/UNKNOWN | 后续代码变更继续重建同一 ELF 栈门，保持 32KiB source stack 的 8KiB 余量；栈闭合不等于 C3 出口 |
 | 独立 P0：Device StartCommit | 2.1 已闭合：HS 前 effect-free 准备 exact WaitSource，lease 成功后不可失败地 arm；重入复用原 source | host 容量耗尽/同身份重入与 ELF 栈门通过；不代替外部 lease 的 QEMU 故障证据 |
-| B3d | 用户已授权生成测试 boot key；epoch 2 的 signed raw 认证回读和 stage-only QEMU 已通过；HS owner 返回副本导致的栈溢出已修复 | D126 已修正；下一步定位首次 VS ecall 的 HS trap 路由，再验证 PM-first、MM Ready、six-root/CryptoReady；HS 完整调用深度门另行补齐 |
+| B3d | 用户已授权生成测试 boot key；epoch 2 的 signed raw 认证回读和 stage-only QEMU 已通过；HS owner 返回副本导致的栈溢出已修复 | D126 入口与 HS trap 路由已验证；下一步诊断 runtime storage/source 初始化失败并对齐剩余 runtime quiescent status 检查，再验证 six-root；HS 完整栈门另补 |
 | B3e 与 PM teardown | ordinary dispatcher/scratch/跨栈尾段的 host/ELF 门已通过；PM loss coordinator 仍只覆盖早期窗口 | B3e 正式入口 D90/CSR 故障运行；独立推进已启动 MM/ordinary roots 时的 PM whole-generation teardown，再汇合恢复证据 |
 
 **1.1／1.2 历史 checkpoint（2026-09-07；当前状态见下方 1.3）**：正式 kernel 固定 `-C jump-tables=no`，
@@ -270,7 +270,20 @@ FS 位后，四次运行均抵达 `formal_entry_fail`，未进入 Rust；没有�
 - boot ELF SHA-256 `65483f3358f7f7cef7482fda8249a8477104c1202833f62399ce3a6b6c7860a3`；
 - SoS ELF SHA-256 `98fac0e0f4fa651ea42c7b2ed82b80a7f6aa2ebb83e35c3b86663142430fd84a`。
 干净输入继续运行后遇到独立路由问题：`scause=10`（VS ecall），却进入 `formal_bootstrap_trap`。
-D126 修正到此闭合；下一切片定位实际 HS stvec/入口与 trap 路由，不把此结果计为 six-root 完成。
+入口修正通过；随后审计发现 runtime quiescent 状态检查仍有字面零消费者，应继续按同一 RV64
+基准修正，不能仅以 `_start` 通过就声称全部 runtime CSR 消费者已对齐。
+
+**HS trap vector 对齐 checkpoint（2026-09-07）**：实际 `_boot_kernel_trap_entry` 曾位于
+`0x8020035e`（旧 D126 前 ELF 也为 `0x8020035a`），低两位为保留 MODE=2，导致 `stvec` WARL
+保留旧 bootstrap vector。仅在专用 trap label 前增加 `.balign 4`，地址变为 `0x80200360`；
+formal ELF 门验证唯一 text symbol 的四字节对齐及首条 exact `csrrw t0,sscratch,t0`，旧 ELF
+被拒绝，新 ELF 通过。完整 formal host/cross/ELF/debt/signed raw 再次 **exit 0**。
+QEMU 捕获首次 VS ecall：`PC=stvec=0x80200360`、`scause=10`，`sscratch=0x802625c0`
+指向 record-owned frame。参数与证据见 `target/c3-test-generation-20260907/hs-vector-qemu/`；
+boot ELF SHA-256 `49d1b41e411fd536d29a562c8d92d3ac5f68dd0e934649b5820d857dd13f77ba`。
+raw/kernel 与 D126 checkpoint 相同。继续运行后停在 `formal_runtime_stop`，RA 对应
+`boot_to_formal_first_vu` 的 storage/source 初始化错误分支；留给下一独立切片诊断。
+
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 

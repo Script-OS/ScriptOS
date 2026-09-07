@@ -14,7 +14,7 @@
 正式 host/cross/ELF/debt/signed raw 门通过；用户授权的测试 boot key 已配置，QEMU stage-only 已通过。
 HS owner 按值返回导致的启动栈溢出已修复；HS 完整调用深度门仍需单独补齐。
 2.1 已完成，2.3 的代码与 host/ELF 门已通过。D126 已按用户裁决修正为 exact `2 << 32`，
-841 项 host、实际 ELF 与 QEMU 入口正反例通过；继续 2.2 的首次 VS ecall 路由诊断。
+841 项 host、实际 ELF 与 QEMU 入口正反例通过；HS stvec 对齐及首次 VS ecall 路由已验证。继续 2.2 的 storage/source 初始化诊断与剩余 runtime CSR 对齐。
 2.4 已做独立审计，尚未实施。
 
 - [x] 1.1 关闭 final ELF 的 exact local-jump/callee 分类缺口，重新取得 runtime roots、两个 StartCommit probe 和 bootstrap root 的保守 numeric call-depth；继续拒绝无证明的间接调用和递归。验证：现有 walker 正反 fixtures、真实 RV64 ELF，记录 hottest path；数值超限留给后续对应切片，不以分类完成宣称栈门全绿。
