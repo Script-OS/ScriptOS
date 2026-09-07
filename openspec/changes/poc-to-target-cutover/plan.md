@@ -101,11 +101,11 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码已切为 Native6 /
 InitialHandlePlan4 / canonical七根；typed AuditStream Drain/Wait、真实328页spool、StartCommit
-联合启用和未发布回滚已接入。完整host/cross/ELF/debt/signed raw门通过：kernel888项，37个
+联合启用和未发布回滚已接入。完整host/cross/ELF/debt/signed raw门通过：kernel889项，37个
 runtime ROOT全部满足24,576-byte门，完整入口59,712/65,536 bytes；新增实际签名镜像的kernel
 root语义检查通过。真实物化为829 semantic + 49 import = 878/1024页，未扩大resident pool。
 
-当前冻结工件为`target/c3-test-generation-20260907/audit-seven-v11/`及source-proof；v9/v10历史成功和负向记录全部保留。
+当前冻结工件为`target/c3-test-generation-20260907/audit-seven-v12/`及late-take2；v9–v11历史成功和负向记录全部保留。
 v3已验证PM/MM/Audit/block/rng Ready、七根StartCommit、6次656-byte Drain成功与空源Wait。
 Entropy的MM请求期限、source grant寿命和误用provider-only Describe已修正，ReadyContract为v3；
 共同启动期限采用有限30秒、machine epoch4。v7已真实提交Entropy Ready、创建第一笔FillBatch，
@@ -115,9 +115,10 @@ Reply的epoch/sequence为1/1、1/2，Entropy两次TakeResult/Close成功并进�
 使延迟终局读取失败。v10已补齐最后observer的结果放弃、附件释放及local Close proof，
 普通成功TakeResult/Close与RawStore Ready回归通过；provider退出注入后，PM在Unhealthy入口
 先停机，尚未验证Entropy的Unhealthy Close返回。v11修正精确deadline当刻Cancel的到期仲裁，
-两批Reply/TakeResult/Close、CryptoReady与301条Drain/RawStore Ready回归通过。整代收尾与
-终局读取授权仍未闭合；后续采用临时决策§25的既有source grant交集，尚未实施。
-下一步独立闭合终局授权寿命、copy失败/source留存、精确容量耗尽
+两批Reply/TakeResult/Close、CryptoReady与301条Drain/RawStore Ready回归通过。v12已按临时
+决策§25用既有source grant交集签发观察期限，actual SleepUntil跨过operation deadline后，
+同一Invocation的TakeResult/Close成功；两批/CryptoReady/mount继续通过。整代收尾仍未闭合。
+下一步独立闭合copy失败/source留存、精确容量耗尽
 first-failure与D90/PM teardown。2.2/2.7/2.8仍不勾选；历史六根证据不代签七根目标。
 
 
@@ -7019,3 +7020,41 @@ RawStore Ready在Drain301。全部目标到达后停止observer，未读熵或�
 
 2.2/2.3/2.4/2.7/2.8保持未完成。v10注入暴露的PM Unhealthy入口、Invocation观察授权寿命、
 copyout/source保留与容量first-failure仍是独立后续切片；不以本次正常启动通过代签故障闭包。
+
+
+### 2026-09-08 Invocation观察期限与延迟TakeResult checkpoint
+
+共同Start producer固定observation deadline为Endpoint grant期限，DelegatedCall再取已核验
+parent Reply grant的同epoch交集；PreparedCallerInvocation将其原位带到两个实际handle mint，
+operation deadline仍唯一约束终局竞争。现有Wait/Cancel/TakeResult grant checks不变，Close
+释放语义不变；不重读源handle来延长或收窄既有观察权。Send不签发观察handle，摘要中的对应
+值确定为operation deadline。InvocationGrant domain升v3并承诺该值，policyset仍v2，无wire扩展。
+
+73项IPC测试与完整正式门通过：kernel889、37 runtime ROOT全部≤24,576 bytes。Start23,968、
+ordinary cap24,064、Cancel21,968、Close18,096；SoS59,712/HS122,896。实际resident仍为
+829+49=878/1024页。真实Invoke/Wait/Cancel/TakeResult夹具覆盖operation到期后观察、source
+Close/Restrict不追溯、grant inclusive边界、过期仍拒绝、一次性消费；delegated真实调用测试覆盖
+Endpoint/Reply两个上界先后取交集以及parent Reply已消费后的child读取。原revocation和result
+attachment delivery回归保持通过。当前正式C3仅OwnCall，独立bulk delegated接缝债务见临时§27。
+
+冻结`audit-seven-v12/sha256.txt`：
+
+- kernel `22e38e2bf829adf9bd6408c5150bd86f2131991ee80c182c86d9d3c503e8259b`；
+- profile `92640565eea80c0b0bfe576079bc6f5b447247dc2c7132afc62025748300671e`；
+- raw `c6dc0ba2aa17f2fe3dacbec9d3646f965acebd5f8835ef0ee0b4f2c4ececfa59`；
+- provisioned `01053756b3e99c25040baac302915e2a3f57ebae08afbb2206aa65af2ee7b0f1`。
+
+`audit-seven-v12-late-take2/trace.live`与`observations.json`记录实际延迟：第一笔source
+Invocation `0x3000001000007`的operation deadline为466,836,450/epoch1；RNG先完成Success Reply，
+observer在原TakeResult之前注入canonical zero-spec SleepUntil(467,086,450)。该真实sleep返回
+DeadlineExceeded后，恢复原同handle的TakeResult，实际返回Success/48 bytes，随后Close成功。
+第二笔Reply/TakeResult/Close同样成功；RawStore Ready时Drain300，CryptoReady时Drain301。
+不改kernel/ledger/grant或读秘密payload，延迟期间仅使用既有用户态sleep请求。
+
+首次`audit-seven-v12-late-take`虽完成CryptoReady/mount，但rewind PC后未保留第一笔Take的
+返回断点，错误把第二笔结果标成late success。其OBSERVER-LIMITATION明确撤销这个标志的证据
+资格；修正observer后只认late-take2精确handle的返回，guest镜像不变。
+
+§25的期限分层已落实；没有承诺超过source grant期限也能读取。2.2/2.3/2.4/2.7/2.8仍未完成：
+Audit copyout/source保留、精确容量first-failure及PM整代teardown继续分开处理。barrier之后不再
+运行用户Close，剩余引用由D90关闭，不能用这次Active延迟读取代签Unhealthy资源闭包。

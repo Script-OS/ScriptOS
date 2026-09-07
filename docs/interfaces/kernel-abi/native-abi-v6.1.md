@@ -623,8 +623,9 @@ caller identity、exact HandleTable snapshot、grant 与 operation policy，不�
 补用户、workspace、package 或 Process identity。
 
 v6 不提供 Endpoint `Blocking` trap。完整同步调用由 runtime 组合
-`Start -> wait(Invocation terminal) -> TakeResult`；这三步共享同一 Invocation、deadline、
-cancel、审计和 attachment transaction。内核可以在将来优化为 direct handoff，但在有一个
+`Start -> wait(Invocation terminal) -> TakeResult`；这三步共享同一 Invocation、终局、审计和
+attachment transaction。request operation deadline限定执行，观察grant限定Wait/Cancel/TakeResult
+的使用期限。内核可以在将来优化为 direct handoff，但在有一个
 能完整表达 result envelope、返回附件和中断恢复的新版 wire 以前，不能把只返回三个寄存器的
 半实现叫作 Blocking，也不能让融合路径获得不同错误、重放 operation 或改变线性化点。
 
@@ -634,6 +635,18 @@ cancel、审计和 attachment transaction。内核可以在将来优化为 direc
 `PolicySetDigest`；每次 Start/Send lookup 返回的同一 digest 进入 invocation grant 与审计事实。
 用户态即使从 Receive/audit 观察到这些 ID 或 digest，也只能把它们当不可伪造的身份投影，回填
 这些字节不能选择策略、扩大 operation set 或恢复任何权利。
+
+`PolicySetDigest`保持`ScriptOS InvocationPolicySet v2\0`。`InvocationGrantDigest`使用
+`ScriptOS InvocationGrant v3\0`：在原operation deadline的`ticks:u64, clock_epoch:u32`
+之后插入effective observation deadline的`ticks:u64, clock_epoch:u32`，再继续原Invocation
+revocation及后续canonical字段。除此之外字段顺序不变；该digest布局变化不是公开wire扩展。
+
+Start产生的InvocationHandle将Wait/Cancel/TakeResult grant deadline固定为Start时已核验的
+exact Endpoint grant deadline，不复用request operation deadline。DelegatedCall再与已核验的
+parent Reply grant deadline取交集，且两者ClockEpoch必须相同；source handle后续Close/Restrict
+不回溯改变已mint grant。request operation deadline仍是Reply、expiry与Cancel terminal竞争的
+唯一期限。Send没有观察handle，其InvocationGrant digest以operation deadline编码确定的
+observation deadline值。该分层不增加wire字段或ABI revision。
 
 #### 4.2.2 Endpoint Receive copyout 与可信请求信封
 
@@ -744,6 +757,12 @@ TakeResult right。若 Reply/deadline/provider death 已先赢得 terminal，返
 Endpoint v1 的 WaitOne mask 只定义bit0 `RequestAvailable`，Invocation v1只定义bit0
 `Terminal`；未知bit必须在registration前拒绝。成功wait只返回readiness sequence/level，不能替代
 随后Receive/TakeResult的authority recheck，wait timeout/cancel也不取消Invocation。
+
+Wait、Cancel与TakeResult必须先通过InvocationHandle自身的effective observation deadline、
+revocation与right检查；grant截止tick继续沿用inclusive许可。通过观察grant后，Cancel仍以
+operation deadline仲裁：若仍Pending，`now >= operation deadline`必须生成Deadline terminal，
+不能因观察grant仍有效而改成Cancelled；已提交的终局保持不变。Close不使用grant、没有deadline，即使观察grant已经
+过期也必须完成exact local slot/generation释放；Unhealthy例外仍只开放既有Close路径。
 
 TakeResult 只观察已经 terminal 的 Invocation；Pending 返回 `WouldBlock`，调用方必须使用
 Invocation wait facet，不能让 TakeResult 在 trap 内保存用户 VA 后休眠。`capacity` 必须在

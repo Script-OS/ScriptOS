@@ -479,7 +479,10 @@ InvocationGrantDigest已承诺完整Endpoint和delegated Reply grants，但推�
 实施时提升grant digest domain至v3，并加入effective observation deadline，保留原operation deadline
 字段；同步native ABI和调度文档对“绑定同一deadline”的表述。公开wire不增加字段或操作。
 先完成§24，再用真实Start/Wait/TakeResult及delegated交集、过期/撤销、source handle关闭不追溯
-等行为验证。当前为已审查的后续实施方向，尚未修改grant mint；不把本节当作期限债务已关闭。
+等行为验证。§25代码已接入共同producer，73项IPC测试和kernel889/完整正式门通过；
+v12-late-take2已实测同一Invocation在SleepUntil跨operation deadline后TakeResult/Close成功，
+两批/CryptoReady与RawStore Ready/301条Drain通过。Send没有观察handle，digest以operation deadline作为
+确定编码值；当前formal C3仍是Own-only，不借此开放delegated生产路由。
 
 
 ## 26. PM Unhealthy入口不能复用早期PM-loss冒充整代收尾
@@ -501,3 +504,17 @@ continuation一起接通，单独PM-local验证只能覆盖没有started non-PM 
 用户Thread再次Running，剩余Invocation观察权应由D90释放；不能为了取得Entropy Close返回证据
 让它越过barrier。当前负向trace记录的是PM前置缺口，后续2.4验收应证明资源闭合和不再Running，
 而不是要求PM开始整代teardown后仍恢复用户态Close。本节是既定2.4边界的审查记录，尚未落代码。
+
+
+## 27. Prepared bulk的delegated准入留作独立接缝债务
+
+本轮复核初报“新observation deadline与Endpoint equality冲突”已撤回。PreparedInvokeStart旧
+revalidate本就要求delegation depth0/no parent，NoBulk prepare也从入口拒绝descriptor；C3正式
+入口使用已认证的Own-only policy及depth0，delegated请求在共同policy authorize阶段就被拒绝。
+因此新equality正确固定当前formal Own路径的观察期限，不是§25正式回归。generic invoke_start
+才是现有delegated交集的支持路径，已用真实parent Reply/child调用测试两个上界的取交集顺序。
+
+但使用任意测试policy的bulk内部seam，可能先接受delegated Borrow描述符，再由旧revalidate
+拒绝并触及commit expect。这是既有prepare/commit接受域不一致，应独立补prepare阶段的明确
+拒绝或在将来真正开放formal delegated时完成parent proof重验；不混入此次观察期限修复，
+也不因此添加重复authority/token或扩大C3公开调用面。

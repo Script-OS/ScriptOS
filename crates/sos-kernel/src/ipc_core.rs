@@ -91,13 +91,14 @@ fn invocation_grant_digest<const HANDLES: usize>(
     attachments: &[TransferRequest],
     mode: InvokeMode,
     deadline: Deadline,
+    observation_deadline: Deadline,
     invocation_revocation: RevocationStamp,
     policy: InvocationPolicyDecision,
     policy_set_digest: PolicySetDigest,
     delegation_proof: Option<Capability>,
 ) -> Result<InvocationGrantDigest, KernelStatus> {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS InvocationGrant v2\0");
+    hasher.update(b"ScriptOS InvocationGrant v3\0");
     hash_capability_grant(&mut hasher, endpoint);
     hasher.update(&endpoint_epoch.to_le_bytes());
     hasher.update(&endpoint_revocation.authority.to_le_bytes());
@@ -123,6 +124,8 @@ fn invocation_grant_digest<const HANDLES: usize>(
     hasher.update(&[request.attachment_count]);
     hasher.update(&deadline.ticks.to_le_bytes());
     hasher.update(&deadline.clock_epoch.to_le_bytes());
+    hasher.update(&observation_deadline.ticks.to_le_bytes());
+    hasher.update(&observation_deadline.clock_epoch.to_le_bytes());
     hasher.update(&invocation_revocation.authority.to_le_bytes());
     hasher.update(&invocation_revocation.epoch.to_le_bytes());
     hasher.update(&policy.operation_units.to_le_bytes());
@@ -223,6 +226,7 @@ pub(crate) struct PreparedCallerInvocation {
     provider: ObjectRef,
     call: CallId,
     deadline: Deadline,
+    observation_deadline: Deadline,
     invocation_revocation: RevocationStamp,
     bulk_terminal_disposition: BulkTerminalDisposition,
     mode: InvokeMode,
@@ -319,6 +323,7 @@ impl PreparedCallerInvocation {
                 generation: invocation.generation,
             },
             deadline,
+            observation_deadline: deadline,
             invocation_revocation: RevocationStamp::new(1, 1),
             bulk_terminal_disposition,
             mode: InvokeMode::Start,
@@ -1676,6 +1681,8 @@ impl<
             return Err(KernelStatus::StalePermit);
         }
         if prepared.caller.mode() != InvokeMode::Start
+            || prepared.caller.observation_deadline
+                != prepared.endpoint_capability.grant.bounds.deadline
             || prepared.caller.endpoint() != prepared.endpoint_capability.object
             || prepared.caller.endpoint_epoch() != prepared.route.endpoint_epoch
             || prepared.caller.provider() != prepared.route.provider
@@ -2643,6 +2650,21 @@ impl<
         } else {
             None
         };
+        // Fix the minted observation grant from the already-authorized source leases. This
+        // does not extend the Invocation's execution deadline or refresh any grant at TakeResult.
+        // Send has no observation handle and keeps the operation deadline as its canonical value.
+        let mut observation_deadline = if expects_reply {
+            endpoint_capability.grant.bounds.deadline
+        } else {
+            request.deadline
+        };
+        if let Some((_, parent)) = delegation {
+            let parent_deadline = parent.grant.bounds.deadline;
+            if observation_deadline.clock_epoch != parent_deadline.clock_epoch {
+                return Err(KernelStatus::ClockEpochMismatch);
+            }
+            observation_deadline.ticks = observation_deadline.ticks.min(parent_deadline.ticks);
+        }
         let invocation_grant = invocation_grant_digest(
             caller_table,
             endpoint_capability,
@@ -2655,6 +2677,7 @@ impl<
             attachments,
             mode,
             request.deadline,
+            observation_deadline,
             request.invocation_revocation,
             policy_decision,
             policy_authorization.policy_set_digest,
@@ -2779,6 +2802,7 @@ impl<
             core::ptr::addr_of_mut!((*output).provider).write(route.provider);
             core::ptr::addr_of_mut!((*output).call).write(call);
             core::ptr::addr_of_mut!((*output).deadline).write(request.deadline);
+            core::ptr::addr_of_mut!((*output).observation_deadline).write(observation_deadline);
             core::ptr::addr_of_mut!((*output).invocation_revocation)
                 .write(request.invocation_revocation);
             core::ptr::addr_of_mut!((*output).bulk_terminal_disposition).write(live_disposition);
@@ -5916,7 +5940,7 @@ fn prepared_invocation_handle_grant(prepared: &PreparedCallerInvocation) -> Gran
             Rights::from_bits(
                 INVOCATION_WAIT.bits() | INVOCATION_CANCEL.bits() | INVOCATION_TAKE_RESULT.bits(),
             ),
-            prepared.deadline,
+            prepared.observation_deadline,
             3,
             0,
         ),
@@ -6812,6 +6836,7 @@ mod tests {
                 &[transfer],
                 InvokeMode::Start,
                 Deadline::new(100, 1),
+                Deadline::new(200, 1),
                 RevocationStamp::new(30, 1),
                 policy,
                 policy_digest,
@@ -6827,6 +6852,30 @@ mod tests {
             policy_decision(),
             PolicySetDigest::from_authority([0xA5; 32]),
         );
+        for changed in [Deadline::new(199, 1), Deadline::new(200, 2)] {
+            assert_ne!(
+                invocation_grant_digest(
+                    &table,
+                    endpoint,
+                    7,
+                    endpoint_revocation,
+                    ENDPOINT_INVOKE,
+                    descriptor,
+                    publication_for(30),
+                    invocation_request,
+                    &[transfer],
+                    InvokeMode::Start,
+                    Deadline::new(100, 1),
+                    changed,
+                    RevocationStamp::new(30, 1),
+                    policy_decision(),
+                    PolicySetDigest::from_authority([0xA5; 32]),
+                    None,
+                )
+                .unwrap(),
+                baseline
+            );
+        }
 
         let mut different_payload = invocation_request;
         different_payload.inline[0] ^= u64::MAX;
@@ -7696,6 +7745,145 @@ mod tests {
                 .audit_occupancy(),
             0
         );
+    }
+
+    #[test]
+    fn invocation_observation_uses_the_original_endpoint_lease_after_operation_timeout() {
+        for lease_ticks in [100, 200] {
+            let mut endpoints = Endpoints::new();
+            let mut waits = Core::new();
+            let thread = bind_thread(&mut waits);
+            let mut invocations = Invocations::with_audit_capacity_for_test(64, &mut waits);
+            let mut replies = Replies::new();
+            let mut caller_table = Table::new();
+            let mut provider_table = Table::new();
+            let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+            let caller = start_live(&mut life, 30);
+            let provider = start_live(&mut life, 31);
+            let (_, caller_endpoint, _) = setup_endpoint(
+                &mut endpoints,
+                &mut waits,
+                &mut caller_table,
+                &mut provider_table,
+                provider,
+                &life,
+            );
+            let mut bounds = caller_table
+                .resolve(caller_endpoint, HandleType::Endpoint, ENDPOINT_INVOKE)
+                .unwrap()
+                .grant
+                .bounds;
+            bounds.deadline = Deadline::new(lease_ticks, 1);
+            caller_table.restrict(caller_endpoint, bounds).unwrap();
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let started = ipc
+                .invoke_start(
+                    &mut caller_table,
+                    &mut provider_table,
+                    &mut NoExternalObjects,
+                    &Policy,
+                    &life,
+                    invoke_request(caller, caller_endpoint, 1),
+                    Deadline::new(1, 1),
+                )
+                .unwrap();
+            let minted = *caller_table
+                .resolve(started.invocation, HandleType::Invocation, INVOCATION_WAIT)
+                .unwrap();
+            assert_eq!(minted.grant.bounds.deadline, Deadline::new(lease_ticks, 1));
+            assert_eq!(minted.grant.bounds.operation_budget_ceiling, 3);
+            assert_eq!(minted.grant.bounds.delegation_depth, 0);
+
+            // Source handle mutation does not retroactively narrow or revoke the minted grant.
+            bounds.deadline = Deadline::new(50, 1);
+            caller_table.restrict(caller_endpoint, bounds).unwrap();
+            caller_table.close(caller_endpoint, &mut ipc).unwrap();
+            let cancel_ticks = if lease_ticks == 100 { 100 } else { 120 };
+            ipc.cancel(
+                &caller_table,
+                &mut provider_table,
+                &mut NoExternalObjects,
+                started.invocation,
+                Deadline::new(cancel_ticks, 1),
+            )
+            .unwrap();
+            assert_eq!(
+                ipc.invocation_result(&caller_table, started.invocation)
+                    .unwrap()
+                    .transport,
+                KernelStatus::DeadlineExceeded
+            );
+
+            if lease_ticks == 200 {
+                let wait = ipc
+                    .prepare_wait_control(
+                        &caller_table,
+                        &NoExternalObjects,
+                        thread,
+                        WaitControlRequest {
+                            control: WaitControlWord::new(WaitOperation::WaitOne, 0).unwrap(),
+                            deadline: AbsoluteDeadline::new(180, 1),
+                            arguments: WaitArguments::One {
+                                target: started.invocation,
+                                interests: INVOCATION_TERMINAL,
+                                expected: 0,
+                            },
+                        },
+                        Deadline::new(150, 1),
+                    )
+                    .unwrap();
+                let WaitStart::Immediate(result) = wait else {
+                    panic!("terminal observation must be immediate")
+                };
+                assert_eq!(result.status, KernelStatus::Success);
+                assert_eq!(result.readiness, INVOCATION_TERMINAL);
+                let preview = ipc
+                    .prepare_take_result(&caller_table, started.invocation, Deadline::new(150, 1))
+                    .unwrap();
+                ipc.abort_take_result(preview);
+            }
+            // The existing grant cutoff is inclusive; it is independent of operation expiry.
+            let take = ipc
+                .prepare_take_result(
+                    &caller_table,
+                    started.invocation,
+                    Deadline::new(lease_ticks, 1),
+                )
+                .unwrap();
+            let envelope = InvocationResultEnvelope::decode(take.encoded()).unwrap();
+            assert_eq!(envelope.transport_status, KernelStatus::DeadlineExceeded);
+            ipc.commit_take_result(&caller_table, take);
+            assert!(matches!(
+                ipc.prepare_take_result(
+                    &caller_table,
+                    started.invocation,
+                    Deadline::new(lease_ticks, 1)
+                ),
+                Err(KernelStatus::AlreadyCompleted)
+            ));
+            assert!(matches!(
+                ipc.prepare_take_result(
+                    &caller_table,
+                    started.invocation,
+                    Deadline::new(lease_ticks + 1, 1)
+                ),
+                Err(KernelStatus::DeadlineExceeded)
+            ));
+            assert!(matches!(
+                ipc.prepare_cancel_attempt(
+                    &caller_table,
+                    &provider_table,
+                    started.invocation,
+                    Deadline::new(lease_ticks + 1, 1)
+                ),
+                Err(KernelStatus::DeadlineExceeded)
+            ));
+            let close = ipc
+                .prepare_invocation_close(&caller_table, started.invocation)
+                .unwrap();
+            ipc.commit_invocation_close(&mut caller_table, &mut NoExternalObjects, close);
+        }
     }
 
     #[test]
@@ -9251,6 +9439,11 @@ mod tests {
 
     #[test]
     fn reply_handle_seals_a_delegated_call_chain_across_two_providers() {
+        delegated_observation_lease_case(200);
+        delegated_observation_lease_case(95);
+    }
+
+    fn delegated_observation_lease_case(endpoint_lease_ticks: u64) {
         let mut endpoints = Endpoints::new();
         let mut waits = Core::new();
         let mut invocations = Invocations::with_audit_capacity_for_test(64, &mut waits);
@@ -9404,6 +9597,15 @@ mod tests {
         let mut delegated_request = invoke_request(provider_a, provider_a_to_b, 2);
         delegated_request.descriptor = descriptor;
         delegated_request.deadline = Deadline::new(90, 1);
+        let mut endpoint_bounds = provider_table
+            .resolve(provider_a_to_b, HandleType::Endpoint, ENDPOINT_INVOKE)
+            .unwrap()
+            .grant
+            .bounds;
+        endpoint_bounds.deadline = Deadline::new(endpoint_lease_ticks, 1);
+        provider_table
+            .restrict(provider_a_to_b, endpoint_bounds)
+            .unwrap();
         let mut delegated_send = delegated_request;
         delegated_send.endpoint = provider_a_send_to_b;
         assert_eq!(
@@ -9429,6 +9631,15 @@ mod tests {
                 Deadline::new(3, 1),
             )
             .unwrap();
+        assert_eq!(
+            provider_table
+                .resolve(child.invocation, HandleType::Invocation, INVOCATION_WAIT)
+                .unwrap()
+                .grant
+                .bounds
+                .deadline,
+            Deadline::new(endpoint_lease_ticks.min(100), 1)
+        );
         let ReceiveResult::Delivered {
             reply: child_reply,
             context: child_context,
@@ -9496,6 +9707,17 @@ mod tests {
             ipc.invocation_result(&provider_table, child.invocation),
             Ok(InvocationResult::provider(11, [2, 0], 0))
         );
+        // Parent Reply has been consumed; its frozen lease still bounds late child observation.
+        let take = ipc
+            .prepare_take_result(&provider_table, child.invocation, Deadline::new(91, 1))
+            .unwrap();
+        assert_eq!(
+            InvocationResultEnvelope::decode(take.encoded())
+                .unwrap()
+                .provider_status,
+            11
+        );
+        ipc.commit_take_result(&provider_table, take);
         origin_table.close(root.invocation, &mut ipc).unwrap();
         provider_table.close(child.invocation, &mut ipc).unwrap();
         drop(ipc);

@@ -444,6 +444,15 @@ Cancel通过grant检查后，仍须由Invocation authority按同一operation dea
 仍允许使用，不代表操作尚未到期。Cancel入口复用同一prepared terminal、request cleanup和
 joint wake事务；prepare/drop不改变Pending，已提交的Reply/Deadline/Cancel终局不再改写。
 
+operation deadline始终是request中唯一决定Reply、expiry与Cancel竞争的期限；InvocationHandle
+的观察授权期限与它分离。Start在prepare时把当时已核验的exact Endpoint grant deadline固定为
+Invocation的effective observation deadline，供Wait、Cancel与TakeResult共同检查。DelegatedCall
+还必须与已核验的parent Reply grant deadline取同一ClockEpoch内的较早值；epoch不同直接拒绝，
+不能只比较ticks。源Endpoint/Reply handle随后Close或Restrict不回溯修改已经mint的Invocation
+grant，也不能刷新或延长它。Close仍是无deadline的local observation release，不读取grant；
+现有formal provenance重验与Unhealthy限制不因观察期限分层而放宽。Send不产生观察handle，digest
+以operation deadline作为确定的observation deadline编码值。
+
 这证明 host-testable composite path 已经能够传 request attachment，并以 result
 Move/Delegate/DelegateExact + one-shot TakeResult 完成反向所有权交付；它还不是 VU production
 IPC。Process-local table、Live SealedCaller、formal trap 和 D90 lifecycle 已经存在；
@@ -1051,11 +1060,18 @@ transfer-mode 集合、最大 rights/operation budget/delegation depth，以及�
 
 目标schema对现有304-byte `InvocationPolicyRuleProfile`做无兼容硬切但不扩长：byte 11从reserved
 改为下述`BulkTerminalDisposition:u8`，bytes 12..15继续必须为零；其余offset保持不变。
-`PolicySetDigest`域提升为`ScriptOS InvocationPolicySet v2\0`。`InvocationGrantDigest`同样提升为
-`ScriptOS InvocationGrant v2\0`；其canonical policy字段顺序保持v1，唯独在
+`PolicySetDigest`域为`ScriptOS InvocationPolicySet v2\0`。`InvocationGrantDigest`采用下述v3；
+其canonical policy字段顺序保留既有布局，并在
 `maximum_delegation_depth:u8`之后、`policy_set_digest:[u8;32]`之前插入
 `bulk_terminal_disposition:u8`。这枚值同时进入kernel `InvocationPolicyDecision`，防止dispatch、custody
-与审计对同一rule采用不同terminal语义。旧v1 set/grant domain与producer在同一切片删除。
+与审计对同一rule采用不同terminal语义，不保留旧domain兼容路径。
+
+观察期限分层把`InvocationGrantDigest`单独提升为
+`ScriptOS InvocationGrant v3\0`，`PolicySetDigest`保持v2。v3在既有operation deadline的
+`ticks:u64, clock_epoch:u32`之后，依次插入effective observation deadline的
+`ticks:u64, clock_epoch:u32`，随后才编码原有Invocation revocation字段；其余字段和顺序不变。
+Start编码Endpoint grant deadline，DelegatedCall编码与parent Reply grant核验后的同epoch交集，
+Send编码operation deadline。公开wire、ABI revision和policy-set schema均不因此增加字段。
 
 registry 采用 generation-lifetime、固定容量、逐 policy-set 原子追加的模型。BootServiceSet
 只能向自己的 exact generation 安装 machine-policy 已证明的集合；ordinary package 只能由

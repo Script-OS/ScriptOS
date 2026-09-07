@@ -535,7 +535,7 @@ D90 freeze 与 wait terminal 竞争时，freeze 一旦提交就不再让该 Thre
 
 ### 2.21.5 Invocation、timeout 和 cancellation 的关系
 
-caller-side 异步 Invoke 返回 generational `InvocationHandle`，其 completion/error/revocation 是普通 WaitSource；阻塞式 Invoke 是 start+wait+take-result 的同语义包装，合格的同内核调用仍可按 D85 direct handoff。provider-side 一次性 ReplyHandle 与 caller-side InvocationHandle 不是同一个 handle，双方都绑定 exact CallId/endpoint epoch/deadline。
+caller-side 异步 Invoke 返回 generational `InvocationHandle`，其 completion/error/revocation 是普通 WaitSource；阻塞式 Invoke 是 start+wait+take-result 的同语义包装，合格的同内核调用仍可按 D85 direct handoff。provider-side 一次性 ReplyHandle 与 caller-side InvocationHandle 不是同一个 handle。Invocation object绑定exact CallId、Endpoint epoch与request operation deadline；caller InvocationHandle的Wait/Cancel/TakeResult grant另绑定Start时Endpoint grant deadline，DelegatedCall再取已核验Reply grant的同ClockEpoch交集。operation deadline唯一决定Reply/expiry/Cancel terminal竞争，观察grant只决定这些caller操作还能否发起。
 
 timeout/cancel 结束的是等待或调用 continuation，不自动回滚 provider 已提交的业务 effect：
 
@@ -544,6 +544,12 @@ timeout/cancel 结束的是等待或调用 continuation，不自动回滚 provid
 - provider 是否已经修改文件、safe state 或设备队列，只能由该 OperationId 的幂等/事务契约回答，不能从“caller 没等到 reply”反推；
 - 只取消 `wait_many` 不等于取消 Invocation。调用者必须显式消费 InvocationHandle 的 Cancel right，否则 operation 可以继续并在稍后完成；
 - Process D90 会撤销/转移它拥有的 InvocationHandle 和 ReplyHandle attachment，不能留下指向已销毁 Thread 的 continuation。
+
+Endpoint/Reply source handle之后Close或Restrict不追溯收窄已经mint的Invocation grant；其
+generation、revocation与固定rights/budget/depth仍照常检查。grant deadline沿用inclusive边界，
+但operation在`now >= operation deadline`时仍由deadline terminal获胜。Invocation Close没有
+deadline且不使用grant。Send没有caller observation handle，其审计digest以operation deadline
+编码确定的无额外观察授权值。
 
 #### IPC-1 当前实现切片：Invocation 对象先贯通唯一 wait core
 
