@@ -510,22 +510,7 @@ impl ProductionBootGenerationState {
         if !presented_matches_materialization(transaction, presented)? {
             return Err(KernelStatus::StalePermit);
         }
-        let blueprint = transaction.blueprint();
-        let source = transaction
-            .source_lease()
-            .map_err(|_| KernelStatus::StalePermit)?;
-        ResidentCapabilityKey::from_boot_binding(
-            transaction.generation(),
-            blueprint.bundle_digest,
-            blueprint.kernel_binding_digest,
-            source.boot_attempt(),
-            source.physical_slot_generation(),
-            source.source_lease_epoch(),
-            source.bundle_bytes(),
-            blueprint.trust_policy_epoch,
-            blueprint.generation_sequence,
-        )
-        .ok_or(KernelStatus::InvalidDescriptor)?;
+        preflight_resident_binding(transaction)?;
         let bound = bind_inventory_generation(presented, transaction.generation(), exchange)?;
         self.initialize_materializer(resident, transaction, bound)
             .expect("bind admission fixed all local publication transitions");
@@ -2814,6 +2799,31 @@ fn authenticity_from_presented(
         page.bundle_bytes(),
         page.bundle_digest(),
     )
+}
+
+// The blueprint copy is needed only for effect-free admission. End its frame before
+// entering the SBH1 request/response codec; no preflight state survives the exchange.
+#[inline(never)]
+fn preflight_resident_binding(
+    transaction: &BootGenerationMaterialization<'_, '_>,
+) -> Result<(), KernelStatus> {
+    let blueprint = transaction.blueprint();
+    let source = transaction
+        .source_lease()
+        .map_err(|_| KernelStatus::StalePermit)?;
+    ResidentCapabilityKey::from_boot_binding(
+        transaction.generation(),
+        blueprint.bundle_digest,
+        blueprint.kernel_binding_digest,
+        source.boot_attempt(),
+        source.physical_slot_generation(),
+        source.source_lease_epoch(),
+        source.bundle_bytes(),
+        blueprint.trust_policy_epoch,
+        blueprint.generation_sequence,
+    )
+    .ok_or(KernelStatus::InvalidDescriptor)?;
+    Ok(())
 }
 
 fn presented_matches_materialization(

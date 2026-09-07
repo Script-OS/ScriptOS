@@ -109,7 +109,7 @@ D126 已按用户裁决对齐 RV64 并通过真实入口正反例；HS stvec 对
 | C1/C2 | 已达到各自 mechanism phase exit；仍保留长期任务 ACTIVE/IMPLEMENTED 状态 | C3 production binding、后续故障门、C7 删除；不重新开 C1/C2 主线 |
 | C3 工件 | 六个 Native root source/artifact producer、exact-six checked profile、无参 machine manifest、6/5/26 bundle/raw builder 已存在；Entropy 已有真实 provider loop | 不能用工件存在代替 signed raw image、实际 materialize/StartCommit 或 QEMU CryptoReady |
 | C3 正式入口 | 唯一 formal runtime owner 已包含 PM/MM/ordinary root、MM bootstrap/Ready、wait/idle、IPC 与 Device/interrupt 接线；当前 host/cross/ELF/debt 与栈门通过 | ordinary D90 正式故障运行、PM 整代 teardown 及 signed raw/QEMU 运行与恢复证据仍未闭合 |
-| 首个 P0：调用图与栈 | 1.1/1.3 已完成，1.2 重新打开：子根 62,736 bytes 漏算入口父帧，完整 `_start` 为 70,080 bytes（超过 64KiB）；两个 StartCommit 与实际 idle continuation 已进入 enforced ROOT，33 个 runtime ROOT 全部 ≤24,576 bytes；无 BLOCKED/UNKNOWN | 后续代码变更继续重建同一 ELF 栈门，保持 32KiB source stack 的 8KiB 余量；栈闭合不等于 C3 出口 |
+| 首个 P0：调用图与栈 | 1.1–1.3 已完成；已补齐入口父帧并完成回滚/BindGeneration 切片，完整 `_start` 为 59,664/65,536 bytes；两个 StartCommit 与实际 idle continuation 已进入 enforced ROOT，33 个 runtime ROOT 全部 ≤24,576 bytes；无 BLOCKED/UNKNOWN | 后续代码变更继续重建同一 ELF 栈门，保持 32KiB source stack 的 8KiB 余量；栈闭合不等于 C3 出口 |
 | 独立 P0：Device StartCommit | 2.1 已闭合：HS 前 effect-free 准备 exact WaitSource，lease 成功后不可失败地 arm；重入复用原 source | host 容量耗尽/同身份重入与 ELF 栈门通过；不代替外部 lease 的 QEMU 故障证据 |
 | B3d | 用户已授权生成测试 boot key；epoch 2 的 signed raw 认证回读和 stage-only QEMU 已通过；HS owner 返回副本导致的栈溢出已修复 | D126 入口与 HS trap 路由已验证；runtime CSR 对齐已补齐；下一步追踪 bootstrap 共享错误出口的真实前驱，再验证 six-root；HS 完整栈门另补 |
 | B3e 与 PM teardown | ordinary dispatcher/scratch/跨栈尾段的 host/ELF 门已通过；PM loss coordinator 仍只覆盖早期窗口 | B3e 正式入口 D90/CSR 故障运行；独立推进已启动 MM/ordinary roots 时的 PM whole-generation teardown，再汇合恢复证据 |
@@ -327,6 +327,18 @@ resident 预算独立复核为 476 个语义页 + 30 个 MM import 页 = 506/102
 33 个 runtime ROOT 仍通过。完整 `_start` 深度由 70,080 降至 **66,048 bytes**，现在最深路径
 转为 BindGeneration 编码，仍超 64KiB 512 bytes；1.2 保持未完成，未运行签名或 QEMU。
 本轮 ELF 和 formal 失败报告保存在 `target/c3-test-generation-20260907/rollback-stack-slice/`。
+
+
+**完整 bootstrap 栈闭合（2026-09-07）**：BindGeneration 的 resident-key 预检移入独立
+不可内联函数，blueprint 副本在 SBH1 编码前释放；检查顺序、失败状态、exchange 次数和 owner
+均不变。完整 formal host/cross/ELF/debt/signed raw **exit 0**，kernel **842/842**，33 个
+runtime ROOT 全部 ≤24,576 bytes，完整 **`_start` 59,664/65,536 bytes**。1.2 再次完成；
+这次证明覆盖 assembly snapshot、Rust 入口父帧和所有 bootstrap 分支，预算没有放宽。
+证据见 `target/c3-test-generation-20260907/full-entry/`：
+- SoS ELF SHA-256 `dec550d6294005af1a3fce3c251740f6c3acc44301e7550f5bd745eb58bc9713`；
+- signed raw SHA-256 `483d102baca742d7ebe7f8f579100f4fe17a4823645c0fafa44ce2f463625f5e`；
+- boot ELF 与 HS vector checkpoint 相同。
+这不替代真实六根运行、D90 和 HS 栈域的独立证明。
 
 
 

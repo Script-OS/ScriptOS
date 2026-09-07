@@ -9,16 +9,16 @@
 
 ## 1. C3 栈与调用图证明（ABI-5 / BOOT-1 / LIFE-1）
 
-2026-09-07：1.1/1.3 已完成，1.2 因入口父帧漏算重新打开；2.3 补入实际 idle continuation 后，33 个 runtime ROOT 全部不超过 24,576 bytes，
-两个 StartCommit 已进入 enforced ROOT；bootstrap 原子根为 62,736 bytes，但从 `_start` 计入 208 + 7,136 bytes 父帧后为 70,080 bytes，超过 64KiB；回滚切片后为 66,048 bytes，BindGeneration 链仍超 512 bytes。
-正式 host/cross/ELF/debt/signed raw 门通过；用户授权的测试 boot key 已配置，QEMU stage-only 已通过。
-HS owner 按值返回导致的启动栈溢出已修复；HS 完整调用深度门仍需单独补齐。
-2.1 已完成，2.3 的代码与 host/ELF 门已通过。D126 已按用户裁决修正为 exact `2 << 32`，
-841 项 host、实际 ELF 与 QEMU 入口正反例通过；HS stvec 对齐及首次 VS ecall 路由已验证。runtime CSR 对齐已补齐；2.2 已定位 `reserve_boot_root_layouts` 返回 ResourceExhausted，rollback 成功；完整运行仍未通过。
-2.4 已做独立审计，尚未实施。
+2026-09-07：1.1–1.3 已完成。完整 bootstrap 门已改从 `_start` 计入入口父帧，
+经回滚和 BindGeneration 栈切片后为 59,664/65,536 bytes；33 个 runtime ROOT 全部 ≤24,576 bytes。
+正式 host/cross/ELF/debt/signed raw 门通过，kernel 842 项测试通过；未放宽栈预算。
+D126 exact `2 << 32`、HS stvec 对齐和 runtime CSR 消费者已修复。
+LaunchAuthority 从 4 槽对齐现有 C3 六根需求；新镜像正继续 2.2 的真实运行验证。
+2.1 已完成，2.3 代码/host/ELF 通过但 D90 运行故障证据未齐；2.4 已审计、尚未实施。
+HS 完整栈深度门仍需独立补齐，不能由 SoS 栈门代签。
 
 - [x] 1.1 关闭 final ELF 的 exact local-jump/callee 分类缺口，重新取得 runtime roots、两个 StartCommit probe 和 bootstrap root 的保守 numeric call-depth；继续拒绝无证明的间接调用和递归。验证：现有 walker 正反 fixtures、真实 RV64 ELF，记录 hottest path；数值超限留给后续对应切片，不以分类完成宣称栈门全绿。
-- [ ] 1.2 在 1.1 的实测路径上逐项收束 bootstrap 大 frame，使从 `_start` 开始的完整 bootstrap 栈域不超过 D126 的 64KiB，并进入 enforced ROOT。每条超限链独立提交；验证：真实 ELF call-depth、原有 host 语义门，无新增内存权威或放宽阈值。
+- [x] 1.2 在 1.1 的实测路径上逐项收束 bootstrap 大 frame，使从 `_start` 开始的完整 bootstrap 栈域不超过 D126 的 64KiB，并进入 enforced ROOT。每条超限链独立提交；验证：真实 ELF call-depth、原有 host 语义门，无新增内存权威或放宽阈值。
 - [x] 1.3 在 1.1 的实测路径上收束 runtime 与两个 StartCommit probe，使所有 source-stack 路径满足 24KiB 预算、32KiB stack 保留 8KiB 余量；两个 probe 进入 enforced ROOT。验证：默认 formal 栈门没有 BLOCKED/UNKNOWN，生命周期/Reply/Wait 发布原子性回归保持通过。
 
 ## 2. C3 启动、运行与失败闭包
