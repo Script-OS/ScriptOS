@@ -10,6 +10,7 @@
 
     .section .text.entry
     .globl _start
+    .type _start, @function
 _start:
     .option push
     .option norelax
@@ -27,6 +28,8 @@ _start:
     mv      tp, a0              # S2-2：host tp = hartid
     call    rust_main
     j       .
+
+    .size _start, . - _start
 
 # S2-1：副 hart HSM 入口。a0=hartid、a1=opaque。satp=0、SIE=0（SBI HSM）。
 # 不碰 .bss。sp 落在 hart 0 已清零的副栈区。

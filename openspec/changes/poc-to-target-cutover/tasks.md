@@ -16,14 +16,14 @@ D126 exact `2 << 32`、HS stvec 对齐和 runtime CSR 消费者已修复。
 LaunchAuthority 已对齐 C3 六根；Frozen resident 清理已真实 QEMU 回滚到 typed Retired、ledger 保持 Unhealthy。机器 epoch 3 将共享启动窗口改为 10 秒，正式门通过，PM StartCommit 实测成功；publication 前后 snapshot 校验已修正并实测进入首次 ASID switch，随后 RFENCE ecall 被 HS 拒绝，尚未执行 PM VU，2.2 保持未完成。
 2.1 已完成，2.3 代码/host/ELF 通过但 D90 运行故障证据未齐；2.4 已审计、尚未实施。
 RFENCE 已真实进入首次 VU restore，非法 vHart 请求返回 -3。HS 初始化 scratch 已独立收束，原越界点实测 58,368/131,072 bytes。
-PM 首取指在固定 RW+NX resident arena 触发 G-stage instruction fault；权限分层修订待用户裁决（design Open Questions）。
-HS 完整栈深度门仍未闭合；加入 1.4，不能由单点 SP 或 SoS 栈门代签。
+PM 首取指在固定 RW+NX resident arena 触发 G-stage instruction fault；用户已批准普通 resident pool 的 G-stage RWX、4KiB VS-stage 强制用户 W^X/NX（design）；正在实施与验证。
+HS canonical 完整栈门已闭合：决策 hart 的 `_start` 含保留父帧、panic 与 bootstrap trap 为 122,896/131,072 bytes；六项汇编变异/父帧测试通过。此门不代签 SMP secondary 栈。
 
 - [x] 1.1 关闭 final ELF 的 exact local-jump/callee 分类缺口，重新取得 runtime roots、两个 StartCommit probe 和 bootstrap root 的保守 numeric call-depth；继续拒绝无证明的间接调用和递归。验证：现有 walker 正反 fixtures、真实 RV64 ELF，记录 hottest path；数值超限留给后续对应切片，不以分类完成宣称栈门全绿。
 - [x] 1.2 在 1.1 的实测路径上逐项收束 bootstrap 大 frame，使从 `_start` 开始的完整 bootstrap 栈域不超过 D126 的 64KiB，并进入 enforced ROOT。每条超限链独立提交；验证：真实 ELF call-depth、原有 host 语义门，无新增内存权威或放宽阈值。
 - [x] 1.3 在 1.1 的实测路径上收束 runtime 与两个 StartCommit probe，使所有 source-stack 路径满足 24KiB 预算、32KiB stack 保留 8KiB 余量；两个 probe 进入 enforced ROOT。验证：默认 formal 栈门没有 BLOCKED/UNKNOWN，生命周期/Reply/Wait 发布原子性回归保持通过。
 
-- [ ] 1.4 补 HS 完整 bootstrap/运行 trap 调用深度门：计入 `_start` 父帧和 `_enter_formal_boot_kernel` 保存、trap 恢复的同一 HS continuation；补齐 precompiled helper metadata 与 indirect/jump-table 证明，拒绝 UNKNOWN/missing-size。完整最深链须满足原 128KiB，不能以初始化帧收束或单点 SP 替代。
+- [x] 1.4 补 HS 完整 bootstrap/运行 trap 调用深度门：计入 `_start` 父帧和 `_enter_formal_boot_kernel` 保存、trap 恢复的同一 HS continuation；补齐 precompiled helper metadata 与 indirect/jump-table 证明，拒绝 UNKNOWN/missing-size。完整最深链须满足原 128KiB，不能以初始化帧收束或单点 SP 替代。
 
 ## 2. C3 启动、运行与失败闭包
 

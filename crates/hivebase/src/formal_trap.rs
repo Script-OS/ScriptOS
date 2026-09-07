@@ -38,12 +38,14 @@ global_asm!(
     .section .text.formal_bootstrap_trap, "ax"
     .balign 4
     .globl _formal_bootstrap_trap
+    .type _formal_bootstrap_trap, @function
 _formal_bootstrap_trap:
     csrw sscratch, zero
     call formal_bootstrap_trap
 1:
     wfi
     j 1b
+    .size _formal_bootstrap_trap, . - _formal_bootstrap_trap
 "#
 );
 

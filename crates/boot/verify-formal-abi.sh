@@ -65,6 +65,10 @@ if ! command -v rg >/dev/null 2>&1; then
     echo "formal ABI verification requires rg" >&2
     exit 2
 fi
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "formal ABI verification requires python3 for the HS stack gate" >&2
+    exit 2
+fi
 
 RUSTC_BIN=$(rustup which rustc --toolchain "$TOOLCHAIN")
 CARGO_BIN=$(rustup which cargo --toolchain "$TOOLCHAIN")
@@ -348,10 +352,12 @@ if ! cmp -s "$FORMAL_GENERATED_C3_PROFILE_SOURCE" "$FORMAL_CHECKED_C3_PROFILE_SO
 fi
 
 env \
-    RUSTC="$RUSTC_BIN" \
-    RUSTFLAGS="-C link-arg=-Tcrates/boot/linker.ld -C panic=abort" \
-    "$CARGO_BIN" build -p boot --release --target "$TARGET" \
-    --features formal-c3 --bin boot-formal-c3
+    RUSTC="$FORMAL_RUSTC_BIN" \
+    RUSTFLAGS="-C link-arg=-Tcrates/boot/linker.ld -C panic=abort \
+        -Z emit-stack-sizes -C jump-tables=no -C llvm-args=--enable-machine-outliner=never" \
+    "$FORMAL_CARGO_BIN" build -Z build-std=core,compiler_builtins \
+    -Z build-std-features=compiler-builtins-mem \
+    -p boot --release --target "$TARGET" --features formal-c3 --bin boot-formal-c3
 
 # The formal SoS is a distinct zero-based ET_DYN built with a PIC core/sysroot. Falling back to
 # the precompiled none-elf core would reintroduce R_RISCV_64 and is therefore forbidden.
@@ -378,6 +384,14 @@ if [ ! -f "$FORMAL_KERNEL_ELF" ]; then
     echo "formal SoS kernel ELF missing after build: $FORMAL_KERNEL_ELF" >&2
     exit 1
 fi
+
+# Rebuild the HS sysroot with metadata: precompiled core/builtins cannot prove
+# the complete 128 KiB decision-hart stack, including the retained trap prefix.
+python3 "$SCRIPT_DIR/verify-formal-hs-stack.py" "$FORMAL_BOOT_ELF" \
+    "$FORMAL_ARTIFACT_DIR/formal-hs-stack" \
+    --readelf "$READELF_BIN" --objdump "$OBJDUMP_BIN"
+python3 "$SCRIPT_DIR/test-formal-hs-stack.py" "$FORMAL_BOOT_ELF" \
+    --readelf "$READELF_BIN" --objdump "$OBJDUMP_BIN"
 
 # The real cross-built ELF must pass the complete offline Entropy producer, not only the linker
 # shape checks below. The focused host test reads this exact file and reconstructs plan, image,

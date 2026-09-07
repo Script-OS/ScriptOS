@@ -465,6 +465,22 @@ hart 0 误作 guest route；见 `hs-init-stack-invalid-route/`。正常运行随
 六根或 CryptoReady 证据，2.2/2.3/2.5 保持未完成。
 
 
+**HS 决策 hart 完整栈门（2026-09-07）**：正式 boot 改用现有 pinned nightly 重建
+`core/compiler_builtins` 并发出 stack metadata；关闭 jump tables 和 machine outliner，保留 panic
+诊断。后者不能当普通 leaf 放行：实验中 outlined thunk 以 `t0` 返回并保留 outgoing 栈区。
+六段汇编补 ELF FUNC extent，门从实际 PC-relative operand 解析地址并精确比对固定指令契约，
+通过后才赋零 frame；保存/恢复 SP、sscratch、SIE 顺序及 handler call 均受检查。
+调用图保留 `_enter_formal_boot_kernel → _boot_kernel_trap_entry` 的同一 HS 父栈，并将完整
+bootstrap trap 诊断深度保守叠加到最深路径。canonical `_start` 为 **122,896/131,072 bytes**，
+包含 `FrameLedger::build → panic_bounds_check → panic_fmt → rust_begin_unwind → putdec_emergency`；
+bootstrap trap 实际为 **0 bytes**。UNKNOWN、missing-size 仍拒绝，没有边界截断或阈值放宽。
+此门只证明当前 formal C3 的决策 hart，不能代签后续 SMP 的独立 16KiB secondary 栈。
+完整正式 host/cross/ELF/debt/signed raw 门通过；六项新增变异/父帧组合测试通过，SoS 的
+59,520-byte bootstrap 与 33 runtime ROOT 保持通过。证据 `hs-stack-gate/`、`hs-stack-gate-proof/`；
+boot SHA-256=`255ff550e5ff3ea8657a4f78875fed8e025005c742f961127d941a09191b7127`，
+kernel/profile/raw 同上一 checkpoint。**1.4 已闭合**，其余 C3 运行与故障出口仍独立验收。
+
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

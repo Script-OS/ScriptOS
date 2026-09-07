@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Tests for the closed HS stack proof's ELF and call-depth witnesses."""
+
+import argparse
+import importlib.util
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+HELPER_PATH = SCRIPT_DIR / "verify-formal-hs-stack.py"
+DEPTH_AWK = SCRIPT_DIR / "formal-call-depth.awk"
+
+
+def load_helper():
+    spec = importlib.util.spec_from_file_location("verify_formal_hs_stack", HELPER_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {HELPER_PATH}")
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
+
+HELPER = load_helper()
+
+
+def parse_fixture(readelf, objdump, elf):
+    symbols_text = subprocess.check_output([readelf, "-sW", str(elf)], text=True)
+    disassembly = subprocess.check_output(
+        [
+            objdump,
+            "-d",
+            "--no-show-raw-insn",
+            "--no-print-imm-hex",
+            "-M",
+            "no-aliases",
+            str(elf),
+        ],
+        text=True,
+    )
+    return HELPER.read_symbols(symbols_text), HELPER.read_instructions(disassembly)
+
+
+class ElfContractTests(unittest.TestCase):
+    readelf = None
+    objdump = None
+    elf = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.symbols, cls.instructions = parse_fixture(cls.readelf, cls.objdump, cls.elf)
+        cls.expected = (SCRIPT_DIR / "formal-hs-stack-assembly.txt").read_text()
+        cls.baseline = HELPER.assembly_contract(cls.symbols, cls.instructions)
+
+    def assert_mutation_rejected(self, instructions):
+        """The verifier rejects a contract mutation by failing its exact comparison."""
+        mutated = HELPER.assembly_contract(self.symbols, instructions)
+        self.assertNotEqual(mutated, self.expected)
+
+    def function_pcs(self, name):
+        start, size, _ = self.symbols[name]
+        return [
+            pc
+            for pc in sorted(self.instructions)
+            if start <= pc < start + size
+        ]
+
+    def test_canonical_elf_matches_exact_contract(self):
+        self.assertEqual(self.baseline, self.expected)
+
+    def test_saved_handoff_sp_offset_is_rejected(self):
+        instructions = dict(self.instructions)
+        pc = next(
+            pc
+            for pc in self.function_pcs("_enter_formal_boot_kernel")
+            if instructions[pc] == ("sd", "sp,344(a0)")
+        )
+        instructions[pc] = ("sd", "sp,352(a0)")
+        self.assert_mutation_rejected(instructions)
+
+    def test_trap_sp_allocation_is_rejected(self):
+        instructions = dict(self.instructions)
+        pc = next(
+            pc
+            for pc in self.function_pcs("_boot_kernel_trap_entry")
+            if instructions[pc] == ("sd", "sp,16(t0)")
+        )
+        instructions[pc] = ("addi", "sp,sp,-16")
+        self.assert_mutation_rejected(instructions)
+
+    def test_sie_sscratch_order_is_rejected(self):
+        instructions = dict(self.instructions)
+        pcs = [
+            pc
+            for pc in self.function_pcs("_boot_kernel_trap_entry")
+            if instructions[pc] in (("csrrc", "zero,sstatus,t1"), ("csrrw", "zero,sscratch,zero"))
+        ]
+        self.assertEqual(len(pcs), 2)
+        instructions[pcs[0]], instructions[pcs[1]] = instructions[pcs[1]], instructions[pcs[0]]
+        self.assert_mutation_rejected(instructions)
+
+    def test_branch_relocation_is_rejected_even_with_decorative_target(self):
+        instructions = dict(self.instructions)
+        pc = next(
+            pc
+            for pc in self.function_pcs("_boot_kernel_trap_entry")
+            if instructions[pc][0] == "beq" and instructions[pc][1].startswith("t0,zero,")
+        )
+        op, operands = instructions[pc]
+        fields = operands.split(",")
+        fields[-1] = format(self.symbols["_restore_formal_boot_kernel"][0], "#x")
+        instructions.update(HELPER.read_instructions(
+            f"{pc:x}: {op} {','.join(fields)} <_formal_boot_kernel_fail> # forged comment\n"
+        ))
+        self.assert_mutation_rejected(instructions)
+
+
+
+class CallDepthTests(unittest.TestCase):
+    def run_depth(self, include_trap_edge):
+        lines = [
+            "LIMIT\t100",
+            "SIZE\tenter\t80",
+            "SIZE\ttrap\t30",
+            "FUNC\tenter\t10\t4",
+            "FUNC\ttrap\t20\t4",
+        ]
+        if include_trap_edge:
+            lines.append("CALL\tenter\ttrap")
+        lines.append("ROOT\tenter")
+        with tempfile.TemporaryDirectory(prefix="formal-hs-depth-") as directory:
+            fixture = Path(directory) / "depth.in"
+            fixture.write_text("\n".join(lines) + "\n")
+            return subprocess.run(
+                ["awk", "-f", str(DEPTH_AWK), str(fixture)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+    def test_enter_trap_edge_preserves_parent_frame_budget(self):
+        with_edge = self.run_depth(True)
+        self.assertNotEqual(with_edge.returncode, 0)
+        self.assertIn("FAIL enter 110", with_edge.stdout)
+        self.assertIn("path enter -> trap", with_edge.stdout)
+
+        without_edge = self.run_depth(False)
+        self.assertEqual(without_edge.returncode, 0)
+        self.assertIn("OK enter 80", without_edge.stdout)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("elf", type=Path)
+    parser.add_argument("--readelf", required=True)
+    parser.add_argument("--objdump", required=True)
+    args, unittest_args = parser.parse_known_args()
+    ElfContractTests.readelf = args.readelf
+    ElfContractTests.objdump = args.objdump
+    ElfContractTests.elf = args.elf
+    unittest.main(argv=[sys.argv[0], *unittest_args])
+
+
+if __name__ == "__main__":
+    main()

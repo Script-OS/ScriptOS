@@ -10,6 +10,7 @@
     .option norelax
 
     .globl _enter_formal_boot_kernel
+    .type _enter_formal_boot_kernel, @function
 _enter_formal_boot_kernel:
     # Save the unique decision-hart host continuation in frame->host @ 0x158.
     sd      sp, 0x158(a0)
@@ -67,9 +68,12 @@ _enter_formal_boot_kernel:
     # image/stack/VS-table group bases, revision, zero features and zero extension reservation.
     j       _restore_formal_boot_kernel
 
+    .size _enter_formal_boot_kernel, . - _enter_formal_boot_kernel
+
     # stvec.BASE is four-byte aligned even when preceding instructions use the C extension.
     .balign 4
     .globl _boot_kernel_trap_entry
+    .type _boot_kernel_trap_entry, @function
 _boot_kernel_trap_entry:
     csrrw   t0, sscratch, t0
     beqz    t0, _formal_boot_kernel_fail
@@ -153,11 +157,17 @@ _boot_kernel_trap_entry:
     mv      t0, s11
     j       _restore_formal_boot_kernel
 
+    .size _boot_kernel_trap_entry, . - _boot_kernel_trap_entry
+
+    .type _formal_boot_kernel_fail, @function
 _formal_boot_kernel_fail:
     csrw    sscratch, zero
     j       _formal_boot_kernel_fail
 
+    .size _formal_boot_kernel_fail, . - _formal_boot_kernel_fail
+
     .globl _restore_formal_boot_kernel
+    .type _restore_formal_boot_kernel, @function
 _restore_formal_boot_kernel:
     li      t1, (2 << 32) | 0x180  # Preserve the RV64 execution width on every VS return.
     csrw    hstatus, t1
@@ -210,5 +220,7 @@ _restore_formal_boot_kernel:
     ld      x31, 0x0f8(t0)
     ld      x5, 0x028(t0)
     sret
+
+    .size _restore_formal_boot_kernel, . - _restore_formal_boot_kernel
 
     .option pop
