@@ -4052,3 +4052,64 @@ packaging全套106项通过，rustfmt/diff检查和OpenSpec严格验证通过。
 profile/entry标识仍是显式fixture声明，没有已准入SDK profile或signed BuildProvenance。
 因此还不是两个合法运行provider闭包。4.2继续开放，下一步必须闭合实际semantic profile及
 ABI/Startup实现、detached provenance和完整装配身份corpus，不能用联合检查的Ok越过这些门。
+
+## 86. Ordinary provenance复用既有格式，expected revision从self内容计算
+
+承接`86d6c21`。本轮核对现有SOSPROV1后，确认它把PackageRevision当exact外部identity，
+并不依赖SYSTEM root布局；ordinary manifest已有独立摘要域，因此无需再设计一份签名格式。
+新增host `native_elf::verify_package_provenance`：先对完整self对象做联合检查，再从同一manifest
+计算revision并调用既有strict验签，expected epoch和roster只取调用方输入，不由attestation选择。
+
+返回既有VerifiedBuildProvenanceFact，仅表示exact revision/epoch下签名通过；没有新增包验证
+authority或trust roster实体。该fact自身没有ordinary/root类型标签，不能脱离expected revision
+使用。root继续走自己的revision preimage/admission链，ordinary入口不接收外传expected digest。
+低消耗子代理只读复核了分域、roster和返回fact的边界，未引入第二套验证器。
+
+### 本轮按推荐补齐的输入语义
+
+现有payload字段写作raw target spec/Cargo invocation，但当前真实fixture是clang/lld，而非
+Rust custom target构建。不能用全零或捏造Cargo命令填满字段。本轮在build-provenance-v1.1
+固定当前clang target的明确外部input document，以及target代码未使用Cargo/build-std时的
+canonical absence record。它们沿用现有label/length/raw-byte域，不改512-byte wire或C3输入。
+
+absence只描述被打包Native代码的编译路径；host协调器本身由Cargo构建，source snapshot会
+保留其源文件供审查，不声称归档了host全部依赖或完成hermetic build。source revision使用
+实际source snapshot index的内容身份，不把当前工作树冒充某个Git commit。
+默认lld layout也明确记录为默认布局，另外保存answer.map实际版本脚本，不宣称存在自定义
+layout linker script。所有scope与格式说明已写入规范/fixture README。
+
+### 实际构建观察与签名
+
+扩展既有native-content builder，在全新输出目录记录每次实际LLVM调用的cwd、执行路径和argv；
+记录工具版本与可执行文件hash、实际S/map/note/contract输入及source index、声明的环境输入集。
+没有收集全部环境变量，也没有把private signing key加入snapshot或argv日志。
+所有六个完整/stripped manifest都通过联合self检查后，才签名各自的ordinary revision。
+
+生成独立于boot signing的临时Ed25519测试key，保存在忽略的target目录且mode0600；仓库仅
+保存public key，测试代码显式把它选入本地测试roster。该文件不成为C4生产信任根。
+首个尝试误用了macOS自带旧openssl，算法不可用，留下的空文件在确认size0后清理；换用
+已安装的Homebrew OpenSSL后生成成功。未覆盖任何既有有效密钥。
+
+工具路径记录首版canonicalize了ld.lld symlink，导致实际argv[0]变成generic lld而构建失败；
+修正为保留明确driver路径，以读取的文件hash标识工具内容。失败运行没有输出签名；后续都在
+新目录重建，没有把旧partial目录当成功结果或覆盖committed goldens。
+
+最终两次独立构建的13个self工件都与§85逐字相等。由于cwd/环境观察不同，两个consumer
+attestation不同，但都支持同一consumer PackageRevision；同一份consumer attestation也不
+因测试选择provider1/provider2而被回写。六份首构建attestation、第二次consumer attestation、
+全部引用records和public key保存在native-provenance fixture，私钥保持不入库。
+
+新增3组integration重算所有provenance字段的真实record摘要、source index/archive一致性，并
+验签六个self revision及同一revision的第二份来源。负例覆盖wrong/zero epoch、空/重复/超限
+roster、unknown key、其它package revision、provenance字段/signature漂移、self版本变更、
+有效签名却不满足ELF/self规则，以及root-domain标签的另一个外部identity不能冒充ordinary
+revision。最后一项是明确的synthetic namespace负例，不宣称构造了合法C3 root artifact。
+
+验证：packaging全套109项通过；两次真实构建、旧self工件逐字对比、输入摘要与签名回读通过；
+rustfmt/diff和OpenSpec严格验证通过。shared wire与C3生产路径未变，不重跑shared cross或
+冻结QEMU，不调整内核栈或优化单帧。
+
+4.2/4.3仍开放。签名证明受信builder认证这些记录，不独自证明所有构建声明真实、未知fixture
+profile可准入、Startup实现存在或provider闭包合法。下一步仍需把实际semantic profile与
+ABI/Startup实现闭合，再联合完整装配身份corpus及C4独立policy/roster来源，不能把本轮host
+验签入口当Package Store promote或十一根C4准备完成。

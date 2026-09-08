@@ -105,3 +105,61 @@ epoch/revision、nonzero reserved、任何 payload/signature 漂移均 fail clos
 文件。任一后续输出失败时回收本次已经创建的前序输出；这只是 builder failure-atomic 边界，不是
 跨文件 publication transaction。bundle/Package Store producer必须重新解析三者，并以当前 policy
 验证 attestation 后才可发布 generation/package ready fact。
+
+## 5. Ordinary Native内容与构建观察接线
+
+ordinary包复用同一512-byte attestation，不复用SYSTEM root的revision preimage。
+`packaging::native_elf::verify_package_provenance`接收canonical manifest、完整self对象slice、
+attestation，以及调用方当前policy给出的epoch和trusted keys。先执行联合self内容检查，再
+从同一manifest计算ordinary revision作为expected值；调用者不能另传一个expected digest。
+因此改写包版本、对象hash或契约后，旧attestation不能继续支持新revision。
+
+返回值复用VerifiedBuildProvenanceFact，表示exact revision/epoch下的签名结果，不是ordinary
+promote或root admission标记。SYSTEM root仍走自己的preimage及admission链；该fact不能脱离
+expected revision被当作跨域执行权威。attestation的key id和旁边的public key文件都无权扩充
+当前roster，是否信任由外部policy决定。
+
+原始target/Cargo输入不必都来自Rust：C/assembly Native对象可由clang/lld构建。为避免用
+捏造命令或全零digest表达未使用步骤，本轮为当前clang corpus固定以下外部input records。
+它们仍使用上述既定label/length/raw-bytes摘要域；不修改512-byte wire，也不改C3 root记录。
+
+未用Cargo/build-std编译被打包的Native代码时，cargo记录exact bytes为：
+
+```text
+ScriptOS Cargo Input v1
+mode=not-used
+```
+
+以上包含末尾LF，不把host包装工具本身由Cargo编译说成目标ELF的Cargo编译。host协调器source
+作为source snapshot辅助材料保留；本corpus没有宣称归档全部host依赖或证明hermetic build。
+确实使用Cargo/build-std的生产路径继续记录实际完整invocation，不允许用这个absence记录隐藏它。
+
+当前clang target记录（包括末尾LF）为：
+
+```text
+ScriptOS Clang Target Input v1
+triple=riscv64-unknown-elf
+march=rv64imac
+mabi=lp64
+```
+
+这是实际target选项记录，不伪称custom Rust target JSON，也不是准入后的TargetSemanticProfile。
+将来新增target必须据实际调用固定对应内容，不能把任意未知文本当已支持的semantic profile。
+codegen记录保存每次实际调用的cwd、执行路径和完整argv，包括assembler/linker/strip步骤；
+compiler记录保存观察到的工具版本和可执行文件BLAKE3。执行路径保留ld.lld这个driver名字，
+不能为记录canonical path而改成generic lld并改变实际argv[0]。
+
+无custom layout linker script时，linker记录明确声明lld默认布局及其exact版本化工具身份，
+并保留实际answer.map版本脚本全文。它不声称使用了不存在的自定义layout script。
+source/environment/builder记录仍是该builder声明的immutable对象；当前corpus用各记录完整
+bytes的BLAKE3作为其identity。source index按文件名排序，source archive保存name长度/bytes
+及content长度/bytes，签名同时绑定两者。environment明确列出观察范围，不采集全部环境变量。
+
+`build-native-content-corpus`要求显式外部PKCS#8 DER provenance key，只向新目录写public key、
+记录和六份detached attestation；私钥不进入source snapshot或工件。fixture的public key只由
+测试代码显式选入测试roster，不自动成为SYSTEM/ordinary生产trust policy。
+
+真实签名证明受信签名者认证这些记录，不能独自证明所有构建声明真实、SDK/profile/Startup已
+实现、provider闭包合法或包已发布。本轮corpus仍保留未准入的fixture profile，4.2/4.3其余门
+继续开放。两个独立构建可以生成相同self字节、不同环境/命令记录及不同attestation而支持同一
+ordinary PackageRevision，完整证据见`crates/packaging/tests/fixtures/native-provenance`。

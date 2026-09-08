@@ -1,0 +1,4 @@
+ScriptOS corpus linker inputs v1
+layout=lld-default
+version-script=answer.map
+SOS_TEST_1 { global: answer; local: *; };

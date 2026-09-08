@@ -1,0 +1,4 @@
+ScriptOS Clang Target Input v1
+triple=riscv64-unknown-elf
+march=rv64imac
+mabi=lp64

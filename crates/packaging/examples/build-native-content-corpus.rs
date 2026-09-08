@@ -6,19 +6,10 @@ use shared::native_notes::{self, AbiNote, ImportsNote};
 use shared::package_manifest::{self as manifest, *};
 use shared::package_requirements::{self as requirements, *};
 use shared::package_service_requirements::{self as services, PackageServiceRequirements};
-use std::{fs, path::Path, process::Command};
-
-fn run(out: &Path, tool: &str, args: &[&str]) {
-    assert!(
-        Command::new(tool)
-            .args(args)
-            .current_dir(out)
-            .status()
-            .unwrap()
-            .success(),
-        "{tool}"
-    );
-}
+use std::{fs, path::Path};
+#[path = "support/provenance.rs"]
+mod provenance;
+use provenance::run;
 fn assemble(out: &Path, stem: &str) {
     run(
         out,
@@ -198,9 +189,13 @@ fn write_manifest(
     fs::write(out.join(format!("{stem}.manifest")), bytes).unwrap();
 }
 fn main() {
-    let output = std::env::args_os()
-        .nth(1)
-        .expect("fresh output directory required");
+    let mut args = std::env::args_os().skip(1);
+    let output = args.next().expect("fresh output directory required");
+    let key_path = args
+        .next()
+        .expect("external test provenance PKCS#8 DER key required");
+    assert!(args.next().is_none(), "unexpected argument");
+    let key = provenance::read_key(Path::new(&key_path));
     fs::create_dir(&output).expect("output must be a fresh directory with an existing parent");
     let out = fs::canonicalize(&output).unwrap();
     let mut contract = vec![0; contract::MAX_BYTES];
@@ -295,4 +290,5 @@ fn main() {
             &service,
         );
     }
+    provenance::finish(&out, &key);
 }

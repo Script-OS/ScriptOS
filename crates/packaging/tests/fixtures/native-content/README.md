@@ -4,7 +4,9 @@ This corpus combines real LLVM-linked ELF notes, dynamic symbols/relocations,
 complete content ABI declarations and canonical package manifests. It validates
 self-content consistency only. The explicit 55/66/77/88/99/aa profile and entry
 identifiers are fixture declarations, not admitted SDK contracts. There is no
-signed provenance, full admission, AssemblyRevision, startup execution or MM seal.
+full admission, AssemblyRevision, startup execution or MM seal. Detached signed
+build observations are now available in the adjacent `native-provenance` corpus;
+they do not promote these fixture profiles.
 
 The consumer has one exact versioned direct import, `answer@SOS_TEST_1` from
 `libanswer.so`, and three real relocations: R_RISCV_64, RELATIVE and JUMP_SLOT.
@@ -24,7 +26,7 @@ Regenerate explicitly into a NEW directory whose parent already exists:
 ```sh
 PATH=/Users/lordcasser/.cargo/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:$PATH \
   cargo +stable run -p packaging --example build-native-content-corpus --quiet -- \
-  target/native-content-rebuild
+  target/native-content-rebuild /absolute/path/to/test-provenance-key.der
 ```
 
 Tested tools: LLVM clang/ld.lld/llvm-objcopy 22.1.8, Rust stable 1.88. The example
@@ -33,6 +35,10 @@ alignment. It creates a fresh directory and never overwrites committed fixtures.
 Notes are assembled before final linking, without ELF header patching. It derives
 the consumer symbol digest from an initial linked ELF, then checks that the final
 noted ELF still has those exact dynamic requirements.
+The key must be an explicitly supplied Ed25519 PKCS#8 DER test key. It is separate
+from boot signing; no private key is written into the output directory. Rebuilding
+with another key or output directory changes detached observations/signatures,
+while the 13 self files below remain unchanged with the stated toolchain.
 
 The stripped variants remove all section headers. Each has its own manifest
 because raw ELF bytes/hash/PackageRevision change; ABI notes and requirements do

@@ -113,6 +113,33 @@ pub fn check_package_contents(
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum ProvenanceError {
+    Contents(Error),
+    Attestation(shared::build_provenance::BuildProvenanceError),
+}
+
+/// Verify detached provenance against the ordinary revision recomputed here.
+/// The caller supplies current trust policy; neither the package nor attestation
+/// chooses it. The returned fact proves signature/revision binding, not profile
+/// admission, truth of build claims, publication, or permission to execute.
+pub fn verify_package_provenance(
+    manifest: &PackageManifest<'_>,
+    objects: &[&[u8]],
+    attestation: &[u8],
+    expected_epoch: u64,
+    trusted_keys: &[shared::build_provenance::TrustedProvenanceKey],
+) -> Result<shared::build_provenance::VerifiedBuildProvenanceFact, ProvenanceError> {
+    check_package_contents(manifest, objects).map_err(ProvenanceError::Contents)?;
+    shared::build_provenance::verify_build_provenance_attestation(
+        attestation,
+        manifest.revision_digest(),
+        expected_epoch,
+        trusted_keys,
+    )
+    .map_err(ProvenanceError::Attestation)
+}
+
 pub struct NativeElfDeclarations<'a> {
     raw: &'a [u8],
     abi: AbiNote,
