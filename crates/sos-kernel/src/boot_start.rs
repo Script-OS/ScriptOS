@@ -2348,6 +2348,10 @@ pub(crate) struct PreparedBootMmD90<
 impl<const THREADS: usize, const ENDPOINTS: usize, const WAIT_THREADS: usize>
     PreparedBootMmD90<THREADS, ENDPOINTS, WAIT_THREADS>
 {
+    pub(crate) const fn root_plan(&self) -> &PreparedBootRootD90<THREADS, ENDPOINTS, WAIT_THREADS> {
+        &self.root
+    }
+
     pub(crate) const fn event_preview(
         &self,
     ) -> &PreparedWaitEventBatch<WAIT_THREADS, BOOT_ROOT_D90_WAIT_EVENTS> {
@@ -2730,6 +2734,67 @@ pub(crate) fn commit_prevalidated_boot_mm_d90<
         memory_control.commit_begin_revocation(plan);
     }
     commit_prevalidated_ordinary_boot_root_d90(ledger, lifecycle, endpoints, fault, root)
+}
+
+/// In-place counterpart for the formal MM terminal continuation. The caller must have
+/// revalidated the exact plan under the same mutation gate and must exclusively own the
+/// initialized slot. This consumes the plan exactly once without moving the MM or root
+/// aggregate through the continuation stack.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) unsafe fn commit_prevalidated_boot_mm_d90_in_place<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    memory_control: &mut MemoryControlAuthority,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    prepared: *mut PreparedBootMmD90<THREADS, ENDPOINTS, WAIT_THREADS>,
+) {
+    let control = unsafe { core::ptr::read(core::ptr::addr_of_mut!((*prepared).control)) };
+    if let PreparedMmControlD90::Ready {
+        plan: Some(plan), ..
+    } = control
+    {
+        memory_control.commit_begin_revocation(plan);
+    }
+    unsafe {
+        commit_prevalidated_ordinary_boot_root_d90_in_place(
+            ledger,
+            lifecycle,
+            endpoints,
+            fault,
+            core::ptr::addr_of_mut!((*prepared).root),
+        );
+    }
 }
 
 /// Revalidate and commit MM D90 under one mutation gate.

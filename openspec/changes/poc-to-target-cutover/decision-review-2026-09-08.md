@@ -2691,3 +2691,54 @@ runner SHA256 `dc43b473f9949d186e0ea6cc18fa878b12ada2e9b2b421005217c8b6d47503b4`
 记录同一MM fault/shared stop，r3才进一步定位具体fatal guard。各自trace及r1的
 failure-observations.json保留。所有本轮QEMU/GDB均已退出、run.raw已删除；MM正式fatal接线
 仍未实现，不把这个可复现负向现场记为恢复通过。
+
+## 64. Ready-MM fatal 接入原 D90；保留 256 KiB 栈
+
+§63 的正式接线已实现。current Ready-MM 入口绑定原 execution、StartFact、同代 ledger
+runtime facts 和 canonical MM 身份，额外要求 Ready bit、Committed handoff、Active control。
+随后使用原 `prepare_boot_mm_exit_d90` / `revalidate_boot_mm_d90`，保留 control/handoff
+attachment 和 ActiveMemoryControlFact 的完整约束。`MmArmed` 不进入这条路径。
+
+跨栈 scratch 复用已有 `PreparedGenerationRootD90` 的 Ordinary/MM variant，没有增加长期
+owner 或故障恢复状态。source Thread 栈允许正常返回并暂存完整 prepare 结果；切到 idle 栈后，
+MM commit 只消费小 control proof，先执行原撤销，再原位消费 root D90。publication、future
+wake、AS 切换与 successor 发布仍走原公共尾段。三个已无调用者的 ordinary direct-output
+prepare wrapper 一并删除，不为单帧尺寸保留重复接口。
+
+用户允许增大内核栈，本轮继续采用既定 Thread/idle 256 KiB，240 KiB 调用链预算及 16 KiB
+entry 余量。formal62 实测 Ready-MM fatal 链 172384 字节，ordinary terminal 约 134–135 KiB；
+最深仍为 generation exit progress 的 231328 字节，全部通过，不需要继续压缩单帧。
+真实 Ready-MM fixture 改用 in-place commit，保留 wait drift 的 StalePermit/零副作用、
+Active→Revoking、fault Frozen、endpoint Dead/epoch 更新及 replay fact 不可变检查。
+
+formal62 完整 host/cross/ELF/debt、929 kernel tests 与 signed raw-image 语义门通过；清理
+unused wrapper 后，formal63 因源码结构测试使用旧注释锚点失败（928/929），更新锚点后
+formal64 再次完整通过。没有把这次测试定位误记为内核行为缺陷。
+
+### v48 真实故障结果与后继缺口
+
+冻结 v48 在 MM 原 Ready 返回 `[0,0,0,0]` 后仅设置 user PC=0，真实 CSR `[12,0,0]`。
+MM in-place D90 进入/返回各一次，MemoryControl 原撤销进入/返回各一次，随后恢复另一
+frame。此时仍是 MM/Audit 两次 child Start，覆盖了通用 MM 身份入口，未覆盖全根 Ready。
+证据目录 `target/c3-test-generation-20260907/audit-seven-v48-mm-ready-fatal-probe-r3/`。
+kernel `7cddab8326ab66059560a1fc00ab57f158f742a790632be580dafbf17a58187b`；
+runner `e48c128bd49376b5cebe73a438097c62d305156619ff74ba0908853ed7b449c1`；
+observer `b439a24d39c087ded8b27e39a84328caa2b541361063077d0775fc0def44ef26`；
+trace `1a41120e89ab20a57eb67dcf2c1832d0b1be717449c2a039cfd3b78103a8ce37`。
+QEMU/GDB 已退出，run.raw 已删除。
+
+随后 ordinary successor 的非终态 ecall 进入现有 Unhealthy allowlist stop，整代回收尚未完成。
+这与 MM fatal 准入是两个缺口。下一项建议保留 current-relative 调度顺序，复用原
+`return_formal_ordinary_terminal_reply` 在实际 current/hardware 检查后返回 ProcessExiting，
+让 root 原代码声明初始化失败或退出；仍禁止执行 Active capability/Wait/Ready 副作用。
+不能为了绕过该问题改变 PM 优先级、伪造 PM Exit，或把普通请求重新放进 Active dispatch。
+这个建议按用户授权先记录，作为独立最小闭环处理。
+
+最终清理后的 v49/formal64 再次复现同一真实链路：MM D90/control revoke 各进入/返回一次，
+successor 非终态请求逐字确认为 Audit 原 BootRootReady（selector3、原Audit Ready digest、
+mm_stage=None），未改用户参数。仍停在原 Unhealthy 拒绝分支。kernel SHA256
+`005e4bb4e4bb68de8c60b8c806b648609093a1a6cf5c86af162d0802b67869cf`；runner
+`01952c47e438f1a102ab8910e6574726d15c08903958e14e65cb33395d64521c`；observer
+`dd00b2a00b6f573e636f1502ed08b18cb4f9d1085208cbd4e6ab540cc3bca3a8`；trace
+`eb6f6f059c3b62694b0790a56c2da95018d5c15e390c684c421555605b28ec1b`。
+证据目录 `audit-seven-v49-mm-ready-fatal-probe-r3/`，所有进程已结束，运行副本已删除。

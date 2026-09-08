@@ -106,7 +106,9 @@ completion仍待收尾，2.4保持未完成。
 PM原StartPermit Wait；用户返回Terminal/u64::MAX，PM自然声明ProviderDead/PermitTerminal。
 3根published、4根unpublished的final release/双方ack、829页scrub和MemoryControl退役通过，
 835轮结束。证据见临时§62；镜像/期限/256KiB栈保持。MM Ready后真实零PC故障已在§63
-定位到MmActive被formal fatal guard拒绝，尚未进入MM D90；该正式接线及其它根/调度时序待补。
+定位到MmActive被formal fatal guard拒绝。后续§64已接入原MM D90：formal64完整门通过，
+v48实测MM fatal/control撤销和successor恢复；随后ordinary的Unhealthy非终态请求停机，
+整代恢复仍待独立闭合，不能将MM故障矩阵记为通过。
 
 **2026-09-08 全Ready后Audit退出/硬件故障**：共同launch起算与正文一致。v47仅保留8个启动观察断点，
 terminal断点推迟到注入前安装；原30秒窗口内六次Start完成，MM及ordinary roles2–6实际Ready。

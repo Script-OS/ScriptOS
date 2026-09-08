@@ -267,8 +267,8 @@ pub(crate) type ProductionPreparedBootPmD90 = PreparedBootPmD90<
     PRODUCTION_THREAD_SLOTS,
 >;
 
-/// One kernel-owned D90 step after the canonical PM barrier. The variant preserves MM's
-/// extra control/handoff proof; it is transient operation storage, never a progress cursor.
+/// One kernel-owned non-PM D90 transaction, on a current-root trap or after the PM barrier.
+/// The variant preserves MM's extra control/handoff proof; it is transient operation storage.
 pub(crate) enum PreparedGenerationRootD90 {
     Ordinary(ProductionPreparedBootRootD90),
     Mm(
@@ -281,6 +281,13 @@ pub(crate) enum PreparedGenerationRootD90 {
 }
 
 impl PreparedGenerationRootD90 {
+    pub(crate) fn root_plan(&self) -> &ProductionPreparedBootRootD90 {
+        match self {
+            Self::Ordinary(plan) => plan,
+            Self::Mm(plan) => plan.root_plan(),
+        }
+    }
+
     pub(crate) fn event_preview(
         &self,
     ) -> &crate::wait::PreparedWaitEventBatch<PRODUCTION_THREAD_SLOTS, { MAX_BOOT_ROOTS * 2 }> {
@@ -5814,6 +5821,17 @@ where
         target: *mut Self,
         expected: &FormalFirstVuExecution,
     ) -> Result<(), KernelStatus> {
+        unsafe { Self::validate_formal_terminal_source(target, expected, false) }
+    }
+
+    /// Common current proof; MM additionally retains its Ready control/handoff admission.
+    /// The selector is supplied by the kernel's typed D90 path, never by the user request.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    unsafe fn validate_formal_terminal_source(
+        target: *mut Self,
+        expected: &FormalFirstVuExecution,
+        mm: bool,
+    ) -> Result<(), KernelStatus> {
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         ledger.preflight_user_execution_admission()?;
         if !matches!(
@@ -5834,10 +5852,143 @@ where
         }
         ledger.validate_terminal_started_root_runtime_facts(start)?;
         let (is_pm, is_mm) = ledger.root_is_pm_or_mm(expected.process())?;
-        if is_pm || is_mm {
+        if is_pm || is_mm != mm {
             return Err(KernelStatus::OperationDenied);
         }
+        if mm {
+            let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+            let control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+            if health.ready_mask & (1 << shared::system_boot::C3_MM_ROOT_INDEX) == 0
+                || boot.handoff_phase()
+                    != crate::boot_memory_handoff::BootMemoryHandoffPhase::Committed
+                || control.phase() != crate::memory_control::MemoryControlPhase::Active
+            {
+                return Err(KernelStatus::WrongState);
+            }
+        }
         Ok(())
+    }
+
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn validate_formal_root_terminal_current(
+        target: *mut Self,
+        expected: &FormalFirstVuExecution,
+        prepared: &PreparedGenerationRootD90,
+    ) -> Result<(), KernelStatus> {
+        if prepared.root_plan().root().process() != expected.process() {
+            return Err(KernelStatus::StalePermit);
+        }
+        unsafe {
+            Self::validate_formal_terminal_source(
+                target,
+                expected,
+                matches!(prepared, PreparedGenerationRootD90::Mm(_)),
+            )
+        }
+    }
+
+    /// A current Ready-MM fault uses the original MM D90 transaction, including control revoke.
+    /// Armed/pre-Ready MM is deliberately rejected by the source gate.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn prepare_formal_ready_mm_synchronous_fatal(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        code: u64,
+    ) -> Result<PreparedGenerationRootD90, KernelStatus> {
+        if code == 8 || code & (1u64 << 63) != 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        unsafe { Self::validate_formal_terminal_source(target, execution, true) }?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        let control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+        let fault = unsafe { &*core::ptr::addr_of!((*target).fault) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let endpoints = EndpointAuthority::new(endpoints, waits);
+        crate::boot_start::prepare_boot_mm_exit_d90(
+            ledger,
+            lifecycle,
+            control,
+            boot.handoff_authority(),
+            &endpoints,
+            fault,
+            execution.process(),
+            crate::lifecycle::FORMAL_EXIT_OPERATION,
+            TerminationCause::Fault,
+            TerminationActor::Kernel,
+            code,
+        )
+        .map(PreparedGenerationRootD90::Mm)
+        .map_err(map_boot_root_exit_error)
+    }
+
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn revalidate_formal_root_d90(
+        target: *mut Self,
+        prepared: &PreparedGenerationRootD90,
+    ) -> Result<(), KernelStatus> {
+        match prepared {
+            PreparedGenerationRootD90::Ordinary(plan) => unsafe {
+                Self::revalidate_formal_ordinary_boot_root_d90(target, plan)
+            },
+            PreparedGenerationRootD90::Mm(plan) => {
+                let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+                let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+                let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+                let control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+                let fault = unsafe { &*core::ptr::addr_of!((*target).fault) };
+                let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+                let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+                let endpoints = EndpointAuthority::new(endpoints, waits);
+                crate::boot_start::revalidate_boot_mm_d90(
+                    ledger,
+                    lifecycle,
+                    control,
+                    boot.handoff_authority(),
+                    &endpoints,
+                    fault,
+                    plan,
+                )
+                .map_err(map_boot_root_exit_error)
+            }
+        }
+    }
+
+    /// Consume the exact source-stack proof after the idle-stack switch, without moving it.
+    /// # Safety
+    /// The initialized exclusive plan was revalidated under the same mutation gate and is
+    /// consumed once. Its containing scratch must be cleared without dropping the moved fields.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn commit_prevalidated_formal_root_d90_in_place(
+        target: *mut Self,
+        prepared: *mut PreparedGenerationRootD90,
+    ) {
+        match unsafe { &mut *prepared } {
+            PreparedGenerationRootD90::Ordinary(plan) => unsafe {
+                Self::commit_prevalidated_formal_ordinary_boot_root_d90_in_place(target, plan)
+            },
+            PreparedGenerationRootD90::Mm(plan) => {
+                let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+                let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+                let control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
+                let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
+                let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+                let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+                let mut endpoints = EndpointAuthority::new(endpoints, waits);
+                unsafe {
+                    crate::boot_start::commit_prevalidated_boot_mm_d90_in_place(
+                        ledger,
+                        lifecycle,
+                        control,
+                        &mut endpoints,
+                        fault,
+                        plan,
+                    );
+                }
+            }
+        }
     }
 
     /// Prepare ordinary ProcessExitDeclare with all identity/cause/actor fields fixed by the
@@ -5952,129 +6103,6 @@ where
             TerminationActor::Kernel,
             synchronous_code,
         )
-        .map_err(map_boot_root_exit_error)
-    }
-
-    /// Direct-output ordinary terminal D90 preparations. The output slot belongs to the formal
-    /// terminal scratch; no `ProductionPreparedBootRootD90` aggregate is returned to the trap
-    /// stack.
-    #[cfg(any(test, target_arch = "riscv64"))]
-    pub(crate) unsafe fn prepare_formal_ordinary_process_exit_declare_into(
-        target: *mut Self,
-        execution: &FormalFirstVuExecution,
-        status: u64,
-        output: *mut ProductionPreparedBootRootD90,
-    ) -> Result<(), KernelStatus> {
-        let (current, _) = unsafe { Self::validate_formal_current_terminal_root_trap(target) }?;
-        if current.process() != execution.process()
-            || current.thread() != execution.thread()
-            || current.address_space_satp() != execution.address_space_satp()
-            || current.frame() != execution.frame()
-            || current.kernel_stack_top() != execution.kernel_stack_top()
-        {
-            return Err(KernelStatus::StalePermit);
-        }
-        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
-        let fault = unsafe { &*core::ptr::addr_of!((*target).fault) };
-        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
-        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-        let endpoint_authority = EndpointAuthority::new(endpoints, waits);
-        unsafe {
-            crate::boot_start::prepare_ordinary_boot_root_exit_d90_into(
-                ledger,
-                lifecycle,
-                &endpoint_authority,
-                fault,
-                current.process(),
-                crate::lifecycle::FORMAL_EXIT_OPERATION,
-                TerminationCause::ExitDeclared,
-                TerminationActor::ProcessSelf,
-                status,
-                output,
-            )
-        }
-        .map_err(map_boot_root_exit_error)
-    }
-
-    #[cfg(any(test, target_arch = "riscv64"))]
-    pub(crate) unsafe fn prepare_formal_ordinary_ready_failed_into(
-        target: *mut Self,
-        execution: &FormalFirstVuExecution,
-        status: u32,
-        failure_digest: [u8; 32],
-        output: *mut ProductionPreparedBootRootD90,
-    ) -> Result<(), KernelStatus> {
-        let (current, _) = unsafe { Self::validate_formal_current_terminal_root_trap(target) }?;
-        if current.process() != execution.process()
-            || current.thread() != execution.thread()
-            || current.address_space_satp() != execution.address_space_satp()
-            || current.frame() != execution.frame()
-            || current.kernel_stack_top() != execution.kernel_stack_top()
-        {
-            return Err(KernelStatus::StalePermit);
-        }
-        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
-        let fault = unsafe { &*core::ptr::addr_of!((*target).fault) };
-        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
-        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-        let endpoint_authority = EndpointAuthority::new(endpoints, waits);
-        unsafe {
-            crate::boot_start::prepare_ordinary_boot_root_ready_failed_d90_into(
-                ledger,
-                lifecycle,
-                &endpoint_authority,
-                fault,
-                current.process(),
-                crate::lifecycle::FORMAL_EXIT_OPERATION,
-                status,
-                failure_digest,
-                output,
-            )
-        }
-        .map_err(map_boot_root_exit_error)
-    }
-
-    #[cfg(any(test, target_arch = "riscv64"))]
-    pub(crate) unsafe fn prepare_formal_ordinary_synchronous_fatal_into(
-        target: *mut Self,
-        execution: &FormalFirstVuExecution,
-        synchronous_code: u64,
-        output: *mut ProductionPreparedBootRootD90,
-    ) -> Result<(), KernelStatus> {
-        if synchronous_code == 8 || synchronous_code & (1u64 << 63) != 0 {
-            return Err(KernelStatus::OperationDenied);
-        }
-        let (current, _) = unsafe { Self::validate_formal_current_terminal_root_trap(target) }?;
-        if current.process() != execution.process()
-            || current.thread() != execution.thread()
-            || current.address_space_satp() != execution.address_space_satp()
-            || current.frame() != execution.frame()
-            || current.kernel_stack_top() != execution.kernel_stack_top()
-        {
-            return Err(KernelStatus::StalePermit);
-        }
-        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
-        let fault = unsafe { &*core::ptr::addr_of!((*target).fault) };
-        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
-        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-        let endpoint_authority = EndpointAuthority::new(endpoints, waits);
-        unsafe {
-            crate::boot_start::prepare_ordinary_boot_root_exit_d90_into(
-                ledger,
-                lifecycle,
-                &endpoint_authority,
-                fault,
-                current.process(),
-                crate::lifecycle::FORMAL_EXIT_OPERATION,
-                TerminationCause::Fault,
-                TerminationActor::Kernel,
-                synchronous_code,
-                output,
-            )
-        }
         .map_err(map_boot_root_exit_error)
     }
 
@@ -6549,8 +6577,8 @@ where
             || health.ready_mask != pm_bit | mm_bit
             || health.unhealthy.is_some()
             || ledger.pending_source_release().is_some()
-            || boot.handoff_phase() != BootMemoryHandoffPhase::Committed
-            || memory_control.phase() != MemoryControlPhase::Active
+            || boot.handoff_phase() != crate::boot_memory_handoff::BootMemoryHandoffPhase::Committed
+            || memory_control.phase() != crate::memory_control::MemoryControlPhase::Active
         {
             return Err(KernelStatus::WrongState);
         }
@@ -11993,8 +12021,8 @@ where
             || health.ready_mask & root_bit != 0
             || health.unhealthy.is_some()
             || ledger.pending_source_release().is_some()
-            || boot.handoff_phase() != BootMemoryHandoffPhase::Committed
-            || memory_control.phase() != MemoryControlPhase::Active
+            || boot.handoff_phase() != crate::boot_memory_handoff::BootMemoryHandoffPhase::Committed
+            || memory_control.phase() != crate::memory_control::MemoryControlPhase::Active
         {
             return Err(KernelStatus::WrongState);
         }

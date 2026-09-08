@@ -8018,18 +8018,32 @@ mod tests {
             0,
         )
         .unwrap();
-        let mm_lost = crate::boot_start::commit_boot_mm_d90(
-            &mut ledger,
-            &mut lifecycle,
-            &mut memory_control,
+        let mut mm_plan = core::mem::MaybeUninit::new(mm_plan);
+        let mm_plan_ref = unsafe { mm_plan.assume_init_ref() };
+        assert!(mm_plan_ref.root_plan().wait_preview().as_slice().is_empty());
+        crate::boot_start::revalidate_boot_mm_d90(
+            &ledger,
+            &lifecycle,
+            &memory_control,
             &handoff,
-            &mut endpoint_authority,
-            &mut fault,
-            mm_plan,
+            &endpoint_authority,
+            &fault,
+            mm_plan_ref,
         )
         .unwrap();
-        assert!(mm_lost.wakes().as_slice().is_empty());
-        assert_eq!(mm_lost.value().process, mm_process);
+        unsafe {
+            crate::boot_start::commit_prevalidated_boot_mm_d90_in_place(
+                &mut ledger,
+                &mut lifecycle,
+                &mut memory_control,
+                &mut endpoint_authority,
+                &mut fault,
+                mm_plan.as_mut_ptr(),
+            );
+        }
+        let mm_lost = ledger.root_termination_fact(mm_process).unwrap().unwrap();
+        assert_eq!(lifecycle.termination_fact(mm_process), Ok(mm_lost));
+        assert_eq!(mm_lost.process, mm_process);
         assert_eq!(memory_control.phase(), MemoryControlPhase::Revoking);
         assert_eq!(
             fault.address_space_fault_phase(mm_started.value().address_space),
@@ -8075,7 +8089,7 @@ mod tests {
                 BootGenerationLedgerError::InvalidFailureFact
             ))
         );
-        assert_eq!(mm_replay.value(), mm_lost.value());
+        assert_eq!(mm_replay.value(), &mm_lost);
         assert!(mm_replay.wakes().as_slice().is_empty());
         assert_eq!(
             endpoint_authority.endpoint_epoch(mm_endpoint),

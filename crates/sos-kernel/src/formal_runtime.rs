@@ -478,14 +478,14 @@ fn pm_terminal_plan_within_source_stack(plan: usize, stack_top: usize) -> bool {
         && end <= stack_top
 }
 
-/// The only cross-stack hand-off for an ordinary terminal edge.  The payload is a short-lived
+/// The only cross-stack hand-off for a non-PM terminal edge.  The payload is a short-lived
 /// linear transaction, not a journal or recovery record; its atomic state is the sole admission
 /// gate for the assembly continuation.
 #[repr(C, align(16))]
 pub(crate) struct FormalTerminalScratch {
     state: AtomicU8,
     _state_padding: [u8; 15],
-    d90: MaybeUninit<crate::production_runtime::ProductionPreparedBootRootD90>,
+    d90: MaybeUninit<crate::production_runtime::PreparedGenerationRootD90>,
     publication: MaybeUninit<PreparedFormalTerminalPublication>,
     address_space: MaybeUninit<PreparedFormalOrdinaryTerminalAddressSpace>,
 }
@@ -5346,7 +5346,7 @@ unsafe fn commit_formal_terminal_deschedule(
     }
 }
 
-/// Ordinary SYSTEM-root terminal tail. D90 and formal publication are fully prevalidated before
+/// Non-PM SYSTEM-root terminal tail. D90 and formal publication are fully prevalidated before
 /// entry. It commits D90, consumes the exact wake batch, switches hardware/VM, then publishes
 /// the successor's final Running/current tuple; an empty successor enters resumable idle.
 #[cfg(target_arch = "riscv64")]
@@ -5360,7 +5360,7 @@ unsafe fn commit_formal_ordinary_terminal_in_place(
     let scratch_ref = unsafe { &mut *scratch };
     let publication_ref = unsafe { &mut *publication };
     let d90 = core::ptr::addr_of_mut!(scratch_ref.d90)
-        .cast::<crate::production_runtime::ProductionPreparedBootRootD90>();
+        .cast::<crate::production_runtime::PreparedGenerationRootD90>();
     let publication_token = core::ptr::addr_of_mut!(scratch_ref.publication)
         .cast::<PreparedFormalTerminalPublication>();
     let address_space = core::ptr::addr_of_mut!(scratch_ref.address_space)
@@ -5370,9 +5370,7 @@ unsafe fn commit_formal_ordinary_terminal_in_place(
 
     // D90 is the first irreversible operation after the continuation stack switch.
     unsafe {
-        ProductionRuntimeAuthority::commit_prevalidated_formal_ordinary_boot_root_d90_in_place(
-            runtime, d90,
-        );
+        ProductionRuntimeAuthority::commit_prevalidated_formal_root_d90_in_place(runtime, d90);
     }
     unsafe { publication_ref.commit_formal_terminal_threads_frozen(&mut *publication_token) };
     let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
@@ -5418,7 +5416,7 @@ unsafe fn commit_formal_ordinary_terminal_in_place(
     unsafe { formal_restore_leaf() }
 }
 
-/// Shared ordinary terminal outer gate. The D90 preview is borrowed first, then the formal wake
+/// Shared ordinary terminal outer gate, also used by Ready-MM fatal loss. The D90 preview is borrowed first, then the formal wake
 /// and publication previews are fixed; only after the final current/handle/trap checks is the AS
 /// switch token created. From that point onward every operation is an infallible mechanical tail.
 #[cfg(target_arch = "riscv64")]
@@ -5434,13 +5432,14 @@ unsafe fn finish_formal_ordinary_terminal_after_d90(
     let scratch = formal_terminal_scratch_ptr();
     let scratch_ref = unsafe { &mut *scratch };
     let d90_ref = unsafe { (&*core::ptr::addr_of!(scratch_ref.d90)).assume_init_ref() };
-    let expected_wakes = d90_ref.wait_preview();
+    let root = d90_ref.root_plan();
+    let expected_wakes = root.wait_preview();
     let publication_slot = unsafe { core::ptr::addr_of_mut!(scratch_ref.publication).cast() };
     unsafe {
         (&*publication).preflight_formal_terminal_publication_into(
             execution,
-            d90_ref.threads(),
-            d90_ref.wait_event_batch(),
+            root.threads(),
+            root.wait_event_batch(),
             publication_slot,
         )
     }
@@ -5449,18 +5448,16 @@ unsafe fn finish_formal_ordinary_terminal_after_d90(
     if publication_token.wakes() != expected_wakes {
         formal_runtime_stop();
     }
-    unsafe {
-        ProductionRuntimeAuthority::revalidate_formal_ordinary_boot_root_d90(runtime, d90_ref)
-    }
-    .unwrap_or_else(|_| formal_runtime_stop());
+    unsafe { ProductionRuntimeAuthority::revalidate_formal_root_d90(runtime, d90_ref) }
+        .unwrap_or_else(|_| formal_runtime_stop());
     let publication_ref =
         unsafe { (&*core::ptr::addr_of!(scratch_ref.publication)).assume_init_ref() };
     unsafe { &*publication }
         .preflight_formal_terminal_publication_commit(publication_ref)
         .unwrap_or_else(|_| formal_runtime_stop());
     unsafe {
-        ProductionRuntimeAuthority::validate_formal_current_terminal_root_trap_against(
-            runtime, &execution,
+        ProductionRuntimeAuthority::validate_formal_root_terminal_current(
+            runtime, &execution, d90_ref,
         )
     }
     .unwrap_or_else(|_| formal_runtime_stop());
@@ -5481,8 +5478,8 @@ unsafe fn finish_formal_ordinary_terminal_after_d90(
     }
     .unwrap_or_else(|_| formal_runtime_stop());
     unsafe {
-        ProductionRuntimeAuthority::validate_formal_current_terminal_root_trap_against(
-            runtime, &execution,
+        ProductionRuntimeAuthority::validate_formal_root_terminal_current(
+            runtime, &execution, d90_ref,
         )
     }
     .unwrap_or_else(|_| formal_runtime_stop());
@@ -5559,13 +5556,49 @@ unsafe fn formal_handle_ordinary_terminal_fatal(
 ) -> ! {
     let scratch = formal_terminal_scratch_ptr();
     unsafe { FormalTerminalScratch::claim_writing(scratch) };
-    let output = core::ptr::addr_of_mut!((*scratch).d90).cast();
-    unsafe {
-        ProductionRuntimeAuthority::prepare_formal_ordinary_synchronous_fatal_into(
-            runtime, execution, code, output,
+    let prepared = unsafe {
+        ProductionRuntimeAuthority::prepare_formal_ordinary_synchronous_fatal(
+            runtime, execution, code,
         )
     }
     .unwrap_or_else(|_| formal_runtime_stop());
+    unsafe {
+        (*scratch)
+            .d90
+            .write(crate::production_runtime::PreparedGenerationRootD90::Ordinary(prepared));
+    }
+    unsafe {
+        finish_formal_ordinary_terminal_after_d90(
+            runtime,
+            publication,
+            execution,
+            trapped_frame,
+            Some(code),
+        )
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[no_mangle]
+#[inline(never)]
+unsafe fn formal_handle_ready_mm_terminal_fatal(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    code: u64,
+) -> ! {
+    let scratch = formal_terminal_scratch_ptr();
+    unsafe { FormalTerminalScratch::claim_writing(scratch) };
+    let prepared = unsafe {
+        ProductionRuntimeAuthority::prepare_formal_ready_mm_synchronous_fatal(
+            runtime, execution, code,
+        )
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    unsafe {
+        (*scratch).d90.write(prepared);
+    }
     unsafe {
         finish_formal_ordinary_terminal_after_d90(
             runtime,
@@ -5593,6 +5626,15 @@ unsafe fn formal_handle_terminal_fatal(
         },
         FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly => unsafe {
             formal_handle_ordinary_terminal_fatal(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                code,
+            )
+        },
+        FormalCurrentRoute::MmActive => unsafe {
+            formal_handle_ready_mm_terminal_fatal(
                 runtime,
                 publication,
                 execution,
@@ -5638,16 +5680,19 @@ unsafe fn formal_handle_ordinary_process_exit(
 ) -> ! {
     let scratch = formal_terminal_scratch_ptr();
     unsafe { FormalTerminalScratch::claim_writing(scratch) };
-    let output = core::ptr::addr_of_mut!((*scratch).d90).cast();
-    unsafe {
-        ProductionRuntimeAuthority::prepare_formal_ordinary_process_exit_declare_into(
+    let prepared = unsafe {
+        ProductionRuntimeAuthority::prepare_formal_ordinary_process_exit_declare(
             runtime,
             execution,
             u64::from(status),
-            output,
         )
     }
     .unwrap_or_else(|_| formal_runtime_stop());
+    unsafe {
+        (*scratch)
+            .d90
+            .write(crate::production_runtime::PreparedGenerationRootD90::Ordinary(prepared));
+    }
     unsafe {
         finish_formal_ordinary_terminal_after_d90(
             runtime,
@@ -5795,17 +5840,20 @@ unsafe fn formal_handle_ordinary_ready_failed(
     }
     let scratch = formal_terminal_scratch_ptr();
     unsafe { FormalTerminalScratch::claim_writing(scratch) };
-    let output = core::ptr::addr_of_mut!((*scratch).d90).cast();
-    unsafe {
-        ProductionRuntimeAuthority::prepare_formal_ordinary_ready_failed_into(
+    let prepared = unsafe {
+        ProductionRuntimeAuthority::prepare_formal_ordinary_ready_failed(
             runtime,
             execution,
             status,
             failure_digest,
-            output,
         )
     }
     .unwrap_or_else(|_| formal_runtime_stop());
+    unsafe {
+        (*scratch)
+            .d90
+            .write(crate::production_runtime::PreparedGenerationRootD90::Ordinary(prepared));
+    }
     unsafe {
         finish_formal_ordinary_terminal_after_d90(
             runtime,
@@ -9777,7 +9825,11 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
                 current_route,
             )
         },
-        FormalTrapCause::SynchronousFatal { code } if pm_current || ordinary_current => unsafe {
+        FormalTrapCause::SynchronousFatal { code }
+            if pm_current
+                || ordinary_current
+                || matches!(current_route, FormalCurrentRoute::MmActive) =>
+        unsafe {
             formal_handle_terminal_fatal(
                 runtime,
                 publication,
@@ -10493,7 +10545,7 @@ mod tests {
             .unwrap();
         let end = start
             + source[start..]
-                .find("\n}\n\n/// Ordinary SYSTEM-root terminal tail")
+                .find("\n}\n\n/// Non-PM SYSTEM-root terminal tail")
                 .unwrap();
         let tail = &source[start..end];
         assert!(!tail.contains("Result<"));
