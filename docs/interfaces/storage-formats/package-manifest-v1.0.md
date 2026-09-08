@@ -52,12 +52,29 @@ image/cache替代。PackageId、version、路径/分类和全部声明都影响�
 | 48 | 256 | path bytes后全零 |
 
 ObjectKind：1=Content、2=Metadata、3=NativeElf、4=WasmComponent、5=WasmCore、6=InterfaceContract、
-7=AbiContract、8=StateSchema。它描述一个原始对象的内容类别，不是包类型。运行/入口/导出特征
+7=AbiContract、8=StateSchema、9=Symlink。它描述一个原始对象的内容类别，不是包类型。运行/入口/导出特征
 由后续表组合，不能因kind或普通read权限授予RX。只有Content/Metadata允许零长度。
 
 path为包内相对UTF8路径，按原bytes严格递增；禁止绝对路径、尾斜线、空分量、`.`/`..`分量、
 反斜线、NUL/ASCII控制符/DEL；不做Unicode、大小写或宿主路径normalize。文件与目录前缀冲突
 （同时有`a`和`a/b`）拒绝。其他生态布局保留；同bytes可位于多个path，但每path唯一。
+
+Symlink原始对象就是完整TargetText，长度由Object.byte_length编码，不加header或NUL结尾。
+按D108和临时§94固定为1–4096 UTF-8 bytes，拒绝NUL和非法编码；外层parser/encoder先拒绝
+零长度或超上限声明，check_objects核对实际长度/hash后检查全部link正文，包括未导出的link。
+`symlink_target`提供同一无分配文本检查。link自身path仍遵守上述包内路径规则；TargetText
+可以相对或绝对，可以含`.`/`..`、重复或尾斜线，不做路径/Unicode normalize，不预查目标。
+自环、互环和dangling目标作为包内容合法，实际follow由VFS的ResolutionRoot与预算约束。
+
+TargetText中看似环境变量、`~`、命令替换、URI或magic-link的字符串仍是字面路径文本，
+不引入这些语法的解释器。包内容检查不补dependency、不pin目标revision，也不借链接扩大
+export对象集。Resource export可以显式包含Symlink，namespace须保留其entry类型；不能
+把TargetText作为普通文件内容投影或在装配时复制其目标。Executable/RuntimeCode variant
+必须仍引用对应执行对象，不能经link取代；`/bin`继续只接受Action声明。
+
+不可变link的身份与生命周期由exact PackageRevision和entry path限定，不新增可变
+LinkGeneration或owner记录；包归属/计费沿既有包对象，正文仍只存TargetText。可变backend
+的SymlinkEntry metadata、实际VFS解析和累计展开预算在VFS门实现，不由此格式代签。
 
 ## Executables：208 bytes
 
@@ -152,5 +169,6 @@ encoder先验证全部结构和引用再写output，失败零写入；不能用�
 
 `revision_digest`只重算已canonical manifest的声明身份。对象内容核对必须覆盖每个self对象的
 原始长度/hash，并对InterfaceContract和AbiContract使用各自codec交叉校验全部引用；这仍不证明
-ELF/WASM实际行为符合ABI全文，也不解释state业务语义。没有任何parser/hash成功能代替深层
+ELF/WASM实际行为符合ABI全文，也不解释state业务语义。StateSchema及Symlink还需通过上述
+完整声明/目标文本检查；Symlink合法不证明目标可见或可解析。没有任何parser/hash成功能代替深层
 promote、来源验签、持久发布或运行期授权。

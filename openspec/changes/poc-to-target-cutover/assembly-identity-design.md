@@ -41,6 +41,10 @@ NamespaceRevision固定的是解析根及binding关系，并不冻结所有provi
 - `/safe`固定StateBinding，`/tmp`固定activation-private临时视图的规则；实际tmp对象和
   当前branch内容不进入长期实例身份。
 
+`/app`和显式Resource exports中的不可变symlink现有manifest Symlink对象表达（临时§94）。
+包校验完整TargetText原始bytes，不跟随链接补依赖或扩大export集合；namespace构造必须
+保留entry类型。实际解析仍遵守D108，同一包内dangling或循环link不是静态mount cycle。
+
 因此仅新增另一条action alias不会重建所有进程。旧进程可以做一次新lookup获得新Action，
 但它手里的旧ActionHandle不会更新；其已映射的`/app`、`/deps`、代码和初始CAP也不会更新。
 固定NamespaceRevision不是“所有将来lookup都回到启动时的AssemblyHead”。诊断旧action表

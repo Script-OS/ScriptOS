@@ -205,6 +205,65 @@ fn resource(
         raw.clone(),
     )
 }
+
+fn symlink_resource(
+    id: [u8; 32],
+    target: &[u8],
+    requirement: Option<PackageContentRequirement>,
+) -> Fixture {
+    let contract = resource_contract("synthetic immutable symlink resource v1");
+    let raw = vec![contract.to_vec(), target.to_vec()];
+    let objects = [
+        Object {
+            path: "a.contract",
+            kind: ObjectKind::AbiContract,
+            byte_length: raw[0].len() as u64,
+            hash: manifest::object_hash(&raw[0]),
+        },
+        Object {
+            path: "links/missing",
+            kind: ObjectKind::Symlink,
+            byte_length: raw[1].len() as u64,
+            hash: manifest::object_hash(&raw[1]),
+        },
+    ];
+    let exports = [Export {
+        name: "link",
+        kind: RecordKind::Resource,
+        objects: [2, 0, 0, 0],
+        abi_contract: ContentAbiContract::parse(&raw[0]).unwrap().digest(),
+    }];
+    let mut cr = vec![0; requirements::MAX_BYTES];
+    let reqs: Vec<_> = requirement.into_iter().collect();
+    let n = requirements::encode(&reqs, &mut cr).unwrap();
+    let content = PackageContentRequirements::parse(&cr[..n]).unwrap();
+    let mut sr = [0; services::HEADER_BYTES];
+    services::encode(&[], &mut sr).unwrap();
+    let service = PackageServiceRequirements::parse(&sr).unwrap();
+    let aliases: Vec<_> = requirement
+        .map(|r| ContentAlias {
+            slot: r.slot,
+            name: "links",
+        })
+        .into_iter()
+        .collect();
+    Fixture::synthetic(
+        ManifestInput {
+            package_id: id,
+            version: V1,
+            objects: &objects,
+            executables: &[],
+            entries: &[],
+            exports: &exports,
+            interfaces: &[],
+            states: &[],
+            aliases: &aliases,
+            content: &content,
+            services: &service,
+        },
+        raw,
+    )
+}
 fn resource_requirement(contract: &[u8]) -> PackageContentRequirement {
     PackageContentRequirement {
         slot: 9,
@@ -285,6 +344,57 @@ fn resource_absence_and_multi_object_export_are_explicit_choices() {
     assert_eq!(
         project(&[&consumer, &provider], &[bad], &[], 0),
         Err(Error::Variant)
+    );
+}
+
+#[test]
+fn immutable_symlink_resource_is_raw_export_without_follow_or_implicit_dependency() {
+    let consumer_contract = resource_contract("synthetic immutable symlink resource v1");
+    let provider = symlink_resource(RESOURCE_ID, b"/deps/missing", None);
+    let req = PackageContentRequirement {
+        provider_package_id: RESOURCE_ID,
+        version: VersionRange::exact(V1),
+        ..resource_requirement(&consumer_contract)
+    };
+    let consumer = symlink_resource([21; 32], b"consumer-self", Some(req));
+    let consumer_revision = consumer.revision();
+    let edge = resource_edge();
+    let projected = project(&[&consumer, &provider], &[edge], &[], 0).unwrap();
+    // Resource projection carries the provider node/export, not a followed target
+    // and not a synthetic dependency for /deps/missing.
+    assert_eq!(u16::from_le_bytes(projected[..2].try_into().unwrap()), 2);
+    assert!(projected
+        .windows(32)
+        .any(|window| window == provider.revision()));
+    let provider_manifest = PackageManifest::parse(&provider.manifest).unwrap();
+    assert_eq!(provider_manifest.content().len(), 0);
+    assert_eq!(
+        provider_manifest.object(1).unwrap().kind,
+        ObjectKind::Symlink
+    );
+    assert_eq!(provider_manifest.export(0).unwrap().objects, [2, 0, 0, 0]);
+
+    let changed_provider = symlink_resource(RESOURCE_ID, b"/deps/other-missing", None);
+    assert_ne!(provider.revision(), changed_provider.revision());
+    assert_ne!(
+        projected,
+        project(&[&consumer, &changed_provider], &[edge], &[], 0).unwrap()
+    );
+    assert_eq!(consumer.revision(), consumer_revision);
+
+    let mut tampered = provider.objects.clone();
+    tampered[1] = b"/deps/changed".to_vec();
+    assert_eq!(tampered[1].len(), provider.objects[1].len());
+    let tampered = Fixture {
+        manifest: provider.manifest.clone(),
+        objects: tampered,
+        provenance: provider.provenance.clone(),
+    };
+    assert_eq!(
+        project(&[&consumer, &tampered], &[edge], &[], 0),
+        Err(Error::Profile(packaging::native_profile::Error::Contents(
+            packaging::native_elf::Error::ObjectContent
+        )))
     );
 }
 #[test]

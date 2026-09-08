@@ -114,6 +114,8 @@ PackageInstance/Assembly/Action/LoadPlan/cache身份，4.2继续开放。
 包负责实际数据格式与迁移实现，完整StateBinding/namespace/realm/capability仍待闭合。
 §93补StateBinding静态输入及state投影：完整owner/scope/schema/迁移variant校验，候选内
 单写检查。branch认证与实际lease/迁移事务不由host代签，完整装配输入和联合corpus继续推进。
+§94在核对namespace输入时补ordinary manifest的不可变Symlink缺口，按D108保留完整
+TargetText，不补隐式依赖或放宽执行选型；namespace canonical输入和实际VFS解析仍待完成。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

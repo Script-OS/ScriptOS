@@ -9,6 +9,8 @@ pub const HEADER_BYTES: usize = 128;
 pub const RECORD_BYTES: [usize; 7] = [304, 208, 128, 136, 64, 16, 72];
 pub const MAX_COUNTS: [usize; 7] = [256, 64, 64, 64, 64, 2, 64];
 pub const MAX_BYTES: usize = 130768;
+/// Immutable package link text ceiling, in UTF-8 bytes (not path components).
+pub const MAX_SYMLINK_TARGET_BYTES: usize = 4096;
 pub const ROLE_ENTRY: u8 = 1;
 pub const ROLE_RUNTIME: u8 = 2;
 
@@ -23,6 +25,7 @@ pub enum ObjectKind {
     InterfaceContract = 6,
     AbiContract = 7,
     StateSchema = 8,
+    Symlink = 9,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -302,6 +305,9 @@ impl<'a> PackageManifest<'a> {
             if object.kind == ObjectKind::StateSchema {
                 crate::state_schema::StateSchema::parse(bytes).map_err(|_| Error::Contract)?;
             }
+            if object.kind == ObjectKind::Symlink {
+                symlink_target(bytes)?;
+            }
         }
         if matched_exports.count_ones() as usize != self.counts[3]
             || matched_requirements.count_ones() as usize != self.content.len()
@@ -395,6 +401,7 @@ impl<'a> Source<'a> for PackageManifest<'a> {
             6 => ObjectKind::InterfaceContract,
             7 => ObjectKind::AbiContract,
             8 => ObjectKind::StateSchema,
+            9 => ObjectKind::Symlink,
             _ => return Err(Error::Kind),
         };
         Ok(Object {
@@ -506,6 +513,9 @@ fn validate<'a>(s: &impl Source<'a>) -> Result<(), Error> {
             || (o.byte_length == 0 && !matches!(o.kind, ObjectKind::Content | ObjectKind::Metadata))
         {
             return Err(Error::Identity);
+        }
+        if o.kind == ObjectKind::Symlink && o.byte_length > MAX_SYMLINK_TARGET_BYTES as u64 {
+            return Err(Error::Capacity);
         }
         if i > 0 && s.object(i - 1)?.path >= o.path {
             return Err(Error::Order);
@@ -704,6 +714,20 @@ fn mask_valid(mask: u64, count: usize) -> bool {
 fn bit(mask: u64, index: usize) -> bool {
     index < 64 && mask & (1u64 << index) != 0
 }
+/// Decode an immutable Symlink object's complete raw bytes. The enclosing
+/// object record supplies the length; there is no terminator or extra header.
+/// This preserves literal text, including relative/absolute paths and `..`.
+/// It neither resolves a target nor expands shell/URI/magic-link syntax.
+pub fn symlink_target(bytes: &[u8]) -> Result<&str, Error> {
+    if bytes.len() > MAX_SYMLINK_TARGET_BYTES {
+        return Err(Error::Capacity);
+    }
+    if bytes.is_empty() || bytes.contains(&0) {
+        return Err(Error::Name);
+    }
+    core::str::from_utf8(bytes).map_err(|_| Error::Name)
+}
+
 fn name(value: &str, max: usize, path: bool) -> Result<(), Error> {
     if value.is_empty()
         || value.len() > max
@@ -881,6 +905,42 @@ fn w64(b: &mut [u8], o: usize, v: u64) {
 mod tests {
     use super::*;
     const GOLDEN: &[u8] = include_bytes!("../tests/fixtures/package-manifest-v1.bin");
+    #[test]
+    fn symlinks_cannot_supply_executable_or_runtime_variants() {
+        with_input(|input| {
+            let mut objects = input.objects.to_vec();
+            objects[0].kind = ObjectKind::Symlink;
+            let mut output = [0xa5; 4096];
+            assert!(encode(
+                &ManifestInput {
+                    objects: &objects,
+                    ..input
+                },
+                &mut output
+            )
+            .is_err());
+            assert_eq!(output, [0xa5; 4096]);
+        });
+        with_input(|input| {
+            let mut objects = input.objects.to_vec();
+            objects[2].kind = ObjectKind::Symlink;
+            let mut exports = input.exports.to_vec();
+            exports[0].objects[0] |= 1 << 2;
+            let mut output = [0xa5; 4096];
+            assert_eq!(
+                encode(
+                    &ManifestInput {
+                        objects: &objects,
+                        exports: &exports,
+                        ..input
+                    },
+                    &mut output
+                ),
+                Err(Error::Reference)
+            );
+            assert_eq!(output, [0xa5; 4096]);
+        });
+    }
     fn with_input(run: impl FnOnce(ManifestInput<'_>)) {
         let content = PackageContentRequirements::parse(&GOLDEN[2104..2288]).unwrap();
         let services = PackageServiceRequirements::parse(&GOLDEN[2288..2368]).unwrap();

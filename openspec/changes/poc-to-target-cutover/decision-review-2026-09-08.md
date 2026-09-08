@@ -4488,3 +4488,42 @@ Some(0)、node重编号/无关节点稳定性、选择敏感性、诚实重hash�
 验证：packaging全量133项通过，包含新增7项；OpenSpec严格检查、rustfmt/diff通过。
 本轮只修改host装配输入与文档，未重建C3工件或改变内核栈。完整namespace/realm/grants、
 联合实例/Assembly/Action/LoadPlan/cache corpus及4.3/4.4继续开放。
+
+## 94. 不可变symlink是包内entry，不是依赖或可执行对象
+
+承接`8051963`，本轮从namespace输入核对发现D108与ordinary manifest之间的实际缺口：
+原ObjectKind只有1–8，没有表达`/app`、`/deps`中不可变symlink的类型。先以独立改动补齐
+这项已确定语义，不把namespace/授权图或VFS runtime实现一起塞进manifest。
+
+新增ObjectKind=9 Symlink，raw bytes就是完整TargetText，复用Object.byte_length与
+ObjectHash，不增加header、digest域、可变LinkGeneration或独立link对象服务。immutable
+link由exact PackageRevision与entry path限定，生命周期及包归属沿既有sealed包对象。
+
+按用户授权推荐固定单target为1–4096 UTF-8 bytes。声明零长度/超上限在外层编码和解析时
+拒绝；实际对象先检查完整长度/hash，再拒绝NUL/非法UTF-8，包括未导出的link。共享无分配
+`symlink_target`使用同一规则，非package-format构建也可检查文本。长度按bytes不是字符数，
+保留非对齐UTF-8输入；没有Unicode、大小写、`.`/`..`、重复斜线或宿主路径normalize。
+
+这个上限是包内容准入界限，不是VFS累计解析预算。follow次数、累计文本/分量、directory
+reads及重试仍在VFS ABI门单独固定。目标可相对或绝对，可dangling、自环或互环；包检查
+不跟随、不要求目标存在，也不补出requirements、扩大export集合或选择provider。
+
+看似shell变量、`~`、命令替换、URI或magic-link的字符串仍是字面路径文本。D108禁止的是
+特殊解释/权限逃逸，不是这些字符组合的黑名单；这里没有新增展开器或target lookup。
+link自己的Object.path仍遵守已有严格相对路径规则，link与同路径子对象的前缀冲突仍拒绝。
+Resource可显式导出link，namespace必须保留entry类型；Executable和RuntimeCode variant
+仍只接收实际执行对象，不能借link绕过。`/bin`继续由Action声明独立表达。
+
+父代理实现shared校验与6项专项测试，另补一项Executable/RuntimeCode拒绝测试。独立手工
+构造完整480-byte manifest并与encoder核对，首次运行发现测试requirement header偏移错误，
+修正到既有record_bytes@20后通过。测试还覆盖边界、UTF-8/NUL、诚实hash坏目标、原始对象
+tamper、缺导出/目标仍合法、声明错误零写入、前缀冲突及kind/原样目标的self身份敏感性。
+
+低消耗子代理只读核对消费者并在原synthetic Resource fixture中加一项联合测试，父代理
+复核并收紧等长tamper的预期错误。完整ABI/manifest/profile/签名的显式Resource选择可以
+携带dangling link；改变provider TargetText改变provider revision与依赖投影，同一consumer
+self/provenance仍通过。该测试不证明VFS真实follow行为或整个namespace身份已完成。
+
+验证：shared all-features 302项、packaging 134项通过，共436项；RV64 no_std package-format
+检查、OpenSpec严格检查、rustfmt/diff通过。没有重建冻结C3工件、启动QEMU或调整内核栈。
+完整namespace/realm/grants及联合identity corpus仍是4.2开放项，4.3/4.4不被此改动代签。

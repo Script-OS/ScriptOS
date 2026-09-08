@@ -103,6 +103,11 @@ symlink expansion 必须有公开、可测试的上限：最大 follow 次数、
 
 TargetText 必须是长度编码的合法 UTF-8 路径文本，拒绝 NUL 和非法编码；它不执行环境变量、`~` 展开、shell substitution、URI、`proc/self/fd`、object-id escape 或“magic link”。这些属于调用者 shell/libOS 的字符串预处理，不进入 VFS resolver。
 
+ordinary包不可变link的单TargetText上限已在[manifest v1.0](../../interfaces/storage-formats/package-manifest-v1.0.md)
+固定为4096 UTF-8 bytes，正文至少1 byte，复用Object的长度/hash而不增加link header。该上限
+不是一次解析的累计展开预算；follow次数、累计文本/分量和directory reads仍须在VFS ABI门
+固定并验收。看似shell/URI的文本不执行特殊解释，不因这些字面字符串自行增加授权。
+
 ### 各目录和执行边界
 
 | 位置 | Native v1 symlink 规则 |
