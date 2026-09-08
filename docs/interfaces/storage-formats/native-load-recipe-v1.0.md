@@ -79,6 +79,7 @@ provider数组长度必须等于NEEDED条数，顺序就是NEEDED ordinal，不�
 绑定。去掉全部section headers后地址、写入和最终权限仍相同；raw ELF header及对象hash
 会改变，不能声称整份materialized bytes或PackageRevision不变。
 
-仍需完成：AbiContract内容与target/profile准入、NATIVE-1要求的其余运行时语义、联合真实
+AbiContract正文与符号集合的核对见[content-abi-contract v1.0](content-abi-contract-v1.0.md)。
+仍需完成：实际ABI实现与target/profile准入、NATIVE-1要求的其余运行时语义、联合真实
 notes/manifest/provenance、两个合法provider闭包、完整LoadPlan与identity corpus，以及MM
 真正安装/封页。OpenSpec任务4.2继续开放。

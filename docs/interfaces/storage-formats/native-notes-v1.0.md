@@ -126,7 +126,8 @@ undefined通过全进程搜索补齐。单个ELF自身符号仍按自身定义�
 这使标准ELF已有信息足以确定直接edge，不新增符号到slot的第二份字符串映射。若真实consumer
 需要unversioned/weak导入，应另行固定其明确语义；当前保持拒绝。逐符号canonical投影与
 dynamic/version/type/size/visibility字段核对现见[native-symbol-requirements v1](native-symbol-requirements-v1.0.md)。
-实际relocation用途、TLS布局与AbiContract内容schema仍未完成，符号字段匹配不代签这些门。
+host三种relocation前置检查和[AbiContract内容schema](content-abi-contract-v1.0.md)已分别落地；
+完整relocation语义、TLS布局及实际ABI/profile准入仍开放，符号字段匹配不代签这些门。
 
 真实corpus入口为packaging/tests/fixtures/native-notes/build.py：用LLVM 22.1.8的assembler/linker
 生成RV64 ET_DYN carrier，再用llvm-objcopy --strip-sections生成无section headers版本。

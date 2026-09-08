@@ -110,7 +110,8 @@ name length u16@0、kind u8@2（RuntimeCode1/Resource2）、reserved0@3..8、Obj
 Resource导出任意显式self对象子集，保留原包内相对路径，不自动导出其余兄弟或传递依赖；
 读取Native bytes仍不授权执行。RuntimeCode成员必须有对应Executable RuntimeCode role，允许
 按target选择候选；实际选择不得歧义。每个RuntimeCode role须由至少一个RuntimeCode export引用。
-AbiContract由内容契约validator核对；非零检查不证明ABI兼容。
+AbiContract由[content-abi-contract v1.0](content-abi-contract-v1.0.md)核对。每个export和content
+requirement的digest都必须有self AbiContract对象，完整摘要与kind必须相符；非零检查不证明ABI兼容。
 
 ## ProvidedInterfaces：64 bytes
 
@@ -148,5 +149,6 @@ Entry/RuntimeCode role无对应公开声明、entry contract漂移、别名错�
 encoder先验证全部结构和引用再写output，失败零写入；不能用一个未校验的外层包裹内部有效表。
 
 `revision_digest`只重算已canonical manifest的声明身份。对象内容核对必须覆盖每个self对象的
-原始长度/hash，并对InterfaceContract使用既有codec交叉校验；这仍不验证ELF、WASM、ABI或state
-业务语义。没有任何parser/hash成功能代替深层promote、来源验签、持久发布或运行期授权。
+原始长度/hash，并对InterfaceContract和AbiContract使用各自codec交叉校验全部引用；这仍不证明
+ELF/WASM实际行为符合ABI全文，也不解释state业务语义。没有任何parser/hash成功能代替深层
+promote、来源验签、持久发布或运行期授权。

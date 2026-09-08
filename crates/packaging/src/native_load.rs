@@ -74,6 +74,37 @@ impl<'a> NativeLoadRecipe<'a> {
         &self.symbols
     }
 
+    /// Validate the complete declared export set against this ELF's actual
+    /// definitions. This does not prove its calling/ownership protocol behavior.
+    pub fn check_export_contract(
+        &self,
+        contract: &shared::content_abi_contract::ContentAbiContract<'_>,
+    ) -> Result<(), Error> {
+        if contract.kind() != shared::package_requirements::RecordKind::RuntimeCode {
+            return Err(Error::Binding);
+        }
+        for declared in contract.symbols() {
+            let actual = self
+                .symbols
+                .exports()
+                .iter()
+                .find(|s| s.name == declared.name && s.version == declared.version)
+                .ok_or(Error::Binding)?;
+            if actual.kind != declared.kind
+                || (actual.kind != elf::STT_FUNC && actual.size != declared.size)
+                || actual.value % declared.alignment as u64 != 0
+                || !self
+                    .segments
+                    .iter()
+                    .any(|s| s.alignment >= declared.alignment as u64)
+            {
+                return Err(Error::Binding);
+            }
+            self.definition(actual.value, actual.size, actual.kind, 0)?;
+        }
+        Ok(())
+    }
+
     /// Requested permissions AFTER private eager writes and write revocation.
     /// Returning flags is not evidence that MM has installed or sealed them.
     pub fn final_page_flags(&self, page: u64) -> Option<u32> {

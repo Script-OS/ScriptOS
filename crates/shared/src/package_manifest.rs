@@ -247,13 +247,15 @@ impl<'a> PackageManifest<'a> {
     pub fn revision_digest(&self) -> [u8; 32] {
         digest(b"ScriptOS Ordinary PackageRevision v1\0", self.bytes)
     }
-    /// Check every original object and all declared interface contracts. Does not validate ELF/WASM,
-    /// ABI/state semantics, provenance, storage durability or grant executable authority.
+    /// Check every original object, interface and content ABI declaration. Does not prove ELF/WASM
+    /// behavior, ABI implementation, state semantics, provenance or executable authority.
     #[cfg(feature = "package-format")]
     pub fn check_objects<'b>(
         &self,
         mut read: impl FnMut(u32) -> Option<&'b [u8]>,
     ) -> Result<(), Error> {
+        let mut matched_exports = 0u64;
+        let mut matched_requirements = 0u64;
         for index in 0..self.counts[0] {
             let object = Source::object(self, index)?;
             let bytes = read(index as u32).ok_or(Error::MissingObject)?;
@@ -274,6 +276,34 @@ impl<'a> PackageManifest<'a> {
                     }
                 }
             }
+            if object.kind == ObjectKind::AbiContract {
+                let contract = crate::content_abi_contract::ContentAbiContract::parse(bytes)
+                    .map_err(|_| Error::Contract)?;
+                let digest = contract.digest();
+                for i in 0..self.counts[3] {
+                    let export = Source::export(self, i)?;
+                    if export.abi_contract == digest {
+                        if export.kind != contract.kind() {
+                            return Err(Error::Contract);
+                        }
+                        matched_exports |= 1u64 << i;
+                    }
+                }
+                for i in 0..self.content.len() {
+                    let requirement = self.content.get(i).ok_or(Error::Contract)?;
+                    if requirement.abi_contract == digest {
+                        if requirement.kind != contract.kind() {
+                            return Err(Error::Contract);
+                        }
+                        matched_requirements |= 1u64 << i;
+                    }
+                }
+            }
+        }
+        if matched_exports.count_ones() as usize != self.counts[3]
+            || matched_requirements.count_ones() as usize != self.content.len()
+        {
+            return Err(Error::Contract);
         }
         Ok(())
     }
@@ -1397,7 +1427,9 @@ mod tests {
             let parsed = PackageManifest::parse(&output[..len]).unwrap();
             assert_eq!(
                 parsed.check_objects(|i| raw.get(i as usize).copied()),
-                Ok(())
+                // Raw hashes and interface contract agree, but the content ABI
+                // digests still have no corresponding self contract objects.
+                Err(Error::Contract)
             );
             assert_eq!(
                 parsed.check_objects(|i| if i == 2 {

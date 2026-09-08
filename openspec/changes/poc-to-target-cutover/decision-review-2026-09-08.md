@@ -3931,3 +3931,67 @@ packaging全套100项通过（含lib67、binary16、dynamic6、note5、新增loa
 4.2保持未完成：下一步仍需AbiContract内容、完整target/profile与加载语义，以及同一consumer
 的真实notes/manifest/provenance在两个合法provider closure下形成不同Assembly/instance/
 Action/LoadPlan/cache身份。当前两个provider只证明符号及地址配方可用，未升级成合法包闭包。
+
+## 84. ABI摘要必须有完整self契约对象
+
+上一轮`67f3f29`完成host load recipe。本轮检查4.2剩余输入时确认ContentRequirements/Exports
+的abi_contract只有非零摘要，尚没有其对应的完整内容格式。现在固定content-abi-contract v1，
+新增shared codec并接入manifest与真实ELF核验。
+
+### 推荐决策和落地边界
+
+采用现有InterfaceContract的分层：机器可见字段用于机械核对，完整协议正文用于承诺公开
+调用/内容语义。RuntimeCode保存按name/version排序的FUNC/OBJECT/TLS、size、alignment，
+以及Definitions/CallingConvention/DataLayout/Ownership/Errors/ConcurrencyAndInitialization
+六栏；Resource无symbol，保存Format/Compatibility/Interpretation/Errors四栏。
+所有全文都必须保存实际bytes，不接受外部文件路径或一个新opaque摘要代替它。
+
+这不是建立新的C/Rust类型系统。ELF不能证明函数原型或所有权正确，纯文本parser也不能；
+SDK/profile/provenance仍须证明生产路径符合声明。当前host Native checker只证明契约符号
+子集/全集关系、type/size、实际definition范围和对齐；未知Rust ABI、target或calling convention
+不能凭语法正确准入。Resource正文承诺解释规则，本层没有运行任意资源格式验证器。
+
+wire固定24-byte header、24-byte symbol前缀与有界name/version、长度前缀全文，最大186416
+bytes。默认no_std/no_alloc，digest置于package-format feature，复用既定
+`ScriptOS Content ABI Contract v1\0`域和完整长度/bytes。没有新增持久化权威、服务或索引实体。
+
+每个Export和ContentRequirement都必须在同包Objects中保存同digest、同kind的AbiContract，
+包括consumer要求和optional Resource。check_objects对原始对象hash/length核验后解析全文，
+按位覆盖全部引用；仅存到Content/Metadata类不算契约。未被引用的合法契约仍可保留，相同
+内容多路径没有选择歧义。没有更改manifest wire；旧的占位非零摘要不保留成功通路。
+Executable.abi_requirement是运行ABI需求，不因某些历史合成值碰巧相等就当成内容ABI摘要。
+
+消费者只需使用契约子集；provider必须实现契约全部符号，即使当前consumer没有使用全表。
+provider可有其它导出，但consumer不能据此绕过自己契约声明。FUNC不绑定代码长度；data/TLS
+声明完整size，实际TLS加载仍Unsupported。base必须保证契约对齐，不能只检查未加base的RVA；
+因此声明的alignment不得超过ELF已给出的LOAD base约束。
+
+### 实现复核与证据
+
+低消耗子代理完成codec草稿及测试，父代理复核修正三处会破坏协议的错误：header.total
+不应等于symbol区结尾（后面还有全文）、FUNC size应为0、补齐symbol reserved12..16检查。
+同时修正测试的变异offset，使非法UTF-8/NUL确实命中正文而不是误坏length；保留独立手工
+wire、逐前缀截断及同步total的截断、encoder成功尾部保留与失败零写。
+
+shared新增6组测试，包括RuntimeCode/Resource、OBJECT/TLS声明、排序/重复/reserved/字段
+边界和独立digest preimage，逐个全文栏目改变都改变digest。原manifest中只有原始对象hash
+与InterfaceContract相符、却没有ABI self对象的合成样本现在按Contract失败，未把占位值代签。
+
+packaging新增2组集成测试：真实answer@SOS_TEST_1要求明确为LP64的int answer(void)，两个
+既有LLVM provider返回1/2均满足机器可见声明；缺失/错版/type/data size/过大alignment、
+provider少实现契约成员均拒绝。manifest正例同时保存RuntimeCode要求契约与Resource导出契约；
+缺失、错kind、错误对象分类、正文变化后未更新requirement、对象篡改分别失败。
+这组真实ELF没有ScriptOS notes，声明层仍明确失败，不能叫作两个合法ordinary provider闭包。
+
+验证：shared全features 281项、packaging全套102项通过；shared RV64gc no_std默认及
+package-format cross check通过。最初只启用package-format跑shared test时，命中了已有
+system_boot测试无条件调用boot-handoff功能的feature组合问题；改用现有全features测试口径，
+默认/单package-format库的cross check独立通过。该测试cfg债务不混入本次ABI实现。
+OpenSpec严格验证、rustfmt和diff检查通过。未改C3生产源码或重跑冻结QEMU。
+
+另将用户已批准的256KiB栈配置同步到仍写32KiB的native-abi-v6.1手册，独立提交`fcbd504`；
+父代理核对formal_runtime源码的256KiB/240KiB常量和bootstrap64KiB，不调整容量或压缩单帧。
+
+4.2保持开放。后续需要将真实notes/manifest/contract/provenance联合成完整输入，再闭合实际
+ABI/profile、全部要求的加载语义和两套合法provider闭包的Assembly/instance/Action/LoadPlan/
+cache身份corpus，不能把本轮contract grammar当成最终ABI运行证明。

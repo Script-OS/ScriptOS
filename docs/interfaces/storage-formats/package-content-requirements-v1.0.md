@@ -23,6 +23,8 @@ PackageId相同授予能力。此格式不定义PackageId生成服务、全局�
 `ScriptOS Content ABI Contract v1\0`，随后是`u64 LE canonical-contract-byte-length`和完整
 canonical contract bytes。它不截断或替代EntryContractId、InterfaceId、OperationId；parser
 只检查字段结构，promote必须核对实际契约，不能把“非零”当成校验过契约。
+完整self契约现由[content-abi-contract v1.0](content-abi-contract-v1.0.md)固定，包含机器符号字段
+和全文调用/数据或资源协议；consumer要求和provider导出都必须保存实际契约对象并核对摘要。
 
 只定义两种kind：1=RuntimeCode，2=Resource。进程外ServiceRequirements以InterfaceId为键，
 独立属于完整manifest；值3及其他kind在本版本拒绝，不把服务身份压进内容slot。

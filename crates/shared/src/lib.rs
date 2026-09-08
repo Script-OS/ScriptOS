@@ -27,6 +27,7 @@ pub mod boot_resident_gateway;
 pub mod boot_root;
 pub mod boot_slot;
 pub mod build_provenance;
+pub mod content_abi_contract;
 pub mod device_gateway;
 pub mod entropy_source;
 pub mod interface_contract;

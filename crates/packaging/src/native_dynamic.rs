@@ -409,6 +409,30 @@ impl<'a> DynamicSymbols<'a> {
         }
         Ok(())
     }
+
+    /// Check that every used symbol on this edge is covered by the complete
+    /// declared contract. Digest/manifest/profile checks remain separate.
+    pub fn check_import_contract(
+        &self,
+        ordinal: u32,
+        contract: &shared::content_abi_contract::ContentAbiContract<'_>,
+    ) -> Result<(), Error> {
+        if ordinal as usize >= self.needed.len()
+            || contract.kind() != shared::package_requirements::RecordKind::RuntimeCode
+        {
+            return Err(Error::Requirement);
+        }
+        for import in self.imports.iter().filter(|s| s.needed_ordinal == ordinal) {
+            let declared = contract
+                .symbols()
+                .find(|s| s.name == import.name && s.version == import.version)
+                .ok_or(Error::Requirement)?;
+            if declared.kind != import.kind || declared.size != import.size {
+                return Err(Error::Requirement);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn supported_kind(kind: u8) -> bool {
