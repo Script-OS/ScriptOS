@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **未启动 root 的 fault 回滚证明（2026-09-08）**：PM child cleanup、abandonment 和 post-MM StartCommit 失败在首个副作用前准备 typed fault rollback，消费原 lease 后将完整 fact 留在原 ledger view slot。成功发布仍移动 lease；PM/MM 启动失败与整代 materializer 回滚保留原有 journal 所有权。历史证明观察核对静态 root、view 和 StartFailed 身份，不要求已经推进的 transaction sequence 或已经关闭的 WaitSource 不变。未启动 root scrub、Completion 和 generation retirement 另行闭合；见临时评审 §48。
+
 - **未 Ready MM 的 import transport 先行回收（2026-09-08）**：全部 root D90、IPC、Device 和 runtime layout 屏障后，复用原 window journal 关闭整窗 PTE/fence，再逐页 scrub/recycle；只有 Closed 才进入 semantic resident 的 D130。每步重验 exact MM termination、StartFact、Armed handoff 与 Prepared control；保留 registry 和这些 authority binding，不把关闭 transport 等同于 import 成功或整代退役。见临时评审 §47。
 
 - **已发布 root 最终回收整组提交（2026-09-08）**：全部 D130 拆页/清零后，先准备所有 root 的原 typed final-release 与 ledger 槽，核对跨表引用总数，再同 gate 按 canonical root index 提交。C3 PM 首先关闭其 child permit observations；完整 Completion 存入原 ledger 数组后确认 lifecycle 和 ledger，下一 idle 只读核对整个已发布 root 集合，避免查询已回收槽。不新增持久中间相位；未启动 root 与 generation owner retirement 另行闭合。见临时评审 §46。

@@ -35,7 +35,10 @@ use crate::{
         BootInventoryBoundReceipt, BootInventoryFailedReceipt, BootInventoryFrozenReceipt,
     },
     capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef, TransferRequest},
-    fault::{FaultDispatchAuthority, ResidentPageAuthority, UnpublishedViewLease},
+    fault::{
+        FaultDispatchAuthority, PreparedUnpublishedFaultRollback, ResidentPageAuthority,
+        UnpublishedFaultRollbackFact, UnpublishedViewLease,
+    },
     invocation::{AuditCapacityFailure, InvocationPolicyAuthorization, InvocationRequest},
     invocation_policy::InvocationPolicyRegistry,
     ipc_core::{InterfacePolicyAccess, InvocationCallKind},
@@ -1623,6 +1626,27 @@ impl Drop for BootGenerationMaterialization<'_, '_> {
     }
 }
 
+enum RootViewJournalEntry {
+    Unpublished(UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>),
+    RolledBack(UnpublishedFaultRollbackFact<MAX_LAYOUT_MAPPINGS>),
+}
+
+impl RootViewJournalEntry {
+    fn unpublished(&self) -> Option<&UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>> {
+        match self {
+            Self::Unpublished(lease) => Some(lease),
+            Self::RolledBack(_) => None,
+        }
+    }
+
+    fn into_unpublished(self) -> Option<UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>> {
+        match self {
+            Self::Unpublished(lease) => Some(lease),
+            Self::RolledBack(_) => None,
+        }
+    }
+}
+
 /// M1 owns one generation slot.  A second begin is impossible until a pre-publication rollback
 /// receipt clears the first; an Active/Unhealthy generation is terminal until reboot.
 pub struct BootGenerationLedger {
@@ -1638,9 +1662,10 @@ pub struct BootGenerationLedger {
     inventory_bound: Option<BootInventoryBoundReceipt>,
     capacity: Option<BootCapacityReservationReceipt>,
     roots: [Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
-    /// The sole owner of unpublished BootWired initial-view rollback/publish leases after the
-    /// materializer retires. A lease is move-only and never reconstructed from a receipt/digest.
-    root_view_leases: [Option<UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>>; MAX_BOOT_ROOTS],
+    /// The sole owner of adopted BootWired initial-view rollback/publish leases. Terminal
+    /// cleanup retains the authority's rollback fact in the same slot after consuming the
+    /// move-only lease; neither is reconstructed from a receipt/digest.
+    root_view_journal: [Option<RootViewJournalEntry>; MAX_BOOT_ROOTS],
     root_view_identities: [Option<RootViewLeaseAdoptionIdentity>; MAX_BOOT_ROOTS],
     resident_receipt: Option<BootResidentMaterializationReceipt>,
     inventory_frozen: Option<BootInventoryFrozenReceipt>,
@@ -1686,7 +1711,7 @@ impl BootGenerationLedger {
             inventory_bound: None,
             capacity: None,
             roots: [None; MAX_BOOT_ROOTS],
-            root_view_leases: [const { None }; MAX_BOOT_ROOTS],
+            root_view_journal: [const { None }; MAX_BOOT_ROOTS],
             root_view_identities: [None; MAX_BOOT_ROOTS],
             resident_receipt: None,
             inventory_frozen: None,
@@ -1738,7 +1763,7 @@ impl BootGenerationLedger {
             core::ptr::addr_of_mut!((*this).inventory_bound).write(None);
             core::ptr::addr_of_mut!((*this).capacity).write(None);
             core::ptr::addr_of_mut!((*this).roots).write([None; MAX_BOOT_ROOTS]);
-            core::ptr::addr_of_mut!((*this).root_view_leases)
+            core::ptr::addr_of_mut!((*this).root_view_journal)
                 .write([const { None }; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_view_identities).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).resident_receipt).write(None);
@@ -2341,7 +2366,7 @@ impl BootGenerationLedger {
             || self.generation != Some(generation)
             || self.source_lease.is_none()
             || self.blueprint.is_none()
-            || self.root_view_leases.iter().any(Option::is_some)
+            || self.root_view_journal.iter().any(Option::is_some)
         {
             return Err(BootGenerationLedgerError::WrongPhase);
         }
@@ -2398,7 +2423,7 @@ impl BootGenerationLedger {
         assert_eq!(self.phase, BootGenerationPhase::InventoryBound);
         assert_eq!(self.generation, Some(prepared.generation));
         assert_eq!(self.transition_sequence, prepared.transition_sequence);
-        assert!(self.root_view_leases.iter().all(Option::is_none));
+        assert!(self.root_view_journal.iter().all(Option::is_none));
         assert!(leases[prepared.root_count..].iter().all(Option::is_none));
         for (index, identity) in prepared.identities.iter().enumerate() {
             let Some(identity) = identity else {
@@ -2418,11 +2443,11 @@ impl BootGenerationLedger {
                 prepared.identities[index]
                     .expect("root-view adoption preflight fixed every canonical identity"),
             );
-            self.root_view_leases[index] = Some(
+            self.root_view_journal[index] = Some(RootViewJournalEntry::Unpublished(
                 lease
                     .take()
                     .expect("root-view adoption preflight fixed every lease"),
-            );
+            ));
         }
         self.phase = BootGenerationPhase::RootViewsUnpublished;
         self.bump_transition();
@@ -2456,8 +2481,9 @@ impl BootGenerationLedger {
         if expected_role != role || address_space.generation == 0 {
             return Err(BootGenerationLedgerError::InvalidRootReceipt);
         }
-        let lease = self.root_view_leases[root_index]
+        let lease = self.root_view_journal[root_index]
             .as_ref()
+            .and_then(RootViewJournalEntry::unpublished)
             .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
         if lease.address_space() != address_space
             || lease.pager_mode() != (InitialPagerMode::BootWired { generation, role })
@@ -2479,8 +2505,9 @@ impl BootGenerationLedger {
     ) -> UnpublishedViewLease<MAX_LAYOUT_MAPPINGS> {
         self.preflight_materializer_root_view_lease(root_index, generation, role, address_space)
             .expect("materializer root-view lease must be preflighted before consumption");
-        self.root_view_leases[root_index]
+        self.root_view_journal[root_index]
             .take()
+            .and_then(RootViewJournalEntry::into_unpublished)
             .expect("preflighted materializer root-view lease must remain uniquely owned")
     }
 
@@ -2491,7 +2518,7 @@ impl BootGenerationLedger {
         assert!(self.capacity.is_none());
         assert!(self.roots.iter().all(Option::is_none));
         assert!(self.resident_receipt.is_none());
-        assert!(self.root_view_leases.iter().all(Option::is_none));
+        assert!(self.root_view_journal.iter().all(Option::is_none));
         assert_eq!(self.started_mask, 0);
         assert_eq!(self.ready_mask, 0);
         self.phase = BootGenerationPhase::RootViewsRollbackPending;
@@ -2503,7 +2530,7 @@ impl BootGenerationLedger {
         assert!(self.capacity.is_none());
         assert!(self.roots.iter().all(Option::is_none));
         assert!(self.resident_receipt.is_none());
-        assert!(self.root_view_leases.iter().all(Option::is_none));
+        assert!(self.root_view_journal.iter().all(Option::is_none));
         let root_count = self
             .blueprint
             .expect("rollback phase has blueprint")
@@ -2563,10 +2590,10 @@ impl BootGenerationLedger {
             .iter()
             .skip(blueprint.root_count as usize)
             .any(Option::is_some)
-            || self.root_view_leases[..blueprint.root_count as usize]
+            || self.root_view_journal[..blueprint.root_count as usize]
                 .iter()
                 .any(Option::is_none)
-            || self.root_view_leases[blueprint.root_count as usize..]
+            || self.root_view_journal[blueprint.root_count as usize..]
                 .iter()
                 .any(Option::is_some)
         {
@@ -2579,8 +2606,9 @@ impl BootGenerationLedger {
             .enumerate()
         {
             let receipt = receipt.ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
-            let lease = self.root_view_leases[index]
+            let lease = self.root_view_journal[index]
                 .as_ref()
+                .and_then(RootViewJournalEntry::unpublished)
                 .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
             let root = blueprint
                 .root(index)
@@ -2908,7 +2936,7 @@ impl BootGenerationLedger {
             || pm_termination.address_space != Some(pm_root.expected_address_space)
             || pm_termination.context != Some(pm_root.expected_context)
             || pm_termination.cause != TerminationCause::StartFailed
-            || self.root_view_leases[pm_root_index].is_some()
+            || self.root_view_journal[pm_root_index].is_some()
             || self.start_permit_wait_sources[pm_root_index].is_some()
         {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
@@ -2919,7 +2947,7 @@ impl BootGenerationLedger {
         for root_index in 0..MAX_BOOT_ROOTS {
             if root_index >= root_count {
                 if self.roots[root_index].is_some()
-                    || self.root_view_leases[root_index].is_some()
+                    || self.root_view_journal[root_index].is_some()
                     || self.start_permit_wait_sources[root_index].is_some()
                     || self.root_termination_facts[root_index].is_some()
                 {
@@ -2932,7 +2960,7 @@ impl BootGenerationLedger {
                 roots[root_index] = Some(root);
                 continue;
             }
-            if self.root_view_leases[root_index].is_none()
+            if self.root_view_journal[root_index].is_none()
                 || self.root_termination_facts[root_index].is_some()
             {
                 return Err(BootGenerationLedgerError::InvalidFailureFact);
@@ -6056,7 +6084,7 @@ impl BootGenerationLedger {
             let receipt = self.ready_failure_facts[index];
             if index >= root_count {
                 if root.is_some()
-                    || self.root_view_leases[index].is_some()
+                    || self.root_view_journal[index].is_some()
                     || self.root_view_identities[index].is_some()
                     || termination.is_some()
                     || receipt.is_some()
@@ -6107,14 +6135,34 @@ impl BootGenerationLedger {
             {
                 return Err(BootGenerationLedgerError::InvalidFailureFact);
             }
-            let has_termination = termination.is_some();
-            if started || has_termination {
-                if self.root_view_leases[index].is_some() {
+            if started {
+                if self.root_view_journal[index].is_some() {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            } else if let Some(termination) = termination {
+                if termination.cause == TerminationCause::StartFailed {
+                    if let Some(journal) = self.root_view_journal[index].as_ref() {
+                        let RootViewJournalEntry::RolledBack(fact) = journal else {
+                            return Err(BootGenerationLedgerError::InvalidFailureFact);
+                        };
+                        if fact.address_space() != identity.address_space
+                            || fact.pager_mode() != identity.pager_mode
+                            || fact.lease_digest() != identity.digest
+                            || fact.lease_count() != identity.count
+                            || termination.exit
+                                != ExitOperationId::new(root.prepared_lifecycle_epoch.raw())
+                                    .ok_or(BootGenerationLedgerError::InvalidFailureFact)?
+                        {
+                            return Err(BootGenerationLedgerError::InvalidFailureFact);
+                        }
+                    }
+                } else if self.root_view_journal[index].is_some() {
                     return Err(BootGenerationLedgerError::InvalidFailureFact);
                 }
             } else {
-                let lease = self.root_view_leases[index]
+                let lease = self.root_view_journal[index]
                     .as_ref()
+                    .and_then(RootViewJournalEntry::unpublished)
                     .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
                 if lease.address_space() != identity.address_space
                     || lease.pager_mode() != identity.pager_mode
@@ -7114,8 +7162,9 @@ impl BootGenerationLedger {
         {
             return Err(BootGenerationLedgerError::InvalidRootReceipt);
         }
-        let lease = self.root_view_leases[root_index]
+        let lease = self.root_view_journal[root_index]
             .as_ref()
+            .and_then(RootViewJournalEntry::unpublished)
             .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
         if lease.address_space() != plan.expected_address_space
             || lease.pager_mode()
@@ -7166,7 +7215,15 @@ impl BootGenerationLedger {
         {
             return Err(BootGenerationLedgerError::InvalidRootReceipt);
         }
-        Ok(self.root_view_leases[root_index].is_some())
+        match self.root_view_journal[root_index].as_ref() {
+            Some(RootViewJournalEntry::Unpublished(_)) => Ok(true),
+            Some(RootViewJournalEntry::RolledBack(_)) => {
+                self.retained_terminal_root_fault_rollback(plan)?;
+                Ok(false)
+            }
+            // Published roots and materializer-owned rollback both move their lease out.
+            None => Ok(false),
+        }
     }
 
     /// Consume the exact unpublished lease after the caller's complete effect-free preflight.
@@ -7178,8 +7235,9 @@ impl BootGenerationLedger {
     ) -> UnpublishedViewLease<MAX_LAYOUT_MAPPINGS> {
         self.preflight_root_view_lease(plan)
             .expect("root view lease must be preflighted before consumption");
-        self.root_view_leases[plan.root_index as usize]
+        self.root_view_journal[plan.root_index as usize]
             .take()
+            .and_then(RootViewJournalEntry::into_unpublished)
             .expect("preflighted root view lease must remain uniquely owned")
     }
 
@@ -7189,9 +7247,92 @@ impl BootGenerationLedger {
     ) -> UnpublishedViewLease<MAX_LAYOUT_MAPPINGS> {
         self.preflight_terminal_root_view_lease(plan)
             .expect("terminal cleanup lease must be preflighted before consumption");
-        self.root_view_leases[plan.root_index as usize]
+        self.root_view_journal[plan.root_index as usize]
             .take()
+            .and_then(RootViewJournalEntry::into_unpublished)
             .expect("preflighted terminal cleanup lease must remain uniquely owned")
+    }
+
+    pub(crate) fn commit_terminal_root_fault_rollback<
+        const THREADS: usize,
+        const ADDRESS_SPACES: usize,
+    >(
+        &mut self,
+        root: BootRootStartPlan,
+        prepared: PreparedUnpublishedFaultRollback<MAX_LAYOUT_MAPPINGS>,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    ) {
+        self.preflight_terminal_root_view_lease(root)
+            .expect("terminal fault rollback requires the exact unpublished lease");
+        let root_index = root.root_index as usize;
+        let lease = self.root_view_journal[root_index]
+            .take()
+            .and_then(RootViewJournalEntry::into_unpublished)
+            .expect("terminal fault rollback lease must remain uniquely owned");
+        let fact = fault
+            .commit_unpublished_fault_rollback(lease, prepared)
+            .expect("terminal fault rollback preflight must remain exact");
+        self.root_view_journal[root_index] = Some(RootViewJournalEntry::RolledBack(fact));
+    }
+
+    pub(crate) fn retained_terminal_root_fault_rollback(
+        &self,
+        root: BootRootStartPlan,
+    ) -> Result<UnpublishedFaultRollbackFact<MAX_LAYOUT_MAPPINGS>, BootGenerationLedgerError> {
+        let generation = self
+            .generation
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let root_index = root.root_index as usize;
+        if root.generation != generation
+            || root_index >= blueprint.root_count as usize
+            || self.started_mask & (1u16 << root.root_index) != 0
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let mut canonical = self.preflight_root(generation, root.root_index)?;
+        // This observes retained history after the terminal transaction. Its sequence and
+        // WaitSource may already have advanced/closed; neither authorizes a new effect here.
+        canonical.transition_sequence = root.transition_sequence;
+        canonical.permit_wait_source = root.permit_wait_source;
+        if canonical != root {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        let termination = self.root_termination_facts[root_index]
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        if termination.process != root.expected_process
+            || termination.exit
+                != ExitOperationId::new(root.expected_lifecycle_epoch.raw())
+                    .ok_or(BootGenerationLedgerError::InvalidFailureFact)?
+            || termination.lifecycle_epoch != root.expected_lifecycle_epoch
+            || termination.address_space != Some(root.expected_address_space)
+            || termination.context != Some(root.expected_context)
+            || termination.cause != TerminationCause::StartFailed
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let identity = self.root_view_identities[root_index]
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        let fact = match self.root_view_journal[root_index].as_ref() {
+            Some(RootViewJournalEntry::RolledBack(fact)) => *fact,
+            _ => return Err(BootGenerationLedgerError::InvalidFailureFact),
+        };
+        if fact.address_space() != identity.address_space
+            || fact.pager_mode() != identity.pager_mode
+            || fact.lease_digest() != identity.digest
+            || fact.lease_count() != identity.count
+            || fact.address_space() != root.expected_address_space
+            || fact.pager_mode()
+                != (InitialPagerMode::BootWired {
+                    generation,
+                    role: root.expected_role,
+                })
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        Ok(fact)
     }
 
     /// Rehydrate the exact root-start identity for a ledger-owned unpublished rollback.  This
@@ -7246,7 +7387,7 @@ impl BootGenerationLedger {
             && termination.address_space == Some(plan.expected_address_space)
             && termination.context == Some(plan.expected_context)
             && termination.cause == crate::lifecycle::TerminationCause::StartFailed
-            && self.root_view_leases[root_index].is_none()
+            && self.root_view_journal[root_index].is_none()
         {
             Ok(Some(termination))
         } else {
@@ -7635,10 +7776,10 @@ impl BootGenerationLedger {
                 | BootGenerationPhase::Unhealthy
         ));
         let blueprint = self.blueprint.expect("rollback phase has blueprint");
-        assert!(self.root_view_leases[..blueprint.root_count as usize]
+        assert!(self.root_view_journal[..blueprint.root_count as usize]
             .iter()
             .all(Option::is_none));
-        assert!(self.root_view_leases[blueprint.root_count as usize..]
+        assert!(self.root_view_journal[blueprint.root_count as usize..]
             .iter()
             .all(Option::is_none));
         assert_eq!(self.started_mask, 0);
@@ -7682,20 +7823,27 @@ impl BootGenerationLedger {
             self.phase,
             BootGenerationPhase::SourceReleasePending | BootGenerationPhase::RootsMaterialized
         ) {
-            self.root_view_leases[..blueprint.root_count as usize]
+            self.root_view_journal[..blueprint.root_count as usize]
                 .iter()
-                .all(Option::is_some)
-                && self.root_view_leases[blueprint.root_count as usize..]
+                .all(|journal| {
+                    journal
+                        .as_ref()
+                        .is_some_and(|entry| entry.unpublished().is_some())
+                })
+                && self.root_view_journal[blueprint.root_count as usize..]
                     .iter()
                     .all(Option::is_none)
         } else {
-            self.root_view_leases[..blueprint.root_count as usize]
+            self.root_view_journal[..blueprint.root_count as usize]
                 .iter()
                 .enumerate()
-                .all(|(index, lease)| {
-                    lease.is_some() || self.root_termination_facts[index].is_some()
+                .all(|(index, journal)| {
+                    journal
+                        .as_ref()
+                        .is_some_and(|entry| entry.unpublished().is_some())
+                        || self.root_termination_facts[index].is_some()
                 })
-                && self.root_view_leases[blueprint.root_count as usize..]
+                && self.root_view_journal[blueprint.root_count as usize..]
                     .iter()
                     .all(Option::is_none)
         }
@@ -8051,7 +8199,7 @@ impl BootGenerationLedger {
 
     fn clear_prepublication(&mut self) {
         assert!(
-            self.root_view_leases.iter().all(Option::is_none),
+            self.root_view_journal.iter().all(Option::is_none),
             "prepublication clear requires every unpublished view lease to be consumed"
         );
         let generation = self
@@ -8872,10 +9020,25 @@ mod runtime_gate_tests {
                 blueprint.pm_root_index,
             ),
         });
-        fault.rollback_unpublished_views(ledger.root_view_leases[0].take().unwrap());
-        fault.rollback_unpublished_views(ledger.root_view_leases[1].take().unwrap());
+        fault.rollback_unpublished_views(
+            ledger.root_view_journal[0]
+                .take()
+                .and_then(RootViewJournalEntry::into_unpublished)
+                .unwrap(),
+        );
+        fault.rollback_unpublished_views(
+            ledger.root_view_journal[1]
+                .take()
+                .and_then(RootViewJournalEntry::into_unpublished)
+                .unwrap(),
+        );
         if phase != BootGenerationPhase::Active {
-            fault.rollback_unpublished_views(ledger.root_view_leases[2].take().unwrap());
+            fault.rollback_unpublished_views(
+                ledger.root_view_journal[2]
+                    .take()
+                    .and_then(RootViewJournalEntry::into_unpublished)
+                    .unwrap(),
+            );
         }
         ledger.phase = phase;
         if phase == BootGenerationPhase::Unhealthy {
@@ -8951,7 +9114,7 @@ mod runtime_gate_tests {
         ledger.blueprint = Some(blueprint);
 
         let ordinary = ledger.roots[2].unwrap();
-        ledger.root_view_leases[2] = None;
+        ledger.root_view_journal[2] = None;
         ledger.started_mask |= 1 << 2;
         ledger.start_sequences[2] = 42;
         ledger.start_lifecycle_epochs[2] = Some(ordinary.prepared_lifecycle_epoch());
@@ -9623,11 +9786,13 @@ mod runtime_gate_tests {
         pm_start_failed.root_termination_facts[blueprint.pm_root_index as usize] =
             Some(termination);
         let mut fault = BootFault::armed_for_test();
-        pm_start_failed.root_view_leases[1] = Some(fixture_unpublished_view_lease(
-            &mut fault,
-            pm_start_failed.roots[1].unwrap().address_space(),
-            pm_start_failed.generation.unwrap(),
-            pm_start_failed.roots[1].unwrap().role(),
+        pm_start_failed.root_view_journal[1] = Some(RootViewJournalEntry::Unpublished(
+            fixture_unpublished_view_lease(
+                &mut fault,
+                pm_start_failed.roots[1].unwrap().address_space(),
+                pm_start_failed.generation.unwrap(),
+                pm_start_failed.roots[1].unwrap().role(),
+            ),
         ));
         assert!(pm_start_failed
             .validate_published_health_consistency()
@@ -9813,7 +9978,7 @@ mod runtime_gate_tests {
         let blueprint = ledger.blueprint.unwrap();
         let mm_index = blueprint.mm_root_index as usize;
         let mm = ledger.roots[mm_index].unwrap();
-        ledger.root_view_leases[mm_index] = None;
+        ledger.root_view_journal[mm_index] = None;
         ledger.started_mask |= 1 << mm_index;
         ledger.start_sequences[mm_index] = 42;
         ledger.start_lifecycle_epochs[mm_index] = Some(mm.prepared_lifecycle_epoch());
@@ -10305,11 +10470,13 @@ mod runtime_gate_tests {
         termination.cause = TerminationCause::StartFailed;
         pm_start_failed.root_termination_facts[0] = Some(termination);
         let mut fault = BootFault::armed_for_test();
-        pm_start_failed.root_view_leases[1] = Some(fixture_unpublished_view_lease(
-            &mut fault,
-            pm_start_failed.roots[1].unwrap().address_space(),
-            pm_start_failed.generation.unwrap(),
-            pm_start_failed.roots[1].unwrap().role(),
+        pm_start_failed.root_view_journal[1] = Some(RootViewJournalEntry::Unpublished(
+            fixture_unpublished_view_lease(
+                &mut fault,
+                pm_start_failed.roots[1].unwrap().address_space(),
+                pm_start_failed.generation.unwrap(),
+                pm_start_failed.roots[1].unwrap().role(),
+            ),
         ));
         assert!(pm_start_failed
             .validate_published_health_consistency()
@@ -10602,12 +10769,12 @@ mod runtime_gate_tests {
                     identity.digest[0] ^= 1;
                     ledger.root_view_identities[2] = Some(identity);
                 }
-                5 => ledger.root_view_leases[2] = None,
+                5 => ledger.root_view_journal[2] = None,
                 6 => ledger.start_permit_wait_sources[1] = None,
                 _ => unreachable!(),
             }
             let before_lease_presence: [bool; MAX_BOOT_ROOTS] =
-                core::array::from_fn(|index| ledger.root_view_leases[index].is_some());
+                core::array::from_fn(|index| ledger.root_view_journal[index].is_some());
             let before = (
                 ledger.transition_sequence,
                 ledger.source_lease,
@@ -10621,7 +10788,7 @@ mod runtime_gate_tests {
                 "provenance tamper case {case} unexpectedly accepted"
             );
             let after_lease_presence: [bool; MAX_BOOT_ROOTS] =
-                core::array::from_fn(|index| ledger.root_view_leases[index].is_some());
+                core::array::from_fn(|index| ledger.root_view_journal[index].is_some());
             assert_eq!(
                 (
                     ledger.transition_sequence,
@@ -10657,11 +10824,13 @@ mod runtime_gate_tests {
         termination.cause = TerminationCause::StartFailed;
         mixed.root_termination_facts[0] = Some(termination);
         let mut fault = BootFault::armed_for_test();
-        mixed.root_view_leases[1] = Some(fixture_unpublished_view_lease(
-            &mut fault,
-            mixed.roots[1].unwrap().address_space(),
-            mixed.generation.unwrap(),
-            mixed.roots[1].unwrap().role(),
+        mixed.root_view_journal[1] = Some(RootViewJournalEntry::Unpublished(
+            fixture_unpublished_view_lease(
+                &mut fault,
+                mixed.roots[1].unwrap().address_space(),
+                mixed.generation.unwrap(),
+                mixed.roots[1].unwrap().role(),
+            ),
         ));
         mixed.start_permit_wait_sources[2] = None;
         let before = (
@@ -11124,7 +11293,10 @@ mod runtime_gate_tests {
             .preflight_root_view_lease_adoption(generation, identities)
             .unwrap();
         ledger.commit_root_view_lease_adoption(adoption, leases);
-        let pm_lease = ledger.root_view_leases[0].take().unwrap();
+        let pm_lease = ledger.root_view_journal[0]
+            .take()
+            .and_then(RootViewJournalEntry::into_unpublished)
+            .unwrap();
         let pm_start = start_boot_root(&mut lifecycle, &mut fault, &pm_draft, pm_lease);
         // This ledger/lifecycle fixture omits materializer inventory; keep its retained PM
         // handoff exact without claiming production PM publication evidence.
@@ -11298,6 +11470,13 @@ mod runtime_gate_tests {
         let mut devices = DeviceAuthority::<4, 4>::new();
 
         let mut audit_invocations = crate::invocation::InvocationArena::<4>::new();
+        let child_lease = ledger
+            .preflight_terminal_root_view_lease(child_plan)
+            .unwrap();
+        let child_lease_digest = child_lease.digest();
+        let child_lease_count = child_lease.count();
+        let child_lease_epochs: [_; MAX_LAYOUT_MAPPINGS] =
+            core::array::from_fn(|index| child_lease.epoch(index));
         let result = boot_start::terminate_boot_pm(
             &mut ledger,
             &mut lifecycle,
@@ -11355,6 +11534,70 @@ mod runtime_gate_tests {
             Ok(crate::lifecycle::PreparedBootRootTerminalCleanup::AlreadyTerminal)
         ));
         assert_eq!(ledger.root_view_lease_present(child_plan), Ok(false));
+        let child_rollback = ledger
+            .retained_terminal_root_fault_rollback(child_plan)
+            .expect("typed child rollback fact must remain readable after PM cleanup");
+        assert_eq!(child_rollback.address_space(), child_plan.address_space());
+        assert_eq!(
+            child_rollback.pager_mode(),
+            InitialPagerMode::BootWired {
+                generation: child_plan.generation(),
+                role: child_plan.role(),
+            }
+        );
+        assert_eq!(child_rollback.lease_count(), child_lease_count);
+        assert_eq!(child_rollback.lease_digest(), child_lease_digest);
+        assert_ne!(child_rollback.closure_digest(), [0; 32]);
+        for (index, epoch) in child_lease_epochs.iter().enumerate() {
+            assert_eq!(child_rollback.epoch(index), *epoch);
+        }
+        assert_eq!(
+            ledger.retained_terminal_root_fault_rollback(mm_plan),
+            Err(BootGenerationLedgerError::InvalidFailureFact)
+        );
+        let mut wrong_root = child_plan;
+        wrong_root.root_index = mm_plan.root_index;
+        assert!(ledger
+            .retained_terminal_root_fault_rollback(wrong_root)
+            .is_err());
+        let mut wrong_epoch = child_plan;
+        wrong_epoch.expected_lifecycle_epoch = LifecycleEpoch::new(999).unwrap();
+        assert!(ledger
+            .retained_terminal_root_fault_rollback(wrong_epoch)
+            .is_err());
+        let child_bit = 1u16 << child_plan.root_index;
+        ledger.started_mask |= child_bit;
+        assert!(ledger
+            .retained_terminal_root_fault_rollback(child_plan)
+            .is_err());
+        ledger.started_mask &= !child_bit;
+        let saved_child_termination = ledger.root_termination_facts[child_plan.root_index as usize];
+        ledger.root_termination_facts[child_plan.root_index as usize] = None;
+        assert!(ledger
+            .retained_terminal_root_fault_rollback(child_plan)
+            .is_err());
+        ledger.root_termination_facts[child_plan.root_index as usize] = saved_child_termination;
+        let mut wrong_termination = saved_child_termination.unwrap();
+        wrong_termination.exit = ExitOperationId::new(999).unwrap();
+        ledger.root_termination_facts[child_plan.root_index as usize] = Some(wrong_termination);
+        assert!(ledger
+            .retained_terminal_root_fault_rollback(child_plan)
+            .is_err());
+        assert!(ledger.validate_published_health_consistency().is_err());
+        ledger.root_termination_facts[child_plan.root_index as usize] = saved_child_termination;
+        assert_eq!(
+            ledger.retained_terminal_root_fault_rollback(child_plan),
+            Ok(child_rollback)
+        );
+        let child_index = child_plan.root_index as usize;
+        let saved_identity = ledger.root_view_identities[child_index].unwrap();
+        ledger.root_view_identities[child_index]
+            .as_mut()
+            .unwrap()
+            .digest[0] ^= 1;
+        assert!(ledger.root_view_lease_present(child_plan).is_err());
+        assert!(ledger.validate_published_health_consistency().is_err());
+        ledger.root_view_identities[child_index] = Some(saved_identity);
         assert_eq!(
             endpoints.wait_core_mut().source_snapshot(child_wait_source),
             Ok((u64::MAX, START_PERMIT_READY_TERMINAL))

@@ -226,6 +226,7 @@ pub(crate) fn observe_committed_boot_mm_ready<const HANDLES: usize>(
 struct PreparedPmChildCleanup<const PUBLICATION_PERMITS: usize> {
     root: BootRootStartPlan,
     detach: crate::lifecycle::PreparedBootUnpublishedDetach,
+    fault_rollback: crate::fault::PreparedUnpublishedFaultRollback<MAX_LAYOUT_MAPPINGS>,
     table_abort: PreparedBootRootHandleAbort,
     start_failure: PreparedBootStartFailure,
     publication_records: [Option<BootPublicationPermitRecord>; PUBLICATION_PERMITS],
@@ -408,6 +409,9 @@ pub(crate) fn abandon_post_mm_root<
     let detach = lifecycle
         .preflight_boot_unpublished_detach(root, lease, fault, resident)
         .map_err(BootRootStartError::AuthorityRejected)?;
+    let fault_rollback = fault
+        .prepare_unpublished_fault_rollback(lease)
+        .map_err(BootRootStartError::AuthorityRejected)?;
     let (publication_records, publication_record_count) = publication_permits
         .prepared_boot_provider_records(root.process(), root.context())
         .map_err(BootRootStartError::AuthorityRejected)?;
@@ -503,6 +507,7 @@ pub(crate) fn abandon_post_mm_root<
         fault,
         resident,
         detach,
+        fault_rollback,
         table_abort,
         start_failure,
         &publication_records[..publication_record_count],
@@ -927,6 +932,9 @@ pub(crate) unsafe fn prepare_boot_pm_termination_into<
         let detach = lifecycle
             .preflight_boot_unpublished_detach(root, lease, fault, resident)
             .map_err(BootPmTerminationError::AuthorityRejected)?;
+        let fault_rollback = fault
+            .prepare_unpublished_fault_rollback(lease)
+            .map_err(BootPmTerminationError::AuthorityRejected)?;
         reject_pending_boot_device_publication(table_abort.initial_objects(), devices)
             .map_err(BootPmTerminationError::AuthorityRejected)?;
         let (publication_records, publication_record_count) = publication_permits
@@ -1045,6 +1053,7 @@ pub(crate) unsafe fn prepare_boot_pm_termination_into<
                 .write(Some(PreparedPmChildCleanup {
                     root,
                     detach,
+                    fault_rollback,
                     table_abort,
                     start_failure,
                     publication_records,
@@ -1215,8 +1224,7 @@ pub(crate) unsafe fn commit_boot_pm_termination_in_place<
             continue;
         };
         lifecycle.commit_boot_unpublished_detach(cleanup.detach, resident);
-        let lease = ledger.take_terminal_root_view_lease(cleanup.root);
-        fault.rollback_unpublished_views(lease);
+        ledger.commit_terminal_root_fault_rollback(cleanup.root, cleanup.fault_rollback, fault);
         for record in cleanup.publication_records[..cleanup.publication_record_count]
             .iter()
             .flatten()
@@ -2993,6 +3001,7 @@ struct PreparedPostMmAbortPlan<const PUBLICATION_PERMITS: usize> {
     table_abort: PreparedBootRootHandleAbort,
     start_failure: PreparedBootStartFailure,
     detach: crate::lifecycle::PreparedBootUnpublishedDetach,
+    fault_rollback: crate::fault::PreparedUnpublishedFaultRollback<MAX_LAYOUT_MAPPINGS>,
     publication_records: [Option<BootPublicationPermitRecord>; PUBLICATION_PERMITS],
     publication_record_count: usize,
 }
@@ -3116,6 +3125,10 @@ fn preflight_post_mm_abort_plan<
         .preflight_boot_unpublished_detach(root, lease, fault, resident)
         .map_err(BootRootStartError::AuthorityRejected)?;
     unsafe { core::ptr::addr_of_mut!((*output).detach).write(detach) };
+    let fault_rollback = fault
+        .prepare_unpublished_fault_rollback(lease)
+        .map_err(BootRootStartError::AuthorityRejected)?;
+    unsafe { core::ptr::addr_of_mut!((*output).fault_rollback).write(fault_rollback) };
     let (publication_records, publication_record_count) = publication_permits
         .prepared_boot_provider_records(root.process(), root.context())
         .map_err(BootRootStartError::AuthorityRejected)?;
@@ -3929,13 +3942,13 @@ fn commit_abandonment<
     fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
     resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
     detach: crate::lifecycle::PreparedBootUnpublishedDetach,
+    fault_rollback: crate::fault::PreparedUnpublishedFaultRollback<MAX_LAYOUT_MAPPINGS>,
     table_abort: PreparedBootRootHandleAbort,
     start_failure: PreparedBootStartFailure,
     publication_records: &[Option<BootPublicationPermitRecord>],
 ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootStartError> {
     lifecycle.commit_boot_unpublished_detach(detach, resident);
-    let lease = ledger.take_root_view_lease(ledger_plan.root_start());
-    fault.rollback_unpublished_views(lease);
+    ledger.commit_terminal_root_fault_rollback(ledger_plan.root_start(), fault_rollback, fault);
     for record in publication_records.iter().flatten().copied() {
         publication_permits.commit_abort_prepared(record.permit, record.generation);
     }
@@ -4018,8 +4031,12 @@ fn commit_terminal_failure<
     // this commit returns. Full publication-record storage remains borrowed in the scratch.
     let detach = unsafe { core::ptr::addr_of!(admission.detach).read() };
     lifecycle.commit_boot_unpublished_detach(detach, resident);
-    let lease = ledger.take_root_view_lease(admission.ledger_plan.root_start());
-    fault.rollback_unpublished_views(lease);
+    let fault_rollback = unsafe { core::ptr::addr_of!(admission.fault_rollback).read() };
+    ledger.commit_terminal_root_fault_rollback(
+        admission.ledger_plan.root_start(),
+        fault_rollback,
+        fault,
+    );
     for record in admission.publication_records[..admission.publication_record_count]
         .iter()
         .flatten()

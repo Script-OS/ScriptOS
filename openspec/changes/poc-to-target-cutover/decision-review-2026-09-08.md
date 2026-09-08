@@ -1689,3 +1689,69 @@ runner `f14eaceaa97a136c4410f1cfa7a07244412b91dec3a9497b5ccd7badc84e4223`，obse
 全部 QEMU/GDB 已退出，各 run.raw 已删除；OpenSpec strict 校验通过。下一步仍是未启动 root
 的 typed rollback facts/Completion，以及未移交 registry、Prepared control、Armed handoff 的
 最终关闭。本切片不宣告提前退出或整代 retirement 完成。
+
+
+## 48. 未启动 root 的 fault rollback 证明留在原 view journal
+
+沿 §47 发现的缺口继续实现。按用户授权采用原 slot 的状态转换：ledger 原先持有的 unpublished
+view lease，在 PM child cleanup、显式 Close(StartPermit) abandonment、post-MM StartCommit
+失败的回滚中，由 fault authority 的 typed prepare/commit 消费，原 slot 随即保存返回的完整
+`UnpublishedFaultRollbackFact`。不另建 owner 数组，不从空 fault slot 或 digest 重建证明。
+
+全部 typed fault plan 必须与原 detach/table-abort/start-failure 一起在首个副作用前准备。
+提交仍使用原 runtime mutation gate：先 detach，再消费 exact lease / fault plan，并保存
+rollback fact，随后完成原 handle/producer/StartFailed 与 ledger 事务。已有 ledger transition
+计划仍有效，保存 fault fact 不自行递增 transition sequence。成功 StartCommit 仍消费 lease
+进入 published fault 图，不能保存 unpublished rollback fact。
+
+原 whole-generation materializer 回滚继续持有其自己的移动后 journal，不复制其中的 facts。
+当前切片只补足此前不可恢复地丢失的终态证明；后续未启动 root scrub、typed final release、
+Completion 与 ack 必须实际消费这些证明。原 generation rollback receipt 与非零 StartFailed
+status 的准入边界不在这里顺手放宽；已启动 MM 的 registry/control/handoff 收尾也保持独立。
+
+复核补充：MM StartFailed 路径已经由 materializer 的 typed commit 保存原 fact。ledger 中的
+`None` 在该路径合法，不能为统一三条 cleanup 路径而复制它，或者要求所有 StartFailed 都在
+ledger 持有 fact。health 检查在 journal 为 RolledBack 时核对 exact identity；相应 lease-presence
+观察同时验证保留 fact。retained getter 只读历史静态 root 身份，不把随后推进的 ledger
+transition sequence 或已关闭的 permit WaitSource 当成该证明失效。
+
+host 925 项通过；实际 PM termination fixture 覆盖 child 的原 lease digest、逐项 epoch、
+typed commit 后 fact 读回，以及错误 root/epoch/started bit/termination 的拒绝，MM 原 journal
+路径仍有效。formal47 全部 host/cross/ELF/debt 与 signed raw-image 门通过；Thread/idle 栈仍为
+256 KiB，最深退出调用链231,232 bytes，PM退出入口127,216 bytes，未做单帧压缩。
+
+冻结 `audit-seven-v35/`，kernel
+`5c7ff3c98244495b923a4f2a701b15b2610a8ba2b6a4d5550f6c75d27b486633`；boot/profile/七根
+ELF 与 v34 相同，完整 manifest 在该目录 sha256.txt。raw
+`85103a3006f57e33bf9022f85ff3c6d978d034164ca3b3cc017bfe84390a41c7`，provisioned
+`a221dcc54ea523905c480fe059aea997005950b2138ea918740f0b707d9199a4`，受保护前缀逐字节不变，
+摘要 `3fee08a15ffbd3b87559da7e8066d2a7cafcf2c2c9155e9bbff48dc08123c8f9`。
+
+真实提前退出 `audit-seven-v35-pm-terminal-window/` 沿 §47 原唯一用户 ecall 注入：MM 已 Start
+一次、尚无 Ready，PM 的首个 child permit Close 改为 ProcessExitDeclare。按实际冻结 ELF 的
+两个 `commit_unpublished_fault_rollback` clone 设置只读观测，记录五次入口及五次返回。
+证明的完整字段保留由上面的真实 host fixture 核对。
+其后仍为整窗关闭一次、49 页 transport scrub/recycle、两个 AS detach、131 页 semantic scrub，
+共185次true，最终prepare返回StalePermit17，没有Completion。此处只确认新rollback调用与原
+transport切片，整代提前退出保持未通过。
+runner `2f24545cc2fd5ce1886ac7d9a1405cd261e2ddcab360e6fb754ed9af48fc118e`，observer
+`8f599ec2fda23b3ed7865aba0a778f8daba4c09ba03245b0b316812777bf76a5`，trace
+`6d8fcf31cd15502b8be9d6a9ac20c971503eb4e92bc4f538b4628a80413ffefc`，uart
+`34451cd9225a8afed73acea3068a305d9b7c663471850ffa2a699023d3b51152`。
+
+后续拆分：先把 ledger-owned StartFailed root 的原 DetachedAwaitingScrub journal 接入现有
+resident scrub 调度，保持每轮一页与真实 HS receipt；它们在本轮 terminal cleanup 已经 detach，
+不进入 published D90 detach 流。混合代最终释放仍需独立收敛：现有 unpublished final-release
+输入依赖 BootRootLaunchDraft 和全代 BootGenerationRollbackReceipt，Completion 准入又仅为
+PM特例接受非零StartFailed status。这些接口需要与精确原root/fault/termination身份一起设计，
+不能为复用旧函数而拼造全代receipt，也不能笼统允许所有非零status。本轮不修改这些接口。
+
+同镜像正常回归 `audit-seven-v35-generation-final-release/` 通过。全部child Ready后才安装退出
+断点，完成7次D130 detach、829页真实semantic scrub、7次最终prepare先于任何最终提交，然后
+一轮发布7份完整Completion、ledger记录和双方ack。867次true、第868次false，done=true，
+此次Pending bulk为0。runner
+`19317cf69ead9e39f25e4c13ad787ac87b841145d8b7245a45d93f99f4cf1341`，observer
+`e7b3ee28ba8b463c4cd29dad63f6cb478243d78649f2b9d7c58c04b075fa3124`，trace
+`becfacd353a24b065c2d2d89bdd5edd94c6555f516d4d0ea81cb9a5a8d788dab`，uart
+`1db3eeefcb47d36424e656f89c6d8ff58344eb267e6845139a48ced0eb5abe47`。
+两个v35回归的QEMU/GDB均已退出，run.raw已删除；OpenSpec strict与diff检查通过。
