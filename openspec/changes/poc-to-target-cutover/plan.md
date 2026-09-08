@@ -6906,10 +6906,10 @@ C4 只构建/验证普通 Native artifact、依赖 corpus 与装配输入；首�
 - **Depends on**：ABI-5、MM-2、PKG-1、ASM-1、LIFE-1；正式 Native runtime heap 依赖 MEM-HEAP-1 的 M1 切片（D122），纯 target/ELF codec 不因此等待 heap runtime。
 - **Goal**：提供 Rust custom target、linker policy、CRT/`_start`、panic/allocator、StartupData/EnvBlock parser、最小 libOS 和 package builder；输出真实 `ET_DYN` PIE/PIC、`NT_SOS_ABI/IMPORTS`、content/runtime-semantic PackageRevision inputs与detached signed BuildProvenanceAttestation，先跑通 single-member LoadPlan，再以真实 `/deps` 多 ELF corpus 完成 edge-bound eager relocation、GOT/PLT、TLS/RELRO；StartCommit 前 exact ABI/InitialThreadPlan 核对。
 - **Required gates**：T1–T5；hello/coreutils 由 SDK 从零构建、malformed ELF corpus、segment/relocation overflow、ASLR 多次启动、W^X/text relocation、unknown note、dependency/version/symbol mismatch、两个版本并存、同一PackageRevision在两个合法exact closure下得到不同NativeLoadPlan/closure digest/cache entry、至少一个超出纯 `R_RISCV_RELATIVE` 的真实依赖调用、old kernel revision拒绝、无 runtime path/SONAME 搜索。
-- **OSABI hard-cut gate**：当前C3 closed-world root只接受pre-v1 System V OSABI 0载体，且不得因
-  `#[used]`/`SHF_GNU_RETAIN`漂移成GNU OSABI。NATIVE-1必须明确分配provisional ScriptOS OSABI，并将
-  custom target/linker、producer parser、`NT_SOS_ABI`、semantic profile与正反ELF corpus一次切换；不接受
-  0/3双值旁路、不把GNU值解释为ScriptOS，也不对签名后的原始ELF做header patch。
+- **Native identification gate**：临时§81按授权修订：ordinary v1固定OSABI/ABIVERSION=0/0，
+  以必需`NT_SOS_ABI/IMPORTS`与manifest全等核对表达ScriptOS身份，不为header标记维护LLVM分支。
+  C3仍是缺少ordinary notes/promote的pre-v1输入。custom target/linker、producer、完整Native
+  semantic profile与正反corpus必须按同一契约闭合；不接受0/3双值、GNU retain漂移或签名后改头。
 - **Deletes**：`--oformat=binary` flat app、固定 VA image、PM copy image、QEMU loader app source。
 
 ### WASM-1 Core bring-up 与 Component/WIT 正式路径

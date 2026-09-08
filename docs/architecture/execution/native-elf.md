@@ -205,6 +205,11 @@ PackageId/版本/ABI/symbol/pin是manifest与ELF共用的核心约束，`DtNeede
 的note映射中出现。同包多个ELF复用slot时核心约束必须逐字相等，不能静默求交；不同需求用
 不同slot。内容表不承载进程外ServiceRequirements。完整note外层与symbol投影仍在C4 Native门。
 
+临时§81进一步固定首个跨包symbol profile的最小边界：undefined imports必须具有标准symbol
+version，VERNEED.vn_file必须唯一对应当前ELF的一条DT_NEEDED。无版本跨包undefined、weak
+undefined及重复DT_NEEDED名拒绝；不以全进程搜索补齐。自身内部符号不因此强制版本化。
+notes外层已由native-notes v1固定；symbol canonical投影及实际dynamic核对仍属于未完成门。
+
 Rust 没有稳定的跨编译器 Rust ABI。跨包 RuntimeCode 若暴露稳定 C ABI 或明确版本化的 ScriptOS Native ABI，可以使用版本范围、AbiContractId 和 symbol version；若直接暴露 Rust 类型、trait、泛型布局或 Rust calling convention，则必须把相应canonical Rust ABI semantic profile与必要的revision pin写入consumer requirements，assembler再把满足它的exact provider PackageRevision锁入PackageInstance/AssemblyRevision，并在provenance中记录actual toolchain；无法形成稳定semantic profile时必须静态链接进主ELF。
 
 ### 2.18.8 ScriptOS ELF 扩展规则
@@ -215,20 +220,28 @@ Native ELF v1 采用最小扩展：
 
 | ELF 位置 | ScriptOS 规则 |
 |---|---|
-| `EI_OSABI` | 标识 ScriptOS Native ABI；正式数值稳定前可以是明确登记的 provisional 值，但不能单独作为执行权威 |
-| `EI_ABIVERSION` | 只表达粗粒度不兼容 ABI epoch；完整身份在 note 中 |
+| `EI_OSABI` | v1固定`ELFOSABI_NONE(0)`；不分配私有OSABI字节，ScriptOS身份由必需note与manifest全等核对 |
+| `EI_ABIVERSION` | v1固定0；schema/ABI epoch与完整身份在note中 |
 | `e_machine` | 始终表达真实 ISA；RISC-V 使用 `EM_RISCV`，ScriptOS 不是新机器类型 |
 | `e_flags` | 保留 processor psABI 语义；v1 不塞 package、permission 或重复 OS 标志 |
 | `PT_NOTE`/`SHT_NOTE` | 承载必须由 loader 看见的 `.note.scriptos.*` |
 | 普通非 alloc section | 可承载 build/provenance/debug 元数据，但不是启动权威 |
 | OS-specific `PT/SHT/DT` 和 flag 范围 | v1 预留；只有标准 ELF 无法表达真实装载语义时才分配 |
 
-在 `NATIVE-1` 原子定稿专用 OSABI 数值与 `NT_SOS_ABI` 以前，C3 closed-world SYSTEM root 的
-构建载体仍使用被producer明确锁定的 System V OSABI 0；它是pre-v1迁移输入，不是Linux兼容声明，也
-不能据此把这些root计为普通ScriptOS Native应用闭环。linker必须直接产出该canonical header；禁止让
-`SHF_GNU_RETAIN`等工具链副作用把它改成GNU OSABI，也禁止producer为跑绿同时接受0/3，或在签名后
-post-link改写header。`NATIVE-1`分配provisional ScriptOS值时，custom target/linker、package producer、
-malformed corpus、PackageRevision semantic profile和本表必须一次硬切，不保留旧值兼容分支。
+2026-09-09按用户授权采用临时§81的修订：不再以分配专用OSABI字节作为NATIVE-1前提。
+gABI允许0表示未指定，并将64–255的解释交给processor psABI；它不是任意OS的私有编号池。
+当前方案不重定义OS-specific ELF字段，使用标准厂商note已能完整承载身份，无需仅为一个标记
+维护LLVM分支。OSABI 0不声明Linux兼容，也不能独自识别ScriptOS程序。
+
+C3 closed-world SYSTEM root继续使用producer锁定的0/0头；它没有完整ordinary notes与
+promote验证，仍是pre-v1输入，不能因此计为普通Native闭环。ordinary producer必须拒绝缺note、
+重复note和note/manifest不一致；custom target/linker产物、validator、semantic profile及corpus
+按这个完整契约一起闭合。linker直接产出canonical header，禁止接受0/3双口径、依赖
+`SHF_GNU_RETAIN`改变OSABI或在签名后改写。以后若确需改变ELF字段解释，再单独裁决编号与工具链。
+
+依据：[gABI ELF identification](https://gabi.xinuos.com/elf/02-eheader.html#elf-identification)。
+两种note的有界descriptor现见[native-notes v1.0](../../interfaces/storage-formats/native-notes-v1.0.md)；
+descriptor/manifest核对不代替目标语义、符号、重定位或provider闭包验证。
 
 一个标准 `PT_NOTE` 至少包含：
 

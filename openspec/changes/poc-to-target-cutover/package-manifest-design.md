@@ -79,8 +79,9 @@ Package Store核对raw ELF、PT_NOTE及dynamic facts，不能相信producer预�
 最终外层必须能承载Native主程序与RuntimeCode的完整需求：目标/ISA、Native/Kernel/Startup ABI、
 link/load policy、entry/Ready contract、imports和derived-artifact policy。WASM保持独立format/
 runtime profile；尚不支持的profile必须拒绝，不能退化为Resource后又允许Action执行。
-C3 frozen root载体不因此自动成为ordinary Native ABI v1；专用OSABI、NT_SOS_ABI、custom target/
-linker及producer仍按NATIVE-1一起硬切，禁止增加0/新值兼容分支。
+C3 frozen root载体不因此自动成为ordinary Native ABI v1。临时§81修订专用OSABI方案：固定
+0/0头，以必需的NT_SOS_ABI/IMPORTS和manifest核对区分ordinary契约；不为标记维护LLVM分支。
+custom target/linker、notes、producer及validator仍须按NATIVE-1同一契约闭合，不接受0/3双口径。
 
 必须补齐的符号规则包括无版本undefined symbol如何关联直接依赖、重复直接定义的歧义处理、
 weak undefined/hidden version、symbol type/size/TLS及relocation用途约束，以及没有imports时的

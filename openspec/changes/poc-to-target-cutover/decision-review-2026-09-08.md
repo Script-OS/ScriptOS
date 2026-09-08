@@ -3761,3 +3761,68 @@ main/data乱序，完整parser与独立字段测试直接拒绝。父代理核�
 本轮不修改C3 kernel policy/root preimage，不重生冻结QEMU工件，不进行单帧优化，Thread/idle仍256KiB。
 下一步是Native note/符号/ABI与实际对象语义核对，以及两种合法provider closure的完整identity
 corpus；4.2仍开放。独立provenance输入与持久发布恢复继续留在4.3/4.4，不混入本次外层codec。
+
+## 81. Native身份改用必需note；关闭声明读取子项
+
+承接`097fb01`，本轮完成Native ABI/imports descriptor、PT_NOTE读取及manifest声明核对。
+这是4.2的一个子项，真实symbol/relocation/provider closure与完整Native semantic profile仍未完成。
+
+### 按授权采用的两项修订
+
+1. **取消专用OSABI字节前提。** ordinary v1固定OSABI/ABIVERSION=0/0，靠必需ScriptOS notes
+   和manifest交叉验证完整身份。gABI允许0表示未指定；64–255的解释属于processor psABI，
+   不是任意OS私有编号池。当前使用标准vendor note，不重定义OS-specific ELF字段，仅为标记
+   维护LLVM分支没有必要。此项明确取代原native-elf/plan的provisional OSABI硬切要求，已同步
+   两处权威文档及manifest设计稿。C3依然缺ordinary notes/promote，不因此成为普通Native应用。
+   仍拒绝0/3双口径、GNU retain漂移、签名后改头；以后出现新ELF字段语义再裁决编号。
+2. **首个跨包symbol profile要求版本化strong undefined。** 每个VERNEED.vn_file必须唯一
+   对应当前ELF一条DT_NEEDED；重复NEEDED名、无版本跨包undefined、weak undefined拒绝。
+   这样直接edge可由标准version表确定，无需新增符号到slot的第二份字符串语言。自身内部符号
+   不强制版本化。type/size/visibility/TLS/relocation用途、canonical symbol投影及ABI contract
+   内容schema仍要完成；不能因为note含一个非零symbol digest就勾该门。
+
+标准依据：[gABI ELF identification](https://gabi.xinuos.com/elf/02-eheader.html#elf-identification)。
+本机LLVM22.1.8的MCELFObjectWriter::getOSABI默认分支返回ELFOSABI_NONE；现有scriptos target
+和linker script没有专用头字段开关。子代理核对工具链，父代理复读本地头文件并实际构建载体。
+这不是“保持旧头即完成Native”的兼容方案；ordinary识别还必须通过完整notes和后续深验证。
+
+### 已实现与边界
+
+- `native-notes-v1.0.md`固定256-byte ABI descriptor、24-byte imports header、ordinal数组
+  和完整既有content表。imports空48/max10544 bytes，ordinal是0..count-1排列，核心表按slot序，
+  全部mandatory RuntimeCode。服务摘要绑定当前ELF选中的canonical服务子表，空表也hash。
+- shared仅含值/借用codec和域分离摘要，无resolver、发布或授权。固定角色/Kernel/Trap/Startup
+  结构，opaque target/profile/feature语义留给真正Native validator，不把非零判定称作支持。
+- packaging只通过ELF header/program headers读取两种必需note，不依赖section table。
+  逐项拒绝重复/缺项/截断/padding/unknown note及错误0/0头，并重算imports digest。
+- `check_manifest`核对当前raw对象长度/hash、Executable字段、exact content子表及service摘要；
+  不检查其它对象，不核对DT_NEEDED/dynsym/relocation，不产生verified-package或LoadPlan。
+  已解析raw与declarations保持私有，避免调用方替换字段后仍借用原raw hash通过核对。
+- notes的DtNeededOrdinal保留ELF局部意义，manifest不重复存该字段。不同合法ordinal排列可以
+  有相同包级core requirements；后续dynamic阶段必须逐项核对NEEDED关系。审查提出的ordinal
+  “缺口”属于这个已明确的未完成门，不用伪造检查把它藏起来。mask越界由不可伪造的已parse
+  PackageManifest拒绝，本层不复制第二套mask规则。
+
+### 真实载体、复核与验证
+
+独立Python generator经clang/ld.lld22.1.8生成RV64 ET_DYN、e_flags1、OSABI/ABIVERSION0/0。
+两个note合计352 bytes，位于PT_NOTE；llvm-objcopy --strip-sections后仍可读取，而ObjectHash
+不同。carrier只有ret与人工profile，明确不是SDK应用/合法provider；非空imports变异样本
+只测声明一致，因缺对应dynamic facts必须在后续阶段拒绝。
+
+carrier2600 bytes，SHA256 `b3981987bf62a62030557cc66eb17abc82e6deb8662c35a9f6978eae82dcea79`；
+无section版本1249 bytes，SHA256 `752e05b358eab6aa016158e32e24fa3e37d1fe62d5832d3f3ed0ac5e47884f98`。
+另一scratch目录重建后两文件逐字相等，生成器和工件均保留在packaging/tests/fixtures/native-notes。
+
+低消耗子代理实现descriptor，父代理复核后要求摘要只从已parse值获取、删去恒等字段并补边界。
+父代理另补失败零写入、反序ordinal、只读封装及integration corpus。首次host测试暴露object crate
+的默认宿主指针对齐要求；启用其unaligned byte reader后通过，未放宽文件内offset/alignment规则。
+原有packaging67项回归同时通过；没有为fixture拷贝对齐buffer或改原始header。
+
+实际验证：shared275 passed；packaging原67 passed、Native integration5 passed；独立工件再生
+相等；RV64gc no_std默认及package-format均通过；OpenSpec严格验证、rustfmt、diff检查通过。
+第一次cross误用了未安装的riscv64imac target，已按现有riscv64gc工具链完成codec cross；这不是
+ordinary custom target/SDK产物验收，不以此声称lp64生产ELF已经完整通过。
+
+继续保留Thread/idle256KiB，不做单帧压缩；未更改C3 root/kernel源或重生冻结正式/QEMU工件。
+4.2保持开放，下一项为实际dynamic符号投影/ABI contract和两个合法provider闭包的identity corpus。
