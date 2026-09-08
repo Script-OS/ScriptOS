@@ -22,7 +22,7 @@ use crate::platform_resource::{
 const MIN_LOGICAL_BLOCK_BYTES: u32 = 512;
 const MAX_LOGICAL_BLOCK_BYTES: u32 = 4096;
 const BOOT_SLOT_BUNDLE_OFFSET: u64 = 4096;
-pub const BOOT_MACHINE_POLICY_DIGEST_DOMAIN: &[u8] = b"SOS.boot-machine-policy.v3\0";
+pub const BOOT_MACHINE_POLICY_DIGEST_DOMAIN: &[u8] = b"SOS.boot-machine-policy.v4\0";
 
 /// Exact logical-block interval owned by one machine-generation protected boot policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,20 +64,19 @@ impl MachineBootRange {
 pub enum MachineGenerationManifestError {
     ResourceDigestMismatch,
     InvalidTrustRoster,
+    InvalidProvenancePolicy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProvenancePolicyError {
-    Machine(MachineGenerationManifestError),
     Roster,
     Order,
     SigningRoleCollision,
     OutputTooSmall,
 }
 
-/// Checked C4 policy input component. This does not extend or authenticate the
-/// frozen C3 machine digest, and is not another MachineGenerationManifest.
-/// Its future embedding and all consumers must migrate together.
+/// Checked provenance input owned by the same machine-generation manifest and
+/// included in its complete v4 digest. It is not independent runtime authority.
 #[derive(Clone, Copy, Debug)]
 pub struct ProvenanceTrustPolicy<'keys> {
     epoch: u64,
@@ -85,6 +84,32 @@ pub struct ProvenanceTrustPolicy<'keys> {
 }
 
 impl<'keys> ProvenanceTrustPolicy<'keys> {
+    fn check(
+        epoch: u64,
+        keys: &'keys [TrustedProvenanceKey],
+        boot_keys: &[TrustedBootKey],
+    ) -> Result<Self, ProvenancePolicyError> {
+        if epoch == 0 || keys.is_empty() || keys.len() > MAX_TRUSTED_PROVENANCE_KEYS {
+            return Err(ProvenancePolicyError::Roster);
+        }
+        if keys
+            .windows(2)
+            .any(|pair| pair[0].key_id() >= pair[1].key_id())
+        {
+            return Err(ProvenancePolicyError::Order);
+        }
+        for key in keys {
+            ed25519_dalek::VerifyingKey::from_bytes(&key.public_key())
+                .map_err(|_| ProvenancePolicyError::Roster)?;
+            if boot_keys
+                .iter()
+                .any(|boot| boot.key_id() == key.key_id() || boot.public_key() == key.public_key())
+            {
+                return Err(ProvenancePolicyError::SigningRoleCollision);
+            }
+        }
+        Ok(Self { epoch, keys })
+    }
     pub const fn epoch(self) -> u64 {
         self.epoch
     }
@@ -92,7 +117,7 @@ impl<'keys> ProvenanceTrustPolicy<'keys> {
         self.keys
     }
 
-    /// Component of the future complete machine preimage, not a stand-alone
+    /// Component of the complete v4 machine preimage, not a stand-alone
     /// wire record: LE epoch:u64, count:u32, reserved:u32=0, then key-id/public
     /// key pairs (64 bytes each) in strictly increasing key-id byte order.
     /// No attestation, private key or build observations are encoded.
@@ -143,6 +168,7 @@ pub struct MachineGenerationManifest<'keys, 'roots> {
     kernel_device_aperture: KernelDeviceApertureProfile,
     candidate_attempt_ceiling: u32,
     trusted_keys: &'keys [TrustedBootKey],
+    provenance_policy: ProvenanceTrustPolicy<'keys>,
     boot_service_set_policy: BootServiceSetPolicyProfile<'roots>,
 }
 
@@ -159,6 +185,8 @@ impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
         kernel_device_aperture: KernelDeviceApertureProfile,
         candidate_attempt_ceiling: u32,
         trusted_keys: &'keys [TrustedBootKey],
+        provenance_trust_policy_epoch: u64,
+        provenance_keys: &'keys [TrustedProvenanceKey],
         boot_service_set_policy: BootServiceSetPolicyProfile<'roots>,
     ) -> Option<Self> {
         if machine_policy_epoch == 0
@@ -252,6 +280,12 @@ impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
             }
             key += 1;
         }
+        let provenance_policy = ProvenanceTrustPolicy::check(
+            provenance_trust_policy_epoch,
+            provenance_keys,
+            trusted_keys,
+        )
+        .ok()?;
         Some(Self {
             machine_policy_epoch,
             boot_resource,
@@ -263,6 +297,7 @@ impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
             kernel_device_aperture,
             candidate_attempt_ceiling,
             trusted_keys,
+            provenance_policy,
             boot_service_set_policy,
         })
     }
@@ -274,43 +309,23 @@ impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
         }
         TrustedBootRoster::new(self.machine_policy_epoch, self.trusted_keys)
             .and_then(TrustedBootRoster::validate_verifying_keys)
-            .map_err(|_| MachineGenerationManifestError::InvalidTrustRoster)
+            .map_err(|_| MachineGenerationManifestError::InvalidTrustRoster)?;
+        ProvenanceTrustPolicy::check(
+            self.provenance_policy.epoch(),
+            self.provenance_policy.keys(),
+            self.trusted_keys,
+        )
+        .map_err(|_| MachineGenerationManifestError::InvalidProvenancePolicy)?;
+        Ok(())
     }
 
     pub const fn machine_policy_epoch(self) -> u64 {
         self.machine_policy_epoch
     }
 
-    /// Check the proposed provenance input against this exact boot roster. The
-    /// resulting component is not included in policy_digest() until the joint
-    /// C4 manifest/producer/target cutover; no C3 admission path consumes it.
-    pub fn check_provenance_policy<'provenance>(
-        self,
-        epoch: u64,
-        keys: &'provenance [TrustedProvenanceKey],
-    ) -> Result<ProvenanceTrustPolicy<'provenance>, ProvenancePolicyError> {
-        self.validate().map_err(ProvenancePolicyError::Machine)?;
-        if epoch == 0 || keys.is_empty() || keys.len() > MAX_TRUSTED_PROVENANCE_KEYS {
-            return Err(ProvenancePolicyError::Roster);
-        }
-        if keys
-            .windows(2)
-            .any(|pair| pair[0].key_id() >= pair[1].key_id())
-        {
-            return Err(ProvenancePolicyError::Order);
-        }
-        for key in keys {
-            ed25519_dalek::VerifyingKey::from_bytes(&key.public_key())
-                .map_err(|_| ProvenancePolicyError::Roster)?;
-            if self
-                .trusted_keys
-                .iter()
-                .any(|boot| boot.key_id() == key.key_id() || boot.public_key() == key.public_key())
-            {
-                return Err(ProvenancePolicyError::SigningRoleCollision);
-            }
-        }
-        Ok(ProvenanceTrustPolicy { epoch, keys })
+    /// The sole provenance policy selected by this machine generation.
+    pub const fn provenance_policy(self) -> ProvenanceTrustPolicy<'keys> {
+        self.provenance_policy
     }
 
     pub const fn boot_resource(self) -> PlatformResourceDigestInput {
@@ -386,6 +401,7 @@ impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
             self.kernel_device_aperture,
             self.candidate_attempt_ceiling,
             self.trusted_keys,
+            self.provenance_policy,
             self.boot_service_set_policy,
         )
     }
@@ -404,6 +420,7 @@ fn canonical_machine_policy_digest(
     kernel_device_aperture: KernelDeviceApertureProfile,
     candidate_attempt_ceiling: u32,
     trusted_keys: &[TrustedBootKey],
+    provenance_policy: ProvenanceTrustPolicy<'_>,
     boot_service_set_policy: BootServiceSetPolicyProfile<'_>,
 ) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
@@ -427,6 +444,11 @@ fn canonical_machine_policy_digest(
         hasher.update(&key.key_id());
         hasher.update(&key.public_key());
     }
+    let mut provenance_bytes = [0; 16 + MAX_TRUSTED_PROVENANCE_KEYS * 64];
+    let provenance_len = provenance_policy
+        .write_preimage_component(&mut provenance_bytes)
+        .expect("private checked provenance input fits its bounded preimage");
+    hasher.update(&provenance_bytes[..provenance_len]);
     hasher.update(&boot_service_set_policy.policy_digest());
     *hasher.finalize().as_bytes()
 }
@@ -477,7 +499,7 @@ const fn digest_equal(left: &[u8; 32], right: &[u8; 32]) -> bool {
 mod tests {
     use super::*;
     use crate::boot_policy::MachineBootRootProfile;
-    use crate::build_provenance::{provenance_signing_key_id, TrustedProvenanceKey};
+    use crate::build_provenance::TrustedProvenanceKey;
     use crate::platform_resource::PlatformResourceDigestKind;
     use ed25519_dalek::SigningKey;
 
@@ -595,7 +617,16 @@ mod tests {
         BootServiceSetPolicyProfile::new(&ROOTS).unwrap()
     }
 
-    fn manifest<'a>(keys: &'a [TrustedBootKey]) -> MachineGenerationManifest<'a, 'a> {
+    fn provenance_keys() -> [TrustedProvenanceKey; 1] {
+        let signing_key = SigningKey::from_bytes(&[0x53; 32]);
+        [TrustedProvenanceKey::from_public_key(signing_key.verifying_key().to_bytes()).unwrap()]
+    }
+
+    fn manifest_with<'a>(
+        keys: &'a [TrustedBootKey],
+        provenance_trust_policy_epoch: u64,
+        provenance_keys: &'a [TrustedProvenanceKey],
+    ) -> Option<MachineGenerationManifest<'a, 'a>> {
         let resource = resource();
         let (control, slots) = ranges();
         MachineGenerationManifest::new(
@@ -609,15 +640,22 @@ mod tests {
             device_aperture(),
             3,
             keys,
+            provenance_trust_policy_epoch,
+            provenance_keys,
             boot_service_set_policy(),
         )
-        .unwrap()
+    }
+
+    fn manifest<'a>(
+        keys: &'a [TrustedBootKey],
+        provenance_keys: &'a [TrustedProvenanceKey],
+    ) -> MachineGenerationManifest<'a, 'a> {
+        manifest_with(keys, 1, provenance_keys).unwrap()
     }
 
     fn provenance_key(seed: u8) -> TrustedProvenanceKey {
         let signing_key = SigningKey::from_bytes(&[seed; 32]);
-        let public_key = signing_key.verifying_key().to_bytes();
-        TrustedProvenanceKey::new(provenance_signing_key_id(public_key), public_key).unwrap()
+        TrustedProvenanceKey::from_public_key(signing_key.verifying_key().to_bytes()).unwrap()
     }
 
     fn sorted_provenance_keys() -> [TrustedProvenanceKey; 8] {
@@ -632,16 +670,10 @@ mod tests {
     #[test]
     fn provenance_policy_rejects_roster_shape_and_invalid_keys() {
         let boot = keys();
-        let canonical = manifest(&boot);
         let valid = provenance_key(11);
-        assert!(matches!(
-            canonical.check_provenance_policy(0, &[valid]),
-            Err(ProvenancePolicyError::Roster)
-        ));
-        assert!(matches!(
-            canonical.check_provenance_policy(1, &[]),
-            Err(ProvenancePolicyError::Roster)
-        ));
+        let empty: [TrustedProvenanceKey; 0] = [];
+        assert!(manifest_with(&boot, 0, &[valid]).is_none());
+        assert!(manifest_with(&boot, 1, &empty).is_none());
         let too_many = sorted_provenance_keys();
         let nine = [
             too_many[0],
@@ -654,16 +686,10 @@ mod tests {
             too_many[7],
             provenance_key(19),
         ];
-        assert!(matches!(
-            canonical.check_provenance_policy(1, &nine),
-            Err(ProvenancePolicyError::Roster)
-        ));
+        assert!(manifest_with(&boot, 1, &nine).is_none());
 
         let duplicate = [valid, valid];
-        assert!(matches!(
-            canonical.check_provenance_policy(1, &duplicate),
-            Err(ProvenancePolicyError::Order)
-        ));
+        assert!(manifest_with(&boot, 1, &duplicate).is_none());
         let first = provenance_key(11);
         let second = provenance_key(12);
         let unsorted = if first.key_id() < second.key_id() {
@@ -671,113 +697,138 @@ mod tests {
         } else {
             [first, second]
         };
-        assert!(matches!(
-            canonical.check_provenance_policy(1, &unsorted),
-            Err(ProvenancePolicyError::Order)
-        ));
+        assert!(manifest_with(&boot, 1, &unsorted).is_none());
 
-        let mut one_then_zero = [0u8; 32];
-        one_then_zero[0] = 1;
-        let mut two_then_zero = [0u8; 32];
-        two_then_zero[0] = 2;
-        let invalid_public = [[0xff; 32], [1; 32], [2; 32], one_then_zero, two_then_zero]
-            .into_iter()
-            .find(|bytes| ed25519_dalek::VerifyingKey::from_bytes(bytes).is_err())
-            .unwrap();
-        let invalid =
-            TrustedProvenanceKey::new(provenance_signing_key_id(invalid_public), invalid_public)
-                .unwrap();
-        assert!(matches!(
-            canonical.check_provenance_policy(1, &[invalid]),
-            Err(ProvenancePolicyError::Roster)
-        ));
+        let invalid_public = [0u8; 32];
+        assert!(TrustedProvenanceKey::from_public_key(invalid_public).is_none());
+        let invalid_public = [
+            2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0,
+        ];
+        let invalid = TrustedProvenanceKey::from_public_key(invalid_public).unwrap();
+        assert!(manifest_with(&boot, 1, &[invalid]).is_none());
     }
 
     #[test]
     fn provenance_policy_rejects_boot_role_collisions() {
         let provenance = provenance_key(11);
         let same_public_boot = [TrustedBootKey::new([9; 32], provenance.public_key()).unwrap()];
-        assert!(matches!(
-            manifest(&same_public_boot).check_provenance_policy(1, &[provenance]),
-            Err(ProvenancePolicyError::SigningRoleCollision)
-        ));
-
+        assert!(manifest_with(&same_public_boot, 1, &[provenance]).is_none());
         let same_id_boot = [TrustedBootKey::new(provenance.key_id(), RFC8032_PUBLIC_KEY).unwrap()];
-        assert!(matches!(
-            manifest(&same_id_boot).check_provenance_policy(1, &[provenance]),
-            Err(ProvenancePolicyError::SigningRoleCollision)
-        ));
+        assert!(manifest_with(&same_id_boot, 1, &[provenance]).is_none());
     }
 
     #[test]
-    fn provenance_policy_preimage_is_canonical_bounded_and_sensitive() {
+    fn provenance_policy_preimage_and_machine_digest_are_complete_and_sensitive() {
         let boot = keys();
-        let all = sorted_provenance_keys();
-        let selected = &all[..4];
-        let policy = manifest(&boot)
-            .check_provenance_policy(8, selected)
-            .unwrap();
-        assert_eq!(policy.epoch(), 8);
-        assert_eq!(policy.keys(), selected);
-
-        let length = 16 + selected.len() * 64;
-        // Independent concatenation of the specified fields, without the
-        // encoder's row slicing/offset arithmetic.
-        let mut expected = [8u8, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0].to_vec();
-        for key in selected {
-            expected.extend_from_slice(&key.key_id());
-            expected.extend_from_slice(&key.public_key());
-        }
-        let mut short = [0xa5; 271];
+        let provenance_keys = provenance_keys();
+        let canonical = manifest(&boot, &provenance_keys);
+        let policy = canonical.provenance_policy();
+        assert_eq!(policy.epoch(), 1);
+        assert_eq!(policy.keys(), provenance_keys.as_slice());
+        let mut expected_component = [0u8; 80];
+        expected_component[..8].copy_from_slice(&1u64.to_le_bytes());
+        expected_component[8..12].copy_from_slice(&1u32.to_le_bytes());
+        expected_component[16..48].copy_from_slice(&policy.keys()[0].key_id());
+        expected_component[48..80].copy_from_slice(&policy.keys()[0].public_key());
+        let mut short = [0xa5; 79];
         assert_eq!(
             policy.write_preimage_component(&mut short),
             Err(ProvenancePolicyError::OutputTooSmall)
         );
         assert!(short.iter().all(|byte| *byte == 0xa5));
-
-        let mut output = [0xa5; 279];
-        assert_eq!(policy.write_preimage_component(&mut output), Ok(length));
-        assert_eq!(&output[..length], expected.as_slice());
-        assert!(output[length..].iter().all(|byte| *byte == 0xa5));
-        assert_eq!(&output[12..16], &[0, 0, 0, 0]);
-
-        let epoch_changed = manifest(&boot)
-            .check_provenance_policy(9, selected)
-            .unwrap();
-        let mut changed = [0u8; 272];
-        epoch_changed
-            .write_preimage_component(&mut changed)
-            .unwrap();
-        assert_ne!(changed.as_slice(), expected.as_slice());
-        let replacement = provenance_key(19);
-        let mut changed_keys = [selected[0], selected[1], selected[2], replacement];
-        changed_keys.sort_by_key(|key| key.key_id());
-        let key_changed = manifest(&boot)
-            .check_provenance_policy(8, &changed_keys)
-            .unwrap();
-        key_changed.write_preimage_component(&mut changed).unwrap();
-        assert_ne!(changed.as_slice(), expected.as_slice());
-
-        let maximum = manifest(&boot).check_provenance_policy(1, &all).unwrap();
-        let mut maximum_output = [0u8; 528];
+        let mut component = [0xa5; 87];
+        assert_eq!(policy.write_preimage_component(&mut component), Ok(80));
+        assert_eq!(&component[..80], expected_component.as_slice());
+        assert!(component[80..].iter().all(|byte| *byte == 0xa5));
+        assert_eq!(&expected_component[12..16], &[0, 0, 0, 0]);
+        let maximum_keys = sorted_provenance_keys();
+        let maximum_manifest = manifest_with(&boot, 1, &maximum_keys).unwrap();
+        let mut maximum = [0xa5; 535];
         assert_eq!(
-            maximum.write_preimage_component(&mut maximum_output),
+            maximum_manifest
+                .provenance_policy()
+                .write_preimage_component(&mut maximum),
             Ok(528)
         );
-        assert_eq!(&maximum_output[8..12], &8u32.to_le_bytes());
+        assert!(maximum[528..].iter().all(|byte| *byte == 0xa5));
+        assert_eq!(&maximum[8..12], &8u32.to_le_bytes());
+        for (index, key) in maximum_keys.iter().enumerate() {
+            let start = 16 + index * 64;
+            assert_eq!(&maximum[start..start + 32], &key.key_id());
+            assert_eq!(&maximum[start + 32..start + 64], &key.public_key());
+        }
+
+        let changed_epoch_keys = provenance_keys;
+        let changed_epoch = manifest_with(&boot, 2, &changed_epoch_keys).unwrap();
+        assert_ne!(canonical.policy_digest(), changed_epoch.policy_digest());
+        let changed_public = [provenance_key(19)];
+        let changed_roster = manifest_with(&boot, 1, &changed_public).unwrap();
+        assert_ne!(canonical.policy_digest(), changed_roster.policy_digest());
+
+        let mut preimage = [0u8; 4096];
+        let mut cursor = 0usize;
+        let mut push = |bytes: &[u8]| {
+            let end = cursor + bytes.len();
+            preimage[cursor..end].copy_from_slice(bytes);
+            cursor = end;
+        };
+        push(b"SOS.boot-machine-policy.v4\0");
+        push(&canonical.machine_policy_epoch().to_le_bytes());
+        push(&canonical.block_resource_digest());
+        push(&canonical.logical_block_bytes().to_le_bytes());
+        for range in canonical
+            .control_pages()
+            .into_iter()
+            .chain(canonical.slots())
+        {
+            push(&range.start_lba().to_le_bytes());
+            push(&range.block_count().to_le_bytes());
+        }
+        for window in canonical.kernel_bootstrap_profile().windows() {
+            push(&window.start().to_le_bytes());
+            push(&window.end().to_le_bytes());
+        }
+        push(&canonical.kernel_device_aperture().start().to_le_bytes());
+        push(&canonical.kernel_device_aperture().end().to_le_bytes());
+        push(&canonical.candidate_attempt_ceiling().to_le_bytes());
+        push(&(canonical.trusted_keys().len() as u32).to_le_bytes());
+        for key in canonical.trusted_keys() {
+            push(&key.key_id());
+            push(&key.public_key());
+        }
+        // Independently assemble the v4 provenance component; this digest check must not
+        // merely hash bytes emitted by write_preimage_component above.
+        let mut provenance_component = [0u8; 80];
+        provenance_component[..8].copy_from_slice(&policy.epoch().to_le_bytes());
+        provenance_component[8..12].copy_from_slice(&(policy.keys().len() as u32).to_le_bytes());
+        for (index, key) in policy.keys().iter().enumerate() {
+            let start = 16 + index * 64;
+            provenance_component[start..start + 32].copy_from_slice(&key.key_id());
+            provenance_component[start + 32..start + 64].copy_from_slice(&key.public_key());
+        }
+        push(&provenance_component);
+        push(&canonical.boot_service_set_policy().policy_digest());
+        let digest = blake3::hash(&preimage[..cursor]);
+        assert_eq!(canonical.policy_digest(), *digest.as_bytes());
     }
 
     #[test]
     fn canonical_manifest_validates_resource_and_roster() {
         let keys = keys();
-        assert_eq!(manifest(&keys).validate(), Ok(()));
-        assert_eq!(manifest(&keys).normal_block_namespace_start_lba(), 10_240);
+        let provenance_keys = provenance_keys();
+        assert_eq!(manifest(&keys, &provenance_keys).validate(), Ok(()));
+        assert_eq!(
+            manifest(&keys, &provenance_keys).normal_block_namespace_start_lba(),
+            10_240
+        );
     }
 
     #[test]
     fn policy_digest_binds_kernel_bootstrap_windows() {
         let keys = keys();
-        let canonical = manifest(&keys);
+        let provenance_keys = provenance_keys();
+        let canonical = manifest(&keys, &provenance_keys);
         let resource = resource();
         let (control, slots) = ranges();
         let shifted_profile = KernelBootstrapPlacementProfile::new([
@@ -797,6 +848,8 @@ mod tests {
             device_aperture(),
             3,
             &keys,
+            1,
+            &provenance_keys,
             boot_service_set_policy(),
         )
         .unwrap();
@@ -806,7 +859,8 @@ mod tests {
     #[test]
     fn policy_digest_binds_device_aperture_and_reserves_its_root_branch() {
         let keys = keys();
-        let canonical = manifest(&keys);
+        let provenance_keys = provenance_keys();
+        let canonical = manifest(&keys, &provenance_keys);
         let resource = resource();
         let (control, slots) = ranges();
         let shifted_aperture = KernelDeviceApertureProfile::new(0x2040_0000, 0x2060_0000).unwrap();
@@ -821,6 +875,8 @@ mod tests {
             shifted_aperture,
             3,
             &keys,
+            1,
+            &provenance_keys,
             boot_service_set_policy(),
         )
         .unwrap();
@@ -843,6 +899,8 @@ mod tests {
             device_aperture(),
             3,
             &keys,
+            1,
+            &provenance_keys,
             boot_service_set_policy(),
         )
         .is_none());
@@ -851,7 +909,8 @@ mod tests {
     #[test]
     fn policy_digest_binds_the_complete_boot_service_set_profile() {
         let keys = keys();
-        let canonical = manifest(&keys);
+        let provenance_keys = provenance_keys();
+        let canonical = manifest(&keys, &provenance_keys);
         let original = boot_service_set_policy();
         let mut roots = [original.root(0).unwrap(), original.root(1).unwrap()];
         roots[1].ready_contract_digest[0] ^= 1;
@@ -869,6 +928,8 @@ mod tests {
             device_aperture(),
             3,
             &keys,
+            1,
+            &provenance_keys,
             altered,
         )
         .unwrap();
@@ -878,6 +939,7 @@ mod tests {
     #[test]
     fn generated_resource_digest_drift_fails_closed() {
         let keys = keys();
+        let provenance_keys = provenance_keys();
         let (control, slots) = ranges();
         let bad = MachineGenerationManifest::new(
             7,
@@ -890,6 +952,8 @@ mod tests {
             device_aperture(),
             3,
             &keys,
+            1,
+            &provenance_keys,
             boot_service_set_policy(),
         )
         .unwrap();
@@ -897,17 +961,12 @@ mod tests {
             bad.validate(),
             Err(MachineGenerationManifestError::ResourceDigestMismatch)
         );
-        assert!(matches!(
-            bad.check_provenance_policy(1, &[provenance_key(11)]),
-            Err(ProvenancePolicyError::Machine(
-                MachineGenerationManifestError::ResourceDigestMismatch
-            ))
-        ));
     }
 
     #[test]
     fn static_policy_shape_rejects_overlap_and_ambiguous_trust_roster() {
         let keys = keys();
+        let provenance_keys = provenance_keys();
         let (control, slots) = ranges();
         let digest = canonical_platform_resource_digest(resource());
         assert!(MachineGenerationManifest::new(
@@ -921,6 +980,8 @@ mod tests {
             device_aperture(),
             3,
             &keys,
+            1,
+            &provenance_keys,
             boot_service_set_policy(),
         )
         .is_none());
@@ -936,6 +997,8 @@ mod tests {
             device_aperture(),
             3,
             &duplicate,
+            1,
+            &provenance_keys,
             boot_service_set_policy(),
         )
         .is_none());
@@ -955,6 +1018,8 @@ mod tests {
             device_aperture(),
             3,
             &duplicate_public_key,
+            1,
+            &provenance_keys,
             boot_service_set_policy(),
         )
         .is_none());
@@ -977,6 +1042,8 @@ mod tests {
             device_aperture(),
             3,
             &keys,
+            1,
+            &provenance_keys,
             boot_service_set_policy(),
         )
         .is_none());

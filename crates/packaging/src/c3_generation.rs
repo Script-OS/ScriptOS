@@ -13,7 +13,6 @@ use shared::{
     boot_kernel::{KernelBootstrapPlanError, KernelBootstrapPlanView},
     boot_policy::{BootServiceSetPolicyProfile, MachineBootRootProfile},
     boot_root::{BootRootPlanError, RootImagePlanView},
-    build_provenance::BuildProvenanceView,
     machine_generation::MachineGenerationManifestError,
 };
 
@@ -71,6 +70,10 @@ pub enum C3BootBundleAssemblyError {
     },
     InvalidArtifactProfile,
     InvalidManifest(MachineGenerationManifestError),
+    InvalidProvenance {
+        root_index: usize,
+        error: shared::build_provenance::BuildProvenanceError,
+    },
     ManifestProfileMismatch {
         root_index: usize,
     },
@@ -140,8 +143,12 @@ pub fn assemble_exact_seven_c3_boot_bundle(
     let derived_profile = BootServiceSetPolicyProfile::new(&profiles)
         .ok_or(C3BootBundleAssemblyError::InvalidArtifactProfile)?;
     compare_manifest_profile(manifest.boot_service_set_policy(), derived_profile)?;
-    let provenance_signing_key_ids =
-        provenance_signing_key_ids([pm, mm, audit, block, rng, raw_store], entropy)?;
+    let provenance_policy = manifest.provenance_policy();
+    let provenance_signing_key_ids = provenance_signing_key_ids(
+        [pm, mm, audit, block, rng, raw_store],
+        entropy,
+        provenance_policy,
+    )?;
 
     let plans = [
         pm.plan(),
@@ -209,6 +216,7 @@ pub fn assemble_exact_seven_c3_boot_bundle(
 fn provenance_signing_key_ids(
     system_roots: [&C3SystemRootArtifact; 6],
     entropy: &EntropyRootArtifact,
+    policy: shared::machine_generation::ProvenanceTrustPolicy<'_>,
 ) -> Result<[[u8; 32]; C3_ROOT_COUNT], C3BootBundleAssemblyError> {
     let attestations = [
         system_roots[0].build_provenance_attestation().as_slice(),
@@ -219,10 +227,22 @@ fn provenance_signing_key_ids(
         system_roots[5].build_provenance_attestation().as_slice(),
         entropy.build_provenance_attestation().as_slice(),
     ];
+    let expected_revisions = [
+        system_roots[0].package_revision_digest(),
+        system_roots[1].package_revision_digest(),
+        system_roots[2].package_revision_digest(),
+        system_roots[3].package_revision_digest(),
+        system_roots[4].package_revision_digest(),
+        system_roots[5].package_revision_digest(),
+        entropy.package_revision_digest(),
+    ];
     let mut key_ids = [[0; 32]; C3_ROOT_COUNT];
-    for (root_index, attestation) in attestations.into_iter().enumerate() {
-        key_ids[root_index] = BuildProvenanceView::parse(attestation)
-            .map_err(|_| C3BootBundleAssemblyError::InvalidArtifact { root_index })?
+    for (root_index, (attestation, expected_revision)) in
+        attestations.into_iter().zip(expected_revisions).enumerate()
+    {
+        key_ids[root_index] = policy
+            .verify(attestation, expected_revision)
+            .map_err(|error| C3BootBundleAssemblyError::InvalidProvenance { root_index, error })?
             .signing_key_id();
     }
     Ok(key_ids)
@@ -586,7 +606,10 @@ mod tests {
         }
     }
 
-    fn provenance<'a>(signing_key: &'a SigningKey) -> SystemRootBuildProvenance<'a> {
+    fn provenance_at_epoch<'a>(
+        signing_key: &'a SigningKey,
+        trust_policy_epoch: u64,
+    ) -> SystemRootBuildProvenance<'a> {
         SystemRootBuildProvenance {
             source_revision_digest: [0x81; 32],
             source_content_digest: [0x82; 32],
@@ -599,9 +622,16 @@ mod tests {
             },
             build_environment_digest: [0x83; 32],
             builder_identity: [0x84; 32],
-            trust_policy_epoch: 7,
+            trust_policy_epoch,
             signing_key,
         }
+    }
+
+    fn provenance<'a>(signing_key: &'a SigningKey) -> SystemRootBuildProvenance<'a> {
+        provenance_at_epoch(
+            signing_key,
+            qemu_virt_m1_c3::manifest().provenance_policy().epoch(),
+        )
     }
 
     fn kernel_fixture_elf() -> Vec<u8> {
@@ -696,8 +726,12 @@ mod tests {
             9,
         )
         .unwrap();
-        let provenance_signing_key_ids =
-            provenance_signing_key_ids([&pm, &mm, &audit, &block, &rng, &raw], &entropy).unwrap();
+        let provenance_signing_key_ids = provenance_signing_key_ids(
+            [&pm, &mm, &audit, &block, &rng, &raw],
+            &entropy,
+            qemu_virt_m1_c3::manifest().provenance_policy(),
+        )
+        .unwrap();
         let manifest = qemu_virt_m1_c3::manifest();
         C3BootBundleAssembly {
             bundle_digest: boot_bundle_digest(&bytes),
@@ -731,6 +765,54 @@ mod tests {
             [0, 1, 2, 4, 4, 8, 16]
         );
         compare_manifest_profile(profile, profile).unwrap();
+    }
+
+    #[test]
+    fn provenance_publication_requires_manifest_signer_and_epoch() {
+        let (pm, mm, audit, block, rng, raw, entropy, _kernel) = build_exact_inputs();
+        let policy = qemu_virt_m1_c3::manifest().provenance_policy();
+
+        let mut tampered = *pm.build_provenance_attestation();
+        tampered[384] ^= 1;
+        assert_eq!(
+            policy.verify(&tampered, pm.package_revision_digest()),
+            Err(shared::build_provenance::BuildProvenanceError::SignatureMismatch)
+        );
+
+        let unknown_signer = SigningKey::from_bytes(&[0x54; 32]);
+        let unknown_pm =
+            build_pm_root_artifact(&fixture_elf(), root_policy(3), provenance(&unknown_signer))
+                .unwrap();
+        assert!(matches!(
+            provenance_signing_key_ids(
+                [&unknown_pm, &mm, &audit, &block, &rng, &raw],
+                &entropy,
+                policy,
+            ),
+            Err(C3BootBundleAssemblyError::InvalidProvenance {
+                root_index: 0,
+                error: shared::build_provenance::BuildProvenanceError::UnknownSigningKey
+            })
+        ));
+
+        let trusted_signer = SigningKey::from_bytes(&[0x53; 32]);
+        let wrong_epoch_pm = build_pm_root_artifact(
+            &fixture_elf(),
+            root_policy(3),
+            provenance_at_epoch(&trusted_signer, 8),
+        )
+        .unwrap();
+        assert!(matches!(
+            provenance_signing_key_ids(
+                [&wrong_epoch_pm, &mm, &audit, &block, &rng, &raw],
+                &entropy,
+                policy,
+            ),
+            Err(C3BootBundleAssemblyError::InvalidProvenance {
+                root_index: 0,
+                error: shared::build_provenance::BuildProvenanceError::TrustPolicyEpochMismatch
+            })
+        ));
     }
 
     #[test]

@@ -22,6 +22,7 @@ use shared::boot_root::{
     BootHandleSourceKind, InitialHandleIntent, MAX_ROOT_IMAGE_MAPPINGS, NO_ROOT_INDEX,
 };
 use shared::boot_slot::TrustedBootKey;
+use shared::build_provenance::TrustedProvenanceKey;
 use shared::device_gateway::{DeviceClass, DmaDirection, DmaIsolation, PinnedDmaKind};
 use shared::entropy_source::{
     ENTROPY_SOURCE_INTERFACE_ID, ENTROPY_SOURCE_INTERFACE_REVISION,
@@ -98,7 +99,7 @@ mod exact_seven_profile {
     include!("qemu-virt-m1-c3-exact-seven-profile.rs");
 }
 
-pub const MACHINE_POLICY_EPOCH: u64 = 4;
+pub const MACHINE_POLICY_EPOCH: u64 = 5;
 pub const LOGICAL_BLOCK_BYTES: u32 = 512;
 pub const CANDIDATE_ATTEMPT_CEILING: u32 = 3;
 /// A finite thirty-second window from the common launch seal through all seven root admissions.
@@ -1359,6 +1360,17 @@ pub const TEST_PUBLIC_KEY: [u8; 32] = [
 pub static TRUSTED_KEYS: [TrustedBootKey; 1] = [TrustedBootKey::new(TEST_KEY_ID, TEST_PUBLIC_KEY)
     .expect("the C3 public trust root is structurally valid")];
 
+// Explicit test-generation builder public key. Its private signing input stays
+// outside the manifest; it is independent of the protected-boot signing key.
+pub const PROVENANCE_TRUST_POLICY_EPOCH: u64 = 1;
+pub static TRUSTED_PROVENANCE_KEYS: [TrustedProvenanceKey; 1] =
+    [TrustedProvenanceKey::from_public_key([
+        0xf8, 0x0c, 0xcc, 0xdc, 0xe4, 0xae, 0x1c, 0x07, 0xae, 0x20, 0x8a, 0x2a, 0xdf, 0x99, 0xa3,
+        0x10, 0xae, 0x42, 0x07, 0xe0, 0x30, 0x6f, 0xa0, 0x23, 0x61, 0x10, 0xb0, 0x68, 0x27, 0xbb,
+        0xb8, 0xd0,
+    ])
+    .expect("the test-generation provenance public key is nonzero")];
+
 /// Rebuild and validate the exact typed input before any protected I/O authority can exist.
 pub fn manifest() -> MachineGenerationManifest<'static, 'static> {
     let manifest = MachineGenerationManifest::new(
@@ -1372,6 +1384,8 @@ pub fn manifest() -> MachineGenerationManifest<'static, 'static> {
         KERNEL_DEVICE_APERTURE,
         CANDIDATE_ATTEMPT_CEILING,
         &TRUSTED_KEYS,
+        PROVENANCE_TRUST_POLICY_EPOCH,
+        &TRUSTED_PROVENANCE_KEYS,
         exact_seven_profile::profile(),
     )
     .expect("the canonical C3 machine generation is structurally valid");

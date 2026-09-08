@@ -82,6 +82,8 @@ runtime state core，不能用C3 RootImagePlan、空requirements或opaque lifecy
 实施窗口。内容依赖的slot、进程外服务的InterfaceId与运行期capability保持分离；Package Store
 验证候选，assembler唯一选择exact closure。所有新格式共用host/VU可消费的单一wire source，
 不在kernel引入包解析、依赖求解或新authority。不能为了复用新格式重写已经冻结的C3身份输入。
+4.3的唯一machine信任输入联合迁移生成新的测试generation，需重新完成formal/raw对账；
+保留旧C3工件作为历史证据，不按runtime mode兼容旧roster或摘要。
 后续普通PackageRevision的共享只读D130借用在首个真实consumer前补齐；多workspace、SMP深层
 竞争、任意pager或性能扩展仍跟随对应消费者开窗，不重开已完成C3。
 
@@ -120,6 +122,11 @@ TargetText，不补隐式依赖或放宽执行选型；namespace canonical输入
 得到保留；其余namespace根及完整授权输入仍待闭合，没有新增namespace运行权威。
 §96推进独立provenance policy分量与实际ordinary验签，拒绝boot/provenance同公钥或同key ID。
 完整唯一manifest/v4摘要和root/formal/raw联合迁移已有设计，尚未切换冻结C3生产信任输入。
+§97将独立provenance输入完整纳入唯一manifest v4，root发布按machine公钥/epoch逐个验签，
+测试machine epoch升为5。新profile与boot/kernel/raw整代重建，历史v52仍保留；正式
+host/cross/ELF/signed raw门、两轮七根Ready/CryptoReady及同盘Open → RecoverOpen均通过。
+shared305、packaging141项通过，4.3完成；4.2完整装配identity和4.4持久发布仍开放。
+栈配置沿用256/240/16KiB，runtime最深231,328字节；bootstrap60,816、HS126,096字节。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
@@ -6865,7 +6872,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 ### PKG-1 SYSTEM Package Store
 
-- **Status**：`ACTIVE`（仅C4设计门；ordinary schema/corpus、provenance、发布恢复及runtime尚未完成）
+- **Status**：`ACTIVE`（仅C4设计门；provenance输入/完整machine接线已闭合，完整装配corpus、发布恢复及runtime尚未完成）
 - **Depends on**：C3 exact七根出口、STORE-1、MM-1/2、AUTH-1、IPC-1、LIFE-1、BOOT-1；
   typed D90 published/unpublished final closure必须已取代raw reclaim bool路径。
 - **Architecture**：`docs/architecture/storage/immutable-package-store.md` §2.12、D92、D125。

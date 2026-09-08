@@ -4606,3 +4606,68 @@ self/profile，再验证exact事实；错误epoch/roster/self、等长payload/si
 验证：shared all-features 305项、packaging 140项通过，共445项；补强断言后的9项machine
 专项通过。RV64 no_std machine-generation检查、OpenSpec严格检查、rustfmt/diff和局部
 文档链接检查通过。冻结C3工件、内核栈及普通用户运行时均未改动；4.2、4.3、4.4仍开放。
+
+## 97. provenance成为唯一machine的必需输入，整代切换v4
+
+承接`e8747cc`和§96，本轮完成同一manifest的联合迁移。按用户授权采用既定推荐：
+provenance epoch/roster进入唯一MachineGenerationManifest，不再保留临时分量的公开构造
+入口。machine digest硬切`SOS.boot-machine-policy.v4\0`，原字段顺序之后，在boot roster与
+BootServiceSet digest之间加入epoch/count/reserved/完整公钥及key ID。测试machine epoch
+从4升为5，独立provenance epoch为1；采用既有formal测试builder的公钥，与boot公钥隔离。
+
+TrustedProvenanceKey只持有public key，key ID按原provenance域派生，避免编译期维护两份
+同源配置。构造器拒绝零epoch、空/超界/乱序/重复roster、非法公钥，以及与boot任意同公钥
+或同key ID。manifest.validate复核，HiveBase将provenance校验失败归入原InvalidTrustRoster。
+完整machine摘要使用同一shared算法；没有host专用摘要、第二manifest或运行时v3回退。
+
+root producer删除命令行provenance epoch输入，直接取manifest选择的epoch；外部签名私钥
+的公钥必须命中manifest roster。bundle发布逐root重查实际内容派生revision，再用同一
+policy验签，保留具体错误原因及root index。unknown signer、wrong epoch、签名篡改均拒绝。
+普通Native corpus继续用完整machine输入和真实六组包验证typed事实，不把另一份合法
+attestation误当成新的PackageRevision。签名事实没有变成StartPermit或PackageReady。
+
+BootBundle实际仍只承载每root四类对象：plan/context/handle/image，没有detached attestation。
+因此host发布门执行provenance验签，target核对boot签名认证的v4 policy和exact内容；不能
+声称target再次验证未收到的provenance签名。本轮不为此增加bundle object或新的handoff
+权威。未来ordinary admission必须拿完整self/attestation消费machine policy，仍无普通用户
+运行准入证据。4.2完整装配identity、4.4持久发布及4.5新root门不由此代签。
+
+首次formal cross检查发现HiveBase错误枚举分支缺失，已补齐原typed拒绝映射；另复核测试
+helper借用，将静态测试roster保持为static，避免返回policy携带局部借用。后续profile门正确
+拒绝新编译ELF与旧生成记录不符。用新host生成器和旧v52全部ELF，仍逐字生成旧profile，
+排除了host身份算法漂移；新profile只有每root四项内容派生摘要变化，所有角色、依赖、
+ReadyContract、权限/资源配置保持相同。PM首个LOAD差异为`a2 >= 128`改写为`127 < a2`，
+unsigned语义相同，StartupData源代码未改；新的exact内容仍必须生成新profile后整代对账。
+受审更新生成source，不绕过原byte-compare，也不把新工件覆盖成v52历史证据。
+
+低消耗子代理补构造器调用、完整preimage与边界测试、只读target消费审计和QEMU观察器
+路径适配；父代理复核并补回短output零写入、尾部保留和8-key上界。完整machine摘要测试
+独立逐字段拼接，不调用被测分量encoder，域使用规范literal；epoch/key改变完整摘要。
+
+shared all-features 305项、packaging全量141项通过；正式门kernel 930项和signed raw语义
+1项通过，host/cross/ELF/debt全部通过。formal首次完整调用深度门通过后，仅被此前
+packaging/lib.rs模块顺序的rustfmt要求挡住，已作最小重排后完整重跑通过。当前Thread/idle
+256KiB、runtime240KiB加entry16KiB保持；最深runtime231,328字节，bootstrap60,816/65,536，
+HS126,096/131,072字节，没有因单帧阈值拆函数或增加scratch。
+
+工件保留在`target/c3-machine-v4-20260909/`，正式日志`formal.log`与逐文件`sha256.txt`。
+核心摘要为：kernel `10a093ea6cf394e1746bd4be7dc99855232c5b3ee5d1a535bb4947f05a53b959`；
+boot `49bbf1dda40a11e819e5e028d262f6a6fd46239053aae524406892cf54f166c5`；
+signed raw `23bbce7984a022f04009f591e6fdbe530248d84b38d9e5881932b53e5ad48067`；
+formal log `26c03ec9a3964009f4be2d86a0b3c253e31d03098368c06eb700e5fb842251c7`。
+完整machine policy digest为`622ff25948ba3682cfd31ab85ab9606ab04d34367ebdffc3aa3c1a3899cf8854`，
+磁盘control的machine epoch为5。仅在受保护前缀之后拼接原formatter normal区，provision后
+前67,584个512-byte block逐字相等；没有重签、修改slot或绕过boot认证。
+
+首轮无注入QEMU实测全部Ready/CryptoReady及302次Audit Drain，原盘由Closed进入Open，
+boot attempt从0进入1。第二轮直接消费首轮post.raw，全部Ready/CryptoReady、304次Drain及
+RecoverOpen通过；host按原shared格式独立核对Closed → Open → RecoveredOpen，anchor
+代际1 → 2 → 3、session sequence0 → 1 → 2、unclean count0 → 0 → 1与boot attempt1 → 2。
+仅原A/B BootControl页按协议更新，两个签名slot及其余protected prefix逐字不变；两次QEMU
+均在完成观察后由host SIGKILL，未伪称guest clean shutdown或物理断电测试。
+
+两次observer/trace/post.raw及独立inspector、磁盘事实、链式verify保留在同一目录，
+`runtime-sha256.txt`的SHA256为`1a3bff32b09a385b9eeca2a4b1a1003d785b086e9881b847093f00a9c5a97902`。原machine epoch5及完整v4 digest在两次
+control中全等，actual Ready请求/回复、PM Start的ClockEpoch1/2与磁盘事实对应。
+OpenSpec严格检查、rustfmt/diff和局部链接检查通过。4.3现已勾选；下一步回到4.2尚缺的
+完整namespace/realm/capability及联合装配identity，4.4持久发布继续独立处理，不提前开4.5。

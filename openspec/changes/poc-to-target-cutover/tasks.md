@@ -416,8 +416,9 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
   - 临时§93：StateBinding静态输入校验完整owner域、实际schema、scope覆盖、读写模式及manifest所属迁移variant，拒绝候选重复写绑定；节点state投影排除输入序号和可变head。branch认证、迁移/lease事务及完整namespace/realm/capability和联合identity corpus仍待完成，4.2保持开放。
   - 临时§94：补D108要求的不可变Symlink对象，TargetText 1–4096 UTF-8 bytes纳入原始hash/self身份，全部对象检查拒绝NUL/非法编码，不跟随目标补依赖。Resource可显式导出link，Executable/RuntimeCode variant拒绝link；实际namespace/VFS解析及完整装配身份继续开放。
   - 临时§95：从同一checked依赖图派生`/app`完整self与`/deps`直接export描述，保留Object类型/相对路径，optional缺省、传递依赖与Service不进入文件视图；不复制provider/alias选择。其余namespace根、外部view环检查、完整DataGrant/realm/grants及联合identity corpus继续开放。
-- [ ] 4.3 固定唯一MachineGenerationManifest的独立provenance roster/epoch输入及消费路径：复用typed验签结果，证明boot/provenance public key与key-id域隔离、epoch/expected revision/tamper拒绝及canonical machine digest绑定；不把attestation/private key写入policy或PackageRevision，不半接入C3。
+- [x] 4.3 固定唯一MachineGenerationManifest的独立provenance roster/epoch输入及消费路径：复用typed验签结果，证明boot/provenance public key与key-id域隔离、epoch/expected revision/tamper拒绝及canonical machine digest绑定；不把attestation/private key写入policy或PackageRevision，不半接入C3。
   - 临时§96：实现独立ProvenanceTrustPolicy规范输入、cross-role key隔离及既有typed verifier消费，实际六组ordinary Native attestation通过正反corpus；`machine-provenance-design.md`固定唯一manifest/v4 digest及全部producer/target联合迁移约束。完整machine摘要、root发布验签与formal/raw接线仍待闭合，4.3保持开放。
+  - 临时§97：同一manifest mandatory provenance输入和v4完整digest、machine epoch5、producer取固定epoch/公钥及发布逐root验签联合落地；独立完整preimage、446项shared/packaging测试与完整formal/signed raw门通过。新工件两轮QEMU完成七根Ready/CryptoReady及同盘Open → RecoverOpen，磁盘control绑定同一epoch/digest。BootBundle不承载detached签名，target认证相同policy/内容，不声称target重复验provenance；4.2、4.4和新root门仍开放。
 - [ ] 4.4 固定Package Store first-published-wins与reply-loss recovery：exact operation/candidate identity、durable object与revision publication线性点、原raw-store操作取号、冲突/未知结果/下代恢复及journal/receipt格式；正反与恢复corpus覆盖每个声明的持久点，不以host文件hard-link冒充服务持久协议。
 - [ ] 4.5 联合核对4.1–4.4及PKG-1原设计门后，回填authority docs/design/plan并投影exact十一根无用户准备的下一实施窗口；普通包共享只读D130借用在首个真实consumer前闭合，C5用户激活/持久Audit门不提前混入。
 

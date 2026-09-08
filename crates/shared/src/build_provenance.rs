@@ -279,7 +279,6 @@ pub fn encode_build_provenance_attestation(
 #[cfg(feature = "boot-auth")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrustedProvenanceKey {
-    key_id: [u8; 32],
     public_key: [u8; 32],
 }
 
@@ -289,12 +288,22 @@ impl TrustedProvenanceKey {
         if digest_is_zero(&public_key) || key_id != provenance_signing_key_id(public_key) {
             None
         } else {
-            Some(Self { key_id, public_key })
+            Some(Self { public_key })
         }
     }
 
-    pub const fn key_id(self) -> [u8; 32] {
-        self.key_id
+    /// Compile-time machine input needs only the public key. The key identity
+    /// is always derived in the provenance domain, never separately configured.
+    pub const fn from_public_key(public_key: [u8; 32]) -> Option<Self> {
+        if digest_is_zero(&public_key) {
+            None
+        } else {
+            Some(Self { public_key })
+        }
+    }
+
+    pub fn key_id(self) -> [u8; 32] {
+        provenance_signing_key_id(self.public_key)
     }
 
     pub const fn public_key(self) -> [u8; 32] {
@@ -331,7 +340,7 @@ pub fn verify_build_provenance_attestation(
     for (index, key) in trusted_keys.iter().enumerate() {
         if trusted_keys[..index]
             .iter()
-            .any(|previous| previous.key_id == key.key_id)
+            .any(|previous| previous.key_id() == key.key_id())
         {
             return Err(BuildProvenanceError::InvalidTrustRoster);
         }
@@ -348,7 +357,7 @@ pub fn verify_build_provenance_attestation(
     }
     let trusted = trusted_keys
         .iter()
-        .find(|key| key.key_id == view.signing_key_id())
+        .find(|key| key.key_id() == view.signing_key_id())
         .ok_or(BuildProvenanceError::UnknownSigningKey)?;
     let verifying_key = VerifyingKey::from_bytes(&trusted.public_key)
         .map_err(|_| BuildProvenanceError::InvalidVerifyingKey)?;
@@ -362,7 +371,7 @@ pub fn verify_build_provenance_attestation(
     VerifiedBuildProvenanceFact::new(
         attestation_digest,
         payload,
-        trusted.key_id,
+        trusted.key_id(),
         expected_package_revision,
         expected_trust_policy_epoch,
     )

@@ -39,7 +39,6 @@ FORMAL_SOURCE_REVISION_DIGEST=1123456789abcdef0123456789abcdef0123456789abcdef01
 FORMAL_SOURCE_CONTENT_DIGEST=2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 FORMAL_BUILD_ENVIRONMENT_DIGEST=3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 FORMAL_BUILDER_IDENTITY=4123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-FORMAL_PROVENANCE_TRUST_POLICY_EPOCH=1
 FORMAL_NATIVE_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
     -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
@@ -367,7 +366,6 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --source-content-digest "$FORMAL_SOURCE_CONTENT_DIGEST" \
     --build-environment-digest "$FORMAL_BUILD_ENVIRONMENT_DIGEST" \
     --builder-identity "$FORMAL_BUILDER_IDENTITY" \
-    --provenance-trust-policy-epoch "$FORMAL_PROVENANCE_TRUST_POLICY_EPOCH" \
     --provenance-signing-key "$FORMAL_PROVENANCE_KEY" \
     > "$FORMAL_GENERATED_C3_PROFILE_SOURCE"
 if ! cmp -s "$FORMAL_GENERATED_C3_PROFILE_SOURCE" "$FORMAL_CHECKED_C3_PROFILE_SOURCE"; then
@@ -2738,7 +2736,6 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --source-content-digest "$FORMAL_SOURCE_CONTENT_DIGEST" \
     --build-environment-digest "$FORMAL_BUILD_ENVIRONMENT_DIGEST" \
     --builder-identity "$FORMAL_BUILDER_IDENTITY" \
-    --provenance-trust-policy-epoch "$FORMAL_PROVENANCE_TRUST_POLICY_EPOCH" \
     --provenance-signing-key "$FORMAL_PROVENANCE_KEY" \
     --kernel-elf "$FORMAL_KERNEL_ELF" \
     --kernel-stack-bytes "$FORMAL_KERNEL_STACK_BYTES" \

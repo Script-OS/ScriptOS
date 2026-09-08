@@ -1,9 +1,9 @@
-//! Proposed C4 trust input and actual ordinary attestation consumption. This
-//! does not claim the frozen C3 manifest has embedded a provenance roster.
+//! Complete machine trust input and actual ordinary attestation consumption.
 use packaging::{native_profile, qemu_virt_m1_c3};
 use shared::build_provenance::{
     provenance_signing_key_id, BuildProvenanceError, TrustedProvenanceKey,
 };
+use shared::machine_generation::MachineGenerationManifest;
 use shared::package_manifest::PackageManifest;
 
 const CONTRACT: &[u8] = include_bytes!("fixtures/native-content/answer.contract");
@@ -31,11 +31,35 @@ fn trusted() -> TrustedProvenanceKey {
     TrustedProvenanceKey::new(provenance_signing_key_id(PUBLIC), PUBLIC).unwrap()
 }
 
+fn machine_with_provenance<'a>(
+    epoch: u64,
+    keys: &'a [TrustedProvenanceKey],
+) -> MachineGenerationManifest<'a, 'static> {
+    let base = qemu_virt_m1_c3::manifest();
+    MachineGenerationManifest::new(
+        base.machine_policy_epoch(),
+        base.boot_resource(),
+        base.block_resource_digest(),
+        base.logical_block_bytes(),
+        base.control_pages(),
+        base.slots(),
+        base.kernel_bootstrap_profile(),
+        base.kernel_device_aperture(),
+        base.candidate_attempt_ceiling(),
+        base.trusted_keys(),
+        epoch,
+        keys,
+        base.boot_service_set_policy(),
+    )
+    .unwrap()
+}
+
 #[test]
 fn actual_native_attestations_consume_the_checked_policy_epoch_and_roster() {
-    let machine = qemu_virt_m1_c3::manifest();
     let keys = [trusted()];
-    let policy = machine.check_provenance_policy(1, &keys).unwrap();
+    let machine = machine_with_provenance(1, &keys);
+    let policy = machine.provenance_policy();
+    assert_ne!(machine.machine_policy_epoch(), policy.epoch());
     // The provenance epoch is independent of the protected-boot epoch.
     assert_eq!(policy.epoch(), 1);
     assert_eq!(policy.keys(), keys);
@@ -53,14 +77,14 @@ fn actual_native_attestations_consume_the_checked_policy_epoch_and_roster() {
 
 #[test]
 fn valid_signature_does_not_override_current_policy_or_expected_self() {
-    let machine = qemu_virt_m1_c3::manifest();
     let keys = [trusted()];
-    let policy = machine.check_provenance_policy(1, &keys).unwrap();
+    let machine = machine_with_provenance(1, &keys);
+    let policy = machine.provenance_policy();
     let (bytes, elf, attestation) = SAMPLES[0];
     let manifest = PackageManifest::parse(bytes).unwrap();
     native_profile::check_package(&manifest, &[CONTRACT, elf]).unwrap();
     let revision = manifest.revision_digest();
-    let changed_epoch = machine.check_provenance_policy(2, &keys).unwrap();
+    let changed_epoch = machine_with_provenance(2, &keys).provenance_policy();
     assert_eq!(
         changed_epoch.verify(attestation, revision),
         Err(BuildProvenanceError::TrustPolicyEpochMismatch)
@@ -69,7 +93,7 @@ fn valid_signature_does_not_override_current_policy_or_expected_self() {
         .verifying_key()
         .to_bytes();
     let other = [TrustedProvenanceKey::new(provenance_signing_key_id(public), public).unwrap()];
-    let changed_roster = machine.check_provenance_policy(1, &other).unwrap();
+    let changed_roster = machine_with_provenance(1, &other).provenance_policy();
     assert_eq!(
         changed_roster.verify(attestation, revision),
         Err(BuildProvenanceError::UnknownSigningKey)

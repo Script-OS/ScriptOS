@@ -1,22 +1,17 @@
 # Machine provenance：独立签名角色，同一generation输入
 
-> 2026-09-09，tasks 4.3。当前完成规范输入分量和验签消费corpus，尚未切换完整machine digest。
-> 新取舍按用户授权记入临时§96；C3 v3生产工件不由本设计文档改写。
+> 2026-09-09，tasks 4.3。唯一manifest已绑定完整v4摘要，host发布逐root验签。
+> 决策与验证见临时§96–97；历史C3 v3工件保留为证据，新generation整体重建。
 
-## 当前缺口
+## 这次解决的问题
 
-唯一`MachineGenerationManifest`目前只固定boot epoch/TrustedBootKey roster，
-`SOS.boot-machine-policy.v3\0` preimage不包含provenance policy。
-普通包host检查已能验证完整self与detached签名，但epoch/keys仍由调用方提供；
-root生成器的临时单key自验也只证明签名自洽，不证明命中machine信任输入。
-
-`c3_generation::provenance_signing_key_ids`现在只parse并收集key ID。该观察不能替代
-machine roster下的逐root typed验签。这里记录的是下一联合迁移的缺口，不把该函数局部
-改成另读环境变量、公钥文件或生成器自报的allow-list。
+此前v3 machine digest只固定boot信任输入，root生成器的单key自验及bundle的key ID收集
+都不能证明builder获得machine授权。现在provenance epoch/roster成为同一manifest必需
+输入，root发布用实际重查的内容revision与该policy验签，生成器不能从命令行另选epoch。
 
 ## 唯一输入与两种签名角色
 
-目标仍是同一个compile-time `MachineGenerationManifest`，增加独立、非零的
+输入仍是同一个compile-time `MachineGenerationManifest`，增加独立、非零的
 `provenance_trust_policy_epoch`及1–8项TrustedProvenanceKey。不从boot epoch推导，不允许
 空表表示信任任意builder；若generation尚不承载普通包准入，其builder也不能偷偷自建roster。
 
@@ -26,11 +21,11 @@ boot key ID仍是D125既有opaque名字；不能因为两种ID的来源不同，
 都须通过现有Ed25519解析。provenance表按key ID原bytes严格递增，producer先规范排序，
 验证器不悄悄改写输入。签名仍用现有strict verifier，不新增算法或可扩张trust字段。
 
-目前`MachineGenerationManifest::check_provenance_policy`验证原manifest，再检查上述
-独立输入，返回无权威的`ProvenanceTrustPolicy`分量。它不是第二manifest，不改变原
-`policy_digest()`；调用这个helper不能声称旧C3已绑定新roster。`verify`复用
-VerifiedBuildProvenanceFact，使用policy所选epoch/keys；expected PackageRevision必须由
-调用方从同一份重新检查的self内容推导。
+`MachineGenerationManifest::new`要求完整provenance输入，`validate`复核它，
+`provenance_policy()`只返回该manifest已经持有的分量；没有公开的第二份policy构造入口。
+`verify`复用VerifiedBuildProvenanceFact，使用所选epoch/keys；expected PackageRevision
+由调用方从同一份重新检查的self内容推导。TrustedProvenanceKey只存公钥，key ID始终按
+规范域派生，避免编译期输入维护两份同源值。
 
 分量的规范preimage固定为：epoch u64LE、count u32LE、reserved u32LE=0，然后按顺序写入
 每项key ID[32]+public key[32]。总长16+64×count，80–528 bytes。无独立magic、wire导入器或
@@ -39,16 +34,16 @@ VerifiedBuildProvenanceFact，使用policy所选epoch/keys；expected PackageRev
 
 ## 完整machine digest的联合硬切换
 
-迁移目标为`SOS.boot-machine-policy.v4\0`，不支持v3/v4运行时探测或回退。保留既有完整
+当前唯一算法为`SOS.boot-machine-policy.v4\0`，不支持v3/v4运行时探测或回退。保留既有完整
 资源/range/kernel窗口/aperture/attempt字段顺序及boot roster；在boot roster之后、
 BootServiceSet policy digest之前加入上述完整provenance分量。boot表的既有顺序也作为
 machine事实保留，不在本次修改其opaque ID规则。每一项key与epoch都直接进入同一个
 canonical算法，不能只在host侧另算一个未被target消费的“完整digest”。
 
-此时provenance字段必须成为同一manifest构造器/validate/policy_digest的必需输入；当前
-分量helper不能成为生产调用者独立选择第二份值的入口。切换前仍需完整host corpus证明
-全machine摘要对epoch/roster敏感、无自引用，且host/target使用同一字段算法。独立分量的
-bytes测试不替代这个验收。
+provenance字段已成为同一manifest构造器/validate/policy_digest的必需输入；完整摘要测试
+独立拼接全部字段，证明epoch/roster改变摘要，并保留分量边界测试。host与target直接使用
+同一共享算法。当前测试machine epoch从4升为5，独立provenance epoch为1，roster显式
+采用既有formal测试builder公钥；私钥沿原测试构建流程提供，不进入machine source。
 
 需要联合核对的实际入口：
 
@@ -81,5 +76,10 @@ root artifacts/attestations，再将root内容profile与两类roster组成唯一
 内嵌policy的formal kernel/boot，最后形成签名bundle与raw image。formal kernel自身hash
 和attestation不能反向进入其内嵌的machine profile。
 
-4.3仍需补全machine摘要corpus、root发布检查及host/formal/raw三方联合证据。本轮实现
-的policy分量和实际ordinary验签测试不代签这些尚未完成的步骤。
+BootBundle每root仍只有plan/context/handle/image四类对象，不承载detached attestation。
+因此当前target核对的是boot签名认证的v4 policy和exact内容profile；逐root provenance验签
+发生在host发布门，不能声称target重复验证了并未收到的签名。未来ordinary admission仍须
+取得完整self与attestation再消费所选machine policy，本轮无用户admission运行证据。
+
+本轮正式工件与运行回归的具体结果统一记入临时§97。4.2完整装配identity及4.4持久发布
+仍是独立开放门，4.3闭合不授权提前启动新root。

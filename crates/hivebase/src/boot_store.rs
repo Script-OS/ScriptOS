@@ -31,6 +31,8 @@ use shared::boot_slot::{
     authenticate_boot_slot_header, verify_boot_slot_payload, BootSlotHeader, TrustedBootKey,
     TrustedBootRoster, BOOT_SLOT_BUNDLE_OFFSET, BOOT_SLOT_HEADER_BLOCK_BYTES,
 };
+#[cfg(test)]
+use shared::build_provenance::TrustedProvenanceKey;
 use shared::machine_generation::{
     MachineBootRange as BootBlockRange, MachineGenerationManifest, MachineGenerationManifestError,
 };
@@ -153,7 +155,8 @@ impl<'keys> BootMachinePolicy<'keys> {
     ) -> Result<Self, BootStoreError> {
         manifest.validate().map_err(|error| match error {
             MachineGenerationManifestError::ResourceDigestMismatch => BootStoreError::InvalidPolicy,
-            MachineGenerationManifestError::InvalidTrustRoster => {
+            MachineGenerationManifestError::InvalidTrustRoster
+            | MachineGenerationManifestError::InvalidProvenancePolicy => {
                 BootStoreError::InvalidTrustRoster
             }
         })?;
@@ -2027,8 +2030,20 @@ mod tests {
         )
     }
 
+    fn provenance_keys() -> &'static [TrustedProvenanceKey; 1] {
+        const PUBLIC_KEY: [u8; 32] = [
+            0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64,
+            0x07, 0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68,
+            0xf7, 0x07, 0x51, 0x1a,
+        ];
+        static KEYS: [TrustedProvenanceKey; 1] =
+            [TrustedProvenanceKey::from_public_key(PUBLIC_KEY).unwrap()];
+        &KEYS
+    }
+
     fn policy<'a>(keys: &'a [TrustedBootKey]) -> BootMachinePolicy<'a> {
         let (control, slots) = ranges();
+        let provenance_keys = provenance_keys();
         let roots = [root(1, 0, true, false, 1), root(2, 1, false, true, 7)];
         let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
         let manifest = MachineGenerationManifest::new(
@@ -2042,6 +2057,8 @@ mod tests {
             device_aperture(),
             3,
             keys,
+            1,
+            provenance_keys,
             profile,
         )
         .unwrap();
@@ -2182,6 +2199,7 @@ mod tests {
     #[test]
     fn policy_binds_canonical_keys_ranges_and_digest() {
         let keys = keys();
+        let provenance_keys = provenance_keys();
         let machine_policy = policy(&keys);
         assert_eq!(machine_policy.machine_policy_epoch(), 7);
         assert_eq!(machine_policy.logical_block_bytes(), 512);
@@ -2206,6 +2224,8 @@ mod tests {
             device_aperture(),
             3,
             &reordered,
+            1,
+            provenance_keys,
             profile,
         )
         .unwrap();
@@ -2348,6 +2368,7 @@ mod tests {
     #[test]
     fn machine_manifest_rejects_overlap_wrong_geometry_and_unbounded_slots() {
         let keys = keys();
+        let provenance_keys = provenance_keys();
         let (control, slots) = ranges();
         let roots = [root(1, 0, true, false, 1), root(2, 1, false, true, 7)];
         let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
@@ -2363,6 +2384,8 @@ mod tests {
             device_aperture(),
             3,
             &keys,
+            1,
+            provenance_keys,
             profile,
         )
         .is_none());
@@ -2377,6 +2400,8 @@ mod tests {
             device_aperture(),
             3,
             &keys,
+            1,
+            provenance_keys,
             profile,
         )
         .is_none());
@@ -2392,6 +2417,8 @@ mod tests {
             device_aperture(),
             3,
             &keys,
+            1,
+            provenance_keys,
             profile,
         )
         .is_none());

@@ -411,6 +411,7 @@ mod tests {
         let trusted_keys =
             [TrustedBootKey::new([0x44; 32], signing.verifying_key().to_bytes()).unwrap()];
         let canonical = crate::qemu_virt_m1_c3::manifest();
+        let provenance_policy = canonical.provenance_policy();
         let manifest = MachineGenerationManifest::new(
             canonical.machine_policy_epoch(),
             canonical.boot_resource(),
@@ -422,6 +423,8 @@ mod tests {
             canonical.kernel_device_aperture(),
             canonical.candidate_attempt_ceiling(),
             &trusted_keys,
+            provenance_policy.epoch(),
+            provenance_policy.keys(),
             canonical.boot_service_set_policy(),
         )
         .unwrap();

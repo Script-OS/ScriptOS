@@ -208,7 +208,10 @@ ranges、三组kernel bootstrap placement windows、policy epoch、attempt ceili
 
 三组placement windows与Device aperture的exact start/end同样进入canonical machine-policy digest。
 Device aperture字段曾把digest domain推进为v2；BootServiceSet policy正式进入manifest后再无兼容推进为
-`SOS.boot-machine-policy.v3\0`。不保留v1/v2计算、旧constructor或运行时选择。
+`SOS.boot-machine-policy.v3\0`。2026-09-09再将独立provenance epoch/roster纳入同一manifest，
+无兼容推进至`SOS.boot-machine-policy.v4\0`：在原boot roster之后、BootServiceSet digest之前
+编码epoch u64LE、count u32LE、reserved u32LE=0与完整key ID/public key pairs。
+不保留旧摘要计算、旧constructor或运行时选择。
 HiveBase placement owner与formal
 SoS entry consumer只能从manifest取得同一typed profile，不能各自保留一份窗口常量；任何窗口变化都
 必须产生新的machine generation、formal boot工件和raw image。该profile仍是编译期machine policy，
@@ -290,9 +293,10 @@ normal workspace/首执行”的阶段要求，不增加 root、login service �
 C4的D92分界已于2026-08-30按方案B硬裁决：PackageRevision固定self content、runtime semantic
 contracts与canonical requirements，exact provider revision/export只由PackageInstance/AssemblyRevision
 固定。实现前仍必须完成ordinary requirement schema与canonical corpus，不能由局部producer自造codec。
-仍未裁决的独立schema gate是package provenance的roster/epoch形状；若纳入C4，必须作为唯一
-`MachineGenerationManifest`的独立provenance输入，且boot signing key与provenance key不可
-互换；不能把policy page、epoch或future roster半加入C3 root image。在这些门完成前，
+独立provenance roster/epoch形状已于2026-09-09按用户授权固定并进入唯一manifest v4，
+详见[machine provenance设计](../../openspec/changes/poc-to-target-cutover/machine-provenance-design.md)。
+boot签名与provenance签名各自命中对应roster；root发布验签，target认证同一policy与内容，
+不新增attestation bundle object、policy page或运行期authority。在全部C4设计门完成前，
 任何Package codec、state core、ELF或root artifact都只是未批准candidate，不计作C4进度。
 
 ## BootServiceSet policy profile 与 SoS exact adapter（2026-08-27）

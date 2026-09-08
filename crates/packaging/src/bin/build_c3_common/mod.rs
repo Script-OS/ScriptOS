@@ -25,7 +25,7 @@ pub(crate) const EXACT_SEVEN_ROOT_USAGE: &str =
 --entropy-codegen-contract TEXT --entropy-linker-script PATH \
 --source-revision-digest HEX32 --source-content-digest HEX32 \
 --build-environment-digest HEX32 --builder-identity HEX32 \
---provenance-trust-policy-epoch N --provenance-signing-key PKCS8.der";
+--provenance-signing-key PKCS8.der";
 
 const C3_OBJECTS_PER_ROOT: u32 = 4;
 const PM_ROOT_INDEX: u32 = 0;
@@ -64,7 +64,6 @@ pub(crate) struct ExactSevenRootArguments {
     source_content_digest: [u8; 32],
     build_environment_digest: [u8; 32],
     builder_identity: [u8; 32],
-    provenance_trust_policy_epoch: u64,
     provenance_signing_key: PathBuf,
 }
 
@@ -178,11 +177,6 @@ impl ExactSevenRootArguments {
                 "build environment digest",
             )?,
             builder_identity: take_digest(arguments, "--builder-identity", "builder identity")?,
-            provenance_trust_policy_epoch: take_nonzero_u64(
-                arguments,
-                "--provenance-trust-policy-epoch",
-                "provenance trust policy epoch",
-            )?,
             provenance_signing_key: take_path(arguments, "--provenance-signing-key")?,
         })
     }
@@ -228,7 +222,9 @@ impl ExactSevenRootArguments {
             },
             build_environment_digest: self.build_environment_digest,
             builder_identity: self.builder_identity,
-            trust_policy_epoch: self.provenance_trust_policy_epoch,
+            trust_policy_epoch: packaging::qemu_virt_m1_c3::manifest()
+                .provenance_policy()
+                .epoch(),
             signing_key,
         }
     }
@@ -264,6 +260,14 @@ pub(crate) fn build_exact_seven_root_artifacts(
     let signing_key_der = read_file(&arguments.provenance_signing_key, "provenance signing key")?;
     let signing_key = SigningKey::from_pkcs8_der(&signing_key_der)
         .map_err(|_| "provenance signing key is not canonical Ed25519 PKCS#8 DER".to_owned())?;
+    let provenance_policy = packaging::qemu_virt_m1_c3::manifest().provenance_policy();
+    if !provenance_policy
+        .keys()
+        .iter()
+        .any(|key| key.public_key() == signing_key.verifying_key().to_bytes())
+    {
+        return Err("provenance signing key is not in the compiled machine roster".to_owned());
+    }
 
     let pm = build_pm_root_artifact(
         &pm_elf,
@@ -550,8 +554,6 @@ pub(crate) fn valid_test_arguments() -> Vec<OsString> {
         "3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         "--builder-identity",
         "4123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-        "--provenance-trust-policy-epoch",
-        "7",
         "--provenance-signing-key",
         "provenance-key.der",
     ]
