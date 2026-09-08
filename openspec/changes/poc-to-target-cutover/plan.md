@@ -114,8 +114,11 @@ revoke各一次，四个ordinary successor自然Exit，PM原Clock拒绝后自然
 published、829页scrub、35final、control退役和863轮结束由独立verify核验。§69进一步完成
 RNG已Receive且原Unavailable Reply未提交时的首因fault：原Invocation/envelope/Reply关联、
 七根最终释放、829页scrub、35final/control退役及865轮结束通过。不代签DMA执行中或Entropy
-用户态Close；下一项独立修复已确认的Unhealthy存活MM终态准入缺口，保留PM barrier、原
-Ready-MM D90与能力拒绝。其它故障时序和C3出口保持未完成。
+用户态Close。§70已实现内部MmTerminalOnly，复用原Ready-MM身份和PM barrier；全部ecall
+在解码前拒绝，原非法指令进入既有D90。v52/formal67的929项kernel host及cross/ELF/debt/
+signed raw通过，最深链仍231,328字节。真实Entropy原WaitMany入口PC0后，MM恢复原Wait，
+原Clock收到15后自然unimp，完成原D90/control revoke；PM自然退出后829页scrub、35final/
+control退役及864轮结束由独立verify通过。其它故障时序和C3出口保持未完成。
 零digest ReadyFailed待办经完整
 decoder/dispatcher调用链核对撤销为误报；证据和边界见[临时§67](decision-review-2026-09-08.md#67-撤销零-digest-误报补初始化后的-pre-ready-mm-时序)。
 

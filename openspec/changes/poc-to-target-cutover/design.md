@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **Unhealthy 存活 MM 终态入口（2026-09-09）**：新增内部 MmTerminalOnly 路由，复用 Ready-MM 的 canonical StartFact、current execution、Committed handoff、Active control 与 PM 用户执行屏障证明。所有 ecall（包括无效 wire）在解码和能力分发前返回 ProcessExiting；MM 原错误路径产生的真实非法指令仍由原 Ready-MM D90 收尾。外部中断恢复保留同一身份重验，不改变调度或公开 ABI，见临时§70。
+
 - **post-MM StartFailed 原错误回复（2026-09-08）**：失败前固定PM原permit对应的canonical root plan，失败后核对原lifecycle/ledger termination、lease rollback、RootStartFailed首因及错误状态；MM handoff/control保持Committed/Active且wake为空。完整证明后按exact Unhealthy PM回复原状态，由其StartCommit错误分支自行退出；reconciliation与未提交的Active错误保留原规则，见启动退出正文与临时§59。
 
 - **零PC用户故障（2026-09-08）**：通用trap身份由硬件CSR与当前保存帧精确匹配，不要求sepc非零；真实NULL取指故障进入原Fault/Kernel D90。正常syscall仍单独校验ABI continuation，无新状态或接口，见启动退出正文和临时§57。

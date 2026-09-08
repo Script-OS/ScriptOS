@@ -3027,3 +3027,64 @@ ordinary terminal-only分类明确排除PM/MM。若另一个root先造成Unhealt
 及PM barrier证明，非终态请求只返回ProcessExiting；MM原entry_contract_failure产生的真实
 非法指令继续走原Ready-MM D90。不得借此开放Unhealthy MM能力调用、合成Ready或改变调度
 优先级。按用户授权采用该方向，具体实现与验证单独提交，不混入本次证据记录。
+
+
+## 70. Unhealthy 后仍存活 MM 的终态准入
+
+按§69和用户授权实施最小修复。新 `validate_formal_unhealthy_mm_trap` 只增加 Unhealthy
+条件，继续调用原 Ready-MM terminal source 证明：当前 lifecycle execution 与 canonical
+StartFact 必须一致，root 必须是未终止 MM，Ready 已发布，handoff 为 Committed，control 为
+Active；原 PM 用户执行屏障与 pending source release 检查保留。没有增加 owner、phase、
+公开错误或启动特例。
+
+dispatcher 增加内部 `MmTerminalOnly`，所有 ecall 在构造 request words 与 decode 之前返回
+`[ProcessExiting,0,0,0]`，仍要求 ABI continuation 有效；非法 continuation 保持原 stop。
+回复重验完整 current/hardware/continuation。复用 PM 现有的
+重验后回复函数并按用途改名，不扩展 ordinary terminal 身份证明。MM 原 service_deadline、
+Wait/Receive 错误分支调用 `entry_contract_failure`，RV 原 `unimp` 随后进入既有 Ready-MM
+Fault/Kernel D90。同步故障与外部中断恢复都认识此路由；不开放 Unhealthy MM 的 Wait、Ready
+或能力 effect，也不让 PM barrier 后的 MM 返回用户态。
+
+已有 Wait 分类测试改为在 active-sleep 分类之前核对三种终态 route，避免 rustfmt 换行令
+旧字符串断言误报。160项 formal 定向测试通过；formal67 完整 host/cross/ELF/debt 与 signed
+raw-image 门通过，kernel host 929项及正式签名镜像语义各通过。保持 Thread/idle 256KiB、
+runtime预算240KiB；最深链仍为231,328字节，没有为单帧拆分函数或增加 scratch。
+
+工件冻结在 `audit-seven-v52/`。kernel SHA256
+`a085d966a894317e99e653621d6f1cf8ca2e0c04f8a34d850a2671b6c203af5d`；formal67 完整日志
+`d2aca4b8e591d282bdf2f6bc3dc479907c247c62bd9cbe20636ab99768fc4181`；signed raw
+`cef7cf67891a54d20280474345e2217545c96b83d023585745e36a95e76afeeb`；provisioned raw
+`a3329340ecb3c89530f16f91a19cdbb4d37ce637ad011c7b3d837395b925db58`。provision 只追加既有
+normal store 输入，前 `(34816+32768)*512` 字节原样保留，前缀摘要
+`87315f164b5d943192a70feb1de0a34a450c2dad0f087b43eec578518278a549`。
+
+### 真实 MM 恢复与自然非法指令通过
+
+`audit-seven-v52-entropy-wait-fatal/` 的 runner 与独立 `verify.py` 通过。六次 PM Start、MM
+Ready 及 ordinary roles2/3/4/6 Ready 已完成；raw-store 尚未 Ready。Entropy 原 FillBatch
+Start 返回 Invocation 后，在原 Many2 Wait ecall 处仅置 Entropy user PC=0。保留原请求、
+句柄、deadline、kernel 状态与调度；该轮也没有向 MM 或其它根再注入故障/Exit。
+
+Entropy 的真实取指 fault12 在原 source/idle 栈完成 ordinary D90。随后 MM 恢复原 Wait
+结果 `[0,0,13,4294967296]`，发出原 Clock 请求。新 terminal-only 路由回复 `[15,0,0,0]`，
+MM 原用户错误分支自然触发 CSR2/stval0；独立验证根据本轮 MM ecall 地址与冻结 ELF 的唯一
+syscall 偏移定位原故障指令，并确认其位于可执行 LOAD 段、opcode 是原非法指令。没有用
+第二次 PC=0 注入冒充该路径。MM 的 source/idle frame 精确一致，原 MM D90 与 control
+revoke 的进入/返回各一次。
+
+Audit 随后自然 Exit22/stage4，RNG 自然 Exit22/stage2；Entropy/MM/Audit/RNG 四组
+source/idle frame 一一对应，三个 ordinary D90 与一个 MM D90 分别核对。PM 原返回8后
+调用 Clock，收到15后自行声明 Exit15/stage4。PM barrier 后没有任何用户 restore，也没有
+恢复已死 Entropy。剩余根由原整代 continuation 处理：七根 published D130，829份唯一且
+相关的 HS scrub 请求/响应，7次 final prepare 先于 effect，7份 Completion 与双方 ack
+共35项，最后 control 退役一次。864轮 true 后下一轮 false；QEMU/GDB 已结束，run.raw
+已删除。这里不声称 WaitMany 已执行或 spec Buffer 内容已逐字观察，注入点是原用户请求入口。
+
+runner SHA256 `0cbc2acaa88e6b750b2ee838126a8711eca4e4c0c55408a6781b092965422cf6`；
+observer SHA256 `848d7c43ada9d4b6878dfad400af468d389f442722fcf837a43337fe063e8956`；
+trace SHA256 `8d1c1d509f9acad122086f25e253e46110f5a9d1f4f027ec30301761be98a4e6`；
+observations SHA256 `d665215245af058c57416ee22dc204c588cbe726aa55d36db07c82a378c83f00`；
+verifier SHA256 `ee0bf60c14bb63298afce8eefb326c612f8f00d90a4f950ab3a6a3c8a0abfb62`。
+
+该证据闭合§69明确的存活 MM 终态入口缺口。staged import 最终组合、Audit partial copy 的
+source 保留、raw-store 恢复等仍是独立未完成项；2.3/2.4及C3整体继续保持未完成。

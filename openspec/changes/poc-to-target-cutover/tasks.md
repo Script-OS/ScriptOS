@@ -134,6 +134,13 @@ Exit15/stage4、七根published、829页scrub、35final/control退役及865轮�
 不代签DMA执行中故障或Entropy用户态Close。本次MM未在PM barrier前恢复；源代码仍存在
 Unhealthy下存活MM无法进入终态路由的缺口，下一独立切片修复，2.3/2.4保持未完成。
 
+**2026-09-09 存活MM终态准入**：§70内部 MmTerminalOnly 已实现，沿原 Ready-MM 身份与
+PM barrier 拒绝全部 ecall，原非法指令进入既有 MM D90；IRQ 恢复重验同一身份。formal67 的
+929项kernel host、cross/ELF/debt/signed raw全部通过，最深链231,328字节。v52真实Entropy
+原WaitMany入口PC0后，MM原Wait恢复、Clock返回15、原unimp/D90/control revoke各一次；
+PM自然退出、829页scrub、35final/control退役及864轮结束由独立verify通过。2.3/2.4其它
+时序与C3出口保持未完成。
+
 **2026-09-08 全Ready后Audit退出/硬件故障**：共同launch起算与正文一致。v47仅保留8个启动观察断点，
 terminal断点推迟到注入前安装；原30秒窗口内六次Start完成，MM及ordinary roles2–6实际Ready。
 随后Audit公开退出、PM原Clock拒绝15后自然退出，七根published D130/final release/双方ack、

@@ -5824,6 +5824,23 @@ where
         unsafe { Self::validate_formal_terminal_source(target, expected, false) }
     }
 
+    /// A still-live Ready MM may observe another root's loss before PM closes user execution.
+    /// This grants only the terminal dispatcher route; the original Ready-MM proof still
+    /// checks current execution, canonical StartFact, Committed handoff and Active control.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn validate_formal_unhealthy_mm_trap(
+        target: *mut Self,
+    ) -> Result<FormalFirstVuExecution, KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        if ledger.phase() != BootGenerationPhase::Unhealthy {
+            return Err(KernelStatus::WrongState);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let execution = lifecycle.current_formal_execution()?;
+        unsafe { Self::validate_formal_terminal_source(target, &execution, true) }?;
+        Ok(execution)
+    }
+
     /// Common current proof; MM additionally retains its Ready control/handoff admission.
     /// The selector is supplied by the kernel's typed D90 path, never by the user request.
     #[cfg(any(test, target_arch = "riscv64"))]
