@@ -4527,3 +4527,46 @@ self/provenance仍通过。该测试不证明VFS真实follow行为或整个names
 验证：shared all-features 302项、packaging 134项通过，共436项；RV64 no_std package-format
 检查、OpenSpec严格检查、rustfmt/diff通过。没有重建冻结C3工件、启动QEMU或调整内核栈。
 完整namespace/realm/grants及联合identity corpus仍是4.2开放项，4.3/4.4不被此改动代签。
+
+## 95. 内容namespace直接派生，不复制装配选择
+
+承接`f8c96ef`。按§90继续落实namespace输入，本轮完成能从现有完整输入直接推导的
+`/app`与`/deps`内容描述。没有创建第二份可独立选择provider/export/alias的namespace表，
+也没有用任意DataGrant或policy摘要冒充其余原生根的完整输入。
+
+新增`DependencyBindings::content_mounts(node)`，只消费已通过全部self/profile/current
+provenance和显式Content/Service检查的图。`/app`取本consumer全部self Objects；`/deps`
+只取直接ContentBindings的显式export，以本consumer的manifest alias命名。optional
+Resource=None不生成alias，Service和传递Content依赖不进入文件树；这不删除固定虚拟
+`/deps`根，完整namespace仍须提供全部七个原生根。
+
+按推荐采用的read语义，RuntimeCode export也保留完整显式对象集，包括未选执行variant；
+read与execute分开，选中的executable仍由原binding和LoadPlan约束。不能靠读取其它variant
+把它加入当前执行闭包，也不能因选型就静默删除已声明可读的export成员。
+
+每个ContentMount只是挂载路径、exact PackageRevision和有序`(object index, Object)`的
+派生值，保留原path/kind/length/hash；这些索引引用完整包manifest，不是runtime handle、
+物理页或host文件。Symlink保留其entry类型，不跟随或复制目标。mount按路径bytes排序，
+对象保持原manifest顺序；slot先正确关联alias，再排序，不把输入node ordinal写入描述。
+
+这些挂载的叶子均为sealed包对象集合，不反向挂到另一个NamespaceRevision；即便依赖图
+有合法Service环，或包内容有symlink环，也不构成这里的静态mount cycle。外部view组合的
+静态环仍须独立拒绝，不能用当前两根代签D108全图检查。沿已有64-slot/256-object上限，
+最多65项mount、16,640项对象描述，借用manifest字符串，不复制原始文件或构造新持久wire。
+
+低消耗子代理先只读核对D108，再承担Resource/Service边界测试；父代理实现派生函数，
+独立增加实际signed Native双provider、full/stripped对象投影、完整self隔离、无关节点及
+全部六种node排列测试，并复核子代理结果。额外attestation不改变内容视图；未导出provider
+metadata保持不可见，选择不同provider只改变对应`/deps`而保留consumer `/app`。
+
+其余输入继续分开处理：`/bin`需要ActionView可见性，`/safe`需要StateBindings，`/tmp`
+需要activation规则，`/data`与`/mnt`需要完整DataGrant/volume-share稳定目标、解析根与授权。
+当前规范仍将DataGrant对已发布handle的revoke语义列为独立VFS契约。进程NamespaceHandle
+与窄DirectoryHandle的synthetic root不能自动合并，本轮不因底层内容相同扩大后者authority。
+完整装配identity及4.3/4.4仍开放，C3工件与内核栈保持不变。
+
+Resource联合测试覆盖optional缺项、Symlink类型、多个slot/alias反序、Service环，以及
+256-object export在1/63/64/127/128/255位的精确mask。父代理复核后补齐同时存在两个alias
+时的排序断言和真实三层Content图的直接可见性，避免只有单alias或Service环间接代签。
+验证：packaging全量138项通过，补断言后的11项Resource/Service专项复验通过；OpenSpec
+严格检查、rustfmt/diff与局部文档链接通过。只改host派生和测试，无需重建root或重跑QEMU。

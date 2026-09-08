@@ -35,3 +35,8 @@
 原生 root 不提供 `/usr`、`/lib`、`/etc`、`/var`、`/home`、`/dev`、`/proc`、`/sys`、`/boot` 或 `/packages` 作为权威接口。设备、进程、网络、workspace、包和内存使用 typed service/cap handles；只读诊断投影按需提供。Linux/POSIX 兼容环境可由 libOS 在其 sandbox 内合成 FHS、`/dev`、`/proc` 和 overlay，但不能改变原生安全模型。
 
 交互终端同样不通过原生 `/dev/tty` 表达。进程从 `InitialHandleTable` 获得 exact `ByteSourceHandle`、`ByteSinkHandle`、`TerminalControl` 或 `TerminalEvents`；兼容层可以在自身 namespace 中合成 `/dev/tty`，但路径不能扩展 controller、workspace focus 或 physical seat 权限。
+
+当前host装配检查已能从同一checked ContentBindings派生`/app`与`/deps`的只读内容描述：
+完整self与完整显式export集合，保留原相对路径和entry类型，缺省optional不生成alias。
+RuntimeCode export的可读成员集合不因executable选型而缩小；读取未选variant的bytes仍不
+授权载入它。该派生不产生NamespaceHandle或执行权，其余五根及实际VFS解析仍须各自实现。

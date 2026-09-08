@@ -125,6 +125,42 @@ fn project(
         .collect();
     DependencyBindings::check(&inputs, content, services, 1, &keys())?.dependency_projection(root)
 }
+fn mount_summary(
+    packages: &[&Fixture],
+    content: &[ContentBinding],
+    services: &[ServiceBinding],
+    root: u16,
+) -> Result<Vec<(String, [u8; 32], Vec<(u16, ObjectKind)>)>, Error> {
+    let objects: Vec<Vec<&[u8]>> = packages
+        .iter()
+        .map(|p| p.objects.iter().map(Vec::as_slice).collect())
+        .collect();
+    let inputs: Vec<_> = packages
+        .iter()
+        .zip(&objects)
+        .map(|(p, objects)| PackageInput {
+            manifest: &p.manifest,
+            objects,
+            provenance: &p.provenance,
+        })
+        .collect();
+    let mounts =
+        DependencyBindings::check(&inputs, content, services, 1, &keys())?.content_mounts(root)?;
+    Ok(mounts
+        .into_iter()
+        .map(|mount| {
+            (
+                mount.path,
+                mount.package_revision,
+                mount
+                    .objects
+                    .into_iter()
+                    .map(|(index, object)| (index, object.kind))
+                    .collect(),
+            )
+        })
+        .collect())
+}
 fn resource_contract(semantics: &str) -> Vec<u8> {
     let mut bytes = vec![0; 1024];
     let n = abi::encode(
@@ -264,6 +300,145 @@ fn symlink_resource(
         raw,
     )
 }
+
+fn multi_resource_consumer(
+    id: [u8; 32],
+    contract: &[u8],
+    first_provider: [u8; 32],
+    second_provider: [u8; 32],
+) -> Fixture {
+    let raw = vec![
+        contract.to_vec(),
+        b"first resource".to_vec(),
+        b"second resource".to_vec(),
+    ];
+    let objects = [
+        Object {
+            path: "a.contract",
+            kind: ObjectKind::AbiContract,
+            byte_length: raw[0].len() as u64,
+            hash: manifest::object_hash(&raw[0]),
+        },
+        Object {
+            path: "data/first",
+            kind: ObjectKind::Content,
+            byte_length: raw[1].len() as u64,
+            hash: manifest::object_hash(&raw[1]),
+        },
+        Object {
+            path: "data/second",
+            kind: ObjectKind::Content,
+            byte_length: raw[2].len() as u64,
+            hash: manifest::object_hash(&raw[2]),
+        },
+    ];
+    let digest = ContentAbiContract::parse(contract).unwrap().digest();
+    let requirements = [
+        PackageContentRequirement {
+            slot: 1,
+            kind: RecordKind::Resource,
+            optional: true,
+            provider_package_id: first_provider,
+            version: VersionRange::exact(V1),
+            abi_contract: digest,
+            symbol_version_set_digest: [0; 32],
+            optional_revision_pin: [0; 32],
+        },
+        PackageContentRequirement {
+            slot: 9,
+            kind: RecordKind::Resource,
+            optional: false,
+            provider_package_id: second_provider,
+            version: VersionRange::exact(V1),
+            abi_contract: digest,
+            symbol_version_set_digest: [0; 32],
+            optional_revision_pin: [0; 32],
+        },
+    ];
+    let mut cr = vec![0; requirements::MAX_BYTES];
+    let n = requirements::encode(&requirements, &mut cr).unwrap();
+    let content = PackageContentRequirements::parse(&cr[..n]).unwrap();
+    let mut sr = [0; services::HEADER_BYTES];
+    services::encode(&[], &mut sr).unwrap();
+    let service = PackageServiceRequirements::parse(&sr).unwrap();
+    let aliases = [
+        ContentAlias {
+            slot: 1,
+            name: "z-first",
+        },
+        ContentAlias {
+            slot: 9,
+            name: "a-second",
+        },
+    ];
+    Fixture::synthetic(
+        ManifestInput {
+            package_id: id,
+            version: V1,
+            objects: &objects,
+            executables: &[],
+            entries: &[],
+            exports: &[],
+            interfaces: &[],
+            states: &[],
+            aliases: &aliases,
+            content: &content,
+            services: &service,
+        },
+        raw,
+    )
+}
+
+fn wide_resource(id: [u8; 32], contract: &[u8], mask: [u64; 4]) -> Fixture {
+    let mut raw = vec![contract.to_vec()];
+    let mut paths = vec!["a.contract".to_string()];
+    for index in 1..256 {
+        paths.push(format!("data/{index:03}"));
+        raw.push(format!("member-{index}").into_bytes());
+    }
+    let objects: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| Object {
+            path,
+            kind: if index == 0 {
+                ObjectKind::AbiContract
+            } else {
+                ObjectKind::Content
+            },
+            byte_length: raw[index].len() as u64,
+            hash: manifest::object_hash(&raw[index]),
+        })
+        .collect();
+    let exports = [Export {
+        name: "wide",
+        kind: RecordKind::Resource,
+        objects: mask,
+        abi_contract: ContentAbiContract::parse(contract).unwrap().digest(),
+    }];
+    let mut cr = [0; requirements::HEADER_BYTES];
+    requirements::encode(&[], &mut cr).unwrap();
+    let content = PackageContentRequirements::parse(&cr).unwrap();
+    let mut sr = [0; services::HEADER_BYTES];
+    services::encode(&[], &mut sr).unwrap();
+    let service = PackageServiceRequirements::parse(&sr).unwrap();
+    Fixture::synthetic(
+        ManifestInput {
+            package_id: id,
+            version: V1,
+            objects: &objects,
+            executables: &[],
+            entries: &[],
+            exports: &exports,
+            interfaces: &[],
+            states: &[],
+            aliases: &[],
+            content: &content,
+            services: &service,
+        },
+        raw,
+    )
+}
 fn resource_requirement(contract: &[u8]) -> PackageContentRequirement {
     PackageContentRequirement {
         slot: 9,
@@ -397,6 +572,157 @@ fn immutable_symlink_resource_is_raw_export_without_follow_or_implicit_dependenc
         )))
     );
 }
+
+#[test]
+fn content_mounts_filter_resource_masks_and_omit_absent_optional() {
+    let contract = resource_contract("synthetic resource mount v1");
+    let req = resource_requirement(&contract);
+    let consumer = resource([21; 32], V1, &contract, Some(req), 6);
+    let provider = resource(RESOURCE_ID, V1, &contract, None, 6);
+    let edge = resource_edge();
+    let selected = mount_summary(&[&consumer, &provider], &[edge], &[], 0).unwrap();
+    assert_eq!(selected.len(), 2);
+    assert_eq!(selected[0].0, "/app");
+    assert_eq!(selected[1].0, "/deps/resources");
+    assert_eq!(
+        selected[1]
+            .2
+            .iter()
+            .map(|(index, _)| *index)
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+
+    let absent = ContentBinding {
+        provider: None,
+        ..edge
+    };
+    let absent_mounts = mount_summary(&[&consumer, &provider], &[absent], &[], 0).unwrap();
+    assert_eq!(absent_mounts.len(), 1);
+    assert_eq!(absent_mounts[0].0, "/app");
+
+    let symlink_provider = symlink_resource(RESOURCE_ID, b"/deps/missing", None);
+    let symlink_contract = resource_contract("synthetic immutable symlink resource v1");
+    let symlink_req = PackageContentRequirement {
+        provider_package_id: RESOURCE_ID,
+        version: VersionRange::exact(V1),
+        ..resource_requirement(&symlink_contract)
+    };
+    let symlink_consumer = symlink_resource([21; 32], b"/deps/self", Some(symlink_req));
+    let symlink_mounts =
+        mount_summary(&[&symlink_consumer, &symlink_provider], &[edge], &[], 0).unwrap();
+    assert_eq!(symlink_mounts.len(), 2);
+    assert_eq!(symlink_mounts[1].2.len(), 1);
+    assert_eq!(symlink_mounts[1].2[0].0, 1);
+    assert_eq!(symlink_mounts[1].2[0].1, ObjectKind::Symlink);
+
+    let transitive_id = [34; 32];
+    let intermediate = resource(
+        RESOURCE_ID,
+        V1,
+        &contract,
+        Some(PackageContentRequirement {
+            provider_package_id: transitive_id,
+            ..req
+        }),
+        6,
+    );
+    let transitive = resource(transitive_id, V1, &contract, None, 6);
+    let chain = [
+        edge,
+        ContentBinding {
+            consumer: 1,
+            slot: 9,
+            provider: Some(ContentProvider {
+                node: 2,
+                export: 0,
+                executable: None,
+            }),
+        },
+    ];
+    let direct = mount_summary(&[&consumer, &intermediate, &transitive], &chain, &[], 0).unwrap();
+    assert_eq!(direct.len(), 2);
+    assert_eq!(direct[1].1, intermediate.revision());
+    let next = mount_summary(&[&consumer, &intermediate, &transitive], &chain, &[], 1).unwrap();
+    assert_eq!(next.len(), 2);
+    assert_eq!(next[1].1, transitive.revision());
+}
+
+#[test]
+fn content_mounts_use_manifest_alias_ordinals_before_path_sorting() {
+    let contract = resource_contract("synthetic multi-slot resource v1");
+    let first_id = [31; 32];
+    let second_id = [32; 32];
+    let consumer = multi_resource_consumer([21; 32], &contract, first_id, second_id);
+    let first = resource(first_id, V1, &contract, None, 6);
+    let second = resource(second_id, V1, &contract, None, 6);
+    let bindings = [
+        ContentBinding {
+            consumer: 0,
+            slot: 1,
+            provider: None,
+        },
+        ContentBinding {
+            consumer: 0,
+            slot: 9,
+            provider: Some(ContentProvider {
+                node: 2,
+                export: 0,
+                executable: None,
+            }),
+        },
+    ];
+    let mounts = mount_summary(&[&consumer, &first, &second], &bindings, &[], 0).unwrap();
+    assert_eq!(
+        mounts.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(),
+        vec!["/app", "/deps/a-second"]
+    );
+    assert_eq!(mounts[1].1, second.revision());
+    let mut both = bindings;
+    both[0].provider = Some(ContentProvider {
+        node: 1,
+        export: 0,
+        executable: None,
+    });
+    let mounts = mount_summary(&[&consumer, &first, &second], &both, &[], 0).unwrap();
+    assert_eq!(
+        mounts.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(),
+        vec!["/app", "/deps/a-second", "/deps/z-first"]
+    );
+    assert_eq!(mounts[1].1, second.revision());
+    assert_eq!(mounts[2].1, first.revision());
+}
+
+#[test]
+fn content_mounts_preserve_resource_mask_word_boundaries() {
+    let contract = resource_contract("synthetic wide resource v1");
+    let provider_id = [33; 32];
+    let mut mask = [0u64; 4];
+    for index in [1usize, 63, 64, 127, 128, 255] {
+        mask[index / 64] |= 1u64 << (index % 64);
+    }
+    let provider = wide_resource(provider_id, &contract, mask);
+    let req = PackageContentRequirement {
+        provider_package_id: provider_id,
+        version: VersionRange::exact(V1),
+        ..resource_requirement(&contract)
+    };
+    let consumer = resource([21; 32], V1, &contract, Some(req), 6);
+    let mounts = mount_summary(&[&consumer, &provider], &[resource_edge()], &[], 0).unwrap();
+    assert_eq!(
+        mounts[1]
+            .2
+            .iter()
+            .map(|(index, _)| *index)
+            .collect::<Vec<_>>(),
+        vec![1, 63, 64, 127, 128, 255]
+    );
+    assert!(mounts[1]
+        .2
+        .iter()
+        .all(|(_, kind)| *kind == ObjectKind::Content));
+}
+
 #[test]
 fn individually_valid_resources_must_meet_package_version_pin_and_whole_contract() {
     let contract = resource_contract("synthetic resource format v1");
@@ -590,6 +916,12 @@ fn service_cycle_is_invariant_under_relabelling_and_preserves_shared_nodes() {
     let content = [runtime_edge(0, 2), runtime_edge(1, 2)];
     let services = [service_edge(0, 1, [11, 0]), service_edge(1, 0, [10, 0])];
     let original = project(&[&a, &b, &p], &content, &services, 0).unwrap();
+    let mounts = mount_summary(&[&a, &b, &p], &content, &services, 0).unwrap();
+    assert_eq!(
+        mounts.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(),
+        vec!["/app", "/deps/answer"]
+    );
+    assert_eq!(mounts[1].1, p.revision());
     // BFS A, shared runtime P, then B: Content precedes Service. B points
     // back to A and to that same P; no recursive hash and no duplicate P.
     assert_eq!(original.len(), 2 + 3 * 36 + 2 * 12 + 2 * 24);

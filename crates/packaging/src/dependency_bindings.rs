@@ -5,7 +5,7 @@
 //! replaced with dummy digests here. Equal package bytes do not intern nodes.
 use shared::build_provenance::TrustedProvenanceKey;
 use shared::native_notes::ROLE_RUNTIME;
-use shared::package_manifest::{PackageManifest, ROLE_ENTRY};
+use shared::package_manifest::{Object, PackageManifest, ROLE_ENTRY};
 use shared::package_requirements::RecordKind;
 
 /// Host checker bound, not a system-wide Package Store or workspace limit.
@@ -39,6 +39,16 @@ pub struct ServiceBinding {
     pub provider: u16,
     pub provided_interface: u16,
     pub executable: u16,
+}
+
+/// Derived read-only content description, not a mounted namespace or capability.
+/// Object paths remain relative to this mount; tuple indices refer to the exact
+/// package manifest, never to host files, memory mappings or runtime handles.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ContentMount<'a> {
+    pub path: String,
+    pub package_revision: [u8; 32],
+    pub objects: Vec<(u16, Object<'a>)>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -213,6 +223,38 @@ impl<'a> DependencyBindings<'a> {
         })
     }
 
+    /// Derive /app and /deps directly from checked self and ContentBindings.
+    /// Every declared member of the selected export is readable as its original
+    /// object kind, including unselected RuntimeCode variants. Read never grants
+    /// execution; the chosen executable remains in the separate checked binding.
+    /// No service, transitive dependency, absent optional export or followed
+    /// symlink is added. Other native roots require their own explicit inputs.
+    pub fn content_mounts(&self, root: u16) -> Result<Vec<ContentMount<'a>>, Error> {
+        let consumer = self.packages.get(root as usize).ok_or(Error::Reference)?;
+        let mut mounts = vec![content_mount(consumer, "/app".into(), None)];
+        for (ordinal, binding) in self
+            .content
+            .iter()
+            .filter(|b| b.consumer == root)
+            .enumerate()
+        {
+            let Some(choice) = binding.provider else {
+                continue;
+            };
+            let provider = &self.packages[choice.node as usize];
+            let export = provider.export(choice.export as usize).unwrap();
+            let alias = consumer.alias(ordinal).unwrap();
+            mounts.push(content_mount(
+                provider,
+                format!("/deps/{}", alias.name),
+                Some(export.objects),
+            ));
+        }
+        // Requirements are ordered by slot; namespace entries by path bytes.
+        mounts.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        Ok(mounts)
+    }
+
     /// Rooted BFS, with Content slot order before Service InterfaceId numeric
     /// order. Original node ordinals never enter the projection. Back-references
     /// retain cycles and sharing topology without recursively hashing providers.
@@ -288,5 +330,21 @@ impl<'a> DependencyBindings<'a> {
         hash.update(&(bytes.len() as u64).to_le_bytes());
         hash.update(&bytes);
         Ok(*hash.finalize().as_bytes())
+    }
+}
+
+fn content_mount<'a>(
+    manifest: &PackageManifest<'a>,
+    path: String,
+    mask: Option<[u64; 4]>,
+) -> ContentMount<'a> {
+    let objects = (0..manifest.counts()[0])
+        .filter(|&i| mask.is_none_or(|m| m[i / 64] & (1u64 << (i % 64)) != 0))
+        .map(|i| (i as u16, manifest.object(i).unwrap()))
+        .collect();
+    ContentMount {
+        path,
+        package_revision: manifest.revision_digest(),
+        objects,
     }
 }

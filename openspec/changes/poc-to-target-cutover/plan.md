@@ -116,6 +116,8 @@ PackageInstance/Assembly/Action/LoadPlan/cache身份，4.2继续开放。
 单写检查。branch认证与实际lease/迁移事务不由host代签，完整装配输入和联合corpus继续推进。
 §94在核对namespace输入时补ordinary manifest的不可变Symlink缺口，按D108保留完整
 TargetText，不补隐式依赖或放宽执行选型；namespace canonical输入和实际VFS解析仍待完成。
+§95从同一checked依赖图派生/app、/deps只读内容描述，完整self/显式export和原对象类型
+得到保留；其余namespace根及完整授权输入仍待闭合，没有新增namespace运行权威。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

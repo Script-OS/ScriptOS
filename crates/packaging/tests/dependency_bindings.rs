@@ -119,6 +119,56 @@ fn actual_two_providers_change_only_the_chosen_dependency_closure() {
 }
 
 #[test]
+fn content_mounts_use_exact_self_and_only_the_direct_export() {
+    for inputs in [&FULL, &STRIPPED] {
+        let first = check(inputs, &[edge(0, 1)], &[]).unwrap();
+        let second = check(inputs, &[edge(0, 2)], &[]).unwrap();
+        let mounts = first.content_mounts(0).unwrap();
+        let changed = second.content_mounts(0).unwrap();
+        let consumer = PackageManifest::parse(inputs[0].manifest).unwrap();
+        let provider = PackageManifest::parse(inputs[1].manifest).unwrap();
+        assert_eq!(mounts.len(), 2);
+        assert_eq!(mounts[0].path, "/app");
+        assert_eq!(mounts[0].package_revision, consumer.revision_digest());
+        assert_eq!(
+            mounts[0].objects,
+            vec![
+                (0, consumer.object(0).unwrap()),
+                (1, consumer.object(1).unwrap())
+            ]
+        );
+        assert_eq!(
+            mounts[1].path,
+            format!("/deps/{}", consumer.alias(0).unwrap().name)
+        );
+        assert_eq!(mounts[1].package_revision, provider.revision_digest());
+        // The provider ABI contract is self metadata, outside this export.
+        assert_eq!(mounts[1].objects, vec![(1, provider.object(1).unwrap())]);
+        assert_eq!(mounts[0], changed[0]);
+        assert_ne!(mounts[1], changed[1]);
+        // Each consumer gets its own /app. A provider with no direct bindings
+        // sees neither its consumer nor other installed revisions in /deps.
+        let provider_mounts = first.content_mounts(1).unwrap();
+        assert_eq!(provider_mounts.len(), 1);
+        assert_eq!(provider_mounts[0].path, "/app");
+        assert_eq!(
+            provider_mounts[0].package_revision,
+            provider.revision_digest()
+        );
+        assert_eq!(provider_mounts[0].objects.len(), provider.counts()[0]);
+        assert_eq!(first.content_mounts(3), Err(Error::Reference));
+        assert_eq!(first.content_mounts(u16::MAX), Err(Error::Reference));
+        assert_eq!(
+            mounts,
+            check(&inputs[..2], &[edge(0, 1)], &[])
+                .unwrap()
+                .content_mounts(0)
+                .unwrap()
+        );
+    }
+}
+
+#[test]
 fn original_ordinals_and_additional_attestation_are_not_dependency_identity() {
     let original = check(&FULL, &[edge(0, 1)], &[]).unwrap();
     // All six original node permutations, with input edges relabelled exactly.
@@ -142,11 +192,13 @@ fn original_ordinals_and_additional_attestation_are_not_dependency_identity() {
             graph.dependency_digest(consumer),
             original.dependency_digest(0)
         );
+        assert_eq!(graph.content_mounts(consumer), original.content_mounts(0));
     }
     let mut inputs = FULL.each_ref().map(copy_input);
     inputs[0].provenance = evidence!("second-consumer.provenance");
     let second = check(&inputs, &[edge(0, 1)], &[]).unwrap();
     assert_eq!(second.dependency_digest(0), original.dependency_digest(0));
+    assert_eq!(second.content_mounts(0), original.content_mounts(0));
     assert_eq!(original.dependency_projection(3), Err(Error::Reference));
 }
 

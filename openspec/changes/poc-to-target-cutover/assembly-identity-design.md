@@ -58,6 +58,36 @@ NamespaceRevision固定的是解析根及binding关系，并不冻结所有provi
 assembler提交相应新版本。相关实例相等性只剔除纯显示部分，不让同一已签发Action的
 NamespaceRevision随Identity rename漂移，也不允许parser自行猜哪些路径只是显示名。
 
+### 已实现的不可变内容挂载描述
+
+`DependencyBindings::content_mounts(node)`只从已通过全部self/profile/current provenance与
+显式Content/Service选择检查的图派生`/app`、`/deps`描述。不接受第二份provider、export或
+alias输入，不新增mount registry；它也不是可独立导入的NamespaceRevision或运行期capability。
+
+`/app`包含该consumer完整self Objects。每条有provider的直接ContentBinding以manifest的
+consumer-local alias生成`/deps/<alias>`，保留所选export的完整显式对象集与包内相对路径。
+optional Resource=None不生成alias挂载；虚拟`/deps`根仍由完整原生namespace固定存在。
+不递归展开provider的ContentBindings，也不把ServiceBindings或symlink目标加进文件树。
+
+每项描述包含挂载路径、exact PackageRevision及有序的`(manifest object index, Object)`集合。
+Object保留path/kind/length/hash，Symlink仍是entry类型，不复制目标。mount按路径bytes排序，
+对象按原manifest顺序，输入node ordinal不进入描述。挂载目标只指向sealed包对象集合，不
+指回NamespaceRevision；这部分不会形成静态mount cycle，不能据此代签外部view组合的环检查。
+
+RuntimeCode export也暴露其全部显式成员供read，包括没有被选中执行的variant。read不授予
+load/execute；ContentBinding中exact executable及NativeLoadPlan仍独立约束载入。因此同一
+export内只改变执行variant可以保持内容视图相同，但完整实例依赖/执行投影必须不同。
+
+沿既有64-slot/256-object边界，一次至多65项mount、16,640项对象描述，借用已验证manifest
+字符串，不复制原始内容或构造宿主目录。此输出只服务后续namespace构造/检视，不新增摘要
+或cache key。全部七根仍须由完整namespace输入构成：ActionView可见性、StateBindings、tmp
+规则、DataGrant/volume-share的稳定对象与解析根及授权约束不能由这两根默认推出。
+
+本轮复核保留D108的两种解析来源：进程NamespaceHandle固定其完整namespace root；直接
+委托的窄DirectoryHandle固定synthetic single-binding root。复用底层包/数据内容不合并这两种
+authority，不把窄handle自动提升为进程root。DataGrant对已发布handle的revoke契约及外部
+view静态环检查继续随完整DataGrant/VFS输入单独处理，不混入本内容派生函数。
+
 ## StateBinding绑定branch，不绑定每次写入后的head
 
 每条StateBinding完整保留：声明scope、exact owner域、logical PackageId、目标SafeBranch、
