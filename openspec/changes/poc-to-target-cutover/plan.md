@@ -93,7 +93,8 @@ runtime state core，不能用C3 RootImagePlan、空requirements或opaque lifecy
 同盘RecoverOpen及published/unpublished故障回收证据分别由§72–75支撑。
 3.1已完成交接，当前只执行tasks §4的C4设计门。§77采用内容依赖v1.0的分型/范围/身份规则，
 与ServiceRequirements的InterfaceId键域分开；4.1共享codec与独立corpus已完成，shared 247项测试及RV64 no_std检查通过。
-完整preimage、symbol/ELF对应、provenance和发布恢复仍未闭合，尚不启动C4 runtime或用户admission。
+4.2已补服务依赖表v1及`package-manifest-design.md`字段/身份草案（临时§78）；接口契约与部署预算分离。
+完整外层wire/preimage、symbol/ELF对应及真实closure corpus、provenance和发布恢复仍未闭合，尚不启动C4 runtime或用户admission。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

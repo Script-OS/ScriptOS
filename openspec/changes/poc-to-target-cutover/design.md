@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **C4服务声明与完整manifest边界（2026-09-09）**：服务表按InterfaceId的两个u64数值排序，固定mandatory、exact revision及whole contract，不引入provider选择或optional/operation子集。完整manifest设计分开接口结构与effective部署规则，PackageRevision通过canonical self manifest承诺原始对象；装配图不包含反向引用它的LoadPlan或live handles，也不以递归instance hash强制服务图成为DAG。详见`package-manifest-design.md`及临时§78；4.2外层格式/contract/Native/identity corpus仍开放。
+
 - **C4内容依赖格式（2026-09-09，依据用户授权采用推荐方案）**：内容表使用包内slot，provider字段明确为logical PackageId；RuntimeCode强制binding，Resource允许显式optional。版本采用数值三元组半开区间，DtNeededOrdinal只属于单个ELF。ServiceRequirements继续以InterfaceId单独表达，不压进内容slot；只先实现无权威shared codec与corpus，完整preimage/Native symbol/manifest及provenance/发布恢复设计门继续开放。定量格式见`docs/interfaces/storage-formats/package-content-requirements-v1.0.md`，取舍见临时§77。
 
 - **Unhealthy 存活 MM 终态入口（2026-09-09）**：新增内部 MmTerminalOnly 路由，复用 Ready-MM 的 canonical StartFact、current execution、Committed handoff、Active control 与 PM 用户执行屏障证明。所有 ecall（包括无效 wire）在解码和能力分发前返回 ProcessExiting；MM 原错误路径产生的真实非法指令仍由原 Ready-MM D90 收尾。外部中断恢复保留同一身份重验，不改变调度或公开 ABI，见临时§70。

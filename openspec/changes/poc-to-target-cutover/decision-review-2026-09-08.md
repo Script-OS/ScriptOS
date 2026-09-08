@@ -3579,3 +3579,54 @@ cargo找不到RV64 core也属于工具链配对问题，切到已有rustup targe
 低消耗子代理对最终codec/规范只读复核，未发现实际缺陷；再次确认长度检查先于offset读取、
 count有界乘法、canonical字段和encoder零写入。规范不规定容量不足与record非法同时发生时的
 错误优先级，只规定任何错误都不能发布部分输出。
+
+
+## 78. C4 服务依赖表与完整manifest的身份边界
+
+承接`6f2fc96`的4.1内容表，这轮推进4.2。先核对Package Store/Native/IPC/workspace正文、
+实际shared invocation_policy与kernel lifecycle ID，而不是从现有root单ELF格式添几个字段。
+完整字段归属与验证计划写入`package-manifest-design.md`；本轮没有宣称4.2已完成。
+
+### 采用的决策
+
+| 决策 | 原因和影响 |
+| --- | --- |
+| 服务表只含InterfaceId、exact InterfaceRevision、whole contract digest；全部mandatory | 延续consumer+InterfaceId键域。当前没有operation子集或optional服务缺席协议，不预置求解分支；candidate/provider与实际调用权限由装配策略决定 |
+| InterfaceId沿用现有服务的两个u64，wire逐word LE，按word0/word1数值字典序排序 | 不引入InterfaceId铸造服务或复用16-byte EntryContractId；明确排序，避免不同工具按LE bytes得出不同canonical表 |
+| 24-byte header、56-byte record、最多64条 | 有界且无需offset追踪；上界3,608 bytes，不涉及kernel registry容量或runtime预留 |
+| 完整manifest保留对象、入口、导出、服务、状态、runtime与多variant特征 | 不将普通包缩成资源包或单ELF包；包内布局可保留，分类/执行语义必须显式，不能按后缀猜 |
+| interface contract不能复用304-byte effective InvocationPolicyRule编码 | 该编码含资源、outstanding、deadline；直接纳入会让部署预算改变自身revision。协议结构/行为及bulk terminal语义进contract，实际资源与授权进Assembly |
+| ordinary PackageRevision推荐hash一个canonical完整manifest，manifest承诺原始object hash/length | self objects必须逐个重算再promote，不把load-ready bytes或provenance当内容权威；具体外层wire与对象hash域仍待定量定稿 |
+| 装配图以本地节点/边表达，排除自身摘要、live handles和反向引用装配的LoadPlan | 避免identity循环。kernel AssemblyRevision和PackageInstanceId仍是authority维护的u64局部名字，不能截断hash或把disk整数直接admit |
+| instance相等性取相关exact closure/策略投影，不包含整幅AssemblyHash | 保留增量reconciliation；无关action变化不迫使全部instance重建。闭包按有限图投影，不递归hash provider instance，也不为此禁止服务依赖环 |
+
+服务表规范为`docs/interfaces/storage-formats/package-service-requirements-v1.0.md`。
+完整interface contract必须同时绑定transport结构和versioned业务协议；request/reply、错误、
+operation-unit解释、cancel/replay/stream/right/audit语义都不能被一个未核对的digest省略。
+本轮服务表只检查非零digest，明确不证明这些语义或真实provider存在。
+
+两个低消耗子代理分别核对现有接口类型/权威边界与identity依赖，均确认：ServiceBindings没有
+通用DAG要求，EntryContractId不能借用为接口ID，kernel已有u64 lifecycle IDs不构成持久装配图。
+启动Ready互等的可运行性仍需startup contract，不能由图能编码推导出来。
+
+### 实现和实际证据
+
+`shared::package_service_requirements`提供ServiceRequirement值、借用整表的parse/get与encode，
+无新增依赖/feature/registry。136-byte golden由父代理按规范独立生成，含两个不同revision和完整
+可核对digest的record。主代理复核后删除了子代理重复的View/free-parse包装，修正尚未运行测试中
+重复ID的容量样本、错误reserved字段及越界offset，随后才执行验收。
+
+新增5组测试逐字段核对golden、独立encode、未对齐get、全部截断位置、尾随/未知格式字段、
+零ID/revision/digest、重复/乱序、数字排序255/256、64/65容量及所有小output与后置非法record
+的零写入。全部ID比较按Rust array的数值字典序，与规范一致，不按编码字节排序。
+
+实际命令使用已安装rustup stable（cargo/rustc配对）：
+
+- `cargo +stable test -p shared --lib --features machine-generation,raw-store-format package_service_requirements`：5 passed。
+- `cargo +stable test -p shared --lib --features machine-generation,raw-store-format --quiet`：252 passed。
+- `cargo +stable check -p shared --lib --target riscv64gc-unknown-none-elf`：通过，默认features/no_std。
+
+另一子代理对最终codec/两个文档只读复核，未发现实际缺陷。C3生产输入、kernel策略、256KiB
+Thread/idle栈保持原样；没有QEMU或完整promote验证声明。4.2继续开放，下一步是canonical
+interface contract及完整manifest外层，再做真实Native note/符号投影和双合法closure corpus。
+4.3 provenance roster/epoch与4.4持久发布恢复仍按独立设计门推进。

@@ -401,6 +401,7 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
 
 - [x] 4.1 固定ordinary内容依赖表v1.0：PackageId/slot、RuntimeCode与Resource分型、版本区间、optional/pin及manifest/ELF共同约束。实现唯一shared parser/encoder，以独立golden bytes和边界/保留值/失败零写入corpus验证，host及no_std cross通过；不修改C3 root preimage，不实现solver或runtime。
 - [ ] 4.2 固定full Native-capable package manifest及完整PackageRevision preimage：ServiceRequirements保持InterfaceId键域，补齐对象/entry/export/interface/runtime语义和Native symbol projection/ELF note对应规则；canonical正反corpus证明同一self revision/provenance可由两个合法provider closure装配，结果的PackageInstance/AssemblyRevision/Action/LoadPlan/cache身份均区分。与4.1共同关闭原D92 ordinary schema/corpus门。
+  - 2026-09-09进度：服务依赖表v1与shared codec已落地；完整manifest字段/身份草案见`package-manifest-design.md`、临时§78。interface contract编码、完整外层wire、Native投影与真实closure corpus尚未完成，4.2保持未勾。
 - [ ] 4.3 固定唯一MachineGenerationManifest的独立provenance roster/epoch输入及消费路径：复用typed验签结果，证明boot/provenance public key与key-id域隔离、epoch/expected revision/tamper拒绝及canonical machine digest绑定；不把attestation/private key写入policy或PackageRevision，不半接入C3。
 - [ ] 4.4 固定Package Store first-published-wins与reply-loss recovery：exact operation/candidate identity、durable object与revision publication线性点、原raw-store操作取号、冲突/未知结果/下代恢复及journal/receipt格式；正反与恢复corpus覆盖每个声明的持久点，不以host文件hard-link冒充服务持久协议。
 - [ ] 4.5 联合核对4.1–4.4及PKG-1原设计门后，回填authority docs/design/plan并投影exact十一根无用户准备的下一实施窗口；普通包共享只读D130借用在首个真实consumer前闭合，C5用户激活/持久Audit门不提前混入。
