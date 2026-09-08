@@ -5611,6 +5611,38 @@ unsafe fn formal_handle_ready_mm_terminal_fatal(
 }
 
 #[cfg(target_arch = "riscv64")]
+#[no_mangle]
+#[inline(never)]
+unsafe fn formal_handle_pre_ready_mm_terminal_fatal(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    code: u64,
+) -> ! {
+    let scratch = formal_terminal_scratch_ptr();
+    unsafe { FormalTerminalScratch::claim_writing(scratch) };
+    let prepared = unsafe {
+        ProductionRuntimeAuthority::prepare_formal_pre_ready_mm_synchronous_fatal(
+            runtime, execution, code,
+        )
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    unsafe {
+        (*scratch).d90.write(prepared);
+    }
+    unsafe {
+        finish_formal_ordinary_terminal_after_d90(
+            runtime,
+            publication,
+            execution,
+            trapped_frame,
+            Some(code),
+        )
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
 #[inline(never)]
 unsafe fn formal_handle_terminal_fatal(
     runtime: *mut FormalRuntime,
@@ -5642,7 +5674,15 @@ unsafe fn formal_handle_terminal_fatal(
                 code,
             )
         },
-        _ => formal_runtime_stop(),
+        FormalCurrentRoute::MmArmed => unsafe {
+            formal_handle_pre_ready_mm_terminal_fatal(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                code,
+            )
+        },
     }
 }
 
@@ -9826,9 +9866,7 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
             )
         },
         FormalTrapCause::SynchronousFatal { code }
-            if pm_current
-                || ordinary_current
-                || matches!(current_route, FormalCurrentRoute::MmActive) =>
+            if pm_current || ordinary_current || mm_current =>
         unsafe {
             formal_handle_terminal_fatal(
                 runtime,

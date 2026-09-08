@@ -2802,3 +2802,66 @@ observations SHA256 `92dafb605316cc10cc352e402e456a07711b81ecf7dae296328bc6a148d
 verifier SHA256 `78fe557b74a050802030d6d81bfb31beab2e9348fe8c1bb9b86d0344804ed300`。
 本轮覆盖MM首次Ready后的这条实际successor时序，不代签Armed MM、全根Ready后MM故障、
 其它SYSTEM根及其余调度时序；2.3/2.4/2.7/2.8整体保持未完成。
+
+## 66. MM 首次 Ready 前的真实 fatal 接线
+
+§64–65 已闭合 Ready-MM 的实际失效链，本轮继续原 Armed/Prepared 分支。复用
+`validate_formal_current_mm_trap` 的窄准入：同代 Active，只有 PM/MM 已 Start，只有 PM Ready，
+无 Unhealthy/pending release，原 handoff Armed、MemoryControl Prepared，并绑定完整
+StartFact/blueprint/receipt。之后再验证传入 execution 与 lifecycle 的 exact current 相同。
+
+同步 fatal 的内核 cause/actor/status 固定为 Fault/Kernel/硬件 scause，调用既有
+`prepare_pre_ready_boot_mm_exit_d90`，不合成 Ready、Committed handoff 或 ActiveMemoryControlFact。
+原 MM proof 只增加只读 `is_pre_ready()` 投影，让共享尾段的最终 current 检查按实际 Prepared
+control variant 选择窄 Armed 门或原 Ready 门。新 `MmArmed` handler 和已存在的 `MmActive`
+handler 分别准备各自原事务，继续共用 source-stack/scratch/idle-stack D90、wake、AS 和
+successor 提交。Armed/Prepared 分支不会走 Active control revoke，资源保留给原 typed reclaim。
+
+host Armed fixture 改用实际 revalidate+in-place commit，保留 Ready-MM 对 Armed 的拒绝、
+错 authority 的零副作用及 Prepared control/Armed handoff 保留与 replay 检查；Ready fixture
+同时确认 proof 判别为非 pre-Ready。formal66 的完整 host/cross/ELF/debt、929 kernel tests
+和 signed raw-image 语义门通过。pre-Ready MM fatal 实际调用链191200字节，generation exit
+最深231328字节，Thread/idle继续256KiB/240KiB预算/16KiB入口余量，无单帧优化改动。
+
+冻结 v51 的 kernel SHA256 为
+`fedbea86ad5a1f2ebf23be72bdf0b9497fe0562f6e2b6d08e2980ad5415b35c4`。
+验证从 MM 首次真正用户 entry 开始，只设置 user PC=0；不运行 MM 初始化、不改 startup data、
+kernel/PTE/ledger 或 PM 请求。需要核对真实CSR12/0/0、MM D90与无control revoke、PM原Wait
+终态/自然Exit，以及49页原import transport和829页semantic回收、混合final wave与registry退役。
+
+### 首次用户 entry 故障完整通过
+
+`audit-seven-v51-mm-pre-ready-fatal/` 的 runner 与独立 verify.py 均通过。MM未执行第一条
+初始化指令，在实际用户 entry 仅置PC=0，trap CSR12/0/0，仍保留原startup寄存器。
+MM source/idle/完整MM D90 commit各一次；Active control revoke计数为0，MM Ready计数为0。
+PM原MM StartPermit Wait返回 `[0,0,u64::MAX,2<<32]`，原用户代码自行发出
+`[2,16,6,0,0,0,0,2]`，没有代发或注入PM Exit。
+
+原import transport整窗关闭一次，49页HS scrub/recycle；PM/MM两根published D130、其余
+五根unpublished fault rollback，829页semantic scrub。878份请求/响应的backing/resident
+身份均唯一且逐项相关。七次final prepare先于effect，published/unpublished release、
+completion、ledger ack各2/5次，lifecycle ack共7次，合计35项final事件。原registry退役
+只在上述完成后进入/返回一次。883轮true后下一轮false，PM barrier后无user restore，
+MM D90后不再恢复MM。QEMU/GDB均已结束，run.raw已删除。
+
+runner_sha256 `9f2f698d97fd9d4c18ff3f62d390dad6df285b66f698658d05541bb84f1d61ab`；
+observer_sha256 `8c1f561895a8422bd24bd9988bae3041f41d042e03f2c957b29b4005afa08bdb`；
+trace_sha256 `20b5eff9d98311e28d574f3f200355dc180f8064b001be177d3cfc1f9047a5ef`；
+observations SHA256 `416f11b278582490fd56f6b20eb263520ab3388fe61ed7543cc6d2749cf67917`；
+verifier SHA256 `e32dccb93126fcf6d635b42883d8401695228bf4bb9fa409a392ad3b40746661`。
+这次实际故障发生在MM初始化之前；已执行import操作或保留staged candidate的pre-Ready
+时序仍需独立覆盖，不能用此场景代签。
+
+### 同镜像 Ready-MM 回归通过
+
+`audit-seven-v51-mm-ready-fatal-r2/` 复现§65的原链路：MM实际Ready后零PC fault，Ready
+proof仍执行Active control撤销，MM与Audit各自D90一次，Audit原Ready拒绝15后自然ReadyFailed，
+PM原Wait Terminal后自然Exit16/stage6。3published/4unpublished，829页semantic scrub，35项
+final事件，MemoryControl retire一次，834轮true后false。runner与独立verify均通过，所有
+进程已结束，run.raw已删除。pre-Ready与Ready路径没有混用control/handoff准入或收尾证明。
+
+runner_sha256 `27520ad3f2f7d5c7babdbd370aeddfc393d65bae5f37ebda181f6251241273cb`；
+observer_sha256 `7f2dff073db90249f15178c13a2f874a0cc4f9eb02cf8d4bd9b711a30dd289cd`；
+trace_sha256 `291d476c1502e0accbc55909927e9f900ce715c1b9ac13a945be740eb69b4240`；
+observations SHA256 `4d691d1d2e2f361736cc9ddc0e4c180e8b243f5ed6026774f873552d22b755b3`；
+verifier SHA256 `7d21be754abbd8df4f28c42c714b8776643d884353dc360103c0c3b77bf76f4c`。

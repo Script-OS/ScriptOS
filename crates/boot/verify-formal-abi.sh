@@ -1107,7 +1107,8 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         formal_handle_ordinary_process_exit \
         formal_handle_ordinary_ready_failed \
         formal_handle_ordinary_terminal_fatal \
-        formal_handle_ready_mm_terminal_fatal
+        formal_handle_ready_mm_terminal_fatal \
+        formal_handle_pre_ready_mm_terminal_fatal
     do
         printf 'ROOT\t%s\n' "$formal_call_depth_root"
     done

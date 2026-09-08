@@ -8020,6 +8020,7 @@ mod tests {
         .unwrap();
         let mut mm_plan = core::mem::MaybeUninit::new(mm_plan);
         let mm_plan_ref = unsafe { mm_plan.assume_init_ref() };
+        assert!(!mm_plan_ref.is_pre_ready());
         assert!(mm_plan_ref.root_plan().wait_preview().as_slice().is_empty());
         crate::boot_start::revalidate_boot_mm_d90(
             &ledger,
@@ -10065,16 +10066,31 @@ mod tests {
             11,
         )
         .unwrap();
-        let mm_exit = crate::boot_start::commit_boot_mm_d90(
-            &mut ledger,
-            &mut lifecycle,
-            &mut memory_control,
+        let mut prepared = core::mem::MaybeUninit::new(prepared);
+        let prepared_ref = unsafe { prepared.assume_init_ref() };
+        assert!(prepared_ref.is_pre_ready());
+        crate::boot_start::revalidate_boot_mm_d90(
+            &ledger,
+            &lifecycle,
+            &memory_control,
             &handoff,
-            &mut endpoint_authority,
-            &mut fault,
-            prepared,
+            &endpoint_authority,
+            &fault,
+            prepared_ref,
         )
         .unwrap();
+        unsafe {
+            crate::boot_start::commit_prevalidated_boot_mm_d90_in_place(
+                &mut ledger,
+                &mut lifecycle,
+                &mut memory_control,
+                &mut endpoint_authority,
+                &mut fault,
+                prepared.as_mut_ptr(),
+            );
+        }
+        let mm_exit = ledger.root_termination_fact(mm_process).unwrap().unwrap();
+        assert_eq!(lifecycle.termination_fact(mm_process), Ok(mm_exit));
         assert_eq!(
             lifecycle.process_lifecycle(mm_process),
             Ok(ProcessLifecycle::ExitPending)
@@ -10118,7 +10134,7 @@ mod tests {
             11,
         )
         .unwrap();
-        assert_eq!(mm_replay.value(), mm_exit.value());
+        assert_eq!(mm_replay.value(), &mm_exit);
         assert!(mm_replay.wakes().as_slice().is_empty());
         assert!(ledger.preflight_root_loss_state(mm_process).is_err());
         assert!(ledger.preflight_mm_loss_state(mm_process).is_err());

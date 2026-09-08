@@ -5667,7 +5667,7 @@ where
     /// Reconstruct the exact current SYSTEM MM execution from kernel publication, generation
     /// receipts, and the pre-Ready resource gate. This never consults PM identity or a legacy
     /// process table; a drifted/foreign current tuple fails closed.
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn validate_formal_current_mm_trap(
         target: *mut Self,
     ) -> Result<FormalFirstVuExecution, KernelStatus> {
@@ -5682,12 +5682,12 @@ where
             || health.unhealthy.is_some()
             || ledger.pending_source_release().is_some()
             || !boot.mm_started()
-            || boot.handoff_phase() != BootMemoryHandoffPhase::Armed
+            || boot.handoff_phase() != crate::boot_memory_handoff::BootMemoryHandoffPhase::Armed
         {
             return Err(KernelStatus::WrongState);
         }
         let memory_control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
-        if memory_control.phase() != MemoryControlPhase::Prepared {
+        if memory_control.phase() != crate::memory_control::MemoryControlPhase::Prepared {
             return Err(KernelStatus::WrongState);
         }
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
@@ -5869,6 +5869,18 @@ where
         Ok(())
     }
 
+    /// Pre-Ready MM retains the original narrow Armed/Prepared admission; no Ready fact is
+    /// synthesized. Both reads occur under the same mutation gate before the D90 commit.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    unsafe fn validate_formal_pre_ready_mm_terminal_source(
+        target: *mut Self,
+        expected: &FormalFirstVuExecution,
+    ) -> Result<(), KernelStatus> {
+        unsafe { Self::validate_formal_current_mm_trap(target) }?;
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        lifecycle.validate_current_formal_execution(expected)
+    }
+
     #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn validate_formal_root_terminal_current(
         target: *mut Self,
@@ -5878,12 +5890,17 @@ where
         if prepared.root_plan().root().process() != expected.process() {
             return Err(KernelStatus::StalePermit);
         }
-        unsafe {
-            Self::validate_formal_terminal_source(
-                target,
-                expected,
-                matches!(prepared, PreparedGenerationRootD90::Mm(_)),
-            )
+        match prepared {
+            PreparedGenerationRootD90::Mm(plan) if plan.is_pre_ready() => unsafe {
+                Self::validate_formal_pre_ready_mm_terminal_source(target, expected)
+            },
+            _ => unsafe {
+                Self::validate_formal_terminal_source(
+                    target,
+                    expected,
+                    matches!(prepared, PreparedGenerationRootD90::Mm(_)),
+                )
+            },
         }
     }
 
@@ -5908,6 +5925,42 @@ where
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let endpoints = EndpointAuthority::new(endpoints, waits);
         crate::boot_start::prepare_boot_mm_exit_d90(
+            ledger,
+            lifecycle,
+            control,
+            boot.handoff_authority(),
+            &endpoints,
+            fault,
+            execution.process(),
+            crate::lifecycle::FORMAL_EXIT_OPERATION,
+            TerminationCause::Fault,
+            TerminationActor::Kernel,
+            code,
+        )
+        .map(PreparedGenerationRootD90::Mm)
+        .map_err(map_boot_root_exit_error)
+    }
+
+    /// Before-first-Ready MM fault: preserve Armed handoff and Prepared control for typed reclaim.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn prepare_formal_pre_ready_mm_synchronous_fatal(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        code: u64,
+    ) -> Result<PreparedGenerationRootD90, KernelStatus> {
+        if code == 8 || code & (1u64 << 63) != 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        unsafe { Self::validate_formal_pre_ready_mm_terminal_source(target, execution) }?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        let control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+        let fault = unsafe { &*core::ptr::addr_of!((*target).fault) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let endpoints = EndpointAuthority::new(endpoints, waits);
+        crate::boot_start::prepare_pre_ready_boot_mm_exit_d90(
             ledger,
             lifecycle,
             control,

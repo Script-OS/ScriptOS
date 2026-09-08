@@ -2352,6 +2352,10 @@ impl<const THREADS: usize, const ENDPOINTS: usize, const WAIT_THREADS: usize>
         &self.root
     }
 
+    pub(crate) const fn is_pre_ready(&self) -> bool {
+        matches!(&self.control, PreparedMmControlD90::PreReady { .. })
+    }
+
     pub(crate) const fn event_preview(
         &self,
     ) -> &PreparedWaitEventBatch<WAIT_THREADS, BOOT_ROOT_D90_WAIT_EVENTS> {
