@@ -2,11 +2,12 @@
 
 This corpus combines real LLVM-linked ELF notes, dynamic symbols/relocations,
 complete content ABI declarations and canonical package manifests. It validates
-self-content consistency only. The explicit 55/66/77/88/99/aa profile and entry
-identifiers are fixture declarations, not admitted SDK contracts. There is no
-full admission, AssemblyRevision or MM seal. Detached signed
-build observations are now available in the adjacent `native-provenance` corpus;
-they do not promote these fixture profiles.
+self-content consistency and the supported ordinary Native profile through
+`packaging::native_profile::check_package`: existing RV64 target identity, Native
+LP64 ABI, EagerPic.NoTls loader, full platform ABI requirement digest and
+ClosureCache policy. Application entry contract 77 remains an independent fixture
+contract. There is no full admission, AssemblyRevision or MM seal. Detached signed
+build observations in `native-provenance` do not grant execution authority.
 
 The consumer has one exact versioned direct import, `answer@SOS_TEST_1` from
 `libanswer.so`, and three real relocations: R_RISCV_64, RELATIVE and JUMP_SLOT.
@@ -24,6 +25,11 @@ Every manifest lists Objects in this order: contracts/answer (AbiContract), then
 lib/answer.so or program/app (NativeElf). Runtime-only provider notes have no
 entry contract. The consumer note declares only Entry role and its exact import
 requirement. The contract is the same full byte sequence in all packages.
+The profile gate additionally reads the unique PT_RISCV_ATTRIBUTES, including
+sectionless variants; unknown ISA/version, incompatible stack alignment and
+extra feature requirements are rejected. Supported declarations and attributes
+are not proofs of arbitrary machine-code behavior. The normative support set is
+`docs/interfaces/storage-formats/native-semantic-profile-v1.0.md`.
 
 Regenerate explicitly into a NEW directory whose parent already exists:
 
@@ -81,15 +87,15 @@ all kernel stack budgets remain unchanged.
 | file | bytes | SHA256 |
 | --- | ---: | --- |
 | answer.contract | 535 | `566f4200607385c97ac90e0c364d3db0cccfb0924af0d378eb7727cb5ce2966a` |
-| consumer-no-sections.elf | 9891 | `e41ecf94001f965f4e0f8e4df3e8bc471a0d65094dcd225837e27ad4ac5648cc` |
-| consumer-no-sections.manifest | 1352 | `7f0feb6e3f954c6e8dada893a9212eb53e30e9eb49ccfea4c1ce019061d8cfaa` |
-| consumer.elf | 19224 | `c2c0c2b3c271f7d20b749151624ac7152173ed5f58bdc125069147d5f3ec075e` |
-| consumer.manifest | 1352 | `84090a77be2a05e03fb94024098e8c36891b8fa802a62833dafbd5f4ff90d1c8` |
-| provider1-no-sections.elf | 1356 | `8b2ceecdebd4e940ac4aa2dc1689c303d8c2abb427d8be56ad14f77783650dda` |
-| provider1-no-sections.manifest | 1128 | `0d68424fce4dc15145d9b4f804c84e3c0b2554c54241b6d7667512a68ade5e57` |
-| provider1.elf | 2808 | `f9cbbbed24ecbfde616c36b8a594f674f36db109500bb2a9b961b6868b8a640e` |
-| provider1.manifest | 1128 | `d831d6db31b7750a0e56d44a0f87644fa107c38ac3632aabc3d0fd8e7c3c965e` |
-| provider2-no-sections.elf | 1356 | `92f09c4098f9ae201a5574506006f181e655b6f11ac5af1cef777f7b2c37a07e` |
-| provider2-no-sections.manifest | 1128 | `88d6481bcbb59dccf058ece2c46c3e373985f85a2c4e274fd837eb8ed91fd39c` |
-| provider2.elf | 2808 | `fb1d7dbacd243d24da3a64d56ebe7c87d2b5b1fec17694a5221952b54fe014f3` |
-| provider2.manifest | 1128 | `eb010abf9194adf7f9c36d8a01ff7cf9d2e817ea7cc01bf319f46dc5fff6b653` |
+| consumer-no-sections.elf | 9891 | `ebce66cd9432a88ac7ea4a2d90daba8388acc4f43d30b7d3525c030013f05e8a` |
+| consumer-no-sections.manifest | 1352 | `eb8900f5ec254f0c96bad0462b205466bd607d73d0780482157106f64863222e` |
+| consumer.elf | 19224 | `7ca9e045fb0fe8949307e2955d803d27e2fecf8cf4dc24c25ce4ce8a40b9c01f` |
+| consumer.manifest | 1352 | `e8ef60433a93ff4050673045c2be72f27d7c9faf73831346eae7a2e42dee6f46` |
+| provider1-no-sections.elf | 1356 | `92293a180fcef38c8eb9b0ee946b6c8dabbadb4cf884972063e9ca895e792b45` |
+| provider1-no-sections.manifest | 1128 | `3468f18c4f6e5e7512f5c8fe72d4f59a6c1d97fdb913e98b81751e095e4e5082` |
+| provider1.elf | 2808 | `c5b96188d0e1cac4389aedb80474ad5aff05e1ddda4899930545a486dd3208f1` |
+| provider1.manifest | 1128 | `cb0ef3ffbfedcdf740c1a2c6b656fff39cec17959c53e0bdc1bf09c589d62a75` |
+| provider2-no-sections.elf | 1356 | `a2dea0b0614a232b61e2dcd6ce09b6edca6271e92237e9ac412dcc651e615b68` |
+| provider2-no-sections.manifest | 1128 | `d8b1674d06fe493f36717ee85527ed6b58bfae0302b579fd58142fc52298bf2b` |
+| provider2.elf | 2808 | `865ce5e2d464915143b1f11646764f1cd20c2401f2ac1a5486701a5f2d2cbc0f` |
+| provider2.manifest | 1128 | `ee34177db29cfde2b56b17e6aa0d8219571c54a1b7efbfb19183eb4b9149071a` |

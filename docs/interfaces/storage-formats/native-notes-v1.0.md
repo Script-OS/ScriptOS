@@ -4,6 +4,8 @@
 也不证明target/loader profile、ABI contract内容、dynamic symbols或relocations合法。
 唯一descriptor codec为`shared::native_notes`；host声明读取为`packaging::native_elf`。
 完整promote仍须在这些检查之后完成Native语义、provenance与持久发布门。
+当前ordinary支持集合与实际attributes检查见[native-semantic-profile v1](native-semantic-profile-v1.0.md)。
+descriptor codec继续接受未知非零身份作为声明；能否支持由该独立gate判断。
 
 ## ELF载体与note envelope
 

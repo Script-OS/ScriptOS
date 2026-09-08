@@ -156,14 +156,13 @@ fn actual_notes_manifests_contracts_and_relocations_form_consistent_self_inputs(
         revisions.push(m.revision_digest());
     }
     assert_ne!(revisions[0], revisions[1]);
-    // These IDs are not admitted semantic profiles. Passing consistency checks
-    // deliberately does not produce a verified package or executable authority.
+    // A supported profile declaration still does not grant execution authority.
     assert_eq!(
         NativeElfDeclarations::parse(CONSUMER)
             .unwrap()
             .abi()
             .target_profile,
-        [0x55; 32]
+        shared::native_profile::RV64_TARGET
     );
 }
 
@@ -300,4 +299,58 @@ fn entry_roles_and_load_permissions_are_joint_constraints() {
         .check_manifest(&PackageManifest::parse(&m).unwrap(), 0)
         .unwrap();
     assert_eq!(check(&raw, &m, CONTRACT), Err(Error::InvalidLoadRecipe));
+}
+
+#[test]
+fn supported_profile_gate_requires_matching_supported_declarations_and_real_attributes() {
+    use packaging::native_profile::{check_package, Error as ProfileError};
+    use shared::native_profile::Error as DeclarationError;
+    for (raw, m) in [(CONSUMER, CM), (P1, PM1), (P2, PM2)]
+        .into_iter()
+        .chain(STRIPPED)
+    {
+        assert_eq!(
+            check_package(&PackageManifest::parse(m).unwrap(), &[CONTRACT, raw]),
+            Ok(())
+        );
+    }
+    // Coherent self hashes and matching declarations still cannot select support.
+    for (note_field, manifest_field, error) in [
+        (16, 8, DeclarationError::Target),
+        (48, 40, DeclarationError::Features),
+        (56, 48, DeclarationError::NativeAbi),
+        (96, 88, DeclarationError::Loader),
+        (128, 120, DeclarationError::AbiRequirement),
+        (160, 152, DeclarationError::DerivedPolicy),
+    ] {
+        let mut raw = CONSUMER.to_vec();
+        let mut m = CM.to_vec();
+        let (abi, _) = note(&raw, 1);
+        let executable = table_start(&m, 1);
+        raw[abi + note_field] ^= 1;
+        m[executable + manifest_field] ^= 1;
+        rehash(&mut m, 1, &raw);
+        assert_eq!(check(&raw, &m, CONTRACT), Ok(()));
+        assert_eq!(
+            check_package(&PackageManifest::parse(&m).unwrap(), &[CONTRACT, &raw]),
+            Err(ProfileError::Declaration(error))
+        );
+    }
+    // Attribute content is checked even though the old consistency-only layers
+    // recognize this program-header type without interpreting its target facts.
+    let mut raw = CONSUMER.to_vec();
+    let p = headers(&raw)
+        .iter()
+        .find(|p| p.p_type(LittleEndian) == 0x70000003)
+        .unwrap();
+    let start = p.p_offset(LittleEndian) as usize;
+    let at = raw[start..].windows(4).position(|b| b == b"c2p0").unwrap() + start;
+    raw[at] = b'f';
+    let mut m = CM.to_vec();
+    rehash(&mut m, 1, &raw);
+    assert_eq!(check(&raw, &m, CONTRACT), Ok(()));
+    assert_eq!(
+        check_package(&PackageManifest::parse(&m).unwrap(), &[CONTRACT, &raw]),
+        Err(ProfileError::Attributes)
+    );
 }

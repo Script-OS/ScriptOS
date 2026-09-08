@@ -4180,3 +4180,78 @@ VS页表/RO seal、未执行StartCommit或D90。因此证据是已链接的真�
 验证：packaging 109项与runtime-native 11项全部通过；两次真实custom-target构建及13个
 工件比较通过；QEMU 11.0.3的8项行为门与3项验证器反例通过。临时§87回填tasks/plan，4.2
 继续开放；下一步仍需固定实际semantic profile准入与完整装配identity corpus，并关闭4.3/4.4。
+
+## 88. Ordinary Native支持规则复用既有目标身份，不再接受占位profile
+
+承接`aa20403`。§87已跑通实际Startup/退出请求，但notes中的55/66/88/99/aa只是非零占位值，
+不能证明包要求的平台被支持。本轮沿4.2补该门，未修改C3冻结输入、用户admission或内核栈。
+
+### 按授权固定的身份与支持集
+
+核对发现system_boot已有`SCRIPTOS_NATIVE_RV64_SEMANTIC_PROFILE_ID`，与当前custom target
+表达同一RV64/LP64运行语义。因此shared::native_profile直接复用它，不另造目标ID或移动
+冻结root常量。新增三个固定版本标识分别命名Native LP64 ABI、EagerPic.NoTls loader与
+ClosureCache派生策略。它们属于既有manifest/note字段，不是新的授权对象或动态注册表。
+abi_requirement另以完整平台ABI正文的独立domain/length/BLAKE3摘要表达。规则与字节来源见
+`docs/interfaces/storage-formats/native-semantic-profile-v1.0.md`和shared常量。
+
+EntryContractId继续属于应用，不能把fixture 77或平台ABI ID设成所有应用的入口契约。
+content/interface完整契约、服务requirements和当前部署policy同样保持各自位置。新check
+只识别固定支持组合，required_features当前没有分配额外bit，非零一律拒绝；不能忽略它。
+
+EagerPic.NoTls明确命名现有可实现的LOAD/RELRO/eager三类RELA和direct符号规则；同时拒绝
+未参与relocation的TLS import/export声明。它没有删除NATIVE-1的TLS、allocator或后续
+LoadPlan要求，不能用当前profile支持集宣称全部Native任务完成。ClosureCache约束未来
+binding-sensitive派生物的完整closure/policy/SourceAssemblyRevision身份，不声称本轮已有cache。
+
+### 真正检查attributes，而不是比较某次LLVM输出字符串
+
+新host gate先执行完整self内容检查，再逐Native ELF核对上述声明和实际PT_RISCV_ATTRIBUTES。
+只读program headers，唯一R/align1/VA与PA为0的attributes段至多1024 bytes，文件范围和
+两层vendor/File长度均精确。仅接受标准A/riscv/Tag_File封装；ULEB必须最短且不超u32，
+属性有序、无重复，stack_align缺省或显式16，unaligned缺省或显式0，arch必需。
+
+arch按已支持的带版本扩展token核对，允许RV64I/M/A/C/Zicsr/Zifencei及LLVM输出的已包含
+子扩展Zmmul/Zaamo/Zalrsc/Zca。代码可声明目标基线的子集，但固定RVC header要求C或Zca。
+未知ISA/版本、其它属性、错误对齐或unaligned要求都拒绝，不回退到section或替包猜测。
+标准属性含义/默认值对照RISC-V官方psABI §8.1.11，文档保留primary source链接；严格边界
+是本profile的选择，不把被拒绝的其它标准ELF说成psABI违法。这里的16是用户调用对齐，
+不是内核栈容量，现有256KiB不变。
+
+低消耗子代理完成有界attributes模块并独立只读复核字段分域。父代理复核后补真实program
+header缺失/重复、flags/地址/长度/溢出及截断测试，并修正几项负例：必须在其它字段仍合法
+的输入上单独改变stack_align/unaligned，否则只能证明无关的缺arch或坏tag被拒绝。
+
+### 准入证据不要求证明任意Native机器码的全部行为
+
+原先“ABI实现未证明”的开放项需要准确分层。metadata、attributes和受信builder签名均
+不能证明任意Native函数遵守ownership、错误/并发语义或没有bug。此检查证明完整self、
+平台声明、符号/装载条件相符且处于支持集；隔离、W^X、capability、Startup seal与D90仍由
+实际运行机制强制。provenance继续独立绑定expected revision/epoch/roster，不从签名推出
+代码行为正确。当前answer的具体行为已有两个版本的真实指令观察，不能外推到任意函数。
+
+`check_package`返回Result<(), Error>，不新增VerifiedPackage/LoadPlan权威。正式发布必须
+联合profile、provenance与Package Store事务；启动还要完整装配/Action/StartCommit。没有
+把已有“仅声明一致性”API改成偷偷忽略未知profile的兼容分支；它保留原格式检查职责，新的
+明确支持gate在ordinary builder生成每一份manifest时执行。
+
+### 重生与验证
+
+两个全新目录`target/native-profile-v1-a`和`-v1-b`独立构建同一Rust consumer、两版本provider，
+以真实支持ID写notes和manifest，再用原外部测试key签名。全部13个self工件和共同source/
+compiler/target/linker记录逐字一致；签名记录按实际cwd/Cargo输入刷新，所有README hash同步。
+平台声明改变使三个包的self revision变化，未借用旧签名；EntryContract 77和应用行为保持。
+
+新增联合负例同时改notes/manifest并重算raw hash，先确认原self检查通过，再证明未知target、
+feature、NativeABI、loader、ABI requirement或derived policy被支持gate拒绝。另一个负例
+只把真实arch中的C改为F，保持self hash诚实，支持gate仍拒绝。六组full/stripped包均走同一
+新gate，strip后不依赖section恢复属性。普通provenance的原tamper/roster/domain测试继续通过。
+
+验证：packaging 115项、runtime-native 11项、shared all-features 282项全部通过，共408项；
+shared package-format的stable RV64 no_std检查与两次真实custom-target构建通过；原8项
+Startup/provider行为门和3项验证器反例在QEMU重跑通过。OpenSpec严格验证、rustfmt/diff
+检查通过。没有重建C3生产root或改变任何内核栈预算。
+
+4.2仍未完成。下一步使用这些profile-compatible、具有实际来源的包构造完整装配identity
+corpus，证明同一consumer self/provenance在两个exact provider闭包下的实例、Assembly、
+Action、LoadPlan和cache身份区分；4.3独立machine roster与4.4持久发布恢复仍须闭合。

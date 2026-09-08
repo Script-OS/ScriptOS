@@ -100,6 +100,8 @@ Native/WASM/ABI/state深验证、symbol/ELF对应及真实closure corpus、prove
 复用真实Rust Startup入口，并在独立QEMU U-mode harness调用两个provider、发出exact退出请求。
 完整semantic profile准入、装配identity corpus、独立machine roster及发布恢复仍是tasks §4的开放门；
 该harness不运行ScriptOS StartCommit/D90，不更新冻结C3生产基线或内核栈。
+§88补齐当前RV64/LP64、EagerPic.NoTls普通profile支持gate及PT_RISCV_ATTRIBUTES检查，
+corpus不再使用平台profile占位值；完整装配identity、C4独立policy及持久发布门仍开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

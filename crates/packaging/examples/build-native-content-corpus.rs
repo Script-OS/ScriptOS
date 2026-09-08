@@ -1,5 +1,5 @@
 //! Build linked ELF + notes + contracts + manifests in one fresh directory.
-//! Profile IDs are explicit fixture declarations, not admitted SDK profiles.
+//! Uses the supported ordinary Native profile; application entry semantics are separate.
 use packaging::native_dynamic::DynamicSymbols;
 use shared::content_abi_contract::{self as contract, ContentAbiContract, Symbol};
 use shared::native_notes::{self, AbiNote, ImportsNote};
@@ -87,9 +87,9 @@ fn note(
     let abi = AbiNote {
         roles,
         link_model: 1,
-        target_profile: [0x55; 32],
+        target_profile: shared::native_profile::RV64_TARGET,
         required_features: 0,
-        native_abi: [0x66; 16],
+        native_abi: shared::native_profile::NATIVE_ABI,
         kernel_abi: 6,
         trap_abi: 1,
         startup_abi: 1,
@@ -98,9 +98,9 @@ fn note(
         } else {
             [0; 16]
         },
-        loader_profile: [0x88; 32],
-        abi_requirement: [0x99; 32],
-        derived_policy: [0xaa; 32],
+        loader_profile: shared::native_profile::EAGER_PIC_NO_TLS,
+        abi_requirement: shared::native_profile::abi_requirement_digest(),
+        derived_policy: shared::native_profile::CLOSURE_CACHE,
         imports_digest: ImportsNote::parse(&imports).unwrap().digest(),
         service_requirements_digest: native_notes::service_requirements_digest(service),
     };
@@ -192,7 +192,7 @@ fn write_manifest(
     let n = manifest::encode(&input, &mut bytes).unwrap();
     bytes.truncate(n);
     let parsed = PackageManifest::parse(&bytes).unwrap();
-    packaging::native_elf::check_package_contents(&parsed, &[contract, &raw]).unwrap();
+    packaging::native_profile::check_package(&parsed, &[contract, &raw]).unwrap();
     fs::write(out.join(format!("{stem}.manifest")), bytes).unwrap();
 }
 fn main() {

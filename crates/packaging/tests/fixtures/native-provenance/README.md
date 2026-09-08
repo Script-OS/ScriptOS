@@ -45,7 +45,7 @@ The environment record states its limited observation scope; these are not
 hermetic-host or reproducible-build certification claims.
 
 Valid signatures prove that the selected signer attested these exact records.
-They do not prove arbitrary build claims true, admit fixture profile IDs, select
+They do not prove arbitrary build claims true, establish profile support or current policy, select
 a provider closure, promote a package or grant execution. The adjacent corpus now
 has a real Rust Startup implementation and a separate QEMU instruction test;
 those runtime observations are not inferred from a signature.
@@ -57,21 +57,21 @@ Rust test are synthetic boundary probes, separate from these actual-build record
 | --- | ---: | --- |
 | builder.pub | 32 | `19834fca04c1cc59689234fd5c458d4a45c0a27acae278169ce627a272a36caa` |
 | builder.record | 136 | `180aa5ce170878d45b50a803b3710965330304fbe10d95cb35838cde0874c066` |
-| cargo.record | 746 | `2165ca9973a79025d87c57f90a6b36381011765b644221df0114a02ff655d689` |
-| codegen.record | 4165 | `00980f0df55b6af836606c55c1c81942dabe33612b0efd54a3626ffc17080ad3` |
+| cargo.record | 746 | `5e39dc13f6cfa27bc77097f617c4aafdfe7829b4786208a11e32016fd57b0fba` |
+| codegen.record | 4165 | `b4ffc4f5a711efe3851028086fb1b1671d76ebf5d7f1faad73a03af7cd652545` |
 | compiler.record | 1327 | `733348186783416558ee069721211dc101b4bcc186ee6505a6590a7225ab1d64` |
-| consumer-no-sections.provenance | 512 | `702338cec25583c2e6d5416a8f2903d62d07763d5513c865ac5762f5d9e6ee40` |
-| consumer.provenance | 512 | `bd6367d7dca3b932734ebcfdaace05dc998127ffb0c0a201ac2961006fddb86e` |
-| environment.record | 234 | `aa9b5ad307d4a37c1e6a8777db170c81d45ffaae19e62f36149fffbbba530ca1` |
+| consumer-no-sections.provenance | 512 | `b3e816a9a247a9b4c022fc327018052ab491ab993a68621ff63d99273b2175f2` |
+| consumer.provenance | 512 | `7be44e25ebfd5f1589a5ad02253e3a4d58a7eb96e9e1fd97eddee16588f0c3c2` |
+| environment.record | 234 | `e3ed7418763ace728129c0145f9a65f6f75456b8707ce9b515492e67574007f5` |
 | linker-script.record | 167 | `08fda1f5bd493b23df718400003f9ca6ba0f491eb938fc2eaa1a112399865893` |
-| provider1-no-sections.provenance | 512 | `9831d2a86044b8efe3e6ee3394afc2bb07eab64fda72d88f99c7f1e8a7fd57e7` |
-| provider1.provenance | 512 | `2d96f55882a16c51f62c87515c1c8b262e2c8aee2f409c211a9678772ead9b48` |
-| provider2-no-sections.provenance | 512 | `e90165a7a7c0525aee2beb7d83124b14ecc65a9ef65d5b72f43b0fc1fd47ed14` |
-| provider2.provenance | 512 | `b056b76fe83c8f52193fa6fb5fad06846f53f2124752098f0783437062b54412` |
-| second-cargo.record | 746 | `872a20cd7633904bee1912ac5612e984db6bb4e22245dcbfcf47bc3d603ddcab` |
-| second-codegen.record | 4165 | `a63d51fc7a5472373ed0a0f4aa480e110a1e84580d4645cbb184b39fcafe9c0b` |
-| second-consumer.provenance | 512 | `840836dc2728810d7f208e63519a52b4dba6ecc2caeda1632a1e0f36b1d25d00` |
-| second-environment.record | 234 | `98e6c3f327bd4b8d3f442adc2769d58877c541e8d458c6f0377d7ac3f32d9454` |
-| source-content.record | 41119 | `c688a59131055553ed902eecce3dc081796fe2f247a8891673c5d5bd8107fbff` |
-| source-revision.record | 1446 | `15bd33577d029fc10df40ac64ae572f1fe67462b91f6514d71a069c3e83c9aba` |
+| provider1-no-sections.provenance | 512 | `a1e51a1f886be5f8966be96d3279f457a95b0bf5933760dee24e91d075371b86` |
+| provider1.provenance | 512 | `2012713454fd64735ad699480bcaa89fcebd6c5b16940ecb598d06b39b87786a` |
+| provider2-no-sections.provenance | 512 | `0ab948b7d93f5ea327f2241bc77213954b9f27623aedc4619234b94d9a8b7ccb` |
+| provider2.provenance | 512 | `bb0f14b6c2ef1021912f3c7aa079faefa3b8be87a911f0acf170e5562ea9ca0b` |
+| second-cargo.record | 746 | `9021dbbf0951117eccaac70daf5f772f1c5b5c3fb3a42a1ed445f506c1945164` |
+| second-codegen.record | 4165 | `88e71edbca101200e6442e0d6ad75cc66bbb53c22f35fa0d5ba52d711f47b31f` |
+| second-consumer.provenance | 512 | `3ceb24bc3e6af2052abefe3a2f5c1f252386ee33b04052f5d7654ee04a6eabbf` |
+| second-environment.record | 234 | `13bdd1173d5390660e3580be34a17bc3afba5bfc7a4be1e65f45e1036490e391` |
+| source-content.record | 41372 | `b5f2f53b216529281a2e9e5037c9f13fa2e7d6302cd45a2ef787e149082bcd7d` |
+| source-revision.record | 1446 | `a5db872299631a105e06625abf6ab244b80872e8777c3b556c3a8515912e27f8` |
 | target-spec.record | 912 | `566dd3a2610bad81f67883fc3d8700ec634ccdff8a42e0d1260319c36fef14a3` |

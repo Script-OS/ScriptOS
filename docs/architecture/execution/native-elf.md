@@ -244,6 +244,9 @@ promote验证，仍是pre-v1输入，不能因此计为普通Native闭环。ordi
 依据：[gABI ELF identification](https://gabi.xinuos.com/elf/02-eheader.html#elf-identification)。
 两种note的有界descriptor现见[native-notes v1.0](../../interfaces/storage-formats/native-notes-v1.0.md)；
 descriptor/manifest核对不代替目标语义、符号、重定位或provider闭包验证。
+普通Native当前支持集合见[native-semantic-profile v1](../../interfaces/storage-formats/native-semantic-profile-v1.0.md)：
+复用既有RV64目标身份，逐对象联合full self、固定ABI/loader要求和program-header attributes检查。
+EagerPic.NoTls是已有实现的版本化支持集，不代签后续TLS、完整装配/NativeLoadPlan或用户启动。
 
 一个标准 `PT_NOTE` 至少包含：
 

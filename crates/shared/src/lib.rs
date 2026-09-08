@@ -39,6 +39,7 @@ pub mod memory_security;
 pub mod memory_service;
 pub use memory_security::MemorySecurityClass;
 pub mod native_notes;
+pub mod native_profile;
 pub mod package_manifest;
 pub mod package_requirements;
 pub mod package_service_requirements;

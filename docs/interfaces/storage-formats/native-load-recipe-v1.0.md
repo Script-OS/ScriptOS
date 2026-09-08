@@ -80,6 +80,8 @@ provider数组长度必须等于NEEDED条数，顺序就是NEEDED ordinal，不�
 会改变，不能声称整份materialized bytes或PackageRevision不变。
 
 AbiContract正文与符号集合的核对见[content-abi-contract v1.0](content-abi-contract-v1.0.md)。
+§88已固定[ordinary semantic profile v1](native-semantic-profile-v1.0.md)，把本recipe与完整self
+检查、已知声明和PT_RISCV_ATTRIBUTES联合核对；支持NoTls/eager子集，不代签全部NATIVE-1。
 仍需完成：实际ABI实现与target/profile准入、NATIVE-1要求的其余运行时语义、联合真实
 notes/manifest/provenance、两个合法provider闭包、完整LoadPlan与identity corpus，以及MM
 真正安装/封页。OpenSpec任务4.2继续开放。
