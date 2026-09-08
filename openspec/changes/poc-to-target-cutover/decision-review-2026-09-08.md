@@ -3423,3 +3423,92 @@ C3出口的汇总核对，C4尚未开窗。
 runtime 240KiB及16KiB入口余量；bootstrap64KiB和HS128KiB仍各自验证。只有完整调用链
 超出预算或存在实际正确性问题时才处理栈布局，不为降低单帧数字另加scratch或拆分机制。
 本轮未修改生产代码，沿用v52/formal67及最深231,328 bytes的证明，不重复完整构建。
+
+
+## 76. C3 完整出口核对与 block 边界数据面
+
+本轮按closed-world §15.1–15.3及tasks 2.5原范围核对，不把C3完成扩大成M1或整个umbrella完成。
+正式生产仍为v52/formal67；比较`42500a0..b468119`，唯一Rust变化是cfg(test)下非空Audit
+容量拒绝测试，生产路径和冻结工件未变化。全部冻结文件SHA重新核对，formal67的929项kernel
+host、signed raw回读及host/cross/ELF/debt门仍适用，runtime最深231,328/245,760 bytes。
+
+| C3出口 | 本轮复核依据与边界 |
+| --- | --- |
+| 同一signed raw提供kernel和exact七根，只先PM | §72/74；normal runner只有`-kernel boot.elf`和同一raw drive，无kernel/root loader；六次原PM Start、MM→Audit→driver顺序与profile全等 |
+| Inventory Discovered→Bound→Frozen | kernel `boot_runtime::bind_production_generation`消费原source及generation，`boot_private_handoff`的Bind/Freeze client完整关联响应；HS `BootPrivateHandoffOwner::bind/commit_terminal`校验原kernel/bound/source，先撤source再commit Frozen。PM与Device正常路径必须经过此门；formal67有mandatory binding、字段漂移与freeze-before-resident拒绝测试 |
+| SYSTEM vCPU route和VMID | `KernelBootstrapMachineProfile`从machine profile建立唯一SYSTEM workspace/vHart/VMID；`BootWorkspaceGStageOwner::from_boot_execution`绑定实际receipt/root，`admit_boot_gstage_route`要求decision hart同时属于inventory enabled和online集合；启动前exact VMID closure，正式Device/RFENCE继续核对同一owner。C3当前单decision hart；全部enabled hart调度与资源矩阵继续属于后续M1/C6，不改为当前入口要求 |
+| raw-store mount及unclean recovery | §74；原正常Open后host中断，同一post.raw二次实际启动得到RecoverOpen及CryptoReady；canonical anchor/transaction、BootControl和磁盘摘要全链核对。零client domain的已挂载后中断，不代签事务中途crash或POWER clean shutdown |
+| virtio-rng→Entropy Ready/CryptoReady | §72无注入观察器核对冻结ELF的真实CryptoReady提交点与全部Ready；§69/70分别验证RNG挂起请求与Entropy故障闭包 |
+| root failure、published/unpublished final release | §75已逐项完成2.3/2.4，覆盖ordinary三种终态、PM/MM早晚故障、Unhealthy自然退出及整代资源/Completion双方ack；Audit容量、停顿、partial-copy按§71–73分别验收 |
+| 不建立normal workspace | 当前generated profile七根均为同一SYSTEM workspace；`system_boot`的C3 raw domain bindings为空、ObjectPut staging为零，正式raw-store复用该配置且未经授权不进入业务handler；C4 root/身份/用户admission未接入 |
+
+本轮再次执行v52 normal、PM/Entropy fatal、capacity、stall及其refusal分支、partial-copy的
+独立verify，v51 MM各阶段/RNG pending与v47 Audit三类终态的原工件verify也全部通过。
+remount两次Ready和磁盘链verify均通过。复核时链式工具接受绝对路径会把其派生chain.json中的
+路径写成绝对形式；按证据README原命令重新执行后，原逐文件SHA清单全等。原trace/磁盘未改，
+不把重新核验当成一次新QEMU运行，也不把历史v47/v51工件说成v52实测。
+
+### 剩余 block 边界验证
+
+当前block从真实设备configuration取得capacity，driver-local queue以授权normal namespace
+容量作checked `lba + block_count`，再由namespace唯一映射成physical LBA交给共享现代VirtIO
+request planner。host已覆盖overflow/越界/Buffer长度，正常mount和RecoverOpen已有真实
+Read/Write/Flush；但保留的运行记录没有直接读取namespace末块的证据。
+
+用原raw-store启动Read作外部平台harness边界探针：保留原Endpoint、snapshot descriptor、
+Buffer、deadline和全部Start/Wait/TakeResult/Close，只在用户ecall前改Read的LBA。
+每case使用独立测试盘，normal区中点/末页放入不同可复算标记，验证实际owner Buffer copyback；
+boot受保护区及签名slot保持原输入。首段、中央、末页及首个越界页各有明确结果，原Close
+完成后由host停止，不让raw-store mount parser把探针标记当正常元数据。不新增production
+测试接口，不用修改kernel状态或伪造返回值制造成功。2.5在该运行结果核对前保持未完成。
+
+
+### 四组实际 Read 与 C3 phase exit
+
+同一r2 runner的四次独立QEMU运行均退出0，随case保存的独立`verify.py`全部通过。
+原公开DescribeNamespace返回capacity=63,488、logical block bytes=512；每次沿原8-block
+Read/Wait/TakeResult/Close，不替换descriptor、权限、deadline或返回值。中点与末页fixture
+使用不同逐word标记，独立verify从原provisioned盘重建全部fixture并逐字核对，只有这两页
+可变化。三次合法Read返回Success并交付exact4096 bytes；越界返回provider InvalidRequest(1)，
+owner Buffer逐字保持原值；四次TakeResult均为`[0,48,0,0]`，原Close均`[0,0,0,0]`。
+
+| case | normal LBA / count | 结果 |
+| --- | --- | --- |
+| first | 0 / 8 | 首页与fixture anchor逐字一致 |
+| middle | 31,744 / 8 | 中点标记逐字一致，证明真实copyback |
+| last | 63,480 / 8 | 覆盖最后合法block 63,487，末页标记逐字一致 |
+| past | 63,488 / 8 | 首个越界起点被拒绝，Buffer未变 |
+
+证据路径：`target/c3-test-generation-20260907/audit-seven-v52-block-boundary-{case}-r2/`。
+每处包含run.py、observe.py、trace.log、observations.json、verify.py、verification.json与
+fixture.raw；run.raw和运行进程均已清理。公共runner SHA256为
+`ab217ecdc6d2610bc879ffaae4f1ad7bfc475a64f94d47c94c3227a87a3a5fd5`，独立verifier为
+`08fa862def1c8f31a762ec2bef63f28e34e3f70304b14b6744131cc694b5dfb8`。
+
+| case | trace SHA256 | observations SHA256 |
+| --- | --- | --- |
+| first | `0089d4a0f859340592c137447d407fffd803ffb4b2657271152e3fdc524ebbb8` | `65adf37997520e3a9368689db7f400dce48158873aa7df18ea4dbac1c3f86051` |
+| middle | `8b7d79aa788c486339ab3dc67018cadc039110e9dda83756cac47e4d9637352a` | `802b0fb91d00a779f87f17445c43e85a20a3c0a8319441cb22aeb3df33bab779` |
+| last | `14d24400844c53d21658386adf300b52f795a1b5ae4e83292a68f2aff3802f27` | `80b1c350e7d2b74722296bdda8fc64d36bc86c9ff0e0df85413cdc77e2bab579` |
+| past | `1d2f4a8b2fef48b6817c4fa5f2575daafeddf1909436f4bdf736c64264dc3a6b` | `43106baabc7929fe283adefdb7e441f24fea38648963ecdb782c495db505d115` |
+
+最初runner在生成observer前发生局部变量预检错误，尚未创建QEMU；原文件及失败说明保存在
+不带r2的first目录。后续由主代理独占r2文件，复核Start返回a1中的Invocation、raw用户入口、
+trap类别与公开envelope布局后才运行。这里没有失败guest执行被重写成成功。
+
+边界实验按已完成Read/Close结束，不要求marker盘继续mount；C3正常启动/CryptoReady和
+真实恢复仍由§72/74的无注入正常盘证明。结合本节出口表、§75终止闭包和formal67，勾选2.5，
+C3记为**EXIT REACHED**。这不代表C7 production cutover、长期任务VERIFIED或整个目标完成。
+
+### 下一窗口的输入
+
+D125/D128/D131已确认C4为新的exact十一根generation，只做无用户准备，C5才执行首用户
+enrollment/admission与普通程序启动。现有SYSTEM root的零requirements codec、opaque lifecycle
+IDs与RootImagePlan不能冒充ordinary package schema。shared已有512-byte BuildProvenance
+attestation和typed验签结果，可在C4复用；独立provenance roster/epoch的manifest输入仍需设计。
+
+下一步按tasks 3.1交接，再依次固定ordinary requirements/PackageRevision preimage与正反corpus、
+独立provenance信任配置及boot-key隔离、full Native manifest与first-published-wins/reply-loss
+恢复。三门未闭合前不实现Package root artifact、policy page或runtime state core；也不为复用
+空requirements而改动已冻结C3的身份或输出。未决取舍按用户授权推荐并记入本临时文档。
+本轮只修正Native ELF及plan当前验收口径中的旧六/十根和Entropy哨兵描述，保留带日期历史记录。

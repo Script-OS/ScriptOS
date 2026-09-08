@@ -97,6 +97,14 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 
 ### 2.1 当前执行快照（2026-09-07，C3 调用图证明切片）
 
+**2026-09-09 当前出口**：C3 **EXIT REACHED**，tasks 2.1–2.8已完成。§76核对全部原出口并
+补齐真实block首段/中点/末页与越界Read：合法4KiB逐字copyback，越界InvalidRequest且Buffer
+不变，四次原Close成功。v52/formal67生产基线、256KiB栈不变；无注入七根Ready/CryptoReady、
+同盘RecoverOpen及published/unpublished故障回收证据分别由§72–75支撑。
+当前窗口只剩3.1交接；下一步固定C4 ordinary requirements/corpus、独立provenance roster/epoch
+与完整Native manifest/发布恢复设计门，尚不启动C4 runtime或用户admission。以下带日期补充
+保留历史过程，不覆盖本段当前结论。
+
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
 Thread/idle stack、240KiB runtime call-depth/live-token预算和16KiB入口余量；D126 bootstrap
 64KiB与HS128KiB分别保持。下文旧32KiB/24KiB数字属于历史工件证据，不能继续作为新增拆分或
@@ -2434,7 +2442,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 | T0 | `cargo fmt --check`、`git diff --check`、布局/生成物一致性检查 |
 | T1 | host unit/property tests，覆盖边界、错误、ABA、重复消费和原子失败 |
 | T2 | `riscv64gc-unknown-none-elf` release build；检查 ELF/section/relocation/镜像预算 |
-| T3 | QEMU当前phase的正常路径：C3验证headless六根，C4验证十根无用户准备，C5起验证单normal workspace；只通过公开接口观察结果，并按任务覆盖 D121 的 `-m`、`-smp 1/2/4`、block capacity 资源轴 |
+| T3 | QEMU当前phase的正常路径：C3验证headless七根，C4验证十一根无用户准备，C5起验证单normal workspace；只通过公开接口观察结果，并按任务覆盖 D121 的 `-m`、`-smp 1/2/4`、block capacity 资源轴 |
 | T4 | QEMU 故障注入：stale generation、资源耗尽、reply/cancel/freeze 竞争、provider crash、非法地址/权限 |
 | T5 | 多 Thread、多 workspace 与 focus 在 `-smp 2/4` 下的深层并发、跨 hart wake/TLB/teardown 竞争；不代替 T3 的基本 enabled-hart 资源覆盖 |
 | T6 | raw store 重挂载、unclean boot、journal replay、rollback/restart、clean shutdown receipt |
@@ -6841,7 +6849,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 ### PKG-1 SYSTEM Package Store
 
 - **Status**：`TODO`（D92-B已确认；C4 ordinary schema/corpus、provenance gate与runtime均未完成）
-- **Depends on**：C3 exact六根出口、STORE-1、MM-1/2、AUTH-1、IPC-1、LIFE-1、BOOT-1；
+- **Depends on**：C3 exact七根出口、STORE-1、MM-1/2、AUTH-1、IPC-1、LIFE-1、BOOT-1；
   typed D90 published/unpublished final closure必须已取代raw reclaim bool路径。
 - **Architecture**：`docs/architecture/storage/immutable-package-store.md` §2.12、D92、D125。
 - **Goal**：C4 闭合 SYSTEM Package Store 的包/catalog 验证、ready receipt 与 bootstrap assembler
@@ -6850,7 +6858,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   raw-store、MM或provenance的ambient authority，用户不可登录、挂载或遍历全局池。
 - **C4 atomic boundary**：Package Store、Identity、Credential、bootstrap assembler四root、raw-store
   四domain/put staging、`BootstrapPackageCatalog` exact digest和默认 normal workspace 装配输入
-  在一个无兼容的 exact 十根generation中同时加入。C4 不要求用户 staging/授权启动，
+  在一个无兼容的 exact 十一根generation中同时加入。C4 不要求用户 staging/授权启动，
   也不发布用户 admission；这部分在 C5 集成。禁止optional root、dummy role、C3 future
   binding或resource-only过渡manifest。
 - **Design gates**：① 将已确认的D92-B固化为唯一ordinary DependencyRequirements schema、

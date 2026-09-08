@@ -316,7 +316,12 @@ exact operation的硬件静止事实，计数归零后才最终释放；错误�
 backend。3项authority/counter测试、formal35完整门及v24七根Ready后PM D90/IPC QEMU回归通过。
 本切片仍未实现真实reset/PLIC与kernel解绑接线，formal fn24继续关闭，2.4不勾选。见临时§39。
 
-- [ ] 2.5 汇合前述证据，完成 C3 的 root failure、published/unpublished final release、raw-store 重挂载/unclean recovery 和恢复验收。验证：closed-world §15.2 C3 出口逐项有证据，formal gate 通过；不建立 normal workspace，不用 host/ELF 结果代签 QEMU。
+- [x] 2.5 汇合前述证据，完成 C3 的 root failure、published/unpublished final release、raw-store 重挂载/unclean recovery 和恢复验收。验证：closed-world §15.2 C3 出口逐项有证据，formal gate 通过；不建立 normal workspace，不用 host/ELF 结果代签 QEMU。
+**2026-09-09 2.5完成核对**：§76逐项核对closed-world C3出口并重跑原独立verifier；
+另补同v52实际block首段/中点/末页Read与越界拒绝，4KiB copyback及原Close全部通过。
+结合§72–75正常签名七根、CryptoReady、同盘RecoverOpen和root/final资源闭包，C3达到
+phase exit；formal67仍适用，未修改生产代码。下一项3.1交接C4设计门，不等同长期VERIFIED。
+
 **2026-09-09 2.5恢复子项**：§74保留首轮已挂载磁盘，再以同盘启动，真实Open→RecoverOpen
 与全部Ready/CryptoReady通过；两轮301/304条Drain、ClockEpoch1/2和前后完整anchor/transaction
 绑定由独立verifier核对。2.5整体尚需汇合root failure/final release及剩余适用边界，不再把

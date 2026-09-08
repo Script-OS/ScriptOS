@@ -102,11 +102,12 @@ zero-file-byte RW+NX `PT_LOAD`；离线producer以唯一absolute marker核验其
 及machine profile的交叉验证。root producer分别把 raw ELF 与 exact
 contract生成 canonical PackageRevision/RootImagePlan/RootImageBytes；PM/MM package 不得互换 entry/
 Ready contract，两个driver package也不得互换Device class、DMA direction或Ready contract。当前
-PM/MM/block/virtio-rng/raw-store五个普通root ELF及其plan/image/provenance均可由formal verifier重建；
-Entropy仍只是固定ReadyFailed、未进入roster的哨兵artifact。C3目标是这六根的exact generation，但必须先
-闭合D90 production closure与Entropy真实Ready/service loop，再形成aggregate、signed bundle与runtime，
-因此“package可生成”不等于该root已在QEMU生产路径启动。Package Store/Identity/Credential/bootstrap
-assembler只在C4的新generation中与前六根原子形成exact十根，完成无用户的包/装配输入准备；首次普通用户 Native 执行在 C5 经真实 admission 后验收（D125/D128）。旧
+C3已按D131包含PM/MM/Audit/block/virtio-rng/raw-store/Entropy七根；真实ELF、plan/image与
+provenance可由formal verifier重建，signed raw七根Ready、raw-store mount和Entropy CryptoReady
+已有test BootGeneration运行证据，具体工件与故障边界见plan当前快照。
+Package Store/Identity/Credential/bootstrap assembler只在C4的新generation中与这七根原子形成
+exact十一根，完成无用户的包/装配输入准备；首次普通用户Native执行在C5经真实admission后
+验收（D125/D128/D131）。旧
 `sos-services`、Native probe 或 A/B workspace测试程序不得冒充任一 root。
 
 主 executable 位于当前 PackageInstance 的 `/app` 投影；直接 RuntimeCode dependency 通过 `/deps/<alias>` 投影。`/deps` 只显示 consumer 直接声明并获 export 的内容，传递依赖仍由 assembler 的 exact binding graph 私下提供给 loader。文件树可见性不是执行授权：普通 read grant 不能自行 `mmap(PROT_EXEC)`，只有 ActionHandle 锁定的 load plan 可以请求从 sealed object 建立 RX 映射。
