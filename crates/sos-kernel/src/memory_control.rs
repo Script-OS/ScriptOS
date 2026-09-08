@@ -53,6 +53,7 @@ use crate::{
         BootRootBlueprint,
     },
     boot_generation_ledger::BootGenerationLedger,
+    boot_memory_handoff::BootMemoryHandoffArmedFact,
     capability::{
         map_grant_use_error, HandleTable, HandleTableSnapshotId, ObjectAccess, ObjectRef,
         BUFFER_BIND_DMA, BUFFER_READ, BUFFER_READ_WRITE,
@@ -624,6 +625,81 @@ impl MemoryControlAuthority {
             binding,
             initial_handle_table,
         };
+    }
+
+    /// Read-only admission for MM D90 before `BootRootReady`. The Armed handoff supplies the
+    /// authority-owned Start/table/registry identity; this control must still be the exact
+    /// corresponding Prepared object with a complete sealed profile journal.
+    pub(crate) fn preflight_pre_ready_d90(
+        &self,
+        object: ObjectRef,
+        root_index: u32,
+        armed: BootMemoryHandoffArmedFact,
+    ) -> Result<(), KernelStatus> {
+        let (object_generation, binding, initial_handle_table) = match self.slot {
+            MemoryControlSlot::Prepared {
+                object_generation,
+                binding,
+                initial_handle_table,
+            } => (object_generation, binding, initial_handle_table),
+            MemoryControlSlot::Minted { .. } => return Err(KernelStatus::StalePermit),
+            MemoryControlSlot::Active { .. } | MemoryControlSlot::Revoking { .. } => {
+                return Err(KernelStatus::AlreadyCompleted)
+            }
+            MemoryControlSlot::Vacant { .. } | MemoryControlSlot::Retired => {
+                return Err(KernelStatus::StaleHandle)
+            }
+        };
+        let start = armed.start();
+        if armed.object().kind != HandleType::BootMemoryHandoff
+            || armed.object().generation == 0
+            || digest_is_zero(&armed.registry_snapshot_digest())
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if !matches_object(object, object_generation)
+            || binding.generation != armed.generation()
+            || binding.root_index != root_index
+            || binding.mm_role != armed.mm_role()
+            || binding.mm_process != start.process
+            || binding.mm_process != start.context.process
+            || binding.prepared_lifecycle_epoch != start.lifecycle_epoch
+            || binding.address_space != start.address_space
+            || start.context.subject
+                != (ExecutionSubject::BootRoot {
+                    generation: binding.generation,
+                    role: binding.mm_role,
+                })
+            || start.issuer
+                != (PermitIssuer::BootServiceSet {
+                    generation: binding.generation,
+                })
+            || initial_handle_table != armed.initial_handle_table()
+            || binding.registry_digest != armed.registry_snapshot_digest()
+            || self.dma_profile_count != binding.dma_profile_count
+            || self.dma_profile_count > self.dma_profiles.len()
+            || self.dma_profiles[self.dma_profile_count..]
+                .iter()
+                .any(Option::is_some)
+            || self.bulk_profile_count != binding.bulk_profile_count
+            || self.bulk_profile_count > self.bulk_profiles.len()
+            || self.bulk_profiles[self.bulk_profile_count..]
+                .iter()
+                .any(Option::is_some)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let _ = memory_control_dma_profile_digest(
+            binding.generation,
+            binding.registry_digest,
+            &self.dma_profiles[..self.dma_profile_count],
+        )?;
+        let _ = memory_control_bulk_profile_digest(
+            binding.generation,
+            binding.registry_digest,
+            &self.bulk_profiles[..self.bulk_profile_count],
+        )?;
+        Ok(())
     }
 
     /// D115 Ready composite 的 effect-free前半。Ready gate必须先完成handoff consume、
@@ -2748,6 +2824,22 @@ mod tests {
         (authority, object, snapshot)
     }
 
+    fn armed_fact(
+        start: StartFact,
+        snapshot: HandleTableSnapshotId,
+        registry_digest: [u8; 32],
+    ) -> BootMemoryHandoffArmedFact {
+        let (generation, role, _, _, _) = boot_identity();
+        BootMemoryHandoffArmedFact::for_test(
+            ObjectRef::new(HandleType::BootMemoryHandoff, 0, 1).unwrap(),
+            generation,
+            role,
+            start,
+            snapshot,
+            registry_digest,
+        )
+    }
+
     fn bulk_profile_binding(
         owner_root_index: u32,
         profile_key: u64,
@@ -3074,6 +3166,59 @@ mod tests {
         );
         assert_eq!(authority.retain(object), Err(KernelStatus::OperationDenied));
         assert!(authority.current_revocation(object).is_ok());
+    }
+
+    #[test]
+    fn pre_ready_d90_admits_the_exact_prepared_control_without_effect() {
+        let (authority, object, snapshot) = prepared_authority();
+        let start = start_fact(17);
+        let armed = armed_fact(start, snapshot, REGISTRY);
+
+        assert_eq!(
+            authority.preflight_pre_ready_d90(object, ROOT_INDEX, armed),
+            Ok(())
+        );
+        assert_eq!(authority.phase(), MemoryControlPhase::Prepared);
+        assert_eq!(
+            authority.active_fact(object, start),
+            Err(KernelStatus::WrongState)
+        );
+    }
+
+    #[test]
+    fn pre_ready_d90_rejects_wrong_binding_and_phase() {
+        let (mut authority, object, snapshot) = prepared_authority();
+        let start = start_fact(17);
+        assert_eq!(
+            authority.preflight_pre_ready_d90(
+                object,
+                ROOT_INDEX,
+                armed_fact(start, snapshot, [0x7c; 32]),
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            authority.preflight_pre_ready_d90(
+                object,
+                ROOT_INDEX + 1,
+                armed_fact(start, snapshot, REGISTRY),
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(authority.phase(), MemoryControlPhase::Prepared);
+
+        let activation = authority
+            .preflight_activate(object, start, REGISTRY)
+            .unwrap();
+        authority.commit_activate(activation);
+        assert_eq!(
+            authority.preflight_pre_ready_d90(
+                object,
+                ROOT_INDEX,
+                armed_fact(start, snapshot, REGISTRY),
+            ),
+            Err(KernelStatus::AlreadyCompleted)
+        );
     }
 
     #[test]

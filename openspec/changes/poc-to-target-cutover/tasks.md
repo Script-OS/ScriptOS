@@ -66,6 +66,12 @@ exact replay比较完整control事实，ordinary replay不能绕过MM selector�
 按用户扩大栈方向采用256KiB/240KiB/16KiB，最深182,352 bytes；16MiB启动槽剩361,088 bytes。
 v16正常启动和早期PM退出QEMU回归通过（正证据目录均带后缀2）。
 未Ready MM、formal跨栈与整代typed回收仍未完成，详见临时§33。
+2026-09-08 未 Ready MM 切片：独立 selector 绑定实际 Armed handoff / Prepared control，共用 D90
+冻结并保留资源；PM/MM 两种退出顺序、replay 和错 authority 的 commit 零效果拒绝通过。
+908 项 kernel（907 常规 + 1 signed raw）及 formal26 完整门通过，最深 185,184 / 245,760 bytes。
+v17 正常启动与早期 PM 退出 QEMU 回归通过；formal MM trap / 跨栈 / 整代 typed 回收仍未完成，
+2.4 保持未勾选，详见临时§34。
+
 
 - [ ] 2.5 汇合前述证据，完成 C3 的 root failure、published/unpublished final release、raw-store 重挂载/unclean recovery 和恢复验收。验证：closed-world §15.2 C3 出口逐项有证据，formal gate 通过；不建立 normal workspace，不用 host/ELF 结果代签 QEMU。
 - [x] 2.6 D131最小Drain机制：在既有Invocation audit source上拆出单条prepare/revalidate/commit；不提前释放source，不增加公开ABI或第二队列。空/Active-only、Active洞、prepare/drop不消费、真实消费/slot复用后stale、成功释放容量均通过；kernel867、35 runtime ROOT及原预算/signed raw正式回归通过。机制证据不代签copyout、生产consumer或七根运行。

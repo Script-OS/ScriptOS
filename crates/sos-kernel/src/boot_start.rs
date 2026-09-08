@@ -23,7 +23,8 @@ use crate::{
     },
     boot_machine_facets::{BootMachineFacetAuthority, PreparedBootMachineFacetActivation},
     boot_memory_handoff::{
-        BootMemoryHandoffAuthority, BootObjectRouter, PreparedBootMemoryHandoffAbort,
+        BootMemoryHandoffArmedFact, BootMemoryHandoffAuthority, BootMemoryHandoffPhase,
+        BootObjectRouter, PreparedBootMemoryHandoffAbort,
     },
     capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
     device::DeviceAuthority,
@@ -2222,7 +2223,7 @@ pub(crate) fn terminate_boot_root<
     Ok(BootGenerationWaitCommit::new(termination, wakes))
 }
 
-/// Ready MM D90 retains its historical MemoryControl fact until later typed resource closure.
+/// MM D90 retains its exact Ready or pre-Ready control graph until later typed resource closure.
 /// The common non-PM root proof owns fault/lifecycle freeze, Endpoint Closing and the wait batch;
 /// only the MM selector may combine it with this revocation proof.
 #[must_use = "MM D90 must commit in the same kernel mutation gate"]
@@ -2232,8 +2233,39 @@ pub(crate) struct PreparedBootMmD90<
     const WAIT_THREADS: usize,
 > {
     root: PreparedBootRootD90<THREADS, ENDPOINTS, WAIT_THREADS>,
-    control: Option<PreparedMemoryControlRevocation>,
-    control_fact: ActiveMemoryControlFact,
+    control: PreparedMmControlD90,
+}
+
+enum PreparedMmControlD90 {
+    Ready {
+        plan: Option<PreparedMemoryControlRevocation>,
+        fact: ActiveMemoryControlFact,
+    },
+    PreReady {
+        object: ObjectRef,
+        armed: BootMemoryHandoffArmedFact,
+    },
+}
+
+fn mm_d90_attachment(
+    fact: &TerminationFact,
+    kind: HandleType,
+) -> Result<ObjectRef, BootRootExitError> {
+    let mut found = None;
+    for object in fact.attachments[..fact.attachment_count as usize]
+        .iter()
+        .flatten()
+        .copied()
+    {
+        if object.kind == kind && found.replace(object).is_some() {
+            return Err(BootRootExitError::AuthorityRejected(
+                KernelStatus::OperationDenied,
+            ));
+        }
+    }
+    found.ok_or(BootRootExitError::AuthorityRejected(
+        KernelStatus::StalePermit,
+    ))
 }
 
 /// Prepare the complete Ready-MM D90 without changing any authority. Started-but-not-Ready MM
@@ -2267,6 +2299,7 @@ pub(crate) fn prepare_boot_mm_exit_d90<
         VM_POOL,
     >,
     memory_control: &MemoryControlAuthority,
+    handoff: &BootMemoryHandoffAuthority,
     endpoints: &EndpointAuthority<
         '_,
         ENDPOINTS,
@@ -2315,36 +2348,128 @@ pub(crate) fn prepare_boot_mm_exit_d90<
             KernelStatus::StalePermit,
         ));
     }
-    // The D90 snapshot, including on replay, retains the exact root-pinned control attachment.
-    let expected = root.expected_fact_ref();
-    let mut control_object = None;
-    for object in expected.attachments[..expected.attachment_count as usize]
-        .iter()
-        .flatten()
-        .copied()
-    {
-        if object.kind == HandleType::MemoryControl && control_object.replace(object).is_some() {
-            return Err(BootRootExitError::AuthorityRejected(
-                KernelStatus::OperationDenied,
-            ));
-        }
-    }
-    if control_object != Some(control_fact.object()) {
+    let control_object = mm_d90_attachment(root.expected_fact_ref(), HandleType::MemoryControl)?;
+    if control_object != control_fact.object() {
         return Err(BootRootExitError::AuthorityRejected(
             KernelStatus::StalePermit,
         ));
     }
+    handoff
+        .verify_committed(
+            mm_d90_attachment(root.expected_fact_ref(), HandleType::BootMemoryHandoff)?,
+            ledger
+                .retained_mm_handoff_fact()
+                .map_err(BootRootExitError::LedgerRejected)?,
+        )
+        .map_err(BootRootExitError::AuthorityRejected)?;
     let control = memory_control
         .prepare_d90_revocation(control_fact, root.is_replay())
         .map_err(BootRootExitError::AuthorityRejected)?;
     Ok(PreparedBootMmD90 {
         root,
-        control,
-        control_fact,
+        control: PreparedMmControlD90::Ready {
+            plan: control,
+            fact: control_fact,
+        },
     })
 }
 
-/// Revalidate and commit Ready-MM D90; exact replay checks every retained authority.
+/// Started-not-Ready MM D90 retains the exact Armed/Prepared graph without activation or release.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[inline(never)]
+pub(crate) fn prepare_pre_ready_boot_mm_exit_d90<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    memory_control: &MemoryControlAuthority,
+    handoff: &BootMemoryHandoffAuthority,
+    endpoints: &EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    process: ObjectRef,
+    exit: ExitOperationId,
+    cause: TerminationCause,
+    actor: TerminationActor,
+    status: u64,
+) -> Result<PreparedBootMmD90<THREADS, ENDPOINTS, WAIT_THREADS>, BootRootExitError> {
+    if matches!(
+        cause,
+        TerminationCause::StartFailed | TerminationCause::InitializationFailed
+    ) {
+        return Err(BootRootExitError::AuthorityRejected(
+            KernelStatus::InvalidDescriptor,
+        ));
+    }
+    let ledger_plan = ledger
+        .preflight_pre_ready_mm_loss_state(process)
+        .map_err(BootRootExitError::LedgerRejected)?;
+    let start = lifecycle
+        .boot_root_start_identity_from_ledger(ledger_plan.root())
+        .map_err(BootRootExitError::AuthorityRejected)?;
+    let root = prepare_started_boot_root_d90_core(
+        ledger,
+        lifecycle,
+        endpoints,
+        fault,
+        ledger_plan,
+        exit,
+        cause,
+        actor,
+        status,
+    )?;
+    let armed = handoff
+        .armed_fact(
+            mm_d90_attachment(root.expected_fact_ref(), HandleType::BootMemoryHandoff)?,
+            start,
+        )
+        .map_err(BootRootExitError::AuthorityRejected)?;
+    if armed.generation() != root.root().generation()
+        || armed.mm_role() != root.root().role()
+        || armed.initial_handle_table() != root.root().initial_handle_table()
+    {
+        return Err(BootRootExitError::AuthorityRejected(
+            KernelStatus::StalePermit,
+        ));
+    }
+    let object = mm_d90_attachment(root.expected_fact_ref(), HandleType::MemoryControl)?;
+    memory_control
+        .preflight_pre_ready_d90(object, root.root().root_index(), armed)
+        .map_err(BootRootExitError::AuthorityRejected)?;
+    Ok(PreparedBootMmD90 {
+        root,
+        control: PreparedMmControlD90::PreReady { object, armed },
+    })
+}
+
+/// Revalidate and commit MM D90; exact replay checks every retained authority.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 #[inline(never)]
 pub(crate) fn commit_boot_mm_d90<
@@ -2374,6 +2499,7 @@ pub(crate) fn commit_boot_mm_d90<
         VM_POOL,
     >,
     memory_control: &mut MemoryControlAuthority,
+    handoff: &BootMemoryHandoffAuthority,
     endpoints: &mut EndpointAuthority<
         '_,
         ENDPOINTS,
@@ -2386,22 +2512,56 @@ pub(crate) fn commit_boot_mm_d90<
     prepared: PreparedBootMmD90<THREADS, ENDPOINTS, WAIT_THREADS>,
 ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootExitError> {
     revalidate_ordinary_boot_root_d90(ledger, lifecycle, endpoints, fault, &prepared.root)?;
-    if ledger
-        .retained_mm_memory_control_fact()
-        .map_err(BootRootExitError::LedgerRejected)?
-        != prepared.control_fact
-    {
-        return Err(BootRootExitError::AuthorityRejected(
-            KernelStatus::StalePermit,
-        ));
+    match &prepared.control {
+        PreparedMmControlD90::Ready { fact, .. } => {
+            if ledger
+                .retained_mm_memory_control_fact()
+                .map_err(BootRootExitError::LedgerRejected)?
+                != *fact
+            {
+                return Err(BootRootExitError::AuthorityRejected(
+                    KernelStatus::StalePermit,
+                ));
+            }
+            handoff
+                .verify_committed(
+                    mm_d90_attachment(
+                        prepared.root.expected_fact_ref(),
+                        HandleType::BootMemoryHandoff,
+                    )?,
+                    ledger
+                        .retained_mm_handoff_fact()
+                        .map_err(BootRootExitError::LedgerRejected)?,
+                )
+                .map_err(BootRootExitError::AuthorityRejected)?;
+            let _ = memory_control
+                .prepare_d90_revocation(*fact, prepared.root.is_replay())
+                .map_err(BootRootExitError::AuthorityRejected)?;
+        }
+        PreparedMmControlD90::PreReady { object, armed } => {
+            let _ = ledger
+                .preflight_pre_ready_mm_loss_state(prepared.root.root().process())
+                .map_err(BootRootExitError::LedgerRejected)?;
+            let fresh = handoff
+                .armed_fact(armed.object(), armed.start())
+                .map_err(BootRootExitError::AuthorityRejected)?;
+            if fresh != *armed {
+                return Err(BootRootExitError::AuthorityRejected(
+                    KernelStatus::StalePermit,
+                ));
+            }
+            memory_control
+                .preflight_pre_ready_d90(*object, prepared.root.root().root_index(), *armed)
+                .map_err(BootRootExitError::AuthorityRejected)?;
+        }
     }
-    let _ = memory_control
-        .prepare_d90_revocation(prepared.control_fact, prepared.root.is_replay())
-        .map_err(BootRootExitError::AuthorityRejected)?;
-    // All fallible checks precede revocation. The common D90 tail freezes fault/lifecycle/waits,
-    // closes provider routing and commits the canonical wait batch and ledger fact without error.
-    if let Some(control) = prepared.control {
-        memory_control.commit_begin_revocation(control);
+    // Prepared control already rejects runtime operations. Its exact binding and the Armed
+    // handoff remain retained for typed reclaim; Ready control alone crosses into Revoking.
+    if let PreparedMmControlD90::Ready {
+        plan: Some(plan), ..
+    } = prepared.control
+    {
+        memory_control.commit_begin_revocation(plan);
     }
     Ok(commit_prevalidated_ordinary_boot_root_d90(
         ledger,
@@ -2412,7 +2572,7 @@ pub(crate) fn commit_boot_mm_d90<
     ))
 }
 
-/// Ready-MM termination entry used by the production lifecycle dispatcher.
+/// MM termination entry used by the production lifecycle dispatcher.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn terminate_boot_mm<
     const PROCESSES: usize,
@@ -2441,6 +2601,7 @@ pub(crate) fn terminate_boot_mm<
         VM_POOL,
     >,
     memory_control: &mut MemoryControlAuthority,
+    handoff: &BootMemoryHandoffAuthority,
     endpoints: &mut EndpointAuthority<
         '_,
         ENDPOINTS,
@@ -2456,22 +2617,44 @@ pub(crate) fn terminate_boot_mm<
     actor: TerminationActor,
     status: u64,
 ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootExitError> {
-    let prepared = prepare_boot_mm_exit_d90(
-        ledger,
-        lifecycle,
-        memory_control,
-        endpoints,
-        fault,
-        process,
-        exit,
-        cause,
-        actor,
-        status,
-    )?;
+    let prepared = match handoff.phase() {
+        BootMemoryHandoffPhase::Armed => prepare_pre_ready_boot_mm_exit_d90(
+            ledger,
+            lifecycle,
+            memory_control,
+            handoff,
+            endpoints,
+            fault,
+            process,
+            exit,
+            cause,
+            actor,
+            status,
+        )?,
+        BootMemoryHandoffPhase::Committed => prepare_boot_mm_exit_d90(
+            ledger,
+            lifecycle,
+            memory_control,
+            handoff,
+            endpoints,
+            fault,
+            process,
+            exit,
+            cause,
+            actor,
+            status,
+        )?,
+        _ => {
+            return Err(BootRootExitError::AuthorityRejected(
+                KernelStatus::WrongState,
+            ))
+        }
+    };
     commit_boot_mm_d90(
         ledger,
         lifecycle,
         memory_control,
+        handoff,
         endpoints,
         fault,
         prepared,

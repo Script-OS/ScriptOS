@@ -3779,10 +3779,12 @@ where
         let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let mut endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
         let commit = terminate_boot_mm(
             ledger,
             lifecycle,
             memory_control,
+            boot.handoff_authority(),
             &mut endpoint_authority,
             fault,
             process,

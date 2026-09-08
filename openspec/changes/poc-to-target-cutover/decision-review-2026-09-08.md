@@ -735,3 +735,48 @@ Entropy Take与Close、CryptoReady和RawStore Ready/301条Drain；后者在自�
 formal D90入口、跨栈首写、D130 final release或整代回收。无后缀2的两个尝试因旧observer断言
 在QEMU启动前失败，已标记无效并清理其run.raw；新脚本绑定v16 kernel SHA并按反汇编确认
 Drain返回槽偏移0x30/0x38/0x40，未写kernel、PTE、ledger或伪造返回值。
+
+
+## 34. 未 Ready MM 的 D90 保留 Armed / Prepared 图
+
+用户允许未裁决部分按推荐推进，本轮选择不增加 MemoryControl 相位。未 Ready MM 的 control
+本来就是 Prepared，不能接受运行期操作；handoff 是 Armed。D90 冻结执行与 provider 后继续保留
+两者，后续 typed reclaim 取得 pager/layout/device/fault/IPC 闭包凭据后再释放。这里不调用
+activation，不制造 ActiveMemoryControlFact，也不提前 abort / release 成 Vacant。
+
+ledger 分开 ordinary、Ready MM 和 Started-not-Ready MM 三种私有选择。未 Ready 分支只接受
+canonical MM 已 Start、未 Ready、Ready handoff/control 事实及摘要全空，退出原因不能冒充
+StartFailed 或 InitializationFailed。完整 StartFact 来自 retained ConsumedPermit/LaunchAuthority，
+与实际 Armed handoff 的 start/table/registry 身份核对，再绑定 Prepared control 的 root、generation、
+process、epoch、address space 和封存 profile。MM wrapper 按实际 handoff 相位选择分支，每条分支
+再核对 ledger，禁止靠捕获 Ready 预检错误降级到另一条路径。
+
+commit 在首写前重验同一组 authority；Prepared control 与 Armed handoff 全程不变，共用已有
+fault/lifecycle freeze、provider Closing、wait batch、ledger termination 尾段。Ready MM 也补上
+实际 Committed handoff 与 ledger retained Ready fact 的核对。用户恢复准入继续受 PM termination
+约束；内核 D90 使用保留身份，因此 PM 先死不会封死 MM 收尾，MM 先死也不能阻止后续 PM D90。
+
+真实 materializer fixture 覆盖两种先后顺序、首因保持、精确重放、错 handoff authority 的 commit
+零效果拒绝以及 Ready/ordinary selector 拒绝。MemoryControl 和 ledger 的独立单测只作为各自
+机制证据。formal MM trap、跨栈首写、D130 final release 与整代资源回收仍留给后续切片；本轮不代签。
+
+旧 MM StartFailed→PM D90 fixture 暴露其手工 ledger 缺 published 一致事实；补齐真实 lease adoption、
+source receipt、exact PM handoff 和 Ready digest，保留完整 PM health 门。该 fixture 仍是机制测试，
+不冒充 materializer 的生产发布证明。907 项 kernel host 回归通过，OpenSpec strict 校验通过。
+
+formal26 完整门通过：907 项常规 kernel + 1 项真实 signed raw 语义；39 条 runtime ROOT 全部
+低于 245,760 bytes，PM ProcessExit / fatal 保守含 MM 分支分别 184,240 / 185,184 bytes。
+SoS bootstrap 59,712 / 65,536，HS 122,896 / 131,072。继续使用 256 / 240 / 16 KiB，
+没有为本轮追加 scratch、池或单帧门。冻结 `audit-seven-v17/`：kernel SHA256
+`f474de5290ec9ec68de1ca593003b4d6a2a2328e210c7174663f9cb578ae29e7`，signed raw
+`ce95a39dc56b0901f8b70a8d4e2bf19db934ea307bc847654d708fbd7a3df234`，provisioned raw
+`e2d41fcaa72f6423905f0fe702e56affd14955f6536ef8a605fe06f3432be643`。
+slot 回读 bundle 16,416,128 bytes、offset 4,096、剩余 356,992 bytes；resident 仍 878 / 1024 页。
+
+冻结 v17 两项 QEMU 回归通过：`audit-seven-v17-source-proof/` 观察普通 Ready 集合 {2,3,4,5,6}，
+两批 RNG Reply、两次 48-byte Entropy Take 与 Close，CryptoReady 在第 6 条 Drain 后，RawStore
+Ready 在第 301 条 Drain 后。`audit-seven-v17-pm-early-exit/` 自然 PM Ready 成功后只替换用户
+ProcessExit 请求寄存器并重放 ecall，实际进入 PM handler，到 idle 入口时 current_context / sscratch
+均为零；断点仍在 idle 汇编执行前。所有输入、observer、trace 的 SHA 随 observations.json 保留。
+Drain 观察点重新核对冻结 ELF：成功分支 0xa91e4，结果槽仍是 sp+0x30/0x38/0x40；没有沿用旧
+地址或写 kernel/PTE/ledger。上述回归不代签未 Ready MM 正式 trap 或整代回收，后续从该缺口继续。

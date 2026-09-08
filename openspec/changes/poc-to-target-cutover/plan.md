@@ -101,7 +101,15 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 Thread/idle stack、240KiB runtime call-depth/live-token预算和16KiB入口余量；D126 bootstrap
 64KiB与HS128KiB分别保持。下文旧32KiB/24KiB数字属于历史工件证据，不能继续作为新增拆分或
 scratch的要求。预算与PM接缝记录见[临时决策§30–31](decision-review-2026-09-08.md#30-用户裁决扩大内核栈停止围绕旧单帧阈值做优化)。
-新预算仍需最终ELF、kernel backing、signed raw和QEMU取证；容量放宽不代签2.4资源闭包。
+新预算已通过 formal26 的 ELF/backing/signed raw 门与 v17 QEMU 回归；容量放宽不代签2.4资源闭包。
+
+**2026-09-08 MM D90 当前切片**：Ready MM 已接联合 control revoke/fault freeze/provider Closing，
+Started-not-Ready MM 复用同一 D90 尾段并保留实际 Armed handoff / Prepared control；双方退出顺序、
+exact replay 和 commit 身份漂移拒绝通过 907 项 kernel host 回归。formal26 完整门及 1 项 signed
+raw 语义通过；39 runtime ROOT 最深 185,184 / 245,760 bytes。最新冻结为 `audit-seven-v17/`，
+正常 QEMU 两批 RNG / Entropy、CryptoReady、RawStore Ready / 301 条 Drain，以及早期 PM 退出
+清除 current 的回归通过。slot 剩 356,992 bytes，resident 仍 878 / 1024 页；身份与证据见临时决策§34。
+formal MM trap 跨栈尾段、D130 typed final release 和 PM 整代回收仍未完成，2.4 不勾选。
 
 **2026-09-08执行更新**：用户授权未逐项决策按推荐推进并写临时记录。[D131](../../../docs/decisions/D131-startup-audit-collection.md)
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。

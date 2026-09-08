@@ -14700,7 +14700,7 @@ impl<
     /// Retained consumed-permit identity verifier used by both fresh and replay BootRoot exits.
     /// Unlike the Live-only projection, this remains available while lifecycle is ExitPending or
     /// Reclaiming, before the exact permit/authority are retired by final teardown.
-    fn boot_root_start_identity_from_ledger(
+    pub(crate) fn boot_root_start_identity_from_ledger(
         &self,
         root: BootRootStartPlan,
     ) -> Result<StartFact, KernelStatus> {

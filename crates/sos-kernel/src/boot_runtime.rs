@@ -1769,6 +1769,11 @@ impl ProductionBootGenerationState {
         self.handoff.phase()
     }
 
+    /// Read-only retained authority for the generation-owned MM D90 composite.
+    pub(crate) fn handoff_authority(&self) -> &BootMemoryHandoffAuthority {
+        &self.handoff
+    }
+
     pub(crate) fn machine_facets(&self) -> &BootMachineFacetAuthority {
         &self.machine_facets
     }

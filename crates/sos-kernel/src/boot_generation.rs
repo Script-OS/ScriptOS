@@ -7899,6 +7899,7 @@ mod tests {
             &ledger,
             &lifecycle,
             &memory_control,
+            &handoff,
             &endpoint_authority,
             &fault,
             mm_process,
@@ -7944,6 +7945,7 @@ mod tests {
                 &mut ledger,
                 &mut lifecycle,
                 &mut memory_control,
+                &handoff,
                 &mut endpoint_authority,
                 &mut fault,
                 mm_plan,
@@ -7985,6 +7987,7 @@ mod tests {
             &ledger,
             &lifecycle,
             &memory_control,
+            &handoff,
             &endpoint_authority,
             &fault,
             mm_process,
@@ -7998,6 +8001,7 @@ mod tests {
             &mut ledger,
             &mut lifecycle,
             &mut memory_control,
+            &handoff,
             &mut endpoint_authority,
             &mut fault,
             mm_plan,
@@ -8024,6 +8028,7 @@ mod tests {
             &mut ledger,
             &mut lifecycle,
             &mut memory_control,
+            &handoff,
             &mut endpoint_authority,
             &mut fault,
             mm_process,
@@ -8059,6 +8064,7 @@ mod tests {
             &mut ledger,
             &mut lifecycle,
             &mut memory_control,
+            &handoff,
             &mut endpoint_authority,
             &mut fault,
             mm_process,
@@ -9065,6 +9071,212 @@ mod tests {
     }
 
     #[test]
+    fn pre_ready_mm_loss_then_pm_loss_retains_exact_prepared_control_graph() {
+        let mut audit_invocations = InvocationArena::<4>::new();
+        let bytes = semantic_three_root_bundle();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        // PM D90 deliberately hands the already-published MM graph to the later
+        // published-generation teardown. This focused test stops at that ownership boundary;
+        // `ManuallyDrop` must not be read as permission to drop a live materializer normally.
+        let mut materializer = ManuallyDrop::new(materializer::<9, 21, 3>(&transaction).unwrap());
+        let mut lifecycle = heap_three_root_lifecycle();
+        let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut resident_gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
+        advance_three_root_fixture_to_launch_drafts(
+            &mut materializer,
+            &mut transaction,
+            &mut fault,
+            &mut lifecycle,
+            &mut resident,
+            &mut resident_gateway,
+        );
+
+        let mut endpoint_arena = EndpointArena::<2, 4>::new();
+        let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
+        let mut publication_permits = PublicationPermitArena::<2>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = heap_memory_control();
+        let mut machine_facets = BootMachineFacetAuthority::new();
+        let mut endpoint_authority =
+            EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        materializer
+            .prepare_initial_handle_producers(
+                &mut transaction,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
+            )
+            .unwrap();
+        let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let mm_permit = materializer.initial_handle_object(0, 1).unwrap();
+        let _service_permit = materializer.initial_handle_object(0, 2).unwrap();
+        let mm_process = materializer.initial_handle_object(1, 0).unwrap();
+        let _service_process = materializer.initial_handle_object(2, 0).unwrap();
+        let _service_endpoint = materializer.initial_handle_object(2, 1).unwrap();
+        let _service_clock = materializer.initial_handle_object(2, 2).unwrap();
+        materializer
+            .stage_prepared_initial_handles(
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
+            )
+            .unwrap();
+        materializer
+            .commit_resident_receipts(&mut transaction)
+            .unwrap();
+        drop(transaction);
+        acknowledge_exact_source(&mut ledger).unwrap();
+
+        let pm_fact = materializer
+            .start_pm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let pm_ready = ledger
+            .record_root_ready_from_lifecycle_with_wait(
+                lifecycle.preflight_boot_root_ready(pm_process).unwrap(),
+                [0xA6; 32],
+                endpoint_authority.wait_core_mut(),
+            )
+            .unwrap();
+        assert!(pm_ready.wakes().as_slice().is_empty());
+        let mm_fact = materializer
+            .start_mm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                mm_permit,
+                Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<2>(),
+            )
+            .unwrap()
+            .into_parts()
+            .0;
+        assert_eq!(ledger.health().unwrap().started_mask, 0b011);
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b001);
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
+
+        for fact in [pm_fact, mm_fact] {
+            endpoint_authority
+                .wait_core_mut()
+                .bind_thread(ThreadKey::new(fact.thread.slot, fact.thread.generation).unwrap())
+                .unwrap();
+        }
+        let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
+        let control_object = materializer.initial_handle_object(1, 3).unwrap();
+        let armed = handoff.armed_fact(handoff_object, mm_fact).unwrap();
+        let mm_exit = crate::boot_start::terminate_boot_mm(
+            &mut ledger,
+            &mut lifecycle,
+            &mut memory_control,
+            &handoff,
+            &mut endpoint_authority,
+            &mut fault,
+            mm_process,
+            ExitOperationId::new(0x96).unwrap(),
+            TerminationCause::Fault,
+            TerminationActor::Kernel,
+            11,
+        )
+        .unwrap();
+        assert_eq!(mm_exit.value().process, mm_process);
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(
+            fault.address_space_fault_phase(mm_fact.address_space),
+            Ok(AddressSpaceFaultPhase::Frozen)
+        );
+        let first_cause = ledger.health().unwrap().unhealthy;
+        assert_eq!(
+            first_cause,
+            Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 1,
+                    reason: BootGenerationUnhealthyReason::RootLost,
+                }
+            )
+        );
+        let pm_exit = terminate_boot_pm(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut publication_permits,
+            &mut handoff,
+            &mut audit_invocations,
+            &mut memory_control,
+            &mut machine_facets,
+            &mut DeviceAuthority::<0, 0>::new(),
+            &mut fault,
+            &mut resident,
+            pm_process,
+            ExitOperationId::new(0x97).unwrap(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            7,
+        )
+        .unwrap();
+        assert_eq!(pm_exit.value().process, pm_process);
+        assert_eq!(
+            lifecycle.process_lifecycle(pm_process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(
+            fault.address_space_fault_phase(pm_fact.address_space),
+            Ok(AddressSpaceFaultPhase::Frozen)
+        );
+        assert_eq!(ledger.health().unwrap().unhealthy, first_cause);
+        assert_eq!(ledger.health().unwrap().started_mask, 0b011);
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b001);
+        assert_eq!(
+            ledger.preflight_user_execution_admission(),
+            Err(KernelStatus::ProcessExiting)
+        );
+        assert_eq!(handoff.armed_fact(handoff_object, mm_fact), Ok(armed));
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
+        assert_eq!(
+            memory_control.active_fact(control_object, mm_fact),
+            Err(KernelStatus::WrongState)
+        );
+    }
+
+    #[test]
     fn pm_loss_atomically_cleans_unstarted_roots_and_publishes_terminal_readiness() {
         let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_three_root_bundle();
@@ -9496,6 +9708,133 @@ mod tests {
             Ok(ProcessLifecycle::Live)
         );
         assert_eq!(ledger.root_termination_fact(mm_process), Ok(None));
+        // MM remains eligible for kernel D90 after PM has closed user resumption.
+        let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
+        let control_object = materializer.initial_handle_object(1, 3).unwrap();
+        let armed = handoff.armed_fact(handoff_object, mm_fact).unwrap();
+        let mm_exit_id = ExitOperationId::new(0x95).unwrap();
+        let prepared = crate::boot_start::prepare_pre_ready_boot_mm_exit_d90(
+            &ledger,
+            &lifecycle,
+            &memory_control,
+            &handoff,
+            &endpoint_authority,
+            &fault,
+            mm_process,
+            mm_exit_id,
+            TerminationCause::Fault,
+            TerminationActor::Kernel,
+            11,
+        )
+        .unwrap();
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::Live)
+        );
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
+        assert!(crate::boot_start::prepare_boot_mm_exit_d90(
+            &ledger,
+            &lifecycle,
+            &memory_control,
+            &handoff,
+            &endpoint_authority,
+            &fault,
+            mm_process,
+            mm_exit_id,
+            TerminationCause::Fault,
+            TerminationActor::Kernel,
+            11,
+        )
+        .is_err());
+        // A different handoff authority between prepare and commit must reject before freeze.
+        assert!(crate::boot_start::commit_boot_mm_d90(
+            &mut ledger,
+            &mut lifecycle,
+            &mut memory_control,
+            &BootMemoryHandoffAuthority::new(),
+            &mut endpoint_authority,
+            &mut fault,
+            prepared,
+        )
+        .is_err());
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::Live)
+        );
+        assert_eq!(ledger.root_termination_fact(mm_process), Ok(None));
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
+        assert_eq!(handoff.armed_fact(handoff_object, mm_fact), Ok(armed));
+        let prepared = crate::boot_start::prepare_pre_ready_boot_mm_exit_d90(
+            &ledger,
+            &lifecycle,
+            &memory_control,
+            &handoff,
+            &endpoint_authority,
+            &fault,
+            mm_process,
+            mm_exit_id,
+            TerminationCause::Fault,
+            TerminationActor::Kernel,
+            11,
+        )
+        .unwrap();
+        let mm_exit = crate::boot_start::commit_boot_mm_d90(
+            &mut ledger,
+            &mut lifecycle,
+            &mut memory_control,
+            &handoff,
+            &mut endpoint_authority,
+            &mut fault,
+            prepared,
+        )
+        .unwrap();
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(
+            fault.address_space_fault_phase(mm_fact.address_space),
+            Ok(AddressSpaceFaultPhase::Frozen)
+        );
+        assert_eq!(handoff.armed_fact(handoff_object, mm_fact), Ok(armed));
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
+        assert_eq!(
+            memory_control.active_fact(control_object, mm_fact),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(ledger.health().unwrap().started_mask, 0b011);
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b001);
+        assert_eq!(
+            ledger.preflight_user_execution_admission(),
+            Err(KernelStatus::ProcessExiting)
+        );
+        assert_eq!(
+            ledger.health().unwrap().unhealthy,
+            Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 0,
+                    reason: BootGenerationUnhealthyReason::PmLost,
+                }
+            )
+        );
+        let mm_replay = crate::boot_start::terminate_boot_mm(
+            &mut ledger,
+            &mut lifecycle,
+            &mut memory_control,
+            &handoff,
+            &mut endpoint_authority,
+            &mut fault,
+            mm_process,
+            mm_exit_id,
+            TerminationCause::Fault,
+            TerminationActor::Kernel,
+            11,
+        )
+        .unwrap();
+        assert_eq!(mm_replay.value(), mm_exit.value());
+        assert!(mm_replay.wakes().as_slice().is_empty());
+        assert!(ledger.preflight_root_loss_state(mm_process).is_err());
+        assert!(ledger.preflight_mm_loss_state(mm_process).is_err());
     }
 
     #[test]
