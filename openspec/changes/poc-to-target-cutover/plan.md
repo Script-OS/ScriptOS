@@ -107,8 +107,13 @@ scratch的要求。预算与PM接缝记录见[临时决策§30–31](decision-re
 MM完成窗口校验、私有registry staging及六次启动调用后，在原Ready请求处注入真实取指故障，
 MM原D90、PM自然退出、878页回收、35项final事件、registry退役及883轮结束通过独立核验。
 本轮只扩展host fixture，覆盖内核staged import因scrub Retry保留后经MM/PM终止与window关闭的
-terminal retirement预检；未越过Completion/双方ack屏障。下一步覆盖staged candidate实际退役
-与完整final wave的组合，其它故障时序和C3出口保持未完成。零digest ReadyFailed待办经完整
+terminal retirement预检；未越过Completion/双方ack屏障。§68进一步核对正式同步HS不产出
+Uncertain，当前没有该Retry返回用户态的实际运行依据，staged candidate最终组合证据保留为
+未证明；不新增测试专用production接口。全Ready后MM真实故障已通过：原MM D90/control
+revoke各一次，四个ordinary successor自然Exit，PM原Clock拒绝后自然Exit15/stage4，七根
+published、829页scrub、35final、control退役和863轮结束由独立verify核验。下一项聚焦设备
+provider作为首因且有进行中Invocation的故障，其它故障时序和C3出口保持未完成。
+零digest ReadyFailed待办经完整
 decoder/dispatcher调用链核对撤销为误报；证据和边界见[临时§67](decision-review-2026-09-08.md#67-撤销零-digest-误报补初始化后的-pre-ready-mm-时序)。
 
 **2026-09-08 MM D90 当前切片**：Ready MM 已接联合 control revoke/fault freeze/provider Closing，

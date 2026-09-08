@@ -2923,3 +2923,60 @@ verifier SHA256 `d84388dacf1b2310e1c3814f2500be168b78b839da838b4d0766c0bfd5dab61
 
 这次只补齐MM私有candidate已经形成的pre-Ready时序；内核staged import跨完整final wave
 被实际消费的组合仍是下一项，2.3/2.4及C3整体不据此勾选。
+
+## 68. staged import 的运行可达性与全 Ready 后 MM 故障
+
+继续§67之前先追到实际传输。`ProductionBootResidentExchangeTransport::exchange_in_place`
+是同步ResidentExchange：寄存器成功才读取完整mailbox，非零寄存器返回Fatal；它没有产出
+`BootResidentTransportFailure::Uncertain`的分支。adapter只有Uncertain会形成scrub Retry；
+收到已认证的错误是Fatal，坏wire则隔离。production import gateway也只返回Complete或错误，
+不会返回ImportPrepare Retry。因此，host fixture中的“staged import后scrub WouldBlock并返回
+MM用户态”不能直接映射成当前同步HS的真实时序。首次Ready handler也只对typed Retry返回
+用户态；Fatal直接进入原formal stop，不会留下可注入用户取指故障的下一条MM指令。
+
+生产最终调用关系已复核：`progress_generation_root_final_release`先固定原registry/candidate，
+预备全部根的final plans及共享引用总量，再逐根提交Completion和双方ack，紧接着检查
+`generation_root_reclaim_complete`，最后同gate调用原registry retirement。
+production `retire_import`只消费move-only candidate，没有第二份registry；其drop可能被编译器
+内联消除，不能要求一个不存在的独立符号命中。现有host fixture不具备这套完整production
+aggregate，直接补component commit会绕过所要验证的屏障。
+
+本轮不为覆盖率新增完整aggregate fixture或可注入的生产传输接口，也不篡改Rust内部Result
+来制造QEMU成功。§67的staged preflight证据保留，最终组合仍未证明；只有该重试模式或明确的
+外部失败时序在production具备可达依据后，才补对应运行组合。接下来验证当前实际可达的
+七根全部Ready之后MM同步硬件故障，使用原v51工件、原期限与256KiB栈。
+
+### 全 Ready 后 MM 故障及自然 successor 退出通过
+
+`audit-seven-v51-mm-all-ready-fatal-r2/`的runner及独立`verify.py`均通过。MM原Ready请求与
+用户返回、ordinary roles2–6的完整Ready wire/digest及用户返回0逐项核验；六次原PM Start
+均实际执行。全部Ready之后，MM再次发出原Clock请求时仅设置user PC=0，实际trap仍是
+原MM frame、CSR12/0/0。未修改请求、kernel内存、PTE、账本或启动期限。
+
+MM在source栈准备、idle栈提交原完整D90，Active control撤销各进入/返回一次。其后RNG、
+Entropy、block、raw-store依次恢复，各自沿原错误分支声明退出：block/RNG为WrongState22、
+Clock stage2，raw-store为WrongState22、RuntimeState32，Entropy为ProcessExiting15、stage7。
+四个ordinary source/idle frame和各自原D90返回逐项匹配；这是Unhealthy之后的自然退出，
+没有代发Exit，也不把它当成四类provider分别作为首因的故障实验。
+
+PM首次观察到原返回 `[8,0,0,0]` 后调用原Clock；Clock返回 `[15,0,0,0]`，PM自然发出
+`[2,15,4,0,0,0,0,2]`。原PM跨栈D90关闭用户执行屏障，剩余Audit由原整代continuation收尾。
+七根published D130、829份唯一且相关的HS scrub请求/响应、7次final prepare先于effect、
+7份Completion与双方ack（35项final事件）、MemoryControl最后退役一次全部通过。
+863轮true后下一轮false；没有恢复已死MM或PM barrier后的用户上下文。QEMU/GDB已结束，
+run.raw已删除。生产代码沿用v51/formal66，未重建镜像或调整任何栈帧。
+
+首份脚本在启动QEMU前因旧v47独立D90符号已不存在而停止，保留在无r2后缀目录；其临时
+run.raw已清理。复核同时修正kernel handler处应从saved frame读取Ready wire，以及旧
+Audit模板的restore断言。r2按v51真实符号观察完整MM commit，不以编译器已内联的子函数
+命中数推断失败，也不向production添加noinline或测试接口。
+
+runner SHA256 `74da2e1d83897f89f1a29b4455486580dc16c8118340d782eed315fa43aaf6bf`；
+observer SHA256 `53203554e3b28fa972d9cadda556b7195acc106a44f62d9043f8deda0a5f92bb`；
+trace SHA256 `16ac641063ffcb278b60a5c58e3489b7dc0d547d7f95bc70190fd4412f519065`；
+observations SHA256 `0a1611d725223095d89facc2fae0b22f01e9c7aabfe18b203f11b7ffca47918a`；
+verifier SHA256 `7dcd62d2e7e8d9112260900a6455e9e9181e208a2b05e1f4e85e10e2ca00c471`。
+
+下一项聚焦设备provider作为首因且持有进行中Invocation的实际故障，复核同一D90/IPC/Device
+收尾链；不枚举无架构差异的全部调度排列。staged import最终组合、raw-store恢复和C3其它
+出口证据保持各自边界，整体项不勾选。

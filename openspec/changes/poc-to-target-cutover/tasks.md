@@ -121,6 +121,13 @@ runner及独立verify通过，但其它MM状态/全Ready后/其它根时序未�
 均由独立verify通过。host补齐内核staged import在scrub Retry后、MM/PM终止及window关闭后的
 terminal retirement预检；实际candidate消费与完整final wave的组合仍待覆盖，整体项保持未完成。
 
+**2026-09-08 全Ready后MM fatal**：§68同v51镜像实测六次Start及全部Ready后，MM原Clock处
+零PC fault，原MM D90/control revoke各一次。block/RNG/raw-store/Entropy在Unhealthy之后
+各自自然Exit并完成原D90，PM原Clock拒绝后自然Exit15/stage4；七根published、829页scrub、
+35final事件、control退役和863轮结束通过独立verify。此证据不代签设备provider作为首因且有
+进行中Invocation的故障。staged import的Retry不由当前同步production HS产出，先保留host
+preflight边界，不新增测试专用production接口。2.3/2.4及C3整体保持未完成。
+
 **2026-09-08 全Ready后Audit退出/硬件故障**：共同launch起算与正文一致。v47仅保留8个启动观察断点，
 terminal断点推迟到注入前安装；原30秒窗口内六次Start完成，MM及ordinary roles2–6实际Ready。
 随后Audit公开退出、PM原Clock拒绝15后自然退出，七根published D130/final release/双方ack、
