@@ -538,6 +538,7 @@ enum LeaseSlot {
         generation: u32,
         binding: LeaseBinding,
         revoke_operation: DeviceGatewayOperationId,
+        quiesced: bool,
     },
     Revoked {
         generation: u32,
@@ -1191,9 +1192,11 @@ impl QemuInterruptAccess for VolatileQemuInterruptAccess {
     }
 }
 
-/// Trusted platform half of terminal Device teardown. `preflight_stop` may reserve controller or
-/// queue state but cannot release the lease; after it succeeds `commit_stop` must quiesce/reset the
-/// device, detach the route and consume any retained physical claim without failure.
+/// Trusted platform half of terminal Device teardown. `preflight_stop` may issue a retryable reset
+/// and observe completion, but cannot consume physical claims or release resources. Failure may
+/// have changed hardware; the exact Revoking owner and attachments remain retained for retry.
+/// After success, `commit_stop` closes the route and consumes retained claims without failure;
+/// the same authority gate then records quiesce, without releasing the lease or its attachments.
 pub(crate) trait DeviceHardwareStopBackend {
     type Prepared;
 
@@ -3378,6 +3381,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             generation,
             binding,
             revoke_operation: operation,
+            quiesced: false,
         };
         Ok(DeviceRevokeTicket { lease, operation })
     }
@@ -3665,10 +3669,77 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         Ok(())
     }
 
-    /// Complete the one terminal physical-device transaction. Revoking is already durable in the
-    /// authority before backend work begins. The backend commit is the linearization point for
-    /// queue quiesce/reset, route detach and retained-claim consumption; the same gate then records
-    /// the stopped fact and terminal Released tombstone.
+    /// Quiesce/reset one exact Revoking lease without releasing the physical owner or requiring
+    /// its MMIO/DMA attachments to be terminal. This lets the driver stop device-originated work
+    /// before it drains those typed attachment ledgers. Exact replay never invokes the backend
+    /// again.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn quiesce_revoking_device<B: DeviceHardwareStopBackend>(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        physical_device: PhysicalDeviceId,
+        lease: DeviceLeaseId,
+        lease_epoch: u64,
+        resource_revision: u64,
+        operation: DeviceGatewayOperationId,
+        backend: &mut B,
+    ) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate_lease(lease)?;
+        let (binding, already_quiesced) = match self.leases[slot] {
+            LeaseSlot::Revoking {
+                binding,
+                revoke_operation,
+                quiesced,
+                ..
+            } if revoke_operation == operation => (binding, quiesced),
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        let spec = self.spec(binding.physical_device)?;
+        if binding.workspace != workspace
+            || binding.physical_device != physical_device
+            || binding.lease_epoch != lease_epoch
+            || spec.resource_revision != resource_revision
+        {
+            return Err(DeviceAuthorityError::InvalidLease);
+        }
+        let device_slot = self.locate_device(physical_device)?;
+        if !matches!(
+            self.device_record(device_slot)?.owner,
+            PhysicalOwner::DriverLeased(active) if active == lease
+        ) {
+            return Err(DeviceAuthorityError::InvalidLease);
+        }
+        if already_quiesced {
+            return Ok(());
+        }
+        let route = binding
+            .interrupt
+            .map(|interrupt| (interrupt.route, interrupt.route_epoch));
+        let pending = binding
+            .interrupt
+            .and_then(|interrupt| interrupt.pending.map(|claim| claim.grant));
+        let prepared = backend.preflight_stop(spec, lease, lease_epoch, route, pending)?;
+        backend.commit_stop(prepared);
+        let LeaseSlot::Revoking {
+            binding: live,
+            revoke_operation,
+            quiesced,
+            ..
+        } = &mut self.leases[slot]
+        else {
+            unreachable!("same-gate quiesce preflight retained the Revoking lease")
+        };
+        assert_eq!(*revoke_operation, operation);
+        assert!(!*quiesced);
+        live.interrupt = None;
+        *quiesced = true;
+        Ok(())
+    }
+
+    /// Complete the terminal physical-device release. Revoking is durable before backend work;
+    /// hardware quiesce may already have completed while typed attachments were still draining.
+    /// Once attachment counts reach zero, the stopped fact and Released tombstone commit without
+    /// invoking the backend a second time.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn stop_and_release_device<B: DeviceHardwareStopBackend>(
         &mut self,
@@ -3681,25 +3752,22 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         backend: &mut B,
     ) -> Result<PhysicalDeviceReleasedGrant, DeviceAuthorityError> {
         let slot = self.locate_lease(lease)?;
-        let (generation, binding, already_stopped) = match self.leases[slot] {
+        let (binding, already_stopped) = match self.leases[slot] {
             LeaseSlot::Revoking {
-                generation,
                 binding,
                 revoke_operation,
                 ..
-            } if revoke_operation == operation => (generation, binding, false),
+            } if revoke_operation == operation => (binding, false),
             LeaseSlot::Revoked {
-                generation,
                 binding,
                 revoke_operation,
                 ..
             }
             | LeaseSlot::Released {
-                generation,
                 binding,
                 revoke_operation,
                 ..
-            } if revoke_operation == operation => (generation, binding, true),
+            } if revoke_operation == operation => (binding, true),
             _ => return Err(DeviceAuthorityError::WrongState),
         };
         let spec = self.spec(binding.physical_device)?;
@@ -3723,36 +3791,33 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         if already_stopped {
             return self.release_stopped(stopped);
         }
-        let device_slot = self.locate_device(physical_device)?;
-        if !matches!(
-            self.device_record(device_slot)?.owner,
-            PhysicalOwner::DriverLeased(active) if active == lease
-        ) {
-            return Err(DeviceAuthorityError::InvalidLease);
-        }
-
-        let route = binding
-            .interrupt
-            .map(|interrupt| (interrupt.route, interrupt.route_epoch));
-        let pending = binding
-            .interrupt
-            .and_then(|interrupt| interrupt.pending.map(|claim| claim.grant));
-        let prepared = backend.preflight_stop(spec, lease, lease_epoch, route, pending)?;
-        backend.commit_stop(prepared);
-        let LeaseSlot::Revoking { binding: live, .. } = &mut self.leases[slot] else {
-            unreachable!("same-gate stop preflight retained the Revoking lease")
+        self.quiesce_revoking_device(
+            workspace,
+            physical_device,
+            lease,
+            lease_epoch,
+            resource_revision,
+            operation,
+            backend,
+        )?;
+        let LeaseSlot::Revoking {
+            generation,
+            binding,
+            revoke_operation,
+            quiesced: true,
+        } = self.leases[slot]
+        else {
+            unreachable!("successful quiesce must retain one exact Revoking lease")
         };
-        live.interrupt = None;
-        let binding = *live;
-        self.device_record_mut(device_slot)
-            .expect("stop preflight retained the exact physical record")
-            .owner = PhysicalOwner::Unleased;
-        self.leases[slot] = LeaseSlot::Released {
+        assert_eq!(revoke_operation, operation);
+        self.leases[slot] = LeaseSlot::Revoked {
             generation,
             binding,
             revoke_operation: operation,
         };
-        Ok(PhysicalDeviceReleasedGrant::new(stopped))
+        Ok(self
+            .release_stopped(stopped)
+            .expect("quiesced zero-attachment lease must release mechanically"))
     }
 
     /// 只能由已经完成 interrupt detach、DMA quiesce 与平台 reset 的 composite 调用。
@@ -3767,6 +3832,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
                 generation,
                 binding,
                 revoke_operation,
+                ..
             } if revoke_operation == ticket.operation
                 && binding.active_dma_bindings == 0
                 && binding.active_mmio_apertures == 0
@@ -9209,5 +9275,305 @@ mod bootstrap_interrupt_tests {
         assert_eq!(backend.access.model.borrow().writes.len(), writes_before_finish);
         assert_ne!(backend.access.sie & SIE_SEIE, 0);
         assert_eq!(backend.access.hvip & HVIP_VSEIP, 0);
+    }
+}
+
+#[cfg(test)]
+mod device_quiesce_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Backend {
+        attempts: usize,
+        stops: usize,
+        reject: bool,
+        pending: Option<DeviceInterruptClaimGrant>,
+    }
+
+    impl DeviceHardwareStopBackend for Backend {
+        type Prepared = Option<DeviceInterruptClaimGrant>;
+
+        fn preflight_stop(
+            &mut self,
+            _spec: PlatformDeviceSpec,
+            _lease: DeviceLeaseId,
+            _lease_epoch: u64,
+            _route: Option<(DeviceInterruptRouteId, u64)>,
+            pending: Option<DeviceInterruptClaimGrant>,
+        ) -> Result<Self::Prepared, DeviceAuthorityError> {
+            self.attempts += 1;
+            if self.reject {
+                return Err(DeviceAuthorityError::WrongState);
+            }
+            Ok(pending)
+        }
+
+        fn commit_stop(&mut self, pending: Self::Prepared) {
+            self.stops += 1;
+            self.pending = pending;
+        }
+    }
+
+    fn workspace() -> WorkspaceResourceIdentity {
+        WorkspaceResourceIdentity::new(0, 1).unwrap()
+    }
+
+    fn device() -> PhysicalDeviceId {
+        PhysicalDeviceId::new(0, 1).unwrap()
+    }
+
+    fn lease() -> DeviceLeaseId {
+        DeviceLeaseId::new(0, 1).unwrap()
+    }
+
+    fn operation() -> DeviceGatewayOperationId {
+        DeviceGatewayOperationId::new(9).unwrap()
+    }
+
+    // Authority/counter fixture only: these tests do not claim to run DMA or volatile MMIO.
+    fn fixture() -> PhysicalDeviceAuthority<1, 1> {
+        let route = DeviceInterruptRouteId::new(0, 1).unwrap();
+        let plic = VerifiedPlicBinding::new(
+            QEMU_PLIC_COMPATIBLE_HASH,
+            QEMU_PLIC_MMIO_BASE,
+            QEMU_PLIC_MMIO_BYTES,
+            0x1000_1000,
+            0x1000,
+            0,
+            1,
+            1,
+            [1; 32],
+        )
+        .unwrap();
+        let pending = DeviceInterruptClaimGrant::new(route, device(), lease(), 7, 3, 1).unwrap();
+        let spec = PlatformDeviceSpec {
+            platform_node: 1,
+            resource_digest: [1; 32],
+            class: DeviceClass::Block,
+            isolation: DmaIsolation::NoIommuBounce,
+            resource_revision: 2,
+            interface_revision: 1,
+            interrupt: Some(plic),
+            register_base: 0x1000_1000,
+            register_bytes: 0x1000,
+            windows: [
+                Some(DeviceResourceWindow {
+                    index: 0,
+                    host_page_start: 0x1000_1000,
+                    page_count: 1,
+                    writable: true,
+                }),
+                None,
+                None,
+                None,
+            ],
+        };
+        let binding = LeaseBinding {
+            physical_device: device(),
+            workspace: workspace(),
+            lease_epoch: 7,
+            interface_revision: 1,
+            last_gateway_operation: 8,
+            active_dma_bindings: 1,
+            active_mmio_apertures: 1,
+            interrupt: Some(InterruptLeaseState {
+                binding: plic,
+                route,
+                route_epoch: 3,
+                last_claim_sequence: 1,
+                pending: Some(PendingInterruptClaim {
+                    grant: pending,
+                    phase: InterruptClaimPhase::Delivered,
+                }),
+                last_completed: None,
+                quarantined: false,
+            }),
+        };
+        PhysicalDeviceAuthority {
+            devices: [PhysicalSlot::Live {
+                generation: 1,
+                record: PhysicalRecord {
+                    spec,
+                    owner: PhysicalOwner::DriverLeased(lease()),
+                    last_operation: 9,
+                },
+            }],
+            leases: [LeaseSlot::Revoking {
+                generation: 1,
+                binding,
+                revoke_operation: operation(),
+                quiesced: false,
+            }],
+            next_lease_epoch: 8,
+            next_interrupt_route_epoch: 4,
+            next_bootstrap_epoch: 1,
+            generation_operation_floor: Some(1),
+        }
+    }
+
+    fn quiesce(
+        authority: &mut PhysicalDeviceAuthority<1, 1>,
+        backend: &mut Backend,
+    ) -> Result<(), DeviceAuthorityError> {
+        authority.quiesce_revoking_device(
+            workspace(),
+            device(),
+            lease(),
+            7,
+            2,
+            operation(),
+            backend,
+        )
+    }
+
+    fn release(
+        authority: &mut PhysicalDeviceAuthority<1, 1>,
+        backend: &mut Backend,
+    ) -> Result<PhysicalDeviceReleasedGrant, DeviceAuthorityError> {
+        authority.stop_and_release_device(
+            workspace(),
+            device(),
+            lease(),
+            7,
+            2,
+            operation(),
+            backend,
+        )
+    }
+
+    #[test]
+    fn quiesce_retains_attachments_until_terminal_release_and_never_repeats_hardware() {
+        let mut authority = fixture();
+        let mut backend = Backend::default();
+        assert!(release(&mut authority, &mut backend).is_err());
+        assert_eq!(backend.attempts, 0);
+        let before = match authority.leases[0] {
+            LeaseSlot::Revoking { binding, .. } => binding,
+            _ => unreachable!(),
+        };
+        quiesce(&mut authority, &mut backend).unwrap();
+        assert_eq!(
+            backend.pending,
+            before.interrupt.unwrap().pending.map(|p| p.grant)
+        );
+        let mut expected = before;
+        expected.interrupt = None;
+        assert!(
+            matches!(authority.leases[0], LeaseSlot::Revoking { binding, quiesced: true, .. } if binding == expected)
+        );
+        assert!(
+            matches!(authority.device_record(0).unwrap().owner, PhysicalOwner::DriverLeased(found) if found == lease())
+        );
+        authority.begin_revoke(lease(), operation()).unwrap();
+        quiesce(&mut authority, &mut backend).unwrap();
+        assert_eq!((backend.attempts, backend.stops), (1, 1));
+        assert!(authority
+            .resolve_dma_device_lease(lease(), workspace())
+            .is_err());
+        assert!(authority.preflight_dma_binding_capacity(lease()).is_err());
+        assert!(authority.preflight_mmio_aperture_capacity(lease()).is_err());
+        assert!(release(&mut authority, &mut backend).is_err());
+        authority.release_dma_binding(lease());
+        assert!(release(&mut authority, &mut backend).is_err());
+        authority.release_mmio_aperture(lease());
+        let released = release(&mut authority, &mut backend).unwrap();
+        assert_eq!(release(&mut authority, &mut backend).unwrap(), released);
+        assert!(matches!(authority.leases[0], LeaseSlot::Released { .. }));
+        assert!(matches!(
+            authority.device_record(0).unwrap().owner,
+            PhysicalOwner::Unleased
+        ));
+        assert_eq!((backend.attempts, backend.stops), (1, 1));
+        assert_eq!(
+            quiesce(&mut authority, &mut backend),
+            Err(DeviceAuthorityError::WrongState)
+        );
+    }
+
+    #[test]
+    fn failed_quiesce_retains_exact_owner_claim_and_counters_for_retry() {
+        let mut authority = fixture();
+        let mut backend = Backend {
+            reject: true,
+            ..Backend::default()
+        };
+        let before = match authority.leases[0] {
+            LeaseSlot::Revoking { binding, .. } => binding,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            quiesce(&mut authority, &mut backend),
+            Err(DeviceAuthorityError::WrongState)
+        );
+        assert!(
+            matches!(authority.leases[0], LeaseSlot::Revoking { binding, revoke_operation, quiesced: false, .. } if binding == before && revoke_operation == operation())
+        );
+        assert!(
+            matches!(authority.device_record(0).unwrap().owner, PhysicalOwner::DriverLeased(found) if found == lease())
+        );
+        assert_eq!((backend.attempts, backend.stops), (1, 0));
+        backend.reject = false;
+        quiesce(&mut authority, &mut backend).unwrap();
+        assert_eq!((backend.attempts, backend.stops), (2, 1));
+    }
+
+    #[test]
+    fn quiesce_checks_full_identity_and_physical_owner_even_on_successful_replay() {
+        let mut authority = fixture();
+        let mut backend = Backend::default();
+        for already_quiesced in [false, true] {
+            if already_quiesced {
+                quiesce(&mut authority, &mut backend).unwrap();
+            }
+            let attempts = backend.attempts;
+            for (ws, physical, id, epoch, revision, op) in [
+                (
+                    WorkspaceResourceIdentity::new(0, 2).unwrap(),
+                    device(),
+                    lease(),
+                    7,
+                    2,
+                    operation(),
+                ),
+                (
+                    workspace(),
+                    PhysicalDeviceId::new(0, 2).unwrap(),
+                    lease(),
+                    7,
+                    2,
+                    operation(),
+                ),
+                (
+                    workspace(),
+                    device(),
+                    DeviceLeaseId::new(0, 2).unwrap(),
+                    7,
+                    2,
+                    operation(),
+                ),
+                (workspace(), device(), lease(), 8, 2, operation()),
+                (workspace(), device(), lease(), 7, 3, operation()),
+                (
+                    workspace(),
+                    device(),
+                    lease(),
+                    7,
+                    2,
+                    DeviceGatewayOperationId::new(10).unwrap(),
+                ),
+            ] {
+                assert!(authority
+                    .quiesce_revoking_device(ws, physical, id, epoch, revision, op, &mut backend)
+                    .is_err());
+                assert_eq!(backend.attempts, attempts);
+            }
+            authority.device_record_mut(0).unwrap().owner = PhysicalOwner::Unleased;
+            assert_eq!(
+                quiesce(&mut authority, &mut backend),
+                Err(DeviceAuthorityError::InvalidLease)
+            );
+            assert_eq!(backend.attempts, attempts);
+            authority.device_record_mut(0).unwrap().owner = PhysicalOwner::DriverLeased(lease());
+        }
     }
 }

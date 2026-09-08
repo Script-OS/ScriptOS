@@ -102,6 +102,11 @@ QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC r
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
 
+**2026-09-08 Device quiesce机制切片**：HS原Revoking lease在保留DMA/MMIO attachment时记录
+exact operation的硬件静止事实，计数归零后才最终释放；错误身份与失败保留资源，成功重试不重复
+backend。3项authority/counter测试、formal35完整门及v24七根Ready后PM D90/IPC QEMU回归通过。
+本切片仍未实现真实reset/PLIC与kernel解绑接线，formal fn24继续关闭，2.4不勾选。见临时§39。
+
 - [ ] 2.5 汇合前述证据，完成 C3 的 root failure、published/unpublished final release、raw-store 重挂载/unclean recovery 和恢复验收。验证：closed-world §15.2 C3 出口逐项有证据，formal gate 通过；不建立 normal workspace，不用 host/ELF 结果代签 QEMU。
 - [x] 2.6 D131最小Drain机制：在既有Invocation audit source上拆出单条prepare/revalidate/commit；不提前释放source，不增加公开ABI或第二队列。空/Active-only、Active洞、prepare/drop不消费、真实消费/slot复用后stale、成功释放容量均通过；kernel867、35 runtime ROOT及原预算/signed raw正式回归通过。机制证据不代签copyout、生产consumer或七根运行。
 - [x] 2.7a 启动重试总量：raw-store/block/rng的Ready前MM请求与raw-store单页Read/Write/Flush最多4次attempt，保留原retryable分类、request identity和单次window；耗尽ReadyFailed，未知副作用不重试。次数进入ReadyContract v2，真实artifacts/profile重生；测试持续Pending、第四次成功、立即fatal及无第五次Invoke/末次yield，回归正式门和QEMU块读前缀。该切片只闭合attempt倍数，不代签整个mount/spool容量。

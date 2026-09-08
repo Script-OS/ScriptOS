@@ -137,3 +137,14 @@ C3 closed-world SYSTEM roots没有ordinary runtime package requirement。它们�
 
 理由：版本化 workspace 与服务可直接组合的长期意图不应因 M1 只实现一条可用路径而被静默
 删除；同时，保留目标不等于授权当前 C3 预建 loader、RPC adapter 或新的运行期实体。
+
+## D72/D90 设备退出补充（2026-09-08，按用户授权采用推荐方案）
+
+设备硬件静止与资源释放必须是两个事实。driver D90后，HiveBase在原Revoking lease及原
+revoke operation下先完成queue/reset/IRQ quiesce，保留全部MMIO/DMA attachment、physical
+owner和backing；随后才能解绑。只有attachment计数归零，才能产生stopped/released grant。
+成功quiesce重试不重复硬件；失败保留原owner，不能以reset写入或driver已死代签DMA停止。
+不新建quiesce manager或持久游标。规范与实施边界见
+[`设备与资源服务§7`](../architecture/system-services/device-and-resource.md#7-revokedriver-death-与-d90)，
+裁决原因与后续wire/journal接线见
+[`临时记录§39`](../../openspec/changes/poc-to-target-cutover/decision-review-2026-09-08.md#39-设备硬件静止先于attachment释放)。

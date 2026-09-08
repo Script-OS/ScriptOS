@@ -677,11 +677,13 @@ generational identity，不是PLIC/IMSIC source number；`route_epoch`由HiveBas
 function 24只属于已经持有exact D90/revoke journal的generation owner。request固定为
 `[physical_device,lease,lease_epoch,resource_revision,revoke_operation,0]`；success固定返回
 `[physical_device,lease,lease_epoch,resource_revision,revoke_operation,0,0]`。HiveBase必须从自己的
-Revoking lease重新核对全部字段和当前workspace，不能把register echo当事实。该调用在同一个HS mutation
-gate内完成queue/device quiesce、platform reset、interrupt route detach、遗留claimed/delivered claim消费，
-随后生成stopped fact并terminal release physical lease。preflight失败保持原Revoking lease与硬件状态供同
-tuple重试；backend commit一旦开始必须不可失败。回复丢失后从Released tombstone返回同一grant，不再reset
-第二次。function 24不能在任何MMIO aperture、DMA binding或未终结的queue use仍存在时成功。
+Revoking lease重新核对全部字段和当前workspace，不能把register echo当事实。function 24不能在任何
+MMIO aperture、DMA binding或未终结的queue use仍存在时成功。硬件quiesce必须可以在这些attachment
+仍被保留时独立完成，随后才有依据解绑DMA；不能等计数归零后才第一次确认设备停止。见§7的分层顺序。
+零attachment时，function 24复用同一revoke operation已有的quiesce事实；尚未quiesce则先完成这一阶段，
+再生成stopped fact并terminal release physical lease。成功quiesce不重复reset；回复丢失后从Released
+tombstone返回同一grant。可失败的reset/观测保留原Revoking owner与全部资源，不承诺硬件未变化；
+一旦开始消费物理claim的不可失败尾段，就必须在同一gate内记录quiesce事实，不能回到普通错误返回。
 
 function 22没有pending claim时只允许返回`Busy`加全零payload，且不改变ledger；第一次成功读取把HS claim从
 `Claimed`变成`Delivered`，回复丢失后相同workspace重读仍返回同一tuple，不跳到另一个设备。kernel只有在
@@ -1356,6 +1358,15 @@ Vacant -> Live -> Revoking -> Revoked -> Vacant(next generation)
   观察Terminal。此后新的wait、claim publication和Native ack全部拒绝；
 - Revoking 期间逐项消费 MMIO unmap、DMA quiesce/unpin、interrupt detach 和 hardware
   reset receipt；任一陈旧或错设备 receipt 均拒绝；
+- **quiesce与release分开（2026-09-08）**：driver被冻结并关闭新提交后，HiveBase在原
+  `Revoking` lease内记录同一revoke operation的硬件静止事实。此时允许MMIO/DMA attachment
+  计数非零，physical owner、DMA backing与pin全部留存；成功事实只证明queue/reset/IRQ闭合，
+  不产生stopped/released grant。原operation成功重试不重复硬件，错误身份在触碰backend前拒绝。
+  之后逐项解绑，全部计数归零才进入`Revoked -> Released`。不增加独立quiesce authority或进度游标。
+  backend的可失败阶段可以做可重试reset和完成观测，但不得消费物理claim或释放资源；不可失败
+  尾段完成route/claim关闭后，同门记录quiesce。超时或未知结果保留原owner，禁止把写入reset命令
+  当成DMA已停止。当前production硬件backend和function 24仍关闭；本切片只补authority机制，
+  private quiesce wire、kernel journal协调与真实PLIC/reset接线另行验证后开放。
 - HiveBase lease同时统计Prepared/Live/Unmapped的MMIO aperture与DMA binding；两类计数、interrupt/
   queue use均为零且平台backend已quiesce/reset，才能产生stopped grant。terminal release进入绑定
   exact lease/epoch/resource revision/revoke operation的`Released`幂等墓碑，并返回不同于stopped fact的

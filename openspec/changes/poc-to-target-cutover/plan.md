@@ -144,6 +144,13 @@ QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC r
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
 
+**2026-09-08 Device quiesce机制切片**：HS原Revoking lease新增同operation的quiesce事实；允许
+attachment存在时先静止硬件并保留physical owner，计数归零后才terminal release，成功重试不重复
+backend。3项独立authority/counter测试与formal35完整门（913+1 kernel、43 ROOT）通过；沿用
+256/240/16KiB，退出209,696 bytes、HS122,896 bytes。`audit-seven-v24/`七根Ready后PM退出QEMU
+回归通过，仍为六次D90、一次bulk/Invocation terminal及五份IPC receipt。仅机制，真实reset/PLIC、
+private quiesce wire与kernel DMA/MMIO/pin回收尚待接线，fn24仍关闭；2.4未完成，详见临时§39。
+
 **2026-09-08执行更新**：用户授权未逐项决策按推荐推进并写临时记录。[D131](../../../docs/decisions/D131-startup-audit-collection.md)
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码已切为 Native6 /

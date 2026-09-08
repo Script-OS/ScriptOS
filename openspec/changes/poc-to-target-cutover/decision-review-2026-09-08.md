@@ -1052,3 +1052,66 @@ PM退出后未命中任何用户restore。观察都停在真实调用返回点�
 在观察到bulk publication后再注入Exit。该脚本240秒内未到达Exit注入，最终exit_injected=false、
 D90/IPC步数均为零，因此拒绝采纳；状态与SHA在rejected-observation.json。没有据此判断内核
 回收失败，也没有用它代签bulk证据；实际bulk成功证据来自上面的自然全Ready退出场景。
+
+## 39. 设备硬件静止先于attachment释放
+
+接在§38之后，下一条生产接线是Block/RNG退出。现有`stop_and_release_device`要求HS的DMA/MMIO
+计数先归零；kernel的DMA unmap又要求typed quiesce receipt。真正运行的driver不能按“先解绑，
+再在fn24 reset”处理，否则设备仍可能写入已归还的backing。生产`QemuInterruptBackend`的stop
+实现和formal fn24目前都显式关闭，旧host的空attachment stop用例不能证明运行设备已可回收。
+
+**本轮裁决**：分开硬件quiesce与lease release，在原HS `LeaseSlot::Revoking`内增加已完成
+quiesce的事实，仍绑定原revoke operation。quiesce核对workspace、physical device、lease/epoch、
+resource revision、operation和真实physical owner；允许attachment计数非零。成功后关闭该lease
+的IRQ记录并保留owner、MMIO/DMA计数和backing。相同operation只返回保留事实，不第二次reset。
+零attachment以后，现有terminal入口复用该事实，才经`Revoked -> Released`释放physical owner。
+仅quiesced不能进入Revoked，也不能生成`PhysicalDeviceStoppedGrant`或`PhysicalDeviceReleasedGrant`。
+
+可失败的backend阶段允许发出可重试reset并观察完成，不能消费物理claim或释放资源；它失败后
+硬件可能已经改变，所以正确承诺是保留原Revoking owner和全部资源，而不是宣称零硬件副作用。
+物理claim消费及route关闭留在不可失败尾段，其后同gate必须记录quiesce。可重试失败不铸造事实；
+无法安全重试的硬件结果后续按既有Quarantined策略封存，不回收pin。
+
+这里也修正硬件接线的判断依据：[VirtIO 1.3](https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html)
+要求reset后读回完成状态；写入Status=0本身不够。[PLIC规范](https://github.com/riscv/riscv-plic-spec/blob/master/riscv-plic.adoc)
+要求completion对应source对该target仍enabled，不能先永久disable再写completion。后续backend必须
+在HS不可重入门下按真实binding处理retained claim及latched pending，不能误消费其它设备的claim。
+本切片不以mock的stop计数冒充这些硬件动作已实现。
+
+**实现边界**：先只修改HiveBase authority与其机制测试，不扩shared wire，不开放formal fn24，
+不增加用户ABI、manager或teardown cursor。原无attachment的stop入口仍可先quiesce再release；
+新独立quiesce入口提供真实运行driver后续接线所需的前置阶段。沿用256KiB Thread/idle stack，
+无需单帧优化。2.4仍未完成。
+
+**后续接线按此方向推进**：private `QuiesceDevice`返回与stopped/released不同的可信事实；
+kernel先把它落入原Device Revoking slot，再归还generation owner的transport journal供解绑复用。
+未知Begin/Quiesce结果仍保留原journal。现有Stop journal从Begin一直占到release，当前会挡住DMA/MMIO
+unmap；不能直接删journal来“解决”。DMA quiesce receipt由保留事实与exact attachment私有派生，
+不让外层填写completion sequence。逐项DMA/MMIO解绑、pin-use归零、backing unpin、final released
+grant和Device WaitSource销毁之后，才消费driver级opaque reclaim receipt。已核对现有
+`prepare_device_mapping_detach`明确接受Live/Frozen两种AddressSpace及exact DeviceClosing重试，
+不需要照搬上一轮IPC的视图修补。Device/attachment/pin selector按实际需求补，不建第二份资源列表。
+
+另发现`BeginRevoke`的base dispatch尚未用传入workspace核对lease，单独记录为gateway身份债务；
+新quiesce入口自身必须完整核对workspace，不借本切片重写其它gateway。
+
+**机制与构建证据**：新增3项authority测试通过，覆盖非零DMA/MMIO计数时quiesce并保留归属、
+阻止新binding、逐项计数释放后才允许terminal release；成功和Released重试均不重复backend；
+可失败backend保留完整binding/pending/operation；六类错tuple及成功后physical owner漂移均在
+backend前拒绝。这是直接构造authority/counter状态的夹具，不是实际DMA、MMIO或PLIC证明。
+可复现入口为`target/c3-test-generation-20260907/device-quiesce-host/run.py`，从当前源码抽取
+真实类型、相关方法和独立测试module，保存source/harness/shared哈希与编译命令。初次harness
+误选不匹配的stable rustc，并对无derive的authority过度抽取；修正后使用与shared同版本的
+Homebrew rustc，初次失败日志独立保留，不改production arch来让host测试通过。
+
+formal35完整host/cross/ELF/debt/signed raw门通过：913项常规kernel与1项签名raw语义测试，
+43个runtime ROOT；退出入口209,696 bytes、HS入口122,896 bytes，容量不变。冻结
+`audit-seven-v24/`的boot SHA256为`03e9bb4b41a22366278678ee91d79d273093d7ac5673986f707a18e1ee8111d1`。
+kernel仍为`4bc5b126f2b422c8a5c84d6e07531d0052edd8c04073a9e8713a8343e095dcbf`，signed raw仍为
+`fc18aa38488b39040b93df023d423518666af45403407f7ef93d796a85099368`；本次未改SoS资源布局与用户工件。
+
+**QEMU回归**：`audit-seven-v24-generation-ipc/`在六个child Ready真实回复后，仅改PM用户
+ecall参数触发ProcessExit。六次D90中MM仍最后，随后一次真实bulk/Invocation terminal和五份IPC
+receipt；12轮true、第13次false，done=true，各轮SP仍0x50b30000且无用户恢复。observations.json
+固定boot/kernel/raw/PM、runner/observer/trace/UART身份。此证据证明改后的HiveBase仍支持原有
+启动与D90/IPC闭包，不证明新quiesce backend已执行；正式Device硬件回收仍关闭，2.4不勾选。
