@@ -1264,3 +1264,63 @@ Homebrew rustc，改为与正式host依赖一致的stable rustc后取得上述�
 输入和observer/runner/trace/UART SHA，相关kernel指令保存在attachment-disassembly.txt；
 QEMU/GDB已退出，临时run.raw已删除。backing pin和DmaWindow仍按设计保留，fn24与driver
 reclaim未调用；这不是整代retirement，2.4保持未完成。
+
+
+## 42. DmaWindow、backing pin与Device完成凭据
+
+接续§41，从原`PinnedDmaBufferReceipt.custodian`恢复driver的pin归属。Device attachment解绑会
+清除attached_use，但不会抹掉pin的custodian、BootGeneration、backing、resident pages或原operation。
+因此无需新增driver到pin映射，也不把MM已死解释为pin可直接释放。
+
+**裁决**：正式整代退出沿用memory-service已定顺序。全部D90与IPC闭合后，先使该代driver的
+DmaWindow terminal revoked，再逐Device quiesce、逐附件解绑、逐pin完成backing unpin/release与
+resident DMA attachment移除，最后fn24释放Device并销毁其WaitSource，然后记录driver receipt。
+一个idle迭代只推进一项，扫描全部root和原slot验证状态后才执行；不用新游标。Prepared pin、
+错误BootGeneration/custodian或未清空的Device use保留为错误，不能跳过它们取得虚假完成。
+
+Buffer复用已有terminal_revoked位，让MM provisioning和所有driver observation同时失效。
+不强制清引用：这些句柄仍由后续HandleTable/D130关闭。BackingDetached pin在HS release失败时
+保留原身份和unpin operation，重试从原journal继续；terminal Buffer既不阻碍这一步，也不证明
+这一步已经成功。lifecycle消费opaque driver receipt必须通过ObjectAuthority联合预检：原pin
+journal没有该custodian的任何占用，Buffer arena没有该custodian的非terminal DmaWindow。
+DeviceAuthority单独产生的“全部Device已Revoked”只是其中一项事实。
+
+**范围**：这次闭合Device domain，terminal Buffer引用、MM provisioning ledger、剩余fault/bulk
+资源、D130与最终Completion/BootGeneration retirement仍是后续工作；2.4不勾选。按用户要求
+继续采用256KiB Thread/idle栈，不为压低单帧增加分层或手工搬运大对象。
+
+**机制与构建证据**：host测试覆盖terminal Buffer禁止使用/retain但允许原reference release，
+exact receipt与完整custodian扫描，附件解绑失败仍阻止unpin，以及BackingDetached重试保留归属。
+owner测试通过真实发布的pin/window验证：活Buffer在transport调用前阻止unpin；错误generation或
+custodian无修改拒绝；fn15成功、fn16首次失败后以同tuple只重试fn16，原resident detach不重复。
+opaque Device receipt在pin残留时被ObjectAuthority拒绝，pin释放后接受；terminal Buffer引用仍
+留待HandleTable关闭。selector测试也分别检查同代Prepared和后续错误generation，避免前一条件
+掩盖后一条件。
+
+920项常规kernel host测试通过；formal40完整host/cross/ELF/debt/signed raw门再次通过，另含1项
+签名raw语义测试。退出入口上界209,696 bytes、HS启动入口126,080 bytes，不改变256KiB栈。
+冻结`audit-seven-v28/`：kernel SHA256
+`5abf2cb99b6f9cf8181f0bd045e76446fb02352c6f0a8b51830fd2ec6906f8a6`，boot保持v27的
+`a8bb9eb170098cc5bd9082a5ab3281f5084a8ac7cd301dc54a8653775d58d025`，profile与七root ELF不变。
+signed raw SHA256为`4859de934a8b41e54d9435005c47f50190854da0e7b2c5e528ea6432b1eda9f8`，
+正常data区provisioned raw为`0e7c7822e994d63f5fa5e467eec2c2e48775c33b0e3466dd7bb256d93ee05568`，
+protected prefix逐字节保持一致。完整身份在该目录sha256.txt。
+
+
+**v28实际QEMU证据**：`audit-seven-v28-generation-device-closure/`完成六个child Ready后，只通过
+PM用户ecall请求触发ProcessExit。前置6次D90中MM仍最后；随后1次bulk/Invocation terminal与
+5份IPC receipt，接着2份DmaWindow terminal revoke、2次硬件quiesce、4个DMA/MMIO附件解绑。
+全部附件完成后，两次fn15返回exact backing/pin/unpin tuple及digest，分别进入原resident DMA
+unpin commit，再由fn16成功回复与kernel pin composite成功返回终结。unpin operation为15/16，
+原pin operation为5/6；DMA/MMIO解绑仍用11–14，未复用或重签。
+
+两次fn24请求完整tuple与原fn25静止事实全等，revoke operation仍为9/10。真实成功回复后，
+分别观察到kernel source-destroy composite返回和Device release composite成功返回，随后才是
+两次lifecycle driver receipt成功返回。没有把函数入口命中当作完成，也没有让pin尚存时先签receipt。
+硬件reset/PLIC仍只有两次，fn24未重复backend；本场景无retained claim，保留该证据范围。
+
+合计26轮true、第27次false，done=true，每轮SP均0x54c7c000，current_context/sscratch为零，
+PM退出后没有用户restore。观察器只注入PM用户请求，不修改kernel状态、PTE、ledger或返回值。
+observations.json固定输入、runner、observer、trace和UART SHA；新增路径的实际kernel指令保存在
+`device-closure-disassembly.txt`。QEMU/GDB已退出，临时run.raw已清理。这里完成Device domain，
+不是整代retirement；terminal Buffer引用与D130/HandleTable/completion等后续闭包保持未完成。

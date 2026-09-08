@@ -122,6 +122,41 @@ impl<
         Ok(receipt)
     }
 
+    pub(crate) fn custodian_dma_window_to_revoke(
+        &self,
+        generation: crate::lifecycle::BootGenerationId,
+        driver: ObjectRef,
+    ) -> Result<Option<ObjectRef>, KernelStatus> {
+        self.buffers
+            .custodian_dma_window_to_revoke(generation, driver)
+    }
+
+    pub(crate) fn revoke_custodian_dma_window(
+        &mut self,
+        generation: crate::lifecycle::BootGenerationId,
+        driver: ObjectRef,
+        object: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        let receipt = self.dma_window_receipt(object)?;
+        if receipt.custodian() != driver || receipt.boot_generation() != generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.buffers.revoke_dma_window(object, receipt)
+    }
+
+    pub(crate) fn preflight_custodian_dma_unpin(
+        &self,
+        generation: crate::lifecycle::BootGenerationId,
+        driver: ObjectRef,
+        pin: DmaPinId,
+    ) -> Result<(), KernelStatus> {
+        if self.buffers.has_live_custodian_dma_window(driver) {
+            return Err(KernelStatus::WrongState);
+        }
+        self.dma_pins
+            .preflight_custodian_unpin(pin, generation, driver)
+    }
+
     pub(crate) fn existing_dma_window(
         &self,
         plan: MmDmaPinPlan,
@@ -468,6 +503,11 @@ impl<
         &self,
         receipt: DriverDeviceReclaimReceipt,
     ) -> Result<(), KernelStatus> {
+        if self.dma_pins.has_custodian_pin(receipt.driver())
+            || self.buffers.has_live_custodian_dma_window(receipt.driver())
+        {
+            return Err(KernelStatus::StalePermit);
+        }
         self.devices.preflight_driver_reclaim(receipt)
     }
 

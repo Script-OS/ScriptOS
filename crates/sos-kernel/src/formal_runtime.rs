@@ -5268,9 +5268,9 @@ unsafe fn progress_generation_root_d90(
 
 /// Called once per terminal idle activation, with the stack reset by assembly. Every true
 /// result commits a root D90, a Pending Invocation terminal, a provider IPC receipt, or device
-/// hardware quiesce/attachment detach. Retained authority facts bound progress without a cursor.
-/// False leaves DMA backing pins, remaining bulk ownership, fault and D130 final release
-/// outstanding; it is not retirement.
+/// window revocation, hardware quiesce, attachment/pin release, or Device closure. Retained
+/// authority facts bound progress without a cursor. False still leaves remaining bulk ownership,
+/// fault and D130/HandleTable final release outstanding; it is not retirement.
 #[cfg(target_arch = "riscv64")]
 #[no_mangle]
 #[inline(never)]

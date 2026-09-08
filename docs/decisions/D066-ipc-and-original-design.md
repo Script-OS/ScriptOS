@@ -160,3 +160,9 @@ closure；没有attachment/pin terminal与Released，不签driver级回收完成
 DMA/MMIO逆序解绑。DMA typed completion只从保存的fn25 grant与exact attachment派生，
 复用revoke operation编号，拒绝外层自报。pin/Buffer terminal及driver reclaim另行闭合，
 详见[临时记录§41](../../openspec/changes/poc-to-target-cutover/decision-review-2026-09-08.md#41-从已保存的静止事实推进附件解绑)。
+
+**2026-09-08 D72/D90 pin与Device闭包补充**：正式整代退出先terminal revoke原DmaWindow，
+再quiesce/解绑，从原custodian pin journal完成backing unpin/release和resident DMA detach，最后
+fn24及driver receipt。lifecycle由ObjectAuthority联合核对无残余pin和无可用DmaWindow；terminal
+Buffer引用保留至后续D130/HandleTable关闭，不把引用清零当作DMA停止事实。不增加owner副本，
+裁决与验证见[临时记录§42](../../openspec/changes/poc-to-target-cutover/decision-review-2026-09-08.md#42-dmawindowbacking-pin与device完成凭据)。

@@ -1376,7 +1376,8 @@ Vacant -> Live -> Revoking -> Revoked -> Vacant(next generation)
   backend的可失败阶段可以做可重试reset和完成观测，但不得消费物理claim或释放资源；不可失败
   尾段完成route/claim关闭后，同门记录quiesce。超时或未知结果保留原owner，禁止把写入reset命令
   当成DMA已停止。正式fn25已接入QEMU reset/PLIC与kernel grant记录；fn24复用同一backend。全设备静止后，每轮逐项解绑原DMA/MMIO
-  attachment；pin/Buffer回收与driver级receipt仍是后续闭包，不能用静止事实代替。
+  attachment。整代退出还须先terminal revoke原DmaWindow，再在解绑后完成原custodian pin的
+  backing unpin/release及resident DMA attachment移除，随后才执行fn24和driver级receipt。
 - HiveBase lease同时统计Prepared/Live/Unmapped的MMIO aperture与DMA binding；两类计数、interrupt/
   queue use均为零且平台backend已quiesce/reset，才能产生stopped grant。terminal release进入绑定
   exact lease/epoch/resource revision/revoke operation的`Released`幂等墓碑，并返回不同于stopped fact的
@@ -1387,6 +1388,11 @@ Vacant -> Live -> Revoking -> Revoked -> Vacant(next generation)
   `PhysicalDeviceReleasedGrant`联结成`DeviceReleasedReceipt`，不能把较早的stopped grant代签为释放完成。
   全部属于该driver的Device都到达这个终态后，Device authority才生成opaque
   `DriverDeviceReclaimReceipt`；receipt没有可伪造或复用的driver级revoke sequence；
+- 正式lifecycle消费driver receipt时，由ObjectAuthority联合核对原pin journal和Buffer arena：
+  同custodian不得残留Prepared/Live/Revoking/BackingDetached pin或非terminal DmaWindow。
+  terminal Buffer只保留已有引用，后续MM provisioning/driver HandleTable关闭负责释放，不能
+  强制清空引用来伪造资源闭包。pin归属沿用`PinnedDmaBufferReceipt.custodian`，Device use解绑后
+  仍可恢复；不增加driver到pin的第二份映射。
 - lifecycle 只接受 receipt 中 exact Process/exit operation，然后才允许记录
   Device reclaim domain；记录与 Device authority 消费同一 receipt 处于一个外层 gate，
   receipt 未被消费前，即使最后一个 DeviceHandle 已 Close，object slot 也不得复用。PM

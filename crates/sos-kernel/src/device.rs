@@ -723,6 +723,14 @@ pub struct PinnedDmaBufferReceipt {
 }
 
 impl PinnedDmaBufferReceipt {
+    pub(crate) const fn custodian(self) -> ObjectRef {
+        self.custodian
+    }
+
+    pub(crate) const fn boot_generation(self) -> BootGenerationId {
+        self.boot_generation
+    }
+
     pub(crate) const fn pin(self) -> DmaPinId {
         self.pin
     }
@@ -1694,6 +1702,66 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
     ) {
         self.detach_device_use(pin, attachment)
             .expect("same-gate DMA pin-use detach preflight must remain exact");
+    }
+
+    /// Enumerate original pin ownership even after its Device use has detached. The pin journal
+    /// remains the recovery owner through backing release; no Device-to-pin shadow table exists.
+    pub(crate) fn custodian_pin_to_reclaim(
+        &self,
+        generation: BootGenerationId,
+        custodian: ObjectRef,
+    ) -> Result<Option<DmaPinId>, KernelStatus> {
+        let mut selected = None;
+        for state in &self.slots {
+            let (record, prepared) = match state {
+                DmaPinSlot::Prepared { record, .. } => (record, true),
+                DmaPinSlot::Live { record, .. }
+                | DmaPinSlot::Revoking { record, .. }
+                | DmaPinSlot::BackingDetached { record, .. } => (record, false),
+                _ => continue,
+            };
+            if record.receipt.custodian != custodian {
+                continue;
+            }
+            if record.receipt.boot_generation != generation || prepared {
+                return Err(KernelStatus::StalePermit);
+            }
+            if selected.is_none() {
+                selected = Some(record.receipt.pin);
+            }
+        }
+        Ok(selected)
+    }
+
+    pub(crate) fn has_custodian_pin(&self, custodian: ObjectRef) -> bool {
+        self.slots.iter().any(|state| match state {
+            DmaPinSlot::Prepared { record, .. }
+            | DmaPinSlot::Live { record, .. }
+            | DmaPinSlot::Revoking { record, .. }
+            | DmaPinSlot::BackingDetached { record, .. } => record.receipt.custodian == custodian,
+            _ => false,
+        })
+    }
+
+    pub(crate) fn preflight_custodian_unpin(
+        &self,
+        pin: DmaPinId,
+        generation: BootGenerationId,
+        custodian: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        let record = match &self.slots[self.locate(pin)?] {
+            DmaPinSlot::Live { record, .. }
+            | DmaPinSlot::Revoking { record, .. }
+            | DmaPinSlot::BackingDetached { record, .. } => record,
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if record.receipt.boot_generation != generation || record.receipt.custodian != custodian {
+            return Err(KernelStatus::StalePermit);
+        }
+        if record.prepared_use.is_some() || record.attached_use.is_some() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
     }
 
     pub(crate) fn begin_unpin(
@@ -4500,6 +4568,45 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         Ok(candidate)
     }
 
+    pub(crate) fn driver_device_needing_release(
+        &self,
+        driver: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<Option<ObjectRef>, KernelStatus> {
+        let mut selected = None;
+        for (index, state) in self.devices.iter().enumerate() {
+            let DeviceSlot::Revoking {
+                generation,
+                record,
+                exit: found_exit,
+                revoke_operation,
+                quiesced,
+            } = state
+            else {
+                continue;
+            };
+            if record.binding.driver != driver {
+                continue;
+            }
+            if *found_exit != exit {
+                return Err(KernelStatus::AlreadyCompleted);
+            }
+            if quiesced.is_none() || self.device_has_attachments(record.binding.lease) {
+                continue;
+            }
+            let device = ObjectRef::new(HandleType::Device, index as u32, *generation)
+                .ok_or(KernelStatus::StalePermit)?;
+            let request = device_revoke_request(device, record.binding, *revoke_operation);
+            if !self.device_is_quiesced(device, request)? {
+                return Err(KernelStatus::StalePermit);
+            }
+            if selected.is_none() {
+                selected = Some(device);
+            }
+        }
+        Ok(selected)
+    }
+
     pub(crate) fn driver_attachment_needing_reclaim(
         &self,
         driver: ObjectRef,
@@ -6406,6 +6513,56 @@ mod tests {
             pins.begin_unpin(pin, &mut operations),
             Err(KernelStatus::OperationDenied)
         );
+        assert_eq!(
+            pins.preflight_custodian_unpin(pin, BootGenerationId::new(1).unwrap(), driver),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            pins.custodian_pin_to_reclaim(BootGenerationId::new(1).unwrap(), driver),
+            Ok(Some(pin))
+        );
+        assert_eq!(
+            pins.custodian_pin_to_reclaim(BootGenerationId::new(1).unwrap(), process(2)),
+            Ok(None)
+        );
+
+        // The selector scans the complete journal: a later same-custodian record from another
+        // boot generation poisons the result, while an unrelated custodian remains invisible.
+        let spare = (pin.slot as usize + 1) % pins.slots.len();
+        let saved_spare = pins.slots[spare];
+        let mut later = match pins.slots[pin.slot as usize] {
+            DmaPinSlot::Live { record, .. } => record,
+            _ => unreachable!(),
+        };
+        later.receipt.boot_generation = BootGenerationId::new(2).unwrap();
+        pins.slots[spare] = DmaPinSlot::Live {
+            generation: 1,
+            record: later,
+        };
+        assert_eq!(
+            pins.custodian_pin_to_reclaim(BootGenerationId::new(1).unwrap(), driver),
+            Err(KernelStatus::StalePermit)
+        );
+        later.receipt.custodian = process(2);
+        pins.slots[spare] = DmaPinSlot::Live {
+            generation: 1,
+            record: later,
+        };
+        assert_eq!(
+            pins.custodian_pin_to_reclaim(BootGenerationId::new(1).unwrap(), driver),
+            Ok(Some(pin))
+        );
+        later.receipt.custodian = driver;
+        later.receipt.boot_generation = BootGenerationId::new(1).unwrap();
+        pins.slots[spare] = DmaPinSlot::Prepared {
+            generation: 1,
+            record: later,
+        };
+        assert_eq!(
+            pins.custodian_pin_to_reclaim(BootGenerationId::new(1).unwrap(), driver),
+            Err(KernelStatus::StalePermit)
+        );
+        pins.slots[spare] = saved_spare;
 
         // Device teardown needs the exact DMA binding/unmap operation; generic detach is denied.
         assert_eq!(
@@ -6454,6 +6611,10 @@ mod tests {
         assert_eq!(
             devices.driver_attachment_needing_reclaim(driver, exit),
             Ok(Some(attachment))
+        );
+        assert_eq!(
+            devices.driver_device_needing_release(driver, exit),
+            Ok(None)
         );
         assert_eq!(
             devices.quiesced_dma_attachment(process(2), exit, attachment),
@@ -6505,6 +6666,14 @@ mod tests {
             pins.begin_unpin(pin, &mut operations),
             Err(KernelStatus::OperationDenied)
         );
+        assert_eq!(
+            pins.preflight_custodian_unpin(pin, BootGenerationId::new(1).unwrap(), driver),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            pins.custodian_pin_to_reclaim(BootGenerationId::new(1).unwrap(), driver),
+            Ok(Some(pin))
+        );
         crate::device_gateway::unmap_device_dma(
             &mut dma_gateway,
             &mut pins,
@@ -6514,6 +6683,35 @@ mod tests {
             quiesce,
         )
         .unwrap();
+        assert_eq!(
+            pins.custodian_pin_to_reclaim(BootGenerationId::new(1).unwrap(), driver),
+            Ok(Some(pin))
+        );
+        assert_eq!(
+            pins.preflight_custodian_unpin(pin, BootGenerationId::new(1).unwrap(), driver),
+            Ok(())
+        );
+
+        assert_eq!(
+            devices.driver_device_needing_release(driver, exit),
+            Ok(Some(device))
+        );
+        assert_eq!(
+            devices.driver_device_needing_release(process(2), exit),
+            Ok(None)
+        );
+        assert_eq!(
+            devices.driver_device_needing_release(driver, ExitOperationId::new(71).unwrap()),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert_eq!(
+            pins.preflight_custodian_unpin(pin, BootGenerationId::new(2).unwrap(), driver),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            pins.preflight_custodian_unpin(pin, BootGenerationId::new(1).unwrap(), process(2)),
+            Err(KernelStatus::StalePermit)
+        );
 
         // HS terminal-release failure leaves a retryable BackingDetached tombstone and
         // cannot advance the kernel pin generation.
@@ -6529,6 +6727,14 @@ mod tests {
             Err(KernelStatus::ProviderDead)
         );
         assert_eq!(pins.live_receipt(pin), Err(KernelStatus::StalePermit));
+        assert_eq!(
+            pins.custodian_pin_to_reclaim(BootGenerationId::new(1).unwrap(), driver),
+            Ok(Some(pin))
+        );
+        assert_eq!(
+            pins.preflight_custodian_unpin(pin, BootGenerationId::new(1).unwrap(), driver),
+            Ok(())
+        );
         crate::device_gateway::unpin_dma_buffer(
             &mut backing_gateway,
             &mut pins,
@@ -6541,6 +6747,11 @@ mod tests {
             pins.live_receipt(pin),
             Err(KernelStatus::StaleHandle)
         ));
+        assert_eq!(
+            pins.custodian_pin_to_reclaim(BootGenerationId::new(1).unwrap(), driver),
+            Ok(None)
+        );
+        assert!(!pins.has_custodian_pin(driver));
         assert!(matches!(
             pins.prepare_device_use(device, request),
             Err(KernelStatus::StaleHandle)

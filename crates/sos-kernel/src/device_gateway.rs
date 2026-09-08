@@ -365,6 +365,31 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         )
     }
 
+    pub(crate) fn reclaim_custodian_dma_pin<
+        const BUFFERS: usize,
+        const BUFFER_BYTES: usize,
+        const DEVICES: usize,
+        const ATTACHMENTS: usize,
+        const RESIDENTS: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, ATTACHMENTS>,
+        resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+        driver: ObjectRef,
+        pin: crate::device::DmaPinId,
+    ) -> Result<(), KernelStatus> {
+        objects.preflight_custodian_dma_unpin(self.generation, driver, pin)?;
+        let (operations, mut transport) = self.split_operations();
+        unpin_dma_buffer(
+            &mut transport,
+            objects.dma_pins_mut(),
+            resident,
+            operations,
+            pin,
+        )
+    }
+
     /// Reclaim one retained attachment using the Device's saved HS quiesce fact. The caller
     /// owns the lifecycle mutation gate; no VU payload can supply the hardware completion.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -4421,6 +4446,11 @@ mod tests {
         live_binding: bool,
         fail_binding_commit_once: bool,
         fail_binding_abort_once: bool,
+        backing_closure: Option<[u64; 6]>,
+        fail_release_once: bool,
+        unpin_calls: usize,
+        release_calls: usize,
+        backing_digest: [u8; 32],
     }
 
     impl DeviceGatewayTransport for DmaWireTransport {
@@ -4430,6 +4460,7 @@ mod tests {
                 DeviceGatewayFunction::PrepareDmaBacking => {
                     assert_eq!(args, [0; 6]);
                     let request = DmaBackingControlBlock::decode_page(&self.page.borrow()).unwrap();
+                    self.backing_digest = request.page_set_digest();
                     let (status, response) = match self.backing_state {
                         WireBackingState::Fresh | WireBackingState::Prepared => {
                             self.backing_state = WireBackingState::Prepared;
@@ -4546,6 +4577,32 @@ mod tests {
                     assert_eq!(args[1], self.lease.packed());
                     self.live_binding = false;
                     [0; 8]
+                }
+                DeviceGatewayFunction::UnpinDmaBacking => {
+                    self.unpin_calls += 1;
+                    let mut words = [0; 8];
+                    assert_eq!(args[0], self.backing.packed());
+                    assert_eq!(args[3..], [0; 3]);
+                    self.backing_closure = Some(args);
+                    words[0] = DeviceGatewayStatus::Success as u64;
+                    words[1] = args[0];
+                    words[2] = args[1];
+                    words[3] = args[2];
+                    for (index, chunk) in self.backing_digest.chunks_exact(8).enumerate() {
+                        words[4 + index] = u64::from_le_bytes(chunk.try_into().unwrap());
+                    }
+                    words
+                }
+                DeviceGatewayFunction::ReleaseDmaBacking => {
+                    self.release_calls += 1;
+                    assert_eq!(self.backing_closure, Some(args));
+                    if core::mem::take(&mut self.fail_release_once) {
+                        let mut words = [0; 8];
+                        words[0] = DeviceGatewayStatus::WrongState as u64;
+                        words
+                    } else {
+                        [0; 8]
+                    }
                 }
                 _ => {
                     let mut words = [0; 8];
@@ -5232,6 +5289,11 @@ mod tests {
             live_binding: false,
             fail_binding_commit_once: false,
             fail_binding_abort_once: false,
+            backing_closure: None,
+            fail_release_once: false,
+            unpin_calls: 0,
+            release_calls: 0,
+            backing_digest: [0; 32],
         };
         DeviceGenerationOwner::new(
             generation,
@@ -5252,6 +5314,7 @@ mod tests {
         ObjectRef,
         ObjectRef,
         DmaDispatchOwner,
+        ResidentPageAuthority<1, 1>,
     ) {
         let (life, mut objects, driver, device, lease) = live_device_fixture();
         let start = life.start_fact(driver).unwrap();
@@ -5300,7 +5363,127 @@ mod tests {
             .publish_dma_window(&mut objects, &mut resident, plan, &[resolved])
             .unwrap();
         assert!(fresh);
-        (life, objects, driver, device, dma_window, owner)
+        (life, objects, driver, device, dma_window, owner, resident)
+    }
+
+    #[test]
+    fn reclaim_custodian_dma_pin_is_guarded_and_retries_backing_release() {
+        let (_life, mut objects, driver, device, dma_window, mut owner, mut resident) =
+            live_dma_window_fixture(
+                BootGenerationId::new(1).unwrap(),
+                shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY,
+                DmaDirection::Bidirectional,
+            );
+        let pin = objects
+            .dma_pins()
+            .custodian_pin_to_reclaim(BootGenerationId::new(1).unwrap(), driver)
+            .unwrap()
+            .unwrap();
+        let calls_before = owner.gateway.transport.calls;
+
+        // A live DMA window blocks unpin before the private transport is touched.
+        assert_eq!(
+            owner.reclaim_custodian_dma_pin(&mut objects, &mut resident, driver, pin,),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(owner.gateway.transport.calls, calls_before);
+        assert_eq!(
+            objects.revoke_custodian_dma_window(
+                BootGenerationId::new(2).unwrap(),
+                driver,
+                dma_window,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            objects.revoke_custodian_dma_window(
+                BootGenerationId::new(1).unwrap(),
+                ObjectRef::new(HandleType::Process, 2, 1).unwrap(),
+                dma_window,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        assert!(objects.dma_window_receipt(dma_window).is_ok());
+        objects
+            .revoke_custodian_dma_window(BootGenerationId::new(1).unwrap(), driver, dma_window)
+            .unwrap();
+
+        // Finish a real opaque Device revoke so the ObjectAuthority guard can be exercised.
+        let exit = ExitOperationId::new(70).unwrap();
+        let mut waits = WaitCore::<2, 2, 2>::new();
+        let mut device_operations =
+            DeviceGatewayOperationAuthority::from_floor_for_test(200).unwrap();
+        let mut revoke_gateway = FakeRevokeGateway {
+            request: None,
+            fail_begin_once: false,
+            fail_stop_once: false,
+            quarantined: false,
+        };
+        begin_device_revoke(
+            &mut revoke_gateway,
+            objects.devices_mut(),
+            &mut waits,
+            &mut device_operations,
+            device,
+            driver,
+            exit,
+        )
+        .unwrap();
+        finish_device_revoke(
+            &mut revoke_gateway,
+            objects.devices_mut(),
+            &mut waits,
+            device,
+            driver,
+            exit,
+        )
+        .unwrap();
+        let reclaim = objects
+            .devices_mut()
+            .finish_driver_revoke(driver, exit)
+            .unwrap();
+        assert_eq!(
+            crate::device::DeviceReclaimAccess::preflight_driver_reclaim(&objects, reclaim),
+            Err(KernelStatus::StalePermit)
+        );
+
+        // The first unpin gets an exact fn15 grant, then fn16 fails. Retry reuses the same
+        // closure and invokes fn16 only; the BackingDetached identity remains queryable.
+        owner.gateway.transport.fail_release_once = true;
+        assert_eq!(
+            owner.reclaim_custodian_dma_pin(&mut objects, &mut resident, driver, pin),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(owner.gateway.transport.unpin_calls, 1);
+        assert_eq!(owner.gateway.transport.release_calls, 1);
+        assert_eq!(
+            objects
+                .dma_pins()
+                .custodian_pin_to_reclaim(BootGenerationId::new(1).unwrap(), driver),
+            Ok(Some(pin))
+        );
+        owner
+            .reclaim_custodian_dma_pin(&mut objects, &mut resident, driver, pin)
+            .unwrap();
+        assert_eq!(owner.gateway.transport.unpin_calls, 1);
+        assert_eq!(owner.gateway.transport.release_calls, 2);
+        assert_eq!(
+            objects
+                .dma_pins()
+                .custodian_pin_to_reclaim(BootGenerationId::new(1).unwrap(), driver),
+            Ok(None)
+        );
+        assert_eq!(
+            crate::device::DeviceReclaimAccess::preflight_driver_reclaim(&objects, reclaim),
+            Ok(())
+        );
+
+        // Terminal Buffer handles remain releasable after the pin has been reclaimed.
+        objects.release(dma_window);
+        assert_eq!(
+            objects.dma_window_receipt(dma_window),
+            Err(KernelStatus::StaleHandle)
+        );
     }
 
     fn live_boot_block_namespace_fixture() -> (Life, Objects, ObjectRef, ObjectRef, GrantCeiling) {
@@ -5474,7 +5657,7 @@ mod tests {
 
     #[test]
     fn native_generation_owner_binds_exact_mm_dma_window_and_returns_structured_result() {
-        let (mut life, mut objects, driver, device, dma_window, mut owner) =
+        let (mut life, mut objects, driver, device, dma_window, mut owner, _resident) =
             live_dma_window_fixture(
                 BootGenerationId::new(1).unwrap(),
                 shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY,
@@ -5937,7 +6120,7 @@ mod tests {
             usize,
             Result<DeviceAttachmentId, KernelStatus>,
         ) {
-            let (mut life, mut objects, driver, device, dma_window, mut owner) =
+            let (mut life, mut objects, driver, device, dma_window, mut owner, _resident) =
                 live_dma_window_fixture(
                     BootGenerationId::new(1).unwrap(),
                     shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY,
@@ -6067,7 +6250,7 @@ mod tests {
             dispatch_generation: BootGenerationId,
             profile: shared::kernel_abi::DmaWindowProfileKey,
         ) {
-            let (mut life, mut objects, driver, device, dma_window, published_owner) =
+            let (mut life, mut objects, driver, device, dma_window, published_owner, _resident) =
                 live_dma_window_fixture(pin_generation, profile, DmaDirection::Bidirectional);
             let lease = objects.devices().binding(device).unwrap().lease;
             let mut owner = if pin_generation == dispatch_generation {
@@ -7454,6 +7637,11 @@ mod tests {
             live_binding: false,
             fail_binding_commit_once: false,
             fail_binding_abort_once: false,
+            backing_closure: None,
+            fail_release_once: false,
+            unpin_calls: 0,
+            release_calls: 0,
+            backing_digest: [0; 32],
         };
         let mut owner = DeviceGenerationOwner::new(
             BootGenerationId::new(1).unwrap(),

@@ -1745,6 +1745,86 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         }
     }
 
+    /// Find the first still-live DMA window owned by `driver`, while validating that every
+    /// window owned by it belongs to the requested boot generation.  Terminal records remain in
+    /// the arena until their last reference is released, so they must participate in the
+    /// generation check even though they are not returned as candidates.
+    pub(crate) fn custodian_dma_window_to_revoke(
+        &self,
+        generation: BootGenerationId,
+        driver: ObjectRef,
+    ) -> Result<Option<ObjectRef>, KernelStatus> {
+        let mut candidate = None;
+        for (slot, state) in self.slots.iter().copied().enumerate() {
+            let BufferSlot::Live {
+                generation: object_generation,
+                contents: BufferContents::DmaWindow { receipt },
+                terminal_revoked,
+                ..
+            } = state
+            else {
+                continue;
+            };
+            if receipt.custodian() != driver {
+                continue;
+            }
+            if receipt.boot_generation() != generation {
+                return Err(KernelStatus::StalePermit);
+            }
+            if terminal_revoked {
+                continue;
+            }
+            let object = ObjectRef::new(HandleType::Buffer, slot as u32, object_generation)
+                .ok_or(KernelStatus::StalePermit)?;
+            if candidate.is_none() {
+                candidate = Some(object);
+            }
+        }
+        Ok(candidate)
+    }
+
+    /// Mark the exact DMA window receipt terminally revoked. Existing handles keep their
+    /// references until ordinary table closure; the separate pin journal owns backing cleanup.
+    pub(crate) fn revoke_dma_window(
+        &mut self,
+        object: ObjectRef,
+        receipt: PinnedDmaBufferReceipt,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(object)?;
+        match &mut self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::DmaWindow { receipt: existing },
+                terminal_revoked,
+                ..
+            } if *existing == receipt => {
+                *terminal_revoked = true;
+                Ok(())
+            }
+            BufferSlot::Live {
+                contents: BufferContents::DmaWindow { .. },
+                ..
+            } => Err(KernelStatus::StalePermit),
+            BufferSlot::Live { .. } => Err(KernelStatus::WrongHandleType),
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Vacant { .. }
+            | BufferSlot::Retired => unreachable!(),
+        }
+    }
+
+    pub(crate) fn has_live_custodian_dma_window(&self, driver: ObjectRef) -> bool {
+        self.slots.iter().any(|state| {
+            matches!(
+                state,
+                BufferSlot::Live {
+                    contents: BufferContents::DmaWindow { receipt },
+                    terminal_revoked: false,
+                    ..
+                } if receipt.custodian() == driver
+            )
+        })
+    }
+
     #[cfg(test)]
     fn create_with_revocation_for_test(
         &mut self,
@@ -2040,9 +2120,11 @@ impl<const N: usize, const BYTES: usize> Default for BufferArena<N, BYTES> {
 mod tests {
     use super::*;
     use crate::capability::{dispatch_cap_invoke, HandleTable, BUFFER_READ};
+    use crate::device::{DmaPinId, DEVICE_PAGE_SIZE};
     use crate::invocation::{BulkTerminalDisposition, InvocationTerminalCause};
     use crate::lifecycle::{
-        AssemblyRevision, LaunchOperationId, NoopPublication, StartCommitAuthority,
+        AssemblyRevision, LaunchOperationId, MemoryObjectId, NoopPublication, SecurityScopeId,
+        StartCommitAuthority, WorkspaceId,
     };
     use crate::objects::ObjectAuthority;
     use security::{Deadline, GrantBounds, GrantCeiling, Rights};
@@ -2061,6 +2143,36 @@ mod tests {
     const RESTORE_ON_REPLY: BulkTerminalDisposition =
         BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke;
     const REPLY_CAUSE: InvocationTerminalCause = InvocationTerminalCause::ProviderReply;
+
+    fn dma_receipt(driver: ObjectRef, generation: u64, pin_slot: u32) -> PinnedDmaBufferReceipt {
+        PinnedDmaBufferReceipt::from_mm_pin_authority(
+            DmaPinId::new(pin_slot, 1).unwrap(),
+            BootGenerationId::new(generation).unwrap(),
+            pin_slot as u64 + 1,
+            shared::kernel_abi::DmaWindowProfileKey::new(pin_slot as u64 + 1).unwrap(),
+            MemoryObjectId {
+                slot: pin_slot,
+                generation: 1,
+            },
+            driver,
+            WorkspaceId::new(9).unwrap(),
+            SecurityScopeId::new(10).unwrap(),
+            shared::memory_security::MemorySecurityClass::Ordinary,
+            0,
+            DEVICE_PAGE_SIZE,
+            shared::device_gateway::PinnedDmaKind::TransferredBuffer,
+            shared::device_gateway::DmaDirection::Bidirectional,
+        )
+        .unwrap()
+    }
+
+    fn publish_dma<const N: usize>(
+        arena: &mut BufferArena<N, 8>,
+        receipt: PinnedDmaBufferReceipt,
+    ) -> ObjectRef {
+        let prepared = arena.reserve_dma_window(receipt.pin()).unwrap();
+        arena.commit_dma_window(prepared, receipt)
+    }
 
     fn grant(rights: Rights, stamp: RevocationStamp) -> GrantCeiling {
         GrantCeiling::new(
@@ -2081,6 +2193,116 @@ mod tests {
             inline_words: [0; 2],
             descriptor,
         }
+    }
+
+    #[test]
+    fn dma_window_revoke_blocks_use_but_preserves_release() {
+        let driver = ObjectRef::new(HandleType::Process, 1, 1).unwrap();
+        let receipt = dma_receipt(driver, 1, 1);
+        let mut arena: BufferArena<1, 8> = BufferArena::new();
+        let object = publish_dma(&mut arena, receipt);
+        arena.retain(object).unwrap();
+
+        assert_eq!(arena.revoke_dma_window(object, receipt), Ok(()));
+        assert_eq!(arena.revoke_dma_window(object, receipt), Ok(()));
+        assert_eq!(
+            arena.dma_window_receipt(object),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            arena.current_revocation(object),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(arena.retain(object), Err(KernelStatus::OperationDenied));
+        assert_eq!(arena.reference_count(object), Ok(2));
+        arena.release(object);
+        assert_eq!(arena.reference_count(object), Ok(1));
+        arena.release(object);
+        assert_eq!(
+            arena.reference_count(object),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn dma_window_revoke_rejects_wrong_receipt_without_mutation() {
+        let driver = ObjectRef::new(HandleType::Process, 1, 1).unwrap();
+        let receipt = dma_receipt(driver, 1, 1);
+        let wrong = dma_receipt(driver, 1, 2);
+        let mut arena: BufferArena<1, 8> = BufferArena::new();
+        let object = publish_dma(&mut arena, receipt);
+
+        assert_eq!(
+            arena.revoke_dma_window(object, wrong),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(arena.dma_window_receipt(object), Ok(receipt));
+        assert!(arena.has_live_custodian_dma_window(driver));
+    }
+
+    #[test]
+    fn custodian_selector_skips_terminal_windows_and_keeps_first_live_candidate() {
+        let driver = ObjectRef::new(HandleType::Process, 1, 1).unwrap();
+        let generation = BootGenerationId::new(1).unwrap();
+        let mut arena: BufferArena<3, 8> = BufferArena::new();
+        let first = publish_dma(&mut arena, dma_receipt(driver, 1, 1));
+        let second = publish_dma(&mut arena, dma_receipt(driver, 1, 2));
+        let third = publish_dma(&mut arena, dma_receipt(driver, 1, 3));
+        assert_eq!(
+            arena.custodian_dma_window_to_revoke(generation, driver),
+            Ok(Some(first))
+        );
+        arena
+            .revoke_dma_window(first, dma_receipt(driver, 1, 1))
+            .unwrap();
+        assert_eq!(
+            arena.custodian_dma_window_to_revoke(generation, driver),
+            Ok(Some(second))
+        );
+        arena
+            .revoke_dma_window(second, dma_receipt(driver, 1, 2))
+            .unwrap();
+        arena
+            .revoke_dma_window(third, dma_receipt(driver, 1, 3))
+            .unwrap();
+        assert_eq!(
+            arena.custodian_dma_window_to_revoke(generation, driver),
+            Ok(None)
+        );
+        assert!(!arena.has_live_custodian_dma_window(driver));
+        assert_eq!(arena.reference_count(first), Ok(1));
+    }
+
+    #[test]
+    fn custodian_selector_validates_later_generation_and_ignores_unrelated_custody() {
+        let driver = ObjectRef::new(HandleType::Process, 1, 1).unwrap();
+        let unrelated = ObjectRef::new(HandleType::Process, 2, 1).unwrap();
+        let mut arena: BufferArena<3, 8> = BufferArena::new();
+        let first = publish_dma(&mut arena, dma_receipt(driver, 1, 1));
+        let unrelated_object = publish_dma(&mut arena, dma_receipt(unrelated, 99, 2));
+        let later_wrong_generation = publish_dma(&mut arena, dma_receipt(driver, 2, 3));
+        arena
+            .revoke_dma_window(later_wrong_generation, dma_receipt(driver, 2, 3))
+            .unwrap();
+
+        assert_eq!(
+            arena.custodian_dma_window_to_revoke(BootGenerationId::new(1).unwrap(), driver),
+            Err(KernelStatus::StalePermit)
+        );
+        assert!(arena.has_live_custodian_dma_window(unrelated));
+        arena
+            .revoke_dma_window(unrelated_object, dma_receipt(unrelated, 99, 2))
+            .unwrap();
+        assert!(!arena.has_live_custodian_dma_window(unrelated));
+        assert!(arena.has_live_custodian_dma_window(driver));
+        assert_eq!(
+            arena.dma_window_receipt(first),
+            Ok(dma_receipt(driver, 1, 1))
+        );
+        assert_eq!(
+            arena.dma_window_receipt(later_wrong_generation),
+            Err(KernelStatus::OperationDenied)
+        );
     }
 
     fn start_live(life: &mut Life) -> ObjectRef {

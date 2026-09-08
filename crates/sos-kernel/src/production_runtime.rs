@@ -4804,9 +4804,8 @@ where
         Ok(true)
     }
 
-    /// Stop device-originated work after every root has passed D90 and IPC reclamation. One
-    /// successful step either records hardware quiesce or detaches one existing DMA/MMIO
-    /// attachment. Backing pins remain owned for subsequent reclamation; no cursor is added.
+    /// Reclaim Device ownership after every root has passed D90 and IPC reclamation. The
+    /// original Buffer, Device and pin journals determine the next step; no cursor is added.
     ///
     /// # Safety
     /// The caller owns the idle mutation gate and verified the exact hardware/current idle tuple.
@@ -4815,6 +4814,7 @@ where
         target: *mut Self,
     ) -> Result<bool, KernelStatus> {
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let generation = ledger.generation().ok_or(KernelStatus::WrongState)?;
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
         let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
@@ -4823,6 +4823,10 @@ where
         }
         let mut selected = None;
         let mut attachment = None;
+        let mut window = None;
+        let mut pin = None;
+        let mut release = None;
+        let mut closure = None;
         for termination in ledger.terminated_generation_roots()? {
             if lifecycle.termination_fact(termination.process)? != termination {
                 return Err(KernelStatus::StalePermit);
@@ -4835,6 +4839,31 @@ where
             }
             let (required, complete) = lifecycle
                 .exit_record_device_reclaim_state(termination.process, termination.exit)?;
+            let found_window =
+                objects.custodian_dma_window_to_revoke(generation, termination.process)?;
+            let found_pin = objects
+                .dma_pins()
+                .custodian_pin_to_reclaim(generation, termination.process)?;
+            let found_release = objects
+                .devices()
+                .driver_device_needing_release(termination.process, termination.exit)?;
+            if (found_window.is_some() || found_pin.is_some() || found_release.is_some())
+                && (!required || complete)
+            {
+                return Err(KernelStatus::WrongState);
+            }
+            if window.is_none() {
+                window = found_window.map(|found| (termination, found));
+            }
+            if pin.is_none() {
+                pin = found_pin.map(|found| (termination, found));
+            }
+            if release.is_none() {
+                release = found_release.map(|found| (termination, found));
+            }
+            if required && !complete && closure.is_none() {
+                closure = Some(termination);
+            }
             if let Some(found) = objects
                 .devices()
                 .driver_attachment_needing_reclaim(termination.process, termination.exit)?
@@ -4858,17 +4887,25 @@ where
                 }
             }
         }
-        if selected.is_none() && attachment.is_none() {
+        if window.is_none()
+            && selected.is_none()
+            && attachment.is_none()
+            && pin.is_none()
+            && release.is_none()
+            && closure.is_none()
+        {
             return Ok(false);
         }
         let owner =
             unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) }.get_mut()?;
-        if Some(owner.generation()) != ledger.generation() {
+        if owner.generation() != generation {
             return Err(KernelStatus::StalePermit);
         }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-        if let Some((termination, device)) = selected {
+        if let Some((termination, object)) = window {
+            objects.revoke_custodian_dma_window(generation, termination.process, object)?;
+        } else if let Some((termination, device)) = selected {
             let devices = objects.devices_mut();
             let (_, wakes) = owner.begin_device_lifecycle_revoke(
                 devices,
@@ -4892,6 +4929,37 @@ where
                 termination.process,
                 termination.exit,
                 attachment,
+            )?;
+        } else if let Some((termination, pin)) = pin {
+            let resident = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+            if resident.initialized_generation() != Some(generation) {
+                return Err(KernelStatus::StalePermit);
+            }
+            owner.reclaim_custodian_dma_pin(
+                objects,
+                resident.authority_mut()?,
+                termination.process,
+                pin,
+            )?;
+        } else if let Some((termination, device)) = release {
+            owner.finish_device_lifecycle_revoke(
+                objects.devices_mut(),
+                waits,
+                device,
+                termination.process,
+                termination.exit,
+            )?;
+        } else if let Some(termination) = closure {
+            let receipt = objects
+                .devices_mut()
+                .finish_driver_revoke(termination.process, termination.exit)?;
+            let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+            lifecycle.begin_reclaim(termination.process, termination.exit)?;
+            lifecycle.record_device_reclaim_receipt(
+                termination.process,
+                termination.exit,
+                receipt,
+                objects,
             )?;
         }
         Ok(true)

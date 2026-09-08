@@ -2812,6 +2812,10 @@ Wait batch 也在 PM 首写前准备 future wakes，提交后消费，不再要�
 （含实际 bulk/request-scope closure），或消费一个 provider 的 opaque IPC receipt。Live/Frozen
 两侧 mapping view 按实际 AddressSpace phase 分别观察；不放宽 Published/Frozen 门。
 每轮仍重置 idle 栈，无需用户 wake，且不得修补本应由 D90 完成的 Endpoint Closing。
-全体required IPC receipt齐备后暂入 `wfi`；剩余Device、bulk ownership、fault/D130/completion
-仍须完成 typed 回收。该序列没有 `sret`。interrupt、`SPP=1`、current/CSR 漂移或 D90/VM 任一步不一致都进入独立 fail-stop，
+全体required IPC receipt齐备后，原Buffer/Device/pin记录驱动下一组有界步骤：先terminal revoke
+DmaWindow，再全设备quiesce、逐附件解绑、backing pin释放与resident DMA detach、fn24/WaitSource
+销毁，最后经ObjectAuthority联合预检向lifecycle提交driver receipt。每轮验证全体root的原termination
+和IPC事实；不增加回收游标，也不把terminal Buffer的残余引用提前清零。当前Device domain闭合后
+才暂入 `wfi`；剩余bulk ownership、fault/D130/HandleTable/completion仍须完成typed回收。
+该序列没有 `sret`。interrupt、`SPP=1`、current/CSR 漂移或 D90/VM 任一步不一致都进入独立 fail-stop，
 不得发布 PM death、清 current 或进入成功 idle 尾段。

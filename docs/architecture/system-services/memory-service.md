@@ -841,6 +841,13 @@ queue/interrupt reset → device-domain unmap → backing unpin → resident det
 释放MM保留的provisioning reference和driver全部local handles。MM request ledger、Buffer引用或driver
 Close中的任一项都不能单独证明DMA已停止。
 
+正式整代退出复用Buffer现有terminal revocation：全部D90与IPC闭合后，在硬件quiesce前使
+该custodian的全部DmaWindow不可用，但保留引用计数。随后从原pin journal选择同BootGeneration、
+同custodian的pin；Prepared或身份漂移不能被跳过，prepared/attached device use非零禁止unpin。
+HS unpin成功后原resident DMA attachment被移除，pin保留BackingDetached直至HS release成功；
+失败用原pin/unpin operation重试。Device完成凭据必须等待pin journal归零，terminal Buffer的
+MM/driver引用则由后续D130及HandleTable闭包释放。
+
 身份字段全部来自kernel-minted Receive envelope。当前M1只接受
 `BootRoot + BootServiceSet`，并要求subject BootGeneration、issuer revision等于MM active generation；
 root role在import registry中唯一，workspace/package必须与该root对象集合一致。请求payload不含Process、PID、
