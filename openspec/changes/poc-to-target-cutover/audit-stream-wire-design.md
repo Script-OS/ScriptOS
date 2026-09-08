@@ -10,6 +10,12 @@
 记录 codec 继续使用固定 656-byte LE 编码；本文件只固定它如何被 typed capability
 安全地交付。
 
+2026-09-09验证补充：v52/formal67沿现有实现补齐真实partial-store故障与原请求重试；
+32字节写出后cause15由原uaccess恢复，source/Wait保留，同一656-byte record完整重试通过，
+随后RawStore Ready及299条Drain继续通过。受控CPU SUM注入、外部harness重试及证据边界见
+[临时§71](decision-review-2026-09-08.md#71-audit-drain-的真实-partial-store-fault)。这不代签
+C3其它出口、Audit服务自身恢复或durable交接。
+
 ## 1. Native 6 类型和接口常量
 
 Native ABI revision 从 5 hard-cut 到 6。`HandleType::AuditStream = 33`，并在

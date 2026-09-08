@@ -119,6 +119,10 @@ RNG已Receive且原Unavailable Reply未提交时的首因fault：原Invocation/e
 signed raw通过，最深链仍231,328字节。真实Entropy原WaitMany入口PC0后，MM恢复原Wait，
 原Clock收到15后自然unimp，完成原D90/control revoke；PM自然退出后829页scrub、35final/
 control退役及864轮结束由独立verify通过。其它故障时序和C3出口保持未完成。
+§71同v52另补Audit真实partial-store：写出32字节后受控清SUM，原cause15/fixup返回12，
+source未提交、Wait原sequence1/READABLE保留，重试逐字交付同一EventId(1,1)；原启动继续到
+RawStore Ready及299条Drain，独立verify与29项Audit host通过。受控CPU故障和外部公开重试
+的边界见临时文档，不作为正常映射竞态或服务自身恢复的证明。
 零digest ReadyFailed待办经完整
 decoder/dispatcher调用链核对撤销为误报；证据和边界见[临时§67](decision-review-2026-09-08.md#67-撤销零-digest-误报补初始化后的-pre-ready-mm-时序)。
 

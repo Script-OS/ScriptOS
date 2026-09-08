@@ -3088,3 +3088,60 @@ verifier SHA256 `ee0bf60c14bb63298afce8eefb326c612f8f00d90a4f950ab3a6a3c8a0abfb6
 
 该证据闭合§69明确的存活 MM 终态入口缺口。staged import 最终组合、Audit partial copy 的
 source 保留、raw-store 恢复等仍是独立未完成项；2.3/2.4及C3整体继续保持未完成。
+
+
+## 71. Audit Drain 的真实 partial-store fault
+
+继续§28的预检失败证据，核对现有实现后不修改 production。Drain 在 source prepare、完整
+656-byte current Write permit、wire encode 和 source revalidate 之后调用 fault-safe copy；
+只有 copy 完整成功才 commit exact source。29项 Audit host 测试通过，包含 prepare 无 effect、
+active hole、stale token/slot reuse、最后一条 Drain 清 level 及累计容量不退款。host fixture
+不能证明 RV 已写出部分字节后的同步 store fault，本轮直接验证这条汇编与 dispatcher 链。
+
+测试沿用 v52/formal67、原256KiB栈及原启动期限。先在 Audit 原用户调用入口保存目标页原字节，
+再在内核 uaccess 入口保存原 encoded record 和 outer CSR/frame。byte loop 完成32次 store
+之后，只清 CPU 的 sstatus.SUM 位，使原地址、原 store 指令实际触发 store page fault；
+不改 a1、PTE、kernel ledger、Invocation/Wait 状态或 Rust 返回值。这是受控 CPU 访存权限
+故障注入，不声称正常单 hart、固定 resident 映射在不可中断 copy 中存在映射撤销竞态。
+
+原 Audit 服务遇到 InvalidUserBuffer 会退出。这里在该原返回后，由外部 harness 通过公开
+Clock、Audit WaitOne 和完整原 Drain 请求验证重试；没有修改服务实现或伪造成功结果，也不把
+harness 的重试说成服务自带恢复。重试成功返回后继续原 Audit 代码，使其按原 offset 推进。
+
+首份 `audit-seven-v52-drain-partial/` 在注入前因为 SUM 关闭时 GDB 读取用户目标页失败而
+结束，未产生 store fault，run.raw 已清理。r2 将原目标字节观察移到用户入口，真实 partial
+fault、Wait 保留、原 record 重试及301条 Drain/RawStore Ready 均到达；但 GDB 在 ignore_count
+期间仍调用 Python stop callback，前32次造成提前 AssertionError。因此 r2 不算无异常通过。
+r3 删除 ignore_count，由 callback 记录 remaining 序列并在624之前直接放行，再取完整证据。
+
+
+### r3 完整通过
+
+`audit-seven-v52-drain-partial-r3/` 的 runner 与独立 `verify.py` 均通过。每次 store 的
+remaining 值精确为656至624，原目标只增加32；SUM 单个位清除后，原 store PC 实际产生
+cause15/stval=target+32，SP仍为原copy栈减32，sscratch=1。fixup 返回原copy调用点时，
+结果为1，outer sepc/scause/stval 与进入前全等（原Audit ecall/8/0），SUM、SIE、SPIE和
+sscratch均已清除，原 current frame 未变。
+
+用户实际看到 `[InvalidUserBuffer,0,0,0]`。完整目标比较证明前32字节等于首次 encoded
+record、后624字节等于初始内容；它确实改变了前缀，不能归为零字节预检失败。此时 source
+commit/return 均为0。公开Clock后，原stream上的WaitOne仍返回 `[0,0,1,4294967296]`，与
+故障前完全一致。重试完整原Drain wire后，source commit恰好一次，用户返回 `[0,656,0,0]`，
+全部656字节与首次encoded record一致，EventId仍为(1,1)。
+
+harness随后放回原用户continuation，原 Audit 按offset推进；block/RNG/Entropy/RawStore
+全部Ready，结束时299次commit/return均完成。这里没有额外观察CryptoReady，也不把不同
+调度产生的299/301条差异当成记录丢失。QEMU/GDB已结束，run.raw已清理；没有新增production
+接口、状态、测试fixture或单帧优化。
+
+runner SHA256 `accba74334727ece3d7a756b9a79db0179f897c802c97f6dcf8aed181a90b7d2`；
+observer SHA256 `d02c4e9795b072ba223fcdaf5acb9570ebeb1d9f2886d9dada45581581e953cb`；
+trace SHA256 `f09f5eb40f2baeec874f0326b04851cba62fcff91e812756f75e340524fbe06a`；
+observations SHA256 `420eaa2dc97ae79bd99cba4261b01a6d2322765c786092b8fd1979ad53c56f59`；
+verifier SHA256 `faf4e24010fb482412cea0cad60fc0931c5d3bdd432050eae6971c21e83316d4`。
+
+
+下一项核对容量首因后的完整自然收尾：§29/v13仅观察到实际capacity+1拒绝与同次Start的
+AuditUnavailable返回，没有继续PM barrier/D90/final release。不能用Root故障实验直接代签
+AuditCapacity首因。2.7/2.4暂保留未完成，后续复用原压力请求和终态观察器补该实际组合，
+不新增测试专用账本或重新定义容量策略。

@@ -344,6 +344,14 @@ v13已接实际create容量事实与Root/AuditCapacity首因，联合提交未�
 generation1/capacity2048/attempted2049及同次Start返回AuditUnavailable；此前完成2,046轮
 Cancel/Close和2,046条Drain。partial-store fault、Audit死亡与PM整代收尾保持未完成。
 
+**2026-09-09 Audit partial-store fault**：§71沿v52，在原copy写出32字节后仅清CPU SUM，
+真实cause15经原uaccess fixup返回InvalidUserBuffer，外层CSR/current恢复且source commit为0。
+Wait保持sequence1/READABLE；原Drain公开重试逐字交付同一656-byte EventId(1,1)，随后原
+服务到RawStore Ready与299条Drain。runner/独立verify及29项Audit host通过。首次观察脚本
+错误与r2提前断言均保留，干净结果为r3；不声称服务自身重试或CryptoReady观察。下一项
+核对实际AuditCapacity首因后的PM barrier/D90/final release，旧v13止于原Start返回20，
+尚未证明该完整组合，2.7/2.4保持未完成。
+
 - [ ] 2.7 固定AuditStream公开wire、BootWired spool上界与SYSTEM终止预留；实现exact handle/generation、copyout和Wait联合交付。验证：partial copy/stale/容量耗尽均保留source，terminal尾段不新增可失败步骤，Audit死亡不反锁D90。
 - [ ] 2.8 最小Audit root与七根generation接线：真实ELF/artifact、MM后Audit前置、PM initial permits、profile/bundle全等重生；QEMU跨越原64-slot上限并完成mount/CryptoReady，保留消费者停顿/退出与有界失败证据。
 
