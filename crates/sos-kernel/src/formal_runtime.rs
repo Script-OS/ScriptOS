@@ -5053,8 +5053,8 @@ fn return_formal_reply(
     unsafe { formal_restore_leaf() }
 }
 
-/// Local Invocation release and the first AuditCapacity failure reply may finish while the
-/// generation is Unhealthy. Only these terminal edges use the exact current-root proof.
+/// Terminal rejection, local Invocation release and AuditCapacity failure replies may finish
+/// while the generation is Unhealthy. They retain the exact current-root and hardware proof.
 #[cfg(target_arch = "riscv64")]
 fn return_formal_ordinary_terminal_reply(
     runtime: *mut FormalRuntime,
@@ -9878,6 +9878,9 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
             formal_trap_failure(KernelStatus::ProcessExiting),
         );
     }
+    // A live ordinary successor may still be in its original startup or service loop after
+    // another root's loss. Reject nonterminal work without effects so its own failure path
+    // can declare ReadyFailed/Exit; scheduling order does not grant Active authority.
     if ordinary_terminal_only
         && !matches!(
             decoded,
@@ -9897,7 +9900,13 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
                     .is_ok()
         )
     {
-        formal_runtime_stop();
+        return_formal_ordinary_terminal_reply(
+            runtime,
+            &execution,
+            &frame,
+            continuation,
+            formal_trap_failure(KernelStatus::ProcessExiting),
+        );
     }
     match decoded {
         Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
@@ -10662,7 +10671,9 @@ mod tests {
         assert!(guard_source.contains("ProcessExitDeclare"));
         assert!(guard_source.contains("BootRootReadyFailed"));
         assert!(guard_source.contains("mm_stage: None"));
-        assert!(guard_source.contains("formal_runtime_stop()"));
+        assert!(guard_source.contains("return_formal_ordinary_terminal_reply"));
+        assert!(guard_source.contains("KernelStatus::ProcessExiting"));
+        assert!(!guard_source.contains("formal_runtime_stop()"));
         assert!(!guard_source.contains("ready_contract_digest"));
         assert!(guard < guard_end);
     }

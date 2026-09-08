@@ -2742,3 +2742,63 @@ mm_stage=None），未改用户参数。仍停在原 Unhealthy 拒绝分支。ke
 `dd00b2a00b6f573e636f1502ed08b18cb4f9d1085208cbd4e6ab540cc3bca3a8`；trace
 `eb6f6f059c3b62694b0790a56c2da95018d5c15e390c684c421555605b28ec1b`。
 证据目录 `audit-seven-v49-mm-ready-fatal-probe-r3/`，所有进程已结束，运行副本已删除。
+
+## 65. Unhealthy ordinary 的非终态请求返回终态拒绝
+
+§64 的后继缺口按独立最小改动处理。ordinary 已有 terminal-only current 入口和
+`return_formal_ordinary_terminal_reply`，用于同代 Unhealthy 的本地 Invocation 释放等收尾。
+现在把非终态请求的直接 stop 改为用这个 helper 返回 ProcessExiting；仍先核对 exact current
+与原硬件/frame，再更新原 continuation 的返回字。没有更改 current-relative successor 选择，
+没有开放任何 Active capability/Wait/Ready 操作，也没有引入新的错误状态或终止事件。
+原 ProcessExitDeclare、普通 BootRootReadyFailed 和合法 InvocationClose allowlist 保持。
+
+Audit 原启动代码在 BootRootReady 返回失败后调用 fail_before_ready(stage2, status)，自然
+构造 BootRootReadyFailed。对于 ProcessExiting15，其原 blake3 failure digest 为
+`e3d67ccc82054395d581ca32d49c3044480f2f787285fdaba7787335d893f773`，由既有 domain、stage2
+与 status15 的 LE 编码计算；这个值用于核对真实用户请求，不能替用户注入 ReadyFailed。
+
+formal65 完整 host/cross/ELF/debt 与 signed raw-image 语义门通过，929 kernel tests 通过；
+Ready-MM fatal 172384 字节，最深231328字节，256KiB栈保持。冻结 v50 的 kernel SHA256 为
+`e4ec043dfc894d593256a7cd8d83f35eeb603d0dea0406157a6e1516c8577abd`。
+真实链路仍需核对 MM fault→Audit 自行 ReadyFailed→PM 原 Wait Terminal/自然 Exit→整代回收，
+在该证据完成前不把本项记为恢复通过。
+
+首次 v50 probe 已走完真实链路：MM fault、Audit 自然 ReadyFailed15、PM 原 Wait Terminal
+及自然 Exit16/stage6；三根 published 与四根 unpublished 最终回收、829页 scrub、35项 final
+事件全部到达，834轮 true 后下一轮 false。runner 的结束后断言仍失败，原因是它假设 MM
+也会命中独立 common-root D90 符号。实际 MM source/idle 各一次、完整 MM commit 进入/返回
+各一次、control revoke 进入/返回各一次；独立 common-root 符号只在 Audit 路径命中。
+
+v50 冻结 ELF 的 MM in-place commit 范围为 0x144bcc..0x144e70，编译器已将 common-root 和
+ledger 提交内联到其中，直接执行 lifecycle freeze、endpoint/wait 和 ledger 写入后才返回。
+该反汇编与源函数一致；不应为了满足观察脚本而给生产函数加 noinline。原始完整 trace 和
+failure-observations 保留在 `audit-seven-v50-mm-ready-fatal/`，它不是 runner 通过记录。
+后续 r2 保持生产镜像和注入方式，只按实际 ELF 修正观察断言并保存精确函数反汇编。
+
+独立待办：ordinary ReadyFailed 的零 failure digest 分支仍调用只接受 Active current 的
+`return_formal_reply`；在 Unhealthy 下应返回 InvalidDescriptor，却可能在回复准入处 stop。
+这是既有 allowlist 内错误回复的另一条接缝，本轮自然 Audit digest 非零，不受影响。
+后续按 malformed terminal request 单独验证和修复，不混入这次非终态拒绝改动。
+
+### r2 完整恢复通过
+
+`audit-seven-v50-mm-ready-fatal-r2/` 的 runner 与独立 verify.py 均通过。MM 原 Ready 成功后
+仅 user PC=0，真实 fault CSR12/0/0；MM source/idle/完整D90 commit/control revoke 均各一次。
+Audit 原 BootRootReady 返回15，随后自然提交原 stage2/status15 digest 的 ReadyFailed；Audit
+source/idle/D90 各一次。PM 原 StartPermit Wait 返回 `[0,0,u64::MAX,2<<32]`，自然声明
+ProviderDead16/PermitTerminal6。共四次 loss 后 trap（MM fault、Audit Ready、Audit ReadyFailed、
+PM Exit），未注入 Audit/PM 请求或内核返回。
+
+PM/MM/Audit 三根 published D130、后四根 unpublished rollback；829份 HS semantic scrub
+请求/响应身份逐项相关且唯一，无 import-window scrub。七次 final prepare 先于 effect，
+published/unpublished release、completion、ledger ack 各3/4次，lifecycle ack共7次，合计35项
+final事件。MemoryControl retire进入/返回各一次。834轮true后下一轮false，PM barrier后
+没有user restore，MM/Audit退出后各自不再恢复。所有QEMU/GDB已退出，run.raw已删除。
+
+runner_sha256 `6c87f0b7ad1824174e8cec830f5e4c14205af9b48e0ae01e91b41e81cc5e8a66`；
+observer_sha256 `43eefb2b4281984616835f515342c8f90027f8d390061817ec1c54f55b23aa7c`；
+trace_sha256 `02ce83358085439c7a1eb561b7813c8c9e0e5d8efa583481c6d607c8edc03529`；
+observations SHA256 `92dafb605316cc10cc352e402e456a07711b81ecf7dae296328bc6a148de1335`；
+verifier SHA256 `78fe557b74a050802030d6d81bfb31beab2e9348fe8c1bb9b86d0344804ed300`。
+本轮覆盖MM首次Ready后的这条实际successor时序，不代签Armed MM、全根Ready后MM故障、
+其它SYSTEM根及其余调度时序；2.3/2.4/2.7/2.8整体保持未完成。
