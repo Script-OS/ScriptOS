@@ -127,6 +127,15 @@ permit Terminal与DestroySource按PM冻结后的状态放进同一个Wait batch�
 idle41,856 bytes，仍使用256/240/16KiB配置。冻结镜像为`audit-seven-v20/`；三个PM终止QEMU
 及正常启动/两批RNG/CryptoReady/302条Drain回归通过。身份与本次证据见临时§36；2.4保持未完成。
 
+**2026-09-08 kernel D90 首轮切片**：PM barrier 后从账本逐个选择尚无 TerminationFact 的
+started ordinary root，MM 最后；每根独立预检/提交 D90 和 future wakes，既有 idle 栈每轮重置，
+不增加持久游标。PM 自身也消费联合 Wait 的 future wakes，删除旧 registration-zero 门。
+退出准入只要求无 current/active hart，保留 resident_harts 供后续 typed shootdown；原首次启动
+Gate-1 不变。912+1 内核测试、formal33 全部门和 43 runtime ROOT 通过，新入口最深209,696 bytes，
+沿用256/240/16KiB。最终 `audit-seven-v22/` 的早期 ReadyFailed 与七根 Ready 后 PM ProcessExit
+均通过 QEMU；后者实测六次 D90、MM 第六、下一次返回 false，全程无用户恢复。临时§37记录
+裁决、v21准入失败及修复、SHA与证据。IPC/bulk/fault/D130/completion回收仍未齐，2.4不勾选。
+
 **2026-09-08执行更新**：用户授权未逐项决策按推荐推进并写临时记录。[D131](../../../docs/decisions/D131-startup-audit-collection.md)
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码已切为 Native6 /

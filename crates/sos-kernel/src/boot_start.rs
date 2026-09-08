@@ -303,6 +303,20 @@ impl<
             PreparedBootPmD90State::Replay | PreparedBootPmD90State::Consumed => None,
         }
     }
+
+    pub(crate) fn event_preview(
+        &self,
+    ) -> Option<&PreparedWaitEventBatch<WAIT_THREADS, BOOT_ROOT_D90_WAIT_EVENTS>> {
+        match self.state {
+            PreparedBootPmD90State::Fresh => {
+                // SAFETY: successful Fresh prepare initializes the wait-event slot before
+                // publishing the state. Replay never initializes it, and commit marks the plan
+                // Consumed before moving the slot.
+                Some(unsafe { self.waits.assume_init_ref() })
+            }
+            PreparedBootPmD90State::Replay | PreparedBootPmD90State::Consumed => None,
+        }
+    }
 }
 
 /// A boot-origin Device that is already live while its driver Process is not yet published owns
@@ -2323,6 +2337,16 @@ pub(crate) struct PreparedBootMmD90<
     control: PreparedMmControlD90,
 }
 
+impl<const THREADS: usize, const ENDPOINTS: usize, const WAIT_THREADS: usize>
+    PreparedBootMmD90<THREADS, ENDPOINTS, WAIT_THREADS>
+{
+    pub(crate) const fn event_preview(
+        &self,
+    ) -> &PreparedWaitEventBatch<WAIT_THREADS, BOOT_ROOT_D90_WAIT_EVENTS> {
+        self.root.wait_event_batch()
+    }
+}
+
 enum PreparedMmControlD90 {
     Ready {
         plan: Option<PreparedMemoryControlRevocation>,
@@ -2556,10 +2580,11 @@ pub(crate) fn prepare_pre_ready_boot_mm_exit_d90<
     })
 }
 
-/// Revalidate and commit MM D90; exact replay checks every retained authority.
+/// Revalidate MM D90 without changing any authority; exact replay checks every retained
+/// authority.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 #[inline(never)]
-pub(crate) fn commit_boot_mm_d90<
+pub(crate) fn revalidate_boot_mm_d90<
     const PROCESSES: usize,
     const THREADS: usize,
     const PERMITS: usize,
@@ -2574,8 +2599,8 @@ pub(crate) fn commit_boot_mm_d90<
     const WAIT_SOURCES: usize,
     const WAIT_REGISTRATIONS: usize,
 >(
-    ledger: &mut BootGenerationLedger,
-    lifecycle: &mut StartCommitAuthority<
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<
         PROCESSES,
         THREADS,
         PERMITS,
@@ -2585,9 +2610,9 @@ pub(crate) fn commit_boot_mm_d90<
         PUB,
         VM_POOL,
     >,
-    memory_control: &mut MemoryControlAuthority,
+    memory_control: &MemoryControlAuthority,
     handoff: &BootMemoryHandoffAuthority,
-    endpoints: &mut EndpointAuthority<
+    endpoints: &EndpointAuthority<
         '_,
         ENDPOINTS,
         QUEUE,
@@ -2595,9 +2620,9 @@ pub(crate) fn commit_boot_mm_d90<
         WAIT_SOURCES,
         WAIT_REGISTRATIONS,
     >,
-    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
-    prepared: PreparedBootMmD90<THREADS, ENDPOINTS, WAIT_THREADS>,
-) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootExitError> {
+    fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    prepared: &PreparedBootMmD90<THREADS, ENDPOINTS, WAIT_THREADS>,
+) -> Result<(), BootRootExitError> {
     revalidate_ordinary_boot_root_d90(ledger, lifecycle, endpoints, fault, &prepared.root)?;
     match &prepared.control {
         PreparedMmControlD90::Ready { fact, .. } => {
@@ -2642,20 +2667,121 @@ pub(crate) fn commit_boot_mm_d90<
                 .map_err(BootRootExitError::AuthorityRejected)?;
         }
     }
+    Ok(())
+}
+
+/// Commit an MM D90 plan after [`revalidate_boot_mm_d90`] succeeds under the same mutation gate.
+/// Every operation after the first mutation is mechanical and infallible.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[inline(never)]
+pub(crate) fn commit_prevalidated_boot_mm_d90<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    memory_control: &mut MemoryControlAuthority,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    prepared: PreparedBootMmD90<THREADS, ENDPOINTS, WAIT_THREADS>,
+) -> BootGenerationWaitCommit<TerminationFact, WAIT_THREADS> {
+    let PreparedBootMmD90 { root, control } = prepared;
     // Prepared control already rejects runtime operations. Its exact binding and the Armed
     // handoff remain retained for typed reclaim; Ready control alone crosses into Revoking.
     if let PreparedMmControlD90::Ready {
         plan: Some(plan), ..
-    } = prepared.control
+    } = control
     {
         memory_control.commit_begin_revocation(plan);
     }
-    Ok(commit_prevalidated_ordinary_boot_root_d90(
+    commit_prevalidated_ordinary_boot_root_d90(ledger, lifecycle, endpoints, fault, root)
+}
+
+/// Revalidate and commit MM D90 under one mutation gate.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[inline(never)]
+pub(crate) fn commit_boot_mm_d90<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    memory_control: &mut MemoryControlAuthority,
+    handoff: &BootMemoryHandoffAuthority,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    prepared: PreparedBootMmD90<THREADS, ENDPOINTS, WAIT_THREADS>,
+) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootExitError> {
+    revalidate_boot_mm_d90(
         ledger,
         lifecycle,
+        memory_control,
+        handoff,
         endpoints,
         fault,
-        prepared.root,
+        &prepared,
+    )?;
+    Ok(commit_prevalidated_boot_mm_d90(
+        ledger,
+        lifecycle,
+        memory_control,
+        endpoints,
+        fault,
+        prepared,
     ))
 }
 

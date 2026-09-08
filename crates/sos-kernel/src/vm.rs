@@ -1047,6 +1047,14 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         Ok(self.asid_bindings[slot].active_harts)
     }
 
+    /// Kernel teardown may run after every hart switched out while stale translations remain.
+    /// This proves only absence of execution; resident_harts still belongs to typed shootdown.
+    pub(crate) fn execution_inactive(&self) -> bool {
+        self.asid_bindings
+            .iter()
+            .all(|binding| binding.active_harts == 0)
+    }
+
     /// Gate-1 observer: before the first scheduler transition no AddressSpace may be active or
     /// retain a translation on any hart. This is read-only and grants no VM mutation authority.
     pub(crate) fn execution_closed(&self) -> bool {
@@ -4117,8 +4125,11 @@ mod tests {
         let mut core = Core::new();
         let (root, asid) = alloc_space(&mut core);
         core.adopt_schedulable_harts(0b0101).unwrap();
+        assert!(core.execution_inactive());
+        assert!(core.execution_closed());
         core.switch_asid(None, Some(asid), 0, || {}).unwrap();
         core.switch_asid(None, Some(asid), 2, || {}).unwrap();
+        assert!(!core.execution_inactive());
         let first = 0x4000_0000;
         let second = first + PAGE_SIZE;
         let third = second + PAGE_SIZE;
@@ -4172,6 +4183,9 @@ mod tests {
         assert_eq!(core.test_translation_closures(), shootdowns);
 
         core.switch_asid(Some(asid), None, 0, || {}).unwrap();
+        assert!(core.execution_inactive());
+        assert!(!core.execution_closed());
+        assert_eq!(core.asid_bindings[0].resident_harts, 0b0001);
         core.unmap_4k(root, 0x4000_0000).unwrap();
         core.free_root(root).unwrap();
         core.release_asid(asid).unwrap();

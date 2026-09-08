@@ -286,8 +286,9 @@ formal_restore_leaf:
     .size formal_restore_leaf, .-formal_restore_leaf
 formal_restore_leaf_end:
 
-    # Successful PM-fatal D90 terminal state. This entry is deliberately distinct from the
-    # invariant-failure loop: it abandons the Frozen PM stack before waiting in kernel idle.
+    # Successful PM-fatal D90 continuation. This entry is deliberately distinct from resumable
+    # idle: interrupts stay disabled and every committed root returns here to abandon its consumed
+    # transaction frame before preparing the next root on a freshly reset kernel idle stack.
     .balign 4
     .globl formal_kernel_idle_entry
     .globl formal_kernel_idle_entry_end
@@ -296,7 +297,10 @@ formal_kernel_idle_entry:
     csrw    sscratch, zero
     csrw    sie, zero
     csrci   sstatus, 0x2
+.Lformal_kernel_d90_progress:
     lla     sp, FORMAL_RUNTIME_STORAGE + {idle_stack_top_offset}
+    call    formal_progress_generation_d90_rust
+    bnez    a0, .Lformal_kernel_d90_progress
 .Lformal_kernel_idle_wait:
     wfi
     j       .Lformal_kernel_idle_wait

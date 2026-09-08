@@ -460,6 +460,7 @@ pub(crate) struct PreparedFormalOrdinaryTerminalAddressSpace {
 #[repr(C, align(16))]
 pub(crate) struct PreparedFormalPmTerminal {
     d90: MaybeUninit<crate::production_runtime::ProductionPreparedBootPmD90>,
+    future_wakes: MaybeUninit<PreparedFormalFutureWakeBatch>,
     publication: MaybeUninit<PreparedFormalTerminalDeschedule>,
     address_space: MaybeUninit<crate::lifecycle::PreparedAddressSpaceSwitch>,
 }
@@ -2536,7 +2537,7 @@ impl FormalPublicationState {
         self.kernel_idle_satp
     }
 
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     fn resumable_idle_publication(&self) -> bool {
         self.current_thread == INVALID_SLOT
             && self.current_context == 0
@@ -5123,8 +5124,8 @@ fn return_formal_mm_start_failure_reply(
     unsafe { formal_restore_leaf() }
 }
 
-/// PM's common source-stack gate. No D90 write occurs here; the old registration-zero gate
-/// still bounds this route until the wider generation continuation owns wake delivery.
+/// PM's common source-stack gate. The complete D90 and future scheduler wake batch are
+/// preflighted before transferring the source-owned plan to the idle-stack continuation.
 #[cfg(target_arch = "riscv64")]
 #[no_mangle]
 #[inline(never)]
@@ -5151,6 +5152,15 @@ unsafe fn finish_formal_pm_terminal_preflight(
             status,
             ready_failure_digest,
             core::ptr::addr_of_mut!((*plan).d90).cast(),
+        )
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    let d90 = unsafe { (*plan).d90.assume_init_ref() };
+    let preview = d90.event_preview().unwrap_or_else(|| formal_runtime_stop());
+    unsafe {
+        (&*publication).preflight_formal_future_wake_batch_into(
+            preview,
+            core::ptr::addr_of_mut!((*plan).future_wakes).cast(),
         )
     }
     .unwrap_or_else(|_| formal_runtime_stop());
@@ -5201,8 +5211,15 @@ pub(crate) extern "C" fn formal_pm_terminal_continue_rust(
             core::ptr::addr_of_mut!((*plan).d90).cast(),
         )
     };
-    // The source gate proved registration_count == 0; a wake here is an invariant breach.
-    assert!(commit.wakes().as_slice().is_empty());
+    let future = unsafe { (*plan).future_wakes.assume_init_mut() };
+    assert_eq!(commit.wakes(), future.wakes());
+    unsafe {
+        (&mut *publication).commit_formal_future_wake_batch_in_place(
+            &mut *FormalRuntime::waits_ptr(runtime),
+            future,
+        )
+    };
+
     let prepared = unsafe {
         core::ptr::addr_of!((*plan).publication)
             .read()
@@ -5217,6 +5234,61 @@ pub(crate) extern "C" fn formal_pm_terminal_continue_rust(
         unsafe { plan.cast::<u8>().add(offset).write_volatile(0) };
     }
     unsafe { commit_formal_terminal_deschedule(runtime, publication, prepared, address_space) }
+}
+
+/// One kernel-only D90 step. Preparing the scheduler projection before the root mutation
+/// keeps Waiting/WaitCore publication consistent for the next root's own freeze. Ready frames
+/// may receive their terminal wait result, but this path never selects or restores a user.
+#[cfg(any(test, target_arch = "riscv64"))]
+#[inline(never)]
+unsafe fn progress_generation_root_d90(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+) -> Result<bool, KernelStatus> {
+    if !unsafe { &*publication }.resumable_idle_publication() {
+        return Err(KernelStatus::WrongState);
+    }
+    let Some(prepared) = (unsafe { FormalRuntime::prepare_next_generation_root_d90(runtime) })?
+    else {
+        return Ok(false);
+    };
+    let mut future =
+        unsafe { &*publication }.preflight_formal_future_wake_batch(prepared.event_preview())?;
+    let committed =
+        unsafe { FormalRuntime::commit_prevalidated_generation_root_d90(runtime, prepared) };
+    assert_eq!(committed.wakes(), future.wakes());
+    unsafe {
+        (&mut *publication).commit_formal_future_wake_batch_in_place(
+            &mut *FormalRuntime::waits_ptr(runtime),
+            &mut future,
+        )
+    };
+    Ok(true)
+}
+
+/// Called once per terminal idle activation, with the stack reset by assembly. Every true
+/// result commits a previously unterminated canonical root, so at most MAX_BOOT_ROOTS steps
+/// can occur. The ledger is the only progress record; false leaves typed resource reclaim
+/// outstanding and does not claim generation retirement.
+#[cfg(target_arch = "riscv64")]
+#[no_mangle]
+#[inline(never)]
+pub(crate) extern "C" fn formal_progress_generation_d90_rust() -> bool {
+    let storage = FORMAL_RUNTIME_STORAGE
+        .0
+        .get()
+        .cast::<FormalRuntimeStorage>();
+    let runtime = unsafe { core::ptr::addr_of_mut!((*storage).runtime) };
+    let publication = unsafe { core::ptr::addr_of_mut!((*storage).publication) };
+    if read_sscratch() != 0
+        || read_sie() != 0
+        || read_sstatus() & 2 != 0
+        || read_satp() != unsafe { &*publication }.kernel_idle_satp() as u64
+    {
+        formal_runtime_stop();
+    }
+    unsafe { progress_generation_root_d90(runtime, publication) }
+        .unwrap_or_else(|_| formal_runtime_stop())
 }
 
 /// The sole successful terminal tail. Both the PM exit declaration and a stamped PM fault use
@@ -10710,7 +10782,7 @@ mod tests {
     }
 
     #[test]
-    fn formal_pm_terminal_preflight_rejects_wait_registration_before_runtime_mutation() {
+    fn formal_pm_terminal_preflight_rejects_missing_current_without_consuming_waiters() {
         let mut publication_fixture = PublicationFixture::new();
         let mut runtime = Box::<MaybeUninit<FormalRuntime>>::new_uninit();
         let publication = publication_fixture.token();
@@ -10769,7 +10841,7 @@ mod tests {
             unsafe {
                 FormalRuntime::prepare_formal_pm_terminal_address_space_switch(runtime, &execution)
             },
-            Err(KernelStatus::OperationDenied)
+            Err(KernelStatus::WrongState)
         ));
         assert_eq!(waits.registration_count(), 1);
         assert_eq!(

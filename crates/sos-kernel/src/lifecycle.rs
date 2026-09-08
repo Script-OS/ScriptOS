@@ -15470,6 +15470,14 @@ impl<
         }
     }
 
+    /// Kernel-only teardown requires no current execution. Retained VM residency is allowed
+    /// here because D90 freezes ownership; typed final release must still close translations.
+    pub(crate) fn execution_inactive(&self) -> bool {
+        self.publication.current_execution().is_none()
+            && self.publication.current_hart_execution().is_none()
+            && self.vm.execution_inactive()
+    }
+
     /// Read-only Gate-1 proof that lifecycle has not published a Running/current execution and
     /// VM has not activated or retained an AddressSpace translation.
     pub(crate) fn execution_closed(&self) -> bool {

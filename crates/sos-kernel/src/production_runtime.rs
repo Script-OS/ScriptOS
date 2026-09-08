@@ -267,6 +267,30 @@ pub(crate) type ProductionPreparedBootPmD90 = PreparedBootPmD90<
     PRODUCTION_THREAD_SLOTS,
 >;
 
+/// One kernel-owned D90 step after the canonical PM barrier. The variant preserves MM's
+/// extra control/handoff proof; it is transient operation storage, never a progress cursor.
+pub(crate) enum PreparedGenerationRootD90 {
+    Ordinary(ProductionPreparedBootRootD90),
+    Mm(
+        crate::boot_start::PreparedBootMmD90<
+            PRODUCTION_THREAD_SLOTS,
+            PRODUCTION_ENDPOINTS,
+            PRODUCTION_THREAD_SLOTS,
+        >,
+    ),
+}
+
+impl PreparedGenerationRootD90 {
+    pub(crate) fn event_preview(
+        &self,
+    ) -> &crate::wait::PreparedWaitEventBatch<PRODUCTION_THREAD_SLOTS, { MAX_BOOT_ROOTS * 2 }> {
+        match self {
+            Self::Ordinary(plan) => plan.wait_event_batch(),
+            Self::Mm(plan) => plan.event_preview(),
+        }
+    }
+}
+
 #[cfg(target_arch = "riscv64")]
 struct FormalBootPermitWaitObjects<'a, PUB>
 where
@@ -4587,18 +4611,138 @@ where
         Ok(())
     }
 
+    /// Select and prepare a single remaining started root from retained generation facts.
+    /// This kernel-only entry requires the PM barrier and an inactive VM/current tuple. Each
+    /// successful step consumes one root; no user execution or persistent cursor participates.
+    ///
+    /// # Safety
+    /// The caller exclusively owns the production mutation gate and must commit the returned
+    /// plan, including its future scheduler wakes, before allowing another authority mutation.
+    #[inline(never)]
+    pub(crate) unsafe fn prepare_next_generation_root_d90(
+        target: *mut Self,
+    ) -> Result<Option<PreparedGenerationRootD90>, KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        if !lifecycle.execution_inactive() {
+            return Err(KernelStatus::WrongState);
+        }
+        let Some(root) = ledger.next_pm_terminated_root_d90()? else {
+            return Ok(None);
+        };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let endpoints = EndpointAuthority::new(endpoints, waits);
+        let fault = unsafe { &*core::ptr::addr_of!((*target).fault) };
+        let (_, is_mm) = ledger.root_is_pm_or_mm(root.process())?;
+        let exit = crate::lifecycle::FORMAL_EXIT_OPERATION;
+        let cause = TerminationCause::Killed;
+        let actor = TerminationActor::Kernel;
+        let status = KernelStatus::ProcessExiting as u64;
+        if is_mm {
+            let memory_control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+            let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+            let handoff = boot.handoff_authority();
+            let prepared = match handoff.phase() {
+                crate::boot_memory_handoff::BootMemoryHandoffPhase::Armed => {
+                    crate::boot_start::prepare_pre_ready_boot_mm_exit_d90(
+                        ledger,
+                        lifecycle,
+                        memory_control,
+                        handoff,
+                        &endpoints,
+                        fault,
+                        root.process(),
+                        exit,
+                        cause,
+                        actor,
+                        status,
+                    )
+                }
+                crate::boot_memory_handoff::BootMemoryHandoffPhase::Committed => {
+                    crate::boot_start::prepare_boot_mm_exit_d90(
+                        ledger,
+                        lifecycle,
+                        memory_control,
+                        handoff,
+                        &endpoints,
+                        fault,
+                        root.process(),
+                        exit,
+                        cause,
+                        actor,
+                        status,
+                    )
+                }
+                _ => return Err(KernelStatus::WrongState),
+            }
+            .map_err(map_boot_root_exit_error)?;
+            Ok(Some(PreparedGenerationRootD90::Mm(prepared)))
+        } else {
+            let prepared = prepare_ordinary_boot_root_exit_d90(
+                ledger,
+                lifecycle,
+                &endpoints,
+                fault,
+                root.process(),
+                exit,
+                cause,
+                actor,
+                status,
+            )
+            .map_err(map_boot_root_exit_error)?;
+            Ok(Some(PreparedGenerationRootD90::Ordinary(prepared)))
+        }
+    }
+
+    /// Consume one fully prepared generation D90 under the same idle mutation gate. All
+    /// admission and scheduler preview work must precede this infallible state-only tail.
+    ///
+    /// # Safety
+    /// The plan must be the unconsumed output of the matching prepare on this aggregate.
+    #[inline(never)]
+    pub(crate) unsafe fn commit_prevalidated_generation_root_d90(
+        target: *mut Self,
+        prepared: PreparedGenerationRootD90,
+    ) -> BootGenerationWaitCommit<TerminationFact, PRODUCTION_THREAD_SLOTS> {
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let mut endpoints = EndpointAuthority::new(endpoints, waits);
+        let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
+        match prepared {
+            PreparedGenerationRootD90::Ordinary(plan) => {
+                commit_prevalidated_ordinary_boot_root_d90(
+                    ledger,
+                    lifecycle,
+                    &mut endpoints,
+                    fault,
+                    plan,
+                )
+            }
+            PreparedGenerationRootD90::Mm(plan) => {
+                let memory_control =
+                    unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
+                crate::boot_start::commit_prevalidated_boot_mm_d90(
+                    ledger,
+                    lifecycle,
+                    memory_control,
+                    &mut endpoints,
+                    fault,
+                    plan,
+                )
+            }
+        }
+    }
+
     /// Joint terminal preflight for the formal PM scheduler edge.  The exact current execution,
     /// PM AddressSpace and vHart are derived from lifecycle publication; no caller payload can
-    /// select them.  The global registration count is checked here, before any PM D90 mutation,
-    /// because the closed-world terminal path has no deliverable waiter.
+    /// select them. The PM composite separately preflights and consumes its future wake batch.
     pub(crate) unsafe fn prepare_formal_pm_terminal_address_space_switch(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
     ) -> Result<PreparedAddressSpaceSwitch, KernelStatus> {
-        let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
-        if waits.registration_count() != 0 {
-            return Err(KernelStatus::OperationDenied);
-        }
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let current = lifecycle.current_formal_execution()?;
         if current.process() != execution.process()

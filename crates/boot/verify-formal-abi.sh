@@ -889,33 +889,35 @@ do
     fi
 done
 
-# PM termination carries its prepared transaction in a0 across the assembly stack switch,
-# so these roots participate only in the complete 240KiB call-depth proof below.  Keep the
-# ELF/frame witnesses explicit without applying the ordinary singleton-scratch frame policy.
-for formal_pm_terminal_symbol in \
+# PM termination carries its prepared transaction in a0 across the assembly stack switch, and
+# kernel D90 progress resets the idle stack between transactions. These roots participate only in
+# the complete 240KiB call-depth proof below. Keep their ELF/frame witnesses explicit without
+# applying the ordinary singleton-scratch frame policy.
+for formal_d90_function_symbol in \
     finish_formal_pm_terminal_preflight \
-    formal_pm_terminal_continue_rust
+    formal_pm_terminal_continue_rust \
+    formal_progress_generation_d90_rust
 do
-    formal_pm_terminal_record=$(formal_symbol_record "$formal_pm_terminal_symbol") || {
-        echo "formal SoS kernel ELF is missing PM terminal function symbol: $formal_pm_terminal_symbol" >&2
+    formal_d90_function_record=$(formal_symbol_record "$formal_d90_function_symbol") || {
+        echo "formal SoS kernel ELF is missing D90 function symbol: $formal_d90_function_symbol" >&2
         exit 1
     }
-    set -- $formal_pm_terminal_record
+    set -- $formal_d90_function_record
     if [ "$3" != "FUNC" ] || [ "$4" != "GLOBAL" ]; then
-        echo "formal PM terminal function has the wrong ELF shape: $formal_pm_terminal_symbol" >&2
+        echo "formal D90 function has the wrong ELF shape: $formal_d90_function_symbol" >&2
         exit 1
     fi
-    formal_pm_terminal_stack_record_count=$(printf '%s\n' "$FORMAL_STACK_SIZES" | \
-        awk -v symbol="$formal_pm_terminal_symbol" '$NF == symbol { count += 1 } END { print count + 0 }')
-    if [ "$formal_pm_terminal_stack_record_count" -ne 1 ]; then
-        echo "formal PM terminal function lacks one stable stack-size record: $formal_pm_terminal_symbol" >&2
+    formal_d90_function_stack_record_count=$(printf '%s\n' "$FORMAL_STACK_SIZES" | \
+        awk -v symbol="$formal_d90_function_symbol" '$NF == symbol { count += 1 } END { print count + 0 }')
+    if [ "$formal_d90_function_stack_record_count" -ne 1 ]; then
+        echo "formal D90 function lacks one stable stack-size record: $formal_d90_function_symbol" >&2
         exit 1
     fi
-    formal_pm_terminal_stack_bytes=$(printf '%s\n' "$FORMAL_STACK_SIZES" | \
-        awk -v symbol="$formal_pm_terminal_symbol" '$NF == symbol { print $1; exit }')
-    case "$formal_pm_terminal_stack_bytes" in
+    formal_d90_function_stack_bytes=$(printf '%s\n' "$FORMAL_STACK_SIZES" | \
+        awk -v symbol="$formal_d90_function_symbol" '$NF == symbol { print $1; exit }')
+    case "$formal_d90_function_stack_bytes" in
         ''|*[!0-9]*)
-            echo "formal PM terminal function has malformed stack-size record: $formal_pm_terminal_symbol" >&2
+            echo "formal D90 function has malformed stack-size record: $formal_d90_function_symbol" >&2
             exit 1
             ;;
     esac
@@ -1101,6 +1103,7 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         commit_formal_ordinary_terminal_in_place \
         finish_formal_pm_terminal_preflight \
         formal_pm_terminal_continue_rust \
+        formal_progress_generation_d90_rust \
         formal_handle_ordinary_process_exit \
         formal_handle_ordinary_ready_failed \
         formal_handle_ordinary_terminal_fatal
@@ -1913,6 +1916,15 @@ if [ "$formal_pm_terminal_continue_call_count" -ne 1 ]; then
     exit 1
 fi
 
+formal_generation_d90_progress_call_count=$(awk '
+    /jalr[[:space:]]+ra,/ && /<formal_progress_generation_d90_rust>/ { count += 1 }
+    END { print count + 0 }
+' "$FORMAL_IDLE_OBJDUMP")
+if [ "$formal_generation_d90_progress_call_count" -ne 1 ]; then
+    echo "formal kernel idle must call formal_progress_generation_d90_rust exactly once" >&2
+    exit 1
+fi
+
 formal_resumable_idle_end_record=$(formal_symbol_record formal_resumable_idle_entry_end) || {
     echo "formal SoS kernel ELF is missing unique resumable idle boundary" >&2
     exit 1
@@ -2198,45 +2210,6 @@ awk '
         failed = 1
         exit 1
     }
-    function exact(expected,   cursor, count, found) {
-        count = 0
-        found = 0
-        for (cursor = 1; cursor <= lines; cursor += 1) {
-            if (code[cursor] == expected) {
-                count += 1
-                found = cursor
-            }
-        }
-        if (count != 1) {
-            fail("expected exactly one instruction: " expected)
-        }
-        return found
-    }
-    function first(pattern,   cursor) {
-        for (cursor = 1; cursor <= lines; cursor += 1) {
-            if (code[cursor] ~ pattern) {
-                return cursor
-            }
-        }
-        fail("missing instruction pattern: " pattern)
-    }
-    function last(pattern,   cursor, found) {
-        found = 0
-        for (cursor = 1; cursor <= lines; cursor += 1) {
-            if (code[cursor] ~ pattern) {
-                found = cursor
-            }
-        }
-        if (found == 0) {
-            fail("missing instruction pattern: " pattern)
-        }
-        return found
-    }
-    function before(left, right, label) {
-        if (left >= right) {
-            fail("instruction order drifted: " label)
-        }
-    }
     {
         lines += 1
         code[lines] = $0
@@ -2245,24 +2218,27 @@ awk '
         if (failed) {
             exit 1
         }
-        clear_sscratch = exact("csrrwzero,sscratch,zero")
-        clear_sie = exact("csrrwzero,sie,zero")
-        clear_sstatus_sie = exact("csrrcizero,sstatus,2")
-        stack_pc = first("^auipcsp,")
-        stack_finish = last("^(addi|ld)sp,")
-        wfi = exact("wfi")
-        loop = first("^jalzero,")
-        before(clear_sscratch, clear_sie, "clear sscratch before sie")
-        before(clear_sie, clear_sstatus_sie, "clear sie before sstatus.SIE")
-        before(clear_sstatus_sie, stack_pc, "CSR cleanup before idle stack address")
-        before(stack_pc, stack_finish, "complete the runtime-storage stack address")
-        before(stack_finish, wfi, "abandon the Frozen PM stack before WFI")
-        if (wfi + 1 != loop || loop != lines) {
-            fail("idle must end in a local WFI/unconditional-branch loop")
+        if (lines != 10) {
+            fail("kernel idle D90 entry must contain exactly the 10 linked instructions")
+        }
+        if (code[1] != "csrrwzero,sscratch,zero" \
+            || code[2] != "csrrwzero,sie,zero" \
+            || code[3] != "csrrcizero,sstatus,2") {
+            fail("kernel idle must clear sscratch, sie and sstatus.SIE before D90 progress")
+        }
+        if (code[4] !~ /^auipcsp,-?[0-9]+$/ || code[5] !~ /^addisp,sp,-?[0-9]+$/ \
+            || code[6] !~ /^auipcra,-?[0-9]+$/ || code[7] !~ /^jalrra,-?[0-9]+\(ra\)$/) {
+            fail("each D90 round must reset the existing idle stack immediately before its Rust call")
+        }
+        if (code[8] !~ /^(bnea0,zero,|c\.bneza0,)0x[0-9a-f]+$/) {
+            fail("kernel idle must branch on the Rust progress result")
+        }
+        if (code[9] != "wfi" || code[10] !~ /^jalzero,0x[0-9a-f]+$/) {
+            fail("completed generation progress must enter the terminal WFI loop")
         }
         for (cursor = 1; cursor <= lines; cursor += 1) {
-            if (code[cursor] == "sret" || code[cursor] ~ /^jalr?ra,/) {
-                fail("terminal kernel idle must not call or return to VU")
+            if (code[cursor] == "sret" || code[cursor] == "ret") {
+                fail("terminal kernel idle must not return to VU")
             }
             if (code[cursor] ~ /^(sd|sw|sh|sb|sc\.|amo)/) {
                 fail("terminal kernel idle must switch stacks before any memory write")
@@ -2270,6 +2246,48 @@ awk '
         }
     }
 ' "$FORMAL_IDLE_NORMALIZED"
+
+formal_idle_stack_reset_hex=$(awk '
+    $2 == "auipc" && $3 ~ /^sp,/ {
+        pc = $1
+        sub(/:$/, "", pc)
+        count += 1
+        found = tolower(pc)
+    }
+    END {
+        if (count != 1) exit 1
+        print found
+    }
+' "$FORMAL_IDLE_OBJDUMP") || {
+    echo "formal kernel idle must contain one addressable idle-stack reset" >&2
+    exit 1
+}
+
+formal_idle_progress_target_hex=$(awk '
+    /^(bnea0,zero,|c\.bneza0,)0x[0-9a-f]+$/ {
+        target = $0
+        sub(/^.*0x/, "", target)
+        count += 1
+        found = tolower(target)
+    }
+    END {
+        if (count != 1) exit 1
+        print found
+    }
+' "$FORMAL_IDLE_NORMALIZED") || {
+    echo "formal kernel idle must contain one linked progress branch" >&2
+    exit 1
+}
+case "$formal_idle_stack_reset_hex:$formal_idle_progress_target_hex" in
+    *[!0-9a-fA-F:]*|:*|*:)
+        echo "formal kernel idle progress loop has malformed linked addresses" >&2
+        exit 1
+        ;;
+esac
+if [ $((0x$formal_idle_stack_reset_hex)) -ne $((0x$formal_idle_progress_target_hex)) ]; then
+    echo "formal kernel idle progress branch must return to the idle-stack reset" >&2
+    exit 1
+fi
 
 formal_idle_wfi_hex=$(awk '
     $2 == "wfi" {

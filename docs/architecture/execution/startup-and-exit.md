@@ -2795,12 +2795,18 @@ active/resident-hart、formal Ready→Running/current tuple、`stvec/sscratch/ss
 同一runtime gate必须同时完成formal current/publication clear预检，以及
 `switch_address_space(Some(PM AS), None, ...)`的move-only VM/ASID预检；该准备事实
 可以跨越D90 commit，因为D90只会使PM AddressSpace `Live -> Frozen`，不改变已封存的
-ASID/root/active-hart事实。随后完成PM的generation-aware D90，使 lifecycle Thread/
-AddressSpace与fault domain Frozen，并把ledger固定为`Unhealthy(PmLost)`。D90成功后
+ASID/root/active-hart事实。全部预检在源栈完成，首个D90写入以前切到既有kernel idle栈；
+随后消费源栈计划，完成PM的generation-aware D90，使 lifecycle Thread/AddressSpace与fault domain
+Frozen，并把ledger固定为`Unhealthy(PmLost)`。D90成功后
 不得再调用任何可失败的预检；只能消费已准备的AddressSpace switch，以同一
 relocated bootstrap receipt给出的kernel-idle `satp`提交hardware/VM hart迁移，
 然后清空formal current tuple。不允许先清current再切VM；否则任何中间失效都会使
-调度事实与硬件`satp`分裂。最后一步不是在 PM kernel stack 上停转，而是跳入现有 formal runtime
-storage 内的 kernel-owned idle stack，保持 `sscratch/sie=0` 并进入 `wfi` 循环。该序列没有
-`sret`。interrupt、`SPP=1`、current/CSR 漂移或 D90/VM 任一步不一致都进入独立 fail-stop，
+调度事实与硬件`satp`分裂。源计划消费完毕后擦除，最后进入现有 formal runtime storage
+的 kernel-owned idle 入口，保持 `sscratch/sie=0`。PM 的该次提交在这里结束；
+随后由内核开启独立的逐根 D90 事务，按账本选择尚无 TerminationFact 的 started ordinary root，
+MM 最后。每根首写前预检自身 D90 与 scheduler future wakes，提交后消费 exact wakes，
+再重置 idle SP 开始下一根。没有用户恢复或持久进度游标。PM 自身的 provider/permit 联合
+Wait batch 也在 PM 首写前准备 future wakes，提交后消费，不再要求全局 registration 为零。
+尚无下一根时暂入 `wfi`；这只表示第一轮 root D90 结束，IPC/bulk/fault/D130/completion
+仍须完成 typed 回收。该序列没有 `sret`。interrupt、`SPP=1`、current/CSR 漂移或 D90/VM 任一步不一致都进入独立 fail-stop，
 不得发布 PM death、清 current 或进入成功 idle 尾段。

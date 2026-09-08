@@ -1936,6 +1936,56 @@ impl BootGenerationLedger {
         Ok(generation)
     }
 
+    /// Select the next canonical live root after exact PM D90 closed user execution. Ordinary
+    /// roots retain blueprint order and SYSTEM MM is considered only after every ordinary root.
+    /// This is a read-only identity plan: the caller must still run the role-specific lifecycle
+    /// and resource D90 preflights before committing that root.
+    pub(crate) fn next_pm_terminated_root_d90(
+        &self,
+    ) -> Result<Option<BootRootStartPlan>, KernelStatus> {
+        let generation = self.preflight_published_health()?;
+        if self.phase != BootGenerationPhase::Unhealthy || self.pending_source_release().is_some() {
+            return Err(KernelStatus::WrongState);
+        }
+        let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
+        let pm_index = blueprint.pm_root_index as usize;
+        let pm_termination = self.root_termination_facts[pm_index]
+            .filter(|fact| fact.cause != TerminationCause::StartFailed)
+            .ok_or(KernelStatus::WrongState)?;
+        let pm = self.roots[pm_index].ok_or(KernelStatus::StalePermit)?;
+        if pm_termination.process != pm.process()
+            || pm_termination.lifecycle_epoch != pm.prepared_lifecycle_epoch()
+            || pm_termination.address_space != Some(pm.address_space())
+            || pm_termination.context != Some(pm.expected_context())
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+
+        let mm_index = blueprint.mm_root_index as usize;
+        for root_index in 0..blueprint.root_count as usize {
+            if root_index == pm_index || root_index == mm_index {
+                continue;
+            }
+            if self.started_mask & (1u16 << root_index) != 0
+                && self.root_termination_facts[root_index].is_none()
+            {
+                return self
+                    .preflight_root(generation, root_index as u32)
+                    .map(Some)
+                    .map_err(|_| KernelStatus::StalePermit);
+            }
+        }
+        if self.started_mask & (1u16 << mm_index) != 0
+            && self.root_termination_facts[mm_index].is_none()
+        {
+            return self
+                .preflight_root(generation, blueprint.mm_root_index)
+                .map(Some)
+                .map_err(|_| KernelStatus::StalePermit);
+        }
+        Ok(None)
+    }
+
     /// Local started-root rebind after `preflight_published_health` completed in the same
     /// interrupt-disabled, single-owner idle activation.  It deliberately does not repeat the
     /// global topology scan: generation, policy and phase are rechecked before the existing exact
@@ -8715,6 +8765,37 @@ mod runtime_gate_tests {
         }
     }
 
+    fn post_pm_barrier_selection_fixture() -> BootGenerationLedger {
+        let (mut ledger, _process, _source, _waits, mut pm_termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        ledger.policy_generation = ledger.generation;
+        let mut blueprint = ledger.blueprint.unwrap();
+        blueprint.mm_root_index = 1;
+        ledger.blueprint = Some(blueprint);
+
+        let ordinary = ledger.roots[2].unwrap();
+        ledger.root_view_leases[2] = None;
+        ledger.started_mask |= 1 << 2;
+        ledger.start_sequences[2] = 42;
+        ledger.start_lifecycle_epochs[2] = Some(ordinary.prepared_lifecycle_epoch());
+
+        let pm = ledger.roots[blueprint.pm_root_index as usize].unwrap();
+        pm_termination.process = pm.process();
+        pm_termination.exit = ExitOperationId::new(702).unwrap();
+        pm_termination.cause = TerminationCause::Fault;
+        pm_termination.lifecycle_epoch = pm.prepared_lifecycle_epoch();
+        pm_termination.address_space = Some(pm.address_space());
+        pm_termination.context = Some(pm.expected_context());
+        ledger.root_termination_facts[blueprint.pm_root_index as usize] = Some(pm_termination);
+        ledger.unhealthy = Some(BootGenerationFirstFailure::Root {
+            root_index: blueprint.pm_root_index,
+            reason: BootGenerationUnhealthyReason::PmLost,
+        });
+        ledger.phase = BootGenerationPhase::Unhealthy;
+        assert!(ledger.validate_published_health_consistency().is_ok());
+        ledger
+    }
+
     #[test]
     fn audit_capacity_failure_is_first_cause_wakes_and_survives_later_root_loss() {
         let (mut ledger, process, source, mut waits, termination) =
@@ -9320,6 +9401,118 @@ mod runtime_gate_tests {
             ),
             before
         );
+    }
+
+    #[test]
+    fn post_pm_barrier_root_selection_rejects_pre_barrier_and_stale_health() {
+        let (mut active, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        active.policy_generation = active.generation;
+        assert_eq!(
+            active.next_pm_terminated_root_d90(),
+            Err(KernelStatus::WrongState)
+        );
+
+        let (mut unhealthy, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        unhealthy.policy_generation = unhealthy.generation;
+        assert_eq!(
+            unhealthy.next_pm_terminated_root_d90(),
+            Err(KernelStatus::WrongState)
+        );
+
+        let (mut pm_start_failed, _process, _source, _waits, mut termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        pm_start_failed.policy_generation = pm_start_failed.generation;
+        let blueprint = pm_start_failed.blueprint.unwrap();
+        let pm = pm_start_failed.roots[blueprint.pm_root_index as usize].unwrap();
+        pm_start_failed.phase = BootGenerationPhase::Unhealthy;
+        pm_start_failed.started_mask = 0;
+        pm_start_failed.ready_mask = 0;
+        pm_start_failed.start_sequences[0] = 0;
+        pm_start_failed.start_sequences[1] = 0;
+        pm_start_failed.start_lifecycle_epochs[0] = None;
+        pm_start_failed.start_lifecycle_epochs[1] = None;
+        pm_start_failed.pm_handoff = None;
+        pm_start_failed.unhealthy = Some(BootGenerationFirstFailure::Root {
+            root_index: blueprint.pm_root_index,
+            reason: BootGenerationUnhealthyReason::RootStartFailed,
+        });
+        termination.process = pm.process();
+        termination.lifecycle_epoch = pm.prepared_lifecycle_epoch();
+        termination.address_space = Some(pm.address_space());
+        termination.context = Some(pm.expected_context());
+        termination.cause = TerminationCause::StartFailed;
+        pm_start_failed.root_termination_facts[blueprint.pm_root_index as usize] =
+            Some(termination);
+        let mut fault = BootFault::armed_for_test();
+        pm_start_failed.root_view_leases[1] = Some(fixture_unpublished_view_lease(
+            &mut fault,
+            pm_start_failed.roots[1].unwrap().address_space(),
+            pm_start_failed.generation.unwrap(),
+            pm_start_failed.roots[1].unwrap().role(),
+        ));
+        assert!(pm_start_failed
+            .validate_published_health_consistency()
+            .is_ok());
+        assert_eq!(
+            pm_start_failed.next_pm_terminated_root_d90(),
+            Err(KernelStatus::WrongState)
+        );
+
+        let mut stale = post_pm_barrier_selection_fixture();
+        stale.root_view_identities[2]
+            .as_mut()
+            .expect("fixture retains canonical root identity")
+            .digest = [0; 32];
+        assert_eq!(
+            stale.next_pm_terminated_root_d90(),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn post_pm_barrier_root_selection_keeps_ordinary_order_and_mm_last() {
+        let mut ledger = post_pm_barrier_selection_fixture();
+        let blueprint = ledger.blueprint.unwrap();
+        assert_eq!(blueprint.mm_root_index, 1);
+
+        let ordinary = ledger.next_pm_terminated_root_d90().unwrap().unwrap();
+        assert_eq!(ordinary.root_index(), 2);
+        assert_ne!(ordinary.root_index(), blueprint.pm_root_index);
+
+        let ordinary_root = ledger.roots[ordinary.root_index() as usize].unwrap();
+        ledger.root_termination_facts[ordinary.root_index() as usize] = Some(TerminationFact {
+            process: ordinary_root.process(),
+            exit: ExitOperationId::new(703).unwrap(),
+            cause: TerminationCause::Killed,
+            actor: TerminationActor::Kernel,
+            status: KernelStatus::ProcessExiting as u64,
+            lifecycle_epoch: ordinary_root.prepared_lifecycle_epoch(),
+            address_space: Some(ordinary_root.address_space()),
+            context: Some(ordinary_root.expected_context()),
+            attachment_count: 0,
+            attachments: [None; crate::capability::MAX_HANDLES_PER_PROCESS],
+        });
+        assert!(ledger.validate_published_health_consistency().is_ok());
+
+        let mm = ledger.next_pm_terminated_root_d90().unwrap().unwrap();
+        assert_eq!(mm.root_index(), blueprint.mm_root_index);
+        let mm_root = ledger.roots[mm.root_index() as usize].unwrap();
+        ledger.root_termination_facts[mm.root_index() as usize] = Some(TerminationFact {
+            process: mm_root.process(),
+            exit: ExitOperationId::new(704).unwrap(),
+            cause: TerminationCause::Killed,
+            actor: TerminationActor::Kernel,
+            status: KernelStatus::ProcessExiting as u64,
+            lifecycle_epoch: mm_root.prepared_lifecycle_epoch(),
+            address_space: Some(mm_root.address_space()),
+            context: Some(mm_root.expected_context()),
+            attachment_count: 0,
+            attachments: [None; crate::capability::MAX_HANDLES_PER_PROCESS],
+        });
+        assert!(ledger.validate_published_health_consistency().is_ok());
+        assert_eq!(ledger.next_pm_terminated_root_d90(), Ok(None));
     }
 
     #[test]

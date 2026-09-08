@@ -900,3 +900,91 @@ DeadlineExceeded(8)，随后完成三个48-byte TakeResult envelope与三个Clos
 **Migration debt**：formal PM的registration-zero门继续保留；返回的wake仍需要后续内核整代推进
 消费。Unhealthy PM入口、MM正式终止路由以及IPC/bulk/fault/D130/completion整代闭包尚未完成。
 本切片不勾选2.4，不把端点Closing当作资源回收完成。
+
+
+## 37. PM barrier 后由内核逐根完成 D90
+
+本轮继续使用 256 KiB Thread/idle 栈、240 KiB 调用深度预算和 16 KiB 余量。新增路径最深
+209,696 bytes，直接返回短命 prepared 值即可，不再为了单帧拆分对象或增加常驻 scratch。
+
+**本轮裁决**：PM 已有精确 TerminationFact，且 current、硬件/VM 执行归属全部清除以后，
+由 kernel idle 入口继续处理其余 started root。选择器先校验完整 published health，拒绝
+Active、PM 尚存活或仅有 StartFailed 的状态；普通根按 blueprint index 选择，MM 最后。
+下一根直接由 started mask 与已保留的 TerminationFact 决定，不增加进度游标。
+
+这些根并未自行请求退出，因此使用 `Killed / Kernel / ProcessExiting` 和已有
+`FORMAL_EXIT_OPERATION`，不伪造硬件 fault。整代已有 first failure 保持不变。
+MM 的 Armed handoff 走 pre-Ready D90，Committed handoff 走 Ready MM revoke/D90；其它
+phase 拒绝，不能在 Ready 路径失败后退回 pre-Ready。
+
+**事务边界**：每根先准备 lifecycle/provider/Wait/ledger 以及 scheduler future-wake 计划，
+同一个禁中断 mutation gate 内提交真实 D90，再消费 exact wake batch。Ready 投影只保存
+终局回复、清除 Wait 身份，方便下一根正确冻结；整条路径不选择 successor，也不恢复用户执行。
+PM 自己同样预检并消费 provider/permit 联合 batch 的 future wakes，因此删除旧的全局
+registration-zero 门。PM 自身 Wait 已在 after-freeze 投影中排除。
+
+原 terminal idle 汇编每次调用 Rust 前重置到既有 idle stack top。一次返回 true 对应一根
+此前未终止的 root；返回 false 表示 started root 的第一轮 D90 已完成，进入原 WFI 循环。
+这里的重复预检属于下一根独立事务，发生在上一根 commit/AS/current 尾段完全结束以后，
+没有向 PM 的不可失败尾段插入新的可失败操作。
+
+**验证**：912 项 kernel 常规测试通过，formal31 完整 host/cross/ELF/debt/signed raw 门通过，
+另 1 项实际签名 raw 语义测试通过。43 个 runtime ROOT，PM ProcessExit / fatal / ReadyFailed
+深度 124,480 / 124,512 / 124,544 bytes，source preflight 124,432，PM idle continuation 41,856；
+新 kernel progress 为 209,696。SoS bootstrap 59,712、HS 122,896 仍满足原门。
+
+冻结 `audit-seven-v21/`，kernel SHA256
+`612b6daf261964de0e23e5c7a5ff02154feb270f41629c9584d8a76980101296`，signed raw
+`3a9d517613bf0439aa8f2d6ccd1ffa198e54118bd9e6cad316535116b5bfde81`，provisioned raw
+`34069c7a78296f6e8e168ca0d2b39ff77941af68e7b3f7fcbabc847ab0205318`。
+slot bundle 16,407,936 bytes、offset 4,096、余量 365,184；resident 保持 878/1024 页。
+
+**尚未完成**：这一步只处理全体 started root 的 D90/Endpoint Closing 与 MM 控制撤销。
+IPC/bulk/fault/D130/completion 的 typed 回收、PM 最后释放、Unhealthy PM 入口及 MM 用户终止
+路由继续拆分处理。没有将 WFI 或 Endpoint Closing 当成整代资源闭包，2.4 保持未完成。
+
+
+v21 实机验证暴露了准入错误：七根 Ready 后注入 PM ProcessExit，PM D90/current 清除均已完成，
+但首次 kernel progress 进入 fail-stop；早期 PM ReadyFailed 同样复现。原因是这里误用了首次
+启动门 `execution_closed()`，它同时要求 active_harts 和 resident_harts 为零。正常切出
+AddressSpace 只清 active_harts，必须保留 resident_harts 供后续 shootdown 使用。
+
+修正为独立的只读 `execution_inactive()`：publication 没有 current/hart execution，VM 全部
+active_harts 为零即可开始 D90。原 Gate-1 门不变，也不清除驻留记录或提前确认 translation
+closure。现有 VM 的实际 switch/切出/回收测试补断言，验证 inactive 与 retained translation
+可以同时成立。912 项 host 再次通过。v21 工件和失败 trace 保留，不把其绿色 ELF 门写成 QEMU
+成功；最终运行证据以后续修正版为准。
+
+
+修正版 formal33 完整门通过（formal32 仅在新增谓词的格式检查处拒绝，未产出 signed raw）。
+912 常规 + 1 signed raw 内核测试、43 个 ROOT 和上述栈深度均保持。最终冻结 `audit-seven-v22/`：
+kernel SHA256 `355bc471670d2d50de6e643b36e3a7d1922e7436ee70123ddd5e457406aff0f8`，
+signed raw `4fee5257b72365964a5b93bcf6de057b0b062f607951d9a5647858309ad33b86`，
+provisioned raw `2080bb99ae0870f0f7bd521c42c9843e0e1921755e49be5dc147b9ec1653230f`。
+slot 与 resident 用量仍为上述值。
+
+`audit-seven-v22-pm-ready-failed/` 已通过：只在自然 PM Ready 用户 ecall 前将请求换为
+ReadyFailed；源计划 0x5de8f070、source top 0x5de9bd10，PM 首个 D90 写入前到 idle Rust 入口
+SP=0x5de4c000，仍持有旧 current。PM commit 后 current/sscratch 清零、源计划首字清零；
+新 progress 从同一 idle top 执行并真实返回 false，证明没有 started child 待 D90。
+此观察不代替未启动 child 资源闭包的完整 typed release 证据。
+
+
+`audit-seven-v22-generation-d90/` 也通过：按真实保存帧核对 MM 与五根 ordinary Ready 成功回复，
+集合为 {1,2,3,4,5,6}。随后只在 PM 本身的用户 ecall 处将请求换为 ProcessExit(status=7,
+reason=9)，不改内核页、PTE、账本或返回值。PM barrier 后观察到六次 Rust progress 返回 true；
+第六次进入实际 `commit_prevalidated_boot_mm_d90`，随后第七次激活返回 false。每次入口与
+返回 SP 都是 0x5de4c000，current_context/sscratch 均为零，入口 sie/SIE 为零；注入后
+`formal_restore_leaf` 未再到达。观察停在 idle 的真实调用返回点，尚未执行最终 WFI。
+两个成功场景的 observations.json 固定输入、observer、runner、trace 和 UART SHA。
+
+v21 的前两次 observer 失败也保留：第一次错误假设 MM Ready 后立即恢复 MM；第二次试图在
+VU 断点读取不可访问的内核页。后续按保存帧匹配回复、只在内核入口读取内核状态。v21 第三次
+与早期 ReadyFailed 才是真实内核准入失败，已由上述 active/resident 区分修正；不混淆这些证据。
+
+
+后续最小切片先梳理 typed IPC closure 的 production 接线。现有 lifecycle `begin_reclaim`、
+`record_ipc_reclaim_receipt` 与 IPC 的 `PreparedProviderDeadAttempt::wait_preview()` 可复用；
+已有一体化 `reclaim_provider_ipc_step` 同时处理 request attachments/bulk，并在内部提交后返回
+wakes，不能直接接到 formal 尾段。下一轮应先确定其预检/提交边界和真实附件闭包，再接内核
+推进；不以临时 Unsupported 跳过已有 bulk Invocation，也不在 IPC 完成后立即代签 final release。

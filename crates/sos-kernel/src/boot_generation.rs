@@ -9850,7 +9850,16 @@ mod tests {
             Ok(ProcessLifecycle::Live)
         );
         assert_eq!(ledger.root_termination_fact(mm_process), Ok(None));
-        // MM remains eligible for kernel D90 after PM has closed user resumption.
+        // Kernel progress selects the actual remaining MM after PM closes user resumption;
+        // the unstarted child was already terminalized and must never be selected again.
+        assert_eq!(
+            ledger
+                .next_pm_terminated_root_d90()
+                .unwrap()
+                .unwrap()
+                .process(),
+            mm_process
+        );
         let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
         let control_object = materializer.initial_handle_object(1, 3).unwrap();
         let armed = handoff.armed_fact(handoff_object, mm_fact).unwrap();
@@ -9977,6 +9986,7 @@ mod tests {
         assert!(mm_replay.wakes().as_slice().is_empty());
         assert!(ledger.preflight_root_loss_state(mm_process).is_err());
         assert!(ledger.preflight_mm_loss_state(mm_process).is_err());
+        assert_eq!(ledger.next_pm_terminated_root_d90(), Ok(None));
     }
 
     #[test]
