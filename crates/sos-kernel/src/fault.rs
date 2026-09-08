@@ -3091,6 +3091,22 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         })
     }
 
+    pub(crate) fn has_attachment_in_range(
+        &self,
+        address_space: AddressSpaceId,
+        start: u64,
+        end: u64,
+    ) -> bool {
+        self.pages.iter().any(|slot| {
+            matches!(slot,
+                ResidentPageSlot::Live { attachments, .. }
+                    if attachments.iter().flatten().any(|attachment|
+                        attachment.address_space == address_space
+                        && attachment.gva >= start && attachment.gva < end)
+            )
+        })
+    }
+
     /// install preflight 在 page authority 内原子占用当前 authorization epoch。
     /// 调用方应先完成所有其他可失败 preflight，再调用此方法；之后只能执行
     /// `commit_fault_install` 或 `abort_fault_install`，不能丢弃 token。

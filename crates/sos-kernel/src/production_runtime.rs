@@ -4965,6 +4965,78 @@ where
         Ok(true)
     }
 
+    /// Close original runtime placement journals after all roots' IPC and Device obligations.
+    /// A step scrubs one revoked bulk page or acknowledges one empty terminal projection.
+    ///
+    /// # Safety
+    /// The caller owns the idle mutation gate and verified the exact hardware/current idle tuple.
+    #[inline(never)]
+    pub(crate) unsafe fn progress_generation_runtime_layout_reclaim(
+        target: *mut Self,
+    ) -> Result<bool, KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let generation = ledger.generation().ok_or(KernelStatus::WrongState)?;
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
+        if !lifecycle.execution_inactive() || waits.registration_count() != 0 {
+            return Err(KernelStatus::WrongState);
+        }
+        let mut selected = None;
+        for termination in ledger.terminated_generation_roots()? {
+            if lifecycle.termination_fact(termination.process)? != termination {
+                return Err(KernelStatus::StalePermit);
+            }
+            if lifecycle.reclaim_requires_ipc(termination.process, termination.exit)?
+                && !lifecycle
+                    .exit_record_ipc_reclaim_complete(termination.process, termination.exit)?
+            {
+                return Err(KernelStatus::WrongState);
+            }
+            let (required, complete) = lifecycle
+                .exit_record_device_reclaim_state(termination.process, termination.exit)?;
+            if required && !complete {
+                return Err(KernelStatus::WrongState);
+            }
+            let space = termination.address_space.ok_or(KernelStatus::StalePermit)?;
+            if let Some(id) = lifecycle.exited_runtime_layout_to_reclaim(generation, space)? {
+                if selected.is_none() {
+                    selected = Some(id);
+                }
+            }
+        }
+        let Some(id) = selected else {
+            return Ok(false);
+        };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let resident = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        if resident.initialized_generation() != Some(generation) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let resident = resident.authority_mut()?;
+        if let Some((buffer, request)) =
+            lifecycle.exited_runtime_layout_scrub_request(generation, id, resident)?
+        {
+            let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+            match boot.scrub_resident_backing(request)? {
+                crate::boot_materializer::BootResidentScrubOutcome::Complete(receipt) => {
+                    lifecycle
+                        .commit_bulk_revoked_scrub(buffer, id, resident, receipt)
+                        .map_err(|(status, _)| status)?;
+                }
+                crate::boot_materializer::BootResidentScrubOutcome::Retry(retry) => {
+                    if retry.request() != request {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    return Err(retry.status());
+                }
+            }
+        } else {
+            let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+            lifecycle.release_exited_runtime_layout(generation, id, objects, resident)?;
+        }
+        Ok(true)
+    }
+
     /// Joint terminal preflight for the formal PM scheduler edge.  The exact current execution,
     /// PM AddressSpace and vHart are derived from lifecycle publication; no caller payload can
     /// select them. The PM composite separately preflights and consumes its future wake batch.

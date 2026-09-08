@@ -1324,3 +1324,82 @@ PM退出后没有用户restore。观察器只注入PM用户请求，不修改ker
 observations.json固定输入、runner、observer、trace和UART SHA；新增路径的实际kernel指令保存在
 `device-closure-disassembly.txt`。QEMU/GDB已退出，临时run.raw已清理。这里完成Device domain，
 不是整代retirement；terminal Buffer引用与D130/HandleTable/completion等后续闭包保持未完成。
+
+
+## 43. SYSTEM MM退出后的runtime placement收尾
+
+D130的现有prepare拒绝一切仍touch目标AddressSpace的runtime reservation，包括已Released但
+未ack的墓碑。Device解绑与IPC terminal已经产生真实资源终态，不能让死掉的MM再来确认它们。
+本轮按用户授权采用推荐方案：全代D90、IPC和Device receipt齐备后，kernel在原mutation gate
+从runtime mapping slot选择剩余工作，先检查同代Frozen owner/provider、零active hart和Idle
+mutation。每轮仅scrub一页或release/ack一个projection，不复制MM range registry，不新增游标。
+
+BulkRevoked继续使用原resident custody、backing operation、逐页index和digest，经过同一已初始化
+BootResidentGateway认证HS scrub回复后才commit recycle。未知回复保留原journal并返回错误，
+不会签发完成或建立忙等重试。DeviceReserved及Released按原release/ack语义收尾。BulkReserved
+表示从未借出或已RestoreOwner；先验证exact CallerOwned Buffer及provider range无PTE/attachment，
+再以现有terminal_revoked位同时撤销所有observation，release/ack其provider projection。owner页
+仍留给D130回收，Buffer引用仍由之后的HandleTable关闭。Prepared、DeviceLive/Closing和
+BulkPublished只能报错，不能因为全部进程已死而直接清slot。
+
+**范围与后续审计**：本轮只处理D130的runtime projection前置，不混入最终HandleTable修订。
+已核实published final-handle preflight通过current_revocation检查Buffer/Device，这会把已terminal
+但仍持有合法引用的对象当作不可关闭；后续应改为exact引用及typed终态预检，不能重新授予use权限。
+MemoryControl普通generation仍有Revoking收尾需要接通。Committed BootMemoryHandoff保留的import
+fact不应由普通Close清除，其observation关闭与generation退役分开处理。D130与最终Completion
+继续作为后续闭包，2.4不勾选，Thread/idle栈仍为256KiB。
+
+**机制与构建证据**：923项常规kernel测试通过，新增用真实bulk publication及ProviderReply/Cancel
+完成RestoreOwner与RevokeOwner两条终态，再验证同代双边Frozen门、后续未终态slot不能被遗漏、
+provider仍有PTE时拒绝且不撤销Buffer、逐页scrub先于release/ack。Buffer自身测试覆盖binding漂移、
+Prepared/Published拒绝、terminal重试及原引用仍可release。formal41完整host/cross/ELF/debt门和
+额外1项signed raw语义测试通过；退出入口上界仍209,696 bytes，Thread/idle仍256KiB。
+
+冻结`audit-seven-v29/`，kernel SHA256为
+`a8c4c4f239384a238b2032564b0e1e8b7fa3e56058b6ef33323e32a35510ad03`；boot/profile/七root ELF
+与v28相同，全部身份保存在sha256.txt。signed raw为
+`ef8bc130edda1fd53a9a1ed831fa069981117cbe449100dd3fef54150c11131c`，provisioned raw为
+`25313ac4ee5ccffa7497d6beab70bcabfb7982e9c4237afbf0230326e20435c0`，protected prefix逐字节
+相同，SHA256为`4943f3d7001d47e1510100c1a697a2410455feb944dc314705071b144a210a2c`。
+
+**观测器修正**：最初在prelaunch将ResidentExchange ecall归到上层adapter，实际冻结ELF已把它
+放在transport函数，符号断言拒绝启动QEMU。修正到实际transport后，首轮全Ready退出走了30轮
+true与第31轮false、5个placement release/ack，但没有Pending bulk；原脚本强制要求至少一次
+scrub而报错。这是观测器的场景假设失败，不能把它记为scrub覆盖，也没有发生kernel stop。
+保留两次拒绝目录。后续分开验证全Ready的自然退出与持有bulk时退出：后者仅通过PM用户态
+真实Yield请求等待已有bulk publication，再请求ProcessExit，不改kernel/PTE/ledger或返回值。
+
+**v29自然退出证据**：`audit-seven-v29-generation-runtime-layout-normal/`在六个child Ready后由PM
+用户ProcessExit进入内核闭包。本次没有Pending Invocation；原6次D90（MM最后）、5份IPC receipt、
+2个DmaWindow revoke、2次硬件quiesce、4个附件解绑、2个pin回收、2台Device释放和2份driver receipt
+均通过。随后5个runtime placement release/ack composite逐次成功返回，合计30轮true，第31轮false，
+done=true。每轮SP为0x44a10000，current_context与sscratch保持零；退出后没有用户restore。
+本场景scrub计数为零，不能用它代替BulkRevoked覆盖。runner/observer/trace/UART摘要已逐项复核，
+全部输入身份与计数保存在observations.json，运行raw副本已删除，QEMU/GDB已退出。
+
+第一次bulk专项`audit-seven-v29-generation-runtime-layout-bulk/`在PM Yield回放期间达到240秒
+观察上限，尚未触发ProcessExit。回调中改PC并继续的回放方式未取得预期调度证据；该运行不计通过。
+后续改为在PM用户返回点停住，再由外层GDB控制循环设置下一条用户请求和继续，避免依赖断点
+回调内改PC的步进语义。生产代码和冻结镜像均不变。
+
+第二次bulk专项`audit-seven-v29-generation-runtime-layout-bulk2/`已由PM两次Yield等到一个实际
+publication，随后请求ProcessExit；真实完成2个Pending terminal，其中1个带bulk，以及4个placement
+release/ack，共31轮true、下一轮false。它仍因“必须scrub”断言被拒绝。进一步核对冻结machine policy：
+Block读写及Entropy的RNG source调用均为`ReturnOnAnyTerminal`；只有Entropy公开输出操作2是
+`RestoreOnProviderReplyElseRevoke`，当前启动场景没有该输出调用。所以此处实际进入RestoreOwner，
+随后由新增BulkReserved回收路径撤销Buffer observation并释放projection，不能要求HS scrub。
+
+最终专项按该sealed policy断言bulk terminal存在、scrub为零，保持同一输入和用户请求场景。
+BulkRevoked逐页回收目前只有host机制与正式cross/ELF证据，**没有实际QEMU HS scrub证据**；
+后续接入有权调用Entropy输出的实际client时补齐，不能修改已有策略或注入kernel终态来制造覆盖。
+
+**最终ReturnOnAnyTerminal专项**：`audit-seven-v29-generation-runtime-layout-return/`通过。五个
+前置child Ready、RawStore已Start但尚未Ready时，PM两次真实Yield等到一个bulk publication，再从
+PM用户返回点请求ProcessExit。6次D90仍以MM为最后；2个Pending Invocation终结，其中1个带bulk，
+再记录5份IPC receipt。Device完整顺序与自然退出相同；随后4个placement release/ack成功返回。
+共31轮true，第32轮false，done=true；SP仍0x44a10000，current_context/sscratch为零，没有用户
+restore。scrub为零符合原policy；它覆盖的是退出中RestoreOwner之后的BulkReserved收尾。
+
+两条通过的观测均固定相同v29输入、runner/observer/trace/UART摘要，并保存新增路径的实际ELF
+反汇编。摘要已核验，QEMU/GDB与运行raw副本已清理。本轮完成runtime placement前置回收，
+不等于D130完成或整代retirement；§43列出的最终引用预检和MemoryControl收尾继续独立处理。

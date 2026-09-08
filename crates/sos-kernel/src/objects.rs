@@ -220,6 +220,21 @@ impl<
         self.buffers.bulk_custody_phase(object)
     }
 
+    pub(crate) fn caller_owned_bulk_binding(
+        &self,
+        object: ObjectRef,
+    ) -> Result<BulkBufferBinding, KernelStatus> {
+        self.buffers.caller_owned_bulk_binding(object)
+    }
+
+    pub(crate) fn revoke_caller_owned_bulk(
+        &mut self,
+        object: ObjectRef,
+        binding: BulkBufferBinding,
+    ) -> Result<(), KernelStatus> {
+        self.buffers.revoke_caller_owned_bulk(object, binding)
+    }
+
     pub(crate) fn bulk_buffer_for_invocation(
         &self,
         invocation: ObjectRef,

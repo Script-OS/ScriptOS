@@ -666,6 +666,12 @@ SYSTEM MM 观察 exact terminal fact并提交 acknowledgement 后，kernel才推
 复用区间；ack回复丢失后的同generation重试幂等成功。该 identity 不是新 handle、
 不授权 MMIO/HPA/GPA，也不把普通 `MappingRecord<MemoryObject>` 冒充 device attachment。
 
+整代退出时SYSTEM MM本身已Frozen，改由kernel在全D90/IPC/Device closure之后消费原projection
+终态并执行同一release/ack。双方AddressSpace必须属于同代且Frozen、无active hart和mutation；
+BulkRevoked先按原journal逐页scrub，未借出或已RestoreOwner的BulkReserved须验证CallerOwned
+Buffer及provider无PTE/attachment，再terminal revoke其Buffer并release/ack。owner页面和剩余
+引用分别交由D130、HandleTable关闭；不在kernel重建MM的placement registry。见D130与临时§43。
+
 普通 MM-backed Buffer 使用同一 identity 空间，但投影内容不同：owner 侧必须已经存在一条 exact
 `MappingRecord<MemoryObject>`；SYSTEM MM 为 exact provider AddressSpace 生成另一条覆盖 Buffer window
 的 exact RO 或 RW / NX `MappingRecord`。该provider record的population必须是

@@ -941,6 +941,69 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         }
     }
 
+    /// Return the sealed binding for a caller-owned bulk Buffer. This recovery-only witness
+    /// leaves custody and references untouched; a terminally revoked caller-owned generation is
+    /// still returned so an interrupted recovery can retry its exact release path.
+    pub(crate) fn caller_owned_bulk_binding(
+        &self,
+        object: ObjectRef,
+    ) -> Result<BulkBufferBinding, KernelStatus> {
+        let slot = self.locate(object)?;
+        match self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { binding, custody },
+                ..
+            } => match custody {
+                BulkCustodyState::CallerOwned { .. } => Ok(binding),
+                BulkCustodyState::Prepared(_)
+                | BulkCustodyState::Published(_)
+                | BulkCustodyState::Terminating { .. }
+                | BulkCustodyState::TerminalClosed { .. } => Err(KernelStatus::WrongState),
+            },
+            BufferSlot::Live { .. } => Err(KernelStatus::WrongHandleType),
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Vacant { .. }
+            | BufferSlot::Retired => unreachable!(),
+        }
+    }
+
+    /// Mark an exact caller-owned bulk generation terminally revoked after its external mappings
+    /// have already been torn down. This is idempotent for retries and preserves the Buffer
+    /// reference until the normal owner release path consumes it.
+    pub(crate) fn revoke_caller_owned_bulk(
+        &mut self,
+        object: ObjectRef,
+        expected_binding: BulkBufferBinding,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(object)?;
+        match &mut self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { binding, custody },
+                terminal_revoked,
+                ..
+            } if *binding == expected_binding => match custody {
+                BulkCustodyState::CallerOwned { .. } => {
+                    *terminal_revoked = true;
+                    Ok(())
+                }
+                BulkCustodyState::Prepared(_)
+                | BulkCustodyState::Published(_)
+                | BulkCustodyState::Terminating { .. }
+                | BulkCustodyState::TerminalClosed { .. } => Err(KernelStatus::WrongState),
+            },
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { .. },
+                ..
+            } => Err(KernelStatus::StalePermit),
+            BufferSlot::Live { .. } => Err(KernelStatus::WrongHandleType),
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Vacant { .. }
+            | BufferSlot::Retired => unreachable!(),
+        }
+    }
+
     /// Describe the exact mapping already visible in the current provider AddressSpace.
     /// This does not acquire, extend or retain custody; callers must treat the returned GVA as
     /// invalid immediately after the invocation's terminal mapping closure begins.
@@ -2744,6 +2807,66 @@ mod tests {
                 binding.request_id + 1,
             ),
             Ok(None)
+        );
+    }
+
+    #[test]
+    fn caller_owned_bulk_recovery_revokes_exactly_and_preserves_release() {
+        let (binding, fixture) = bulk_binding(PageShareMode::WriteTransferred);
+        let mut arena = Arena::new();
+        let object = arena.create_bulk(binding).unwrap();
+        assert_eq!(arena.caller_owned_bulk_binding(object), Ok(binding));
+
+        let mut wrong = binding;
+        wrong.request_id += 1;
+        assert_eq!(
+            arena.revoke_caller_owned_bulk(object, wrong),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(arena.caller_owned_bulk_binding(object), Ok(binding));
+        assert_eq!(arena.reference_count(object), Ok(1));
+
+        arena.revoke_caller_owned_bulk(object, binding).unwrap();
+        assert_eq!(arena.caller_owned_bulk_binding(object), Ok(binding));
+        assert_eq!(arena.revoke_caller_owned_bulk(object, binding), Ok(()));
+        assert_eq!(
+            arena.preflight_generic_ipc_transfer(object),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(arena.retain(object), Err(KernelStatus::OperationDenied));
+        assert_eq!(arena.reference_count(object), Ok(1));
+        arena.release(object);
+        assert_eq!(
+            arena.reference_count(object),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        let second = arena.create_bulk(binding).unwrap();
+        let prepared = prepare_bulk_with_disposition(&mut arena, second, fixture, RESTORE_ON_REPLY);
+        assert_eq!(
+            arena.caller_owned_bulk_binding(second),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(
+            arena.revoke_caller_owned_bulk(second, binding),
+            Err(KernelStatus::WrongState)
+        );
+        arena.abort_bulk_custody(prepared);
+
+        let prepared = prepare_bulk_with_disposition(&mut arena, second, fixture, RESTORE_ON_REPLY);
+        arena
+            .preflight_bulk_custody_publication(&prepared, fixture.now)
+            .unwrap();
+        let receipt =
+            BulkBufferMappingPublicationReceipt::for_test_after_mapping_closure(&prepared);
+        arena.commit_bulk_custody_publication(prepared, receipt);
+        assert_eq!(
+            arena.caller_owned_bulk_binding(second),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(
+            arena.revoke_caller_owned_bulk(second, binding),
+            Err(KernelStatus::WrongState)
         );
     }
 

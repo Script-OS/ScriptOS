@@ -363,6 +363,18 @@ impl ProductionBootGenerationState {
         self.initialized
     }
 
+    /// The runtime derives this request from the original detached resident journal while
+    /// holding its mutation gate. Reuse the boot gateway's authenticated backing correlation.
+    pub(crate) fn scrub_resident_backing(
+        &mut self,
+        request: crate::fault::ResidentScrubRequest,
+    ) -> Result<crate::boot_materializer::BootResidentScrubOutcome, KernelStatus> {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        unsafe { self.resident_gateway.assume_init_mut() }.scrub_backing(request)
+    }
+
     /// Gate-1 read-only materializer phase observer. The materializer remains the sole owner of
     /// the phase; callers receive no journal, receipt, or transition authority from this check.
     pub(crate) fn pm_started(&self) -> bool {

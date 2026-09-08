@@ -4288,6 +4288,13 @@ enum RuntimeVirtualLayoutReservation {
 }
 
 impl RuntimeVirtualLayoutReservation {
+    const fn id(self) -> VirtualLayoutReservationId {
+        match self {
+            Self::Device(record) => record.id,
+            Self::Bulk(record) => record.id,
+        }
+    }
+
     const fn space(self) -> AddressSpaceId {
         match self {
             Self::Device(record) => record.space,
@@ -12475,6 +12482,194 @@ impl<
             }
             _ => Err(KernelStatus::StalePermit),
         }
+    }
+
+    fn frozen_generation_layout_owner(
+        &self,
+        generation: BootGenerationId,
+        space: AddressSpaceId,
+    ) -> Result<ObjectRef, KernelStatus> {
+        let slot = self.locate_address_space(space)?;
+        let AddressSpaceSlot::Frozen { process, root, .. } = self.address_spaces[slot] else {
+            return Err(KernelStatus::ProcessExiting);
+        };
+        let termination = self.termination_fact(process)?;
+        if termination.address_space != Some(space)
+            || !matches!(termination.context.map(|context| context.subject),
+                Some(ExecutionSubject::BootRoot { generation: found, .. }) if found == generation)
+            || self.vm.active_harts_for_root(root).map_err(vm_status)? != 0
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        if !matches!(
+            self.address_space_mutations[slot],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        Ok(process)
+    }
+
+    fn preflight_exited_runtime_layout(
+        &self,
+        generation: BootGenerationId,
+        reservation: RuntimeVirtualLayoutReservation,
+    ) -> Result<(), KernelStatus> {
+        self.frozen_generation_layout_owner(generation, reservation.space())?;
+        if let RuntimeVirtualLayoutReservation::Bulk(bulk) = reservation {
+            self.frozen_generation_layout_owner(generation, bulk.owner_space)?;
+        }
+        Ok(())
+    }
+
+    /// Original placement slots remain authoritative after SYSTEM MM exits. Scan every matching
+    /// slot before selecting one; a pending publication cannot hide behind a terminal candidate.
+    pub(crate) fn exited_runtime_layout_to_reclaim(
+        &self,
+        generation: BootGenerationId,
+        space: AddressSpaceId,
+    ) -> Result<Option<VirtualLayoutReservationId>, KernelStatus> {
+        let mut selected = None;
+        for state in self.runtime_mappings.iter().copied() {
+            let Some(reservation) = state
+                .reservation()
+                .filter(|record| record.touches_space(space))
+            else {
+                continue;
+            };
+            self.preflight_exited_runtime_layout(generation, reservation)?;
+            match state {
+                RuntimeAddressMappingSlot::DeviceReserved(_)
+                | RuntimeAddressMappingSlot::BulkReserved(_)
+                | RuntimeAddressMappingSlot::BulkRevoked(_)
+                | RuntimeAddressMappingSlot::Released(_) => {}
+                _ => return Err(KernelStatus::StalePermit),
+            }
+            if selected.is_none() {
+                selected = Some(reservation.id());
+            }
+        }
+        Ok(selected)
+    }
+
+    fn exact_runtime_layout(
+        &self,
+        id: VirtualLayoutReservationId,
+    ) -> Result<(RuntimeAddressMappingSlot, RuntimeVirtualLayoutReservation), KernelStatus> {
+        let state = *self
+            .runtime_mappings
+            .get(id.slot() as usize)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let reservation = state.reservation().ok_or(KernelStatus::StalePermit)?;
+        if reservation.id() != id {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok((state, reservation))
+    }
+
+    pub(crate) fn exited_runtime_layout_scrub_request<const RP: usize, const RA: usize>(
+        &self,
+        generation: BootGenerationId,
+        id: VirtualLayoutReservationId,
+        resident: &ResidentPageAuthority<RP, RA>,
+    ) -> Result<Option<(ObjectRef, ResidentScrubRequest)>, KernelStatus> {
+        let (state, reservation) = self.exact_runtime_layout(id)?;
+        self.preflight_exited_runtime_layout(generation, reservation)?;
+        if let RuntimeAddressMappingSlot::BulkRevoked(journal) = state {
+            let buffer = journal.mapping.reservation.buffer;
+            let request = self
+                .next_bulk_revoked_scrub_request(buffer, id, resident)?
+                .ok_or(KernelStatus::StalePermit)?;
+            Ok(Some((buffer, request)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn preflight_empty_runtime_layout<const RP: usize, const RA: usize>(
+        &self,
+        reservation: RuntimeVirtualLayoutReservation,
+        resident: &ResidentPageAuthority<RP, RA>,
+    ) -> Result<(), KernelStatus> {
+        let space = reservation.space();
+        let slot = self.locate_address_space(space)?;
+        let AddressSpaceSlot::Frozen { root, .. } = self.address_spaces[slot] else {
+            return Err(KernelStatus::ProcessExiting);
+        };
+        let start = reservation.gva();
+        let end = start
+            .checked_add(reservation.length())
+            .ok_or(KernelStatus::StalePermit)?;
+        vm::validate_page_range(start, reservation.length()).map_err(vm_status)?;
+        for gva in (start..end).step_by(vm::PAGE_SIZE as usize) {
+            if self.vm.query_perms(root, gva).map_err(vm_status)?.is_some() {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        if resident.has_attachment_in_range(space, start, end) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
+    }
+
+    /// Close an unused or already-terminal projection after the generation barrier. Provider
+    /// absence and exact Buffer custody precede the first mutation; ordinary owner pages remain
+    /// mapped until D130. BulkRevoked pages must finish the original scrub journal first.
+    pub(crate) fn release_exited_runtime_layout<
+        const B: usize,
+        const BYTES: usize,
+        const D: usize,
+        const A: usize,
+        const RP: usize,
+        const RA: usize,
+    >(
+        &mut self,
+        generation: BootGenerationId,
+        id: VirtualLayoutReservationId,
+        objects: &mut ObjectAuthority<B, BYTES, D, A>,
+        resident: &ResidentPageAuthority<RP, RA>,
+    ) -> Result<(), KernelStatus> {
+        let (state, reservation) = self.exact_runtime_layout(id)?;
+        self.preflight_exited_runtime_layout(generation, reservation)?;
+        self.preflight_empty_runtime_layout(reservation, resident)?;
+        match state {
+            RuntimeAddressMappingSlot::DeviceReserved(_) => {}
+            RuntimeAddressMappingSlot::BulkReserved(bulk) => {
+                let binding = objects.caller_owned_bulk_binding(bulk.buffer)?;
+                if binding.generation() != generation
+                    || binding.owner()
+                        != self.frozen_generation_layout_owner(generation, bulk.owner_space)?
+                    || binding.provider()
+                        != self.frozen_generation_layout_owner(generation, bulk.provider_space)?
+                    || binding.owner_space() != bulk.owner_space
+                    || binding.provider_space() != bulk.provider_space
+                    || binding.provider_reservation() != bulk.id
+                    || binding.owner_mapping() != bulk.owner_mapping
+                    || binding.provider_mapping() != bulk.provider_mapping
+                    || binding.window_offset() != bulk.owner_window_offset
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                objects.revoke_caller_owned_bulk(bulk.buffer, binding)?;
+            }
+            RuntimeAddressMappingSlot::Released(_) => {}
+            _ => return Err(KernelStatus::StalePermit),
+        }
+        self.runtime_mappings[id.slot() as usize] =
+            RuntimeAddressMappingSlot::Released(reservation);
+        match reservation {
+            RuntimeVirtualLayoutReservation::Device(device) => {
+                self.acknowledge_device_layout_release(device.space, id)
+            }
+            RuntimeVirtualLayoutReservation::Bulk(bulk) => self.acknowledge_bulk_layout_release(
+                bulk.owner_space,
+                bulk.provider_space,
+                bulk.buffer,
+                id,
+            ),
+        }
+        .expect("same-gate terminal projection must acknowledge the exact original reservation");
+        Ok(())
     }
 
     pub(crate) fn next_bulk_revoked_scrub_request<const RP: usize, const RA: usize>(
@@ -32363,6 +32558,282 @@ mod tests {
             }
             _ => unreachable!("fixture must retain one exact bulk-revoked journal"),
         }
+    }
+
+    fn bind_exited_runtime_layout_to_boot_root(auth: &mut Auth, process: ObjectRef) {
+        let slot = auth.locate_process(process).unwrap();
+        let ProcessSlot::ExitPending {
+            generation,
+            mut exit,
+        } = auth.processes[slot]
+        else {
+            unreachable!("fixture process must be exit-pending before runtime-layout recovery");
+        };
+        let context = exit
+            .termination
+            .context
+            .expect("exit fixture must retain its bound execution context");
+        exit.termination.context = Some(BoundExecutionContext {
+            subject: ExecutionSubject::BootRoot {
+                generation: BootGenerationId::new(7).unwrap(),
+                role: RootRoleId::new(1).unwrap(),
+            },
+            ..context
+        });
+        auth.processes[slot] = ProcessSlot::ExitPending { generation, exit };
+    }
+
+    fn freeze_bulk_runtime_layout_fixture(
+        auth: &mut Auth,
+        owner: ObjectRef,
+        owner_space: AddressSpaceId,
+        provider: ObjectRef,
+        provider_space: AddressSpaceId,
+    ) {
+        let provider_space_object = object(
+            HandleType::AddressSpace,
+            provider_space.slot,
+            provider_space.generation,
+        );
+        auth.switch_address_space(Some(provider_space_object), None, 0, |_| {})
+            .unwrap();
+        auth.declare_exit(
+            owner,
+            exit_id(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        auth.declare_exit(
+            provider,
+            ExitOperationId::new(exit_id().raw() + 1).unwrap(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        bind_exited_runtime_layout_to_boot_root(auth, owner);
+        bind_exited_runtime_layout_to_boot_root(auth, provider);
+        assert_eq!(
+            auth.vm
+                .active_harts_for_root(match auth.address_spaces[owner_space.slot as usize] {
+                    AddressSpaceSlot::Frozen { root, .. } => root,
+                    _ => unreachable!("owner must be Frozen"),
+                }),
+            Ok(0)
+        );
+    }
+
+    #[test]
+    fn exited_runtime_layout_releases_restored_bulk_reserved_only_after_dual_freeze() {
+        let PublishedBulkRevokeFixture {
+            mut auth,
+            mut objects,
+            mut resident_pages,
+            buffer,
+            invocation,
+            owner_space,
+            provider_space,
+            owner_mapping: _,
+            provider_mapping: _,
+            reservation,
+        } = published_bulk_revoke_fixture();
+        let owner = match auth.address_spaces[owner_space.slot as usize] {
+            AddressSpaceSlot::Live { process, .. } => process,
+            _ => unreachable!(),
+        };
+        let provider = match auth.address_spaces[provider_space.slot as usize] {
+            AddressSpaceSlot::Live { process, .. } => process,
+            _ => unreachable!(),
+        };
+        let published = auth.runtime_mappings[reservation.slot() as usize];
+        let terminal = objects
+            .prepare_bulk_buffer_terminal(
+                buffer,
+                invocation,
+                crate::invocation::InvocationTerminalCause::ProviderReply,
+            )
+            .unwrap();
+        objects.preflight_bulk_buffer_terminal(&terminal).unwrap();
+        let prepared = auth
+            .prepare_bulk_mapping_terminal(
+                &terminal,
+                &mut resident_pages,
+                BulkAddressSpaceExecutionProjection::for_test_current(provider_space, 0),
+            )
+            .unwrap();
+        let (receipt, lease) =
+            auth.commit_bulk_mapping_terminal(prepared, &terminal, &mut resident_pages);
+        let closed = objects.commit_bulk_buffer_terminal(terminal, receipt);
+        objects
+            .preflight_close_bulk_buffer_terminal(&closed)
+            .unwrap();
+        objects.close_bulk_buffer_terminal(closed);
+        auth.release_bulk_address_space_mutation(lease);
+        assert_eq!(
+            objects.bulk_buffer_custody_phase(buffer),
+            Ok(BulkBufferCustodyPhase::CallerOwned)
+        );
+
+        assert_eq!(
+            auth.exited_runtime_layout_to_reclaim(BootGenerationId::new(6).unwrap(), owner_space),
+            Err(KernelStatus::ProcessExiting)
+        );
+        freeze_bulk_runtime_layout_fixture(&mut auth, owner, owner_space, provider, provider_space);
+        assert_eq!(
+            auth.exited_runtime_layout_to_reclaim(BootGenerationId::new(7).unwrap(), owner_space),
+            Ok(Some(reservation))
+        );
+        assert_eq!(
+            auth.exited_runtime_layout_to_reclaim(BootGenerationId::new(6).unwrap(), owner_space),
+            Err(KernelStatus::StalePermit)
+        );
+        // A later unresolved projection cannot be hidden by the first terminal candidate.
+        let spare = reservation.slot() as usize + 1;
+        let saved_spare = auth.runtime_mappings[spare];
+        auth.runtime_mappings[spare] = published;
+        assert_eq!(
+            auth.exited_runtime_layout_to_reclaim(BootGenerationId::new(7).unwrap(), owner_space),
+            Err(KernelStatus::StalePermit)
+        );
+        auth.runtime_mappings[spare] = saved_spare;
+        // A drifted reserved range that contains a real provider PTE must fail before revoke.
+        let slot = reservation.slot() as usize;
+        let saved = auth.runtime_mappings[slot];
+        let RuntimeAddressMappingSlot::BulkReserved(mut drifted) = saved else {
+            unreachable!()
+        };
+        let AddressSpaceSlot::Frozen { root, .. } =
+            auth.address_spaces[provider_space.slot as usize]
+        else {
+            unreachable!()
+        };
+        drifted.provider_mapping.base = auth.vm.first_4k_leaf(root).unwrap().unwrap().0;
+        auth.runtime_mappings[slot] = RuntimeAddressMappingSlot::BulkReserved(drifted);
+        assert_eq!(
+            auth.release_exited_runtime_layout(
+                BootGenerationId::new(7).unwrap(),
+                reservation,
+                &mut objects,
+                &resident_pages,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            objects.bulk_buffer_custody_phase(buffer),
+            Ok(BulkBufferCustodyPhase::CallerOwned)
+        );
+        auth.runtime_mappings[slot] = saved;
+        auth.release_exited_runtime_layout(
+            BootGenerationId::new(7).unwrap(),
+            reservation,
+            &mut objects,
+            &resident_pages,
+        )
+        .unwrap();
+        assert_eq!(
+            objects.bulk_buffer_custody_phase(buffer),
+            Ok(BulkBufferCustodyPhase::Revoked)
+        );
+        assert_eq!(objects.buffer_references(buffer), Ok(1));
+        assert_eq!(
+            auth.exited_runtime_layout_to_reclaim(BootGenerationId::new(7).unwrap(), owner_space),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn exited_runtime_layout_scrubs_bulk_revoked_before_release_and_ack() {
+        let PublishedBulkRevokeFixture {
+            mut auth,
+            mut objects,
+            mut resident_pages,
+            buffer,
+            invocation,
+            owner_space,
+            provider_space,
+            owner_mapping: _,
+            provider_mapping: _,
+            reservation,
+        } = published_bulk_revoke_fixture();
+        let owner = match auth.address_spaces[owner_space.slot as usize] {
+            AddressSpaceSlot::Live { process, .. } => process,
+            _ => unreachable!(),
+        };
+        let provider = match auth.address_spaces[provider_space.slot as usize] {
+            AddressSpaceSlot::Live { process, .. } => process,
+            _ => unreachable!(),
+        };
+        let terminal = objects
+            .prepare_bulk_buffer_terminal(
+                buffer,
+                invocation,
+                crate::invocation::InvocationTerminalCause::Cancel,
+            )
+            .unwrap();
+        objects.preflight_bulk_buffer_terminal(&terminal).unwrap();
+        let prepared = auth
+            .prepare_bulk_mapping_terminal(
+                &terminal,
+                &mut resident_pages,
+                BulkAddressSpaceExecutionProjection::for_test_current(provider_space, 0),
+            )
+            .unwrap();
+        let (receipt, lease) =
+            auth.commit_bulk_mapping_terminal(prepared, &terminal, &mut resident_pages);
+        let closed = objects.commit_bulk_buffer_terminal(terminal, receipt);
+        objects
+            .preflight_close_bulk_buffer_terminal(&closed)
+            .unwrap();
+        objects.close_bulk_buffer_terminal(closed);
+        auth.release_bulk_address_space_mutation(lease);
+        freeze_bulk_runtime_layout_fixture(&mut auth, owner, owner_space, provider, provider_space);
+
+        assert_eq!(
+            auth.release_exited_runtime_layout(
+                BootGenerationId::new(7).unwrap(),
+                reservation,
+                &mut objects,
+                &resident_pages,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        for _ in 0..2 {
+            let (found_buffer, request) = auth
+                .exited_runtime_layout_scrub_request(
+                    BootGenerationId::new(7).unwrap(),
+                    reservation,
+                    &resident_pages,
+                )
+                .unwrap()
+                .expect("BulkRevoked must expose one exact scrub request");
+            assert_eq!(found_buffer, buffer);
+            let receipt =
+                ScrubbedResidentReceipt::from_hivebase(request.page(), request.backing_operation())
+                    .unwrap();
+            auth.commit_bulk_revoked_scrub(buffer, reservation, &mut resident_pages, receipt)
+                .unwrap();
+        }
+        auth.release_exited_runtime_layout(
+            BootGenerationId::new(7).unwrap(),
+            reservation,
+            &mut objects,
+            &resident_pages,
+        )
+        .unwrap();
+        assert_eq!(
+            objects.bulk_buffer_custody_phase(buffer),
+            Ok(BulkBufferCustodyPhase::Revoked)
+        );
+        assert_eq!(
+            auth.exited_runtime_layout_scrub_request(
+                BootGenerationId::new(7).unwrap(),
+                reservation,
+                &resident_pages,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
     }
 
     #[test]

@@ -5268,7 +5268,8 @@ unsafe fn progress_generation_root_d90(
 
 /// Called once per terminal idle activation, with the stack reset by assembly. Every true
 /// result commits a root D90, a Pending Invocation terminal, a provider IPC receipt, or device
-/// window revocation, hardware quiesce, attachment/pin release, or Device closure. Retained
+/// window revocation, hardware quiesce, attachment/pin release, Device closure, or runtime layout
+/// scrub/release. Retained
 /// authority facts bound progress without a cursor. False still leaves remaining bulk ownership,
 /// fault and D130/HandleTable final release outstanding; it is not retirement.
 #[cfg(target_arch = "riscv64")]
@@ -5300,7 +5301,12 @@ pub(crate) extern "C" fn formal_progress_generation_exit_rust() -> bool {
     {
         return true;
     }
-    unsafe { FormalRuntime::progress_generation_device_reclaim(runtime) }
+    if unsafe { FormalRuntime::progress_generation_device_reclaim(runtime) }
+        .unwrap_or_else(|_| formal_runtime_stop())
+    {
+        return true;
+    }
+    unsafe { FormalRuntime::progress_generation_runtime_layout_reclaim(runtime) }
         .unwrap_or_else(|_| formal_runtime_stop())
 }
 

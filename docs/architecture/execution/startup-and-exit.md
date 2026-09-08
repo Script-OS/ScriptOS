@@ -2815,7 +2815,11 @@ Wait batch 也在 PM 首写前准备 future wakes，提交后消费，不再要�
 全体required IPC receipt齐备后，原Buffer/Device/pin记录驱动下一组有界步骤：先terminal revoke
 DmaWindow，再全设备quiesce、逐附件解绑、backing pin释放与resident DMA detach、fn24/WaitSource
 销毁，最后经ObjectAuthority联合预检向lifecycle提交driver receipt。每轮验证全体root的原termination
-和IPC事实；不增加回收游标，也不把terminal Buffer的残余引用提前清零。当前Device domain闭合后
-才暂入 `wfi`；剩余bulk ownership、fault/D130/HandleTable/completion仍须完成typed回收。
+和IPC事实；不增加回收游标，也不把terminal Buffer的残余引用提前清零。全Device receipt齐备后，
+继续从原runtime placement slot收尾：同代Frozen owner/provider无active hart和mutation时，
+BulkRevoked逐页经过认证HS scrub，再release/ack；DeviceReserved/Released验证provider范围为空
+后release/ack，BulkReserved另验证exact CallerOwned Buffer并terminal revoke。MM原range registry
+留在其进程页内，随后由D130回收，不重建账本。当前完成这些projection后才暂入 `wfi`；
+fault/D130/HandleTable/completion仍须完成typed回收。
 该序列没有 `sret`。interrupt、`SPP=1`、current/CSR 漂移或 D90/VM 任一步不一致都进入独立 fail-stop，
 不得发布 PM death、清 current 或进入成功 idle 尾段。

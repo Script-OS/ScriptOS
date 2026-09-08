@@ -60,6 +60,15 @@ page 只出现一次：
   无法解释的 attachment组合都不能降格为共享保留。前四项必须先由各自 typed terminal路径闭合，
   完整性漂移则 fail-stop。
 
+**整代退出的runtime placement收尾（2026-09-08）**：全D90、全IPC与全Device receipt之后，
+SYSTEM MM已不可执行，kernel从原runtime mapping slot接管剩余terminal observation。每个候选
+仍须证明所触及的AddressSpace属于同BootGeneration且Frozen、active hart为零、mutation空闲。
+DeviceReserved及Released按原release/ack语义终结；BulkRevoked必须先复用原journal逐页scrub。
+BulkReserved只可在exact Buffer为CallerOwned、provider range无PTE和resident attachment后，
+terminal revoke Buffer再release/ack。owner自身页继续由D130撤映射和擦除，引用留给HandleTable。
+Prepared、DeviceLive/Closing、BulkPublished均不是可代签的终态。kernel不重建MM的range registry，
+也不增加新的placement owner或进度表。实现与证据见临时评审§43。
+
 `page_set_digest` 至少域分离绑定 Process/Exit/LifecycleEpoch/AddressSpace、每条 leaf 的
 GVA、权限、ResidentPageId、MappingId/MappingEpoch与ChargeOwner，以及 resident claims 中的
 MemoryObject/object-page、share、`MemorySecurityClass`、SecurityScope、Workspace、source、
