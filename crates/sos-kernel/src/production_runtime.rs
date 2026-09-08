@@ -52,10 +52,10 @@ use crate::{
     invocation::InvocationArena,
     ipc_core::IpcAuthority,
     lifecycle::{
-        AddressSpaceClosureKind, BootGenerationId, CompletionRecord, ExecutionSubject,
-        ExitOperationId, FormalFirstVuExecution, PermitIssuer, PreparedAddressSpaceSwitch,
-        ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority, StartFact,
-        TerminationActor, TerminationCause, TerminationFact,
+        AddressSpaceClosureKind, AddressSpacePhase, BootGenerationId, CompletionRecord,
+        ExecutionSubject, ExitOperationId, FormalFirstVuExecution, PermitIssuer,
+        PreparedAddressSpaceSwitch, ProcessHandleTableAccess, ProcessPublicationAccess,
+        StartCommitAuthority, StartFact, TerminationActor, TerminationCause, TerminationFact,
     },
     objects::ObjectAuthority,
     reply::{ReplyArena, REPLY_USE},
@@ -5033,6 +5033,111 @@ where
         } else {
             let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
             lifecycle.release_exited_runtime_layout(generation, id, objects, resident)?;
+        }
+        Ok(true)
+    }
+
+    /// Advance the original D130 journal after the generation-wide terminal barriers. A step
+    /// detaches one frozen address space or scrubs one detached resident page. Completion and
+    /// final handle/root release remain separate obligations.
+    ///
+    /// # Safety
+    /// The caller owns the idle mutation gate and verified the exact hardware/current idle tuple.
+    #[inline(never)]
+    pub(crate) unsafe fn progress_generation_address_space_reclaim(
+        target: *mut Self,
+    ) -> Result<bool, KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let generation = ledger.generation().ok_or(KernelStatus::WrongState)?;
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
+        if !lifecycle.execution_inactive() || waits.registration_count() != 0 {
+            return Err(KernelStatus::WrongState);
+        }
+        let resident = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        if resident.initialized_generation() != Some(generation) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let resident = resident.authority_mut()?;
+        let mut selected = None;
+        for termination in ledger.terminated_generation_roots()? {
+            if lifecycle.termination_fact(termination.process)? != termination {
+                return Err(KernelStatus::StalePermit);
+            }
+            if lifecycle.reclaim_requires_ipc(termination.process, termination.exit)?
+                && !lifecycle
+                    .exit_record_ipc_reclaim_complete(termination.process, termination.exit)?
+            {
+                return Err(KernelStatus::WrongState);
+            }
+            let (required, complete) = lifecycle
+                .exit_record_device_reclaim_state(termination.process, termination.exit)?;
+            if required && !complete {
+                return Err(KernelStatus::WrongState);
+            }
+            let space = termination.address_space.ok_or(KernelStatus::StalePermit)?;
+            if lifecycle
+                .exited_runtime_layout_to_reclaim(generation, space)?
+                .is_some()
+            {
+                return Err(KernelStatus::WrongState);
+            }
+            let object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation)
+                .ok_or(KernelStatus::StalePermit)?;
+            match lifecycle.address_space_phase(object)? {
+                AddressSpacePhase::Frozen => {
+                    if selected.is_none() {
+                        selected = Some((termination, None));
+                    }
+                }
+                AddressSpacePhase::DetachedAwaitingScrub => {
+                    if let Some(request) = lifecycle.next_resident_scrub_request(
+                        termination.process,
+                        termination.exit,
+                        resident,
+                    )? {
+                        if selected.is_none() {
+                            selected = Some((termination, Some(request)));
+                        }
+                    }
+                }
+                _ => return Err(KernelStatus::WrongState),
+            }
+        }
+        let Some((termination, request)) = selected else {
+            return Ok(false);
+        };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        if let Some(request) = request {
+            let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+            match boot.scrub_resident_backing(request)? {
+                crate::boot_materializer::BootResidentScrubOutcome::Complete(receipt) => {
+                    lifecycle
+                        .commit_resident_scrub(
+                            termination.process,
+                            termination.exit,
+                            resident,
+                            receipt,
+                        )
+                        .map_err(|(status, _)| status)?;
+                }
+                crate::boot_materializer::BootResidentScrubOutcome::Retry(retry) => {
+                    if retry.request() != request {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    return Err(retry.status());
+                }
+            }
+        } else {
+            lifecycle.begin_reclaim(termination.process, termination.exit)?;
+            let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
+            let prepared = lifecycle.prepare_d130_address_space_reclaim(
+                termination.process,
+                termination.exit,
+                fault,
+                resident,
+            )?;
+            lifecycle.commit_d130_address_space_reclaim(prepared, fault, resident)?;
         }
         Ok(true)
     }

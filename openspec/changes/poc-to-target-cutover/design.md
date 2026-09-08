@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **D130 拆页与 MM 观察收尾（2026-09-08）**：全代前置屏障后，从原 AddressSpace phase / scrub journal 每次拆除一个 AS 或清零一页。Ready MM 的最终 control 观察以 Revoking 和 lifecycle exact TerminationFact 证明可关闭，保留 binding/profile 至整代回收。root/ASID、fault domain、HandleTable、Completion 仍须后续 typed final release，不把本阶段无工作视为退役。见临时评审 §45。
+
 - **设备退出分层（2026-09-08，按用户授权采用推荐方案）**：全D90和IPC之后先terminal revoke原DmaWindow，再在原Revoking lease/revoke operation下记录fn25硬件quiesce，保留MMIO/DMA attachment及physical owner。全设备静止后逐项解绑，从原custodian pin journal完成backing unpin/release和resident detach，最后fn24释放Device、销毁其WaitSource，并由ObjectAuthority联合验证pin/Buffer条件后向lifecycle提交driver receipt。terminal Buffer保留引用，交给后续D130/HandleTable闭包释放；不建第二份owner表或游标。见设备正文§7、D72/D90补充与临时评审§40–42。
 - **D130最终引用预检（2026-09-08）**：Buffer/Device关闭使用独立的只读终态与引用数量检查，不再用current_revocation代替。原HandleTable计划按exact ObjectRef统计本次release总数，Buffer custody和Device receipt必须已闭合；use/retain权限不变。不新增引用账本，MemoryControl终态另行接线。见D130补充与临时评审§44。
 - **D130前的runtime placement收尾（2026-09-08）**：全IPC/Device闭合后，kernel从原slot选择已退出root的placement；双方必须同代Frozen且无active hart/mutation。BulkRevoked复用原逐页scrub journal，DeviceReserved/Released沿用release/ack；BulkReserved先验证exact CallerOwned Buffer、provider无PTE/attachment，再terminal revoke Buffer并release/ack。原MM registry在进程页内保留至D130，不重建第二份账本。未终结publication不能被跳过；见D130补充与临时评审§43。

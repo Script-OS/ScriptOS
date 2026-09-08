@@ -973,6 +973,9 @@ Ready preflight要求journal恰好填满该前缀、其余槽全空，并按root
 MM StartFact一起进入ledger digest；历史pre-ABI-v5实现名为`BootMmMemoryControl v2`，ABI v5因StartFact
 加入WorkspaceGeneration升为v3；当前SystemSecret硬切又因registry/class child升为v4。Prepared对象回滚会擦除两类journal；Active进入
 Revoking后保留这些事实给D90精确回收，不允许用一次Close把它们改绑到下一代。
+D130 最终 HandleTable 关闭可移除 Ready MM 的唯一 control observation，但须以 lifecycle 保存的
+TerminationFact 核对该 Revoking 的 exact StartFact 身份，且排除 StartFailed。原 binding/profile
+继续保留，use/retain 仍拒绝；这不代替 generation owner 回收，也不适用于未 Ready 的 Prepared control。
 
 op5的错误顺序也是安全契约：先验证调用者的MemoryControl capability/grant、Active fact、descriptor、target
 root、sealed profile、exact Device capability、mapping/resident与MM HandleTable容量，最后才观察

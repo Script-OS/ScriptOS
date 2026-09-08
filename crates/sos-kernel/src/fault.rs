@@ -4178,7 +4178,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         &self,
         seed: &PreparedAddressSpaceReclaimVmSeed,
         site: ResidentReclaimSite,
-        visit_remaining: &mut dyn FnMut(
+        visit_remaining: &mut impl FnMut(
             ResidentReclaimAttachmentObservation,
         ) -> Result<(), KernelStatus>,
     ) -> Result<ResidentReclaimPageObservation, KernelStatus> {
@@ -4195,7 +4195,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         seed: &PreparedAddressSpaceReclaimVmSeed,
         reservation: &PreparedResidentD130Reservation,
         site: ResidentReclaimSite,
-        visit_remaining: &mut dyn FnMut(
+        visit_remaining: &mut impl FnMut(
             ResidentReclaimAttachmentObservation,
         ) -> Result<(), KernelStatus>,
     ) -> Result<ResidentReclaimPageObservation, KernelStatus> {
@@ -4220,7 +4220,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         seed: &PreparedAddressSpaceReclaimVmSeed,
         site: ResidentReclaimSite,
         expected_mutation: ResidentLocalMutation,
-        visit_remaining: &mut dyn FnMut(
+        visit_remaining: &mut impl FnMut(
             ResidentReclaimAttachmentObservation,
         ) -> Result<(), KernelStatus>,
     ) -> Result<ResidentReclaimPageObservation, KernelStatus> {

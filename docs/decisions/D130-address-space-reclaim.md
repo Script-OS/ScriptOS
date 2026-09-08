@@ -282,8 +282,17 @@ WaitCore unbind、fault Thread release、fault AddressSpace release、empty root
 不可失败的commit。Control Buffer可释放合法引用；Bulk必须已回到CallerOwned（包括已terminal
 revoked），DmaWindow必须terminal revoked；Device必须Revoked且driver reclaim receipt已消费。
 Prepared/Published/Terminating等未闭合custody不能被最后一次引用释放绕过。这里的观察不授予read、
-write、retain或新的transfer权限，也不新增引用账本。MemoryControl的Revoking收尾仍由其独立owner
-接线，不因为此处修订就将其当作已退役。
+write、retain或新的transfer权限，也不新增引用账本。
+
+Ready MM 的 MemoryControl 最终观察只接受 Revoking，并核对 lifecycle-owned TerminationFact 与
+保留 StartFact 的 exact Process、epoch、AddressSpace、context；StartFailed 不适用。终止附件和最终
+关闭计划各须唯一包含该 control。关闭继续保留 Revoking binding/profile，generation owner 回收另行
+完成；Active、Vacant、Retired 不是合法替代证明，未 Ready 的 Prepared/Armed 路径也不能混用。
+
+正式 idle caller 在整代 D90/IPC/Device/runtime placement 屏障后，每次从原 AddressSpace phase 和
+resident scrub journal 推进一个 detach 或一页 HS scrub。all-owner reservation 只活在本次 gate，
+不跨 gateway scrub。全部 DetachedAwaitingScrub 页完成后仍须上述 typed final release；此时返回
+“本阶段无工作”不代表 Completion 或整代 retirement。实现与证据边界见临时评审 §45。
 
 Unpublished路径使用另一个不可转换的`PreparedUnpublishedRollbackFinalRelease`：它只接受exact
 StartFailed/TerminationFact、已关闭的unpublished lease/view、无fault route/thread/pending、完成的scrub

@@ -1452,3 +1452,76 @@ runner/observer/trace/UART SHA已核验，QEMU/GDB与运行raw副本已清理。
 
 这次QEMU证明新镜像的既有启动/退出路径没有回归；新增final-reference预检由上述host机制测试
 证明，尚未通过正式D130尾部运行。2.4继续保持未完成，不把这次回归视为Completion或整代retirement。
+
+
+## 45. D130正式拆页与MM最终观察关闭
+
+按用户授权采用推荐方案。Ready MM 的 MemoryControl 在 D90 后保留 Revoking，其 StartFact 和
+profile 仍属于本代。最终 HandleTable 关闭只移除该观察：必须以 lifecycle 自身保存的 TerminationFact
+核对 exact Process、epoch、AddressSpace、context，排除 StartFailed，并在终止附件及最终关闭计划中
+各有且仅有这一份 MemoryControl。Active、Vacant 和 max-generation Retired 均不能代替这项证明。
+原 release_exact 保持 Revoking，不清 profile，不恢复 use/retain；generation owner 的最终回收另做。
+未 Ready MM 的 Prepared control / Armed handoff 路径也不能套用 Ready 证明。
+
+正式 idle progress 在所有 root 的 D90、IPC、Device 和 runtime placement 回收后接入现有 D130。
+每次重新核对全部 ledger/lifecycle 精确终止事实，从原 AddressSpace phase 选择一个 Frozen target
+执行 all-owner prepare/commit，或从 DetachedAwaitingScrub 原 journal 取下一页，经真实 HS gateway
+scrub 后提交原 receipt。保留共享页不进入 scrub 集；没有新增游标、owner 表或第二套回收状态。
+Process 先记录幂等 Reclaiming 意图，prepare 失败保留该意图并清除短期 reservation；正式入口按原策略
+fail-stop。全部拆页清零后仍不代表 root/ASID、fault domain、HandleTable 与 Completion 已完成。
+
+Thread/idle 栈沿用 256KiB。首次主机测试未设置大型 fixture 所需的线程栈，发生 host stack overflow；
+设置 RUST_MIN_STACK=33554432 后 924 项通过。formal43 拒绝新 D130 调用链中的 dyn FnMut 间接调用，
+尚未产出通过的 v31 证据。将三个内部 resident 回调参数改为静态 impl FnMut，让 ELF 能解析真实目标；
+保持原逻辑和栈预算，不增加回调注册表或豁免检查。
+
+
+**机制与构建证据**：静态回调修订后仍为 924 项 kernel 测试通过，formal44 完整 host/cross/ELF/debt
+和额外一项 signed raw 语义检查通过。退出入口保守调用深度 230,704 bytes，低于 240KiB 可用预算；
+Thread/idle 256KiB、HS 128KiB 不变。冻结 `audit-seven-v32/sha256.txt`：kernel SHA256 为
+`9363408e52ca2b8f9fbba4ab895bfcb06f453c6273c58ed33aa5a2a16d929a05`，boot/profile/七 root ELF 同 v30。
+signed raw 为 `1c0250d97a33e2570520d50b4a958340d646b3e295f94929b3e6948876b3c367`，
+provisioned raw 为 `52f17b2599290286d7f24560f33931ff9a4674a9713caf0b2b5cc4366d1aaa14`，
+protected prefix `c4c1ea21290a7594860bb1548b21e3afd39b2160d666d10aed3460230151b92c` 逐字节不变。
+MemoryControl 定向用例覆盖 Active/Vacant/Retired、错误 owner/epoch/AS/context/object generation、
+StartFailed 和重复/缺失 attachment；精确 Revoking 成功后仍可重放 D90，使用观察仍拒绝。
+
+
+**下一独立切片的接线债务**：最终 release 回收 Process 后，下一次 idle 仍从 IPC/Device 等 barrier
+重扫。termination_fact 已支持 exact Completion tombstone，但 IPC/Device receipt 查询仍依赖 live
+ProcessSlot。因此 final release 接线必须在外层以 exact Completion 证明跳过已完成 root，或采用全代
+最终 composite；仅把 final release 排在最后仍不够。不要放宽 d130_owner_observation：已释放 AS
+再次出现在 resident attachment owner 集中应继续作为完整性错误拒绝。
+
+
+**观测器修正**：v32 第一次运行完成七根 Ready、全部前置收尾和一个 D130 detach，下一轮在
+观测脚本断言处拒绝，未出现 kernel stop。冻结 ELF 显示 D130 使用另一个 codegen unit 的
+commit_resident_scrub，且其 scrub_backing 已内联 ResidentExchange ecall；旧脚本只观察第一份
+同名函数和独立 transport，漏掉这次提交。增加诊断的第二次运行在启动期主动停止，不计验证。
+第三次脚本覆盖冻结 ELF 的两份 commit 和两个实际 ecall 点，并保留调用链反汇编；生产代码、
+签名镜像均不变，前两次目录保留。
+
+第三次在首次真实 HS scrub 返回处被观测器拒绝：它继承了“a0–a7 全零”的假设，但 ResidentExchange
+正式实现只返回六个结果，a6/a7 保留 function/extension；SoS inline asm 亦仅把 a0–a5 声明为输出。
+Device gateway 的八字返回不能套用于 ResidentExchange。第四次据 dispatch_exchange 与
+boot_kernel frame 写回代码固定断言 `[0,0,0,0,0,0,1,0x53424831]`，同时记录原响应再检查
+Success 和 exact request identity。第三次不计通过，生产代码未修改。
+
+
+**最终 v32 QEMU 证据**：`audit-seven-v32-generation-d130-detach-scrub4/` 通过。六个 child Ready
+后仅从 PM 用户返回点请求 ProcessExit；6 次 D90（MM 最后）、5 份 IPC receipt、完整 Device
+quiesce/解绑/pin/driver receipt 和 5 个 runtime placement release/ack 成功。本次无 Pending
+Invocation 或 bulk terminal。随后 7 个 D130 detach 与 829 次真实 ResidentExchange Scrub 成功，
+每个返回都满足六字零结果、保留 a6/a7、Success 和 exact request identity；紧接原
+commit_resident_scrub，并由同轮 progress=true 证明 journal 已提交。唯一 backing/resident identity
+数量也是 829，按原 root_index 分别为 PM 24、MM 107、Audit 352、Block 33、RNG 31、RawStore 243、
+Entropy 39。此计数是本次实际清零的 detached 页，不用此前容量预算代替。
+
+共 866 轮 true，第 867 轮 false，done=true；每轮 idle SP=0x5afa7000，current_context/sscratch
+为零，退出后无用户 restore。false 来自全量扫描已无 Frozen target 或剩余 scrub request，不代表
+root/ASID/fault/HandleTable final release 完成。BulkRevoked 的独立路径仍未取得实际场景覆盖。
+runner SHA256 `8dadc8c5c502e93a87847e24d54199d3acb9065034bdf5fced3366eefb1a25eb`，
+observer `189270c48df3e518241b7b9234a47d7be909d84098e29f786038e7ecd97d5707`，
+trace `e2a56c876a2f1e5fa6201b5dddbda3992234b3e10f91856840e9f7675d624946`。
+完整响应与输入/trace/UART 摘要在 observations.json，已逐项核验；运行 raw 已删除，QEMU/GDB 已退出。
+新增 MemoryControl 最终观察预检仍由 host 用例证明，正式最终 HandleTable 路径留待下一切片接线。

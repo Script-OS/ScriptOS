@@ -144,6 +144,16 @@ QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC r
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
 
+**2026-09-08 D130 拆页/清零接线**：全代 D90/IPC/Device/runtime placement 屏障后，正式 idle
+沿原 AddressSpace phase / resident journal 每轮 detach 一个 AS 或真实 HS scrub 一页。Ready MM
+的最终 control 观察要求 Revoking 与 lifecycle exact TerminationFact，移除观察后保留 binding/profile。
+924+1 kernel 测试与 formal44 全部门通过，退出调用深度 230,704 bytes，仍用 256KiB 栈。
+root/ASID、fault domain、HandleTable 与 Completion 最终 release 尚待接线，2.4 不勾选；临时 §45
+区分本阶段证据和后续 Completion-aware barrier 债务。
+v32 QEMU 全 Ready 退出通过：原前置闭包后完成 7 个 AS detach、829 页真实 HS scrub/journal commit，
+共 866 轮 true，第 867 轮 false；idle SP=0x5afa7000、current/sscratch=0，无用户恢复。输入与
+runner/observer/trace 摘要已核验，证据在 `audit-seven-v32-generation-d130-detach-scrub4/`。
+
 **2026-09-08 最终句柄引用预检修订**：Buffer/Device从use-time current_revocation检查改为
 exact终态和引用数预检；按原HandleTable计划统计本次全部release，防止同对象多句柄下引用不足。
 使用权限不恢复，Device仍需已消费driver receipt。924+1 kernel测试、formal42完整门和v30启动/

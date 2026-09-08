@@ -16,6 +16,7 @@ use crate::{
     capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef},
     lifecycle::{
         BootGenerationId, ExecutionSubject, LifecycleEpoch, PermitIssuer, RootRoleId, StartFact,
+        TerminationFact,
     },
     memory_control::MemoryControlAuthority,
 };
@@ -948,17 +949,8 @@ impl<'a, O, D, A> BootObjectRouter<'a, O, D, A> {
     {
         match object.kind {
             HandleType::BootMemoryHandoff => self.handoff.committed_fact(object).map(|_| ()),
-            HandleType::MemoryControl => {
-                let control = self
-                    .memory_control
-                    .as_ref()
-                    .ok_or(KernelStatus::WrongHandleType)?;
-                if control.is_retired_exact(object) {
-                    Ok(())
-                } else {
-                    Err(KernelStatus::WrongState)
-                }
-            }
+            // MemoryControl requires the lifecycle-owned MM termination fact below.
+            HandleType::MemoryControl => Err(KernelStatus::OperationDenied),
             HandleType::Clock | HandleType::HiveBaseGateway => {
                 self.machine_facets.current_revocation(object).map(|_| ())
             }
@@ -979,6 +971,17 @@ impl<'a, O, D, A> BootObjectRouter<'a, O, D, A> {
                 .map(|_| ()),
             _ => self.objects.current_revocation(object).map(|_| ()),
         }
+    }
+
+    pub(crate) fn preflight_memory_control_final_release(
+        &self,
+        object: ObjectRef,
+        termination: &TerminationFact,
+    ) -> Result<(), KernelStatus> {
+        self.memory_control
+            .as_ref()
+            .ok_or(KernelStatus::WrongHandleType)?
+            .preflight_final_observation_release(object, termination)
     }
 }
 

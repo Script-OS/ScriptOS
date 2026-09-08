@@ -19228,11 +19228,23 @@ impl<
                         u32::try_from(references).map_err(|_| KernelStatus::ResourceExhausted)?,
                     )?;
                 }
-                HandleType::Clock
-                | HandleType::HiveBaseGateway
-                | HandleType::BootMemoryHandoff
-                | HandleType::MemoryControl => {
+                HandleType::Clock | HandleType::HiveBaseGateway | HandleType::BootMemoryHandoff => {
                     external.preflight_published_final_release(plan.object(), 1)?
+                }
+                HandleType::MemoryControl => {
+                    if handles[..handle_count]
+                        .iter()
+                        .flatten()
+                        .filter(|found| found.object().kind == HandleType::MemoryControl)
+                        .count()
+                        != 1
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    external.preflight_memory_control_final_release(
+                        plan.object(),
+                        &self.termination_fact(process)?,
+                    )?;
                 }
                 _ => return Err(KernelStatus::UnsupportedOperation),
             }
@@ -21889,7 +21901,7 @@ impl<
     }
 
     /// Consume the exact all-owner reservation.  The last fallible action is the reserved rescan.
-    /// The future production caller must hold its unique runtime mutation gate from that
+    /// The production caller must hold its unique runtime mutation gate from that
     /// validation through this assertion-only local commit; Rust's `&mut self` aliasing alone is
     /// not a multi-hart exclusion boundary.
     pub(crate) fn commit_d130_address_space_reclaim<
@@ -26606,7 +26618,7 @@ mod tests {
                 &mut ipc,
                 &mut router,
             ),
-            Err(KernelStatus::WrongState)
+            Err(KernelStatus::InvalidHandle)
         );
         assert_eq!(control.snapshot_id(), control_snapshot);
         drop(ipc);

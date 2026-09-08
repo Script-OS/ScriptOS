@@ -65,7 +65,8 @@ use crate::{
     lifecycle::{
         AddressSpaceId, BootGenerationId, ExecutionSubject, LifecycleEpoch, PageShareMode,
         PermitIssuer, ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId,
-        StartCommitAuthority, StartFact, MAX_BULK_BUFFER_MAPPING_PAGES,
+        StartCommitAuthority, StartFact, TerminationCause, TerminationFact,
+        MAX_BULK_BUFFER_MAPPING_PAGES,
     },
     objects::ObjectAuthority,
 };
@@ -2224,12 +2225,48 @@ impl MemoryControlAuthority {
         }
     }
 
-    /// The only terminal observation R1 may remove.  Retired is reachable solely after the
-    /// namespace's maximum generation, so the exact historical object remains unambiguous even
-    /// though the slot intentionally retains no live binding.
-    pub(crate) fn is_retired_exact(&self, object: ObjectRef) -> bool {
-        matches!(self.slot, MemoryControlSlot::Retired)
-            && matches_object(object, RawHandle::GENERATION_MASK as u32)
+    /// Validate removal of the exact MM observation after its D90 revocation closure.
+    /// Revoking remains the authoritative generation fact; ordinary final close must not
+    /// reinterpret Vacant or max-generation Retired as proof of that closure.
+    pub(crate) fn preflight_final_observation_release(
+        &self,
+        object: ObjectRef,
+        termination: &TerminationFact,
+    ) -> Result<(), KernelStatus> {
+        let (object_generation, start) = match self.slot {
+            MemoryControlSlot::Revoking {
+                object_generation,
+                start,
+                ..
+            } => (object_generation, start),
+            MemoryControlSlot::Minted { .. }
+            | MemoryControlSlot::Prepared { .. }
+            | MemoryControlSlot::Active { .. }
+            | MemoryControlSlot::Vacant { .. }
+            | MemoryControlSlot::Retired => return Err(KernelStatus::WrongState),
+        };
+        if !matches_object(object, object_generation)
+            || termination.cause == TerminationCause::StartFailed
+            || termination.process != start.process
+            || termination.lifecycle_epoch != start.lifecycle_epoch
+            || termination.address_space != Some(start.address_space)
+            || termination.context != Some(start.context)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let count = termination.attachment_count as usize;
+        if count > termination.attachments.len() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let exact_count = termination.attachments[..count]
+            .iter()
+            .flatten()
+            .filter(|found| **found == object)
+            .count();
+        if exact_count != 1 {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
     }
 
     fn current_revocation_for(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
@@ -2714,11 +2751,12 @@ fn digest_is_zero(digest: &[u8; 32]) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        capability::{HandleTable, ObjectAccess},
+        capability::{HandleTable, ObjectAccess, MAX_HANDLES_PER_PROCESS},
         lifecycle::{
             testutil, AssemblyRevision, BootRootLaunchSpec, BootStartPublicationEffects,
-            BoundExecutionContext, InitialGrantDigest, InitialPagerMode, LaunchOperationId,
-            MappingId, NoopPublication, PackageInstanceId, WorkspaceId,
+            BoundExecutionContext, ExitOperationId, InitialGrantDigest, InitialPagerMode,
+            LaunchOperationId, MappingId, NoopPublication, PackageInstanceId, TerminationActor,
+            WorkspaceId,
         },
         objects::ObjectAuthority,
     };
@@ -4259,26 +4297,138 @@ mod tests {
     }
 
     #[test]
-    fn retired_observation_requires_the_exact_maximum_generation_object() {
-        let mut authority = MemoryControlAuthority::new();
-        authority.slot = MemoryControlSlot::Retired;
-        let exact = ObjectRef::new(
-            HandleType::MemoryControl,
-            MEMORY_CONTROL_SLOT,
-            RawHandle::GENERATION_MASK as u32,
+    fn final_observation_release_requires_revoking_exact_termination_and_attachment() {
+        let (mut authority, object, _) = prepared_authority();
+        let start = start_fact(17);
+        let activation = authority
+            .preflight_activate(object, start, REGISTRY)
+            .unwrap();
+        let active = authority.commit_activate(activation);
+        assert_eq!(
+            authority.preflight_final_observation_release(
+                object,
+                &TerminationFact {
+                    process: start.process,
+                    exit: ExitOperationId::new(90).unwrap(),
+                    cause: TerminationCause::Fault,
+                    actor: TerminationActor::Kernel,
+                    status: 0,
+                    lifecycle_epoch: start.lifecycle_epoch,
+                    address_space: Some(start.address_space),
+                    context: Some(start.context),
+                    attachment_count: 1,
+                    attachments: [Some(object); MAX_HANDLES_PER_PROCESS],
+                }
+            ),
+            Err(KernelStatus::WrongState)
+        );
+        let revoke = authority
+            .prepare_d90_revocation(active, false)
+            .unwrap()
+            .unwrap();
+        authority.commit_begin_revocation(revoke);
+
+        let mut termination = TerminationFact {
+            process: start.process,
+            exit: ExitOperationId::new(91).unwrap(),
+            cause: TerminationCause::Fault,
+            actor: TerminationActor::Kernel,
+            status: 0,
+            lifecycle_epoch: start.lifecycle_epoch,
+            address_space: Some(start.address_space),
+            context: Some(start.context),
+            attachment_count: 1,
+            attachments: [None; MAX_HANDLES_PER_PROCESS],
+        };
+        termination.attachments[0] = Some(object);
+        assert_eq!(
+            authority.preflight_final_observation_release(object, &termination),
+            Ok(())
+        );
+        assert!(authority
+            .prepare_d90_revocation(active, true)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            authority.current_revocation(object),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        termination.cause = TerminationCause::StartFailed;
+        assert_eq!(
+            authority.preflight_final_observation_release(object, &termination),
+            Err(KernelStatus::StalePermit)
+        );
+        termination.cause = TerminationCause::Fault;
+        termination.attachments[0] = None;
+        assert_eq!(
+            authority.preflight_final_observation_release(object, &termination),
+            Err(KernelStatus::StalePermit)
+        );
+        termination.attachments[0] = Some(object);
+        termination.attachments[1] = Some(object);
+        termination.attachment_count = 2;
+        assert_eq!(
+            authority.preflight_final_observation_release(object, &termination),
+            Err(KernelStatus::StalePermit)
+        );
+        termination.attachments[1] = None;
+        termination.attachment_count = 1;
+        termination.process = ObjectRef::new(
+            HandleType::Process,
+            start.process.slot,
+            start.process.generation + 1,
         )
         .unwrap();
-        assert!(authority.is_retired_exact(exact));
-        assert!(!authority.is_retired_exact(
-            ObjectRef::new(HandleType::MemoryControl, MEMORY_CONTROL_SLOT, 1).unwrap()
-        ));
-        assert!(!authority.is_retired_exact(
-            ObjectRef::new(
-                HandleType::MemoryControl,
-                MEMORY_CONTROL_SLOT + 1,
-                RawHandle::GENERATION_MASK as u32,
-            )
-            .unwrap()
-        ));
+        assert_eq!(
+            authority.preflight_final_observation_release(object, &termination),
+            Err(KernelStatus::StalePermit)
+        );
+        termination.process = start.process;
+        termination.lifecycle_epoch = LifecycleEpoch::new(start.lifecycle_epoch.raw() + 1).unwrap();
+        assert_eq!(
+            authority.preflight_final_observation_release(object, &termination),
+            Err(KernelStatus::StalePermit)
+        );
+        termination.lifecycle_epoch = start.lifecycle_epoch;
+        termination.address_space = Some(
+            AddressSpaceId::new(start.address_space.slot, start.address_space.generation + 1)
+                .unwrap(),
+        );
+        assert_eq!(
+            authority.preflight_final_observation_release(object, &termination),
+            Err(KernelStatus::StalePermit)
+        );
+        termination.address_space = Some(start.address_space);
+        termination.context = None;
+        assert_eq!(
+            authority.preflight_final_observation_release(object, &termination),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let vacant = MemoryControlAuthority::new();
+        assert_eq!(
+            vacant.preflight_final_observation_release(object, &termination),
+            Err(KernelStatus::WrongState)
+        );
+        let mut retired = MemoryControlAuthority::new();
+        retired.slot = MemoryControlSlot::Retired;
+        assert_eq!(
+            retired.preflight_final_observation_release(object, &termination),
+            Err(KernelStatus::WrongState)
+        );
+        termination.context = Some(start.context);
+        assert_eq!(
+            authority.preflight_final_observation_release(
+                ObjectRef::new(
+                    HandleType::MemoryControl,
+                    MEMORY_CONTROL_SLOT,
+                    object.generation + 1
+                )
+                .unwrap(),
+                &termination,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
     }
 }
