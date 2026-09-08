@@ -3145,3 +3145,81 @@ verifier SHA256 `faf4e24010fb482412cea0cad60fc0931c5d3bdd432050eae6971c21e83316d
 AuditUnavailable返回，没有继续PM barrier/D90/final release。不能用Root故障实验直接代签
 AuditCapacity首因。2.7/2.4暂保留未完成，后续复用原压力请求和终态观察器补该实际组合，
 不新增测试专用账本或重新定义容量策略。
+
+
+## 72. AuditCapacity 首因的完整收尾与非空 source 保留
+
+继续§29/v13在原AuditUnavailable返回处停止的压力实验。沿用v52/formal67和原启动期限，
+截获Block原NoBulk MM Start，随后只通过公开用户请求执行Start、Cancel、Close、Yield、
+Clock；每次新Start的operation deadline来自原Clock，不延长machine启动授权、不改页表或
+kernel authority。真实capacity helper进入后即停止压力注入，让原错误返回由Block/PM消费。
+
+helper中的三字事实按本轮冻结ELF读取：入口为kernel base+0xdef7c，a4指向24字节；当前
+caller的0xdeb02构造a4=sp+0xc0，callee的0xdefa0保存到s1，0xdefca/cc/ce分别读取0/8/16。
+完整反汇编留在capacity-layout.txt，kernel SHA仍为v52的a085d966…203af5d；这不是把Rust
+结构布局声明成公开ABI，也不从内部Result寄存器反推容量事实。
+
+独立host补测 `cumulative_audit_capacity_failure_preserves_nonempty_source_for_drain`：
+先经真实create/dispatched/cancel生成未交付Terminal，保存原prepared Drain及source；
+capacity+1拒绝后，Invocation slots、audit occupancy、event sequence和Wait `(1,READABLE)`
+保持不变，原token仍能revalidate并消费同一record，最后仅清level、不增加sequence。
+测试只读取状态、使用原authority操作，没有伪造私有字段或新增production机制。30项Audit
+host通过，包括原容量first-failure、后续root loss保持首因的ledger测试。
+
+
+### 实际容量首因与整代释放通过
+
+`audit-seven-v52-capacity-terminal/` 的 runner 和独立 `verify.py` 均通过。四次PM Start已完成，
+MM/Audit/RNG已Ready，Block仍在Ready前的原MM请求。2,046轮Start/Cancel/Close/Yield/Clock
+与2,046条Drain逐项匹配；每次复用原请求形状和当前Invocation handle，最后真正的create
+返回事实 `[1,2048,2049]`，同次原Start返回 `[20,0,0,0]`。没有把64个并发capsule压力当成
+累计预算耗尽，额外两次累计准入仍属于同代其他真实调用。
+
+停止所有压力注入后，Block沿原代码发出ReadyFailed20及原digest，原source/idle D90各一次。
+PM从原Wait得到 `[0,0,u64::MAX,2<<32]`，自行声明Exit16/stage6；没有注入Exit、MM故障或
+修改kernel first-failure。原ledger host测试另证明后续Root终止保留AuditCapacity首因。
+PM barrier后无用户restore，整代continuation完成余下D90，5个published D130、2个unpublished
+fault rollback；829份唯一HS scrub请求/响应、7次final prepare先于effect、7份Completion与
+双方ack共35项全部通过。control最后退役一次，852轮true后下一轮false。进程已结束，run.raw
+已清理；本轮只增host测试，生产仍为v52/formal67，不再构建等价镜像。
+
+runner SHA256 `7da279593582c3d1beef9f4c5e390f4dcddf1b029388fa3d315374b6deb27948`；
+observer SHA256 `bd908a42afa9b0a22e1797b378fbf9931f89785ce43c255674a9a0093d11d2aa`；
+trace SHA256 `c438de69b55e6371b434704d57d29ff50f71e07e01a0d33d27c6a72a59893832`；
+observations SHA256 `231351ec020fb86e2ba8c474bece8c29a1d49179b5f919d81d9cfa3770a86cf7`；
+verifier SHA256 `8bbfaee2f824e18826785ed9bdc1adc2bc5a8405168bbc27ecbd2d9895d18a70`；
+capacity-layout SHA256 `b54e590db2f56b76b1a8e54e21acded8e56c92cbc47528e885dabb27e23b7191`。
+
+### 当前镜像的无注入正常出口
+
+`audit-seven-v52-normal-ready/` 同一镜像/normal store，没有任何用户请求、CSR、PTE或内存
+注入。六次原PM Start、MM及ordinary roles2–6的完整Ready请求/digest与用户返回0逐一核验，
+MM Ready早于Audit、Audit早于Block。301条Drain commit/return一致，并观察到CryptoReady。
+RawStore的Ready只由已完成mounted owner的 `publish_ready_and_serve` 发出，失败初始化无法
+绕过它；因此这里是当前正常store的mount出口，不是重挂载或unclean recovery证据。
+
+Crypto观察点按当前Entropy ELF复核：唯一ecall偏移0x42fe用于定位加载基址，0xc722加载值3，
+0xc734写入当前core的state byte，0xc738观察该提交。源码对应 `State::CryptoReady=3`，
+`ingest_batch` 在原SystemSecret页中的sole core安装DRBG/epoch后提交状态；只读取该状态字节，
+不读取密钥材料，也不依赖kernel内部Result布局。独立verify重放机器码/哈希检查通过。
+
+runner SHA256 `e62877491c00ffa752a05d545766a266d6bf0b993996b7da7575639b568aba78`；
+observer SHA256 `bb348dc1dfa39c319ab48bed7d9c3ff7badd20bf34083899dcf52c917eadad55`；
+trace SHA256 `dfac8660f7d09838d8a922f4af47900009eadbf50604a6ec2cf0ac9a6248af61`；
+observations SHA256 `6ee1489cc189ac345e9ebe68cfc7c70ee37cde430c1da20a53685318316c9082`；
+verifier SHA256 `6c543c603e794256876efe82c04349da990a6998606ee9f5798589038c463775`。
+
+### 2.7 完成核对与2.8剩余边界
+
+| 2.7要求 | 当前证据 |
+| --- | --- |
+| 固定公开wire与exact handle/generation | Native6/InitialHandlePlan4、原typed producer/dispatcher、formal67；当前30项Audit测试中的materialization/activation/release与stale observation拒绝 |
+| BootWired spool上界、SYSTEM终止预留 | formal67真实七根artifact/签名raw的2048条、328页spool；原generation ledger独立Root终止槽；实际capacity+1与后续全根D90 |
+| copyout与Wait联合交付 | §28预检失败、§71真实partial-store/同record重试；prepare/drop、最后Drain清level且sequence不增的host测试 |
+| stale及容量耗尽保留source | 原stale token/slot reuse测试；本轮非空Terminal下capacity+1拒绝后原token仍可消费、Wait不变 |
+| 终态不新增可失败步骤、Audit死亡不反锁D90 | 原预留source/capsule与bounded Wait batch；§61 Audit首因死亡、§70 Audit自然successor退出以及本轮容量首因完整final/ack闭包 |
+
+据此勾选2.7，不再把上述已闭合条目重复当待办。2.8的当前正常mount/CryptoReady/跨64条消费、
+七根接线与退出/累计有界失败已有证据；仍缺少“暂停Audit消费、其他根继续产生记录”这个实际
+运行组合。partial-copy试验并未让其他producer在暂停期间持续运行，累计压力实验也一直让Audit
+Drain，不能冒充消费者停顿证据。下一切片聚焦该组合；2.8、2.4其它范围和C3整体保持未完成。

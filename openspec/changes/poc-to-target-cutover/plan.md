@@ -123,6 +123,10 @@ control退役及864轮结束由独立verify通过。其它故障时序和C3出�
 source未提交、Wait原sequence1/READABLE保留，重试逐字交付同一EventId(1,1)；原启动继续到
 RawStore Ready及299条Drain，独立verify与29项Audit host通过。受控CPU故障和外部公开重试
 的边界见临时文档，不作为正常映射竞态或服务自身恢复的证明。
+§72进一步闭合2.7：非空source下capacity+1仍保留原record/Wait，30项Audit host通过；
+实际容量首因后Block/PM自然退出、5published/2unpublished、829scrub/35final/control退役与
+852轮结束通过。当前v52无注入正常运行也完成mount/CryptoReady、全部Ready和301条Drain。
+2.8仅继续核对消费者暂停而其他producer持续运行的独立场景，不重复已完成的copy/容量门。
 零digest ReadyFailed待办经完整
 decoder/dispatcher调用链核对撤销为误报；证据和边界见[临时§67](decision-review-2026-09-08.md#67-撤销零-digest-误报补初始化后的-pre-ready-mm-时序)。
 

@@ -4143,6 +4143,65 @@ mod tests {
     }
 
     #[test]
+    fn cumulative_audit_capacity_failure_preserves_nonempty_source_for_drain() {
+        let generation = BootGenerationId::new(1).unwrap();
+        let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(1, &mut waits);
+        let source = arena.audit_admission.unwrap().2;
+        let expected = binding(
+            object(HandleType::Process, 1),
+            object(HandleType::Process, 2),
+            object(HandleType::Endpoint, 3),
+            9,
+            Deadline::new(100, 6),
+        );
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+
+        let invocation = authority.create(expected, Deadline::new(1, 6)).unwrap();
+        authority
+            .publish_dispatched(invocation, Deadline::new(2, 6))
+            .unwrap();
+        authority.cancel(invocation, Deadline::new(3, 6)).unwrap();
+        let prepared = authority.prepare_terminal_audit_drain().unwrap();
+        let record_before = *prepared.record();
+        let slots_before = authority.arena.slots;
+        let occupancy_before = authority.audit_occupancy();
+        let source_before = authority.waits.source_snapshot(source).unwrap();
+        let sequence_before = authority.arena.next_audit_event_sequence;
+        assert_eq!(source_before, (1, AUDIT_RECORD_READABLE));
+        assert_eq!(occupancy_before, 1);
+        assert_eq!(sequence_before, 2);
+
+        let mut failure = None;
+        assert_eq!(
+            authority.create_with_audit_failure(expected, None, Deadline::new(4, 6), &mut failure,),
+            Err(KernelStatus::AuditUnavailable)
+        );
+        let failure = failure.unwrap();
+        assert_eq!(failure.generation(), generation);
+        assert_eq!(failure.capacity(), 1);
+        assert_eq!(failure.attempted_sequence(), 2);
+        assert!(authority.arena.slots == slots_before);
+        assert_eq!(authority.audit_occupancy(), occupancy_before);
+        assert_eq!(authority.waits.source_snapshot(source), Ok(source_before));
+        assert_eq!(authority.arena.next_audit_event_sequence, sequence_before);
+        assert_eq!(
+            authority.revalidate_audit_capacity_failure(&failure),
+            Ok(())
+        );
+        authority
+            .revalidate_terminal_audit_drain(&prepared)
+            .unwrap();
+        assert_eq!(
+            authority.commit_terminal_audit_drain(prepared),
+            record_before
+        );
+        assert_eq!(authority.audit_occupancy(), 0);
+        assert_eq!(authority.waits.source_snapshot(source), Ok((1, 0)));
+        assert_eq!(authority.arena.next_audit_event_sequence, sequence_before);
+    }
+
+    #[test]
     fn non_cumulative_create_rejection_does_not_emit_audit_capacity_failure() {
         let mut waits = Core::new();
         let mut arena = InvocationArena::<1>::with_audit_capacity_for_test(64, &mut waits);

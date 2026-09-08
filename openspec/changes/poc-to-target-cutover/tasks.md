@@ -352,7 +352,15 @@ Wait保持sequence1/READABLE；原Drain公开重试逐字交付同一656-byte Ev
 核对实际AuditCapacity首因后的PM barrier/D90/final release，旧v13止于原Start返回20，
 尚未证明该完整组合，2.7/2.4保持未完成。
 
-- [ ] 2.7 固定AuditStream公开wire、BootWired spool上界与SYSTEM终止预留；实现exact handle/generation、copyout和Wait联合交付。验证：partial copy/stale/容量耗尽均保留source，terminal尾段不新增可失败步骤，Audit死亡不反锁D90。
+- [x] 2.7 固定AuditStream公开wire、BootWired spool上界与SYSTEM终止预留；实现exact handle/generation、copyout和Wait联合交付。验证：partial copy/stale/容量耗尽均保留source，terminal尾段不新增可失败步骤，Audit死亡不反锁D90。
+**2026-09-09 2.7完成核对**：§72非空Terminal下的capacity+1/source保留补测与30项Audit
+host通过；v52实际2,046轮压力后观察[1,2048,2049]、原Start返回20，Block/PM自然终止，
+5published/2unpublished、829scrub、35final/control退役、852轮结束由独立verify通过。
+结合§28/§71 copy失败、原stale测试、§61/§70 Audit死亡与terminal资源预留，2.7要求逐项闭合。
+v52无注入正常运行另通过六次Start、全部Ready、mount/CryptoReady和301条Drain。
+2.8仍缺“暂停Audit消费时其他producer继续运行”的实际组合；不能用持续Drain的累计压力
+或短暂copy失败代签。raw-store重挂载/unclean recovery与C3其它出口仍独立未完成。
+
 - [ ] 2.8 最小Audit root与七根generation接线：真实ELF/artifact、MM后Audit前置、PM initial permits、profile/bundle全等重生；QEMU跨越原64-slot上限并完成mount/CryptoReady，保留消费者停顿/退出与有界失败证据。
 
 ## 3. 窗口交接

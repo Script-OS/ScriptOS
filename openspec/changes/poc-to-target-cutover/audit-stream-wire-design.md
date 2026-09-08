@@ -1,7 +1,7 @@
 # D131 AuditStream Native 6 wire design
 
-> **本轮实施中的设计。** Native major 6 与 InitialHandlePlan v4 已进入源码硬切，
-> generation-scoped AuditStream、Drain/Wait 和七根工件正在共同接线验证。
+> **已完成2.7机制与公开接线。** Native major 6、InitialHandlePlan v4、generation-scoped
+> AuditStream、Drain/Wait和七根工件已通过正式门与真实运行；2.8消费者停顿场景及C3整体仍在验证。
 > `audit-record-v1.1` 保持独立 codec 版本；完整正式门和真实七根运行结果通过前不标记生产完成。
 
 本文与 [D131](../../../docs/decisions/D131-startup-audit-collection.md)、
@@ -14,7 +14,9 @@
 32字节写出后cause15由原uaccess恢复，source/Wait保留，同一656-byte record完整重试通过，
 随后RawStore Ready及299条Drain继续通过。受控CPU SUM注入、外部harness重试及证据边界见
 [临时§71](decision-review-2026-09-08.md#71-audit-drain-的真实-partial-store-fault)。这不代签
-C3其它出口、Audit服务自身恢复或durable交接。
+C3其它出口、Audit服务自身恢复或durable交接。§72追加非空Terminal下容量拒绝保留source、
+真实AuditCapacity首因完整资源收尾，以及当前v52无注入mount/CryptoReady/301条Drain，
+完成2.7逐项核对；2.8消费者暂停而其他producer持续运行仍是独立待验证项。
 
 ## 1. Native 6 类型和接口常量
 
