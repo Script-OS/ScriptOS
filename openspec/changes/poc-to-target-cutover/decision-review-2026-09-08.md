@@ -3512,3 +3512,70 @@ attestation和typed验签结果，可在C4复用；独立provenance roster/epoch
 恢复。三门未闭合前不实现Package root artifact、policy page或runtime state core；也不为复用
 空requirements而改动已冻结C3的身份或输出。未决取舍按用户授权推荐并记入本临时文档。
 本轮只修正Native ELF及plan当前验收口径中的旧六/十根和Entropy哨兵描述，保留带日期历史记录。
+
+
+## 77. C4 开窗：先固定内容依赖，保留服务身份的独立键域
+
+C3出口已在§76和`a501ebb`完成，本轮完成tasks 3.1交接，唯一ActiveBatch改为
+`C4-PACKAGE-DESIGN-GATES`。它只允许设计、共享wire与canonical corpus；Package root、
+Identity/Credential/assembler runtime与新machine policy输入都还没有开窗。
+
+先核对现有输入：D92-B已经确定self content/runtime semantics/requirements与resolved binding
+分离，SYSTEM root producer只编码空requirements；shared已有BuildProvenance attestation及
+不可伪造的typed验签结果，但没有ordinary requirements或完整manifest。lifecycle中的opaque
+PackageInstance/AssemblyRevision ID也不是装配图格式，不能拿来代替canonical graph。
+
+### 本轮采用的取舍
+
+| 取舍 | 为什么这样定 |
+| --- | --- |
+| 内容表只有RuntimeCode/Resource，服务表仍按InterfaceId | workspace正文明确ContentBindings与ServiceBindings分离；复核时撤掉最初把Service放进同一kind的设想，避免把文件slot和IPC服务键压成一类 |
+| slot为包内非零u32，严格递增 | 它只标识consumer声明的内容槽位，不是全局provider注册；同provider可用于多个独立slot |
+| provider为32-byte logical PackageId，不是内容hash或签名key | 包版本/构建可以变化而logical identity保持；字段相等只证明满足声明的一项条件，provenance及workspace policy仍须独立验证 |
+| VersionRange用三个u32的半开区间，upper显式可缺省 | 可以直接比较，不引入字符串求解器；精确版本用字典序successor表示，MAX用无上界闭合；当前不接受prerelease/build metadata/通配符，不静默normalize |
+| RuntimeCode必选，Resource可optional | DT_NEEDED对应实际装载边，不能在运行时再找缺失provider；optional内容在装配结果显式缺席，声明变化仍改变self revision |
+| DtNeededOrdinal留在单个ELF，核心record由manifest/note共用 | 多ELF包中，同slot可能位于不同局部ordinal；将ordinal塞进包级record会错误合并两个索引域。复用slot要求核心约束全等，不求交或覆盖 |
+| 24-byte header、160-byte record、最多64个record | 10,264-byte完整表可一次有界校验，无指针追踪/变长表达式；这是格式上界，不预置solver/运行资源配额，超界拒绝而非截断 |
+| 单一shared no_std codec，独立golden bytes | host producer与VU parser消费同一格式；不引入第二个host-only package语言或动态registry。fixture由主代理按规范直接构造，不用被测encoder自证 |
+
+定量规格已写入`docs/interfaces/storage-formats/package-content-requirements-v1.0.md`，D92记录、
+Native/Package Store正文与interface索引同步。logical PackageId没有新增铸造服务；ABI/symbol
+摘要也只是无权威字段，实际contract与ELF投影的验证不能由非零检查代替。共享parser不解析
+ELF、不验签、不选择provider，不产生handle或已授权事实。
+
+内容表不能独自关闭原PKG-1设计门：ServiceRequirements、full Native manifest、symbol-version
+canonical投影/NT_SOS_IMPORTS外层、完整PackageRevision preimage及双合法closure身份corpus
+仍需4.2；manifest独立provenance roster/epoch在4.3，first-published-wins与reply-loss持久恢复
+在4.4。空symbol set的正式digest也由Native投影门给出，本轮fixture只用明确标注的wire测试值。
+不为复用这张表而改写C3 root v2的空计数与preimage，C3工件保留原身份。
+
+用户已授权未决按推荐继续，本轮无需再等逐字段确认；尚未规定的后续格式仍明列待办，
+不能被本轮codec或OpenSpec切片完成替代。Thread/idle仍256KiB，不处理单帧优化。
+
+
+### 4.1 实现与验收
+
+唯一实现为`shared::package_requirements`：借用整表的`PackageContentRequirements::parse/get`、
+值类型`PackageContentRequirement`与`encode`，附版本比较/精确范围。没有新增依赖或feature。
+复核删除了重复RecordView、constructor、parse/error别名和无消费者的encoded_len；后者在
+拒绝超大计数前仍会求值乘法，可能debug溢出，直接移除避免多余接口。160-byte值直接返回，
+不为单帧大小增加scratch或包装层。parser先限count再计算长度；encoder先完整校验再写。
+
+六组测试使用独立344-byte golden，逐字段检查两种kind及所有摘要、pin、版本字段，并覆盖
+未对齐输入、全部截断位置、尾部数据、未知kind/flags、header/record保留值、零slot/identity、
+重复/乱序、非法upper/范围/symbol、空表、64/65条、版本进位与MAX精确范围。容量不足或后续
+record非法时整块output保持原值，成功时尾部保持原值。
+
+实际验证（rustup stable的cargo/rustc配对）：
+
+- `cargo +stable test -p shared --lib --features machine-generation,raw-store-format`：247 passed，含新增6组。
+- `cargo +stable check -p shared --lib --target riscv64gc-unknown-none-elf`：通过，默认空features、no_std。
+
+子代理最初用默认features跑shared测试，遇到已有system_boot测试引用受feature控制的
+`audit_ready_contract_digest`；改用现有machine-generation/raw-store测试组合后通过。最初Homebrew
+cargo找不到RV64 core也属于工具链配对问题，切到已有rustup target解决，未改其他模块或安装工具链。
+只关闭tasks 4.1；4.2–4.5和整个C4设计门继续开放，不以codec验收替代QEMU或生产cutover。
+
+低消耗子代理对最终codec/规范只读复核，未发现实际缺陷；再次确认长度检查先于offset读取、
+count有界乘法、canonical字段和encoder零写入。规范不规定容量不足与record非法同时发生时的
+错误优先级，只规定任何错误都不能发布部分输出。

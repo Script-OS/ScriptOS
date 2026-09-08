@@ -36,6 +36,7 @@ pub mod machine_generation;
 pub mod memory_security;
 pub mod memory_service;
 pub use memory_security::MemorySecurityClass;
+pub mod package_requirements;
 #[cfg(feature = "platform-resource")]
 pub mod platform_resource;
 pub mod random_service;

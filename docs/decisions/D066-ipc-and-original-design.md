@@ -166,3 +166,13 @@ DMA/MMIO逆序解绑。DMA typed completion只从保存的fn25 grant与exact att
 fn24及driver receipt。lifecycle由ObjectAuthority联合核对无残余pin和无可用DmaWindow；terminal
 Buffer引用保留至后续D130/HandleTable关闭，不把引用清零当作DMA停止事实。不增加owner副本，
 裁决与验证见[临时记录§42](../../openspec/changes/poc-to-target-cutover/decision-review-2026-09-08.md#42-dmawindowbacking-pin与device完成凭据)。
+
+
+### D92 内容依赖表的定量取舍（2026-09-09，用户授权推荐）
+
+C4先固定[content requirements v1.0](../interfaces/storage-formats/package-content-requirements-v1.0.md)：
+包内nonzero u32 slot、logical PackageId、RuntimeCode/Resource分型、版本三元组半开区间及显式pin。
+Native DT_NEEDED不允许optional binding，Resource可按workspace policy缺席。DtNeededOrdinal
+留在单ELF，ServiceRequirements按InterfaceId另表，不创造统一服务/文件名字空间。该codec只检查
+内容约束的canonical shape，不能代签完整PackageRevision、ELF、provenance或已授权provider选择。
+剩余设计门与裁决理由见OpenSpec临时记录§77。

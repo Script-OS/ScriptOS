@@ -5,11 +5,11 @@
 
 ## 15. 当前执行窗口
 
-当前唯一 ActiveBatch 是 `C3-D90-AUDIT-ENTROPY-SEVEN-ROOT-CLOSURE`。
-当前七根test generation（`PM/MM/Audit/block/rng/raw-store/Entropy`）已达到C3出口：签名启动、Audit、CryptoReady、block边界数据面、同盘RecoverOpen及ordinary/PM整代终止闭包均已验收。当前窗口只剩C4设计门交接；带日期的历史证据不覆盖当前状态。
+当前唯一 ActiveBatch 是 `C4-PACKAGE-DESIGN-GATES`。
+当前七根test generation（`PM/MM/Audit/block/rng/raw-store/Entropy`）已达到C3出口：签名启动、Audit、CryptoReady、block边界数据面、同盘RecoverOpen及ordinary/PM整代终止闭包均已验收。当前窗口只推进C4设计门；带日期的历史证据不覆盖当前状态。
 开工状态见 [plan §2.1](../plan.md#21-当前执行快照2026-09-07c3-调用图证明切片)，
 可执行切片见 [tasks.md](../tasks.md)。P0-A 已完成，C1/C2 已到机制出口；
-尚未 VERIFIED 的长期机制任务只按 C3 的真实消费者收口，不按旧 P1 列表从头执行。
+C3证据保持冻结；后续机制缺口只能随C4及以后真实消费者开窗，不按旧P1列表从头执行。
 
 **生产切换规则（D112）**：production 不允许双 dispatcher、按服务 strangler、旧
 PM/loader bridge、内核临时启动器或“用旧路径装载 new-ABI probe”。旧 POC 继续由
@@ -69,7 +69,7 @@ C4/C5 边界按 2026-09-07 用户裁决与 D125/D128 修正：C4 不需要可信
 | C1 | **MECHANISM EXIT / ABI-5 HARD-CUT GATE COMPLETE** | 保留已完成的机制与 ABI hard-cut 证据；不表示当前全部 formal ELF gate 通过 |
 | C2 | **EXIT REACHED** | 保留 4KiB/W^X/guard/pager、RAM extent 与 enabled/online/remote ACK 的 resource-only 证据；不等于 BootGeneration/QEMU 全链完成 |
 | C3 | **EXIT REACHED** | 2026-09-09：v52/formal67的host/cross/ELF/debt/signed raw门及tasks 2.1–2.8全部闭合。七根Ready/mount/CryptoReady、同盘RecoverOpen、ordinary/PM故障与published/unpublished final release逐项有证据；§76补block首段/中点/末页实际4KiB copyback及越界拒绝。Thread/idle仍256KiB，runtime最深231,328/245,760 bytes。C4 runtime须等待设计门；不等同C7或长期VERIFIED。详见临时§72–76。 |
-| C4 | **runtime未开窗；设计门待闭合** | D125/D128确认无用户准备、首次用户执行在C5；D131把当前目标更新为十一根。C3出口已满足，下一步关闭D92 ordinary requirements/corpus、独立provenance及完整manifest/发布恢复设计门。 |
+| C4 | **DESIGN GATES ACTIVE；runtime未开窗** | D125/D128确认无用户准备、首次用户执行在C5；D131把当前目标更新为十一根。C3出口已满足，下一步关闭D92 ordinary requirements/corpus、独立provenance及完整manifest/发布恢复设计门。 |
 
 当前状态与下一切片以 plan §2.1 为准，本表只投影 phase；历史 checkpoint 不反向覆盖当前门。
 C3 已达到出口；C4 root实施仍须先关闭ordinary requirement/provenance及完整manifest/发布恢复设计门，不创建占位root。

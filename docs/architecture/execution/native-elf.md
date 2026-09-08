@@ -200,6 +200,11 @@ and RevisionPin matches when present
 
 ELF 的 Native RuntimeCode requirement 与 Package Manifest 中同一 dependency slot 必须一致；Package Manifest 可以额外声明资源、服务和可选内容依赖，但不能对同一 native slot 给出另一套约束并让系统静默求交集。理想实现由同一构建依赖描述同时生成 manifest 和 ELF note，Package Store 在 promote 时交叉校验，不一致直接拒绝。
 
+2026-09-09内容表采用[package-content-requirements v1.0](../../interfaces/storage-formats/package-content-requirements-v1.0.md)：
+PackageId/版本/ABI/symbol/pin是manifest与ELF共用的核心约束，`DtNeededOrdinal`只在每个ELF
+的note映射中出现。同包多个ELF复用slot时核心约束必须逐字相等，不能静默求交；不同需求用
+不同slot。内容表不承载进程外ServiceRequirements。完整note外层与symbol投影仍在C4 Native门。
+
 Rust 没有稳定的跨编译器 Rust ABI。跨包 RuntimeCode 若暴露稳定 C ABI 或明确版本化的 ScriptOS Native ABI，可以使用版本范围、AbiContractId 和 symbol version；若直接暴露 Rust 类型、trait、泛型布局或 Rust calling convention，则必须把相应canonical Rust ABI semantic profile与必要的revision pin写入consumer requirements，assembler再把满足它的exact provider PackageRevision锁入PackageInstance/AssemblyRevision，并在provenance中记录actual toolchain；无法形成稳定semantic profile时必须静态链接进主ELF。
 
 ### 2.18.8 ScriptOS ELF 扩展规则

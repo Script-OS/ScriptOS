@@ -71,29 +71,19 @@
 | `VERIFIED` | 所有验收门通过，旧路径已删除，文档和状态表已回填 |
 | `BLOCKED` | 架构输入或外部条件确实缺失；必须写明证据，不能用来代替困难实现 |
 
-当前唯一 `ActiveBatch = C3-D90-AUDIT-ENTROPY-SEVEN-ROOT-CLOSURE`。C1 formal runtime mechanism 与
-C2 resource/MM mechanism 已于 2026-08-24 到达各自的 **phase exit**；当前 batch 只允许
-把这些机制与 BOOT-1、STORE-1、RNG-1、D131最小AUDIT-1收集合成为同一个 raw BootGeneration /
-PM-first / exact七根 SYSTEM substrate闭包。ABI-5、AUTH-1、WAIT-1、IPC-1、LIFE-1、
-MM-1、MM-2、PAGER-1、PAGER-2、DEV-1 保持 `ACTIVE`，仅表示它们尚需完成 C3 production
-binding、后续故障证据和 C7 旧路径删除；**不表示 C1/C2 phase 被重新打开**。CORE-1、
-P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。IDENTITY-1、PKG-1
-与ASM-1处于C4设计/实施门之后，不属于当前`ACTIVE` batch。任何新增 `ACTIVE`
-任务必须进入这个同一 batch，或先在本节原子重定义唯一边界。
+当前唯一 `ActiveBatch = C4-PACKAGE-DESIGN-GATES`。C1/C2机制出口与C3七根phase exit均已达到；
+C3最后证据为临时§76和`a501ebb`。本窗口只推进PKG-1/NATIVE-1的设计子集：ordinary内容/服务
+requirements、完整Native manifest与PackageRevision preimage、provenance信任输入及发布恢复。
+允许与规范共同提交无权威的共享codec和canonical corpus；不启动C4 root artifact、policy page或
+runtime state core，不能用C3 RootImagePlan、空requirements或opaque lifecycle ID顶替这些格式。
+其它长期任务保留原checkpoint及待完成项，其历史状态不授权在当前窗口另开机制扩展。
 
-**ActiveBatch 范围闸门（2026-08-30）**：当前工作的目的不是继续提高 C1/C2 内部模型的
-通用性，而是取得第一个真实可运行的 C3 SYSTEM-root 闭包。进入一个机制切片前必须指出它
-关闭的 reachable safety hole 或下一条 production binding；否则只记录债务并保持对应输入
-fail-closed。已经 host-verified、尚无 production caller 的 typed core 到达可审阅 checkpoint 后
-即停止扩展，不因缺少多 owner、多 workspace、多 Thread、SMP 深层竞争、通用 file-backed/CoW、
-任意 pager backing 或性能快路径而滞留 C3。这里的四层判定固定为：offline ELF/service-core/
-producer contract 可构建；provenance 完整的 root package artifact（PackageRevision、
-RootImagePlan/Image 与 signed BuildProvenance）形成；当前目标的seven-root generation binding；QEMU production
-reachable。
-D90 在 C3 只先闭合 SYSTEM root 的启动失败、退出、资源不提前复用和可恢复回滚；普通
-PackageRevision 的受控只读借用在 C4 首个真实 consumer 接入前补齐；其余 D130 泛化留在对应
-consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未获新权威、unsupported shape
-结构化拒绝、失败不留下半发布状态。
+**范围闸门（2026-09-09）**：先关闭PKG-1三个原设计门，再原子投影exact十一根无用户准备的
+实施窗口。内容依赖的slot、进程外服务的InterfaceId与运行期capability保持分离；Package Store
+验证候选，assembler唯一选择exact closure。所有新格式共用host/VU可消费的单一wire source，
+不在kernel引入包解析、依赖求解或新authority。不能为了复用新格式重写已经冻结的C3身份输入。
+后续普通PackageRevision的共享只读D130借用在首个真实consumer前补齐；多workspace、SMP深层
+竞争、任意pager或性能扩展仍跟随对应消费者开窗，不重开已完成C3。
 
 ### 2.1 当前执行快照（2026-09-07，C3 调用图证明切片）
 
@@ -101,9 +91,10 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 补齐真实block首段/中点/末页与越界Read：合法4KiB逐字copyback，越界InvalidRequest且Buffer
 不变，四次原Close成功。v52/formal67生产基线、256KiB栈不变；无注入七根Ready/CryptoReady、
 同盘RecoverOpen及published/unpublished故障回收证据分别由§72–75支撑。
-当前窗口只剩3.1交接；下一步固定C4 ordinary requirements/corpus、独立provenance roster/epoch
-与完整Native manifest/发布恢复设计门，尚不启动C4 runtime或用户admission。以下带日期补充
-保留历史过程，不覆盖本段当前结论。
+3.1已完成交接，当前只执行tasks §4的C4设计门。§77采用内容依赖v1.0的分型/范围/身份规则，
+与ServiceRequirements的InterfaceId键域分开；4.1共享codec与独立corpus已完成，shared 247项测试及RV64 no_std检查通过。
+完整preimage、symbol/ELF对应、provenance和发布恢复仍未闭合，尚不启动C4 runtime或用户admission。
+以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
 Thread/idle stack、240KiB runtime call-depth/live-token预算和16KiB入口余量；D126 bootstrap
@@ -6848,7 +6839,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 ### PKG-1 SYSTEM Package Store
 
-- **Status**：`TODO`（D92-B已确认；C4 ordinary schema/corpus、provenance gate与runtime均未完成）
+- **Status**：`ACTIVE`（仅C4设计门；ordinary schema/corpus、provenance、发布恢复及runtime尚未完成）
 - **Depends on**：C3 exact七根出口、STORE-1、MM-1/2、AUTH-1、IPC-1、LIFE-1、BOOT-1；
   typed D90 published/unpublished final closure必须已取代raw reclaim bool路径。
 - **Architecture**：`docs/architecture/storage/immutable-package-store.md` §2.12、D92、D125。

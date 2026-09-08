@@ -1,6 +1,7 @@
 # Tasks: poc-to-target-cutover
 
-> 本文件是当前 **C3-D90-AUDIT-ENTROPY-SEVEN-ROOT-CLOSURE** 窗口的执行清单。
+> 本文件是当前 **C4-PACKAGE-DESIGN-GATES** 窗口的执行清单。
+> §1–3保留已完成C3窗口的证据；当前只执行§4，C4 runtime尚未开窗。
 > 开工先读 [plan §2](plan.md#2-任务状态和证据等级) 的当前快照、
 > [phase 游标](milestones/closed-world-cutover.md#1521-当前-phase-游标2026-09-07) 与
 > [M1 归属](../../../docs/roadmap/milestones/m1.md)。下列切片不是长期任务的 VERIFIED 标签。
@@ -390,7 +391,19 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
 
 ## 3. 窗口交接
 
-- [ ] 3.1 C3 出口满足后，同次回填 plan §2 和 phase 游标；核对 D125/D128 已确认的 C4 无用户准备边界及 D92 requirement/provenance 设计门，再把已获准的下一窗口切片投影到本文件。若 C4 设计门未闭合，只记录 C3 出口，不自行补身份或终端旁路，也不归档 umbrella。
+- [x] 3.1 C3 出口满足后，同次回填 plan §2 和 phase 游标；核对 D125/D128 已确认的 C4 无用户准备边界及 D92 requirement/provenance 设计门，再把已获准的下一窗口切片投影到本文件。若 C4 设计门未闭合，只记录 C3 出口，不自行补身份或终端旁路，也不归档 umbrella。
+
+## 4. C4 普通包设计门
+
+本窗口先固定PKG-1/D92三项设计门，允许无权威的共享格式、host/cross codec与canonical corpus。
+不构建Package/Identity/Credential/assembler root、policy page或runtime state core，不新增用户身份。
+设计取舍按用户授权记入临时§77。4.1是原ordinary schema门的内容子项，不能代签整个设计门。
+
+- [x] 4.1 固定ordinary内容依赖表v1.0：PackageId/slot、RuntimeCode与Resource分型、版本区间、optional/pin及manifest/ELF共同约束。实现唯一shared parser/encoder，以独立golden bytes和边界/保留值/失败零写入corpus验证，host及no_std cross通过；不修改C3 root preimage，不实现solver或runtime。
+- [ ] 4.2 固定full Native-capable package manifest及完整PackageRevision preimage：ServiceRequirements保持InterfaceId键域，补齐对象/entry/export/interface/runtime语义和Native symbol projection/ELF note对应规则；canonical正反corpus证明同一self revision/provenance可由两个合法provider closure装配，结果的PackageInstance/AssemblyRevision/Action/LoadPlan/cache身份均区分。与4.1共同关闭原D92 ordinary schema/corpus门。
+- [ ] 4.3 固定唯一MachineGenerationManifest的独立provenance roster/epoch输入及消费路径：复用typed验签结果，证明boot/provenance public key与key-id域隔离、epoch/expected revision/tamper拒绝及canonical machine digest绑定；不把attestation/private key写入policy或PackageRevision，不半接入C3。
+- [ ] 4.4 固定Package Store first-published-wins与reply-loss recovery：exact operation/candidate identity、durable object与revision publication线性点、原raw-store操作取号、冲突/未知结果/下代恢复及journal/receipt格式；正反与恢复corpus覆盖每个声明的持久点，不以host文件hard-link冒充服务持久协议。
+- [ ] 4.5 联合核对4.1–4.4及PKG-1原设计门后，回填authority docs/design/plan并投影exact十一根无用户准备的下一实施窗口；普通包共享只读D130借用在首个真实consumer前闭合，C5用户激活/持久Audit门不提前混入。
 
 ## 后续 backlog（不是当前 apply 待办）
 

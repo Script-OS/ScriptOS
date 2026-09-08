@@ -49,6 +49,11 @@ ceiling 属于 AssemblyRevision 的 provider resource/capability policy。Assemb
 强引用与回收pin由live AssemblyRevision、PackageInstance、rollback/runtime references共同拥有。
 Package Store只能按这些已提交引用维护refs/GC，不能把“满足过某项requirement”解释为永久依赖边。
 
+内容依赖表的定量格式见[package-content-requirements v1.0](../../interfaces/storage-formats/package-content-requirements-v1.0.md)。
+它只表达RuntimeCode/Resource的包内slot及logical PackageId约束；进程外ServiceRequirements保持
+InterfaceId键域。Native DT_NEEDED必须有binding，只有Resource内容依赖可标optional；完整manifest
+与PackageRevision preimage仍须C4设计门闭合，不能把该表parser当作包或ELF验证器。
+
 ### 2.12.3 Package Store 的信任边界
 
 Package Store 是 dedicated SYSTEM control workspace 中的高信任 VU 服务。普通用户和普通 workspace 不能登录、替换、调试、挂载、遍历或观察其全局池；只通过受限的 stage/promote/reference/inspect-summary 协议交互。它不进入微内核，也不进入 HiveBase-H：
