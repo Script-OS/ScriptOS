@@ -988,3 +988,67 @@ VU 断点读取不可访问的内核页。后续按保存帧匹配回复、只�
 已有一体化 `reclaim_provider_ipc_step` 同时处理 request attachments/bulk，并在内部提交后返回
 wakes，不能直接接到 formal 尾段。下一轮应先确定其预检/提交边界和真实附件闭包，再接内核
 推进；不以临时 Unsupported 跳过已有 bulk Invocation，也不在 IPC 完成后立即代签 final release。
+
+
+## 38. 全根 D90 后复用 typed IPC 回收
+
+上一轮已经把所有 started root 冻结，下一步处理 provider 仍保留的 Pending Invocation、
+request BorrowScope 和 Endpoint FIFO。先核对整代 published health、PM barrier 与全体 started
+root 的 D90，再逐个将 ledger TerminationFact 与 lifecycle 的真实记录重绑。普通根按 canonical
+index，MM 后于普通根，PM 最后；仍不保存进度游标。
+
+**本轮裁决**：IPC wave 只在全根 D90 后运行，入口额外要求 `registration_count()==0` 和
+无 current/active hart。D90 的 Wait freeze 已逐 Thread detach 所有 Registering/Waiting 注册，
+这个检查还会拒绝账本外的遗留 waiter。与旧的 PM 退出前 registration-zero 门不同，此时没有
+需要继续运行的用户根。现有 `reclaim_provider_ipc_step` 不创建 Wait 注册，所以可以复用其
+包含 bulk 的完整事务，提交后验证 wakes 为空，无需再引入一套 future-wake prepared 对象。
+此门仅用于整代全部冻结后的内核回收，不能套到普通 provider 单独死亡、其它用户仍存活的路径。
+
+每次从 lifecycle 的 `requires_ipc` 与 opaque closure receipt 选择下一项：首写前确认 Endpoint
+已经 Closing，拒绝静默补做 D90 遗漏；按 exact exit 进入 Reclaiming。一步最多终止一个 Pending
+Invocation，或在 scope/bulk/FIFO 全部满足条件后消费真实 `IpcReclaimReceipt`。bulk prepare
+的暂存 custody、PTE/resident reservation 和双 AddressSpace lease 沿用现有回滚；映射提交后
+不再有普通失败返回。没有用 Unsupported 绕过已有 bulk 调用。
+
+发现的直接接线缺口是视图 phase：D90 后 fault authority 已 Frozen，但旧 IPC helper 只读
+Published view。修复按 lifecycle 的实际 Live/Frozen 状态选择对应 authority 观察，并复用同一
+bulk mapping terminal 核心；保留 Published/Frozen 各自检查，不做错误回退或伪造 phase。
+
+完成 IPC receipt 仍不代表 AddressSpace、Device、剩余 bulk ownership、fault 或 D130/completion
+闭包已经完成，2.4 保持未完成。沿用 256 KiB Thread/idle 栈及 240 KiB 调用深度预算。
+
+
+**验证**：913 项 kernel host 测试通过，新增机制测试通过实际 lifecycle `declare_exit` 取得
+Frozen provider，核对 Live owner/Frozen provider 各走其自己的 view 观察；这是视图选择与
+rollback 机制测试，未用该夹具伪造 InvocationArena 的 Pending 调用。formal34 完整
+host/cross/ELF/debt/signed raw 门通过，另 1 项实际签名 raw 内核语义通过。43 个 runtime ROOT，
+新 `formal_progress_generation_exit_rust` 最深 209,696 bytes；原 PM source 最深124,544、idle41,856，
+常规 Cancel21,952、Reply23,280 bytes，均保持预算。
+
+最终冻结 `audit-seven-v23/`：kernel SHA256
+`4bc5b126f2b422c8a5c84d6e07531d0052edd8c04073a9e8713a8343e095dcbf`，signed raw
+`fc18aa38488b39040b93df023d423518666af45403407f7ef93d796a85099368`，provisioned raw
+`dc580597971ba937a61eb4716dd5e5ff990d970f2105a00caca5abd42837254e`。
+slot bundle16,420,224 bytes、offset4,096、余量352,896；resident仍878/1024页。新增回收代码没有
+扩大常驻池或 runtime stack。
+
+`audit-seven-v23-generation-ipc/` 实际通过：MM 与五根 ordinary Ready 回复都已成功，随后仅在
+PM 用户 ecall 处将请求替换为 ProcessExit。六轮 D90 中 MM 为第六轮；IPC wave 观察到五次
+`record_ipc_reclaim_receipt`，另有一次真实 `commit_bulk_mapping_terminal_in_place` 和一次
+`commit_provider_dead_terminal`。总计12轮返回true，第13次激活返回false，证明全部required
+IPC closure已记录。bulk/terminal断点位于提交函数入口，后续完整gate成功返回且收齐receipt，
+才作为该次提交完成的证据；没有把单独命中入口说成已经完成。这里补到了真实Frozen两侧bulk
+回收，未写内核页、PTE、账本或伪造返回值。
+
+`audit-seven-v23-generation-ipc-early/` 在 PM 最后一次 StartCommit/Close 之后的唯一自然Yield
+用户请求处改为 ProcessExit。此时仅观察到Ready集合{1,2,3,4}，但六次D90证明其余根也已Started；
+随后五份IPC receipt成功，无Pending/bulk terminal，总计11轮true，第12轮false。
+两例各轮入口/返回SP均为0x50b30000，current_context/sscratch为零，入口sie/SIE为零，
+PM退出后未命中任何用户restore。观察都停在真实调用返回点，未将最终WFI当作资源回收完成。
+对应observations.json固定输入、observer、runner、trace、UART与boot/PM ELF SHA。
+
+
+另保留 `audit-seven-v23-generation-ipc-bulk/` 探索性 observer：试图只改用户PC使PM持续Yield，
+在观察到bulk publication后再注入Exit。该脚本240秒内未到达Exit注入，最终exit_injected=false、
+D90/IPC步数均为零，因此拒绝采纳；状态与SHA在rejected-observation.json。没有据此判断内核
+回收失败，也没有用它代签bulk证据；实际bulk成功证据来自上面的自然全Ready退出场景。

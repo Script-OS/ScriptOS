@@ -2807,6 +2807,11 @@ relocated bootstrap receipt给出的kernel-idle `satp`提交hardware/VM hart迁�
 MM 最后。每根首写前预检自身 D90 与 scheduler future wakes，提交后消费 exact wakes，
 再重置 idle SP 开始下一根。没有用户恢复或持久进度游标。PM 自身的 provider/permit 联合
 Wait batch 也在 PM 首写前准备 future wakes，提交后消费，不再要求全局 registration 为零。
-尚无下一根时暂入 `wfi`；这只表示第一轮 root D90 结束，IPC/bulk/fault/D130/completion
+全根 D90 结束后，内核逐个核对 ledger/lifecycle 的精确 TerminationFact，并要求 Wait 注册数
+为零，再按 ordinary/MM/PM 顺序执行 bounded IPC 回收：一次终止一个 Pending Invocation
+（含实际 bulk/request-scope closure），或消费一个 provider 的 opaque IPC receipt。Live/Frozen
+两侧 mapping view 按实际 AddressSpace phase 分别观察；不放宽 Published/Frozen 门。
+每轮仍重置 idle 栈，无需用户 wake，且不得修补本应由 D90 完成的 Endpoint Closing。
+全体required IPC receipt齐备后暂入 `wfi`；剩余Device、bulk ownership、fault/D130/completion
 仍须完成 typed 回收。该序列没有 `sret`。interrupt、`SPP=1`、current/CSR 漂移或 D90/VM 任一步不一致都进入独立 fail-stop，
 不得发布 PM death、清 current 或进入成功 idle 尾段。

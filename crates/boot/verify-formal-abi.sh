@@ -896,7 +896,7 @@ done
 for formal_d90_function_symbol in \
     finish_formal_pm_terminal_preflight \
     formal_pm_terminal_continue_rust \
-    formal_progress_generation_d90_rust
+    formal_progress_generation_exit_rust
 do
     formal_d90_function_record=$(formal_symbol_record "$formal_d90_function_symbol") || {
         echo "formal SoS kernel ELF is missing D90 function symbol: $formal_d90_function_symbol" >&2
@@ -1103,7 +1103,7 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         commit_formal_ordinary_terminal_in_place \
         finish_formal_pm_terminal_preflight \
         formal_pm_terminal_continue_rust \
-        formal_progress_generation_d90_rust \
+        formal_progress_generation_exit_rust \
         formal_handle_ordinary_process_exit \
         formal_handle_ordinary_ready_failed \
         formal_handle_ordinary_terminal_fatal
@@ -1917,11 +1917,11 @@ if [ "$formal_pm_terminal_continue_call_count" -ne 1 ]; then
 fi
 
 formal_generation_d90_progress_call_count=$(awk '
-    /jalr[[:space:]]+ra,/ && /<formal_progress_generation_d90_rust>/ { count += 1 }
+    /jalr[[:space:]]+ra,/ && /<formal_progress_generation_exit_rust>/ { count += 1 }
     END { print count + 0 }
 ' "$FORMAL_IDLE_OBJDUMP")
 if [ "$formal_generation_d90_progress_call_count" -ne 1 ]; then
-    echo "formal kernel idle must call formal_progress_generation_d90_rust exactly once" >&2
+    echo "formal kernel idle must call formal_progress_generation_exit_rust exactly once" >&2
     exit 1
 fi
 

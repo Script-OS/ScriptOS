@@ -1486,6 +1486,51 @@ impl FrozenViewProvider for TestReclaimViewProvider {
     }
 }
 
+#[cfg(test)]
+#[derive(Default)]
+struct TestPhaseAwareReclaimViewProvider {
+    published_calls: core::cell::Cell<u32>,
+    frozen_calls: core::cell::Cell<u32>,
+}
+
+#[cfg(test)]
+impl TestPhaseAwareReclaimViewProvider {
+    fn view(record: MappingRecord) -> Result<KernelMappingView, KernelStatus> {
+        let mut view = KernelMappingView::from_initial_record(record, MappingViewState::Active);
+        view.epoch = record
+            .generation
+            .checked_add(100)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        Ok(view)
+    }
+}
+
+#[cfg(test)]
+impl PublishedViewProvider for TestPhaseAwareReclaimViewProvider {
+    fn view_for_published(
+        &self,
+        _address_space: AddressSpaceId,
+        record: MappingRecord,
+    ) -> Result<KernelMappingView, KernelStatus> {
+        self.published_calls
+            .set(self.published_calls.get().checked_add(1).unwrap());
+        Self::view(record)
+    }
+}
+
+#[cfg(test)]
+impl FrozenViewProvider for TestPhaseAwareReclaimViewProvider {
+    fn view_for_frozen(
+        &self,
+        _address_space: AddressSpaceId,
+        record: MappingRecord,
+    ) -> Result<KernelMappingView, KernelStatus> {
+        self.frozen_calls
+            .set(self.frozen_calls.get().checked_add(1).unwrap());
+        Self::view(record)
+    }
+}
+
 struct UnpublishedResidentPageCommit {
     reclaim: AddressSpaceReclaimIdentity,
     seed: PreparedAddressSpaceReclaimVmSeed,
@@ -10886,7 +10931,7 @@ impl<
     /// receipt into the exact D90 record.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn reclaim_provider_ipc_step<
-        F: PublishedViewProvider,
+        F: PublishedViewProvider + FrozenViewProvider,
         const ENDPOINTS: usize,
         const QUEUE: usize,
         const INVOCATIONS: usize,
@@ -10968,14 +11013,10 @@ impl<
                     objects.abort_bulk_buffer_terminal(terminal);
                     return Err(error);
                 }
-                let execution = BulkAddressSpaceExecutionProjection {
-                    kind: BulkAddressSpaceExecutionKind::Quiescent,
-                };
-                let mapping = match self.prepare_bulk_mapping_terminal_with_views(
+                let mapping = match self.prepare_bulk_mapping_terminal_quiescent_with_views(
                     &terminal,
                     views,
                     resident_pages,
-                    execution,
                 ) {
                     Ok(mapping) => mapping,
                     Err(error) => {
@@ -11455,6 +11496,74 @@ impl<
         })
     }
 
+    /// Quiescent D90 terminal prepare selects each mapping view from the AddressSpace phase that
+    /// the lifecycle authority will admit to the same dual-space mutation. Live sides require a
+    /// Published view and Frozen sides require a Frozen view; no phase fallback is permitted.
+    fn prepare_bulk_mapping_terminal_quiescent_with_views<
+        F: PublishedViewProvider + FrozenViewProvider,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        prepared_buffer: &PreparedBulkBufferTerminal,
+        views: &F,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    ) -> Result<PreparedBulkMappingTerminal, KernelStatus> {
+        let binding = prepared_buffer.binding();
+        let (owner_view, provider_view) = {
+            let resolve = |process: ObjectRef,
+                           address_space: AddressSpaceId,
+                           record: MappingRecord|
+             -> Result<KernelMappingView, KernelStatus> {
+                let slot = self.locate_address_space(address_space)?;
+                match self.address_spaces[slot] {
+                    AddressSpaceSlot::Live {
+                        generation,
+                        process: bound,
+                        ..
+                    } if generation == address_space.generation && bound == process => {
+                        views.view_for_published(address_space, record)
+                    }
+                    AddressSpaceSlot::Frozen {
+                        generation,
+                        process: bound,
+                        ..
+                    } if generation == address_space.generation && bound == process => {
+                        views.view_for_frozen(address_space, record)
+                    }
+                    AddressSpaceSlot::Frozen { .. } => Err(KernelStatus::ProcessExiting),
+                    _ => Err(KernelStatus::OperationDenied),
+                }
+            };
+            (
+                resolve(
+                    binding.owner(),
+                    binding.owner_space(),
+                    binding.owner_mapping(),
+                )?,
+                resolve(
+                    binding.provider(),
+                    binding.provider_space(),
+                    binding.provider_mapping(),
+                )?,
+            )
+        };
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            self.prepare_bulk_mapping_terminal_with_resolved_views_into(
+                prepared_buffer,
+                owner_view,
+                provider_view,
+                resident_pages,
+                BulkAddressSpaceExecutionProjection {
+                    kind: BulkAddressSpaceExecutionKind::Quiescent,
+                },
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
     /// Terminal 的 effect-free prepare。provider 必须是 current trap side，owner 已因
     /// blocking invocation 停止执行；逐页精确复核 publication 保存的 resident-set
     /// digest，拒绝任何换页、别名或 mapping generation 漂移。
@@ -11493,6 +11602,36 @@ impl<
         &mut self,
         prepared_buffer: &PreparedBulkBufferTerminal,
         views: &F,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        execution: BulkAddressSpaceExecutionProjection,
+        output: *mut PreparedBulkMappingTerminal,
+    ) -> Result<(), KernelStatus> {
+        let binding = prepared_buffer.binding();
+        let owner_view =
+            views.view_for_published(binding.owner_space(), binding.owner_mapping())?;
+        let provider_view =
+            views.view_for_published(binding.provider_space(), binding.provider_mapping())?;
+        self.prepare_bulk_mapping_terminal_with_resolved_views_into(
+            prepared_buffer,
+            owner_view,
+            provider_view,
+            resident_pages,
+            execution,
+            output,
+        )
+    }
+
+    /// Shared bulk terminal mechanism after the caller has resolved phase-exact views for both
+    /// AddressSpaces. All acquired reservations retain the original reverse-order rollback.
+    #[inline(never)]
+    unsafe fn prepare_bulk_mapping_terminal_with_resolved_views_into<
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        prepared_buffer: &PreparedBulkBufferTerminal,
+        owner_view: KernelMappingView,
+        provider_view: KernelMappingView,
         resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
         execution: BulkAddressSpaceExecutionProjection,
         output: *mut PreparedBulkMappingTerminal,
@@ -11634,12 +11773,11 @@ impl<
                     resident,
                     binding.owner_space(),
                     binding.owner_mapping(),
-                    views.view_for_published(binding.owner_space(), binding.owner_mapping())?,
+                    owner_view,
                     owner_gva,
                     binding.provider_space(),
                     binding.provider_mapping(),
-                    views
-                        .view_for_published(binding.provider_space(), binding.provider_mapping())?,
+                    provider_view,
                     provider_gva,
                     mode,
                     terminal,
@@ -18242,7 +18380,7 @@ impl<
         }
     }
 
-    fn exit_record_ipc_reclaim_complete(
+    pub(crate) fn exit_record_ipc_reclaim_complete(
         &self,
         process: ObjectRef,
         exit: ExitOperationId,
@@ -32114,6 +32252,102 @@ mod tests {
 
     fn published_bulk_revoke_fixture() -> PublishedBulkRevokeFixture {
         published_bulk_revoke_fixture_with_backing_base(81)
+    }
+
+    #[test]
+    fn quiescent_bulk_terminal_selects_exact_live_and_frozen_views() {
+        let PublishedBulkRevokeFixture {
+            mut auth,
+            mut objects,
+            mut resident_pages,
+            buffer,
+            invocation,
+            provider_space,
+            ..
+        } = published_bulk_revoke_fixture();
+        let provider_space_object = object(
+            HandleType::AddressSpace,
+            provider_space.slot,
+            provider_space.generation,
+        );
+        auth.switch_address_space(Some(provider_space_object), None, 0, |_| {})
+            .unwrap();
+        let provider_slot = provider_space.slot as usize;
+        let provider = match auth.address_spaces[provider_slot] {
+            AddressSpaceSlot::Live { process, .. } => process,
+            _ => unreachable!("bulk provider fixture must start Live"),
+        };
+        auth.declare_exit(
+            provider,
+            exit_id(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        assert!(matches!(
+            auth.address_spaces[provider_slot],
+            AddressSpaceSlot::Frozen { process, .. } if process == provider
+        ));
+
+        let views = TestPhaseAwareReclaimViewProvider::default();
+        let terminal = objects
+            .prepare_bulk_buffer_terminal(
+                buffer,
+                invocation,
+                crate::invocation::InvocationTerminalCause::ProviderDeath,
+            )
+            .unwrap();
+        objects.preflight_bulk_buffer_terminal(&terminal).unwrap();
+        let prepared = auth
+            .prepare_bulk_mapping_terminal_quiescent_with_views(
+                &terminal,
+                &views,
+                &mut resident_pages,
+            )
+            .unwrap();
+        assert_eq!(views.published_calls.get(), 1);
+        assert_eq!(views.frozen_calls.get(), 1);
+        auth.abort_bulk_mapping_terminal(prepared, &mut resident_pages);
+        objects.abort_bulk_buffer_terminal(terminal);
+
+        auth.address_spaces[provider_slot] = match auth.address_spaces[provider_slot] {
+            AddressSpaceSlot::Frozen {
+                generation,
+                asid,
+                root,
+                layout,
+                process,
+            } => AddressSpaceSlot::DraftBound {
+                generation,
+                asid,
+                root,
+                layout,
+                process,
+            },
+            _ => unreachable!("successful quiescent abort must retain the Frozen provider"),
+        };
+        let wrong_phase = objects
+            .prepare_bulk_buffer_terminal(
+                buffer,
+                invocation,
+                crate::invocation::InvocationTerminalCause::ProviderDeath,
+            )
+            .unwrap();
+        objects
+            .preflight_bulk_buffer_terminal(&wrong_phase)
+            .unwrap();
+        match auth.prepare_bulk_mapping_terminal_quiescent_with_views(
+            &wrong_phase,
+            &views,
+            &mut resident_pages,
+        ) {
+            Err(KernelStatus::OperationDenied) => {}
+            _ => panic!("DraftBound provider must not supply a D90 terminal view"),
+        }
+        assert_eq!(views.published_calls.get(), 2);
+        assert_eq!(views.frozen_calls.get(), 1);
+        objects.abort_bulk_buffer_terminal(wrong_phase);
     }
 
     fn bulk_revoked_journal(

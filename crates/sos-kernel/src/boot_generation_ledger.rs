@@ -1986,6 +1986,34 @@ impl BootGenerationLedger {
         Ok(None)
     }
 
+    /// The IPC wave starts only after every started root has a retained D90 fact. Return
+    /// canonical ordinary roots, then MM, then PM; lifecycle must independently rebind every
+    /// fact before any reclaim mutation. No progress state is retained in this iterator.
+    pub(crate) fn terminated_generation_roots(
+        &self,
+    ) -> Result<impl Iterator<Item = TerminationFact> + '_, KernelStatus> {
+        if self.next_pm_terminated_root_d90()?.is_some() {
+            return Err(KernelStatus::WrongState);
+        }
+        let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
+        let pm = blueprint.pm_root_index as usize;
+        let mm = blueprint.mm_root_index as usize;
+        let ordinary = self.root_termination_facts[..blueprint.root_count as usize]
+            .iter()
+            .enumerate()
+            .filter(move |(index, _)| {
+                *index != pm && *index != mm && self.started_mask & (1u16 << *index) != 0
+            })
+            .map(|(_, fact)| fact.expect("all started roots passed the D90 barrier"));
+        Ok(
+            ordinary.chain([mm, pm].into_iter().filter_map(move |index| {
+                (self.started_mask & (1u16 << index) != 0).then(|| {
+                    self.root_termination_facts[index].expect("D90 barrier retains root fact")
+                })
+            })),
+        )
+    }
+
     /// Local started-root rebind after `preflight_published_health` completed in the same
     /// interrupt-disabled, single-owner idle activation.  It deliberately does not repeat the
     /// global topology scan: generation, policy and phase are rechecked before the existing exact
@@ -9477,6 +9505,10 @@ mod runtime_gate_tests {
         let blueprint = ledger.blueprint.unwrap();
         assert_eq!(blueprint.mm_root_index, 1);
 
+        assert!(matches!(
+            ledger.terminated_generation_roots(),
+            Err(KernelStatus::WrongState)
+        ));
         let ordinary = ledger.next_pm_terminated_root_d90().unwrap().unwrap();
         assert_eq!(ordinary.root_index(), 2);
         assert_ne!(ordinary.root_index(), blueprint.pm_root_index);
@@ -9513,6 +9545,16 @@ mod runtime_gate_tests {
         });
         assert!(ledger.validate_published_health_consistency().is_ok());
         assert_eq!(ledger.next_pm_terminated_root_d90(), Ok(None));
+        let ordered = ledger
+            .terminated_generation_roots()
+            .unwrap()
+            .map(|fact| fact.process);
+        let pm = ledger.blueprint.unwrap().pm_root_index as usize;
+        assert!(ordered.eq([
+            ordinary.process(),
+            mm.process(),
+            ledger.roots[pm].unwrap().process()
+        ]));
     }
 
     #[test]

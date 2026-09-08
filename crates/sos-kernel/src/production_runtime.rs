@@ -4736,6 +4736,74 @@ where
         }
     }
 
+    /// Advance one IPC reclaim step after the whole generation's D90 barrier. At this point
+    /// every root's Wait has been frozen: the explicit zero-registration gate also rejects any
+    /// unaccounted waiter before effects. This closed-world kernel path never resumes a user.
+    ///
+    /// # Safety
+    /// The caller owns the idle mutation gate and has verified the hardware/current idle tuple.
+    #[inline(never)]
+    pub(crate) unsafe fn progress_generation_ipc_reclaim(
+        target: *mut Self,
+        now: Deadline,
+    ) -> Result<bool, KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
+        if !lifecycle.execution_inactive() || waits.registration_count() != 0 {
+            return Err(KernelStatus::WrongState);
+        }
+        let mut selected = None;
+        for termination in ledger.terminated_generation_roots()? {
+            if lifecycle.termination_fact(termination.process)? != termination {
+                return Err(KernelStatus::StalePermit);
+            }
+            if lifecycle.reclaim_requires_ipc(termination.process, termination.exit)?
+                && !lifecycle
+                    .exit_record_ipc_reclaim_complete(termination.process, termination.exit)?
+                && selected.is_none()
+            {
+                selected = Some(termination);
+            }
+        }
+        let Some(termination) = selected else {
+            return Ok(false);
+        };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let views = unsafe { &*core::ptr::addr_of!((*target).fault) };
+        let resident =
+            unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) }.authority_mut()?;
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        // A real D90 already committed Closing and destroyed the exact sources. Do not repair
+        // an open provider here; that would conceal a torn lifecycle/Endpoint transaction.
+        if ipc
+            .preflight_begin_provider_death(termination.process)?
+            .newly_closing_count()
+            != 0
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        lifecycle.begin_reclaim(termination.process, termination.exit)?;
+        let progress = lifecycle.reclaim_provider_ipc_step(
+            &mut ipc,
+            objects,
+            views,
+            resident,
+            termination.process,
+            termination.exit,
+            now,
+        )?;
+        assert_eq!(progress.invalidated_endpoints, 0);
+        assert!(progress.wakes.as_slice().is_empty());
+        assert!(progress.complete || progress.terminalized_invocations == 1);
+        Ok(true)
+    }
+
     /// Joint terminal preflight for the formal PM scheduler edge.  The exact current execution,
     /// PM AddressSpace and vHart are derived from lifecycle publication; no caller payload can
     /// select them. The PM composite separately preflights and consumes its future wake batch.

@@ -5267,13 +5267,13 @@ unsafe fn progress_generation_root_d90(
 }
 
 /// Called once per terminal idle activation, with the stack reset by assembly. Every true
-/// result commits a previously unterminated canonical root, so at most MAX_BOOT_ROOTS steps
-/// can occur. The ledger is the only progress record; false leaves typed resource reclaim
-/// outstanding and does not claim generation retirement.
+/// result commits either a root D90, one Pending Invocation terminal, or a provider IPC receipt.
+/// The retained ledger/lifecycle/IPC facts bound progress without a cursor. False leaves device,
+/// remaining bulk ownership, fault and D130 final release outstanding; it is not retirement.
 #[cfg(target_arch = "riscv64")]
 #[no_mangle]
 #[inline(never)]
-pub(crate) extern "C" fn formal_progress_generation_d90_rust() -> bool {
+pub(crate) extern "C" fn formal_progress_generation_exit_rust() -> bool {
     let storage = FORMAL_RUNTIME_STORAGE
         .0
         .get()
@@ -5287,7 +5287,14 @@ pub(crate) extern "C" fn formal_progress_generation_d90_rust() -> bool {
     {
         formal_runtime_stop();
     }
-    unsafe { progress_generation_root_d90(runtime, publication) }
+    if unsafe { progress_generation_root_d90(runtime, publication) }
+        .unwrap_or_else(|_| formal_runtime_stop())
+    {
+        return true;
+    }
+    let now = unsafe { FormalRuntime::formal_boot_now(runtime) }
+        .unwrap_or_else(|_| formal_runtime_stop());
+    unsafe { FormalRuntime::progress_generation_ipc_reclaim(runtime, now) }
         .unwrap_or_else(|_| formal_runtime_stop())
 }
 

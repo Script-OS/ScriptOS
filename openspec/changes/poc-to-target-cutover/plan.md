@@ -136,6 +136,14 @@ Gate-1 不变。912+1 内核测试、formal33 全部门和 43 runtime ROOT 通�
 均通过 QEMU；后者实测六次 D90、MM 第六、下一次返回 false，全程无用户恢复。临时§37记录
 裁决、v21准入失败及修复、SHA与证据。IPC/bulk/fault/D130/completion回收仍未齐，2.4不勾选。
 
+**2026-09-08 kernel IPC 回收切片**：全根 D90 后核对全部 ledger/lifecycle termination facts 与
+零 Wait 注册，复用含 bulk 的 `reclaim_provider_ipc_step`，按 ordinary/MM/PM 顺序记录真实IPC receipt。
+Frozen bulk view改为按两侧实际phase解析，不放宽Published/Frozen边界。913+1内核测试、formal34完整门
+及43 ROOT通过，退出入口仍209,696 bytes/240KiB，resident878/1024页。最终 `audit-seven-v23/`
+QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC receipt；提前到最后Start后的
+首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
+completion仍待收尾，2.4保持未完成。
+
 **2026-09-08执行更新**：用户授权未逐项决策按推荐推进并写临时记录。[D131](../../../docs/decisions/D131-startup-audit-collection.md)
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码已切为 Native6 /

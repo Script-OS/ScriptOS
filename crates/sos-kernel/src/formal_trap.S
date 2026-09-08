@@ -297,10 +297,10 @@ formal_kernel_idle_entry:
     csrw    sscratch, zero
     csrw    sie, zero
     csrci   sstatus, 0x2
-.Lformal_kernel_d90_progress:
+.Lformal_kernel_exit_progress:
     lla     sp, FORMAL_RUNTIME_STORAGE + {idle_stack_top_offset}
-    call    formal_progress_generation_d90_rust
-    bnez    a0, .Lformal_kernel_d90_progress
+    call    formal_progress_generation_exit_rust
+    bnez    a0, .Lformal_kernel_exit_progress
 .Lformal_kernel_idle_wait:
     wfi
     j       .Lformal_kernel_idle_wait
