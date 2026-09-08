@@ -277,6 +277,14 @@ WaitCore unbind、fault Thread release、fault AddressSpace release、empty root
 此后旧pair返回stale。不得为了更久重放在kernel旁再建跨generation completion数组；普通进程的后续wait/
 审计由PM DeathJournal承担，BootRoot则由generation ledger承担。
 
+**最终句柄引用预检（2026-09-08）**：最终关闭不调用Buffer/Device的use授权观察来证明可释放。
+先在原HandleTable关闭计划中按exact ObjectRef计数，验证该对象足以承担本次全部release，再进入
+不可失败的commit。Control Buffer可释放合法引用；Bulk必须已回到CallerOwned（包括已terminal
+revoked），DmaWindow必须terminal revoked；Device必须Revoked且driver reclaim receipt已消费。
+Prepared/Published/Terminating等未闭合custody不能被最后一次引用释放绕过。这里的观察不授予read、
+write、retain或新的transfer权限，也不新增引用账本。MemoryControl的Revoking收尾仍由其独立owner
+接线，不因为此处修订就将其当作已退役。
+
 Unpublished路径使用另一个不可转换的`PreparedUnpublishedRollbackFinalRelease`：它只接受exact
 StartFailed/TerminationFact、已关闭的unpublished lease/view、无fault route/thread/pending、完成的scrub
 cursor、exact `ReleasedBorrow`集合与空root，不包含`PreparedFaultDomainRelease`，也没有

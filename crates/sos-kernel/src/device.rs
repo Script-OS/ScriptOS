@@ -5047,6 +5047,36 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> ObjectAccess
         }
     }
 
+    fn preflight_final_reference_release(
+        &self,
+        object: ObjectRef,
+        count: u32,
+    ) -> Result<(), KernelStatus> {
+        if count == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let slot = self.locate(object)?;
+        match self.devices[slot] {
+            DeviceSlot::Revoked {
+                record,
+                receipt_consumed,
+                ..
+            } => {
+                if !receipt_consumed {
+                    Err(KernelStatus::WrongState)
+                } else if record.references < count {
+                    Err(KernelStatus::StalePermit)
+                } else {
+                    Ok(())
+                }
+            }
+            DeviceSlot::BootReserved { .. }
+            | DeviceSlot::Live { .. }
+            | DeviceSlot::Revoking { .. } => Err(KernelStatus::WrongState),
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        }
+    }
+
     fn buffer_len(&self, _object: ObjectRef) -> Result<usize, KernelStatus> {
         Err(KernelStatus::WrongHandleType)
     }
@@ -7069,6 +7099,7 @@ mod tests {
         let device = devices
             .mint(receipt(driver, DmaIsolation::NoIommuBounce, 1))
             .unwrap();
+        devices.retain(device).unwrap();
         let mmio = devices
             .prepare_mmio(device, sealed(driver), mmio_request(driver))
             .map(prepared_mmio)
@@ -7098,6 +7129,29 @@ mod tests {
         assert_eq!(reclaim.driver(), driver);
         assert_eq!(reclaim.exit(), exit);
         assert_eq!(reclaim.device_count(), 1);
+        assert_eq!(
+            devices.preflight_final_reference_release(device, 1),
+            Err(KernelStatus::WrongState)
+        );
+        devices.preflight_driver_reclaim(reclaim).unwrap();
+        devices.commit_driver_reclaim(reclaim);
+        assert_eq!(devices.preflight_final_reference_release(device, 2), Ok(()));
+        assert_eq!(
+            devices.current_revocation(device),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(devices.retain(device), Err(KernelStatus::ProviderDead));
+        assert_eq!(
+            devices.preflight_final_reference_release(
+                ObjectRef::new(HandleType::Device, device.slot, device.generation + 1).unwrap(),
+                1,
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            devices.preflight_final_reference_release(device, 3),
+            Err(KernelStatus::StalePermit)
+        );
     }
 
     #[test]

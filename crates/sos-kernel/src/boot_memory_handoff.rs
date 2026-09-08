@@ -939,6 +939,7 @@ impl<'a, O, D, A> BootObjectRouter<'a, O, D, A> {
     pub(crate) fn preflight_published_final_release(
         &self,
         object: ObjectRef,
+        reference_count: u32,
     ) -> Result<(), KernelStatus>
     where
         O: ObjectAccess,
@@ -961,9 +962,14 @@ impl<'a, O, D, A> BootObjectRouter<'a, O, D, A> {
             HandleType::Clock | HandleType::HiveBaseGateway => {
                 self.machine_facets.current_revocation(object).map(|_| ())
             }
+            HandleType::Buffer => self
+                .objects
+                .preflight_final_reference_release(object, reference_count),
             HandleType::Device => match self.devices.as_ref() {
-                Some(devices) => devices.current_revocation(object).map(|_| ()),
-                None => self.objects.current_revocation(object).map(|_| ()),
+                Some(devices) => devices.preflight_final_reference_release(object, reference_count),
+                None => self
+                    .objects
+                    .preflight_final_reference_release(object, reference_count),
             },
             HandleType::AuditStream => self
                 .audit

@@ -431,6 +431,22 @@ impl<
         }
     }
 
+    fn preflight_final_reference_release(
+        &self,
+        object: ObjectRef,
+        count: u32,
+    ) -> Result<(), KernelStatus> {
+        match object.kind {
+            HandleType::Buffer => self
+                .buffers
+                .preflight_final_reference_release(object, count),
+            HandleType::Device => self
+                .devices
+                .preflight_final_reference_release(object, count),
+            _ => Err(KernelStatus::WrongHandleType),
+        }
+    }
+
     fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
         if object.kind != HandleType::Buffer {
             return Err(KernelStatus::WrongHandleType);

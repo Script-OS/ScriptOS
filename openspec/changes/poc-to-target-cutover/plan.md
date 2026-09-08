@@ -144,6 +144,12 @@ QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC r
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
 
+**2026-09-08 最终句柄引用预检修订**：Buffer/Device从use-time current_revocation检查改为
+exact终态和引用数预检；按原HandleTable计划统计本次全部release，防止同对象多句柄下引用不足。
+使用权限不恢复，Device仍需已消费driver receipt。924+1 kernel测试、formal42完整门和v30启动/
+退出回归通过，仍用256KiB栈。正式D130尾部未接通，MemoryControl与Completion继续独立处理；
+2.4不勾选，证据边界见临时评审§44。
+
 **2026-09-08 runtime placement收尾**：全D90/IPC/Device barrier后，kernel沿原slot完成
 BulkRevoked逐页HS scrub与projection release/ack；BulkReserved验证同代Frozen双方、exact
 CallerOwned Buffer及空provider range后撤销observation，不提前清引用或owner页。923+1 kernel测试、

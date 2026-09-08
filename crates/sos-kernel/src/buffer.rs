@@ -2059,6 +2059,40 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
         }
     }
 
+    fn preflight_final_reference_release(
+        &self,
+        object: ObjectRef,
+        count: u32,
+    ) -> Result<(), KernelStatus> {
+        if count == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let slot = self.locate(object)?;
+        let BufferSlot::Live {
+            contents,
+            references,
+            terminal_revoked,
+            ..
+        } = self.slots[slot]
+        else {
+            unreachable!("located Buffer must be live");
+        };
+        if references < count {
+            return Err(KernelStatus::StalePermit);
+        }
+        match contents {
+            BufferContents::Control { .. } if !terminal_revoked => Ok(()),
+            BufferContents::DmaWindow { .. } if terminal_revoked => Ok(()),
+            BufferContents::Bulk {
+                custody: BulkCustodyState::CallerOwned { .. },
+                ..
+            } => Ok(()),
+            BufferContents::Control { .. }
+            | BufferContents::DmaWindow { .. }
+            | BufferContents::Bulk { .. } => Err(KernelStatus::WrongState),
+        }
+    }
+
     fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
         let slot = self.locate(object)?;
         match self.slots[slot] {
@@ -2266,6 +2300,10 @@ mod tests {
         let object = publish_dma(&mut arena, receipt);
         arena.retain(object).unwrap();
 
+        assert_eq!(
+            arena.preflight_final_reference_release(object, 1),
+            Err(KernelStatus::WrongState)
+        );
         assert_eq!(arena.revoke_dma_window(object, receipt), Ok(()));
         assert_eq!(arena.revoke_dma_window(object, receipt), Ok(()));
         assert_eq!(
@@ -2278,6 +2316,18 @@ mod tests {
         );
         assert_eq!(arena.retain(object), Err(KernelStatus::OperationDenied));
         assert_eq!(arena.reference_count(object), Ok(2));
+        assert_eq!(arena.preflight_final_reference_release(object, 2), Ok(()));
+        assert_eq!(
+            arena.preflight_final_reference_release(object, 3),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            arena.preflight_final_reference_release(
+                ObjectRef::new(HandleType::Buffer, object.slot, object.generation + 1).unwrap(),
+                1,
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
         arena.release(object);
         assert_eq!(arena.reference_count(object), Ok(1));
         arena.release(object);
@@ -2816,6 +2866,7 @@ mod tests {
         let mut arena = Arena::new();
         let object = arena.create_bulk(binding).unwrap();
         assert_eq!(arena.caller_owned_bulk_binding(object), Ok(binding));
+        assert_eq!(arena.preflight_final_reference_release(object, 1), Ok(()));
 
         let mut wrong = binding;
         wrong.request_id += 1;
@@ -2828,6 +2879,7 @@ mod tests {
 
         arena.revoke_caller_owned_bulk(object, binding).unwrap();
         assert_eq!(arena.caller_owned_bulk_binding(object), Ok(binding));
+        assert_eq!(arena.preflight_final_reference_release(object, 1), Ok(()));
         assert_eq!(arena.revoke_caller_owned_bulk(object, binding), Ok(()));
         assert_eq!(
             arena.preflight_generic_ipc_transfer(object),
@@ -2843,6 +2895,10 @@ mod tests {
 
         let second = arena.create_bulk(binding).unwrap();
         let prepared = prepare_bulk_with_disposition(&mut arena, second, fixture, RESTORE_ON_REPLY);
+        assert_eq!(
+            arena.preflight_final_reference_release(second, 1),
+            Err(KernelStatus::WrongState)
+        );
         assert_eq!(
             arena.caller_owned_bulk_binding(second),
             Err(KernelStatus::WrongState)
@@ -2860,6 +2916,10 @@ mod tests {
         let receipt =
             BulkBufferMappingPublicationReceipt::for_test_after_mapping_closure(&prepared);
         arena.commit_bulk_custody_publication(prepared, receipt);
+        assert_eq!(
+            arena.preflight_final_reference_release(second, 1),
+            Err(KernelStatus::WrongState)
+        );
         assert_eq!(
             arena.caller_owned_bulk_binding(second),
             Err(KernelStatus::WrongState)

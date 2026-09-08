@@ -1403,3 +1403,52 @@ restore。scrub为零符合原policy；它覆盖的是退出中RestoreOwner之�
 两条通过的观测均固定相同v29输入、runner/observer/trace/UART摘要，并保存新增路径的实际ELF
 反汇编。摘要已核验，QEMU/GDB与运行raw副本已清理。本轮完成runtime placement前置回收，
 不等于D130完成或整代retirement；§43列出的最终引用预检和MemoryControl收尾继续独立处理。
+
+
+## 44. D130最终关闭与对象使用授权分开
+
+§43记录的最终引用预检债务继续处理。现有BootObjectRouter把Buffer/Device交给
+current_revocation，而真正的terminal Buffer和Revoked Device正应拒绝该观察；因此越是完成
+资源终结，最终关闭反而越无法通过。另一个问题是相同ObjectRef可在本次HandleTable计划中出现
+多次，逐项只检查当前引用非零不能证明连续release都安全。
+
+按用户授权采用最小修订：ObjectAccess增加专用于最终引用释放的只读预检，默认拒绝；真实
+Buffer/Device owner验证exact generation、允许关闭的custody/receipt状态与本次总引用数。
+生命周期从原短期关闭计划扫描计数，不引入聚合表或持久状态。Buffer允许Control及CallerOwned
+Bulk；DMA Window要求terminal revoked。Device要求Revoked和已消费driver receipt。关闭继续
+调用原release，既有use/read/retain拒绝保持，未闭合bulk不能被归零引用绕过。
+
+本轮只关闭此项已发现债务。MemoryControl Revoking接线、D130运行推进与最终Completion仍是
+后续工作；不借此调整IPC、机器facet或BootMemoryHandoff的生命周期。Thread/idle栈仍256KiB。
+
+**机制与构建证据**：924项kernel常规测试通过，formal42完整host/cross/ELF/debt门通过，并通过
+额外1项正式签名raw语义检查。新增lifecycle测试以真实Control Buffer和两份HandleTable observation
+复现引用不足：缺少第二次retain时全计划被拒绝、表快照不变；补齐retain后通过，连续两次原release
+实际回收对象。既有Buffer/Device测试补充terminal后允许final预检但use/retain仍拒绝、live DMA与
+Prepared/Published bulk拒绝、Device receipt未消费拒绝、超量引用与旧generation拒绝。
+
+冻结`audit-seven-v30/`，kernel SHA256为
+`f80a41f60d500dfbc92cef1de546c710a6e1d090522e1995df95ec96597f7971`；boot/profile/七root ELF仍同v29。
+signed raw SHA256为`464bb9a16d269b44063bac10cd0b4a6182cf88be6dc9c3e3096b2948a2a82f7b`，
+正常data区provisioned raw为`fccbc74784e27e3d95a5f6346e6c98b694f2ad4f1b9f7b8460f145b19e1e1175`，
+protected prefix逐字节不变。完整输入身份在sha256.txt。退出入口仍209,696 bytes，HS入口126,080，
+Thread/idle 256KiB预算不变。
+
+**后续边界**：已核对MM D90只将Ready的MemoryControl推进Revoking并保留绑定，不负责最终句柄
+关闭；release_exact对Revoking亦保留原状态。不能把max-generation Retired检查放宽成任意Vacant，
+也不能假定MM表中该observation已经消失。后续需区分该表观察的合法关闭与generation owner的
+最终回收，并同时检查started-not-Ready MM保留的Prepared control/Armed handoff路径。
+
+**v30观测器修正**：首次全Ready回归实际出现1个待终结bulk，完成31轮true和5个placement
+release/ack后进入false分支；继承的自然退出脚本仍把“有bulk terminal”当作“必须scrub”，因此
+最后断言拒绝该运行。§43已核实这些启动请求为ReturnOnAnyTerminal，最终脚本据此要求scrub为零，
+保留Pending数量随调度变化的原计数公式。没有修改kernel或输入来迎合观测器，拒绝目录保留。
+
+**最终v30 QEMU回归**：`audit-seven-v30-generation-runtime-layout-normal2/`通过，六个child Ready
+后由PM用户ProcessExit进入退出。此次无Pending Invocation，6次D90（MM最后）、5份IPC receipt、
+完整Device解绑/pin释放/driver receipt与5个placement release/ack成功；共30轮true，第31轮false，
+done=true。每轮idle SP 0x44a10000，current_context/sscratch为零，退出后无用户restore。输入、
+runner/observer/trace/UART SHA已核验，QEMU/GDB与运行raw副本已清理。
+
+这次QEMU证明新镜像的既有启动/退出路径没有回归；新增final-reference预检由上述host机制测试
+证明，尚未通过正式D130尾部运行。2.4继续保持未完成，不把这次回归视为Completion或整代retirement。

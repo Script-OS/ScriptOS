@@ -19197,7 +19197,8 @@ impl<
         if handle_count > handles.len() {
             return Err(KernelStatus::StalePermit);
         }
-        for plan in handles[..handle_count].iter().flatten() {
+        for (index, entry) in handles[..handle_count].iter().enumerate() {
+            let plan = entry.as_ref().ok_or(KernelStatus::StalePermit)?;
             match plan.object().kind {
                 HandleType::Process if plan.object() == process => {}
                 HandleType::StartPermit => {
@@ -19207,13 +19208,31 @@ impl<
                 | HandleType::Invocation
                 | HandleType::Reply
                 | HandleType::AuditStream => {}
-                HandleType::Buffer
-                | HandleType::Device
-                | HandleType::Clock
+                HandleType::Buffer | HandleType::Device => {
+                    // One object may have several observations in this exact table. Validate
+                    // their total before any release, without allocating a second reference map.
+                    if handles[..index]
+                        .iter()
+                        .flatten()
+                        .any(|earlier| earlier.object() == plan.object())
+                    {
+                        continue;
+                    }
+                    let references = handles[..handle_count]
+                        .iter()
+                        .flatten()
+                        .filter(|found| found.object() == plan.object())
+                        .count();
+                    external.preflight_published_final_release(
+                        plan.object(),
+                        u32::try_from(references).map_err(|_| KernelStatus::ResourceExhausted)?,
+                    )?;
+                }
+                HandleType::Clock
                 | HandleType::HiveBaseGateway
                 | HandleType::BootMemoryHandoff
                 | HandleType::MemoryControl => {
-                    external.preflight_published_final_release(plan.object())?
+                    external.preflight_published_final_release(plan.object(), 1)?
                 }
                 _ => return Err(KernelStatus::UnsupportedOperation),
             }
@@ -26595,6 +26614,64 @@ mod tests {
         assert_eq!(external.releases, 0);
         assert_eq!(devices.releases, 0);
         assert!(auth.completion_of(process).is_none());
+    }
+
+    #[test]
+    fn published_final_handle_preflight_counts_all_references_to_one_object() {
+        let auth = Auth::new(NoopPublication::new());
+        let mut objects: ObjectAuthority<1, 8, 1, 1> = ObjectAuthority::new();
+        let buffer = objects.mint_buffer(&[1, 2, 3]).unwrap();
+        let mut table: HandleTable<2> = HandleTable::new();
+        table.issue(buffer, grant(READ, 0)).unwrap();
+        // Deliberately model a second observation without its retain: checking each entry
+        // against the same nonzero reference count would incorrectly admit this plan.
+        table.issue(buffer, grant(READ, 0)).unwrap();
+        let mut plans = [None; 2];
+        let (snapshot, count) = table.prepare_final_close_plan(&mut plans).unwrap();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut control = MemoryControlAuthority::new();
+        let mut facets = BootMachineFacetAuthority::new();
+        let mut router = BootObjectRouter::new_runtime_with_memory_control(
+            &mut objects,
+            &mut handoff,
+            &mut control,
+            &mut facets,
+        );
+        let mut endpoints: EndpointArena<1, 1> = EndpointArena::new();
+        let mut waits: WaitCore<2, 4, 4> = WaitCore::new();
+        let mut invocations: InvocationArena<1> =
+            InvocationArena::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies: ReplyArena<1> = ReplyArena::new();
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        assert!(auth
+            .preflight_published_final_handle_plan(
+                object(HandleType::Process, 9, 1),
+                &plans,
+                count,
+                &mut ipc,
+                &mut router,
+            )
+            .is_err());
+        assert_eq!(table.snapshot_id(), snapshot);
+        router.retain(buffer).unwrap();
+        auth.preflight_published_final_handle_plan(
+            object(HandleType::Process, 9, 1),
+            &plans,
+            count,
+            &mut ipc,
+            &mut router,
+        )
+        .unwrap();
+        assert_eq!(table.snapshot_id(), snapshot);
+        for plan in plans.into_iter().flatten() {
+            router.release(table.commit_final_close(plan));
+        }
+        assert!(table.is_quiescent());
+        drop(router);
+        assert_eq!(
+            objects.buffer_references(buffer),
+            Err(KernelStatus::StaleHandle)
+        );
     }
 
     /// D90 child-launch closure fixture 同时需要 object identity 与可用于

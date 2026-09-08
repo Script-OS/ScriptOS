@@ -68,6 +68,17 @@ impl ObjectRef {
 pub trait ObjectAccess {
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus>;
 
+    /// Validate final handle-reference consumption without consulting use-time revocation.
+    /// Typed terminal authorities override this for objects whose live-use state is already
+    /// revoked but whose exact references still need to be drained.
+    fn preflight_final_reference_release(
+        &self,
+        _object: ObjectRef,
+        _count: u32,
+    ) -> Result<(), KernelStatus> {
+        Err(KernelStatus::UnsupportedOperation)
+    }
+
     fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus>;
 
     fn read_buffer_exact(&self, object: ObjectRef, output: &mut [u8]) -> Result<(), KernelStatus>;
