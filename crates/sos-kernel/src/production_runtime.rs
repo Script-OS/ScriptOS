@@ -3775,14 +3775,16 @@ where
         let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
-        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let mut endpoint_authority = EndpointAuthority::new(endpoints, waits);
         let commit = terminate_boot_mm(
             ledger,
             lifecycle,
             memory_control,
-            objects,
-            waits,
+            &mut endpoint_authority,
+            fault,
             process,
             exit,
             cause,

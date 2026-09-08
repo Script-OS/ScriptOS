@@ -2020,6 +2020,92 @@ impl MemoryControlAuthority {
         }
     }
 
+    /// Ready-MM D90 admission for the exact MemoryControl fact retained by the generation ledger.
+    /// Fresh may only cross Active -> Revoking; replay observes the identical historical Active
+    /// fact already retained in Revoking and cannot produce another revocation plan.
+    pub(crate) fn prepare_d90_revocation(
+        &self,
+        expected: ActiveMemoryControlFact,
+        replay: bool,
+    ) -> Result<Option<PreparedMemoryControlRevocation>, KernelStatus> {
+        let (
+            object_generation,
+            binding,
+            initial_handle_table,
+            start,
+            control_epoch,
+            dma_profile_digest,
+            bulk_profile_digest,
+        ) = match (self.slot, replay) {
+            (
+                MemoryControlSlot::Active {
+                    object_generation,
+                    binding,
+                    initial_handle_table,
+                    start,
+                    control_epoch,
+                    dma_profile_digest,
+                    bulk_profile_digest,
+                },
+                false,
+            )
+            | (
+                MemoryControlSlot::Revoking {
+                    object_generation,
+                    binding,
+                    initial_handle_table,
+                    start,
+                    control_epoch,
+                    dma_profile_digest,
+                    bulk_profile_digest,
+                },
+                true,
+            ) => (
+                object_generation,
+                binding,
+                initial_handle_table,
+                start,
+                control_epoch,
+                dma_profile_digest,
+                bulk_profile_digest,
+            ),
+            (MemoryControlSlot::Active { .. }, true) => return Err(KernelStatus::WrongState),
+            (MemoryControlSlot::Revoking { .. }, false) => {
+                return Err(KernelStatus::AlreadyCompleted)
+            }
+            (MemoryControlSlot::Prepared { .. } | MemoryControlSlot::Minted { .. }, _) => {
+                return Err(KernelStatus::WrongState)
+            }
+            (MemoryControlSlot::Vacant { .. } | MemoryControlSlot::Retired, _) => {
+                return Err(KernelStatus::StaleHandle)
+            }
+        };
+        let object = ObjectRef::new(
+            HandleType::MemoryControl,
+            MEMORY_CONTROL_SLOT,
+            object_generation,
+        )
+        .expect("active MemoryControl generation remains representable");
+        let actual = active_fact(
+            object,
+            binding,
+            initial_handle_table,
+            start,
+            control_epoch,
+            dma_profile_digest,
+            bulk_profile_digest,
+        );
+        if actual != expected {
+            return Err(KernelStatus::StalePermit);
+        }
+        if replay {
+            Ok(None)
+        } else {
+            self.preflight_revoke(expected.object(), expected.start())
+                .map(Some)
+        }
+    }
+
     pub(crate) fn commit_begin_revocation(&mut self, plan: PreparedMemoryControlRevocation) {
         match self.slot {
             MemoryControlSlot::Active {
@@ -3916,6 +4002,79 @@ mod tests {
             authority.current_revocation(object),
             Err(KernelStatus::StaleHandle)
         );
+    }
+
+    #[test]
+    fn ready_mm_d90_revocation_prepares_without_effect_and_exactly_replays() {
+        let (mut authority, object, _) = prepared_authority();
+        let start = start_fact(17);
+        let activation = authority
+            .preflight_activate(object, start, REGISTRY)
+            .unwrap();
+        let active = authority.commit_activate(activation);
+
+        let revoke = authority
+            .prepare_d90_revocation(active, false)
+            .unwrap()
+            .expect("fresh Active MemoryControl must produce one revocation plan");
+        assert_eq!(authority.phase(), MemoryControlPhase::Active);
+        assert_eq!(authority.active_fact(object, start), Ok(active));
+
+        authority.commit_begin_revocation(revoke);
+        assert_eq!(authority.phase(), MemoryControlPhase::Revoking);
+        assert!(authority
+            .prepare_d90_revocation(active, true)
+            .unwrap()
+            .is_none());
+        assert_eq!(authority.phase(), MemoryControlPhase::Revoking);
+    }
+
+    #[test]
+    fn ready_mm_d90_revocation_rejects_wrong_fact_and_phase() {
+        let (prepared, _, _) = prepared_authority();
+        let (mut active_authority, object, _) = prepared_authority();
+        let start = start_fact(17);
+        let activation = active_authority
+            .preflight_activate(object, start, REGISTRY)
+            .unwrap();
+        let active = active_authority.commit_activate(activation);
+
+        assert!(matches!(
+            prepared.prepare_d90_revocation(active, false),
+            Err(KernelStatus::WrongState)
+        ));
+        assert!(matches!(
+            active_authority.prepare_d90_revocation(active, true),
+            Err(KernelStatus::WrongState)
+        ));
+
+        let mut wrong_epoch = active;
+        wrong_epoch.control_epoch += 1;
+        assert!(matches!(
+            active_authority.prepare_d90_revocation(wrong_epoch, false),
+            Err(KernelStatus::StalePermit)
+        ));
+        let mut wrong_profile = active;
+        wrong_profile.dma_profile_digest[0] ^= 1;
+        assert!(matches!(
+            active_authority.prepare_d90_revocation(wrong_profile, false),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(active_authority.phase(), MemoryControlPhase::Active);
+
+        let revoke = active_authority
+            .prepare_d90_revocation(active, false)
+            .unwrap()
+            .unwrap();
+        active_authority.commit_begin_revocation(revoke);
+        assert!(matches!(
+            active_authority.prepare_d90_revocation(active, false),
+            Err(KernelStatus::AlreadyCompleted)
+        ));
+        assert!(matches!(
+            active_authority.prepare_d90_revocation(wrong_profile, true),
+            Err(KernelStatus::StalePermit)
+        ));
     }
 
     #[test]

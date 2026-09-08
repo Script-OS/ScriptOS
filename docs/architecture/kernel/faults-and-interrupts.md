@@ -350,7 +350,7 @@ layout/invalid-bit tests、RISC-V release build及 ELF 常量检查已经通过�
 call 编号由 `global_asm const` 直接取 Rust 常量，不维护第二份手写编号。
 
 CORE-1 同时固定了第一版 RV64 integer trap contract：`TrapFrame = regs[32] +
-sepc + scause + stval`，size `0x118`；formal M1 production 每 Thread 使用 128KiB kernel stack，
+sepc + scause + stval`，size `0x118`；formal M1 production 每 Thread 使用 256KiB kernel stack，
 legacy 迁移实现暂留 16KiB，二者都不是用户可查询 ABI；`satp` 通过独立
 AddressSpace projection 恢复；VU 运行时 `sscratch` 只能是 exact current kernel-stack top，
 进入 kernel 并完成 16-byte spill 后立即清零；返回 mask `0xC6702` 清

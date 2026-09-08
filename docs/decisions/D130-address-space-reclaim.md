@@ -22,7 +22,7 @@
 
 ## Runtime资源预算补充（2026-09-08，用户裁决）
 
-formal M1的Thread/idle stack从32KiB提高到128KiB，runtime深度与live-token预算112KiB，
+formal M1的Thread/idle stack从32KiB提高到256KiB，runtime深度与live-token预算240KiB，
 入口余量16KiB。优先直接实现有界事务，不为旧24KiB阈值添加拆分或scratch；既有跨栈生命周期、
 首写前预检和typed receipt规则保持。最终ELF调用链、kernel image/backing与签名镜像必须重新验证。
 D126 bootstrap 64KiB及HS128KiB仍是独立栈域。取舍与PM收尾缺口见

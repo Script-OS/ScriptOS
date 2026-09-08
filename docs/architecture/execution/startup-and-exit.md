@@ -1775,11 +1775,17 @@ Ready前所有runtime operation均拒绝。MM退出时由generation/lifecycle
 closure撤销它，不能借普通Close或transfer绕过清理。
 
 该 closure 不是 ordinary started-root D90 的一个隐式分支。ledger 必须拒绝 SYSTEM MM 进入通用
-root-loss route；专用 MM D90 从 live InitialHandleTable解析唯一 type20 object，以同一 current
-StartFact预检后先提交 `Active -> Revoking`，再冻结 lifecycle/发布 termination fact。Revoking 后的
-pager/device/layout closure 与最终 Retired/finalize仍是显式后续门。PM 若在 MM 已 StartCommit、尚未
-联合 Ready时死亡，普通 PM child sweep同样必须拒绝，因为它不拥有 Armed handoff、import window、
-materializer与Prepared control的整图teardown权威。
+root-loss route。Ready MM的专用D90先由ledger选择canonical MM并读取已提交的完整MemoryControl
+Ready事实，再证明D90 attachment snapshot中的唯一type20对象与该事实一致。新事务要求control为
+exact Active；重放要求exact Revoking，比较完整StartFact、InitialHandleTable、registry、ControlEpoch
+和DMA/bulk profile digest，不能只看phase。MM控制撤销与非PM共用的fault/lifecycle/WaitCore冻结、
+Endpoint Closing、canonical wait batch、ledger termination组成一个不可失败提交尾段；全部重校验
+都在`Active -> Revoking`以前完成。MM持有的其他provider client不会因此被关闭。
+
+Revoking后的pager/device/layout/IPC闭包与最终Retired/finalize仍是显式后续门，Committed handoff
+保留原事实。MM已StartCommit但未联合Ready时是另一条Prepared-control/Armed-handoff路径，不能
+伪造Active事实或借普通root gate进入。PM首事务只清未启动child并提交PM D90；后续kernel
+continuation必须处理这个仍已启动的MM，且在typed资源闭包以前保留其authority。
 
 MemoryControl v3 的 production dispatcher 只能是同一 runtime owner 内的短生命联合门。入口先要求
 BootGeneration ledger=`Active`，再从 current Process 的 Live `StartFact` 证明它是本代 exact SYSTEM MM；
@@ -2474,7 +2480,7 @@ root-index顺序生成全部source events，并直接写入调用方最终token�
 上述四个栈域必须保留`#[inline(never)]`边界并由最终RV64 release ELF的`.stack_sizes`复核，不能用host布局或
 单函数大小代签。当前formal route公共前缀为7,056 bytes；transfer admission、staging前ledger/Wait admission、
 close/scrub、Closed后最终preflight和最终commit分别处于互斥的sibling call chain。历史最宽链低于24KiB；
-2026-09-08用户裁决将Thread/idle stack提高到128KiB，runtime深度与live-token上限112KiB，入口余量16KiB。
+2026-09-08用户裁决将Thread/idle stack提高到256KiB，runtime深度与live-token上限240KiB，入口余量16KiB。
 后续修改这些helper、`PreparedBootMmReady`、WaitCore batch布局或相关const profile，仍须重建同一artifact
 并核对完整调用链与image/backing容量。优先直接实现，不为旧24KiB阈值增加单帧拆分或scratch；
 已有原位事务的生命周期、失败原子性和真实uaccess lifetime不能因容量放宽而破坏。

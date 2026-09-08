@@ -14585,16 +14585,20 @@ impl<
         waits: &WaitCore<WT, WS, WR>,
     ) -> Result<PreparedD90ExitFreeze<0, THREADS>, KernelStatus> {
         let (live_start, replay) = self.preflight_boot_root_d90_identity(root)?;
-        let prepared = self.prepare_d90_exit_freeze_without_child_abort(
-            fault,
-            root.process(),
-            exit,
-            cause,
-            actor,
-            status,
-            waits,
-        )?;
-        Self::validate_boot_root_d90_prepared(root, live_start, replay, prepared)
+        let mut prepared = MaybeUninit::<PreparedD90ExitFreeze<0, THREADS>>::uninit();
+        unsafe {
+            self.prepare_d90_exit_freeze_without_child_abort_into(
+                fault,
+                root.process(),
+                exit,
+                cause,
+                actor,
+                status,
+                waits,
+                prepared.as_mut_ptr(),
+            )?;
+            Self::validate_boot_root_d90_prepared(root, live_start, replay, prepared.assume_init())
+        }
     }
 
     /// Preflight a non-PM BootRoot D90 selected by the resident generation ledger. The lifecycle

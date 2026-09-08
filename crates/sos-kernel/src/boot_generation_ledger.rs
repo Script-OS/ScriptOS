@@ -3722,6 +3722,16 @@ impl BootGenerationLedger {
         self.preflight_root_termination_state(process, BootRootTerminationKind::Lost, true)
     }
 
+    /// Historical MM Ready fact for a kernel-owned D90 transaction. This does not grant runtime
+    /// MemoryControl operation authority in an Unhealthy generation.
+    pub(crate) fn retained_mm_memory_control_fact(
+        &self,
+    ) -> Result<ActiveMemoryControlFact, BootGenerationLedgerError> {
+        self.validate_published_health_consistency()?;
+        self.mm_memory_control_fact
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)
+    }
+
     /// Prepare the ordinary post-MM service ReadyFailed transaction from the exact current Live
     /// StartFact. PM and SYSTEM MM are rejected: their failure paths own additional child or
     /// memory-handoff authority closures and cannot enter this transaction.

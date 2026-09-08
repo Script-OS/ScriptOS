@@ -41,7 +41,10 @@ use crate::{
         ProcessPublicationAccess, StartCommitAuthority, StartFact, TerminationActor,
         TerminationCause, TerminationFact, MAX_LAYOUT_MAPPINGS,
     },
-    memory_control::{MemoryControlAuthority, PreparedMemoryControlAbort},
+    memory_control::{
+        ActiveMemoryControlFact, MemoryControlAuthority, PreparedMemoryControlAbort,
+        PreparedMemoryControlRevocation,
+    },
     wait::{PreparedWaitEventBatch, ThreadKey, WaitCore, WaitEvent, WaitSourceId, WakeBatch},
 };
 
@@ -1253,7 +1256,7 @@ fn terminate_boot_pm_inner<
     }
 }
 
-/// Short-lived, move-only proof for one ordinary started SYSTEM-root D90 transaction.  It joins
+/// Short-lived, move-only proof for one ledger-selected non-PM SYSTEM-root D90 transaction.  It joins
 /// the generation fact, lifecycle/fault freeze, provider closing and the strict WaitEvent preview
 /// without creating a persistent phase, journal or authority.
 #[must_use = "an ordinary boot-root D90 plan must commit under the same outer mutation gate"]
@@ -1291,8 +1294,13 @@ pub(crate) const ORDINARY_D90_COMMIT_PHASE_BYTES: usize =
         + ORDINARY_D90_SCHEDULER_TOKEN_BYTES;
 #[cfg(any(test, feature = "formal-c3"))]
 const _: () = {
-    assert!(ORDINARY_D90_TERMINAL_TOKEN_SET_BYTES <= 24 * 1024);
-    assert!(ORDINARY_D90_COMMIT_PHASE_BYTES <= 24 * 1024);
+    assert!(
+        ORDINARY_D90_TERMINAL_TOKEN_SET_BYTES
+            <= crate::formal_runtime::FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES
+    );
+    assert!(
+        ORDINARY_D90_COMMIT_PHASE_BYTES <= crate::formal_runtime::FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES
+    );
 };
 
 impl<const THREADS: usize, const ENDPOINTS: usize, const WAIT_THREADS: usize>
@@ -1336,7 +1344,7 @@ impl<const THREADS: usize, const ENDPOINTS: usize, const WAIT_THREADS: usize>
     }
 }
 
-fn admit_ordinary_provider_closing(
+fn admit_provider_closing(
     replay: bool,
     requires_ipc_reclaim: bool,
     ipc_reclaim_complete: bool,
@@ -1371,7 +1379,7 @@ fn admit_ordinary_provider_closing(
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn prepare_ordinary_boot_root_d90_core<
+fn prepare_started_boot_root_d90_core<
     const PROCESSES: usize,
     const THREADS: usize,
     const PERMITS: usize,
@@ -1443,7 +1451,7 @@ fn prepare_ordinary_boot_root_d90_core<
     let provider = endpoints
         .preflight_begin_provider_death(ledger_plan.root().process())
         .map_err(BootRootExitError::AuthorityRejected)?;
-    admit_ordinary_provider_closing(
+    admit_provider_closing(
         replay,
         lifecycle_plan.requires_ipc_reclaim(),
         lifecycle_plan.ipc_reclaim_complete(),
@@ -1573,7 +1581,7 @@ pub(crate) unsafe fn prepare_ordinary_boot_root_d90_core_into<
     }
     .map_err(BootRootExitError::AuthorityRejected)?;
     let provider_ref = &*provider_slot;
-    admit_ordinary_provider_closing(
+    admit_provider_closing(
         replay,
         lifecycle_ref.requires_ipc_reclaim(),
         lifecycle_ref.ipc_reclaim_complete(),
@@ -1671,7 +1679,7 @@ pub(crate) fn prepare_ordinary_boot_root_exit_d90<
     let ledger_plan = ledger
         .preflight_root_loss_state(process)
         .map_err(BootRootExitError::LedgerRejected)?;
-    prepare_ordinary_boot_root_d90_core(
+    prepare_started_boot_root_d90_core(
         ledger,
         lifecycle,
         endpoints,
@@ -1744,7 +1752,7 @@ pub(crate) fn prepare_ordinary_boot_root_ready_failed_d90<
             .preflight_root_ready_failure_state(caller, failure_digest)
             .map_err(BootRootExitError::LedgerRejected)?
     };
-    prepare_ordinary_boot_root_d90_core(
+    prepare_started_boot_root_d90_core(
         ledger,
         lifecycle,
         endpoints,
@@ -1955,7 +1963,7 @@ pub(crate) fn revalidate_ordinary_boot_root_d90<
         .map_err(BootRootExitError::AuthorityRejected)
 }
 
-/// Commit a fully revalidated ordinary-root D90 plan.  Every operation after the first mutation
+/// Commit a fully revalidated non-PM root D90 plan.  Every operation after the first mutation
 /// is mechanical and infallible: lifecycle/fault/wait freeze, provider metadata Closing, the
 /// canonical event batch, then the generation fact.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -2177,6 +2185,10 @@ pub(crate) fn terminate_boot_root<
             KernelStatus::InvalidDescriptor,
         ));
     }
+    // The ordinary selector applies to replay too; PM/MM must retain their wider proof gates.
+    let ledger_plan = ledger
+        .preflight_root_loss_with_wait(process, waits)
+        .map_err(BootRootExitError::LedgerRejected)?;
     if let Some(recorded) = ledger
         .root_termination_fact(process)
         .map_err(BootRootExitError::LedgerRejected)?
@@ -2200,9 +2212,6 @@ pub(crate) fn terminate_boot_root<
         }
         return Ok(BootGenerationWaitCommit::new(recorded, WakeBatch::new()));
     }
-    let ledger_plan = ledger
-        .preflight_root_loss_with_wait(process, waits)
-        .map_err(BootRootExitError::LedgerRejected)?;
     let lifecycle_plan = lifecycle
         .preflight_boot_root_exit_with_waits(ledger_plan.root(), exit, cause, actor, status, waits)
         .map_err(BootRootExitError::AuthorityRejected)?;
@@ -2213,12 +2222,25 @@ pub(crate) fn terminate_boot_root<
     Ok(BootGenerationWaitCommit::new(termination, wakes))
 }
 
-/// Generation-aware SYSTEM MM D90. Unlike ordinary root loss, this gate proves the unique
-/// root-pinned MemoryControl attachment and makes it Revoking before lifecycle freeze. Pager,
-/// layout and device reconciliation remains a later typed teardown; D90 cannot retire the
-/// authority or recycle MM state while those receipts are outstanding.
+/// Ready MM D90 retains its historical MemoryControl fact until later typed resource closure.
+/// The common non-PM root proof owns fault/lifecycle freeze, Endpoint Closing and the wait batch;
+/// only the MM selector may combine it with this revocation proof.
+#[must_use = "MM D90 must commit in the same kernel mutation gate"]
+pub(crate) struct PreparedBootMmD90<
+    const THREADS: usize,
+    const ENDPOINTS: usize,
+    const WAIT_THREADS: usize,
+> {
+    root: PreparedBootRootD90<THREADS, ENDPOINTS, WAIT_THREADS>,
+    control: Option<PreparedMemoryControlRevocation>,
+    control_fact: ActiveMemoryControlFact,
+}
+
+/// Prepare the complete Ready-MM D90 without changing any authority. Started-but-not-Ready MM
+/// remains a separate handoff/Prepared-control closure and is rejected by the MM ledger selector.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(crate) fn terminate_boot_mm<
+#[inline(never)]
+pub(crate) fn prepare_boot_mm_exit_d90<
     const PROCESSES: usize,
     const THREADS: usize,
     const PERMITS: usize,
@@ -2227,7 +2249,115 @@ pub(crate) fn terminate_boot_mm<
     const AUTHORITIES: usize,
     PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
     const VM_POOL: usize,
-    O: ObjectAccess,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    memory_control: &MemoryControlAuthority,
+    endpoints: &EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    process: ObjectRef,
+    exit: ExitOperationId,
+    cause: TerminationCause,
+    actor: TerminationActor,
+    status: u64,
+) -> Result<PreparedBootMmD90<THREADS, ENDPOINTS, WAIT_THREADS>, BootRootExitError> {
+    if matches!(
+        cause,
+        TerminationCause::StartFailed | TerminationCause::InitializationFailed
+    ) {
+        return Err(BootRootExitError::AuthorityRejected(
+            KernelStatus::InvalidDescriptor,
+        ));
+    }
+    let ledger_plan = ledger
+        .preflight_mm_loss_state(process)
+        .map_err(BootRootExitError::LedgerRejected)?;
+    let control_fact = ledger
+        .retained_mm_memory_control_fact()
+        .map_err(BootRootExitError::LedgerRejected)?;
+    let root = prepare_started_boot_root_d90_core(
+        ledger,
+        lifecycle,
+        endpoints,
+        fault,
+        ledger_plan,
+        exit,
+        cause,
+        actor,
+        status,
+    )?;
+    if control_fact.start().process != root.root().process()
+        || control_fact.start().address_space != root.root().address_space()
+        || control_fact.generation() != root.root().generation()
+    {
+        return Err(BootRootExitError::AuthorityRejected(
+            KernelStatus::StalePermit,
+        ));
+    }
+    // The D90 snapshot, including on replay, retains the exact root-pinned control attachment.
+    let expected = root.expected_fact_ref();
+    let mut control_object = None;
+    for object in expected.attachments[..expected.attachment_count as usize]
+        .iter()
+        .flatten()
+        .copied()
+    {
+        if object.kind == HandleType::MemoryControl && control_object.replace(object).is_some() {
+            return Err(BootRootExitError::AuthorityRejected(
+                KernelStatus::OperationDenied,
+            ));
+        }
+    }
+    if control_object != Some(control_fact.object()) {
+        return Err(BootRootExitError::AuthorityRejected(
+            KernelStatus::StalePermit,
+        ));
+    }
+    let control = memory_control
+        .prepare_d90_revocation(control_fact, root.is_replay())
+        .map_err(BootRootExitError::AuthorityRejected)?;
+    Ok(PreparedBootMmD90 {
+        root,
+        control,
+        control_fact,
+    })
+}
+
+/// Revalidate and commit Ready-MM D90; exact replay checks every retained authority.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[inline(never)]
+pub(crate) fn commit_boot_mm_d90<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
     const WAIT_THREADS: usize,
     const WAIT_SOURCES: usize,
     const WAIT_REGISTRATIONS: usize,
@@ -2244,87 +2374,108 @@ pub(crate) fn terminate_boot_mm<
         VM_POOL,
     >,
     memory_control: &mut MemoryControlAuthority,
-    objects: &mut O,
-    waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    prepared: PreparedBootMmD90<THREADS, ENDPOINTS, WAIT_THREADS>,
+) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootExitError> {
+    revalidate_ordinary_boot_root_d90(ledger, lifecycle, endpoints, fault, &prepared.root)?;
+    if ledger
+        .retained_mm_memory_control_fact()
+        .map_err(BootRootExitError::LedgerRejected)?
+        != prepared.control_fact
+    {
+        return Err(BootRootExitError::AuthorityRejected(
+            KernelStatus::StalePermit,
+        ));
+    }
+    let _ = memory_control
+        .prepare_d90_revocation(prepared.control_fact, prepared.root.is_replay())
+        .map_err(BootRootExitError::AuthorityRejected)?;
+    // All fallible checks precede revocation. The common D90 tail freezes fault/lifecycle/waits,
+    // closes provider routing and commits the canonical wait batch and ledger fact without error.
+    if let Some(control) = prepared.control {
+        memory_control.commit_begin_revocation(control);
+    }
+    Ok(commit_prevalidated_ordinary_boot_root_d90(
+        ledger,
+        lifecycle,
+        endpoints,
+        fault,
+        prepared.root,
+    ))
+}
+
+/// Ready-MM termination entry used by the production lifecycle dispatcher.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn terminate_boot_mm<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    memory_control: &mut MemoryControlAuthority,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
     process: ObjectRef,
     exit: ExitOperationId,
     cause: TerminationCause,
     actor: TerminationActor,
     status: u64,
 ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootExitError> {
-    if matches!(
+    let prepared = prepare_boot_mm_exit_d90(
+        ledger,
+        lifecycle,
+        memory_control,
+        endpoints,
+        fault,
+        process,
+        exit,
         cause,
-        TerminationCause::StartFailed | TerminationCause::InitializationFailed
-    ) {
-        return Err(BootRootExitError::AuthorityRejected(
-            KernelStatus::InvalidDescriptor,
-        ));
-    }
-    if let Some(recorded) = ledger
-        .root_termination_fact(process)
-        .map_err(BootRootExitError::LedgerRejected)?
-    {
-        if recorded.exit != exit
-            || recorded.cause != cause
-            || recorded.actor != actor
-            || recorded.status != status
-        {
-            return Err(BootRootExitError::AuthorityRejected(
-                KernelStatus::AlreadyCompleted,
-            ));
-        }
-        let lifecycle_fact = lifecycle
-            .termination_fact(process)
-            .map_err(BootRootExitError::AuthorityRejected)?;
-        if lifecycle_fact != recorded
-            || memory_control.phase() != crate::memory_control::MemoryControlPhase::Revoking
-        {
-            return Err(BootRootExitError::AuthorityRejected(
-                KernelStatus::StalePermit,
-            ));
-        }
-        return Ok(BootGenerationWaitCommit::new(recorded, WakeBatch::new()));
-    }
-
-    let ledger_plan = ledger
-        .preflight_mm_loss_with_wait(process, waits)
-        .map_err(BootRootExitError::LedgerRejected)?;
-    let start = lifecycle
-        .start_fact(process)
-        .map_err(BootRootExitError::AuthorityRejected)?;
-    let mut attachments = [None; MAX_HANDLES_PER_PROCESS];
-    let attachment_count = lifecycle
-        .handles(process)
-        .map_err(BootRootExitError::AuthorityRejected)?
-        .snapshot_attachments(&mut attachments);
-    let mut control_object = None;
-    for object in attachments[..attachment_count].iter().flatten().copied() {
-        if object.kind == HandleType::MemoryControl && control_object.replace(object).is_some() {
-            return Err(BootRootExitError::AuthorityRejected(
-                KernelStatus::OperationDenied,
-            ));
-        }
-    }
-    let control_plan = memory_control
-        .preflight_revoke(
-            control_object.ok_or(BootRootExitError::AuthorityRejected(
-                KernelStatus::OperationDenied,
-            ))?,
-            start,
-        )
-        .map_err(BootRootExitError::AuthorityRejected)?;
-    let lifecycle_plan = lifecycle
-        .preflight_boot_root_exit_with_waits(ledger_plan.root(), exit, cause, actor, status, waits)
-        .map_err(BootRootExitError::AuthorityRejected)?;
-
-    // From here every operation is infallible under the outer lifecycle/generation mutation
-    // gate. Revocation becomes visible before the process can be observed Frozen/ExitPending.
-    memory_control.commit_begin_revocation(control_plan);
-    let termination = lifecycle.commit_boot_root_exit_with_waits(lifecycle_plan, objects, waits);
-    let (_, wakes) = ledger
-        .commit_root_termination_with_wait(ledger_plan, termination, waits)
-        .into_parts();
-    Ok(BootGenerationWaitCommit::new(termination, wakes))
+        actor,
+        status,
+    )?;
+    commit_boot_mm_d90(
+        ledger,
+        lifecycle,
+        memory_control,
+        endpoints,
+        fault,
+        prepared,
+    )
 }
 
 /// Ordinary post-MM BootRoot initialization failure. The caller can report only status and a
@@ -3510,7 +3661,7 @@ fn commit_terminal_failure<
 
 #[cfg(test)]
 mod ordinary_d90_tests {
-    use super::{admit_ordinary_provider_closing, ProviderClosingBatchDisposition};
+    use super::{admit_provider_closing, ProviderClosingBatchDisposition};
     use shared::kernel_abi::KernelStatus;
 
     #[test]
@@ -3527,7 +3678,7 @@ mod ordinary_d90_tests {
         ];
         for (replay, requires_ipc, ipc_complete, disposition, matched, fresh) in cases {
             assert_eq!(
-                admit_ordinary_provider_closing(
+                admit_provider_closing(
                     replay,
                     requires_ipc,
                     ipc_complete,
@@ -3554,7 +3705,7 @@ mod ordinary_d90_tests {
                             fresh,
                         ));
                         assert_eq!(
-                            admit_ordinary_provider_closing(
+                            admit_provider_closing(
                                 replay,
                                 requires_ipc,
                                 ipc_complete,
@@ -3577,7 +3728,7 @@ mod ordinary_d90_tests {
             [(NoEndpoints, 1, 0), (Fresh, 2, 1), (AlreadyClosing, 0, 0)]
         {
             assert_eq!(
-                admit_ordinary_provider_closing(true, true, true, disposition, matched, fresh,),
+                admit_provider_closing(true, true, true, disposition, matched, fresh,),
                 Err(KernelStatus::WrongState)
             );
         }
@@ -3602,10 +3753,6 @@ mod ordinary_d90_tests {
         let execution = core::mem::size_of::<crate::lifecycle::FormalFirstVuExecution>();
         let trap_frame = core::mem::size_of::<crate::formal_runtime::NativeTrapFrame>();
         assert_eq!(bytes, ledger + lifecycle + provider + waits);
-        assert!(
-            bytes <= 19 * 1024,
-            "ordinary D90 boot token grew to {bytes} bytes"
-        );
         assert_eq!(
             super::ORDINARY_D90_TERMINAL_TOKEN_SET_BYTES,
             bytes
@@ -3617,7 +3764,8 @@ mod ordinary_d90_tests {
                 + super::ORDINARY_D90_SCHEDULER_TOKEN_BYTES,
         );
         assert!(
-            super::ORDINARY_D90_TERMINAL_TOKEN_SET_BYTES <= 24 * 1024,
+            super::ORDINARY_D90_TERMINAL_TOKEN_SET_BYTES
+                <= crate::formal_runtime::FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES,
             "ordinary D90 terminal token set grew to {} bytes",
             super::ORDINARY_D90_TERMINAL_TOKEN_SET_BYTES,
         );
@@ -3627,7 +3775,10 @@ mod ordinary_d90_tests {
             super::ORDINARY_D90_COMMIT_PHASE_BYTES,
             commit + formal + address_space + super::ORDINARY_D90_SCHEDULER_TOKEN_BYTES,
         );
-        assert!(super::ORDINARY_D90_COMMIT_PHASE_BYTES <= 24 * 1024);
+        assert!(
+            super::ORDINARY_D90_COMMIT_PHASE_BYTES
+                <= crate::formal_runtime::FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES
+        );
     }
 }
 

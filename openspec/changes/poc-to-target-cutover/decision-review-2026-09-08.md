@@ -676,3 +676,62 @@ Entropy Take及Close，CryptoReady在第6条Drain后，RawStore Ready在第301�
 到`formal_kernel_idle_entry`入口观察current_context=0、sscratch=0。此时未Start non-PM root；
 断点在idle汇编执行前，不能代签D130 final release、跨栈首写或started-root整代回收。
 证据目录分别为`audit-seven-v15-source-proof/`和`audit-seven-v15-pm-early-exit/`，含输入与日志SHA。
+
+
+## 33. Ready MM补齐联合D90，未Ready MM保持独立闭包
+
+审计确认旧`terminate_boot_mm`只做MemoryControl revoke与lifecycle/wait freeze，既没有fault
+冻结也没有Endpoint Closing。这轮复用经过ledger选择的非PM D90核心，把control撤销、fault/
+lifecycle冻结、provider Closing、wait batch与ledger termination联成一条首写后不可失败的尾段。
+ordinary selector仍拒绝MM；只共用已获得正确root计划后的机械事务，不放宽公共准入。
+
+Ready MM从ledger读取真实联合Ready保存的完整MemoryControl事实，绑定D90 snapshot中唯一
+control attachment。Fresh只接受对应Active，replay只接受完整事实相同的Revoking；不再以
+“phase是Revoking”代替身份校验。预检与commit间若WaitCore或任一authority漂移，必须在control
+首写以前拒绝。调用方可直接在扩大后的栈上持有计划，不增全局scratch或持久phase。
+
+未Ready MM另做：ledger目前有三处明确拒绝（MM loss selector、shared MM Ready门、retained
+MM consistency）。后续需独立Started-not-Ready选择，绑定真实Armed handoff和Prepared control；
+不能调用activation制造ActiveMemoryControlFact，也不能在D90后就把Prepared/Armed释放为Vacant。
+D90只冻结并保留attachment snapshot，typed release仍须等待pager/layout/device/fault/IPC等闭包。
+本轮不代签这条路径、MM formal trap跨栈尾段或2.4整代回收。
+
+复核还修正ordinary `terminate_boot_root`的replay快路：普通root身份校验现位于任何replay
+返回之前，已D90的MM也不能通过普通wrapper跳过专用control校验。host新增真实MM layout
+provider fixture，区别MM自己的provider与其持有的PM client，验证只关闭前者；WaitCore漂移
+时control保持Active且其余authority不变，成功后fault Frozen、provider Closing、control Revoking，
+精确重放不重复推进Endpoint epoch。另2项control单测覆盖完整事实与Fresh/Replay相位组合。
+共用D90机制遗留的19KiB单token/24KiB集合局部门已移除或统一到现有112KiB门限；完整调用图
+门继续独立生效，不为这次联合事务增加scratch。
+
+首次formal23栈门拒绝本轮候选：通用退出分派使两个PM ROOT也计入MM分支，保守调用深度为
+198,304/199,248 bytes。ELF显示MM wrapper单帧116,608 bytes，lifecycle按值计划又分别占
+22,448与39,728 bytes。修正方向是显式保留MM prepare/commit的阶段边界，并让现有BootRoot
+lifecycle预检复用已有direct-output实现，保持exact root/thread/replay校验。不是把失败的门改成
+通过，也不为此新增存储池；后续证据只认修正后完整门与新冻结镜像。
+
+最小复用后的formal24保守深度仍为181,408/182,352 bytes，未通过旧112KiB门。遵循用户优先
+扩大栈、停止持续压单帧的裁决，最终采用256KiB Thread/idle stack、240KiB调用深度/live-token门
+和原16KiB入口余量。保留上述两处简单复用，不继续引入MM专用原位事务或scratch。相对128KiB
+配置，32个Thread槽加1个idle栈增加4,325,376 bytes常驻BSS；D126 bootstrap64KiB与HS128KiB不变。
+现有启动槽16MiB，扩大栈后的signed bundle余量须以正式镜像回读核实；容量余量作为单独资源债务
+记录，不在本轮扩大机器启动槽或重做raw-store布局。完整门中的精确ELF anchor已同步新预算。
+
+最终formal25完整门通过：902项常规kernel+1项真实signed raw语义，39条runtime ROOT均在
+240KiB门内，两个PM入口保守包含MM分支后分别181,408/182,352 bytes；SoS bootstrap59,712、
+HS122,896 bytes。kernel RW memsz由0x8bc000变为0xcdc000，差值正好4,325,376 bytes。
+冻结`audit-seven-v16/`：kernel SHA256
+`bcb9fbb1f4ea1015f7a3093e5b5f39e2044758fc8b2e3e119e458b7a0217c62d`，signed raw
+`0b7df3b908edf42daa98ab324c26a59454c5fd995303b3361b5630ce415517f5`，provisioned raw
+`f9c97488bea357bd977fcb81b38584f07b3cfe45178245d691d6440d09889fff`。
+真实slot header回读：16,777,216-byte槽、bundle offset4,096、bundle16,412,032，剩余361,088 bytes。
+resident仍为829 semantic+49 import=878/1024，kernel栈使用独立backing。启动槽余量已很小；
+后续单独核查kernel artifact对BSS的零填充编码与槽容量，不把这项资源改动混入MM生命周期事务。
+
+冻结v16的正常QEMU与早期PM退出回归通过，正证据仅在`audit-seven-v16-source-proof2/`及
+`audit-seven-v16-pm-early-exit2/`。前者Ready集合{2,3,4,5,6}、两批RNG Reply、两次48-byte
+Entropy Take与Close、CryptoReady和RawStore Ready/301条Drain；后者在自然PM Ready成功后
+只注入用户ProcessExit请求，实际到达idle入口且current_context/sscratch均为零。仍不代签MM
+formal D90入口、跨栈首写、D130 final release或整代回收。无后缀2的两个尝试因旧observer断言
+在QEMU启动前失败，已标记无效并清理其run.raw；新脚本绑定v16 kernel SHA并按反汇编确认
+Drain返回槽偏移0x30/0x38/0x40，未写kernel、PTE、ledger或伪造返回值。

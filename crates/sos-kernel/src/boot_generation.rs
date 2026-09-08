@@ -7256,7 +7256,7 @@ mod tests {
     #[test]
     fn post_mm_root_start_uses_ledger_and_authority_owned_producer_sets() {
         let mut audit_invocations = InvocationArena::<4>::new();
-        let bytes = semantic_three_root_bundle();
+        let bytes = semantic_three_root_bundle_with_options(false, true, false, false);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
         let source =
@@ -7278,9 +7278,9 @@ mod tests {
             &mut resident_gateway,
         );
 
-        let mut endpoint_arena = EndpointArena::<2, 4>::new();
+        let mut endpoint_arena = EndpointArena::<3, 4>::new();
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
-        let mut publication_permits = PublicationPermitArena::<2>::new();
+        let mut publication_permits = PublicationPermitArena::<3>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
         let mut memory_control = heap_memory_control();
         let mut machine_facets = BootMachineFacetAuthority::new();
@@ -7303,6 +7303,8 @@ mod tests {
         let mm_permit = materializer.initial_handle_object(0, 1).unwrap();
         let service_permit = materializer.initial_handle_object(0, 2).unwrap();
         let mm_process = materializer.initial_handle_object(1, 0).unwrap();
+        let mm_endpoint = materializer.initial_handle_object(1, 4).unwrap();
+        let mm_client = materializer.initial_handle_object(1, 1).unwrap();
         let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
         let service_process = materializer.initial_handle_object(2, 0).unwrap();
         let service_endpoint = materializer.initial_handle_object(2, 1).unwrap();
@@ -7383,7 +7385,7 @@ mod tests {
                 &mut resident,
                 mm_permit,
                 Deadline::new(1_001, 9),
-                &mut new_boot_start_scratch::<2>(),
+                &mut new_boot_start_scratch::<3>(),
             )
             .unwrap();
         assert!(mm_started.wakes().as_slice().is_empty());
@@ -7473,7 +7475,7 @@ mod tests {
             pm_process,
             service_permit,
             Deadline::new(1_001, 9),
-            &mut new_boot_start_scratch::<2>(),
+            &mut new_boot_start_scratch::<3>(),
         )
         .unwrap();
         assert!(!device_started);
@@ -7526,7 +7528,7 @@ mod tests {
             pm_process,
             service_permit,
             Deadline::new(1_001, 9),
-            &mut new_boot_start_scratch::<2>(),
+            &mut new_boot_start_scratch::<3>(),
         )
         .unwrap_err();
         assert_eq!(
@@ -7891,12 +7893,14 @@ mod tests {
         );
         assert_eq!(memory_control.phase(), MemoryControlPhase::Active);
 
-        let mm_lost = terminate_boot_mm(
-            &mut ledger,
-            &mut lifecycle,
-            &mut memory_control,
-            &mut no_child_objects,
-            endpoint_authority.wait_core_mut(),
+        let mm_epoch = endpoint_authority.endpoint_epoch(mm_endpoint).unwrap();
+        let mm_health = ledger.health().unwrap();
+        let mm_plan = crate::boot_start::prepare_boot_mm_exit_d90(
+            &ledger,
+            &lifecycle,
+            &memory_control,
+            &endpoint_authority,
+            &fault,
             mm_process,
             ExitOperationId::new(0xA3).unwrap(),
             TerminationCause::Killed,
@@ -7904,9 +7908,166 @@ mod tests {
             0,
         )
         .unwrap();
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Active);
+        assert_eq!(ledger.health().unwrap(), mm_health);
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::Live)
+        );
+        assert_eq!(
+            fault.address_space_fault_phase(mm_started.value().address_space),
+            Ok(AddressSpaceFaultPhase::Published)
+        );
+        assert_eq!(endpoint_authority.endpoint_epoch(mm_endpoint), Ok(mm_epoch));
+        assert!(endpoint_authority.publication(mm_endpoint).is_ok());
+        // A post-prepare waiter change must be rejected before MemoryControl is revoked.
+        let mm_drift_source = endpoint_authority.wait_core_mut().create_source().unwrap();
+        let WaitStart::Prepared(mm_drift_wait) = endpoint_authority
+            .wait_core_mut()
+            .prepare_wait(
+                mm_thread,
+                &[WaitSpec {
+                    source: mm_drift_source,
+                    interests: 1,
+                    observed_sequence: 0,
+                    user_key: 0xD91,
+                }],
+                Deadline::new(1_100, 9),
+                Deadline::new(1_001, 9),
+            )
+            .unwrap()
+        else {
+            panic!("fresh source is not ready")
+        };
+        assert_eq!(
+            crate::boot_start::commit_boot_mm_d90(
+                &mut ledger,
+                &mut lifecycle,
+                &mut memory_control,
+                &mut endpoint_authority,
+                &mut fault,
+                mm_plan,
+            ),
+            Err(crate::boot_start::BootRootExitError::AuthorityRejected(
+                KernelStatus::StalePermit
+            ))
+        );
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Active);
+        assert_eq!(ledger.health().unwrap(), mm_health);
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::Live)
+        );
+        assert_eq!(
+            fault.address_space_fault_phase(mm_started.value().address_space),
+            Ok(AddressSpaceFaultPhase::Published)
+        );
+        assert_eq!(endpoint_authority.endpoint_epoch(mm_endpoint), Ok(mm_epoch));
+        assert!(!endpoint_authority
+            .wait_core_mut()
+            .cancel_wait(mm_drift_wait, CancelCause::Cancelled)
+            .unwrap());
+        assert_eq!(
+            endpoint_authority
+                .wait_core_mut()
+                .take_result(mm_drift_wait)
+                .unwrap()
+                .status,
+            KernelStatus::Cancelled
+        );
+        assert!(endpoint_authority
+            .wait_core_mut()
+            .destroy_source(mm_drift_source)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+        let mm_plan = crate::boot_start::prepare_boot_mm_exit_d90(
+            &ledger,
+            &lifecycle,
+            &memory_control,
+            &endpoint_authority,
+            &fault,
+            mm_process,
+            ExitOperationId::new(0xA3).unwrap(),
+            TerminationCause::Killed,
+            TerminationActor::AuthorizedController,
+            0,
+        )
+        .unwrap();
+        let mm_lost = crate::boot_start::commit_boot_mm_d90(
+            &mut ledger,
+            &mut lifecycle,
+            &mut memory_control,
+            &mut endpoint_authority,
+            &mut fault,
+            mm_plan,
+        )
+        .unwrap();
         assert!(mm_lost.wakes().as_slice().is_empty());
         assert_eq!(mm_lost.value().process, mm_process);
         assert_eq!(memory_control.phase(), MemoryControlPhase::Revoking);
+        assert_eq!(
+            fault.address_space_fault_phase(mm_started.value().address_space),
+            Ok(AddressSpaceFaultPhase::Frozen)
+        );
+        assert_eq!(
+            endpoint_authority.publication(mm_endpoint),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(
+            endpoint_authority.endpoint_epoch(mm_endpoint),
+            Ok(mm_epoch + 1)
+        );
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Committed);
+        assert!(endpoint_authority.publication(mm_client).is_ok());
+        let mm_replay = terminate_boot_mm(
+            &mut ledger,
+            &mut lifecycle,
+            &mut memory_control,
+            &mut endpoint_authority,
+            &mut fault,
+            mm_process,
+            ExitOperationId::new(0xA3).unwrap(),
+            TerminationCause::Killed,
+            TerminationActor::AuthorizedController,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            terminate_boot_root(
+                &mut ledger,
+                &mut lifecycle,
+                &mut no_child_objects,
+                endpoint_authority.wait_core_mut(),
+                mm_process,
+                ExitOperationId::new(0xA3).unwrap(),
+                TerminationCause::Killed,
+                TerminationActor::AuthorizedController,
+                0,
+            ),
+            Err(crate::boot_start::BootRootExitError::LedgerRejected(
+                BootGenerationLedgerError::InvalidFailureFact
+            ))
+        );
+        assert_eq!(mm_replay.value(), mm_lost.value());
+        assert!(mm_replay.wakes().as_slice().is_empty());
+        assert_eq!(
+            endpoint_authority.endpoint_epoch(mm_endpoint),
+            Ok(mm_epoch + 1)
+        );
+        assert!(terminate_boot_mm(
+            &mut ledger,
+            &mut lifecycle,
+            &mut memory_control,
+            &mut endpoint_authority,
+            &mut fault,
+            mm_process,
+            ExitOperationId::new(0xA3).unwrap(),
+            TerminationCause::Killed,
+            TerminationActor::AuthorizedController,
+            1,
+        )
+        .is_err());
         assert_eq!(
             lifecycle.process_lifecycle(mm_process),
             Ok(ProcessLifecycle::ExitPending)

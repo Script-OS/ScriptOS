@@ -657,8 +657,8 @@ FORMAL_IPC_TOKEN_LIMIT_BYTES=$((0x$(formal_absolute_offset_anchor FORMAL_IPC_LIV
 FORMAL_NON_IPC_RESERVE_BYTES=$((0x$(formal_absolute_offset_anchor FORMAL_NON_IPC_STACK_RESERVE_BYTES_ANCHOR)))
 FORMAL_TERMINAL_PHASE_A_BYTES=$((0x$(formal_absolute_offset_anchor FORMAL_TERMINAL_PHASE_A_LIVE_TOKEN_BYTES_ANCHOR)))
 FORMAL_TERMINAL_PHASE_B_BYTES=$((0x$(formal_absolute_offset_anchor FORMAL_TERMINAL_PHASE_B_LIVE_TOKEN_BYTES_ANCHOR)))
-if [ "$FORMAL_RUNTIME_STACK_BYTES" -ne 131072 ] \
-    || [ "$FORMAL_IPC_TOKEN_LIMIT_BYTES" -ne 114688 ] \
+if [ "$FORMAL_RUNTIME_STACK_BYTES" -ne 262144 ] \
+    || [ "$FORMAL_IPC_TOKEN_LIMIT_BYTES" -ne 245760 ] \
     || [ "$FORMAL_NON_IPC_RESERVE_BYTES" -ne 16384 ] \
     || [ "$FORMAL_TERMINAL_PHASE_A_BYTES" -gt "$FORMAL_IPC_TOKEN_LIMIT_BYTES" ] \
     || [ "$FORMAL_TERMINAL_PHASE_B_BYTES" -gt "$FORMAL_IPC_TOKEN_LIMIT_BYTES" ] \
@@ -889,7 +889,7 @@ do
 done
 
 # Conservative call depth for the S1 leaves that were split to stay inside the
-# 112KiB runtime call-depth/live-token ceiling / 16KiB reserve. Depth is stack(f) + max(depth(g)) over direct
+# 240KiB runtime call-depth/live-token ceiling / 16KiB reserve. Depth is stack(f) + max(depth(g)) over direct
 # and exact-mapped indirect callees, stopping at stack-domain boundaries. Reachable
 # recursion and unresolved indirect transfers fail closed.
 verify_formal_call_depth_fixture() {
