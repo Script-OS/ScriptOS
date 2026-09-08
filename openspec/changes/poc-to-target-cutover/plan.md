@@ -110,6 +110,8 @@ PackageInstance/Assembly/Action/LoadPlan/cache身份，4.2继续开放。
 完整wire/policy codec和联合identity corpus继续实现，未新增runtime authority。
 §91实现完整接口operation集的资源求交分量，reservation不压低，允许额度可收窄，失败
 不写output；结果复用现有规则编码。它不代替完整capability/source授权或装配identity。
+§92补StateSchema v1完整声明与全对象校验，状态正文/scope/migration选择进入self身份；
+包负责实际数据格式与迁移实现，完整StateBinding/namespace/realm/capability仍待闭合。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

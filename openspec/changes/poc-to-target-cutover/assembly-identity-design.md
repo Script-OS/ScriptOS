@@ -69,8 +69,10 @@ snapshot分别记录assembly、data和safe heads。rollback检出这些持久事
 选回相同装配bytes也必须使用新运行代际、重新取得write lease，不复用旧handles。重启provider
 或迁移涉及单写branch时，必须等待旧lease的reclaim receipt；内容hash相同不豁免单写约束。
 
-StateSchema当前仅有manifest分类与引用检查，尚缺内容格式/深验证。完整identity corpus必须
-补真实可验证schema及上述binding，不能用任意32 bytes或仅ObjectKind=StateSchema代签。
+StateSchema现由[state-schema v1.0](../../../docs/interfaces/storage-formats/state-schema-v1.0.md)
+固定完整声明格式；manifest对全部该kind对象执行正文解析和原始hash检查。它是包自有
+格式的声明，不是通用数据库模型或迁移实现证明。完整identity corpus仍须补上述实际
+StateBinding和迁移/lease事务证据，不能用任意32 bytes或仅ObjectKind=StateSchema代签。
 
 ## policy按对象和作用分域
 

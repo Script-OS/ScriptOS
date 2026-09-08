@@ -299,6 +299,9 @@ impl<'a> PackageManifest<'a> {
                     }
                 }
             }
+            if object.kind == ObjectKind::StateSchema {
+                crate::state_schema::StateSchema::parse(bytes).map_err(|_| Error::Contract)?;
+            }
         }
         if matched_exports.count_ones() as usize != self.counts[3]
             || matched_requirements.count_ones() as usize != self.content.len()
@@ -1405,7 +1408,7 @@ mod tests {
                 b"wire native object\n",
                 include_bytes!("../tests/fixtures/interface-contract-v1.bin"),
                 b"resource\n",
-                b"state schema\n",
+                include_bytes!("../tests/fixtures/state-schema-v1.bin"),
             ];
             let objects: [Object; 4] = core::array::from_fn(|i| Object {
                 byte_length: raw[i].len() as u64,

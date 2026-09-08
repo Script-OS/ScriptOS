@@ -50,6 +50,7 @@ pub mod random_service;
 pub mod raw_store;
 pub mod raw_store_service;
 pub mod startup_abi;
+pub mod state_schema;
 pub mod system_boot;
 
 /// 历史 POC syscall 编号表；只允许迁移期调用方使用。

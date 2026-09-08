@@ -130,7 +130,9 @@ scope u8@0（User1、Workspace2），migration_present u8@1（0/1），reserved0
 StateSchema object index u32@4、migration Entry index u32@8、reserved0 u32@12。
 按scope递增，最多每scope一项；未声明migration时index必须0（即使Entry0存在）。
 
-schema object必须在Objects范围内且kind=StateSchema；实际内容由后续state schema validator解释。
+schema object必须在Objects范围内且kind=StateSchema；所有该kind的实际对象均按
+[StateSchema v1.0](state-schema-v1.0.md)解析完整声明，即使未被State表引用。
+该检查验证声明格式/内容身份，不解释实际safe数据或证明迁移实现。
 迁移entry是Entries表ordinal，必须引用本包有效Entry。
 这里不绑定UserId、SafeBranch、write lease或现有state head，不执行迁移或授予safe权限。
 

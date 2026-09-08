@@ -694,3 +694,88 @@ fn resource_policy_changes_leave_the_same_complete_package_and_provenance_valid(
     assert_eq!(package.revision(), self_revision);
     assert_eq!(package.provenance, provenance);
 }
+
+#[test]
+fn native_self_binds_full_state_declaration_scope_and_migration_choice() {
+    use shared::package_manifest::{State, StateScope};
+    use shared::state_schema::{self, Field, StateSchema};
+    const SCHEMA: &[u8] = include_bytes!("../../shared/tests/fixtures/state-schema-v1.bin");
+    let make = |schema: &[u8], scope, migration_entry| {
+        let base = PackageManifest::parse(CM).unwrap();
+        let objects = [
+            base.object(0).unwrap(),
+            base.object(1).unwrap(),
+            Object {
+                path: "state/schema",
+                kind: ObjectKind::StateSchema,
+                byte_length: schema.len() as u64,
+                hash: manifest::object_hash(schema),
+            },
+        ];
+        Fixture::synthetic(
+            ManifestInput {
+                package_id: base.package_id(),
+                version: base.version(),
+                objects: &objects,
+                executables: &[base.executable(0).unwrap()],
+                entries: &[base.entry(0).unwrap()],
+                exports: &[],
+                interfaces: &[],
+                states: &[State {
+                    scope,
+                    schema_object: 2,
+                    migration_entry,
+                }],
+                aliases: &[base.alias(0).unwrap()],
+                content: base.content(),
+                services: base.services(),
+            },
+            vec![ANSWER.to_vec(), ELF.to_vec(), schema.to_vec()],
+        )
+    };
+    // Metadata/synthetic provenance only: the real consumer ELF is not claimed
+    // to implement this counter schema or a migration entry's business logic.
+    let baseline = make(SCHEMA, StateScope::User, None);
+    let scope_changed = make(SCHEMA, StateScope::Workspace, None);
+    let migration_changed = make(SCHEMA, StateScope::User, Some(0));
+    let original = StateSchema::parse(SCHEMA).unwrap();
+    let mut fields = [
+        Field::Layout,
+        Field::Invariants,
+        Field::Initialization,
+        Field::Compatibility,
+        Field::Migration,
+        Field::Concurrency,
+    ]
+    .map(|f| original.field(f));
+    fields[2] =
+        "An empty branch initializes counter.dat with counter one in one state transaction.\n";
+    let mut schema = vec![0; state_schema::MAX_BYTES];
+    let n = state_schema::encode(1, fields, &mut schema).unwrap();
+    let schema_changed = make(&schema[..n], StateScope::User, None);
+    let provider = Fixture::provider();
+    let first = project(&[&baseline, &provider], &[runtime_edge(0, 1)], &[], 0).unwrap();
+    for changed in [&scope_changed, &migration_changed, &schema_changed] {
+        assert_eq!(baseline.objects[1], changed.objects[1]);
+        assert_ne!(baseline.revision(), changed.revision());
+        assert_ne!(
+            first,
+            project(&[changed, &provider], &[runtime_edge(0, 1)], &[], 0).unwrap()
+        );
+        let m = PackageManifest::parse(&changed.manifest).unwrap();
+        let raw: Vec<_> = changed.objects.iter().map(Vec::as_slice).collect();
+        assert_eq!(
+            packaging::native_elf::verify_package_provenance(
+                &m,
+                &raw,
+                &baseline.provenance,
+                1,
+                &keys()
+            )
+            .err(),
+            Some(packaging::native_elf::ProvenanceError::Attestation(
+                BuildProvenanceError::PackageRevisionMismatch
+            ))
+        );
+    }
+}

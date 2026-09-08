@@ -4413,3 +4413,39 @@ namespace/state/realm输入继续保留，函数返回Ok不产生安装或执行
 验证：shared all-features 289项、packaging 125项通过，共414项；新增键域负例后7项专项
 复验通过。shared默认feature的RV64 no_std检查、OpenSpec严格检查、rustfmt/diff通过。
 未重建C3冻结root、未启动QEMU、未改变内核栈。4.2完整身份corpus及4.3/4.4仍开放。
+
+## 92. StateSchema验证完整声明，私有数据实现仍归包
+
+承接`05f6f7b`。manifest此前只检查StateSchema的kind与引用，check_objects不解析其正文，
+这使任意诚实hash的bytes都能冒充state schema。本轮按§90补这一输入门，没有把safe
+数据解释器、迁移执行器或新的状态服务混入shared/Package Store。
+
+按授权采用的格式是包拥有的完整声明：wire major、非零state format revision，及Layout、
+Invariants、Initialization、Compatibility、Migration、Concurrency六栏。字段有定量UTF-8/
+长度/LF规则、固定顺序和完整摘要；数字版本相同不建立兼容关系，正文不产生权限，也不由
+parser推断migration entry、UserId、SafeBranch或lease。平台校验声明身份，包实现私有
+布局和数据行为，实际迁移结果继续由既有事务验收。
+
+`state-schema-v1.0.md`固定24-byte header、每栏最多8192 bytes、总长最多49,200 bytes，
+没有扩展块、padding或文本normalize。shared新增无分配parser/encoder，摘要覆盖独立
+`ScriptOS State Schema v1\0`域、u64长度及全部原始bytes。encoder先完整预检，错误零写入。
+manifest先核对raw长度/hash，再解析所有StateSchema对象，包括未被State表引用的对象；
+保留State scope/migration-present/index的原规则。
+
+独立Python struct.pack生成655-byte counter schema，6项专项测试覆盖golden、非对齐、
+Unicode文本、所有截断、header/保留字节/字段长度/UTF-8/控制字符、边界大小、失败零写入、
+每栏及format revision的摘要敏感性。引用和未引用两种manifest都拒绝诚实重hash的坏schema，
+不能靠无关hash错误代签负例。旧outer manifest的纯wire golden仍保留其明确占位性质；
+原raw-object测试改用有效schema，避免新检查掩盖原本要验证的缺ContentAbiContract错误。
+
+Native联合fixture复用真实consumer ELF、完整Content ABI与runtime provider，只添加明确
+synthetic的state metadata/provenance。正文、User/Workspace scope、migration entry选择
+分别改变self revision与依赖投影，旧attestation均因expected revision不同而拒绝。它不
+证明该consumer实现counter或迁移业务，也未把state分支绑定塞进PackageRevision。
+
+低消耗子代理只读核对safe/StateBinding边界，父代理实现并复核。验证：shared all-features
+295项、packaging 126项通过，共421项；RV64 no_std package-format、OpenSpec严格检查、
+rustfmt/diff及新增文档链接检查通过。没有重建C3冻结工件或改变内核栈。
+
+完整StateBinding、namespace/realm/capability canonical输入及联合identity corpus继续
+推进；实际数据/迁移/lease事务不被本文代签，4.2和4.3/4.4保持原验收条件。
