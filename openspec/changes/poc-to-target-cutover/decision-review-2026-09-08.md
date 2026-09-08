@@ -2593,3 +2593,101 @@ runner SHA256 `7ad92636a87c4ab756dc2bb152eb2469a51a41e859df0cdc0824011e97099e3a`
 `3a9cb5263818f77098e87418e634473b6dcf33c990ea074b8be7bfd14bcd58ed`；trace
 `5f45cdb741e9d254cf7dacdb65a1bc96f10f5a314b6704bd41e44cee8dd6f5d4`；observations
 `ed9da2e49772bde7995702d4449d9e238f4c36b9aa5d8dfcdbb78dda23b9247d`。
+
+
+## 62. ordinary ReadyFailed 与 PM 原 Wait 的终态唤醒
+
+本次验证首次Ready前的Audit初始化失败。沿v47冻结镜像，在Audit首次用户restore处保存
+真实frame/entry；冻结ELF证明entry=0且唯一ecall偏移为0xbcc。到原用户ecall时逐字核对
+完整BootRootReady请求，再仅把用户参数改为公开BootRootReadyFailed：status22、mm_stage=None、
+非零failure digest。digest是本测试域的SHA256，用于opaque失败记录，不是新的machine策略
+或服务ReadyContract；没有改kernel、trap frame、PTE、ledger或内核返回值。
+
+该请求走现有ordinary ReadyFailed gate，以InitializationFailed/ProcessSelf预检D90并联合
+提交RootReadyFailed。Audit没有成功Ready，也没有开始Drain。source Thread栈预检、idle栈
+D90/ledger提交各一次，后续scratch清零，失败Audit不再恢复。
+
+这里的PM路径与§61不同。Audit尚未Ready时，PM已经在原StartPermit上等待；ReadyFailed的
+同一D90事件批直接发布Terminal readiness并唤醒它。实际用户Wait返回为
+`[0,0,18446744073709551615,8589934592]`：status Success、user_key0、sequence=u64::MAX、
+spec index0/readiness Terminal。`wait.rs::publish_terminal_readiness`明确保留MAX给不可逆
+终态发布，不能把GDB显示的有符号`-1`当负序列。PM原代码检查Terminal后自行发出
+`[2,16,6,0,0,0,0,2]`（ProviderDead/PermitTerminal），没有再调用Clock，也没有注入PM退出。
+
+最终r5闭环通过：只发生MM/Audit两次child Start，MM真实Ready，PM/MM/Audit三根published
+D130，后四根unpublished fault rollback；829页semantic HS scrub请求/响应逐项相关且身份唯一，
+没有import-window scrub。七次prepare先于所有effect，published final release/Completion/ledger
+ack各3次、unpublished各4次，lifecycle ack共7次，35项final事件类别和7次release返回均核对。
+MemoryControl retire进入/返回各一次；835轮true后下一轮false。没有unexpected stop，也没有
+PM barrier后的用户恢复。
+
+证据目录：`target/c3-test-generation-20260907/audit-seven-v47-audit-ready-failed-r5/`，
+包括runner、observer、observations、独立verify.py及verification.json。kernel/profile/raw与
+§59、§61相同，继续沿用formal61完整门；本轮没有生产代码或栈预算变更。
+runner SHA256 `5fc62c50d6f452954364aaf877a3ce07322e34892e1bb987679e6e62353effc6`；observer
+`2ed99d741f88a24d6202e35c7efc2d10e319ee60eccef0deb243e42a0be65bc9`；trace
+`4d94c7ce36d128b000bc048e7ba9f32dfe7bcd913fc67f0a3d01e5f6e4ee373d`；observations
+`0d2c7b984947494642ceeed5c74ca16871e03176e3f99f957fa9134475cf5926`；verifier
+`8dd73fbbb1d5a93943c1f3ca6f1f1ed9abe7d13a16fa7b434bdea921b4c00699`。
+该次QEMU/GDB已退出，run.raw已删除。
+
+前四份同名前缀探测不计通过，均保留原trace：r1在注入前发现observer把初始a0误当零而主动
+终止（它实际是startup_data_va）；r2在注入前无法从该restore停点调试读取user VA，改为以
+冻结ELF和实际用户ecall的完整wire校验；r3已完成Audit D90，但在PM实际PermitTerminal退出
+处触发沿用Clock路径的旧断言；r4在真实Wait返回处因GDB有符号显示MAX而停止。r2–r4另存
+failure-observations.json。r5只修正这些观察假设，没有更改生产时序/请求期限或伪造终态。
+
+
+## 63. Ready MM fatal 的正式路由接缝（待实现）
+
+正文规定MM handoff联合Ready之后的死亡进入started-root loss。当前底层事务已经存在，
+缺口在正式trap接线：`formal_runtime_dispatch_rust`能识别`MmActive`，但同步fatal guard
+只接受PM或ordinary；`formal_handle_terminal_fatal`也没有MM分支，因此MM故障尚不能到D90。
+
+MM身份有两种已存在的Active入口，不能混淆。`validate_formal_current_committed_mm_trap`
+只接受started_mask==ready_mask==PM|MM，是首次Ready lost-success的窄形状；后续已有其它
+root时，dispatcher用`validate_formal_current_active_root_trap`返回的is_mm=true识别MM。
+后者绑定同代current/StartFact/blueprint/materialization receipt，不限制其余root的mask。
+后续接线必须覆盖这条通用路径，不能通过删除窄入口的mask检查顺带扩大其职责。
+
+现有`prepare_boot_mm_exit_d90`接受canonical、started、Ready MM，包括其它根也Ready的
+generation。它复用common root的lifecycle/fault/Endpoint Closing/Wait预检，同时核对原
+ActiveMemoryControlFact、唯一MemoryControl和BootMemoryHandoff attachment、Committed
+handoff，准备原MemoryControl撤销；`revalidate_boot_mm_d90`重验这些事实，commit先把
+control置为Revoking，再提交同一root D90。handoff/control的历史绑定保留给typed reclaim。
+当前production generation入口只能在PM barrier之后、execution inactive时选择该事务，
+所以不能直接用它处理仍在用户Thread上发生的MM fault。
+
+后续按既定D90契约补current-MM入口：绑定真实MM execution与硬件fault，再把原MM事务
+接到source-stack预检、idle-stack不可失败提交、publication/future wake和AddressSpace尾段。
+沿用现有`PreparedGenerationRootD90`对ordinary/MM proof的区分是可复用的实现方向；无需
+新增长期owner、phase或故障receipt。ordinary current门仍明确排除MM，MM必须保留自己的
+control/handoff约束。是否需要调整短事务carrier的存放位置，以实际调用链和ELF栈门为准，
+不为压缩单帧重新扩张scratch体系。
+
+首次Ready前的Armed MM使用的是`prepare_pre_ready_boot_mm_exit_d90`：Prepared control与
+Armed handoff，没有ActiveMemoryControlFact。它与Ready后路径分别验证，不能让Ready-MM
+wrapper兼容性吞掉该差异。ordinary终态之后的successor选择也作为独立调度覆盖保留；
+本轮ReadyFailed/全Ready Audit的通过不证明MM死亡后的每一种唤醒顺序已经正确。
+
+### 当前v47的真实负向现场
+
+`audit-seven-v47-mm-ready-fatal-probe-r3/`在MM原Ready用户返回处先核对`[0,0,0,0]`，
+随后只把当前用户PC设为0。正式trap入口确认current仍是原MM frame，真实CSR为
+`[12,0,0]`；没有改kernel对象、MM Ready状态、handoff、PTE或内核返回值。此时已发生
+MM/Audit两次child Start，不能称为只有PM/MM的窄mask，也不是全七根Ready故障覆盖。
+
+为区分共享stop点的不同前因，r3在v47镜像偏移0xe682e补录内部寄存器投影：
+`s2=1 (MmActive), a3=12, s1=u64::MAX`。冻结反汇编显示前置hardware/frame/source-stack
+检查已通过；0xe6782计算`s1=s2-2`，0xe6830的unsigned `s1>=4`把MM送到0xe673a的
+`formal_runtime_stop`调用，原返回偏移为0xe6742。没有进入MM D90。这是该ELF的内部
+控制流证据，寄存器编号/enum投影不构成公开ABI，后续重编必须重新核对。
+
+runner SHA256 `dc43b473f9949d186e0ea6cc18fa878b12ada2e9b2b421005217c8b6d47503b4`；observer
+`06b7acdb7ed41b79e54f51bfc8d809cf766884f0a8c38c1e17f49424ffe61cbb`；trace
+`c31e29af146af1cceb95345b2c53228985e0dbdaa7fc281b15f698a77dd77ec5`；observations
+`fad9d266904bac63aef9a67a1f2d7026436e0a18fffe9957cca673a1c9271299`。
+原kernel/raw身份保持v47。r1因user-mode停点无法调试读取kernel地址而在注入前停止，r2已
+记录同一MM fault/shared stop，r3才进一步定位具体fatal guard。各自trace及r1的
+failure-observations.json保留。所有本轮QEMU/GDB均已退出、run.raw已删除；MM正式fatal接线
+仍未实现，不把这个可复现负向现场记为恢复通过。

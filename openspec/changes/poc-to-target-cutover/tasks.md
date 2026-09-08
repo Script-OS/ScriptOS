@@ -51,7 +51,7 @@ kernel864、35 runtime ROOT及完整正式门通过，Cancel为21,888/24,576 byt
 
 - [x] 2.1 独立关闭 Device StartCommit local tail：在首个 HS effect 前准备 exact WaitSource，或按已定契约保持同一 reconciliation owner。验证：WaitSource 容量耗尽时 HS 调用为零；lease-success 重入时 operation/Device/StartPermit 保持一致，不伪造 StartFailed 清理；对应 ELF 栈门保持通过。细节见 plan 的 Split P0。
 - [ ] 2.2 B3d：在适用的启动安全与栈门及D131收集前置通过、合法外部 signing key 可用后，走正式 build 链生成并回读认证 exact-seven signed raw image，再运行 stage-only harness。验证：PM-first、MM Ready、Audit CollectingReady、block/rng/raw-store/Entropy 真实运行与 CryptoReady；记录 raw image/ELF/profile 身份及 QEMU 输入，不把 happy-path 当故障恢复完成。
-- [ ] 2.3 B3e：将 ordinary SYSTEM root terminal 的既有 host 语义接入同一 dispatcher，闭合 source Thread 栈预检、idle 栈上的不可失败 D90/publication/AS 尾段和 scratch 清理。验证：原 host 对抗门、真实 ELF 两个栈域证明与正式入口故障证据；不在此项扩张 PM 整代 teardown。代码、host 和 ELF 已通过；正式入口已有启动期及全Ready后 Audit self-exit、零PC取指故障的跨栈/D90/scratch、PM自然终止与整代回收证据（临时§56–57、§61）；其它 Fatal/ReadyFailed 故障矩阵尚未齐，暂不勾选。
+- [ ] 2.3 B3e：将 ordinary SYSTEM root terminal 的既有 host 语义接入同一 dispatcher，闭合 source Thread 栈预检、idle 栈上的不可失败 D90/publication/AS 尾段和 scratch 清理。验证：原 host 对抗门、真实 ELF 两个栈域证明与正式入口故障证据；不在此项扩张 PM 整代 teardown。代码、host 和 ELF 已通过；正式入口已有 Audit Exit/Fault（启动期及全Ready后）和首次Ready前的ReadyFailed，包含跨栈/D90/scratch、PM自然终止与整代回收证据（临时§56–57、§61–62）；其余SYSTEM根及successor时序覆盖仍待核对，暂不勾选。
 - [ ] 2.4 在 2.3 后闭合 PM whole-generation teardown：处理 MM/ordinary root 已启动后的 PM 丢失及 Unhealthy 收尾，按既有 ledger 事实有界推进。验证：所有 WaitSource/Endpoint/AS/device/completion closure，禁止用户 Thread 在 barrier 后再次 Running；不新增公开 phase 或 teardown cursor。
 2026-09-08栈容量切片：按用户裁决，Thread/idle栈128KiB、runtime门112KiB、入口余量16KiB；
 897项kernel及完整正式门通过，39条runtime ROOT包含PM退出81,952 bytes/fatal82,896 bytes。
@@ -101,6 +101,12 @@ Frozen bulk view改为按两侧实际phase解析，不放宽Published/Frozen边�
 QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC receipt；提前到最后Start后的
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
+
+**2026-09-08 ordinary ReadyFailed**：v47在Audit首次Ready前提交公开失败请求，真实D90唤醒
+PM原StartPermit Wait；用户返回Terminal/u64::MAX，PM自然声明ProviderDead/PermitTerminal。
+3根published、4根unpublished的final release/双方ack、829页scrub和MemoryControl退役通过，
+835轮结束。证据见临时§62；镜像/期限/256KiB栈保持。MM Ready后真实零PC故障已在§63
+定位到MmActive被formal fatal guard拒绝，尚未进入MM D90；该正式接线及其它根/调度时序待补。
 
 **2026-09-08 全Ready后Audit退出/硬件故障**：共同launch起算与正文一致。v47仅保留8个启动观察断点，
 terminal断点推迟到注入前安装；原30秒窗口内六次Start完成，MM及ordinary roles2–6实际Ready。
