@@ -3223,3 +3223,66 @@ verifier SHA256 `6c543c603e794256876efe82c04349da990a6998606ee9f5798589038c46377
 七根接线与退出/累计有界失败已有证据；仍缺少“暂停Audit消费、其他根继续产生记录”这个实际
 运行组合。partial-copy试验并未让其他producer在暂停期间持续运行，累计压力实验也一直让Audit
 Drain，不能冒充消费者停顿证据。下一切片聚焦该组合；2.8、2.4其它范围和C3整体保持未完成。
+
+
+## 73. Audit 消费者停顿与并发槽耗尽
+
+沿用 v52/formal67 和已确定的 256KiB Thread/idle 栈。本轮只补 2.8 的消费者停顿场景，
+不改生产代码、不优化单帧。Audit 在首次原 Drain 用户入口改用公开 Yield，使其他根继续
+调度；Block 在原 NoBulk MM Start 处执行公开 Start/Cancel/Close/Yield/Clock 循环，每次
+operation deadline 仍取自真实 Clock。没有写 kernel authority、页表、审计记录或返回值。
+
+`audit-seven-v52-audit-stall/` 已由 runner 和独立 `verify.py` 核对：Audit 63 次 Yield 成功、
+零 Drain，其他根完成 62 轮调用后，原 Start 返回 `[20,0,0,0]`。累计 capacity helper 未命中。
+立刻停用压力注入，Block 原错误路径自行发出 ReadyFailed20 和非零 failure digest；这里的
+failure digest 不是 ReadyContract digest。PM 原 Wait 返回 Terminal，随后自行 Exit16/stage6。
+没有替服务注入 Exit，也没有让 MM 产生额外故障。
+
+Block 的 source/idle D90 各一次。失败后只有 PM 恢复用户态，MM 沿整代 continuation 收尾；
+PM barrier 后无用户 restore。5 个 published、2 个 unpublished 根完成回收，829 份唯一
+HS scrub 请求/响应逐项匹配，7 次 final prepare 先于 effect，7 份 Completion/双方 ack 共
+35 项事件完整；control 最后退役一次。852 轮 true 后下一轮 false，进程和 run.raw 已清理。
+Audit 没有在 barrier 前恢复原 Drain，因此本轮证明有界拒绝及自然收尾，不声称消费者恢复。
+
+返回 20 且 capacity helper 未命中，还不能单独排除 Audit source 无效。为固定拒绝来源，
+另用同一镜像短程重放，只读观察实际 ELF 的 audit_slots 无 Vacant 分支，然后在同次用户
+返回处停止；整代收尾证据继续使用上面的完整运行，不重复跑 829 页回收。
+
+runner SHA256 `ad82c74b64d3802032dd269a609d52e291a5be8798faf8a689b53a5d41557bb2`；
+observer SHA256 `17598d99cbc6c3465a8bc80d31fc81fc47fe83bdc6e85c92665a75e5d790a7c4`；
+trace SHA256 `7a37cc96e5a936391d27d05c8d19f8bfa3651383e87da785b1e067741618007b`；
+observations SHA256 `a7e791535ec18ca8f9951aa6c6058f614c4522639023509c3e962ac6dc8b08f5`；
+verifier SHA256 `1fd4555e5597ec560be56cbb917aa6a2e76df69f18d23e553f3fbb8f1f7e512c`。
+
+
+### 拒绝分支的只读复核通过
+
+`audit-seven-v52-audit-stall-branch/` 同样完成 62 轮调用、63 次 Audit Yield、零 Drain。
+冻结 kernel 的 `create_with_audit_failure` 中，0x15b392 将扫描长度设为
+`0xc000-0x400 = 64*0x2f0`；0x15b39c 读取槽状态，0x15b3a0 在状态为 Vacant 时跳过拒绝。
+非空槽使计数加一、长度减去 0x2f0；0x15b3b2 继续循环，耗尽才到 0x15b3b4 的
+`li a0,20`。本轮该点只命中一次，实读 a1=0、a2=2、a3=64、sp+0xe0 的计数=64，
+current frame 与 Block 原 Start 一致；随后同次用户返回 `[20,0,0,0]`。
+
+这里 a3 已被循环体改成计数，不能将它误读为最后一个槽的状态。完整机器码、冻结 kernel
+SHA 和独立 verifier 一起固定该观察约定；没有推断私有 Rust Result 的 ABI，也没有改写
+计数或槽状态。该分支位于原 admission/source 和 Invocation 空槽预检之后，因此这次确实
+是并发 Audit 槽耗尽，不是 source 漂移、Invocation 槽耗尽或累计 2048 条额度失败。
+短程运行在同次 Start 返回处结束，未宣称它另行完成终态回收。
+
+runner SHA256 `b19baf5b0399d64e06c5c9c248ce332ed73c6938b5231d671435b5d7f8e97777`；
+observer SHA256 `4293bb8d5d1525fa73487f19464dbdd6b597bb9f91f63911d2a63686069581b6`；
+trace SHA256 `20835a316dff574ba40c151d29bb11a4913749a8ae360016b1312ff0f821cbad`；
+observations SHA256 `78f0df8a8f63a2c91cfcffdb7b8b76e411555f13f1e6cb52b55f8aae08a5d33a`；
+verifier SHA256 `9aeb2400371b9a960a42b61565bce34a3aaba8b4988d03bc294efc5f4490a7ef`；
+layout SHA256 `a0e75dd4f7b0f968cad4cff41e6d01dd9bad715f03e6a4b5e00fd6213c500f6b`。
+
+
+### 2.8 完成核对
+
+七根真实 ELF/artifact、签名 raw、Native6/InitialHandlePlan4 以及 MM→Audit 启动顺序已由
+正式门和当前正常运行核对。§72 无注入运行完成全部 Ready、mount/CryptoReady 和 301 条
+Drain，跨越原 64 槽；§61/§70 覆盖 Audit 退出/死亡，§72 覆盖累计有界失败，本节补齐
+消费者停顿、并发槽有界拒绝及自然收尾。据此勾选 2.8，不再以缺少消费者停顿为由重复验收。
+C3 整体仍未完成；后续按原 2.2–2.5 逐项核对剩余要求，尤其 raw-store 重挂载/unclean recovery。
+不增加新架构实体，不展开 C4 或审计持久化协议。

@@ -358,10 +358,17 @@ host通过；v52实际2,046轮压力后观察[1,2048,2049]、原Start返回20，
 5published/2unpublished、829scrub、35final/control退役、852轮结束由独立verify通过。
 结合§28/§71 copy失败、原stale测试、§61/§70 Audit死亡与terminal资源预留，2.7要求逐项闭合。
 v52无注入正常运行另通过六次Start、全部Ready、mount/CryptoReady和301条Drain。
-2.8仍缺“暂停Audit消费时其他producer继续运行”的实际组合；不能用持续Drain的累计压力
-或短暂copy失败代签。raw-store重挂载/unclean recovery与C3其它出口仍独立未完成。
+该时点剩余的消费者停顿场景已由下方§73补齐；持续Drain的累计压力与短暂copy失败
+仍只保留各自证据边界。raw-store重挂载/unclean recovery与C3其它出口仍独立未完成。
 
-- [ ] 2.8 最小Audit root与七根generation接线：真实ELF/artifact、MM后Audit前置、PM initial permits、profile/bundle全等重生；QEMU跨越原64-slot上限并完成mount/CryptoReady，保留消费者停顿/退出与有界失败证据。
+- [x] 2.8 最小Audit root与七根generation接线：真实ELF/artifact、MM后Audit前置、PM initial permits、profile/bundle全等重生；QEMU跨越原64-slot上限并完成mount/CryptoReady，保留消费者停顿/退出与有界失败证据。
+
+**2026-09-09 2.8完成核对**：§73同v52实测Audit 63次Yield、零Drain，其他根62轮调用后
+Start返回20；独立短程复核命中实际64槽无Vacant分支，排除source漂移与累计容量错误。
+完整运行中Block ReadyFailed20、PM Exit16/stage6均来自原错误路径，5published/2unpublished、
+829scrub、35final/control退役和852轮结束通过独立verify。结合§72无注入mount/CryptoReady、
+301条Drain与§61/§70 Audit退出证据，2.8闭合。未改生产代码与256KiB栈，2.2–2.5继续逐项核对。
+
 
 ## 3. 窗口交接
 

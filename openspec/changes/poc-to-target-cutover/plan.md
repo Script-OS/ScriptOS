@@ -126,7 +126,11 @@ RawStore Ready及299条Drain，独立verify与29项Audit host通过。受控CPU�
 §72进一步闭合2.7：非空source下capacity+1仍保留原record/Wait，30项Audit host通过；
 实际容量首因后Block/PM自然退出、5published/2unpublished、829scrub/35final/control退役与
 852轮结束通过。当前v52无注入正常运行也完成mount/CryptoReady、全部Ready和301条Drain。
-2.8仅继续核对消费者暂停而其他producer持续运行的独立场景，不重复已完成的copy/容量门。
+§73已补齐2.8：Audit暂停Drain、63次Yield期间其他根完成62轮调用，原Start返回20。
+只读短程复核实际64槽无Vacant分支；完整运行Block/PM自然退出，5published/2unpublished、
+829scrub/35final/control退役及852轮结束通过。结合现有正常和Audit退出证据，勾选2.8；
+生产仍为v52/formal67，栈保持256KiB。后续核对2.2–2.5，raw-store重挂载/unclean recovery
+等剩余出口继续独立闭合，不重复已完成的copy、容量或消费者停顿场景。
 零digest ReadyFailed待办经完整
 decoder/dispatcher调用链核对撤销为误报；证据和边界见[临时§67](decision-review-2026-09-08.md#67-撤销零-digest-误报补初始化后的-pre-ready-mm-时序)。
 
