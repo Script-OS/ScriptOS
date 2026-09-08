@@ -5261,7 +5261,14 @@ where
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
-        let mut router = boot.published_final_release_router(objects, memory_control);
+        if ledger.next_pm_terminated_root_d90()?.is_some() {
+            return Err(KernelStatus::WrongState);
+        }
+        let registry_retirement =
+            boot.prepare_terminal_registry_retirement(ledger, lifecycle, memory_control)?;
+        let mut router = boot
+            .published_final_release_router(objects, memory_control)
+            .with_terminal_registry_retirement(registry_retirement.as_ref());
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
         enum RootFinalRelease {
             Published(
@@ -5274,9 +5281,6 @@ where
             ),
         }
         let mut plans: [Option<RootFinalRelease>; MAX_BOOT_ROOTS] = core::array::from_fn(|_| None);
-        if ledger.next_pm_terminated_root_d90()?.is_some() {
-            return Err(KernelStatus::WrongState);
-        }
         let count = ledger
             .known_root_mask()
             .map_err(published_root_closure_status)?
@@ -5407,6 +5411,13 @@ where
                     .acknowledge_unpublished_root_completion(completion.process, completion.exit),
             }
             .expect("the same gate retained the exact root completion");
+        }
+        drop(router);
+        drop(ipc);
+        if let Some(prepared) = registry_retirement {
+            assert!(unsafe { Self::generation_root_reclaim_complete(target) }
+                .expect("the same gate committed the exact canonical root completions and acks"));
+            boot.commit_terminal_registry_retirement(prepared);
         }
         Ok(true)
     }

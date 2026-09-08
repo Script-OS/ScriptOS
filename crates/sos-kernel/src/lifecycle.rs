@@ -19234,8 +19234,23 @@ impl<
                         u32::try_from(references).map_err(|_| KernelStatus::ResourceExhausted)?,
                     )?;
                 }
-                HandleType::Clock | HandleType::HiveBaseGateway | HandleType::BootMemoryHandoff => {
+                HandleType::Clock | HandleType::HiveBaseGateway => {
                     external.preflight_published_final_release(plan.object(), 1)?
+                }
+                HandleType::BootMemoryHandoff => {
+                    if handles[..handle_count]
+                        .iter()
+                        .flatten()
+                        .filter(|found| found.object().kind == HandleType::BootMemoryHandoff)
+                        .count()
+                        != 1
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    external.preflight_memory_handoff_final_release(
+                        plan.object(),
+                        &self.termination_fact(process)?,
+                    )?;
                 }
                 HandleType::MemoryControl => {
                     if handles[..handle_count]

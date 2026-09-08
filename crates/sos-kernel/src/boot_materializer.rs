@@ -1067,6 +1067,10 @@ pub(crate) trait BootMemoryImportGateway {
     ) -> Result<BootMemoryImportPrepareOutcome, KernelStatus>;
 
     fn commit_import(&mut self, prepared: PreparedBootMemoryImport);
+
+    /// Consume the exact unpublished candidate after its generation's terminal owner gate.
+    /// No registry publication or recoverable operation is permitted in this tail.
+    fn retire_import(&mut self, prepared: PreparedBootMemoryImport);
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1163,6 +1167,34 @@ fn require_scrub_complete(
         BootResidentScrubOutcome::Retry(retry) => {
             Err(BootMaterializerError::AuthorityRejected(retry.status()))
         }
+    }
+}
+
+/// Short-lived owner admission for the same gate that finalizes every root. The original
+/// Armed/Prepared bindings may be consumed by MM's HandleTable close only while this plan is
+/// retained; the materializer registry is then retired, without manufacturing an import fact.
+#[must_use = "terminal registry retirement must follow the jointly prepared root final wave"]
+pub(crate) struct PreparedBootRegistryRetirement {
+    registry: BootObjectRegistryReceipt,
+    armed: crate::boot_memory_handoff::BootMemoryHandoffArmedFact,
+    termination: TerminationFact,
+    control: ObjectRef,
+    mm_root_index: u32,
+    prepared_import: Option<BootMemoryImportCommitRequest>,
+}
+
+impl PreparedBootRegistryRetirement {
+    pub(crate) const fn armed(&self) -> crate::boot_memory_handoff::BootMemoryHandoffArmedFact {
+        self.armed
+    }
+    pub(crate) const fn termination(&self) -> TerminationFact {
+        self.termination
+    }
+    pub(crate) const fn control(&self) -> ObjectRef {
+        self.control
+    }
+    pub(crate) const fn mm_root_index(&self) -> u32 {
+        self.mm_root_index
     }
 }
 
@@ -6167,7 +6199,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         output: &mut MaybeUninit<BootGenerationWaitCommit<BootGenerationHealth, THREADS>>,
     ) {
         gateway.commit_import(prepared_import);
-        self.commit_retire_after_mm_import();
+        self.commit_retire_registry();
         let committed = handoff.commit_import(handoff_plan);
         let active_memory_control = memory_control.commit_activate(memory_control_plan);
         ledger.commit_mm_handoff_ready_into(
@@ -6462,12 +6494,122 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             }));
     }
 
-    /// MM has committed the exact imported snapshot, so the boot materializer must stop being a
-    /// second policy/registry owner. This is the infallible half of the same mutation gate: all
-    /// typed journal views and their logical initialized prefixes are erased before `Retired`
-    /// becomes observable. The lifecycle, VM, resident, Endpoint and MM authorities retain their
-    /// own canonical mechanism state; this method only destroys the materializer's shadow copy.
-    fn commit_retire_after_mm_import(&mut self) {
+    /// Validate the original pre-Ready namespace after physical teardown. These are historical
+    /// materializer records; exact lifecycle final plans must also be prepared before effects.
+    pub(crate) fn prepare_terminal_registry_retirement(
+        &self,
+        ledger: &BootGenerationLedger,
+        armed: crate::boot_memory_handoff::BootMemoryHandoffArmedFact,
+        termination: TerminationFact,
+        control: ObjectRef,
+    ) -> Result<PreparedBootRegistryRetirement, BootMaterializerError> {
+        let (handoff, registry) = self.preflight_mm_started_context(armed.start())?;
+        let (_, recomputed_registry, transfer_digest) = self.preflight_import_substrate()?;
+        self.import_window
+            .preflight_terminal_binding(armed)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        if self.import_window.phase() != BootImportWindowPhase::Closed
+            || self.initial_view_token_count != 0
+            || self.root_fault_rollbacks.iter().any(Option::is_some)
+            || self.rejected_import_backing.is_some()
+            || handoff != armed.object()
+            || registry != recomputed_registry
+            || registry.registry_digest() != armed.registry_snapshot_digest()
+            || armed.generation() != self.generation
+            || control != self.mm_memory_control_object()?
+            || ledger
+                .root_termination_fact(termination.process)
+                .map_err(BootMaterializerError::LedgerRejected)?
+                != Some(termination)
+            || termination.cause == TerminationCause::StartFailed
+            || termination.process != armed.start().process
+            || termination.lifecycle_epoch != armed.start().lifecycle_epoch
+            || termination.address_space != Some(armed.start().address_space)
+            || termination.context != Some(armed.start().context)
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        if ledger
+            .known_root_mask()
+            .map_err(BootMaterializerError::LedgerRejected)?
+            .count_ones()
+            != self.blueprint.root_count
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        for index in 0..self.blueprint.root_count as usize {
+            if self.root_materialization_receipt(index, registry)?
+                != ledger
+                    .root_materialization_receipt(index)
+                    .map_err(BootMaterializerError::LedgerRejected)?
+            {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+        }
+        let prepared_import = self
+            .prepared_mm_import
+            .as_ref()
+            .map(PreparedBootMemoryImport::request);
+        if let Some(request) = prepared_import {
+            let fact = request.fact();
+            let mm = self
+                .blueprint
+                .root(self.blueprint.mm_root_index as usize)
+                .ok_or(BootMaterializerError::WrongRoot)?;
+            if fact.generation() != armed.generation()
+                || fact.mm_role() != armed.mm_role()
+                || fact.start() != armed.start()
+                || fact.initial_handle_table() != armed.initial_handle_table()
+                || fact.registry_snapshot_digest() != armed.registry_snapshot_digest()
+                || fact.transfer_digest() != transfer_digest
+                || fact.ready_contract_digest() != mm.ready_contract_digest
+                || fact.import_operation_digest() == [0; 32]
+                || request.root_count() != self.blueprint.root_count
+                || request.object_count() != self.object_count as u32
+                || request.resident_page_count() != self.reserved_page_count as u32
+                || request.bulk_buffer_window_count() != self.bulk_window_count as u32
+            {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+        }
+        Ok(PreparedBootRegistryRetirement {
+            registry,
+            armed,
+            termination,
+            control,
+            mm_root_index: self.blueprint.mm_root_index,
+            prepared_import,
+        })
+    }
+
+    /// All canonical root completions and acknowledgments have committed in the same gate.
+    /// The plan preserves the original identity after MM's final close consumed its bindings.
+    pub(crate) fn commit_terminal_registry_retirement<G: BootMemoryImportGateway>(
+        &mut self,
+        prepared: PreparedBootRegistryRetirement,
+        gateway: &mut G,
+    ) {
+        assert_eq!(self.phase, BootMaterializerPhase::MmStarted);
+        assert_eq!(self.object_registry_receipt, Some(prepared.registry));
+        assert_eq!(
+            self.prepared_mm_import
+                .as_ref()
+                .map(PreparedBootMemoryImport::request),
+            prepared.prepared_import
+        );
+        assert!(self
+            .import_window
+            .preflight_terminal_binding(prepared.armed)
+            .is_ok());
+        if let Some(candidate) = self.prepared_mm_import.take() {
+            gateway.retire_import(candidate);
+        }
+        self.commit_retire_registry();
+    }
+
+    /// Registry ownership was transferred to MM or every canonical root was reclaimed.
+    /// Erase the original materializer records in the same infallible tail before Retired is visible.
+    fn commit_retire_registry(&mut self) {
         assert_eq!(self.phase, BootMaterializerPhase::MmStarted);
         assert_eq!(self.import_window.phase(), BootImportWindowPhase::Closed);
         assert!(self.prepared_mm_import.is_none());

@@ -45,7 +45,7 @@ use crate::{
         BootMaterializerCommitOutcome, BootMaterializerError, BootMaterializerRollbackReceipt,
         BootMaterializerStartError, BootMemoryImportGateway, BootMemoryImportPrepareOutcome,
         BootMonotonicError, BootMonotonicSource, BootPublishedRollbackOutcome, BootResidentGateway,
-        BootRootMaterializer, PreparedBootMemoryImport,
+        BootRootMaterializer, PreparedBootMemoryImport, PreparedBootRegistryRetirement,
     },
     boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase, BootObjectRouter},
     boot_private_handoff::{
@@ -394,6 +394,38 @@ impl ProductionBootGenerationState {
         if self.handoff.phase() == BootMemoryHandoffPhase::Committed {
             return Ok(false);
         }
+        let (armed, _) =
+            self.preflight_pre_ready_mm_bindings(ledger, lifecycle, memory_control, termination)?;
+        let materializer = unsafe { self.materializer.assume_init_mut() };
+        let gateway = unsafe { self.resident_gateway.assume_init_mut() };
+        materializer.progress_terminal_import_window(
+            lifecycle,
+            gateway,
+            resident,
+            armed,
+            termination,
+        )
+    }
+
+    fn preflight_pre_ready_mm_bindings<PUB>(
+        &self,
+        ledger: &BootGenerationLedger,
+        lifecycle: &ProductionLifeAuthority<PUB>,
+        memory_control: &MemoryControlAuthority,
+        termination: TerminationFact,
+    ) -> Result<
+        (
+            crate::boot_memory_handoff::BootMemoryHandoffArmedFact,
+            ObjectRef,
+        ),
+        KernelStatus,
+    >
+    where
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+    {
+        if lifecycle.termination_fact(termination.process)? != termination {
+            return Err(KernelStatus::StalePermit);
+        }
         let root = ledger
             .preflight_pre_ready_mm_loss_state(termination.process)
             .map_err(|_| KernelStatus::StalePermit)?
@@ -424,20 +456,64 @@ impl ProductionBootGenerationState {
         {
             return Err(KernelStatus::StalePermit);
         }
-        memory_control.preflight_pre_ready_d90(
-            exact(HandleType::MemoryControl)?,
-            root.root_index(),
-            armed,
-        )?;
-        let materializer = unsafe { self.materializer.assume_init_mut() };
-        let gateway = unsafe { self.resident_gateway.assume_init_mut() };
-        materializer.progress_terminal_import_window(
-            lifecycle,
-            gateway,
-            resident,
-            armed,
-            termination,
-        )
+        let control = exact(HandleType::MemoryControl)?;
+        memory_control.preflight_pre_ready_d90(control, root.root_index(), armed)?;
+        Ok((armed, control))
+    }
+
+    /// Fix the original namespace identity before any root in the final wave is released.
+    pub(crate) fn prepare_terminal_registry_retirement<PUB>(
+        &self,
+        ledger: &BootGenerationLedger,
+        lifecycle: &ProductionLifeAuthority<PUB>,
+        memory_control: &MemoryControlAuthority,
+    ) -> Result<Option<PreparedBootRegistryRetirement>, KernelStatus>
+    where
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+    {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        if self.handoff.phase() == BootMemoryHandoffPhase::Committed {
+            return Ok(None);
+        }
+        let count = ledger
+            .known_root_mask()
+            .map_err(|_| KernelStatus::StalePermit)?
+            .count_ones() as usize;
+        for index in 0..count {
+            let root = ledger
+                .root_materialization_receipt(index)
+                .map_err(|_| KernelStatus::StalePermit)?;
+            if !ledger.root_is_pm_or_mm(root.process())?.1 {
+                continue;
+            }
+            let termination = ledger
+                .root_termination_fact(root.process())
+                .map_err(|_| KernelStatus::StalePermit)?
+                .ok_or(KernelStatus::WrongState)?;
+            let (armed, control) = self.preflight_pre_ready_mm_bindings(
+                ledger,
+                lifecycle,
+                memory_control,
+                termination,
+            )?;
+            return unsafe { self.materializer.assume_init_ref() }
+                .prepare_terminal_registry_retirement(ledger, armed, termination, control)
+                .map(Some)
+                .map_err(materializer_status);
+        }
+        Err(KernelStatus::StalePermit)
+    }
+
+    /// Called only after the same-gate root wave has committed every Completion and both acks.
+    pub(crate) fn commit_terminal_registry_retirement(
+        &mut self,
+        prepared: PreparedBootRegistryRetirement,
+    ) {
+        assert!(self.initialized);
+        unsafe { self.materializer.assume_init_mut() }
+            .commit_terminal_registry_retirement(prepared, &mut ProductionBootMemoryImportGateway);
     }
 
     /// Gate-1 read-only materializer phase observer. The materializer remains the sole owner of
@@ -2751,7 +2827,8 @@ pub(crate) fn finish_production_device_lifecycle_revoke<
 }
 
 /// Kernel-private SYSTEM MM import adapter. `commit_import` consumes the move-only ownership
-/// plan; it does not copy a registry into MM's address space.
+/// plan; it does not copy a registry into MM's address space. `retire_import` likewise consumes
+/// the exact token after the terminal owner gate has authorized abandoning the staged candidate.
 struct ProductionBootMemoryImportGateway;
 
 impl BootMemoryImportGateway for ProductionBootMemoryImportGateway {
@@ -2777,6 +2854,12 @@ impl BootMemoryImportGateway for ProductionBootMemoryImportGateway {
     }
 
     fn commit_import(&mut self, prepared: PreparedBootMemoryImport) {
+        core::mem::drop(prepared);
+    }
+
+    fn retire_import(&mut self, prepared: PreparedBootMemoryImport) {
+        // The terminal owner gate has already authorized this exact token; the production
+        // adapter has no private staging ledger to update, so consuming it is the retirement.
         core::mem::drop(prepared);
     }
 }

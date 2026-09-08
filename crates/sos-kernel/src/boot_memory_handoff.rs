@@ -850,6 +850,7 @@ pub(crate) struct BootObjectRouter<'a, O, D = O, A = O> {
     /// generation owner whose DMA/MMIO lifecycle is already closed.
     devices: Option<&'a mut D>,
     audit: Option<&'a mut A>,
+    terminal_registry: Option<&'a crate::boot_materializer::PreparedBootRegistryRetirement>,
 }
 
 impl<'a, O, D> BootObjectRouter<'a, O, D, O> {
@@ -866,6 +867,7 @@ impl<'a, O, D> BootObjectRouter<'a, O, D, O> {
             machine_facets,
             devices: Some(devices),
             audit: None,
+            terminal_registry: None,
         }
     }
 
@@ -883,6 +885,7 @@ impl<'a, O, D> BootObjectRouter<'a, O, D, O> {
             machine_facets,
             devices,
             audit: None,
+            terminal_registry: None,
         }
     }
 }
@@ -915,6 +918,7 @@ impl<'a, O, D, A> BootObjectRouter<'a, O, D, A> {
             machine_facets,
             devices: Some(devices),
             audit: Some(audit),
+            terminal_registry: None,
         }
     }
 
@@ -933,7 +937,34 @@ impl<'a, O, D, A> BootObjectRouter<'a, O, D, A> {
             machine_facets,
             devices,
             audit: Some(audit),
+            terminal_registry: None,
         }
+    }
+
+    /// Only the joint terminal wave may borrow the original pre-Ready registry plan.
+    pub(crate) fn with_terminal_registry_retirement(
+        mut self,
+        prepared: Option<&'a crate::boot_materializer::PreparedBootRegistryRetirement>,
+    ) -> Self {
+        self.terminal_registry = prepared;
+        self
+    }
+
+    pub(crate) fn preflight_memory_handoff_final_release(
+        &self,
+        object: ObjectRef,
+        termination: &TerminationFact,
+    ) -> Result<(), KernelStatus> {
+        if let Some(prepared) = self.terminal_registry {
+            if object != prepared.armed().object() || *termination != prepared.termination() {
+                return Err(KernelStatus::StalePermit);
+            }
+            if self.handoff.armed_fact(object, prepared.armed().start())? != prepared.armed() {
+                return Err(KernelStatus::StalePermit);
+            }
+            return Ok(());
+        }
+        self.handoff.committed_fact(object).map(|_| ())
     }
 
     /// Typed final-release preflight for the boot-owned object kinds.
@@ -978,10 +1009,21 @@ impl<'a, O, D, A> BootObjectRouter<'a, O, D, A> {
         object: ObjectRef,
         termination: &TerminationFact,
     ) -> Result<(), KernelStatus> {
-        self.memory_control
+        let authority = self
+            .memory_control
             .as_ref()
-            .ok_or(KernelStatus::WrongHandleType)?
-            .preflight_final_observation_release(object, termination)
+            .ok_or(KernelStatus::WrongHandleType)?;
+        if let Some(prepared) = self.terminal_registry {
+            if object != prepared.control() || *termination != prepared.termination() {
+                return Err(KernelStatus::StalePermit);
+            }
+            return authority.preflight_pre_ready_d90(
+                object,
+                prepared.mm_root_index(),
+                prepared.armed(),
+            );
+        }
+        authority.preflight_final_observation_release(object, termination)
     }
 }
 

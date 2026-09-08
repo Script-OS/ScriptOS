@@ -381,6 +381,20 @@ TerminationFact、Armed handoff、Prepared MemoryControl 及 window 自己的 ar
 保留该绑定供重试观察。此步骤不提交 Ready/import、不退役 materializer，也不释放未移交的
 registry/control/handoff owner；它们与未启动 root 的最终回收继续由后续 typed 闭包处理。
 
+### 未 Ready registry 的最终退役（2026-09-08）
+
+原 materializer namespace 的退役预检加入已有完整 root final wave。其短生命计划绑定原
+registry/transfer digest、逐根 ledger materialization receipt、完整 MM TerminationFact、
+StartFact、Armed handoff、Prepared control 和 Closed window；若有未提交 import candidate，
+还须比较其原 request 身份。terminal router 只借用该计划，要求 MM 终止附件和最终关表计划
+各自唯一包含 exact handoff/control。普通 published observer 仍要求 Committed/Revoking。
+
+全根 lifecycle/ledger 及跨表引用预检后，先关 PM 的 child permit observations，再完成其余
+root。MM 关表消费原绑定后，计划保留原事实；全根 Completion/双方 ack 后，同 gate 消费
+原 candidate 并把 materializer 清至既有 Retired。不得重建或伪造 MM import/Ready 事实，也不
+新增 AS closure kind。这一闭包只证明原 pre-Ready registry owner 退役，其余 generation
+owner 与 materializer-owned failed roots 保持各自待完成事务。实现和证据见临时评审§52。
+
 ### 未启动 root 的 detached scrub 调度（2026-09-08）
 
 PM terminal cleanup、abandonment 或 post-MM StartCommit 失败已消费 unpublished lease，并在

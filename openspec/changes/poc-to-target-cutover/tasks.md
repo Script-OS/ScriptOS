@@ -102,6 +102,16 @@ QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC r
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
 
+**2026-09-08 pre-Ready registry final wave**：在所有最终 effect 前，原 materializer 完整校验
+registry/root receipts、MM termination、Armed handoff/Prepared control 和 Closed window，计划
+仅在同 gate 借给 router；全根 Completion/双方 ack 后消费 optional staged import 并进入 Retired。
+formal55 完整门、926 项 host 及 v41 真实 pre-Ready QEMU 通过：49 页 transport+829 页 semantic
+HS scrub、2 份 published+5 份 unpublished Completion/双方 ack，原 registry 退役返回一次，
+884 轮 true 后下一轮 false。最深退出调用链仍 231,328 bytes/256 KiB。其它 generation owner、
+materializer-owned failed roots 和 staged candidate 的独立实测继续拆分，2.4 不勾选；见临时§52。
+v41 同镜像 post-Ready 提前退出与正常全 Ready 均通过：分别 834/867 轮 true 后下一轮 false，
+后者 7 次 detach、829 页 HS scrub、7 份 Completion/双方 ack。脚本、输入摘要和观察边界见§52。
+
 **2026-09-08 混合 root final wave**：原短生命数组联合两种typed plan，完整root/ledger槽和
 跨表引用数预检后先提交PM，再提交其余root。非零StartFailed必须匹配原termination和RolledBack
 fact，最终完成观察要求全部root的Completion/双方ack。925项host、实际PM先关闭两个permit观察

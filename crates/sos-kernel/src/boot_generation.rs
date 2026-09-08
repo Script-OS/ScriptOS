@@ -5768,6 +5768,7 @@ mod tests {
         fail_prepare: bool,
         prepare_calls: usize,
         commit_calls: usize,
+        retire_calls: usize,
         staged: Option<FixtureImportIdentity>,
         committed: Option<FixtureImportIdentity>,
     }
@@ -5778,6 +5779,7 @@ mod tests {
                 fail_prepare: false,
                 prepare_calls: 0,
                 commit_calls: 0,
+                retire_calls: 0,
                 staged: None,
                 committed: None,
             }
@@ -5855,6 +5857,24 @@ mod tests {
             self.staged = None;
             self.committed = Some(identity);
             self.commit_calls += 1;
+        }
+
+        fn retire_import(&mut self, prepared: PreparedBootMemoryImport) {
+            let request = prepared.request();
+            let fact = request.fact();
+            let identity = FixtureImportIdentity {
+                generation: fact.generation(),
+                transfer_digest: fact.transfer_digest(),
+                operation_digest: fact.import_operation_digest(),
+                ready_contract_digest: fact.ready_contract_digest(),
+                root_count: request.root_count() as usize,
+                object_count: request.object_count() as usize,
+                page_count: request.resident_page_count() as usize,
+                bulk_window_count: request.bulk_buffer_window_count() as usize,
+            };
+            assert_eq!(self.staged, Some(identity));
+            self.staged = None;
+            self.retire_calls += 1;
         }
     }
 
@@ -9274,6 +9294,106 @@ mod tests {
         assert_eq!(
             memory_control.active_fact(control_object, mm_fact),
             Err(KernelStatus::WrongState)
+        );
+
+        // The original window must close before registry retirement can even be prepared.
+        // Identity rejection is checked separately below, after real close/scrub reaches Closed.
+        let mm_termination = *mm_exit.value();
+        assert!(matches!(
+            materializer.prepare_terminal_registry_retirement(
+                &ledger,
+                armed,
+                mm_termination,
+                control_object,
+            ),
+            Err(BootMaterializerError::WrongTransaction)
+        ));
+        assert_eq!(
+            materializer.import_window_phase(),
+            BootImportWindowPhase::Armed
+        );
+
+        while materializer.import_window_phase() != BootImportWindowPhase::Closed {
+            assert!(materializer
+                .progress_terminal_import_window(
+                    &mut lifecycle,
+                    &mut resident_gateway,
+                    &mut resident,
+                    armed,
+                    mm_termination,
+                )
+                .unwrap());
+        }
+        let mut wrong_exit = mm_termination;
+        wrong_exit.exit = ExitOperationId::new(0x98).unwrap();
+        assert!(matches!(
+            materializer.prepare_terminal_registry_retirement(
+                &ledger,
+                armed,
+                wrong_exit,
+                control_object,
+            ),
+            Err(BootMaterializerError::WrongTransaction)
+        ));
+        let wrong_control = ObjectRef::new(
+            HandleType::MemoryControl,
+            control_object.slot.saturating_add(1),
+            control_object.generation,
+        )
+        .unwrap();
+        assert!(matches!(
+            materializer.prepare_terminal_registry_retirement(
+                &ledger,
+                armed,
+                mm_termination,
+                wrong_control,
+            ),
+            Err(BootMaterializerError::WrongTransaction)
+        ));
+        let prepared = materializer
+            .prepare_terminal_registry_retirement(&ledger, armed, mm_termination, control_object)
+            .unwrap();
+        let mut objects = ObjectAuthority::<0, 0>::new();
+        let router = crate::boot_memory_handoff::BootObjectRouter::new_runtime_with_memory_control(
+            &mut objects,
+            &mut handoff,
+            &mut memory_control,
+            &mut machine_facets,
+        );
+        assert!(router
+            .preflight_memory_handoff_final_release(handoff_object, &mm_termination)
+            .is_err());
+        assert!(router
+            .preflight_memory_control_final_release(control_object, &mm_termination)
+            .is_err());
+        let router = router.with_terminal_registry_retirement(Some(&prepared));
+        // Borrowing the original plan enables only the exact terminal MM observations.
+        assert_eq!(
+            router.preflight_memory_handoff_final_release(handoff_object, &mm_termination),
+            Ok(())
+        );
+        assert_eq!(
+            router.preflight_memory_control_final_release(control_object, &mm_termination),
+            Ok(())
+        );
+        assert_eq!(
+            router.preflight_memory_handoff_final_release(handoff_object, &wrong_exit),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            router.preflight_memory_control_final_release(control_object, &wrong_exit),
+            Err(KernelStatus::StalePermit)
+        );
+        assert!(router
+            .preflight_published_final_release(handoff_object, 1)
+            .is_err());
+        assert_eq!(
+            router.preflight_published_final_release(control_object, 1),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            materializer.import_window_phase(),
+            BootImportWindowPhase::Closed
         );
     }
 

@@ -1933,3 +1933,78 @@ scrub、7次最终prepare先于全部最终effect，一轮提交7份PublishedD90
 `c42b30eb7f9ff7198cb7be1fe42f3d41022be7dea07554e5376ef549896289f2`，uart
 `ab0556638dc2a6f42fdee5751c4640500e464fd7869daef068c81d7ae5ddc55e`。
 两个最终v40回归及此前v39失败观察的QEMU/GDB均已退出，run.raw已删除；OpenSpec strict与diff检查通过。
+
+
+## 52. pre-Ready 原 registry 退役并入 root final wave
+
+按已授权的推荐方向实施。MM 未 Ready 时，原 MemoryObject namespace 由 materializer 持有；
+Armed handoff、Prepared MemoryControl 和 import window 保留同一次启动的绑定。transport
+Closed 与 semantic scrub 完成仍不能单独清掉这些 owner。选择在已有混合 root final wave 中
+增加一个短生命、不可复制的 registry retirement plan，不增加持久阶段或第三种 AS closure。
+
+首个最终 effect 之前，从原 materializer 重算 registry/transfer digest，逐根完整比较 ledger
+materialization receipt，核对原 MM StartFact、完整 TerminationFact、唯一 handoff/control 附件和
+Closed window binding。若 Ready 曾 prepare import、但在窗口 scrub 时重试，原 staged token
+的完整身份也须匹配。router 只借用这个计划，允许同一个 MM 的唯一 Armed/Prepared 最终观察；
+普通 published 路径仍分别要求 Committed/Revoking，不开放通用的 Prepared release 准入。
+
+所有 root 的原 typed final plan、ledger 槽和跨表引用数预检完成后，继续先提交 PM，再按
+canonical index 提交其它 root。MM 最终关表消费 handoff/control 绑定时，计划保留原始身份。
+全部 Completion 和双方 ack 完成后，在同一不可失败尾部消费 optional PreparedBootMemoryImport，
+调用 trusted gateway 的 retire_import，清理原 materializer registry 并进入既有 Retired。
+不重建 Armed 事实，不提交 MM Ready，不把 root 集合完成代签为所有 generation owner 已退役。
+
+materializer-owned StartFailed roots、正常 post-Ready owner/inventory 收尾继续拆分处理；2.4 不勾选。
+Thread/idle 栈保持 256 KiB。formal55 的最深退出调用链为 231,328 bytes，无需单帧压缩。
+
+复用真实 MM loss→PM loss host fixture，先验证 Armed exact prepare 拒绝，再调用原 terminal
+window progress 完成 close/scrub 到 Closed；这时 wrong exit/control 分别拒绝，exact prepare
+成功。没有伪造 Completion，也没有跳过 root 最终关闭去调用 owner commit。staged candidate
+的 retire 消费尚无独立实测覆盖，当前 fixture 与 QEMU pre-Ready 场景都没有先进入 Ready prepare。
+
+formal55 完整 host/cross/ELF/debt/signed raw-image 门通过；追加测试后的 host 全集 926 项通过。
+冻结输入为 `audit-seven-v41/`，kernel `502cb5cdd33d8ca38d8fb8128175234ded493d0a8ed9df26b06c37fd1215d6e0`，
+raw `472875ad0b39ed3015b2f9c3c171d9f9702d8f514c31b91d4523cf14ae25b03b`，
+provisioned `5ad006e6b7337bc83c1caaec1a229405301e2afba21abacd879622f37513e079`。provision 仅写非保护数据区，boot slot
+前缀逐字节不变，摘要 `25e3cea62c80228637acedfa7e6bef160555e9b6b6f2876ccb1929a446977c26`。
+
+`audit-seven-v41-pm-pre-ready-registry-final/` 实际 QEMU 通过：唯一 PM 用户 ecall 在 MM Start 后、
+Ready 前声明退出（Start=1、MM Ready=0）。原 transport 整窗关闭一次、49 页 HS scrub/recycle，
+五份原 unpublished fault rollback、两次 published D130 detach、829 页 semantic HS scrub；
+全部 878 次 scrub request/response 身份匹配且 backing/resident 元组唯一。原七次 final prepare
+先于最终 effect，返回两份 PublishedD90 和五份 UnpublishedRollback Completion，原 ledger
+记录与双方 ack 各完成七根。只有这 35 条事件及七次 Completion 返回后，原 materializer 的
+commit_terminal_registry_retirement 才进入并返回一次；884 轮 true 后下一轮 false，
+progress_done=true，无 fatal 或 PM 退出后的用户恢复。这个返回与同版本源码的 Retired 尾部
+一起构成原 registry 退役证据，不是通过修改内核状态或写入完成标志得到的。
+
+runner `322e23cf2fa448f190df595a0abe27e7f4d45e91a7bb6221936977a4aeca083e`。
+observer `c14a7fc0d9605ccd9bcf2386ea57715eae359a6c0e81936404ee1b8008d8ad02`。
+trace `1444af09225baaa66cc595cee4658b07af0d66fab6461f1f1b36e9bb923b1b4f`。
+uart `89d949754b37eb5934c342a29b60e314913c863425799226810b9730cbc8d032`。
+
+正常回归观察器首次在启动 QEMU 前发现 revoke_dma_window 已被本次 ELF 内联，因缺失符号退出。
+观察点改为实际调用它、返回同一 Result 的 revoke_custodian_dma_window；未修改 guest 或生产代码。
+
+同镜像 `audit-seven-v41-pm-after-mm-ready-final/` 回归通过：MM Ready 真正提交后、下一根 Start
+前的 PM 用户 ecall 退出。2 次 detach、829 页 HS scrub，无重复 transport 关闭；2 份 published
+和 5 份 unpublished Completion/双方 ack，834 轮 true 后下一轮 false。post-Ready 沿原
+Committed/Revoking 路径完成 root 集合，未调用 pre-Ready registry retirement。
+runner `3e341caee2a7e6811025bf96375070580d5bb659b9f357bcc0e5fb7ef5356dde`。
+observer `5113dfa2840b7873f8f553a02717b14e286ec1d9437efabe9afdb73f15eeeb56`。
+trace `dc956a0ed8d07470e57673e784f763ed7785b9d205b97338029172a242d4408c`。
+uart `622f9623b15d0efe855b5397fdba9ed2be2d8064e934e011c5600916ffbf59e0`。
+
+追加 router 定向 host 测试通过：无原 plan 时 Armed/Prepared 最终观察拒绝；借用原 plan 后
+exact MM 成功、wrong exit 拒绝；通用 published release 入口仍拒绝这两个 pre-Ready 对象。
+
+同镜像正常全 Ready 回归 `audit-seven-v41-generation-final-release-r2/` 通过：真实 Device
+关闭/解绑/receipt、7 次 D130 detach、829 页 HS scrub，以及单轮 7 份 PublishedD90 Completion
+和双方 ack；7 次最终预检先于全部最终 effect，867 轮 true，第 868 轮 false，done=true。
+runner `4b8a21ba2baf2a63809fba9997b5eb5ab3a08641f765b02fd0e66f2b8515393c`。
+observer `dec8cfa2cdeafef42334388c16e51449c94bf9f8ff6385e2a2a5b10800ad8503`。
+trace `27ab84c0b0767642ad73da1e95b2e9e318282b7ba4970b695e272f46552f1188`。
+uart `6c8c333e04408dd1ff8db7832d0a24855c44802c267ea4d57f4170f08db46b53`。
+
+本轮三个 QEMU/GDB 均已退出，临时 run.raw 全部删除；首次正常 observer 的启动前失败目录
+也只保留脚本和反汇编。OpenSpec strict 与 diff 检查通过。
