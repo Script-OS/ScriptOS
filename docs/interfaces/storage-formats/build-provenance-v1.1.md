@@ -120,7 +120,7 @@ expected revision被当作跨域执行权威。attestation的key id和旁边的p
 当前roster，是否信任由外部policy决定。
 
 原始target/Cargo输入不必都来自Rust：C/assembly Native对象可由clang/lld构建。为避免用
-捏造命令或全零digest表达未使用步骤，本轮为当前clang corpus固定以下外部input records。
+捏造命令或全零digest表达未使用步骤，纯clang corpus采用以下外部input records。
 它们仍使用上述既定label/length/raw-bytes摘要域；不修改512-byte wire，也不改C3 root记录。
 
 未用Cargo/build-std编译被打包的Native代码时，cargo记录exact bytes为：
@@ -134,7 +134,7 @@ mode=not-used
 作为source snapshot辅助材料保留；本corpus没有宣称归档全部host依赖或证明hermetic build。
 确实使用Cargo/build-std的生产路径继续记录实际完整invocation，不允许用这个absence记录隐藏它。
 
-当前clang target记录（包括末尾LF）为：
+纯clang target记录（包括末尾LF）为：
 
 ```text
 ScriptOS Clang Target Input v1
@@ -148,6 +148,16 @@ mabi=lp64
 codegen记录保存每次实际调用的cwd、执行路径和完整argv，包括assembler/linker/strip步骤；
 compiler记录保存观察到的工具版本和可执行文件BLAKE3。执行路径保留ld.lld这个driver名字，
 不能为记录canonical path而改成generic lld并改变实际argv[0]。
+
+临时§87将native-content consumer换为实际Rust Startup入口后，该corpus采用组合输入记录：
+target-spec先标明provider的clang target选项，随后保留consumer原始custom target JSON；
+cargo以`mode=build`记录实际nightly cargo/rustc路径、完整argv、cwd、RUSTFLAGS和输出目录，
+不能继续使用`mode=not-used`。compiler同时绑定Rust和LLVM工具观察；codegen包含Cargo调用
+与后续所有LLVM调用。外部lld采用默认layout，额外的image-relative gp定义与实际版本脚本
+明确写入linker输入。记录仍是同一label/length/raw-byte域中的不透明输入，不新增attestation格式。
+Rust consumer/entry源文及本地runtime-native/shared/workspace Cargo输入的hash清单进入snapshot；
+不宣称归档toolchain-owned build-std源码或全部环境配置。运行期StartupData及QEMU物化镜像
+在签名后生成，属于测试输入，不混入PackageRevision或替代实际source/codegen记录。
 
 无custom layout linker script时，linker记录明确声明lld默认布局及其exact版本化工具身份，
 并保留实际answer.map版本脚本全文。它不声称使用了不存在的自定义layout script。

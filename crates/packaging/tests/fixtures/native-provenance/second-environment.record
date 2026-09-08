@@ -1,5 +1,5 @@
 ScriptOS corpus declared environment v1
 os=macos
 arch=aarch64
-output-directory="/Users/lordcasser/workspace/projects/ScriptOS/target/native-content-provenance-v3-b"
+output-directory="/Users/lordcasser/workspace/projects/ScriptOS/target/native-startup-v2-b"
 input-set=output directory and tool observations; not a hermetic-host assertion

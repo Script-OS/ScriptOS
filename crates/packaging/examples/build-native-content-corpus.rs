@@ -46,6 +46,13 @@ fn link(out: &Path, stem: &str, provider: bool, notes: bool) {
         ]);
     } else {
         args.extend(["-pie", "-e", "_start", "--no-as-needed", "provider1.elf"]);
+        args.extend([
+            "--defsym=__global_pointer$=0x800",
+            "--gc-sections",
+            "--undefined=local_data",
+            "--undefined=fixture_bss",
+            "consumer.a",
+        ]);
     }
     let object = format!("{}.o", if provider { stem } else { "consumer" });
     args.push(&object);
@@ -226,7 +233,9 @@ fn main() {
         assemble(&out, &stem);
         link(&out, &stem, true, true);
     }
-    fs::write(out.join("consumer.S"),".text\n.globl _start\n.type _start,@function\n_start:\ncall answer@plt\nret\n.size _start,.-_start\n.symver answer,answer@SOS_TEST_1\n.data\n.p2align 3\n.quad answer\n.hidden local_data\n.type local_data,@object\nlocal_data:\n.quad 0x1122334455667788\n.size local_data,8\n.quad local_data\n.bss\n.p2align 3\n.zero 16\n").unwrap();
+    provenance::build_consumer(&out);
+    // Keep independent R_RISCV_64, RELATIVE and BSS coverage beside the Rust entry.
+    fs::write(out.join("consumer.S"),".symver answer,answer@SOS_TEST_1\n.data\n.p2align 3\n.quad answer\n.globl local_data\n.hidden local_data\n.type local_data,@object\nlocal_data:\n.quad 0x1122334455667788\n.size local_data,8\n.quad local_data\n.bss\n.p2align 3\n.globl fixture_bss\n.hidden fixture_bss\nfixture_bss:\n.zero 16\n").unwrap();
     assemble(&out, "consumer");
     link(&out, "consumer-initial", false, false);
     let initial = fs::read(out.join("consumer-initial.elf")).unwrap();
@@ -291,4 +300,54 @@ fn main() {
         );
     }
     provenance::finish(&out, &key);
+    // Disposable instruction-harness inputs. No MM mapping, seal or execution authority.
+    let raw = fs::read(out.join("consumer.elf")).unwrap();
+    let consumer = packaging::native_load::NativeLoadRecipe::parse(&raw).unwrap();
+    let mut previous = None;
+    for i in 1..=2 {
+        let raw = fs::read(out.join(format!("provider{i}.elf"))).unwrap();
+        let provider = packaging::native_load::NativeLoadRecipe::parse(&raw).unwrap();
+        let mut image = vec![0; provider.image_bytes() as usize];
+        provider.materialize(0x82000000, &[], &mut image).unwrap();
+        fs::write(out.join(format!("provider{i}.image")), image).unwrap();
+        let mut image = vec![0; consumer.image_bytes() as usize];
+        consumer
+            .materialize(0x81000000, &[(&provider, 0x82000000)], &mut image)
+            .unwrap();
+        // Both providers intentionally place answer at the same RVA. Selection changes code,
+        // not this particular placement's numerical relocation values.
+        if let Some(ref first) = previous {
+            assert_eq!(first, &image);
+        }
+        previous = Some(image);
+    }
+    fs::write(out.join("consumer.image"), previous.unwrap()).unwrap();
+    fs::write(
+        out.join("consumer.entry"),
+        format!("{:x}\n", 0x81000000 + consumer.entry().unwrap()),
+    )
+    .unwrap();
+    let argument = b"native-content";
+    let mut startup = vec![0u8; 136 + argument.len()];
+    startup[..8].copy_from_slice(b"SOSSTRT1");
+    for (offset, value) in [(8, 1u16), (10, 128), (24, 8)] {
+        startup[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    let bytes = startup.len() as u32;
+    for (offset, value) in [
+        (12, 1u32),
+        (16, bytes),
+        (20, 1),
+        (28, 128),
+        (32, 136),
+        (36, argument.len() as u32),
+        (128, 136),
+        (132, argument.len() as u32),
+    ] {
+        startup[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    startup[40..56].fill(0x77);
+    startup[136..].copy_from_slice(argument);
+    shared::startup_abi::StartupDataView::parse(&startup).unwrap();
+    fs::write(out.join("startup.bin"), startup).unwrap();
 }

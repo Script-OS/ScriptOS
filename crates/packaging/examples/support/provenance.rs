@@ -52,6 +52,108 @@ fn record(out: &Path, name: &str, bytes: &[u8]) -> [u8; 32] {
     fs::write(out.join(format!("{name}.record")), bytes).unwrap();
     *blake3::hash(bytes).as_bytes()
 }
+pub(super) fn build_consumer(out: &Path) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let result = Command::new("rustup")
+        .args(["which", "cargo", "--toolchain", "nightly-2026-07-20"])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let cargo = PathBuf::from(String::from_utf8(result.stdout).unwrap().trim());
+    let rustc = cargo.with_file_name("rustc");
+    let target = root.join("targets/scriptos-rv64.json");
+    let flags = "-Zunstable-options -C panic=immediate-abort";
+    let args = [
+        "build",
+        "-Z",
+        "json-target-spec",
+        "-Z",
+        "build-std=core,compiler_builtins",
+        "-Z",
+        "build-std-features=compiler-builtins-mem",
+        "-p",
+        "runtime-native",
+        "--release",
+        "--target",
+        target.to_str().unwrap(),
+        "--example",
+        "native-content-consumer",
+        "--locked",
+    ];
+    let log = format!("ScriptOS Cargo Input v1\nmode=build\ncwd={root:?}\ncargo={cargo:?}\nrustc={rustc:?}\nRUSTFLAGS={flags:?}\nCARGO_TARGET_DIR={:?}\nargv={args:?}\n", out.join("rust-build"));
+    fs::write(out.join("cargo.record"), &log).unwrap();
+    let mut codegen = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(out.join("codegen.record"))
+        .unwrap();
+    codegen.write_all(log.as_bytes()).unwrap();
+    assert!(Command::new(&cargo)
+        .args(args)
+        .current_dir(root)
+        .env("RUSTC", &rustc)
+        .env("RUSTFLAGS", flags)
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env("CARGO_TARGET_DIR", out.join("rust-build"))
+        .status()
+        .unwrap()
+        .success());
+    fs::copy(
+        out.join("rust-build/scriptos-rv64/release/examples/libnative_content_consumer.a"),
+        out.join("consumer.a"),
+    )
+    .unwrap();
+    let mut observations = String::new();
+    for tool in [&cargo, &rustc] {
+        let version = Command::new(tool).arg("--version").output().unwrap();
+        assert!(version.status.success());
+        observations.push_str(&format!(
+            "path={tool:?}\nbinary-blake3={}\nversion={:?}\n",
+            blake3::hash(&fs::read(tool).unwrap()),
+            String::from_utf8(version.stdout).unwrap()
+        ));
+    }
+    fs::write(out.join("rust-tools.record"), observations).unwrap();
+    fs::copy(target, out.join("rust-target.json")).unwrap();
+    // Capture local package/build inputs for review, not a hermetic toolchain archive.
+    // The build-std sources are toolchain-owned and identified by the observed toolchain.
+    let mut source = String::new();
+    for dep in ["crates/runtime-native", "crates/shared"] {
+        fn scan(root: &Path, dir: &Path, record: &mut String) {
+            let mut entries: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    scan(root, &path, record);
+                } else if matches!(
+                    path.extension().and_then(|v| v.to_str()),
+                    Some("rs" | "toml")
+                ) {
+                    record.push_str(&format!(
+                        "{}: {}\n",
+                        path.strip_prefix(root).unwrap().display(),
+                        blake3::hash(&fs::read(&path).unwrap())
+                    ));
+                }
+            }
+        }
+        scan(root, &root.join(dep), &mut source);
+    }
+    for name in ["Cargo.toml", "Cargo.lock"] {
+        source.push_str(&format!(
+            "{name}: {}\n",
+            blake3::hash(&fs::read(root.join(name)).unwrap())
+        ));
+    }
+    fs::write(out.join("rust-source-inputs.record"), source).unwrap();
+}
 pub(super) fn finish(out: &Path, key: &SigningKey) {
     // This is the exact LLVM source/input snapshot, plus the coordinator source
     // for review. It is not a claim that all host build dependencies are archived.
@@ -64,12 +166,27 @@ pub(super) fn finish(out: &Path, key: &SigningKey) {
         "provenance.rs".to_owned(),
         include_bytes!("provenance.rs").to_vec(),
     );
+    sources.insert(
+        "native-content-consumer.rs".to_owned(),
+        include_bytes!("../../../runtime-native/examples/native-content-consumer.rs").to_vec(),
+    );
+    sources.insert(
+        "runtime-native-lib.rs".to_owned(),
+        include_bytes!("../../../runtime-native/src/lib.rs").to_vec(),
+    );
     for entry in fs::read_dir(out).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name().into_string().unwrap();
-        if [".S", ".map", ".bin", ".contract"]
-            .iter()
-            .any(|suffix| name.ends_with(suffix))
+        if [
+            ".S",
+            ".map",
+            ".bin",
+            ".contract",
+            "rust-source-inputs.record",
+            "rust-target.json",
+        ]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
         {
             sources.insert(name, fs::read(entry.path()).unwrap());
         }
@@ -98,17 +215,17 @@ pub(super) fn finish(out: &Path, key: &SigningKey) {
             String::from_utf8(version.stderr).unwrap()
         ));
     }
+    compiler.push_str(&fs::read_to_string(out.join("rust-tools.record")).unwrap());
     record(out, "compiler", compiler.as_bytes());
-    let target =
-        b"ScriptOS Clang Target Input v1\ntriple=riscv64-unknown-elf\nmarch=rv64imac\nmabi=lp64\n";
-    record(out, "target-spec", target);
-    let cargo = b"ScriptOS Cargo Input v1\nmode=not-used\n";
-    record(out, "cargo", cargo);
+    let mut target = b"ScriptOS corpus target inputs v1\nproviders: clang --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64\nconsumer: Rust custom target (remaining bytes)\n".to_vec();
+    target.extend_from_slice(&fs::read(out.join("rust-target.json")).unwrap());
+    record(out, "target-spec", &target);
+    let cargo = fs::read(out.join("cargo.record")).unwrap();
     let codegen = fs::read(out.join("codegen.record")).unwrap();
     // Default lld layout is identified by the observed lld binary. Its version
     // script is a separate actual input; there is no custom layout script.
     let mut linker =
-        b"ScriptOS corpus linker inputs v1\nlayout=lld-default\nversion-script=answer.map\n"
+        b"ScriptOS corpus linker inputs v1\nlayout=lld-default\nconsumer-global-pointer=0x800 (image-relative)\nversion-script=answer.map\n"
             .to_vec();
     linker.extend_from_slice(&fs::read(out.join("answer.map")).unwrap());
     record(out, "linker-script", &linker);
@@ -139,8 +256,8 @@ pub(super) fn finish(out: &Path, key: &SigningKey) {
             source_revision_digest,
             source_content_digest,
             compiler_identity_digest: digest_input(b"compiler", compiler.as_bytes()),
-            target_spec_digest: digest_input(b"target-spec", target),
-            cargo_invocation_digest: digest_input(b"cargo", cargo),
+            target_spec_digest: digest_input(b"target-spec", &target),
+            cargo_invocation_digest: digest_input(b"cargo", &cargo),
             codegen_flags_digest: digest_input(b"codegen", &codegen),
             linker_script_digest: digest_input(b"linker-script", &linker),
             build_environment_digest,

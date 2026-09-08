@@ -109,10 +109,13 @@ fn actual_build_records_bind_six_self_revisions_and_preserve_one_to_many_provena
             assert_eq!(actual, *blake3::hash(record).as_bytes());
         }
     }
-    assert_eq!(
-        evidence!("cargo.record"),
-        b"ScriptOS Cargo Input v1\nmode=not-used\n"
-    );
+    let cargo = std::str::from_utf8(evidence!("cargo.record")).unwrap();
+    assert!(cargo.starts_with("ScriptOS Cargo Input v1\nmode=build\n"));
+    assert!(cargo.contains("build-std=core,compiler_builtins"));
+    assert!(cargo.contains("native-content-consumer"));
+    assert!(std::str::from_utf8(evidence!("target-spec.record"))
+        .unwrap()
+        .contains("\"os\": \"scriptos\""));
     // The signed snapshot index must describe the actual archived source bytes.
     let archive = evidence!("source-content.record");
     let count = u32::from_le_bytes(archive[..4].try_into().unwrap());
@@ -147,6 +150,10 @@ fn actual_build_records_bind_six_self_revisions_and_preserve_one_to_many_provena
         "provenance.rs",
         "answer.map",
         "answer.contract",
+        "native-content-consumer.rs",
+        "runtime-native-lib.rs",
+        "rust-source-inputs.record",
+        "rust-target.json",
     ] {
         assert!(names.contains(&required));
     }
@@ -177,6 +184,10 @@ fn actual_build_records_bind_six_self_revisions_and_preserve_one_to_many_provena
     assert_eq!(
         b.payload().codegen_flags_digest,
         input(b"codegen", evidence!("second-codegen.record"))
+    );
+    assert_eq!(
+        b.payload().cargo_invocation_digest,
+        input(b"cargo", evidence!("second-cargo.record"))
     );
 }
 #[test]

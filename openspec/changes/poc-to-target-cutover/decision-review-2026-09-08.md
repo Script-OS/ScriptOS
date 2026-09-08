@@ -4113,3 +4113,70 @@ rustfmt/diff和OpenSpec严格验证通过。shared wire与C3生产路径未变�
 profile可准入、Startup实现存在或provider闭包合法。下一步仍需把实际semantic profile与
 ABI/Startup实现闭合，再联合完整装配身份corpus及C4独立policy/roster来源，不能把本轮host
 验签入口当Package Store promote或十一根C4准备完成。
+
+## 87. Native corpus使用真实Rust Startup入口，退出走既有CurrentExecution
+
+承接`d2dbf4e`。§85的consumer虽然有真实notes、manifest、符号和重定位，入口仍是
+`call answer; ret`。首次VU entry的ra为0，这段链接桩不能作为Startup实现。现有
+runtime-native已经有唯一`scriptos_native_entry!`和StartupContext，直接复用，不重写CRT或
+另做汇编版StartupData decoder。保留用户要求的256KiB内核栈；本轮没有单帧优化。
+
+### 按授权采用的实现取舍
+
+新增runtime-native的staticlib example。它检查完整canonical StartupData后，要求fixture
+EntryContractId 77、唯一argv `native-content`、NoEnvironment；调用`answer@SOS_TEST_1`，
+以返回的非负int作为`ProcessExitDeclare(status, 0)`应用声明。它不需要handles、allocator或
+服务发现。既有退出ABI接受后不返回；任何返回都进入既有非法指令故障路径，不补ret或spin。
+这里的77仍为具名fixture约定，没有因此建立SDK准入身份。
+
+consumer用既有`targets/scriptos-rv64.json`、nightly-2026-07-20和build-std编译，外部lld
+再将staticlib、数据/BSS与notes链接成ordinary ET_DYN。C3 root的专用layout不适用于该动态
+consumer，不改它来兼容corpus。ordinary fixture沿用lld默认layout、eager binding、RELRO，
+显式定义image-relative `__global_pointer$=0x800`；共享入口以PC-relative序列建立gp。
+`consumer.S`只保留R_RISCV_64、RELATIVE和BSS负载，Rust实际调用保留JUMP_SLOT。
+未使用SHF_GNU_RETAIN或事后改ELF头，最终OSABI/ABIversion仍为0/0。
+
+实际ELF入口RVA为0x17d0；反汇编确认共享入口建立gp并tail到Rust bridge，后续调用版本化PLT。
+R64/RELATIVE/JUMP_SLOT、GOT/RELRO、raw self身份及notes合同都继续通过原联合检查。
+两个provider的逻辑PackageId/版本范围/完整answer ABI保持原约定，自身工件未因consumer改动
+改变。consumer原始ELF与manifest更新为新self revision，不能继续使用旧签名。
+
+### 构建记录与真实指令证据
+
+provenance仍复用SOSPROV1。cargo从absence记录换成实际nightly调用、target、RUSTFLAGS和
+输出目录；compiler增加cargo/rustc版本与文件hash，target记录明确区分provider clang选项
+和consumer原始JSON，codegen/linker记录真实后续链接选项。snapshot增加consumer/入口源文
+与本地runtime-native/shared、workspace Cargo输入的hash清单。没有归档build-std源码或
+全部环境配置，不把有限观察说成hermetic build。
+
+在全新`target/native-startup-v2-a`和`-v2-b`分别重建、联合检查、使用原外部测试key签名。
+13个self工件和共同source/compiler/target/linker输入逐字一致；第二构建的cwd/Cargo目录使
+attestation不同。golden及README的字节数/hash已同步，第二份Cargo记录也明确保留并校验。
+私钥继续留在忽略目录，没有修改boot signing或C3 identity。
+
+builder签名后用既有NativeLoadRecipe生成一次性harness输入：consumer base 0x81000000，
+每次只选择一个provider放在0x82000000。两个provider的answer RVA相同，所以本fixture在这
+个相同base下得到相同数值relocation；实际provider代码不同。这不意味着完整closure身份相同，
+也不以固定base宣称MM随机化。StartupData由shared decoder验证，仍是独立运行输入。
+
+低消耗子代理实现独立Python/QEMU M-mode observer，父代理逐项复核修正后实际运行。它设置
+精确首次寄存器、清零其它GPR并mret进入U mode；检查trap确由U mode触发、exact退出wire、
+gp=base+0x800、tp=0和sp对齐。11项通过：
+
+- 两个provider分别产生status 1/2的ProcessExitDeclare；
+- 错revision、StartupData保留字段、argv内容和entry contract分别非法指令终止，禁止ecall；
+- 两次模拟退出调用返回，先观察正确请求，随后必须发生非法指令；
+- 错ecall、坏输入配置下直接正确ecall、返回配置下未请求就非法指令，验证器均明确报告FAIL。
+
+复核修正了初版验证器的provider地址选择、ra/临时寄存器初始化、trap四字节对齐、返回状态
+先后关系、文本pipe缓冲、超时被当预期失败等问题。返回模拟保存被observer使用的t0/t1。
+首次真实运行还发现QEMU loader将包含ELF头的物化bytes再次当ELF解析；确认工具参数后为
+三份输入显式加force-raw，消除重复加载，不改物化内容或header。
+
+该observer只提供宽RAM PMP和测试M-mode trap接收者。它不是ScriptOS VS kernel，未安装
+VS页表/RO seal、未执行StartCommit或D90。因此证据是已链接的真实U-mode指令、Startup消费
+与退出请求，不能说内核接受退出、资源回收或普通包准入已完成。C3冻结QEMU不因此重跑。
+
+验证：packaging 109项与runtime-native 11项全部通过；两次真实custom-target构建及13个
+工件比较通过；QEMU 11.0.3的8项行为门与3项验证器反例通过。临时§87回填tasks/plan，4.2
+继续开放；下一步仍需固定实际semantic profile准入与完整装配identity corpus，并关闭4.3/4.4。

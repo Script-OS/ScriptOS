@@ -1,2 +1,8 @@
 ScriptOS Cargo Input v1
-mode=not-used
+mode=build
+cwd="/Users/lordcasser/workspace/projects/ScriptOS"
+cargo="/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/cargo"
+rustc="/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/rustc"
+RUSTFLAGS="-Zunstable-options -C panic=immediate-abort"
+CARGO_TARGET_DIR="/Users/lordcasser/workspace/projects/ScriptOS/target/native-startup-v2-a/rust-build"
+argv=["build", "-Z", "json-target-spec", "-Z", "build-std=core,compiler_builtins", "-Z", "build-std-features=compiler-builtins-mem", "-p", "runtime-native", "--release", "--target", "/Users/lordcasser/workspace/projects/ScriptOS/targets/scriptos-rv64.json", "--example", "native-content-consumer", "--locked"]

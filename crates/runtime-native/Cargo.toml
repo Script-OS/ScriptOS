@@ -13,3 +13,8 @@ shared = { path = "../shared" }
 [[bin]]
 name = "scriptos-native-contract-probe"
 path = "src/bin/contract-probe.rs"
+
+[[example]]
+name = "native-content-consumer"
+path = "examples/native-content-consumer.rs"
+crate-type = ["staticlib"]

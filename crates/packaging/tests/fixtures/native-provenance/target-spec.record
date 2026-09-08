@@ -1,4 +1,31 @@
-ScriptOS Clang Target Input v1
-triple=riscv64-unknown-elf
-march=rv64imac
-mabi=lp64
+ScriptOS corpus target inputs v1
+providers: clang --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64
+consumer: Rust custom target (remaining bytes)
+{
+  "arch": "riscv64",
+  "code-model": "medium",
+  "cpu": "generic-rv64",
+  "crt-objects-fallback": "false",
+  "data-layout": "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128",
+  "eh-frame-header": false,
+  "emit-debug-gdb-scripts": false,
+  "executables": true,
+  "features": "+m,+a,+c,+zicsr,+zifencei",
+  "linker": "rust-lld",
+  "linker-flavor": "gnu-lld",
+  "llvm-abiname": "lp64",
+  "llvm-target": "riscv64",
+  "max-atomic-width": 64,
+  "metadata": {
+    "description": "ScriptOS position-independent RV64 native image",
+    "host_tools": false,
+    "std": false,
+    "tier": 3
+  },
+  "os": "scriptos",
+  "panic-strategy": "abort",
+  "position-independent-executables": true,
+  "relocation-model": "pic",
+  "target-pointer-width": 64,
+  "vendor": "scriptos"
+}

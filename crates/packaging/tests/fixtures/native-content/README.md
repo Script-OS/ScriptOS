@@ -4,7 +4,7 @@ This corpus combines real LLVM-linked ELF notes, dynamic symbols/relocations,
 complete content ABI declarations and canonical package manifests. It validates
 self-content consistency only. The explicit 55/66/77/88/99/aa profile and entry
 identifiers are fixture declarations, not admitted SDK contracts. There is no
-full admission, AssemblyRevision, startup execution or MM seal. Detached signed
+full admission, AssemblyRevision or MM seal. Detached signed
 build observations are now available in the adjacent `native-provenance` corpus;
 they do not promote these fixture profiles.
 
@@ -14,7 +14,11 @@ It includes writable data and BSS, with its GOT.PLT in a separate RELRO page.
 The two providers return 1 and 2. They have the same logical PackageId/export/
 ABI contract and versions 1.0.0 and 1.0.1, within the consumer's [1.0.0,2.0.0)
 requirement. Neither provider selection is written into the consumer's self data.
-The consumer entry is a linkage test stub, not a working ScriptOS startup routine.
+The consumer now uses the real `runtime-native::scriptos_native_entry!` bridge.
+It parses canonical StartupData, requires entry contract 77, one `native-content`
+argument and NoEnvironment, calls the versioned provider, and declares process
+exit with its result. Unexpected exit return enters the existing illegal-instruction
+failure path. `consumer.S` retains only data/BSS relocation coverage.
 
 Every manifest lists Objects in this order: contracts/answer (AbiContract), then
 lib/answer.so or program/app (NativeElf). Runtime-only provider notes have no
@@ -29,9 +33,14 @@ PATH=/Users/lordcasser/.cargo/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:$
   target/native-content-rebuild /absolute/path/to/test-provenance-key.der
 ```
 
-Tested tools: LLVM clang/ld.lld/llvm-objcopy 22.1.8, Rust stable 1.88. The example
-uses PATH tools, rv64imac/lp64, PIE/shared, eager binding, SysV hash and 4KiB LOAD
-alignment. It creates a fresh directory and never overwrites committed fixtures.
+Tested tools: LLVM clang/ld.lld/llvm-objcopy 22.1.8, host Rust stable 1.88,
+consumer Rust nightly-2026-07-20 (1.99.0-nightly 9f36de775) with rust-src.
+The consumer staticlib uses the existing `targets/scriptos-rv64.json` and
+build-std core/compiler_builtins. External lld links it with notes and the versioned
+provider; the C3 root linker layout is not reused for this ordinary dynamic ELF.
+The builder uses PATH LLVM tools, rv64imac/lp64 assembly, PIE/shared, eager binding,
+SysV hash and 4KiB LOAD alignment. The image-relative gp symbol is 0x800; the
+shared entry macro establishes it PC-relatively, as confirmed in disassembly. It creates a fresh directory and never overwrites committed fixtures.
 Notes are assembled before final linking, without ELF header patching. It derives
 the consumer symbol digest from an initial linked ELF, then checks that the final
 noted ELF still has those exact dynamic requirements.
@@ -45,15 +54,37 @@ because raw ELF bytes/hash/PackageRevision change; ABI notes and requirements do
 not change. All 13 files were independently rebuilt and compared byte for byte.
 The tests use the same immutable object slices for every inspection layer, and
 exercise coordinated note/manifest/hash forgeries as well as ordinary corruption.
-No fixture build or test runs QEMU or modifies frozen C3 artifacts.
+The Cargo tests do not start QEMU. Explicitly run the separate instruction harness
+after regeneration:
+
+```sh
+PATH=/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:$PATH \
+  python3 -B crates/packaging/tests/fixtures/native-content/run-startup.py \
+  target/native-content-rebuild
+```
+
+The builder materializes disposable images through `NativeLoadRecipe`, using
+consumer base 0x81000000 and either provider at 0x82000000. The harness loads those
+bytes as raw data, creates the documented entry registers (all unused GPRs zero),
+and enters real U mode. On QEMU 11.0.3, both providers produce exact exit requests
+with status 1/2, established gp, tp=0 and aligned sp. Four malformed-input cases
+fault before an ecall; two simulated exit returns fault only after their exact
+request. Three harness self-negatives require an explicit failure marker; timeout
+never counts as expected rejection. All 11 checks passed.
+
+This harness has a test M-mode trap observer and broad RAM PMP access. It does not
+install ScriptOS page tables, enforce VS W^X/RO seals, inject StartCommit or execute
+D90. It demonstrates real linked instructions and startup/exit requests, not kernel
+acceptance, MM installation or ordinary C4/C5 admission. Frozen C3 artifacts and
+all kernel stack budgets remain unchanged.
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |
 | answer.contract | 535 | `566f4200607385c97ac90e0c364d3db0cccfb0924af0d378eb7727cb5ce2966a` |
-| consumer-no-sections.elf | 1884 | `d30540702c8233b55347264475c7571a5a18ca268a32cee0533ab29fcee1ce59` |
-| consumer-no-sections.manifest | 1352 | `6caffee1a10e2e1f0429b37270d892ec8029e40627b02e3ceec4dbe92f6f0022` |
-| consumer.elf | 3888 | `90838f5499bc370dba5b1c3f34c970be972c5e0a6b8f560217cae1da77f44fe2` |
-| consumer.manifest | 1352 | `5ee8b0f11ba52ce37d24a07c3f09fdab999f65a3ea8b3f65219df401ae09c104` |
+| consumer-no-sections.elf | 9891 | `e41ecf94001f965f4e0f8e4df3e8bc471a0d65094dcd225837e27ad4ac5648cc` |
+| consumer-no-sections.manifest | 1352 | `7f0feb6e3f954c6e8dada893a9212eb53e30e9eb49ccfea4c1ce019061d8cfaa` |
+| consumer.elf | 19224 | `c2c0c2b3c271f7d20b749151624ac7152173ed5f58bdc125069147d5f3ec075e` |
+| consumer.manifest | 1352 | `84090a77be2a05e03fb94024098e8c36891b8fa802a62833dafbd5f4ff90d1c8` |
 | provider1-no-sections.elf | 1356 | `8b2ceecdebd4e940ac4aa2dc1689c303d8c2abb427d8be56ad14f77783650dda` |
 | provider1-no-sections.manifest | 1128 | `0d68424fce4dc15145d9b4f804c84e3c0b2554c54241b6d7667512a68ade5e57` |
 | provider1.elf | 2808 | `f9cbbbed24ecbfde616c36b8a594f674f36db109500bb2a9b961b6868b8a640e` |

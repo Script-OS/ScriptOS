@@ -1,4 +1,5 @@
 ScriptOS corpus linker inputs v1
 layout=lld-default
+consumer-global-pointer=0x800 (image-relative)
 version-script=answer.map
 SOS_TEST_1 { global: answer; local: *; };

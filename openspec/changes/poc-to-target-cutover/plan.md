@@ -96,6 +96,10 @@ runtime state core，不能用C3 RootImagePlan、空requirements或opaque lifecy
 4.2已补服务依赖表v1、`package-manifest-design.md`草案及interface contract v1的结构/全文codec（临时§78–79）；
 完整manifest v1外层、self revision和对象/interface交叉校验现已落地（§80），shared 269项测试及默认/带摘要RV64 no_std通过。
 Native/WASM/ABI/state深验证、symbol/ELF对应及真实closure corpus、provenance和发布恢复仍未闭合，尚不启动C4 runtime或用户admission。
+§81–87已补Native notes/dynamic/load recipe/full ABI self检查及实际构建provenance；当前consumer
+复用真实Rust Startup入口，并在独立QEMU U-mode harness调用两个provider、发出exact退出请求。
+完整semantic profile准入、装配identity corpus、独立machine roster及发布恢复仍是tasks §4的开放门；
+该harness不运行ScriptOS StartCommit/D90，不更新冻结C3生产基线或内核栈。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
