@@ -49,7 +49,10 @@ ELF DtNeededOrdinal和SONAME只是单个ELF的链接索引与名字。它们必�
 直接将该编码作为ProvidedInterface会使资源调配改变PackageRevision，违反IPC §2.16。
 本轮不修改C3/kernel已有规则，也不通过填零budget制造“接口专用profile”。
 
-完整interface contract应包括两层事实，二者都进入同一个contract摘要：
+完整interface contract现由[interface-contract v1.0](../../../docs/interfaces/storage-formats/interface-contract-v1.0.md)
+和shared codec固定：机器operation表与每操作十个length-bounded UTF8栏目共同进入摘要。
+固定栏目避免丢失业务声明，但格式检查不证明文本与实际provider行为一致，也不解释授权表达式。
+它包括两层事实：
 
 1. 可机械核对的transport结构：InterfaceId/revision，按operation/mode/call-kind排序的完整操作集，
    request/reply形状、inline/descriptor边界、逐位置HandleType、transfer与结构grant上限。

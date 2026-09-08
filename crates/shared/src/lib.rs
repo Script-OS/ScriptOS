@@ -29,6 +29,7 @@ pub mod boot_slot;
 pub mod build_provenance;
 pub mod device_gateway;
 pub mod entropy_source;
+pub mod interface_contract;
 pub mod invocation_policy;
 pub mod kernel_abi;
 #[cfg(feature = "machine-generation")]

@@ -3630,3 +3630,64 @@ operation-unit解释、cancel/replay/stream/right/audit语义都不能被一个�
 Thread/idle栈保持原样；没有QEMU或完整promote验证声明。4.2继续开放，下一步是canonical
 interface contract及完整manifest外层，再做真实Native note/符号投影和双合法closure corpus。
 4.3 provenance roster/epoch与4.4持久发布恢复仍按独立设计门推进。
+
+
+## 79. C4 接口契约：结构表和完整协议栏目共同进入身份
+
+承接`878e170`。核对IPC §2.16、304-byte InvocationPolicyRule及实际Random typed codec后，
+固定`interface-contract-v1.0.md`和唯一`shared::interface_contract`实现。4.2外层manifest、
+真实provider/Native对应和双合法closure corpus继续开放，没有提前创建Package root。
+
+### 本轮采用的推荐决策
+
+| 项目 | 取舍与原因 |
+| --- | --- |
+| 完整协议内容 | 固定machine operation表和每操作十栏length-bounded UTF8全文；不用外部URL/裸digest占位，不引入通用RPC IDL编译器 |
+| 栏目 | Request、Reply、Errors、Units、Deadline、Cancel、Replay、Stream、Rights、Audit；作者必须自包含声明，格式检查不能证明业务实现行为 |
+| 业务模式 | Invoke/Send/StreamControl独立enum，分别映射kernel Start/Send/Start；不把Blocking/Receive或Reply/Cancel内核操作当provider业务operation |
+| Reply | 独立inline范围、attachment count范围和逐位置上限，支持不同业务结果采用prefix；禁止Borrow、Send不带Reply，transport failure不冒充provider status |
+| Buffer custody | request最多一个Buffer且exact Borrow，bulk disposition入contract并与effective policy相等；资源配置不能改变归还/撤销语义 |
+| canonical bounds | header64、record408、1–16 operations；十栏每栏最多4096 bytes，protocol含prefix最多65536、总长最多72128。count/field上限检查先于长度计算和切片 |
+| 文本规则 | exact合法UTF8、非纯空白、单个末尾LF、无BOM/NUL/CR/TAB/ASCII控制字节、首尾空行及行尾ASCII空格；不normalize、trim或从宿主文件换行猜等价 |
+| 摘要 | BLAKE3(domain + u64长度 + 全部canonical bytes)，域为`ScriptOS Interface Contract v1\0`。仅已parse值可调用digest；它仍不是verified authority |
+| 依赖 | 新增`shared/package-format`只启用既有BLAKE3依赖。默认可解析/编码，RV64摘要配置不引入ed25519或boot-auth |
+| policy核对 | `allows_request_policy`只核对单条request key/shape/附件上限/custody及effective自身合法性，允许预算变化；不实现整组求交、reply验证或policy安装 |
+
+协议正文承诺业务含义，运行时仍由服务typed codec执行；Parser能拒绝缺栏目/坏字节，却不能
+通过合法文字推导正确业务实现。Package Store/admission需要原始内容、provenance和真实provider
+对应，Assembler需要whole contract匹配和完整策略求交；任何bool或非零digest都不能签发Endpoint。
+这一区分已由只读架构审查确认，不要求再新建IDL解释器或形式证明服务。
+
+Random审查用于核对request/reply、Borrow Buffer及RestoreOnProviderReplyElseRevoke的既有事实；
+其operation-unit业务解释和Random-specific audit枚举没有现成完整声明，本轮没有编造一份
+“已验证Random contract”。独立golden明确是wire用echo协议，不冒充真实provider或Native ELF。
+
+### 实现与验证
+
+父代理按规范直接生成独立1,081-byte golden，再实现byte decoder/encoder。保留现有共享
+HandleType/InvocationCallKind/attachment值类型，无多余View wrapper、无heap/registry。未使用
+attachment在wire上全零，在Rust值中复用EMPTY；不将EMPTY内部Endpoint tag写入tail。
+所有encoder检查在首次output写之前结束，parse限定header/count/区域和全部记录再暴露view。
+
+新增8组测试包括：golden逐字段与十栏全文核对、独立encode及未写尾部、未对齐、所有截断位置、
+未知enum/schema/保留位/长度/文本、0/16/17 operation及重复dispatch key、Send/StreamControl、
+Borrow/Reply/多Buffer约束、后续record失败与每个小output零写入。单栏4096与4097、protocol
+65536与65537、总长72128边界分别有实际测试，不只验证普通小输入。
+
+身份测试重算whole contract digest并写入ServiceRequirements；ID/revision/operation/协议文字
+的单字节变更都改变摘要。两套合法effective预算可同时满足同一request contract，但其旧policy
+编码不同；inline放宽、rights放宽和bulk disposition漂移则被拒绝。这个证据证明声明/部署
+分层，不替代整个PackageRevision/Assembly或真实provider closure验收。
+
+实际验证：
+
+- `cargo +stable test -p shared --lib --features machine-generation,raw-store-format,package-format interface_contract`：8 passed。
+- 同feature全shared：260 passed。
+- `cargo +stable check -p shared --lib --target riscv64gc-unknown-none-elf`：默认no_std通过。
+- 同cross check加`--features package-format`：带摘要通过。
+- RV64 normal dependency tree仅BLAKE3及其基础依赖，无ed25519/boot-auth。
+
+最终代码与规范经独立只读复核，未发现panic、非canonical接受或失败部分写入缺陷。
+C3 kernel/machine policy/root preimage未修改，冻结QEMU工件未重生；Thread/idle仍256KiB。
+下一门是完整manifest外层及真实self object/contract交叉校验，再闭合Native symbol/note与
+两种合法provider closure的完整身份corpus；本节不能使tasks4.2打勾。

@@ -15,11 +15,11 @@ v1要求exact revision和完整契约相等，不做版本区间、operation子�
 所有声明都必须在装配时满足，缺失不能延迟到首次调用时查找或自动启用。增加optional或
 operation子集需要明确的缺席/权限语义和新格式决策，不能给reserved bits增加隐含含义。
 
-`contract_digest`将绑定完整canonical interface contract，包括request/reply、operation/mode/
+`contract_digest`绑定完整canonical interface contract，包括request/reply、operation/mode/
 call-kind、attachment结构及协议语义。它不等于已有304-byte effective InvocationPolicyRule
 集合的摘要：该集合同时包含CPU/内存/I/O、outstanding、deadline等部署决策。
-完整interface contract编码及摘要域仍由4.2后续实现固定，本表parser只校验结构，不把非零摘要
-当作协议验证结果。不存在“相同InterfaceId即可接受不同contract”的宽松路径。
+完整编码及摘要域由[interface-contract v1.0](interface-contract-v1.0.md)固定；本表parser只校验
+字段结构，provider的完整contract须另行parse并重算摘要，不把非零摘要当作协议验证结果。不存在“相同InterfaceId即可接受不同contract”的宽松路径。
 
 服务声明不指定provider PackageId、版本、revision、进程、realm、Endpoint或初始grant。
 Package Store核对候选包真实ProvidedInterface；Assembler再按workspace/capability/resource
@@ -63,6 +63,6 @@ encoder在任何写入之前完成容量、全部record及顺序检查；任何�
 它不是已验证真实接口或provider的证据。逐字段decode和独立encode必须与fixture相等；
 另覆盖全部截断位置、尾随、格式字段、顺序、64/65容量和失败零写入。
 
-本表和内容依赖表分别进入完整manifest的canonical自身身份。完整manifest/contract/Native
+本表和内容依赖表分别进入完整manifest的canonical自身身份。完整manifest/真实provider contract/Native
 验证、PackageRevision重算、两个合法provider closure的identity corpus仍是4.2的开放门。
 本规范不改变C3 SYSTEM root的空requirements及身份，不安装kernel policy或创建Endpoint。

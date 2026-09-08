@@ -1112,6 +1112,12 @@ resource plan 和 workspace/realm policy 做确定性求交，输出一份完整
 effective rule set。求交无解、任一 operation 缺少资源上限或计数超出本代预留容量时，
 整个 AssemblyRevision 不可激活；内核不在 endpoint 发布或 dispatch 时再做“尽量收窄”。
 
+普通包的结构与完整协议声明采用[interface-contract v1.0](../../interfaces/storage-formats/interface-contract-v1.0.md)：
+固定operation表与十栏有界协议全文共同进入包内容摘要。Invoke/Send/StreamControl是业务语义，
+映射现有kernel Start/Send；它不更改内核selector。`allows_request_policy`只核对一项request
+结构范围与bulk语义，不产生安装许可，不代替整组policy求交、来源授权或reply/业务验证。
+C3原machine rule与policy-set格式保持不变；此codec不是ordinary Package Store已完成的证据。
+
 BootServiceSet 走同一份 authority-free canonical rule schema，但 producer 是 machine
 policy，而不是尚未运行的 Assembler。每个 `MachineEndpointPolicyProfile` 必须携带非空、
 严格排序的完整 rule set，并随 BootServiceSet policy digest 一起认证；磁盘 bundle 仍只
