@@ -2491,7 +2491,7 @@ trace SHA256 `1af4440606614e2ef3d707abdbd7eec8694caa661e46fe631994ed4959a045cb`�
 整体保持未完成。
 
 
-## 60. 七根启动期限与全Ready后故障验证（待独立核对）
+## 60. 七根启动期限与全Ready后故障验证（后续核对见§61）
 
 `audit-seven-v47-audit-late-exit-minimal-r2`继续去除注入前PM syscall回调，只保留每次Start
 和每根一次Ready返回观察。原六个StartCommit的invocation deadline依次为1,213,766,600、
@@ -2510,3 +2510,86 @@ runner SHA256 `8ac54351c90e8663d20d9ad2620fc20ffdcf113da4f2462757b4a6634de730a7`
 observer SHA256 `f7039f9f8c8729da895141708fdf76768d1380ee60d9f52afbcc906bfbe30ebc`；
 trace SHA256 `4a524c46efabe65ea965545d0f4cd54422fc2c4ea850d07002eba075bfc57441`。
 所有本轮QEMU/GDB均已退出，run.raw已删除。原v47内核/profile与正式门证据保持，尚未修改deadline。
+
+
+## 61. 共同启动期限核对与全Ready后Audit退出
+
+### 起算与预算来源
+
+`boot_materializer.rs::seal_root_launch_drafts` 在全部 layout seal 完成后读取一次
+`ProductionBootMonotonicSource::snapshot`。全部 root 的 LaunchAuthority 和初始 handle deadline
+都在第一次 Prepared mutation 前由这份 `(ticks, clock_epoch)` checked-add 得出；后面的
+StartCommit 只重查已经固定的 authority。`production_pm_start_deadline` 另取当前时间供 PM
+首次 admission 使用，并没有刷新 root 的 LaunchAuthority。实现与启动退出正文一致。
+
+30秒的权威源是 `machines/qemu-virt-m1-c3.rs::SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS`，
+按该machine每秒10,000,000 ticks计算。packaging将它投影到七根profile及digest，正式门要求
+生成源码与checked profile逐字节相等。§15的10→30秒同时推进了machine policy epoch；
+如果未来改变预算，仍须沿原生成/签名链重建，不能只改生成文件或运行时deadline。
+initial handle、MM/source和服务单次调用期限是独立约束，没有跟随改值的依据。
+
+### 同镜像观察器对照
+
+§60的r2虽已去掉启动期PM syscall回调，仍在VU启动前安装了全部terminal observer断点。
+r3仅保留8个启动观察断点；其它断点在Audit故障注入前才安装。启动观察包括共同clock采样、
+六次PM Start、MM handoff Ready commit、普通根Ready的实际用户返回及异常停止。没有更改
+guest时钟、kernel/profile、signed raw、用户启动请求或任何authority。
+
+v47实际ELF在 `seal_root_launch_drafts + 0xfc`（镜像偏移0x4560）执行 `rdtime a3`；
+只在下一条0x4564读取a3及原clock epoch a2，冻结反汇编和kernel哈希先行验证。
+本次共同起点为842,869,280 ticks、epoch1，故原authority截止为1,142,869,280。
+六次PM原StartCommit请求的invocation deadline依次为878,201,900、926,413,940、
+987,281,310、1,019,194,310、1,050,149,800、1,100,483,000 ticks。
+末次请求deadline距共同起点257,613,720 ticks，仍有42,386,280 ticks余量；这不是服务
+Ready总耗时，也不把不同运行的起点直接相减。MM handoff及普通根roles 2、3、4、6、5
+随后各成功Ready一次。PM Ready由原StartCommit依赖门证明，不把五项ordinary数组写成七项。
+
+这次同镜像对照已经跨过§60未到达的注入点，说明30秒可容纳当前实际启动路径，观察设置
+会影响该验收。保留30秒共同起算及原负向超时用例，本轮不改machine policy或deadline；
+也不据单次通过宣称所有宿主负载都有同样余量。
+
+### 全Ready后退出的完整回收
+
+证据目录：`target/c3-test-generation-20260907/audit-seven-v47-audit-late-exit-minimal-r3/`。
+ordinary Ready handler先记frame/continuation，再于原用户返回核对`[0,0,0,0]`；重复Ready在
+pending或returned集合都会拒绝。五根ordinary、MM与六次Start事实齐全后，才在Audit原Drain
+ecall处注入公开`ProcessExitDeclare(7,1)`。terminal observer先安装，随后才改用户参数。
+
+Audit原source-stack预检、idle-stack D90及ledger提交各一次。PM下一次原Clock请求返回
+`[15,0,0,0]`，PM自己的错误分支随后提交`[2,15,4,0,0,0,0,2]`；没有注入PM退出。
+Audit不再恢复，terminal scratch在后续用户恢复处全零；PM barrier之后无用户恢复。
+七根全部走published路径：7次D130，829页semantic HS scrub请求/响应逐条相关且身份唯一，
+无unpublished rollback、无import-window scrub。7次published prepare先于全部effect，之后
+published final release、Completion、lifecycle ack、ledger published ack各7次，35项类别
+分布完整核对。MemoryControl retire进入/返回各一次；867轮true后下一轮返回false。
+此false是terminal idle progress的内部Rust bool，不能按用户ABI status解读。
+
+kernel/provisioned raw身份仍为§59的v47。runner SHA256
+`2636ebe854b679ce4143f789438b1e4c3c538ca9a83a7c09edaf7866c8ff385f`；observer
+`3ac09642e6c35cc10a85296f11e8c5790d7ad509b7211b82361be446f9368a44`；trace
+`d67e0373f90a30abf64af8edb9cb7ab3615ac4d5a0a3ef4e1da5acd042eca509`；observations
+`5aeaa0e844ee1e4259f54af777ed0afd02b4e98b840919bb2a2979c3d2011015`。
+最终独立检查结果保存在同目录`verification.json`；检查脚本SHA256
+`f0b9578d9d49e06324ac1ba3e73818329b87e9797439d9b3d9192b912853b39e`。
+该次QEMU/GDB已退出，run.raw已删除。其余ReadyFailed/MM fatal和ordinary successor不同时序
+仍需各自证据，不能由本次PM被选中且完成回收代签。
+
+### 同镜像全Ready后零PC硬件故障
+
+`audit-seven-v47-audit-late-fetch-fault/`沿用同一分阶段observer，只把Audit原Drain位置的
+注入改为用户PC=0；不改trap frame、PTE、返回状态或kernel对象。注入前仍核对全部Ready，
+随后真实硬件产生`[scause, stval, sepc] = [12,0,0]`。Audit source/idle/D90各一次，原PM
+Clock拒绝15后自然退出，七根published D130/final release/Completion/双方ack、829页唯一
+HS scrub和MemoryControl退役全部通过，867轮true后false；无unexpected stop、死Audit恢复
+或PM barrier后的用户恢复。独立最终检查使用同一脚本，没有按预设总轮数判定成功。
+
+本次共同起点813,023,060 ticks，六次原Start请求deadline为837,188,160、868,444,780、
+909,135,440、926,876,450、946,783,570、980,751,550，均在原共同截止1,113,023,060以内。
+两次完整回收使用同一v47 kernel/profile/raw，仍沿用formal61的929项kernel host和ELF门证据；
+本轮没有生产代码变更，不重跑无变化的构建。所有证据目录均保存runner、observer、反汇编、
+observations和verification；QEMU/GDB均已退出，临时run.raw已删除。
+
+runner SHA256 `7ad92636a87c4ab756dc2bb152eb2469a51a41e859df0cdc0824011e97099e3a`；observer
+`3a9cb5263818f77098e87418e634473b6dcf33c990ea074b8be7bfd14bcd58ed`；trace
+`5f45cdb741e9d254cf7dacdb65a1bc96f10f5a314b6704bd41e44cee8dd6f5d4`；observations
+`ed9da2e49772bde7995702d4449d9e238f4c36b9aa5d8dfcdbb78dda23b9247d`。

@@ -144,6 +144,13 @@ QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC r
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
 
+**2026-09-08 全Ready后Audit退出/硬件故障**：共同launch起算与正文一致。v47仅保留8个启动观察断点，
+terminal断点推迟到注入前安装；原30秒窗口内六次Start完成，MM及ordinary roles2–6实际Ready。
+随后Audit公开退出、PM原Clock拒绝15后自然退出，七根published D130/final release/双方ack、
+829页scrub与MemoryControl退役全部通过；同镜像全Ready后PC=0真实取指页故障也完成同一闭包，
+两次各867轮结束。见临时§61；原v47镜像/期限与256KiB
+栈均保持。ReadyFailed/MM fatal及ordinary successor其它时序仍需独立验证，整体项不代签。
+
 **2026-09-08 post-MM StartFailed 原错误回复**：从原PM permit保留canonical root plan，
 对照lifecycle/ledger StartFailed、retained rollback、首因及错误状态后，沿exact Unhealthy PM
 回复并由PM自行退出。真实WaitSource耗尽的身份漂移反向测试、formal61完整门/929项kernel
