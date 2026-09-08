@@ -49,7 +49,7 @@ use crate::{
     wait::{PreparedWaitEventBatch, ThreadKey, WaitCore, WaitEvent, WaitSourceId, WakeBatch},
 };
 
-/// One ordinary BootRoot can publish at most one readiness event per root and destroy at most one
+/// One BootRoot D90 can publish at most one readiness event per root and destroy at most one
 /// Endpoint WaitSource per Endpoint slot.  This is a kernel-image bound, not a persistent object
 /// or ABI promise; generation admission already fixes both arenas to `MAX_BOOT_ROOTS` in C3.
 const BOOT_ROOT_D90_WAIT_EVENTS: usize = MAX_BOOT_ROOTS * 2;
@@ -235,15 +235,23 @@ struct PreparedPmChildCleanup<const PUBLICATION_PERMITS: usize> {
 }
 
 /// Complete effect-free proof for PM D90 plus its still-unstarted child cleanup. Fresh owns the
-/// ledger sweep, every still-Prepared child cleanup and the PM D90 token. Replay retains only the
-/// exact already-committed termination fact and cannot perform another cleanup or ledger transition.
+/// ledger sweep, every still-Prepared child cleanup, PM freeze, provider Closing and their joint
+/// Wait batch. Replay verifies the retained frozen authorities and stores only the exact already
+/// committed termination fact; it cannot repeat cleanup, source death or a ledger transition.
 #[must_use = "a prepared boot PM termination must commit under the same kernel mutation gate"]
-pub(crate) struct PreparedBootPmD90<const THREADS: usize, const PUBLICATION_PERMITS: usize> {
+pub(crate) struct PreparedBootPmD90<
+    const THREADS: usize,
+    const PUBLICATION_PERMITS: usize,
+    const ENDPOINTS: usize,
+    const WAIT_THREADS: usize,
+> {
     state: PreparedBootPmD90State,
     replay: MaybeUninit<TerminationFact>,
     ledger: MaybeUninit<PreparedBootPmLedgerTermination>,
     child_cleanups: [Option<PreparedPmChildCleanup<PUBLICATION_PERMITS>>; MAX_BOOT_ROOTS],
     pm_exit: MaybeUninit<PreparedBootPmExit<THREADS>>,
+    provider: MaybeUninit<PreparedProviderClosingBatch<ENDPOINTS>>,
+    waits: MaybeUninit<PreparedWaitEventBatch<WAIT_THREADS, BOOT_ROOT_D90_WAIT_EVENTS>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,8 +261,12 @@ enum PreparedBootPmD90State {
     Consumed,
 }
 
-impl<const THREADS: usize, const PUBLICATION_PERMITS: usize>
-    PreparedBootPmD90<THREADS, PUBLICATION_PERMITS>
+impl<
+        const THREADS: usize,
+        const PUBLICATION_PERMITS: usize,
+        const ENDPOINTS: usize,
+        const WAIT_THREADS: usize,
+    > PreparedBootPmD90<THREADS, PUBLICATION_PERMITS, ENDPOINTS, WAIT_THREADS>
 {
     pub(crate) const fn is_replay(&self) -> bool {
         matches!(self.state, PreparedBootPmD90State::Replay)
@@ -702,12 +714,14 @@ pub(crate) unsafe fn prepare_boot_pm_termination_into<
     actor: TerminationActor,
     status: u64,
     ready_failure_digest: Option<[u8; 32]>,
-    output: *mut PreparedBootPmD90<THREADS, PUBLICATION_PERMITS>,
+    output: *mut PreparedBootPmD90<THREADS, PUBLICATION_PERMITS, ENDPOINTS, WAIT_THREADS>,
 ) -> Result<(), BootPmTerminationError> {
     let child_cleanups = unsafe {
         core::ptr::addr_of_mut!((*output).replay).write(MaybeUninit::uninit());
         core::ptr::addr_of_mut!((*output).ledger).write(MaybeUninit::uninit());
         core::ptr::addr_of_mut!((*output).pm_exit).write(MaybeUninit::uninit());
+        core::ptr::addr_of_mut!((*output).provider).write(MaybeUninit::uninit());
+        core::ptr::addr_of_mut!((*output).waits).write(MaybeUninit::uninit());
         let child_cleanups = core::ptr::addr_of_mut!((*output).child_cleanups)
             .cast::<Option<PreparedPmChildCleanup<PUBLICATION_PERMITS>>>();
         for root_index in 0..MAX_BOOT_ROOTS {
@@ -760,9 +774,21 @@ pub(crate) unsafe fn prepare_boot_pm_termination_into<
                 KernelStatus::StalePermit,
             ));
         }
-        lifecycle
-            .preflight_boot_pm_exit_replay(recorded, fault)
+        let (requires_ipc, ipc_complete) = lifecycle
+            .preflight_boot_pm_exit_replay(recorded, endpoints.wait_core(), fault)
             .map_err(BootPmTerminationError::AuthorityRejected)?;
+        let provider = endpoints
+            .preflight_begin_provider_death(pm_process)
+            .map_err(BootPmTerminationError::AuthorityRejected)?;
+        admit_provider_closing(
+            true,
+            requires_ipc,
+            ipc_complete,
+            provider.disposition(),
+            provider.matched_endpoint_count(),
+            provider.newly_closing_count(),
+        )
+        .map_err(BootPmTerminationError::AuthorityRejected)?;
         if let Some(failure_digest) = ready_failure_digest {
             ledger
                 .observe_root_ready_failure(pm_process, failure_digest)
@@ -1027,8 +1053,46 @@ pub(crate) unsafe fn prepare_boot_pm_termination_into<
             fault,
         )
         .map_err(BootPmTerminationError::AuthorityRejected)?;
+    let provider = endpoints
+        .preflight_begin_provider_death(pm_process)
+        .map_err(BootPmTerminationError::AuthorityRejected)?;
+    admit_provider_closing(
+        false,
+        pm_exit.requires_ipc_reclaim(),
+        false,
+        provider.disposition(),
+        provider.matched_endpoint_count(),
+        provider.newly_closing_count(),
+    )
+    .map_err(BootPmTerminationError::AuthorityRejected)?;
+    let (ledger_events, ledger_event_count) = ledger_plan.readiness_events();
+    let event_count = ledger_event_count
+        .checked_add(provider.destroy_events().len())
+        .filter(|count| *count <= BOOT_ROOT_D90_WAIT_EVENTS)
+        .ok_or(BootPmTerminationError::AuthorityRejected(
+            KernelStatus::ResourceExhausted,
+        ))?;
+    let mut events = [WaitEvent::DestroySource {
+        source: WaitSourceId {
+            slot: u32::MAX,
+            generation: 0,
+        },
+    }; BOOT_ROOT_D90_WAIT_EVENTS];
+    events[..ledger_event_count].copy_from_slice(&ledger_events[..ledger_event_count]);
+    for (index, event) in provider.destroy_events().enumerate() {
+        events[ledger_event_count + index] = event;
+    }
+    let waits = endpoints
+        .wait_core()
+        .preflight_wait_event_batch_after_prepared_freeze(
+            &events[..event_count],
+            pm_exit.wait_freeze(),
+        )
+        .map_err(BootPmTerminationError::AuthorityRejected)?;
     unsafe {
         core::ptr::addr_of_mut!((*output).pm_exit).write(MaybeUninit::new(pm_exit));
+        core::ptr::addr_of_mut!((*output).provider).write(MaybeUninit::new(provider));
+        core::ptr::addr_of_mut!((*output).waits).write(MaybeUninit::new(waits));
         core::ptr::addr_of_mut!((*output).state).write(PreparedBootPmD90State::Fresh);
     }
     Ok(())
@@ -1090,7 +1154,7 @@ pub(crate) unsafe fn commit_boot_pm_termination_in_place<
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
     resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
-    prepared: *mut PreparedBootPmD90<THREADS, PUBLICATION_PERMITS>,
+    prepared: *mut PreparedBootPmD90<THREADS, PUBLICATION_PERMITS, ENDPOINTS, WAIT_THREADS>,
 ) -> BootGenerationWaitCommit<TerminationFact, WAIT_THREADS> {
     let prepared = unsafe { &mut *prepared };
     match prepared.state {
@@ -1104,6 +1168,28 @@ pub(crate) unsafe fn commit_boot_pm_termination_in_place<
         }
         PreparedBootPmD90State::Consumed => panic!("boot PM termination plan already consumed"),
     }
+
+    // Revalidate the newly joined provider and Wait proofs before child cleanup can mutate
+    // any authority. The caller retains the same mutation gate through the whole tail.
+    endpoints
+        .revalidate_begin_provider_death(unsafe { prepared.provider.assume_init_ref() })
+        .expect("PM D90 provider proof must remain exact before child cleanup");
+    endpoints
+        .wait_core()
+        .revalidate_wait_event_batch_after_prepared_freeze(
+            unsafe { prepared.waits.assume_init_ref() },
+            unsafe { prepared.pm_exit.assume_init_ref() }.wait_freeze(),
+        )
+        .expect("PM D90 joint Wait proof must remain exact before child cleanup");
+
+    // Close route/receive publication before child table aborts return their PM client
+    // references. The Closing token owns the pre-cleanup reference snapshot; committing it
+    // afterward would overwrite or reject those legitimate decrements. Closing retains its
+    // kernel reference and FIFO, so releasing child clients cannot destroy the endpoint.
+    // The WaitSource remains untouched until PM freeze and the joint Wait commit below.
+    endpoints.commit_begin_provider_death_state_only_in_place(unsafe {
+        prepared.provider.assume_init_mut()
+    });
 
     let mut child_terminations = [None; MAX_BOOT_ROOTS];
     // Every child Endpoint is proven Unpublished. Such an Endpoint cannot resolve its WaitSource
@@ -1150,15 +1236,14 @@ pub(crate) unsafe fn commit_boot_pm_termination_in_place<
     let pm_exit = unsafe { prepared.pm_exit.assume_init_read() };
     let termination =
         lifecycle.commit_boot_pm_exit_with_waits(pm_exit, endpoints.wait_core_mut(), fault);
+    // The saved canonical batch is now applied after the exact PM freeze.
+    let waits = unsafe { prepared.waits.assume_init_mut() };
+    endpoints
+        .wait_core_mut()
+        .commit_wait_event_batch_in_place(waits);
+    let wakes = *waits.wakes();
     let ledger_plan = unsafe { prepared.ledger.assume_init_read() };
-    let (_, wakes) = ledger
-        .commit_pm_termination_with_wait(
-            ledger_plan,
-            termination,
-            child_terminations,
-            endpoints.wait_core_mut(),
-        )
-        .into_parts();
+    ledger.commit_pm_termination_state_only(ledger_plan, termination, child_terminations);
     BootGenerationWaitCommit::new(termination, wakes)
 }
 
@@ -1218,7 +1303,9 @@ fn terminate_boot_pm_inner<
     status: u64,
     ready_failure_digest: Option<[u8; 32]>,
 ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootPmTerminationError> {
-    let mut prepared = MaybeUninit::<PreparedBootPmD90<THREADS, PUBLICATION_PERMITS>>::uninit();
+    let mut prepared = MaybeUninit::<
+        PreparedBootPmD90<THREADS, PUBLICATION_PERMITS, ENDPOINTS, WAIT_THREADS>,
+    >::uninit();
     unsafe {
         prepare_boot_pm_termination_into(
             ledger,

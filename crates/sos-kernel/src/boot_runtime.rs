@@ -924,7 +924,12 @@ impl ProductionBootGenerationState {
         actor: TerminationActor,
         status: u64,
         ready_failure_digest: Option<[u8; 32]>,
-        output: *mut PreparedBootPmD90<PRODUCTION_THREAD_SLOTS, PRODUCTION_PUBLICATION_PERMITS>,
+        output: *mut PreparedBootPmD90<
+            PRODUCTION_THREAD_SLOTS,
+            PRODUCTION_PUBLICATION_PERMITS,
+            PRODUCTION_ENDPOINTS,
+            PRODUCTION_THREAD_SLOTS,
+        >,
     ) -> Result<(), BootPmTerminationError>
     where
         PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
@@ -992,7 +997,12 @@ impl ProductionBootGenerationState {
         devices: &mut DeviceAuthority<PRODUCTION_DEVICES, PRODUCTION_DEVICE_ATTACHMENTS>,
         fault: &mut ProductionFaultAuthority,
         resident: &mut ProductionResidentPageState,
-        prepared: *mut PreparedBootPmD90<PRODUCTION_THREAD_SLOTS, PRODUCTION_PUBLICATION_PERMITS>,
+        prepared: *mut PreparedBootPmD90<
+            PRODUCTION_THREAD_SLOTS,
+            PRODUCTION_PUBLICATION_PERMITS,
+            PRODUCTION_ENDPOINTS,
+            PRODUCTION_THREAD_SLOTS,
+        >,
     ) -> BootGenerationWaitCommit<TerminationFact, PRODUCTION_THREAD_SLOTS>
     where
         PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,

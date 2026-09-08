@@ -125,8 +125,10 @@ fail-closed 测试。同一 revision 内不能把旧保留值重新解释成新�
 - 外部 `ProcessExitDeclare` 可以共用 ABI，但 generic lifecycle D90 必须拒绝所有 BootServiceSet issuer
   或 BootRoot subject，即使其表中暂时没有 Prepared child。generation-aware PM-loss 必须在任何
   mutation 前同时固定 canonical unstarted-root set、每个 Pending child 的 exact producer set、PM
-  table pinned permit closure、PM consumed start identity 与 WaitCore freeze；commit 顺序只能是 child
-  cleanup/StartFailed -> PM D90 -> ledger PmLost/Terminal。已 Unhealthy generation 的原 first-failure
+  table pinned permit closure、PM consumed start identity、provider Closing 与 WaitCore freeze/event batch。
+  同一 gate 内先提交 PM provider Closing metadata（保留内核引用/FIFO），再 child cleanup/StartFailed
+  -> PM D90 -> 联合 permit Terminal/provider DestroySource -> ledger PmLost。这样 child table 归还 PM
+  客户端引用后不会被旧 Closing snapshot 覆写；WaitSource 仍在 PM 冻结后才销毁。已 Unhealthy generation 的原 first-failure
   不得被后到的 PM death 覆盖；
 - 已启动 non-PM BootRoot D90同样必须由 ledger-derived plan进入 lifecycle，不能解除 generic
   BootRoot拒绝。它只允许 source-backed ordinary child closure，随后 root freeze和 ledger

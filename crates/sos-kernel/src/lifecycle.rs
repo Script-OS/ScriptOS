@@ -3622,6 +3622,8 @@ pub(crate) struct PreparedBootPmExit<const THREADS: usize> {
     status: u64,
     threads: [ThreadKey; THREADS],
     thread_count: usize,
+    wait_freeze: PreparedWaitFreezeBatch<THREADS>,
+    requires_ipc_reclaim: bool,
     fault_origin: FaultOrigin,
     fault_phase: AddressSpaceFaultPhase,
     fault_pending_count: u32,
@@ -3631,6 +3633,14 @@ pub(crate) struct PreparedBootPmExit<const THREADS: usize> {
 impl<const THREADS: usize> PreparedBootPmExit<THREADS> {
     pub(crate) fn threads(&self) -> &[ThreadKey] {
         &self.threads[..self.thread_count]
+    }
+
+    pub(crate) const fn wait_freeze(&self) -> &PreparedWaitFreezeBatch<THREADS> {
+        &self.wait_freeze
+    }
+
+    pub(crate) const fn requires_ipc_reclaim(&self) -> bool {
+        self.requires_ipc_reclaim
     }
 }
 
@@ -14357,8 +14367,9 @@ impl<
         {
             return Err(KernelStatus::StalePermit);
         }
-        self.preflight_freeze_waiters(root.process(), waits)?;
         let (threads, thread_count) = self.collect_d90_thread_set(root.process(), false)?;
+        let wait_freeze = waits.preflight_freeze_threads_exact(&threads[..thread_count])?;
+        let requires_ipc_reclaim = self.live_requires_ipc_reclaim(root.process())?;
         let fault_origin = FaultOrigin {
             subject: start.context.subject,
             workspace: start.context.workspace.workspace,
@@ -14381,6 +14392,8 @@ impl<
             status,
             threads,
             thread_count,
+            wait_freeze,
+            requires_ipc_reclaim,
             fault_origin,
             fault_phase,
             fault_pending_count,
@@ -14389,14 +14402,20 @@ impl<
     }
 
     /// Exact idempotent observation for the ledger's already-recorded PM termination. A replay
-    /// is valid only when lifecycle and fault authority agree on the same frozen Process,
-    /// AddressSpace, origin and complete Thread set; a split publication is never hidden behind
-    /// the ledger's history.
-    pub(crate) fn preflight_boot_pm_exit_replay<const VIEWS: usize>(
+    /// is valid only when lifecycle, scheduler publication, WaitCore and fault authority agree on
+    /// the same frozen Process, AddressSpace, origin and complete Thread set; a split publication
+    /// is never hidden behind the ledger's history.
+    pub(crate) fn preflight_boot_pm_exit_replay<
+        const VIEWS: usize,
+        const WT: usize,
+        const WS: usize,
+        const WR: usize,
+    >(
         &self,
         fact: TerminationFact,
+        waits: &WaitCore<WT, WS, WR>,
         fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, VIEWS>,
-    ) -> Result<(), KernelStatus> {
+    ) -> Result<(bool, bool), KernelStatus> {
         if fact.cause == TerminationCause::StartFailed
             || self.termination_fact(fact.process)? != fact
         {
@@ -14405,6 +14424,16 @@ impl<
         let address_space = fact.address_space.ok_or(KernelStatus::OperationDenied)?;
         let context = fact.context.ok_or(KernelStatus::OperationDenied)?;
         let (threads, thread_count) = self.collect_d90_thread_set(fact.process, true)?;
+        let wait_observation =
+            waits.observe_frozen_threads_exact::<THREADS>(&threads[..thread_count])?;
+        let mut publication = self
+            .publication
+            .observe_frozen_process_threads_exact::<THREADS>(
+                fact.process,
+                &threads[..thread_count],
+            )?;
+        publication.bind_wait_identities(&wait_observation);
+        Self::crosscheck_publication_wait_freeze(&publication, &wait_observation)?;
         let origin = FaultOrigin {
             subject: context.subject,
             workspace: context.workspace.workspace,
@@ -14417,7 +14446,13 @@ impl<
             origin,
             &threads[..thread_count],
         )?;
-        Ok(())
+        let requires_ipc_reclaim = self.exit_record_requires_ipc(fact.process, fact.exit)?;
+        let ipc_reclaim_complete =
+            self.exit_record_ipc_reclaim_complete(fact.process, fact.exit)?;
+        if !requires_ipc_reclaim && ipc_reclaim_complete {
+            return Err(KernelStatus::WrongState);
+        }
+        Ok((requires_ipc_reclaim, ipc_reclaim_complete))
     }
 
     /// Infallible PM D90 half after the outer composite has committed every child cleanup. The
@@ -14457,13 +14492,18 @@ impl<
             .handles(pm_slot)
             .preflight_unpublished_staging_covered_by(&owned[..owned_count])
             .is_ok());
-        self.preflight_freeze_waiters(plan.root.process(), waits)
+        waits
+            .revalidate_prepared_freeze_batch(&plan.wait_freeze)
             .expect("PM-loss preflight fixed the exact WaitCore bindings");
         let (threads, thread_count) = self
             .collect_d90_thread_set(plan.root.process(), false)
             .expect("PM-loss preflight fixed the exact live PM Thread set");
         assert_eq!(thread_count, plan.thread_count);
         assert_eq!(threads[..thread_count], plan.threads[..plan.thread_count]);
+        assert_eq!(
+            self.live_requires_ipc_reclaim(plan.root.process()),
+            Ok(plan.requires_ipc_reclaim)
+        );
         let fault_origin = FaultOrigin {
             subject: plan.start.context.subject,
             workspace: plan.start.context.workspace.workspace,
@@ -14480,7 +14520,7 @@ impl<
             plan.fault_pending_count,
             plan.fault_thread_set_digest,
         );
-        self.commit_freeze_waiters(plan.root.process(), waits);
+        waits.commit_prepared_freeze_batch(plan.wait_freeze);
         self.declare_exit_core(
             plan.root.process(),
             plan.exit,

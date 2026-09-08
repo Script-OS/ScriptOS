@@ -1185,6 +1185,13 @@ impl PreparedBootPmTermination {
     pub(crate) const fn unstarted_roots(&self) -> &[Option<BootRootStartPlan>; MAX_BOOT_ROOTS] {
         &self.unstarted_roots
     }
+
+    pub(crate) fn readiness_events(&self) -> ([WaitEvent; MAX_BOOT_ROOTS], usize) {
+        self.terminal_readiness.map_or_else(
+            || BootPermitReadinessPlan::empty(self.transition_sequence).publish_wait_events(),
+            BootPermitReadinessPlan::publish_wait_events,
+        )
+    }
 }
 
 /// Short-lived transaction that owns the authenticated source borrow while roots are copied and
@@ -4428,22 +4435,16 @@ impl BootGenerationLedger {
         )
     }
 
-    /// Commit PM D90 after every still-Prepared child has been cleaned in the same outer gate.
-    /// Active -> Unhealthy records `PmLost` or typed `RootReadyFailed` as first cause and
-    /// terminalizes unstarted permits.
-    /// If the generation was already Unhealthy, the original first cause is immutable; this call
-    /// only records the exact PM death and advances the audit transition.
-    pub(crate) fn commit_pm_termination_with_wait<
-        const THREADS: usize,
-        const SOURCES: usize,
-        const REGISTRATIONS: usize,
-    >(
+    /// Commit only the PM and still-unstarted child D90 ledger state after an outer transaction
+    /// has preflighted every producer and Wait event. Active -> Unhealthy records `PmLost` or the
+    /// typed `RootReadyFailed` first cause; an already-Unhealthy generation retains its original
+    /// cause. This tail does not touch WaitCore and cannot fail after its first state write.
+    pub(crate) fn commit_pm_termination_state_only(
         &mut self,
         plan: PreparedBootPmTermination,
         termination: TerminationFact,
         child_terminations: [Option<TerminationFact>; MAX_BOOT_ROOTS],
-        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
-    ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
+    ) -> BootGenerationHealth {
         assert!(matches!(
             self.phase,
             BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
@@ -4482,7 +4483,6 @@ impl BootGenerationLedger {
                     self.start_sequences[root.root_index as usize]
                 );
                 assert!(self.ready_failure_facts[root.root_index as usize].is_none());
-                self.ready_failure_facts[root.root_index as usize] = Some(receipt);
             }
         }
         assert_eq!(
@@ -4526,20 +4526,40 @@ impl BootGenerationLedger {
                         child_termination.cause,
                         crate::lifecycle::TerminationCause::StartFailed
                     );
-                    self.root_termination_facts[root_index] = Some(child_termination);
                 }
                 (Some(_), Some(_)) | (None, None) => {
                     panic!("PM-loss child terminal facts must match the exact cleanup plan")
                 }
             }
         }
-        self.root_termination_facts[root.root_index as usize] = Some(termination);
 
-        let wakes = if self.phase == BootGenerationPhase::Active {
+        let active_readiness = if self.phase == BootGenerationPhase::Active {
             let readiness = plan
                 .terminal_readiness
                 .expect("Active PM-loss preflight includes terminal readiness");
             assert_eq!(readiness.transition_sequence, self.transition_sequence);
+            Some(readiness)
+        } else {
+            assert!(plan.terminal_readiness.is_none());
+            None
+        };
+        self.transition_sequence
+            .checked_add(1)
+            .expect("one boot attempt cannot execute 2^64 generation transitions");
+
+        if let BootPmTerminationKind::ReadyFailed(receipt) = plan.kind {
+            self.ready_failure_facts[root.root_index as usize] = Some(receipt);
+        }
+        for root_index in 0..MAX_BOOT_ROOTS {
+            if plan.unstarted_roots[root_index].is_some()
+                && self.root_termination_facts[root_index].is_none()
+            {
+                self.root_termination_facts[root_index] = child_terminations[root_index];
+            }
+        }
+        self.root_termination_facts[root.root_index as usize] = Some(termination);
+
+        if active_readiness.is_some() {
             let reason = match plan.kind {
                 BootPmTerminationKind::Lost => BootGenerationUnhealthyReason::PmLost,
                 BootPmTerminationKind::ReadyFailed(_) => {
@@ -4551,21 +4571,32 @@ impl BootGenerationLedger {
                 reason,
             });
             self.phase = BootGenerationPhase::Unhealthy;
-            let (events, event_count) = readiness.publish_wait_events();
-            let prepared = waits
-                .preflight_wait_event_batch::<MAX_BOOT_ROOTS>(&events[..event_count])
-                .expect("PM-loss readiness events were preflighted");
-            waits.commit_wait_event_batch(prepared)
-        } else {
-            assert!(plan.terminal_readiness.is_none());
-            WakeBatch::new()
-        };
+        }
         self.bump_transition();
-        BootGenerationWaitCommit::new(
-            self.health()
-                .expect("PM loss keeps a published unhealthy generation"),
-            wakes,
-        )
+        self.health()
+            .expect("PM loss keeps a published unhealthy generation")
+    }
+
+    /// Ledger-only test fixture; production joins provider events in the PM D90 composite.
+    #[cfg(test)]
+    pub(crate) fn commit_pm_termination_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        plan: PreparedBootPmTermination,
+        termination: TerminationFact,
+        child_terminations: [Option<TerminationFact>; MAX_BOOT_ROOTS],
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
+        let (events, event_count) = plan.readiness_events();
+        let prepared = waits
+            .preflight_wait_event_batch::<MAX_BOOT_ROOTS>(&events[..event_count])
+            .expect("PM-loss readiness events must still match their prepared ledger plan");
+        let health = self.commit_pm_termination_state_only(plan, termination, child_terminations);
+        let wakes = waits.commit_wait_event_batch(prepared);
+        BootGenerationWaitCommit::new(health, wakes)
     }
 
     pub(crate) fn revalidate_root_termination_commit(

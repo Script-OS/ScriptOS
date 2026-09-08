@@ -120,6 +120,13 @@ PM QEMU 场景均观察到首写前切栈、D90后current清零。正常七根�
 PM Unhealthy classifier、可消费wake的整代continuation、MM formal终止与D130 release仍未完成。
 
 
+**2026-09-08 PM provider联合切片**：PM D90现在一并关闭真实provider Endpoint，并将未启动
+permit Terminal与DestroySource按PM冻结后的状态放进同一个Wait batch。先Closing metadata、
+再child cleanup归还PM client引用，最后PM freeze/联合Wait/ledger，避免旧引用快照覆盖正常release。
+910项host和formal30完整门（另1项signed raw）通过；42个runtime ROOT，PM source最深120,832、
+idle41,856 bytes，仍使用256/240/16KiB配置。冻结镜像为`audit-seven-v20/`；三个PM终止QEMU
+及正常启动/两批RNG/CryptoReady/302条Drain回归通过。身份与本次证据见临时§36；2.4保持未完成。
+
 **2026-09-08执行更新**：用户授权未逐项决策按推荐推进并写临时记录。[D131](../../../docs/decisions/D131-startup-audit-collection.md)
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码已切为 Native6 /

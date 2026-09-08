@@ -843,3 +843,60 @@ Reply、CryptoReady，最终 302 条 Drain。本次第一次 RNG 的 Buffer Desc
 共观察三次 48-byte TakeResult envelope 与三次 Close 成功；不把 envelope 长度等同于其内部应用
 终局成功。保留真实时序，不强行复写成之前的301条。Drain成功分支重新核对冻结ELF为0xa6b8c，
 结果槽仍为sp+0x30/0x38/0x40。该时序差异不混入PM跨栈改动。
+
+
+## 36. PM D90 补齐 provider Closing 与联合 Wait 事务
+
+本轮按已授权方向继续。栈仍是256KiB Thread/idle、240KiB调用深度、16KiB余量；不为这次
+联合事务增加常驻scratch或拆小单帧。
+
+**Target invariant**：PM死亡也必须关闭它实际提供的Endpoint。Fresh用lifecycle已有的sticky
+IPC obligation核对provider集合；replay同时核对真实TerminationFact、frozen Thread/Wait/fault、
+Endpoint Closing和旧WaitSource已销毁。Closing保留FIFO与内核引用，不能代替IPC closure。
+未启动permit Terminal与PM provider DestroySource必须进入同一个canonical batch，按PM冻结后的
+Wait状态预检；先按ledger root顺序发布Terminal，再按Endpoint slot顺序DestroySource。
+同一Wait只完成一次，PM自己的Wait冻结为ProcessExiting，不进入返回的wake集合。
+
+**本轮取舍**：在首写前固定全部child cleanup、PM freeze、provider和Wait计划。同一个mutation
+gate内，先提交PM Endpoint的Closing metadata，再执行child cleanup/StartFailed、PM freeze/D90、
+联合Wait batch和ledger termination。原因是未启动MM的BootStaged表可以持有PM客户端引用；
+清理该表会正常减引用，不能在其后用清理前的Closing snapshot回写旧引用数。Closing保留内核引用，
+child abort只按预检对象逆序release，不再要求Endpoint可路由，因而这个顺序能复用现有引用机制。
+WaitSource直到PM冻结后才销毁；没有新增持久状态、引用变化投影或公开ABI。
+
+**Current implementation evidence**：kernel常规测试910项全部通过。原三根启动夹具已经发布PM
+provider并给MM保留client引用；本次直接用这条真实对象链验证PM自身Wait冻结、外部双源Wait
+只完成一次、endpoint-only Wait收到ProviderDead、独立Closing在child cleanup前拒绝。原
+ReadyFailed测试同时覆盖未启动MM清理导致PM client引用归还，以及精确replay不重复推进epoch。
+
+formal30完整host/cross/ELF/debt/signed raw门通过，kernel共911项（910常规+1签名raw）。42个
+runtime ROOT，PM ProcessExit 120,768、fatal120,800、ReadyFailed120,832 bytes；共用source
+preflight120,720、idle continuation41,856 bytes，全部在245,760预算内。SoS bootstrap59,712、
+HS122,896保持原门。没有因单帧增大继续拆分函数。
+
+冻结`audit-seven-v20/`，kernel SHA256
+`2f8dc08c008fd100cbd4e057ff3ea5acb7ab66314da673aacdea2a05c60f2ba4`，signed raw
+`4ef4f206e441994bfe1add21491428e8d78a916c5723a9bd7998d5ba5c2c61f4`，provisioned raw
+`aa2aaba27f8e5a05db64250feef14ea4863d342dbdb0819f49ed617f271c57fe`。
+slot bundle16,391,552 bytes、offset4,096、余量381,568；resident仍878/1024页。
+
+v20四个QEMU场景均通过，输入、observer、trace SHA与观察值在对应目录的observations.json：
+
+- `pm-cross-stack`：自然Ready后只替换用户ProcessExit请求，源计划0x4ebbcf40。
+- `pm-ready-failed`：自然Ready请求前只替换用户请求为ReadyFailed，源计划0x4ebbcf00；未提交Ready。
+- `pm-fault`：自然Ready后将用户PC设为未映射0x1000，真实scause12、sepc/stval0x1000，
+  源计划0x4ebbcf20。
+
+三者source top均0x4ebc8d10；首个D90副作用前已经到idle Rust入口SP0x4eb79000，仍保留旧current。
+随后到最终idle入口SP0x4eb78b80，current/sscratch均零，源计划首字回读为零。全部源槽的擦除
+仍由volatile loop保证，本次观察只逐例读回首字；断点停在最终idle汇编执行前。
+
+`source-proof`正常启动回归到ordinary Ready集合{2,3,4,5,6}、RawStore Ready（Drain299）、两批
+RNG成功Reply与CryptoReady（Drain302）。仍有一次自然发生的早期BufferDescribe/Reply
+DeadlineExceeded(8)，随后完成三个48-byte TakeResult envelope与三个Close；没有把envelope长度
+当作应用终局成功。Drain结果槽由冻结ELF重新核对为sp+0x30/0x38/0x40，成功分支0xa6e58。
+此处只证明正常启动与早期PM终止路径，正式PM provider waiter/整代退出由后续切片闭合。
+
+**Migration debt**：formal PM的registration-zero门继续保留；返回的wake仍需要后续内核整代推进
+消费。Unhealthy PM入口、MM正式终止路由以及IPC/bulk/fault/D130/completion整代闭包尚未完成。
+本切片不勾选2.4，不把端点Closing当作资源回收完成。

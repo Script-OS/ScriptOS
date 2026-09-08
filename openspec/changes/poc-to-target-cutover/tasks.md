@@ -79,6 +79,12 @@ typed资源回收仍未完成，2.4不勾选；见临时§35。
 
 
 
+2026-09-08 PM provider联合切片：补齐Closing与permit Terminal/DestroySource的after-freeze联合
+Wait batch；实际PM端点/未启动MM client release、双源单次完成、PM冻结与独立Closing拒绝通过。
+910项host及formal30完整门（另1项signed raw）通过；42 runtime ROOT，PM source最深120,832、
+idle41,856 bytes，无需继续压单帧。v20三个PM终止QEMU及正常启动/两批RNG/CryptoReady/302条
+Drain回归通过。证据见临时§36；整代推进与正式wake消费未完成，2.4不勾选。
+
 - [ ] 2.5 汇合前述证据，完成 C3 的 root failure、published/unpublished final release、raw-store 重挂载/unclean recovery 和恢复验收。验证：closed-world §15.2 C3 出口逐项有证据，formal gate 通过；不建立 normal workspace，不用 host/ELF 结果代签 QEMU。
 - [x] 2.6 D131最小Drain机制：在既有Invocation audit source上拆出单条prepare/revalidate/commit；不提前释放source，不增加公开ABI或第二队列。空/Active-only、Active洞、prepare/drop不消费、真实消费/slot复用后stale、成功释放容量均通过；kernel867、35 runtime ROOT及原预算/signed raw正式回归通过。机制证据不代签copyout、生产consumer或七根运行。
 - [x] 2.7a 启动重试总量：raw-store/block/rng的Ready前MM请求与raw-store单页Read/Write/Flush最多4次attempt，保留原retryable分类、request identity和单次window；耗尽ReadyFailed，未知副作用不重试。次数进入ReadyContract v2，真实artifacts/profile重生；测试持续Pending、第四次成功、立即fatal及无第五次Invoke/末次yield，回归正式门和QEMU块读前缀。该切片只闭合attempt倍数，不代签整个mount/spool容量。

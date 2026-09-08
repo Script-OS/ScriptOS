@@ -9278,6 +9278,22 @@ mod tests {
 
     #[test]
     fn pm_loss_atomically_cleans_unstarted_roots_and_publishes_terminal_readiness() {
+        pm_loss_provider_wait_fixture(true, false);
+    }
+
+    #[test]
+    fn pm_loss_closes_provider_and_completes_endpoint_only_waiter() {
+        pm_loss_provider_wait_fixture(false, false);
+    }
+
+    #[test]
+    fn pm_loss_rejects_provider_closed_before_lifecycle_freeze() {
+        pm_loss_provider_wait_fixture(true, true);
+    }
+
+    fn pm_loss_provider_wait_fixture(combined_wait: bool, already_closed: bool) {
+        use crate::endpoint::{ENDPOINT_RECEIVE, ENDPOINT_WAIT_RECEIVE};
+        use shared::kernel_abi::ENDPOINT_REQUEST_AVAILABLE;
         let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
@@ -9305,7 +9321,7 @@ mod tests {
         );
 
         let mut endpoint_arena = EndpointArena::<2, 4>::new();
-        let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
+        let mut endpoint_waits = WaitCore::<3, 6, 4>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
         let mut memory_control = heap_memory_control();
@@ -9397,6 +9413,21 @@ mod tests {
         assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
         assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
 
+        // Use the PM provider actually published by this boot fixture, including its
+        // lifecycle IPC obligation and the MM client reference.
+        let pm_endpoint = materializer.initial_handle_object(0, 3).unwrap();
+        let pm_source = endpoint_authority
+            .resolve_wait_source(
+                pm_endpoint,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                ENDPOINT_REQUEST_AVAILABLE,
+            )
+            .unwrap();
+        let pm_endpoint_epoch = endpoint_authority.endpoint_epoch(pm_endpoint).unwrap();
+        let pm_source_before = endpoint_authority
+            .wait_core()
+            .source_snapshot(pm_source)
+            .unwrap();
         let pm_thread = ThreadKey::new(pm_fact.thread.slot, pm_fact.thread.generation).unwrap();
         endpoint_authority
             .wait_core_mut()
@@ -9410,16 +9441,43 @@ mod tests {
         let source = ledger
             .resolve_start_permit_wait_source(service_permit, START_PERMIT_READY_TERMINAL)
             .unwrap();
+        let specs = [
+            WaitSpec {
+                source,
+                interests: START_PERMIT_READY_TERMINAL,
+                observed_sequence: 0,
+                user_key: 0x92,
+            },
+            WaitSpec {
+                source: pm_source,
+                interests: ENDPOINT_REQUEST_AVAILABLE,
+                observed_sequence: 0,
+                user_key: 0x93,
+            },
+        ];
+        let WaitStart::Prepared(pm_wait) = endpoint_authority
+            .wait_core_mut()
+            .prepare_wait(
+                pm_thread,
+                &specs,
+                Deadline::new(1_100, 9),
+                Deadline::new(1_002, 9),
+            )
+            .unwrap()
+        else {
+            panic!("PM must wait before D90");
+        };
+        assert_eq!(
+            endpoint_authority
+                .wait_core_mut()
+                .commit_wait(pm_wait, Deadline::new(1_003, 9)),
+            Ok(WaitCommit::Waiting)
+        );
         let WaitStart::Prepared(wait) = endpoint_authority
             .wait_core_mut()
             .prepare_wait(
                 observer,
-                &[WaitSpec {
-                    source,
-                    interests: START_PERMIT_READY_TERMINAL,
-                    observed_sequence: 0,
-                    user_key: 0x92,
-                }],
+                if combined_wait { &specs } else { &specs[1..] },
                 Deadline::new(1_100, 9),
                 Deadline::new(1_002, 9),
             )
@@ -9540,6 +9598,52 @@ mod tests {
             Ok(ledger.generation().unwrap())
         );
 
+        if already_closed {
+            // An independent provider closure cannot be mistaken for a fresh joint PM D90.
+            endpoint_authority
+                .begin_provider_death(pm_endpoint, pm_process)
+                .unwrap();
+            assert_eq!(
+                terminate_boot_pm(
+                    &mut ledger,
+                    &mut lifecycle,
+                    &mut endpoint_authority,
+                    &mut publication_permits,
+                    &mut handoff,
+                    &mut audit_invocations,
+                    &mut memory_control,
+                    &mut machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
+                    &mut fault,
+                    &mut resident,
+                    pm_process,
+                    ExitOperationId::new(0x94).unwrap(),
+                    TerminationCause::ExitDeclared,
+                    TerminationActor::ProcessSelf,
+                    0,
+                ),
+                Err(
+                    crate::boot_start::BootPmTerminationError::AuthorityRejected(
+                        KernelStatus::WrongState
+                    )
+                )
+            );
+            assert_eq!(ledger.health().unwrap(), health_before_rejected_exit);
+            assert_eq!(
+                lifecycle.process_lifecycle(service_process),
+                Ok(ProcessLifecycle::Prepared)
+            );
+            assert_eq!(
+                endpoint_authority.endpoint_epoch(pm_endpoint),
+                Ok(pm_endpoint_epoch + 1)
+            );
+            assert_eq!(
+                endpoint_authority.wait_core().source_snapshot(pm_source),
+                Err(KernelStatus::StaleHandle)
+            );
+            return;
+        }
+
         let mut prepared = core::mem::MaybeUninit::uninit();
         unsafe {
             crate::boot_start::prepare_boot_pm_termination_into(
@@ -9568,6 +9672,14 @@ mod tests {
         // A prepared cross-stack token must leave all observed authorities untouched.
         let proof = unsafe { prepared.assume_init_ref() };
         assert!(!proof.is_replay());
+        assert_eq!(
+            endpoint_authority.endpoint_epoch(pm_endpoint),
+            Ok(pm_endpoint_epoch)
+        );
+        assert_eq!(
+            endpoint_authority.wait_core().source_snapshot(pm_source),
+            Ok(pm_source_before)
+        );
         assert_eq!(proof.pm_root().unwrap().process(), pm_process);
         assert_eq!(proof.threads().unwrap(), &[pm_thread]);
         assert_eq!(proof.ledger_plan().unwrap().pm_root().process(), pm_process);
@@ -9621,6 +9733,26 @@ mod tests {
         assert!(consumed.threads().is_none());
         assert!(consumed.ledger_plan().is_none());
         assert_eq!(pm_exit.wakes().as_slice(), &[wait]);
+        assert_eq!(
+            endpoint_authority.endpoint_epoch(pm_endpoint),
+            Ok(pm_endpoint_epoch + 1)
+        );
+        assert_eq!(
+            endpoint_authority.publication(pm_endpoint),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(
+            endpoint_authority.wait_core().source_snapshot(pm_source),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            endpoint_authority
+                .wait_core_mut()
+                .take_result(pm_wait)
+                .unwrap()
+                .status,
+            KernelStatus::ProcessExiting
+        );
         assert_eq!(
             ledger.preflight_user_execution_admission(),
             Err(KernelStatus::ProcessExiting)
@@ -9679,8 +9811,14 @@ mod tests {
             .wait_core_mut()
             .take_result(wait)
             .unwrap();
-        assert_eq!(observed.status, KernelStatus::Success);
-        assert_eq!(observed.readiness, START_PERMIT_READY_TERMINAL);
+        if combined_wait {
+            assert_eq!(observed.status, KernelStatus::Success);
+            assert_eq!(observed.readiness, START_PERMIT_READY_TERMINAL);
+            assert_eq!(observed.user_key, 0x92);
+        } else {
+            assert_eq!(observed.status, KernelStatus::ProviderDead);
+            assert_eq!(observed.user_key, 0);
+        }
 
         let replay = terminate_boot_pm(
             &mut ledger,
@@ -9702,6 +9840,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(replay.value(), pm_exit.value());
+        assert_eq!(
+            endpoint_authority.endpoint_epoch(pm_endpoint),
+            Ok(pm_endpoint_epoch + 1)
+        );
         assert!(replay.wakes().as_slice().is_empty());
         assert_eq!(
             lifecycle.process_lifecycle(mm_process),

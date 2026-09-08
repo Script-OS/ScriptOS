@@ -260,8 +260,12 @@ pub type ProductionFaultAuthority =
     FaultDispatchAuthority<PRODUCTION_THREAD_SLOTS, PRODUCTION_PROCESS_SLOTS, MAX_LAYOUT_MAPPINGS>;
 pub(crate) type ProductionPreparedBootRootD90 =
     PreparedBootRootD90<PRODUCTION_THREAD_SLOTS, PRODUCTION_ENDPOINTS, PRODUCTION_THREAD_SLOTS>;
-pub(crate) type ProductionPreparedBootPmD90 =
-    PreparedBootPmD90<PRODUCTION_THREAD_SLOTS, PRODUCTION_PUBLICATION_PERMITS>;
+pub(crate) type ProductionPreparedBootPmD90 = PreparedBootPmD90<
+    PRODUCTION_THREAD_SLOTS,
+    PRODUCTION_PUBLICATION_PERMITS,
+    PRODUCTION_ENDPOINTS,
+    PRODUCTION_THREAD_SLOTS,
+>;
 
 #[cfg(target_arch = "riscv64")]
 struct FormalBootPermitWaitObjects<'a, PUB>
