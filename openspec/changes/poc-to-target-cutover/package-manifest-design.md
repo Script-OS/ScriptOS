@@ -1,7 +1,8 @@
 # C4 ordinary manifest：完整内容声明与装配身份
 
 > 2026-09-09设计稿，属于tasks 4.2。内容/服务requirements子表已有定量规范，本文固定完整
-> manifest的字段归属与验证次序；尚未完成外层wire、Native note/符号投影和identity corpus，
+> manifest的字段归属与验证次序；外层wire现由[package-manifest v1.0](../../../docs/interfaces/storage-formats/package-manifest-v1.0.md)固定，
+> Native note/符号投影和identity corpus尚未完成，
 > 不能作为promote成功或C4 runtime开窗的证据。未决按用户授权推荐，记录见临时§78。
 
 ## 一个包，多个内容特征
@@ -87,7 +88,7 @@ canonical空集合。不能只hashDT_NEEDED字符串或拿host构造的非零值
 
 ## 自身身份与已选择闭包
 
-推荐ordinary PackageRevision只由一个canonical manifest承诺全部self facts：
+ordinary PackageRevision现由package-manifest v1.0的唯一canonical manifest承诺全部self facts：
 
 ```text
 BLAKE3("ScriptOS Ordinary PackageRevision v1\0"
@@ -95,8 +96,9 @@ BLAKE3("ScriptOS Ordinary PackageRevision v1\0"
        || canonical complete manifest bytes)
 ```
 
-manifest内的每个ObjectHash/byte length必须在promote时对实际原始bytes重算；hash算法及域由
-外层对象格式固定，不能由producer声明。manifest里的完整interface/ABI/state contract若以对象
+manifest内的每个ObjectHash/byte length必须在promote时对实际原始bytes重算；v1固定BLAKE3、
+`ScriptOS Package Object v1\0`域、u64长度及完整raw bytes，不能由producer选择算法或复用
+raw-store的分页ObjectId。manifest里的完整interface/ABI/state contract若以对象
 引用存放，必须是self Objects中的exact内容，并由其专用schema验证。这样无需再次把全部大
 对象bytes复制进revision preimage，也不能只核对manifest摘要就把缺失对象标为ready。
 

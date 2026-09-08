@@ -3691,3 +3691,73 @@ Borrow/Reply/多Buffer约束、后续record失败与每个小output零写入。�
 C3 kernel/machine policy/root preimage未修改，冻结QEMU工件未重生；Thread/idle仍256KiB。
 下一门是完整manifest外层及真实self object/contract交叉校验，再闭合Native symbol/note与
 两种合法provider closure的完整身份corpus；本节不能使tasks4.2打勾。
+
+
+## 80. 完整manifest外层、自身身份和原始对象交叉核对
+
+承接`6497668`，本轮把§78字段稿落实为`package-manifest-v1.0.md`与唯一
+`shared::package_manifest`。它能表示组合式Native/WASM入口、RuntimeCode/多对象Resource导出、
+ProvidedInterface、内容/服务依赖及safe schema/迁移声明，不以C4暂时只需资源为理由缩减格式。
+外层验证完成不等于4.2全部完成，更不是C4 root实施或真实普通Native启动的证据。
+
+### 推荐取舍与边界
+
+| 取舍 | 原因/结果 |
+| --- | --- |
+| 128-byte header、七固定表、已有两requirements完整表 | 没有第二套依赖语言、offset graph或TLV；总长由count精确推导，所有padding/尾部必须零 |
+| 上界256 Objects、其它表64、States2，总长130768 | 采用有界byte解析，不追踪裸指针；mask高位按实际count拒绝。容量是v1格式边界，不是kernel stack/运行预算 |
+| UTF8相对路径、固定byte长度与严格byte排序 | 保留生态内部布局，不依赖后缀/宿主filesystem猜语义；拒绝路径穿越、文件/目录前缀冲突和隐式normalize |
+| ObjectKind区分原始内容类别，Entry/Runtime/Resource特征由表组合 | 没有“包类型”互斥枚举；Resource能导出多个self对象，读取Native bytes不授予RX |
+| Executable保留format/target/features/ABI/Entry/loader/derived语义 | 非零声明仍需target/Native/WASM validator认可；未知profile不得promote或降级后执行 |
+| runtime profile、进程内content mask、进程外service mask分开 | 系统内建loader无需捏造服务；同进程RuntimeCode用既有slot，进程外provider用InterfaceId。mask引用排序表ordinal，slot=9也可能对应bit0 |
+| Entry和RuntimeCode role均有公开声明闭包 | Entry group的所有variant契约全等；Runtime export只能选对应role对象。对象可同时具有两个role，但不会因声明直接获得启动许可 |
+| ProvidedInterface引用self contract object和Entry | 核对object种类/索引后，对原始contract字节再parse并重算ID/revision/whole digest；不记录Endpoint、registry key或effective policy |
+| State声明只含scope/schema object/optional migration Entry | User/Workspace各至多一项；无migration时index归零，有声明的Entry0与无声明不混淆。SafeBranch、lease、用户和实际迁移仍属后续consumer |
+| 原始对象hash与raw-store分页ObjectId分开 | Package Object域+u64长度+raw bytes确定ObjectHash，不依赖物理布局；PackageRevision按完整canonical manifest重算，不再重复复制所有大对象bytes |
+
+NativeAbiId在本外层为16-byte非零opaque声明；target/ABI/loader/derived profile的合法取值、
+具体Native note和WIT/ABI/state内容验证仍由各自validator固定，不能把当前非零检查当成支持。
+Service/Input masks不删除包级未被当前variant引用的requirements，也不偷偷改变包身份。
+
+### 实现、复核与测试
+
+公开值结构供host/VU producer编码，borrowed PackageManifest供consumer读取。两者通过私有
+Source adapter进入同一套结构/引用校验，避免“encoder写完才parse”的部分输出风险；不是新增
+运行时对象或authority。encode通过所有校验与容量检查才首次写output，不分配heap。
+parser在限定全部count/长度后才切固定record；所有get对越界索引返回None。
+
+`revision_digest`只重算声明身份。`check_objects`逐个核对实际原始长度/ObjectHash，对全部
+InterfaceContract对象调用既有codec，并对Provided引用的ID/revision/digest交叉验证。
+它没有验证ELF/WASM、AbiContract或StateSchema的业务语义，也不验签、持久发布或签发任何
+已授权包事实。真实promote必须补齐这些对应门，不能只调用check_objects便标ready。
+
+独立fixture由低消耗子代理用Python按布局生成；首版把要求的code export误写为main，形成
+main/data乱序，完整parser与独立字段测试直接拒绝。父代理核对脚本后纠正为code/data，未放宽
+排序校验。最终脚本逐字再生2,368-byte binary，SHA256：
+`88cb7804d5cbe3088fd442bc099a939510afdf60c04992eca41baac5afc7af96`。
+脚本和binary一起保存在shared/tests/fixtures；明确只有wire测试数据，不是真实ELF或provenance。
+
+新增9组测试核对全部表与声明字段，覆盖：
+
+- 独立fixture逐字段decode/encode、未对齐、未写tail、全部截断位置和header/record保留值；
+- 零/未知类别、坏mask/索引、Entry契约漂移、丢失Executable、role无公开引用和别名错配；
+- 路径禁则及非相邻的a/a-b/a/b前缀冲突，encoder后置非法输入和每个小output零写入；
+- 同一完整schema承载资源包、WASM与Native声明；256/257对象边界，64 Executables/Entries和bit63；
+- slot9仍按bit0引用、多对象Resource export、Some(Entry0)与None的不同编码；
+- 真实interface-contract fixture与原始对象hash核对，missing/tamper、Provided revision漂移、
+  “对象hash已重算但内部contract非法”均拒绝；这只证明内容核对，不证明wire Native样本可执行；
+- 独立preimage重算，PackageId/version、原始内容hash、路径、target/feature/ABI/Entry/derived、
+  export/interface/alias/requirement变化均改变self revision。
+
+另外的只读子代理审查了外层规范及最终实现，未发现panic、截断绕过、source/wire分歧或半写入。
+它要求明确的State/Provided引用域和mask ordinal措辞均已补入规范，代码原本已检查这些引用。
+
+实际验证：
+
+- shared manifest子集：9 passed；带machine-generation/raw-store-format/package-format的全shared：269 passed。
+- rustup stable RV64 no_std默认配置和带package-format摘要配置均通过。
+- 独立Python fixture重算逐字相等；OpenSpec严格校验、rustfmt与diff whitespace检查通过。
+
+本轮不修改C3 kernel policy/root preimage，不重生冻结QEMU工件，不进行单帧优化，Thread/idle仍256KiB。
+下一步是Native note/符号/ABI与实际对象语义核对，以及两种合法provider closure的完整identity
+corpus；4.2仍开放。独立provenance输入与持久发布恢复继续留在4.3/4.4，不混入本次外层codec。

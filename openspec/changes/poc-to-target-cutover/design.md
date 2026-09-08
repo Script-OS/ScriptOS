@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **C4完整ordinary manifest外层（2026-09-09）**：唯一128-byte header和七固定表加已有两requirements表，共享parser/encoder使用相同引用校验。原始对象以独立Package Object域hash，PackageRevision只hash完整canonical manifest；Executable的profile、进程内content ordinal mask和进程外service ordinal mask分离。ProvidedInterface须对self contract原始bytes重算ID/revision/digest；这是结构/内容核对，不代签ELF/WASM/ABI/state语义、provenance或发布。详见package-manifest-v1.0.md与临时§80。
+
 - **C4 package interface contract（2026-09-09）**：完整契约使用有界machine operation表及每操作十个固定协议栏目，摘要覆盖完整bytes。业务Invoke/Send/StreamControl映射现有kernel Start/Send，reply结构独立表达，bulk terminal语义不可被部署改变。文本是作者协议声明，parser不证明provider行为；实际资源与授权仍由Assembly policy求交。唯一shared codec和`package-format`摘要feature见interface-contract-v1.0.md，取舍/证据见临时§79。
 
 - **C4服务声明与完整manifest边界（2026-09-09）**：服务表按InterfaceId的两个u64数值排序，固定mandatory、exact revision及whole contract，不引入provider选择或optional/operation子集。完整manifest设计分开接口结构与effective部署规则，PackageRevision通过canonical self manifest承诺原始对象；装配图不包含反向引用它的LoadPlan或live handles，也不以递归instance hash强制服务图成为DAG。详见`package-manifest-design.md`及临时§78；4.2外层格式/contract/Native/identity corpus仍开放。
