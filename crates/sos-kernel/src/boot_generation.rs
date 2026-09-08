@@ -9236,6 +9236,39 @@ mod tests {
         let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
         let control_object = materializer.initial_handle_object(1, 3).unwrap();
         let armed = handoff.armed_fact(handoff_object, mm_fact).unwrap();
+        let mut import_gateway = FixtureBootMemoryImportGateway::new();
+        resident_gateway.retry_scrub_on_call = Some(resident_gateway.scrub_calls + 1);
+        assert_eq!(
+            materializer.commit_boot_memory_handoff_and_mm_ready_outcome(
+                &mut ledger,
+                &mut handoff,
+                &mut memory_control,
+                &mut import_gateway,
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                &mut lifecycle,
+                &mut resident_gateway,
+                &mut resident,
+                endpoint_authority.wait_core_mut(),
+                handoff_object,
+                [0x73; 32],
+                &mut MaybeUninit::uninit(),
+            ),
+            Ok(BootMaterializerCommitOutcome::Retry {
+                stage: BootMaterializerRetryStage::ResidentScrub,
+                status: KernelStatus::WouldBlock,
+            })
+        );
+        assert_eq!(import_gateway.prepare_calls, 1);
+        assert_eq!(import_gateway.commit_calls, 0);
+        assert_eq!(import_gateway.retire_calls, 0);
+        assert!(import_gateway.staged.is_some());
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b001);
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
+        assert_eq!(
+            materializer.import_window_phase(),
+            BootImportWindowPhase::Closing
+        );
         let mm_exit = crate::boot_start::terminate_boot_mm(
             &mut ledger,
             &mut lifecycle,
@@ -9325,7 +9358,7 @@ mod tests {
         ));
         assert_eq!(
             materializer.import_window_phase(),
-            BootImportWindowPhase::Armed
+            BootImportWindowPhase::Closing
         );
 
         while materializer.import_window_phase() != BootImportWindowPhase::Closed {
@@ -9369,6 +9402,9 @@ mod tests {
         let prepared = materializer
             .prepare_terminal_registry_retirement(&ledger, armed, mm_termination, control_object)
             .unwrap();
+        assert!(import_gateway.staged.is_some());
+        assert_eq!(import_gateway.commit_calls, 0);
+        assert_eq!(import_gateway.retire_calls, 0);
         let mut objects = ObjectAuthority::<0, 0>::new();
         let router = crate::boot_memory_handoff::BootObjectRouter::new_runtime_with_memory_control(
             &mut objects,

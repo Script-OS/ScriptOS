@@ -116,8 +116,10 @@ runner及独立verify通过，但其它MM状态/全Ready后/其它根时序未�
 选择窄MM准入。v51/formal66完整门通过；MM首个用户entry零PC故障→原D90（无Active revoke）
 →PM原Wait Terminal/自然Exit，49页transport+829页semantic scrub、2published/5unpublished、
 35final、原registry退役和883轮结束均由runner/独立verify核对。同镜像Ready-MM故障回归
-也通过（Active revoke、3published/4unpublished、829scrub、834轮）。MM已执行import操作或staged
-candidate的其它pre-Ready时序仍未覆盖，整体项保持未完成。
+也通过（Active revoke、3published/4unpublished、829scrub、834轮）。§67同镜像补齐MM已完成
+窗口校验、私有registry staging和六次启动调用后的pre-Ready故障，878页回收/35final/883轮
+均由独立verify通过。host补齐内核staged import在scrub Retry后、MM/PM终止及window关闭后的
+terminal retirement预检；实际candidate消费与完整final wave的组合仍待覆盖，整体项保持未完成。
 
 **2026-09-08 全Ready后Audit退出/硬件故障**：共同launch起算与正文一致。v47仅保留8个启动观察断点，
 terminal断点推迟到注入前安装；原30秒窗口内六次Start完成，MM及ordinary roles2–6实际Ready。

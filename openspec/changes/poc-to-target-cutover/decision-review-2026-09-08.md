@@ -2775,10 +2775,10 @@ ledger 提交内联到其中，直接执行 lifecycle freeze、endpoint/wait 和
 failure-observations 保留在 `audit-seven-v50-mm-ready-fatal/`，它不是 runner 通过记录。
 后续 r2 保持生产镜像和注入方式，只按实际 ELF 修正观察断言并保存精确函数反汇编。
 
-独立待办：ordinary ReadyFailed 的零 failure digest 分支仍调用只接受 Active current 的
-`return_formal_reply`；在 Unhealthy 下应返回 InvalidDescriptor，却可能在回复准入处 stop。
-这是既有 allowlist 内错误回复的另一条接缝，本轮自然 Audit digest 非零，不受影响。
-后续按 malformed terminal request 单独验证和修复，不混入这次非终态拒绝改动。
+已撤销的待办（完整调用链复核见§67）：曾因 ordinary ReadyFailed 的零 failure digest
+分支调用 Active-only `return_formal_reply` 而推测 Unhealthy 下会 stop。实际ABI decoder
+已经拒绝零digest；该请求在Unhealthy外层直接得到ProcessExiting，不会到此handler分支。
+不能把不可达的局部分支当运行缺陷，未据此增加生产代码。
 
 ### r2 完整恢复通过
 
@@ -2865,3 +2865,61 @@ observer_sha256 `7f2dff073db90249f15178c13a2f874a0cc4f9eb02cf8d4bd9b711a30dd289c
 trace_sha256 `291d476c1502e0accbc55909927e9f900ce715c1b9ac13a945be740eb69b4240`；
 observations SHA256 `4d691d1d2e2f361736cc9ddc0e4c180e8b243f5ed6026774f873552d22b755b3`；
 verifier SHA256 `7d21be754abbd8df4f28c42c714b8776643d884353dc360103c0c3b77bf76f4c`。
+
+
+## 67. 撤销零 digest 误报，补初始化后的 pre-Ready MM 时序
+
+先核对§65记录的malformed ReadyFailed待办。`shared::kernel_abi::decode_current_execution`
+在构造 `BootRootReadyFailed` 之前拒绝全零digest；已有
+`request_decoder_checks_atomic_and_current_execution_shapes`明确覆盖这组wire，定向重跑通过
+（`/tmp/scriptos-readyfailed-decoder-proof.log`）。Unhealthy dispatcher的非终态/未解码allowlist
+随后通过原terminal reply返回ProcessExiting，因而不会进入handler的零digest分支。
+这个待办是漏看上游decoder后的误报，现撤销，不做无效修补。
+
+继续核对未覆盖的MM初始化时序。真实MM在原首次BootRootReady之前已经依次完成
+ImportWindowDescribe、窗口完整校验、MM私有registry.stage，以及Clock、ControlBuffer snapshot/
+close、Endpoint短Wait的runtime contract预检。选择在该原用户Ready ecall处核对完整请求后，
+仅把user PC设为0；这能覆盖初始化读取和私有candidate已形成时的Armed MM死亡。
+它仍早于内核Ready admission，不能冒称materializer `prepared_mm_import` 已存在；后者只有
+Ready preclose调用gateway.prepare_import成功后才保留，需要独立的retry/retirement测试。
+生产代码沿用v51/formal66，不新增栈调整、owner或兼容路径。
+
+### staged import 的 terminal preflight 覆盖
+
+扩展原 `pre_ready_mm_loss_then_pm_loss_retains_exact_prepared_control_graph` fixture，先执行
+真实 Ready composite，并让 resident gateway 的下一次 scrub 返回 WouldBlock。这样由原
+`prepare_import` 形成 staged candidate，window实际进入Closing；ledger仍只有PM Ready、
+handoff仍Armed、control仍Prepared，import prepare一次、commit/retire均零次。
+
+随后继续原MM/PM D90、terminal window progress到Closed、错误termination/control拒绝与
+exact terminal registry retirement预检。预检成功后candidate仍staged，commit/retire仍零次，
+证明它没有被误当成已移交或被预检消费。定向host测试通过，日志
+`/tmp/scriptos-staged-mm-retirement-preflight.log`。这个fixture没有全root Completion/双方ack
+屏障，因此没有调用retirement commit；实际 `retire_import` 消费以及完整final wave的组合
+仍待覆盖，不能用component preflight测试代签，也不伪造private字段或绕过屏障。
+
+### 初始化后、Ready 请求前的真实故障通过
+
+`audit-seven-v51-mm-initialized-pre-ready-fatal-r2/` 的 runner 与独立 `verify.py` 均通过。
+MM实际完成窗口校验和私有registry staging；六次启动调用的完整wire及返回逐项核对，
+前五次成功，最后的Endpoint短Wait按原契约返回DeadlineExceeded。随后核对原BootRootReady
+请求及MM digest，仅设置user PC=0，实际trap CSR为12/0/0，Ready仍未提交。
+
+MM D90提交一次、Active control撤销零次；PM原Wait返回Terminal后自然Exit16/stage6。
+49页transport加829页semantic，共878份唯一HS scrub请求/响应身份相关通过；2根published、
+5根unpublished，7次final prepare先于effect，35项release/completion/双方ack事件完成后，
+原registry退役一次。883轮true后false，没有恢复已死MM或PM barrier后的用户上下文。
+QEMU/GDB均已结束，run.raw已删除；生产工件仍为§66的v51/formal66，本轮仅改host测试。
+
+首次observer在第六次调用前错误假定所有初始化请求都属于KernelCall0；实际WaitOne使用
+KernelCall1，因此该轮在故障注入前停止。已保留failure-observations.json；r2只纠正观察器的
+wire断言，不修改guest请求或deadline，这次失败不归类为内核故障。
+
+runner SHA256 `eb5e4fe2f7be8738ccd36ef3362b5e4a72e96f3b8e4124e7c3b759362ce66387`；
+observer SHA256 `fc5c0c8d880be748080648993302e28e99b2b7d035ff7cda3c4296e16e8cf8d7`；
+trace SHA256 `508f78af461da7a71d99907c88b03f6473c5f6bdfc4b129339bd10b967baabc6`；
+observations SHA256 `1c3a272269554b72ea6c9c12d34f88b62cb0e105c8152c4ba08f43366d733ef4`；
+verifier SHA256 `d84388dacf1b2310e1c3814f2500be168b78b839da838b4d0766c0bfd5dab617`。
+
+这次只补齐MM私有candidate已经形成的pre-Ready时序；内核staged import跨完整final wave
+被实际消费的组合仍是下一项，2.3/2.4及C3整体不据此勾选。

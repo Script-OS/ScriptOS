@@ -103,6 +103,14 @@ Thread/idle stack、240KiB runtime call-depth/live-token预算和16KiB入口余�
 scratch的要求。预算与PM接缝记录见[临时决策§30–31](decision-review-2026-09-08.md#30-用户裁决扩大内核栈停止围绕旧单帧阈值做优化)。
 新预算已通过 formal26 的 ELF/backing/signed raw 门与 v17 QEMU 回归；容量放宽不代签2.4资源闭包。
 
+**最新验证补充（临时§67）**：生产基线v51/formal66沿用256KiB栈，完整最深调用链231,328字节。
+MM完成窗口校验、私有registry staging及六次启动调用后，在原Ready请求处注入真实取指故障，
+MM原D90、PM自然退出、878页回收、35项final事件、registry退役及883轮结束通过独立核验。
+本轮只扩展host fixture，覆盖内核staged import因scrub Retry保留后经MM/PM终止与window关闭的
+terminal retirement预检；未越过Completion/双方ack屏障。下一步覆盖staged candidate实际退役
+与完整final wave的组合，其它故障时序和C3出口保持未完成。零digest ReadyFailed待办经完整
+decoder/dispatcher调用链核对撤销为误报；证据和边界见[临时§67](decision-review-2026-09-08.md#67-撤销零-digest-误报补初始化后的-pre-ready-mm-时序)。
+
 **2026-09-08 MM D90 当前切片**：Ready MM 已接联合 control revoke/fault freeze/provider Closing，
 Started-not-Ready MM 复用同一 D90 尾段并保留实际 Armed handoff / Prepared control；双方退出顺序、
 exact replay 和 commit 身份漂移拒绝通过 907 项 kernel host 回归。formal26 完整门及 1 项 signed
