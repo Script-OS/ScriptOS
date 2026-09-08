@@ -408,3 +408,15 @@ detach，也不从空 fault slot 重建回滚证明。原 materializer-owned 回
 
 这一扫描只推进真实 scrub/recycle；空 scrub journal 不构成 unpublished Completion 或整代
 退役。混合代的 typed final-release 与全代 rollback receipt 之间的身份契约另行收敛。
+
+### MM StartFailed 的 import-window 关闭（2026-09-08）
+
+Target invariant：MM 尚未 StartCommit 时，整棵 root 的 resident PTE detach 也覆盖原 sealed
+import window。普通 MappingRecord 的 resident attachment 集不包含 transport 页，因此
+同一失败事务必须预检原 window projection、全部 RO+NX leaf/resident identity 和 transport
+retirement，再让原 window journal 消费这次 whole-root translation closure，保存逐页关闭事实
+并进入 Closing。随后仍须使用原 HS scrub/recycle 协议。不得重复逐页 unmap、伪造 Armed/StartFact，
+或根据空页表丢弃 transport backing。成功启动的预检只检查关闭能力，不改变 Sealed window。
+
+Current implementation evidence 与 Migration debt 分列在临时评审§54；这个 transport 闭包不
+自动转移 materializer-owned fault rollback，也不证明 MM StartFailed 后的整代 final release。

@@ -10534,6 +10534,12 @@ mod tests {
             WaitCommit::Waiting
         );
 
+        assert_eq!(
+            materializer.import_window_phase(),
+            BootImportWindowPhase::Sealed
+        );
+        let closures_before_failure = lifecycle.test_translation_closures();
+        let scrub_calls_before_failure = gateway.scrub_calls;
         let failure = materializer
             .start_mm(
                 &mut ledger,
@@ -10569,6 +10575,17 @@ mod tests {
             )
         );
         assert!(materializer.mm_start_failed());
+        // The same whole-root fence closes both semantic and transport PTEs. The original
+        // window retains its per-page scrub proofs without issuing another set of unmaps.
+        assert_eq!(
+            lifecycle.test_translation_closures(),
+            closures_before_failure + 1
+        );
+        assert_eq!(
+            materializer.import_window_phase(),
+            BootImportWindowPhase::Closing
+        );
+        assert_eq!(gateway.scrub_calls, scrub_calls_before_failure);
         let (reply_pm, reply_mm, reply_termination) =
             ledger.exact_mm_start_failed_reply_facts(pm_fact).unwrap();
         assert_eq!(reply_pm.process(), pm_process);
@@ -10622,6 +10639,52 @@ mod tests {
         assert_eq!(
             handoff.current_revocation(handoff_object),
             Err(KernelStatus::StaleHandle)
+        );
+
+        // Exercise the original window owner with the actual closed-page facts from root
+        // detach. A stale receipt and uncertain HS response must preserve the exact request.
+        let window = materializer.import_window_for_test();
+        assert_eq!(window.page_count(), 2);
+        let first_request = window.scrub_request(0).unwrap();
+        let stale = ScrubbedResidentReceipt::from_hivebase(
+            first_request.page(),
+            first_request.backing_operation() + 1,
+        )
+        .unwrap();
+        assert!(matches!(
+            window.prepare_recycle_page(0, stale, &resident),
+            Err((KernelStatus::OperationDenied, _))
+        ));
+        assert_eq!(window.scrub_request(0), Ok(first_request));
+        gateway.retry_scrub_on_call = Some(gateway.scrub_calls + 1);
+        let retry = gateway.scrub_backing(first_request).unwrap();
+        assert!(matches!(retry, BootResidentScrubOutcome::Retry(value)
+            if value.request() == first_request));
+        assert_eq!(window.scrub_request(0), Ok(first_request));
+        for index in 0..window.page_count() {
+            let request = window.scrub_request(index).unwrap();
+            let scrubbed = match gateway.scrub_backing(request).unwrap() {
+                BootResidentScrubOutcome::Complete(receipt) => receipt,
+                BootResidentScrubOutcome::Retry(_) => panic!("fixture retry is consumed once"),
+            };
+            let recycle = window
+                .prepare_recycle_page(index, scrubbed, &resident)
+                .unwrap();
+            window.commit_recycle_page(recycle, &mut resident);
+        }
+        assert_eq!(window.phase(), BootImportWindowPhase::Closed);
+        assert_eq!(gateway.scrub_calls, scrub_calls_before_failure + 3);
+        assert_eq!(
+            lifecycle.test_translation_closures(),
+            closures_before_failure + 1
+        );
+        assert_eq!(
+            lifecycle.termination_fact(mm_process),
+            Ok(reply_termination)
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(pm_process),
+            Ok(ProcessLifecycle::Live)
         );
 
         // MM StartCommit failure is a distinct partially published state: PM remains live and

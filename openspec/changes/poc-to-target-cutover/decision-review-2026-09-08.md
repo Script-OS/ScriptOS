@@ -2085,3 +2085,68 @@ uart `5e5ca1f87f446a530def20ed1d90b7a001c23779519078201ae86cdf6f655e96`。
 
 三条 QEMU/GDB 已退出，三个临时 run.raw 均删除；冻结 manifest 的所有文件重新核对摘要一致。
 OpenSpec strict 与 diff 检查通过。本轮只完成 D127 已规定的终态，2.4 整体仍未完成。
+
+## 54. MM 启动失败时保留 import-window 的关闭证明
+
+### 裁决与范围
+
+MM StartCommit 失败后，原 unpublished detach 会清整棵 root 的 PTE。这里包括 import window，
+但普通 resident attachment 统计主动跳过 transport 页。所以页表已经空了，原 window journal
+却仍是 Sealed，后续也无法再用逐页 unmap 取得关闭证明。
+
+按用户授权采用推荐方案：在同一失败 gate 中，先核对原 window 与 root detach 的包含关系、
+全部 RO+NX leaf/resident identity 和 transport retirement；整棵 root 只撤映射一次，原 window
+消费这次 translation closure 后保存原逐页关闭事实，进入 Closing，等待既有 HS scrub/recycle。
+正常 MM Start 的 admission 只做只读预检，不能提前关闭窗口。D130 正文同步此不变量。
+
+Thread/idle 栈维持 256 KiB。这个切片不做单帧压缩，不为暂存证明增加长期 owner。
+
+### 实现与验证
+
+实现使用原 `retirements` 和 `closed_pages` 数组，只增加同一 gate 内的窗口计划与临时逐页
+witness。计划绑定原 projection、root、ASID、target harts、leaf count/digest，提交同时核对
+原 window 身份。没有第二次 unmap，也没有新公开 ABI、长期 owner 或 AS closure kind。
+
+先加真实 materializer 失败断言，旧代码实际得到 Sealed 而失败（`/tmp/scriptos-mm-start-failed-window-red.log`）。
+修复后同一 fixture 验证：closure 只增加一次、window 为 Closing、StartFailed 原因与 PM Live
+状态保持。错误 backing-operation receipt 被拒绝，一次 HS 可重试响应后仍返回原 request，随后
+原两页都完成 scrub/recycle 到 Closed；这部分通过 cfg(test) 借用原窗口调用既有机制，没有新增
+生产清理入口。相邻 window fixture 验证错误 resident、越界页、错误 projection 拒绝且 Sealed
+保留。两个定向测试通过；旧正常逐页关闭也走同一 RO+NX/identity 只读检查。
+
+formal57 的 host/cross/ELF/debt 与实际签名 raw-image 门通过：926 项 kernel host 和 1 项
+signed raw 语义验证；最深退出调用链 231,328 bytes，Thread/idle 256 KiB。复核后删除没有调用者
+的 abort 接口，formal57-r2 完整门再次通过。该次源码清理改变了 kernel/raw 摘要，因此最终输入
+另冻结为 `audit-seven-v43-r2/`，不拿清理前镜像代签。
+
+最终 kernel SHA256 `755a76e6e8a7581c1b1626f9811f5d3f45c2ae98079c8f9ff0d3aff565d07d68`；
+boot `a8bb9eb170098cc5bd9082a5ab3281f5084a8ac7cd301dc54a8653775d58d025`，
+profile `5c857dd0e492651d8c579de5276c52c58218bfa586f551ae740576c7365af14a`。
+signed raw `1a7b6ddf1bb3e63b16197637cb82fce092ad032bc4ed6831e67f12ae40c133e0`；
+provisioned raw `5b07cc0754bf4e289e9843a1b8d1bd8f617cc820071da90e460495c0a1adc4b5`，
+其 boot protected prefix 逐字节保留，摘要
+`4e5627e84665df6b6762be18df24d1b0156e6a841457f41c82cafde8d1ff00c6`。
+
+清理前 v43 的 pre-Ready PM exit 回归已通过：MM Start=1、Ready=0，49 页 window 和 829 页
+semantic scrub，七根 Completion/双方 ack 后 registry retire 一次，884 轮 true 后 false。
+最终 v43-r2 同一场景也通过：MM Start=1、Ready=0，49 页 window +829 页 semantic HS scrub，
+五份原 unpublished fault rollback，七根 Completion/双方 ack 后原 registry retire 进入、返回
+各一次；884 轮 true 后下一轮 false，无 fatal 或退出后的用户恢复。最终 frozen manifest 复核
+一致，当前构建 kernel 与冻结文件逐字节全等；两次 QEMU/GDB 都已退出，run.raw 均已删除。
+
+这条 QEMU 回归覆盖正常 MM Start admission、共享 detach 机械原语和既有 pre-Ready 退出路径。
+MM StartFailed 新路径本轮只有真实 materializer host fixture 证据，尚未取得其 QEMU 整代闭包。
+
+runner SHA256 `463e01486f9c8ebcbce5b583574c81777bdad53537a53aebe5e5e5a1bdf52a80`。
+observer SHA256 `b4afc2c51057b57bb79a4112b93f42a52364d65e48fec5e73aca22c0614075f4`。
+trace SHA256 `8c4cbdaa12754d0d25a60a4ac4a1d8592b1dce88c37133c8c540a395ecf7c360`。
+uart SHA256 `a4fb91f39e55ab4bc910c7931e1c967f44534c5b4130e9a22dd62213f73038d1`。
+
+OpenSpec strict 与 diff 检查通过，2.4 整体保持未完成。
+
+### 独立债务
+
+MM StartFailed 的 fault rollback 目前仍由 materializer 持有。后续应在原 lease 消费点移交
+ledger 的 RolledBack journal，并补齐该失败身份的 idle scrub 与 registry retirement admission。
+不能事后复制一份回滚权，也不能把已 Live 的 PM 送回整代 prepublication rollback。该项和真实
+MM StartFailed QEMU final-release 验收单独推进，2.4 不勾选。

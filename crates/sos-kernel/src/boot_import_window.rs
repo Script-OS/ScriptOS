@@ -20,8 +20,8 @@ use crate::{
     },
     lifecycle::{
         AddressSpaceId, BootGenerationId, BootImportWindowProjection,
-        PreparedBootImportWindowClose, ProcessHandleTableAccess, ProcessPublicationAccess,
-        RootRoleId, StartCommitAuthority, StartFact,
+        PreparedBootImportWindowClose, PreparedBootUnpublishedDetach, ProcessHandleTableAccess,
+        ProcessPublicationAccess, RootRoleId, StartCommitAuthority, StartFact,
     },
     vm,
 };
@@ -273,6 +273,42 @@ pub(crate) struct PreparedBootImportWindowCommit {
     lifecycle: PreparedBootImportWindowClose,
     retry_phase: BootImportWindowPhase,
     page_count: usize,
+}
+
+/// Whole-root detach coupling for a sealed MM import window. The VM root detach owns the PTE
+/// mutation; this wrapper only retains the exact lifecycle projection while the transport
+/// retirements remain in the window journal.
+#[must_use = "a prepared root-detach window must be committed in the same gate"]
+pub(crate) struct PreparedBootImportWindowRootDetach {
+    lifecycle: PreparedBootImportWindowClose,
+    page_count: usize,
+    root: vm::TableRef,
+    asid: u16,
+    target_harts: u64,
+    leaf_count: u32,
+    leaf_digest: [u8; 32],
+}
+
+/// Opaque per-page witness minted only from a prepared window token and its retained retirement
+/// entry. Callers cannot provide an arbitrary resident identity to lifecycle fact construction.
+pub(crate) struct PreparedBootImportWindowRootDetachPage<'a> {
+    prepared: &'a PreparedBootImportWindowRootDetach,
+    index: u32,
+    page: vm::ResidentPageId,
+}
+
+impl PreparedBootImportWindowRootDetachPage<'_> {
+    pub(crate) const fn gate(&self) -> &PreparedBootImportWindowClose {
+        &self.prepared.lifecycle
+    }
+
+    pub(crate) const fn index(&self) -> u32 {
+        self.index
+    }
+
+    pub(crate) const fn page(&self) -> vm::ResidentPageId {
+        self.page
+    }
 }
 
 #[must_use = "a prepared pre-seal import-window abort must be committed immediately"]
@@ -1055,6 +1091,254 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
         self.prepare_close_current(lifecycle, resident, prepared_page_unmaps)
     }
 
+    /// Read-only failure-boundary admission for a sealed window whose PTEs will be removed by
+    /// the exact unpublished root-detach plan. No window phase, VM reservation or resident slot
+    /// is changed, so the healthy MM Start path can run this observation safely.
+    pub(crate) fn preflight_root_detach_close<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &self,
+        lifecycle: &StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        resident: &ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+        detach: &PreparedBootUnpublishedDetach,
+    ) -> Result<(), KernelStatus> {
+        let prepared = self.prepare_root_detach_observation(lifecycle, resident, detach)?;
+        let _ = prepared;
+        Ok(())
+    }
+
+    /// Prepare the window half for the terminal MM failure. The VM root detach remains
+    /// the sole PTE mutation; this token only reserves the exact transport retirements and moves
+    /// the window to ClosePrepared after every page has passed preflight.
+    pub(crate) fn prepare_prestart_root_detach<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        lifecycle: &StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        resident: &ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+        detach: &PreparedBootUnpublishedDetach,
+    ) -> Result<PreparedBootImportWindowRootDetach, KernelStatus> {
+        let prepared = self.prepare_root_detach_observation(lifecycle, resident, detach)?;
+        let page_count = prepared.page_count;
+        let seed = self.seed.ok_or(KernelStatus::StalePermit)?;
+        for index in 0..page_count {
+            let fact = match self.facts[index] {
+                Some(fact) => fact,
+                None => {
+                    for slot in &mut self.retirements[..index] {
+                        *slot = MaybeUninit::uninit();
+                    }
+                    return Err(KernelStatus::StalePermit);
+                }
+            };
+            let gva = match seed.gva.checked_add(index as u64 * vm::PAGE_SIZE) {
+                Some(gva) => gva,
+                None => {
+                    for slot in &mut self.retirements[..index] {
+                        *slot = MaybeUninit::uninit();
+                    }
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+            };
+            let retire = match resident.prepare_boot_transport_retire(
+                fact,
+                seed.mm_address_space,
+                gva,
+                self.binding_digest,
+            ) {
+                Ok(retire) => retire,
+                Err(status) => {
+                    for slot in &mut self.retirements[..index] {
+                        *slot = MaybeUninit::uninit();
+                    }
+                    return Err(status);
+                }
+            };
+            self.retirements[index].write(retire);
+        }
+        self.phase = BootImportWindowPhase::ClosePrepared;
+        Ok(prepared)
+    }
+
+    fn prepare_root_detach_observation<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &self,
+        lifecycle: &StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        resident: &ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+        detach: &PreparedBootUnpublishedDetach,
+    ) -> Result<PreparedBootImportWindowRootDetach, KernelStatus> {
+        if self.phase != BootImportWindowPhase::Sealed {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let seed = self.seed.ok_or(KernelStatus::StalePermit)?;
+        let projection = self.projection.ok_or(KernelStatus::StalePermit)?;
+        if detach.address_space() != seed.mm_address_space {
+            return Err(KernelStatus::StalePermit);
+        }
+        let gate = lifecycle.prepare_boot_import_window_close(seed.mm_address_space, projection)?;
+        if detach.root() != gate.root() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mapped_bytes = projection
+            .mapped_bytes()
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if self.page_count == 0 || self.page_count * vm::PAGE_SIZE as usize != mapped_bytes as usize
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        for index in 0..self.page_count {
+            let fact = self.facts[index].ok_or(KernelStatus::StalePermit)?;
+            let gva = seed
+                .gva
+                .checked_add(index as u64 * vm::PAGE_SIZE)
+                .ok_or(KernelStatus::InvalidDescriptor)?;
+            lifecycle.preflight_boot_import_window_page_detach(
+                &gate,
+                index as u32,
+                fact.page().resident_id(),
+            )?;
+            let _retire = resident.prepare_boot_transport_retire(
+                fact,
+                seed.mm_address_space,
+                gva,
+                self.binding_digest,
+            )?;
+        }
+        Ok(PreparedBootImportWindowRootDetach {
+            lifecycle: gate,
+            page_count: self.page_count,
+            root: detach.root(),
+            asid: detach.asid(),
+            target_harts: detach.target_harts(),
+            leaf_count: detach.vm_leaf_count(),
+            leaf_digest: detach.vm_leaf_digest(),
+        })
+    }
+
+    fn prepared_root_detach_page<'a>(
+        &self,
+        prepared: &'a PreparedBootImportWindowRootDetach,
+        index: usize,
+    ) -> PreparedBootImportWindowRootDetachPage<'a> {
+        assert_eq!(self.phase, BootImportWindowPhase::ClosePrepared);
+        assert_eq!(prepared.page_count, self.page_count);
+        assert!(index < prepared.page_count);
+        let retire = unsafe { self.retirements[index].assume_init_ref() };
+        PreparedBootImportWindowRootDetachPage {
+            prepared,
+            index: index as u32,
+            page: retire.page(),
+        }
+    }
+
+    pub(crate) fn commit_root_detach<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        prepared: PreparedBootImportWindowRootDetach,
+        detached: &vm::ResidentRootDetachFact,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) {
+        assert_eq!(self.phase, BootImportWindowPhase::ClosePrepared);
+        assert_eq!(prepared.page_count, self.page_count);
+        assert_eq!(Some(prepared.lifecycle.projection()), self.projection);
+        assert_eq!(
+            prepared.lifecycle.address_space(),
+            self.seed
+                .expect("prepared window retains its original seed")
+                .mm_address_space
+        );
+        assert_eq!(prepared.root, detached.root());
+        assert_eq!(prepared.asid, detached.asid());
+        assert_eq!(prepared.target_harts, detached.target_harts());
+        assert_eq!(prepared.leaf_count, detached.leaf_count());
+        assert_eq!(prepared.leaf_digest, detached.leaf_digest());
+        assert_eq!(prepared.lifecycle.root(), detached.root());
+        for index in 0..prepared.page_count {
+            let witness = self.prepared_root_detach_page(&prepared, index);
+            let retire = unsafe { self.retirements[index].assume_init_ref() };
+            let closed = lifecycle.commit_boot_import_window_page_detach(&witness, detached);
+            self.closed_pages[index].write(closed);
+            resident.commit_boot_transport_detach(*retire);
+            self.page_phases[index] = BootImportWindowPagePhase::Closing;
+        }
+        self.phase = BootImportWindowPhase::Closing;
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn prepare_close_current<
         const PROCESSES: usize,
@@ -1702,6 +1986,48 @@ mod tests {
             .unwrap();
         layout.seal.boot_import_window = Some(projection);
         lifecycle.address_space_seal(space, layout.seal).unwrap();
+
+        // The whole-root failure coupling observes each transport leaf without reserving an
+        // unmap token. A mismatched resident is rejected while the sealed window and PTEs stay
+        // untouched; the exact retained page identity then passes the same read-only gate.
+        let detach_gate = lifecycle
+            .prepare_boot_import_window_close(address_space, projection)
+            .unwrap();
+        let first_page = window.facts[0].expect("fixture retains first transport fact");
+        assert_eq!(
+            lifecycle.preflight_boot_import_window_page_detach(
+                &detach_gate,
+                0,
+                window.facts[1]
+                    .expect("fixture retains second transport fact")
+                    .page()
+                    .resident_id(),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(window.phase(), BootImportWindowPhase::Sealed);
+        lifecycle
+            .preflight_boot_import_window_page_detach(
+                &detach_gate,
+                0,
+                first_page.page().resident_id(),
+            )
+            .unwrap();
+        assert_eq!(
+            lifecycle.preflight_boot_import_window_page_detach(
+                &detach_gate,
+                2,
+                first_page.page().resident_id(),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut wrong_projection = projection;
+        wrong_projection.gva += vm::PAGE_SIZE;
+        assert!(matches!(
+            lifecycle.prepare_boot_import_window_close(address_space, wrong_projection),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(window.phase(), BootImportWindowPhase::Sealed);
 
         // transport 不在 MappingSet 中，但缺页、W/X 或额外 leaf 任一都会使 seal 失败；
         // successful seal 因而同时证明 exact 两页均为 RO+NX。

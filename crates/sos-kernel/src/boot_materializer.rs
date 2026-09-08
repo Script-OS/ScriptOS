@@ -6858,6 +6858,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         let detach = lifecycle
             .preflight_boot_unpublished_detach(root_plan, lease, fault, resident)
             .map_err(BootMaterializerError::AuthorityRejected)?;
+        if root_index == self.blueprint.mm_root_index as usize {
+            self.import_window
+                .preflight_root_detach_close(lifecycle, resident, &detach)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+        }
         unsafe { core::ptr::addr_of_mut!((*output).detach).write(detach) };
         let fault_rollback = fault
             .prepare_unpublished_fault_rollback(&lease)
@@ -6978,10 +6983,16 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         let failure_outcome = unsafe { failure_storage.assume_init_mut() };
         let root_plan = ledger_plan.root_start();
         let root_index = root_plan.root_index() as usize;
-        lifecycle.commit_boot_unpublished_detach(
+        let window_close = self
+            .import_window
+            .prepare_prestart_root_detach(lifecycle, resident, &failure_outcome.detach)
+            .expect("MM failure admission fixed the original window and root detach together");
+        let detached = lifecycle.commit_boot_unpublished_detach(
             unsafe { core::ptr::addr_of!(failure_outcome.detach).read() },
             resident,
         );
+        self.import_window
+            .commit_root_detach(window_close, &detached, lifecycle, resident);
         let lease = ledger.take_root_view_lease(root_plan);
         let fault_rollback = fault
             .commit_unpublished_fault_rollback(lease, unsafe {
@@ -9939,6 +9950,13 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
     #[cfg(test)]
     pub(crate) const fn import_window_phase(&self) -> BootImportWindowPhase {
         self.import_window.phase()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn import_window_for_test(
+        &mut self,
+    ) -> &mut BootImportWindowAuthority<IMPORT_PAGES> {
+        &mut self.import_window
     }
 
     #[cfg(test)]

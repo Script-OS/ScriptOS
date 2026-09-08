@@ -102,6 +102,14 @@ QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC r
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
 
+**2026-09-08 MM StartFailed transport 关闭**：原 window 与 whole-root detach 在同一失败
+事务预检，消费同一次 VM closure 后进入 Closing，原逐页凭证继续用于 HS scrub/recycle。
+正常 MM Start 只读预检；真实失败 fixture 已验证一次撤映射、错误 receipt 与可重试响应后
+两页实际回收至 Closed。fault rollback 的 ledger 归属、idle 调度和该身份的 registry retirement
+另行闭合，不以本切片代签整代失败收尾；证据见临时§54，2.4 保持未完成。
+formal57-r2 完整门与最终 v43-r2 pre-Ready PM exit QEMU 回归通过，884 轮推进；
+这条回归不代签 MM StartFailed 的 QEMU 收尾。
+
 **2026-09-08 Ready MM control 退役**：D127 的 Revoking→Retired 接入原全根 final wave。
 首个 effect 前核对原 ledger activation/termination 与 canonical profiles，全根 Completion/
 双方 ack 后清原 profile 并置 Retired；普通关表仍保留 Revoking。guest 重初始化、同代 MM

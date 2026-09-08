@@ -1389,6 +1389,30 @@ impl BootUnpublishedRootIdentity {
 }
 
 impl PreparedBootUnpublishedDetach {
+    pub(crate) const fn address_space(&self) -> AddressSpaceId {
+        self.address_space
+    }
+
+    pub(crate) const fn root(&self) -> vm::TableRef {
+        self.root
+    }
+
+    pub(crate) const fn asid(&self) -> u16 {
+        self.asid
+    }
+
+    pub(crate) const fn target_harts(&self) -> u64 {
+        self.vm_detach.target_harts()
+    }
+
+    pub(crate) const fn vm_leaf_count(&self) -> u32 {
+        self.vm_leaf_count
+    }
+
+    pub(crate) const fn vm_leaf_digest(&self) -> [u8; 32] {
+        self.vm_detach.leaf_digest()
+    }
+
     pub(crate) const fn leaf_count(&self) -> u32 {
         self.leaf_count
     }
@@ -1532,6 +1556,7 @@ struct UnpublishedResidentPageCommit {
     slot: usize,
     target_harts: u64,
     vm_leaf_digest: [u8; 32],
+    vm_detached: vm::ResidentRootDetachFact,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3451,6 +3476,10 @@ impl BootImportWindowPageClosedFact {
 impl PreparedBootImportWindowClose {
     pub(crate) const fn address_space(&self) -> AddressSpaceId {
         self.address_space
+    }
+
+    pub(crate) const fn root(&self) -> vm::TableRef {
+        self.root
     }
 
     pub(crate) const fn projection(&self) -> BootImportWindowProjection {
@@ -6578,6 +6607,20 @@ impl<
         page_index: u32,
         expected: vm::ResidentPageId,
     ) -> Result<vm::PreparedPageUnmap, KernelStatus> {
+        let gva = self.preflight_boot_import_window_page_detach(gate, page_index, expected)?;
+        self.vm
+            .prepare_unmap_resident_4k(gate.root, gva, expected)
+            .map_err(vm_status)
+    }
+
+    /// Preflight an import-window page whose PTE will be removed by a typed whole-root detach.
+    /// This deliberately does not reserve a second VM unmap token.
+    pub(crate) fn preflight_boot_import_window_page_detach(
+        &self,
+        gate: &PreparedBootImportWindowClose,
+        page_index: u32,
+        expected: vm::ResidentPageId,
+    ) -> Result<u64, KernelStatus> {
         self.verify_boot_import_window_open(gate.address_space, gate.projection)?;
         let mapped_bytes = gate
             .projection
@@ -6604,9 +6647,7 @@ impl<
         {
             return Err(KernelStatus::OperationDenied);
         }
-        self.vm
-            .prepare_unmap_resident_4k(gate.root, gva, expected)
-            .map_err(vm_status)
+        Ok(gva)
     }
 
     /// InitialLayoutSeal 尚未形成时的 terminal-only transport teardown。授权者必须是
@@ -6655,6 +6696,38 @@ impl<
             address_space: gate.address_space,
             gva,
             page,
+            projection: Some(gate.projection),
+        }
+    }
+
+    /// Mint the closed-page fact after a typed whole-root detach has removed the PTE. The
+    /// ordinary page-unmap token is intentionally not reused: the root detach owns that effect.
+    pub(crate) fn commit_boot_import_window_page_detach(
+        &mut self,
+        witness: &crate::boot_import_window::PreparedBootImportWindowRootDetachPage<'_>,
+        detached: &vm::ResidentRootDetachFact,
+    ) -> BootImportWindowPageClosedFact {
+        let gate = witness.gate();
+        assert_eq!(gate.root(), detached.root());
+        let mapped_bytes = gate
+            .projection
+            .mapped_bytes()
+            .expect("prepared import projection has representable mapped size");
+        let offset = u64::from(witness.index())
+            .checked_mul(vm::PAGE_SIZE)
+            .expect("prepared import page index cannot overflow");
+        assert!(offset < mapped_bytes);
+        let gva = gate
+            .projection
+            .gva
+            .checked_add(offset)
+            .expect("prepared import GVA cannot overflow");
+        assert_eq!(self.vm.query_perms(gate.root(), gva), Ok(None));
+        assert_eq!(self.vm.query_resident(gate.root(), gva), Ok(None));
+        BootImportWindowPageClosedFact {
+            address_space: gate.address_space,
+            gva,
+            page: witness.page(),
             projection: Some(gate.projection),
         }
     }
@@ -20672,7 +20745,7 @@ impl<
         &mut self,
         prepared: PreparedBootUnpublishedDetach,
         resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
-    ) {
+    ) -> vm::ResidentRootDetachFact {
         let expected_pages = prepared.unique_page_count;
         let expected_attachments = prepared.leaf_count;
         let bound = self.begin_unpublished_resident_detach(prepared);
@@ -20686,6 +20759,7 @@ impl<
             detached_attachments,
             resident_detach_digest,
         );
+        bound.vm_detached
     }
 
     #[inline(never)]
@@ -20762,6 +20836,7 @@ impl<
             slot,
             target_harts,
             vm_leaf_digest,
+            vm_detached,
         }
     }
 
