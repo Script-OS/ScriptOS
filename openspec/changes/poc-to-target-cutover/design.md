@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **per-root final release 与整代 receipt 解耦（2026-09-08）**：删除 unpublished plan/closure 中仅检查非零的全代 rollback digest，AddressSpaceClosureFact 编码换 v2 域；原整代 inventory/source receipt 保留。draft 与 ledger terminal root 输入共同使用原 typed final-release token，核对 Aborted permit 的 Process/LaunchOperation/LaunchAuthority、唯一 Frozen Thread、原 fault/AS/scrub/table 事实；不重建退休 draft，不添加替代 receipt。混合代 caller 和原 owner 最终事务另行接通；见临时评审 §50。
+
 - **未启动 root 的 detached scrub（2026-09-08）**：整代 D90/IPC/Device/layout 屏障后，将 ledger 持有完整 fault rollback fact 的 StartFailed root 加入原 resident journal 扫描；先核对全部原终止/AS身份，再经真实 HS receipt 每轮清零一页。未 Ready MM 的 transport 仍先关闭，StartFailed 不得再次走 published D130 detach。原 materializer-owned 回滚与混合代最终 Completion 保持独立；见临时评审 §49。
 
 - **未启动 root 的 fault 回滚证明（2026-09-08）**：PM child cleanup、abandonment 和 post-MM StartCommit 失败在首个副作用前准备 typed fault rollback，消费原 lease 后将完整 fact 留在原 ledger view slot。成功发布仍移动 lease；PM/MM 启动失败与整代 materializer 回滚保留原有 journal 所有权。历史证明观察核对静态 root、view 和 StartFailed 身份，不要求已经推进的 transaction sequence 或已经关闭的 WaitSource 不变。未启动 root scrub、Completion 和 generation retirement 另行闭合；见临时评审 §48。

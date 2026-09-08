@@ -8080,7 +8080,6 @@ impl BootGenerationLedger {
             || details.lease_digest() != identity.adopted_view.digest
             || details.lease_count() != identity.adopted_view.count
             || details.fault_closure_digest() == [0; 32]
-            || details.rollback_digest() == [0; 32]
             || details.released_borrow_count() != 0
             || completion.ipc_closure.is_some()
             || completion.device_closure.is_some()
@@ -11680,5 +11679,77 @@ mod runtime_gate_tests {
         );
         assert_eq!(ledger.health().unwrap().started_mask, 1);
         assert_eq!(ledger.health().unwrap().ready_mask, 1);
+        assert!(lifecycle
+            .prepare_terminal_boot_root_final_release(
+                child_plan,
+                child_rollback,
+                &resident,
+                endpoints.wait_core(),
+            )
+            .is_err());
+        let mut scrubbed = 0;
+        while let Some(request) = lifecycle
+            .next_resident_scrub_request(child_plan.process(), child_termination.exit, &resident)
+            .unwrap()
+        {
+            // Host HS model: only acknowledge the exact request from the real detach journal.
+            let receipt = crate::fault::ScrubbedResidentReceipt::from_hivebase(
+                request.page(),
+                request.backing_operation(),
+            )
+            .unwrap();
+            lifecycle
+                .commit_resident_scrub(
+                    child_plan.process(),
+                    child_termination.exit,
+                    &mut resident,
+                    receipt,
+                )
+                .unwrap();
+            scrubbed += 1;
+        }
+        assert!(scrubbed > 0);
+        assert!(lifecycle
+            .prepare_unpublished_rollback_final_release(
+                &child_draft,
+                child_plan.root_index(),
+                child_plan.initial_layout_seal_digest(),
+                child_rollback,
+                &resident,
+                endpoints.wait_core(),
+            )
+            .is_ok());
+        let mut wrong_authority = child_plan;
+        wrong_authority.expected_launch_authority = mm_plan.launch_authority();
+        let mut wrong_launch = child_plan;
+        wrong_launch.expected_launch_operation = mm_plan.launch_operation();
+        let mut wrong_thread = child_plan;
+        wrong_thread.expected_thread = pm_start.thread;
+        let mut wrong_seal = child_plan;
+        wrong_seal.expected_initial_layout_seal_digest[0] ^= 1;
+        for wrong in [wrong_authority, wrong_launch, wrong_thread, wrong_seal] {
+            assert!(lifecycle
+                .prepare_terminal_boot_root_final_release(
+                    wrong,
+                    child_rollback,
+                    &resident,
+                    endpoints.wait_core(),
+                )
+                .is_err());
+        }
+        assert!(lifecycle
+            .prepare_terminal_boot_root_final_release(
+                child_plan,
+                child_rollback,
+                &resident,
+                endpoints.wait_core(),
+            )
+            .is_ok());
+        // Preparation leaves completion to the later joint wave, after PM observations close.
+        assert!(lifecycle.completion_record(child_plan.process()).is_err());
+        assert_eq!(
+            lifecycle.termination_fact(child_plan.process()),
+            Ok(child_termination)
+        );
     }
 }

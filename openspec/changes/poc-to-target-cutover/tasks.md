@@ -102,6 +102,15 @@ QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC r
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
 
+**2026-09-08 per-root final release 输入收敛**：去掉原unpublished plan/closure对全代rollback
+receipt的耦合，原draft与ledger terminal root共用同一typed plan校验；Aborted permit的
+Process/LaunchOperation/LaunchAuthority、唯一Frozen Thread和原fault/AS/scrub/table必须全等。
+全代materializer预检保留，closure编码域改为v2。925项host和formal51完整签名门通过，最深
+231,328 bytes，256KiB栈不变。混合代caller、精确非零status准入和未Ready MM owner收尾仍待
+接通，2.4不勾选；详见临时§50。
+v38同镜像全Ready QEMU通过7次detach、829页真实HS scrub与7份Completion/双方ack，
+867轮true、第868轮false。此为原published路径的v2回归，不代签新adapter的runtime接线。
+
 **2026-09-08 未启动 root resident scrub**：在原整代屏障后，核对ledger完整fault rollback及
 lifecycle原StartFailed/detached身份，再复用原journal和HS request/receipt清零。925项host与
 formal49完整签名门通过，最深231,328 bytes，栈仍256KiB。v36真实PM提前退出完成全部829页

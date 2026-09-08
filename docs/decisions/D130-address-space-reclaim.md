@@ -307,6 +307,17 @@ cursor、exact `ReleasedBorrow`集合与空root，不包含`PreparedFaultDomainR
 closure plan，再在不返回普通错误的同一提交中写入全部CompletionRecord closure facts并推进ledger；禁止
 materializer先交一个“已回滚”参数，再由lifecycle单独相信它完成finalize。
 
+per-root unpublished plan绑定原Aborted StartPermit的Process、LaunchOperation与LaunchAuthority，
+唯一Frozen Thread、StartFailed/context/epoch、原fault rollback fact，以及已经闭合的detached
+scrub/root/ASID/table真值。输入可来自仍被materializer持有的draft，或ledger持有完整rollback
+fact的terminal root身份；后者不得重建已退休draft。两种输入适配使用同一个原typed plan及
+prepare/commit校验，不产生新的回收authority。
+
+整代BootGenerationRollbackReceipt及其digest只留在materializer/ledger inventory/source
+rollback边界，不作为per-root final-release输入。UnpublishedRollback closure details不携带
+这份全代digest，AddressSpaceClosureFact编码使用v2域。全代aggregate仍须在首个effect前完成
+自己的root-set、ledger槽和external owner预检，不能以per-root prepare成功代签整代退役。
+
 ## 实现切片
 
 1. 先建立不可由其它 crate module 伪造的 resident detach/scrub/recycle 原语、effect-free

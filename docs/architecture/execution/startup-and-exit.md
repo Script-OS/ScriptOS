@@ -936,7 +936,10 @@ ledger `RootViewsRollbackPending`、canonical root-set/empty-lease事实和全�
 
 目标代码所有权对应为两个不可转换的`ProductionRuntimeAuthority`窄composite。published路径只从
 exact Process/Exit解析当前事实，不读PM提供的资源完成位；unpublished路径只从aggregate
-内的`ProductionBootGenerationState`取得私有materializer，不把它或rollback receipt暴露给caller。
+内的私有materializer取得仍持有的draft，或从ledger取得原terminal root及完整fault rollback事实，
+再由lifecycle核对原Aborted permit、唯一Frozen Thread与实际AS/scrub/table真值。不得重建退休draft，
+不把materializer或rollback receipt暴露给caller。per-root plan不接收整代rollback receipt；其digest
+只属于inventory/source回滚边界。删去该per-root字段后的AddressSpaceClosureFact使用v2编码域。
 ledger对每个canonical root保存`TerminationFact + AddressSpaceClosureFact`观察对；整代commit在同一
 单hart runtime gate内按root顺序写CompletionRecord，全部成功后才一次推进ledger与retire
 materializer。因gate内没有外部观察点，这个规范化顺序是M1的本地原子commit；不需要也不允许

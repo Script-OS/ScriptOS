@@ -1825,3 +1825,47 @@ observer `4c640be8f820f04f2c94960915eb4efa167de726375fd36af35fa4d83e2b961e`，tr
 `f5eab5cf5e7c16aeaf4382db90c1368514f81f1abef318a231dba76f16c214db`，uart
 `71f386b0a051d068fbb1cee77868d1c4728e9979ff55fffc771eb9b7491085ad`。
 两个v36回归的QEMU/GDB已退出、run.raw已删除；OpenSpec strict与diff检查通过。
+
+
+## 50. per-root final release 只绑定原 root 回收事实
+
+沿 §49 的审计采用删除冗余输入的方案：PreparedUnpublishedRollbackFinalRelease 不再接收整代
+BootGenerationRollbackReceipt，UnpublishedRollbackAddressSpaceClosureDetails 删除其
+rollback_digest字段。该字段原来没有与预期整代receipt全等绑定，不能成为混合代root释放依据。
+实际关闭证明继续来自原UnpublishedFaultRollbackFact、StartFailed、DetachedAwaitingScrub完整
+closure、空root/ASID和quiescent HandleTable。AddressSpaceClosureFact编码换为v2域，保留两种
+closure kind；不添加替代receipt或兼容入口。整代materializer计数、inventory/source rollback
+操作及其digest保持原契约。
+
+unpublished final-release保留原draft输入适配，并增加ledger-derived terminal root输入适配，
+两者只构造同一种原typed plan，经同一effect-free校验。新的适配不重建BootRootLaunchDraft，
+必须核对原Aborted StartPermit的Process/LaunchOperation/LaunchAuthority，以及exact root的
+context/epoch/layout/fault和终态lifecycle真值。commit仍在原gate中重验后关闭实际资源。
+混合代caller、非零status的精确准入、全root最终plan联合预检，以及MM剩余owner终态事务继续
+接线；未使用新入口的production路径不能被视为已经获得完整混合代Completion。
+
+
+materializer两处在最终effect前保留原source lease epoch、bundle digest和rollback digest非零
+检查，删除的只是为了per-root输入临时构造的整代receipt。925项kernel host、真实PM清理fixture
+与formal51完整host/cross/ELF/debt/signed raw-image门通过；fixture验证scrub前拒绝、完成后两种
+输入prepare成功，错误authority/launch/thread/layout身份拒绝，prepare不生成Completion。
+fixture中的HS receipt仅为host模型，不代签真实HS执行。最深退出调用链仍为231,328 bytes，
+Thread/idle栈保持256KiB，不为降低单帧另加拆分或暂存实体。
+
+最终源码冻结为`audit-seven-v38/`，kernel
+`2599acb17aaab8d667c1fe98ae187bbc577240ebc00fe091e9df8b64aedb71ea`；boot/profile/七根ELF与v36
+相同。raw `7a4b0e232b593a6bff6cb0ede240594d8d30c9fa375a6853e65b77083436e380`，provisioned
+`a707698b0f676aaa743bbece686a769f065f0579c54f5da727f1957fa0d509a5`；受保护前缀逐字节不变，
+摘要`9da1ea3727d8ae7fcf6f6c2d19d1c9ab9d1e4b29357753f9b6c92b0436e5838f`。
+formal50/v37是补回aggregate检查前的中间产物，不作为最终源码证据。
+
+
+v38同镜像正常回归`audit-seven-v38-generation-final-release/`通过：7次D130 detach、829页真实
+HS scrub、7次final prepare先于首个最终effect，一轮提交7份Completion、ledger记录及双方ack。
+867轮true，第868轮false，done=true，Pending bulk为0。runner
+`b8a7d5ae482952eea9df322f29f906635cfc22619155a5577b181626a55cb80b`，observer
+`eed6bcdd4e7eaa8cf3f7829ba0adac20592ac4c893720f5f52bc9b81fa478e2c`，trace
+`6d2699a9e07cc1fc886c200b0fb6f5147188cd680deb8e14a58ce1f4ff856086`，uart
+`2b8673892335ca5de15d4fdfdc9ba44c474dbf3ae6e8f7edac7292756da259f1`。
+该回归覆盖closure v2对原published路径的影响，不作为尚未接入runtime的新terminal adapter证据。
+QEMU/GDB已退出，run.raw已删除；OpenSpec strict和diff检查通过。

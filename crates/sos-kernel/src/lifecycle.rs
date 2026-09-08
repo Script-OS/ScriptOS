@@ -41,7 +41,7 @@ use core::{
     mem::{ManuallyDrop, MaybeUninit},
 };
 
-use crate::boot_generation_ledger::{BootGenerationRollbackReceipt, BootRootStartPlan};
+use crate::boot_generation_ledger::BootRootStartPlan;
 use crate::boot_memory_handoff::BootObjectRouter;
 use crate::buffer::{
     BulkBufferBinding, BulkBufferCustodyPhase, BulkBufferMappingPublicationReceipt,
@@ -608,7 +608,6 @@ pub struct UnpublishedRollbackAddressSpaceClosureDetails {
     lease_digest: [u8; 32],
     lease_count: u32,
     fault_closure_digest: [u8; 32],
-    rollback_digest: [u8; 32],
     released_borrow_count: u32,
 }
 
@@ -635,10 +634,6 @@ impl UnpublishedRollbackAddressSpaceClosureDetails {
 
     pub const fn fault_closure_digest(self) -> [u8; 32] {
         self.fault_closure_digest
-    }
-
-    pub const fn rollback_digest(self) -> [u8; 32] {
-        self.rollback_digest
     }
 
     pub const fn released_borrow_count(self) -> u32 {
@@ -3197,7 +3192,7 @@ pub(crate) struct PreparedPublishedD90FinalRelease<const THREADS: usize, const H
     handle_count: usize,
 }
 
-/// Host-only typed final release core for an unpublished BootRoot rollback. Unlike published D90,
+/// Typed final release core for an unpublished BootRoot rollback. Unlike published D90,
 /// this token binds a committed rollback fact rather than a fault-domain release plan and never
 /// manufactures an AddressSpace reclaim receipt.
 #[must_use = "prepared unpublished rollback final release must be committed or discarded"]
@@ -3210,7 +3205,9 @@ pub(crate) struct PreparedUnpublishedRollbackFinalRelease<const VIEWS: usize> {
     role: RootRoleId,
     lifecycle_epoch: LifecycleEpoch,
     context: BoundExecutionContext,
-    rollback: BootGenerationRollbackReceipt,
+    thread: ObjectRef,
+    permit: ObjectRef,
+    launch: LaunchOperationId,
     fault_rollback: UnpublishedFaultRollbackFact<VIEWS>,
     expected_seal_digest: [u8; 32],
     exit: ExitOperationId,
@@ -19369,70 +19366,12 @@ impl<
         draft: &BootRootLaunchDraft,
         root_index: u32,
         expected_seal_digest: [u8; 32],
-        rollback: BootGenerationRollbackReceipt,
         fault_rollback: UnpublishedFaultRollbackFact<FAULT_VIEWS>,
         resident_lifecycle: &R,
         waits: &WaitCore<WT, WS, WR>,
     ) -> Result<PreparedUnpublishedRollbackFinalRelease<FAULT_VIEWS>, KernelStatus> {
-        let exit = ExitOperationId::new(draft.lifecycle_epoch().raw())
-            .ok_or(KernelStatus::InvalidDescriptor)?;
-        let record =
-            self.preflight_typed_final_release(draft.process(), exit, resident_lifecycle, true)?;
-        // The commit changes Process state before the infallible waiter unbind.  Include
-        // the exact WaitCore binding in the effect-free prepare gate; StartFailed may
-        // still skip only threads that were never bound for production publication.
-        self.preflight_unbind_waiters(draft.process(), waits)?;
-        if record.termination.cause != TerminationCause::StartFailed
-            || record.termination.lifecycle_epoch != draft.lifecycle_epoch()
-            || record.termination.address_space != Some(draft.address_space())
-            || record.termination.context != Some(draft.context())
-            || draft.context.subject
-                != (ExecutionSubject::BootRoot {
-                    generation: draft.boot_generation,
-                    role: draft.role,
-                })
-            || expected_seal_digest == [0; 32]
-            || rollback.generation() != draft.boot_generation
-            || rollback.rollback_digest() == [0; 32]
-            || fault_rollback.address_space() != draft.address_space()
-            || fault_rollback.pager_mode()
-                != (InitialPagerMode::BootWired {
-                    generation: draft.boot_generation,
-                    role: draft.role,
-                })
-            || fault_rollback.lease_digest() == [0; 32]
-            || fault_rollback.lease_count() == 0
-            || fault_rollback.closure_digest() == [0; 32]
-        {
-            return Err(KernelStatus::StalePermit);
-        }
-        self.preflight_detached_address_space_closure(draft.address_space())?;
-        let authority_slot = self.locate_launch_authority(draft.authority())?;
-        if !matches!(
-            self.authorities[authority_slot],
-            LaunchAuthoritySlot::Occupied {
-                    generation,
-                revocation_epoch: 0,
-                drafts_remaining: 0,
-                staged: 0,
-                scope: LaunchAuthorityScope {
-                    issuer: IssuerClass::BootServiceSet,
-                    subject: ExecutionSubject::BootRoot { generation: boot, role },
-                    draft_budget: 1,
-                    ..
-                },
-            } if generation == draft.authority().generation
-                && boot == draft.boot_generation()
-                && role == draft.role()
-        ) {
-            return Err(KernelStatus::StalePermit);
-        }
         let process_slot = self.locate_process(draft.process())?;
-        let handle_snapshot = preflight_unpublished_quiescent_handle_table(
-            self.publication.handles(process_slot),
-            None,
-        )?;
-        Ok(PreparedUnpublishedRollbackFinalRelease {
+        let prepared = PreparedUnpublishedRollbackFinalRelease {
             root_index,
             process: draft.process(),
             address_space: draft.address_space(),
@@ -19441,12 +19380,63 @@ impl<
             role: draft.role(),
             lifecycle_epoch: draft.lifecycle_epoch(),
             context: draft.context(),
-            rollback,
+            thread: draft.thread(),
+            permit: draft.permit(),
+            launch: draft.launch(),
             fault_rollback,
             expected_seal_digest,
-            exit,
-            handle_snapshot,
-        })
+            exit: ExitOperationId::new(draft.lifecycle_epoch().raw())
+                .ok_or(KernelStatus::InvalidDescriptor)?,
+            handle_snapshot: self.publication.handles(process_slot).snapshot_id(),
+        };
+        self.validate_prepared_unpublished_rollback_final_release(
+            &prepared,
+            resident_lifecycle,
+            waits,
+        )?;
+        Ok(prepared)
+    }
+
+    /// Prepare from retained ledger provenance after terminal cleanup, without reconstructing
+    /// a launch draft. The original Aborted permit and lifecycle slots remain authoritative.
+    pub(crate) fn prepare_terminal_boot_root_final_release<
+        R: ResidentPageLifecycle,
+        const FAULT_VIEWS: usize,
+        const WT: usize,
+        const WS: usize,
+        const WR: usize,
+    >(
+        &self,
+        root: BootRootStartPlan,
+        fault_rollback: UnpublishedFaultRollbackFact<FAULT_VIEWS>,
+        resident_lifecycle: &R,
+        waits: &WaitCore<WT, WS, WR>,
+    ) -> Result<PreparedUnpublishedRollbackFinalRelease<FAULT_VIEWS>, KernelStatus> {
+        let process_slot = self.locate_process(root.process())?;
+        let prepared = PreparedUnpublishedRollbackFinalRelease {
+            root_index: root.root_index(),
+            process: root.process(),
+            address_space: root.address_space(),
+            authority: root.launch_authority(),
+            boot_generation: root.generation(),
+            role: root.role(),
+            lifecycle_epoch: root.lifecycle_epoch(),
+            context: root.context(),
+            thread: root.thread(),
+            permit: root.permit(),
+            launch: root.launch_operation(),
+            fault_rollback,
+            expected_seal_digest: root.initial_layout_seal_digest(),
+            exit: ExitOperationId::new(root.lifecycle_epoch().raw())
+                .ok_or(KernelStatus::InvalidDescriptor)?,
+            handle_snapshot: self.publication.handles(process_slot).snapshot_id(),
+        };
+        self.validate_prepared_unpublished_rollback_final_release(
+            &prepared,
+            resident_lifecycle,
+            waits,
+        )?;
+        Ok(prepared)
     }
 
     fn validate_prepared_unpublished_rollback_final_release<
@@ -19461,6 +19451,36 @@ impl<
         resident_lifecycle: &R,
         waits: &WaitCore<WT, WS, WR>,
     ) -> Result<(), KernelStatus> {
+        let permit_slot = self
+            .locate_permit(prepared.permit)
+            .map_err(map_permit_locate_error)?;
+        if !matches!(
+            self.permits[permit_slot],
+            PermitSlot::Aborted { generation, process, launch, authority }
+                if generation == prepared.permit.generation
+                    && process == prepared.process
+                    && launch == prepared.launch
+                    && authority == prepared.authority
+        ) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let thread_slot = self.locate_thread(prepared.thread)?;
+        if !matches!(
+            self.threads[thread_slot],
+            ThreadSlot::Frozen { generation, process, .. }
+                if generation == prepared.thread.generation && process == prepared.process
+        ) {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.for_process_threads(prepared.process, |thread| {
+            if thread.slot == prepared.thread.slot
+                && thread.generation == prepared.thread.generation
+            {
+                Ok(())
+            } else {
+                Err(KernelStatus::StalePermit)
+            }
+        })?;
         let record = self.preflight_typed_final_release(
             prepared.process,
             prepared.exit,
@@ -19473,8 +19493,13 @@ impl<
             || record.termination.lifecycle_epoch != prepared.lifecycle_epoch
             || record.termination.address_space != Some(prepared.address_space)
             || record.termination.context != Some(prepared.context)
-            || prepared.rollback.generation() != prepared.boot_generation
-            || prepared.rollback.rollback_digest() == [0; 32]
+            || prepared.context.process != prepared.process
+            || prepared.context.subject
+                != (ExecutionSubject::BootRoot {
+                    generation: prepared.boot_generation,
+                    role: prepared.role,
+                })
+            || prepared.expected_seal_digest == [0; 32]
             || prepared.fault_rollback.address_space() != prepared.address_space
             || prepared.fault_rollback.pager_mode()
                 != (InitialPagerMode::BootWired {
@@ -19613,7 +19638,6 @@ impl<
                 lease_digest: prepared.fault_rollback.lease_digest(),
                 lease_count: prepared.fault_rollback.lease_count(),
                 fault_closure_digest: prepared.fault_rollback.closure_digest(),
-                rollback_digest: prepared.rollback.rollback_digest(),
                 released_borrow_count: 0,
             };
             assert_eq!(
@@ -19653,7 +19677,6 @@ impl<
             lease_digest: prepared.fault_rollback.lease_digest(),
             lease_count: prepared.fault_rollback.lease_count(),
             fault_closure_digest: prepared.fault_rollback.closure_digest(),
-            rollback_digest: prepared.rollback.rollback_digest(),
             released_borrow_count: 0,
         };
         let address_space_closure = self.commit_address_space_closure(
@@ -23851,7 +23874,7 @@ fn address_space_closure_digest(
     details: AddressSpaceClosureDetails,
 ) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS AddressSpaceClosureFact v1\0");
+    hasher.update(b"ScriptOS AddressSpaceClosureFact v2\0");
     hasher.update(&[match kind {
         AddressSpaceClosureKind::PublishedD90 => 0,
         AddressSpaceClosureKind::UnpublishedRollback => 1,
@@ -23903,7 +23926,6 @@ fn address_space_closure_digest(
             hasher.update(&details.lease_digest);
             hasher.update(&details.lease_count.to_le_bytes());
             hasher.update(&details.fault_closure_digest);
-            hasher.update(&details.rollback_digest);
             hasher.update(&details.released_borrow_count.to_le_bytes());
         }
     }

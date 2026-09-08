@@ -8557,18 +8557,13 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 }
             }
         }
-        let rollback = BootGenerationRollbackReceipt::from_materializer_cleanup(
-            self.generation,
-            self.blueprint.bundle_digest,
-            self.source_lease_epoch,
-            self.rollback_released_objects,
-            self.rollback_released_mappings,
-            self.rollback_released_pages,
-            self.rollback_released_root_launches,
-            self.rollback_released_address_spaces,
-            self.rollback_digest_state,
-        )
-        .ok_or(BootMaterializerError::WrongPhase)?;
+        // Whole-generation rollback identity belongs to this aggregate, not each root plan.
+        if self.source_lease_epoch == 0
+            || self.blueprint.bundle_digest == [0; 32]
+            || self.rollback_digest_state == [0; 32]
+        {
+            return Err(BootMaterializerError::WrongPhase);
+        }
         let mut finalizations = [const {
             MaybeUninit::<PreparedUnpublishedRollbackFinalRelease<MAX_LAYOUT_MAPPINGS>>::uninit()
         }; MAX_BOOT_ROOTS];
@@ -8584,7 +8579,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                         draft,
                         root_index as u32,
                         seal_digest,
-                        rollback,
                         fault_rollback,
                         resident,
                         waits,
@@ -8954,18 +8948,12 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
 
         // All D90 scrub/finalization checks are now complete.  Consume the retained launch
         // drafts in one last effect-free preflight, then close each AS and its authority.
-        let rollback = BootGenerationRollbackReceipt::from_materializer_cleanup(
-            self.generation,
-            self.blueprint.bundle_digest,
-            self.source_lease_epoch,
-            self.rollback_released_objects,
-            self.rollback_released_mappings,
-            self.rollback_released_pages,
-            self.rollback_released_root_launches,
-            self.rollback_released_address_spaces,
-            self.rollback_digest_state,
-        )
-        .ok_or(BootMaterializerError::WrongPhase)?;
+        if self.source_lease_epoch == 0
+            || self.blueprint.bundle_digest == [0; 32]
+            || self.rollback_digest_state == [0; 32]
+        {
+            return Err(BootMaterializerError::WrongPhase);
+        }
         let root_count = self.blueprint.root_count as usize;
         let mut finalizations = [const { MaybeUninit::<PreparedLedgerOwnedRootFinalRelease>::uninit() };
             MAX_BOOT_ROOTS];
@@ -8981,7 +8969,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     draft,
                     root.root_index(),
                     root.initial_layout_seal_digest(),
-                    rollback,
                     fault_rollback,
                     resident,
                     waits,
