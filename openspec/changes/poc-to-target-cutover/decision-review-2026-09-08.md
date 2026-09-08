@@ -2157,3 +2157,74 @@ invocation deadline，再提交原 MM StartPermit。当前 profile 的 launch wi
 ticks。这里要区分 invocation deadline 与封存的 launch-authority expiry：前者过期只会入口
 拒绝，后者在真实 StartCommit 重查时过期才产生 StartFailed。无需改 kernel fact/PTE/return，
 也不需要为失败验证新造一套 authority；实际调度可行性与终态仍待 harness 验证。
+
+## 55. MM StartFailed 的原 ledger 归属与最终退役
+
+上一切片已经保留 import-window 的关闭证明，本轮继续原失败事务。按用户授权采用推荐方案：
+MM 原 lease 在同一消费点交给 ledger 的 RolledBack journal，窗口与普通页沿现有逐页 HS scrub
+推进，原 registry 等全根 Completion/双方 ack 后退役。短生命计划中用可选的原 Armed/control
+绑定区分已启动与未启动 MM；没有绑定的计划不能放行这两类 handle 的最终观察关闭。
+
+这个方向不增加公开 phase、AS closure kind、回收 cursor 或第二 registry。PM 已 Live，仍走
+原 PM D90；PM/prepublication materializer rollback 保留原所有权。Thread/idle 栈保持256KiB。
+
+### 实现与 host / ELF 证据
+
+失败提交复用 `commit_terminal_root_fault_rollback`，消费原 lease 后只由 ledger 持有证明。
+身份预检同时核对原 launch draft、root seal、ledger/lifecycle termination 和 window seed；
+Closing/Closed 的空 phase 本身不授予权限。生产扫描按 ledger 的 MM role 选根，因为失败 MM
+没有 handoff attachment。最终 registry 计划仍在全部 root effect 前准备，Completion/双方 ack
+之后消费，PM 原 published D90 与其余 unpublished rollback 共用既有 final wave。
+
+真实 materializer fixture 验证：原 lease 不能二次消费；错误 termination 拒绝；HS Retry 和
+stale receipt 不改变原 window journal；两页经生产 progress 清零到 Closed；失败 registry
+计划不授权 handoff/control 关闭，也不提前写 Completion/ack。完整 formal58 门通过：926 项
+kernel host、signed raw 语义测试及 host/cross/ELF/debt 门。最深退出链仍为231,328 bytes，
+Thread/idle 预算256KiB。全量门曾发现误改正常 Prepared control 测试的状态预期，已恢复原
+WrongState 后重跑通过；这不是生产语义变更。
+
+### 冻结构建与运行证据
+
+最终构建：`target/c3-test-generation-20260907/audit-seven-v44/sha256.txt`。
+kernel SHA256 `069f2e5f94d02a8fdd8c9d7d287a5506c91c2d42affcb65436aa7cdd60fc6635`。
+signed raw SHA256 `f56a4719b57be1f1015f3c9d872ae8284631bdbc2a27636b970a04559d508f76`。
+provisioned raw SHA256 `0e5fb307c1adfad17b10f83306287acd204ce3159a3e6f1d3ada9421d05f0180`。
+受保护 boot prefix SHA256 `5923e48e932d6cae0abc624b160d1036fda268fbc284ed22420cb4c968cd0ea2`。
+
+同一 v44 的原 pre-Ready PM exit 回归通过：MM Start=1、Ready=0；49 页 window 与829 页
+semantic HS scrub，五份 unpublished rollback、七根 Completion/双方 ack，原 registry
+退役进入、返回各一次。884 轮 true 后下一轮 false，无 fatal 或 PM 退出后用户恢复。
+证据位于 `audit-seven-v44-pm-pre-ready-registry-final/observations.json`；runner SHA256
+`5618d556a07ee24d0d1f821d0d24de8731e89175dadba5c5a888f9ff75ba38c0`，observer SHA256
+`ffdebbb03d62164546b4034075e106b5d7d08566907dabd6c0fe6429e40bcfaa`，trace SHA256
+`6b889888f93448d0c07436c440520561e53db6e0032410dce0d85e68ec81aae7`。
+
+MM StartFailed QEMU r2 通过。PM 在 Clock::Now=1,156,062,850 ticks 时发出零 spec WaitMany，
+等待到1,456,062,851 ticks，实际返回 DeadlineExceeded；fresh Clock::Now=1,456,320,490 ticks，
+以此加10,000,000 ticks 作为有效 invocation deadline，提交原 MM StartPermit。真实启动重查
+产生 DeadlineExceeded；failure commit、原 root window detach 各一次，MM 没有 Ready 或
+published MM D90。随后从原用户 ecall 提交 PM ProcessExitDeclare。
+
+实际回收：49 页 window、829 页 semantic HS scrub，共878个唯一 backing/resident tuple；
+六份 unpublished fault rollback，一次 PM published D130 detach。七个 final prepare 均先于
+所有 final effect；一次 published final release、六次 unpublished final release，七根
+Completion/双方 ack 后原 registry retirement 进入、返回各一次。880轮 true 后下一轮 false，
+正好对应878页清零、一次 PM detach 和一次 final wave；无 fatal 或 PM exit 后用户恢复。
+
+证据目录：`audit-seven-v44-mm-startfailed-final-r2/observations.json`。
+runner SHA256 `cc1d91e38864ebfdca46d6c6ff829ffb8607cce4e0a3e0904f81cccf8b294c5a`。
+observer SHA256 `250cde4e91f1b05c65de5d3264ba4ca6008b7c72dec1f7c0b49688095e7cd6e7`。
+trace SHA256 `152ca64149f421cc7c4b7da8b444e4b3d77373ff95f744413c9ed3210433c6fb`。
+uart SHA256 `56cb16d3b1462703b4bf5549884cdc01d24b327e0181943764f93da542e95b10`。
+
+第一次 harness 在用户态读取内核地址失败，尚未发出故障请求，不计作内核失败或成功证据；
+r2 将内核身份观察移到真实 SRET 前，用户态只核对原 syscall 地址和 satp。只在真实用户
+ecall/返回地址之间写入下一项公开请求；没有修改 kernel authority、PTE、TrapFrame 或内核
+返回值。两个成功场景和第一次探测均已退出 QEMU/GDB，run.raw 已删除。
+
+### 边界
+
+本切片关闭§54留下的 MM StartFailed ledger/scrub/registry 债务，2.4整体仍不勾选。其它故障
+场景按原验收矩阵继续。不能仅因 ledger 保留 receipt、initialized 或旧待办注释，就新增
+所谓 generation retirement API；历史事实不是存活 lease。Audit admission 的 WaitSource
+按既定契约留至整代 reboot，guest 重初始化与 HS reset 仍是独立边界。

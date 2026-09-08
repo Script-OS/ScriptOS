@@ -1173,25 +1173,30 @@ fn require_scrub_complete(
 /// Short-lived owner admission for the same gate that finalizes every root. The original
 /// Armed/Prepared bindings may be consumed by MM's HandleTable close only while this plan is
 /// retained; the materializer registry is then retired, without manufacturing an import fact.
+/// A failed MM retains only its original termination binding and grants no producer close admission.
 #[must_use = "terminal registry retirement must follow the jointly prepared root final wave"]
 pub(crate) struct PreparedBootRegistryRetirement {
     registry: BootObjectRegistryReceipt,
-    armed: crate::boot_memory_handoff::BootMemoryHandoffArmedFact,
+    started_mm: Option<(
+        crate::boot_memory_handoff::BootMemoryHandoffArmedFact,
+        ObjectRef,
+    )>,
     termination: TerminationFact,
-    control: ObjectRef,
     mm_root_index: u32,
     prepared_import: Option<BootMemoryImportCommitRequest>,
 }
 
 impl PreparedBootRegistryRetirement {
-    pub(crate) const fn armed(&self) -> crate::boot_memory_handoff::BootMemoryHandoffArmedFact {
-        self.armed
+    pub(crate) const fn started_mm(
+        &self,
+    ) -> Option<(
+        crate::boot_memory_handoff::BootMemoryHandoffArmedFact,
+        ObjectRef,
+    )> {
+        self.started_mm
     }
     pub(crate) const fn termination(&self) -> TerminationFact {
         self.termination
-    }
-    pub(crate) const fn control(&self) -> ObjectRef {
-        self.control
     }
     pub(crate) const fn mm_root_index(&self) -> u32 {
         self.mm_root_index
@@ -3301,6 +3306,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 | BootMaterializerPhase::PmStarted
                 | BootMaterializerPhase::PmStartFailed
                 | BootMaterializerPhase::MmStarted
+                | BootMaterializerPhase::MmStartFailed
                 | BootMaterializerPhase::LaunchDraftsFailed
         ) || root_index >= self.drafted_launch_count
         {
@@ -6504,15 +6510,12 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         control: ObjectRef,
     ) -> Result<PreparedBootRegistryRetirement, BootMaterializerError> {
         let (handoff, registry) = self.preflight_mm_started_context(armed.start())?;
-        let (_, recomputed_registry, transfer_digest) = self.preflight_import_substrate()?;
+        let (recomputed_registry, transfer_digest) =
+            self.preflight_terminal_registry_inventory(ledger)?;
         self.import_window
             .preflight_terminal_binding(armed)
             .map_err(BootMaterializerError::AuthorityRejected)?;
-        if self.import_window.phase() != BootImportWindowPhase::Closed
-            || self.initial_view_token_count != 0
-            || self.root_fault_rollbacks.iter().any(Option::is_some)
-            || self.rejected_import_backing.is_some()
-            || handoff != armed.object()
+        if handoff != armed.object()
             || registry != recomputed_registry
             || registry.registry_digest() != armed.registry_snapshot_digest()
             || armed.generation() != self.generation
@@ -6528,23 +6531,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             || termination.context != Some(armed.start().context)
         {
             return Err(BootMaterializerError::WrongTransaction);
-        }
-        if ledger
-            .known_root_mask()
-            .map_err(BootMaterializerError::LedgerRejected)?
-            .count_ones()
-            != self.blueprint.root_count
-        {
-            return Err(BootMaterializerError::WrongTransaction);
-        }
-        for index in 0..self.blueprint.root_count as usize {
-            if self.root_materialization_receipt(index, registry)?
-                != ledger
-                    .root_materialization_receipt(index)
-                    .map_err(BootMaterializerError::LedgerRejected)?
-            {
-                return Err(BootMaterializerError::WrongTransaction);
-            }
         }
         let prepared_import = self
             .prepared_mm_import
@@ -6574,12 +6560,70 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         }
         Ok(PreparedBootRegistryRetirement {
             registry,
-            armed,
+            started_mm: Some((armed, control)),
             termination,
-            control,
             mm_root_index: self.blueprint.mm_root_index,
             prepared_import,
         })
+    }
+
+    /// A failed MM never armed its handoff or published MemoryControl. Its original ledger
+    /// rollback and registry still participate in the same canonical root final wave.
+    pub(crate) fn prepare_start_failed_registry_retirement(
+        &self,
+        ledger: &BootGenerationLedger,
+        termination: TerminationFact,
+    ) -> Result<PreparedBootRegistryRetirement, BootMaterializerError> {
+        self.preflight_mm_start_failed_context(ledger, termination)?;
+        if self.prepared_mm_import.is_some() {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        let (registry, _) = self.preflight_terminal_registry_inventory(ledger)?;
+        Ok(PreparedBootRegistryRetirement {
+            registry,
+            started_mm: None,
+            termination,
+            mm_root_index: self.blueprint.mm_root_index,
+            prepared_import: None,
+        })
+    }
+
+    fn preflight_terminal_registry_inventory(
+        &self,
+        ledger: &BootGenerationLedger,
+    ) -> Result<(BootObjectRegistryReceipt, [u8; 32]), BootMaterializerError> {
+        if self.import_window.phase() != BootImportWindowPhase::Closed
+            || self.initial_view_token_count != 0
+            || self.root_fault_rollbacks.iter().any(Option::is_some)
+            || self.rejected_import_backing.is_some()
+            || self.drafted_launch_count != self.blueprint.root_count as usize
+            || self.reserved_launch_count != self.blueprint.root_count as usize
+            || self.owned_address_space_count != self.blueprint.root_count as usize
+            || self.object_count != self.blueprint.requirements.memory_objects as usize
+            || self.reserved_mapping_count != self.blueprint.requirements.mapping_records as usize
+            || self.reserved_page_count != self.blueprint.requirements.resident_pages() as usize
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        let (_, registry, transfer_digest) = self.preflight_import_substrate()?;
+        if ledger
+            .known_root_mask()
+            .map_err(BootMaterializerError::LedgerRejected)?
+            .count_ones()
+            != self.blueprint.root_count
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        for index in 0..self.blueprint.root_count as usize {
+            if self.root_materialization_receipt(index, registry)?
+                != ledger
+                    .root_materialization_receipt(index)
+                    .map_err(BootMaterializerError::LedgerRejected)?
+            {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+        }
+        Ok((registry, transfer_digest))
     }
 
     /// All canonical root completions and acknowledgments have committed in the same gate.
@@ -6589,7 +6633,17 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         prepared: PreparedBootRegistryRetirement,
         gateway: &mut G,
     ) {
-        assert_eq!(self.phase, BootMaterializerPhase::MmStarted);
+        match prepared.started_mm {
+            Some((armed, _)) => {
+                assert_eq!(self.phase, BootMaterializerPhase::MmStarted);
+                assert!(self.import_window.preflight_terminal_binding(armed).is_ok());
+            }
+            None => {
+                assert_eq!(self.phase, BootMaterializerPhase::MmStartFailed);
+                assert_eq!(prepared.termination.cause, TerminationCause::StartFailed);
+                assert!(prepared.prepared_import.is_none());
+            }
+        }
         assert_eq!(self.object_registry_receipt, Some(prepared.registry));
         assert_eq!(
             self.prepared_mm_import
@@ -6597,10 +6651,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 .map(PreparedBootMemoryImport::request),
             prepared.prepared_import
         );
-        assert!(self
-            .import_window
-            .preflight_terminal_binding(prepared.armed)
-            .is_ok());
         if let Some(candidate) = self.prepared_mm_import.take() {
             gateway.retire_import(candidate);
         }
@@ -6610,7 +6660,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
     /// Registry ownership was transferred to MM or every canonical root was reclaimed.
     /// Erase the original materializer records in the same infallible tail before Retired is visible.
     fn commit_retire_registry(&mut self) {
-        assert_eq!(self.phase, BootMaterializerPhase::MmStarted);
+        assert!(matches!(
+            self.phase,
+            BootMaterializerPhase::MmStarted | BootMaterializerPhase::MmStartFailed
+        ));
         assert_eq!(self.import_window.phase(), BootImportWindowPhase::Closed);
         assert!(self.prepared_mm_import.is_none());
         assert_eq!(self.initial_view_token_count, 0);
@@ -6982,7 +7035,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         // discarded after the final ledger transition.
         let failure_outcome = unsafe { failure_storage.assume_init_mut() };
         let root_plan = ledger_plan.root_start();
-        let root_index = root_plan.root_index() as usize;
         let window_close = self
             .import_window
             .prepare_prestart_root_detach(lifecycle, resident, &failure_outcome.detach)
@@ -6993,13 +7045,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         );
         self.import_window
             .commit_root_detach(window_close, &detached, lifecycle, resident);
-        let lease = ledger.take_root_view_lease(root_plan);
-        let fault_rollback = fault
-            .commit_unpublished_fault_rollback(lease, unsafe {
-                core::ptr::addr_of!(failure_outcome.fault_rollback).read()
-            })
-            .expect("MM start-failure preflight fixed the exact unpublished fault rollback");
-        self.root_fault_rollbacks[root_index] = Some(fault_rollback);
+        ledger.commit_terminal_root_fault_rollback(
+            root_plan,
+            unsafe { core::ptr::addr_of!(failure_outcome.fault_rollback).read() },
+            fault,
+        );
 
         for (permit, generation) in failure_outcome.endpoint_aborts
             [..failure_outcome.endpoint_abort_count]
@@ -9253,9 +9303,74 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         Ok(())
     }
 
-    /// Close the started-but-not-Ready MM transport under the terminal idle gate. One step
-    /// closes the whole window or scrubs one page in its original journal. Registry, handoff,
-    /// control and semantic page ownership remain available for subsequent typed teardown.
+    /// Recover the exact failed-MM identity from its original ledger and materializer records.
+    /// This observes the retained rollback fact; it never recreates or consumes a view lease.
+    pub(crate) fn preflight_mm_start_failed_context(
+        &self,
+        ledger: &BootGenerationLedger,
+        termination: TerminationFact,
+    ) -> Result<BootRootStartPlan, BootMaterializerError> {
+        if self.phase != BootMaterializerPhase::MmStartFailed {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let mm_index = self.blueprint.mm_root_index as usize;
+        let mm_root = self
+            .blueprint
+            .root(mm_index)
+            .ok_or(BootMaterializerError::WrongRoot)?;
+        let draft = self.root_launch_draft(mm_index)?;
+        let plan = ledger
+            .root_start_plan_for_unpublished_rollback(mm_index)
+            .map_err(BootMaterializerError::LedgerRejected)?;
+        let seal_digest =
+            self.root_seal_digests[mm_index].ok_or(BootMaterializerError::WrongPhase)?;
+        if plan.generation() != self.generation
+            || plan.root_index() != self.blueprint.mm_root_index
+            || plan.role() != mm_root.role
+            || plan.process() != draft.process()
+            || plan.thread() != draft.thread()
+            || plan.permit() != draft.permit()
+            || plan.launch_authority() != draft.authority()
+            || plan.launch_operation() != draft.launch()
+            || plan.address_space() != draft.address_space()
+            || plan.lifecycle_epoch() != draft.lifecycle_epoch()
+            || plan.context() != draft.context()
+            || plan.initial_layout_seal_digest() != seal_digest
+            || draft.boot_generation() != self.generation
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        ledger
+            .retained_terminal_root_fault_rollback(plan)
+            .map_err(BootMaterializerError::LedgerRejected)?;
+        let recorded = ledger
+            .root_termination_fact(plan.process())
+            .map_err(BootMaterializerError::LedgerRejected)?
+            .ok_or(BootMaterializerError::WrongPhase)?;
+        if recorded != termination
+            || termination.process != plan.process()
+            || termination.exit
+                != ExitOperationId::new(plan.lifecycle_epoch().raw())
+                    .ok_or(BootMaterializerError::WrongTransaction)?
+            || termination.lifecycle_epoch != plan.lifecycle_epoch()
+            || termination.address_space != Some(plan.address_space())
+            || termination.context != Some(plan.context())
+            || termination.cause != TerminationCause::StartFailed
+            || termination.actor != crate::lifecycle::TerminationActor::Kernel
+            || termination.attachment_count != 0
+            || termination.attachments.iter().any(Option::is_some)
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        self.import_window
+            .preflight_terminal_root_binding(plan.generation(), plan.role(), plan.address_space())
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        Ok(plan)
+    }
+
+    /// Advance the original pre-Ready transport under the terminal idle gate. A started MM
+    /// first closes its window; a failed MM already owns Closing page proofs from root detach.
+    /// Both paths scrub at most one page per call and retain registry ownership until final release.
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn progress_terminal_import_window<
@@ -9272,6 +9387,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const ATTACHMENTS: usize,
     >(
         &mut self,
+        ledger: &BootGenerationLedger,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
             THREADS,
@@ -9284,34 +9400,57 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         >,
         gateway: &mut G,
         resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
-        armed: crate::boot_memory_handoff::BootMemoryHandoffArmedFact,
+        armed: Option<crate::boot_memory_handoff::BootMemoryHandoffArmedFact>,
         termination: TerminationFact,
     ) -> Result<bool, KernelStatus> {
-        if self.phase != BootMaterializerPhase::MmStarted
-            || armed.generation() != self.generation
-            || lifecycle.termination_fact(termination.process)? != termination
-            || termination.cause == TerminationCause::StartFailed
-            || termination.process != armed.start().process
-            || termination.lifecycle_epoch != armed.start().lifecycle_epoch
-            || termination.context != Some(armed.start().context)
-            || termination.address_space != Some(armed.start().address_space)
-        {
+        if lifecycle.termination_fact(termination.process)? != termination {
             return Err(KernelStatus::StalePermit);
         }
-        self.import_window.preflight_terminal_binding(armed)?;
+        let address_space = match armed {
+            Some(armed) => {
+                if self.phase != BootMaterializerPhase::MmStarted
+                    || armed.generation() != self.generation
+                    || termination.cause == TerminationCause::StartFailed
+                    || termination.process != armed.start().process
+                    || termination.lifecycle_epoch != armed.start().lifecycle_epoch
+                    || termination.context != Some(armed.start().context)
+                    || termination.address_space != Some(armed.start().address_space)
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                self.import_window.preflight_terminal_binding(armed)?;
+                armed.start().address_space
+            }
+            None => {
+                let plan = self
+                    .preflight_mm_start_failed_context(ledger, termination)
+                    .map_err(|error| match error {
+                        BootMaterializerError::AuthorityRejected(status) => status,
+                        BootMaterializerError::LedgerRejected(_) => KernelStatus::StalePermit,
+                        _ => KernelStatus::WrongState,
+                    })?;
+                plan.address_space()
+            }
+        };
         if self.import_window.phase() == BootImportWindowPhase::Closed {
             return Ok(false);
         }
-        let space = armed.start().address_space;
+        let space = address_space;
         let object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation)
             .ok_or(KernelStatus::StalePermit)?;
+        let expected_phase = if armed.is_some() {
+            crate::lifecycle::AddressSpacePhase::Frozen
+        } else {
+            crate::lifecycle::AddressSpacePhase::DetachedAwaitingScrub
+        };
         if !lifecycle.execution_inactive()
-            || lifecycle.address_space_phase(object)? != crate::lifecycle::AddressSpacePhase::Frozen
+            || lifecycle.address_space_phase(object)? != expected_phase
         {
             return Err(KernelStatus::WrongState);
         }
         match self.import_window.phase() {
             BootImportWindowPhase::Armed => {
+                let armed = armed.ok_or(KernelStatus::WrongState)?;
                 self.assert_import_window_close_unmaps_available();
                 let prepared = self.import_window.prepare_close(
                     armed.object(),

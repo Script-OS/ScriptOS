@@ -5084,12 +5084,7 @@ where
             if required && !complete {
                 return Err(KernelStatus::WrongState);
             }
-            if termination
-                .attachments
-                .iter()
-                .flatten()
-                .any(|object| object.kind == HandleType::BootMemoryHandoff)
-            {
+            if ledger.root_is_pm_or_mm(termination.process)?.1 {
                 if mm.replace(termination).is_some() {
                     return Err(KernelStatus::StalePermit);
                 }

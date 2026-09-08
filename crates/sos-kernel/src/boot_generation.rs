@@ -9316,10 +9316,11 @@ mod tests {
         while materializer.import_window_phase() != BootImportWindowPhase::Closed {
             assert!(materializer
                 .progress_terminal_import_window(
+                    &ledger,
                     &mut lifecycle,
                     &mut resident_gateway,
                     &mut resident,
-                    armed,
+                    Some(armed),
                     mm_termination,
                 )
                 .unwrap());
@@ -10591,6 +10592,12 @@ mod tests {
         assert_eq!(reply_pm.process(), pm_process);
         assert_eq!(reply_mm.process(), mm_process);
         assert_eq!(reply_termination.cause, TerminationCause::StartFailed);
+        let mm_root_plan = ledger.root_start_plan_for_unpublished_rollback(1).unwrap();
+        let mm_rollback = ledger
+            .retained_terminal_root_fault_rollback(mm_root_plan)
+            .unwrap();
+        assert_eq!(mm_rollback.address_space(), reply_mm.address_space());
+        assert!(ledger.preflight_root_view_lease(mm_root_plan).is_err());
         assert_eq!(
             crate::production_runtime::formal_mm_start_failure_status(reply_termination),
             Ok(KernelStatus::DeadlineExceeded)
@@ -10641,38 +10648,133 @@ mod tests {
             Err(KernelStatus::StaleHandle)
         );
 
-        // Exercise the original window owner with the actual closed-page facts from root
-        // detach. A stale receipt and uncertain HS response must preserve the exact request.
-        let window = materializer.import_window_for_test();
-        assert_eq!(window.page_count(), 2);
-        let first_request = window.scrub_request(0).unwrap();
-        let stale = ScrubbedResidentReceipt::from_hivebase(
-            first_request.page(),
-            first_request.backing_operation() + 1,
-        )
-        .unwrap();
+        // The production progress path must reject a mismatched terminal fact without touching
+        // the retained Closing request, then preserve the exact request across an uncertain
+        // provider response and finish both pages through the same gate.
+        let mut wrong_termination = reply_termination;
+        wrong_termination.status = wrong_termination.status.wrapping_add(1);
+        assert_eq!(
+            materializer.progress_terminal_import_window(
+                &ledger,
+                &mut lifecycle,
+                &mut gateway,
+                &mut resident,
+                None,
+                wrong_termination,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            materializer.import_window_phase(),
+            BootImportWindowPhase::Closing
+        );
         assert!(matches!(
-            window.prepare_recycle_page(0, stale, &resident),
-            Err((KernelStatus::OperationDenied, _))
+            materializer.prepare_start_failed_registry_retirement(&ledger, reply_termination),
+            Err(BootMaterializerError::WrongPhase | BootMaterializerError::WrongTransaction)
         ));
-        assert_eq!(window.scrub_request(0), Ok(first_request));
+        assert!(lifecycle.execution_inactive());
+        assert_eq!(
+            lifecycle.address_space_phase(mm_address_space),
+            Ok(AddressSpacePhase::DetachedAwaitingScrub)
+        );
+        assert!(materializer
+            .preflight_mm_start_failed_context(&ledger, reply_termination)
+            .is_ok());
         gateway.retry_scrub_on_call = Some(gateway.scrub_calls + 1);
-        let retry = gateway.scrub_backing(first_request).unwrap();
-        assert!(matches!(retry, BootResidentScrubOutcome::Retry(value)
-            if value.request() == first_request));
-        assert_eq!(window.scrub_request(0), Ok(first_request));
-        for index in 0..window.page_count() {
-            let request = window.scrub_request(index).unwrap();
-            let scrubbed = match gateway.scrub_backing(request).unwrap() {
-                BootResidentScrubOutcome::Complete(receipt) => receipt,
-                BootResidentScrubOutcome::Retry(_) => panic!("fixture retry is consumed once"),
-            };
-            let recycle = window
-                .prepare_recycle_page(index, scrubbed, &resident)
-                .unwrap();
-            window.commit_recycle_page(recycle, &mut resident);
+        assert_eq!(
+            materializer.progress_terminal_import_window(
+                &ledger,
+                &mut lifecycle,
+                &mut gateway,
+                &mut resident,
+                None,
+                reply_termination,
+            ),
+            Err(KernelStatus::WouldBlock)
+        );
+        assert_eq!(
+            materializer.import_window_phase(),
+            BootImportWindowPhase::Closing
+        );
+        let first_request = {
+            let window = materializer.import_window_for_test();
+            assert_eq!(window.page_count(), 2);
+            let request = window.scrub_request(0).unwrap();
+            let stale = ScrubbedResidentReceipt::from_hivebase(
+                request.page(),
+                request.backing_operation() + 1,
+            )
+            .unwrap();
+            assert!(matches!(
+                window.prepare_recycle_page(0, stale, &resident),
+                Err((KernelStatus::OperationDenied, _))
+            ));
+            assert_eq!(window.scrub_request(0), Ok(request));
+            request
+        };
+        assert_eq!(
+            materializer.import_window_for_test().scrub_request(0),
+            Ok(first_request)
+        );
+        while materializer.import_window_phase() != BootImportWindowPhase::Closed {
+            assert_eq!(
+                materializer.progress_terminal_import_window(
+                    &ledger,
+                    &mut lifecycle,
+                    &mut gateway,
+                    &mut resident,
+                    None,
+                    reply_termination,
+                ),
+                Ok(true)
+            );
         }
-        assert_eq!(window.phase(), BootImportWindowPhase::Closed);
+        assert_eq!(
+            materializer.progress_terminal_import_window(
+                &ledger,
+                &mut lifecycle,
+                &mut gateway,
+                &mut resident,
+                None,
+                reply_termination,
+            ),
+            Ok(false)
+        );
+        let mut wrong_registry_termination = reply_termination;
+        wrong_registry_termination.status = wrong_registry_termination.status.wrapping_add(1);
+        assert!(matches!(
+            materializer
+                .prepare_start_failed_registry_retirement(&ledger, wrong_registry_termination,),
+            Err(BootMaterializerError::WrongTransaction)
+        ));
+        let prepared_registry = materializer
+            .prepare_start_failed_registry_retirement(&ledger, reply_termination)
+            .unwrap();
+        assert!(prepared_registry.started_mm().is_none());
+        {
+            let control_object = materializer.initial_handle_object(1, 3).unwrap();
+            assert_eq!(control_object.kind, HandleType::MemoryControl);
+            let mut devices = DeviceAuthority::<0, 0>::new();
+            let router = crate::boot_memory_handoff::BootObjectRouter::new_with_memory_control(
+                &mut endpoint_authority,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                Some(&mut devices),
+            )
+            .with_terminal_registry_retirement(Some(&prepared_registry));
+            assert_eq!(
+                router.preflight_memory_handoff_final_release(handoff_object, &reply_termination),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(
+                router.preflight_memory_control_final_release(control_object, &reply_termination),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+        assert_eq!(ledger.root_completion_record(1), Ok(None));
+        assert_eq!(ledger.root_completion_acknowledged(1), Ok(false));
+        drop(prepared_registry);
         assert_eq!(gateway.scrub_calls, scrub_calls_before_failure + 3);
         assert_eq!(
             lifecycle.test_translation_closures(),
@@ -10775,6 +10877,14 @@ mod tests {
                     reason: BootGenerationUnhealthyReason::RootStartFailed
                 }
             )
+        );
+        assert_eq!(
+            ledger
+                .rolled_back_generation_roots()
+                .unwrap()
+                .map(|termination| termination.process)
+                .collect::<Vec<_>>(),
+            vec![mm_process]
         );
 
         let replay = terminate_boot_pm(

@@ -79,7 +79,7 @@ use crate::{
         ProcessPublicationAccess, ResidentPageLifecycle, ResidentReleaseSite, StartCommitAuthority,
         StartFact, TerminationActor, TerminationCause, TerminationFact,
     },
-    memory_control::MemoryControlAuthority,
+    memory_control::{MemoryControlAuthority, MemoryControlPhase},
     objects::ObjectAuthority,
     production_runtime::{
         ProductionFaultAuthority, ProductionLifeAuthority, PRODUCTION_DEVICES,
@@ -391,20 +391,68 @@ impl ProductionBootGenerationState {
         if !self.initialized {
             return Err(KernelStatus::WrongState);
         }
-        if self.handoff.phase() == BootMemoryHandoffPhase::Committed {
-            return Ok(false);
-        }
-        let (armed, _) =
-            self.preflight_pre_ready_mm_bindings(ledger, lifecycle, memory_control, termination)?;
+        let armed = if termination.cause == TerminationCause::StartFailed {
+            self.preflight_start_failed_mm_bindings(
+                ledger,
+                lifecycle,
+                memory_control,
+                termination,
+            )?;
+            None
+        } else {
+            if self.handoff.phase() == BootMemoryHandoffPhase::Committed {
+                return Ok(false);
+            }
+            Some(
+                self.preflight_pre_ready_mm_bindings(
+                    ledger,
+                    lifecycle,
+                    memory_control,
+                    termination,
+                )?
+                .0,
+            )
+        };
         let materializer = unsafe { self.materializer.assume_init_mut() };
         let gateway = unsafe { self.resident_gateway.assume_init_mut() };
         materializer.progress_terminal_import_window(
+            ledger,
             lifecycle,
             gateway,
             resident,
             armed,
             termination,
         )
+    }
+
+    fn preflight_start_failed_mm_bindings<PUB>(
+        &self,
+        ledger: &BootGenerationLedger,
+        lifecycle: &ProductionLifeAuthority<PUB>,
+        memory_control: &MemoryControlAuthority,
+        termination: TerminationFact,
+    ) -> Result<(), KernelStatus>
+    where
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+    {
+        if lifecycle.termination_fact(termination.process)? != termination {
+            return Err(KernelStatus::StalePermit);
+        }
+        unsafe { self.materializer.assume_init_ref() }
+            .preflight_mm_start_failed_context(ledger, termination)
+            .map_err(materializer_status)?;
+        // The original failed-root table abort already released these unpublished producers.
+        // Their absence is checked only after the exact root/termination/rollback proof above.
+        if !matches!(
+            self.handoff.phase(),
+            BootMemoryHandoffPhase::Vacant | BootMemoryHandoffPhase::Retired
+        ) || !matches!(
+            memory_control.phase(),
+            MemoryControlPhase::Vacant | MemoryControlPhase::Retired
+        ) {
+            return Err(KernelStatus::WrongState);
+        }
+        Ok(())
     }
 
     fn preflight_pre_ready_mm_bindings<PUB>(
@@ -492,6 +540,18 @@ impl ProductionBootGenerationState {
                 .root_termination_fact(root.process())
                 .map_err(|_| KernelStatus::StalePermit)?
                 .ok_or(KernelStatus::WrongState)?;
+            if termination.cause == TerminationCause::StartFailed {
+                self.preflight_start_failed_mm_bindings(
+                    ledger,
+                    lifecycle,
+                    memory_control,
+                    termination,
+                )?;
+                return unsafe { self.materializer.assume_init_ref() }
+                    .prepare_start_failed_registry_retirement(ledger, termination)
+                    .map(Some)
+                    .map_err(materializer_status);
+            }
             let (armed, control) = self.preflight_pre_ready_mm_bindings(
                 ledger,
                 lifecycle,

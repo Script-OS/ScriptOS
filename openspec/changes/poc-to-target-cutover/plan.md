@@ -144,6 +144,13 @@ QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC r
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
 
+**2026-09-08 MM StartFailed 最终收尾**：原 MM lease 消费点将完整 fault rollback fact
+移交 ledger RolledBack slot；原 window 与 semantic 页在既有 idle gate 清零，全根
+Completion/双方 ack 后退役原 registry。失败计划不授予 handoff/control 的最终关闭豁免。
+formal58 完整门通过；v44 的真实 launch-expiry StartFailed 场景经49+829页HS scrub、
+七根 final release/双方ack 后880轮停止，同内核 pre-Ready 回归884轮停止。Thread/idle 栈
+保持256KiB，最深退出链231,328 bytes。证据与边界见临时§55；2.4整体保持未完成。
+
 **2026-09-08 MM StartFailed transport 关闭**：原 window 与 whole-root detach 在同一失败
 事务预检，消费同一次 VM closure 后进入 Closing，原逐页凭证继续用于 HS scrub/recycle。
 正常 MM Start 只读预检；真实失败 fixture 已验证一次撤映射、错误 receipt 与可重试响应后

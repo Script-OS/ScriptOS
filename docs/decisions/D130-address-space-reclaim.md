@@ -420,3 +420,17 @@ retirement，再让原 window journal 消费这次 whole-root translation closur
 
 Current implementation evidence 与 Migration debt 分列在临时评审§54；这个 transport 闭包不
 自动转移 materializer-owned fault rollback，也不证明 MM StartFailed 后的整代 final release。
+
+### MM StartFailed 的 ledger 与 registry 收尾（2026-09-08）
+
+Target invariant：MM terminal start failure 必须在原 lease 消费点，把完整 fault rollback fact
+保存在 ledger 原 RolledBack slot；materializer 保留原 registry 元数据，不再拥有第二份回滚权。
+PM 后续 D90 和其余 root 的 typed terminal cleanup 完成后，原 window 的 Closing 页先经 HS
+逐页清零，再推进 ledger-owned DetachedAwaitingScrub 普通页。失败身份必须同时匹配原 MM
+root plan、ledger/lifecycle TerminationFact 与原 window binding，不补造 StartFact/Armed。
+
+未成功启动的 MM 已在原 table abort 中释放 Prepared handoff/control，final wave 不再为它
+提供这两种观察权的关闭豁免。原 registry 的短生命 retirement plan 可以携带此 StartFailed
+身份；同一 gate 完成全部 canonical roots 的 Completion 和双方 ack 后，消费原 registry 至
+Retired。不得把这些已发布/未发布 root 混合解释为整代 prepublication rollback，也不得用
+control/handoff 的空 phase 代替原 root/termination/rollback 身份证明。实现与证据见临时§55。

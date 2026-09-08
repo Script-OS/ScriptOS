@@ -956,10 +956,11 @@ impl<'a, O, D, A> BootObjectRouter<'a, O, D, A> {
         termination: &TerminationFact,
     ) -> Result<(), KernelStatus> {
         if let Some(prepared) = self.terminal_registry {
-            if object != prepared.armed().object() || *termination != prepared.termination() {
+            let (armed, _) = prepared.started_mm().ok_or(KernelStatus::OperationDenied)?;
+            if object != armed.object() || *termination != prepared.termination() {
                 return Err(KernelStatus::StalePermit);
             }
-            if self.handoff.armed_fact(object, prepared.armed().start())? != prepared.armed() {
+            if self.handoff.armed_fact(object, armed.start())? != armed {
                 return Err(KernelStatus::StalePermit);
             }
             return Ok(());
@@ -1014,14 +1015,11 @@ impl<'a, O, D, A> BootObjectRouter<'a, O, D, A> {
             .as_ref()
             .ok_or(KernelStatus::WrongHandleType)?;
         if let Some(prepared) = self.terminal_registry {
-            if object != prepared.control() || *termination != prepared.termination() {
+            let (armed, control) = prepared.started_mm().ok_or(KernelStatus::OperationDenied)?;
+            if object != control || *termination != prepared.termination() {
                 return Err(KernelStatus::StalePermit);
             }
-            return authority.preflight_pre_ready_d90(
-                object,
-                prepared.mm_root_index(),
-                prepared.armed(),
-            );
+            return authority.preflight_pre_ready_d90(object, prepared.mm_root_index(), armed);
         }
         authority.preflight_final_observation_release(object, termination)
     }

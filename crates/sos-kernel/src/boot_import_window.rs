@@ -803,6 +803,32 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
         Ok(())
     }
 
+    /// Bind the terminal MM-start-failure scrub to the original sealed window.  This path has
+    /// no handoff Armed fact: root detach already consumed the address-space layout, so only the
+    /// immutable seed and the retained Closing journal may authorize page progress.
+    pub(crate) fn preflight_terminal_root_binding(
+        &self,
+        generation: BootGenerationId,
+        role: RootRoleId,
+        address_space: AddressSpaceId,
+    ) -> Result<(), KernelStatus> {
+        if !matches!(
+            self.phase,
+            BootImportWindowPhase::Closing | BootImportWindowPhase::Closed
+        ) || self.armed.is_some()
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        let seed = self.seed.ok_or(KernelStatus::StalePermit)?;
+        if seed.generation != generation
+            || seed.mm_role != role
+            || seed.mm_address_space != address_space
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
     pub(crate) fn has_nonlive_building_tail(&self) -> bool {
         self.phase == BootImportWindowPhase::Building && self.reserved_count > self.live_count
     }
