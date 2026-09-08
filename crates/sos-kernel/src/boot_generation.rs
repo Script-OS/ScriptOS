@@ -7784,7 +7784,12 @@ mod tests {
         );
         assert_eq!(
             ledger.health().unwrap().unhealthy,
-            Some((2, BootGenerationUnhealthyReason::RootReadyFailed))
+            Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 2,
+                    reason: BootGenerationUnhealthyReason::RootReadyFailed
+                }
+            )
         );
         assert_eq!(
             service_lost.value().cause,
@@ -7908,7 +7913,12 @@ mod tests {
         );
         assert_eq!(
             ledger.health().unwrap().unhealthy,
-            Some((2, BootGenerationUnhealthyReason::RootReadyFailed))
+            Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 2,
+                    reason: BootGenerationUnhealthyReason::RootReadyFailed
+                }
+            )
         );
     }
 
@@ -8533,7 +8543,12 @@ mod tests {
         assert_eq!(ledger.health().unwrap().started_mask, 0b011);
         assert_eq!(
             ledger.health().unwrap().unhealthy,
-            Some((2, BootGenerationUnhealthyReason::RootStartFailed))
+            Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 2,
+                    reason: BootGenerationUnhealthyReason::RootStartFailed
+                }
+            )
         );
         let source = ledger
             .resolve_start_permit_wait_source(
@@ -8601,7 +8616,12 @@ mod tests {
         );
         assert_eq!(
             ledger.health().unwrap().unhealthy,
-            Some((2, BootGenerationUnhealthyReason::RootStartFailed))
+            Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 2,
+                    reason: BootGenerationUnhealthyReason::RootStartFailed
+                }
+            )
         );
         assert_eq!(
             fault.address_space_fault_phase(pm_exit.value().address_space.unwrap()),
@@ -9194,7 +9214,12 @@ mod tests {
         assert_eq!(ledger.health().unwrap().ready_mask, 0b001);
         assert_eq!(
             ledger.health().unwrap().unhealthy,
-            Some((0, BootGenerationUnhealthyReason::PmLost))
+            Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 0,
+                    reason: BootGenerationUnhealthyReason::PmLost
+                }
+            )
         );
         assert_eq!(
             ledger.exact_mm_start_failed_reply_facts(pm_fact),
@@ -9396,7 +9421,12 @@ mod tests {
         assert_eq!(ledger.health().unwrap().started_mask, 0b001);
         assert_eq!(
             ledger.health().unwrap().unhealthy,
-            Some((0, BootGenerationUnhealthyReason::RootReadyFailed))
+            Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 0,
+                    reason: BootGenerationUnhealthyReason::RootReadyFailed
+                }
+            )
         );
         assert_eq!(
             ledger.observe_root_ready_failure(pm_process, failure_digest),
@@ -9688,7 +9718,12 @@ mod tests {
         assert_eq!(ledger.health().unwrap().ready_mask, 0b01);
         assert_eq!(
             ledger.health().unwrap().unhealthy,
-            Some((1, BootGenerationUnhealthyReason::RootStartFailed))
+            Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 1,
+                    reason: BootGenerationUnhealthyReason::RootStartFailed
+                }
+            )
         );
         assert!(materializer.mm_start_failed());
         let (reply_pm, reply_mm, reply_termination) =
@@ -9828,7 +9863,12 @@ mod tests {
         );
         assert_eq!(
             ledger.health().unwrap().unhealthy,
-            Some((1, BootGenerationUnhealthyReason::RootStartFailed))
+            Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 1,
+                    reason: BootGenerationUnhealthyReason::RootStartFailed
+                }
+            )
         );
 
         let replay = terminate_boot_pm(
@@ -9971,7 +10011,12 @@ mod tests {
         assert_eq!(ledger.health().unwrap().started_mask, 0);
         assert_eq!(
             ledger.health().unwrap().unhealthy,
-            Some((0, BootGenerationUnhealthyReason::RootStartFailed))
+            Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 0,
+                    reason: BootGenerationUnhealthyReason::RootStartFailed
+                }
+            )
         );
         assert!(ledger.is_exact_pm_start_failed());
         assert!(!ledger.unpublished_root_leases_ready_for_rollback());
@@ -12965,7 +13010,12 @@ mod tests {
         let failed = ledger.mark_root_start_failed(pm_start_failure).unwrap();
         assert_eq!(
             failed.unhealthy,
-            Some((0, BootGenerationUnhealthyReason::RootStartFailed))
+            Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 0,
+                    reason: BootGenerationUnhealthyReason::RootStartFailed
+                }
+            )
         );
         assert_eq!(
             ledger.mark_root_start_failed(pm_start_failure).unwrap(),
@@ -13012,7 +13062,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             failed.value().unhealthy,
-            Some((1, BootGenerationUnhealthyReason::RootReadyFailed))
+            Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 1,
+                    reason: BootGenerationUnhealthyReason::RootReadyFailed
+                }
+            )
         );
         assert!(failed.wakes().as_slice().is_empty());
         let repeated = ledger
@@ -13031,7 +13086,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             lost.value().unhealthy,
-            Some((1, BootGenerationUnhealthyReason::RootLost))
+            Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 1,
+                    reason: BootGenerationUnhealthyReason::RootLost
+                }
+            )
         );
         assert!(lost.wakes().as_slice().is_empty());
     }
@@ -13362,7 +13422,12 @@ mod tests {
         let lost = ledger.mark_root_lost(child_termination).unwrap();
         assert_eq!(
             lost.unhealthy,
-            Some((1, BootGenerationUnhealthyReason::RootLost))
+            Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 1,
+                    reason: BootGenerationUnhealthyReason::RootLost
+                }
+            )
         );
         assert_eq!(ledger.mark_root_lost(child_termination).unwrap(), lost);
         assert_eq!(ledger.record_root_ready(pm_ready).unwrap(), lost);
@@ -13432,7 +13497,12 @@ mod tests {
         let lost = ledger.mark_root_lost(termination).unwrap();
         assert_eq!(
             lost.unhealthy,
-            Some((1, BootGenerationUnhealthyReason::RootLost))
+            Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 1,
+                    reason: BootGenerationUnhealthyReason::RootLost
+                }
+            )
         );
         let mut drifted = termination;
         drifted.status = 9;
@@ -15956,7 +16026,12 @@ mod tests {
             assert_eq!(ledger.phase(), BootGenerationPhase::Unhealthy);
             assert_eq!(
                 ledger.health().unwrap().unhealthy,
-                Some((2, BootGenerationUnhealthyReason::RootStartFailed))
+                Some(
+                    crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                        root_index: 2,
+                        reason: BootGenerationUnhealthyReason::RootStartFailed
+                    }
+                )
             );
             let termination = lifecycle.termination_fact(driver_process).unwrap();
             assert_eq!(termination.cause, TerminationCause::StartFailed);

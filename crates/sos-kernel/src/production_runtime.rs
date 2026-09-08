@@ -6169,8 +6169,10 @@ where
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
+        audit_failure: &mut Option<crate::invocation::AuditCapacityFailure>,
         output: *mut PreparedFormalOrdinaryInvokeStart,
     ) -> Result<(), KernelStatus> {
+        *audit_failure = None;
         let (current, is_mm) = unsafe { Self::validate_formal_current_active_root_trap(target) }?;
         if is_mm
             || current.process() != execution.process()
@@ -6312,6 +6314,7 @@ where
                     &identities,
                     dispatch,
                     now,
+                    audit_failure,
                     prepared_slot,
                 )?;
             } else {
@@ -6323,6 +6326,7 @@ where
                     &identities,
                     dispatch,
                     now,
+                    audit_failure,
                     prepared_slot,
                 )?;
             }
@@ -6333,6 +6337,24 @@ where
             core::ptr::addr_of_mut!((*output).identities).write(identities);
         }
         Ok(())
+    }
+
+    /// Rebind the actual create failure to this still-current ordinary root and exact admission
+    /// state. This never infers exhaustion from a generic status or creates a new failure fact.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn revalidate_formal_audit_capacity_failure(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        failure: &crate::invocation::AuditCapacityFailure,
+    ) -> Result<(), KernelStatus> {
+        unsafe { Self::rebind_formal_current_ordinary_root(target, execution) }?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        if ledger.active_runtime_generation()? != failure.generation() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        InvocationAuthority::new(invocations, waits).revalidate_audit_capacity_failure(failure)
     }
 
     /// Sibling of IPC prepare: the same scratch now owns the complete invisible Start. Keeping
@@ -17900,7 +17922,12 @@ mod tests {
             generation: BootGenerationId::new(1).unwrap(),
             started_mask: 0b111,
             ready_mask: 0b011,
-            unhealthy: Some((2, BootGenerationUnhealthyReason::RootStartFailed)),
+            unhealthy: Some(
+                crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                    root_index: 2,
+                    reason: BootGenerationUnhealthyReason::RootStartFailed,
+                },
+            ),
         };
         assert_eq!(
             classify_formal_pm_trap_shape(
@@ -17921,10 +17948,7 @@ mod tests {
             generation: BootGenerationId::new(1).unwrap(),
             started_mask: 0b111,
             ready_mask: 0b011,
-            unhealthy: Some((
-                2,
-                crate::boot_generation_ledger::BootGenerationUnhealthyReason::RootStartFailed,
-            )),
+            unhealthy: Some(crate::boot_generation_ledger::BootGenerationFirstFailure::Root { root_index: 2, reason: crate::boot_generation_ledger::BootGenerationUnhealthyReason::RootStartFailed }),
         };
         assert_eq!(
             classify_formal_post_mm_start_failure(
@@ -17971,10 +17995,7 @@ mod tests {
             generation: BootGenerationId::new(1).unwrap(),
             started_mask: 0b111,
             ready_mask: 0b111,
-            unhealthy: Some((
-                1,
-                crate::boot_generation_ledger::BootGenerationUnhealthyReason::RootReadyFailed,
-            )),
+            unhealthy: Some(crate::boot_generation_ledger::BootGenerationFirstFailure::Root { root_index: 1, reason: crate::boot_generation_ledger::BootGenerationUnhealthyReason::RootReadyFailed }),
         };
         assert_eq!(
             classify_formal_post_mm_start_failure(

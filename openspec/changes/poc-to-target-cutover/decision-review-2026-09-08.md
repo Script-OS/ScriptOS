@@ -397,7 +397,9 @@ Active转Unhealthy需联合预检未启动StartPermit的terminal wakes并实际�
 重放不重复transition。保留已准入Audit source/记录。当前Unhealthy并不允许普通Drain继续运行，
 因此不把“保留记录”写成“失败后仍可消费”；Audit waiter随其真实D90撤销。PM整代teardown和
 Unhealthy terminal入口收尾仍是独立闭环依赖，不能用first-failure类型重构冒充关闭2.4。
-本节为已审查的后续实施方向，尚未落代码。
+本节代码已接入实际create、IPC prepare和formal失败分支；28项release定向测试、kernel897/
+完整正式门通过。v13正常301条Drain/CryptoReady/mount回归通过；真实累计耗尽另做专项运行，
+不能据此关闭2.4或2.7。
 
 
 ## 22. 终局读取授权与最后observer关闭分开收束
@@ -536,3 +538,25 @@ RNG Reply/Entropy TakeResult/Close、CryptoReady、RawStore Ready及301条Drain�
 此证据仅覆盖copyout前的完整range/权限拒绝和随后重试。它没有触发uaccess汇编中的部分store
 故障，也没有证明Audit死亡后的D90闭包；两项仍未完成。不修改页表、ledger或kernel状态来
 替代正式路径证据。输入身份与trace摘要留在同目录observations.json，运行raw副本已清理。
+
+
+## 29. 容量首因在原Start gate内完成，失败回复使用终局身份证明
+
+§21采用caller-owned临时`Option<AuditCapacityFailure>`传出精确事实，各prepare入口先清空，
+只有实际create在合法source下拒绝capacity+1才写入。保留公开KernelStatus，通用调用不扩散新
+错误枚举；这个临时值不成为arena中的持久authority或重试游标。ledger首因改为Root/AuditCapacity
+判别类型，root termination数组只保存真实D90事实，后续root死亡不能覆盖容量首因。
+
+失败Start没有已创建Invocation，原同trap scratch可用于容量事务。预检current root、实际audit
+admission、ledger generation/policy generation与未启动StartPermit Terminal批次，再预检scheduler
+future wakes；首写前重验全部事实，提交ledger与wait后实际交付wake。WaitCore的既有批次已包含
+完整source before/after和waiter结果，直接作结构相等重验，不另存一份source snapshot。
+
+提交后generation已经Unhealthy，Active普通回复校验不能再用于这一条返回。采用已有ordinary
+terminal current-root证明，完成本次AuditUnavailable回复；与local Close复用同一终局回复helper。
+不放开下一次普通Invoke/Wait/Drain，也不借此开放PM Unhealthy入口。PM整代barrier、continuation
+及D90资源闭包仍按§26独立实现。
+
+首因类型增大使MM首次Ready的局部健康/唤醒结果多占32 bytes，首轮真实ELF栈门因此拒绝。
+该结果改用既有同trap暂存区，Retry和成功观察后释放占用；容量、对齐和无Drop都有静态检查。
+第二轮正式门MM首次Ready为24,208 bytes，全部runtime根保留原24KiB预算，未新增持久buffer。

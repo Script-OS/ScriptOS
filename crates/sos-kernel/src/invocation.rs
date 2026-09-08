@@ -892,6 +892,29 @@ pub(crate) struct PreparedAuditStreamActivation {
     source: crate::wait::PreparedWaitSource,
 }
 
+/// Exact generation-local fact emitted only when the next Invocation audit record would exceed
+/// the installed cumulative admission capacity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditCapacityFailure {
+    generation: BootGenerationId,
+    capacity: u64,
+    attempted_sequence: u64,
+}
+
+impl AuditCapacityFailure {
+    pub const fn generation(self) -> BootGenerationId {
+        self.generation
+    }
+
+    pub const fn capacity(self) -> u64 {
+        self.capacity
+    }
+
+    pub const fn attempted_sequence(self) -> u64 {
+        self.attempted_sequence
+    }
+}
+
 pub struct InvocationArena<const N: usize> {
     slots: [InvocationSlot; N],
     audit_slots: [InvocationAuditSlot; N],
@@ -1645,8 +1668,11 @@ impl<
         Ok(())
     }
 
-    fn preflight_audit_admission(&self) -> Result<u64, KernelStatus> {
-        let (_, capacity, source) = self
+    fn preflight_audit_admission(
+        &self,
+        failure: &mut Option<AuditCapacityFailure>,
+    ) -> Result<u64, KernelStatus> {
+        let (generation, capacity, source) = self
             .arena
             .audit_admission
             .ok_or(KernelStatus::AuditUnavailable)?;
@@ -1671,11 +1697,52 @@ impl<
         }
         let sequence = self.arena.next_audit_event_sequence;
         if sequence == 0 || sequence > capacity {
+            if capacity.checked_add(1) == Some(sequence) {
+                *failure = Some(AuditCapacityFailure {
+                    generation,
+                    capacity,
+                    attempted_sequence: sequence,
+                });
+            }
             return Err(KernelStatus::AuditUnavailable);
         }
         sequence
             .checked_add(1)
             .ok_or(KernelStatus::AuditUnavailable)
+    }
+
+    pub(crate) fn revalidate_audit_capacity_failure(
+        &self,
+        failure: &AuditCapacityFailure,
+    ) -> Result<(), KernelStatus> {
+        let (generation, capacity, source) = self
+            .arena
+            .audit_admission
+            .ok_or(KernelStatus::StalePermit)?;
+        let (source_sequence, readiness) = self
+            .waits
+            .source_snapshot(source)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        let has_terminal = self
+            .arena
+            .audit_slots
+            .iter()
+            .any(|slot| matches!(slot, InvocationAuditSlot::Terminal(_)));
+        if generation != failure.generation
+            || capacity != failure.capacity
+            || capacity.checked_add(1) != Some(failure.attempted_sequence)
+            || self.arena.next_audit_event_sequence != failure.attempted_sequence
+            || source_sequence > capacity
+            || readiness
+                != if has_terminal {
+                    AUDIT_RECORD_READABLE
+                } else {
+                    0
+                }
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
     }
 
     fn preflight_delegation(
@@ -1837,7 +1904,8 @@ impl<
         binding: InvocationBinding,
         now: Deadline,
     ) -> Result<ObjectRef, KernelStatus> {
-        self.create_inner(binding, None, now)
+        let mut failure = None;
+        self.create_with_audit_failure(binding, None, now, &mut failure)
     }
 
     pub fn create_delegated(
@@ -1846,17 +1914,20 @@ impl<
         parent: ObjectRef,
         now: Deadline,
     ) -> Result<ObjectRef, KernelStatus> {
-        self.create_inner(binding, Some(parent), now)
+        let mut failure = None;
+        self.create_with_audit_failure(binding, Some(parent), now, &mut failure)
     }
 
-    fn create_inner(
+    pub(crate) fn create_with_audit_failure(
         &mut self,
         binding: InvocationBinding,
         parent: Option<ObjectRef>,
         now: Deadline,
+        failure: &mut Option<AuditCapacityFailure>,
     ) -> Result<ObjectRef, KernelStatus> {
+        *failure = None;
         self.validate_create_binding(binding, now)?;
-        let next_audit_event_sequence = self.preflight_audit_admission()?;
+        let next_audit_event_sequence = self.preflight_audit_admission(failure)?;
         let delegation = match parent {
             Some(parent) => Some((parent, self.preflight_delegation(parent, binding)?)),
             None => None,
@@ -4012,6 +4083,178 @@ mod tests {
             authority.create(expected, Deadline::new(5, 6)),
             Err(KernelStatus::AuditUnavailable)
         );
+    }
+
+    #[test]
+    fn cumulative_audit_capacity_failure_is_exact_effect_free_and_revalidated() {
+        let generation = BootGenerationId::new(1).unwrap();
+        let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(1, &mut waits);
+        let expected = binding(
+            object(HandleType::Process, 1),
+            object(HandleType::Process, 2),
+            object(HandleType::Endpoint, 3),
+            9,
+            Deadline::new(100, 6),
+        );
+        let source = arena.audit_admission.unwrap().2;
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        authority.create(expected, Deadline::new(1, 6)).unwrap();
+        let slots_before = authority.arena.slots;
+        let audit_occupancy_before = authority.audit_occupancy();
+        let charges_before = authority.arena.charge_slots;
+        let source_before = authority.waits.source_snapshot(source).unwrap();
+        let sequence_before = authority.arena.next_audit_event_sequence;
+        let mut failure = None;
+
+        assert_eq!(
+            authority.create_with_audit_failure(expected, None, Deadline::new(2, 6), &mut failure,),
+            Err(KernelStatus::AuditUnavailable)
+        );
+        let failure = failure.unwrap();
+        assert_eq!(failure.generation(), generation);
+        assert_eq!(failure.capacity(), 1);
+        assert_eq!(failure.attempted_sequence(), 2);
+        assert!(authority.arena.slots == slots_before);
+        assert_eq!(authority.audit_occupancy(), audit_occupancy_before);
+        assert!(authority.arena.charge_slots == charges_before);
+        assert_eq!(authority.waits.source_snapshot(source), Ok(source_before));
+        assert_eq!(authority.arena.next_audit_event_sequence, sequence_before);
+        assert_eq!(
+            authority.revalidate_audit_capacity_failure(&failure),
+            Ok(())
+        );
+
+        let mut reused = Some(failure);
+        let invalid = InvocationBinding {
+            deadline: Deadline::new(2, 6),
+            ..expected
+        };
+        assert_eq!(
+            authority.create_with_audit_failure(invalid, None, Deadline::new(2, 6), &mut reused,),
+            Err(KernelStatus::DeadlineExceeded)
+        );
+        assert_eq!(reused, None);
+        authority.waits.destroy_source(source).unwrap();
+        assert_eq!(
+            authority.revalidate_audit_capacity_failure(&failure),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn non_cumulative_create_rejection_does_not_emit_audit_capacity_failure() {
+        let mut waits = Core::new();
+        let mut arena = InvocationArena::<1>::with_audit_capacity_for_test(64, &mut waits);
+        let expected = binding(
+            object(HandleType::Process, 1),
+            object(HandleType::Process, 2),
+            object(HandleType::Endpoint, 3),
+            9,
+            Deadline::new(100, 6),
+        );
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        authority.create(expected, Deadline::new(1, 6)).unwrap();
+        let mut failure = None;
+        assert_eq!(
+            authority.create_with_audit_failure(expected, None, Deadline::new(2, 6), &mut failure,),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(failure, None);
+    }
+
+    #[test]
+    fn invalid_audit_admission_state_never_emits_capacity_failure() {
+        let expected = binding(
+            object(HandleType::Process, 1),
+            object(HandleType::Process, 2),
+            object(HandleType::Endpoint, 3),
+            9,
+            Deadline::new(100, 6),
+        );
+        let stale = AuditCapacityFailure {
+            generation: BootGenerationId::new(1).unwrap(),
+            capacity: 1,
+            attempted_sequence: 2,
+        };
+
+        let mut waits = Core::new();
+        let mut arena = Arena::new();
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let mut failure = Some(stale);
+        assert_eq!(
+            authority.create_with_audit_failure(expected, None, Deadline::new(1, 6), &mut failure),
+            Err(KernelStatus::AuditUnavailable)
+        );
+        assert_eq!(failure, None);
+
+        for mode in 0..4 {
+            let mut waits = Core::new();
+            let mut arena = Arena::with_audit_capacity_for_test(4, &mut waits);
+            let source = arena.audit_admission.unwrap().2;
+            match mode {
+                0 => {
+                    waits.destroy_source(source).unwrap();
+                }
+                1 => {
+                    waits
+                        .publish_readiness(source, AUDIT_RECORD_READABLE)
+                        .unwrap();
+                }
+                2 => arena.next_audit_event_sequence = 0,
+                3 => arena.next_audit_event_sequence = u64::MAX,
+                _ => unreachable!(),
+            }
+            let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+            let mut failure = Some(stale);
+            assert_eq!(
+                authority.create_with_audit_failure(
+                    expected,
+                    None,
+                    Deadline::new(1, 6),
+                    &mut failure,
+                ),
+                Err(KernelStatus::AuditUnavailable),
+                "mode {mode}"
+            );
+            assert_eq!(failure, None, "mode {mode}");
+        }
+    }
+
+    #[test]
+    fn full_terminal_audit_slots_do_not_emit_capacity_failure() {
+        let mut waits = Core::new();
+        let mut arena = InvocationArena::<2>::with_audit_capacity_for_test(64, &mut waits);
+        let expected = binding(
+            object(HandleType::Process, 1),
+            object(HandleType::Process, 2),
+            object(HandleType::Endpoint, 3),
+            9,
+            Deadline::new(100, 6),
+        );
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        for ticks in [1, 3] {
+            let invocation = authority.create(expected, Deadline::new(ticks, 6)).unwrap();
+            authority
+                .publish_dispatched(invocation, Deadline::new(ticks, 6))
+                .unwrap();
+            authority
+                .cancel(invocation, Deadline::new(ticks + 1, 6))
+                .unwrap();
+            authority.release(invocation);
+        }
+        assert!(authority
+            .arena
+            .slots
+            .iter()
+            .any(|slot| matches!(slot, InvocationSlot::Vacant { .. })));
+        assert_eq!(authority.audit_occupancy(), 2);
+        let mut failure = None;
+        assert_eq!(
+            authority.create_with_audit_failure(expected, None, Deadline::new(5, 6), &mut failure,),
+            Err(KernelStatus::AuditUnavailable)
+        );
+        assert_eq!(failure, None);
     }
 
     #[test]

@@ -1072,6 +1072,10 @@ sequence-change 观察有效。第一条 Terminal 与 Invocation 终局共同发
 spool 真实物化后才 mint observation，初始表 staging 后绑定 snapshot；Audit StartCommit 的联合
 preflight 取得唯一 WaitSource，提交尾段在发布 Runnable 前启用累计 admission。Audit 死亡仅撤销
 用户 observation；source、未交付记录和累计额度留存本代至 reboot，以免阻断其余 D90 终结。
+精确累计额度耗尽仍向失败的Start返回`AuditUnavailable`，同时将本代首次失败记为AuditCapacity；
+它与临时并发capsule不足不同，不因Drain恢复额度，也不伪造root死亡。内核先联合提交未启动
+StartPermit的Terminal及其wake，再以exact current-root终局证明完成本次回复；后续普通调用仍
+受Unhealthy拒绝规则约束。该内部首因不增加公开wire字段或状态码。
 
 #### MemoryControl v3（D127）
 

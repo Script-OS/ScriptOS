@@ -109,6 +109,14 @@ Drain/Close/slot复用也不返还。kernel不为用户态spool逐条分配位�
 Audit继续Drain后恢复额度。这里保证的是下一次调用没有新副作用，先前已提交I/O仍有效，
 不宣称能在首次I/O前预测未知磁盘的整个mount工作量，也不伪造已完成操作的回滚。
 
+累计耗尽事实只由实际create在合法source/readiness下拒绝`capacity + 1`时产生，携带本代identity、
+capacity和attempted sequence。formal入口不得收到通用AuditUnavailable后再查arena猜原因：
+未绑定、source异常、sequence非法及并发capsule不足都不是这个首因。事实沿同次IPC prepare
+的临时输出传播；前置descriptor/route/policy拒绝清空该输出。公开错误仍为AuditUnavailable。
+ledger首因区分Root和AuditCapacity；后者不占任何root termination slot。提交前重验current、
+实际admission及完整wait批次，联合发布未启动StartPermit的Terminal并交付所有wake；随后只完成
+本次失败回复，不开放Unhealthy普通调用。后续D90追加真实root事实，保留原首因。
+
 这显式收紧此前“容量覆盖所有受支持geometry/recovery输入到成功出口”的表述：超出本代预算
 可因资源不足终止启动，不能把合法磁盘误报为格式错误，也不能把这种失败当作正常/恢复成功验收。
 具体machine额度和七根实际页预算仍需在接线中给出证据；C5前durable门及完整系统目标保持。

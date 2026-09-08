@@ -713,7 +713,41 @@ const _: () = {
     assert!(!core::mem::needs_drop::<
         InvokeStartResult<PRODUCTION_THREAD_SLOTS>,
     >());
+    // A rejected Start has no initialized IPC token; its storage can hold the bounded failure
+    // transaction until all future wakes are delivered in this same trap.
+    assert!(
+        core::mem::size_of::<
+            crate::boot_generation_ledger::PreparedBootAuditCapacityFailure<
+                PRODUCTION_THREAD_SLOTS,
+            >,
+        >() <= core::mem::size_of::<crate::production_runtime::PreparedFormalOrdinaryInvokeStart>()
+    );
+    assert!(
+        core::mem::align_of::<
+            crate::boot_generation_ledger::PreparedBootAuditCapacityFailure<
+                PRODUCTION_THREAD_SLOTS,
+            >,
+        >() <= core::mem::align_of::<crate::production_runtime::PreparedFormalOrdinaryInvokeStart>(
+        )
+    );
+    type MmReadyCommit = crate::boot_generation_ledger::BootGenerationWaitCommit<
+        crate::boot_generation_ledger::BootGenerationHealth,
+        PRODUCTION_THREAD_SLOTS,
+    >;
+    assert!(
+        core::mem::size_of::<MmReadyCommit>()
+            <= core::mem::size_of::<crate::production_runtime::PreparedFormalOrdinaryInvokeStart>()
+    );
+    assert!(
+        core::mem::align_of::<MmReadyCommit>()
+            <= core::mem::align_of::<crate::production_runtime::PreparedFormalOrdinaryInvokeStart>(
+            )
+    );
+    assert!(!core::mem::needs_drop::<MmReadyCommit>());
     assert!(!core::mem::needs_drop::<FormalMmStartScratch>());
+    assert!(!core::mem::needs_drop::<
+        crate::boot_generation_ledger::PreparedBootAuditCapacityFailure<PRODUCTION_THREAD_SLOTS>,
+    >());
 };
 
 /// Operation-local storage shared by provider Reply and caller Cancel. The authenticated attempt,
@@ -4987,10 +5021,10 @@ fn return_formal_reply(
     unsafe { formal_restore_leaf() }
 }
 
-/// Local Invocation release may finish after its provider made the generation Unhealthy. Keep
-/// that reply scoped to the existing terminal current-root proof, not the ordinary-use validator.
+/// Local Invocation release and the first AuditCapacity failure reply may finish while the
+/// generation is Unhealthy. Only these terminal edges use the exact current-root proof.
 #[cfg(target_arch = "riscv64")]
-fn return_formal_ordinary_close_reply(
+fn return_formal_ordinary_terminal_reply(
     runtime: *mut FormalRuntime,
     execution: &FormalFirstVuExecution,
     trapped_frame: &NativeTrapFrame,
@@ -6912,6 +6946,81 @@ unsafe fn formal_handle_ordinary_snapshot_control_buffer(
     return_formal_reply(runtime, execution, trapped_frame, continuation, result)
 }
 
+/// The unsuccessful Start owns no Invocation. Reuse its same-trap scratch for the generation
+/// consequence, and preflight every scheduler wake before publishing the first failure.
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_audit_capacity_failure(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    failure: crate::invocation::AuditCapacityFailure,
+) -> ! {
+    let scratch = formal_mm_start_scratch_ptr();
+    let prepared = unsafe { core::ptr::addr_of_mut!((*scratch).prepared) }
+        .cast::<crate::boot_generation_ledger::PreparedBootAuditCapacityFailure<
+        PRODUCTION_THREAD_SLOTS,
+    >>();
+    let future = unsafe { core::ptr::addr_of_mut!((*scratch).future_wakes) }
+        .cast::<PreparedFormalFutureWakeBatch>();
+    let ledger = unsafe { FormalRuntime::boot_generation_ptr(runtime) };
+    let waits = unsafe { FormalRuntime::waits_ptr(runtime) };
+    let admission = (|| -> Result<(), KernelStatus> {
+        unsafe {
+            FormalRuntime::revalidate_formal_audit_capacity_failure(runtime, execution, &failure)
+        }?;
+        unsafe { &*ledger }
+            .preflight_audit_capacity_failure_with_wait_into(failure, unsafe { &*waits }, prepared)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        unsafe { &*publication }.preflight_formal_future_wake_batch_into(
+            unsafe { &*prepared }.wait_preview(),
+            future,
+        )?;
+        unsafe {
+            FormalRuntime::revalidate_formal_audit_capacity_failure(runtime, execution, &failure)
+        }?;
+        if !formal_trap_hardware_matches(execution, trapped_frame)
+            || unsafe { &*publication }
+                .exact_current_handles(execution)
+                .is_err()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        unsafe { &*ledger }
+            .revalidate_audit_capacity_failure_commit(unsafe { &*prepared }, unsafe { &*waits })
+            .map_err(|_| KernelStatus::StalePermit)?;
+        Ok(())
+    })();
+    if let Err(status) = admission {
+        unsafe { FormalMmStartScratch::empty(scratch) };
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+    let committed = unsafe { &mut *ledger }
+        .commit_audit_capacity_failure_in_place(unsafe { &mut *prepared }, unsafe { &mut *waits });
+    let (_, wakes) = committed.into_parts();
+    if wakes != *unsafe { &*future }.wakes() {
+        formal_runtime_stop();
+    }
+    unsafe { &mut *publication }
+        .commit_formal_future_wake_batch_in_place(unsafe { &mut *waits }, unsafe { &mut *future });
+    unsafe { FormalMmStartScratch::empty(scratch) };
+    return_formal_ordinary_terminal_reply(
+        runtime,
+        execution,
+        trapped_frame,
+        continuation,
+        formal_trap_failure(KernelStatus::AuditUnavailable),
+    )
+}
+
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
 unsafe fn formal_handle_ordinary_invoke_start(
@@ -6928,14 +7037,31 @@ unsafe fn formal_handle_ordinary_invoke_start(
         core::ptr::addr_of_mut!((*scratch).prepared)
             .cast::<crate::production_runtime::PreparedFormalOrdinaryInvokeStart>()
     };
+    let mut audit_failure = None;
     if let Err(status) = unsafe {
         FormalRuntime::preflight_formal_ordinary_invoke_start_into(
             runtime,
             execution,
             request,
+            &mut audit_failure,
             prepared_slot,
         )
     } {
+        if let Some(failure) = audit_failure {
+            if status != KernelStatus::AuditUnavailable {
+                formal_runtime_stop();
+            }
+            unsafe {
+                formal_handle_audit_capacity_failure(
+                    runtime,
+                    publication,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    failure,
+                )
+            }
+        }
         unsafe { FormalMmStartScratch::empty(scratch) };
         return_formal_reply(
             runtime,
@@ -7230,7 +7356,7 @@ unsafe fn formal_handle_ordinary_invocation_close(
     } {
         Ok(prepared) => prepared,
         Err(status) => {
-            return_formal_ordinary_close_reply(
+            return_formal_ordinary_terminal_reply(
                 runtime,
                 execution,
                 trapped_frame,
@@ -7244,7 +7370,7 @@ unsafe fn formal_handle_ordinary_invocation_close(
         Ok(table) => table,
         Err(status) => {
             unsafe { FormalRuntime::abort_formal_ordinary_invocation_close(runtime, prepared) };
-            return_formal_ordinary_close_reply(
+            return_formal_ordinary_terminal_reply(
                 runtime,
                 execution,
                 trapped_frame,
@@ -7259,7 +7385,7 @@ unsafe fn formal_handle_ordinary_invocation_close(
         )
     } {
         unsafe { FormalRuntime::abort_formal_ordinary_invocation_close(runtime, prepared) };
-        return_formal_ordinary_close_reply(
+        return_formal_ordinary_terminal_reply(
             runtime,
             execution,
             trapped_frame,
@@ -7270,7 +7396,7 @@ unsafe fn formal_handle_ordinary_invocation_close(
     unsafe {
         FormalRuntime::commit_formal_ordinary_invocation_close(runtime, execution, table, prepared)
     };
-    return_formal_ordinary_close_reply(
+    return_formal_ordinary_terminal_reply(
         runtime,
         execution,
         trapped_frame,
@@ -9231,14 +9357,19 @@ unsafe fn formal_handle_mm_first_boot_root_ready(
     if wake.pm_wait() != publication_plan.pm_wait() || wake.pm_start() != target.pm_start {
         formal_runtime_stop();
     }
-    let mut commit = MaybeUninit::uninit();
+    // First MM Ready has no concurrent Start transaction. Keep its health/wake result in the
+    // existing same-trap scratch rather than retaining it across the deep handoff call graph.
+    let scratch = formal_mm_start_scratch_ptr();
+    unsafe { FormalMmStartScratch::claim_writing(scratch) };
+    let commit_slot =
+        unsafe { core::ptr::addr_of_mut!((*scratch).prepared) }.cast::<MaybeUninit<_>>();
     match unsafe {
         FormalRuntime::dispatch_formal_mm_boot_root_ready(
             runtime,
             execution,
             wake,
             ready_contract_digest,
-            &mut commit,
+            &mut *commit_slot,
         )
     } {
         Ok(()) => {}
@@ -9246,6 +9377,7 @@ unsafe fn formal_handle_mm_first_boot_root_ready(
             // A typed retry is the only recoverable first-MM result. The PM wait/publication
             // plans above were effect-free; do not take its result, publish readiness, or switch
             // address spaces. The same MM owns the retry and advances this ecall exactly once.
+            unsafe { FormalMmStartScratch::empty(scratch) };
             return_formal_reply(
                 runtime,
                 execution,
@@ -9258,10 +9390,11 @@ unsafe fn formal_handle_mm_first_boot_root_ready(
             formal_runtime_stop()
         }
     }
-    let commit = unsafe { commit.assume_init_ref() };
+    let commit = unsafe { (&*commit_slot).assume_init_ref() };
     if commit.wakes().as_slice() != [publication_plan.pm_wait()] {
         formal_runtime_stop();
     }
+    unsafe { FormalMmStartScratch::empty(scratch) };
     let wait_result = unsafe {
         FormalRuntime::take_formal_mm_ready_wait_result(runtime, publication_plan.pm_wait())
     }

@@ -459,6 +459,7 @@ struct PreparedWaitEvent {
 /// destruction events.  It binds source ABA identity, source state transitions, exact future
 /// WaitIds and their future results.  No authority or queue is retained after this transaction.
 #[must_use = "a wait-event preview must be committed under the same wait gate"]
+#[derive(PartialEq, Eq)]
 pub(crate) struct PreparedWaitEventBatch<const THREADS: usize, const EVENTS: usize> {
     events: [Option<PreparedWaitEvent>; EVENTS],
     event_count: usize,

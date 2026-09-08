@@ -29,12 +29,13 @@ use crate::endpoint::{
     ENDPOINT_SEND,
 };
 use crate::invocation::{
-    BulkTerminalDisposition, CallContext, CallId, InvocationArena, InvocationAuditBinding,
-    InvocationAuthority, InvocationBinding, InvocationBudgetSet, InvocationChargeDomain,
-    InvocationGrantDigest, InvocationPolicyAuthorization, InvocationPolicyDecision,
-    InvocationRequest, InvocationResult, PolicySetDigest, PreparedInvocationDelivery,
-    PreparedInvocationTerminal, PreparedInvocationTerminalReadiness, ReplyAuthority,
-    INVOCATION_CANCEL, INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL, INVOCATION_WAIT,
+    AuditCapacityFailure, BulkTerminalDisposition, CallContext, CallId, InvocationArena,
+    InvocationAuditBinding, InvocationAuthority, InvocationBinding, InvocationBudgetSet,
+    InvocationChargeDomain, InvocationGrantDigest, InvocationPolicyAuthorization,
+    InvocationPolicyDecision, InvocationRequest, InvocationResult, PolicySetDigest,
+    PreparedInvocationDelivery, PreparedInvocationTerminal, PreparedInvocationTerminalReadiness,
+    ReplyAuthority, INVOCATION_CANCEL, INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL,
+    INVOCATION_WAIT,
 };
 use crate::lifecycle::CallerIdentityAccess;
 use crate::reply::{ReplyArena, REPLY_DELEGATE, REPLY_USE};
@@ -1165,6 +1166,7 @@ impl<
                 identities,
                 request,
                 now,
+                &mut None,
                 output.as_mut_ptr(),
             )?;
             Ok(output.assume_init())
@@ -1190,8 +1192,10 @@ impl<
         identities: &I,
         request: InvokeStartRequest,
         now: Deadline,
+        audit_failure: &mut Option<AuditCapacityFailure>,
         output: *mut PreparedInvokeStart<THREADS>,
     ) -> Result<(), KernelStatus> {
+        *audit_failure = None;
         let mut created = None;
         match self
             .prepare_invoke_start_live_into::<P, O, I, CALLER_HANDLES, PROVIDER_HANDLES, false>(
@@ -1203,6 +1207,7 @@ impl<
                 request,
                 now,
                 &mut created,
+                audit_failure,
                 output,
             ) {
             Ok(()) => Ok(()),
@@ -1246,8 +1251,10 @@ impl<
         identities: &I,
         request: InvokeStartRequest,
         now: Deadline,
+        audit_failure: &mut Option<AuditCapacityFailure>,
         output: *mut PreparedInvokeStart<THREADS>,
     ) -> Result<(), KernelStatus> {
+        *audit_failure = None;
         let mut created = None;
         match self
             .prepare_invoke_start_live_into::<P, O, I, CALLER_HANDLES, PROVIDER_HANDLES, true>(
@@ -1259,6 +1266,7 @@ impl<
                 request,
                 now,
                 &mut created,
+                audit_failure,
                 output,
             ) {
             Ok(()) => Ok(()),
@@ -1297,8 +1305,10 @@ impl<
         request: InvokeStartRequest,
         now: Deadline,
         created: &mut Option<CreatedCallerAbort>,
+        audit_failure: &mut Option<AuditCapacityFailure>,
         output: *mut PreparedInvokeStart<THREADS>,
     ) -> Result<(), KernelStatus> {
+        *audit_failure = None;
         if !STAGE_ATTACHMENTS
             && (request.descriptor != RawHandle::INVALID || request.request.attachment_count != 0)
         {
@@ -1348,6 +1358,7 @@ impl<
             InvokeMode::Start,
             true,
             created,
+            audit_failure,
             core::ptr::addr_of_mut!((*output).caller),
         )?;
         // The shared producer has completed every caller-field write before this borrow. The
@@ -2450,6 +2461,7 @@ impl<
                 mode,
                 expects_reply,
                 &mut created,
+                &mut None,
                 output.as_mut_ptr(),
             )
         } {
@@ -2499,8 +2511,10 @@ impl<
         mode: InvokeMode,
         expects_reply: bool,
         created: &mut Option<CreatedCallerAbort>,
+        audit_failure: &mut Option<AuditCapacityFailure>,
         output: *mut PreparedCallerInvocation,
     ) -> Result<(), KernelStatus> {
+        *audit_failure = None;
         if !matches!(
             (required_right, mode, expects_reply),
             (right, InvokeMode::Start, true) if right == ENDPOINT_INVOKE
@@ -2728,10 +2742,12 @@ impl<
                 },
                 expects_reply,
             };
-            let invocation = match delegation {
-                Some((parent, _)) => invocation_authority.create_delegated(binding, parent, now)?,
-                None => invocation_authority.create(binding, now)?,
-            };
+            let invocation = invocation_authority.create_with_audit_failure(
+                binding,
+                delegation.map(|(parent, _)| parent),
+                now,
+                audit_failure,
+            )?;
             // queue 对 exact Invocation 持有独立 reference；不能借 continuation ref。
             invocation_authority
                 .retain(invocation)
@@ -7102,6 +7118,7 @@ mod tests {
                 life,
                 request,
                 Deadline::new(1, 1),
+                &mut None,
                 prepared.as_mut_ptr(),
             )
             .unwrap();
@@ -7222,6 +7239,110 @@ mod tests {
         assert!(source.contains("fn prepare_caller_stage_request_attachments<"));
         assert!(source.contains("fn abort_created_request_attachments<"));
         assert!(source.contains("fn abort_created_caller_invocation<"));
+    }
+
+    #[test]
+    fn prepared_start_capacity_fact_survives_only_the_actual_create_failure() {
+        for bulk in [false, true] {
+            let mut endpoints = Endpoints::new();
+            let mut waits = Core::new();
+            let mut invocations = Invocations::with_audit_capacity_for_test(1, &mut waits);
+            let mut replies = Replies::new();
+            let mut caller_table = Table::new();
+            let mut provider_table = Table::new();
+            let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+            let caller = start_live(&mut life, 30);
+            let provider = start_live(&mut life, 31);
+            let (endpoint, caller_endpoint, _) = setup_endpoint(
+                &mut endpoints,
+                &mut waits,
+                &mut caller_table,
+                &mut provider_table,
+                provider,
+                &life,
+            );
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            // An actual unpublished create consumes the sole cumulative admission even after abort.
+            let first = ipc
+                .prepare_invoke_start(
+                    &mut caller_table,
+                    &mut InvocationPeerTable::Distinct(&mut provider_table),
+                    &mut NoExternalObjects,
+                    &Policy,
+                    &life,
+                    invoke_request(caller, caller_endpoint, 1),
+                    Deadline::new(1, 1),
+                )
+                .unwrap();
+            ipc.abort_invoke_start(
+                &mut caller_table,
+                &mut InvocationPeerTable::Distinct(&mut provider_table),
+                &mut NoExternalObjects,
+                first,
+            );
+            let caller_before = caller_table.snapshot_id();
+            let provider_before = provider_table.snapshot_id();
+            let mut failure = None;
+            for operation in [42, 43, 42] {
+                let mut request = invoke_request(caller, caller_endpoint, 1);
+                request.request.operation = OperationId(operation);
+                let mut output = MaybeUninit::uninit();
+                let result = unsafe {
+                    if bulk {
+                        ipc.prepare_invoke_start_bulk_into(
+                            &mut caller_table,
+                            &mut InvocationPeerTable::Distinct(&mut provider_table),
+                            &mut NoExternalObjects,
+                            &Policy,
+                            &life,
+                            request,
+                            Deadline::new(2, 1),
+                            &mut failure,
+                            output.as_mut_ptr(),
+                        )
+                    } else {
+                        ipc.prepare_invoke_start_into(
+                            &mut caller_table,
+                            &mut InvocationPeerTable::Distinct(&mut provider_table),
+                            &mut NoExternalObjects,
+                            &Policy,
+                            &life,
+                            request,
+                            Deadline::new(2, 1),
+                            &mut failure,
+                            output.as_mut_ptr(),
+                        )
+                    }
+                };
+                if operation == 42 {
+                    assert_eq!(result, Err(KernelStatus::AuditUnavailable));
+                    let fact = failure.unwrap();
+                    assert_eq!(fact.capacity(), 1);
+                    assert_eq!(fact.attempted_sequence(), 2);
+                    assert_eq!(
+                        InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+                            .revalidate_audit_capacity_failure(&fact),
+                        Ok(())
+                    );
+                } else {
+                    assert_eq!(result, Err(KernelStatus::UnsupportedOperation));
+                    assert_eq!(failure, None);
+                }
+                assert_eq!(caller_table.snapshot_id(), caller_before);
+                assert_eq!(provider_table.snapshot_id(), provider_before);
+                assert_eq!(
+                    EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits)
+                        .queue_len(endpoint),
+                    Ok(0)
+                );
+                assert_eq!(
+                    InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+                        .audit_occupancy(),
+                    0
+                );
+            }
+        }
     }
 
     #[test]
@@ -7475,6 +7596,7 @@ mod tests {
                 &life,
                 request,
                 Deadline::new(1, 1),
+                &mut None,
                 failed.as_mut_ptr(),
             )
         };
@@ -7503,6 +7625,7 @@ mod tests {
                 &life,
                 request,
                 Deadline::new(2, 1),
+                &mut None,
                 output.as_mut_ptr(),
             )
             .unwrap();

@@ -461,7 +461,8 @@ commit 先中止该 root 协调的 ordinary child launch，再 freeze自身 wait
 TerminationFact，最后由 ledger写入该 root 的 termination slot。若这是 Active 的首次失败，原因是
 `RootLost`并 terminalize所有未启动 permit；若 generation 已 Unhealthy，只追加审计事实。ledger
 使用 canonical per-root termination fact数组，而不是“一个 first-root fact加一个 PM fact”：
-`unhealthy(root, reason)`仍是不可变首因，数组记录受控 recovery期间随后发生的每个真实 D90。exact
+`unhealthy`保留不可变首因：Root记录root/reason，AuditCapacity记录实际create拒绝时的generation、
+capacity和attempted sequence。容量失败不写虚假TerminationFact；数组只记录随后每个真实D90。exact
 ExitOperation/cause/actor/status重试返回同一 lifecycle+ledger fact且不重复 wake；任一字段不同返回
 AlreadyCompleted。root自己的 Endpoint、machine facet、mapping等 live attachments只进入 D90
 snapshot，仍等待各 typed reclaim receipt，generation-health commit不得冒充资源已经注销。

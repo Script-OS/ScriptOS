@@ -101,11 +101,11 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码已切为 Native6 /
 InitialHandlePlan4 / canonical七根；typed AuditStream Drain/Wait、真实328页spool、StartCommit
-联合启用和未发布回滚已接入。完整host/cross/ELF/debt/signed raw门通过：kernel889项，37个
+联合启用和未发布回滚已接入。完整host/cross/ELF/debt/signed raw门通过：kernel897项，37个
 runtime ROOT全部满足24,576-byte门，完整入口59,712/65,536 bytes；新增实际签名镜像的kernel
 root语义检查通过。真实物化为829 semantic + 49 import = 878/1024页，未扩大resident pool。
 
-当前冻结工件为`target/c3-test-generation-20260907/audit-seven-v12/`及late-take2；v9–v11历史成功和负向记录全部保留。
+当前冻结工件为`target/c3-test-generation-20260907/audit-seven-v13/`及source-proof；v9–v12历史成功和负向记录全部保留。
 v3已验证PM/MM/Audit/block/rng Ready、七根StartCommit、6次656-byte Drain成功与空源Wait。
 Entropy的MM请求期限、source grant寿命和误用provider-only Describe已修正，ReadyContract为v3；
 共同启动期限采用有限30秒、machine epoch4。v7已真实提交Entropy Ready、创建第一笔FillBatch，
@@ -119,8 +119,10 @@ Reply的epoch/sequence为1/1、1/2，Entropy两次TakeResult/Close成功并进�
 决策§25用既有source grant交集签发观察期限，actual SleepUntil跨过operation deadline后，
 同一Invocation的TakeResult/Close成功；两批/CryptoReady/mount继续通过。v12-drain-reject还验证
 未映射/只读Drain失败后READABLE/sequence不变，重试交付EventId(1,1)，并完成301条Drain及
-CryptoReady/mount。整代收尾仍未闭合。下一步独立闭合partial-store fault/source留存、精确容量耗尽
-first-failure与D90/PM teardown。2.2/2.7/2.8仍不勾选；历史六根证据不代签七根目标。
+CryptoReady/mount。v13已实现实际create精确容量事实、Root/AuditCapacity首因与formal联合wake，
+897项kernel/完整正式门和正常301条Drain/CryptoReady/mount通过。MM首次Ready结果使用既有
+同trap暂存区，栈深24,208 bytes。下一步验证真实累计耗尽，并独立闭合partial-store fault/source
+留存与D90/PM teardown。2.2/2.7/2.8仍不勾选；历史六根证据不代签七根目标。
 
 
 本节给出开工依据；§2.3 的带日期记录只证明当时的 checkpoint。后来的审计若撤销旧证据，
@@ -7078,3 +7080,34 @@ trace摘要已核验，运行raw副本已删除。保留run.py/observe.py/trace.
 没有新增生产机制，也没有重复构建未变化的kernel；沿用v12的kernel889/完整正式门结果。
 此处证明完整range/权限preflight失败不会消费source，不能代签验证后发生的部分store fault。
 partial-copy故障、Audit死亡/D90、精确容量first-failure及PM整代teardown仍保持未完成。
+
+
+### 2026-09-08 Audit capacity首因生产接线 checkpoint
+
+§21已接入唯一Invocation create：合法source/readiness下，仅下一条capacity+1产生私有字段的
+AuditCapacityFailure。事实通过caller-owned临时Option沿bulk/NoBulk prepare传给formal失败
+分支，所有入口先清空；前置拒绝、未绑定、source异常、非法sequence和并发slot不足不误标。
+公开状态仍为AuditUnavailable，失败create不改变slot/source/charge/queue/handle或累计sequence。
+
+ledger首因改为Root/AuditCapacity，后者不占root termination slot。current root、实际admission、
+generation/policy generation及完整WaitCore批次重验后，同gate提交Unhealthy和未启动StartPermit
+Terminal，实际交付future wakes，再用既有ordinary terminal身份完成本次失败回复。后续普通
+调用仍拒绝；真实D90只追加root事实并保留首因，不扩大PM终止入口。
+
+28项release定向测试与完整正式门通过，kernel897（896常规+1实际signed raw语义检查）。
+覆盖累计N+1与并发槽位区别、错误输出复用清空、IPC policy前置拒绝、wait漂移零effect、首因
+与wake、exact重放拒绝及后续root loss不覆盖。首轮正式门发现MM首次Ready因健康结果增大
+超出32 bytes；结果改用既有同trap scratch后，第二轮全部37 runtime ROOT≤24,576：
+MM首次Ready24,208、Start24,032、ordinary cap24,128、Close18,096、PM Start24,496；
+SoS59,712/HS122,896。未扩大预算或增加长期暂存区，物化仍为829+49=878/1024页。
+
+冻结`audit-seven-v13/sha256.txt`：
+
+- kernel `9654d60f5cddb27e1628b2aab2cce96eb7f3fdc9bba969a0f4262f1ac9eb233e`；
+- profile `92640565eea80c0b0bfe576079bc6f5b447247dc2c7132afc62025748300671e`；
+- raw `a2f79f8c91c02c2d7c5785b8b137fa924b3c160590952a3f598694fe8e5f0e9b`；
+- provisioned `3f23578c37036a4a54bf0a3317393a9911cafa7d66df2d58d56cb1e7aff1bcab`。
+
+`audit-seven-v13-source-proof/observations.json`记录RNG两批Reply(1/1、1/2)、Entropy两次
+TakeResult/Close、CryptoReady在Drain6、RawStore Ready在Drain301。正常运行未触发容量分支；
+真实累计耗尽仍待专项运行，不能用此回归或host测试代签它。2.2/2.3/2.4/2.7/2.8保持未完成。
