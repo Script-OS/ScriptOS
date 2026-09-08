@@ -57,6 +57,10 @@ kernel864、35 runtime ROOT及完整正式门通过，Cancel为21,888/24,576 byt
 897项kernel及完整正式门通过，39条runtime ROOT包含PM退出81,952 bytes/fatal82,896 bytes。
 v14正常QEMU两批RNG/Entropy、CryptoReady、RawStore Ready/301条Drain通过，resident878/1024。
 本切片只闭合容量与运行回归，2.4及C3故障闭包仍未完成，具体取舍见临时记录§30–31。
+2026-09-08 PM前置事务切片：已拆prepare/commit，保留unstarted child→真实PM D90→ledger顺序；
+用户恢复准入绑定canonical PM termination。901项kernel与完整formal门通过，PM两路径80,624/81,568 bytes。
+v15正常QEMU两批RNG/Entropy、CryptoReady、RawStore Ready/301条Drain，以及早期PM真实退出/current清除通过。
+kernel continuation、MM专用闭包及整代资源回收仍未接通，2.4保持未完成；设计与证据见临时§32。
 
 - [ ] 2.5 汇合前述证据，完成 C3 的 root failure、published/unpublished final release、raw-store 重挂载/unclean recovery 和恢复验收。验证：closed-world §15.2 C3 出口逐项有证据，formal gate 通过；不建立 normal workspace，不用 host/ELF 结果代签 QEMU。
 - [x] 2.6 D131最小Drain机制：在既有Invocation audit source上拆出单条prepare/revalidate/commit；不提前释放source，不增加公开ABI或第二队列。空/Active-only、Active洞、prepare/drop不消费、真实消费/slot复用后stale、成功释放容量均通过；kernel867、35 runtime ROOT及原预算/signed raw正式回归通过。机制证据不代签copyout、生产consumer或七根运行。

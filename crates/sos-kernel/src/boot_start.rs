@@ -18,7 +18,8 @@ use crate::{
     boot_generation_ledger::{
         BootGenerationHealth, BootGenerationLedger, BootGenerationLedgerError,
         BootGenerationWaitCommit, BootRootStartPlan, DeviceGatewayOperationAuthority,
-        PreparedBootRootAbandon, PreparedBootRootStart, PreparedBootRootTermination,
+        PreparedBootPmTermination as PreparedBootPmLedgerTermination, PreparedBootRootAbandon,
+        PreparedBootRootStart, PreparedBootRootTermination,
     },
     boot_machine_facets::{BootMachineFacetAuthority, PreparedBootMachineFacetActivation},
     boot_memory_handoff::{
@@ -34,11 +35,11 @@ use crate::{
     fault::{FaultDispatchAuthority, FaultOrigin, PreparedInitialPublish, ResidentPageAuthority},
     invocation::{InvocationArena, InvocationAuthority},
     lifecycle::{
-        BootStartPublicationEffects, ExitOperationId, PreparedBootRootHandleAbort,
-        PreparedBootRootTerminalCleanup, PreparedBootStartCommit, PreparedBootStartFailure,
-        PreparedD90ExitFreeze, ProcessHandleTableAccess, ProcessPublicationAccess,
-        StartCommitAuthority, StartFact, TerminationActor, TerminationCause, TerminationFact,
-        MAX_LAYOUT_MAPPINGS,
+        BootStartPublicationEffects, ExitOperationId, PreparedBootPmExit,
+        PreparedBootRootHandleAbort, PreparedBootRootTerminalCleanup, PreparedBootStartCommit,
+        PreparedBootStartFailure, PreparedD90ExitFreeze, ProcessHandleTableAccess,
+        ProcessPublicationAccess, StartCommitAuthority, StartFact, TerminationActor,
+        TerminationCause, TerminationFact, MAX_LAYOUT_MAPPINGS,
     },
     memory_control::{MemoryControlAuthority, PreparedMemoryControlAbort},
     wait::{PreparedWaitEventBatch, ThreadKey, WaitCore, WaitEvent, WaitSourceId, WakeBatch},
@@ -227,6 +228,65 @@ struct PreparedPmChildCleanup<const PUBLICATION_PERMITS: usize> {
     publication_record_count: usize,
     handoff_abort: Option<PreparedBootMemoryHandoffAbort>,
     memory_control_abort: Option<PreparedMemoryControlAbort>,
+}
+
+/// Complete effect-free proof for PM D90 plus its still-unstarted child cleanup. Fresh owns the
+/// ledger sweep, every still-Prepared child cleanup and the PM D90 token. Replay retains only the
+/// exact already-committed termination fact and cannot perform another cleanup or ledger transition.
+#[must_use = "a prepared boot PM termination must commit under the same kernel mutation gate"]
+pub(crate) struct PreparedBootPmD90<const THREADS: usize, const PUBLICATION_PERMITS: usize> {
+    state: PreparedBootPmD90State,
+    replay: MaybeUninit<TerminationFact>,
+    ledger: MaybeUninit<PreparedBootPmLedgerTermination>,
+    child_cleanups: [Option<PreparedPmChildCleanup<PUBLICATION_PERMITS>>; MAX_BOOT_ROOTS],
+    pm_exit: MaybeUninit<PreparedBootPmExit<THREADS>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreparedBootPmD90State {
+    Fresh,
+    Replay,
+    Consumed,
+}
+
+impl<const THREADS: usize, const PUBLICATION_PERMITS: usize>
+    PreparedBootPmD90<THREADS, PUBLICATION_PERMITS>
+{
+    pub(crate) const fn is_replay(&self) -> bool {
+        matches!(self.state, PreparedBootPmD90State::Replay)
+    }
+
+    pub(crate) fn pm_root(&self) -> Option<BootRootStartPlan> {
+        match self.state {
+            PreparedBootPmD90State::Fresh => {
+                // SAFETY: successful Fresh prepare initializes the ledger slot before publishing
+                // the state, and commit changes the state before the moved slot can be observed.
+                Some(unsafe { self.ledger.assume_init_ref() }.pm_root())
+            }
+            PreparedBootPmD90State::Replay | PreparedBootPmD90State::Consumed => None,
+        }
+    }
+
+    pub(crate) fn threads(&self) -> Option<&[ThreadKey]> {
+        match self.state {
+            PreparedBootPmD90State::Fresh => {
+                // SAFETY: successful Fresh prepare initializes the PM exit slot before publishing
+                // the state, and commit changes the state before the moved slot can be observed.
+                Some(unsafe { self.pm_exit.assume_init_ref() }.threads())
+            }
+            PreparedBootPmD90State::Replay | PreparedBootPmD90State::Consumed => None,
+        }
+    }
+
+    pub(crate) fn ledger_plan(&self) -> Option<&PreparedBootPmLedgerTermination> {
+        match self.state {
+            PreparedBootPmD90State::Fresh => {
+                // SAFETY: see `pm_root`.
+                Some(unsafe { self.ledger.assume_init_ref() })
+            }
+            PreparedBootPmD90State::Replay | PreparedBootPmD90State::Consumed => None,
+        }
+    }
 }
 
 /// A boot-origin Device that is already live while its driver Process is not yet published owns
@@ -576,8 +636,15 @@ pub(crate) fn terminate_boot_pm_ready_failed_from_materializer<
     )
 }
 
+/// Effect-free PM D90 and unstarted-child-cleanup preflight. The caller owns the output storage;
+/// the replay/fresh discriminator is published only by a successful return, and an error leaves
+/// every kernel authority unchanged.
+///
+/// # Safety
+/// `output` must point to aligned, writable, exclusively owned storage disjoint from the inputs.
+/// It may be read as an initialized plan only after this function returns `Ok(())`.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn terminate_boot_pm_inner<
+pub(crate) unsafe fn prepare_boot_pm_termination_into<
     const PROCESSES: usize,
     const THREADS: usize,
     const PERMITS: usize,
@@ -631,7 +698,19 @@ fn terminate_boot_pm_inner<
     actor: TerminationActor,
     status: u64,
     ready_failure_digest: Option<[u8; 32]>,
-) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootPmTerminationError> {
+    output: *mut PreparedBootPmD90<THREADS, PUBLICATION_PERMITS>,
+) -> Result<(), BootPmTerminationError> {
+    let child_cleanups = unsafe {
+        core::ptr::addr_of_mut!((*output).replay).write(MaybeUninit::uninit());
+        core::ptr::addr_of_mut!((*output).ledger).write(MaybeUninit::uninit());
+        core::ptr::addr_of_mut!((*output).pm_exit).write(MaybeUninit::uninit());
+        let child_cleanups = core::ptr::addr_of_mut!((*output).child_cleanups)
+            .cast::<Option<PreparedPmChildCleanup<PUBLICATION_PERMITS>>>();
+        for root_index in 0..MAX_BOOT_ROOTS {
+            child_cleanups.add(root_index).write(None);
+        }
+        child_cleanups
+    };
     let valid_kind = match ready_failure_digest {
         None => !matches!(
             cause,
@@ -685,7 +764,11 @@ fn terminate_boot_pm_inner<
                 .observe_root_ready_failure(pm_process, failure_digest)
                 .map_err(BootPmTerminationError::LedgerRejected)?;
         }
-        return Ok(BootGenerationWaitCommit::new(recorded, WakeBatch::new()));
+        unsafe {
+            core::ptr::addr_of_mut!((*output).replay).write(MaybeUninit::new(recorded));
+            core::ptr::addr_of_mut!((*output).state).write(PreparedBootPmD90State::Replay);
+        }
+        return Ok(());
     }
     let ledger_plan = match ready_failure_digest {
         None => ledger
@@ -704,11 +787,11 @@ fn terminate_boot_pm_inner<
                 .map_err(BootPmTerminationError::LedgerRejected)?
         }
     };
+    unsafe { core::ptr::addr_of_mut!((*output).ledger).write(MaybeUninit::new(ledger_plan)) };
+    let ledger_plan = unsafe { (*output).ledger.assume_init_ref() };
     let pm_root = ledger_plan.pm_root();
     let require_terminal_child_sources =
         ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Unhealthy;
-    let mut child_cleanups: [Option<PreparedPmChildCleanup<PUBLICATION_PERMITS>>; MAX_BOOT_ROOTS] =
-        [const { None }; MAX_BOOT_ROOTS];
     let mut prepared_child_permits = [None; MAX_BOOT_ROOTS];
 
     for (root_index, root) in ledger_plan.unstarted_roots().iter().copied().enumerate() {
@@ -912,16 +995,20 @@ fn terminate_boot_pm_inner<
             ));
         }
         prepared_child_permits[root_index] = Some(root.permit());
-        child_cleanups[root_index] = Some(PreparedPmChildCleanup {
-            root,
-            detach,
-            table_abort,
-            start_failure,
-            publication_records,
-            publication_record_count,
-            handoff_abort,
-            memory_control_abort,
-        });
+        unsafe {
+            child_cleanups
+                .add(root_index)
+                .write(Some(PreparedPmChildCleanup {
+                    root,
+                    detach,
+                    table_abort,
+                    start_failure,
+                    publication_records,
+                    publication_record_count,
+                    handoff_abort,
+                    memory_control_abort,
+                }))
+        };
     }
 
     let pm_exit = lifecycle
@@ -936,14 +1023,90 @@ fn terminate_boot_pm_inner<
             fault,
         )
         .map_err(BootPmTerminationError::AuthorityRejected)?;
+    unsafe {
+        core::ptr::addr_of_mut!((*output).pm_exit).write(MaybeUninit::new(pm_exit));
+        core::ptr::addr_of_mut!((*output).state).write(PreparedBootPmD90State::Fresh);
+    }
+    Ok(())
+}
+
+/// Infallible PM D90 tail. Every fallible lookup and authority check is owned by
+/// `prepare_boot_pm_termination_into`; this consumes only the exact saved child, lifecycle and
+/// ledger proofs under the caller's unchanged mutation gate.
+///
+/// # Safety
+/// `prepared` must point to an exclusively owned plan from a successful prepare against these
+/// authorities. The same mutation gate must exclude changes between prepare and this sole commit.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) unsafe fn commit_boot_pm_termination_in_place<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+    const PUBLICATION_PERMITS: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
+    const RESIDENT_PAGES: usize,
+    const RESIDENT_ATTACHMENTS: usize,
+    const INVOCATIONS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+    handoff: &mut BootMemoryHandoffAuthority,
+    invocations: &mut InvocationArena<INVOCATIONS>,
+    memory_control: &mut MemoryControlAuthority,
+    machine_facets: &mut BootMachineFacetAuthority,
+    devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    prepared: *mut PreparedBootPmD90<THREADS, PUBLICATION_PERMITS>,
+) -> BootGenerationWaitCommit<TerminationFact, WAIT_THREADS> {
+    let prepared = unsafe { &mut *prepared };
+    match prepared.state {
+        PreparedBootPmD90State::Replay => {
+            prepared.state = PreparedBootPmD90State::Consumed;
+            let recorded = unsafe { *prepared.replay.assume_init_ref() };
+            return BootGenerationWaitCommit::new(recorded, WakeBatch::new());
+        }
+        PreparedBootPmD90State::Fresh => {
+            prepared.state = PreparedBootPmD90State::Consumed;
+        }
+        PreparedBootPmD90State::Consumed => panic!("boot PM termination plan already consumed"),
+    }
 
     let mut child_terminations = [None; MAX_BOOT_ROOTS];
-    // Every child Endpoint above is proven Unpublished. Such an Endpoint cannot resolve its
-    // WaitSource to any process, and zero-reference destruction therefore cannot alter the
-    // already-preflighted PM Wait binding. In an already-Unhealthy generation the first failing
-    // root has already terminalized every unstarted StartPermit source, so this second-stage PM
-    // cleanup must only verify those exact terminal facts and consume local child resources.
-    for (root_index, cleanup) in child_cleanups.iter_mut().enumerate() {
+    // Every child Endpoint is proven Unpublished. Such an Endpoint cannot resolve its WaitSource
+    // to a process, so zero-reference destruction cannot alter the preflighted PM Wait binding.
+    // In an already-Unhealthy generation, child source terminal facts were fixed by the first
+    // failure; this pass consumes only the saved local cleanup proofs.
+    for (root_index, cleanup) in prepared.child_cleanups.iter_mut().enumerate() {
         let Some(cleanup) = cleanup.take() else {
             continue;
         };
@@ -980,8 +1143,10 @@ fn terminate_boot_pm_inner<
                 KernelStatus::ProcessExiting as u64,
             ));
     }
+    let pm_exit = unsafe { prepared.pm_exit.assume_init_read() };
     let termination =
         lifecycle.commit_boot_pm_exit_with_waits(pm_exit, endpoints.wait_core_mut(), fault);
+    let ledger_plan = unsafe { prepared.ledger.assume_init_read() };
     let (_, wakes) = ledger
         .commit_pm_termination_with_wait(
             ledger_plan,
@@ -990,7 +1155,102 @@ fn terminate_boot_pm_inner<
             endpoints.wait_core_mut(),
         )
         .into_parts();
-    Ok(BootGenerationWaitCommit::new(termination, wakes))
+    BootGenerationWaitCommit::new(termination, wakes)
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn terminate_boot_pm_inner<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+    const PUBLICATION_PERMITS: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
+    const RESIDENT_PAGES: usize,
+    const RESIDENT_ATTACHMENTS: usize,
+    const INVOCATIONS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+    handoff: &mut BootMemoryHandoffAuthority,
+    invocations: &mut InvocationArena<INVOCATIONS>,
+    memory_control: &mut MemoryControlAuthority,
+    machine_facets: &mut BootMachineFacetAuthority,
+    devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    pm_process: ObjectRef,
+    exit: ExitOperationId,
+    cause: TerminationCause,
+    actor: TerminationActor,
+    status: u64,
+    ready_failure_digest: Option<[u8; 32]>,
+) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootPmTerminationError> {
+    let mut prepared = MaybeUninit::<PreparedBootPmD90<THREADS, PUBLICATION_PERMITS>>::uninit();
+    unsafe {
+        prepare_boot_pm_termination_into(
+            ledger,
+            lifecycle,
+            endpoints,
+            publication_permits,
+            handoff,
+            invocations,
+            memory_control,
+            machine_facets,
+            devices,
+            fault,
+            resident,
+            pm_process,
+            exit,
+            cause,
+            actor,
+            status,
+            ready_failure_digest,
+            prepared.as_mut_ptr(),
+        )?;
+        Ok(commit_boot_pm_termination_in_place(
+            ledger,
+            lifecycle,
+            endpoints,
+            publication_permits,
+            handoff,
+            invocations,
+            memory_control,
+            machine_facets,
+            devices,
+            fault,
+            resident,
+            prepared.as_mut_ptr(),
+        ))
+    }
 }
 
 /// Short-lived, move-only proof for one ordinary started SYSTEM-root D90 transaction.  It joins

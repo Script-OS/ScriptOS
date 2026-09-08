@@ -9162,26 +9162,96 @@ mod tests {
             Err(KernelStatus::OperationDenied)
         );
 
-        let pm_exit = terminate_boot_pm(
-            &mut ledger,
-            &mut lifecycle,
-            &mut endpoint_authority,
-            &mut publication_permits,
-            &mut handoff,
-            &mut audit_invocations,
-            &mut memory_control,
-            &mut machine_facets,
-            &mut DeviceAuthority::<0, 0>::new(),
-            &mut fault,
-            &mut resident,
-            pm_process,
-            ExitOperationId::new(0x94).unwrap(),
-            TerminationCause::ExitDeclared,
-            TerminationActor::ProcessSelf,
-            0,
-        )
-        .unwrap();
+        assert_eq!(
+            ledger.preflight_user_execution_admission(),
+            Ok(ledger.generation().unwrap())
+        );
+
+        let mut prepared = core::mem::MaybeUninit::uninit();
+        unsafe {
+            crate::boot_start::prepare_boot_pm_termination_into(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut audit_invocations,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                pm_process,
+                ExitOperationId::new(0x94).unwrap(),
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                0,
+                None,
+                prepared.as_mut_ptr(),
+            )
+            .unwrap()
+        };
+
+        // A prepared cross-stack token must leave all observed authorities untouched.
+        let proof = unsafe { prepared.assume_init_ref() };
+        assert!(!proof.is_replay());
+        assert_eq!(proof.pm_root().unwrap().process(), pm_process);
+        assert_eq!(proof.threads().unwrap(), &[pm_thread]);
+        assert_eq!(proof.ledger_plan().unwrap().pm_root().process(), pm_process);
+        assert_eq!(ledger.health().unwrap(), health_before_rejected_exit);
+        assert_eq!(
+            lifecycle.process_lifecycle(pm_process),
+            Ok(ProcessLifecycle::Live)
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(service_process),
+            Ok(ProcessLifecycle::Prepared)
+        );
+        assert_eq!(
+            lifecycle.initial_handle_table_snapshot(pm_process),
+            Ok(pm_table_before_rejected_exit)
+        );
+        assert_eq!(
+            lifecycle.initial_handle_table_snapshot(service_process),
+            Ok(service_table_before_rejected_exit)
+        );
+        assert_eq!(
+            endpoint_authority.current_revocation(service_endpoint),
+            service_endpoint_before_rejected_exit
+        );
+        assert_eq!(
+            machine_facets.current_revocation(service_clock),
+            service_clock_before_rejected_exit
+        );
+        assert_eq!(
+            fault.address_space_fault_phase(pm_fact.address_space),
+            Ok(AddressSpaceFaultPhase::Published)
+        );
+        let pm_exit = unsafe {
+            crate::boot_start::commit_boot_pm_termination_in_place(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut audit_invocations,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                prepared.as_mut_ptr(),
+            )
+        };
+        let consumed = unsafe { prepared.assume_init_ref() };
+        assert!(consumed.pm_root().is_none());
+        assert!(consumed.threads().is_none());
+        assert!(consumed.ledger_plan().is_none());
         assert_eq!(pm_exit.wakes().as_slice(), &[wait]);
+        assert_eq!(
+            ledger.preflight_user_execution_admission(),
+            Err(KernelStatus::ProcessExiting)
+        );
         assert_eq!(pm_exit.value().process, pm_process);
         assert_eq!(pm_exit.value().cause, TerminationCause::ExitDeclared);
         assert_eq!(

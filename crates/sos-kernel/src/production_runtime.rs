@@ -4764,6 +4764,7 @@ where
         target: *mut Self,
     ) -> Result<(FormalFirstVuExecution, BootRootMaterializationReceipt), KernelStatus> {
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        ledger.preflight_user_execution_admission()?;
         if !matches!(
             ledger.phase(),
             BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
@@ -4797,6 +4798,7 @@ where
         expected: &FormalFirstVuExecution,
     ) -> Result<(), KernelStatus> {
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        ledger.preflight_user_execution_admission()?;
         if !matches!(
             ledger.phase(),
             BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
@@ -5134,6 +5136,7 @@ where
     ) -> Result<(), KernelStatus> {
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        ledger.preflight_user_execution_admission()?;
         let source_start = lifecycle.start_fact_ref(execution.process())?;
         if source_start.thread != execution.thread() || source_start.address_space.generation == 0 {
             return Err(KernelStatus::StalePermit);
@@ -10638,7 +10641,7 @@ where
         lifecycle.preflight_address_space_switch(None, Some(space), virtual_hart)
     }
 
-    /// Full published-health admission for one interrupt-disabled resumable-idle activation.
+    /// Published-health and PM-barrier admission for one interrupt-disabled resumable-idle activation.
     /// The returned generation is an observed scalar, never an authority or a value that may be
     /// cached across WFI.
     #[cfg(target_arch = "riscv64")]
@@ -10646,7 +10649,7 @@ where
         target: *mut Self,
     ) -> Result<BootGenerationId, KernelStatus> {
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        ledger.preflight_published_health()
+        ledger.preflight_user_execution_admission()
     }
 
     /// Resume the exact waiter selected by the formal publication gate after the complete

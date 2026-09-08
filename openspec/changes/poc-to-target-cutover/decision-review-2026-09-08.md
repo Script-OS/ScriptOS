@@ -631,3 +631,48 @@ ProcessExitDeclare(status7/reason9)。实际进入PM退出handler，完成旧PM 
 `formal_kernel_idle_entry`入口时current_context和sscratch均为零。证明扩大栈后这条
 81,952-byte调用链可执行；此时尚无non-PM StartCommit，observer在idle汇编执行前停止，
 不代签D130 final release或整代teardown。证据保留于`audit-seven-v14-pm-early-exit/`。
+
+
+## 32. 新栈预算下沿用PM清理契约，首事务与续段分工
+
+采用最直接的有界首事务：把旧PM-loss拆成prepare/commit，完整预检未Start child的typed
+rollback与PM D90，再与formal wait/scheduler/AS证明组成一次首写前切栈的联合gate。
+commit仍按未启动child清理→PM真实D90→ledger/readiness→AS/current清除的顺序，之后进入
+kernel continuation处理started roots和逐份资源。这样保留Live PM先处理Prepared child的
+既有pin契约，不为降低单帧开辟ExitPending coordinator或长期PM退出请求状态。
+
+这澄清§26中“不能直接复用旧PM-loss作为首写”的实施边界：旧核心可以复用，但必须先有
+独立prepare/commit与跨栈gate，且PM终止以后确实还有kernel progress；直接调旧终止helper
+再永久idle仍不成立。barrier是整个不可失败gate的线性化边界，第一条写入与barrier完成之间
+禁止用户调度、外部重入和普通错误返回。PM termination一定来自已经完成的D90。
+
+用户调度的read-only admission复用完整published health，再检查canonical PM termination。
+Active可运行；仅由其他root或AuditCapacity导致的Unhealthy仍可让合法current root走终局
+请求；PM真实termination提交后，idle恢复、ordinary终局后继选择和终局current准入全部拒绝。
+这条用户准入与kernel查询started-root provenance分开，避免barrier也把后续D90拒之门外。
+不增加persistent admission bool、BootGenerationPhase或游标。
+
+本节确定实现方向，出口仍为2.4全部资源闭包。准备事务与准入检查是前置机制，不能单独
+放开PM Unhealthy普通调用，也不能把仅有host机制写成formal continuation已可运行。
+
+本轮已落地前置机制：`PreparedBootPmD90`持有完整child/PM/ledger计划，调用方提供输出存储，
+成功prepare才发布Fresh/Replay判别；commit只消费一次并转Consumed，getter不再读取已移动槽位。
+现有PM退出及ReadyFailed wrapper复用相同prepare/commit，未新增全局scratch或长期退出状态。
+实际PM-loss fixture验证prepare无可见副作用、commit真实D90与child清理、consumed getter和exact replay；
+另4项准入测试覆盖Active、非PM Root/AuditCapacity失败、PM终止后仍有Live child、损坏published facts。
+formal terminal-current、ordinary successor和resumable idle已接入PM终止准入检查；未放开Unhealthy PM。
+
+完整formal22门通过：900项常规kernel+1项真实signed raw语义；39条runtime ROOT均在112KiB内，
+PM退出80,624、fatal81,568 bytes，SoS bootstrap59,712、HS122,896 bytes。冻结输入为
+`target/c3-test-generation-20260907/audit-seven-v15/`；kernel SHA256
+`b4aab3f4ffcc77f2fb5cc44020cfd2a4bf58b871b86b8540e32489693abacf17`，signed raw
+`c4cf84440481dd555a0a271f7505ff9fefd9cf8ad14e3fa31dcbb8ec5ea7a834`，provisioned raw
+`f53ca3b6588530e2f790bfea2eb81e5245ebf26291aeb8ad58927c4e63a4df53`。
+resident预算仍为829 semantic+49 import=878/1024，无新增驻留scratch。
+
+冻结v15正常QEMU回归：ordinary Ready集合{2,3,4,5,6}、两批RNG Reply、两次48-byte
+Entropy Take及Close，CryptoReady在第6条Drain后，RawStore Ready在第301条Drain后。
+独立早期PM退出在自然Ready成功后只替换用户请求寄存器并重放同一ecall，实际进入PM handler，
+到`formal_kernel_idle_entry`入口观察current_context=0、sscratch=0。此时未Start non-PM root；
+断点在idle汇编执行前，不能代签D130 final release、跨栈首写或started-root整代回收。
+证据目录分别为`audit-seven-v15-source-proof/`和`audit-seven-v15-pm-early-exit/`，含输入与日志SHA。

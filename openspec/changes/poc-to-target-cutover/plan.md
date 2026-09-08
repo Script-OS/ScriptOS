@@ -2051,19 +2051,17 @@ continuation再以`Armed -> Consuming`原位提交`D90 -> future wake -> AS/hard
 in-place tail及artifact gate全部绿色以前，B3e只能记为“host语义已接线”，不能记为formal runtime可执行或
 ordinary failure可恢复。
 
-**Next P0（B3e之后，PM whole-generation teardown）**：现有PM-loss coordinator只覆盖“PM已启动、
-其余root均未StartCommit”的早期窗口，不能清理已经Live/Ready的MM或ordinary root，也不能把Pending
-Invocation、MemoryControl、fault/D130和typed completion压进一次大事务。任一non-PM root已启动以后，PM的
-同一`ProcessExitDeclare`必须先进入kernel-private的`GenerationTeardown` coordinator/barrier：它不是新增
-`BootGenerationPhase`。Active时PM成为首因并进入既有`Unhealthy`，Unhealthy时保留原始首因并追加exact PM
-termination；single-vHart scheduler在同一首写中清current，并从PM termination事实导出准入关闭，禁止任何用户Thread再次Running，然后切到
-kernel-owned continuation。barrier以后按canonical root/resource顺序做有界progress：PM D90、ordinary D90/
-Endpoint Closing、MM MemoryControl revoke+D90、未启动root typed cleanup，以及逐份IPC/bulk/fault/D130/
-completion closure。只有全部WaitSource、Endpoint、AS、device和completion receipt闭合后才能进入永久idle或
-power transaction。这里不新增公开ABI或`Quarantined` Thread状态；既有ledger phase与per-root facts是
-唯一恢复真值，prepared token不得持久化。M1不新增teardown cursor：每步按canonical顺序从既有事实选择首个
-未闭合资源。当前ordinary failure虽然可以wake PM，但Unhealthy PM trap尚未具备
-该coordinator，因此B3e first terminal edge仍不等于恢复。
+**Next P0（B3e之后，PM whole-generation teardown）**：旧PM-loss只清未StartCommit child和PM，
+不能清理已经Live/Ready的MM或ordinary root。按128KiB runtime stack预算，将其拆成effect-free
+prepare与不可失败commit；PM trap完成全部child/PM/ledger/wait/scheduler/AS预检，首写前切kernel栈。
+首个固定root上限gate内依次完成未启动child typed cleanup、真实PM D90、ledger首因/Terminal与
+wake处理、AS/current清除。Active由PM作为首因进入Unhealthy；已有Root/AuditCapacity首因保持。
+PM termination提交后，所有formal用户恢复路径必须拒绝；不再由旧PM尾段直接进入永久idle。
+随后continuation逐started ordinary D90/Endpoint Closing、MM专用revoke/D90以及IPC/bulk/fault/
+D130/completion推进，只从既有事实选择可推进项，不增加公开phase或持久teardown cursor。
+这个边界沿用Live PM先清Prepared child的契约，不新增ExitPending coordinator/pin retention规则。
+全部root及资源闭包仍是2.4出口；仅完成prepare/commit或准入检查不能勾选。详见startup-and-exit
+正文与临时决策§32。
 
 provider-closing prepared token必须区分`NoEndpoints`、`Fresh`与`AlreadyClosing`，不能把后两种零新增事件
 都压成同一个空batch；`PreparedD90ExitFreeze`同时绑定lifecycle已有的sticky `requires_ipc_reclaim`，不从

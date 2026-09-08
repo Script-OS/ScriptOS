@@ -3628,6 +3628,12 @@ pub(crate) struct PreparedBootPmExit<const THREADS: usize> {
     fault_thread_set_digest: [u8; 32],
 }
 
+impl<const THREADS: usize> PreparedBootPmExit<THREADS> {
+    pub(crate) fn threads(&self) -> &[ThreadKey] {
+        &self.threads[..self.thread_count]
+    }
+}
+
 /// D90 plan for an exact ledger-selected, already-started BootRoot. Ordinary assembler-issued
 /// child launches remain part of the normal coordinator closure; BootServiceSet child permits are
 /// rejected and belong exclusively to the PM-loss transaction.

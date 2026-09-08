@@ -1907,6 +1907,21 @@ impl BootGenerationLedger {
         Ok(generation)
     }
 
+    /// Effect-free admission for formal user execution and recovery.  Published health is
+    /// validated first, then the canonical blueprint's PM root is the sole generation barrier:
+    /// an Unhealthy generation remains admissible while PM is alive, but an exact committed PM
+    /// D90 fact permanently closes user execution for the generation.
+    pub(crate) fn preflight_user_execution_admission(
+        &self,
+    ) -> Result<BootGenerationId, KernelStatus> {
+        let generation = self.preflight_published_health()?;
+        let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
+        if self.root_termination_facts[blueprint.pm_root_index as usize].is_some() {
+            return Err(KernelStatus::ProcessExiting);
+        }
+        Ok(generation)
+    }
+
     /// Local started-root rebind after `preflight_published_health` completed in the same
     /// interrupt-disabled, single-owner idle activation.  It deliberately does not repeat the
     /// global topology scan: generation, policy and phase are rechecked before the existing exact
@@ -9069,6 +9084,142 @@ mod runtime_gate_tests {
         assert_eq!(
             torn.preflight_published_health(),
             Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn user_execution_admission_accepts_active_generation() {
+        let (mut ledger, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        ledger.policy_generation = ledger.generation;
+
+        assert_eq!(
+            ledger.preflight_user_execution_admission(),
+            ledger.generation.ok_or(KernelStatus::WrongState)
+        );
+    }
+
+    #[test]
+    fn user_execution_admission_accepts_non_pm_failure_and_audit_capacity_first_causes() {
+        let (mut root_failed, process, _source, mut root_waits, termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        root_failed.policy_generation = root_failed.generation;
+        let root_plan = root_failed
+            .preflight_root_loss_with_wait(process, &root_waits)
+            .unwrap();
+        let _ =
+            root_failed.commit_root_termination_with_wait(root_plan, termination, &mut root_waits);
+        assert!(root_failed.root_termination_facts[0].is_none());
+        assert_eq!(
+            root_failed.preflight_user_execution_admission(),
+            root_failed.generation.ok_or(KernelStatus::WrongState)
+        );
+
+        let (mut capacity_failed, _process, _source, mut capacity_waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        capacity_failed.policy_generation = capacity_failed.generation;
+        let generation = capacity_failed.generation.unwrap();
+        let mut capacity_plan = MaybeUninit::uninit();
+        unsafe {
+            capacity_failed
+                .preflight_audit_capacity_failure_with_wait_into(
+                    audit_capacity_failure(generation),
+                    &capacity_waits,
+                    capacity_plan.as_mut_ptr(),
+                )
+                .unwrap();
+        }
+        let mut capacity_plan = unsafe { capacity_plan.assume_init() };
+        capacity_failed
+            .revalidate_audit_capacity_failure_commit(&capacity_plan, &capacity_waits)
+            .unwrap();
+        let _ = capacity_failed
+            .commit_audit_capacity_failure_in_place(&mut capacity_plan, &mut capacity_waits);
+        assert!(capacity_failed.root_termination_facts[0].is_none());
+        assert_eq!(
+            capacity_failed.preflight_user_execution_admission(),
+            Ok(generation)
+        );
+    }
+
+    #[test]
+    fn user_execution_admission_rejects_committed_pm_d90_while_started_child_remains_live() {
+        let (mut ledger, _process, _source, mut waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        ledger.policy_generation = ledger.generation;
+        let blueprint = ledger.blueprint.unwrap();
+        let pm_index = blueprint.pm_root_index as usize;
+        let pm = ledger.roots[pm_index].unwrap();
+        let plan = ledger
+            .preflight_pm_loss_with_wait(pm.process(), &waits)
+            .unwrap();
+        let pm_termination = TerminationFact {
+            process: pm.process(),
+            exit: ExitOperationId::new(702).unwrap(),
+            cause: TerminationCause::Fault,
+            actor: TerminationActor::Kernel,
+            status: 10,
+            lifecycle_epoch: pm.prepared_lifecycle_epoch(),
+            address_space: Some(pm.address_space()),
+            context: Some(pm.expected_context()),
+            attachment_count: 0,
+            attachments: [None; crate::capability::MAX_HANDLES_PER_PROCESS],
+        };
+        let _ = ledger.commit_pm_termination_with_wait(
+            plan,
+            pm_termination,
+            [None; MAX_BOOT_ROOTS],
+            &mut waits,
+        );
+
+        assert_ne!(ledger.started_mask & (1 << 1), 0);
+        assert!(ledger.root_termination_facts[1].is_none());
+        assert_eq!(
+            ledger.preflight_published_health(),
+            Ok(ledger.generation.unwrap())
+        );
+        assert_eq!(
+            ledger.preflight_user_execution_admission(),
+            Err(KernelStatus::ProcessExiting)
+        );
+    }
+
+    #[test]
+    fn user_execution_admission_rejects_torn_published_facts_without_effect() {
+        let (mut ledger, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        ledger.policy_generation = ledger.generation;
+        ledger.root_view_identities[1]
+            .as_mut()
+            .expect("fixture publishes every root identity")
+            .digest = [0; 32];
+        let before = (
+            ledger.phase,
+            ledger.generation,
+            ledger.policy_generation,
+            ledger.transition_sequence,
+            ledger.started_mask,
+            ledger.ready_mask,
+            ledger.unhealthy,
+            ledger.root_termination_facts,
+        );
+
+        assert_eq!(
+            ledger.preflight_user_execution_admission(),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            (
+                ledger.phase,
+                ledger.generation,
+                ledger.policy_generation,
+                ledger.transition_sequence,
+                ledger.started_mask,
+                ledger.ready_mask,
+                ledger.unhealthy,
+                ledger.root_termination_facts,
+            ),
+            before
         );
     }
 

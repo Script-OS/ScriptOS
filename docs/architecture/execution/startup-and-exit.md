@@ -412,7 +412,7 @@ references；提交各 child D90 StartFailed 并解除 PM pin；将 PM fault dom
 `Published|PagerDead` 不可失败地置为 `Frozen`；随后冻结 PM waits/Thread/AddressSpace 并发布
 PM TerminationFact；最后提交 ledger PM-loss。若 generation 原为 Active，PM 是唯一首因，
 ledger 写入 `PmLost`、转为 Unhealthy 并向所有未启动 permit 发布 Terminal；若此前已由另一个 root
-失败进入 Unhealthy，则保留原始 `(root_index, reason)` 不变，只另存 exact PM termination audit fact。
+失败进入 Unhealthy，则保留原始 `Root | AuditCapacity` 首因不变，只另存 exact PM termination audit fact。
 这些步骤必须处于同一个 kernel mutation gate，commit 半段不得再分配、调用 provider 或返回普通
 错误。exact replay 只在 ledger、lifecycle `TerminationFact` 与同一 `Frozen` fault domain
 三者全等时幂等成功；若 ledger/lifecycle 已终态而 fault 仍未冻结，必须 fail closed，
@@ -421,26 +421,34 @@ ledger 写入 `PmLost`、转为 Unhealthy 并向所有未启动 permit 发布 Te
 早期PM-loss事务不是whole-generation teardown。generation中已经存在Live/Ready的MM或ordinary root时，
 PM的同一个`ProcessExitDeclare`必须进入kernel-private的`GenerationTeardown` coordinator，不能继续把已发布root当成unpublished
 child扫掉，也不能在PM D90后直接进入永久idle。Active中由PM主动退出时，PM是不可变首因；generation已经
-Unhealthy时保留原始`(root_index, reason)`，只追加PM的exact termination fact。两种情况都不重新开放普通
+Unhealthy时保留原始`Root | AuditCapacity`首因，只追加PM的exact termination fact。两种情况都不重新开放普通
 Active capability。
 
 `GenerationTeardown`不是新的`BootGenerationPhase`、长期receipt或另一套恢复状态机。M1 single-vHart的
-teardown barrier发生在PM trap内：完成全部effect-free准入后，Active generation以PM为首因进入既有
-`Unhealthy`；已经Unhealthy的generation保留首因并追加exact PM termination fact。formal scheduler在同一
-提交中清除current，此后调度准入从“PM termination已经提交”这一既有ledger/lifecycle事实导出，禁止任何
-Ready/Waiting用户Thread再次变为Running，然后切到kernel-owned continuation stack。这个barrier只改变
-generation admission和scheduler可运行性，不新增
-`Quarantined` Thread状态；尚未逐root D90的Thread仍保留原状态，作为后续typed closure的真实输入。第一项
-mutation以后不能回复PM、回到用户态或重新开放`Active`。未来多hart实现必须先做all-hart rendezvous并证明没有
-远端Running publication，不能直接复用single-vHart假设。
+barrier采用一个固定root上限的事务：先在PM trap中预检所有未启动child的typed rollback、PM D90、
+ledger/readiness、scheduler和AddressSpace，再于首个mutation以前切到kernel-owned continuation stack。
+随后在同一不可失败gate内提交未启动child清理、真实PM D90与termination、ledger首因/readiness、
+必要wake处理以及AS/current清除。Active以PM为首因进入既有Unhealthy；已经Unhealthy则保留原来的
+Root或AuditCapacity首因。这个顺序保留PM现有pin与child abort契约，不要求ExitPending PM继续充当
+Prepared child的coordinator，也不提前编造PM或child的TerminationFact。
 
-barrier后的kernel-owned continuation按canonical root/resource顺序做有界progress：先提交PM自身D90；对每个
-已启动ordinary root提交同一generation-aware D90/Endpoint Closing，对MM先完成MemoryControl revoke再走其
-special D90；对从未StartCommit的root执行typed permit/table/Endpoint/handoff/facet/device cleanup。Pending
-Invocation、bulk、fault detach、D130 scrub与completion ack仍各自按现有短事务推进，不能塞进一次无界commit。
-ledger只保存既有`Active | Unhealthy`相位与existing per-root terminal/closure facts，不持久化prepared move
-token，也不为teardown增加cursor。continuation每次从canonical root/resource顺序重扫并选择首个未闭合事实；
-每次progress的全部可失败预检都在该步首写以前完成，exact retry只接受同一事实。
+barrier的线性化边界是上述联合提交完成，不能把其中一条字段写入当作全部收尾已经发生。single-vHart
+在整个gate中关闭用户调度与中断；首写以后不能回复PM或返回用户态。gate完成后，formal用户调度准入
+从“canonical PM的真实termination已经提交”这一既有ledger/lifecycle事实导出，禁止任何用户Thread
+再次Running；后续只能由kernel continuation推进。尚未逐root D90的已启动Thread保留原状态，作为
+后续typed closure的真实输入，不新增Quarantined状态。未来多hart必须先完成all-hart rendezvous，
+不能直接复用single-vHart假设。
+
+barrier不包含任何已启动child的D90或Pending Invocation/bulk/fault/D130全量回收。续段按canonical
+root/resource顺序做有界progress：对每个已启动ordinary root提交同一generation-aware D90/Endpoint
+Closing；MM须先联合其exact MemoryControl/handoff状态与special D90。IPC、bulk、fault detach、D130
+scrub与completion ack仍各自按现有短事务推进。ledger只保留既有Active/Unhealthy相位与per-root
+terminal/closure facts，不持久化prepared token或teardown cursor。每步从既有事实重扫选择可推进项，
+该步全部可失败预检均在首写以前完成；遇到依赖尚未闭合的资源不能通过重新调度用户Thread来推进。
+
+2026-09-08按扩大runtime stack的用户裁决采用上述有界首事务。旧PM-loss的语义可作为它的核心，
+但必须先分开prepare/commit，再接跨栈、调度barrier和真正的kernel continuation；不能直接调用旧
+“PM D90后永久idle”尾段来代签2.4。普通退出仍保持原generic staging拒绝规则。
 
 只有全部root不再可执行、Endpoint均为Dead、WaitCore无generation-local registration、MemoryControl/device/
 fault/AddressSpace/handle typed closure与completion ack全部存在时，teardown才能产生whole-generation terminal
