@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **Unhealthy PM 终态入口（2026-09-08）**：原ledger完整health/canonical PM StartFact和当前lifecycle执行共同授权既有PmTerminalOnly路由；普通请求在任何子分发前返回ProcessExiting及零结果，由PM自行声明退出。MM StartFailed保留原更强证明及原错误回复；真实硬件fatal仍走Fault/Kernel D90。保留原首因与PM barrier，不建通知、phase或第二owner，见启动退出正文和临时§56。
+
 - **MM StartFailed ledger 与 registry 收尾（2026-09-08）**：原 lease 在失败提交点把完整 fault rollback fact 移交 ledger 的 RolledBack slot；以原 root/termination/window 身份推进同一 idle scrub。短生命 registry plan 只在 MM 已启动时携带 Armed/control 绑定，失败分支不授权这两类 handle 的最终关闭。全根 Completion/双方 ack 后同 gate 退役原 registry；PM/prepublication rollback 保持原归属，见 D130 补充和临时§55。
 
 - **MM StartFailed transport 关闭（2026-09-08）**：原 sealed window 与 unpublished root detach 联合预检；窗口消费同一 VM closure 保存逐页关闭事实，沿原 HS scrub/recycle 协议推进。正常启动预检不改变窗口状态，不另建 AS closure；ledger 所有权与最终退役单独处理，见 D130 补充和临时§54。

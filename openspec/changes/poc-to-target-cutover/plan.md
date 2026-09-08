@@ -144,6 +144,13 @@ QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC r
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
 
+**2026-09-08 Unhealthy PM 终态入口**：复用原ledger完整health与canonical PM证明，将
+MMStartFailedPm收敛为PmTerminalOnly；非退出ecall在子分发前回复ProcessExiting，PM原错误
+分支自行退出，MM失败仍保留原强绑定和status。formal59完整门/929项kernel host通过；v45
+Audit真实self-exit后PM自然声明退出，829页scrub、七根final release/双方ack、MemoryControl
+退役，835轮停止；同内核MM StartFailed回归880轮停止。栈保持256KiB。证据和裁决见临时§56；
+其余ordinary/MM/全Ready后故障矩阵未代签，2.3/2.4/2.7/2.8整体不勾选。
+
 **2026-09-08 MM StartFailed 最终收尾**：原 MM lease 消费点将完整 fault rollback fact
 移交 ledger RolledBack slot；原 window 与 semantic 页在既有 idle gate 清零，全根
 Completion/双方 ack 后退役原 registry。失败计划不授予 handoff/control 的最终关闭豁免。

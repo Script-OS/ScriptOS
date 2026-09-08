@@ -4698,10 +4698,9 @@ unsafe fn formal_handle_active_external_interrupt(
             .unwrap_or_else(|_| formal_runtime_stop())
             .0
         }
-        FormalCurrentRoute::MmStartFailedPm => {
-            unsafe { ProductionRuntimeAuthority::validate_formal_mm_start_failed_pm_trap(runtime) }
+        FormalCurrentRoute::PmTerminalOnly => {
+            unsafe { ProductionRuntimeAuthority::validate_formal_unhealthy_pm_trap(runtime) }
                 .unwrap_or_else(|_| formal_runtime_stop())
-                .0
         }
         _ => unsafe { FormalRuntime::validate_formal_current_execution(runtime, &execution) }
             .unwrap_or_else(|_| formal_runtime_stop()),
@@ -4938,7 +4937,7 @@ enum FormalCurrentRoute {
     MmArmed,
     MmActive,
     Pm,
-    MmStartFailedPm,
+    PmTerminalOnly,
     Ordinary,
     OrdinaryTerminalOnly,
 }
@@ -5099,11 +5098,11 @@ fn write_formal_received_invocation_precommit(
     crate::uaccess::copy_to_current_user_part(permit, 4, &encoded[4..])
 }
 
-/// Commit the one structured reply for the MM StartCommit trap itself. The following trap is
-/// admitted only by the exact Unhealthy/MM-StartFailed PM sibling and its ProcessExitDeclare
-/// terminal route; it cannot use this reply helper for any other operation.
+/// Return an exact PM terminal reply after the caller revalidated its authority-owned current
+/// execution. This carries the original MM StartCommit failure or rejects an Unhealthy PM's
+/// nonterminal request before any capability/Wait effect, letting PM declare its own exit.
 #[cfg(target_arch = "riscv64")]
-fn return_formal_mm_start_failure_reply(
+fn return_formal_pm_terminal_reply(
     execution: &crate::lifecycle::FormalFirstVuExecution,
     after: crate::lifecycle::FormalFirstVuExecution,
     trapped_frame: &NativeTrapFrame,
@@ -5588,7 +5587,7 @@ unsafe fn formal_handle_terminal_fatal(
     code: u64,
 ) -> ! {
     match current_route {
-        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm => unsafe {
+        FormalCurrentRoute::Pm | FormalCurrentRoute::PmTerminalOnly => unsafe {
             formal_handle_pm_terminal_fatal(runtime, publication, execution, code)
         },
         FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly => unsafe {
@@ -5670,7 +5669,7 @@ unsafe fn formal_handle_process_exit(
     status: u32,
 ) -> ! {
     match current_route {
-        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm => unsafe {
+        FormalCurrentRoute::Pm | FormalCurrentRoute::PmTerminalOnly => unsafe {
             formal_handle_pm_process_exit(runtime, publication, execution, status)
         },
         FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly => unsafe {
@@ -5830,7 +5829,7 @@ unsafe fn formal_handle_ready_failed(
     failure_digest: [u8; 32],
 ) -> ! {
     match current_route {
-        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm => unsafe {
+        FormalCurrentRoute::Pm | FormalCurrentRoute::PmTerminalOnly => unsafe {
             formal_handle_pm_ready_failed(
                 runtime,
                 publication,
@@ -6051,7 +6050,7 @@ unsafe fn formal_handle_mm_capability_basic(
 ) -> ! {
     let pm_current = matches!(
         current_route,
-        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm
+        FormalCurrentRoute::Pm | FormalCurrentRoute::PmTerminalOnly
     );
     let mm_current = matches!(
         current_route,
@@ -6279,7 +6278,7 @@ unsafe fn formal_provider_receive_path(
 ) -> ! {
     let pm_current = matches!(
         current_route,
-        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm
+        FormalCurrentRoute::Pm | FormalCurrentRoute::PmTerminalOnly
     );
     let mm_current = matches!(
         current_route,
@@ -7749,7 +7748,7 @@ unsafe fn formal_handle_pm_capability(
 ) -> ! {
     let pm_current = matches!(
         current_route,
-        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm
+        FormalCurrentRoute::Pm | FormalCurrentRoute::PmTerminalOnly
     );
     let mm_current = matches!(
         current_route,
@@ -7841,7 +7840,7 @@ unsafe fn formal_handle_pm_start_commit(
                         let reply_status =
                             crate::production_runtime::formal_mm_start_failure_status(termination)
                                 .unwrap_or_else(|_| formal_runtime_stop());
-                        return_formal_mm_start_failure_reply(
+                        return_formal_pm_terminal_reply(
                             execution,
                             after,
                             trapped_frame,
@@ -7861,7 +7860,7 @@ unsafe fn formal_handle_pm_start_commit(
                 let reply_status =
                     crate::production_runtime::formal_mm_start_failure_status(termination)
                         .unwrap_or_else(|_| formal_runtime_stop());
-                return_formal_mm_start_failure_reply(
+                return_formal_pm_terminal_reply(
                     execution,
                     after,
                     trapped_frame,
@@ -7917,7 +7916,7 @@ unsafe fn formal_handle_wait(
 ) -> ! {
     if matches!(
         current_route,
-        FormalCurrentRoute::OrdinaryTerminalOnly | FormalCurrentRoute::MmStartFailedPm
+        FormalCurrentRoute::OrdinaryTerminalOnly | FormalCurrentRoute::PmTerminalOnly
     ) {
         formal_runtime_stop();
     }
@@ -8112,7 +8111,7 @@ unsafe fn formal_handle_wait(
                 }
             }
         }
-        FormalCurrentRoute::MmStartFailedPm | FormalCurrentRoute::OrdinaryTerminalOnly => {
+        FormalCurrentRoute::PmTerminalOnly | FormalCurrentRoute::OrdinaryTerminalOnly => {
             formal_runtime_stop()
         }
     }
@@ -9444,7 +9443,7 @@ unsafe fn formal_handle_boot_root_ready(
                 ready_contract_digest,
             )
         },
-        FormalCurrentRoute::MmStartFailedPm => formal_runtime_stop(),
+        FormalCurrentRoute::PmTerminalOnly => formal_runtime_stop(),
         FormalCurrentRoute::OrdinaryTerminalOnly => formal_runtime_stop(),
     }
 }
@@ -9710,9 +9709,8 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
                 Ok(execution) => (FormalCurrentRoute::MmActive, execution),
                 Err(_) => match FormalRuntime::validate_formal_current_pm_trap(runtime) {
                     Ok(execution) => (FormalCurrentRoute::Pm, execution),
-                    Err(_) => match FormalRuntime::validate_formal_mm_start_failed_pm_trap(runtime)
-                    {
-                        Ok((execution, _)) => (FormalCurrentRoute::MmStartFailedPm, execution),
+                    Err(_) => match FormalRuntime::validate_formal_unhealthy_pm_trap(runtime) {
+                        Ok(execution) => (FormalCurrentRoute::PmTerminalOnly, execution),
                         Err(_) => {
                             match FormalRuntime::validate_formal_current_active_root_trap(runtime) {
                                 Ok((execution, true)) => (FormalCurrentRoute::MmActive, execution),
@@ -9734,14 +9732,14 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
     };
     let pm_current = matches!(
         current_route,
-        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm
+        FormalCurrentRoute::Pm | FormalCurrentRoute::PmTerminalOnly
     );
     let mm_current = matches!(
         current_route,
         FormalCurrentRoute::MmArmed | FormalCurrentRoute::MmActive
     );
     let mm_armed = matches!(current_route, FormalCurrentRoute::MmArmed);
-    let mm_start_failed_pm = matches!(current_route, FormalCurrentRoute::MmStartFailedPm);
+    let pm_terminal_only = matches!(current_route, FormalCurrentRoute::PmTerminalOnly);
     let ordinary_current = matches!(
         current_route,
         FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly
@@ -9791,9 +9789,10 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
         ],
     };
     let decoded = shared::kernel_abi::decode_request(frame.regs[17] as u64, words);
-    // An Unhealthy generation admits exactly one PM operation after MM StartCommit failure.
-    // Reject all capability, wait, and other current-execution requests before any reply path.
-    if mm_start_failed_pm
+    // Unhealthy PM may declare its own exit. Its in-flight bootstrap/idle code may first
+    // request Clock, Wait or another capability: reject before dispatch so the original PM
+    // error path can submit ProcessExitDeclare without reopening any Active operation.
+    if pm_terminal_only
         && !matches!(
             decoded,
             Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
@@ -9801,7 +9800,15 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
             ))
         )
     {
-        formal_runtime_stop();
+        let after = unsafe { FormalRuntime::validate_formal_unhealthy_pm_trap(runtime) }
+            .unwrap_or_else(|_| formal_runtime_stop());
+        return_formal_pm_terminal_reply(
+            &execution,
+            after,
+            &frame,
+            continuation,
+            formal_trap_failure(KernelStatus::ProcessExiting),
+        );
     }
     if ordinary_terminal_only
         && !matches!(
@@ -9919,7 +9926,7 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
                         request,
                     )
                 }
-                FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm => {
+                FormalCurrentRoute::Pm | FormalCurrentRoute::PmTerminalOnly => {
                     formal_handle_pm_capability(
                         runtime,
                         publication,
@@ -10265,9 +10272,9 @@ mod tests {
         assert!(active.contains("commit_formal_external_interrupt"));
         assert!(active.contains("validate_formal_current_execution"));
         assert!(active.contains("FormalCurrentRoute::OrdinaryTerminalOnly"));
-        assert!(active.contains("FormalCurrentRoute::MmStartFailedPm"));
+        assert!(active.contains("FormalCurrentRoute::PmTerminalOnly"));
         assert!(active.contains("validate_formal_current_terminal_root_trap"));
-        assert!(active.contains("validate_formal_mm_start_failed_pm_trap"));
+        assert!(active.contains("validate_formal_unhealthy_pm_trap"));
         assert!(active.contains("formal_restore_leaf"));
         assert!(!active.contains("preflight_formal_trap_continuation"));
         assert!(!active.contains("commit_formal_trap_reply"));
@@ -10593,7 +10600,7 @@ mod tests {
     }
 
     #[test]
-    fn formal_mm_start_failed_pm_route_is_exit_only_before_ready_dispatch() {
+    fn formal_unhealthy_pm_rejects_nonterminal_requests_before_dispatch() {
         let source = include_str!("formal_runtime.rs");
         let dispatcher = source
             .find("pub extern \"C\" fn formal_runtime_dispatch_rust()")
@@ -10603,7 +10610,7 @@ mod tests {
             .map(|offset| dispatcher + offset)
             .unwrap();
         let guard = source[decoded..]
-            .find("if mm_start_failed_pm")
+            .find("if pm_terminal_only")
             .map(|offset| decoded + offset)
             .unwrap();
         let guard_end = source[guard..]
@@ -10612,7 +10619,9 @@ mod tests {
             .unwrap();
         let guard_source = &source[guard..guard_end];
         assert!(guard_source.contains("ProcessExitDeclare"));
-        assert!(guard_source.contains("formal_runtime_stop()"));
+        assert!(guard_source.contains("validate_formal_unhealthy_pm_trap"));
+        assert!(guard_source.contains("return_formal_pm_terminal_reply"));
+        assert!(guard_source.contains("formal_trap_failure(KernelStatus::ProcessExiting)"));
         assert!(!guard_source.contains("ready_contract_digest"));
     }
 
@@ -10632,7 +10641,7 @@ mod tests {
             "FormalCurrentRoute::Pm =>",
             "FormalCurrentRoute::MmArmed =>",
             "FormalCurrentRoute::MmActive =>",
-            "FormalCurrentRoute::MmStartFailedPm =>",
+            "FormalCurrentRoute::PmTerminalOnly =>",
             "FormalCurrentRoute::OrdinaryTerminalOnly =>",
         ] {
             assert_eq!(classifier.matches(route).count(), 1, "{route}");
@@ -12625,7 +12634,7 @@ mod tests {
         let classifier = &source[classifier_start..classifier_end];
 
         let terminal_reject = classifier
-            .find("FormalCurrentRoute::OrdinaryTerminalOnly | FormalCurrentRoute::MmStartFailedPm")
+            .find("FormalCurrentRoute::OrdinaryTerminalOnly | FormalCurrentRoute::PmTerminalOnly")
             .expect("terminal-only routes must be rejected before ordinary Wait classification");
         let active_sleep = classifier
             .find("let active_sleep = matches!(")

@@ -4586,18 +4586,25 @@ where
         ))
     }
 
-    /// D90's first-ready PM closure deliberately does not extend across the MM Ready handoff.
-    /// The post-MM PM classifier is useful for ordinary follow-up traps, but a synchronous fatal
-    /// there remains fail-stop until its wider closure is introduced explicitly.
+    /// Validate a synchronous PM fatal against the current Active or Unhealthy identity proof.
+    /// The Unhealthy arm is still identity-only; termination remains in the existing PM D90
+    /// transaction.
     #[cfg(target_arch = "riscv64")]
     pub(crate) unsafe fn validate_formal_first_ready_pm_fatal(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
     ) -> Result<(), KernelStatus> {
-        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
-        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
-        if !boot.pm_current_runtime_open()
-            || current.process() != execution.process()
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let current = match ledger.phase() {
+            BootGenerationPhase::Active => {
+                unsafe { Self::validate_formal_current_pm_trap(target) }?
+            }
+            BootGenerationPhase::Unhealthy => {
+                unsafe { Self::validate_formal_unhealthy_pm_trap(target) }?
+            }
+            _ => return Err(KernelStatus::WrongState),
+        };
+        if current.process() != execution.process()
             || current.thread() != execution.thread()
             || current.address_space_satp() != execution.address_space_satp()
             || current.frame() != execution.frame()
@@ -6941,6 +6948,33 @@ where
             return Err(KernelStatus::StalePermit);
         }
         Ok((current, termination))
+    }
+
+    /// Rebind the live PM for terminal replies, its own exit, or a hardware fatal after the
+    /// generation became Unhealthy. The ledger remains the sole root/first-cause authority;
+    /// an MM StartCommit failure additionally retains its original complete failure proof.
+    pub(crate) unsafe fn validate_formal_unhealthy_pm_trap(
+        target: *mut Self,
+    ) -> Result<FormalFirstVuExecution, KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let execution = lifecycle.current_formal_execution()?;
+        let start = lifecycle.start_fact(execution.process())?;
+        let receipt = ledger.unhealthy_pm_runtime_receipt(start)?;
+        if receipt.process() != execution.process()
+            || receipt.thread() != execution.thread()
+            || lifecycle.process_lifecycle(start.process)?
+                != crate::lifecycle::ProcessLifecycle::Live
+            || lifecycle.thread_lifecycle(start.thread)? != crate::lifecycle::ThreadLifecycle::Ready
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        if boot.mm_start_failed() {
+            return unsafe { Self::validate_formal_mm_start_failed_pm_trap(target) }
+                .map(|(execution, _)| execution);
+        }
+        Ok(execution)
     }
 
     /// Terminate the exact first-ready PM after a hardware-stamped synchronous Native fault.

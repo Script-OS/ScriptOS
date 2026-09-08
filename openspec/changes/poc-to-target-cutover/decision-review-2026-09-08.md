@@ -2228,3 +2228,83 @@ ecall/返回地址之间写入下一项公开请求；没有修改 kernel author
 场景按原验收矩阵继续。不能仅因 ledger 保留 receipt、initialized 或旧待办注释，就新增
 所谓 generation retirement API；历史事实不是存活 lease。Audit admission 的 WaitSource
 按既定契约留至整代 reboot，guest 重初始化与 HS reset 仍是独立边界。
+
+## 56. required-root 先终止后的 PM 终态入口
+
+### 已定位的问题
+
+§55闭合从PM发起的回收及MM StartFailed，不代表ordinary root自发退出已能进入同一整代事务。
+本轮从冻结v44出发，在Audit真实CollectingReady后，把它下一次公开Drain请求替换为公开
+ProcessExitDeclare。原ordinary跨栈尾部完成后恢复了PM，随后PM的真实user ecall在formal入口
+停止；没有PM D90，也没有整代progress。原PM classifier只接受Active，MMStartFailedPm特例
+又要求MM确实启动失败，因此ordinary root已把代置Unhealthy时，真实PM退出入口不可达。
+
+### 推荐裁决（按用户既有授权实施）
+
+PM仍凭自己的真实ProcessExitDeclare产生ExitDeclared/ProcessSelf事实，保留原Root或
+AuditCapacity首因。把现有内部MMStartFailedPm终态路由收敛为PmTerminalOnly；准入必须来自
+原ledger完整published-health、原canonical PM StartFact/receipt与当前lifecycle execution，
+PM尚无termination、source release已完成且代确为Unhealthy。MM StartFailed仍重用原更强的
+failure绑定。普通Active调用不开放，普通/MM不得降格为PM，PM barrier之后一律拒绝用户恢复。
+
+不新建通知handle、公开phase、第二owner或回收游标；继续使用已有PM prepare→idle commit→
+整代continuation。r3补录确认PM恢复后的真实请求是Clock::Now；Audit ledger termination已提交并返回。
+因此PmTerminalOnly对非ProcessExit的user ecall在任何子分发前返回ProcessExiting和三个零结果，
+不读取用户descriptor、不执行Clock/Wait/capability。PM原request_deadline错误分支调用
+fail_after_ready，自行提交ProcessExitDeclare；不向用户态注入PM退出。硬件真实fatal继续走
+原PM Fault/Kernel D90，而不是编造ExitDeclared。MM失败的原始错误回复仍保留原termination
+状态，不改成通用拒绝。Thread/idle栈保持256KiB。
+
+
+### 验证与证据
+
+三个 ledger 对抗测试验证 Active/非 PM 拒绝、Root/AuditCapacity 首因不变、health/receipt/
+首因不一致及 PM 已终止拒绝。formal59 完整门通过：929 项 kernel host、signed raw 语义测试
+以及 host/cross/ELF/debt 检查。最深退出链231,328 bytes，Thread/idle各256KiB，runtime预算240KiB。
+
+冻结清单位于 `target/c3-test-generation-20260907/audit-seven-v45/sha256.txt`。
+kernel SHA256 `e2f9a8405c1a0dae4c6735e003d1e610bc6aaa141dd20e923e19cbcf3fb9311b`；
+signed raw SHA256 `e33d662acd19042ac1216077acb203dd569e67e5bfb142102c4de5b72321e253`；
+provisioned raw SHA256 `1031190318189171b0f05de2768e63a85c4880539fc8374945e2f366a81357df`；
+受保护 boot prefix SHA256 `c8acb7b99b18fcca6e69acf79b75acf9368fbba33d625ec88a51132748b6c1f9`。
+
+负向依据是 `audit-seven-v44-audit-self-exit-r3/observations.json`：Audit ordinary ledger
+termination提交并返回一次；PM下一条真实Clock请求在旧classifier停止，没有PM D90。
+其runner SHA256 `ef4ce6b86617116c7e83dc888b31f3179fe07927dcc67cb5c16850e23298c24d`，
+observer SHA256 `8f86012e8acde67b76f66451424f0adf9466f6f12f71a50c18528ddb8b46062b`，
+trace SHA256 `0c207d7a4793ada2f0354de2252192be589332697533b2d6e6efe1fb67f29164`。
+早先r1因符号不可见未启动QEMU，r2错用被inline的hook，均不作为提交次数的证据。
+
+正向 `audit-seven-v45-audit-self-exit-final/observations.json` 通过。只在Audit已Ready后的
+真实用户ecall把Drain替换为公开ProcessExitDeclare（status=7、reason=1）；没有改写PM寄存器、
+PC、内核authority、PTE或返回值。Audit source/idle各一次、原scratch在PM恢复前全零；
+PM原Clock请求实际返回 `[15,0,0,0]`，Clock backend零调用，随后原错误分支自行发出
+`[2,15,4,0,0,0,0,2]`，即ProcessExitDeclare（ProcessExiting/Deadline）。
+
+PM、MM、Audit三个已发布root完成D130，四个未启动root完成原fault rollback；829页semantic
+HS scrub的请求/响应和唯一backing/resident身份均相符。七份final prepare先于全部effect，
+三次published和四次unpublished final release、七根Completion/双方ack后，MemoryControl
+retire进入和返回各一次。835轮true后下一轮false；无fatal，PM barrier后无用户恢复。
+runner SHA256 `12a1c73a1c5dd78665c9175a8ab33e2800d4b59fa195334feb8e822ded6f7053`；
+observer SHA256 `9cb821c632cf8b587bbe8ee06bfabbc2a0e611523d1598b334c1cbaa0bfb79e6`；
+trace SHA256 `ee4e838733083faca0b30496ca4eac26f150921cb3363e1dc44aa14e1a8eccbf`；
+uart SHA256 `106a900ca8e8ca8f0c372a57dfbe3c64345ca20d69eb646e2e813d5fa35ac827`。
+
+同一v45的 `audit-seven-v45-mm-startfailed-regression/observations.json` 回归通过：公开零spec
+WaitMany越过原launch期限，fresh Clock和有效invocation deadline提交原MM StartPermit；
+真实StartFailed回复仍是DeadlineExceeded=8，失败提交/root window detach各一次。此独立回归
+随后明确注入公开PM Exit，不混同上面的PM自然退出。49页window与829页semantic HS scrub、
+一次published和六次unpublished final release、七根Completion/双方ack后原registry退役一次；
+880轮true后下一轮false，无fatal或PM barrier后用户恢复。
+runner SHA256 `9d505ad8fafb4f591ab503087470003fba62b9e525a508237bc06b1a0ac80c7f`；
+observer SHA256 `7c2cf67a45a87053276022fb214b6902ea2bc5cc8169a7e0a779f703eef92fa1`；
+trace SHA256 `ebc098339efb71e8f4f043993f06c47bef61e685b30e87931898980cb87d514a`；
+uart SHA256 `05eabef6ce30dd32930e84226019d2b98ca3a338ce63b51080556cbfd965470b`。
+两次运行均已退出QEMU/GDB并删除run.raw，保留原冻结输入与观察证据。
+
+### 尚未代签的范围
+
+本轮证明启动期Audit self-exit及其PM自然终止链，不代签全部ordinary Fatal/ReadyFailed、
+MM自身终止、七根全Ready后的Audit死亡调度或Audit容量耗尽运行矩阵。硬件fatal的PM身份
+准入已经复用同一证明，但仍须相应真实故障运行。2.3/2.4/2.7/2.8整体保持未完成；相关缺口
+继续按原切片验证，不新增generation owner或用历史receipt代替存活资源判断。

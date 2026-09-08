@@ -424,8 +424,16 @@ child扫掉，也不能在PM D90后直接进入永久idle。Active中由PM主动
 Unhealthy时保留原始`Root | AuditCapacity`首因，只追加PM的exact termination fact。两种情况都不重新开放普通
 Active capability。
 
-`GenerationTeardown`不是新的`BootGenerationPhase`、长期receipt或另一套恢复状态机。M1 single-vHart的
-barrier采用一个固定root上限的事务：先在PM trap中预检所有未启动child的typed rollback、PM D90、
+`GenerationTeardown`不是新的`BootGenerationPhase`、长期receipt或另一套恢复状态机。
+PM终态入口同时接受已经Unhealthy的原canonical PM：完整ledger health、原StartFact/receipt、
+当前Live execution和PM尚无termination共同证明身份，不能以materializer仍处于某个启动phase
+作为运行期授权。MM StartFailed仍须核对原完整失败事实。PM恢复后若先调用Clock、Wait或其它
+非终态operation，kernel在子分发之前仅返回ProcessExiting与零结果，不执行其请求；原PM错误
+处理再提交自己的ProcessExitDeclare。root死亡事实不能代替PM退出声明，原首因也不被该拒绝
+或后到PM事实覆盖。真实PM硬件fatal仍以Fault/Kernel进入原D90。此准入不开放普通Active能力，
+也不允许PM barrier后恢复用户执行。
+
+M1 single-vHart的barrier采用一个固定root上限的事务：先在PM trap中预检所有未启动child的typed rollback、PM D90、
 ledger/readiness、scheduler和AddressSpace，再于首个mutation以前切到kernel-owned continuation stack。
 随后在同一不可失败gate内提交未启动child清理、真实PM D90与termination、ledger首因/readiness、
 必要wake处理以及AS/current清除。Active以PM为首因进入既有Unhealthy；已经Unhealthy则保留原来的

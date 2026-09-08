@@ -1961,6 +1961,25 @@ impl BootGenerationLedger {
         Ok(generation)
     }
 
+    /// Rebind the live canonical PM after another root made the published generation Unhealthy.
+    /// The existing health and terminal-root projections remain the sole owners of topology and
+    /// StartFact validation; this observer only narrows their result to the PM runtime route.
+    pub(crate) fn unhealthy_pm_runtime_receipt(
+        &self,
+        start: StartFact,
+    ) -> Result<BootRootMaterializationReceipt, KernelStatus> {
+        if self.phase != BootGenerationPhase::Unhealthy || self.pending_source_release().is_some() {
+            return Err(KernelStatus::WrongState);
+        }
+        self.preflight_user_execution_admission()?;
+        let (_, receipt) = self.terminal_started_root_runtime_facts(start)?;
+        let (is_pm, is_mm) = self.root_is_pm_or_mm(receipt.process())?;
+        if !is_pm || is_mm {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(receipt)
+    }
+
     /// Select the next canonical live root after exact PM D90 closed user execution. Ordinary
     /// roots retain blueprint order and SYSTEM MM is considered only after every ordinary root.
     /// This is a read-only identity plan: the caller must still run the role-specific lifecycle
@@ -9803,6 +9822,174 @@ mod runtime_gate_tests {
         );
         assert_eq!(
             ledger.preflight_user_execution_admission(),
+            Err(KernelStatus::ProcessExiting)
+        );
+    }
+
+    #[test]
+    fn unhealthy_pm_runtime_receipt_requires_an_unhealthy_generation_and_canonical_pm() {
+        let (mut active, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        active.policy_generation = active.generation;
+        let active_pm = fixture_started_root_fact(&active, 0);
+        assert_eq!(
+            active.unhealthy_pm_runtime_receipt(active_pm),
+            Err(KernelStatus::WrongState)
+        );
+
+        let (mut unhealthy, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        unhealthy.policy_generation = unhealthy.generation;
+        let pm = fixture_started_root_fact(&unhealthy, 0);
+        assert_eq!(
+            unhealthy.unhealthy_pm_runtime_receipt(pm),
+            Ok(unhealthy.roots[0].unwrap())
+        );
+        let ordinary = fixture_started_root_fact(&unhealthy, 1);
+        assert_eq!(
+            unhealthy.unhealthy_pm_runtime_receipt(ordinary),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let (mut mm_generation, _process, _source, mut waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        mm_generation.policy_generation = mm_generation.generation;
+        let mm_receipt = mm_generation.roots[2].unwrap();
+        mm_generation.root_view_journal[2] = None;
+        mm_generation.started_mask |= 1 << 2;
+        mm_generation.start_sequences[2] = 42;
+        mm_generation.start_lifecycle_epochs[2] = Some(mm_receipt.prepared_lifecycle_epoch());
+        let generation = mm_generation.generation.unwrap();
+        let mut plan = MaybeUninit::uninit();
+        unsafe {
+            mm_generation
+                .preflight_audit_capacity_failure_with_wait_into(
+                    audit_capacity_failure(generation),
+                    &waits,
+                    plan.as_mut_ptr(),
+                )
+                .unwrap();
+        }
+        let mut plan = unsafe { plan.assume_init() };
+        let _ = mm_generation.commit_audit_capacity_failure_in_place(&mut plan, &mut waits);
+        let mm = fixture_started_root_fact(&mm_generation, 2);
+        assert_eq!(
+            mm_generation.unhealthy_pm_runtime_receipt(mm),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
+    fn unhealthy_pm_runtime_receipt_preserves_root_and_audit_capacity_first_causes() {
+        let (mut root_failed, process, _source, mut waits, termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        root_failed.policy_generation = root_failed.generation;
+        let plan = root_failed
+            .preflight_root_loss_with_wait(process, &waits)
+            .unwrap();
+        let _ = root_failed.commit_root_termination_with_wait(plan, termination, &mut waits);
+        let first_cause = root_failed.unhealthy;
+        let pm = fixture_started_root_fact(&root_failed, 0);
+        assert_eq!(
+            root_failed.unhealthy_pm_runtime_receipt(pm),
+            Ok(root_failed.roots[0].unwrap())
+        );
+        assert_eq!(root_failed.unhealthy, first_cause);
+
+        let (mut capacity_failed, _process, _source, mut waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        capacity_failed.policy_generation = capacity_failed.generation;
+        let generation = capacity_failed.generation.unwrap();
+        let mut plan = MaybeUninit::uninit();
+        unsafe {
+            capacity_failed
+                .preflight_audit_capacity_failure_with_wait_into(
+                    audit_capacity_failure(generation),
+                    &waits,
+                    plan.as_mut_ptr(),
+                )
+                .unwrap();
+        }
+        let mut plan = unsafe { plan.assume_init() };
+        let _ = capacity_failed.commit_audit_capacity_failure_in_place(&mut plan, &mut waits);
+        let first_cause = capacity_failed.unhealthy;
+        let pm = fixture_started_root_fact(&capacity_failed, 0);
+        assert_eq!(
+            capacity_failed.unhealthy_pm_runtime_receipt(pm),
+            Ok(capacity_failed.roots[0].unwrap())
+        );
+        assert_eq!(capacity_failed.unhealthy, first_cause);
+    }
+
+    #[test]
+    fn unhealthy_pm_runtime_receipt_rejects_torn_health_and_pm_termination() {
+        let (mut torn_view, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        torn_view.policy_generation = torn_view.generation;
+        let pm = fixture_started_root_fact(&torn_view, 0);
+        torn_view.root_view_identities[1]
+            .as_mut()
+            .expect("fixture publishes the ordinary root identity")
+            .digest = [0; 32];
+        assert_eq!(
+            torn_view.unhealthy_pm_runtime_receipt(pm),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let (mut torn_receipt, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        torn_receipt.policy_generation = torn_receipt.generation;
+        let pm = fixture_started_root_fact(&torn_receipt, 0);
+        torn_receipt.roots[0]
+            .as_mut()
+            .expect("fixture publishes the PM receipt")
+            .final_layout_digest[0] ^= 1;
+        assert_eq!(
+            torn_receipt.unhealthy_pm_runtime_receipt(pm),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let (mut torn_cause, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        torn_cause.policy_generation = torn_cause.generation;
+        let pm = fixture_started_root_fact(&torn_cause, 0);
+        torn_cause.unhealthy = Some(BootGenerationFirstFailure::Root {
+            root_index: 1,
+            reason: BootGenerationUnhealthyReason::RootReadyFailed,
+        });
+        assert_eq!(
+            torn_cause.unhealthy_pm_runtime_receipt(pm),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let (mut pm_dead, _process, _source, mut waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        pm_dead.policy_generation = pm_dead.generation;
+        let pm = fixture_started_root_fact(&pm_dead, 0);
+        let plan = pm_dead
+            .preflight_pm_loss_with_wait(pm.process, &waits)
+            .unwrap();
+        let receipt = pm_dead.roots[0].unwrap();
+        let termination = TerminationFact {
+            process: receipt.process(),
+            exit: ExitOperationId::new(702).unwrap(),
+            cause: TerminationCause::ExitDeclared,
+            actor: TerminationActor::ProcessSelf,
+            status: 0,
+            lifecycle_epoch: receipt.prepared_lifecycle_epoch(),
+            address_space: Some(receipt.address_space()),
+            context: Some(receipt.expected_context()),
+            attachment_count: 0,
+            attachments: [None; crate::capability::MAX_HANDLES_PER_PROCESS],
+        };
+        let _ = pm_dead.commit_pm_termination_with_wait(
+            plan,
+            termination,
+            [None; MAX_BOOT_ROOTS],
+            &mut waits,
+        );
+        assert_eq!(
+            pm_dead.unhealthy_pm_runtime_receipt(pm),
             Err(KernelStatus::ProcessExiting)
         );
     }
