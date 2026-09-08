@@ -31,8 +31,8 @@ use crate::{
     boot_generation_ledger::{
         BootGenerationHealth, BootGenerationLedger, BootGenerationLedgerError,
         BootGenerationLedgerError::UnknownRootProcess, BootGenerationMaterialization,
-        BootGenerationPhase, BootGenerationWaitCommit, PreparedBootRootReadyWait,
-        PreparedPublishedRootClosure, BOOT_GENERATION_POLICY_SETS,
+        BootGenerationPhase, BootGenerationWaitCommit, BootRootStartPlan,
+        PreparedBootRootReadyWait, PreparedPublishedRootClosure, BOOT_GENERATION_POLICY_SETS,
     },
     boot_materializer::{BootMaterializerError, BootPublishedRollbackOutcome},
     boot_start::{
@@ -54,7 +54,8 @@ use crate::{
     lifecycle::{
         AddressSpaceClosureKind, AddressSpacePhase, BootGenerationId, CompletionRecord,
         ExecutionSubject, ExitOperationId, FormalFirstVuExecution, PermitIssuer,
-        PreparedAddressSpaceSwitch, PreparedPublishedD90FinalRelease, ProcessHandleTableAccess,
+        PreparedAddressSpaceSwitch, PreparedPublishedD90FinalRelease,
+        PreparedUnpublishedRollbackFinalRelease, ProcessHandleTableAccess,
         ProcessPublicationAccess, StartCommitAuthority, StartFact, TerminationActor,
         TerminationCause, TerminationFact,
     },
@@ -82,8 +83,6 @@ impl From<KernelStatus> for FormalMmReadyDispatchError {
     }
 }
 
-#[cfg(target_arch = "riscv64")]
-use crate::boot_generation_ledger::BootRootStartPlan;
 #[cfg(target_arch = "riscv64")]
 use crate::buffer::{snapshot_control_buffer, ControlBufferSnapshotSource};
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -5176,12 +5175,12 @@ where
         Ok(true)
     }
 
-    /// Observe the completed published-root wave without resolving recycled lifecycle slots.
+    /// Observe the complete canonical root set without resolving recycled lifecycle slots.
     /// The final wave is one local commit, so a partial set is never a legal idle boundary.
     ///
     /// # Safety
     /// The caller owns the idle mutation gate and verified the hardware/current idle tuple.
-    pub(crate) unsafe fn generation_published_reclaim_complete(
+    pub(crate) unsafe fn generation_root_reclaim_complete(
         target: *mut Self,
     ) -> Result<bool, KernelStatus> {
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
@@ -5190,20 +5189,36 @@ where
         }
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let mut completed = 0;
-        let mut total = 0;
-        for termination in ledger.terminated_generation_roots()? {
-            total += 1;
+        let total = ledger
+            .known_root_mask()
+            .map_err(published_root_closure_status)?
+            .count_ones() as usize;
+        for index in 0..total {
+            let root = ledger
+                .root_materialization_receipt(index)
+                .map_err(published_root_closure_status)?;
+            let termination = ledger
+                .root_termination_fact(root.process())
+                .map_err(published_root_closure_status)?
+                .ok_or(KernelStatus::WrongState)?;
             if lifecycle.termination_fact(termination.process)? != termination {
                 return Err(KernelStatus::StalePermit);
             }
             if let Ok(completion) = lifecycle.completion_record(termination.process) {
-                ledger
-                    .validate_published_root_completion(completion)
-                    .map_err(published_root_closure_status)?;
-                if !lifecycle.completion_acknowledged(completion.process, completion.exit)?
-                    || !ledger
+                let ledger_acknowledged = if termination.cause == TerminationCause::StartFailed {
+                    let plan = ledger
+                        .root_start_plan_for_unpublished_rollback(index)
+                        .map_err(published_root_closure_status)?;
+                    ledger
+                        .terminal_root_completion_acknowledged(plan, completion)
+                        .map_err(published_root_closure_status)?
+                } else {
+                    ledger
                         .published_root_completion_acknowledged(completion)
                         .map_err(published_root_closure_status)?
+                };
+                if !lifecycle.completion_acknowledged(completion.process, completion.exit)?
+                    || !ledger_acknowledged
                 {
                     return Err(KernelStatus::WrongState);
                 }
@@ -5216,7 +5231,7 @@ where
         Ok(total != 0 && completed == total)
     }
 
-    /// Prepare every published root and ledger completion slot before the first final effect.
+    /// Prepare every root and ledger completion slot before the first final effect.
     /// Commit in canonical root order under the same gate; PM closes its child permit
     /// observations before child finalization recycles those permits. No per-root progress
     /// phase escapes this activation, and no external operation occurs in the commit tail.
@@ -5224,7 +5239,7 @@ where
     /// # Safety
     /// The caller owns the idle mutation gate and verified the hardware/current idle tuple.
     #[inline(never)]
-    pub(crate) unsafe fn progress_generation_published_final_release(
+    pub(crate) unsafe fn progress_generation_root_final_release(
         target: *mut Self,
     ) -> Result<bool, KernelStatus> {
         let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
@@ -5248,57 +5263,101 @@ where
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
         let mut router = boot.published_final_release_router(objects, memory_control);
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        let mut plans: [Option<(
-            PreparedPublishedD90FinalRelease<PRODUCTION_THREAD_SLOTS, MAX_HANDLES_PER_PROCESS>,
-            PreparedPublishedRootClosure,
-        )>; MAX_BOOT_ROOTS] = core::array::from_fn(|_| None);
-        let mut count = 0;
-        for termination in ledger.terminated_generation_roots()? {
+        enum RootFinalRelease {
+            Published(
+                PreparedPublishedD90FinalRelease<PRODUCTION_THREAD_SLOTS, MAX_HANDLES_PER_PROCESS>,
+                PreparedPublishedRootClosure,
+            ),
+            Unpublished(
+                PreparedUnpublishedRollbackFinalRelease<MAX_LAYOUT_MAPPINGS>,
+                BootRootStartPlan,
+            ),
+        }
+        let mut plans: [Option<RootFinalRelease>; MAX_BOOT_ROOTS] = core::array::from_fn(|_| None);
+        if ledger.next_pm_terminated_root_d90()?.is_some() {
+            return Err(KernelStatus::WrongState);
+        }
+        let count = ledger
+            .known_root_mask()
+            .map_err(published_root_closure_status)?
+            .count_ones() as usize;
+        let mut pm_index = None;
+        for (index, slot) in plans[..count].iter_mut().enumerate() {
+            let receipt = ledger
+                .root_materialization_receipt(index)
+                .map_err(published_root_closure_status)?;
+            if ledger.root_is_pm_or_mm(receipt.process())?.0 {
+                if pm_index.replace(index).is_some() {
+                    return Err(KernelStatus::StalePermit);
+                }
+            }
+            let termination = ledger
+                .root_termination_fact(receipt.process())
+                .map_err(published_root_closure_status)?
+                .ok_or(KernelStatus::WrongState)?;
             if lifecycle.termination_fact(termination.process)? != termination {
                 return Err(KernelStatus::StalePermit);
             }
-            let prepared = lifecycle.prepare_published_d90_final_release(
-                termination.process,
-                termination.exit,
-                fault,
-                &mut ipc,
-                &mut router,
-                resident,
-            )?;
-            let root = ledger
-                .preflight_published_root_closure(
-                    prepared.process(),
-                    prepared.exit(),
-                    termination.lifecycle_epoch,
-                    prepared.address_space(),
-                    prepared.expected_initial_layout_seal_digest(),
-                    termination,
-                )
-                .map_err(published_root_closure_status)?;
-            let PreparedPublishedRootClosure::BootRoot { root_index, .. } = &root else {
-                return Err(KernelStatus::StalePermit);
-            };
-            let slot = plans
-                .get_mut(*root_index)
-                .ok_or(KernelStatus::StalePermit)?;
-            if slot.is_some() {
-                return Err(KernelStatus::StalePermit);
-            }
-            *slot = Some((prepared, root));
-            count += 1;
+            *slot = Some(if termination.cause == TerminationCause::StartFailed {
+                let root = ledger
+                    .root_start_plan_for_unpublished_rollback(index)
+                    .map_err(published_root_closure_status)?;
+                let rollback = ledger
+                    .retained_terminal_root_fault_rollback(root)
+                    .map_err(published_root_closure_status)?;
+                let prepared = lifecycle.prepare_terminal_boot_root_final_release(
+                    root,
+                    rollback,
+                    resident,
+                    ipc.wait_core(),
+                )?;
+                ledger
+                    .preflight_terminal_root_closure(root, termination, rollback)
+                    .map_err(published_root_closure_status)?;
+                RootFinalRelease::Unpublished(prepared, root)
+            } else {
+                let prepared = lifecycle.prepare_published_d90_final_release(
+                    termination.process,
+                    termination.exit,
+                    fault,
+                    &mut ipc,
+                    &mut router,
+                    resident,
+                )?;
+                let root = ledger
+                    .preflight_published_root_closure(
+                        prepared.process(),
+                        prepared.exit(),
+                        termination.lifecycle_epoch,
+                        prepared.address_space(),
+                        prepared.expected_initial_layout_seal_digest(),
+                        termination,
+                    )
+                    .map_err(published_root_closure_status)?;
+                if !matches!(&root, PreparedPublishedRootClosure::BootRoot { root_index, .. } if *root_index == index)
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                RootFinalRelease::Published(prepared, root)
+            });
         }
-        if count == 0 {
-            return Err(KernelStatus::WrongState);
-        }
+        let pm_index = pm_index.ok_or(KernelStatus::StalePermit)?;
         // Each table was checked individually above. Shared Buffer/Device observations must
         // also fit the total release count across this whole final wave before any effect.
-        for (plan, _) in plans.iter().flatten() {
+        for entry in plans.iter().flatten() {
+            let RootFinalRelease::Published(plan, _) = entry else {
+                continue;
+            };
             for object in plan.final_objects() {
                 if matches!(object.kind, HandleType::Buffer | HandleType::Device) {
                     let references = plans
                         .iter()
                         .flatten()
-                        .flat_map(|(other, _)| other.final_objects())
+                        .filter_map(|entry| match entry {
+                            RootFinalRelease::Published(other, _) => Some(other),
+                            RootFinalRelease::Unpublished(..) => None,
+                        })
+                        .flat_map(|other| other.final_objects())
                         .filter(|found| *found == object)
                         .count();
                     router.preflight_published_final_release(
@@ -5310,21 +5369,44 @@ where
         }
         // All fallible preparation is complete. The remaining operations assert the facts
         // owned by these plans and cannot publish a partially completed wave to another caller.
-        for (prepared, root) in plans.into_iter().flatten() {
-            let completion = lifecycle.commit_published_d90_final_release(
-                fault,
-                prepared,
-                &mut ipc,
-                &mut router,
-                resident,
-            );
-            ledger.commit_published_root_completion(root, completion);
+        let pm = plans[pm_index].take().ok_or(KernelStatus::StalePermit)?;
+        for entry in core::iter::once(pm).chain(plans.into_iter().flatten()) {
+            let completion = match entry {
+                RootFinalRelease::Published(prepared, root) => {
+                    let completion = lifecycle.commit_published_d90_final_release(
+                        fault,
+                        prepared,
+                        &mut ipc,
+                        &mut router,
+                        resident,
+                    );
+                    ledger.commit_published_root_completion(root, completion);
+                    completion
+                }
+                RootFinalRelease::Unpublished(prepared, root) => {
+                    let completion = lifecycle.commit_unpublished_rollback_final_release(
+                        prepared,
+                        ipc.wait_core_mut(),
+                        resident,
+                    );
+                    ledger
+                        .record_unpublished_root_completion(root, completion)
+                        .expect(
+                            "the joint preflight fixed the exact terminal root completion slot",
+                        );
+                    completion
+                }
+            };
             lifecycle
                 .acknowledge_completion(completion.process, completion.exit)
                 .expect("the just-published exact tombstone is waiting for its trusted owner ack");
-            ledger
-                .acknowledge_published_root_completion(completion.process, completion.exit)
-                .expect("the same gate just retained the complete published root record");
+            match completion.address_space_closure.kind() {
+                AddressSpaceClosureKind::PublishedD90 => ledger
+                    .acknowledge_published_root_completion(completion.process, completion.exit),
+                AddressSpaceClosureKind::UnpublishedRollback => ledger
+                    .acknowledge_unpublished_root_completion(completion.process, completion.exit),
+            }
+            .expect("the same gate retained the exact root completion");
         }
         Ok(true)
     }

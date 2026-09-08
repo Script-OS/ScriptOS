@@ -7526,6 +7526,74 @@ impl BootGenerationLedger {
         plan: BootRootStartPlan,
         completion: CompletionRecord,
     ) -> Result<(), BootGenerationLedgerError> {
+        let identity = self.unpublished_root_identity(plan)?;
+        self.record_unpublished_root_completion_inner(identity, completion)
+    }
+
+    /// Joint-wave admission before lifecycle releases any root. This uses the retained
+    /// ledger rollback, never a nonzero status alone or a reconstructed launch draft.
+    pub(crate) fn preflight_terminal_root_closure(
+        &self,
+        root: BootRootStartPlan,
+        termination: TerminationFact,
+        rollback: UnpublishedFaultRollbackFact<MAX_LAYOUT_MAPPINGS>,
+    ) -> Result<(), BootGenerationLedgerError> {
+        let identity = self.unpublished_root_identity(root)?;
+        let index = root.root_index() as usize;
+        if self.retained_terminal_root_fault_rollback(root)? != rollback
+            || self.root_termination_facts[index] != Some(termination)
+            || termination.actor != crate::lifecycle::TerminationActor::Kernel
+            || termination.attachment_count != 0
+            || termination.attachments.iter().any(Option::is_some)
+            || self.root_address_space_closure_facts[index].is_some()
+            || self.retained_unpublished_root_identities[index].is_some()
+            || self.root_completion_records[index].is_some()
+            || self.root_completion_acknowledged[index]
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        for other in 0..self.known_root_mask()?.count_ones() as usize {
+            if other == index {
+                continue;
+            }
+            if self.roots[other].is_some_and(|found| {
+                found.process() == identity.process
+                    || found.address_space() == identity.address_space
+            }) || self.retained_unpublished_root_identities[other].is_some_and(|found| {
+                found.process == identity.process || found.address_space == identity.address_space
+            }) || self.root_completion_records[other].is_some_and(|found| {
+                found.process == identity.process
+                    || found.address_space_closure.address_space() == identity.address_space
+            }) {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+        }
+        Ok(())
+    }
+
+    /// Pure terminal observation after the final wave: original slots may already be recycled.
+    pub(crate) fn terminal_root_completion_acknowledged(
+        &self,
+        root: BootRootStartPlan,
+        completion: CompletionRecord,
+    ) -> Result<bool, BootGenerationLedgerError> {
+        let identity = self.unpublished_root_identity(root)?;
+        self.validate_unpublished_root_completion_inner(identity, completion)?;
+        let index = root.root_index() as usize;
+        if self.retained_unpublished_root_identities[index] != Some(identity)
+            || self.root_completion_records[index] != Some(completion)
+            || self.root_address_space_closure_facts[index]
+                != Some(completion.address_space_closure)
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        Ok(self.root_completion_acknowledged[index])
+    }
+
+    fn unpublished_root_identity(
+        &self,
+        plan: BootRootStartPlan,
+    ) -> Result<RetainedUnpublishedRootIdentity, BootGenerationLedgerError> {
         if !matches!(
             self.phase,
             BootGenerationPhase::SourceReleasePending
@@ -7566,22 +7634,19 @@ impl BootGenerationLedger {
         {
             return Err(BootGenerationLedgerError::InvalidRootReceipt);
         }
-        self.record_unpublished_root_completion_inner(
-            RetainedUnpublishedRootIdentity {
-                generation: plan.generation(),
-                root_index: plan.root_index(),
-                role: plan.role(),
-                process: plan.process(),
-                address_space: plan.address_space(),
-                lifecycle_epoch: plan.lifecycle_epoch(),
-                exit: ExitOperationId::new(plan.lifecycle_epoch().raw())
-                    .ok_or(BootGenerationLedgerError::InvalidFailureFact)?,
-                initial_layout_seal_digest: plan.initial_layout_seal_digest(),
-                context: plan.context(),
-                adopted_view,
-            },
-            completion,
-        )
+        Ok(RetainedUnpublishedRootIdentity {
+            generation: plan.generation(),
+            root_index: plan.root_index(),
+            role: plan.role(),
+            process: plan.process(),
+            address_space: plan.address_space(),
+            lifecycle_epoch: plan.lifecycle_epoch(),
+            exit: ExitOperationId::new(plan.lifecycle_epoch().raw())
+                .ok_or(BootGenerationLedgerError::InvalidFailureFact)?,
+            initial_layout_seal_digest: plan.initial_layout_seal_digest(),
+            context: plan.context(),
+            adopted_view,
+        })
     }
 
     pub(crate) fn acknowledge_unpublished_root_completion(
@@ -7983,17 +8048,11 @@ impl BootGenerationLedger {
             .expect("one boot attempt cannot execute 2^64 generation transitions");
     }
 
-    fn record_unpublished_root_completion_inner(
-        &mut self,
+    fn validate_unpublished_root_completion_inner(
+        &self,
         identity: RetainedUnpublishedRootIdentity,
         completion: CompletionRecord,
     ) -> Result<(), BootGenerationLedgerError> {
-        enum RetainedCompletionSlotAction {
-            ExactReplay,
-            New,
-            Replace,
-        }
-
         let blueprint = self
             .blueprint
             .ok_or(BootGenerationLedgerError::WrongPhase)?;
@@ -8002,17 +8061,31 @@ impl BootGenerationLedger {
             .root(identity.root_index as usize)
             .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
         let root_index = identity.root_index as usize;
+        if self.started_mask & (1u16 << root_index) != 0 {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let terminal_rollback = match self.root_view_journal[root_index].as_ref() {
+            Some(RootViewJournalEntry::RolledBack(_)) => {
+                let plan = self.preflight_root(identity.generation, identity.root_index)?;
+                Some(self.retained_terminal_root_fault_rollback(plan)?)
+            }
+            Some(RootViewJournalEntry::Unpublished(_)) => {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+            None => None,
+        };
         let termination_matches_existing_or_fresh = match self.root_termination_facts[root_index] {
             Some(existing) if existing != completion.termination => false,
             Some(_) if completion.termination.status == 0 => true,
             Some(_) => {
-                identity.root_index == blueprint.pm_root_index
-                    && self.phase == BootGenerationPhase::Unhealthy
-                    && self.unhealthy
-                        == Some(BootGenerationFirstFailure::Root {
-                            root_index: blueprint.pm_root_index,
-                            reason: BootGenerationUnhealthyReason::RootStartFailed,
-                        })
+                terminal_rollback.is_some()
+                    || (identity.root_index == blueprint.pm_root_index
+                        && self.phase == BootGenerationPhase::Unhealthy
+                        && self.unhealthy
+                            == Some(BootGenerationFirstFailure::Root {
+                                root_index: blueprint.pm_root_index,
+                                reason: BootGenerationUnhealthyReason::RootStartFailed,
+                            }))
             }
             None => completion.termination.status == 0,
         };
@@ -8080,6 +8153,8 @@ impl BootGenerationLedger {
             || details.lease_digest() != identity.adopted_view.digest
             || details.lease_count() != identity.adopted_view.count
             || details.fault_closure_digest() == [0; 32]
+            || terminal_rollback
+                .is_some_and(|fact| details.fault_closure_digest() != fact.closure_digest())
             || details.released_borrow_count() != 0
             || completion.ipc_closure.is_some()
             || completion.device_closure.is_some()
@@ -8101,22 +8176,18 @@ impl BootGenerationLedger {
                 return Err(BootGenerationLedgerError::InvalidFailureFact);
             }
         }
-        let retained_slot_action = match (
+        match (
             self.retained_unpublished_root_identities[root_index],
             self.root_completion_records[root_index],
         ) {
             (Some(existing_identity), Some(existing_completion))
-                if existing_identity == identity && existing_completion == completion =>
-            {
-                RetainedCompletionSlotAction::ExactReplay
-            }
+                if existing_identity == identity && existing_completion == completion => {}
             (Some(_), Some(_)) => {
                 if !self.root_completion_acknowledged[root_index] {
                     return Err(BootGenerationLedgerError::InvalidFailureFact);
                 }
-                RetainedCompletionSlotAction::Replace
             }
-            (None, None) => RetainedCompletionSlotAction::New,
+            (None, None) => {}
             _ => return Err(BootGenerationLedgerError::InvalidFailureFact),
         };
         if self.root_termination_facts[root_index]
@@ -8129,26 +8200,28 @@ impl BootGenerationLedger {
         {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
+        Ok(())
+    }
+
+    fn record_unpublished_root_completion_inner(
+        &mut self,
+        identity: RetainedUnpublishedRootIdentity,
+        completion: CompletionRecord,
+    ) -> Result<(), BootGenerationLedgerError> {
+        self.validate_unpublished_root_completion_inner(identity, completion)?;
+        let root_index = identity.root_index as usize;
         self.root_termination_facts[root_index].get_or_insert(completion.termination);
         self.root_address_space_closure_facts[root_index]
             .get_or_insert(completion.address_space_closure);
-        match retained_slot_action {
-            RetainedCompletionSlotAction::ExactReplay => {}
-            RetainedCompletionSlotAction::New => {
-                self.retained_unpublished_root_identities[root_index] = Some(identity);
-                self.root_completion_records[root_index] = Some(completion);
-            }
-            RetainedCompletionSlotAction::Replace => {
+        if self.root_completion_records[root_index] != Some(completion)
+            || self.retained_unpublished_root_identities[root_index] != Some(identity)
+        {
+            if self.root_completion_records[root_index].is_some() {
                 self.root_completion_acknowledged[root_index] = false;
-                self.retained_unpublished_root_identities[root_index] = Some(identity);
-                self.root_completion_records[root_index] = Some(completion);
             }
+            self.retained_unpublished_root_identities[root_index] = Some(identity);
+            self.root_completion_records[root_index] = Some(completion);
         }
-        debug_assert_eq!(
-            self.retained_unpublished_root_identities[root_index],
-            Some(identity)
-        );
-        debug_assert_eq!(self.root_completion_records[root_index], Some(completion));
         Ok(())
     }
 
@@ -11751,5 +11824,157 @@ mod runtime_gate_tests {
             lifecycle.termination_fact(child_plan.process()),
             Ok(child_termination)
         );
+
+        ledger
+            .preflight_terminal_root_closure(child_plan, child_termination, child_rollback)
+            .unwrap();
+        for status in [0, child_termination.status + 1] {
+            let mut wrong = child_termination;
+            wrong.status = status;
+            assert!(ledger
+                .preflight_terminal_root_closure(child_plan, wrong, child_rollback)
+                .is_err());
+            assert_eq!(ledger.root_completion_records[child_index], None);
+            assert!(!ledger.root_completion_acknowledged[child_index]);
+        }
+        ledger.root_completion_acknowledged[child_index] = true;
+        assert!(ledger
+            .preflight_terminal_root_closure(child_plan, child_termination, child_rollback)
+            .is_err());
+        ledger.root_completion_acknowledged[child_index] = false;
+
+        // Real PM final close precedes child permit recycling. This host fixture proves the
+        // two domains' ordering and exact child admission, not full generation retirement.
+        drop(endpoints);
+        lifecycle
+            .begin_reclaim(termination.process, termination.exit)
+            .unwrap();
+        let detach = lifecycle
+            .prepare_d130_address_space_reclaim(
+                termination.process,
+                termination.exit,
+                &mut fault,
+                &mut resident,
+            )
+            .unwrap();
+        lifecycle
+            .commit_d130_address_space_reclaim(detach, &mut fault, &mut resident)
+            .unwrap();
+        while let Some(request) = lifecycle
+            .next_resident_scrub_request(termination.process, termination.exit, &resident)
+            .unwrap()
+        {
+            let receipt = crate::fault::ScrubbedResidentReceipt::from_hivebase(
+                request.page(),
+                request.backing_operation(),
+            )
+            .unwrap();
+            lifecycle
+                .commit_resident_scrub(
+                    termination.process,
+                    termination.exit,
+                    &mut resident,
+                    receipt,
+                )
+                .unwrap();
+        }
+        let mut replies = crate::reply::ReplyArena::<4>::new();
+        let mut ipc = crate::ipc_core::IpcAuthority::new(
+            &mut arena,
+            &mut audit_invocations,
+            &mut replies,
+            &mut waits,
+        );
+        let mut objects = BootObjects::new();
+        let mut router =
+            crate::boot_memory_handoff::BootObjectRouter::new_runtime_with_memory_control(
+                &mut objects,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+            );
+        let pm_final = lifecycle
+            .prepare_published_d90_final_release(
+                termination.process,
+                termination.exit,
+                &fault,
+                &mut ipc,
+                &mut router,
+                &resident,
+            )
+            .unwrap();
+        let child_final = lifecycle
+            .prepare_terminal_boot_root_final_release(
+                child_plan,
+                child_rollback,
+                &resident,
+                ipc.wait_core(),
+            )
+            .unwrap();
+        ledger
+            .preflight_terminal_root_closure(child_plan, child_termination, child_rollback)
+            .unwrap();
+        let pm_completion = lifecycle.commit_published_d90_final_release(
+            &mut fault,
+            pm_final,
+            &mut ipc,
+            &mut router,
+            &mut resident,
+        );
+        assert_eq!(pm_completion.handle_table_closure.closed_handle_count(), 2);
+        let child_completion = lifecycle.commit_unpublished_rollback_final_release(
+            child_final,
+            ipc.wait_core_mut(),
+            &mut resident,
+        );
+        assert_ne!(child_completion.termination.status, 0);
+        for status in [0, child_termination.status + 1] {
+            let mut wrong = child_completion;
+            wrong.termination.status = status;
+            assert!(ledger
+                .record_unpublished_root_completion(child_plan, wrong)
+                .is_err());
+            assert_eq!(ledger.root_completion_records[child_index], None);
+            assert_eq!(ledger.root_address_space_closure_facts[child_index], None);
+            assert!(!ledger.root_completion_acknowledged[child_index]);
+        }
+        let journal = ledger.root_view_journal[child_index].take();
+        assert!(ledger
+            .record_unpublished_root_completion(child_plan, child_completion)
+            .is_err());
+        ledger.root_view_journal[child_index] = journal;
+        ledger.started_mask |= child_bit;
+        assert!(ledger
+            .record_unpublished_root_completion(child_plan, child_completion)
+            .is_err());
+        ledger.started_mask &= !child_bit;
+        ledger
+            .record_unpublished_root_completion(child_plan, child_completion)
+            .unwrap();
+        assert_eq!(
+            ledger.terminal_root_completion_acknowledged(child_plan, child_completion),
+            Ok(false)
+        );
+        lifecycle
+            .acknowledge_completion(child_completion.process, child_completion.exit)
+            .unwrap();
+        ledger
+            .acknowledge_unpublished_root_completion(
+                child_completion.process,
+                child_completion.exit,
+            )
+            .unwrap();
+        assert_eq!(
+            ledger.terminal_root_completion_acknowledged(child_plan, child_completion),
+            Ok(true)
+        );
+        ledger
+            .record_unpublished_root_completion(child_plan, child_completion)
+            .unwrap();
+        assert_eq!(
+            ledger.root_completion_records[child_index],
+            Some(child_completion)
+        );
+        assert!(ledger.root_completion_acknowledged[child_index]);
     }
 }

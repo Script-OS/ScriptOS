@@ -1869,3 +1869,67 @@ HS scrub、7次final prepare先于首个最终effect，一轮提交7份Completio
 `2b8673892335ca5de15d4fdfdc9ba44c474dbf3ae6e8f7edac7292756da259f1`。
 该回归覆盖closure v2对原published路径的影响，不作为尚未接入runtime的新terminal adapter证据。
 QEMU/GDB已退出，run.raw已删除；OpenSpec strict和diff检查通过。
+
+
+## 51. 混合 root 集合联合 final release
+
+沿§50接通runtime。原短生命计划数组同时容纳PublishedD90和UnpublishedRollback两种既有
+lifecycle token，遍历完整canonical root set；未启动root必须从原ledger journal取得完整rollback
+fact，不从materializer重建draft。两类lifecycle计划、ledger目标槽及跨表Buffer/Device引用数都
+在首个最终effect前预检。commit先取ledger身份确定的PM，再按原root index处理其它root；PM
+关闭所有child StartPermit observations之后，child才回收permit槽。没有新持久cursor或第三种AS
+closure。原256KiB栈保留，formal54最深退出调用链仍231,328 bytes。
+
+ledger的非零StartFailed准入只扩展到已记录相同TerminationFact、从未StartCommit、原journal为
+RolledBack且fact与root/view身份全等的root；Completion里的fault_closure_digest还须与原fact
+全等。原PM StartFailed特例和materializer回滚入口保留。提取原Completion校验为只读函数，写入与
+最后ack观察共用；错误status、started bit、缺失journal或已有目标槽都不能被新路径绕过。
+
+最终完成观察从started集合扩展为完整canonical root set。它只读取原termination、Completion和
+双方ack，不解析已回收的lifecycle槽；任意部分Completion集合都不是合法idle边界。这仍只表示
+root集合闭合，不表示generation owner已退役。未Ready MM的Armed handoff/Prepared control、
+原未移交registry/materializer，以及materializer-owned StartFailed root的混合收尾仍需后续事务。
+它们的原绑定不在本轮被清除；联合预检失败时不提交任何root Completion。
+
+925项kernel host与formal54完整host/cross/ELF/debt/signed raw-image门通过。原真实PM清理fixture
+补充实际PM final close后再finalize child，验证两个permit观察先关闭、child非零status准入、错误
+status/缺journal/started bit拒绝和精确重放ack。fixture中的scrub receipt仍是host HS模型。
+formal52因target cfg重复import失败，已移除重复项。复核又删除unpublished分支内残留的重复
+ledger ack，统一在公共尾部执行lifecycle ack→ledger ack；最终源码证据使用formal54/v40。
+v39两次观察脚本分别在符号匹配、MM用户恢复时机断言处退出，均未注入PM退出；Rust v0符号
+已按实际ELF匹配，Ready观测改为原commit_mm_handoff_ready_into的真实返回。MM Ready先唤醒PM，
+不能等MM自身恢复才认定可截住下一根Start之前的用户ecall。
+
+
+最终源码冻结为`audit-seven-v40/`，kernel
+`9f862266c40b6c181a2ba4f83678b1f604df35301cc14f1e6c494e5fc76dd981`，boot/profile/七根ELF与v38
+相同。raw `83179e75c0f85afe0bc691050863b27a731cd19ef8495f245715149a1f4b12f3`，provisioned
+`018e2c5bc81b1de686e7d53bd0472491d5b4bb33994427577d300ed95b011d9c`；受保护前缀逐字节不变，
+摘要`e7a9b4caace6b98b53a96e6ee8c9e34d70d10c03763148cb7ac464de7aaadd22`。
+
+
+`audit-seven-v40-pm-after-mm-ready-final/`真实QEMU通过：在原MM handoff Ready提交返回后、
+下一根Start之前的PM用户ecall注入唯一ProcessExitDeclare；MM Start一次、Ready一次，其余五根
+未启动。五份原typed fault rollback返回、两个published AS detach、829页HS scrub的
+request/response身份逐项匹配且resident/backing元组唯一；退出期间无transport重复关闭/清零。
+7次final prepare先于所有最终effect，实际返回2份PublishedD90和5份UnpublishedRollback
+Completion，分别进入对应ledger记录与ack，lifecycle ack共7次。834轮true，下一轮false且
+progress_done=true，无用户恢复、无fatal stop。原整代owner尚未退役，不能据此宣告完整generation退出。
+
+runner `dd16b2ee73e3553de7c7353c52d16f4891565f9ec71f7123f21201a9d12f2a85`，observer
+`34d1c728baadedf2ddda326389b7e4c831030016cd1504fbc79dab8f2907d565`，trace
+`e8f0c565077507ab84cfe7681377ba1b2b8e12d83c136e0b5c13d13f2d1fab4d`，uart
+`e06148bf1fb72e3d6452cf6e7467c17fea82edbd19c43812044c71c80425a421`。
+trace中宽名称匹配的progress_generation_root_final_release marker包含Rust迭代器实例，9次不是
+9轮最终提交；最终预检/commit/ack证据来自精确方法名的35条事件、7次typed Completion返回及
+外层progress结果。正常全Ready回归仍使用独立的原完整observer。
+
+
+v40同镜像正常回归`audit-seven-v40-generation-final-release/`通过：7次detach、829页真实HS
+scrub、7次最终prepare先于全部最终effect，一轮提交7份PublishedD90 Completion、ledger记录
+和双方ack。867轮true，第868轮false，done=true；Pending bulk为0。runner
+`eb8786ff4e75ad5472fa37364be492d8071f07b69a03218f65a50e90254b8245`，observer
+`ec9590fd8d4cbb947a0eaa98bdf4b73413562d5364ac392a880dfaa7d8e9e101`，trace
+`c42b30eb7f9ff7198cb7be1fe42f3d41022be7dea07554e5376ef549896289f2`，uart
+`ab0556638dc2a6f42fdee5751c4640500e464fd7869daef068c81d7ae5ddc55e`。
+两个最终v40回归及此前v39失败观察的QEMU/GDB均已退出，run.raw已删除；OpenSpec strict与diff检查通过。

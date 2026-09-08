@@ -929,17 +929,21 @@ Unpublished final release使用不可转换的`PreparedUnpublishedRollbackFinalR
 TerminationFact、exact unpublished lease/view已经关闭、fault registry中无route/Thread/pending、scrub cursor
 闭合、全部外部borrow已按exact owner/page/attachment释放且root为空；它不含fault-domain release plan，也不能
 调用AddressSpaceReclaimReceipt constructor。两种
-plan只共享empty-root/ASID机械提交。Boot generation整代失败必须由同一production aggregate先联合preflight
+plan只共享empty-root/ASID机械提交。Boot generation发布前整代失败必须由同一production aggregate先联合preflight
 ledger `RootViewsRollbackPending`、canonical root-set/empty-lease事实和全部root closure plan，再在一个不返回
 普通错误的commit里写入各CompletionRecord closure fact并推进ledger；materializer不能把“已回滚”作为普通
 参数交给lifecycle代签。
 
-目标代码所有权对应为两个不可转换的`ProductionRuntimeAuthority`窄composite。published路径只从
+两种不可转换的typed plan由`ProductionRuntimeAuthority`按generation联合预检。published路径只从
 exact Process/Exit解析当前事实，不读PM提供的资源完成位；unpublished路径只从aggregate
 内的私有materializer取得仍持有的draft，或从ledger取得原terminal root及完整fault rollback事实，
 再由lifecycle核对原Aborted permit、唯一Frozen Thread与实际AS/scrub/table真值。不得重建退休draft，
 不把materializer或rollback receipt暴露给caller。per-root plan不接收整代rollback receipt；其digest
 只属于inventory/source回滚边界。删去该per-root字段后的AddressSpaceClosureFact使用v2编码域。
+混合代在首个最终effect前联合预检两种原typed plan及完整root set，先提交PM以关闭child
+StartPermit观察，再按root index提交其它root。ledger只接纳与原StartFailed和RolledBack fact
+全等的非零status Completion；完成观察要求全部root的Completion及双方ack，generation owner
+退役仍须独立闭合。
 ledger对每个canonical root保存`TerminationFact + AddressSpaceClosureFact`观察对；整代commit在同一
 单hart runtime gate内按root顺序写CompletionRecord，全部成功后才一次推进ledger与retire
 materializer。因gate内没有外部观察点，这个规范化顺序是M1的本地原子commit；不需要也不允许

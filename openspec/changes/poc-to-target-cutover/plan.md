@@ -144,6 +144,17 @@ QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC r
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
 
+**2026-09-08 混合 root final wave**：原短生命数组联合两种typed plan，完整root/ledger槽和
+跨表引用数预检后先提交PM，再提交其余root。非零StartFailed必须匹配原termination和RolledBack
+fact，最终完成观察要求全部root的Completion/双方ack。925项host、实际PM先关闭两个permit观察
+再finalize child的fixture、formal54完整签名门通过；256KiB栈不变，最深231,328 bytes。
+未Ready MM owner与materializer-owned失败root的混合收尾仍待闭合，2.4不勾选；详见临时§51。
+v40真实MM Ready后提前退出通过：5份原typed rollback、2次detach、829页HS scrub，7次预检
+先于2份published和5份unpublished Completion/双方ack，834轮true、下一轮false。此为root集合
+闭合证据，不代签generation owner退役。
+v40同镜像全Ready回归也通过7次detach、829页scrub及7份Completion/双方ack，867轮true、
+第868轮false；两条最终QEMU证据和输入摘要见临时§51。
+
 **2026-09-08 per-root final release 输入收敛**：去掉原unpublished plan/closure对全代rollback
 receipt的耦合，原draft与ledger terminal root共用同一typed plan校验；Aborted permit的
 Process/LaunchOperation/LaunchAuthority、唯一Frozen Thread和原fault/AS/scrub/table必须全等。

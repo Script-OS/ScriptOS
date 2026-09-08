@@ -291,18 +291,18 @@ Ready MM 的 MemoryControl 最终观察只接受 Revoking，并核对 lifecycle-
 
 正式 idle caller 在整代 D90/IPC/Device/runtime placement 屏障后，每次从原 AddressSpace phase 和
 resident scrub journal 推进一个 detach 或一页 HS scrub。all-owner reservation 只活在本次 gate，
-不跨 gateway scrub。全部 DetachedAwaitingScrub 页完成后，再一次准备所有已发布 root 的上述
-final release 与 ledger completion 槽；跨表 Buffer/Device 合计引用也须在首个 effect 前预检。
-同 gate 按 canonical root index 提交，C3 PM 先关闭 child permit observations，随后 child finalize
-才能回收这些 permit。每个完整 Completion 进入原 ledger 数组后，确认 lifecycle tombstone 和 ledger。
-最终 idle 只读核对整个已发布 root 的精确 Completion 与两侧 ack；未启动 root 与 generation owner
-retirement 不由该结果代签。实现与实际 QEMU 证据见临时评审 §45–46。
+不跨 gateway scrub。全部 DetachedAwaitingScrub 页完成后，再一次准备完整canonical root set的
+两种final-release plan与ledger completion槽；跨表Buffer/Device合计引用也须在首个effect前预检。
+同gate先提交由ledger身份确定的PM，再按root index提交其它root；PM先关闭child permit
+observations，child finalize才能回收这些permit。每个完整Completion进入原ledger数组后，
+确认lifecycle tombstone和ledger。最终idle只读核对全部root的精确Completion与两侧ack；
+generation owner retirement不由该结果代签。实现与实际QEMU证据见临时评审§45–46、§51。
 
 Unpublished路径使用另一个不可转换的`PreparedUnpublishedRollbackFinalRelease`：它只接受exact
 StartFailed/TerminationFact、已关闭的unpublished lease/view、无fault route/thread/pending、完成的scrub
 cursor、exact `ReleasedBorrow`集合与空root，不包含`PreparedFaultDomainRelease`，也没有
 `AddressSpaceReclaimReceipt` constructor可达。
-两种plan只共享底层empty-root/ASID mechanical commit。Boot generation整代失败时，唯一aggregate必须先
+两种plan只共享底层empty-root/ASID mechanical commit。Boot generation发布前整代失败时，唯一aggregate必须先
 全量preflight所有root的ledger `RootViewsRollbackPending` identity、root-set/empty-lease事实和每个root的
 closure plan，再在不返回普通错误的同一提交中写入全部CompletionRecord closure facts并推进ledger；禁止
 materializer先交一个“已回滚”参数，再由lifecycle单独相信它完成finalize。
@@ -317,6 +317,11 @@ prepare/commit校验，不产生新的回收authority。
 rollback边界，不作为per-root final-release输入。UnpublishedRollback closure details不携带
 这份全代digest，AddressSpaceClosureFact编码使用v2域。全代aggregate仍须在首个effect前完成
 自己的root-set、ledger槽和external owner预检，不能以per-root prepare成功代签整代退役。
+
+混合代final wave必须预检整个canonical root set，再先提交PM、其余按root index提交。
+未启动root的非零StartFailed status只能来自ledger原TerminationFact，且原RolledBack journal
+与最终fault closure digest全等；最终完成观察必须核对每根Completion及双方ack。只完成started
+子集不得返回root集合已闭合；root集合闭合本身也不代签generation owner退役。
 
 ## 实现切片
 

@@ -5270,9 +5270,8 @@ unsafe fn progress_generation_root_d90(
 /// result commits a root D90, a Pending Invocation terminal, a provider IPC receipt, or device
 /// window revocation, hardware quiesce, attachment/pin release, Device closure, or runtime layout
 /// scrub/release, MM import transport close/scrub, D130 address-space detach, resident scrub or
-/// the prepared published-root final
-/// wave. Retained authority facts bound progress without a cursor. False observes the exact
-/// completed published-root set; generation owners and unstarted-root cleanup remain separate.
+/// the prepared mixed-root final wave. Retained authority facts bound progress without a cursor.
+/// False observes the exact completed canonical root set; generation-owner retirement remains separate.
 #[cfg(target_arch = "riscv64")]
 #[no_mangle]
 #[inline(never)]
@@ -5290,7 +5289,7 @@ pub(crate) extern "C" fn formal_progress_generation_exit_rust() -> bool {
     {
         formal_runtime_stop();
     }
-    if unsafe { FormalRuntime::generation_published_reclaim_complete(runtime) }
+    if unsafe { FormalRuntime::generation_root_reclaim_complete(runtime) }
         .unwrap_or_else(|_| formal_runtime_stop())
     {
         return false;
@@ -5322,7 +5321,7 @@ pub(crate) extern "C" fn formal_progress_generation_exit_rust() -> bool {
     {
         return true;
     }
-    unsafe { FormalRuntime::progress_generation_published_final_release(runtime) }
+    unsafe { FormalRuntime::progress_generation_root_final_release(runtime) }
         .unwrap_or_else(|_| formal_runtime_stop())
 }
 
