@@ -398,8 +398,9 @@ Active转Unhealthy需联合预检未启动StartPermit的terminal wakes并实际�
 因此不把“保留记录”写成“失败后仍可消费”；Audit waiter随其真实D90撤销。PM整代teardown和
 Unhealthy terminal入口收尾仍是独立闭环依赖，不能用first-failure类型重构冒充关闭2.4。
 本节代码已接入实际create、IPC prepare和formal失败分支；28项release定向测试、kernel897/
-完整正式门通过。v13正常301条Drain/CryptoReady/mount回归通过；真实累计耗尽另做专项运行，
-不能据此关闭2.4或2.7。
+完整正式门通过。v13正常301条Drain/CryptoReady/mount回归通过；专项压力运行另实测
+generation1/capacity2048/attempted2049及同次Start返回AuditUnavailable。PM收尾和其余故障
+闭包仍未齐，不能据此关闭2.4或2.7。
 
 
 ## 22. 终局读取授权与最后observer关闭分开收束
@@ -560,3 +561,14 @@ terminal current-root证明，完成本次AuditUnavailable回复；与local Clos
 首因类型增大使MM首次Ready的局部健康/唤醒结果多占32 bytes，首轮真实ELF栈门因此拒绝。
 该结果改用既有同trap暂存区，Retry和成功观察后释放占用；容量、对齐和无Drop都有静态检查。
 第二轮正式门MM首次Ready为24,208 bytes，全部runtime根保留原24KiB预算，未新增持久buffer。
+
+`audit-seven-v13-capacity-proof/`进一步取得真实容量失败：截获Block第一笔原生MM Start，
+允许其自然返回后，循环真实Cancel、Close、Yield、Clock和同请求的新deadline重试。Yield使
+MM/Audit实际处理队列，没有把并发capsule压力当作累计耗尽。2,046轮Cancel/Close和2,046条
+Drain之后，精确容量helper读到`[generation1,capacity2048,attempted2049]`，同一原生Start在
+0xa76a53ea返回`[20,0,0,0]`，即提交首因及wake之后的AuditUnavailable回复。其他root也消耗
+累计准入，因此循环次数不等于总量；验收以真实helper事实和该次返回为准。
+
+observer只改用户请求寄存器，未改kernel、ledger、PTE或返回值；事实布局由冻结ELF反汇编与
+kernel SHA固定。专项运行在这个返回处停止，Block尚未Ready，不能说该压力运行完成mount/
+CryptoReady或PM teardown；正常启动成功由同镜像的独立source-proof证明。

@@ -85,8 +85,9 @@ READABLE/sequence1；恢复原地址后交付EventId(1,1)，随后CryptoReady/mo
 这是preflight失败/source保留证据，partial-store fault、Audit死亡和容量first-failure仍待闭合。
 v13已接实际create容量事实与Root/AuditCapacity首因，联合提交未启动permit Terminal/wakes并
 完成一次失败回复；kernel897/完整正式门通过。MM首次Ready结果改用既有同trap scratch，
-24,208 bytes；正常两批/CryptoReady/mount及301条Drain回归通过。真实累计耗尽仍待专项证据，
-partial-store fault、Audit死亡与PM整代收尾保持未完成。
+24,208 bytes；正常两批/CryptoReady/mount及301条Drain回归通过。专项QEMU另实测
+generation1/capacity2048/attempted2049及同次Start返回AuditUnavailable；此前完成2,046轮
+Cancel/Close和2,046条Drain。partial-store fault、Audit死亡与PM整代收尾保持未完成。
 
 - [ ] 2.7 固定AuditStream公开wire、BootWired spool上界与SYSTEM终止预留；实现exact handle/generation、copyout和Wait联合交付。验证：partial copy/stale/容量耗尽均保留source，terminal尾段不新增可失败步骤，Audit死亡不反锁D90。
 - [ ] 2.8 最小Audit root与七根generation接线：真实ELF/artifact、MM后Audit前置、PM initial permits、profile/bundle全等重生；QEMU跨越原64-slot上限并完成mount/CryptoReady，保留消费者停顿/退出与有界失败证据。

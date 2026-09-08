@@ -121,8 +121,9 @@ Reply的epoch/sequence为1/1、1/2，Entropy两次TakeResult/Close成功并进�
 未映射/只读Drain失败后READABLE/sequence不变，重试交付EventId(1,1)，并完成301条Drain及
 CryptoReady/mount。v13已实现实际create精确容量事实、Root/AuditCapacity首因与formal联合wake，
 897项kernel/完整正式门和正常301条Drain/CryptoReady/mount通过。MM首次Ready结果使用既有
-同trap暂存区，栈深24,208 bytes。下一步验证真实累计耗尽，并独立闭合partial-store fault/source
-留存与D90/PM teardown。2.2/2.7/2.8仍不勾选；历史六根证据不代签七根目标。
+同trap暂存区，栈深24,208 bytes。专项QEMU另实测capacity2048/attempted2049及同次Start的
+AuditUnavailable返回。下一步独立闭合partial-store fault/source留存与D90/PM teardown。
+2.2/2.7/2.8仍不勾选；历史六根证据不代签七根目标。
 
 
 本节给出开工依据；§2.3 的带日期记录只证明当时的 checkpoint。后来的审计若撤销旧证据，
@@ -7110,4 +7111,16 @@ SoS59,712/HS122,896。未扩大预算或增加长期暂存区，物化仍为829+
 
 `audit-seven-v13-source-proof/observations.json`记录RNG两批Reply(1/1、1/2)、Entropy两次
 TakeResult/Close、CryptoReady在Drain6、RawStore Ready在Drain301。正常运行未触发容量分支；
-真实累计耗尽仍待专项运行，不能用此回归或host测试代签它。2.2/2.3/2.4/2.7/2.8保持未完成。
+真实累计耗尽另由下面的专项运行证明，不能用正常回归或host测试代签。2.2/2.3/2.4/2.7/2.8保持未完成。
+
+`audit-seven-v13-capacity-proof/trace.live`与`observations.json`使用同一冻结镜像，只从Block
+第一笔原生MM Start的自然返回开始注入真实Cancel/Close/Yield/Clock及新deadline Start循环。
+Yield允许MM丢弃已终局队列项、Audit消费记录。实际完成2,046轮Cancel/Close、2,046条Drain，
+随后在`formal_handle_audit_capacity_failure`观察到`[1,2048,2049]`。该字段读取依据冻结kernel
+反汇编：a4保存fact地址，三个u64位于0/8/16，并以kernel SHA固定这个观察约定。
+同一Start的用户返回PC为0xa76a53ea，实际结果`[20,0,0,0]`；没有提前拒绝、formal stop/fatal
+或observer异常。这个返回只能来自容量事务成功提交及future wake交付后的终局回复分支。
+
+本次不修改kernel/ledger/PTE或返回状态，也不从循环数推断累计额度；其他root同样消耗准入。
+在容量回复处停止observer，运行副本已删除，输入/trace摘要已核验。它证明容量失败分支及
+一次真实回复，不证明压力下的正常启动或后续PM整代收尾；partial-store fault和D90仍待完成。
