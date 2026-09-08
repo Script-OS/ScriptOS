@@ -119,6 +119,12 @@ promote或root admission标记。SYSTEM root仍走自己的preimage及admission�
 expected revision被当作跨域执行权威。attestation的key id和旁边的public key文件都无权扩充
 当前roster，是否信任由外部policy决定。
 
+C4独立machine policy的规范输入现由`MachineGenerationManifest::check_provenance_policy`
+检查：provenance epoch独立非零、1–8项key ID排序且唯一的有效公钥，并拒绝与boot roster
+相同public key或key ID。返回的`ProvenanceTrustPolicy::verify`复用上述typed验签事实；
+其80–528-byte规范分量尚未进入冻结C3 v3 digest，不表示C3已启用该信任输入。完整
+manifest/签名生成器/target联合迁移见[machine provenance设计](../../../openspec/changes/poc-to-target-cutover/machine-provenance-design.md)。
+
 原始target/Cargo输入不必都来自Rust：C/assembly Native对象可由clang/lld构建。为避免用
 捏造命令或全零digest表达未使用步骤，纯clang corpus采用以下外部input records。
 它们仍使用上述既定label/length/raw-bytes摘要域；不修改512-byte wire，也不改C3 root记录。

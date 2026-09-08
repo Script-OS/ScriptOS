@@ -4570,3 +4570,39 @@ Resource联合测试覆盖optional缺项、Symlink类型、多个slot/alias反�
 时的排序断言和真实三层Content图的直接可见性，避免只有单alias或Service环间接代签。
 验证：packaging全量138项通过，补断言后的11项Resource/Service专项复验通过；OpenSpec
 严格检查、rustfmt/diff与局部文档链接通过。只改host派生和测试，无需重建root或重跑QEMU。
+
+## 96. provenance独立签名角色，完整machine接线需联合迁移
+
+承接`0dd07c8`。为推进可独立处理的4.3，本轮核对唯一MachineGenerationManifest与实际
+root/ordinary签名消费路径。当前v3 digest只绑定boot roster；C3 root bundle收集key ID的
+parse观察、root生成器的临时单key自验，都不能代替machine provenance信任检查。
+这项差异按独立改动记录，没有局部接一份环境变量roster去改冻结C3的生产结论。
+
+新增`ProvenanceTrustPolicy`作为未来同一manifest的输入分量，constructor入口为已有
+`MachineGenerationManifest::check_provenance_policy`：先验证原manifest，再要求独立非零
+epoch、1–8项严格按key ID排序的有效Ed25519公钥。provenance key ID沿已有独立BLAKE3域，
+boot ID仍为D125 opaque名字；不因ID构造方法不同就允许同一public key双角色使用。
+两表之间同public key或同key ID均拒绝，表内重复/乱序、非法key、空表和超界也拒绝。
+
+按授权推荐的规范分量为epoch u64、count u32、reserved u32=0及完整key ID/public key pairs，
+整数LE、80–528 bytes，输出不足零写入，成功保留尾部。不引入第二manifest、独立wire加载器
+或digest authority，也不编码attestation、私钥、source/compiler观察。`verify`直接复用
+VerifiedBuildProvenanceFact，expected revision仍需从已重查self推导，不让attestation自选epoch
+或roster。该分量没有写入旧`policy_digest()`，不能以helper成功声称当前C3已绑定新信任输入。
+
+`machine-provenance-design.md`固定后续完整v4硬切方案：同一manifest必需字段、canonical
+字段顺序、跨role隔离、root/ordinary不同self preimage但同policy消费，以及生成器/HiveBase/
+formal kernel/raw builder的全部联合入口。policy不包含formal kernel自身hash，保持构建链
+单向；C3历史工件不是第二条长期兼容执行路径。完整machine摘要与三方签名工件证据仍须
+实现和验收，不用当前分量bytes测试代签4.3，也不提前启动exact十一根。
+
+低消耗子代理先只读定位，再补shared边界/隔离/编码测试；父代理实现policy与实际Native
+消费测试并复核。三项shared新测试覆盖两种cross-role冲突、invalid/duplicate/unsorted
+roster、最大8项、独立拼接的preimage、epoch/key敏感性、短输出与尾部；旧resource漂移
+测试补充拒绝在无效machine上构造新policy。父代理另用六组实际full/stripped签名包重查
+self/profile，再验证exact事实；错误epoch/roster/self、等长payload/signature篡改拒绝，
+另一份合法attestation仍可支持同一consumer revision。
+
+验证：shared all-features 305项、packaging 140项通过，共445项；补强断言后的9项machine
+专项通过。RV64 no_std machine-generation检查、OpenSpec严格检查、rustfmt/diff和局部
+文档链接检查通过。冻结C3工件、内核栈及普通用户运行时均未改动；4.2、4.3、4.4仍开放。

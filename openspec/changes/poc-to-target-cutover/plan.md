@@ -118,6 +118,8 @@ PackageInstance/Assembly/Action/LoadPlan/cache身份，4.2继续开放。
 TargetText，不补隐式依赖或放宽执行选型；namespace canonical输入和实际VFS解析仍待完成。
 §95从同一checked依赖图派生/app、/deps只读内容描述，完整self/显式export和原对象类型
 得到保留；其余namespace根及完整授权输入仍待闭合，没有新增namespace运行权威。
+§96推进独立provenance policy分量与实际ordinary验签，拒绝boot/provenance同公钥或同key ID。
+完整唯一manifest/v4摘要和root/formal/raw联合迁移已有设计，尚未切换冻结C3生产信任输入。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
