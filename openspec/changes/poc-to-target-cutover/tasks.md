@@ -53,6 +53,11 @@ kernel864、35 runtime ROOT及完整正式门通过，Cancel为21,888/24,576 byt
 - [ ] 2.2 B3d：在适用的启动安全与栈门及D131收集前置通过、合法外部 signing key 可用后，走正式 build 链生成并回读认证 exact-seven signed raw image，再运行 stage-only harness。验证：PM-first、MM Ready、Audit CollectingReady、block/rng/raw-store/Entropy 真实运行与 CryptoReady；记录 raw image/ELF/profile 身份及 QEMU 输入，不把 happy-path 当故障恢复完成。
 - [ ] 2.3 B3e：将 ordinary SYSTEM root terminal 的既有 host 语义接入同一 dispatcher，闭合 source Thread 栈预检、idle 栈上的不可失败 D90/publication/AS 尾段和 scratch 清理。验证：原 host 对抗门、真实 ELF 两个栈域证明与正式入口故障证据；不在此项扩张 PM 整代 teardown。当前代码、840 项 host 与 33 个 runtime ROOT 已通过；正式入口故障运行尚无证据，暂不勾选。
 - [ ] 2.4 在 2.3 后闭合 PM whole-generation teardown：处理 MM/ordinary root 已启动后的 PM 丢失及 Unhealthy 收尾，按既有 ledger 事实有界推进。验证：所有 WaitSource/Endpoint/AS/device/completion closure，禁止用户 Thread 在 barrier 后再次 Running；不新增公开 phase 或 teardown cursor。
+2026-09-08栈容量切片：按用户裁决，Thread/idle栈128KiB、runtime门112KiB、入口余量16KiB；
+897项kernel及完整正式门通过，39条runtime ROOT包含PM退出81,952 bytes/fatal82,896 bytes。
+v14正常QEMU两批RNG/Entropy、CryptoReady、RawStore Ready/301条Drain通过，resident878/1024。
+本切片只闭合容量与运行回归，2.4及C3故障闭包仍未完成，具体取舍见临时记录§30–31。
+
 - [ ] 2.5 汇合前述证据，完成 C3 的 root failure、published/unpublished final release、raw-store 重挂载/unclean recovery 和恢复验收。验证：closed-world §15.2 C3 出口逐项有证据，formal gate 通过；不建立 normal workspace，不用 host/ELF 结果代签 QEMU。
 - [x] 2.6 D131最小Drain机制：在既有Invocation audit source上拆出单条prepare/revalidate/commit；不提前释放source，不增加公开ABI或第二队列。空/Active-only、Active洞、prepare/drop不消费、真实消费/slot复用后stale、成功释放容量均通过；kernel867、35 runtime ROOT及原预算/signed raw正式回归通过。机制证据不代签copyout、生产consumer或七根运行。
 - [x] 2.7a 启动重试总量：raw-store/block/rng的Ready前MM请求与raw-store单页Read/Write/Flush最多4次attempt，保留原retryable分类、request identity和单次window；耗尽ReadyFailed，未知副作用不重试。次数进入ReadyContract v2，真实artifacts/profile重生；测试持续Pending、第四次成功、立即fatal及无第五次Invoke/末次yield，回归正式门和QEMU块读前缀。该切片只闭合attempt倍数，不代签整个mount/spool容量。

@@ -657,9 +657,9 @@ FORMAL_IPC_TOKEN_LIMIT_BYTES=$((0x$(formal_absolute_offset_anchor FORMAL_IPC_LIV
 FORMAL_NON_IPC_RESERVE_BYTES=$((0x$(formal_absolute_offset_anchor FORMAL_NON_IPC_STACK_RESERVE_BYTES_ANCHOR)))
 FORMAL_TERMINAL_PHASE_A_BYTES=$((0x$(formal_absolute_offset_anchor FORMAL_TERMINAL_PHASE_A_LIVE_TOKEN_BYTES_ANCHOR)))
 FORMAL_TERMINAL_PHASE_B_BYTES=$((0x$(formal_absolute_offset_anchor FORMAL_TERMINAL_PHASE_B_LIVE_TOKEN_BYTES_ANCHOR)))
-if [ "$FORMAL_RUNTIME_STACK_BYTES" -ne 32768 ] \
-    || [ "$FORMAL_IPC_TOKEN_LIMIT_BYTES" -ne 24576 ] \
-    || [ "$FORMAL_NON_IPC_RESERVE_BYTES" -ne 8192 ] \
+if [ "$FORMAL_RUNTIME_STACK_BYTES" -ne 131072 ] \
+    || [ "$FORMAL_IPC_TOKEN_LIMIT_BYTES" -ne 114688 ] \
+    || [ "$FORMAL_NON_IPC_RESERVE_BYTES" -ne 16384 ] \
     || [ "$FORMAL_TERMINAL_PHASE_A_BYTES" -gt "$FORMAL_IPC_TOKEN_LIMIT_BYTES" ] \
     || [ "$FORMAL_TERMINAL_PHASE_B_BYTES" -gt "$FORMAL_IPC_TOKEN_LIMIT_BYTES" ] \
     || [ $((FORMAL_IPC_TOKEN_LIMIT_BYTES + FORMAL_NON_IPC_RESERVE_BYTES)) -gt "$FORMAL_RUNTIME_STACK_BYTES" ]
@@ -882,14 +882,14 @@ do
             exit 1
             ;;
     esac
-    if [ "$formal_terminal_stack_bytes" -gt 8192 ]; then
-        echo "formal terminal function frame exceeds 8KiB reserve: $formal_terminal_symbol" >&2
+    if [ "$formal_terminal_stack_bytes" -gt 16384 ]; then
+        echo "formal terminal function frame exceeds 16KiB reserve: $formal_terminal_symbol" >&2
         exit 1
     fi
 done
 
 # Conservative call depth for the S1 leaves that were split to stay inside the
-# 24KiB token ceiling / 8KiB reserve. Depth is stack(f) + max(depth(g)) over direct
+# 112KiB runtime call-depth/live-token ceiling / 16KiB reserve. Depth is stack(f) + max(depth(g)) over direct
 # and exact-mapped indirect callees, stopping at stack-domain boundaries. Reachable
 # recursion and unresolved indirect transfers fail closed.
 verify_formal_call_depth_fixture() {
@@ -1030,6 +1030,8 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
     for formal_call_depth_root in \
         formal_handle_pm_post_mm_start_commit \
         formal_handle_pm_start_commit \
+        formal_handle_pm_process_exit \
+        formal_handle_pm_terminal_fatal \
         formal_handle_wait \
         formal_handle_active_sleep_wait \
         formal_handle_pm_mm_permit_wait \

@@ -20,6 +20,14 @@
 | D130-J | dynamic view安装/撤销与D130 owner证明都只能在唯一runtime gate内使用短生命prepared事务。raw fault-only `install/revoke`不是正式接口：install从accepted `MappingRecord`机械投影、由同一个AddressSpace-local计数器分配nonzero epoch；revoke先证明无引用该exact `(MappingId, epoch)` 的pending fault、PTE或resident attachment。D130再以一个target+全部remaining owner的全有或全无mutation reservation阻止并发mapping/revoke/install；同一`(teardown key, reservation digest)`必须同时占住lifecycle AddressSpace、fault AddressSpace与candidate resident page三类本地mutation lane，逐owner核对lifecycle、fault current view、VM leaf和resident attachment后才形成`RetainedShared`。`Active`与`Reserved`都可以描述已安装页所在区间；`Reserved`不是逐页“尚未resident”的证明，只有具体页的三方事实全等才允许保留 | 只锁target会允许第三个AddressSpace在扫描后加入共享页；只锁lifecycle而不锁fault会允许publish/freeze/pager-death改变已签名相位；只改fault view会留下PTE/attachment；把`Reserved`一概拒绝又会错误否定按页物化后仍合法存在的页。短reservation关闭的是并发写窗口，不跨HiveBase scrub，也不复制全页长期journal |
 | D130-K | final release 在同一不可失败提交中铸造 kernel `CompletionRecord` 后，Process slot进入 `CompletionPendingAck`；资源已经关闭，但 allocator 必须跳过该槽。普通进程仅由持 exact `ProcessHandle + CoordinateReclaim` 的 PM 在先写入有界 DeathJournal 后提交 `AcknowledgeCompletion(ExitOperationId)`；BootRoot仅由已记录 exact termination/closure/completion 对的 BootGeneration coordinator确认。ack不携带完成bool、caller digest或raw PID；fresh/exact ack开放既定next generation，但不删除单槽 tombstone。下一generation实际占槽后，旧 exact read/ack仍只读返回同一结果；只有该槽下一份CompletionRecord覆盖tombstone后旧pair才stale，错误generation/exit始终零效果。kernel每槽只保存最新一份completion，不保存无界death log，DeathJournal满时通过不ack形成安全背压 | final release后立即复用会让丢失的Completion回复被下一代覆盖；占槽即删除又会让“ack已提交但回复丢失”在并发allocator抢先复用后变成不可判定的stale。保留一份最近完成直到下一完成，既给出跨复用的exact lost-reply，又不把用户态长期观察职责塞回kernel |
 
+## Runtime资源预算补充（2026-09-08，用户裁决）
+
+formal M1的Thread/idle stack从32KiB提高到128KiB，runtime深度与live-token预算112KiB，
+入口余量16KiB。优先直接实现有界事务，不为旧24KiB阈值添加拆分或scratch；既有跨栈生命周期、
+首写前预检和typed receipt规则保持。最终ELF调用链、kernel image/backing与签名镜像必须重新验证。
+D126 bootstrap 64KiB及HS128KiB仍是独立栈域。取舍与PM收尾缺口见
+[临时决策§30–31](../../openspec/changes/poc-to-target-cutover/decision-review-2026-09-08.md)。
+
 ## 线性化与失败边界
 
 一次操作由已有 `(Process ObjectRef, ExitOperationId)` 唯一命名，不再增加第二个公开

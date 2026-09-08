@@ -612,7 +612,8 @@ permit仍保留在当前窄调用栈并维持真实lifetime，不能被转成scr
 这个operation scratch只是single-vHart、单次trap内的aggregate驻址，不是第二份IPC authority、长期journal、
 恢复phase或用户可见资源；普通trap在非`Empty`时fail-stop，`sscratch=1`的exact uaccess fixup仍按专用分支
 返回当前copy。terminal scratch一旦arm只允许切栈后fail-stop commit，而MM Receive必须在首写前恢复并回复，
-所以二者不能做成共享union。formal M1 的32KiB per-Thread stack仍须留下至少8KiB给trap/uaccess/call chain；
+所以二者不能做成共享union。formal M1 按2026-09-08用户裁决使用128KiB per-Thread stack，保留至少16KiB入口余量，
+runtime call-depth/live-token上限为112KiB；上述32KiB及58,256-byte结果只解释历史scratch切片。
 最终ELF必须分别核算scratch驻址后的source-stack call depth和scratch BSS尺寸。全局arena的64-unit容量不构成
 分配65-event token的许可；未来机器若需要更大queue，必须先给出重新核算过的stack/scratch profile并绑定
 generation admission，不能运行时截断prefix或把部分清扫暴露为成功/`WouldBlock`。

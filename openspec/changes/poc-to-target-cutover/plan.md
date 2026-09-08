@@ -97,6 +97,12 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 
 ### 2.1 当前执行快照（2026-09-07，C3 调用图证明切片）
 
+**2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用128KiB
+Thread/idle stack、112KiB runtime call-depth/live-token预算和16KiB入口余量；D126 bootstrap
+64KiB与HS128KiB分别保持。下文旧32KiB/24KiB数字属于历史工件证据，不能继续作为新增拆分或
+scratch的要求。预算与PM接缝记录见[临时决策§30–31](decision-review-2026-09-08.md#30-用户裁决扩大内核栈停止围绕旧单帧阈值做优化)。
+新预算仍需最终ELF、kernel backing、signed raw和QEMU取证；容量放宽不代签2.4资源闭包。
+
 **2026-09-08执行更新**：用户授权未逐项决策按推荐推进并写临时记录。[D131](../../../docs/decisions/D131-startup-audit-collection.md)
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码已切为 Native6 /
@@ -105,7 +111,7 @@ InitialHandlePlan4 / canonical七根；typed AuditStream Drain/Wait、真实328�
 runtime ROOT全部满足24,576-byte门，完整入口59,712/65,536 bytes；新增实际签名镜像的kernel
 root语义检查通过。真实物化为829 semantic + 49 import = 878/1024页，未扩大resident pool。
 
-当前冻结工件为`target/c3-test-generation-20260907/audit-seven-v13/`及source-proof；v9–v12历史成功和负向记录全部保留。
+容量首因冻结工件为`target/c3-test-generation-20260907/audit-seven-v13/`及source-proof；v9–v12历史成功和负向记录全部保留。
 v3已验证PM/MM/Audit/block/rng Ready、七根StartCommit、6次656-byte Drain成功与空源Wait。
 Entropy的MM请求期限、source grant寿命和误用provider-only Describe已修正，ReadyContract为v3；
 共同启动期限采用有限30秒、machine epoch4。v7已真实提交Entropy Ready、创建第一笔FillBatch，
@@ -125,6 +131,24 @@ CryptoReady/mount。v13已实现实际create精确容量事实、Root/AuditCapac
 AuditUnavailable返回。下一步独立闭合partial-store fault/source留存与D90/PM teardown。
 2.2/2.7/2.8仍不勾选；历史六根证据不代签七根目标。
 
+v14栈容量切片：128KiB Thread/idle、112KiB runtime门、16KiB入口余量已落代码，
+kernel897及完整host/cross/ELF/debt/signed raw门通过。正式根从37补到39，PM ProcessExit
+81,952 bytes、PM fatal82,896 bytes；原37根均保持通过，bootstrap59,712/65,536、
+HS122,896/131,072。新增3,244,032 bytes kernel BSS，正常QEMU两批Reply/48-byte TakeResult/
+Close、CryptoReady、RawStore Ready/301条Drain通过，resident仍878/1024页。
+最新冻结为`target/c3-test-generation-20260907/audit-seven-v14/`与`audit-seven-v14-source-proof/`；
+kernel SHA-256=`7b223610ef22144b6a6a3ca15d9cce87998bcf39ec859f5a136febe31d65b294`，
+signed raw=`abaab2fc9e04b81995e208450e4d3ffd5b5e68d5cb19b7b5f8eb72c2ab5779e0`，
+provisioned raw=`746982c7eac622164ed439c5859a16e697a4134d6bd413aaf4772a474f57d79b`。
+输入、observer、trace与摘要分别保留；PM整代barrier/资源闭包仍未实现。
+追加v14早期PM退出证据：PM Ready真实返回成功后，仅将用户寄存器改为同一ecall处的
+ProcessExitDeclare(status7/reason9)。实际进入PM退出handler，完成旧PM D90尾段，抵达
+`formal_kernel_idle_entry`入口时current_context和sscratch均为零。证明扩大栈后这条
+81,952-byte调用链可执行；此时尚无non-PM StartCommit，observer在idle汇编执行前停止，
+不代签D130 final release或整代teardown。证据保留于`audit-seven-v14-pm-early-exit/`。
+
+
+
 
 本节给出开工依据；§2.3 的带日期记录只证明当时的 checkpoint。后来的审计若撤销旧证据，
 必须更新本节，不能要求接手者从日志末尾猜当前结论。文档对账后已在合入 main 的基线上
@@ -138,7 +162,7 @@ D126 已按用户裁决对齐 RV64 并通过真实入口正反例；HS stvec 对
 | C1/C2 | 已达到各自 mechanism phase exit；仍保留长期任务 ACTIVE/IMPLEMENTED 状态 | C3 production binding、后续故障门、C7 删除；不重新开 C1/C2 主线 |
 | C3 工件 | 七个 Native root真实ELF/artifact、exact-seven checked profile、7/6/30签名bundle与kernel实际root语义门已通过；实际物化878/1024页 | mount/CryptoReady及故障/恢复验收尚未通过 |
 | C3 正式入口 | 唯一 formal runtime owner 已包含 PM/MM/ordinary root、MM bootstrap/Ready、wait/idle、IPC 与 Device/interrupt 接线；当前 host/cross/ELF/debt 与栈门通过 | ordinary D90 正式故障运行、PM 整代 teardown 及 signed raw/QEMU 运行与恢复证据仍未闭合 |
-| 首个 P0：调用图与栈 | 1.1–1.3 已完成；已补齐入口父帧并完成回滚/BindGeneration 切片，完整 `_start` 为 59,664/65,536 bytes；两个 StartCommit 与实际 idle continuation 已进入 enforced ROOT，33 个 runtime ROOT 全部 ≤24,576 bytes；无 BLOCKED/UNKNOWN | 后续代码变更继续重建同一 ELF 栈门，保持 32KiB source stack 的 8KiB 余量；栈闭合不等于 C3 出口 |
+| 首个 P0：调用图与栈 | 1.1–1.3 已完成；已补齐入口父帧并完成回滚/BindGeneration 切片，完整 `_start` 为 59,664/65,536 bytes；两个 StartCommit 与实际 idle continuation 已进入 enforced ROOT，33 个 runtime ROOT 全部 ≤24,576 bytes；无 BLOCKED/UNKNOWN | 后续按当前128KiB/112KiB/16KiB预算重建ELF、backing与签名镜像门；栈闭合不等于C3出口 |
 | 独立 P0：Device StartCommit | 2.1 已闭合：HS 前 effect-free 准备 exact WaitSource，lease 成功后不可失败地 arm；重入复用原 source | host 容量耗尽/同身份重入与 ELF 栈门通过；不代替外部 lease 的 QEMU 故障证据 |
 | B3d | 用户已授权生成测试 boot key；epoch 2 的 signed raw 认证回读和 stage-only QEMU 已通过；HS owner 返回副本导致的栈溢出已修复 | D126 入口与 HS trap 路由已验证；runtime CSR 对齐已补齐；下一步追踪 bootstrap 共享错误出口的真实前驱，再验证 six-root；HS 完整栈门另补 |
 | B3e 与 PM teardown | ordinary dispatcher/scratch/跨栈尾段的 host/ELF 门已通过；PM loss coordinator 仍只覆盖早期窗口 | B3e 正式入口 D90/CSR 故障运行；独立推进已启动 MM/ordinary roots 时的 PM whole-generation teardown，再汇合恢复证据 |
@@ -2022,8 +2046,8 @@ publication、AddressSpace、expected wakes与bounded wake staging逐项写入ke
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust
 continuation再以`Armed -> Consuming`原位提交`D90 -> future wake -> AS/hardware -> successor/idle`，全部
 消费完成才回`Empty`。scratch不是authority、journal、recovery phase或兼容dispatcher；切栈后不得出现
-`Result`、lookup、preflight、scheduler重选或aggregate by-value搬运。32KiB runtime stack、24KiB token ceiling、
-8KiB non-token reserve与D126 64KiB bootstrap input stack必须由最终ELF分别证明。上述dispatcher、scratch、
+`Result`、lookup、preflight、scheduler重选或aggregate by-value搬运。runtime stack/token/reserve按当前裁决为128KiB/112KiB/16KiB，
+与D126 64KiB bootstrap input stack分别由最终ELF证明。上述dispatcher、scratch、
 in-place tail及artifact gate全部绿色以前，B3e只能记为“host语义已接线”，不能记为formal runtime可执行或
 ordinary failure可恢复。
 

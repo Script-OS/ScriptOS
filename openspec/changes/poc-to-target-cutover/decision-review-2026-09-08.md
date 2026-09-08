@@ -572,3 +572,62 @@ Drain之后，精确容量helper读到`[generation1,capacity2048,attempted2049]`
 observer只改用户请求寄存器，未改kernel、ledger、PTE或返回值；事实布局由冻结ELF反汇编与
 kernel SHA固定。专项运行在这个返回处停止，Block尚未Ready，不能说该压力运行完成mount/
 CryptoReady或PM teardown；正常启动成功由同镜像的独立source-proof证明。
+
+
+## 30. 用户裁决：扩大内核栈，停止围绕旧单帧阈值做优化
+
+用户明确指出“内核栈可以大一点的，没必要一直这么优化单帧”。据此把formal M1每Thread和
+既有kernel idle stack从32KiB提高到128KiB，runtime调用深度与live-token预算112KiB，另留
+16KiB给trap/uaccess及handler根以外的入口开销。D126 bootstrap input仍为64KiB，HS仍为
+128KiB；三者各自取证，不互借预算，也不把host测试线程栈当成kernel栈。
+
+选择128KiB是为了容纳当前有界PM清理并留出正常工程余量。冻结v13的真实ELF中
+`terminate_boot_pm_inner`单帧为60,448 bytes，说明32KiB不足，也说明仅升到64KiB不够稳妥；
+最终是否足够由完整调用链门决定。既有32个Thread槽加1个idle栈，声明存储增加
+33 × 96KiB = 3,244,032 bytes，计入kernel image BSS/backing；不占用用户resident arena的
+1024页额度。签名镜像与QEMU仍须重新验证实际装载、共享supervisor映射和可运行性。
+
+保留现有事务/跨栈scratch，避免本次夹带大面积重写。后续简单编码优先普通局部值和直接
+调用；只有实际资源预算或线性事务生命周期需要，才做原位输出或专用scratch。此前各节的
+“不得扩大32KiB/24KiB门”及历史单帧优化要求由本节裁决取代，历史测试数字仍保持原意。
+PM ProcessExit和fatal两条现有路径加入正式ELF根，不能继续用37条其它根通过来代签它们。
+
+容量放宽不证明PM whole-generation teardown已完成。旧PM-loss仍只完成未启动child清理与
+PM D90；已启动root的终止、调度准入关闭和IPC/D130/completion仍需2.4独立闭合。此前讨论的
+“PM保留pin、先D90再清child”不因单帧超限而直接落实现；先在新预算下选择最简单的有界
+事务边界，避免为了栈限制新增ExitPending coordinator分支。
+
+## 31. PM整代收尾的代码接缝记录（尚未实现）
+
+本轮只读核对有三处确定缺口，留在2.4处理，不混入栈容量变更：
+
+- 旧PM commit要求所有owned permit已经Consumed/Aborted，ledger PM commit也要求每个
+  unstarted child已有真实StartFailed。PM表中的Occupied coordinator pin本身不是未发布
+  staging；若将来选择PM先D90的边界，必须拆PM-only ledger commit，并用exact同代PM
+  termination授权child cleanup。当前`prepare_boot_start_failure`只接受Live coordinator，
+  不能仅改formal classifier就认为continuation可用。
+- child final release会`recycle_permits_of(child)`。必须先通过typed Close移除PM表中的
+  exact terminal StartPermit观察，再让该child完成并回收permit；PM final release排在这些
+  pin和观察权处理之后。不可用悬空permit或伪造completion证明整代关闭。
+- MM已Start但未Ready时，ledger MM-loss要求已提交MemoryControl fact，控制authority的
+  revoke又只接受Active；两者都拒绝Armed handoff/Prepared MemoryControl。已Ready MM的
+  旧special D90也未联合fault freeze与Endpoint Closing。应复用ordinary D90的机械部分，
+  保留MM专用准入；Pending Invocation与provider drain另逐份闭合。Armed/Prepared普通release
+  会立即归还槽位，不能先close再等资源closure；Committed handoff release无效，Revoking
+  MemoryControl尚无最终退役接口，必须以真实pager/layout/device等closure作为前置。
+
+上述是源码证据，不是故障路径已运行的结论。2.4及整个C3仍未完成。
+
+
+§30验证结果：v14的39条runtime ROOT全部通过，PM ProcessExit完整调用链81,952 bytes、
+fatal82,896 bytes，均低于114,688-byte门；完整897项kernel/host/cross/ELF/debt/signed raw
+通过。kernel RW segment memsz从0x5a4000增至0x8bc000，差值正好3,244,032 bytes；
+正常QEMU两批RNG成功Reply、Entropy各48-byte TakeResult及Close、CryptoReady、RawStore
+Ready和301条Drain通过。冻结输入与源证据在`audit-seven-v14/`及`audit-seven-v14-source-proof/`，
+用户resident仍878/1024页。此次没有新增scratch或改写PM生命周期，2.4仍未完成。
+
+追加v14早期PM退出证据：PM Ready真实返回成功后，仅将用户寄存器改为同一ecall处的
+ProcessExitDeclare(status7/reason9)。实际进入PM退出handler，完成旧PM D90尾段，抵达
+`formal_kernel_idle_entry`入口时current_context和sscratch均为零。证明扩大栈后这条
+81,952-byte调用链可执行；此时尚无non-PM StartCommit，observer在idle汇编执行前停止，
+不代签D130 final release或整代teardown。证据保留于`audit-seven-v14-pm-early-exit/`。

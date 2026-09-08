@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **Runtime栈容量（2026-09-08，用户明确裁决）**：Thread/idle stack采用128KiB，runtime调用深度/live-token预算112KiB、入口余量16KiB；保留D126 bootstrap 64KiB及HS128KiB独立预算。优先直接编码，不再为旧24KiB阈值增加拆分或scratch。最终ELF深度、kernel image/backing及signed raw/QEMU仍须核实，既有终止原子性与回收所有权保持。见[临时决策§30](decision-review-2026-09-08.md#30-用户裁决扩大内核栈停止围绕旧单帧阈值做优化)。
+
 - **一次 runtime cutover（D112，取代逐步切换）**：production 不允许双世界；C1–C6 是构建/证据里程碑，不是七个可部署 runtime 版本（closed-world §15）。
 - **PM-first 启动与 test BootGeneration（D114）**：raw boot slot、kernel bootstrap verifier 只先 StartCommit PM、RootProcessSpec DAG。架构权威是 [`boot-and-initialization.md`](../../../docs/architecture/lifecycle/boot-and-initialization.md) 与 [`startup-and-exit.md`](../../../docs/architecture/execution/startup-and-exit.md)，精确格式见 [`docs/interfaces/`](../../../docs/interfaces/index.md)；closed-world §15.3 只说明实施窗口约束。
 - **C7 原子切换与回滚**：删除清单以 debt scan 动态生成 + 稳定债务类别锚定（closed-world §15.6）；正常回滚目标 = C6 全绿节点，灾难恢复基线 = `c581511`（§15.7）。

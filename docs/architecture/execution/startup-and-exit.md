@@ -2465,10 +2465,11 @@ root-index顺序生成全部source events，并直接写入调用方最终token�
 
 上述四个栈域必须保留`#[inline(never)]`边界并由最终RV64 release ELF的`.stack_sizes`复核，不能用host布局或
 单函数大小代签。当前formal route公共前缀为7,056 bytes；transfer admission、staging前ledger/Wait admission、
-close/scrub、Closed后最终preflight和最终commit分别处于互斥的sibling call chain。已知最宽链低于24KiB
-prepared-token ceiling，并在32KiB Thread stack中保留至少8KiB非token余量。后续只要修改这些helper、
-`PreparedBootMmReady`、WaitCore batch布局或相关const profile，就必须重建同一artifact并重新计算完整直达链；
-禁止把四段重新内联为单栈帧、提高stack上限或新增持久scratch来掩盖回归。
+close/scrub、Closed后最终preflight和最终commit分别处于互斥的sibling call chain。历史最宽链低于24KiB；
+2026-09-08用户裁决将Thread/idle stack提高到128KiB，runtime深度与live-token上限112KiB，入口余量16KiB。
+后续修改这些helper、`PreparedBootMmReady`、WaitCore batch布局或相关const profile，仍须重建同一artifact
+并核对完整调用链与image/backing容量。优先直接实现，不为旧24KiB阈值增加单帧拆分或scratch；
+已有原位事务的生命周期、失败原子性和真实uaccess lifetime不能因容量放宽而破坏。
 
 SYSTEM MM 的 StartCommit 是 PM-first 之后第一个 non-PM root composite。其 ledger preflight
 必须先证明 generation 仍为 Active、coordinator 是 exact Live PM、MM 尚未 Started，且 MM 的

@@ -141,19 +141,24 @@ formal artifact 不复用上述 legacy `Process` 结构。它的 Process 只有
 live-thread count；Thread 只有 generation、Process owner、Native execution class、
 `regs[32]+sepc` frame 与 `Vacant/Reserved/Ready/Running/Waiting/Frozen/Exited/Retired`。没有 PID、
 message queue、watcher、legacy ABI class、WaitResult/FaultWait 占位字段或场景名。每 Thread 使用独立
-32KiB kernel stack；该数值只属于 formal M1 production 实现，legacy 迁移路径的 16KiB 不构成第二种
-ABI。这里的 32KiB 也不是 D126 的 64KiB kernel bootstrap input stack：前者由 formal
+128KiB kernel stack；该数值只属于 formal M1 production 实现，legacy 迁移路径的 16KiB 不构成第二种
+ABI。这里的 128KiB 也不是 D126 的 64KiB kernel bootstrap input stack：前者由 formal
 publication owner 为每个 Thread 和 kernel idle domain 分配，承担每次 trap/调度调用链；后者只由
 HiveBase 在进入 kernel ELF 时提供一次，不能替代任何 runtime stack 证明。最终 ELF 必须同时保留两组
 独立 anchor，并用 release `.stack_sizes` 与 exact call target 检查 runtime 路径，不能因为 64KiB
-bootstrap mapping 存在就放宽 32KiB Thread/idle stack。
+bootstrap mapping 存在就替代 Thread/idle stack 的容量证明。
+
+2026-09-08按用户裁决把runtime stack从32KiB提高到128KiB。容量是M1资源预算，不是ABI，
+不再为维持旧24KiB门而反复拆单帧或增加scratch；优先保留直接、可复核的调用链。扩大容量仍须
+核对最终ELF完整深度、kernel image/backing和签名bundle，不放宽未知调用边、递归或终止原子性。
+已有scratch保留其当前事务语义，后续仅在独立简化切片中删除确实多余的搬运。
 
 formal trap 的共同入口必须是窄 classifier，而不是把 PM、MM、ordinary、Wait 与 Device 的全部
 prepared token 放进同一个 Rust frame。入口只取得唯一 storage、核验 current route 与硬件、分类 trap
 cause、解码 ABI words，然后立即进入 `#[inline(never)] -> !` 的 route/operation handler；handler 之间
 不共享大型 result union，也不按值传递 TrapFrame 或 move-only aggregate。每个 handler 及其实际可达
 callee chain 都要在 release ELF 中有独立栈证据。单个函数的 `.stack_sizes` 只能证明该 frame，不能被
-写成整条调用深度已经安全；任何共同 dispatcher 自身超过 32KiB 都是所有 formal trap 的 P0 阻塞。
+写成整条调用深度已经安全；任何共同 dispatcher 自身超过 128KiB 都是所有 formal trap 的 P0 阻塞。
 
 这里的“实际可达”不能再按“反汇编中恰好带符号的 `jal`”解释。release artifact 门必须同时读取
 `.stack_sizes`、完整直接调用边、递归边与所有无符号直接/间接跳转。可达的无符号 `jal`、`c.j`、
@@ -163,7 +168,8 @@ exact callsite 与唯一 callee 的间接调用才能登记为 `ICALL`。本地 
 继续保持红灯。直接自递归默认拒绝；只有递归深度由独立、受认证的输入上限推出时，才能登记
 `RECURSION_BOUND`，并把 `frame_size * max_active_frames` 纳入深度。多函数递归环没有这种快捷许可。
 
-24KiB 是 32KiB Thread/idle stack 的 runtime token call-depth ceiling，64KiB 则只约束从
+112KiB 是 128KiB Thread/idle stack 的 runtime token/call-depth ceiling，另外保留16KiB给
+trap/uaccess与未计入handler根的入口开销。64KiB 则只约束从
 `formal_bootstrap_root_active` 开始的完整 bootstrap 栈域。两个门必须分别从真实 root 计算，不能用单函数
 frame、fan-out classifier 或手工相加代签。任何已知超限、递归或 `UNKNOWN` root 都要让默认验证命令在
 签名/QEMU等外部门以前非零退出；“其它已纳入 root 的路径通过”不能被写成 formal stack gate 全绿。
@@ -203,7 +209,7 @@ StartCommit 返回错误但 ledger 仍为 `RootsMaterialized` 不是可重试的
 不变量破坏；只有已经写入 `PmStartFailed + Unhealthy` 的失败才进入 typed D90 normalization。
 
 第二门才是 **First VU execution**。唯一 runtime gate 先联合复核 ledger `Active`、exact PM
-`StartFact`、PM role、formal Process `Live`、initial Thread `Ready/Native`、frame/32 KiB stack 与空
+`StartFact`、PM role、formal Process `Live`、initial Thread `Ready/Native`、frame/128 KiB stack 与空
 current tuple，并证明PM AddressSpace root仍持有D126 receipt封存的exact supervisor L2 branch。这个
 branch只包含`U=0` kernel image/private、bootstrap stack与page-table subtree；D123 source/control等
 private aperture不在其中，普通user/MM/D130入口也不能修改它。缺少该branch时必须在任何Running或
@@ -227,7 +233,7 @@ ordinary SYSTEM root 的 terminal transaction 还要跨越两个明确的栈域�
 只读预检、current/hardware/cause 最终核验，并把 D90、formal publication、AddressSpace switch、
 expected wake 与 bounded wake staging 逐项写入同一 kernel-private scratch；scratch 在所有字段就绪前
 只是 `Writing`，不会提交 lifecycle、ledger、Endpoint、WaitCore、VM 或 scheduler effect。全部验证通过后
-才发布为 `Armed`，汇编入口在 `sie=0/SIE=0` 下先把 `sp` 切到既有 32KiB kernel idle stack，再把它推进为
+才发布为 `Armed`，汇编入口在 `sie=0/SIE=0` 下先把 `sp` 切到既有 128KiB kernel idle stack，再把它推进为
 `Consuming`并开始第一次 D90 mutation。后半必须原位消费 scratch 中的 token，固定按
 `D90/fault freeze -> Endpoint Closing -> Wait/ledger -> Frozen assertion -> future wake ->
 AddressSpace/hardware -> successor Running 或 resumable idle`提交；不能把 aggregate 重新搬回栈，也不能
@@ -340,7 +346,7 @@ MM Ready唤醒PM已经接入production trap/scheduler；ordinary Invocation/Devi
 wait、current-relative Ready-thread选择与无候选时的resumable idle也已经接入受限formal C3路径。仍未闭合的是
 普通WaitMany、D90对Waiting的完整终结，以及PM/MM prepared wait在首个WaitCore mutation以前对原current
 execution、HandleTable snapshot、capability/revocation、WaitSource和generation的最终全等重验。因此这些路径
-不能被写成“通用scheduler已经完成”，也不能仅凭单个formal handler frame宣称32KiB Thread stack安全。
+不能被写成“通用scheduler已经完成”，也不能仅凭单个formal handler frame宣称128KiB Thread stack安全。
 WaitCore内部只保存
 generational `WaitSourceId`、每 Thread 一个 `WaitEntry` 和有界 registration pool；
 `prepare_wait` 先做全量校验、第一次 poll 与 registration 容量预检，再把 entry 置为

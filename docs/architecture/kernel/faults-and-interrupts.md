@@ -350,7 +350,7 @@ layout/invalid-bit tests、RISC-V release build及 ELF 常量检查已经通过�
 call 编号由 `global_asm const` 直接取 Rust 常量，不维护第二份手写编号。
 
 CORE-1 同时固定了第一版 RV64 integer trap contract：`TrapFrame = regs[32] +
-sepc + scause + stval`，size `0x118`；formal M1 production 每 Thread 使用 32KiB kernel stack，
+sepc + scause + stval`，size `0x118`；formal M1 production 每 Thread 使用 128KiB kernel stack，
 legacy 迁移实现暂留 16KiB，二者都不是用户可查询 ABI；`satp` 通过独立
 AddressSpace projection 恢复；VU 运行时 `sscratch` 只能是 exact current kernel-stack top，
 进入 kernel 并完成 16-byte spill 后立即清零；返回 mask `0xC6702` 清
@@ -367,7 +367,7 @@ SYSTEM root 的 generation-aware terminal edge 在源 Thread 栈完成全部 eff
 先把唯一 prepared transaction 发布到 kernel-private scratch，再在第一次 D90/fault/lifecycle mutation
 以前把 CPU 切到 formal runtime storage 内的 kernel-owned idle stack。之后才在该栈上原位提交 D90、
 future wake、kernel-idle 或 successor `satp`、VM active-hart 与 current tuple；不能等 Thread 已经
-`Frozen` 后仍用它的 32KiB 栈运行大型 Rust commit 链。
+`Frozen` 后仍用它的 Thread 栈运行大型 Rust commit 链。
 
 没有 successor 时，成功尾段清空 scratch 后以 `sscratch=0` 进入 resumable idle，并只按已证明的
 timer/device source重新开放中断；存在 successor 时则从同一 idle stack进入 restore leaf。永久

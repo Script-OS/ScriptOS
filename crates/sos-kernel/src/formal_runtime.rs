@@ -76,9 +76,9 @@ extern "C" {
 }
 
 const INVALID_SLOT: usize = usize::MAX;
-pub const FORMAL_RUNTIME_KERNEL_STACK_BYTES: usize = 32 * 1024;
-pub const FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES: usize = 24 * 1024;
-pub const FORMAL_NON_IPC_STACK_RESERVE_BYTES: usize = 8 * 1024;
+pub const FORMAL_RUNTIME_KERNEL_STACK_BYTES: usize = 128 * 1024;
+pub const FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES: usize = 112 * 1024;
+pub const FORMAL_NON_IPC_STACK_RESERVE_BYTES: usize = 16 * 1024;
 const KERNEL_STACK_BYTES: usize = FORMAL_RUNTIME_KERNEL_STACK_BYTES;
 const FORMAL_IPC_LIVE_SET_LIMIT_BYTES: usize = FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES;
 const FORMAL_IPC_LIVE_SET_BYTES: usize =
@@ -5291,6 +5291,7 @@ pub(crate) extern "C" fn formal_terminal_continue_rust(scratch: *mut FormalTermi
 }
 
 #[cfg(target_arch = "riscv64")]
+#[no_mangle]
 #[inline(never)]
 unsafe fn formal_handle_pm_terminal_fatal(
     runtime: *mut FormalRuntime,
@@ -5372,6 +5373,7 @@ unsafe fn formal_handle_terminal_fatal(
 }
 
 #[cfg(target_arch = "riscv64")]
+#[no_mangle]
 #[inline(never)]
 unsafe fn formal_handle_pm_process_exit(
     runtime: *mut FormalRuntime,
@@ -9844,7 +9846,7 @@ mod tests {
     #[test]
     fn formal_ordinary_start_proofs_remain_in_same_trap_storage() {
         // These proofs live in FormalRuntimeStorage, not on the trap stack. The formal ELF
-        // verifier measures the real Start call chain against its unchanged 24 KiB limit.
+        // verifier measures the real Start call chain against the runtime live-token limit.
         assert!(!core::mem::needs_drop::<
             crate::production_runtime::PreparedFormalOrdinaryInvokeStart,
         >());
@@ -9861,9 +9863,11 @@ mod tests {
 
     #[test]
     fn formal_kernel_stack_and_ipc_live_set_profile_is_bounded() {
-        assert_eq!(KERNEL_STACK_BYTES, 32 * 1024);
+        assert_eq!(KERNEL_STACK_BYTES, 128 * 1024);
         assert_eq!(core::mem::size_of::<KernelStack>(), KERNEL_STACK_BYTES);
         assert_eq!(PRODUCTION_THREAD_SLOTS, 32);
+        assert_eq!(FORMAL_IPC_LIVE_SET_LIMIT_BYTES, 112 * 1024);
+        assert_eq!(FORMAL_NON_IPC_STACK_RESERVE_BYTES, 16 * 1024);
         assert!(FORMAL_IPC_LIVE_SET_BYTES <= FORMAL_IPC_LIVE_SET_LIMIT_BYTES);
         assert_eq!(
             FORMAL_TERMINAL_PUBLICATION_LIVE_SET_BYTES,
