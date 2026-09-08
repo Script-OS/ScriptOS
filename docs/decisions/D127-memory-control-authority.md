@@ -79,6 +79,12 @@ Active 的 control authority。随后先拒绝新 operation，再完成 pager/de
 `Retired`。M1 不支持原地 MM replacement；未来 replacement 必须取得新的 object generation 与
 MemoryControlEpoch，旧 handle 永久 stale。
 
+正式全根退出的最终 gate 在首个 final effect 前核对 ledger 原 activation fact、完整 MM
+TerminationFact、Revoking binding 与 canonical DMA/Bulk profiles；只有原全部 root 的
+Completion/双方 ack 提交后，才在同一不可失败尾部清 profile journal 并置既有 Retired。
+MM 关表仍只释放 observation，不能直接代签 pager/device/layout closure。ledger/handoff 的
+历史事实保留，不把 control 退役扩展为 guest 重初始化或同代 MM replacement；见临时评审§53。
+
 PM 在 MM 已 StartCommit 但尚未联合 Ready 时死亡，仍同时存在 Armed handoff、Prepared
 MemoryControl、import window 与 materializer ownership graph；普通 PM child sweep 必须 fail closed，
 不得发布一个泄漏上述权威的伪终态。正式恢复路径必须另以 materializer-aware generation teardown一次

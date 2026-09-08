@@ -5266,6 +5266,25 @@ where
         }
         let registry_retirement =
             boot.prepare_terminal_registry_retirement(ledger, lifecycle, memory_control)?;
+        // A committed MM import already retired the boot registry. Retain the original
+        // ledger activation/termination facts while every root's final plan is prepared;
+        // Revoking must survive MM's handle close until the whole wave has acknowledged.
+        let control_retirement = if registry_retirement.is_none() {
+            let active = ledger
+                .retained_mm_memory_control_fact()
+                .map_err(published_root_closure_status)?;
+            let termination = ledger
+                .root_termination_fact(active.start().process)
+                .map_err(published_root_closure_status)?
+                .ok_or(KernelStatus::WrongState)?;
+            if lifecycle.termination_fact(termination.process)? != termination {
+                return Err(KernelStatus::StalePermit);
+            }
+            memory_control.preflight_retire(active, &termination)?;
+            Some((active, termination))
+        } else {
+            None
+        };
         let mut router = boot
             .published_final_release_router(objects, memory_control)
             .with_terminal_registry_retirement(registry_retirement.as_ref());
@@ -5414,9 +5433,12 @@ where
         }
         drop(router);
         drop(ipc);
+        assert!(unsafe { Self::generation_root_reclaim_complete(target) }
+            .expect("the same gate committed the exact canonical root completions and acks"));
+        if let Some((active, termination)) = control_retirement {
+            memory_control.commit_retire(active, &termination);
+        }
         if let Some(prepared) = registry_retirement {
-            assert!(unsafe { Self::generation_root_reclaim_complete(target) }
-                .expect("the same gate committed the exact canonical root completions and acks"));
             boot.commit_terminal_registry_retirement(prepared);
         }
         Ok(true)

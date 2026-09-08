@@ -286,8 +286,10 @@ write、retain或新的transfer权限，也不新增引用账本。
 
 Ready MM 的 MemoryControl 最终观察只接受 Revoking，并核对 lifecycle-owned TerminationFact 与
 保留 StartFact 的 exact Process、epoch、AddressSpace、context；StartFailed 不适用。终止附件和最终
-关闭计划各须唯一包含该 control。关闭继续保留 Revoking binding/profile，generation owner 回收另行
-完成；Active、Vacant、Retired 不是合法替代证明，未 Ready 的 Prepared/Armed 路径也不能混用。
+关闭计划各须唯一包含该 control。关闭继续保留 Revoking binding/profile；原全根 final wave
+另在首个 effect 前核对 ledger activation/termination 与 canonical profiles，在全部 Completion/
+双方 ack 后同 gate 清 profile 并进入既有 Retired（D127、临时§53）。Active、Vacant、Retired
+不是最终关表的合法替代证明，未 Ready 的 Prepared/Armed 路径也不能混用。
 
 正式 idle caller 在整代 D90/IPC/Device/runtime placement 屏障后，每次从原 AddressSpace phase 和
 resident scrub journal 推进一个 detach 或一页 HS scrub。all-owner reservation 只活在本次 gate，

@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **Ready MM control 终态（2026-09-08）**：按 D127，在原全根 final wave 首 effect 前核对 ledger 原 activation/termination fact、Revoking binding 和 canonical profiles；全根 Completion/双方 ack 后同 gate 清 profile 并置现有 Retired。普通 close 仍只关闭 observation；不清审计事实、不扩展 guest 重初始化，见临时§53。
+
 - **pre-Ready 原 registry 最终退役（2026-09-08）**：原 materializer/Armed handoff/Prepared control 的完整身份在全部 root 最终 effect 前固定为短生命计划；router 仅借用它放行 exact MM 的最终观察。全根 Completion 与双方 ack 后，在同一不可失败尾部消费原 staged import（如有）并清理原 registry 至 Retired。普通 post-Ready 路径保持 Committed/Revoking 准入，其它 generation owner 收尾继续拆分；见临时§52。
 
 - **混合 root 最终提交（2026-09-08）**：原plan数组联合两种lifecycle token，预检完整canonical root set、ledger槽和全波引用数，按ledger身份确定的PM优先提交。ledger只为exact历史StartFailed+RolledBack fact开放非零status，并比较fault closure digest全等；完成观察要求全部root的Completion及双方ack，不再只看started集合。generation owner退役继续独立闭合，见临时§51。

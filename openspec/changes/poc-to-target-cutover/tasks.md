@@ -102,6 +102,15 @@ QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC r
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
 
+**2026-09-08 Ready MM control 退役**：D127 的 Revoking→Retired 接入原全根 final wave。
+首个 effect 前核对原 ledger activation/termination 与 canonical profiles，全根 Completion/
+双方 ack 后清原 profile 并置 Retired；普通关表仍保留 Revoking。guest 重初始化、同代 MM
+replacement 与 workspace restart 保持独立。formal56 完整签名门及非空 profile 定向测试通过，
+退出最深 231,328 bytes/256 KiB；实际 QEMU 证据见临时§53，2.4 保持未完成。
+v42 三条 QEMU 均通过：正常全 Ready 在七根 Completion/双方 ack 后 control retire 返回一次，
+868 轮 true/第 869 轮 false（含一份实际 Pending Bulk terminal）；Ready 后提前退出同样退役，
+834 轮；pre-Ready 原 registry 事务 884 轮。输入、摘要与精确提交顺序见§53。
+
 **2026-09-08 pre-Ready registry final wave**：在所有最终 effect 前，原 materializer 完整校验
 registry/root receipts、MM termination、Armed handoff/Prepared control 和 Closed window，计划
 仅在同 gate 借给 router；全根 Completion/双方 ack 后消费 optional staged import 并进入 Retired。

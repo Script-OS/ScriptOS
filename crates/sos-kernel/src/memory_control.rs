@@ -2269,6 +2269,76 @@ impl MemoryControlAuthority {
         Ok(())
     }
 
+    /// D127 terminal leaf admission. The retained Active fact is replayed through the existing
+    /// Revoking proof, then the original canonical profile prefixes are rehashed before any
+    /// profile storage is cleared. This proves only MemoryControl state retirement; physical
+    /// DMA/Bulk closure remains owned by the surrounding final-release composite.
+    pub(crate) fn preflight_retire(
+        &self,
+        expected: ActiveMemoryControlFact,
+        termination: &TerminationFact,
+    ) -> Result<(), KernelStatus> {
+        if self.prepare_d90_revocation(expected, true)?.is_some() {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.preflight_final_observation_release(expected.object(), termination)?;
+        let (binding, dma_profile_digest, bulk_profile_digest) = match self.slot {
+            MemoryControlSlot::Revoking {
+                binding,
+                dma_profile_digest,
+                bulk_profile_digest,
+                ..
+            } => (binding, dma_profile_digest, bulk_profile_digest),
+            _ => return Err(KernelStatus::WrongState),
+        };
+        if self.dma_profile_count > self.dma_profiles.len()
+            || self.bulk_profile_count > self.bulk_profiles.len()
+            || self.dma_profile_count != binding.dma_profile_count
+            || self.bulk_profile_count != binding.bulk_profile_count
+            || self.dma_profiles[self.dma_profile_count..]
+                .iter()
+                .any(Option::is_some)
+            || self.bulk_profiles[self.bulk_profile_count..]
+                .iter()
+                .any(Option::is_some)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let dma_digest = memory_control_dma_profile_digest(
+            binding.generation,
+            binding.registry_digest,
+            &self.dma_profiles[..self.dma_profile_count],
+        )?;
+        let bulk_digest = memory_control_bulk_profile_digest(
+            binding.generation,
+            binding.registry_digest,
+            &self.bulk_profiles[..self.bulk_profile_count],
+        )?;
+        if dma_digest != expected.dma_profile_digest()
+            || dma_digest != dma_profile_digest
+            || bulk_digest != expected.bulk_profile_digest()
+            || bulk_digest != bulk_profile_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    /// Infallibly retire the exact Revoking observation after the outer final-release gate has
+    /// proved all physical closures. The preflight above is repeated as the same-gate assertion.
+    pub(crate) fn commit_retire(
+        &mut self,
+        expected: ActiveMemoryControlFact,
+        termination: &TerminationFact,
+    ) {
+        assert!(self.preflight_retire(expected, termination).is_ok());
+        self.dma_profiles.fill(None);
+        self.dma_profile_count = 0;
+        self.bulk_profiles.fill(None);
+        self.bulk_profile_count = 0;
+        self.slot = MemoryControlSlot::Retired;
+    }
+
     fn current_revocation_for(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
         let object_generation = match self.slot {
             MemoryControlSlot::Minted {
@@ -4430,5 +4500,174 @@ mod tests {
             ),
             Err(KernelStatus::StalePermit)
         );
+    }
+
+    #[test]
+    fn d127_retire_requires_revoking_identity_and_clears_profiles() {
+        let (prepared, object, snapshot) = prepared_authority();
+        let start = start_fact(17);
+        let termination = TerminationFact {
+            process: start.process,
+            exit: ExitOperationId::new(91).unwrap(),
+            cause: TerminationCause::Fault,
+            actor: TerminationActor::Kernel,
+            status: 0,
+            lifecycle_epoch: start.lifecycle_epoch,
+            address_space: Some(start.address_space),
+            context: Some(start.context),
+            attachment_count: 1,
+            attachments: [Some(object); MAX_HANDLES_PER_PROCESS],
+        };
+        assert_eq!(
+            prepared.preflight_retire(
+                ActiveMemoryControlFact {
+                    object,
+                    generation: boot_identity().0,
+                    root_index: ROOT_INDEX,
+                    mm_role: boot_identity().1,
+                    start,
+                    initial_handle_table: snapshot,
+                    registry_digest: REGISTRY,
+                    control_epoch: u64::from(object.generation),
+                    dma_profile_digest: [0; 32],
+                    bulk_profile_digest: [0; 32],
+                },
+                &termination,
+            ),
+            Err(KernelStatus::WrongState)
+        );
+        let (mut vacant, vacant_object, _) = prepared_authority();
+        vacant.release(vacant_object);
+        assert_eq!(
+            vacant.preflight_retire(
+                ActiveMemoryControlFact {
+                    object: vacant_object,
+                    generation: boot_identity().0,
+                    root_index: ROOT_INDEX,
+                    mm_role: boot_identity().1,
+                    start,
+                    initial_handle_table: snapshot,
+                    registry_digest: REGISTRY,
+                    control_epoch: u64::from(vacant_object.generation),
+                    dma_profile_digest: [0; 32],
+                    bulk_profile_digest: [0; 32],
+                },
+                &termination,
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        // Exercise actual nonempty policy journals, so clearing them is observable.
+        let (generation, role, process, epoch, address_space) = boot_identity();
+        let mut authority = MemoryControlAuthority::new();
+        let object = authority
+            .mint(
+                generation,
+                ROOT_INDEX,
+                role,
+                process,
+                epoch,
+                address_space,
+                REGISTRY,
+                1,
+                1,
+            )
+            .unwrap();
+        authority
+            .stage_dma_profile(object, dma_profile_binding(2, 17, 3))
+            .unwrap();
+        authority
+            .stage_bulk_profile(object, bulk_profile_binding(2, 17, 3))
+            .unwrap();
+        authority.commit_initial_table_binding(object, snapshot);
+        let active = authority.commit_activate(
+            authority
+                .preflight_activate(object, start, REGISTRY)
+                .unwrap(),
+        );
+        assert_eq!(
+            authority.preflight_retire(active, &termination),
+            Err(KernelStatus::WrongState)
+        );
+        let revoke = authority
+            .prepare_d90_revocation(active, false)
+            .unwrap()
+            .unwrap();
+        authority.commit_begin_revocation(revoke);
+        if let MemoryControlSlot::Revoking {
+            ref mut binding, ..
+        } = authority.slot
+        {
+            binding.dma_profile_count += 1;
+        } else {
+            panic!("revocation must retain the binding");
+        }
+        assert_eq!(
+            authority.preflight_retire(active, &termination),
+            Err(KernelStatus::StalePermit)
+        );
+        if let MemoryControlSlot::Revoking {
+            ref mut binding, ..
+        } = authority.slot
+        {
+            binding.dma_profile_count -= 1;
+        } else {
+            panic!("revocation must retain the binding");
+        }
+        let original_profile = authority.dma_profiles[0].take().unwrap();
+        assert!(authority.preflight_retire(active, &termination).is_err());
+        assert_eq!(authority.phase(), MemoryControlPhase::Revoking);
+        authority.dma_profiles[0] = Some(original_profile);
+        assert!(authority.bulk_profiles[0].is_some());
+        let mut wrong_epoch = active;
+        wrong_epoch.control_epoch += 1;
+        assert_eq!(
+            authority.preflight_retire(wrong_epoch, &termination),
+            Err(KernelStatus::StalePermit)
+        );
+        let mut wrong_profile = active;
+        wrong_profile.dma_profile_digest[0] ^= 1;
+        assert_eq!(
+            authority.preflight_retire(wrong_profile, &termination),
+            Err(KernelStatus::StalePermit)
+        );
+        let mut wrong_termination = termination;
+        wrong_termination.process = ObjectRef::new(
+            HandleType::Process,
+            start.process.slot,
+            start.process.generation + 1,
+        )
+        .unwrap();
+        assert_eq!(
+            authority.preflight_retire(active, &wrong_termination),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(authority.phase(), MemoryControlPhase::Revoking);
+        authority.release(object);
+        assert_eq!(authority.phase(), MemoryControlPhase::Revoking);
+        assert_eq!(authority.preflight_retire(active, &termination), Ok(()));
+        authority.commit_retire(active, &termination);
+        assert_eq!(authority.phase(), MemoryControlPhase::Retired);
+        assert!(authority.dma_profiles.iter().all(Option::is_none));
+        assert!(authority.bulk_profiles.iter().all(Option::is_none));
+        assert_eq!(authority.dma_profile_count, 0);
+        assert_eq!(authority.bulk_profile_count, 0);
+        assert_eq!(
+            authority.preflight_retire(active, &termination),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert!(authority
+            .mint(
+                boot_identity().0,
+                ROOT_INDEX,
+                boot_identity().1,
+                start.process,
+                start.lifecycle_epoch,
+                start.address_space,
+                REGISTRY,
+                0,
+                0,
+            )
+            .is_err());
     }
 }

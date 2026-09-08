@@ -2016,3 +2016,72 @@ prepublication clear 不能用于已完成 root 集合；boot/resident wrapper �
 以原 Completion/双方 ack、Device/interrupt 终态和实际 resident 页集闭合为前置。不能逐个清字段
 来拼出完成状态，也不能从 wrapper 尚不可重初始化直接推导“必须支持下一代启动”的新需求。
 这些事项不进入本轮实现；正常 post-Ready owner 收尾与 materializer-owned failed roots 分开推进。
+
+
+## 53. Ready MM 的 MemoryControl 最终退役
+
+重新核对 D127 与启动/关机规范后，区分“旧 authority 不再可用”和“guest 内可重新初始化”。
+D127 明确要求 Ready MM 先 Revoking，pager/device/layout closure 后 Retired；同代不替换 MM。
+source lease 在 RootsMaterialized 前已完成外部 release。Frozen inventory 与 ledger 中保留的
+provenance 不是仍然开放的 source lease；machine reboot 也不要求把 guest wrapper 清空来复用。
+workspace restart 的 G-stage/resource 安全复用需独立实现 HiveBase 授权，不能从 initialized
+没有复位直接推导出来。§52 末尾的 owner 定位按此边界收敛，本轮只完成 D127 明确的终态。
+
+复用原 root final wave。在首个最终 effect 前，从 ledger 取得原 ActiveMemoryControlFact
+和完整 MM TerminationFact，重新比对 lifecycle、Revoking 的完整绑定和原 canonical DMA/Bulk
+profile journal。保留原 fact 即可，不新增 retirement receipt 或持久 phase。MM 最终关表仍只
+关闭 observation、保留 Revoking。所有 canonical root 的 typed Completion 和双方 ack 完成后，
+在同 gate 不可失败尾部清原 profile journal，进入现有 Retired；旧 handle 永久 stale，普通
+release 无权执行此转换。pager/Device/layout/AS 的物理闭包由外层实际 root plans 和此前
+barrier 证明，leaf preflight 只验证 owner identity，不把它宣传成独立资源回收证明。
+
+pre-Ready 沿§52 原 registry 退役；Committed handoff 与 ledger 审计事实保留，不清初始化标记，
+不加同代 MM replacement 或下一代 guest reuse。Thread/idle 栈维持 256 KiB。
+
+leaf host 测试通过：Prepared/Active/Vacant 拒绝；Revoking 下错误 epoch/profile/termination、
+原 binding count 漂移和非空 profile 缺失均拒绝。成功路径使用实际非空 DMA 与 Bulk profile，
+证明 ordinary release 只保留 Revoking，commit 后原数组/计数清空且 slot Retired，重复准入及
+重新 mint 均拒绝。leaf 测试不伪造 Completion，物理闭包仍由实际外层 QEMU 证明。
+
+formal56 的完整 host/cross/ELF/debt/signed raw-image 门通过：926 项非镜像 kernel host，加上
+实际签名 raw-image 语义测试 1 项；追加的非空 profile 定向 release 测试通过。Thread/idle 栈保持
+256 KiB，最深退出调用链仍 231,328 bytes。冻结为 `audit-seven-v42/`，kernel
+`a05cf569ae920898f51438674097bd5d033203c2ddf1d8a32af16a7bd58c1676`，raw
+`e93c0fe4380049e80b444d8f23dbab772e4672b5d9328b1a3feed0d7a8ff3f3c`，provisioned
+`ebb50f3e8165fc8da2ce7f6f0da4a9879687b3a1ad0980068af900bd05029ee4`。非保护数据区 provision 后
+boot slot 前缀逐字节不变，摘要 `f056e229131cbca43531decde73d12e6551ac5b7311f0f8b749ea1e1dd411c3e`。
+
+`audit-seven-v42-generation-final-release/` 正常全 Ready QEMU 通过：7 次实际 D130 detach、
+829 页真实 HS scrub，7 次 final prepare 先于任何 final effect；单轮发布七份 PublishedD90
+Completion、ledger 记录和双方 ack。observer 在原 MemoryControlAuthority::commit_retire
+入口断言七次 lifecycle/ledger ack 已完成且 final_order 共 35 条，实际进入、返回各一次。
+868 轮 true、第 869 轮 false，done=true。这个实际返回与同版本源码的 Retired 尾部一起证明
+D127 终态，不写入内核完成标志、不修改 ledger/PTE/函数返回值。
+runner `79a4de3b998779bb2f7e44e3d20bbf41461e103896cc1013c81ca4306c1495f1`。
+observer `14aab368e69b9f4e230cc1d6814f8a850cc2358f44382243c0258e1fd7d1f3ac`。
+trace `07c95ef68f03af1504f8768d1adae48bc5e543e4deb57770ba8f9eb52d625f1e`。
+uart `6ebe7d6649c5fbb1e2d80908bc01ac2cf0b67128634b9b45283c2c45b477bdf0`。
+
+本次正常回归有一份退出时仍 Pending 的 Bulk Invocation，实际多执行一轮既有 terminal cleanup，
+所以比 v41 正常回归多一轮：terminals=bulk_terminals=1；其它 Device/layout/D130/final 计数不变。
+observer 原逐阶段守恒式通过，MemoryControl 退役仍在原同一 final wave 内，没有新增 progress 轮。
+
+`audit-seven-v42-pm-after-mm-ready-final/` 通过：MM Ready 已提交，其余五根未 Start；实际两次
+published detach、829 页 HS scrub，原 2 份 PublishedD90+5 份 UnpublishedRollback Completion
+和双方 ack 完成后，MemoryControl retire 进入、返回各一次。834 轮 true 后下一轮 false，
+没有重复 transport 清零，没有 fatal 或退出后的用户恢复。
+runner `193606c483ce5db4aa77a22462f3490be11962c2b7214fa9bd19a9d137306115`。
+observer `4192c778ae515532d6cc4f9ead2f4ddb666c651a967a786487e48d248f0e92d5`。
+trace `7d9d800c577663d26ab780557b0854bcd51f4afb01abed2ef48d357023915596`。
+uart `a4f80034b8af04d43a24261710380135bde8f58044bacc4fd44c973e03c9c97f`。
+
+`audit-seven-v42-pm-pre-ready-registry-final/` 回归通过：MM Start 一次、Ready=0；原 transport
+close 一次、49 页清零，加 829 页 semantic HS scrub，七根原 Completion/双方 ack 后原 registry
+retire 返回一次。884 轮 true 后下一轮 false，沿原 pre-Ready 事务完成，未要求不存在的 MM Ready fact。
+runner `d9a69c4cb9b11ed9f826df1b1869587539f6783b6065ea629e750117761bd691`。
+observer `a601ad27db7b2d30b31357347a2a14bda8e76dd7780c3fbc2a6f4ec158c4d066`。
+trace `282c80afb9282c708ffeeaa76546251b4c23ab5c697419d2085e9581c3d4f0ff`。
+uart `5e5ca1f87f446a530def20ed1d90b7a001c23779519078201ae86cdf6f655e96`。
+
+三条 QEMU/GDB 已退出，三个临时 run.raw 均删除；冻结 manifest 的所有文件重新核对摘要一致。
+OpenSpec strict 与 diff 检查通过。本轮只完成 D127 已规定的终态，2.4 整体仍未完成。
