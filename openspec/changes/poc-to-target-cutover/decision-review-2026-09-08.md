@@ -2008,3 +2008,11 @@ uart `6c8c333e04408dd1ff8db7832d0a24855c44802c267ea4d57f4170f08db46b53`。
 
 本轮三个 QEMU/GDB 均已退出，临时 run.raw 全部删除；首次正常 observer 的启动前失败目录
 也只保留脚本和反汇编。OpenSpec strict 与 diff 检查通过。
+
+下一独立切片的只读定位：post-Ready MemoryControl 仍保留 Revoking，handoff 保留 Committed；
+单 Device 回收后 DeviceGenerationOwner/session 也尚未提供整代 terminal 消费。ledger 的
+prepublication clear 不能用于已完成 root 集合；boot/resident wrapper 仍保留 generation 和 key。
+下一步先核对这些原 owner 与 inventory/source 的终态契约，再设计同一个 terminal owner gate，
+以原 Completion/双方 ack、Device/interrupt 终态和实际 resident 页集闭合为前置。不能逐个清字段
+来拼出完成状态，也不能从 wrapper 尚不可重初始化直接推导“必须支持下一代启动”的新需求。
+这些事项不进入本轮实现；正常 post-Ready owner 收尾与 materializer-owned failed roots 分开推进。
