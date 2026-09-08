@@ -131,6 +131,11 @@ RawStore Ready及299条Drain，独立verify与29项Audit host通过。受控CPU�
 829scrub/35final/control退役及852轮结束通过。结合现有正常和Audit退出证据，勾选2.8；
 生产仍为v52/formal67，栈保持256KiB。后续核对2.2–2.5，raw-store重挂载/unclean recovery
 等剩余出口继续独立闭合，不重复已完成的copy、容量或消费者停顿场景。
+§74已按原要求勾选2.2，签名七根镜像回读/正常stage-only与Audit前置均有完整证据。
+两次实际同盘启动另完成Open→RecoverOpen：anchor1/Closed→2/Open→3/RecoveredOpen，
+session0→1→2、unclean0→0→1；两轮全部Ready/CryptoReady、301/304条Drain及原ClockEpoch1/2
+通过，前后完整anchor/transaction与BootControl事实由独立链式verify核对。已挂载后异常中断
+的重挂载子项闭合；2.3–2.5其余适用门继续汇合，不将此等同事务中途crash或POWER clean关闭。
 零digest ReadyFailed待办经完整
 decoder/dispatcher调用链核对撤销为误报；证据和边界见[临时§67](decision-review-2026-09-08.md#67-撤销零-digest-误报补初始化后的-pre-ready-mm-时序)。
 

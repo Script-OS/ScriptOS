@@ -50,7 +50,11 @@ kernel864、35 runtime ROOT及完整正式门通过，Cancel为21,888/24,576 byt
 持久化递归协议不混入当前收集实现，作为C5首次用户激活前硬门。
 
 - [x] 2.1 独立关闭 Device StartCommit local tail：在首个 HS effect 前准备 exact WaitSource，或按已定契约保持同一 reconciliation owner。验证：WaitSource 容量耗尽时 HS 调用为零；lease-success 重入时 operation/Device/StartPermit 保持一致，不伪造 StartFailed 清理；对应 ELF 栈门保持通过。细节见 plan 的 Split P0。
-- [ ] 2.2 B3d：在适用的启动安全与栈门及D131收集前置通过、合法外部 signing key 可用后，走正式 build 链生成并回读认证 exact-seven signed raw image，再运行 stage-only harness。验证：PM-first、MM Ready、Audit CollectingReady、block/rng/raw-store/Entropy 真实运行与 CryptoReady；记录 raw image/ELF/profile 身份及 QEMU 输入，不把 happy-path 当故障恢复完成。
+- [x] 2.2 B3d：在适用的启动安全与栈门及D131收集前置通过、合法外部 signing key 可用后，走正式 build 链生成并回读认证 exact-seven signed raw image，再运行 stage-only harness。验证：PM-first、MM Ready、Audit CollectingReady、block/rng/raw-store/Entropy 真实运行与 CryptoReady；记录 raw image/ELF/profile 身份及 QEMU 输入，不把 happy-path 当故障恢复完成。
+**2026-09-09 2.2完成核对**：§74确认v52/formal67真实七根ELF、signed raw回读认证与用户授权
+测试key；§72无注入stage-only运行的PM-first、MM→Audit、全部Ready/mount/CryptoReady、
+301条Drain及冻结输入身份通过，2.6–2.8前置已完成。此项只收口正常签名启动，不代签2.3–2.5。
+
 - [ ] 2.3 B3e：将 ordinary SYSTEM root terminal 的既有 host 语义接入同一 dispatcher，闭合 source Thread 栈预检、idle 栈上的不可失败 D90/publication/AS 尾段和 scratch 清理。验证：原 host 对抗门、真实 ELF 两个栈域证明与正式入口故障证据；不在此项扩张 PM 整代 teardown。代码、host 和 ELF 已通过；正式入口已有 Audit Exit/Fault（启动期及全Ready后）和首次Ready前的ReadyFailed，包含跨栈/D90/scratch、PM自然终止与整代回收证据（临时§56–57、§61–62）；其余SYSTEM根及successor时序覆盖仍待核对，暂不勾选。
 - [ ] 2.4 在 2.3 后闭合 PM whole-generation teardown：处理 MM/ordinary root 已启动后的 PM 丢失及 Unhealthy 收尾，按既有 ledger 事实有界推进。验证：所有 WaitSource/Endpoint/AS/device/completion closure，禁止用户 Thread 在 barrier 后再次 Running；不新增公开 phase 或 teardown cursor。
 2026-09-08栈容量切片：按用户裁决，Thread/idle栈128KiB、runtime门112KiB、入口余量16KiB；
@@ -309,6 +313,11 @@ backend。3项authority/counter测试、formal35完整门及v24七根Ready后PM 
 本切片仍未实现真实reset/PLIC与kernel解绑接线，formal fn24继续关闭，2.4不勾选。见临时§39。
 
 - [ ] 2.5 汇合前述证据，完成 C3 的 root failure、published/unpublished final release、raw-store 重挂载/unclean recovery 和恢复验收。验证：closed-world §15.2 C3 出口逐项有证据，formal gate 通过；不建立 normal workspace，不用 host/ELF 结果代签 QEMU。
+**2026-09-09 2.5恢复子项**：§74保留首轮已挂载磁盘，再以同盘启动，真实Open→RecoverOpen
+与全部Ready/CryptoReady通过；两轮301/304条Drain、ClockEpoch1/2和前后完整anchor/transaction
+绑定由独立verifier核对。2.5整体尚需汇合root failure/final release及剩余适用边界，不再把
+“已挂载后异常中断的重挂载”视为缺失；本证据不代签事务中途crash或POWER clean shutdown。
+
 - [x] 2.6 D131最小Drain机制：在既有Invocation audit source上拆出单条prepare/revalidate/commit；不提前释放source，不增加公开ABI或第二队列。空/Active-only、Active洞、prepare/drop不消费、真实消费/slot复用后stale、成功释放容量均通过；kernel867、35 runtime ROOT及原预算/signed raw正式回归通过。机制证据不代签copyout、生产consumer或七根运行。
 - [x] 2.7a 启动重试总量：raw-store/block/rng的Ready前MM请求与raw-store单页Read/Write/Flush最多4次attempt，保留原retryable分类、request identity和单次window；耗尽ReadyFailed，未知副作用不重试。次数进入ReadyContract v2，真实artifacts/profile重生；测试持续Pending、第四次成功、立即fatal及无第五次Invoke/末次yield，回归正式门和QEMU块读前缀。该切片只闭合attempt倍数，不代签整个mount/spool容量。
 - [x] 2.7b 修复formal HS trap恢复丢失VU/VS身份：保存硬件trap前身份，SRET按RV规范恢复；保留VSXL=64与SoS SPP拒绝，验证VU/VS两种来源以及IRQ期间真实Read完成，不放宽栈预算。

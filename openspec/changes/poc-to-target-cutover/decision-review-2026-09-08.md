@@ -3286,3 +3286,60 @@ Drain，跨越原 64 槽；§61/§70 覆盖 Audit 退出/死亡，§72 覆盖累
 消费者停顿、并发槽有界拒绝及自然收尾。据此勾选 2.8，不再以缺少消费者停顿为由重复验收。
 C3 整体仍未完成；后续按原 2.2–2.5 逐项核对剩余要求，尤其 raw-store 重挂载/unclean recovery。
 不增加新架构实体，不展开 C4 或审计持久化协议。
+
+
+## 74. 签名七根启动收口与同盘 RecoverOpen
+
+上一轮2.8完成后，重新按2.2原要求核对已有证据：v52/formal67从实际七根ELF构建signed raw，
+`formal_signed_raw_image_passes_kernel_root_semantics` 回读认证同一镜像；外部签名使用用户已
+授权生成的测试密钥。冻结manifest的kernel/profile/boot/七根ELF及formal.log摘要全部一致，
+正式门已通过host/cross/ELF/debt和签名raw验证。§72的无注入观察器只用QEMU加载boot stage，
+kernel与roots由签名raw取得，六次原PM Start、MM→Audit顺序、全部Ready、mount/CryptoReady
+和301条Drain均通过；2.6–2.8前置已闭合。据此勾选2.2，不再把已通过的正常启动当成待办。
+C3整体、ordinary/PM故障矩阵和2.5剩余出口仍分别验收。
+
+### 同一持久磁盘跨两次实际启动
+
+本轮保留第一次正常运行后的磁盘，再作为第二次QEMU的唯一磁盘输入。两次均沿原
+`verify_mount -> commit_boot_session -> publish_ready_and_serve` 路径；无用户请求、页表、
+CSR或kernel状态注入。到全部Ready/CryptoReady后由host harness SIGKILL QEMU，未调用guest
+Close或shutdown。两次观察器分别记录301、304条Drain，原PM Start的ClockEpoch分别为1、2，
+对应原ledger从durable boot attempt取得的epoch；不能把首次启动的1当成所有运行的常量。
+
+| 输入/结果 | anchor generation | session | sequence | clean sequence | unclean count | selected transaction |
+| --- | --- | --- | --- | --- | --- | --- |
+| 原formatter normal区 | 1 | Closed | 0 | 0 | 0 | 无 |
+| 第一次post.raw | 2 | Open | 1 | 0 | 0 | Open，base=1 |
+| 第二次post.raw | 3 | RecoveredOpen | 2 | 0 | 1 | RecoverOpen，base=2 |
+
+第一次镜像SHA256 `deb1cb1b8b230d5792cd28eb26f2e8b6519af404001d56a150bd619906f11d68`，
+正是第二次启动的输入摘要；第二次post.raw为
+`f26e70b8791cd29435c172cd5a4a5d9d900e0054db06a1682ad7624d198a96ba`。
+原始输入仍为v52的 `a3329340ecb3c89530f16f91a19cdbb4d37ce637ad011c7b3d837395b925db58`。
+
+独立只读host inspector复用shared公开anchor/control parser、transaction binding及带domain/
+anchor index的`raw_store_anchor_page_digest`。链式verify逐项比较前一anchor与后一transaction
+的base generation、session、capacity、cursor、charge、全部root和完整anchor digest；proposed
+事实与selected anchor全等。Object/Ref/Receipt根保持EMPTY，allocation COW每轮新增一个tree
+页和一个transaction页，charged bytes依次126976、135168、143360，不能误要求元数据charge
+不变。第二次Ready仍必须经过生产的allocation/transaction/tree/physical write-set完整校验，
+这里的host inspector只作独立磁盘事实核对，不复制或代签完整mount consumer。
+
+BootControl由HiveBase按原协议写入：首轮B页0x2000、第二轮A页0x1000变化，selected record
+与boot attempt依次为(1,0)、(2,1)、(3,2)，始终绑定同一LastGood slot/bundle identity。
+其余protected prefix、两个签名slot逐字不变。第一轮runner原先错误要求整个prefix不变，
+在QEMU结束之后因合法BootControl更新而退出1；保留原runner/退出日志，并从已完成trace
+重建observations后独立核验，未重跑或替换运行证据。后续verifier另修正首次epoch常量、
+元数据charge不变和把anchor绑定摘要当普通页尾digest的错误假设；均按原源码契约核对。
+第二轮runner与两份Ready verifier、链式verify最终全部通过。
+
+证据目录为 `audit-seven-v52-remount-first/`、`audit-seven-v52-remount-second/` 和
+`audit-seven-v52-remount-inspector/`；最后一处包含只读工具源码/锁文件/二进制、执行说明、
+磁盘事实、链式核验及逐文件SHA清单。清单SHA256：
+`fa8cc2205c009052055a02aee5eb97d628a7bb4a6cc3b24618ba2ac5eb9ba7c0`。
+运行进程均已结束，run.raw已移走，两个post.raw作为复核输入保留。
+
+该证据闭合C3零client-domain下的重挂载和已挂载后异常中断的RecoverOpen成功路径。
+不作为物理断电/torn-sector、事务中途crash矩阵、非空client对象恢复或POWER clean shutdown
+的证明；后几项仍按各阶段原有门验收。生产代码、v52镜像及256KiB栈均未修改，不为此次
+验证增加公开接口。2.5须继续汇合root failure/final release及其剩余适用边界，暂不勾选。
