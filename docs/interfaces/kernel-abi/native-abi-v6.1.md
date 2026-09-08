@@ -86,18 +86,19 @@ TrapFrame (repr(C), align 8, size 0x118)
 | `CURRENT_ADDRESS_SPACE_SATP` | 当前 Process 的 Sv39 root | Process/AddressSpace |
 | `CURRENT_KERNEL_STACK_TOP` | 当前 Thread 的 kernel stack top | Thread scheduler |
 
-kernel stack 的大小是内核实现参数，不是应用可查询的 ABI。M1 formal production 为每个
-Thread 预留 32KiB、16-byte aligned 的独占 stack；尚待 C7 删除的 legacy runtime 可以在迁移期
-继续使用 16KiB，但不能把这个差异暴露成可选择 ABI。32KiB 计入 Thread/workspace resident quota，
-当前最宽 IPC transaction live-set 必须不超过 24KiB，至少给 trap、uaccess 与调用链保留 8KiB。
-后续 stack guard、demand growth 和真实 profile 可以改变物理实现，但不能退回用户栈处理 trap，
-也不能让两个可并发 Thread 共享一块活动 kernel stack。
+kernel stack 的大小是内核实现参数，不是应用可查询的 ABI。按 2026-09-08 用户裁决，M1
+formal production 为每个 Thread 及 kernel idle domain 预留 256KiB、16-byte aligned 的独占
+stack；其中 runtime call-depth/live-token 上限为 240KiB，入口、trap、uaccess 与未计入
+handler root 的余量为 16KiB。该容量属于 formal M1 的资源预算，不构成应用可选择的 ABI，
+也不要求为旧的单帧上限拆分调用链或压缩 scratch。legacy runtime 的迁移路径不能形成第二种
+可选择 ABI。stack guard、demand growth 和真实 profile 仍须由实现单独证明，不能退回用户栈
+处理 trap，也不能让两个可并发 Thread 共享一块活动 kernel stack。
 
-D126 `SOS_BOOTSTRAP_MIN_STACK_BYTES = 64KiB`是HiveBase交给kernel ELF一次使用的bootstrap input
-mapping，不是上述Thread stack，也不计入24KiB/8KiB runtime分区。release artifact必须分别证明
-64KiB bootstrap anchor与32KiB formal Thread/idle stack anchor；任一方存在都不能代签另一方。formal
-dispatcher及其route handler的`.stack_sizes`还必须按真实call path核算，单个frame或源码中的
-`size_of`常量不能证明整条trap路径符合32KiB。
+D126 `SOS_BOOTSTRAP_MIN_STACK_BYTES = 64KiB` 是 HiveBase 交给 kernel ELF 一次使用的 bootstrap
+input mapping，不是上述 Thread/idle stack，也不计入 240KiB/16KiB runtime 分区。release artifact
+必须分别证明 64KiB bootstrap anchor 与 256KiB formal Thread/idle stack anchor；任一方存在都不能
+代签另一方。formal dispatcher 及其 route handler 的 `.stack_sizes` 仍必须按真实 call path
+核算；单个 frame 或源码中的 `size_of` 常量不能证明整条 trap 路径符合 240KiB runtime ceiling。
 
 `sscratch` 是执行 domain 标志和受信入口栈指针；它不再保存 frame 指针。值
 `1` 仍只保留给下面的 kernel-local uaccess fault marker：
