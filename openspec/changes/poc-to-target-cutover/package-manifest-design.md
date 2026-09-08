@@ -126,6 +126,41 @@ canonical图的节点命名、闭包投影及服务循环处理仍须连同外�
 原本合法的相互ServiceRequirements。ServiceBindings有环与启动Ready顺序是不同问题；
 需要互等Ready的循环必须由明确startup contract处理，不能从“图可编码”推导“任意启动环可运行”。
 
+### 当前实现的依赖投影
+
+`packaging::dependency_bindings`先核对全部输入的完整self对象、当前Native支持profile及显式
+epoch/roster下的provenance，再核对调用方给出的全部Content/Service选择。它不搜索provider，
+也不产生PackageInstance或执行授权。每个Content slot、Service InterfaceId恰有一条选择，
+分别按`(consumer node, slot)`和`(consumer node, InterfaceId数值对)`严格排序。
+optional Resource也必须显式记录absence；缺一条record不表示缺席。
+
+Content选择绑定exact provider节点与export，核对logical PackageId、版本区间、非零revision
+pin、种类及完整ABI contract摘要。RuntimeCode还必须选择export集合中的一个Runtime executable，
+逐consumer executable的局部DtNeededOrdinal检查真实直接provider符号；Resource绑定整个
+export object集合，不允许再指定一个executable或隐藏地裁成单文件。Service选择核对exact
+InterfaceId/revision/whole contract以及ProvidedInterface所指entry中的executable variant。
+服务节点可以互相依赖；是否实现了声明的操作、如何完成Ready和实际授权仍需后续运行机制。
+
+从指定root做BFS，按Content slot在前、Service InterfaceId在后的边顺序分配局部序号。
+同一节点第二次到达只写引用，保留服务环和共享关系；原始输入node序号不进入投影。
+无关节点不进入root投影，但输入中任何包或选择无效仍使整个check失败。相同revision的两个
+显式节点不自动合并；该层不能判断它们的部署policy是否允许共用一个实例。
+
+依赖preimage使用小端整数：先写u16可达节点数，各BFS节点写32-byte PackageRevision、
+u16 Content条数、u16 Service条数；随后依次写两类边。Content边为u32 slot加8 bytes选择：
+absence全零；present为`u8=1, u8=0, u16 provider局部序号, u16 export, u16 executable`，
+Resource的executable哨兵为65535。Service边为InterfaceId的两个u64、u16 provider局部序号、
+u16 ProvidedInterface索引、u16 executable、u16保留零。当前host检查上限64节点，每类最多
+4096条边；不是ordinary系统总包数限制。它是检查后产生的preimage，无外部导入/解码路径，
+不另建一种持久Assembly格式。
+
+`dependency_digest`为BLAKE3(`ScriptOS Dependency Projection v1\0`、u64 preimage长度、
+完整preimage)。**它只是依赖分量**。ordinary NamespaceRevision、resolved StateBinding、
+realm、完整initial grants/resource policy及entry/action选择尚无联合canonical输入，现有304-byte
+单条InvocationPolicyRuleProfile不能替代这些内容。后续须把真实输入纳入完整identity corpus；
+不能拿该digest直接作PackageInstanceId、AssemblyRevision、Action、LoadPlan或cache key。
+相同self的第二份合法provenance不改变依赖投影，但每次验证仍消费当前epoch/roster。
+
 ## 4.2 验收怎样证明
 
 完整corpus至少包含一个真实Native consumer、两个满足同一声明的合法provider闭包、可验证的

@@ -9,6 +9,7 @@ pub mod boot_root;
 pub mod c3_generation;
 pub mod c3_profile;
 pub mod c3_system_boot;
+pub mod dependency_bindings;
 mod elf_page_template;
 pub mod entropy_root;
 pub mod kernel_bootstrap;

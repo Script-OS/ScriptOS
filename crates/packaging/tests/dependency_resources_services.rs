@@ -1,0 +1,624 @@
+//! Synthetic metadata graphs, signed by an explicit test-only key. These tests
+//! prove dependency checks and topology, not an implemented/running IPC service.
+use ed25519_dalek::{Signer, SigningKey};
+use packaging::dependency_bindings::{
+    ContentBinding, ContentProvider, DependencyBindings, Error, PackageInput, ServiceBinding,
+};
+use shared::build_provenance::*;
+use shared::content_abi_contract::{self as abi, ContentAbiContract};
+use shared::interface_contract::{self as interface, InterfaceContract};
+use shared::package_manifest::{
+    self as manifest, ContentAlias, Export, ManifestInput, Object, ObjectKind, PackageManifest,
+};
+use shared::package_requirements::{
+    self as requirements, PackageContentRequirement, PackageContentRequirements, PackageVersion,
+    RecordKind, VersionRange,
+};
+use shared::package_service_requirements::{
+    self as services, PackageServiceRequirements, ServiceRequirement,
+};
+
+const CM: &[u8] = include_bytes!("fixtures/native-content/consumer.manifest");
+const ELF: &[u8] = include_bytes!("fixtures/native-content/consumer.elf");
+const ANSWER: &[u8] = include_bytes!("fixtures/native-content/answer.contract");
+const V1: PackageVersion = PackageVersion::new(1, 0, 0);
+const RESOURCE_ID: [u8; 32] = [20; 32];
+
+struct Fixture {
+    manifest: Vec<u8>,
+    objects: Vec<Vec<u8>>,
+    provenance: Vec<u8>,
+}
+fn keys() -> [TrustedProvenanceKey; 2] {
+    let synthetic = SigningKey::from_bytes(&[42; 32]).verifying_key().to_bytes();
+    let actual = *include_bytes!("fixtures/native-provenance/builder.pub");
+    [synthetic, actual]
+        .map(|key| TrustedProvenanceKey::new(provenance_signing_key_id(key), key).unwrap())
+}
+impl Fixture {
+    fn synthetic(input: ManifestInput<'_>, objects: Vec<Vec<u8>>) -> Self {
+        let mut bytes = vec![0; manifest::MAX_BYTES];
+        let n = manifest::encode(&input, &mut bytes).unwrap();
+        bytes.truncate(n);
+        let m = PackageManifest::parse(&bytes).unwrap();
+        // Deliberately synthetic observations. No claim these are build records
+        // for the service metadata newly attached to the real consumer ELF.
+        let payload = BuildProvenancePayload {
+            trust_policy_epoch: 1,
+            package_revision_digest: m.revision_digest(),
+            source_revision_digest: [1; 32],
+            source_content_digest: [2; 32],
+            compiler_identity_digest: [3; 32],
+            target_spec_digest: [4; 32],
+            cargo_invocation_digest: [5; 32],
+            codegen_flags_digest: [6; 32],
+            linker_script_digest: [7; 32],
+            build_environment_digest: [8; 32],
+            builder_identity: [9; 32],
+        };
+        let key = SigningKey::from_bytes(&[42; 32]);
+        let prefix = encode_build_provenance_signed_prefix(
+            payload,
+            provenance_signing_key_id(key.verifying_key().to_bytes()),
+        )
+        .unwrap();
+        let provenance = encode_build_provenance_attestation(prefix, key.sign(&prefix).to_bytes())
+            .unwrap()
+            .to_vec();
+        let result = Self {
+            manifest: bytes,
+            objects,
+            provenance,
+        };
+        result.check_self();
+        result
+    }
+    fn provider() -> Self {
+        let result = Self {
+            manifest: include_bytes!("fixtures/native-content/provider1.manifest").to_vec(),
+            objects: vec![
+                ANSWER.to_vec(),
+                include_bytes!("fixtures/native-content/provider1.elf").to_vec(),
+            ],
+            provenance: include_bytes!("fixtures/native-provenance/provider1.provenance").to_vec(),
+        };
+        result.check_self();
+        result
+    }
+    fn check_self(&self) {
+        let m = PackageManifest::parse(&self.manifest).unwrap();
+        let objects: Vec<_> = self.objects.iter().map(Vec::as_slice).collect();
+        packaging::native_profile::check_package(&m, &objects).unwrap();
+        packaging::native_elf::verify_package_provenance(
+            &m,
+            &objects,
+            &self.provenance,
+            1,
+            &keys(),
+        )
+        .unwrap();
+    }
+    fn revision(&self) -> [u8; 32] {
+        PackageManifest::parse(&self.manifest)
+            .unwrap()
+            .revision_digest()
+    }
+}
+fn project(
+    packages: &[&Fixture],
+    content: &[ContentBinding],
+    services: &[ServiceBinding],
+    root: u16,
+) -> Result<Vec<u8>, Error> {
+    let objects: Vec<Vec<&[u8]>> = packages
+        .iter()
+        .map(|p| p.objects.iter().map(Vec::as_slice).collect())
+        .collect();
+    let inputs: Vec<_> = packages
+        .iter()
+        .zip(&objects)
+        .map(|(p, objects)| PackageInput {
+            manifest: &p.manifest,
+            objects,
+            provenance: &p.provenance,
+        })
+        .collect();
+    DependencyBindings::check(&inputs, content, services, 1, &keys())?.dependency_projection(root)
+}
+fn resource_contract(semantics: &str) -> Vec<u8> {
+    let mut bytes = vec![0; 1024];
+    let n = abi::encode(
+        RecordKind::Resource,
+        &[],
+        &[
+            semantics,
+            "two UTF-8 resource members",
+            "immutable values",
+            "no implementation state",
+        ],
+        &mut bytes,
+    )
+    .unwrap();
+    bytes.truncate(n);
+    bytes
+}
+fn resource(
+    id: [u8; 32],
+    version: PackageVersion,
+    contract: &[u8],
+    requirement: Option<PackageContentRequirement>,
+    mask: u64,
+) -> Fixture {
+    let raw = vec![
+        contract.to_vec(),
+        b"first member".to_vec(),
+        b"second member".to_vec(),
+    ];
+    let objects: Vec<_> = ["contract", "resource/a", "resource/b"]
+        .iter()
+        .enumerate()
+        .map(|(i, path)| Object {
+            path,
+            kind: if i == 0 {
+                ObjectKind::AbiContract
+            } else {
+                ObjectKind::Content
+            },
+            byte_length: raw[i].len() as u64,
+            hash: manifest::object_hash(&raw[i]),
+        })
+        .collect();
+    let exports = [Export {
+        name: "tree",
+        kind: RecordKind::Resource,
+        objects: [mask, 0, 0, 0],
+        abi_contract: ContentAbiContract::parse(contract).unwrap().digest(),
+    }];
+    let mut cr = vec![0; requirements::MAX_BYTES];
+    let reqs: Vec<_> = requirement.into_iter().collect();
+    let n = requirements::encode(&reqs, &mut cr).unwrap();
+    let content = PackageContentRequirements::parse(&cr[..n]).unwrap();
+    let mut sr = [0; services::HEADER_BYTES];
+    services::encode(&[], &mut sr).unwrap();
+    let service = PackageServiceRequirements::parse(&sr).unwrap();
+    let aliases: Vec<_> = requirement
+        .map(|r| ContentAlias {
+            slot: r.slot,
+            name: "resources",
+        })
+        .into_iter()
+        .collect();
+    Fixture::synthetic(
+        ManifestInput {
+            package_id: id,
+            version,
+            objects: &objects,
+            executables: &[],
+            entries: &[],
+            exports: &exports,
+            interfaces: &[],
+            states: &[],
+            aliases: &aliases,
+            content: &content,
+            services: &service,
+        },
+        raw.clone(),
+    )
+}
+fn resource_requirement(contract: &[u8]) -> PackageContentRequirement {
+    PackageContentRequirement {
+        slot: 9,
+        kind: RecordKind::Resource,
+        optional: true,
+        provider_package_id: RESOURCE_ID,
+        version: VersionRange::exact(V1),
+        abi_contract: ContentAbiContract::parse(contract).unwrap().digest(),
+        symbol_version_set_digest: [0; 32],
+        optional_revision_pin: [0; 32],
+    }
+}
+fn resource_edge() -> ContentBinding {
+    ContentBinding {
+        consumer: 0,
+        slot: 9,
+        provider: Some(ContentProvider {
+            node: 1,
+            export: 0,
+            executable: None,
+        }),
+    }
+}
+#[test]
+fn resource_absence_and_multi_object_export_are_explicit_choices() {
+    let contract = resource_contract("synthetic resource format v1");
+    let req = resource_requirement(&contract);
+    let consumer = resource([21; 32], V1, &contract, Some(req), 6);
+    let provider = resource(RESOURCE_ID, V1, &contract, None, 6);
+    assert_eq!(
+        PackageManifest::parse(&provider.manifest)
+            .unwrap()
+            .export(0)
+            .unwrap()
+            .objects,
+        [6, 0, 0, 0]
+    );
+    let present = resource_edge();
+    let absent = ContentBinding {
+        provider: None,
+        ..present
+    };
+    let without = project(&[&consumer, &provider], &[absent], &[], 0).unwrap();
+    let with = project(&[&consumer, &provider], &[present], &[], 0).unwrap();
+    assert_eq!(u16::from_le_bytes(without[..2].try_into().unwrap()), 1);
+    assert_eq!(u16::from_le_bytes(with[..2].try_into().unwrap()), 2);
+    assert_ne!(with, without);
+    assert_eq!(
+        project(&[&consumer, &provider], &[], &[], 0),
+        Err(Error::Coverage)
+    );
+    let required = resource(
+        [21; 32],
+        V1,
+        &contract,
+        Some(PackageContentRequirement {
+            optional: false,
+            ..req
+        }),
+        6,
+    );
+    assert_eq!(
+        project(&[&required, &provider], &[absent], &[], 0),
+        Err(Error::Provider)
+    );
+    let single_member = resource(RESOURCE_ID, V1, &contract, None, 2);
+    assert_ne!(
+        with,
+        project(&[&consumer, &single_member], &[present], &[], 0).unwrap()
+    );
+    let bad = ContentBinding {
+        provider: Some(ContentProvider {
+            executable: Some(0),
+            ..present.provider.unwrap()
+        }),
+        ..present
+    };
+    assert_eq!(
+        project(&[&consumer, &provider], &[bad], &[], 0),
+        Err(Error::Variant)
+    );
+}
+#[test]
+fn individually_valid_resources_must_meet_package_version_pin_and_whole_contract() {
+    let contract = resource_contract("synthetic resource format v1");
+    let req = resource_requirement(&contract);
+    let consumer = resource([21; 32], V1, &contract, Some(req), 6);
+    let provider = resource(RESOURCE_ID, V1, &contract, None, 6);
+    let edge = resource_edge();
+    for bad in [
+        resource([22; 32], V1, &contract, None, 6),
+        resource(
+            RESOURCE_ID,
+            PackageVersion::new(0, 9, 9),
+            &contract,
+            None,
+            6,
+        ),
+        resource(
+            RESOURCE_ID,
+            PackageVersion::new(1, 0, 1),
+            &contract,
+            None,
+            6,
+        ),
+        resource(
+            RESOURCE_ID,
+            V1,
+            &resource_contract("different resource semantics"),
+            None,
+            6,
+        ),
+    ] {
+        assert_eq!(
+            project(&[&consumer, &bad], &[edge], &[], 0),
+            Err(Error::Provider)
+        );
+    }
+    let pinned = resource(
+        [21; 32],
+        V1,
+        &contract,
+        Some(PackageContentRequirement {
+            optional_revision_pin: provider.revision(),
+            ..req
+        }),
+        6,
+    );
+    project(&[&pinned, &provider], &[edge], &[], 0).unwrap();
+    let other_revision = resource(RESOURCE_ID, V1, &contract, None, 2);
+    assert_eq!(
+        project(&[&pinned, &other_revision], &[edge], &[], 0),
+        Err(Error::Provider)
+    );
+    // Same logical id/version, but this export is RuntimeCode with a different
+    // whole contract. The valid provider is not reinterpreted as a Resource.
+    let native = Fixture::provider();
+    let native_id = PackageManifest::parse(&native.manifest)
+        .unwrap()
+        .package_id();
+    let wrong_kind = resource(
+        [21; 32],
+        V1,
+        &contract,
+        Some(PackageContentRequirement {
+            provider_package_id: native_id,
+            ..req
+        }),
+        6,
+    );
+    assert_eq!(
+        project(&[&wrong_kind, &native], &[edge], &[], 0),
+        Err(Error::Provider)
+    );
+}
+
+fn interface_contract(id: [u64; 2], revision: u32, changed: bool) -> Vec<u8> {
+    let sample = InterfaceContract::parse(include_bytes!(
+        "../../shared/tests/fixtures/interface-contract-v1.bin"
+    ))
+    .unwrap();
+    let mut ops: Vec<_> = (0..sample.operation_count())
+        .map(|i| (sample.operation(i).unwrap(), sample.protocol(i).unwrap()))
+        .collect();
+    if changed {
+        ops[0].1[0] = "Synthetic alternative request semantics.\n";
+    }
+    let mut bytes = vec![0; interface::MAX_BYTES];
+    let n = interface::encode(id, revision, &ops, &mut bytes).unwrap();
+    bytes.truncate(n);
+    bytes
+}
+fn service_req(contract: &[u8]) -> ServiceRequirement {
+    let c = InterfaceContract::parse(contract).unwrap();
+    ServiceRequirement {
+        interface_id: c.interface_id(),
+        interface_revision: c.revision(),
+        contract_digest: c.digest(),
+    }
+}
+fn service_node(
+    id: [u8; 32],
+    own: &[u8],
+    required: &[ServiceRequirement],
+    alternate_entry: bool,
+) -> Fixture {
+    let base = PackageManifest::parse(CM).unwrap();
+    let mut raw = vec![ANSWER.to_vec(), ELF.to_vec()];
+    let mut objects = vec![base.object(0).unwrap(), base.object(1).unwrap()];
+    let mut executables = vec![base.executable(0).unwrap()];
+    let mut entries = vec![base.entry(0).unwrap()];
+    if alternate_entry {
+        raw.push(ELF.to_vec());
+        objects.push(Object {
+            path: "program/other",
+            ..objects[1]
+        });
+        executables.push(manifest::Executable {
+            object: 2,
+            ..executables[0]
+        });
+        entries.push(manifest::Entry {
+            name: "other",
+            variants: 2,
+            ..entries[0]
+        });
+    }
+    let contract_object = raw.len() as u32;
+    raw.push(own.to_vec());
+    objects.push(Object {
+        path: "zz-interface",
+        kind: ObjectKind::InterfaceContract,
+        byte_length: own.len() as u64,
+        hash: manifest::object_hash(own),
+    });
+    let own = InterfaceContract::parse(own).unwrap();
+    let provided = [manifest::ProvidedInterface {
+        interface_id: own.interface_id(),
+        revision: own.revision(),
+        contract_object,
+        entry: 0,
+        contract_digest: own.digest(),
+    }];
+    let mut sr = vec![0; services::MAX_BYTES];
+    let n = services::encode(required, &mut sr).unwrap();
+    let service = PackageServiceRequirements::parse(&sr[..n]).unwrap();
+    // The package declares ServiceRequirements; its ELF selects none. Its native
+    // notes remain exact, and this fixture does not pretend to implement IPC.
+    Fixture::synthetic(
+        ManifestInput {
+            package_id: id,
+            version: base.version(),
+            objects: &objects,
+            executables: &executables,
+            entries: &entries,
+            exports: &[],
+            interfaces: &provided,
+            states: &[],
+            aliases: &[base.alias(0).unwrap()],
+            content: base.content(),
+            services: &service,
+        },
+        raw,
+    )
+}
+fn runtime_edge(consumer: u16, provider: u16) -> ContentBinding {
+    ContentBinding {
+        consumer,
+        slot: 9,
+        provider: Some(ContentProvider {
+            node: provider,
+            export: 0,
+            executable: Some(0),
+        }),
+    }
+}
+fn service_edge(consumer: u16, provider: u16, interface_id: [u64; 2]) -> ServiceBinding {
+    ServiceBinding {
+        consumer,
+        interface_id,
+        provider,
+        provided_interface: 0,
+        executable: 0,
+    }
+}
+#[test]
+fn service_cycle_is_invariant_under_relabelling_and_preserves_shared_nodes() {
+    let ca = interface_contract([10, 0], 1, false);
+    let cb = interface_contract([11, 0], 1, false);
+    let a = service_node([10; 32], &ca, &[service_req(&cb)], false);
+    let b = service_node([11; 32], &cb, &[service_req(&ca)], false);
+    let p = Fixture::provider();
+    let content = [runtime_edge(0, 2), runtime_edge(1, 2)];
+    let services = [service_edge(0, 1, [11, 0]), service_edge(1, 0, [10, 0])];
+    let original = project(&[&a, &b, &p], &content, &services, 0).unwrap();
+    // BFS A, shared runtime P, then B: Content precedes Service. B points
+    // back to A and to that same P; no recursive hash and no duplicate P.
+    assert_eq!(original.len(), 2 + 3 * 36 + 2 * 12 + 2 * 24);
+    assert_eq!(&original[..2], &3u16.to_le_bytes());
+    assert_eq!(&original[2..34], &a.revision());
+    assert_eq!(&original[74..106], &p.revision());
+    assert_eq!(&original[110..142], &b.revision());
+    let inputs = [&a, &b, &p];
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let index = |old| order.iter().position(|&i| i == old).unwrap() as u16;
+        let mut c = [
+            runtime_edge(index(0), index(2)),
+            runtime_edge(index(1), index(2)),
+        ];
+        c.sort_by_key(|e| (e.consumer, e.slot));
+        let mut s = [
+            service_edge(index(0), index(1), [11, 0]),
+            service_edge(index(1), index(0), [10, 0]),
+        ];
+        s.sort_by_key(|e| (e.consumer, e.interface_id));
+        assert_eq!(
+            project(&order.map(|i| inputs[i]), &c, &s, index(0)),
+            Ok(original.clone())
+        );
+    }
+    // Byte-identical explicit provider nodes remain distinct. The same input
+    // set can either share node 2 or split the choices across nodes 2 and 3.
+    assert_eq!(
+        project(&[&a, &b, &p, &p], &content, &services, 0),
+        Ok(original.clone())
+    );
+    let split = project(
+        &[&a, &b, &p, &p],
+        &[runtime_edge(0, 2), runtime_edge(1, 3)],
+        &services,
+        0,
+    )
+    .unwrap();
+    assert_eq!(&split[..2], &4u16.to_le_bytes());
+    assert_ne!(original, split);
+    let relabelled_split = project(
+        &[&p, &b, &p, &a],
+        &[runtime_edge(1, 2), runtime_edge(3, 0)],
+        &[service_edge(1, 3, [10, 0]), service_edge(3, 1, [11, 0])],
+        3,
+    )
+    .unwrap();
+    assert_eq!(split, relabelled_split);
+}
+
+#[test]
+fn full_capacity_cycle_uses_bounded_back_references() {
+    let contract = interface_contract([10, 0], 1, false);
+    let node = service_node([10; 32], &contract, &[service_req(&contract)], false);
+    let p = Fixture::provider();
+    // 63 service nodes plus one shared Native provider; every input is reached.
+    let mut inputs = vec![&node; 63];
+    inputs.push(&p);
+    let content: Vec<_> = (0..63).map(|n| runtime_edge(n, 63)).collect();
+    let services: Vec<_> = (0..63)
+        .map(|n| service_edge(n, (n + 1) % 63, [10, 0]))
+        .collect();
+    let bytes = project(&inputs, &content, &services, 62).unwrap();
+    assert_eq!(&bytes[..2], &64u16.to_le_bytes());
+    assert_eq!(bytes.len(), 2 + 64 * 36 + 63 * (12 + 24));
+    assert_eq!(project(&inputs, &content, &services, 0), Ok(bytes));
+}
+#[test]
+fn service_choices_require_exact_contract_and_the_declared_entry_variant() {
+    let ca = interface_contract([10, 0], 1, false);
+    let cb = interface_contract([11, 0], 1, false);
+    let a = service_node([10; 32], &ca, &[service_req(&cb)], false);
+    let b = service_node([11; 32], &cb, &[], true);
+    let p = Fixture::provider();
+    let content = [runtime_edge(0, 2), runtime_edge(1, 2)];
+    let edge = service_edge(0, 1, [11, 0]);
+    project(&[&a, &b, &p], &content, &[edge], 0).unwrap();
+    for bad_contract in [
+        interface_contract([12, 0], 1, false),
+        interface_contract([11, 0], 2, false),
+        interface_contract([11, 0], 1, true),
+    ] {
+        let wrong = service_node([11; 32], &bad_contract, &[], true);
+        assert_eq!(
+            project(&[&a, &wrong, &p], &content, &[edge], 0),
+            Err(Error::Provider)
+        );
+    }
+    for executable in [1, 64, u16::MAX] {
+        assert_eq!(
+            project(
+                &[&a, &b, &p],
+                &content,
+                &[ServiceBinding { executable, ..edge }],
+                0
+            ),
+            Err(Error::Variant)
+        );
+    }
+    for bad in [
+        ServiceBinding {
+            provider: 3,
+            ..edge
+        },
+        ServiceBinding {
+            provided_interface: 1,
+            ..edge
+        },
+    ] {
+        assert_eq!(
+            project(&[&a, &b, &p], &content, &[bad], 0),
+            Err(Error::Reference)
+        );
+    }
+    assert_eq!(
+        project(&[&a, &b, &p], &content, &[], 0),
+        Err(Error::Coverage)
+    );
+    assert_eq!(
+        project(&[&a, &b, &p], &content, &[edge, edge], 0),
+        Err(Error::Order)
+    );
+    assert_eq!(
+        project(
+            &[&a, &b, &p],
+            &content,
+            &[ServiceBinding {
+                interface_id: [11, 1],
+                ..edge
+            }],
+            0
+        ),
+        Err(Error::Coverage)
+    );
+}

@@ -102,6 +102,9 @@ Native/WASM/ABI/state深验证、symbol/ELF对应及真实closure corpus、prove
 该harness不运行ScriptOS StartCommit/D90，不更新冻结C3生产基线或内核栈。
 §88补齐当前RV64/LP64、EagerPic.NoTls普通profile支持gate及PT_RISCV_ATTRIBUTES检查，
 corpus不再使用平台profile占位值；完整装配identity、C4独立policy及持久发布门仍开放。
+§89新增显式Content/Service依赖检查与保留环/共享关系的rooted BFS投影；真实双provider使用
+同一consumer self/provenance。完整ordinary policy尚缺canonical输入，此依赖分量不作为
+PackageInstance/Assembly/Action/LoadPlan/cache身份，4.2继续开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

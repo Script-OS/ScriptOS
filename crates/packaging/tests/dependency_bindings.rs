@@ -1,0 +1,275 @@
+//! Actual signed Native builds. Synthetic graph metadata has separate tests.
+use packaging::dependency_bindings::{
+    ContentBinding, ContentProvider, DependencyBindings, Error, PackageInput, ServiceBinding,
+    MAX_BINDINGS_PER_KIND, MAX_PACKAGES,
+};
+use packaging::native_elf::ProvenanceError;
+use shared::build_provenance::{
+    provenance_signing_key_id, BuildProvenanceError, TrustedProvenanceKey,
+};
+use shared::package_manifest::PackageManifest;
+
+macro_rules! content {
+    ($name:literal) => {
+        include_bytes!(concat!("fixtures/native-content/", $name)).as_slice()
+    };
+}
+macro_rules! evidence {
+    ($name:literal) => {
+        include_bytes!(concat!("fixtures/native-provenance/", $name)).as_slice()
+    };
+}
+const CONTRACT: &[u8] = content!("answer.contract");
+const FULL: [PackageInput<'static>; 3] = [
+    PackageInput {
+        manifest: content!("consumer.manifest"),
+        objects: &[CONTRACT, content!("consumer.elf")],
+        provenance: evidence!("consumer.provenance"),
+    },
+    PackageInput {
+        manifest: content!("provider1.manifest"),
+        objects: &[CONTRACT, content!("provider1.elf")],
+        provenance: evidence!("provider1.provenance"),
+    },
+    PackageInput {
+        manifest: content!("provider2.manifest"),
+        objects: &[CONTRACT, content!("provider2.elf")],
+        provenance: evidence!("provider2.provenance"),
+    },
+];
+const STRIPPED: [PackageInput<'static>; 3] = [
+    PackageInput {
+        manifest: content!("consumer-no-sections.manifest"),
+        objects: &[CONTRACT, content!("consumer-no-sections.elf")],
+        provenance: evidence!("consumer-no-sections.provenance"),
+    },
+    PackageInput {
+        manifest: content!("provider1-no-sections.manifest"),
+        objects: &[CONTRACT, content!("provider1-no-sections.elf")],
+        provenance: evidence!("provider1-no-sections.provenance"),
+    },
+    PackageInput {
+        manifest: content!("provider2-no-sections.manifest"),
+        objects: &[CONTRACT, content!("provider2-no-sections.elf")],
+        provenance: evidence!("provider2-no-sections.provenance"),
+    },
+];
+fn trusted() -> TrustedProvenanceKey {
+    let public = evidence!("builder.pub").try_into().unwrap();
+    TrustedProvenanceKey::new(provenance_signing_key_id(public), public).unwrap()
+}
+fn edge(consumer: u16, provider: u16) -> ContentBinding {
+    ContentBinding {
+        consumer,
+        slot: 9,
+        provider: Some(ContentProvider {
+            node: provider,
+            export: 0,
+            executable: Some(0),
+        }),
+    }
+}
+fn check<'a>(
+    inputs: &[PackageInput<'a>],
+    content: &[ContentBinding],
+    services: &[ServiceBinding],
+) -> Result<DependencyBindings<'a>, Error> {
+    DependencyBindings::check(inputs, content, services, 1, &[trusted()])
+}
+fn copy_input(input: &PackageInput<'static>) -> PackageInput<'static> {
+    PackageInput {
+        manifest: input.manifest,
+        objects: input.objects,
+        provenance: input.provenance,
+    }
+}
+
+#[test]
+fn actual_two_providers_change_only_the_chosen_dependency_closure() {
+    for inputs in [&FULL, &STRIPPED] {
+        let one = check(inputs, &[edge(0, 1)], &[]).unwrap();
+        let two = check(inputs, &[edge(0, 2)], &[]).unwrap();
+        let self_revision = PackageManifest::parse(inputs[0].manifest)
+            .unwrap()
+            .revision_digest();
+        let first = one.dependency_projection(0).unwrap();
+        let second = two.dependency_projection(0).unwrap();
+        assert_eq!(&first[..2], &2u16.to_le_bytes());
+        assert_eq!(&first[2..34], &self_revision);
+        // Consumer and its exact edge labels are identical; only the reachable
+        // provider self revision changes. The third node is not pulled in.
+        assert_eq!(&first[..50], &second[..50]);
+        assert_eq!(first.len(), 86);
+        for (bytes, provider) in [(&first, 1), (&second, 2)] {
+            let revision = PackageManifest::parse(inputs[provider].manifest)
+                .unwrap()
+                .revision_digest();
+            assert_eq!(&bytes[50..82], &revision);
+        }
+        assert_ne!(first, second);
+        assert_ne!(one.dependency_digest(0), two.dependency_digest(0));
+        assert_eq!(
+            one.dependency_digest(1),
+            two.dependency_digest(1),
+            "unrelated consumer choices cannot change the provider projection"
+        );
+        let minimal = check(&inputs[..2], &[edge(0, 1)], &[]).unwrap();
+        assert_eq!(minimal.dependency_projection(0), Ok(first));
+    }
+}
+
+#[test]
+fn original_ordinals_and_additional_attestation_are_not_dependency_identity() {
+    let original = check(&FULL, &[edge(0, 1)], &[]).unwrap();
+    // All six original node permutations, with input edges relabelled exactly.
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let consumer = order.iter().position(|&n| n == 0).unwrap() as u16;
+        let provider = order.iter().position(|&n| n == 1).unwrap() as u16;
+        let inputs = order.map(|n| copy_input(&FULL[n]));
+        let graph = check(&inputs, &[edge(consumer, provider)], &[]).unwrap();
+        assert_eq!(
+            graph.dependency_projection(consumer),
+            original.dependency_projection(0)
+        );
+        assert_eq!(
+            graph.dependency_digest(consumer),
+            original.dependency_digest(0)
+        );
+    }
+    let mut inputs = FULL.each_ref().map(copy_input);
+    inputs[0].provenance = evidence!("second-consumer.provenance");
+    let second = check(&inputs, &[edge(0, 1)], &[]).unwrap();
+    assert_eq!(second.dependency_digest(0), original.dependency_digest(0));
+    assert_eq!(original.dependency_projection(3), Err(Error::Reference));
+}
+
+#[test]
+fn explicit_choices_are_total_unique_bounded_and_never_resolved_implicitly() {
+    assert_eq!(check(&FULL, &[], &[]).err(), Some(Error::Coverage));
+    let valid = edge(0, 1);
+    assert_eq!(check(&FULL, &[valid, valid], &[]).err(), Some(Error::Order));
+    assert_eq!(
+        check(&FULL, &[edge(1, 1), valid], &[]).err(),
+        Some(Error::Order)
+    );
+    assert_eq!(
+        check(&FULL, &[valid, edge(1, 1)], &[]).err(),
+        Some(Error::Coverage)
+    );
+    for binding in [ContentBinding { slot: 8, ..valid }, edge(1, 1)] {
+        assert_eq!(check(&FULL, &[binding], &[]).err(), Some(Error::Coverage));
+    }
+    for (provider, expected) in [
+        (None, Error::Provider),
+        (
+            Some(ContentProvider {
+                node: 0,
+                ..valid.provider.unwrap()
+            }),
+            Error::Reference,
+        ),
+        (
+            Some(ContentProvider {
+                node: 3,
+                ..valid.provider.unwrap()
+            }),
+            Error::Reference,
+        ),
+        (
+            Some(ContentProvider {
+                export: 1,
+                ..valid.provider.unwrap()
+            }),
+            Error::Reference,
+        ),
+        (
+            Some(ContentProvider {
+                executable: None,
+                ..valid.provider.unwrap()
+            }),
+            Error::Variant,
+        ),
+        (
+            Some(ContentProvider {
+                executable: Some(u16::MAX),
+                ..valid.provider.unwrap()
+            }),
+            Error::Variant,
+        ),
+    ] {
+        assert_eq!(
+            check(&FULL, &[ContentBinding { provider, ..valid }], &[]).err(),
+            Some(expected)
+        );
+    }
+    let extra_service = ServiceBinding {
+        consumer: 0,
+        interface_id: [1, 1],
+        provider: 1,
+        provided_interface: 0,
+        executable: 0,
+    };
+    assert_eq!(
+        check(&FULL, &[valid], &[extra_service]).err(),
+        Some(Error::Coverage)
+    );
+    assert_eq!(check(&[], &[], &[]).err(), Some(Error::Capacity));
+    let oversized: Vec<_> = (0..=MAX_PACKAGES).map(|_| copy_input(&FULL[1])).collect();
+    assert_eq!(check(&oversized, &[], &[]).err(), Some(Error::Capacity));
+    assert_eq!(
+        check(&FULL, &vec![valid; MAX_BINDINGS_PER_KIND + 1], &[]).err(),
+        Some(Error::Capacity)
+    );
+    assert_eq!(
+        check(&FULL, &[], &vec![extra_service; MAX_BINDINGS_PER_KIND + 1]).err(),
+        Some(Error::Capacity)
+    );
+}
+
+#[test]
+fn current_trust_and_same_raw_objects_are_required_even_for_unreachable_inputs() {
+    let edges = [edge(0, 1)];
+    for (epoch, keys, expected) in [
+        (
+            2,
+            vec![trusted()],
+            BuildProvenanceError::TrustPolicyEpochMismatch,
+        ),
+        (1, vec![], BuildProvenanceError::InvalidTrustRoster),
+        (
+            1,
+            vec![TrustedProvenanceKey::new(provenance_signing_key_id([42; 32]), [42; 32]).unwrap()],
+            BuildProvenanceError::UnknownSigningKey,
+        ),
+    ] {
+        assert_eq!(
+            DependencyBindings::check(&FULL, &edges, &[], epoch, &keys).err(),
+            Some(Error::Provenance(ProvenanceError::Attestation(expected)))
+        );
+    }
+    let mut inputs = FULL.each_ref().map(copy_input);
+    // The valid signature for another self revision cannot authenticate node 2,
+    // even though root 0 selects node 1. Validation covers the entire input graph.
+    inputs[2].provenance = FULL[1].provenance;
+    assert_eq!(
+        check(&inputs, &edges, &[]).err(),
+        Some(Error::Provenance(ProvenanceError::Attestation(
+            BuildProvenanceError::PackageRevisionMismatch
+        )))
+    );
+    inputs[2].provenance = FULL[2].provenance;
+    inputs[2].objects = FULL[1].objects;
+    assert_eq!(
+        check(&inputs, &edges, &[]).err(),
+        Some(Error::Profile(packaging::native_profile::Error::Contents(
+            packaging::native_elf::Error::ObjectContent
+        )))
+    );
+}

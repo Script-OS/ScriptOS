@@ -4255,3 +4255,73 @@ Startup/provider行为门和3项验证器反例在QEMU重跑通过。OpenSpec严
 4.2仍未完成。下一步使用这些profile-compatible、具有实际来源的包构造完整装配identity
 corpus，证明同一consumer self/provenance在两个exact provider闭包下的实例、Assembly、
 Action、LoadPlan和cache身份区分；4.3独立machine roster与4.4持久发布恢复仍须闭合。
+
+## 89. 先核对真实依赖选择，完整装配身份不以占位policy补齐
+
+承接`4f7817a`，继续4.2。核对authority、workspace lifecycle和manifest设计后，完整装配
+仍缺ordinary NamespaceRevision、resolved StateBinding、realm、initial grants/resources
+及entry/action选择的联合canonical输入。现有InvocationPolicyRuleProfile只是一条effective
+operation规则，不能用它替代全部署policy，也不能复用C3物理root资源页冒充ordinary输入。
+
+按用户授权，本轮先实现这些身份共同依赖的显式选择检查与有环依赖投影，后续继续设计真实
+policy输入。没有生成几组随机policy hash或空state/namespace表来宣布identity corpus完成。
+该分量独立可复核，既不新增运行时权威，也不要求用户再次裁决已授权的设计推进方式。
+
+### 显式选择只校验，不增加resolver
+
+`packaging::dependency_bindings::DependencyBindings::check`接收manifest、完整原始对象slice、
+detached provenance、调用方当前epoch/roster和显式边。先对全部包执行self/profile/provenance
+联合检查，再逐包消费全部Content与Service requirements。边按consumer及各自键严格排序；
+缺失、多余、重复、错序、越界都拒绝。optional Resource也必须显式给absence，不能把遗漏
+binding当成可接受缺席。错误不会留下半个checked graph。
+
+Content选择精确到provider节点和export，核对logical PackageId、版本范围、非零revision pin、
+种类及完整ABI摘要。RuntimeCode另选export集合中的一个Runtime executable，并把consumer各
+ELF的局部DtNeededOrdinal与同一个provider真实符号对应。Resource消费整个export对象集合，
+executable必须为空。Service保持InterfaceId键域，核对exact revision/whole contract及
+ProvidedInterface指向的entry variant。以上检查不从SONAME、路径、alias或输入顺序搜索候选。
+
+### 环与共享保留为图结构
+
+rooted BFS按Content slot先、Service InterfaceId数值对后的固定边顺序分配局部ordinal。
+再次遇到同一节点写back-reference，所以能表达服务环和共享provider，不递归hash provider。
+原输入node编号不进入投影；无关子图不进入root输出，但任何无效输入仍使整批check失败。
+相同revision的两个显式节点保持两个节点，不能在缺少realm/state/grant决策时仅凭包字节合并。
+
+投影以reachable count、逐节点PackageRevision及两类有界边构成，字段顺序见manifest design。
+摘要采用独立`ScriptOS Dependency Projection v1\0`域和长度前缀。这不是新持久格式，没有
+import parser；当前64节点、每节点每类最多64条边，输出自然不超过149,762 bytes。
+该host容量不是系统总包数限制，无需增加通用图框架、递归栈或逐字节容量状态机。
+
+该digest只是完整身份的依赖分量，不分配PackageInstanceId/AssemblyRevision，不签发Action，
+不产生NativeLoadPlan或cache key。依赖分量相同也不能代替完整实例相等性或Ready可启动性。
+不同合法provenance不进入self或依赖身份，但构造checked graph仍必须消费当前信任输入。
+
+### 当前证据与未完成项
+
+真实consumer与两个provider沿用§88已签名的完整工件，full/stripped六组均进入联合检查。
+同一consumer的self/provenance保持不变，选择两个不同provider后依赖投影不同；全部六种
+node排列、增删无关合法provider、同一consumer的第二份合法attestation保持root投影不变。
+缺失/多余/重复/错序选择、Runtime absence、错export/variant/reference、过期epoch、空或
+未知key roster、无关节点的错签名/原始对象均有拒绝测试。
+
+Resource/Service另用明确synthetic签名的metadata corpus。每个fixture在进入图测试前先单独
+通过self/profile/provenance，避免绑定负例因为无关坏包而通过。资源测试覆盖双对象export、
+explicit absence/presence、必需资源缺席、上下版本边界、logical ID、完整ABI和exact pin。
+服务fixture复用真实consumer ELF，同时新增合法InterfaceContract及package-level服务声明；
+ELF不选择这些服务，也不声称实现echo业务。两个服务节点互相依赖，并共同依赖真实Native
+provider，验证六种重编号、Content先于Service、共享与两个相同revision显式节点的区别。
+另有exact interface/revision/whole contract错配、存在但不属于目标entry的variant、64及65535
+越界variant负例，以及63服务节点加1共享Native provider的满容量环。
+
+低消耗子代理完成只读核对并尝试fixture；父代理修正了其fixture中的接口格式、roster、
+不存在的export引用和root重编号问题，改用owned测试数据后才运行验证。只读复核提出的
+移位panic和无界输出并不成立：前者已有manifest getter范围检查，后者已有上述图上限。
+补足边界测试和说明，未为这两项增加重复校验或新的容量管理实体。
+
+验证：packaging全部124项测试通过（新增9项）；OpenSpec严格验证、rustfmt和diff检查通过。
+本轮host-only修改复用已验证的实际工件，未重跑无关C3生产QEMU或重新签名这些原始包。
+
+完整Assembly policy及实例/Action/LoadPlan/cache identity corpus继续作为4.2验收，未缩小
+原任务成功条件。4.3独立machine policy与4.4持久发布恢复保持开放；C4运行时和用户admission
+仍未开窗。此次只修改host packaging与设计记录，没有修改C3冻结工件或内核栈。
