@@ -3343,3 +3343,83 @@ BootControl由HiveBase按原协议写入：首轮B页0x2000、第二轮A页0x100
 不作为物理断电/torn-sector、事务中途crash矩阵、非空client对象恢复或POWER clean shutdown
 的证明；后几项仍按各阶段原有门验收。生产代码、v52镜像及256KiB栈均未修改，不为此次
 验证增加公开接口。2.5须继续汇合root failure/final release及其剩余适用边界，暂不勾选。
+
+
+## 75. B3e 完成核对与 PM 硬件故障收尾
+
+本轮先按原2.3要求核对dispatcher、proof和真实运行，不为root名字排列组合另加门。
+ordinary的Exit/Fault/ReadyFailed分别进入已有handler，共同经过
+`finish_formal_ordinary_terminal_after_d90` 的current/StartFact/health、Wait/publication和AS
+联合预检，再切到idle栈。`commit_formal_ordinary_terminal_in_place`只消费原token，依次提交
+D90、thread freeze、future wakes、硬件AS切换及successor；硬件一致性断言仍保留，不新增
+authority查询或IPC。返回用户或resumable idle之前均调用`FormalTerminalScratch::empty`。
+
+| 2.3原要求 | 当前证明 |
+| --- | --- |
+| ordinary三种正式终态入口 | §61 Audit Exit/Fault、§62 Audit ReadyFailed；§69 RNG fatal、§70 Entropy fatal和§73 Block原ReadyFailed分别经实际dispatcher |
+| source/idle两栈域 | formal67的两个栈域ELF门及§61/62/69/70/73实际source→idle入口；Thread/idle仍256KiB，runtime240KiB |
+| 不可失败提交尾段和scratch清理 | 当前tail源码；formal67的`formal_ordinary_terminal_tail_has_no_late_authority_or_ipc_work`与`terminal_scratch_rejects_out_of_order_entry_and_erases_before_reuse`；§69/70分别7/8次实际scratch空检查 |
+| host对抗门 | formal67中exact D90 Wait漂移、registration重复/stale/ABA、publication集合遗漏/重复/身份漂移、future wake拒绝退出process，以及canonical root health/provenance错误均通过 |
+| successor实际时序 | §68四个ordinary successor各自D90；§69 RNG死亡后raw-store ReadyFailed/Audit Exit；§70 Entropy死亡后MM自然fatal与Audit/RNG Exit；§73 Block失败后PM原Wait/Exit |
+
+重新读取上述observations：source与idle帧逐项匹配，scratch清理成立，均无unexpected stop，
+后续七根final均结束。ordinary validator按canonical身份工作并排除PM/MM，不存在按Audit、
+RNG或raw-store名字选择的额外terminal实现。因此“其余SYSTEM根和successor仍待核对”是
+后续证据已经覆盖的过期备注，勾选2.3。PM整代事务仍由2.4独立判断。
+
+### 2.4当前资源闭包核对
+
+`formal_progress_generation_exit_rust`按原journal顺序推进root D90、IPC、Device、runtime
+layout、AddressSpace和final wave。每阶段要求current inactive及Wait注册为零；IPC关闭依据
+原provider Closing，Device完成须取得exact HiveBase quiesce/release grant，DMA window/pin/
+attachment也由原authority回收。后续AS阶段在IPC/Device或runtime layout未完时拒绝。
+`preflight_typed_final_release`再要求原IPC/Device receipt、无未发布handle staging及完成的
+AS reclaim；fault-domain、所有handle和共享Buffer/Device引用数在首个final effect前联合预检。
+
+同gate先释放PM观察，再提交全部根Completion和双方ack，最后才退役MemoryControl或原
+pre-Ready registry。`generation_root_reclaim_complete`核对整个canonical集合，部分Completion
+不被当成成功。§59/66/67覆盖unpublished/未Ready MM，§61/68–73覆盖published与Unhealthy；
+这些证据不会由新的“资源全绿”摘要替代。
+
+剩余明确差异是PM硬件fatal进入上述完整闭包：§35–36的v19/v20 PM fault只到跨栈/D90，不能代签
+后续已有MM/设备的全代释放。用v52在全部七根Ready后，原PM下一次用户ecall处只置PC=0，
+让真实instruction fault进入`formal_handle_pm_terminal_fatal`；本轮补这一条组合，不注入Exit。
+§67 staged-import Retry组合在当前同步production transport没有可达返回路径，按§68保留
+为未来该模式启用时的验证债务，不通过伪造Result或增加production测试接口制造覆盖。
+
+
+### 实测结果与完成判断
+
+v52 `audit-seven-v52-pm-all-ready-fatal/` 已完成，runner退出0，独立`verify.py`通过。
+六次原PM Start、MM与五个ordinary Ready请求/成功结果均与冻结profile一致。只改一次用户
+PC=0，实际PM fault为`scause=12, stval=0, sepc=0`；原请求字不变，没有注入Exit。
+PM fatal handler、source→idle、D90/current清除均命中；barrier后没有用户restore。
+MM由kernel continuation提交一次D90，七个published AS均完成D130；829个唯一resident
+scrub请求与实际HS响应逐项绑定。35个final事件中，七个prepare先于首个effect，随后七根
+final return、Completion及双方ack全部完成，MemoryControl退役一次。867轮返回true后
+下一轮false，无stop或Python错误；运行进程和临时run.raw均已清理。
+
+| 2.4原要求 | 完成依据 |
+| --- | --- |
+| PM丢失及Unhealthy，有界推进 | 本轮全Ready PM硬件fatal；§59、§61、§66–73原PM错误退出与不同已启动根组合；均由既有journal推进到结束 |
+| WaitSource/Endpoint闭包 | D90关闭用户注册与唤醒，IPC按原Closing回收；final预检零waiter及真实IPC closure receipt |
+| Device、DMA及AS闭包 | exact HS quiesce/release、attachment/pin/window回收在AS前；本轮七个D130与829个真实scrub，早期未发布路径见§59/66/67 |
+| final和Completion闭包 | 全根prepare及共享引用数联合预检；published/unpublished使用各自typed proof；七根Completion与双方ack全部结束后才退役control/registry |
+| barrier后不再Running | 原恢复准入绑定canonical PM termination；本轮barrier后零用户restore，既有host漂移/重放拒绝门通过 |
+
+这里的WaitSource闭包遵循D131：Audit死亡后关闭用户读取权和Wait注册，内部generation
+source及未交付记录保留至重启，为其余D90留出终局记录能力。它们不是遗漏回收的进程资源，
+不能为了字面上的“全部释放”删除这项既定留存。结合上表，勾选2.4；2.5继续独立完成整个
+C3出口的汇总核对，C4尚未开窗。
+
+本轮证据SHA256：
+- runner：`39e2e0d36a5768eafc67be4e094e4517cc29ca65f8584fed1296c4db5a90f6d1`
+- observer：`3204de12716c3a125ea3e9fa643b64ac5012b4da846c5b50cbf9812fd0597203`
+- trace：`b8bf7e1368200225cf95486f89049b42acd8a9fe1e2da7782795945898b1729d`
+- observations：`3f3df04c237a336c4a7d63fafb62065fcc597ec2f0de8dc52f9f167612c30a74`
+- verifier：`b10843e395d29ddaa03e4b0cc7f147e94dd339c42af1e6bcc1c88af5a8c80ad7`
+
+用户再次明确内核栈可保留较大容量，不必持续优化单帧。沿用已落地的Thread/idle 256KiB、
+runtime 240KiB及16KiB入口余量；bootstrap64KiB和HS128KiB仍各自验证。只有完整调用链
+超出预算或存在实际正确性问题时才处理栈布局，不为降低单帧数字另加scratch或拆分机制。
+本轮未修改生产代码，沿用v52/formal67及最深231,328 bytes的证明，不重复完整构建。

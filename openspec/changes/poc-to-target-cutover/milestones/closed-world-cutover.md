@@ -6,7 +6,7 @@
 ## 15. 当前执行窗口
 
 当前唯一 ActiveBatch 是 `C3-D90-AUDIT-ENTROPY-SEVEN-ROOT-CLOSURE`。
-当前test generation已实现七根（`PM/MM/Audit/block/rng/raw-store/Entropy`）。签名正常启动、Audit收集与同盘RecoverOpen已通过，完整C3仍待汇合剩余故障/final release出口；带日期的历史证据不覆盖当前状态。
+当前test generation已实现七根（`PM/MM/Audit/block/rng/raw-store/Entropy`）。签名正常启动、Audit收集与同盘RecoverOpen已通过，ordinary/PM终止与整代资源闭包也已完成，完整C3仍待2.5出口汇总；带日期的历史证据不覆盖当前状态。
 开工状态见 [plan §2.1](../plan.md#21-当前执行快照2026-09-07c3-调用图证明切片)，
 可执行切片见 [tasks.md](../tasks.md)。P0-A 已完成，C1/C2 已到机制出口；
 尚未 VERIFIED 的长期机制任务只按 C3 的真实消费者收口，不按旧 P1 列表从头执行。
@@ -68,7 +68,7 @@ C4/C5 边界按 2026-09-07 用户裁决与 D125/D128 修正：C4 不需要可信
 |---|---|---|
 | C1 | **MECHANISM EXIT / ABI-5 HARD-CUT GATE COMPLETE** | 保留已完成的机制与 ABI hard-cut 证据；不表示当前全部 formal ELF gate 通过 |
 | C2 | **EXIT REACHED** | 保留 4KiB/W^X/guard/pager、RAM extent 与 enabled/online/remote ACK 的 resource-only 证据；不等于 BootGeneration/QEMU 全链完成 |
-| C3 | **ACTIVE / SEVEN-ROOT BOOT AND REMOUNT VERIFIED** | 2026-09-09：v52/formal67完整host/cross/ELF/debt/signed raw门通过；Thread/idle 256KiB、runtime 240KiB，最深调用链231,328 bytes。2.2、2.7、2.8已完成，正常七根Ready/mount/CryptoReady及Audit失败闭包有实际证据。同盘第二次启动提交RecoverOpen，anchor/transaction与boot attempt精确核对。ordinary/PM故障和published/unpublished final release已有多组实测，但2.3–2.5剩余适用边界仍须逐项汇合；C4未开窗。详见临时§72–74。 |
+| C3 | **ACTIVE / SEVEN-ROOT BOOT AND REMOUNT VERIFIED** | 2026-09-09：v52/formal67完整host/cross/ELF/debt/signed raw门通过；Thread/idle 256KiB、runtime 240KiB，最深调用链231,328 bytes。2.2–2.4、2.7、2.8已完成，正常七根Ready/mount/CryptoReady及Audit失败闭包有实际证据。同盘第二次启动提交RecoverOpen，anchor/transaction与boot attempt精确核对。ordinary/PM故障与published/unpublished final release已逐项核对，补齐全Ready PM硬件fatal后整代回收。2.5整体C3出口汇总待完成；C4未开窗。详见临时§72–75。 |
 | C4 | **未开窗；无用户准备边界已确认** | 2026-09-07 用户确认保留十根、首次用户执行移至 C5；仍须 C3 出口及 D92 ordinary requirement/provenance 设计门 |
 
 当前状态与下一切片以 plan §2.1 为准，本表只投影 phase；历史 checkpoint 不反向覆盖当前门。

@@ -136,6 +136,13 @@ RawStore Ready及299条Drain，独立verify与29项Audit host通过。受控CPU�
 session0→1→2、unclean0→0→1；两轮全部Ready/CryptoReady、301/304条Drain及原ClockEpoch1/2
 通过，前后完整anchor/transaction与BootControl事实由独立链式verify核对。已挂载后异常中断
 的重挂载子项闭合；2.3–2.5其余适用门继续汇合，不将此等同事务中途crash或POWER clean关闭。
+§75已逐项核对2.3并勾选：ordinary三类终态入口、同一canonical current validator、source/idle
+两栈域、不可失败tail与scratch清理及不同successor均有host/ELF/实际运行证据；其余root备注
+已过期。2.4也已完成：七根全Ready后PM真实instruction fault，barrier后零用户restore，
+七个D130、829个HS scrub、35个final事件/control退役与867轮结束均通过独立verify。
+原Wait/IPC/Device/AS/Completion闭包逐项核对，Audit内部source依D131保留至重启。
+下一项为2.5整个C3出口汇总；staged-import Retry不可达组合仍按§68保留条件性债务。
+按用户再次确认，维持Thread/idle 256KiB，不为单帧数字增加拆分或scratch。
 零digest ReadyFailed待办经完整
 decoder/dispatcher调用链核对撤销为误报；证据和边界见[临时§67](decision-review-2026-09-08.md#67-撤销零-digest-误报补初始化后的-pre-ready-mm-时序)。
 

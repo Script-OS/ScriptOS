@@ -55,8 +55,12 @@ kernel864、35 runtime ROOT及完整正式门通过，Cancel为21,888/24,576 byt
 测试key；§72无注入stage-only运行的PM-first、MM→Audit、全部Ready/mount/CryptoReady、
 301条Drain及冻结输入身份通过，2.6–2.8前置已完成。此项只收口正常签名启动，不代签2.3–2.5。
 
-- [ ] 2.3 B3e：将 ordinary SYSTEM root terminal 的既有 host 语义接入同一 dispatcher，闭合 source Thread 栈预检、idle 栈上的不可失败 D90/publication/AS 尾段和 scratch 清理。验证：原 host 对抗门、真实 ELF 两个栈域证明与正式入口故障证据；不在此项扩张 PM 整代 teardown。代码、host 和 ELF 已通过；正式入口已有 Audit Exit/Fault（启动期及全Ready后）和首次Ready前的ReadyFailed，包含跨栈/D90/scratch、PM自然终止与整代回收证据（临时§56–57、§61–62）；其余SYSTEM根及successor时序覆盖仍待核对，暂不勾选。
-- [ ] 2.4 在 2.3 后闭合 PM whole-generation teardown：处理 MM/ordinary root 已启动后的 PM 丢失及 Unhealthy 收尾，按既有 ledger 事实有界推进。验证：所有 WaitSource/Endpoint/AS/device/completion closure，禁止用户 Thread 在 barrier 后再次 Running；不新增公开 phase 或 teardown cursor。
+- [x] 2.3 B3e：将 ordinary SYSTEM root terminal 的既有 host 语义接入同一 dispatcher，闭合 source Thread 栈预检、idle 栈上的不可失败 D90/publication/AS 尾段和 scratch 清理。验证：原 host 对抗门、真实 ELF 两个栈域证明与正式入口故障证据；不在此项扩张 PM 整代 teardown。代码、host 和 ELF 已通过；正式入口已有 Audit Exit/Fault（启动期及全Ready后）和首次Ready前的ReadyFailed，包含跨栈/D90/scratch、PM自然终止与整代回收证据（临时§56–57、§61–62）；§68–70及§73已补不同successor与RNG/Entropy/Block实际入口；§75逐项复核后完成本项。
+- [x] 2.4 在 2.3 后闭合 PM whole-generation teardown：处理 MM/ordinary root 已启动后的 PM 丢失及 Unhealthy 收尾，按既有 ledger 事实有界推进。验证：所有 WaitSource/Endpoint/AS/device/completion closure，禁止用户 Thread 在 barrier 后再次 Running；不新增公开 phase 或 teardown cursor。
+**2026-09-09 2.4完成核对**：§75逐项核对原资源闭包，并补v52七根全Ready后的PM真实
+instruction fault；barrier后零用户restore，七个D130、829个HS scrub、35个final事件及
+control退役、867轮推进结束均由独立verify通过。结合既有Unhealthy与published/unpublished
+证据，本项完成；Audit内部source按D131留存至重启。下列带日期记录保留历史进度。
 2026-09-08栈容量切片：按用户裁决，Thread/idle栈128KiB、runtime门112KiB、入口余量16KiB；
 897项kernel及完整正式门通过，39条runtime ROOT包含PM退出81,952 bytes/fatal82,896 bytes。
 v14正常QEMU两批RNG/Entropy、CryptoReady、RawStore Ready/301条Drain通过，resident878/1024。
