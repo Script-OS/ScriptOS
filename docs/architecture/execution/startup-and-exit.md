@@ -2817,6 +2817,12 @@ active/resident-hart、formal Ready→Running/current tuple、`stvec/sscratch/ss
 此门引入KPTI双页trampoline或两阶段VM账本；那会改变“硬件切换后只做不可失败ledger提交”的既有
 线性化点，应作为独立硬化任务。
 
+trap 的硬件身份由 CSR 与当前 Thread 保存帧精确匹配，不能把 `sepc=0` 当作内核状态损坏。
+用户跳转空地址产生的真实取指页故障同样必须进入 Fault/Kernel D90；不返回的 terminal 路径
+无需生成用户 continuation。只有正常 syscall 回复才检查原 PC 与加4后的 ABI 返回地址。
+这与 [RISC-V Supervisor ISA 的 sepc 定义](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html)
+一致：它保存被中断或触发异常的指令地址。
+
 首个 formal ABI trap 的 terminal 分支必须使用另一条不返回的提交序列：从硬件
 `scause/stval/sepc` 和 exact current execution 选择 synchronous fatal。在任何D90变更以前，
 同一runtime gate必须同时完成formal current/publication clear预检，以及

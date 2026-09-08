@@ -51,7 +51,7 @@ kernel864、35 runtime ROOT及完整正式门通过，Cancel为21,888/24,576 byt
 
 - [x] 2.1 独立关闭 Device StartCommit local tail：在首个 HS effect 前准备 exact WaitSource，或按已定契约保持同一 reconciliation owner。验证：WaitSource 容量耗尽时 HS 调用为零；lease-success 重入时 operation/Device/StartPermit 保持一致，不伪造 StartFailed 清理；对应 ELF 栈门保持通过。细节见 plan 的 Split P0。
 - [ ] 2.2 B3d：在适用的启动安全与栈门及D131收集前置通过、合法外部 signing key 可用后，走正式 build 链生成并回读认证 exact-seven signed raw image，再运行 stage-only harness。验证：PM-first、MM Ready、Audit CollectingReady、block/rng/raw-store/Entropy 真实运行与 CryptoReady；记录 raw image/ELF/profile 身份及 QEMU 输入，不把 happy-path 当故障恢复完成。
-- [ ] 2.3 B3e：将 ordinary SYSTEM root terminal 的既有 host 语义接入同一 dispatcher，闭合 source Thread 栈预检、idle 栈上的不可失败 D90/publication/AS 尾段和 scratch 清理。验证：原 host 对抗门、真实 ELF 两个栈域证明与正式入口故障证据；不在此项扩张 PM 整代 teardown。当前代码、840 项 host 与 33 个 runtime ROOT 已通过；正式入口已有启动期 Audit self-exit 跨栈/D90/scratch 及 PM 自然终止证据（临时§56）；Fatal/ReadyFailed 等故障矩阵尚未齐，暂不勾选。
+- [ ] 2.3 B3e：将 ordinary SYSTEM root terminal 的既有 host 语义接入同一 dispatcher，闭合 source Thread 栈预检、idle 栈上的不可失败 D90/publication/AS 尾段和 scratch 清理。验证：原 host 对抗门、真实 ELF 两个栈域证明与正式入口故障证据；不在此项扩张 PM 整代 teardown。代码、host 和 ELF 已通过；正式入口已有启动期 Audit self-exit 与零PC取指故障的跨栈/D90/scratch 及 PM 自然终止证据（临时§56–57）；其它 Fatal/ReadyFailed 故障矩阵尚未齐，暂不勾选。
 - [ ] 2.4 在 2.3 后闭合 PM whole-generation teardown：处理 MM/ordinary root 已启动后的 PM 丢失及 Unhealthy 收尾，按既有 ledger 事实有界推进。验证：所有 WaitSource/Endpoint/AS/device/completion closure，禁止用户 Thread 在 barrier 后再次 Running；不新增公开 phase 或 teardown cursor。
 2026-09-08栈容量切片：按用户裁决，Thread/idle栈128KiB、runtime门112KiB、入口余量16KiB；
 897项kernel及完整正式门通过，39条runtime ROOT包含PM退出81,952 bytes/fatal82,896 bytes。
@@ -101,6 +101,13 @@ Frozen bulk view改为按两侧实际phase解析，不放宽Published/Frozen边�
 QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC receipt；提前到最后Start后的
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
+
+**2026-09-08 零PC取指故障修正**：通用trap身份检查保留CSR/frame精确匹配，移除额外
+sepc非零门；不返回的Fault/D90不借用syscall continuation要求。formal60完整门/929项kernel
+host通过；v46真实Audit PC=0产生取指页故障，完成D90、PM自然退出、829页scrub和七根
+final release/双方ack，835轮结束；同内核self-exit回归通过。栈仍256KiB，见临时§57。
+全Ready后Audit故障探测被post-MM StartFailed的生产fatal挡在注入前，已单独记录§58待处理；
+2.3/2.4/2.7/2.8整体仍未完成。
 
 **2026-09-08 Unhealthy PM 终态入口**：复用原ledger完整health与canonical PM证明，将
 MMStartFailedPm收敛为PmTerminalOnly；非退出ecall在子分发前回复ProcessExiting，PM原错误

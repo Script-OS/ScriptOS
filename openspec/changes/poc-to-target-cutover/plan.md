@@ -144,6 +144,13 @@ QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC r
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
 
+**2026-09-08 零PC取指故障修正**：通用trap身份检查保留CSR/frame精确匹配，移除额外
+sepc非零门；不返回的Fault/D90不借用syscall continuation要求。formal60完整门/929项kernel
+host通过；v46真实Audit PC=0产生取指页故障，完成D90、PM自然退出、829页scrub和七根
+final release/双方ack，835轮结束；同内核self-exit回归通过。栈仍256KiB，见临时§57。
+全Ready后Audit故障探测被post-MM StartFailed的生产fatal挡在注入前，已单独记录§58待处理；
+2.3/2.4/2.7/2.8整体仍未完成。
+
 **2026-09-08 Unhealthy PM 终态入口**：复用原ledger完整health与canonical PM证明，将
 MMStartFailedPm收敛为PmTerminalOnly；非退出ecall在子分发前回复ProcessExiting，PM原错误
 分支自行退出，MM失败仍保留原强绑定和status。formal59完整门/929项kernel host通过；v45

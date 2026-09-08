@@ -5016,11 +5016,12 @@ fn formal_trap_hardware_matches(
         || read_stval() != frame.stval as u64
         || read_scause() != frame.scause as u64
         || read_sstatus() != KERNEL_BOOTSTRAP_ENTRY_VSSTATUS
-        || read_sepc() == 0
         || read_sepc() != frame.sepc as u64
     {
         return false;
     }
+    // A faulting user PC may be zero. Hardware/frame equality establishes provenance;
+    // only a returning syscall needs the separate ABI continuation address checks.
     let Some(stack_bottom) = execution.kernel_stack_top().checked_sub(KERNEL_STACK_BYTES) else {
         return false;
     };

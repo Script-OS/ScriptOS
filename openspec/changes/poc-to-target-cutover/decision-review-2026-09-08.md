@@ -2308,3 +2308,96 @@ uart SHA256 `05eabef6ce30dd32930e84226019d2b98ca3a338ce63b51080556cbfd965470b`�
 MM自身终止、七根全Ready后的Audit死亡调度或Audit容量耗尽运行矩阵。硬件fatal的PM身份
 准入已经复用同一证明，但仍须相应真实故障运行。2.3/2.4/2.7/2.8整体保持未完成；相关缺口
 继续按原切片验证，不新增generation owner或用历史receipt代替存活资源判断。
+
+
+## 57. 零地址用户取指故障不应升级为内核停机
+
+### 实际失败与最小修正
+
+§56之后继续验证ordinary硬件fatal。在冻结v45的Audit真实Ready后，仅把原用户PC改为0，
+其余寄存器、kernel authority、TrapFrame与PTE保持原值。硬件实际报告`scause=12, sepc=0,
+stval=0`，但在D90前进入formal_runtime_stop；source/idle/PM退出均未发生。
+证据保留在 `target/c3-test-generation-20260907/audit-seven-v45-audit-fetch-fault-final/trace.log`，
+此命名来自预期正向runner，实际结果明确为负向，不算最终回收通过。
+
+根因是`formal_trap_hardware_matches`在精确CSR/frame比较之外，多加了`read_sepc()!=0`。
+[RISC-V Supervisor ISA](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html)将sepc
+定义为被中断或触发异常的指令地址，不以非零作为硬件来源证明。用户NULL跳转是进程故障，
+不能因此使kernel fail-stop。按用户既有授权采用最小修正：移除这一条非零判断，继续核对
+当前执行身份、全部CSR/frame与source kernel栈；正常syscall的ABI continuation检查仍独立保留。
+不增加trap状态、fault种类或单帧scratch，不改256KiB栈预算。
+
+### 单独保留的后续问题
+
+同时进行七根全Ready后的Audit退出探测。第一次harness把启动期出现的unpublished
+rollback也断言为“只能发生于PM退出后”，在Audit故障注入之前停止；该次不能证明Audit后续
+调度存在缺口。r2仅修正观察器，保留冻结v45输入继续观察。源码确实显示ordinary terminal
+successor按Thread slot轮转，Unhealthy普通root的非终态请求会stop；但ordinary无successor时
+走独立resumable idle与WaitCore deadline，并不直接进入PM generation teardown idle。
+因此“PM仍Waiting必然误入整代回收”的初次子代理推断已撤回。后续只按真实运行拆分处理，
+不把调度策略或新PM通知机制混入本次PC检查修正。
+
+formal60完整门通过：929项kernel host、signed raw语义测试及host/cross/ELF/debt门；
+最深退出链仍231,328 bytes。正向QEMU与同内核self-exit回归均通过。
+
+
+### 冻结输入与正反证据
+
+完整清单位于`target/c3-test-generation-20260907/audit-seven-v46/sha256.txt`。
+kernel SHA256 `18c3080dc554eaf57a7748ac1b045bff1c5050656354265276dd2552d52504a6`；
+signed raw SHA256 `32889ce84946298bf52fcdb3cf69f8a543b6e0cfb017b6cad6293675989792a8`；
+provisioned raw SHA256 `7dc19060537998a212771d829240e9575a3f5e0c41e7a4966f7f627aabcf3a1f`；
+受保护boot prefix SHA256 `d19e8577849919d522d6a787f695867959dd68807c1cd1fdfe52a38eff712ff9`。
+Boot、七根service ELF及profile均与v45相同，当前kernel/profile字节与冻结输入全等。
+
+负向v45现场另保存为`audit-seven-v45-audit-fetch-fault-final/negative-observation.json`，
+没有observer exception，确认hardware `[scause,stval,sepc]=[12,0,0]`及D90前停止。
+runner SHA256 `da6734b732f77a440b545cffd6d86aaf67f30ad847505ab87c0d53c678440c80`；
+observer SHA256 `b46e14709601b574c33194636d12e774e59ffad2f4cfe402d9ee9c37e2d6a895`；
+trace SHA256 `8310b704164e85112eb359acbc318fa3edd415e5f3589c02a0e8d978692996b1`。
+
+正向`audit-seven-v46-audit-fetch-fault-final/observations.json`通过。同样只在Audit真实用户
+Drain前把PC改为0，原硬件`[12,0,0]`到达ordinary source/idle尾部；D90 ledger提交一次，
+原scratch在PM恢复前全零。PM原Clock获得`[15,0,0,0]`且backend未执行，再自行声明Exit，
+没有注入PM动作。三根published D130、四根unpublished rollback；829页semantic HS scrub
+逐条核对请求/响应及唯一backing/resident身份。七份final prepare先于全部effect，七根
+Completion/双方ack后MemoryControl退役进入和返回各一次，835轮true后下一轮false；
+无unexpected stop、PM barrier后无用户恢复。
+runner SHA256 `491761672e6ed0da0a5bf4d0e0ec8595a5fb7143be8430ba1b2a47e1062f97d4`；
+observer SHA256 `3cdb7c6198a87c013395b465a8c3ccd395d31baf260c6f76abbf6e700b51eb46`；
+trace SHA256 `a793938f30c6caf64298b4211dead948069da44836d4639a0540c4f070196110`；
+uart SHA256 `fe6cd7c2d8813fe08815c1485de7d2c8c30189e58ed0988c1f7ea12e81adde21`。
+
+同内核`audit-seven-v46-audit-self-exit-final/observations.json`回归同样通过：Audit只提交公开
+Exit(status=7,reason=1)，PM仍自然退出；相同3+4根final wave、829页scrub、七根Completion/
+双方ack及一次MemoryControl退役，835轮结束。
+runner SHA256 `ae062c970c466ed498bcce182db7c20fa22e9abbd33ac3736f34a631ff97a4de`；
+observer SHA256 `b5e5a401fc126785699fe847ea762c6921c5c64171578baf90e7576b84ebbf34`；
+trace SHA256 `4bee0fb9a73c3ef2a2ea45daea656a8c1b35a2beceb313a4d7b3c10ecf3bd8fa`。
+两次正向及全部负向/探测均已退出QEMU/GDB并删除run.raw。2.3仍需其它ordinary故障矩阵，
+2.4/2.7/2.8也保持未完成；没有用这条NULL取指故障代签MM或全Ready后故障。
+
+
+## 58. post-MM StartFailed 拒绝链（待独立处理）
+
+七根全Ready后Audit退出的探测尚未到达注入点。v45 late-exit-probe-r2和r3都在第5次StartCommit
+后观察到一次unpublished fault rollback，然后进入production_boot_fatal。实际MM Ready已提交，
+ordinary Ready回复确认Audit/Block两根；Audit没有退出、没有PM D90。r3已经将每trap的
+LateTrap和ClockBackend观察延后到注入时才安装，仍复现同一停止。因此不能把失败只归咎于
+该观察开销，更不能计入“七根Ready后Audit死亡”矩阵。
+
+r2的caller RA为`0x48a10668`，冻结v45 relocation base为`0x48987000`；原ELF偏移`0x89664`
+位于`dispatch_formal_post_mm_start_commit`到`production_boot_fatal`的调用。当前
+`classify_formal_post_mm_start_failure`只允许Active、无unhealthy且PostMm形状的错误回复，
+而真实root启动失败可能已经发布Unhealthy；此外formal回复尾部仍使用Active重验。
+具体BootRootStartError、原失败root/permit/termination及wake形状下一切片补录，不能仅凭
+Unhealthy字段或非零status直接豁免整个failure proof。普通terminal successor的轮转问题也仍
+须在真正全Ready后验证，不提前改调度策略。
+
+证据目录均在`target/c3-test-generation-20260907/`：
+`audit-seven-v45-audit-late-exit-probe-r2/observations.json`与
+`audit-seven-v45-audit-late-exit-probe-r3/observations.json`。两次原输入kernel/raw与§56一致。
+r3 runner SHA256 `69e1326350983785fa77ed127f352e84bdff8aa9976318321ba4eb4083d8a108`；
+observer SHA256 `a93d450aea30ce90822f272801909211d3e4a7fc5559a079eb69f8d9d8f709eb`；
+trace SHA256 `d59789040f5356b23c898a5f9cd9d75fbc0788d7366aa4e64b2ff100a68ae43a`。
+QEMU/GDB已退出，run.raw已删除。这是待处理的启动失败收尾，不混入§57的零PC检查修正。

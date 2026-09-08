@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **零PC用户故障（2026-09-08）**：通用trap身份由硬件CSR与当前保存帧精确匹配，不要求sepc非零；真实NULL取指故障进入原Fault/Kernel D90。正常syscall仍单独校验ABI continuation，无新状态或接口，见启动退出正文和临时§57。
+
 - **Unhealthy PM 终态入口（2026-09-08）**：原ledger完整health/canonical PM StartFact和当前lifecycle执行共同授权既有PmTerminalOnly路由；普通请求在任何子分发前返回ProcessExiting及零结果，由PM自行声明退出。MM StartFailed保留原更强证明及原错误回复；真实硬件fatal仍走Fault/Kernel D90。保留原首因与PM barrier，不建通知、phase或第二owner，见启动退出正文和临时§56。
 
 - **MM StartFailed ledger 与 registry 收尾（2026-09-08）**：原 lease 在失败提交点把完整 fault rollback fact 移交 ledger 的 RolledBack slot；以原 root/termination/window 身份推进同一 idle scrub。短生命 registry plan 只在 MM 已启动时携带 Armed/control 绑定，失败分支不授权这两类 handle 的最终关闭。全根 Completion/双方 ack 后同 gate 退役原 registry；PM/prepublication rollback 保持原归属，见 D130 补充和临时§55。
