@@ -405,6 +405,7 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
   - 临时§82：直接从program headers读取dynamic/version/symbol，固定per-slot canonical symbol摘要；真实版本化consumer匹配两个显式provider的符号、全部section headers剥离后不变。该组没有完整notes/manifest/provenance，不是两个合法普通包闭包；ABI contract内容、relocation和完整identity corpus继续开放。
   - 临时§83：host NativeLoadRecipe检查LOAD页级W^X、RELRO、入口与真实64/RELATIVE/JUMP_SLOT；显式provider/base可生成重定位和BSS模板，失败不改输出。真实LLVM及剥离section样本通过。它不是NativeLoadPlan，不证明MM封页、完整ABI/profile/provenance或provider闭包；4.2仍未勾选。
   - 临时§84：Content ABI contract v1完整正文/符号wire与shared codec已落地；manifest原始对象核验要求全部export/content requirement都有同kind、同digest的self契约对象。host核对真实consumer符号子集和两个provider完整声明集合及定义范围。ABI实现/profile、联合notes/provenance、合法闭包与identity corpus仍开放。
+  - 临时§85：联合self检查固定同一完整对象slice，逐Native对象核对manifest/notes、dynamic摘要、load recipe、import/export契约和Entry角色。真实consumer/两个provider已在链接前加入notes，各自产生完整manifest，13个工件独立重生一致。profile仍为未准入fixture声明且无signed provenance，不代签合法运行闭包；4.2保持开放。
 - [ ] 4.3 固定唯一MachineGenerationManifest的独立provenance roster/epoch输入及消费路径：复用typed验签结果，证明boot/provenance public key与key-id域隔离、epoch/expected revision/tamper拒绝及canonical machine digest绑定；不把attestation/private key写入policy或PackageRevision，不半接入C3。
 - [ ] 4.4 固定Package Store first-published-wins与reply-loss recovery：exact operation/candidate identity、durable object与revision publication线性点、原raw-store操作取号、冲突/未知结果/下代恢复及journal/receipt格式；正反与恢复corpus覆盖每个声明的持久点，不以host文件hard-link冒充服务持久协议。
 - [ ] 4.5 联合核对4.1–4.4及PKG-1原设计门后，回填authority docs/design/plan并投影exact十一根无用户准备的下一实施窗口；普通包共享只读D130借用在首个真实consumer前闭合，C5用户激活/持久Audit门不提前混入。

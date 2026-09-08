@@ -2,7 +2,7 @@
 
 > 2026-09-09设计稿，属于tasks 4.2。内容/服务requirements子表已有定量规范，本文固定完整
 > manifest的字段归属与验证次序；外层wire现由[package-manifest v1.0](../../../docs/interfaces/storage-formats/package-manifest-v1.0.md)固定，
-> Native note/符号投影和identity corpus尚未完成，
+> Native note/符号投影、内容ABI声明及联合self检查已有host实现；完整准入与identity corpus尚未完成，
 > 不能作为promote成功或C4 runtime开窗的证据。未决按用户授权推荐，记录见临时§78。
 
 ## 一个包，多个内容特征

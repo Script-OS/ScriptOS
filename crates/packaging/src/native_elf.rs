@@ -1,10 +1,11 @@
 //! Ordinary Native ELF declarations, read exclusively through program headers.
 //!
-//! This is the header/note/manifest stage of quarantine inspection, NOT executable
-//! admission. It does not validate load segments, dynamic symbols, relocations,
-//! target/profile support, ABI contract contents, provenance, or provider selection.
-//! In particular, a well-formed note with an unknown nonzero profile is only a
-//! declaration. No LoadPlan or verified-package fact is produced here.
+//! NativeElfDeclarations reads headers/notes and compares manifest declarations.
+//! check_package_contents additionally composes the dynamic, load-recipe and
+//! content-contract checks over the same immutable self objects. Neither API
+//! admits target/profile support, ABI implementation, provenance or providers.
+//! An unknown nonzero profile remains a declaration. No sealed LoadPlan or
+//! verified-package fact is produced here.
 
 use object::read::elf::{FileHeader, ProgramHeader};
 use object::{elf, LittleEndian};
@@ -31,6 +32,85 @@ pub enum Error {
     InvalidDeclaration,
     ImportsDigestMismatch,
     ManifestMismatch,
+    ObjectContent,
+    UnsupportedFormat,
+    DynamicMismatch,
+    InvalidLoadRecipe,
+    ContentContractMismatch,
+    ExecutableRoleMismatch,
+}
+
+/// Joint self-content inspection for a package whose executable variants are all
+/// Native. Each reader consumes the same immutable objects in manifest order.
+/// Success is consistency evidence, NOT target/profile/provenance admission,
+/// provider selection, a sealed LoadPlan or permission to execute.
+pub fn check_package_contents(
+    manifest: &PackageManifest<'_>,
+    objects: &[&[u8]],
+) -> Result<(), Error> {
+    use shared::content_abi_contract::ContentAbiContract;
+    use shared::package_manifest::{ObjectKind, ROLE_ENTRY};
+    use shared::package_requirements::RecordKind;
+
+    if objects.len() != manifest.counts()[0] {
+        return Err(Error::ObjectContent);
+    }
+    manifest
+        .check_objects(|i| objects.get(i as usize).copied())
+        .map_err(|_| Error::ObjectContent)?;
+    let mut contracts = Vec::new();
+    for (i, raw) in objects.iter().enumerate() {
+        if manifest.object(i).unwrap().kind == ObjectKind::AbiContract {
+            let contract =
+                ContentAbiContract::parse(raw).map_err(|_| Error::ContentContractMismatch)?;
+            contracts.push((contract.digest(), contract));
+        }
+    }
+    for i in 0..manifest.counts()[1] {
+        let executable = manifest.executable(i).unwrap();
+        if executable.format != Format::NativeElf {
+            return Err(Error::UnsupportedFormat);
+        }
+        let raw = objects[executable.object as usize];
+        let declarations = NativeElfDeclarations::parse(raw)?;
+        declarations.check_manifest(manifest, i)?;
+        let recipe = super::native_load::NativeLoadRecipe::parse(raw)
+            .map_err(|_| Error::InvalidLoadRecipe)?;
+        if (executable.roles & ROLE_ENTRY != 0) != recipe.entry().is_some() {
+            return Err(Error::ExecutableRoleMismatch);
+        }
+        recipe
+            .symbols()
+            .check_imports_note(declarations.imports())
+            .map_err(|_| Error::DynamicMismatch)?;
+        for index in 0..declarations.imports().len() {
+            let (ordinal, requirement) = declarations.imports().get(index).unwrap();
+            let (_, contract) = contracts
+                .iter()
+                .find(|(digest, _)| *digest == requirement.abi_contract)
+                .ok_or(Error::ContentContractMismatch)?;
+            recipe
+                .symbols()
+                .check_import_contract(ordinal, contract)
+                .map_err(|_| Error::ContentContractMismatch)?;
+        }
+        for index in 0..manifest.counts()[3] {
+            let export = manifest.export(index).unwrap();
+            let object = executable.object as usize;
+            if export.kind == RecordKind::RuntimeCode
+                && export.objects[object / 64] & (1u64 << (object % 64)) != 0
+            {
+                let (_, contract) = contracts
+                    .iter()
+                    .find(|(digest, _)| *digest == export.abi_contract)
+                    .ok_or(Error::ContentContractMismatch)?;
+                recipe
+                    .check_export_contract(contract)
+                    .map_err(|_| Error::ContentContractMismatch)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub struct NativeElfDeclarations<'a> {

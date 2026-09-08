@@ -1,0 +1,298 @@
+//! Build linked ELF + notes + contracts + manifests in one fresh directory.
+//! Profile IDs are explicit fixture declarations, not admitted SDK profiles.
+use packaging::native_dynamic::DynamicSymbols;
+use shared::content_abi_contract::{self as contract, ContentAbiContract, Symbol};
+use shared::native_notes::{self, AbiNote, ImportsNote};
+use shared::package_manifest::{self as manifest, *};
+use shared::package_requirements::{self as requirements, *};
+use shared::package_service_requirements::{self as services, PackageServiceRequirements};
+use std::{fs, path::Path, process::Command};
+
+fn run(out: &Path, tool: &str, args: &[&str]) {
+    assert!(
+        Command::new(tool)
+            .args(args)
+            .current_dir(out)
+            .status()
+            .unwrap()
+            .success(),
+        "{tool}"
+    );
+}
+fn assemble(out: &Path, stem: &str) {
+    run(
+        out,
+        "clang",
+        &[
+            "--target=riscv64-unknown-elf",
+            "-march=rv64imac",
+            "-mabi=lp64",
+            "-c",
+            &format!("{stem}.S"),
+            "-o",
+            &format!("{stem}.o"),
+        ],
+    );
+}
+fn link(out: &Path, stem: &str, provider: bool, notes: bool) {
+    let mut args = vec![
+        "-z",
+        "now",
+        "-z",
+        "relro",
+        "--hash-style=sysv",
+        "--no-dynamic-linker",
+        "--build-id=none",
+        "-z",
+        "max-page-size=4096",
+    ];
+    if provider {
+        args.extend([
+            "-shared",
+            "-soname",
+            "libanswer.so",
+            "--version-script=answer.map",
+        ]);
+    } else {
+        args.extend(["-pie", "-e", "_start", "--no-as-needed", "provider1.elf"]);
+    }
+    let object = format!("{}.o", if provider { stem } else { "consumer" });
+    args.push(&object);
+    if notes {
+        args.push(if provider {
+            "provider-note.o"
+        } else {
+            "consumer-note.o"
+        });
+    }
+    let output = format!("{stem}.elf");
+    args.extend(["-o", &output]);
+    run(out, "ld.lld", &args);
+}
+fn note(
+    out: &Path,
+    stem: &str,
+    roles: u8,
+    content: &[u8],
+    service: &PackageServiceRequirements<'_>,
+) -> AbiNote {
+    let content = PackageContentRequirements::parse(content).unwrap();
+    let ordinals: Vec<u32> = (0..content.len() as u32).collect();
+    let mut imports = vec![
+        0;
+        native_notes::IMPORTS_HEADER_BYTES
+            + native_notes::IMPORTS_RECORD_BYTES * content.len()
+            + content.as_bytes().len()
+    ];
+    let n = native_notes::encode_imports(&content, &ordinals, &mut imports).unwrap();
+    imports.truncate(n);
+    let abi = AbiNote {
+        roles,
+        link_model: 1,
+        target_profile: [0x55; 32],
+        required_features: 0,
+        native_abi: [0x66; 16],
+        kernel_abi: 6,
+        trap_abi: 1,
+        startup_abi: 1,
+        entry_contract: if roles & ROLE_ENTRY != 0 {
+            [0x77; 16]
+        } else {
+            [0; 16]
+        },
+        loader_profile: [0x88; 32],
+        abi_requirement: [0x99; 32],
+        derived_policy: [0xaa; 32],
+        imports_digest: ImportsNote::parse(&imports).unwrap().digest(),
+        service_requirements_digest: native_notes::service_requirements_digest(service),
+    };
+    let mut abi_bytes = [0; 256];
+    abi.encode(&mut abi_bytes).unwrap();
+    fs::write(out.join(format!("{stem}-abi.bin")), abi_bytes).unwrap();
+    fs::write(out.join(format!("{stem}-imports.bin")), &imports).unwrap();
+    fs::write(out.join(format!("{stem}-note.S")),format!(".section .note.scriptos.abi,\"a\",@note\n.balign 4\n.long 9,256,1\n.asciz \"ScriptOS\"\n.balign 4\n.incbin \"{stem}-abi.bin\"\n.section .note.scriptos.imports,\"a\",@note\n.balign 4\n.long 9,{n},2\n.asciz \"ScriptOS\"\n.balign 4\n.incbin \"{stem}-imports.bin\"\n.section .note.GNU-stack,\"\",@progbits\n")).unwrap();
+    assemble(out, &format!("{stem}-note"));
+    abi
+}
+fn write_manifest(
+    out: &Path,
+    stem: &str,
+    provider: bool,
+    version: u32,
+    abi: AbiNote,
+    content: &[u8],
+    contract: &[u8],
+    service: &PackageServiceRequirements<'_>,
+) {
+    let raw = fs::read(out.join(format!("{stem}.elf"))).unwrap();
+    let objects = [
+        Object {
+            path: "contracts/answer",
+            kind: ObjectKind::AbiContract,
+            byte_length: contract.len() as u64,
+            hash: manifest::object_hash(contract),
+        },
+        Object {
+            path: if provider {
+                "lib/answer.so"
+            } else {
+                "program/app"
+            },
+            kind: ObjectKind::NativeElf,
+            byte_length: raw.len() as u64,
+            hash: manifest::object_hash(&raw),
+        },
+    ];
+    let executables = [Executable {
+        object: 1,
+        format: Format::NativeElf,
+        roles: abi.roles,
+        target_profile: abi.target_profile,
+        required_features: abi.required_features,
+        native_abi: abi.native_abi,
+        kernel_abi: abi.kernel_abi,
+        trap_abi: abi.trap_abi,
+        startup_abi: abi.startup_abi,
+        entry_contract: abi.entry_contract,
+        loader_profile: abi.loader_profile,
+        abi_requirement: abi.abi_requirement,
+        derived_policy: abi.derived_policy,
+        content_requirements: if provider { 0 } else { 1 },
+        service_requirements: 0,
+    }];
+    let entries = [Entry {
+        name: "main",
+        variants: 1,
+        contract: abi.entry_contract,
+        ready_contract: [0; 32],
+    }];
+    let exports = [Export {
+        name: "answer",
+        kind: RecordKind::RuntimeCode,
+        objects: [2, 0, 0, 0],
+        abi_contract: ContentAbiContract::parse(contract).unwrap().digest(),
+    }];
+    let aliases = [ContentAlias {
+        slot: 9,
+        name: "answer",
+    }];
+    let content = PackageContentRequirements::parse(content).unwrap();
+    let input = ManifestInput {
+        package_id: if provider { [1; 32] } else { [2; 32] },
+        version: PackageVersion::new(1, 0, version),
+        objects: &objects,
+        executables: &executables,
+        entries: if provider { &[] } else { &entries },
+        exports: if provider { &exports } else { &[] },
+        interfaces: &[],
+        states: &[],
+        aliases: if provider { &[] } else { &aliases },
+        content: &content,
+        services: service,
+    };
+    let mut bytes = vec![0; manifest::MAX_BYTES];
+    let n = manifest::encode(&input, &mut bytes).unwrap();
+    bytes.truncate(n);
+    let parsed = PackageManifest::parse(&bytes).unwrap();
+    packaging::native_elf::check_package_contents(&parsed, &[contract, &raw]).unwrap();
+    fs::write(out.join(format!("{stem}.manifest")), bytes).unwrap();
+}
+fn main() {
+    let output = std::env::args_os()
+        .nth(1)
+        .expect("fresh output directory required");
+    fs::create_dir(&output).expect("output must be a fresh directory with an existing parent");
+    let out = fs::canonicalize(&output).unwrap();
+    let mut contract = vec![0; contract::MAX_BYTES];
+    let n=contract::encode(RecordKind::RuntimeCode,&[Symbol {name:b"answer",version:b"SOS_TEST_1",kind:2,alignment:2,size:0}],&[
+        "C11: int answer(void); exact symbol version SOS_TEST_1.",
+        "RISC-V LP64 integer calling convention. No variadic calls, cross-boundary exceptions or unwind.",
+        "int is signed 32-bit, alignment 4. No exposed aggregates, pointers, objects or TLS.",
+        "No parameters, handles or owned memory are transferred.",
+        "Returns a nonnegative implementation-defined integer; no error result.",
+        "Reentrant and thread-safe; no mutable state, constructors, destructors or initialization."
+    ],&mut contract).unwrap();
+    contract.truncate(n);
+    fs::write(out.join("answer.contract"), &contract).unwrap();
+    let mut empty = [0; 24];
+    requirements::encode(&[], &mut empty).unwrap();
+    let mut service_bytes = [0; 24];
+    services::encode(&[], &mut service_bytes).unwrap();
+    let service = PackageServiceRequirements::parse(&service_bytes).unwrap();
+    let provider_abi = note(&out, "provider", ROLE_RUNTIME, &empty, &service);
+    fs::write(
+        out.join("answer.map"),
+        "SOS_TEST_1 { global: answer; local: *; };\n",
+    )
+    .unwrap();
+    for i in 1..=2 {
+        let stem = format!("provider{i}");
+        fs::write(out.join(format!("{stem}.S")),format!(".text\n.globl answer\n.type answer,@function\nanswer:\nli a0,{i}\nret\n.size answer,.-answer\n.symver answer,answer@SOS_TEST_1\n")).unwrap();
+        assemble(&out, &stem);
+        link(&out, &stem, true, true);
+    }
+    fs::write(out.join("consumer.S"),".text\n.globl _start\n.type _start,@function\n_start:\ncall answer@plt\nret\n.size _start,.-_start\n.symver answer,answer@SOS_TEST_1\n.data\n.p2align 3\n.quad answer\n.hidden local_data\n.type local_data,@object\nlocal_data:\n.quad 0x1122334455667788\n.size local_data,8\n.quad local_data\n.bss\n.p2align 3\n.zero 16\n").unwrap();
+    assemble(&out, "consumer");
+    link(&out, "consumer-initial", false, false);
+    let initial = fs::read(out.join("consumer-initial.elf")).unwrap();
+    let digest = DynamicSymbols::parse(&initial)
+        .unwrap()
+        .requirement_digest(0)
+        .unwrap();
+    let mut content = [0; 184];
+    requirements::encode(
+        &[PackageContentRequirement {
+            slot: 9,
+            kind: RecordKind::RuntimeCode,
+            optional: false,
+            provider_package_id: [1; 32],
+            version: VersionRange::new(
+                PackageVersion::new(1, 0, 0),
+                Some(PackageVersion::new(2, 0, 0)),
+            ),
+            abi_contract: ContentAbiContract::parse(&contract).unwrap().digest(),
+            symbol_version_set_digest: digest,
+            optional_revision_pin: [0; 32],
+        }],
+        &mut content,
+    )
+    .unwrap();
+    let consumer_abi = note(&out, "consumer", ROLE_ENTRY, &content, &service);
+    link(&out, "consumer", false, true);
+    for (stem, provider, version, abi, requirements) in [
+        ("provider1", true, 0, provider_abi, empty.as_slice()),
+        ("provider2", true, 1, provider_abi, empty.as_slice()),
+        ("consumer", false, 0, consumer_abi, content.as_slice()),
+    ] {
+        write_manifest(
+            &out,
+            stem,
+            provider,
+            version,
+            abi,
+            requirements,
+            &contract,
+            &service,
+        );
+        let stripped = format!("{stem}-no-sections");
+        run(
+            &out,
+            "llvm-objcopy",
+            &[
+                "--strip-sections",
+                &format!("{stem}.elf"),
+                &format!("{stripped}.elf"),
+            ],
+        );
+        write_manifest(
+            &out,
+            &stripped,
+            provider,
+            version,
+            abi,
+            requirements,
+            &contract,
+            &service,
+        );
+    }
+}

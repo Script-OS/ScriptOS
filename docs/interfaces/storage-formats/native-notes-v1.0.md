@@ -129,6 +129,33 @@ dynamic/version/type/size/visibility字段核对现见[native-symbol-requirement
 host三种relocation前置检查和[AbiContract内容schema](content-abi-contract-v1.0.md)已分别落地；
 完整relocation语义、TLS布局及实际ABI/profile准入仍开放，符号字段匹配不代签这些门。
 
+## 同一包的联合self内容核验
+
+`packaging::native_elf::check_package_contents(manifest, objects)`将上述读取器与symbol、load recipe、
+content ABI检查组合起来。objects必须是按manifest Objects ordinal排序的完整不可变slice，
+数量必须exact；多给对象也拒绝。先检查全部raw对象hash/length及interface/ABI self契约，再
+逐Executable取其object ordinal，从同一raw bytes读取notes和load recipe，不允许调用者分别
+传入来自不同ELF的已解析片段。
+
+每个对象必须通过：note/manifest字段与requirements全等、实际dynamic symbol摘要与imports
+note全等、当前host load recipe几何/重定位检查、Entry role与PIE entry存在性相符。要求契约
+按note中完整ABI digest从self AbiContract对象取出，实际imports使用其原DtNeededOrdinal，
+不能拿note列表位置或DependencySlotId当ordinal。每个RuntimeCode export的每个masked成员
+都必须实现该export的契约全集；Resource不进入Native符号检查。
+
+该入口只处理所有executable variants均为Native的包，遇到WASM返回UnsupportedFormat，
+没有省略检查或fallback。合法的多格式包以后必须由完整quarantine dispatcher逐格式检查；
+当前helper不改变Native/WASM一等公民的架构约定，也不允许先跳过一个variant就promote整包。
+
+返回Ok只表示这些self事实一致。unknown非零target/Native/loader/ABI/derived profile依旧只是
+声明；完整profile/ABI实现、provenance验签、provider图选择和实际MM封页均未由它证明。
+它没有verified-package类型、PackageRevision发布或NativeLoadPlan权威。
+
+`tests/fixtures/native-content`包含一个真实consumer、两个provider及全部section headers
+剥离后的版本，每个都有自身manifest和同一完整answer.contract。notes在最终链接前加入，
+不是修改已生成ELF header。测试覆盖协调修改note、manifest与raw hash仍被实际symbol/entry/
+export检查拒绝的情况。完整样本与重生命令见该目录README。
+
 真实corpus入口为packaging/tests/fixtures/native-notes/build.py：用LLVM 22.1.8的assembler/linker
 生成RV64 ET_DYN carrier，再用llvm-objcopy --strip-sections生成无section headers版本。
 carrier只有ret和人工profile声明，不遵守完整应用启动契约，不是SDK程序或合法provider闭包。

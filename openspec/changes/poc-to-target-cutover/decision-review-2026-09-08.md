@@ -3995,3 +3995,60 @@ OpenSpec严格验证、rustfmt和diff检查通过。未改C3生产源码或重�
 4.2保持开放。后续需要将真实notes/manifest/contract/provenance联合成完整输入，再闭合实际
 ABI/profile、全部要求的加载语义和两套合法provider闭包的Assembly/instance/Action/LoadPlan/
 cache身份corpus，不能把本轮contract grammar当成最终ABI运行证明。
+
+## 85. 把同一包的各层self事实接成一次检查
+
+承接`6991191`。前几轮分别验证了manifest、notes、dynamic、契约和load recipe，但调用者可以
+只调用其中一部分，也可能把不同raw对象的解析结果混在一起。本轮新增host
+`native_elf::check_package_contents(manifest, objects)`，用同一个不可变完整self对象slice完成
+联合检查，不新增validated-package实体或运行权限。
+
+### 联合检查固定的约束
+
+- objects数量exact且按manifest Objects ordinal排列；先核对所有原始hash/length和所有self
+  interface/ABI契约。callback内部读到某个对象不再等同于“输入集合完整”，多余对象也拒绝。
+- 每个Executable使用自己的object ordinal；同一raw同时通过note/manifest和load recipe。
+  复用recipe内部已解析的dynamic来对照imports note，避免额外解析一遍符号表。
+- note的每条ABI digest从本包真实AbiContract bytes取出，symbol检查使用原DtNeededOrdinal，
+  不把note位置、slot、alias或SONAME猜成provider绑定。契约按digest匹配，重复路径保存完全
+  相同契约不会产生歧义，也不新增contract对象索引字段。
+- 每个RuntimeCode export的每个masked成员都检查契约全集；不是只验证“该契约在包内存在”。
+  Resource契约仍留在内容检查，不强制作为Native定义。Entry role必须与recipe.entry是否存在
+  一致；只有runtime role的对象不能靠DF_1_PIE携带入口，Entry对象也不能是没有入口的PIC。
+- 此host入口遇到非Native executable返回UnsupportedFormat，不忽略variant。它不是最终
+  多格式quarantine dispatcher，不改变WASM一等公民约定，不能因只检查一半variant就promote。
+
+低消耗子代理只读审查了组合约束；父代理落实完整集合、ordinal、export成员及entry的检查。
+没有全局搜索、provider选择、AssemblyRevision、MM映射或签发authority。
+
+### 联合真实corpus
+
+新增`packaging/examples/build-native-content-corpus.rs`，使用shared canonical encoder产生
+完整answer契约、notes及manifest，调用PATH中的LLVM22.1.8编译/链接。输出目录必须全新，
+不覆盖已入库工件，不自动删scratch。先链接consumer取得真实symbol projection，再在最终
+链接前加入对应notes；最后对最终ELF执行联合检查，确保投影仍一致，没有patch ELF header。
+
+consumer含真实64、RELATIVE、JUMP_SLOT和BSS；两个provider都导出answer@SOS_TEST_1并
+返回1/2，logical PackageId、ABI contract和export相同，版本为1.0.0/1.0.1，符合consumer的
+[1.0.0,2.0.0)需求。provider notes为runtime-only/zero-entry，consumer为Entry。每个包都有
+自己的原始ELF hash和manifest；选哪个provider不会回写consumer的self bytes。
+
+三个对象各有完整与无section headers版本，每个版本单独生成manifest，共6 ELF、6 manifest
+及同一535-byte contract，共13个工件。独立目录重生全部逐字相等，尺寸/SHA256见fixture
+README。stripping保留notes、symbol/relocation事实，却改变原始对象与PackageRevision，测试
+明确区分两者。consumer仍是linkage stub，不是已实现Startup ABI的普通应用入口。
+
+新增4组integration覆盖全部真实组合、两种provider的声明版本/ABI/symbol匹配和实际重定位；
+缺少/额外/乱序/替换self对象；协调改写notes/manifest/hash后伪造symbol digest或ABI契约；
+export声明的契约未由实际成员实现；PIE与Entry角色矛盾；RWX段；以及非Native format拒绝。
+负例会先断言相关单层验证已成功，再确认联合检查在正确层失败，避免只凭最外层hash错误
+让更深层负例“通过”。新增WASM负例首版在变更object kind后才读取旧manifest布局，导致测试
+构造器提前失败；改成在变更前保存offset，现已实际到达UnsupportedFormat分支。
+
+packaging全套106项通过，rustfmt/diff检查和OpenSpec严格验证通过。shared wire未变化，
+未重跑shared cross或C3冻结QEMU，没有改内核栈容量或做单帧优化。
+
+这组首次把真实notes/manifest/契约/动态加载事实合成一致的self输入，但55/66/77/88/99/aa
+profile/entry标识仍是显式fixture声明，没有已准入SDK profile或signed BuildProvenance。
+因此还不是两个合法运行provider闭包。4.2继续开放，下一步必须闭合实际semantic profile及
+ABI/Startup实现、detached provenance和完整装配身份corpus，不能用联合检查的Ok越过这些门。
