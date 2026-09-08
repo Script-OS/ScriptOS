@@ -5037,7 +5037,8 @@ where
 
     /// Advance the original reclaim journals after all generation terminal barriers. Close and
     /// scrub the pre-ready MM import transport first, then detach a frozen address space or
-    /// scrub one semantic resident page. Completion and final release remain separate.
+    /// scrub one semantic resident page, including ledger-owned unpublished roots that already
+    /// detached during terminal cleanup. Completion and final release remain separate.
     ///
     /// # Safety
     /// The caller owns the idle mutation gate and verified the exact hardware/current idle tuple.
@@ -5059,9 +5060,19 @@ where
         let resident = resident.authority_mut()?;
         let mut selected = None;
         let mut mm = None;
-        for termination in ledger.terminated_generation_roots()? {
+        for termination in ledger
+            .terminated_generation_roots()?
+            .chain(ledger.rolled_back_generation_roots()?)
+        {
             if lifecycle.termination_fact(termination.process)? != termination {
                 return Err(KernelStatus::StalePermit);
+            }
+            if termination.cause == TerminationCause::StartFailed {
+                lifecycle.verify_boot_root_terminal_fact(
+                    termination.process,
+                    termination.exit,
+                    termination,
+                )?;
             }
             if lifecycle.reclaim_requires_ipc(termination.process, termination.exit)?
                 && !lifecycle
@@ -5094,7 +5105,7 @@ where
             let object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation)
                 .ok_or(KernelStatus::StalePermit)?;
             match lifecycle.address_space_phase(object)? {
-                AddressSpacePhase::Frozen => {
+                AddressSpacePhase::Frozen if termination.cause != TerminationCause::StartFailed => {
                     if selected.is_none() {
                         selected = Some((termination, None));
                     }

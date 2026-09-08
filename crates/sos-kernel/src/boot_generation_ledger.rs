@@ -2039,6 +2039,37 @@ impl BootGenerationLedger {
         )
     }
 
+    /// Ledger-owned unpublished rollbacks after the same whole-generation D90 barrier. The
+    /// original complete fault fact must still match every selected root; materializer-owned
+    /// rollback journals remain outside this set. Lifecycle rebinds each detached scrub journal.
+    pub(crate) fn rolled_back_generation_roots(
+        &self,
+    ) -> Result<impl Iterator<Item = TerminationFact> + '_, KernelStatus> {
+        if self.next_pm_terminated_root_d90()?.is_some() {
+            return Err(KernelStatus::WrongState);
+        }
+        let generation = self.generation.ok_or(KernelStatus::WrongState)?;
+        for (index, journal) in self.root_view_journal.iter().enumerate() {
+            if matches!(journal, Some(RootViewJournalEntry::RolledBack(_))) {
+                let root = self
+                    .preflight_root(generation, index as u32)
+                    .map_err(|_| KernelStatus::StalePermit)?;
+                self.retained_terminal_root_fault_rollback(root)
+                    .map_err(|_| KernelStatus::StalePermit)?;
+            }
+        }
+        Ok(self
+            .root_view_journal
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, journal)| {
+                matches!(journal, Some(RootViewJournalEntry::RolledBack(_))).then(|| {
+                    self.root_termination_facts[index]
+                        .expect("validated ledger rollback retains exact StartFailed fact")
+                })
+            }))
+    }
+
     /// Local started-root rebind after `preflight_published_health` completed in the same
     /// interrupt-disabled, single-owner idle activation.  It deliberately does not repeat the
     /// global topology scan: generation, policy and phase are rechecked before the existing exact
@@ -11257,6 +11288,8 @@ mod runtime_gate_tests {
             pm_layout,
             pm_initial_table,
         ));
+        BootGenerationPolicyRegistry::init_into(&mut ledger.invocation_policies, generation);
+        ledger.policy_generation = Some(generation);
         ledger.roots[1] = Some(boot_receipt(
             generation,
             mm_blueprint,
@@ -11477,6 +11510,10 @@ mod runtime_gate_tests {
         let child_lease_count = child_lease.count();
         let child_lease_epochs: [_; MAX_LAYOUT_MAPPINGS] =
             core::array::from_fn(|index| child_lease.epoch(index));
+        assert!(matches!(
+            ledger.rolled_back_generation_roots(),
+            Err(KernelStatus::WrongState)
+        ));
         let result = boot_start::terminate_boot_pm(
             &mut ledger,
             &mut lifecycle,
@@ -11537,6 +11574,10 @@ mod runtime_gate_tests {
         let child_rollback = ledger
             .retained_terminal_root_fault_rollback(child_plan)
             .expect("typed child rollback fact must remain readable after PM cleanup");
+        assert!(ledger
+            .rolled_back_generation_roots()
+            .unwrap()
+            .eq([child_termination]));
         assert_eq!(child_rollback.address_space(), child_plan.address_space());
         assert_eq!(
             child_rollback.pager_mode(),
@@ -11597,6 +11638,10 @@ mod runtime_gate_tests {
             .digest[0] ^= 1;
         assert!(ledger.root_view_lease_present(child_plan).is_err());
         assert!(ledger.validate_published_health_consistency().is_err());
+        assert!(matches!(
+            ledger.rolled_back_generation_roots(),
+            Err(KernelStatus::StalePermit)
+        ));
         ledger.root_view_identities[child_index] = Some(saved_identity);
         assert_eq!(
             endpoints.wait_core_mut().source_snapshot(child_wait_source),

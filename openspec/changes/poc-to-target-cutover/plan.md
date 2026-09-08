@@ -144,6 +144,14 @@ QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC r
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
 
+**2026-09-08 未启动 root resident scrub**：在原整代屏障后，核对ledger完整fault rollback及
+lifecycle原StartFailed/detached身份，再复用原journal和HS request/receipt清零。925项host与
+formal49完整签名门通过，最深231,328 bytes，栈仍256KiB。v36真实PM提前退出完成全部829页
+semantic scrub（新增未启动五根的698页）、49页transport及两个published AS detach，883轮true；
+最终prepare仍StalePermit且无Completion，2.4保持未完成。见临时§49。
+v36同镜像全Ready回归通过7次detach、829页scrub及7份Completion/双方ack，867轮true、
+第868轮false；本次Pending bulk为0。
+
 **2026-09-08 未启动 root fault 回滚证明保留**：三条 ledger-owned cleanup 路径在首个副作用前
 准备 typed fault plan，消费 lease 后把完整 fact 留在原 view journal。原 materializer-owned
 PM/MM失败与整代回滚保持独立。925项host、扩展的真实PM清理fixture和formal47完整签名门通过，

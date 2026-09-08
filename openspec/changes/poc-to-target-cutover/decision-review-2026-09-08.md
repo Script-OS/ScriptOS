@@ -1755,3 +1755,73 @@ PM特例接受非零StartFailed status。这些接口需要与精确原root/faul
 `becfacd353a24b065c2d2d89bdd5edd94c6555f516d4d0ea81cb9a5a8d788dab`，uart
 `1db3eeefcb47d36424e656f89c6d8ff58344eb267e6845139a48ced0eb5abe47`。
 两个v35回归的QEMU/GDB均已退出，run.raw已删除；OpenSpec strict与diff检查通过。
+
+
+## 49. 未启动 root 沿原 detached journal 完成 resident scrub
+
+按 §48 拆分继续实现。ledger 在同一个整代 PM/D90 屏障后，只选择自己持有完整
+UnpublishedFaultRollbackFact 的 root，逐个核对静态root/view/StartFailed身份。原materializer
+持有的回滚仍由其独立闭包负责，selector不把journal为空解释为已经回滚。
+
+production原address-space回收扫描在started roots之后检查这组root，先由lifecycle重验原
+StartFailed termination和DetachedAwaitingScrub状态，再统一检查IPC/Device/runtime-layout
+前置屏障。整组扫描无副作用；未Ready MM的原transport仍优先关闭。随后每轮从原resident
+journal取得一份scrub request，经真实HS receipt完成原commit_resident_scrub，不另设cursor。
+StartFailed不得进入Frozen→D130 detach分支，它的PTE和resident attachments已在terminal
+cleanup中关闭。已清零的AS继续等待typed final release，不把无剩余scrub冒充Completion。
+
+这一步预计使“PM/MM已启动、另五根未启动”的提前退出从131页semantic scrub推进到全部829页；
+只有实际QEMU计数和完整request/response身份核对才能作为证据。混合代最终释放身份、非零status
+准入与未移交registry/control/handoff的终态关闭仍是独立缺口。
+
+
+后续final-release审计：现有lifecycle的unpublished plan接收整代rollback receipt，但只读取其
+generation及非零digest；ledger接受per-root Completion时也只要求该digest非零，没有将其与某份
+预期全代receipt全等绑定。实际root回收真值已由原fault rollback、DetachedAwaitingScrub完成状态、
+VM/root/ASID和quiescent table提供。下一切片优先拆除这个per-root closure与全代计数receipt的
+耦合，整代receipt继续留在materializer/ledger inventory rollback边界；不因现有字段就新建一份
+root-scoped receipt。若删除closure字段，按既定schema规则同步换digest域。
+
+混合代最终提交必须联合预检两种原typed plan，保持PM先关闭child StartPermit observations，再
+让child回收permit槽。提前关闭PM provider并不等于这些最终HandleTable观察已经关闭，不能据此
+先提交未启动child的final release。已退休materializer的draft不重建；ledger-derived root身份
+需要直接与尚存lifecycle终态核对，输入适配复用原final-release token即可。这个审计项独立于本轮
+scrub调度，尚未据此改动final-release接口。
+
+
+当前验证：925项host通过，原真实PM清理fixture补齐policy registry初始化后，验证PM未终止时
+selector拒绝、终止后只返回ledger-owned child、adoption identity篡改时拒绝。formal49全部
+host/cross/ELF/debt与signed raw-image门通过。最深退出调用链231,328 bytes，256KiB栈不变。
+冻结`audit-seven-v36/`，kernel
+`69e69c9e69fc0e080f9d221fd679c914301a15fb38003b43613fac3cb79b2725`，其余boot/profile/七根ELF
+与v35相同；raw `9c4ddc39d22ecd667a86a03b400fed1832c9dae1f2b0ad2b0bb2eca9ac9eb863`，
+provisioned `8f75dababe058f0d6b3ec58d97a5cf3434dd066c5a238c45aea418cfd04bf37a`，受保护前缀
+逐字节不变，摘要`6d108b5c5d12bd8d3a0f73d55c4d30376fa8e015ad9214496347dc3a8dfb3c3b`。
+
+`audit-seven-v36-pm-unstarted-scrub/`真实提前退出通过本切片：MM Start一次、Ready零次，唯一
+用户ecall注入保持不变；五个child typed fault rollback全部返回。整窗关闭一次、49页transport
+scrub/recycle、两个published AS detach、829页semantic scrub，共878个唯一resident/backing
+请求，逐项request/response身份核验通过；883轮true。新增698页对应五个从未启动root，未重复
+调用D130 detach。最终仍在published final prepare返回StalePermit17，未发布Completion，不能宣告
+完整提前退出通过。runner
+`dfa7afbbcfc82247aefa25fa455bb7481e5b11cf8ca85d65060cd7fd95bb83d6`，observer
+`46d0dd8f23c49a76e4fd8e87b235bffe2a5058981455339b485a482c4934914e`，trace
+`fd74c8bea949b4ed1192c8dc3ff84ac5752074e877bdae818f010489141c34f3`，uart
+`f53d211c3fc564c3834a9a762d46241cea7bd46f43464b19f5dd47ac9eec6235`。
+
+最终prepare的另一个已核对缺口：BootObjectRouter当前只允许Committed handoff，Armed调用
+committed_fact返回StalePermit；MemoryControl最终观察也只接受Revoking，Prepared返回WrongState。
+不能只放宽这两个检查：handoff普通release会将Armed推进Vacant/Retired，control普通release会
+清除Prepared绑定和profiles，届时原未移交registry的后续收尾将失去匹配事实。后续必须把最终观察
+关闭与原owner事实的保留/消费一起设计。当前trace只定位到首个published final prepare；按代码
+iterator顺序该场景先prepare MM，尚未增加更深只读观测来断言具体首个拒绝分支。
+
+
+v36同镜像正常回归`audit-seven-v36-generation-final-release/`通过：7次D130 detach、829页
+真实HS semantic scrub、7次最终prepare先于全部最终effect，一轮提交7份Completion、ledger记录
+及双方ack。867次true，第868次false，done=true；本次Pending bulk为0。退出断点仍在所有child
+Ready后安装。runner `daf33371752dd3d5e2db4df264e9669a58596745db7a82a7fe8856cdfc5e142e`，
+observer `4c640be8f820f04f2c94960915eb4efa167de726375fd36af35fa4d83e2b961e`，trace
+`f5eab5cf5e7c16aeaf4382db90c1368514f81f1abef318a231dba76f16c214db`，uart
+`71f386b0a051d068fbb1cee77868d1c4728e9979ff55fffc771eb9b7491085ad`。
+两个v36回归的QEMU/GDB已退出、run.raw已删除；OpenSpec strict与diff检查通过。

@@ -364,3 +364,15 @@ D130 的 all-owner 检查，也不新增页表权限或进度表。
 TerminationFact、Armed handoff、Prepared MemoryControl 及 window 自己的 arming fact。Closed
 保留该绑定供重试观察。此步骤不提交 Ready/import、不退役 materializer，也不释放未移交的
 registry/control/handoff owner；它们与未启动 root 的最终回收继续由后续 typed 闭包处理。
+
+### 未启动 root 的 detached scrub 调度（2026-09-08）
+
+PM terminal cleanup、abandonment 或 post-MM StartCommit 失败已消费 unpublished lease，并在
+原 ledger view slot 保存完整 fault rollback fact 的 root，可在同一整代 D90/IPC/Device/layout
+屏障后加入 resident scrub 扫描。每轮先核对全部 root 的 ledger/lifecycle exact StartFailed
+身份与原 DetachedAwaitingScrub journal，再经同一 HS scrub request/receipt 提交一页。未 Ready
+MM 的 transport 关闭仍在 semantic scrub 之前。这些 root 不得再次进入 Frozen→published D130
+detach，也不从空 fault slot 重建回滚证明。原 materializer-owned 回滚保留独立所有权。
+
+这一扫描只推进真实 scrub/recycle；空 scrub journal 不构成 unpublished Completion 或整代
+退役。混合代的 typed final-release 与全代 rollback receipt 之间的身份契约另行收敛。
