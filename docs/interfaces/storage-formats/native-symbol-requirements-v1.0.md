@@ -96,6 +96,8 @@ native-symbols fixture由LLVM22.1.8真实汇编/链接生成：consumer引用ans
 file-backed范围内所有截断。OBJECT/TLS测试使用合成symbol变异，只证明字段规则，不证明TLS
 布局/模型或数据加载。上一轮note与manifest相符但缺DT_NEEDED的样本，现被动态联合步骤拒绝。
 
-仍需闭合：完整AbiContract schema、load ranges/W^X/RELRO、全部relocation用途与目标范围、
+后续host前置层已见[native-load-recipe-v1.0](native-load-recipe-v1.0.md)：检查段权限、RELRO和
+64/RELATIVE/JUMP_SLOT三种重定位，不是完整LoadPlan或实际MM封页。
+仍需闭合：完整AbiContract schema、完整load准入、全部relocation用途与目标范围、
 TLS placement、实际SDK/Native profile、两个合法package/provider closure、provenance及
 PackageInstance/Assembly/Action/LoadPlan/cache身份corpus。tasks 4.2保持未完成。

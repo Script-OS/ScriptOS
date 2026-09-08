@@ -3881,3 +3881,53 @@ flags/index、weak/unversioned、准确版本/type/size/visibility错配及所�
 OpenSpec严格验证、rustfmt与diff检查通过。没有改shared wire或C3生产root/kernel，不重跑冻结
 QEMU或单帧优化。4.2继续开放；下一步是AbiContract及relocation/LoadPlan前置语义，再联合
 真实notes/manifest/provenance形成两个合法provider closure与完整身份corpus。
+
+## 83. 用真实RELA闭合host加载配方，不提前生成LoadPlan
+
+承接`d4ae4bf`。新增`packaging::native_load`，复用已检查的dynamic地址转换和符号表，
+完成LOAD几何、最终页权限、RELRO及三种eager relocation的宿主字节模板。详细约束见
+`docs/interfaces/storage-formats/native-load-recipe-v1.0.md`。没有新增持久化wire格式或运行时
+authority；NativeLoadRecipe不是NativeLoadPlan，既不安装映射，也不形成StartCommit事实。
+
+### 本轮按推荐采用的取舍
+
+- LOAD只接受R/RX/RW，按4KiB向外取整后必须不重叠；首段所在页为0，后续可有间隙。
+  各段alignment至少4KiB且为2的幂。目标image按完整页范围保留，包括间隙。
+- RELRO必须是单个RW LOAD的前缀，起点/file offset一致，memsz结束页对齐，完整落在
+  该LOAD内。最终整页降为R。真实lld已经产生这种布局，不需要按单字节临时拆PTE。
+- GNU_STACK要求RW、零filesz/memsz；它不设置运行时栈大小。本轮继续保留已放大的内核
+  栈，没有调整Thread/idle256KiB或做单帧压缩，也没有改C3冻结kernel/root。
+- 仅实现R_RISCV_64=S+A、RELATIVE=B+A、JUMP_SLOT=S；公式按RISC-V psABI。
+  eager NOW必需；JUMP_SLOT记录addend必须0，这是本profile约束，不说成psABI要求。
+  FUNC addend为0，OBJECT允许0..size，RELATIVE允许非负自身段地址及one-past段尾。
+  保留one-past是为了合法end指针；写入目标本身仍须完整位于RW段，不能越界。
+- 所有写入8字节对齐、不重叠。PLT必须在完整RELRO GOT.PLT槽内；符号既可显式绑定
+  direct provider，也可为自身有效定义，不凭“PLT”推导它必须是跨包调用。
+- TLS/RELR/constructors及其他动态加载行为暂拒绝；这是未完成能力的显式门，不宣称
+  已覆盖完整NATIVE-1。辅助program headers、GNU hash链与完整ABI语义不被本层代签。
+- materialize只接受显式provider ordinal和base；地址范围不重叠，完全相同ELF在同一base
+  可显式复用。它不决定包实例身份或realm/policy。先算完全部写入，再清零/复制/patch，
+  所有Err保持调用者buffer不变。provider的传递闭包不由该函数递归加载。
+
+低消耗子代理只读复核边界，没有发现必须修复的panic/overflow或失败后输出写入路径；其
+提出的本地JUMP_SLOT与one-past疑问按上述定义保留，并写明语义，未引入额外实体。
+
+### 真实工件和验证
+
+子代理生成LLVM22.1.8 consumer PIE，同一对象同时有真实64、RELATIVE、JUMP_SLOT；
+包含RELRO GOT、独立可写data及16字节BSS。父代理修正generator为从PATH取工具、只写
+显式选择的全新scratch目录；修正README把RELRO filesz误作完整保护范围的描述。
+完整与无section headers工件分别3192/1316字节，独立重生逐字一致，SHA256见fixture README。
+
+新增6组integration测试覆盖不同consumer/provider base、两个实际provider、剥离所有section
+headers、三种实际LE64写入、代码保留、BSS/padding零填充、buffer尾部保留、最终页权限、
+错误provider定义和placement时不写输出、RWX/页面重叠/entry/RELRO错误、RELA表/type/
+index/addend/目标错误、未知加载tag及所有必需file-backed前缀截断。另用合成字段变异证明
+RELATIVE可初始化BSS并表示one-past，区分于真实链接工件本身的证据。
+
+packaging全套100项通过（含lib67、binary16、dynamic6、note5、新增load6）；OpenSpec
+严格验证、rustfmt与diff检查通过。没有改shared wire，不重跑冻结正式镜像/QEMU。
+
+4.2保持未完成：下一步仍需AbiContract内容、完整target/profile与加载语义，以及同一consumer
+的真实notes/manifest/provenance在两个合法provider closure下形成不同Assembly/instance/
+Action/LoadPlan/cache身份。当前两个provider只证明符号及地址配方可用，未升级成合法包闭包。

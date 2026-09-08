@@ -53,6 +53,9 @@ pub struct DynamicSymbols<'a> {
     needed: Vec<&'a [u8]>,
     imports: Vec<ImportSymbol<'a>>,
     exports: Vec<ExportSymbol<'a>>,
+    image: Image<'a>,
+    tags: Vec<(u64, u64)>,
+    symbols: &'a [u8],
 }
 
 // A dynamic pointer must name one unambiguous, file-backed PT_LOAD range.
@@ -91,6 +94,21 @@ struct Version<'a> {
 }
 
 impl<'a> DynamicSymbols<'a> {
+    pub(crate) fn tags(&self) -> &[(u64, u64)] {
+        &self.tags
+    }
+    pub(crate) fn tag(&self, kind: u32) -> Option<u64> {
+        self.tags
+            .iter()
+            .find(|&&(t, _)| t == kind as u64)
+            .map(|&(_, value)| value)
+    }
+    pub(crate) fn bytes_at(&self, address: u64, length: usize) -> Result<&'a [u8], Error> {
+        self.image.at(address, length)
+    }
+    pub(crate) fn symbol(&self, index: u32) -> Option<&'a [u8]> {
+        self.symbols.chunks_exact(24).nth(index as usize)
+    }
     pub fn needed(&self) -> &[&'a [u8]] {
         &self.needed
     }
@@ -326,6 +344,9 @@ impl<'a> DynamicSymbols<'a> {
             needed,
             imports,
             exports,
+            image,
+            tags,
+            symbols,
         })
     }
 
