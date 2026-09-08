@@ -4325,3 +4325,58 @@ provider，验证六种重编号、Content先于Service、共享与两个相同r
 完整Assembly policy及实例/Action/LoadPlan/cache identity corpus继续作为4.2验收，未缩小
 原任务成功条件。4.3独立machine policy与4.4持久发布恢复保持开放；C4运行时和用户admission
 仍未开窗。此次只修改host packaging与设计记录，没有修改C3冻结工件或内核栈。
+
+## 90. 完整装配输入先分清稳定选择、可变head和本代授权
+
+承接`16f2c37`。上一轮已有依赖检查，但完整policy缺少canonical输入，不能继续靠拼digest
+完成4.2。本轮核对namespace、safe、Action、NativeLoadPlan、capability、IPC policy和
+kernel lifecycle类型，形成`assembly-identity-design.md`。它是后续codec的架构输入，
+没有宣称policy或identity corpus已经实现。
+
+### 按授权采用的裁决
+
+`/bin`绑定workspace assembler的ActionView，新的lookup读取当前已提交AssemblyHead；
+旧ActionHandle仍固定原装配、namespace和初始grants。NamespaceRevision固定解析根/binding，
+不冻结所有provider的内容head，也不把整张action表递归塞进代码实例身份。否则新增一个
+无关alias会让全部实例失效，并形成Assembly→Namespace→Action→Assembly的身份循环。
+namespace-layout回填了这个边界；没有新增可自行切换装配的应用接口。
+
+safe的StateBinding固定branch、owner/scope、schema与迁移选择，普通写入改变独立head。
+若把head直接并入代码实例，每次正常state commit都要重新装配，违背safe作为持久状态
+和snapshot独立记录heads的意图。迁移仍与新Assembly/safe head原子提交，rollback仍干净
+重激活并等待旧write lease回收；相同bytes不恢复旧generation/handle。app-deps-safe-data
+同步说明，StateSchema深验证仍是缺口，未用任意对象摘要代替。
+
+显示用户名与稳定owner继续分开。新显示视图可以经新namespace/装配供新Action使用，
+已有Action和进程保持旧视图；纯显示变化不要求复制代码实例。binding目标、ResolutionRoot
+或访问规则变化才进入相关实例policy，不能让parser自行把一般路径差异当作纯显示变化。
+
+持久PackageInstances表采用显式声明键排序，内部node ordinal不承担身份。键是装配map
+的引用名，不是新capability或自动独立realm。需要两个独立生命周期/账本/state的部署必须
+在相应policy中表达；换个配置名不能凭空获得第二份grant或配额。环的复用核对整组边对应
+和共享关系，不做逐节点hash碰撞式复用，也不做bisimulation折叠。原声明键可对应且相关
+输入/拓扑未变的组必须保留，不能用全量重建作为无关子图验收的替代。
+
+### 不提前编码错误的policy求交
+
+shared现有304-byte规则可复用，但只承载一个operation；完整集合、interface结构、资源
+求交及来源授权仍分别验证。rights/transfer可取交，范围可收窄；一次操作的必需reservation
+不能统一取min来满足上限，超出可用额度应失败。bulk disposition和operation units语义也
+不能被资源调配改写。期限模板与当前ClockEpoch/AbsoluteDeadline分开，重启不自动续期，
+workspace rollback不回滚来源grant/revocation事实。
+
+RuntimeCode作为进程内成员共享宿主身份/CAP/safe，不因库包另有独立服务部署而引入服务
+自身的grants。Service provider则是独立进程。完整identity和LoadPlan将按这些实际作用
+选择相关policy，而不是把§89整幅包图中的所有节点都映射成ELF或当作一个执行realm。
+
+Action/LoadPlan单向消费已提交Assembly，Assembly不含live handle或反向引用自身的plan。
+无关action变化可以保留原实例，但新source的LoadPlan仍需绑定新SourceAssemblyRevision；
+可重用已验证纯代码页，不能改写旧plan的来源来冒充新派生物。
+
+低消耗子代理只读复核namespace/safe/环/无关子图边界，父代理核对kernel局部ID与完整IPC
+规则，并完成设计和权威文档回填。本轮只改文档，验证OpenSpec严格检查、局部链接及diff；
+不为文档重跑host或QEMU，也未修改内核栈。
+
+后续按本文实现完整policy/namespace/state canonical输入，再把真实双provider接入完整
+实例/Assembly/Action绑定/LoadPlan/cache corpus；4.2、4.3、4.4保持原成功条件。本文没有
+提前开C4运行时，也不代签C5真实admission和普通用户StartCommit。

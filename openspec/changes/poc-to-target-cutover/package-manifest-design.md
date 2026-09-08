@@ -161,6 +161,10 @@ realm、完整initial grants/resource policy及entry/action选择尚无联合can
 不能拿该digest直接作PackageInstanceId、AssemblyRevision、Action、LoadPlan或cache key。
 相同self的第二份合法provenance不改变依赖投影，但每次验证仍消费当前epoch/roster。
 
+完整policy分域、`/bin`当前视图与旧Action pin、safe head和branch分离、节点声明键及实例
+reconciliation约束见[assembly-identity-design](assembly-identity-design.md)与临时§90。
+这些设计继续指导完整codec/corpus，依赖投影不因此升级为完整身份。
+
 ## 4.2 验收怎样证明
 
 完整corpus至少包含一个真实Native consumer、两个满足同一声明的合法provider闭包、可验证的

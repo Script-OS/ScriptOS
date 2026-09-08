@@ -1,0 +1,153 @@
+# Ordinary装配身份：持久选择、可变head与运行代际
+
+> 2026-09-09，tasks 4.2设计输入。承接package-manifest-design与临时§89。
+> 本文固定身份分域和实现约束；完整wire、policy codec及联合identity corpus仍待实现。
+> 新裁决按用户授权记入临时§90，不构造C4运行时或普通用户admission。
+
+## 三个时刻不能混成一个hash
+
+Package Store验证包自身，assembler提交部署选择，activation把这些选择绑定到本代真实对象。
+同一个包可以跨装配复用，同一个装配可以在重启后重新激活；这些复用均不复活旧capability。
+
+| 输入 | PackageRevision | 持久装配/相关实例投影 | activation/launch事实 |
+| --- | --- | --- | --- |
+| 完整manifest、原始对象、声明式requirements | 是 | 引用exact revision | 核对ready/sealed来源 |
+| exact Content/Service选择及entry/runtime variant | 否 | 是 | 消费已提交选择 |
+| 稳定部署域、namespace binding、state branch、initial grant/resource规则 | 否 | 是，实例只取相关部分 | 重查当前授权并绑定实际对象 |
+| 持久safe/data当前head、用户名显示alias | 否 | 不作为代码实例身份；独立revision/视图 | 依各自事务取一致视图 |
+| WorkspaceGeneration、ProcessId、Endpoint epoch、handle/lease、ASLR base | 否 | 否 | 是，必须exact且不可从磁盘整数恢复授权 |
+| attestation、当前trust epoch/roster及验证结果 | 否 | 不以构建观察改变选择身份 | 每次准入/激活按当前policy重查 |
+
+持久装配必须保留其稳定workspace/subject部署域。这里的UserId、WorkspaceId是各自权威
+持久记录中的名字，不是凭一个nonzero整数自证身份。输入验证与激活需认证该关联；clone到
+另一个workspace必须重新绑定部署域和授权，不能复制membership、lease或旧运行代际。
+BootRoot身份继续只走immutable BootServiceSet，ordinary schema不提供SYSTEM枚举捷径。
+
+内核`lifecycle::PackageInstanceId`与`AssemblyRevision`仍是本地u64名字；完整持久摘要不能
+截断成它们。assembler维护已提交图、相关投影和本代局部名字之间的关联，kernel按现有
+LaunchAuthority/StartPermit/StartCommit验证消费，不增加一套从文件直接铸造ID的接口。
+
+## Namespace固定什么，允许什么变化
+
+NamespaceRevision固定的是解析根及binding关系，并不冻结所有provider的内容状态。
+这一点已经用于lore branch head、mutable ramfs和窄DataGrant，`/bin`也遵守同一分层：
+
+- `/app`固定本实例的exact self，`/deps`固定直接Content export和consumer-local alias。
+- `/bin` binding固定当前workspace assembler的ActionView及可见性规则。一次新的action
+  lookup在线性化点读取当前AssemblyHead，返回pin该版本的ActionHandle。namespace不把
+  当前整张action表或自己的SourceAssemblyRevision再嵌回实例hash。
+- `/data`、`/mnt`固定获授权的对象/分支、ResolutionRoot及访问边界；目录变化仍由provider
+  在一次resolution中固定head/sequence并检查grant epoch。不能把整个用户树作为默认输入。
+- `/safe`固定StateBinding，`/tmp`固定activation-private临时视图的规则；实际tmp对象和
+  当前branch内容不进入长期实例身份。
+
+因此仅新增另一条action alias不会重建所有进程。旧进程可以做一次新lookup获得新Action，
+但它手里的旧ActionHandle不会更新；其已映射的`/app`、`/deps`、代码和初始CAP也不会更新。
+固定NamespaceRevision不是“所有将来lookup都回到启动时的AssemblyHead”。诊断旧action表
+使用显式旧装配inspect，不把历史查询偷偷混进普通`/bin`路径。
+
+用户名rename生成新的显示投影/NamespaceRevision，不改变稳定owner或已有object handle。
+已有进程保留其固定namespace；新activation可选择新显示投影。这种显示变化不要求复制代码
+实例或终止旧进程。binding目标、ResolutionRoot或访问规则改变则是实际部署变化，必须进入
+相关实例投影。命名空间静态mount cycle仍拒绝，与合法ServiceBindings环不是同一种图。
+完整Assembly仍需固定所选择的namespace/显示视图；若要让新action采用新显示视图，由
+assembler提交相应新版本。相关实例相等性只剔除纯显示部分，不让同一已签发Action的
+NamespaceRevision随Identity rename漂移，也不允许parser自行猜哪些路径只是显示名。
+
+## StateBinding绑定branch，不绑定每次写入后的head
+
+每条StateBinding完整保留：声明scope、exact owner域、logical PackageId、目标SafeBranch、
+该版本schema对象/摘要，以及选择的迁移entry与迁移策略。scope=User时必须包含稳定UserId，
+scope=Workspace时不能暗藏另一个用户；全部与manifest声明及授权相符，不能用裸路径替代。
+
+普通safe写入只提交该branch的新head，不重新生成AssemblyRevision、PackageInstance或Action。
+新包版本的迁移从旧head建立CoW branch，迁移成功后以既有原子提交要求同时选择新Assembly
+和新safe head。装配选择固定目标branch/schema；用于迁移的source head和prepared结果属于
+迁移事务证据，不能成为每次正常读取都重算的代码身份。
+
+snapshot分别记录assembly、data和safe heads。rollback检出这些持久事实并干净重激活，即使
+选回相同装配bytes也必须使用新运行代际、重新取得write lease，不复用旧handles。重启provider
+或迁移涉及单写branch时，必须等待旧lease的reclaim receipt；内容hash相同不豁免单写约束。
+
+StateSchema当前仅有manifest分类与引用检查，尚缺内容格式/深验证。完整identity corpus必须
+补真实可验证schema及上述binding，不能用任意32 bytes或仅ObjectKind=StateSchema代签。
+
+## policy按对象和作用分域
+
+完整输入至少包含以下选择，不能把它们都压成一个未经解释的policy digest：
+
+| 分量 | 必须保留的事实 | 不应写入的事实 |
+| --- | --- | --- |
+| 执行realm | 稳定部署域、隔离/共享边界、执行格式与目标限制 | 当前Process/AddressSpace/Endpoint数值 |
+| entry/runtime选择 | exact entry及executable，loader支持组合，RuntimeCode绑定 | 失败后临时fallback顺序 |
+| initial grants | 每个typed目标、完整rights/operation集合、grantor范围、期限与delegation约束 | 环境字符串、裸路径、当前RawHandle |
+| provider IPC policy | 完整interface结构与逐operation effective规则、预算及bulk disposition | 一个任意digest、缺失operation的默认值 |
+| 资源约束 | CPU、resident、I/O等各自的量纲/周期/额度及计费域，进程/线程/handle等必要上限 | 设备物理capacity或当前已用量代替授权额度 |
+| namespace/state | 上述稳定binding和访问/迁移规则 | 当前文件内容、branch head、write lease |
+
+复用`shared::invocation_policy`完整规则与304-byte canonical编码，复用InterfaceContract对
+结构的约束。但规则的canonical排序、结构兼容、资源求交、来源授权是四项不同检查：单条
+`allows_request_policy`通过不代表完整集合或授权成立。每个操作都要有明确资源上限；缺项
+不能静默禁用或默认放行。实际来源grant在激活/签发时还必须有效且足够，存储描述不持有权力。
+
+后续求交实现不能对所有数值统一取min。request范围取交集、rights/transfer取集合交集，
+deadline和允许额度可以收窄；provider完成一次操作所需的reservation不能被压低来“满足”
+上限，需求超上限应失败。operation units的定义、bulk disposition和接口协议也不能被预算
+调整重解释。普通policy需明确这些字段来源再编码，不能直接复用C3物理资源profile。
+
+期限规则还要区分模板中的允许时长与本次grant的AbsoluteDeadline。旧ClockEpoch/tick不是
+可回放的持久授权；激活时需在当前来源授权约束内取得deadline，不能因重启就自动续期。
+来源grant/revocation事实不随workspace snapshot回滚，不能用保存的initial grant描述复活它。
+
+RuntimeCode进入同一地址空间后使用宿主的身份、CAP、safe和故障域；不能因库包另有服务
+部署就把该服务的grants/state注入宿主。完整投影需区分进程内加载成员与独立Service provider
+的相关policy。§89的全包依赖投影是检查分量，不足以据此分配运行实例或载入全部依赖为ELF。
+
+## 节点名、相等性与reconciliation
+
+持久PackageInstances表使用显式、部署域内唯一的声明键，供Actions和各类bindings引用。
+它是配置中的map key，不是新的权威对象，不是由runtime槽号、文件顺序或摘要截断生成。
+完整wire必须固定键编码/排序；输入索引只作parser内部引用，不承担持久身份。
+
+整幅Assembly按这些声明键和各表既定键排序，承诺全部选择。相关实例投影从指定节点沿
+真正相关的依赖/policy引用遍历，使用§89的固定边顺序和back-reference；不能递归hash
+provider instance。遍历时只重编号内部引用，不把整幅AssemblyHash、当前action目录或
+独立可变head嵌入实例投影，所以无关子图变化不要求重建本实例。
+
+声明键本身只属于装配表的引用结构，不自动成为独立执行realm。两个声明项如果需要独立
+生命周期、单写状态或独立资源账本，必须在realm/state/resource输入中表达这一差别，不能
+靠给相同配置换一个名字隐式获得第二份权限或额度。相同完整投影也不直接铸造两个实例：
+assembler须在同一subject/workspace域核对现有认证关联并做reconciliation。
+
+有环子图的整组复用需要验证节点/边对应和已有共享关系。不能只比较各节点digest，忽略
+“两个consumer共用一个provider”与“各自独立provider”的差别；也不为方便去重把闭包做
+bisimulation折叠。无法证明对应时显式重新建立受影响组，不能凭hash碰到相同self就复用
+旧Endpoint、tmp或write lease。此算法与corpus尚待实现，当前依赖模块没有代做运行期合并。
+声明键仍可对应且完整相关输入、拓扑未变的组必须复用；不能以“尚未实现对应证明”为由
+在每次更新时全量重建，或用这种保守路径代签无关子图不受影响的验收。
+
+## Action、LoadPlan和缓存单向消费装配
+
+Assembly包含action的声明键、目标节点、entry及选型，引用图中同一份binding/policy。
+它不包含live ActionHandle，也不包含反向引用自身的NativeLoadPlan。提交后的action绑定
+记录再固定SourceAssemblyRevision、相关实例、exact executable、namespace及initial grants；
+由获授权assembler签发handle。旧handle pin原绑定，不能在launch时重新按alias搜索。
+
+Package Store使用已提交exact图与原始ELF生成NativeLoadPlan，固定成员、直接边、符号/
+relocation、最终权限和placement约束；只有进程内RuntimeCode进入同一Native映射组，
+Service provider是独立进程。MM每次生成实际随机base和ResolvedNativeLayout，实际地址
+不是持久装配身份或可跨进程共享的模板输入。
+
+binding-sensitive缓存必须绑定完整相关输入、支持profile与SourceAssemblyRevision，不能
+使用§89 dependency_digest单独命中。无关action变化可以保留现有实例，但新Assembly派生
+的LoadPlan仍须绑定新source；可以重用经验证的底层纯代码页，不能偷换旧plan的source。
+
+## 联合验收仍需完成
+
+完整codec/corpus必须同时证明：两份实际合法provider选择使同一consumer self/provenance
+得到不同实例、Assembly、Action绑定及LoadPlan/cache；相关realm/grant/资源/state变化能
+进入身份，无关子图、safe正常写入和显示rename不造成代码实例过度失效；节点重编号、服务
+环和共享关系保持确定；旧Action pin、当前trust/authority检查和单写回收不被内容相等绕过。
+
+本文不代签4.2、ASM-1或NATIVE-1。C4设计/host corpus不产生用户进程启动证据，实际普通
+用户Action/StartCommit仍在C5通过admission验收；既有验收项继续保留，不以本文取代。

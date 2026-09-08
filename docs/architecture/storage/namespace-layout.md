@@ -26,6 +26,9 @@
 - `/deps` 的 read 不自动授予 execute/load。被允许载入进程内的 RuntimeCode 成为宿主信任闭包；需要隔离的插件必须是 provider process。
 - `/app`、`/deps` 可以投影 PackageRevision 中的 immutable symlink，但 link 只在当前 PackageInstance 的 exact namespace 中按 D108 解析，不能补出未声明依赖或另一个版本。
 - `/bin` 只发布 action，不提供二进制字节来源，也不接受 symlink entry。用户检视环境通过 assembler inspect，而不是从 `/app`/`/deps` 反推全局安装状态。
+  NamespaceRevision固定到该workspace ActionView的binding与访问规则，不把整张当前action表
+  递归嵌入PackageInstance身份。新lookup读取当前已提交AssemblyHead，返回的ActionHandle再
+  固定该版本；旧进程的新lookup可以看到更新，已有ActionHandle及其`/app`/`/deps`不变。
 - `/mnt/<binding>` 只来自明确的 volume/share capability；不存在所有进程默认可见的 `/disk`。
 - `/data/<username>` 中的 username 是稳定 UserId 的可读投影，不是 owner。Identity Service 改名、禁用或 tombstone 用户时，VFS 仍以 UserId/PrincipalRef 判断既有对象；同名新用户不能接管旧对象。credential、members/group 数据库不投影进任何原生目录。
 

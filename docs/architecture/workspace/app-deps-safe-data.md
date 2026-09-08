@@ -22,6 +22,11 @@ username 是 Identity Service 当前 login/display alias 在该 workspace namesp
 - 新 PackageRevision 从旧 safe revision 建 CoW 分支，迁移成功后与新 AssemblyRevision 原子提交；rollback 同时恢复旧 assembly 和 safe head；
 - 同一 safe branch 只有一个 write lease。并行不兼容版本绑定不同分支，不提供通用 state merge。
 
+StateBinding固定owner/scope、PackageId、branch和schema/迁移选择，普通safe写入只更新
+branch head，不要求重建Assembly或代码实例。snapshot分别固定assembly与safe heads；
+rollback即使检出相同装配bytes也必须干净重激活、重新认证本代对象并取得write lease，
+不能用内容相同恢复旧handle。旧branch的写权回收完成前，新实例不得取得第二份写权。
+
 `/tmp` 属于 PackageInstance activation，退出、withdraw、rollback 或重新激活时清空，永不进入 snapshot/sync。`/mnt` 保留源对象的 owner 与计费归属；grant 只赋予访问，不把外部或其他用户数据变成当前应用所有。
 
 应用生成但希望用户感知、管理和在卸载后保留的图片、视频、项目或文档必须进入用户授权的数据对象，不能依赖 `/safe` 取得用户数据所有权。系统无法仅靠后缀判断语义，但权限 UI、配额、备份和发布策略应把“用户数据”与“应用内部状态”明确分开。

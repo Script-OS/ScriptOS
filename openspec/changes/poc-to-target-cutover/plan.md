@@ -105,6 +105,9 @@ corpus不再使用平台profile占位值；完整装配identity、C4独立policy
 §89新增显式Content/Service依赖检查与保留环/共享关系的rooted BFS投影；真实双provider使用
 同一consumer self/provenance。完整ordinary policy尚缺canonical输入，此依赖分量不作为
 PackageInstance/Assembly/Action/LoadPlan/cache身份，4.2继续开放。
+§90补`assembly-identity-design.md`：分开持久部署选择、可变head/显示视图和运行代际，
+固定/bin新lookup与旧Action pin、safe branch/head、policy字段来源及有环组复用约束；
+完整wire/policy codec和联合identity corpus继续实现，未新增runtime authority。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
