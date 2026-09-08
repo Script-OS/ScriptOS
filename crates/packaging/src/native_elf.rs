@@ -48,30 +48,20 @@ impl<'a> NativeElfDeclarations<'a> {
         &self.imports
     }
 
+    /// Check symbol requirements against these same raw ELF bytes. This adds
+    /// dynamic facts, not relocation/profile/provenance or execution admission.
+    pub fn check_dynamic_symbols(
+        &self,
+    ) -> Result<super::native_dynamic::DynamicSymbols<'a>, super::native_dynamic::Error> {
+        let symbols = super::native_dynamic::DynamicSymbols::parse(self.raw)?;
+        symbols.check_imports_note(&self.imports)?;
+        Ok(symbols)
+    }
+
     /// Read canonical RV64 ELF header and the two mandatory ScriptOS notes.
     /// Section headers are intentionally not consulted, including for counts.
     pub fn parse(raw: &'a [u8]) -> Result<Self, Error> {
-        let header =
-            elf::FileHeader64::<LittleEndian>::parse(raw).map_err(|_| Error::MalformedElf)?;
-        let ident = header.e_ident();
-        let count = header.e_phnum(ENDIAN);
-        if ident.data != elf::ELFDATA2LSB
-            || ident.os_abi != elf::ELFOSABI_NONE
-            || ident.abi_version != 0
-            || ident.padding != [0; 7]
-            || header.e_type(ENDIAN) != elf::ET_DYN
-            || header.e_machine(ENDIAN) != elf::EM_RISCV
-            || header.e_version(ENDIAN) != u32::from(elf::EV_CURRENT)
-            || header.e_flags(ENDIAN) != elf::EF_RISCV_RVC
-            || header.e_ehsize(ENDIAN) != 64
-            || header.e_phentsize(ENDIAN) != 56
-            || header.e_phoff(ENDIAN) < 64
-            || header.e_phoff(ENDIAN) % 8 != 0
-            || count == 0
-            || count > MAX_PROGRAM_HEADERS
-        {
-            return Err(Error::UnsupportedHeader);
-        }
+        let header = rv64_header(raw)?;
         let headers = header
             .program_headers(ENDIAN, raw)
             .map_err(|_| Error::MalformedElf)?;
@@ -246,4 +236,29 @@ fn align4(value: usize) -> Result<usize, Error> {
         .checked_add(3)
         .map(|v| v & !3)
         .ok_or(Error::MalformedNote)
+}
+
+/// Common carrier check; does not inspect notes or dynamic contents.
+pub(super) fn rv64_header(raw: &[u8]) -> Result<&elf::FileHeader64<LittleEndian>, Error> {
+    let header = elf::FileHeader64::<LittleEndian>::parse(raw).map_err(|_| Error::MalformedElf)?;
+    let ident = header.e_ident();
+    let count = header.e_phnum(ENDIAN);
+    if ident.data != elf::ELFDATA2LSB
+        || ident.os_abi != elf::ELFOSABI_NONE
+        || ident.abi_version != 0
+        || ident.padding != [0; 7]
+        || header.e_type(ENDIAN) != elf::ET_DYN
+        || header.e_machine(ENDIAN) != elf::EM_RISCV
+        || header.e_version(ENDIAN) != u32::from(elf::EV_CURRENT)
+        || header.e_flags(ENDIAN) != elf::EF_RISCV_RVC
+        || header.e_ehsize(ENDIAN) != 64
+        || header.e_phentsize(ENDIAN) != 56
+        || header.e_phoff(ENDIAN) < 64
+        || header.e_phoff(ENDIAN) % 8 != 0
+        || count == 0
+        || count > MAX_PROGRAM_HEADERS
+    {
+        return Err(Error::UnsupportedHeader);
+    }
+    Ok(header)
 }

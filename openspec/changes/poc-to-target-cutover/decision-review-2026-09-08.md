@@ -3826,3 +3826,58 @@ ordinary custom target/SDK产物验收，不以此声称lp64生产ELF已经完�
 
 继续保留Thread/idle256KiB，不做单帧压缩；未更改C3 root/kernel源或重生冻结正式/QEMU工件。
 4.2保持开放，下一项为实际dynamic符号投影/ABI contract和两个合法provider闭包的identity corpus。
+
+## 82. 从真实ELF核对版本化直接符号，固定slot摘要
+
+承接`fc4a39b`，本轮从真实consumer/provider推进4.2；没有继续以人工非零symbol digest替代
+实际解析。新增`packaging::native_dynamic`及native-symbol-requirements-v1.0规范。
+
+### 采用的格式与解析取舍
+
+- 动态表、dynsym/dynstr/hash/version链全部通过PT_LOAD地址转换读取，不依赖section headers。
+  指针必须唯一落在一个file-backed范围；alias、跨段、BSS与溢出拒绝。PT_DYNAMIC的虚拟地址
+  与文件offset必须指向同一原始字节。复用上一轮RV64 header helper，保持原header规则不变。
+- 首个symbol profile要求标准DT_HASH，用nchain确定dynsym范围；producer设hash-style=sysv
+  或同时生成两种hash。暂不实现GNU-only hash遍历或从section table补救，不引入第二份count
+  metadata。此项是新的profile约束，已写入规范；hash链查找语义仍未由本阶段完整证明。
+- DT_NEEDED的原始顺序是局部ordinal；VERNEED.vn_file必须唯一对应它。版本index/hash/链长/
+  forward offset、weak/unknown flags、reserved index均检查。名字是有界ELF bytes，不做Unicode
+  或路径normalize。保留标准VERDEF parent，但exact匹配不借继承链模糊fallback。
+- per-slot symbol摘要固定name/version排序后的type/size字段，使用独立BLAKE3域和完整长度。
+  排除dynsym/VERSYM index、ordinal、SONAME、地址与provider选择，保持跨ELF复用slot的核心
+  契约不受链接器局部编号影响。FUNC需求size0，数据/TLS声明非零且与provider size全等；
+  ABI布局语义、TLS模型和relocation仍需后续验证。
+- VERSYM_HIDDEN在provider定义上表示非默认版本，不等于STV_HIDDEN可见性。显式
+  answer@SOS_TEST_1可匹配同名非默认导出，STV_HIDDEN导出仍拒绝。子代理复核建议一律拒绝
+  default_version=false；父代理用实际lld链接结果与exact版本语义否决该建议，保留针对性测试。
+
+标准参考已链接进规范：gABI dynamic/hash与LSB symbol versioning，只复用格式，不引入Linux
+全局搜索或启动语义。check_provider_symbols只检查显式传入的direct provider；PackageId/
+version/ABI contract/pin/policy和任何传递绑定仍不由该函数判定。
+
+### 实现和证据
+
+NativeElfDeclarations.check_dynamic_symbols把同一raw对象的真实dynamic facts与自身imports
+note逐条核对。上一轮“note/manifest相符，但实际没有DT_NEEDED”的合成样本现在被这个联合
+步骤明确拒绝；保留原声明层成功断言以显示两个门各自的意义。
+
+低消耗子代理负责fixture。首版误用其它clang路径并退回GCC，父代理要求使用本机已验证的
+/opt/homebrew/opt/llvm/bin/clang22.1.8重新生成；最终全部使用LLVM22.1.8。negative也改为
+真实链接未版本化provider，删除ignore-unresolved旁路。父代理将generator改为只写调用者
+选择的全新scratch目录、从PATH取工具，不递归删除参数路径或自动覆盖已入库工件。
+
+最终7个ELF：两个provider返回1/2，SONAME都是libanswer.so并导出非默认answer@SOS_TEST_1；
+versioned consumer存在真实undefined answer@SOS_TEST_1与R_RISCV_JUMP_SLOT；unversioned
+consumer作为负向；三个positive另生成无任何section headers版本。7个工件在独立scratch
+重建后逐字一致，尺寸/SHA256见fixture README。
+
+该组证明真实符号事实与两个显式provider的符号兼容，**不是两个合法ordinary package闭包**：
+它们没有ScriptOS notes、完整manifest、AbiContract或provenance，也未应用relocation或执行。
+OBJECT/TLS的type/size测试为合成字段变异，只证明当前字段检查，不声称加载或TLS模型已工作。
+
+验证：packaging原67项、note5项及新增dynamic6项全部通过，共78项。新测试覆盖剥离section、
+未对齐host bytes、独立摘要preimage、note错配、地址/alias/count/terminator、version链/hash/
+flags/index、weak/unversioned、准确版本/type/size/visibility错配及所有必需file-backed前缀截断。
+OpenSpec严格验证、rustfmt与diff检查通过。没有改shared wire或C3生产root/kernel，不重跑冻结
+QEMU或单帧优化。4.2继续开放；下一步是AbiContract及relocation/LoadPlan前置语义，再联合
+真实notes/manifest/provenance形成两个合法provider closure与完整身份corpus。

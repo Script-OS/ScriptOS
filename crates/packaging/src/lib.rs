@@ -13,6 +13,7 @@ mod elf_page_template;
 pub mod entropy_root;
 pub mod kernel_bootstrap;
 pub mod kernel_elf;
+pub mod native_dynamic;
 pub mod native_elf;
 #[path = "../../../machines/qemu-virt-m1-c3.rs"]
 pub mod qemu_virt_m1_c3;

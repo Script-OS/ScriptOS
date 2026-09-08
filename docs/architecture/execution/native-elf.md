@@ -208,7 +208,9 @@ PackageId/版本/ABI/symbol/pin是manifest与ELF共用的核心约束，`DtNeede
 临时§81进一步固定首个跨包symbol profile的最小边界：undefined imports必须具有标准symbol
 version，VERNEED.vn_file必须唯一对应当前ELF的一条DT_NEEDED。无版本跨包undefined、weak
 undefined及重复DT_NEEDED名拒绝；不以全进程搜索补齐。自身内部符号不因此强制版本化。
-notes外层已由native-notes v1固定；symbol canonical投影及实际dynamic核对仍属于未完成门。
+notes外层已由native-notes v1固定；临时§82进一步固定
+[symbol projection与dynamic核对](../../interfaces/storage-formats/native-symbol-requirements-v1.0.md)。
+该步骤只核对显式direct provider的符号，不代签AbiContract、relocation或完整package闭包。
 
 Rust 没有稳定的跨编译器 Rust ABI。跨包 RuntimeCode 若暴露稳定 C ABI 或明确版本化的 ScriptOS Native ABI，可以使用版本范围、AbiContractId 和 symbol version；若直接暴露 Rust 类型、trait、泛型布局或 Rust calling convention，则必须把相应canonical Rust ABI semantic profile与必要的revision pin写入consumer requirements，assembler再把满足它的exact provider PackageRevision锁入PackageInstance/AssemblyRevision，并在provenance中记录actual toolchain；无法形成稳定semantic profile时必须静态链接进主ELF。
 

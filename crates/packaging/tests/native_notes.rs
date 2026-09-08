@@ -246,8 +246,12 @@ fn nonempty_requirements_are_exact_subsets_not_chosen_providers() {
     declarations
         .check_manifest(&PackageManifest::parse(&canonical).unwrap(), 0)
         .unwrap();
-    // No matching DT_NEEDED/dynsym exists here. Subsequent dynamic validation
-    // must reject this synthetic mutation; only declaration equality is tested.
+    // The next stage now rejects this exact synthetic carrier: matching note /
+    // manifest declarations do not replace missing DT_NEEDED and dynamic facts.
+    assert_eq!(
+        declarations.check_dynamic_symbols().err(),
+        Some(packaging::native_dynamic::Error::Requirement)
+    );
     for offset in [
         2104 + 24 + 8,
         2104 + 24 + 40,
