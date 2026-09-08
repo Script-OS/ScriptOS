@@ -2150,3 +2150,10 @@ MM StartFailed 的 fault rollback 目前仍由 materializer 持有。后续应�
 ledger 的 RolledBack journal，并补齐该失败身份的 idle scrub 与 registry retirement admission。
 不能事后复制一份回滚权，也不能把已 Live 的 PM 送回整代 prepublication rollback。该项和真实
 MM StartFailed QEMU final-release 验收单独推进，2.4 不勾选。
+
+下一切片的 QEMU 触发候选（只读审计，尚未运行）：PM 先 Ready，再经正式零 spec WaitMany
+等待到原 `freeze_now + launch_timeout_ticks` 之后；唤醒后用 fresh Clock::Now 生成尚未过期的
+invocation deadline，再提交原 MM StartPermit。当前 profile 的 launch window 是 300,000,000
+ticks。这里要区分 invocation deadline 与封存的 launch-authority expiry：前者过期只会入口
+拒绝，后者在真实 StartCommit 重查时过期才产生 StartFailed。无需改 kernel fact/PTE/return，
+也不需要为失败验证新造一套 authority；实际调度可行性与终态仍待 harness 验证。
