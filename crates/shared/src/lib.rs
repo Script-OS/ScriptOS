@@ -31,6 +31,7 @@ pub mod content_abi_contract;
 pub mod device_gateway;
 pub mod entropy_source;
 pub mod interface_contract;
+pub mod interface_policy;
 pub mod invocation_policy;
 pub mod kernel_abi;
 #[cfg(feature = "machine-generation")]

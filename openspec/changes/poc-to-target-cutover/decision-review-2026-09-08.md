@@ -4380,3 +4380,36 @@ Action/LoadPlan单向消费已提交Assembly，Assembly不含live handle或反�
 后续按本文实现完整policy/namespace/state canonical输入，再把真实双provider接入完整
 实例/Assembly/Action绑定/LoadPlan/cache corpus；4.2、4.3、4.4保持原成功条件。本文没有
 提前开C4运行时，也不代签C5真实admission和普通用户StartCommit。
+
+## 91. 完整operation集的资源求交保留必需需求
+
+承接`124b7b9`，按§90实现已有明确语义的资源policy分量。新增
+`shared::interface_policy::resolve_resources`，输入完整InterfaceContract、完整候选规则和
+逐dispatch-key的OperationResourceLimits，输出仍是既有InvocationPolicyRuleProfile，直接
+复用304-byte编码。没有新增PolicySetSeal、独立持久wire或runtime registry。
+
+limits只表示部署允许的单次reservation、call时长、per-origin outstanding/四维budget与
+调用delegation上限，不是设备容量或当前用量。候选与limits必须和接口operation逐项完整
+对应，并保留OperationId/mode/call-kind整个键。候选规则先通过canonical和request contract
+检查，再收窄允许的时长、outstanding、各预算维度与调用delegation ceiling。
+
+operation units、单次reservation、request/attachment选择及bulk disposition保持候选原值。
+reservation必须同时满足部署的单次上限和收窄后的per-origin budget；任何维度不足都失败，
+不能靠减少需求凑出一个合法profile。零时长、零outstanding同样拒绝，零delegation则合法。
+先预检全部operation再写output，后半组失败不会泄露已收窄的前半组；成功不改output尾部。
+沿现有16-operation上限做两遍有界计算，没有堆分配或额外scratch registry。
+
+7项shared测试覆盖完整集合/键域、错序/重复/缺项、request错配、各资源维度的单次与累计
+上限、late failure零写入、精确边界、宽松limits不扩大候选、确定性/幂等、16项满集合和
+编码字段变化。packaging另复用已有完整Native+synthetic服务声明fixture：改变部署budget
+会改变规则bytes，同一manifest/原始对象/provenance仍通过self/profile/签名检查。该fixture
+不声称真实IPC服务已运行，也没有把预算写回PackageRevision。
+
+低消耗子代理只读核对IPC与预算语义，父代理实现并复核。helper不求initial capability/source
+授权交集，不检查reply或协议正文的实际实现，不代做跨operation/provider/workspace总额度
+和本代registry容量检查；max_call_ticks仍是时长而非AbsoluteDeadline。这些门与完整
+namespace/state/realm输入继续保留，函数返回Ok不产生安装或执行许可。
+
+验证：shared all-features 289项、packaging 125项通过，共414项；新增键域负例后7项专项
+复验通过。shared默认feature的RV64 no_std检查、OpenSpec严格检查、rustfmt/diff通过。
+未重建C3冻结root、未启动QEMU、未改变内核栈。4.2完整身份corpus及4.3/4.4仍开放。

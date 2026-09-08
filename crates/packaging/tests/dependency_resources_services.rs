@@ -622,3 +622,75 @@ fn service_choices_require_exact_contract_and_the_declared_entry_variant() {
         Err(Error::Coverage)
     );
 }
+
+#[test]
+fn resource_policy_changes_leave_the_same_complete_package_and_provenance_valid() {
+    use shared::interface_policy::{resolve_resources, OperationResourceLimits};
+    use shared::invocation_policy::{
+        encode_invocation_policy_rule, InvocationBudgetProfile as Budget,
+        InvocationPolicyDecisionProfile, InvocationPolicyRuleProfile,
+    };
+    let interface = interface_contract([10, 0], 1, false);
+    let contract = InterfaceContract::parse(&interface).unwrap();
+    let package = service_node([10; 32], &interface, &[], false);
+    let self_revision = package.revision();
+    let provenance = package.provenance.clone();
+    let candidates: Vec<_> = (0..contract.operation_count())
+        .map(|i| {
+            let op = contract.operation(i).unwrap();
+            InvocationPolicyRuleProfile {
+                operation: op.operation,
+                mode: op.semantics.kernel_mode(),
+                call_kind: op.call_kind,
+                minimum_inline_words: op.request_inline[0],
+                maximum_inline_words: op.request_inline[1],
+                minimum_descriptor_words: op.request_descriptor[0],
+                maximum_descriptor_words: op.request_descriptor[1],
+                attachment_count: op.request_attachment_count,
+                attachments: op.request_attachments,
+                decision: InvocationPolicyDecisionProfile {
+                    operation_units: 1,
+                    maximum_call_ticks: 100,
+                    reservation: Budget::new(10, 1, 0, 0),
+                    per_origin_outstanding_limit: 4,
+                    per_origin_budget_limit: Budget::new(40, 4, 0, 0),
+                    maximum_delegation_depth: 0,
+                    bulk_terminal_disposition: op.bulk_terminal,
+                },
+            }
+        })
+        .collect();
+    let mut limits: Vec<_> = candidates
+        .iter()
+        .map(|rule| OperationResourceLimits {
+            operation: rule.operation,
+            mode: rule.mode,
+            call_kind: rule.call_kind,
+            maximum_call_ticks: 100,
+            maximum_reservation: rule.decision.reservation,
+            per_origin_outstanding_limit: 4,
+            per_origin_budget_limit: rule.decision.per_origin_budget_limit,
+            maximum_delegation_depth: 0,
+        })
+        .collect();
+    let mut first = candidates.clone();
+    resolve_resources(&contract, &candidates, &limits, &mut first).unwrap();
+    limits[0].per_origin_outstanding_limit = 2;
+    limits[0].per_origin_budget_limit = Budget::new(20, 2, 0, 0);
+    let mut second = candidates.clone();
+    resolve_resources(&contract, &candidates, &limits, &mut second).unwrap();
+    assert_ne!(
+        encode_invocation_policy_rule(first[0]),
+        encode_invocation_policy_rule(second[0])
+    );
+    assert_eq!(
+        first[0].decision.reservation,
+        second[0].decision.reservation
+    );
+    // Both deployment choices use the same complete manifest, original objects
+    // and signature. Only the synthetic interface metadata has been introduced
+    // by this fixture; this does not claim a running service or installed policy.
+    package.check_self();
+    assert_eq!(package.revision(), self_revision);
+    assert_eq!(package.provenance, provenance);
+}

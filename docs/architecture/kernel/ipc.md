@@ -1118,6 +1118,12 @@ effective rule set。求交无解、任一 operation 缺少资源上限或计数
 结构范围与bulk语义，不产生安装许可，不代替整组policy求交、来源授权或reply/业务验证。
 C3原machine rule与policy-set格式保持不变；此codec不是ordinary Package Store已完成的证据。
 
+ordinary producer的资源求交分量现由`shared::interface_policy::resolve_resources`提供：
+完整候选规则与逐dispatch-key部署上限必须覆盖全部接口operation；允许的时长/outstanding/
+累计预算可收窄，必需reservation保持原值，任何维度不足则整组失败、output不变。
+它复用304-byte规则编码；initial capability/source授权、reply、跨operation总额度及本代
+registry容量仍单独验证，成功不产生PolicySetSeal，也不改动C3原machine规则来源。
+
 BootServiceSet 走同一份 authority-free canonical rule schema，但 producer 是 machine
 policy，而不是尚未运行的 Assembler。每个 `MachineEndpointPolicyProfile` 必须携带非空、
 严格排序的完整 rule set，并随 BootServiceSet policy digest 一起认证；磁盘 bundle 仍只

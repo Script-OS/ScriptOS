@@ -103,6 +103,30 @@ RuntimeCode进入同一地址空间后使用宿主的身份、CAP、safe和故�
 部署就把该服务的grants/state注入宿主。完整投影需区分进程内加载成员与独立Service provider
 的相关policy。§89的全包依赖投影是检查分量，不足以据此分配运行实例或载入全部依赖为ELF。
 
+### 已实现的完整operation集资源求交
+
+`shared::interface_policy::resolve_resources`接收已解析InterfaceContract、完整候选
+InvocationPolicyRuleProfile集合，以及每个dispatch key对应的OperationResourceLimits。
+后者固定单次reservation四维上限、call时长、per-origin outstanding/四维budget和调用
+delegation ceiling；它是部署输入，不是设备容量或当前资源用量。两个输入集合必须与
+contract逐operation完整对应，候选规则严格canonical，limits按同一key排列，不能只按
+OperationId配对而丢掉mode/call-kind。
+
+候选保留选定request/attachment结构、operation units、必需reservation及bulk disposition；
+helper先核对request结构符合完整接口，再对允许时长、outstanding、四维累计预算和调用
+delegation ceiling取min。原reservation必须同时满足部署单次上限和收窄后的累计预算。
+缺项、错序/重复、结构不匹配、零时长/零outstanding或资源不足都拒绝，不减少reservation。
+CPU/tick等数值直接沿既有规则量纲，不产生AbsoluteDeadline，也不做跨ClockEpoch换算。
+
+函数先预检整组再写调用方output，失败零写入、成功保留尾部；使用现有16-operation上限，
+无堆分配和新registry。结果直接复用既有304-byte规则编码，不新造一层独立policy wire。
+原始provider计划和realm上限仍属于完整部署输入，不能只保留当前求交结果就声称所有policy
+来源已经进入装配身份。
+
+这是资源求交分量，尚不覆盖initial capability/source授权求交、reply/业务语义验证、provider/
+workspace跨operation总额度、当前machine registry容量及运行期安装许可。完整Assembly
+仍须通过这些门，不能直接把函数的Ok当作PolicySetSeal或普通用户执行许可。
+
 ## 节点名、相等性与reconciliation
 
 持久PackageInstances表使用显式、部署域内唯一的声明键，供Actions和各类bindings引用。
