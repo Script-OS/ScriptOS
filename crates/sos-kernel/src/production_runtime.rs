@@ -3376,6 +3376,40 @@ fn classify_formal_post_mm_start_failure(
     }
 }
 
+/// Validate the original admitted post-MM root failure before replying to its PM caller.
+/// The caller supplies the lifecycle fact; the ledger independently binds it to the same
+/// retained StartFailed/rollback transaction. Unhealthy alone does not authorize a reply.
+pub(crate) fn formal_post_mm_terminal_start_failure_status(
+    ledger: &BootGenerationLedger,
+    root: BootRootStartPlan,
+    termination: TerminationFact,
+    error: BootRootStartError,
+) -> Result<KernelStatus, KernelStatus> {
+    let status = match error {
+        BootRootStartError::AuthorityRejected(status) if status != KernelStatus::Success => status,
+        BootRootStartError::LedgerRejected(_) => KernelStatus::OperationDenied,
+        _ => return Err(KernelStatus::StalePermit),
+    };
+    if ledger.phase() != BootGenerationPhase::Unhealthy
+        || ledger.root_is_pm_or_mm(root.process())? != (false, false)
+        || ledger.health().and_then(|health| health.unhealthy)
+            != Some(crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+                root_index: root.root_index(),
+                reason: crate::boot_generation_ledger::BootGenerationUnhealthyReason::RootStartFailed,
+            })
+        || termination.status != status as u64
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let rollback = ledger
+        .retained_terminal_root_fault_rollback(root)
+        .map_err(published_root_closure_status)?;
+    ledger
+        .preflight_terminal_root_closure(root, termination, rollback)
+        .map_err(published_root_closure_status)?;
+    Ok(status)
+}
+
 /// The sole production runtime owner instantiated by one kernel artifact.
 ///
 /// `PUB` is the artifact's exact Process/Thread publication boundary. It is owned transitively by
@@ -10784,7 +10818,7 @@ where
         if request.deadline.ticks < now.ticks {
             return Err(KernelStatus::DeadlineExceeded);
         }
-        let permit = {
+        let (permit, root) = {
             let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
             let permit = lifecycle.resolve_process_handle_object(
                 current.process(),
@@ -10800,7 +10834,7 @@ where
             ) {
                 return Err(KernelStatus::OperationDenied);
             }
-            permit
+            (permit, root)
         };
         let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
         let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
@@ -10835,6 +10869,26 @@ where
             Err(error) => {
                 if !error.wakes().as_slice().is_empty() {
                     production_boot_fatal();
+                }
+                if ledger.phase() == BootGenerationPhase::Unhealthy {
+                    if boot.handoff_phase()
+                        != crate::boot_memory_handoff::BootMemoryHandoffPhase::Committed
+                        || memory_control.phase()
+                            != crate::memory_control::MemoryControlPhase::Active
+                    {
+                        production_boot_fatal();
+                    }
+                    let termination = lifecycle
+                        .termination_fact(root.process())
+                        .unwrap_or_else(|_| production_boot_fatal());
+                    let status = formal_post_mm_terminal_start_failure_status(
+                        ledger,
+                        root,
+                        termination,
+                        error.error(),
+                    )
+                    .unwrap_or_else(|_| production_boot_fatal());
+                    return Err(status);
                 }
                 let health = ledger.health();
                 let post_mm_shape = match (health, formal_known_root_mask(ledger)) {
@@ -18956,7 +19010,7 @@ mod tests {
     }
 
     #[test]
-    fn formal_post_mm_start_failure_terminalized_generation_is_fatal() {
+    fn formal_post_mm_start_failure_without_original_root_proof_is_fatal() {
         let health = BootGenerationHealth {
             generation: BootGenerationId::new(1).unwrap(),
             started_mask: 0b111,

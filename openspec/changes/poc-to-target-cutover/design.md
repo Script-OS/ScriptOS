@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **post-MM StartFailed 原错误回复（2026-09-08）**：失败前固定PM原permit对应的canonical root plan，失败后核对原lifecycle/ledger termination、lease rollback、RootStartFailed首因及错误状态；MM handoff/control保持Committed/Active且wake为空。完整证明后按exact Unhealthy PM回复原状态，由其StartCommit错误分支自行退出；reconciliation与未提交的Active错误保留原规则，见启动退出正文与临时§59。
+
 - **零PC用户故障（2026-09-08）**：通用trap身份由硬件CSR与当前保存帧精确匹配，不要求sepc非零；真实NULL取指故障进入原Fault/Kernel D90。正常syscall仍单独校验ABI continuation，无新状态或接口，见启动退出正文和临时§57。
 
 - **Unhealthy PM 终态入口（2026-09-08）**：原ledger完整health/canonical PM StartFact和当前lifecycle执行共同授权既有PmTerminalOnly路由；普通请求在任何子分发前返回ProcessExiting及零结果，由PM自行声明退出。MM StartFailed保留原更强证明及原错误回复；真实硬件fatal仍走Fault/Kernel D90。保留原首因与PM barrier，不建通知、phase或第二owner，见启动退出正文和临时§56。

@@ -2401,3 +2401,112 @@ r3 runner SHA256 `69e1326350983785fa77ed127f352e84bdff8aa9976318321ba4eb4083d8a1
 observer SHA256 `a93d450aea30ce90822f272801909211d3e4a7fc5559a079eb69f8d9d8f709eb`；
 trace SHA256 `d59789040f5356b23c898a5f9cd9d75fbc0788d7366aa4e64b2ff100a68ae43a`。
 QEMU/GDB已退出，run.raw已删除。这是待处理的启动失败收尾，不混入§57的零PC检查修正。
+
+
+## 59. post-MM StartFailed 的原错误回复与 PM 自然退出
+
+### 本轮确认与裁决
+
+§58沿当前v46补录后确认，生产停止前原Start结果确为`AuthorityRejected(DeadlineExceeded)`，
+失败wake数为0。本次失败落在RNG的原StartPermit(slot4, generation1, kind9)，前三个
+post-MM返回依次为成功Audit、成功Block、失败RNG；这是观察时序下的真实launch期限失败，
+不能把§58两次第5次Start的root身份套到本次第4次Start。
+
+仅观察原内核返回，没有改用户请求、PC、trap或authority。冻结反汇编证明返回点0x89526从
+原栈结果槽读取tag，错误payload与wake count按调用者实际读取偏移取值；成功Result的同偏移
+不是failure字段，其原字节只保存，不解释为wake/error。失败call_now=1,741,891,750 ticks，
+用户invocation deadline=1,742,880,560，故不是入口拒绝一个已经过期的invocation deadline。
+原返回为tag2、error tag1、payload8、wake count0，随后旧回复分类进入production_boot_fatal。
+
+按既有授权采用最小接线：Start之前保留原PM permit解析出的BootRootStartPlan；终态失败时
+重用ledger `retained_terminal_root_fault_rollback`与`preflight_terminal_root_closure`，核对
+canonical root/StartFailed、lifecycle和ledger同一termination、原lease身份及RootStartFailed
+首因。状态须与该错误在原失败提交中的编码相等，拒绝Success和DeviceReconciliationRequired；
+MM handoff/control仍为Committed/Active，继续要求wake为空。仅完整证明通过后回复原状态，
+formal尾部按§56重验exact Unhealthy PM。PM原StartCommit错误分支自行发出ProcessExitDeclare，
+不注入PM退出、不重开Active能力、不增加failure owner或公开phase。未提交的Active错误仍走
+原分类；其它root/首因不能凭Unhealthy或非零status得到豁免。
+
+现有真实post-MM WaitSource耗尽fixture已扩展：原ResourceExhausted可回复，termination的
+status/AS/context/actor漂移、换MM root、Success/reconciliation/错误status均拒绝，first cause/
+原termination/rollback不变。定向lib测试通过；无--lib的host命令会命中既有kernel bin双panic
+实现，随后使用仓库lib目标验证。本轮不为此改host启动结构。formal61完整门通过：929项kernel host、signed raw语义及host/cross/ELF/debt检查；
+最深退出链仍231,328 bytes/256KiB。稳定期限失败QEMU与零PC回归均通过。
+
+
+### 负向现场的可复核证据
+
+`target/c3-test-generation-20260907/audit-seven-v46-post-mm-failure-probe/observations.json`
+保存原返回slot字节、permit、user request和调用时间，旁边的post-mm-failure-disassembly.txt
+保存完整调用者解码。runner SHA256 `529de416fc83291d396e51076f19cb5858a568f332887a4c128335e21d7dcca7`；
+observer SHA256 `92cb2b3c08fea494775ae94b7aa07bf0c7d593469814eee7eb5378ccba683d49`；
+trace SHA256 `03704fd555f0d5abb12d85b20186bd389210af57ac6a3b109899d41df5f73aa3`。
+原v46 kernel/raw身份见§57；本次没有任何寄存器写入，QEMU/GDB已退出、run.raw已删除。
+
+
+### 冻结v47与整代回收
+
+清单位于`target/c3-test-generation-20260907/audit-seven-v47/sha256.txt`。
+kernel SHA256 `97eab02a9dc19b15f178598eeadddceada6819118978f3e56ac31f31789d6d22`；
+signed raw SHA256 `dd565e300b4cbbbf75d0a7b0689d251b0f3b3cee3227b45b743479fd767112f2`；
+provisioned raw SHA256 `82e94b69e82eda0c1eb4e51da63180b314b042078c103c84b8405601cf5ec5c7`；
+受保护boot prefix SHA256 `ccce5085942219f3725984ed845050ef81ff7fdfcfe07fbf604aa49dea1b325d`。
+Boot/service ELF及profile保持v46身份；当前kernel/profile与冻结输入字节全等。
+
+稳定期限失败位于`audit-seven-v47-post-mm-expiry-final/observations.json`。MM真实Ready以后，
+在PM原Audit StartPermit的公开StartCommit位置先调用Clock、零spec WaitMany、fresh Clock，
+最后提交原permit与有效invocation deadline。Clock=1,266,359,970，Wait截止1,566,359,971，
+fresh Clock=1,566,482,650，invocation deadline再加10,000,000 ticks。只在原用户ecall/返回
+之间组织上述公开请求；没有改kernel authority、PTE或内核返回值。
+
+原Audit StartFailed与fault rollback各提交一次，用户实际收到`[8,0,0,0]`；随后保持真实返回
+PC，让PM原StartCommit错误分支自行提交`[2,8,7,0,0,0,0,2]`，没有注入PM Exit。PM source
+预检后切idle提交D90并清source plan/current；MM随后走special D90。两根published D130、
+五根unpublished fault rollback，829页semantic HS scrub逐条核对请求/响应及唯一backing/
+resident身份。七份final prepare先于全部effect，两次published与五次unpublished final release，
+七根Completion/双方ack后MemoryControl retire进入/返回各一次。834轮true后下一轮false；
+无unexpected stop，PM barrier后无用户恢复。
+runner SHA256 `080dbe2937f8695cbfd7ef7828410212d32fc321df1f1b0d0ed4609cb191ac60`；
+observer SHA256 `9fbf2921df068ff3f548fe45295b8d4cacf6c1054292d38416c45797b8c29e04`；
+trace SHA256 `c151c84e5bb09c28bd59ee72c5838e72c64a9c970881975f230646ac8489146b`；
+uart SHA256 `9c410acbbb3de7e08014c9d256d7b15ff98225bc46ba4075de3e32db98ae1965`。
+
+同内核`audit-seven-v47-audit-fetch-fault-final/observations.json`回归通过。原Audit PC=0真实
+取指页故障，经ordinary source/idle与原scratch清零，PM Clock获得ProcessExiting后自然退出；
+三根published/四根unpublished final wave、829页scrub、七根Completion/双方ack及一次
+MemoryControl退役，835轮结束，无unexpected stop或barrier后用户恢复。
+runner SHA256 `bbb581d64ec782e68c85882ca894971dd967b664575353c24fe11ca66003c0ec`；
+observer SHA256 `62acbf600d210023e7e2736edf30d07ced1221a08b0d7b808058e3821af2c6b6`；
+trace SHA256 `6229cb202239dc226545ffdb2346aed05a6f53d795786cc77392d6bd0557430b`。
+两次完整回收的QEMU/GDB均已退出并删除run.raw。
+
+全Ready后的Audit死亡矩阵仍未代签。`audit-seven-v47-audit-late-exit-minimal/observations.json`
+只在启动期确认各根真实Ready返回：MM及Audit/Block/RNG成功，第6次Start后PM自然发出
+Exit(status8, reason7)，探测在PM handler入口主动停止；Audit没有注入、没有全代回收断言。
+这补充证明自然发生的启动失败已越过旧fatal，但不能把启动失败当作七根Ready。
+runner SHA256 `e98cbc70178976be1078ab893e9397db38d6653fbf9a1b6f328a822d5755d5c2`，
+observer SHA256 `9e9985a042557886291f94576d35f268ee2c8b092b7b4a68c543f88cd4a8ccd8`，
+trace SHA256 `1af4440606614e2ef3d707abdbd7eec8694caa661e46fe631994ed4959a045cb`。
+下一探测继续去除注入前PM syscall回调，不修改生产deadline或假造Ready；2.3/2.4/2.7/2.8
+整体保持未完成。
+
+
+## 60. 七根启动期限与全Ready后故障验证（待独立核对）
+
+`audit-seven-v47-audit-late-exit-minimal-r2`继续去除注入前PM syscall回调，只保留每次Start
+和每根一次Ready返回观察。原六个StartCommit的invocation deadline依次为1,213,766,600、
+1,280,639,380、1,367,351,610、1,405,178,420、1,446,837,150、1,528,243,500 ticks。
+第一项到第六项跨度314,476,900 ticks；冻结C3 profile给每根的`launch_timeout_ticks`仍是
+300,000,000。MM及Audit/Block/RNG真实Ready，末次Start后PM原错误分支自然发出
+`[2,8,7,0,0,0,0,2]`；没有注入任何Audit故障，也没有执行任何用户寄存器写入。
+
+这次观察只停在PM退出handler入口，不代签完整回收或全部七根Ready。§59的稳定失败用例
+已另行证明原失败链的最终回收。下一步先核对各root的deadline起算、前置DAG/验证耗时与
+测试profile预算来源，再决定合理的有界启动窗口；不因要获得绿色结果就修改已签事实或
+在运行中延长期限。ordinary Unhealthy轮转、全Ready后Audit死亡与MM故障矩阵继续保留。
+
+证据：`target/c3-test-generation-20260907/audit-seven-v47-audit-late-exit-minimal-r2/observations.json`。
+runner SHA256 `8ac54351c90e8663d20d9ad2620fc20ffdcf113da4f2462757b4a6634de730a7`；
+observer SHA256 `f7039f9f8c8729da895141708fdf76768d1380ee60d9f52afbcc906bfbe30ebc`；
+trace SHA256 `4a524c46efabe65ea965545d0f4cd54422fc2c4ea850d07002eba075bfc57441`。
+所有本轮QEMU/GDB均已退出，run.raw已删除。原v47内核/profile与正式门证据保持，尚未修改deadline。

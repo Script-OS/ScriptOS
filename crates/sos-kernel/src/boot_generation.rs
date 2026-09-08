@@ -17022,6 +17022,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pm_ready.value().ready_mask, 0b001);
+        let original_mm_plan = ledger
+            .active_root_plan_for_permit(pm_process, mm_permit)
+            .unwrap();
         let mm_fact = *boot
             .start_production_mm(
                 &mut ledger,
@@ -17086,6 +17089,9 @@ mod tests {
         assert_eq!(mm_fact.process, mm_process);
 
         if exhaust_wait_sources {
+            let original_root_plan = ledger
+                .active_root_plan_for_permit(pm_process, driver_permit)
+                .unwrap();
             let mut occupied_wait_sources = std::vec::Vec::new();
             while let Ok(source) = endpoints.wait_core_mut().create_source() {
                 occupied_wait_sources.push(source);
@@ -17136,6 +17142,100 @@ mod tests {
                 Err(KernelStatus::StaleHandle)
             );
             assert!(device_owner.is_armed());
+            let original_error = failure.error();
+            assert_eq!(
+                crate::production_runtime::formal_post_mm_terminal_start_failure_status(
+                    &ledger,
+                    original_root_plan,
+                    termination,
+                    original_error,
+                ),
+                Ok(KernelStatus::ResourceExhausted)
+            );
+            let first_cause = ledger.health().unwrap().unhealthy;
+            let rollback = ledger
+                .retained_terminal_root_fault_rollback(original_root_plan)
+                .unwrap();
+
+            let mut drifted = termination;
+            drifted.status = KernelStatus::WrongState as u64;
+            assert_eq!(
+                crate::production_runtime::formal_post_mm_terminal_start_failure_status(
+                    &ledger,
+                    original_root_plan,
+                    drifted,
+                    original_error,
+                ),
+                Err(KernelStatus::StalePermit)
+            );
+            let mut drifted = termination;
+            drifted.address_space = None;
+            assert_eq!(
+                crate::production_runtime::formal_post_mm_terminal_start_failure_status(
+                    &ledger,
+                    original_root_plan,
+                    drifted,
+                    original_error,
+                ),
+                Err(KernelStatus::StalePermit)
+            );
+            let mut drifted = termination;
+            drifted.context = None;
+            assert_eq!(
+                crate::production_runtime::formal_post_mm_terminal_start_failure_status(
+                    &ledger,
+                    original_root_plan,
+                    drifted,
+                    original_error,
+                ),
+                Err(KernelStatus::StalePermit)
+            );
+            let mut drifted = termination;
+            drifted.actor = TerminationActor::ProcessSelf;
+            assert_eq!(
+                crate::production_runtime::formal_post_mm_terminal_start_failure_status(
+                    &ledger,
+                    original_root_plan,
+                    drifted,
+                    original_error,
+                ),
+                Err(KernelStatus::StalePermit)
+            );
+            for (plan, error) in [
+                (original_mm_plan, original_error),
+                (
+                    original_root_plan,
+                    BootRootStartError::AuthorityRejected(KernelStatus::Success),
+                ),
+                (
+                    original_root_plan,
+                    BootRootStartError::DeviceReconciliationRequired,
+                ),
+                (
+                    original_root_plan,
+                    BootRootStartError::AuthorityRejected(KernelStatus::WrongState),
+                ),
+            ] {
+                assert_eq!(
+                    crate::production_runtime::formal_post_mm_terminal_start_failure_status(
+                        &ledger,
+                        plan,
+                        termination,
+                        error,
+                    ),
+                    Err(KernelStatus::StalePermit)
+                );
+            }
+            assert_eq!(ledger.health().unwrap().unhealthy, first_cause);
+            assert_eq!(lifecycle.termination_fact(driver_process), Ok(termination));
+            assert_eq!(
+                ledger.root_termination_fact(driver_process),
+                Ok(Some(termination))
+            );
+            assert_eq!(
+                ledger.retained_terminal_root_fault_rollback(original_root_plan),
+                Ok(rollback)
+            );
             for source in occupied_wait_sources {
                 endpoints.wait_core_mut().destroy_source(source).unwrap();
             }

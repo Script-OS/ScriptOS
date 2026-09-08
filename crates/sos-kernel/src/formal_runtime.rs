@@ -7900,7 +7900,22 @@ unsafe fn formal_handle_pm_post_mm_start_commit(
         )
     };
     unsafe { FormalBootStartScratch::empty(scratch) };
-    let result = dispatched.unwrap_or_else(formal_trap_failure);
+    let result = match dispatched {
+        Ok(result) => result,
+        Err(status) => {
+            if let Ok(after) = unsafe { FormalRuntime::validate_formal_unhealthy_pm_trap(runtime) }
+            {
+                return_formal_pm_terminal_reply(
+                    execution,
+                    after,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                );
+            }
+            formal_trap_failure(status)
+        }
+    };
     return_formal_reply(runtime, execution, trapped_frame, continuation, result)
 }
 

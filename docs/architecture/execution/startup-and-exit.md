@@ -433,6 +433,12 @@ PM终态入口同时接受已经Unhealthy的原canonical PM：完整ledger healt
 或后到PM事实覆盖。真实PM硬件fatal仍以Fault/Kernel进入原D90。此准入不开放普通Active能力，
 也不允许PM barrier后恢复用户执行。
 
+post-MM StartCommit 在原 admitted root 上已经提交 StartFailed 时，回复端须核对失败前从 PM
+StartPermit 得到的 canonical plan、lifecycle/ledger 同一 termination、原 lease 的 fault rollback、
+RootStartFailed 首因和原错误状态；MM handoff/control 仍须为 Committed/Active。C3该路径继续
+要求返回wake为空。验证后将原状态回复给 exact Unhealthy PM，由PM自己的StartCommit错误
+分支声明退出。Device reconciliation不构成StartFailed，未提交失败的Active错误仍走原规则。
+
 M1 single-vHart的barrier采用一个固定root上限的事务：先在PM trap中预检所有未启动child的typed rollback、PM D90、
 ledger/readiness、scheduler和AddressSpace，再于首个mutation以前切到kernel-owned continuation stack。
 随后在同一不可失败gate内提交未启动child清理、真实PM D90与termination、ledger首因/readiness、
