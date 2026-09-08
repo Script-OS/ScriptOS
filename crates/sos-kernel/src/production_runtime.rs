@@ -32,7 +32,7 @@ use crate::{
         BootGenerationHealth, BootGenerationLedger, BootGenerationLedgerError,
         BootGenerationLedgerError::UnknownRootProcess, BootGenerationMaterialization,
         BootGenerationPhase, BootGenerationWaitCommit, PreparedBootRootReadyWait,
-        BOOT_GENERATION_POLICY_SETS,
+        PreparedPublishedRootClosure, BOOT_GENERATION_POLICY_SETS,
     },
     boot_materializer::{BootMaterializerError, BootPublishedRollbackOutcome},
     boot_start::{
@@ -54,8 +54,9 @@ use crate::{
     lifecycle::{
         AddressSpaceClosureKind, AddressSpacePhase, BootGenerationId, CompletionRecord,
         ExecutionSubject, ExitOperationId, FormalFirstVuExecution, PermitIssuer,
-        PreparedAddressSpaceSwitch, ProcessHandleTableAccess, ProcessPublicationAccess,
-        StartCommitAuthority, StartFact, TerminationActor, TerminationCause, TerminationFact,
+        PreparedAddressSpaceSwitch, PreparedPublishedD90FinalRelease, ProcessHandleTableAccess,
+        ProcessPublicationAccess, StartCommitAuthority, StartFact, TerminationActor,
+        TerminationCause, TerminationFact,
     },
     objects::ObjectAuthority,
     reply::{ReplyArena, REPLY_USE},
@@ -4055,10 +4056,7 @@ where
             &mut boot_router,
             resident,
         );
-        ledger.commit_published_root_address_space_closure(
-            root_closure,
-            completion.address_space_closure,
-        );
+        ledger.commit_published_root_completion(root_closure, completion);
         Ok(completion)
     }
 
@@ -5138,6 +5136,159 @@ where
                 resident,
             )?;
             lifecycle.commit_d130_address_space_reclaim(prepared, fault, resident)?;
+        }
+        Ok(true)
+    }
+
+    /// Observe the completed published-root wave without resolving recycled lifecycle slots.
+    /// The final wave is one local commit, so a partial set is never a legal idle boundary.
+    ///
+    /// # Safety
+    /// The caller owns the idle mutation gate and verified the hardware/current idle tuple.
+    pub(crate) unsafe fn generation_published_reclaim_complete(
+        target: *mut Self,
+    ) -> Result<bool, KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        if ledger.next_pm_terminated_root_d90()?.is_some() {
+            return Ok(false);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let mut completed = 0;
+        let mut total = 0;
+        for termination in ledger.terminated_generation_roots()? {
+            total += 1;
+            if lifecycle.termination_fact(termination.process)? != termination {
+                return Err(KernelStatus::StalePermit);
+            }
+            if let Ok(completion) = lifecycle.completion_record(termination.process) {
+                ledger
+                    .validate_published_root_completion(completion)
+                    .map_err(published_root_closure_status)?;
+                if !lifecycle.completion_acknowledged(completion.process, completion.exit)?
+                    || !ledger
+                        .published_root_completion_acknowledged(completion)
+                        .map_err(published_root_closure_status)?
+                {
+                    return Err(KernelStatus::WrongState);
+                }
+                completed += 1;
+            }
+        }
+        if completed != 0 && completed != total {
+            return Err(KernelStatus::WrongState);
+        }
+        Ok(total != 0 && completed == total)
+    }
+
+    /// Prepare every published root and ledger completion slot before the first final effect.
+    /// Commit in canonical root order under the same gate; PM closes its child permit
+    /// observations before child finalization recycles those permits. No per-root progress
+    /// phase escapes this activation, and no external operation occurs in the commit tail.
+    ///
+    /// # Safety
+    /// The caller owns the idle mutation gate and verified the hardware/current idle tuple.
+    #[inline(never)]
+    pub(crate) unsafe fn progress_generation_published_final_release(
+        target: *mut Self,
+    ) -> Result<bool, KernelStatus> {
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let generation = ledger.generation().ok_or(KernelStatus::WrongState)?;
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        if !lifecycle.execution_inactive() || waits.registration_count() != 0 {
+            return Err(KernelStatus::WrongState);
+        }
+        let resident_state = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        if resident_state.initialized_generation() != Some(generation) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let resident = resident_state.authority_mut()?;
+        let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
+        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let mut router = boot.published_final_release_router(objects, memory_control);
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let mut plans: [Option<(
+            PreparedPublishedD90FinalRelease<PRODUCTION_THREAD_SLOTS, MAX_HANDLES_PER_PROCESS>,
+            PreparedPublishedRootClosure,
+        )>; MAX_BOOT_ROOTS] = core::array::from_fn(|_| None);
+        let mut count = 0;
+        for termination in ledger.terminated_generation_roots()? {
+            if lifecycle.termination_fact(termination.process)? != termination {
+                return Err(KernelStatus::StalePermit);
+            }
+            let prepared = lifecycle.prepare_published_d90_final_release(
+                termination.process,
+                termination.exit,
+                fault,
+                &mut ipc,
+                &mut router,
+                resident,
+            )?;
+            let root = ledger
+                .preflight_published_root_closure(
+                    prepared.process(),
+                    prepared.exit(),
+                    termination.lifecycle_epoch,
+                    prepared.address_space(),
+                    prepared.expected_initial_layout_seal_digest(),
+                    termination,
+                )
+                .map_err(published_root_closure_status)?;
+            let PreparedPublishedRootClosure::BootRoot { root_index, .. } = &root else {
+                return Err(KernelStatus::StalePermit);
+            };
+            let slot = plans
+                .get_mut(*root_index)
+                .ok_or(KernelStatus::StalePermit)?;
+            if slot.is_some() {
+                return Err(KernelStatus::StalePermit);
+            }
+            *slot = Some((prepared, root));
+            count += 1;
+        }
+        if count == 0 {
+            return Err(KernelStatus::WrongState);
+        }
+        // Each table was checked individually above. Shared Buffer/Device observations must
+        // also fit the total release count across this whole final wave before any effect.
+        for (plan, _) in plans.iter().flatten() {
+            for object in plan.final_objects() {
+                if matches!(object.kind, HandleType::Buffer | HandleType::Device) {
+                    let references = plans
+                        .iter()
+                        .flatten()
+                        .flat_map(|(other, _)| other.final_objects())
+                        .filter(|found| *found == object)
+                        .count();
+                    router.preflight_published_final_release(
+                        object,
+                        u32::try_from(references).map_err(|_| KernelStatus::ResourceExhausted)?,
+                    )?;
+                }
+            }
+        }
+        // All fallible preparation is complete. The remaining operations assert the facts
+        // owned by these plans and cannot publish a partially completed wave to another caller.
+        for (prepared, root) in plans.into_iter().flatten() {
+            let completion = lifecycle.commit_published_d90_final_release(
+                fault,
+                prepared,
+                &mut ipc,
+                &mut router,
+                resident,
+            );
+            ledger.commit_published_root_completion(root, completion);
+            lifecycle
+                .acknowledge_completion(completion.process, completion.exit)
+                .expect("the just-published exact tombstone is waiting for its trusted owner ack");
+            ledger
+                .acknowledge_published_root_completion(completion.process, completion.exit)
+                .expect("the same gate just retained the complete published root record");
         }
         Ok(true)
     }
@@ -11940,7 +12091,7 @@ pub(crate) fn replay_published_d90_completion(
         return Err(KernelStatus::AlreadyCompleted);
     }
     ledger
-        .ensure_published_root_address_space_closure(completion)
+        .ensure_published_root_completion(completion)
         .map_err(published_root_closure_status)?;
     Ok(Some(completion))
 }

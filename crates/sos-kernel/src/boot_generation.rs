@@ -14197,6 +14197,82 @@ mod tests {
     }
 
     #[test]
+    fn published_root_completion_ledger_requires_exact_record_and_ack() {
+        let (mut ledger, blueprint, generation, _pm, child, _waits) = active_two_root_wait_ledger();
+        let termination = termination_fact(generation, child, blueprint.root(1).unwrap().role, 2);
+        ledger.mark_root_lost(termination).unwrap();
+        let snapshot = HandleTable::<1>::new().snapshot_id();
+        let completion = crate::lifecycle::test_ledger_completion_fixture(
+            termination,
+            child.final_layout_digest(),
+            snapshot,
+        );
+
+        // A closure alone must not stand in for the complete lifecycle result.
+        ledger
+            .force_unpublished_root_attempt_facts_for_test(
+                1,
+                termination,
+                completion.address_space_closure,
+            )
+            .unwrap();
+        assert_eq!(
+            ledger.validate_published_root_completion(completion),
+            Err(BootGenerationLedgerError::InvalidFailureFact)
+        );
+        assert_eq!(ledger.ensure_published_root_completion(completion), Ok(()));
+        assert_eq!(ledger.root_completion_record(1), Ok(Some(completion)));
+        assert_eq!(ledger.root_completion_acknowledged(1), Ok(false));
+        assert_eq!(
+            ledger.published_root_completion_acknowledged(completion),
+            Ok(false)
+        );
+
+        let mut mismatch = completion;
+        mismatch.finalized.threads_released = 1;
+        // Model a missing closure with an already-retained record. A conflicting replay must
+        // reject before repairing any part of that record set.
+        ledger
+            .clear_unpublished_root_attempt_facts_for_test(1)
+            .unwrap();
+        ledger.mark_root_lost(termination).unwrap();
+        assert_eq!(
+            ledger.ensure_published_root_completion(mismatch),
+            Err(BootGenerationLedgerError::InvalidFailureFact)
+        );
+        assert_eq!(ledger.root_address_space_closure_fact(1), Ok(None));
+        assert_eq!(ledger.root_completion_record(1), Ok(Some(completion)));
+        assert_eq!(ledger.root_completion_acknowledged(1), Ok(false));
+        assert_eq!(ledger.ensure_published_root_completion(completion), Ok(()));
+        assert_eq!(ledger.ensure_published_root_completion(completion), Ok(()));
+        assert_eq!(
+            ledger.validate_published_root_completion(completion),
+            Ok(())
+        );
+
+        assert_eq!(
+            ledger.acknowledge_published_root_completion(completion.process, completion.exit,),
+            Ok(())
+        );
+        assert_eq!(ledger.root_completion_acknowledged(1), Ok(true));
+        assert_eq!(
+            ledger.published_root_completion_acknowledged(completion),
+            Ok(true)
+        );
+        assert_eq!(
+            ledger.acknowledge_published_root_completion(completion.process, completion.exit,),
+            Ok(())
+        );
+        assert_eq!(
+            ledger.acknowledge_published_root_completion(
+                completion.process,
+                ExitOperationId::new(completion.exit.raw() + 1).unwrap(),
+            ),
+            Err(BootGenerationLedgerError::InvalidFailureFact)
+        );
+    }
+
+    #[test]
     fn published_root_closure_preflight_rejects_boot_root_before_active_phase() {
         let (ledger, blueprint, generation, pm, _) = sealed_two_root_ledger();
         let termination = termination_fact(generation, pm, blueprint.root(0).unwrap().role, 1);

@@ -6896,6 +6896,11 @@ impl BootGenerationLedger {
         if self.root_address_space_closure_facts[root_index].is_some() {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
+        if self.root_completion_records[root_index].is_some()
+            || self.root_completion_acknowledged[root_index]
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
         Ok(PreparedPublishedRootClosure::BootRoot {
             root_index,
             termination,
@@ -6905,12 +6910,24 @@ impl BootGenerationLedger {
         })
     }
 
-    pub(crate) fn ensure_published_root_address_space_closure(
-        &mut self,
+    fn validate_published_completion_common(
+        &self,
         completion: CompletionRecord,
     ) -> Result<(), BootGenerationLedgerError> {
         if completion.process != completion.termination.process
             || completion.exit != completion.termination.exit
+            || completion.finalized.process != completion.process
+            || completion.finalized.exit != completion.exit
+            || u32::try_from(completion.finalized.handles_closed).ok()
+                != Some(completion.handle_table_closure.closed_handle_count())
+            || completion.handle_table_closure.process() != completion.process
+            || completion.handle_table_closure.exit() != completion.exit
+            || completion.ipc_closure.is_some_and(|closure| {
+                closure.process() != completion.process || closure.exit() != completion.exit
+            })
+            || completion.device_closure.is_some_and(|receipt| {
+                receipt.driver() != completion.process || receipt.exit() != completion.exit
+            })
             || completion.address_space_closure.kind() != AddressSpaceClosureKind::PublishedD90
             || completion.address_space_closure.process() != completion.process
             || completion.address_space_closure.exit() != completion.exit
@@ -6919,6 +6936,16 @@ impl BootGenerationLedger {
         {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
+        Ok(())
+    }
+
+    /// Validate one complete published-root CompletionRecord against the already retained
+    /// termination and address-space closure facts. This is observation only.
+    pub(crate) fn validate_published_root_completion(
+        &self,
+        completion: CompletionRecord,
+    ) -> Result<(), BootGenerationLedgerError> {
+        self.validate_published_completion_common(completion)?;
         let address_space = completion
             .termination
             .address_space
@@ -6942,22 +6969,81 @@ impl BootGenerationLedger {
                 .initial_layout_seal_digest(),
             completion.termination,
         )?;
-        match self.root_address_space_closure_facts[root_index] {
-            Some(existing) if existing == completion.address_space_closure => Ok(()),
+        if self.root_address_space_closure_facts[root_index]
+            != Some(completion.address_space_closure)
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        if self.root_completion_records[root_index] != Some(completion) {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        Ok(())
+    }
+
+    /// Idempotently retain the complete published-root CompletionRecord for an exact replay.
+    pub(crate) fn ensure_published_root_completion(
+        &mut self,
+        completion: CompletionRecord,
+    ) -> Result<(), BootGenerationLedgerError> {
+        self.validate_published_completion_common(completion)?;
+        let address_space = completion
+            .termination
+            .address_space
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        if completion.address_space_closure.address_space() != address_space {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let Some(root_index) =
+            self.published_root_index_for_termination(completion.process, completion.termination)?
+        else {
+            return Ok(());
+        };
+        self.validate_published_boot_root_closure(
+            root_index,
+            completion.process,
+            completion.exit,
+            completion.termination.lifecycle_epoch,
+            address_space,
+            completion
+                .address_space_closure
+                .initial_layout_seal_digest(),
+            completion.termination,
+        )?;
+        if self.root_address_space_closure_facts[root_index]
+            .is_some_and(|existing| existing != completion.address_space_closure)
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        match self.root_completion_records[root_index] {
+            Some(existing) if existing != completion => {
+                return Err(BootGenerationLedgerError::InvalidFailureFact)
+            }
+            Some(_) => {}
+            None if self.root_completion_acknowledged[root_index] => {
+                return Err(BootGenerationLedgerError::InvalidFailureFact)
+            }
+            None => {}
+        }
+        if self.root_address_space_closure_facts[root_index].is_none() {
+            self.commit_published_root_address_space_closure(
+                PreparedPublishedRootClosure::BootRoot {
+                    root_index,
+                    termination: completion.termination,
+                    lifecycle_epoch: completion.termination.lifecycle_epoch,
+                    address_space,
+                    initial_layout_seal_digest: completion
+                        .address_space_closure
+                        .initial_layout_seal_digest(),
+                },
+                completion.address_space_closure,
+            );
+        }
+        match self.root_completion_records[root_index] {
+            Some(existing) if existing == completion => Ok(()),
             Some(_) => Err(BootGenerationLedgerError::InvalidFailureFact),
             None => {
-                self.commit_published_root_address_space_closure(
-                    PreparedPublishedRootClosure::BootRoot {
-                        root_index,
-                        termination: completion.termination,
-                        lifecycle_epoch: completion.termination.lifecycle_epoch,
-                        address_space,
-                        initial_layout_seal_digest: completion
-                            .address_space_closure
-                            .initial_layout_seal_digest(),
-                    },
-                    completion.address_space_closure,
-                );
+                self.root_completion_records[root_index] = Some(completion);
+                self.root_completion_acknowledged[root_index] = false;
                 Ok(())
             }
         }
@@ -7360,7 +7446,7 @@ impl BootGenerationLedger {
         Ok(())
     }
 
-    pub(crate) fn commit_published_root_address_space_closure(
+    fn commit_published_root_address_space_closure(
         &mut self,
         prepared: PreparedPublishedRootClosure,
         fact: AddressSpaceClosureFact,
@@ -7405,6 +7491,69 @@ impl BootGenerationLedger {
             Some(existing) => assert_eq!(*existing, fact),
             None => *slot = Some(fact),
         }
+    }
+
+    /// Commit the complete published-root closure after its exact lifecycle completion has been
+    /// produced. The caller must have preflighted the completion slot; this half cannot fail.
+    pub(crate) fn commit_published_root_completion(
+        &mut self,
+        prepared: PreparedPublishedRootClosure,
+        completion: CompletionRecord,
+    ) {
+        let PreparedPublishedRootClosure::BootRoot { root_index, .. } = prepared else {
+            return;
+        };
+        assert!(self
+            .validate_published_completion_common(completion)
+            .is_ok());
+        assert!(self.root_completion_records[root_index].is_none());
+        assert!(!self.root_completion_acknowledged[root_index]);
+        self.commit_published_root_address_space_closure(
+            prepared,
+            completion.address_space_closure,
+        );
+        self.root_completion_records[root_index] = Some(completion);
+        assert!(self.validate_published_root_completion(completion).is_ok());
+    }
+
+    pub(crate) fn acknowledge_published_root_completion(
+        &mut self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<(), BootGenerationLedgerError> {
+        let termination = self
+            .root_termination_facts
+            .iter()
+            .flatten()
+            .copied()
+            .find(|termination| termination.process == process)
+            .ok_or(BootGenerationLedgerError::UnknownRootProcess)?;
+        let Some(root_index) = self.published_root_index_for_termination(process, termination)?
+        else {
+            return Err(BootGenerationLedgerError::UnknownRootProcess);
+        };
+        let completion = self.root_completion_records[root_index]
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        if completion.process != process || completion.exit != exit {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        self.validate_published_root_completion(completion)?;
+        if self.root_completion_acknowledged[root_index] {
+            return Ok(());
+        }
+        self.root_completion_acknowledged[root_index] = true;
+        Ok(())
+    }
+
+    pub(crate) fn published_root_completion_acknowledged(
+        &self,
+        completion: CompletionRecord,
+    ) -> Result<bool, BootGenerationLedgerError> {
+        self.validate_published_root_completion(completion)?;
+        let root_index = self
+            .published_root_index_for_termination(completion.process, completion.termination)?
+            .ok_or(BootGenerationLedgerError::UnknownRootProcess)?;
+        Ok(self.root_completion_acknowledged[root_index])
     }
 
     fn published_root_index_for_termination(

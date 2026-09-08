@@ -3182,7 +3182,7 @@ impl<const HANDLES: usize, const THREADS: usize> PreparedD90ExitFreeze<HANDLES, 
     }
 }
 
-/// Host-only typed final D90 release core for a published fault domain. This token is move-only,
+/// Typed final D90 release core for a published fault domain. This token is move-only,
 /// binds the exact fault release plan, and never accepts a caller-supplied reclaim digest.
 #[must_use = "prepared published D90 final release must be committed or discarded"]
 pub(crate) struct PreparedPublishedD90FinalRelease<const THREADS: usize, const HANDLES: usize> {
@@ -3769,6 +3769,15 @@ impl<const THREADS: usize, const HANDLES: usize>
 
     pub(crate) const fn expected_initial_layout_seal_digest(&self) -> [u8; 32] {
         self.expected_initial_layout_seal_digest
+    }
+
+    /// Immutable observations for the generation-wide reference-count preflight. The original
+    /// prepared close plans remain private to this token and are consumed only by final release.
+    pub(crate) fn final_objects(&self) -> impl Iterator<Item = ObjectRef> + '_ {
+        self.handles[..self.handle_count]
+            .iter()
+            .flatten()
+            .map(|handle| handle.object())
     }
 }
 
@@ -19680,6 +19689,18 @@ impl<
             .ok_or(KernelStatus::InvalidHandle)
     }
 
+    pub(crate) fn completion_acknowledged(
+        &self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<bool, KernelStatus> {
+        let completion = self.completion_record(process)?;
+        if completion.exit != exit {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(self.tombstones[process.slot as usize].acknowledged)
+    }
+
     /// Acknowledge an exact kernel-minted [`CompletionRecord`] after its trusted owner has
     /// recorded the death fact.  The acknowledgement is deliberately crate-private: PM/boot
     /// coordination must acquire the authority to call it through the later production trap
@@ -25405,6 +25426,84 @@ pub(crate) mod testutil {
 }
 
 #[cfg(test)]
+pub(crate) fn test_ledger_completion_fixture(
+    termination: TerminationFact,
+    initial_layout_seal_digest: [u8; 32],
+    handle_snapshot: HandleTableSnapshotId,
+) -> CompletionRecord {
+    // This fixture is for ledger identity/replay checks only; it does not represent real VM
+    // reclaim effects. A small local VM supplies only a valid root identity for the digest.
+    let process = termination.process;
+    let exit = termination.exit;
+    let address_space = termination.address_space.expect("fixture address space");
+    let lifecycle_epoch = termination.lifecycle_epoch;
+    let mut vm: vm::VmCore<1, 1, 1> = vm::VmCore::new();
+    let root = vm.alloc_root().expect("fixture root identity");
+    let reclaim = AddressSpaceReclaimIdentity {
+        teardown_key: ResidentTeardownKey::new(process, exit, lifecycle_epoch, address_space)
+            .expect("fixture teardown key"),
+        address_space,
+        asid: 1,
+        root,
+        root_gpa: 0x4000,
+        process,
+        exit,
+        lifecycle_epoch,
+        initial_layout_seal_digest,
+        page_set_digest: [1; 32],
+        owner_set_digest: [2; 32],
+        disposition_digest: [3; 32],
+        prepare_digest: [4; 32],
+        leaf_count: 0,
+        unique_page_count: 0,
+        scrub_page_count: 0,
+        retained_page_count: 0,
+        remaining_attachment_count: 0,
+        remaining_owner_count: 0,
+    };
+    let address_space_closure = AddressSpaceClosureFact::published(
+        DetachedAddressSpaceClosureObservation {
+            reclaim,
+            target_harts: 0,
+            vm_leaf_digest: [5; 32],
+            resident_detach_digest: [6; 32],
+            scrubbed_digest: [7; 32],
+        },
+        AddressSpaceClosureOutcome::Reclaimed { next_generation: 2 },
+        PublishedAddressSpaceClosureDetails {
+            historic_owner: ThreadKey::new(process.slot, process.generation)
+                .expect("fixture thread key"),
+            pending_count: 0,
+            thread_set_digest: [8; 32],
+            current_view_count: 0,
+            current_view_digest: [9; 32],
+            release_digest: [10; 32],
+        },
+    );
+    CompletionRecord {
+        process,
+        exit,
+        termination,
+        finalized: FinalizedFact {
+            process,
+            exit,
+            threads_released: 0,
+            handles_closed: 0,
+        },
+        handle_table_closure: HandleTableClosureFact {
+            process,
+            exit,
+            pre_close_snapshot: handle_snapshot,
+            post_close_snapshot: handle_snapshot,
+            closed_handle_count: 0,
+        },
+        address_space_closure,
+        ipc_closure: None,
+        device_closure: None,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     extern crate std;
 
@@ -25712,6 +25811,11 @@ mod tests {
         };
 
         assert_eq!(auth.completion_record(process), Ok(completion));
+        assert_eq!(auth.completion_acknowledged(process, exit), Ok(false));
+        assert_eq!(
+            auth.completion_acknowledged(process, ExitOperationId::new(exit.raw() + 1).unwrap()),
+            Err(KernelStatus::StalePermit)
+        );
         assert_eq!(
             auth.allocate_draft(epoch()),
             Err(KernelStatus::ResourceExhausted),
@@ -25729,6 +25833,7 @@ mod tests {
         assert_eq!(auth.completion_record(process), Ok(completion));
 
         assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));
+        assert_eq!(auth.completion_acknowledged(process, exit), Ok(true));
         assert_eq!(auth.completion_record(process), Ok(completion));
         assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));
         assert_eq!(auth.completion_record(process), Ok(completion));

@@ -1525,3 +1525,73 @@ observer `189270c48df3e518241b7b9234a47d7be909d84098e29f786038e7ecd97d5707`，
 trace `e2a56c876a2f1e5fa6201b5dddbda3992234b3e10f91856840e9f7675d624946`。
 完整响应与输入/trace/UART 摘要在 observations.json，已逐项核验；运行 raw 已删除，QEMU/GDB 已退出。
 新增 MemoryControl 最终观察预检仍由 host 用例证明，正式最终 HandleTable 路径留待下一切片接线。
+
+
+## 46. 已发布root最终回收采用整组提交
+
+继续 §45 的独立切片。重新核对 startup-and-exit §2.17 的约束：最终回收前必须准备全部 root 与
+ledger completion 槽，不能把后一 root 的可失败检查放在前一 root Completion 发布之后。按用户
+授权采用原有整组提交方向，不增加每 root 的持久半完成 phase。
+
+正式 idle 在全部 D130 detach/scrub 完成后，先为每个已 StartCommit root 形成原
+PreparedPublishedD90FinalRelease 与 ledger closure plan，并额外统计所有计划中 Buffer/Device
+的合计引用释放数。全部只读预检成功后，在同一 gate 按 canonical root index 消费计划。C3 的
+PM 是 index 0，先关闭其 child StartPermit observations，随后 child finalize 才回收 permit 槽，
+避免 PM 的后续重验遇到已经变为 Vacant 的 permit。fault domain、空 root/ASID、AddressSpace
+slot、实际 HandleTable、Thread/Process publication 均由原 lifecycle composite 回收。
+
+ledger 复用已有 root_completion_records / root_completion_acknowledged，保存完整
+TerminationFact + AddressSpaceClosureFact + CompletionRecord。完整 record 落定后，同 gate
+确认 lifecycle 的 exact tombstone，再确认 ledger；旧的 closure-only replay repair 接口删除。
+纯观察同时核对完整三件套与两侧 ack，拒绝仅有相同 closure digest 但 FinalizedFact 不同的记录。
+整组全部完成后，下一次 idle 直接凭这些 exact completion 返回“已发布 root 无剩余回收工作”，
+不再调用依赖 live ProcessSlot 的 IPC/Device/D130 查询。混合半组 Completion 不是合法 idle 边界。
+
+这不表示整代 retirement：未 StartCommit root 的 rollback、未 Ready MM 的 Prepared control /
+Armed handoff、materializer/resident/gateway generation owner 与 AuditStream 最终收束仍需各自证明。
+不放宽 remaining owner 校验，也不把未发布 root 套入 PublishedD90。
+
+**代码复核与测试**：subagent 初版 validator 只比较 closure，父复核补齐完整 record 相等；ensure
+改为先检查 record 冲突和 ack 一致性，再补写任何 closure，避免失败却产生副作用。新增 ledger
+身份 fixture 只验证 record/replay/ack，不代证 VM effects；使用实际小 VM 分配合法 TableRef，未使用
+unsafe zeroed。定向用例验证 closure 存在但 record 缺失时拒绝、同 closure 不同 Completion 拒绝、
+record 已有但 closure 缺失时冲突重放零副作用、exact ensure 和 ack 重放、错误 exit 拒绝。
+既有 lifecycle ack 用例补充只读 ack 状态观察；内核常规测试 925 项通过。
+
+**构建证据**：formal45 完整 host/cross/ELF/debt 与签名 raw 语义门通过（该门运行时新增 unit
+fixture 尚未合入，门内为 924+1；新增测试随后单独及全量 host 验证）。退出调用深度仍 230,704
+bytes，Thread/idle 256KiB 不变。冻结 audit-seven-v33：kernel
+`58c4571b660ad259a89d2971f2356ba70cf03d25f36345b026ea989df99bd594`；boot/profile/七 root ELF
+同 v32。signed raw `150c209643bc2dc1f272fd65c8f1c9e58fd74c921e9ecc9f03bdbd243d8da3f6`，
+provisioned raw `5981770d6fa8ce3e4b12967a288ef954da718710dc92b2c0764131a2047ab68d`，protected
+prefix `e25e18225496cfa82097891769f4ae00574702da3288197cd4711eacadc179ce` 逐字节不变。
+
+首个 v33 观测在启动期主动终止：冻结 ELF 显示 address-space closure、typed completion tail 与
+lifecycle ack 已内联，不能依赖它们的独立符号。第二版保留实际生命周期 composite 返回、fault
+release、publication finalize、ledger commit/ack 的观测，并由最终 exact completion/ack 观察证明
+整组闭合。没有为观测而修改生产代码或添加符号锚点。首个目录保留，不计通过。
+
+
+**范围复核**：最初只读审计从 generic StartPrepare 推测 PM 表包含 child ProcessHandle；进一步
+检查正式 InitialHandlePlan、RootStartPermit producer 与 formal StartCommit，确认 C3 PM 只有
+self Process 和 child StartPermit observations，该推测不适用于本场景。因此没有为此放宽最终
+Process 分支；普通进程观察句柄的通用关闭语义不混入当前切片。
+
+
+**最终 v33 QEMU 证据**：`audit-seven-v33-generation-final-release2/` 通过。六个 child Ready 后仅
+从 PM 用户请求 ProcessExit；本次存在一个 Pending bulk Invocation，按原 ReturnOnAnyTerminal
+策略完成 terminal/归还，随后全部 IPC/Device/placement 前置闭合。7 个 D130 detach、829 次真实
+HS scrub/journal commit 后，final wave 的全部 7 次 prepare 均发生在首个提交动作前。
+实测每个 root 按 fault release → publication finalize → lifecycle Completion 返回 → ledger
+完整 record commit → ledger ack 的顺序结束，共 7 组；原 composite 的 inline root/ASID/句柄
+关闭由该实际成功返回与最终 typed closure 校验证明，未伪造单独函数计数。lifecycle ack 位在
+下一轮 completion 观察中与 ledger ack 一起逐项核对。
+
+整组提交只占一轮 true；本次累计 868 轮 true，第 869 轮 false，done=true。每轮 idle SP 为
+0x4a671000，current_context/sscratch 为零，退出后没有用户 restore。false 的唯一成功来源是
+全部已发布 root 的 exact 三件套与两侧 ack 校验通过；其余 source/generation owner 尚未退役。
+runner `b7671825a979115e3ee4756d278830dec6c93b6845343049384a717983ba1283`，
+observer `ea779b9a179a4d55feb1bf869573915d0841df3d966a03c487efc7fd52867f30`，
+trace `e90b91c37385c7ffe913938f73a623f4dcefda686893a55dbafd036bdf7c6ec6`。
+完整输入、响应与计数在 observations.json，文件摘要已核验，QEMU/GDB 已退出，运行 raw 已删除。
+2.4 仍未勾选；未启动/未 Ready 路径与整代 owner retirement 继续独立推进。

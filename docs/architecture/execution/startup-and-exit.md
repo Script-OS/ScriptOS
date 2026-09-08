@@ -940,10 +940,16 @@ exact Process/Exit解析当前事实，不读PM提供的资源完成位；unpubl
 ledger对每个canonical root保存`TerminationFact + AddressSpaceClosureFact`观察对；整代commit在同一
 单hart runtime gate内按root顺序写CompletionRecord，全部成功后才一次推进ledger与retire
 materializer。因gate内没有外部观察点，这个规范化顺序是M1的本地原子commit；不需要也不允许
-为每个root增加持久的半完成phase。当前实现尚缺“首个lifecycle mutation以前一次准备全部ledger
-completion槽”的整代plan：它仍可能在前一root已经发布CompletionRecord后，才由后一root的可失败ledger
-record拒绝。因此上述顺序仍是必须完成的P0契约，不是已经闭合的实现事实；修正方式是把ledger record
-拆成整代effect-free preflight和不返回`Result`的commit half，而不是增加新phase或receipt。
+为每个root增加持久的半完成phase。早期实现缺少“首个lifecycle mutation以前一次准备全部ledger
+completion槽”的整代plan，可能在前一root已经发布CompletionRecord后才由后一root的可失败ledger
+record拒绝；必须以整代effect-free preflight和不返回`Result`的commit half关闭，不能增加新phase或receipt。
+
+2026-09-08 的正式已 StartCommit root 收尾已接入该约束：所有原 typed final-release 与 ledger 槽先
+完成准备，同时核对跨表 Buffer/Device 总释放数，再同 gate 按 canonical root index 消费。C3 的 PM
+先关闭其 child StartPermit observations，child 后续 finalize 才回收 permit 槽。完整 Completion
+保存后依次确认 lifecycle 与 ledger；下一 idle 观察必须核对全部已发布 root 的精确三件套和两侧 ack。
+v33 QEMU 已覆盖七根全Ready且带Pending bulk的实际完整关闭。该证据不表示未启动root rollback、
+未Ready MM的Prepared/Armed收尾或整代materializer/gateway owner retirement已经完成；见临时评审§46。
 
 boot materializer dense journal只可为已发布BootRoot提供expected mapping/page-set约束和generation
 rollback计数；它不能代签普通D90 receipt。已StartCommit的BootRoot rollback复用这条composite，

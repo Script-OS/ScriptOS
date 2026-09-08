@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **已发布 root 最终回收整组提交（2026-09-08）**：全部 D130 拆页/清零后，先准备所有 root 的原 typed final-release 与 ledger 槽，核对跨表引用总数，再同 gate 按 canonical root index 提交。C3 PM 首先关闭其 child permit observations；完整 Completion 存入原 ledger 数组后确认 lifecycle 和 ledger，下一 idle 只读核对整个已发布 root 集合，避免查询已回收槽。不新增持久中间相位；未启动 root 与 generation owner retirement 另行闭合。见临时评审 §46。
+
 - **D130 拆页与 MM 观察收尾（2026-09-08）**：全代前置屏障后，从原 AddressSpace phase / scrub journal 每次拆除一个 AS 或清零一页。Ready MM 的最终 control 观察以 Revoking 和 lifecycle exact TerminationFact 证明可关闭，保留 binding/profile 至整代回收。root/ASID、fault domain、HandleTable、Completion 仍须后续 typed final release，不把本阶段无工作视为退役。见临时评审 §45。
 
 - **设备退出分层（2026-09-08，按用户授权采用推荐方案）**：全D90和IPC之后先terminal revoke原DmaWindow，再在原Revoking lease/revoke operation下记录fn25硬件quiesce，保留MMIO/DMA attachment及physical owner。全设备静止后逐项解绑，从原custodian pin journal完成backing unpin/release和resident detach，最后fn24释放Device、销毁其WaitSource，并由ObjectAuthority联合验证pin/Buffer条件后向lifecycle提交driver receipt。terminal Buffer保留引用，交给后续D130/HandleTable闭包释放；不建第二份owner表或游标。见设备正文§7、D72/D90补充与临时评审§40–42。

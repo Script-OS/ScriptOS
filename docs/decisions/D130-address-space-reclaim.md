@@ -291,8 +291,12 @@ Ready MM 的 MemoryControl 最终观察只接受 Revoking，并核对 lifecycle-
 
 正式 idle caller 在整代 D90/IPC/Device/runtime placement 屏障后，每次从原 AddressSpace phase 和
 resident scrub journal 推进一个 detach 或一页 HS scrub。all-owner reservation 只活在本次 gate，
-不跨 gateway scrub。全部 DetachedAwaitingScrub 页完成后仍须上述 typed final release；此时返回
-“本阶段无工作”不代表 Completion 或整代 retirement。实现与证据边界见临时评审 §45。
+不跨 gateway scrub。全部 DetachedAwaitingScrub 页完成后，再一次准备所有已发布 root 的上述
+final release 与 ledger completion 槽；跨表 Buffer/Device 合计引用也须在首个 effect 前预检。
+同 gate 按 canonical root index 提交，C3 PM 先关闭 child permit observations，随后 child finalize
+才能回收这些 permit。每个完整 Completion 进入原 ledger 数组后，确认 lifecycle tombstone 和 ledger。
+最终 idle 只读核对整个已发布 root 的精确 Completion 与两侧 ack；未启动 root 与 generation owner
+retirement 不由该结果代签。实现与实际 QEMU 证据见临时评审 §45–46。
 
 Unpublished路径使用另一个不可转换的`PreparedUnpublishedRollbackFinalRelease`：它只接受exact
 StartFailed/TerminationFact、已关闭的unpublished lease/view、无fault route/thread/pending、完成的scrub
