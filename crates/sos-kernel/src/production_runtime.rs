@@ -4805,13 +4805,13 @@ where
     }
 
     /// Stop device-originated work after every root has passed D90 and IPC reclamation. One
-    /// successful step records a real hardware quiesce fact; DMA/MMIO/pin ownership remains
-    /// retained for the following teardown stages. No user execution or progress cursor is added.
+    /// successful step either records hardware quiesce or detaches one existing DMA/MMIO
+    /// attachment. Backing pins remain owned for subsequent reclamation; no cursor is added.
     ///
     /// # Safety
     /// The caller owns the idle mutation gate and verified the exact hardware/current idle tuple.
     #[inline(never)]
-    pub(crate) unsafe fn progress_generation_device_quiesce(
+    pub(crate) unsafe fn progress_generation_device_reclaim(
         target: *mut Self,
     ) -> Result<bool, KernelStatus> {
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
@@ -4822,6 +4822,7 @@ where
             return Err(KernelStatus::WrongState);
         }
         let mut selected = None;
+        let mut attachment = None;
         for termination in ledger.terminated_generation_roots()? {
             if lifecycle.termination_fact(termination.process)? != termination {
                 return Err(KernelStatus::StalePermit);
@@ -4834,6 +4835,17 @@ where
             }
             let (required, complete) = lifecycle
                 .exit_record_device_reclaim_state(termination.process, termination.exit)?;
+            if let Some(found) = objects
+                .devices()
+                .driver_attachment_needing_reclaim(termination.process, termination.exit)?
+            {
+                if !required || complete {
+                    return Err(KernelStatus::WrongState);
+                }
+                if attachment.is_none() {
+                    attachment = Some((termination, found));
+                }
+            }
             if let Some(device) = objects
                 .devices()
                 .driver_device_needing_quiesce(termination.process, termination.exit)?
@@ -4846,9 +4858,9 @@ where
                 }
             }
         }
-        let Some((termination, device)) = selected else {
+        if selected.is_none() && attachment.is_none() {
             return Ok(false);
-        };
+        }
         let owner =
             unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) }.get_mut()?;
         if Some(owner.generation()) != ledger.generation() {
@@ -4856,21 +4868,32 @@ where
         }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-        let devices = objects.devices_mut();
-        let (_, wakes) = owner.begin_device_lifecycle_revoke(
-            devices,
-            waits,
-            device,
-            termination.process,
-            termination.exit,
-        )?;
-        assert!(wakes.as_slice().is_empty());
-        owner.quiesce_device_lifecycle_revoke(
-            devices,
-            device,
-            termination.process,
-            termination.exit,
-        )?;
+        if let Some((termination, device)) = selected {
+            let devices = objects.devices_mut();
+            let (_, wakes) = owner.begin_device_lifecycle_revoke(
+                devices,
+                waits,
+                device,
+                termination.process,
+                termination.exit,
+            )?;
+            assert!(wakes.as_slice().is_empty());
+            owner.quiesce_device_lifecycle_revoke(
+                devices,
+                device,
+                termination.process,
+                termination.exit,
+            )?;
+        } else if let Some((termination, attachment)) = attachment {
+            let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+            owner.reclaim_device_attachment(
+                lifecycle,
+                objects,
+                termination.process,
+                termination.exit,
+                attachment,
+            )?;
+        }
         Ok(true)
     }
 

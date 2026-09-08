@@ -1191,3 +1191,76 @@ ledger或返回值。每次fn25的完整tuple与kernel实际保存grant逐字节
 observations.json固定boot/kernel/PM/raw与runner/observer/trace/UART SHA；observer所用kernel
 指令也保存到quiesce-kernel-disassembly.txt。QEMU/GDB已退出，临时run.raw已清理。2.4继续
 保留未完成，后续按原attachment/pin来源闭合解绑、backing释放和最终driver reclaim receipt。
+
+
+## 41. 从已保存的静止事实推进附件解绑
+
+接续§40，正式退出在全部Device已quiesced之后，每个idle迭代处理一个原attachment。
+不增加cursor或资源副本：从现有Device/attachment slot核对driver、exit、lease/epoch、
+resource revision和revoke operation后选择；同driver优先DMA，再MMIO，整次扫描不因
+找到第一个候选而跳过后面的错误状态。尚未quiesced的设备交给原前置阶段；未终结Prepared
+不能被当作Live解绑。ReleasedMmio只是既有terminal tombstone，不重复调用HS。
+
+**裁决**：DMA typed receipt只由Device slot保存的fn25 grant与exact LiveDma attachment
+私有派生，原任意completion sequence构造器仅保留为测试夹具。沿用attachment已有的
+quiesce_sequence字段，以同lease/revoke operation的稳定编号标识这次硬件静止，不再新建
+硬件计数器。它与完整Device/lease/binding/pin身份一起核对，不充当随后独立铸造的unmap号。
+
+DMA复用现有reverse composite：同operation HS unmap/release成功后，在同kernel门内删除
+Device attachment与pin-use；失败保留原attachment、quiesce sequence、unmap operation和
+pin-use。MMIO复用原VS clear+sfence、HS unmap+hfence、HS release、Device与AddressSpace
+terminal提交，接受D90后的Frozen AddressSpace及exact DeviceClosing重试。owner的Stop
+journal必须已由quiesce成功提交释放；未知Stop/DMA事务不得穿透到MMIO gateway。
+
+**范围与后续债务**：这里只解绑Device附件，pin本身及DmaWindow Buffer仍保留。已有
+`PinnedDmaBufferReceipt`保存custodian，清除attached_use后仍能追溯pin，但当前没有正式的
+custodian pin枚举与DmaWindow terminal联合回收。Device reclaim receipt目前只检查Device
+附件，不能据此宣称pin/Buffer/resident已回收；下一切片需从现有custodian与Buffer来源闭合，
+不建第二份owner表。MMIO Released layout tombstone的最终处理继续属于D130闭包。
+本轮不调用final fn24或driver reclaim；2.4仍未完成，Thread/idle栈保持256KiB。
+
+
+**机制与构建证据**：扩展现有DMA逆序测试，先拒绝无quiesce/错driver/错exit，再由保存的
+exact grant派生receipt；HS release失败后重新派生仍得到同一receipt，pin-use阻止提前unpin。
+selector额外夹具验证第二个同kind附件不会被误拒绝，并验证后续Prepared不能因已有候选而
+漏检。MMIO owner测试覆盖Begin前拒绝、Stop journal占用时拒绝、quiesce后HS unmap失败的
+DeviceClosing重试、错exit不再次调用transport以及同unmap operation终结。
+初次MMIO测试误期望WrongState，实际先命中Stop journal门返回ProviderDead；修正测试预期，
+保留生产拒绝顺序，重试通过。
+
+formal38完整host/cross/ELF/debt/signed raw门通过：915常规kernel与1签名raw语义测试，
+退出入口209,696 bytes、HS启动入口126,080 bytes，仍使用256KiB Thread/idle栈。
+冻结`audit-seven-v26/`：kernel SHA256
+`1606a2913758fe941530a35604fe7baea024503dd0c71ec65935754896299112`，boot仍为v25的
+`23484f8b76ca7d6bc83d4e40d840377e12442204c4f4be9e023394de81ed4a88`；profile与七个root ELF
+均不变。signed raw为`ecbf4934067bc9f062e4a52cb4c44d5c366c02dca8b2d5622410bb051424cf39`，
+正常data区provisioned raw为`8d3508e89b3807b9ac1cf035b6d2c8ed7f03422688ec71b19e175af4840feaeb`。
+
+
+**v26实际运行发现并修复G-stage提交顺序错误**：QEMU完成前置14轮和首个DMA解绑，随后
+首个MMIO unmap在HiveBase `device_gstage.rs`触发leaf-table一致性断言，done=false。本次运行
+不能作为附件闭包通过证据；rejected-observation.json保留失败状态、输入与observer日志身份。
+原因是`commit_unmap`先把UnmapPrepared slot移成Vacant，再按slot核对仍然存在的PTE；该校验
+必然把正常leaf看成未记账。修正为仍持有原slot时验证，再移动prepared shootdown token、清leaf、
+完成hfence，最后检查新表一致性。没有关闭断言，也没有放宽PTE/owner匹配。
+
+独立host harness直接加载实际`device_gstage.rs`，旧有map→unmap测试在修复前复现同一断言。
+修复后5项通过，新增两aperture回归证明撤销第一个不影响peer的leaf、slot及后续shootdown。
+脚本与source/dependency哈希在`device-gstage-host/`；该HS module的host测试当前不是原全量
+host gate的默认目标，不能把formal38通过写成它已被覆盖。初次harness选到与shared不匹配的
+Homebrew rustc，改为与正式host依赖一致的stable rustc后取得上述复现和修复证据。
+
+
+**最终v27证据**：修复后formal39完整门再次通过；kernel/profile/root ELF和signed raw保持v26
+身份，只有boot更新为`a8bb9eb170098cc5bd9082a5ab3281f5084a8ac7cd301dc54a8653775d58d025`。
+`audit-seven-v27-generation-attachments/`完成六个child Ready后，通过PM用户请求触发退出。
+前置仍为6次D90（MM第6）、1次bulk/Invocation terminal、5份IPC receipt、2次真实硬件quiesce；
+随后Block DMA→Block MMIO→RNG DMA→RNG MMIO共4个attachment成功。八次真实HS回复
+覆盖fn20/21各两次及fn10/11各两次，unmap与release完整tuple全等，unmap operation依次11–14。
+每个owner composite成功返回后才计作attachment完成，没有把入口命中当作解绑成功。
+
+总计18轮true、第19次false，done=true，各轮SP仍0x42380000，current_context/sscratch为零，
+退出后无用户restore。没有注入kernel状态、PTE、ledger或返回值。observations.json固定全部
+输入和observer/runner/trace/UART SHA，相关kernel指令保存在attachment-disassembly.txt；
+QEMU/GDB已退出，临时run.raw已删除。backing pin和DmaWindow仍按设计保留，fn24与driver
+reclaim未调用；这不是整代retirement，2.4保持未完成。

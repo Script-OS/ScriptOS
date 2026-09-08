@@ -1,6 +1,6 @@
 //! Exact 4KiB G-stage backend for Device MMIO apertures.
 //!
-//! This module is production-shaped but deliberately not reachable from the formal trap yet. The
+//! This backend serves the authenticated formal private Device gateway. The
 //! C3 boot owner moves the existing root plus pre-reserved L1/L0 pages and the generation-scoped
 //! active/resident shootdown authority into one exact backend. The formal private Device gateway
 //! can reach this owner only after record-derived trap provenance and Frozen inventory checks.
@@ -795,6 +795,9 @@ impl<S: GStageShootdownAuthority, const APERTURES: usize> GStageMmioBackend
         let slot = self
             .locate(aperture)
             .expect("aperture authority unmaps only its exact prepared G-stage record");
+        // The accounting slot still describes live leaves until their stores are cleared.
+        // Validate before moving its prepared token out; Vacant would incorrectly expect zeros.
+        assert!(self.leaf_table_is_exact());
         let (mapping, shootdown) =
             match core::mem::replace(&mut self.slots[slot], DeviceGStageSlot::Vacant) {
                 DeviceGStageSlot::UnmapPrepared { mapping, shootdown } => (mapping, shootdown),
@@ -803,7 +806,6 @@ impl<S: GStageShootdownAuthority, const APERTURES: usize> GStageMmioBackend
                     panic!("Device G-stage unmap commit requires prepared shootdown state")
                 }
             };
-        assert!(self.leaf_table_is_exact());
         assert!(self.leaves_match(mapping));
         for page in 0..mapping.page_count {
             let gpa = mapping.gpa_base + u64::from(page) * DEVICE_PAGE_BYTES;
@@ -971,6 +973,35 @@ mod tests {
         assert_eq!(backend.shootdown.committed, 2);
         assert_eq!(l0.0[0], 0);
         assert_eq!(l0.0[1], 0);
+    }
+
+    #[test]
+    fn revoking_one_aperture_keeps_peer_leaves_accounted_and_owned() {
+        let mut root = Root([0; ROOT_ENTRIES]);
+        let mut l1 = Table([0; TABLE_ENTRIES]);
+        let mut l0 = Table([0; TABLE_ENTRIES]);
+        let mut backend = backend(&mut root, &mut l1, &mut l0);
+        let first = DeviceApertureId::new(0, 1).unwrap();
+        let peer = DeviceApertureId::new(1, 1).unwrap();
+        backend
+            .prepare_map(first, workspace(), 0x2000_0000, 0x1000_1000, 1, true)
+            .unwrap();
+        backend.commit_map(first);
+        backend
+            .prepare_map(peer, workspace(), 0x2000_1000, 0x1000_2000, 1, true)
+            .unwrap();
+        backend.commit_map(peer);
+        backend.preflight_unmap(first).unwrap();
+        backend.commit_unmap(first);
+        assert_eq!(l0.0[0], 0);
+        assert_eq!(l0.0[1], leaf_pte(0x1000_2000, true));
+        assert!(backend.leaf_table_is_exact());
+        assert!(backend.locate(first).is_err());
+        assert!(backend.locate(peer).is_ok());
+        backend.preflight_unmap(peer).unwrap();
+        backend.commit_unmap(peer);
+        assert_eq!(l0.0[1], 0);
+        assert_eq!(backend.shootdown.committed, 4);
     }
 
     #[test]

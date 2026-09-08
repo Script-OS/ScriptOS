@@ -21,7 +21,7 @@
 
 ## Decisions
 
-- **设备退出分层（2026-09-08，按用户授权采用推荐方案）**：在原Revoking lease与revoke operation下先记录硬件quiesce，保留MMIO/DMA attachment及physical owner，再解绑并最终释放。零attachment门不能阻止先取得DMA停止事实。正式路径现接入fn25可信quiesce、QEMU reset/PLIC与kernel slot/journal提交；全D90和IPC之后逐设备静止，attachment/pin释放仍待后续闭合。见设备正文§7、D72/D90补充及[临时记录§40](decision-review-2026-09-08.md#40-c3设备静止接入正式退出路径)。
+- **设备退出分层（2026-09-08，按用户授权采用推荐方案）**：在原Revoking lease与revoke operation下先记录硬件quiesce，保留MMIO/DMA attachment及physical owner，再解绑并最终释放。零attachment门不能阻止先取得DMA停止事实。正式路径现接入fn25可信quiesce、QEMU reset/PLIC与kernel slot/journal提交；全D90和IPC之后逐设备静止，全设备静止后逐项撤销DMA/MMIO附件，pin/Buffer及最终释放仍待后续闭合，见临时评审§41。见设备正文§7、D72/D90补充及[临时记录§40](decision-review-2026-09-08.md#40-c3设备静止接入正式退出路径)。
 
 - **Runtime栈容量（2026-09-08，用户允许扩大）**：按该方向，本轮实现选择Thread/idle stack 256KiB，runtime调用深度/live-token预算240KiB、入口余量16KiB；保留D126 bootstrap 64KiB及HS128KiB独立预算。优先直接编码，不再为旧24KiB阈值增加拆分或scratch。最终ELF深度、kernel image/backing及signed raw/QEMU仍须核实，既有终止原子性与回收所有权保持。初次128KiB取舍见[临时决策§30](decision-review-2026-09-08.md#30-用户裁决扩大内核栈停止围绕旧单帧阈值做优化)，MM联合D90后的256KiB调整见临时决策§33。
 

@@ -365,6 +365,69 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         )
     }
 
+    /// Reclaim one retained attachment using the Device's saved HS quiesce fact. The caller
+    /// owns the lifecycle mutation gate; no VU payload can supply the hardware completion.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn reclaim_device_attachment<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const START_PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const BUFFERS: usize,
+        const BUFFER_BYTES: usize,
+        const DEVICES: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            START_PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, ATTACHMENTS>,
+        driver: ObjectRef,
+        exit: crate::lifecycle::ExitOperationId,
+        attachment: DeviceAttachmentId,
+    ) -> Result<(), KernelStatus> {
+        match attachment.kind {
+            crate::device::DeviceAttachmentKind::Dma => {
+                let (pins, devices) = objects.dma_bind_parts_mut();
+                let quiesce = devices.quiesced_dma_attachment(driver, exit, attachment)?;
+                self.unmap_dma(pins, devices, attachment, quiesce)
+            }
+            crate::device::DeviceAttachmentKind::Mmio => {
+                self.admit_private_transport()?;
+                if !matches!(self.transport_journal, DeviceTransportJournal::Idle) {
+                    return Err(KernelStatus::ProviderDead);
+                }
+                let devices = objects.devices();
+                let device = devices.live_mmio_attachment(attachment)?.device;
+                let request = devices
+                    .preflight_device_revoke_start(device, driver, exit)?
+                    .ok_or(KernelStatus::StalePermit)?;
+                if !devices.device_is_quiesced(device, request)? {
+                    return Err(KernelStatus::WrongState);
+                }
+                unmap_device_mmio(
+                    &mut self.gateway,
+                    lifecycle,
+                    objects,
+                    &mut self.operations,
+                    attachment,
+                )
+            }
+        }
+    }
+
     /// Native Device v1 provider dispatch for MapMmio/UnmapMmio/BindDma. This is a host-testable
     /// production contract, not a second trap router: the outer router must retain ownership of
     /// generic meta operations and call this method only for Device operations 1/2/3 after the
@@ -6513,6 +6576,8 @@ mod tests {
         request: Option<DeviceRevokeRequest>,
         calls: usize,
         bad_quiesce_once: bool,
+        mmio_unmap: Option<(u64, u64)>,
+        fail_unmap_once: bool,
     }
 
     impl DeviceGatewayTransport for QuiesceWireTransport {
@@ -6561,6 +6626,28 @@ mod tests {
                     }
                     words
                 }
+                DeviceGatewayFunction::UnmapMmio => {
+                    let key = (args[0], args[1]);
+                    if let Some(saved) = self.mmio_unmap {
+                        assert_eq!(saved, key);
+                    }
+                    self.mmio_unmap = Some(key);
+                    if core::mem::take(&mut self.fail_unmap_once) {
+                        return [DeviceGatewayStatus::WrongState as u64, 0, 0, 0, 0, 0, 0, 0];
+                    }
+                    let request = self.request.unwrap();
+                    [
+                        0,
+                        args[0],
+                        request.lease.packed(),
+                        request.lease_epoch,
+                        20,
+                        args[1],
+                        0,
+                        0,
+                    ]
+                }
+                DeviceGatewayFunction::ReleaseMmio => [0; 8],
                 _ => [DeviceGatewayStatus::WrongState as u64, 0, 0, 0, 0, 0, 0, 0],
             }
         }
@@ -6660,12 +6747,24 @@ mod tests {
                 request: None,
                 calls: 0,
                 bad_quiesce_once: false,
+                mmio_unmap: None,
+                fail_unmap_once: false,
             }),
             NoDmaControlPage,
         );
+        assert_eq!(
+            owner.reclaim_device_attachment(&mut life, &mut objects, driver, exit, attachment),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(owner.gateway.transport.calls, 0);
         owner
             .begin_device_lifecycle_revoke(objects.devices_mut(), &mut waits, device, driver, exit)
             .unwrap();
+        assert_eq!(
+            owner.reclaim_device_attachment(&mut life, &mut objects, driver, exit, attachment),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(owner.gateway.transport.calls, 1);
         owner
             .quiesce_device_lifecycle_revoke(objects.devices_mut(), device, driver, exit)
             .unwrap();
@@ -6693,6 +6792,40 @@ mod tests {
                 .preflight_device_stop(device, driver, exit),
             Err(KernelStatus::StalePermit)
         );
+        owner.gateway.transport.fail_unmap_once = true;
+        assert_eq!(
+            owner.reclaim_device_attachment(&mut life, &mut objects, driver, exit, attachment),
+            Err(KernelStatus::ProviderDead)
+        );
+        let unmap = owner.gateway.transport.mmio_unmap;
+        assert!(unmap.is_some());
+        assert!(objects.devices().live_mmio_attachment(attachment).is_ok());
+        assert_eq!(
+            owner.reclaim_device_attachment(
+                &mut life,
+                &mut objects,
+                driver,
+                ExitOperationId::new(71).unwrap(),
+                attachment
+            ),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert_eq!(owner.gateway.transport.calls, 3);
+        owner
+            .reclaim_device_attachment(&mut life, &mut objects, driver, exit, attachment)
+            .unwrap();
+        assert_eq!(owner.gateway.transport.mmio_unmap, unmap);
+        assert_eq!(owner.gateway.transport.calls, 5);
+        assert_eq!(
+            objects
+                .devices()
+                .driver_attachment_needing_reclaim(driver, exit),
+            Ok(None)
+        );
+        assert!(objects
+            .devices()
+            .preflight_device_stop(device, driver, exit)
+            .is_ok());
     }
 
     #[test]
@@ -6708,6 +6841,8 @@ mod tests {
                 request: None,
                 calls: 0,
                 bad_quiesce_once: true,
+                mmio_unmap: None,
+                fail_unmap_once: false,
             }),
             NoDmaControlPage,
         );

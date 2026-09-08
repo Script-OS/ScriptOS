@@ -1109,9 +1109,9 @@ impl PreparedDmaPinUse {
     }
 }
 
-/// Device service/driver stop path 对 exact binding 完成 queue fence、interrupt drain 与
-/// device-side ownership barrier 后签发的 typed precondition。它不是 VU 可导入 receipt；
-/// `completion_sequence` 只用于拒绝零值/未完成占位，不充当 gateway operation。
+/// Exact binding 的硬件静止前置事实。正式路径只从 Device slot 保存的 HS quiesce grant 派生；
+/// completion_sequence 使用该 lease/revoke operation 的稳定非零编号，不额外铸造计数器，
+/// 也不作为后续 unmap 的 operation。它不是 VU 可导入的 receipt。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DmaDeviceQuiesceReceipt {
     device: ObjectRef,
@@ -1123,6 +1123,7 @@ pub struct DmaDeviceQuiesceReceipt {
 }
 
 impl DmaDeviceQuiesceReceipt {
+    #[cfg(test)]
     pub(crate) const fn from_trusted_device_service(
         device: ObjectRef,
         lease: DeviceLeaseId,
@@ -4499,6 +4500,108 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         Ok(candidate)
     }
 
+    pub(crate) fn driver_attachment_needing_reclaim(
+        &self,
+        driver: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<Option<DeviceAttachmentId>, KernelStatus> {
+        let mut dma_candidate = None;
+        let mut mmio_candidate = None;
+        for slot in &self.attachments {
+            let (id, device, prepared) = match slot {
+                AttachmentSlot::PreparedDma(value) => (value.id, value.device, true),
+                AttachmentSlot::LiveDma(value) => (value.id, value.device, false),
+                AttachmentSlot::PreparedMmio(value) => (value.id, value.device, true),
+                AttachmentSlot::LiveMmio(value) => (value.id, value.device, false),
+                AttachmentSlot::ReleasedMmio(_) => continue,
+                AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => continue,
+            };
+            let device_slot = self.locate(device)?;
+            let DeviceSlot::Revoking {
+                record,
+                exit: found_exit,
+                revoke_operation,
+                quiesced,
+                ..
+            } = self.devices[device_slot]
+            else {
+                continue;
+            };
+            if record.binding.driver != driver {
+                continue;
+            }
+            if found_exit != exit {
+                return Err(KernelStatus::AlreadyCompleted);
+            }
+            let Some(grant) = quiesced else {
+                continue;
+            };
+            if grant.physical_device() != record.binding.physical_device
+                || grant.lease() != record.binding.lease
+                || grant.lease_epoch() != record.binding.lease_epoch
+                || grant.resource_revision() != record.binding.resource_revision
+                || grant.revoke_operation() != revoke_operation
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            if prepared {
+                return Err(KernelStatus::StalePermit);
+            }
+            match id.kind {
+                DeviceAttachmentKind::Dma if dma_candidate.is_none() => dma_candidate = Some(id),
+                DeviceAttachmentKind::Mmio if mmio_candidate.is_none() => mmio_candidate = Some(id),
+                DeviceAttachmentKind::Dma | DeviceAttachmentKind::Mmio => {}
+            }
+        }
+        Ok(dma_candidate.or(mmio_candidate))
+    }
+
+    pub(crate) fn quiesced_dma_attachment(
+        &self,
+        driver: ObjectRef,
+        exit: ExitOperationId,
+        id: DeviceAttachmentId,
+    ) -> Result<DmaDeviceQuiesceReceipt, KernelStatus> {
+        let slot = self.locate_attachment(id)?;
+        let AttachmentSlot::LiveDma(attachment) = self.attachments[slot] else {
+            return Err(KernelStatus::StalePermit);
+        };
+        let device_slot = self.locate(attachment.device)?;
+        let DeviceSlot::Revoking {
+            record,
+            exit: found_exit,
+            revoke_operation,
+            quiesced: Some(grant),
+            ..
+        } = self.devices[device_slot]
+        else {
+            return Err(KernelStatus::StalePermit);
+        };
+        let dma_binding = attachment.dma_binding.ok_or(KernelStatus::StalePermit)?;
+        if record.binding.driver != driver
+            || found_exit != exit
+            || grant.physical_device() != record.binding.physical_device
+            || grant.lease() != record.binding.lease
+            || grant.lease_epoch() != record.binding.lease_epoch
+            || grant.resource_revision() != record.binding.resource_revision
+            || grant.revoke_operation() != revoke_operation
+            || attachment.lease_epoch != record.binding.lease_epoch
+            || attachment.pin.generation == 0
+            || attachment.device_address.is_none()
+            || attachment.mapping_operation.is_none()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(DmaDeviceQuiesceReceipt {
+            device: attachment.device,
+            lease: record.binding.lease,
+            lease_epoch: record.binding.lease_epoch,
+            binding: dma_binding,
+            pin: attachment.pin,
+            completion_sequence: grant.revoke_operation().raw(),
+        })
+    }
+
     pub(crate) fn record_device_released(
         &mut self,
         device: ObjectRef,
@@ -6317,15 +6420,70 @@ mod tests {
             ),
             Err(KernelStatus::StalePermit)
         );
-        let quiesce = DmaDeviceQuiesceReceipt::from_trusted_device_service(
-            device,
-            binding.lease,
-            binding.lease_epoch,
-            dma_binding,
-            pin,
-            1,
-        )
-        .unwrap();
+        let exit = ExitOperationId::new(70).unwrap();
+        assert_eq!(
+            devices.quiesced_dma_attachment(driver, exit, attachment),
+            Err(KernelStatus::StalePermit)
+        );
+        let revoke = devices
+            .begin_device_revoke(device, driver, exit, &mut operations)
+            .unwrap();
+        assert_eq!(
+            devices.driver_attachment_needing_reclaim(driver, exit),
+            Ok(None)
+        );
+        assert_eq!(
+            devices.quiesced_dma_attachment(driver, exit, attachment),
+            Err(KernelStatus::StalePermit)
+        );
+        devices
+            .record_device_quiesced(
+                device,
+                driver,
+                exit,
+                PhysicalDeviceQuiescedGrant::new(
+                    binding.physical_device,
+                    binding.lease,
+                    binding.lease_epoch,
+                    binding.resource_revision,
+                    revoke.operation,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            devices.driver_attachment_needing_reclaim(driver, exit),
+            Ok(Some(attachment))
+        );
+        assert_eq!(
+            devices.quiesced_dma_attachment(process(2), exit, attachment),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            devices.quiesced_dma_attachment(driver, ExitOperationId::new(71).unwrap(), attachment),
+            Err(KernelStatus::StalePermit)
+        );
+        let quiesce = devices
+            .quiesced_dma_attachment(driver, exit, attachment)
+            .unwrap();
+        assert_eq!(quiesce.completion_sequence, revoke.operation.raw());
+        // Selector-only additional ledger entry: it must inspect every matching attachment,
+        // keep the first same-kind candidate, and still reject a later unresolved Prepared one.
+        let spare = (attachment.slot as usize + 1) % devices.attachments.len();
+        let saved_spare = devices.attachments[spare];
+        let mut extra = devices.live_dma_attachment(attachment).unwrap();
+        extra.id = DeviceAttachmentId::new(spare as u32, 1, DeviceAttachmentKind::Dma).unwrap();
+        devices.attachments[spare] = AttachmentSlot::LiveDma(extra);
+        assert_eq!(
+            devices.driver_attachment_needing_reclaim(driver, exit),
+            Ok(Some(attachment))
+        );
+        devices.attachments[spare] = AttachmentSlot::PreparedDma(extra);
+        assert_eq!(
+            devices.driver_attachment_needing_reclaim(driver, exit),
+            Err(KernelStatus::StalePermit)
+        );
+        devices.attachments[spare] = saved_spare;
         dma_gateway.fail_release_once = true;
         assert_eq!(
             crate::device_gateway::unmap_device_dma(
@@ -6339,6 +6497,10 @@ mod tests {
             Err(KernelStatus::ProviderDead)
         );
         assert!(devices.live_dma_attachment(attachment).is_ok());
+        assert_eq!(
+            devices.quiesced_dma_attachment(driver, exit, attachment),
+            Ok(quiesce)
+        );
         assert_eq!(
             pins.begin_unpin(pin, &mut operations),
             Err(KernelStatus::OperationDenied)

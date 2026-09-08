@@ -1036,7 +1036,9 @@ direction/operation逐项全等，否则隔离binding并保留journal，而不�
 普通 `DeviceAttachmentCommitReceipt` 不能让 Prepared DMA 变 Live；DMA 必须先绑定 exact
 HiveBase DMA grant。detach必须先取得不可由VU导入的`DmaDeviceQuiesceReceipt`；它绑定exact
 Device、lease/epoch、binding、pin与非零completion sequence，代表对应queue已停止新submit、
-interrupt/completion已排空且device-side ownership barrier完成。kernel把这份quiesce sequence和
+interrupt/completion已排空且device-side ownership barrier完成。正式receipt仅由原Device
+Revoking slot保存的fn25 grant与exact LiveDma attachment私有派生；completion sequence沿用该
+lease/revoke operation的稳定编号，不由外层填写，也不是随后unmap的operation。kernel把这份quiesce sequence和
 新铸造的unmap operation固化到Live attachment后，先对Device detach与pin-use detach同时做无副作用
 preflight，再调用HiveBase unmap。只有exact unmap receipt和terminal release均成功，才在同一kernel
 mutation gate不可失败地删除两份本地事实。transport或release回复丢失时，Live attachment、pin-use、
@@ -1373,8 +1375,8 @@ Vacant -> Live -> Revoking -> Revoked -> Vacant(next generation)
   之后逐项解绑，全部计数归零才进入`Revoked -> Released`。不增加独立quiesce authority或进度游标。
   backend的可失败阶段可以做可重试reset和完成观测，但不得消费物理claim或释放资源；不可失败
   尾段完成route/claim关闭后，同门记录quiesce。超时或未知结果保留原owner，禁止把写入reset命令
-  当成DMA已停止。正式fn25已接入QEMU reset/PLIC与kernel grant记录；fn24复用同一backend。逐项attachment/pin
-  回收与driver级receipt仍是后续闭包，不能用静止事实代替。
+  当成DMA已停止。正式fn25已接入QEMU reset/PLIC与kernel grant记录；fn24复用同一backend。全设备静止后，每轮逐项解绑原DMA/MMIO
+  attachment；pin/Buffer回收与driver级receipt仍是后续闭包，不能用静止事实代替。
 - HiveBase lease同时统计Prepared/Live/Unmapped的MMIO aperture与DMA binding；两类计数、interrupt/
   queue use均为零且平台backend已quiesce/reset，才能产生stopped grant。terminal release进入绑定
   exact lease/epoch/resource revision/revoke operation的`Released`幂等墓碑，并返回不同于stopped fact的

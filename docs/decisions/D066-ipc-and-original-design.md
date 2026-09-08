@@ -154,3 +154,9 @@ owner和backing；随后才能解绑。只有attachment计数归零，才能产�
 原Revoking slot，再清Stop journal供解绑使用。全D90与全IPC后逐设备执行真实VirtIO reset/PLIC
 closure；没有attachment/pin terminal与Released，不签driver级回收完成。保持256KiB栈，
 不增加常驻进度表。实现边界与证据见[临时记录§40](../../openspec/changes/poc-to-target-cutover/decision-review-2026-09-08.md#40-c3设备静止接入正式退出路径)。
+
+
+**2026-09-08 D72/D90附件接线补充**：全部Device已静止后，原attachment slot驱动逐项
+DMA/MMIO逆序解绑。DMA typed completion只从保存的fn25 grant与exact attachment派生，
+复用revoke operation编号，拒绝外层自报。pin/Buffer terminal及driver reclaim另行闭合，
+详见[临时记录§41](../../openspec/changes/poc-to-target-cutover/decision-review-2026-09-08.md#41-从已保存的静止事实推进附件解绑)。

@@ -2606,7 +2606,7 @@ pub(crate) fn acknowledge_production_device_interrupt<
 }
 
 /// Production-shaped lifecycle-owned DMA unmap after Native BindDma. This is not VU UnbindDma, Device trap, or
-/// driver Ready. BeginRevoke occupies the Stop journal, so this must run while the owner is Idle.
+/// driver Ready. The lifecycle path first saves the exact fn25 grant, then releases its Stop journal for unmap.
 pub(crate) fn unmap_production_device_dma<
     T: DeviceGatewayTransport,
     P: DmaControlPageAccess,
@@ -2625,8 +2625,8 @@ pub(crate) fn unmap_production_device_dma<
 }
 
 /// Production-shaped Device lifecycle stop/reset prefix: Terminal WaitSource, then private BeginRevoke.
-/// Live MMIO/DMA attachments still belong to their unmap composites and must be empty before
-/// BeginRevoke occupies the Stop journal. This does not Ready the driver or open Device trap/PLIC.
+/// Live MMIO/DMA attachments remain owned through BeginRevoke and hardware quiesce; the saved fn25
+/// fact subsequently permits their unmap composites. This does not Ready the driver or open Device trap/PLIC.
 pub(crate) fn begin_production_device_lifecycle_revoke<
     T: DeviceGatewayTransport,
     P: DmaControlPageAccess,
