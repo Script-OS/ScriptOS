@@ -349,3 +349,18 @@ materializer先交一个“已回滚”参数，再由lifecycle单独相信它�
     `CoordinateReclaim` ProcessHandle操作，把BootRoot ack接入同一aggregate的ledger completion commit。
     PM DeathJournal持久接受、kernel ack与槽开放的顺序必须在production caller测试中可观察；在caller接线前，
     host-only ack core不能被解释为D90 production完成。
+
+
+### 未 Ready SYSTEM MM 的 transport 前置关闭（2026-09-08）
+
+PM 退出且 MM 已 StartCommit、尚未 Ready 时，MM 仍是 published D90 root，但其 boot import
+window 仍可能为 Armed/Closing。BootTransport 不属于 ordinary MappingRecord/fault view 页集。
+正式 idle 在全 D90、IPC、Device、runtime layout 屏障后，先由原 import-window journal 整窗
+关闭 PTE 并完成 translation closure，再逐页执行真实 gateway scrub 和 resident recycle；到
+Closed 后才调用普通 D130 prepare。原 lifecycle window-close gate 已支持 Frozen，无需放宽
+D130 的 all-owner 检查，也不新增页表权限或进度表。
+
+每轮只提交一次整窗关闭或一页清零，绑定 retained StartFact、ledger MM 身份、lifecycle exact
+TerminationFact、Armed handoff、Prepared MemoryControl 及 window 自己的 arming fact。Closed
+保留该绑定供重试观察。此步骤不提交 Ready/import、不退役 materializer，也不释放未移交的
+registry/control/handoff owner；它们与未启动 root 的最终回收继续由后续 typed 闭包处理。

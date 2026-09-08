@@ -5035,9 +5035,9 @@ where
         Ok(true)
     }
 
-    /// Advance the original D130 journal after the generation-wide terminal barriers. A step
-    /// detaches one frozen address space or scrubs one detached resident page. Completion and
-    /// final handle/root release remain separate obligations.
+    /// Advance the original reclaim journals after all generation terminal barriers. Close and
+    /// scrub the pre-ready MM import transport first, then detach a frozen address space or
+    /// scrub one semantic resident page. Completion and final release remain separate.
     ///
     /// # Safety
     /// The caller owns the idle mutation gate and verified the exact hardware/current idle tuple.
@@ -5058,6 +5058,7 @@ where
         }
         let resident = resident.authority_mut()?;
         let mut selected = None;
+        let mut mm = None;
         for termination in ledger.terminated_generation_roots()? {
             if lifecycle.termination_fact(termination.process)? != termination {
                 return Err(KernelStatus::StalePermit);
@@ -5072,6 +5073,16 @@ where
                 .exit_record_device_reclaim_state(termination.process, termination.exit)?;
             if required && !complete {
                 return Err(KernelStatus::WrongState);
+            }
+            if termination
+                .attachments
+                .iter()
+                .flatten()
+                .any(|object| object.kind == HandleType::BootMemoryHandoff)
+            {
+                if mm.replace(termination).is_some() {
+                    return Err(KernelStatus::StalePermit);
+                }
             }
             let space = termination.address_space.ok_or(KernelStatus::StalePermit)?;
             if lifecycle
@@ -5100,6 +5111,20 @@ where
                     }
                 }
                 _ => return Err(KernelStatus::WrongState),
+            }
+        }
+        if let Some(mm) = mm {
+            let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+            let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+            let memory_control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+            if boot.progress_pre_ready_mm_import_window(
+                ledger,
+                lifecycle,
+                memory_control,
+                resident,
+                mm,
+            )? {
+                return Ok(true);
             }
         }
         let Some((termination, request)) = selected else {

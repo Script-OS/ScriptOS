@@ -951,6 +951,12 @@ record拒绝；必须以整代effect-free preflight和不返回`Result`的commit
 v33 QEMU 已覆盖七根全Ready且带Pending bulk的实际完整关闭。该证据不表示未启动root rollback、
 未Ready MM的Prepared/Armed收尾或整代materializer/gateway owner retirement已经完成；见临时评审§46。
 
+未 Ready MM 的 boot import transport 先于普通 D130 关闭。全代 D90/IPC/Device/runtime-layout
+屏障后，原 window journal 一次关闭整窗 PTE/fence，再每轮清零回收一页；到 Closed 才进入
+semantic resident 页的 all-owner scan。每轮重验 exact termination/StartFact、Armed handoff、
+Prepared control 与 window arming identity；此时 materializer 仍持 registry，不得把 transport
+关闭解释为 MM import 成功或 namespace 退役。该独立切片及未启动 root 后续缺口见临时评审§47。
+
 boot materializer dense journal只可为已发布BootRoot提供expected mapping/page-set约束和generation
 rollback计数；它不能代签普通D90 receipt。已StartCommit的BootRoot rollback复用这条composite，
 未发布的Building/Materializing对象仍走prepublication rollback。完整裁决与实现分片见

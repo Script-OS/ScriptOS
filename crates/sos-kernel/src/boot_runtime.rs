@@ -375,6 +375,71 @@ impl ProductionBootGenerationState {
         unsafe { self.resident_gateway.assume_init_mut() }.scrub_backing(request)
     }
 
+    /// Bind a terminal MM transport step to the ledger, retained StartFact and both boot
+    /// authorities. This never activates MemoryControl or consumes the Armed handoff.
+    pub(crate) fn progress_pre_ready_mm_import_window<PUB>(
+        &mut self,
+        ledger: &BootGenerationLedger,
+        lifecycle: &mut ProductionLifeAuthority<PUB>,
+        memory_control: &MemoryControlAuthority,
+        resident: &mut ProductionResidentPageAuthority,
+        termination: TerminationFact,
+    ) -> Result<bool, KernelStatus>
+    where
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+    {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        if self.handoff.phase() == BootMemoryHandoffPhase::Committed {
+            return Ok(false);
+        }
+        let root = ledger
+            .preflight_pre_ready_mm_loss_state(termination.process)
+            .map_err(|_| KernelStatus::StalePermit)?
+            .root();
+        let start = lifecycle.boot_root_start_identity_from_ledger(root)?;
+        let count = termination.attachment_count as usize;
+        if count > termination.attachments.len() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let exact = |kind| {
+            let mut objects = termination.attachments[..count]
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|object| object.kind == kind);
+            let object = objects.next().ok_or(KernelStatus::StalePermit)?;
+            if objects.next().is_some() {
+                return Err(KernelStatus::StalePermit);
+            }
+            Ok(object)
+        };
+        let armed = self
+            .handoff
+            .armed_fact(exact(HandleType::BootMemoryHandoff)?, start)?;
+        if armed.initial_handle_table() != root.initial_handle_table()
+            || armed.generation() != root.generation()
+            || armed.mm_role() != root.role()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        memory_control.preflight_pre_ready_d90(
+            exact(HandleType::MemoryControl)?,
+            root.root_index(),
+            armed,
+        )?;
+        let materializer = unsafe { self.materializer.assume_init_mut() };
+        let gateway = unsafe { self.resident_gateway.assume_init_mut() };
+        materializer.progress_terminal_import_window(
+            lifecycle,
+            gateway,
+            resident,
+            armed,
+            termination,
+        )
+    }
+
     /// Gate-1 read-only materializer phase observer. The materializer remains the sole owner of
     /// the phase; callers receive no journal, receipt, or transition authority from this check.
     pub(crate) fn pm_started(&self) -> bool {

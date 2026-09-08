@@ -9113,6 +9113,109 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         Ok(())
     }
 
+    /// Close the started-but-not-Ready MM transport under the terminal idle gate. One step
+    /// closes the whole window or scrubs one page in its original journal. Registry, handoff,
+    /// control and semantic page ownership remain available for subsequent typed teardown.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn progress_terminal_import_window<
+        G: BootResidentGateway,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        gateway: &mut G,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+        armed: crate::boot_memory_handoff::BootMemoryHandoffArmedFact,
+        termination: TerminationFact,
+    ) -> Result<bool, KernelStatus> {
+        if self.phase != BootMaterializerPhase::MmStarted
+            || armed.generation() != self.generation
+            || lifecycle.termination_fact(termination.process)? != termination
+            || termination.cause == TerminationCause::StartFailed
+            || termination.process != armed.start().process
+            || termination.lifecycle_epoch != armed.start().lifecycle_epoch
+            || termination.context != Some(armed.start().context)
+            || termination.address_space != Some(armed.start().address_space)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.import_window.preflight_terminal_binding(armed)?;
+        if self.import_window.phase() == BootImportWindowPhase::Closed {
+            return Ok(false);
+        }
+        let space = armed.start().address_space;
+        let object = ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        if !lifecycle.execution_inactive()
+            || lifecycle.address_space_phase(object)? != crate::lifecycle::AddressSpacePhase::Frozen
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        match self.import_window.phase() {
+            BootImportWindowPhase::Armed => {
+                self.assert_import_window_close_unmaps_available();
+                let prepared = self.import_window.prepare_close(
+                    armed.object(),
+                    armed.start(),
+                    lifecycle,
+                    resident,
+                    &mut self.prepared_page_unmaps,
+                )?;
+                self.import_window.commit_close(
+                    prepared,
+                    lifecycle,
+                    resident,
+                    &mut self.prepared_page_unmaps,
+                );
+                Ok(true)
+            }
+            BootImportWindowPhase::Closing => {
+                for index in 0..self.import_window.page_count() {
+                    if !self.import_window.page_needs_scrub(index) {
+                        continue;
+                    }
+                    let request = self.import_window.scrub_request(index)?;
+                    let receipt = match gateway.scrub_backing(request)? {
+                        BootResidentScrubOutcome::Complete(receipt) => receipt,
+                        BootResidentScrubOutcome::Retry(retry) => {
+                            if retry.request() != request {
+                                return Err(KernelStatus::StalePermit);
+                            }
+                            return Err(retry.status());
+                        }
+                    };
+                    let prepared = self
+                        .import_window
+                        .prepare_recycle_page(index, receipt, resident)
+                        .map_err(|(status, _)| status)?;
+                    self.import_window.commit_recycle_page(prepared, resident);
+                    return Ok(true);
+                }
+                Err(KernelStatus::WrongState)
+            }
+            _ => Err(KernelStatus::WrongState),
+        }
+    }
+
     fn close_import_window_for_prestart_rollback<
         G: BootResidentGateway,
         const PROCESSES: usize,

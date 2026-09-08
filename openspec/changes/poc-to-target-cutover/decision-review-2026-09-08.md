@@ -1595,3 +1595,97 @@ observer `ea779b9a179a4d55feb1bf869573915d0841df3d966a03c487efc7fd52867f30`，
 trace `e90b91c37385c7ffe913938f73a623f4dcefda686893a55dbafd036bdf7c6ec6`。
 完整输入、响应与计数在 observations.json，文件摘要已核验，QEMU/GDB 已退出，运行 raw 已删除。
 2.4 仍未勾选；未启动/未 Ready 路径与整代 owner retirement 继续独立推进。
+
+
+## 47. 未 Ready MM 先关闭 import transport，再进入 D130
+
+本轮按用户授权采用这个顺序。Thread/idle 栈继续使用 256 KiB，保留 240 KiB 调用预算和
+16 KiB 余量，不为这个切片继续压缩单帧。
+
+实际触发是 PM 已 Ready、MM 已 StartCommit，PM 在首个 child permit Close 的用户 ecall 处
+声明 ProcessExit。此时 MM 尚未 Ready，materializer 保持 `MmStarted`；只有 PM 自身的
+InitializationFailed 分支才进入 `PmReadyFailurePending`，不能混用两者。
+冻结 v33 两次真实执行都完成 MM D90 后停止。细化观测确认 IPC 收尾完成，Device 与 runtime
+layout 均无剩余工作，`progress_generation_address_space_reclaim` 返回 `OperationDenied(7)`。
+这份负证据不是退出成功，也不是栈问题。
+
+D130 面向有 MappingRecord/fault view 的 semantic resident 页；MM import window 是独立的
+BootTransport，不能绕过其 journal 直接按普通页拆除。已有 `prepare_close` 的 lifecycle gate
+接受 Frozen，整窗预检/提交 PTE unmap 与 translation closure；其后 `Closing` journal 支持
+逐页 scrub/recycle。因此在全 D90/IPC/Device/runtime-layout 屏障后，D130 前补一个有界步骤：
+先关闭整窗，每次后续 activation 最多清零一页，到 `Closed` 才进入普通 AddressSpace 回收。
+每次绑定 ledger 的 exact pre-ready MM root、retained StartFact、lifecycle TerminationFact、
+Armed handoff 和 Prepared MemoryControl。使用原 window/page journal，不增加持久游标。
+
+本步骤只退还 transport 页。materializer 的 registry/mapping/page journal、Prepared control
+和 Armed handoff 保留，不能调用成功 import 的 `commit_retire_after_mm_import`。
+整个提前退出仍需后续未启动 root 的 typed rollback/Completion，以及这些 generation owner
+的最终收尾；2.4 保持未完成。
+
+另一个独立缺口：PM child cleanup 当前调用返回 `()` 的 `rollback_unpublished_views`，没有
+使用 `prepare_unpublished_fault_rollback` / `commit_unpublished_fault_rollback` 生成和保存
+typed fact。后续不能靠“fault slot 已空”重建证明。优先考虑把原 root view lease slot 的生命周期
+扩展为持有 lease 或已提交 rollback fact，不增加第二张 owner 表。未启动 child 的非零
+`StartFailed(ProcessExiting)` 与原 whole-generation rollback receipt 的边界也需同时核对；
+不把这些 child 塞入只包含 started roots 的 PublishedD90 iterator。本轮 transport 接线不混入
+这部分改动。
+
+
+**实现与静态门**：原 `progress_generation_address_space_reclaim` 的整代只读扫描完成后，
+从唯一 MM handoff attachment 绑定新 transport step；整窗关闭与逐页清零使用原 window methods。
+Armed/Closing/Closed 都比较完整 arming fact，ClosePrepared/Sealed/Vacant 拒绝；测试覆盖错误
+registry digest、关闭 abort、Closing/Closed 和 reset。925 项完整 host 测试及 formal46 的
+host/cross/ELF/debt、signed raw 门通过；退出最深 231,232 / 245,760 bytes。subagent 完成
+定向测试扩充与只读复核，父复核补上 ClosePrepared 拒绝断言并跑完整 host。构建后仅补充测试
+断言和注释，生产逻辑与冻结 ELF 一致。
+
+**负证据**：v33 `audit-seven-v33-pm-pre-ready-exit2/` 和 `...exit3/` 均只修改 PM 用户 ecall
+参数为真实 ProcessExit，未写 kernel/PTE/ledger。第三版确认 AddressSpace progress 返回
+`0x700000001`（Err, OperationDenied），前面的 IPC/Device/runtime-layout gate 已通过。
+trace 摘要分别为 `d112ee6ede48608143e72f79c6f1f6d84fd6ebed80eb849bb0ff2e447c12f1a9`、
+`5a67f50ad46fefd5bd206fc3553432c7fbe77d1a5f9591e58350c6e55dabd306`。第一版 observer 在
+创建 GDB script 时使用了不存在的函数符号而停止，没有启动 QEMU；目录保留、run.raw 已删除。
+
+**v34 提前退出切片证据**：`audit-seven-v34-pm-terminal-window/` 已通过 transport 切片验收。
+只发生一次 child StartCommit、MM Ready 次数为零；PM 经原 source/idle 跨栈 D90。随后一次
+MM D90、一次 IPC step；原 window 整窗 close 一次、49 页各自真实 HS scrub + recycle，合计
+50 次 window true。之后完成 2 个 AddressSpace detach 和 131 页 semantic scrub，累计 185
+次 true。共 180 个实际 HS scrub 请求的 backing/resident tuple 不重复，响应身份逐项核对。
+
+下一次进入最终回收 prepare，返回 `StalePermit(17)` 后停止；没有任何 published Completion
+commit。这与 Armed handoff 尚不满足现有 Committed final-handle admission 的源码边界一致，
+属于保留的下一切片，不把它记作整个提前退出通过。131 页由 PM 24 + MM 107 构成；未启动
+五根的 698 页不在本轮已启动集合，不能用 transport 完成替代它们的回收证据。
+
+冻结 `audit-seven-v34`：kernel `0174876f8213a0831e8932dffb5e680eaa6d28399d29f34d834e4f27f1cd59c2`；
+boot/profile/七个 root ELF 与 v33 相同。signed raw
+`0d6082539494c90980730c40fb2c7b59a9a28894d501c6b607a6262a2571e952`，provisioned raw
+`5a13da2c227194651fc12546c6de460646a74c9d981df42386ce5a72826153f7`，protected prefix
+`09eafd73658e115d05f4de447ced20a6cb2616b12726ddbd63ceb8a342bb0db0`，provision 前后逐字节相同。
+runner `5ab3aa45fa2805f00c6c39e224398a0e77793d3c0537416008765f8e1662350d`，observer
+`aa6109d48adc51ed09ebba5e83fa2463a85eeeea91893157e2da580e8335fff9`，trace
+`35b47816f3a1b99fd649a8ffca219fa9bc151cc379967915bd4049fdb1b5deff`。原请求/响应留在
+observations.json；该运行 QEMU/GDB 已退出，run.raw 已删除。
+
+
+**正常七根回归与 observer 边界**：前两次 v34 normal observer 在启动期即安装全部退出断点，
+均在 MM/Audit Ready 后、PM 尚未退出时进入 post-MM StartCommit 的失败分支；没有执行本轮
+transport step。第二次记录 s1=0x70007、s2=1、s6=8、s7=11、s10=0；不把 child-only Ready
+观测列表当作 ledger.ready_mask，也不据此声称 PM Ready 位缺失。负 trace 摘要为
+`6edcc86d112b82ce08862ec4759203423bd5b491ed493b5d4559acff44769f06`、
+`ca1d2dc5f790af827053049bd04b7541e51de43811f3401600394315cbac1cf5`，各目录的
+failure-observations.json 保存寄存器/输入摘要。这两次不计通过。
+
+第三版仅保留启动 Ready/restore/stop 观测，全部 child Ready 后才安装退出专用断点。未改镜像、
+guest 时钟、机器 launch timeout、请求 deadline 或 kernel/PTE/ledger。这个同镜像回归通过：
+`audit-seven-v34-generation-final-release3/` 完成 7 次 D130 detach、829 页真实 HS scrub、7 次
+最终 prepare，随后一轮提交 7 份完整 Completion 与两侧 ack；867 次 true，第868次false，
+done=true，idle SP=0x49954000、current/sscratch=0，退出后无用户恢复。此次 Pending bulk 为0，
+不能把 v33 的1次 Pending bulk terminal 计入本次。该对照说明正常回归对观测方式敏感；后续
+保持退出断点按阶段安装，启动失败的原始证据不删除，也不借此放宽 production admission。
+runner `f14eaceaa97a136c4410f1cfa7a07244412b91dec3a9497b5ccd7badc84e4223`，observer
+`a6cdcd941ab9726120d9806da34b3d9fc6dcfbc543a9c4efc4404d2ca9c57137`，trace
+`90013c5049881074e13ac5536d139607f651ad11949f1dba0874a38eb6935e92`。
+全部 QEMU/GDB 已退出，各 run.raw 已删除；OpenSpec strict 校验通过。下一步仍是未启动 root
+的 typed rollback facts/Completion，以及未移交 registry、Prepared control、Armed handoff 的
+最终关闭。本切片不宣告提前退出或整代 retirement 完成。

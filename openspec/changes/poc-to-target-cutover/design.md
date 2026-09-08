@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **未 Ready MM 的 import transport 先行回收（2026-09-08）**：全部 root D90、IPC、Device 和 runtime layout 屏障后，复用原 window journal 关闭整窗 PTE/fence，再逐页 scrub/recycle；只有 Closed 才进入 semantic resident 的 D130。每步重验 exact MM termination、StartFact、Armed handoff 与 Prepared control；保留 registry 和这些 authority binding，不把关闭 transport 等同于 import 成功或整代退役。见临时评审 §47。
+
 - **已发布 root 最终回收整组提交（2026-09-08）**：全部 D130 拆页/清零后，先准备所有 root 的原 typed final-release 与 ledger 槽，核对跨表引用总数，再同 gate 按 canonical root index 提交。C3 PM 首先关闭其 child permit observations；完整 Completion 存入原 ledger 数组后确认 lifecycle 和 ledger，下一 idle 只读核对整个已发布 root 集合，避免查询已回收槽。不新增持久中间相位；未启动 root 与 generation owner retirement 另行闭合。见临时评审 §46。
 
 - **D130 拆页与 MM 观察收尾（2026-09-08）**：全代前置屏障后，从原 AddressSpace phase / scrub journal 每次拆除一个 AS 或清零一页。Ready MM 的最终 control 观察以 Revoking 和 lifecycle exact TerminationFact 证明可关闭，保留 binding/profile 至整代回收。root/ASID、fault domain、HandleTable、Completion 仍须后续 typed final release，不把本阶段无工作视为退役。见临时评审 §45。

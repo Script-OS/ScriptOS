@@ -102,6 +102,17 @@ QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC r
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
 
+**2026-09-08 未 Ready MM 的 import transport 回收**：全代 D90/IPC/Device/layout 屏障后，
+从 exact MM termination、StartFact、Armed handoff、Prepared control 绑定原 window journal，
+整窗关闭一次，每轮最多 scrub/recycle 一页，Closed 后才进入 D130。保留 registry/control/handoff
+owner。925 项 host 和 formal46 完整签名门通过，最深231,232 bytes，256KiB栈不变。v34真实
+PM提前退出完成49页transport、2个AS detach和131页semantic scrub，185轮true后在最终prepare
+返回StalePermit；transport切片通过，完整提前退出未通过。未启动root与剩余owner仍待处理，
+2.4保持未完成；临时§47保留负证据、详细计数和摘要。
+v34正常回归在七根Ready后再安装退出断点，通过7次detach、829页scrub及7份Completion/双方ack，
+867轮true、第868轮false；此次无Pending bulk。两次提前安装全部退出断点的启动失败保留为负证据，
+没有修改guest时钟或production deadline；详见临时§47。
+
 **2026-09-08 已发布 root 最终回收**：整代 detach/scrub 后一次准备全部 lifecycle/ledger
 最终计划，并核对跨表 Buffer/Device 总引用；同 gate 按 root index 完成 fault、root/ASID、实际
 HandleTable、Thread/Process 回收，保存完整 Completion 后确认两侧 ack。PM 先关闭 child permit

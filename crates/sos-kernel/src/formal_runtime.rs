@@ -5269,7 +5269,8 @@ unsafe fn progress_generation_root_d90(
 /// Called once per terminal idle activation, with the stack reset by assembly. Every true
 /// result commits a root D90, a Pending Invocation terminal, a provider IPC receipt, or device
 /// window revocation, hardware quiesce, attachment/pin release, Device closure, or runtime layout
-/// scrub/release, D130 address-space detach, resident scrub or the prepared published-root final
+/// scrub/release, MM import transport close/scrub, D130 address-space detach, resident scrub or
+/// the prepared published-root final
 /// wave. Retained authority facts bound progress without a cursor. False observes the exact
 /// completed published-root set; generation owners and unstarted-root cleanup remain separate.
 #[cfg(target_arch = "riscv64")]

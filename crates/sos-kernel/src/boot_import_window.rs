@@ -747,6 +747,26 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
         })
     }
 
+    /// Retain exact arming identity across terminal close/scrub retries. Closed keeps this
+    /// binding until its owning registry is retired; it is not another Describe admission.
+    pub(crate) fn preflight_terminal_binding(
+        &self,
+        armed: BootMemoryHandoffArmedFact,
+    ) -> Result<(), KernelStatus> {
+        if !matches!(
+            self.phase,
+            BootImportWindowPhase::Armed
+                | BootImportWindowPhase::Closing
+                | BootImportWindowPhase::Closed
+        ) {
+            return Err(KernelStatus::WrongState);
+        }
+        if self.armed != Some(armed) {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
     pub(crate) fn has_nonlive_building_tail(&self) -> bool {
         self.phase == BootImportWindowPhase::Building && self.reserved_count > self.live_count
     }
@@ -1737,7 +1757,19 @@ mod tests {
         let armed = BootMemoryHandoffArmedFact::for_test(
             handoff, generation, role, start, table, [0x55; 32],
         );
+        let wrong_armed = BootMemoryHandoffArmedFact::for_test(
+            handoff, generation, role, start, table, [0x56; 32],
+        );
+        assert_eq!(
+            window.preflight_terminal_binding(armed),
+            Err(KernelStatus::WrongState)
+        );
         window.arm(armed, &lifecycle).unwrap();
+        assert_eq!(window.preflight_terminal_binding(armed), Ok(()));
+        assert_eq!(
+            window.preflight_terminal_binding(wrong_armed),
+            Err(KernelStatus::StalePermit)
+        );
         assert_eq!(
             window.describe(handoff, start).unwrap(),
             BootImportWindowDescription {
@@ -1764,8 +1796,17 @@ mod tests {
             )
             .unwrap();
         assert_eq!(window.phase(), BootImportWindowPhase::ClosePrepared);
+        assert_eq!(
+            window.preflight_terminal_binding(armed),
+            Err(KernelStatus::WrongState)
+        );
         window.abort_prepared_close(abandoned_close, &mut lifecycle, &mut prepared_page_unmaps);
         assert_eq!(window.phase(), BootImportWindowPhase::Armed);
+        assert_eq!(window.preflight_terminal_binding(armed), Ok(()));
+        assert_eq!(
+            window.preflight_terminal_binding(wrong_armed),
+            Err(KernelStatus::StalePermit)
+        );
         assert!(lifecycle
             .verify_boot_import_window_open(address_space, projection)
             .is_ok());
@@ -1802,6 +1843,11 @@ mod tests {
         );
         assert_eq!(lifecycle.test_translation_closures(), closures + 2);
         assert_eq!(window.phase(), BootImportWindowPhase::Closing);
+        assert_eq!(window.preflight_terminal_binding(armed), Ok(()));
+        assert_eq!(
+            window.preflight_terminal_binding(wrong_armed),
+            Err(KernelStatus::StalePermit)
+        );
         assert_eq!(
             lifecycle.verify_boot_import_window_open(address_space, projection),
             Err(KernelStatus::StalePermit)
@@ -1838,8 +1884,17 @@ mod tests {
             .unwrap();
         window.commit_recycle_page(recycle, &mut resident);
         assert_eq!(window.phase(), BootImportWindowPhase::Closed);
+        assert_eq!(window.preflight_terminal_binding(armed), Ok(()));
+        assert_eq!(
+            window.preflight_terminal_binding(wrong_armed),
+            Err(KernelStatus::StalePermit)
+        );
         window.reset_after_mm_import();
         assert_eq!(window.phase(), BootImportWindowPhase::Vacant);
+        assert_eq!(
+            window.preflight_terminal_binding(armed),
+            Err(KernelStatus::WrongState)
+        );
         assert_eq!(window.page_count(), 0);
         assert_eq!(window.binding_digest(), [0; 32]);
         assert_eq!(window.scrub_request(0), Err(KernelStatus::OperationDenied));
