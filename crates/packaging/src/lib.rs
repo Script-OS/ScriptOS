@@ -24,6 +24,7 @@ pub mod qemu_virt_m1_c3;
 pub mod raw_image;
 pub mod raw_store_image;
 pub mod root_elf;
+pub mod state_bindings;
 pub mod system_root_package;
 
 #[cfg(test)]

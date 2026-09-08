@@ -112,6 +112,8 @@ PackageInstance/Assembly/Action/LoadPlan/cache身份，4.2继续开放。
 不写output；结果复用现有规则编码。它不代替完整capability/source授权或装配identity。
 §92补StateSchema v1完整声明与全对象校验，状态正文/scope/migration选择进入self身份；
 包负责实际数据格式与迁移实现，完整StateBinding/namespace/realm/capability仍待闭合。
+§93补StateBinding静态输入及state投影：完整owner/scope/schema/迁移variant校验，候选内
+单写检查。branch认证与实际lease/迁移事务不由host代签，完整装配输入和联合corpus继续推进。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

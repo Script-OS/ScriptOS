@@ -1,0 +1,192 @@
+//! Checked ordinary StateBinding inputs. This is neither branch authentication
+//! nor lease acquisition; no running process or persistent store is modified.
+use shared::package_manifest::{PackageManifest, StateScope, ROLE_ENTRY};
+use shared::state_schema::StateSchema;
+
+pub const MAX_PACKAGES: usize = super::dependency_bindings::MAX_PACKAGES;
+
+pub struct PackageInput<'a> {
+    pub manifest: &'a [u8],
+    pub objects: &'a [&'a [u8]],
+    /// Stable deployment-domain names supplied by the enclosing assembly input.
+    /// Nonzero values are not evidence of authentication or admission.
+    pub workspace: u64,
+    /// Required only when the package declares User-scoped state.
+    pub user: Option<u64>,
+}
+
+/// Durable branch name in its complete owner domain, not a capability, raw-store
+/// ObjectId, head revision or handle. The branch owner must authenticate it at
+/// activation; branch numbers must never be reused within this owner domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BranchRef {
+    pub workspace: u64,
+    pub user: Option<u64>,
+    pub package_id: [u8; 32],
+    pub branch: u64,
+}
+impl BranchRef {
+    fn scope(self) -> StateScope {
+        if self.user.is_some() {
+            StateScope::User
+        } else {
+            StateScope::Workspace
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Access {
+    ReadOnly = 1,
+    ReadWrite = 2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StateBinding {
+    pub node: u16,
+    pub target: BranchRef,
+    pub schema_digest: [u8; 32],
+    pub access: Access,
+    /// Selects a variant of this scope's manifest-declared migration entry.
+    /// None means no migration entry is selected; Some(0) is distinct from None.
+    /// Presence is a selected policy, not a command to migrate on every launch.
+    pub migration_executable: Option<u16>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Capacity,
+    Domain,
+    Manifest,
+    Contents,
+    Order,
+    Coverage,
+    Owner,
+    Schema,
+    Migration,
+    DuplicateWriter,
+    Reference,
+}
+
+pub struct StateBindings {
+    packages: usize,
+    bindings: Vec<StateBinding>,
+    migration_entries: Vec<Option<u16>>,
+}
+
+impl StateBindings {
+    /// Validate the entire declaration set before retaining a checked copy.
+    /// Full Native/profile/provenance and source-grant checks belong to the
+    /// enclosing admission path; this component checks self objects and states.
+    pub fn check(inputs: &[PackageInput<'_>], bindings: &[StateBinding]) -> Result<Self, Error> {
+        if inputs.is_empty() || inputs.len() > MAX_PACKAGES || bindings.len() > MAX_PACKAGES * 2 {
+            return Err(Error::Capacity);
+        }
+        if bindings.windows(2).any(|w| key(w[0]) >= key(w[1])) {
+            return Err(Error::Order);
+        }
+        let mut cursor = 0;
+        let mut migration_entries = Vec::new();
+        for (node, input) in inputs.iter().enumerate() {
+            if input.workspace == 0 || input.user == Some(0) {
+                return Err(Error::Domain);
+            }
+            let m = PackageManifest::parse(input.manifest).map_err(|_| Error::Manifest)?;
+            if input.objects.len() != m.counts()[0] {
+                return Err(Error::Contents);
+            }
+            m.check_objects(|i| input.objects.get(i as usize).copied())
+                .map_err(|_| Error::Contents)?;
+            for si in 0..m.counts()[5] {
+                let state = m.state(si).unwrap();
+                if state.scope == StateScope::User && input.user.is_none() {
+                    return Err(Error::Domain);
+                }
+                let binding = *bindings.get(cursor).ok_or(Error::Coverage)?;
+                if binding.node as usize != node || binding.target.scope() != state.scope {
+                    return Err(Error::Coverage);
+                }
+                let target = binding.target;
+                if target.workspace != input.workspace
+                    || target.package_id != m.package_id()
+                    || target.branch == 0
+                    || (state.scope == StateScope::User && target.user != input.user)
+                {
+                    return Err(Error::Owner);
+                }
+                let schema = StateSchema::parse(input.objects[state.schema_object as usize])
+                    .map_err(|_| Error::Schema)?;
+                if schema.digest() != binding.schema_digest {
+                    return Err(Error::Schema);
+                }
+                let selected_entry = if let Some(executable) = binding.migration_executable {
+                    let entry_index = state.migration_entry.ok_or(Error::Migration)?;
+                    let entry = m.entry(entry_index as usize).ok_or(Error::Migration)?;
+                    let exec = m.executable(executable as usize).ok_or(Error::Migration)?;
+                    if exec.roles & ROLE_ENTRY == 0 || entry.variants & (1u64 << executable) == 0 {
+                        return Err(Error::Migration);
+                    }
+                    Some(entry_index as u16)
+                } else {
+                    None
+                };
+                if binding.access == Access::ReadWrite
+                    && bindings[..cursor]
+                        .iter()
+                        .any(|b| b.access == Access::ReadWrite && b.target == target)
+                {
+                    return Err(Error::DuplicateWriter);
+                }
+                migration_entries.push(selected_entry);
+                cursor += 1;
+            }
+        }
+        if cursor != bindings.len() {
+            return Err(Error::Coverage);
+        }
+        Ok(Self {
+            packages: inputs.len(),
+            bindings: bindings.to_vec(),
+            migration_entries,
+        })
+    }
+
+    /// Canonical state component for one node: u16 count, then 96 bytes per
+    /// binding in User/Workspace scope order. Input node ordinal, mutable head
+    /// and live leases are excluded. This is not a complete instance identity
+    /// or an independently importable persistent Assembly format.
+    pub fn projection(&self, node: u16) -> Result<Vec<u8>, Error> {
+        if node as usize >= self.packages {
+            return Err(Error::Reference);
+        }
+        let count = self.bindings.iter().filter(|b| b.node == node).count();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&(count as u16).to_le_bytes());
+        for (i, b) in self
+            .bindings
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.node == node)
+        {
+            bytes.extend_from_slice(&[
+                b.target.scope() as u8,
+                b.access as u8,
+                u8::from(b.migration_executable.is_some()),
+                0,
+            ]);
+            bytes.extend_from_slice(&b.target.workspace.to_le_bytes());
+            bytes.extend_from_slice(&b.target.user.unwrap_or(0).to_le_bytes());
+            bytes.extend_from_slice(&b.target.package_id);
+            bytes.extend_from_slice(&b.target.branch.to_le_bytes());
+            bytes.extend_from_slice(&b.schema_digest);
+            bytes.extend_from_slice(&self.migration_entries[i].unwrap_or(0).to_le_bytes());
+            bytes.extend_from_slice(&b.migration_executable.unwrap_or(0).to_le_bytes());
+        }
+        Ok(bytes)
+    }
+}
+
+fn key(binding: StateBinding) -> (u16, u8) {
+    (binding.node, binding.target.scope() as u8)
+}

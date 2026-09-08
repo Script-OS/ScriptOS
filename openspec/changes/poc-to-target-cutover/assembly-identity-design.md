@@ -74,6 +74,31 @@ StateSchema现由[state-schema v1.0](../../../docs/interfaces/storage-formats/st
 格式的声明，不是通用数据库模型或迁移实现证明。完整identity corpus仍须补上述实际
 StateBinding和迁移/lease事务证据，不能用任意32 bytes或仅ObjectKind=StateSchema代签。
 
+### 已实现的StateBinding静态输入
+
+`packaging::state_bindings`完整检查每个节点manifest的State表，User/Workspace各至多一条，
+不可缺省，也不接受未声明scope。所有原始对象先通过manifest长度/hash与正文检查，再从
+实际StateSchema取得摘要；binding必须选中这个摘要。Native/profile/provenance及来源授权
+仍由外层准入路径联合检查，静态输入成功不产生branch handle或lease。
+
+按临时§93，branch采用完整owner域内的非零u64持久名字：
+`(WorkspaceId, Option<UserId>, logical PackageId, branch)`。User scope必须恰为本部署用户，
+Workspace scope恰为None；只读也不放宽私有owner检查。branch名字由未来branch owner分配，
+域内永不复用，不能以路径、raw-store ObjectId或内容hash冒充；本模块不证明实际分配及认证。
+部署输入user为Option：User state要求Some(nonzero)，仅Workspace state或无State可为None；
+Some(0)始终拒绝。这个分量不替realm规定workspace-only部署必须有用户subject。
+
+访问模式明确为ReadOnly或ReadWrite，同一候选集合内同一完整branch至多一个写绑定，
+允许显式只读视图。实际branch当前schema、访问授权、迁移与旧lease回收仍须事务核对。
+可选migration executable只能取该scope声明的migration entry所含Entry-role variant；
+None与Some(0)不同，选择入口不是每次启动强制迁移，也不证明迁移实现符合声明。
+
+节点投影使用u16条数及每条96 bytes，按User/Workspace排序：scope、access、migration-present、
+保留零各u8，workspace/user各u64，PackageId 32 bytes，branch u64，schema摘要32 bytes，
+manifest导出的migration entry与所选executable各u16；整数为LE，Workspace user及未选迁移
+索引为零。最多194 bytes，不含输入node序号、可变head或live lease。它只是完整实例preimage
+的state分量，没有独立导入器、摘要域或持久Assembly格式；无State时部署域还须由realm分量保留。
+
 ## policy按对象和作用分域
 
 完整输入至少包含以下选择，不能把它们都压成一个未经解释的policy digest：

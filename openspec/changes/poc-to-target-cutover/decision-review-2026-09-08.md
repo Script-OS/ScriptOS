@@ -4449,3 +4449,42 @@ rustfmt/diff及新增文档链接检查通过。没有重建C3冻结工件或改
 
 完整StateBinding、namespace/realm/capability canonical输入及联合identity corpus继续
 推进；实际数据/迁移/lease事务不被本文代签，4.2和4.3/4.4保持原验收条件。
+
+## 93. StateBinding完整保留私有owner域和静态选择
+
+承接`0520553`。新增host `packaging::state_bindings`，完整检查候选节点的State声明与
+binding集合，不引入状态服务、branch allocator或lease registry。每个manifest先解析并
+核对全部原始对象，再按User/Workspace顺序要求每项State恰有一个binding，拒绝缺项、
+额外项和重复项；实际StateSchema摘要必须与binding一致。
+
+按授权采用的branch名字是完整owner域内非零u64：
+`(WorkspaceId, Option<UserId>, logical PackageId, branch)`。branch owner负责持久分配并
+保证域内永不复用，后续activation认证该关联；这个整数不是capability、路径、raw-store
+ObjectId或当前head。User scope必须恰为部署UserId，Workspace scope恰为None，package
+必须是manifest的logical PackageId。只读不允许绕过这些检查访问别人的包私有数据。
+
+输入的user采用Option：有User state必须Some(nonzero)，仅Workspace或无State允许None，
+Some(0)仍拒绝。低消耗子代理只读复核指出最初无条件要求UserId会过度约束workspace-only
+输入；父代理对照safe规范修正，并加上无subject正例及User state缺subject反例。
+
+读写模式明确为ReadOnly/ReadWrite；候选内同一完整branch至多一个写绑定，可有显式只读
+视图。branch当前schema兼容性、实际授权、旧write lease回收以及新lease取得继续由事务
+检查，静态通过不证明这些运行事实。migration executable可不选；若选择，必须属于该
+scope在manifest声明的migration entry且为Entry-role variant。None和Some(0)不同，选择
+入口不表示每次launch都迁移，也不从schema文本猜入口或替包证明迁移实现。
+
+节点state投影为u16条数与每条96 bytes，最多194 bytes，完整字段与顺序回填
+`assembly-identity-design.md`。输出保留owner/branch/schema/access/迁移entry及variant，
+不含输入node序号、可变head、运行lease；无State的部署域由完整realm分量另行保留。
+它只是完整实例preimage的一个分量，没有新增独立digest、持久Assembly wire或导入接口。
+输入沿已有64-node候选上限，最多128条StateBinding，失败不会返回半套checked结果。
+
+7项专项测试覆盖两scope完整投影、私有owner错配、workspace-only、缺项/重复/错序、
+候选重复写入与只读共享、不同完整owner域同号branch、入口所属variant与越界值、
+Some(0)、node重编号/无关节点稳定性、选择敏感性、诚实重hash坏schema和最大候选集合。
+迁移选型fixture使用真实consumer ELF及Native profile检查，添加的state/entry metadata
+明确为synthetic，不声明该consumer实现迁移业务，也不替完整provenance/准入检查。
+
+验证：packaging全量133项通过，包含新增7项；OpenSpec严格检查、rustfmt/diff通过。
+本轮只修改host装配输入与文档，未重建C3工件或改变内核栈。完整namespace/realm/grants、
+联合实例/Assembly/Action/LoadPlan/cache corpus及4.3/4.4继续开放。

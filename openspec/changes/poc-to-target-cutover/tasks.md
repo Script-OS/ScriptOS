@@ -413,6 +413,7 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
   - 临时§90：`assembly-identity-design.md`固定持久选择/可变head/运行代际分域、/bin当前lookup与旧Action pin、safe branch/head分离、policy字段来源和有环组复用条件，补足完整identity实现前的架构约束。尚无完整wire/policy codec和联合corpus，不以设计文档代签4.2。
   - 临时§91：实现完整interface operation集合的资源求交，保留必需reservation/cost/bulk和request选择，逐维收窄允许上限，缺项或任一资源维度不足则整组零写入失败；复用现有304-byte规则编码。完整capability/namespace/state/realm输入、来源授权和联合identity corpus仍待闭合，4.2保持开放。
   - 临时§92：StateSchema v1固定包自有布局/校验/初始化/兼容/迁移/并发六栏完整声明，shared codec及manifest所有StateSchema对象校验落地；诚实重hash的坏schema仍拒绝。Native metadata corpus验证state正文/scope/migration选择改变self并使旧签名失配；不代签实际数据校验、迁移、StateBinding或完整装配身份，4.2继续开放。
+  - 临时§93：StateBinding静态输入校验完整owner域、实际schema、scope覆盖、读写模式及manifest所属迁移variant，拒绝候选重复写绑定；节点state投影排除输入序号和可变head。branch认证、迁移/lease事务及完整namespace/realm/capability和联合identity corpus仍待完成，4.2保持开放。
 - [ ] 4.3 固定唯一MachineGenerationManifest的独立provenance roster/epoch输入及消费路径：复用typed验签结果，证明boot/provenance public key与key-id域隔离、epoch/expected revision/tamper拒绝及canonical machine digest绑定；不把attestation/private key写入policy或PackageRevision，不半接入C3。
 - [ ] 4.4 固定Package Store first-published-wins与reply-loss recovery：exact operation/candidate identity、durable object与revision publication线性点、原raw-store操作取号、冲突/未知结果/下代恢复及journal/receipt格式；正反与恢复corpus覆盖每个声明的持久点，不以host文件hard-link冒充服务持久协议。
 - [ ] 4.5 联合核对4.1–4.4及PKG-1原设计门后，回填authority docs/design/plan并投影exact十一根无用户准备的下一实施窗口；普通包共享只读D130借用在首个真实consumer前闭合，C5用户激活/持久Audit门不提前混入。
