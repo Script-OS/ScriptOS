@@ -54,8 +54,10 @@ use crate::{
     },
     boot_resident_gateway::ProductionBootResidentGateway,
     boot_start::{
-        observe_committed_boot_mm_ready, start_post_mm_root, terminate_boot_pm,
+        commit_boot_pm_termination_in_place, observe_committed_boot_mm_ready,
+        prepare_boot_pm_termination_into, start_post_mm_root, terminate_boot_pm,
         BootPmTerminationError, BootRootStartError, BootRootStartFailure, BootStartScratch,
+        PreparedBootPmD90,
     },
     capability::{
         map_grant_use_error, HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS,
@@ -889,6 +891,141 @@ impl ProductionBootGenerationState {
             actor,
             status,
         )
+    }
+
+    /// Effect-free production PM D90 projection. The output remains caller-owned so the formal
+    /// source stack can prepare the complete transaction before transferring control to idle.
+    ///
+    /// # Safety
+    /// `output` must satisfy [`prepare_boot_pm_termination_into`]'s storage contract. The caller
+    /// must retain the production mutation gate through the matching in-place commit.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn prepare_production_pm_termination_into<PUB, const INVOCATIONS: usize>(
+        &mut self,
+        ledger: &mut BootGenerationLedger,
+        lifecycle: &mut ProductionLifeAuthority<PUB>,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            PRODUCTION_ENDPOINTS,
+            PRODUCTION_ENDPOINT_QUEUE_UNITS,
+            PRODUCTION_THREAD_SLOTS,
+            PRODUCTION_WAIT_SOURCES,
+            PRODUCTION_WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PRODUCTION_PUBLICATION_PERMITS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
+        memory_control: &mut MemoryControlAuthority,
+        devices: &mut DeviceAuthority<PRODUCTION_DEVICES, PRODUCTION_DEVICE_ATTACHMENTS>,
+        fault: &mut ProductionFaultAuthority,
+        resident: &mut ProductionResidentPageState,
+        process: ObjectRef,
+        exit: crate::lifecycle::ExitOperationId,
+        cause: TerminationCause,
+        actor: TerminationActor,
+        status: u64,
+        ready_failure_digest: Option<[u8; 32]>,
+        output: *mut PreparedBootPmD90<PRODUCTION_THREAD_SLOTS, PRODUCTION_PUBLICATION_PERMITS>,
+    ) -> Result<(), BootPmTerminationError>
+    where
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+    {
+        if !self.initialized {
+            return Err(BootPmTerminationError::AuthorityRejected(
+                KernelStatus::WrongState,
+            ));
+        }
+        if ready_failure_digest.is_some() {
+            let materializer = unsafe { self.materializer.assume_init_ref() };
+            materializer
+                .preflight_pm_ready_failure()
+                .map_err(|_| BootPmTerminationError::AuthorityRejected(KernelStatus::WrongState))?;
+        }
+        let pages = resident
+            .authority_mut()
+            .map_err(BootPmTerminationError::AuthorityRejected)?;
+        unsafe {
+            prepare_boot_pm_termination_into(
+                ledger,
+                lifecycle,
+                endpoints,
+                publication_permits,
+                &mut self.handoff,
+                invocations,
+                memory_control,
+                &mut self.machine_facets,
+                devices,
+                fault,
+                pages,
+                process,
+                exit,
+                cause,
+                actor,
+                status,
+                ready_failure_digest,
+                output,
+            )
+        }
+    }
+
+    /// Infallible production PM D90 continuation. A successful prepare under the unchanged
+    /// production mutation gate proves every authority projection used here remains available.
+    ///
+    /// # Safety
+    /// `prepared` must satisfy [`commit_boot_pm_termination_in_place`]'s contract and come from
+    /// this wrapper's successful prepare without an intervening authority mutation.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn commit_production_pm_termination_in_place<PUB, const INVOCATIONS: usize>(
+        &mut self,
+        ledger: &mut BootGenerationLedger,
+        lifecycle: &mut ProductionLifeAuthority<PUB>,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            PRODUCTION_ENDPOINTS,
+            PRODUCTION_ENDPOINT_QUEUE_UNITS,
+            PRODUCTION_THREAD_SLOTS,
+            PRODUCTION_WAIT_SOURCES,
+            PRODUCTION_WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PRODUCTION_PUBLICATION_PERMITS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
+        memory_control: &mut MemoryControlAuthority,
+        devices: &mut DeviceAuthority<PRODUCTION_DEVICES, PRODUCTION_DEVICE_ATTACHMENTS>,
+        fault: &mut ProductionFaultAuthority,
+        resident: &mut ProductionResidentPageState,
+        prepared: *mut PreparedBootPmD90<PRODUCTION_THREAD_SLOTS, PRODUCTION_PUBLICATION_PERMITS>,
+    ) -> BootGenerationWaitCommit<TerminationFact, PRODUCTION_THREAD_SLOTS>
+    where
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+    {
+        assert!(
+            self.initialized,
+            "successful PM D90 prepare retained the production boot authority"
+        );
+        let pages = resident
+            .authority_mut()
+            .expect("successful PM D90 prepare retained the resident authority");
+        let committed = unsafe {
+            commit_boot_pm_termination_in_place(
+                ledger,
+                lifecycle,
+                endpoints,
+                publication_permits,
+                &mut self.handoff,
+                invocations,
+                memory_control,
+                &mut self.machine_facets,
+                devices,
+                fault,
+                pages,
+                prepared,
+            )
+        };
+        if committed.value().cause == TerminationCause::InitializationFailed {
+            // The paired prepare admitted this exact ReadyFailed phase before the D90 mutation.
+            let materializer = unsafe { self.materializer.assume_init_mut() };
+            materializer.commit_pm_ready_failure();
+        }
+        committed
     }
 
     /// Production PM ReadyFailed projection. `fail_pm_ready` owns the materializer transition to

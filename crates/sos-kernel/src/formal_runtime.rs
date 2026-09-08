@@ -68,6 +68,7 @@ extern "C" {
     fn formal_trap_entry() -> !;
     fn formal_dispatch_entry() -> !;
     fn formal_terminal_entry() -> !;
+    fn formal_pm_terminal_entry(plan: *mut PreparedFormalPmTerminal) -> !;
     fn formal_restore_leaf() -> !;
     fn formal_kernel_idle_entry() -> !;
     fn formal_resumable_idle_entry() -> !;
@@ -454,6 +455,28 @@ pub(crate) struct PreparedFormalOrdinaryTerminalAddressSpace {
     exact_hardware_target_satp: usize,
 }
 
+/// PM's short-lived transaction stays on the suspended source stack until the idle-stack
+/// continuation consumes it. Kernel stacks have independent, retained backing throughout D90.
+#[repr(C, align(16))]
+pub(crate) struct PreparedFormalPmTerminal {
+    d90: MaybeUninit<crate::production_runtime::ProductionPreparedBootPmD90>,
+    publication: MaybeUninit<PreparedFormalTerminalDeschedule>,
+    address_space: MaybeUninit<crate::lifecycle::PreparedAddressSpaceSwitch>,
+}
+
+fn pm_terminal_plan_within_source_stack(plan: usize, stack_top: usize) -> bool {
+    let Some(bottom) = stack_top.checked_sub(KERNEL_STACK_BYTES) else {
+        return false;
+    };
+    let Some(end) = plan.checked_add(core::mem::size_of::<PreparedFormalPmTerminal>()) else {
+        return false;
+    };
+    plan != 0
+        && plan % core::mem::align_of::<PreparedFormalPmTerminal>() == 0
+        && plan >= bottom
+        && end <= stack_top
+}
+
 /// The only cross-stack hand-off for an ordinary terminal edge.  The payload is a short-lived
 /// linear transaction, not a journal or recovery record; its atomic state is the sole admission
 /// gate for the assembly continuation.
@@ -556,6 +579,14 @@ impl FormalTerminalScratch {
 }
 
 const _: () = {
+    assert!(!core::mem::needs_drop::<
+        crate::production_runtime::ProductionPreparedBootPmD90,
+    >());
+    assert!(!core::mem::needs_drop::<PreparedFormalTerminalDeschedule>());
+    assert!(!core::mem::needs_drop::<
+        crate::lifecycle::PreparedAddressSpaceSwitch,
+    >());
+    assert!(core::mem::size_of::<PreparedFormalPmTerminal>() <= FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES);
     assert!(core::mem::align_of::<FormalTerminalScratch>() == 16);
     assert!(core::mem::offset_of!(FormalTerminalScratch, state) == 0);
     assert!(!core::mem::needs_drop::<FormalTerminalScratch>());
@@ -5092,6 +5123,102 @@ fn return_formal_mm_start_failure_reply(
     unsafe { formal_restore_leaf() }
 }
 
+/// PM's common source-stack gate. No D90 write occurs here; the old registration-zero gate
+/// still bounds this route until the wider generation continuation owns wake delivery.
+#[cfg(target_arch = "riscv64")]
+#[no_mangle]
+#[inline(never)]
+unsafe fn finish_formal_pm_terminal_preflight(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    cause: crate::lifecycle::TerminationCause,
+    actor: crate::lifecycle::TerminationActor,
+    status: u64,
+    ready_failure_digest: Option<[u8; 32]>,
+) -> ! {
+    let mut storage = MaybeUninit::<PreparedFormalPmTerminal>::uninit();
+    let plan = storage.as_mut_ptr();
+    if !pm_terminal_plan_within_source_stack(plan as usize, execution.kernel_stack_top()) {
+        formal_runtime_stop();
+    }
+    unsafe {
+        FormalRuntime::prepare_formal_pm_termination_into(
+            runtime,
+            execution,
+            cause,
+            actor,
+            status,
+            ready_failure_digest,
+            core::ptr::addr_of_mut!((*plan).d90).cast(),
+        )
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    let prepared = unsafe { &*publication }
+        .preflight_formal_terminal_deschedule(execution)
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let frame = unsafe { &*(execution.frame() as *const NativeTrapFrame) };
+    if !formal_trap_hardware_matches(execution, frame)
+        || (cause == crate::lifecycle::TerminationCause::Fault
+            && classify_formal_trap_cause(frame)
+                != (FormalTrapCause::SynchronousFatal { code: status }))
+    {
+        formal_runtime_stop();
+    }
+    let address_space = unsafe {
+        FormalRuntime::prepare_formal_pm_terminal_address_space_switch(runtime, execution)
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    unsafe {
+        core::ptr::addr_of_mut!((*plan).publication).write(MaybeUninit::new(prepared));
+        core::ptr::addr_of_mut!((*plan).address_space).write(MaybeUninit::new(address_space));
+        formal_pm_terminal_entry(plan)
+    }
+}
+
+/// Entered with interrupts masked on the idle stack. The source stack cannot be reused while
+/// this synchronous, non-returning mutation gate still owns its prepared PM transaction.
+#[cfg(target_arch = "riscv64")]
+#[no_mangle]
+#[inline(never)]
+pub(crate) extern "C" fn formal_pm_terminal_continue_rust(
+    plan: *mut PreparedFormalPmTerminal,
+) -> ! {
+    let storage = FORMAL_RUNTIME_STORAGE
+        .0
+        .get()
+        .cast::<FormalRuntimeStorage>();
+    let runtime = unsafe { core::ptr::addr_of_mut!((*storage).runtime) };
+    let publication = unsafe { core::ptr::addr_of_mut!((*storage).publication) };
+    if !pm_terminal_plan_within_source_stack(plan as usize, unsafe {
+        (*publication).current_kernel_stack_top
+    }) {
+        formal_runtime_stop();
+    }
+    let commit = unsafe {
+        FormalRuntime::commit_prevalidated_formal_pm_termination_in_place(
+            runtime,
+            core::ptr::addr_of_mut!((*plan).d90).cast(),
+        )
+    };
+    // The source gate proved registration_count == 0; a wake here is an invariant breach.
+    assert!(commit.wakes().as_slice().is_empty());
+    let prepared = unsafe {
+        core::ptr::addr_of!((*plan).publication)
+            .read()
+            .assume_init()
+    };
+    let address_space = unsafe {
+        core::ptr::addr_of!((*plan).address_space)
+            .read()
+            .assume_init()
+    };
+    for offset in 0..core::mem::size_of::<PreparedFormalPmTerminal>() {
+        unsafe { plan.cast::<u8>().add(offset).write_volatile(0) };
+    }
+    unsafe { commit_formal_terminal_deschedule(runtime, publication, prepared, address_space) }
+}
+
 /// The sole successful terminal tail. Both the PM exit declaration and a stamped PM fault use
 /// the same already-prepared publication/AddressSpace tokens. D90 is complete before this
 /// function is entered; the tail has no fallible observation, reply, or lifecycle lookup.
@@ -5301,18 +5428,17 @@ unsafe fn formal_handle_pm_terminal_fatal(
 ) -> ! {
     unsafe { FormalRuntime::validate_formal_first_ready_pm_fatal(runtime, execution) }
         .unwrap_or_else(|_| formal_runtime_stop());
-    let prepared = unsafe { &*publication }
-        .preflight_formal_terminal_deschedule(execution)
-        .unwrap_or_else(|_| formal_runtime_stop());
-    let address_space = unsafe {
-        FormalRuntime::prepare_formal_pm_terminal_address_space_switch(runtime, execution)
+    unsafe {
+        finish_formal_pm_terminal_preflight(
+            runtime,
+            publication,
+            execution,
+            crate::lifecycle::TerminationCause::Fault,
+            crate::lifecycle::TerminationActor::Kernel,
+            code,
+            None,
+        )
     }
-    .unwrap_or_else(|_| formal_runtime_stop());
-    let (_, wakes) =
-        unsafe { FormalRuntime::terminate_formal_first_ready_pm_fault(runtime, execution, code) }
-            .unwrap_or_else(|_| formal_runtime_stop());
-    drop(wakes);
-    unsafe { commit_formal_terminal_deschedule(runtime, publication, prepared, address_space) }
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -5381,26 +5507,17 @@ unsafe fn formal_handle_pm_process_exit(
     execution: &FormalFirstVuExecution,
     status: u32,
 ) -> ! {
-    let prepared = unsafe { &*publication }
-        .preflight_formal_terminal_deschedule(execution)
-        .unwrap_or_else(|_| formal_runtime_stop());
-    let address_space = unsafe {
-        FormalRuntime::prepare_formal_pm_terminal_address_space_switch(runtime, execution)
-    }
-    .unwrap_or_else(|_| formal_runtime_stop());
-    let (_, wakes) = unsafe {
-        FormalRuntime::terminate_current_system_root(
+    unsafe {
+        finish_formal_pm_terminal_preflight(
             runtime,
-            execution.process(),
-            crate::lifecycle::FORMAL_EXIT_OPERATION,
+            publication,
+            execution,
             crate::lifecycle::TerminationCause::ExitDeclared,
             crate::lifecycle::TerminationActor::ProcessSelf,
             u64::from(status),
+            None,
         )
     }
-    .unwrap_or_else(|_| formal_runtime_stop());
-    drop(wakes);
-    unsafe { commit_formal_terminal_deschedule(runtime, publication, prepared, address_space) }
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -5514,6 +5631,7 @@ unsafe fn formal_handle_yield(
 }
 
 #[cfg(target_arch = "riscv64")]
+#[no_mangle]
 #[inline(never)]
 unsafe fn formal_handle_pm_ready_failed(
     runtime: *mut FormalRuntime,
@@ -5535,25 +5653,17 @@ unsafe fn formal_handle_pm_ready_failed(
             )
         },
     );
-    let prepared = unsafe { &*publication }
-        .preflight_formal_terminal_deschedule(execution)
-        .unwrap_or_else(|_| formal_runtime_stop());
-    let address_space = unsafe {
-        FormalRuntime::prepare_formal_pm_terminal_address_space_switch(runtime, execution)
-    }
-    .unwrap_or_else(|_| formal_runtime_stop());
-    let (_, wakes) = unsafe {
-        FormalRuntime::terminate_current_system_root_ready_failed(
+    unsafe {
+        finish_formal_pm_terminal_preflight(
             runtime,
-            execution.process(),
-            crate::lifecycle::FORMAL_EXIT_OPERATION,
-            status,
-            failure_digest,
+            publication,
+            execution,
+            crate::lifecycle::TerminationCause::InitializationFailed,
+            crate::lifecycle::TerminationActor::ProcessSelf,
+            u64::from(status),
+            Some(failure_digest),
         )
     }
-    .unwrap_or_else(|_| formal_runtime_stop());
-    drop(wakes);
-    unsafe { commit_formal_terminal_deschedule(runtime, publication, prepared, address_space) }
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -10224,6 +10334,26 @@ mod tests {
         let restore_source = &source[restore..restore_end];
         assert!(restore_source.contains("call    formal_active_sie_mask_rust"));
         assert!(restore_source.contains("csrw    sie, a0"));
+    }
+
+    #[test]
+    fn pm_terminal_transaction_requires_complete_aligned_source_stack_storage() {
+        let bottom = 0x100000;
+        let top = bottom + KERNEL_STACK_BYTES;
+        let size = core::mem::size_of::<PreparedFormalPmTerminal>();
+        assert!(pm_terminal_plan_within_source_stack(bottom, top));
+        assert!(pm_terminal_plan_within_source_stack(top - size, top));
+        for pointer in [
+            0,
+            bottom - 16,
+            bottom + 1,
+            top - size + 16,
+            top,
+            usize::MAX - 15,
+        ] {
+            assert!(!pm_terminal_plan_within_source_stack(pointer, top));
+        }
+        assert!(!pm_terminal_plan_within_source_stack(bottom, 0));
     }
 
     #[test]

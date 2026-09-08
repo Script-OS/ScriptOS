@@ -631,6 +631,7 @@ verify_formal_text_symbol_pair() {
 verify_formal_text_symbol_pair formal_trap_entry formal_trap_entry_end
 verify_formal_text_symbol_pair formal_dispatch_entry formal_dispatch_entry_end
 verify_formal_text_symbol_pair formal_terminal_entry formal_terminal_entry_end
+verify_formal_text_symbol_pair formal_pm_terminal_entry formal_pm_terminal_entry_end
 verify_formal_text_symbol_pair formal_restore_leaf formal_restore_leaf_end
 verify_formal_text_symbol_pair formal_kernel_idle_entry formal_kernel_idle_entry_end
 
@@ -888,6 +889,38 @@ do
     fi
 done
 
+# PM termination carries its prepared transaction in a0 across the assembly stack switch,
+# so these roots participate only in the complete 240KiB call-depth proof below.  Keep the
+# ELF/frame witnesses explicit without applying the ordinary singleton-scratch frame policy.
+for formal_pm_terminal_symbol in \
+    finish_formal_pm_terminal_preflight \
+    formal_pm_terminal_continue_rust
+do
+    formal_pm_terminal_record=$(formal_symbol_record "$formal_pm_terminal_symbol") || {
+        echo "formal SoS kernel ELF is missing PM terminal function symbol: $formal_pm_terminal_symbol" >&2
+        exit 1
+    }
+    set -- $formal_pm_terminal_record
+    if [ "$3" != "FUNC" ] || [ "$4" != "GLOBAL" ]; then
+        echo "formal PM terminal function has the wrong ELF shape: $formal_pm_terminal_symbol" >&2
+        exit 1
+    fi
+    formal_pm_terminal_stack_record_count=$(printf '%s\n' "$FORMAL_STACK_SIZES" | \
+        awk -v symbol="$formal_pm_terminal_symbol" '$NF == symbol { count += 1 } END { print count + 0 }')
+    if [ "$formal_pm_terminal_stack_record_count" -ne 1 ]; then
+        echo "formal PM terminal function lacks one stable stack-size record: $formal_pm_terminal_symbol" >&2
+        exit 1
+    fi
+    formal_pm_terminal_stack_bytes=$(printf '%s\n' "$FORMAL_STACK_SIZES" | \
+        awk -v symbol="$formal_pm_terminal_symbol" '$NF == symbol { print $1; exit }')
+    case "$formal_pm_terminal_stack_bytes" in
+        ''|*[!0-9]*)
+            echo "formal PM terminal function has malformed stack-size record: $formal_pm_terminal_symbol" >&2
+            exit 1
+            ;;
+    esac
+done
+
 # Conservative call depth for the S1 leaves that were split to stay inside the
 # 240KiB runtime call-depth/live-token ceiling / 16KiB reserve. Depth is stack(f) + max(depth(g)) over direct
 # and exact-mapped indirect callees, stopping at stack-domain boundaries. Reachable
@@ -995,6 +1028,7 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
     printf 'LIMIT\t%s\n' "$FORMAL_IPC_TOKEN_LIMIT_BYTES"
     printf 'BOUNDARY\t%s\n' formal_resumable_idle_entry
     printf 'BOUNDARY\t%s\n' formal_terminal_entry
+    printf 'BOUNDARY\t%s\n' formal_pm_terminal_entry
     printf 'BOUNDARY\t%s\n' formal_kernel_idle_entry
     printf 'BOUNDARY\t%s\n' formal_restore_leaf
     # The D126 entry prefix ELF check above fixes this assembly snapshot frame at 208 bytes.
@@ -1032,6 +1066,7 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         formal_handle_pm_start_commit \
         formal_handle_pm_process_exit \
         formal_handle_pm_terminal_fatal \
+        formal_handle_pm_ready_failed \
         formal_handle_wait \
         formal_handle_active_sleep_wait \
         formal_handle_pm_mm_permit_wait \
@@ -1064,6 +1099,8 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         finish_formal_ordinary_terminal_after_d90 \
         formal_terminal_continue_rust \
         commit_formal_ordinary_terminal_in_place \
+        finish_formal_pm_terminal_preflight \
+        formal_pm_terminal_continue_rust \
         formal_handle_ordinary_process_exit \
         formal_handle_ordinary_ready_failed \
         formal_handle_ordinary_terminal_fatal
@@ -1198,6 +1235,8 @@ FORMAL_TRAP_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-trap.objdump"
 FORMAL_TRAP_NORMALIZED="$FORMAL_ARTIFACT_DIR/formal-trap.normalized"
 FORMAL_TERMINAL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-terminal.objdump"
 FORMAL_TERMINAL_NORMALIZED="$FORMAL_ARTIFACT_DIR/formal-terminal.normalized"
+FORMAL_PM_TERMINAL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-pm-terminal.objdump"
+FORMAL_PM_TERMINAL_NORMALIZED="$FORMAL_ARTIFACT_DIR/formal-pm-terminal.normalized"
 FORMAL_RESTORE_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-restore.objdump"
 FORMAL_RESTORE_NORMALIZED="$FORMAL_ARTIFACT_DIR/formal-restore.normalized"
 FORMAL_IDLE_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-idle.objdump"
@@ -1208,6 +1247,9 @@ formal_normalize_disassembly < "$FORMAL_TRAP_OBJDUMP" > "$FORMAL_TRAP_NORMALIZED
 formal_disassemble_range "$formal_terminal_entry_address" "$formal_terminal_entry_code_end_address" \
     > "$FORMAL_TERMINAL_OBJDUMP"
 formal_normalize_disassembly < "$FORMAL_TERMINAL_OBJDUMP" > "$FORMAL_TERMINAL_NORMALIZED"
+formal_disassemble_range "$formal_pm_terminal_entry_address" "$formal_pm_terminal_entry_code_end_address" \
+    > "$FORMAL_PM_TERMINAL_OBJDUMP"
+formal_normalize_disassembly < "$FORMAL_PM_TERMINAL_OBJDUMP" > "$FORMAL_PM_TERMINAL_NORMALIZED"
 formal_disassemble_range "$formal_restore_leaf_address" "$formal_restore_leaf_code_end_address" \
     > "$FORMAL_RESTORE_OBJDUMP"
 formal_normalize_disassembly < "$FORMAL_RESTORE_OBJDUMP" > "$FORMAL_RESTORE_NORMALIZED"
@@ -1311,6 +1353,7 @@ formal_assert_pcrel_target() {
 
 FORMAL_TRAP_PCREL_RECORDS=$(formal_pcrel_records < "$FORMAL_TRAP_OBJDUMP")
 FORMAL_TERMINAL_PCREL_RECORDS=$(formal_pcrel_records < "$FORMAL_TERMINAL_OBJDUMP")
+FORMAL_PM_TERMINAL_PCREL_RECORDS=$(formal_pcrel_records < "$FORMAL_PM_TERMINAL_OBJDUMP")
 FORMAL_RESTORE_PCREL_RECORDS=$(formal_pcrel_records < "$FORMAL_RESTORE_OBJDUMP")
 FORMAL_IDLE_PCREL_RECORDS=$(formal_pcrel_records < "$FORMAL_IDLE_OBJDUMP")
 FORMAL_UACCESS_PCREL_RECORDS=$(formal_pcrel_records < "$FORMAL_UACCESS_OBJDUMP")
@@ -1332,6 +1375,9 @@ formal_assert_pcrel_target "$FORMAL_TERMINAL_PCREL_RECORDS" t0 1 \
     "$formal_terminal_scratch_state_target" "terminal scratch state"
 formal_assert_pcrel_target "$FORMAL_TERMINAL_PCREL_RECORDS" sp 1 \
     "$formal_idle_stack_top_target" "terminal idle stack"
+formal_assert_pcrel_count "$FORMAL_PM_TERMINAL_PCREL_RECORDS" sp 1 "PM terminal entry"
+formal_assert_pcrel_target "$FORMAL_PM_TERMINAL_PCREL_RECORDS" sp 1 \
+    "$formal_idle_stack_top_target" "PM terminal idle stack"
 formal_assert_pcrel_target "$FORMAL_RESTORE_PCREL_RECORDS" t0 1 "$formal_context_target" "restore context gate"
 formal_assert_pcrel_target "$FORMAL_RESTORE_PCREL_RECORDS" t1 1 "$formal_stack_top_target" "restore stack publication"
 formal_assert_pcrel_target "$FORMAL_IDLE_PCREL_RECORDS" sp 1 "$formal_idle_stack_top_target" "kernel idle stack"
@@ -1858,6 +1904,15 @@ if [ "$formal_terminal_continue_call_count" -ne 1 ]; then
     exit 1
 fi
 
+formal_pm_terminal_continue_call_count=$(awk '
+    /jalr[[:space:]]+ra,/ && /<formal_pm_terminal_continue_rust>/ { count += 1 }
+    END { print count + 0 }
+' "$FORMAL_PM_TERMINAL_OBJDUMP")
+if [ "$formal_pm_terminal_continue_call_count" -ne 1 ]; then
+    echo "formal PM terminal entry must call formal_pm_terminal_continue_rust exactly once" >&2
+    exit 1
+fi
+
 formal_resumable_idle_end_record=$(formal_symbol_record formal_resumable_idle_entry_end) || {
     echo "formal SoS kernel ELF is missing unique resumable idle boundary" >&2
     exit 1
@@ -1956,6 +2011,60 @@ awk -v failstop_hex="$formal_terminal_failstop_hex" '
         }
     }
 ' "$FORMAL_TERMINAL_NORMALIZED"
+
+awk -v failstop_hex="$formal_terminal_failstop_hex" '
+    function fail(message) {
+        print "formal PM terminal artifact gate: " message > "/dev/stderr"
+        exit 1
+    }
+    function target(line,   fields, count, value) {
+        count = split(line, fields, ",")
+        value = fields[count]
+        sub(/^0x/, "", value)
+        sub(/^0+/, "", value)
+        if (value == "") value = "0"
+        return tolower(value)
+    }
+    {
+        lines += 1
+        code[lines] = $0
+    }
+    END {
+        if (lines != 15) {
+            fail("PM terminal entry must contain exactly the 15 linked instructions")
+        }
+        if (code[1] != "csrrst0,sscratch,zero" || code[2] !~ /^bnet0,zero,/) {
+            fail("PM terminal entry must reject a nonzero sscratch immediately")
+        }
+        if (code[3] != "csrrwzero,sie,zero" || code[4] != "csrrcizero,sstatus,2" \
+            || code[5] != "csrrst0,sstatus,zero" || code[6] != "andit0,t0,2" \
+            || code[7] !~ /^bnet0,zero,/) {
+            fail("PM terminal entry must clear and verify SIE/SSTATUS before pointer access")
+        }
+        if ((code[8] !~ /^beqa0,zero,/ && code[8] !~ /^c\.beqza0,/) \
+            || code[9] != "andit0,a0,15" || code[10] !~ /^bnet0,zero,/) {
+            fail("PM terminal entry must reject a null or non-16-byte-aligned transaction")
+        }
+        if (code[11] !~ /^auipcsp,-?[0-9]+$/ || code[12] !~ /^addisp,sp,-?[0-9]+$/ \
+            || code[13] !~ /^auipcra,-?[0-9]+$/ || code[14] !~ /^jalrra,-?[0-9]+\(ra\)$/) {
+            fail("PM terminal entry must preserve a0 and switch to the idle stack before its Rust call")
+        }
+        if (code[15] !~ /^jalzero,0x[0-9a-f]+$/) {
+            fail("PM terminal entry must end in an unconditional fail-stop branch")
+        }
+        for (cursor = 1; cursor <= lines; cursor += 1) {
+            if (code[cursor] ~ /^(sd|sw|sh|sb|fsd|fsw)/ \
+                || code[cursor] == "ret" || code[cursor] == "sret") {
+                fail("PM terminal entry must not store or return")
+            }
+        }
+        if (target(code[2]) != failstop_hex || target(code[7]) != failstop_hex \
+            || target(code[8]) != failstop_hex || target(code[10]) != failstop_hex \
+            || target(code[15]) != failstop_hex) {
+            fail("all PM terminal rejection and tail branches must target the existing fail-stop loop")
+        }
+    }
+' "$FORMAL_PM_TERMINAL_NORMALIZED"
 
 awk '
     function fail(message) {

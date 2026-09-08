@@ -200,6 +200,30 @@ formal_terminal_entry:
     .size formal_terminal_entry, .-formal_terminal_entry
 formal_terminal_entry_end:
 
+    # PM passes a transaction on its suspended source stack. Preserve a0; switch stacks
+    # before any Rust commit and retain the source backing until the transaction is consumed.
+    .balign 4
+    .globl formal_pm_terminal_entry
+    .globl formal_pm_terminal_entry_end
+    .type formal_pm_terminal_entry, @function
+formal_pm_terminal_entry:
+    csrr    t0, sscratch
+    bnez    t0, .Lformal_trap_fail
+    csrw    sie, zero
+    csrci   sstatus, 0x2
+    csrr    t0, sstatus
+    andi    t0, t0, 0x2
+    bnez    t0, .Lformal_trap_fail
+    beqz    a0, .Lformal_trap_fail
+    andi    t0, a0, 15
+    bnez    t0, .Lformal_trap_fail
+    lla     sp, FORMAL_RUNTIME_STORAGE + {idle_stack_top_offset}
+    call    formal_pm_terminal_continue_rust
+    j       .Lformal_trap_fail
+    .size formal_pm_terminal_entry, .-formal_pm_terminal_entry
+    .balign 4
+formal_pm_terminal_entry_end:
+
     .globl formal_restore_leaf
     .globl formal_restore_leaf_end
     .type formal_restore_leaf, @function

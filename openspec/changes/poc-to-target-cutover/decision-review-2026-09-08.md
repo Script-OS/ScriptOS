@@ -780,3 +780,66 @@ ProcessExit 请求寄存器并重放 ecall，实际进入 PM handler，到 idle 
 均为零；断点仍在 idle 汇编执行前。所有输入、observer、trace 的 SHA 随 observations.json 保留。
 Drain 观察点重新核对冻结 ELF：成功分支 0xa91e4，结果槽仍是 sp+0x30/0x38/0x40；没有沿用旧
 地址或写 kernel/PTE/ledger。上述回归不代签未 Ready MM 正式 trap 或整代回收，后续从该缺口继续。
+
+
+## 35. PM 首写前切栈，事务使用已保留的源栈
+
+继续按用户扩大栈、减少单帧优化的方向推进。PM ProcessExit / synchronous fatal / ReadyFailed
+共用一次预检：完整 child + PM D90 计划、current publication 和 AS switch 均在源线程栈上准备。
+汇编只接收这份短命计划的指针，保持中断关闭，切到现有 idle 栈后才调用不可失败 commit。
+计划始终位于 supervisor 独占的 per-Thread kernel stack，D90 不释放该 backing；同一不返回、
+不可重入的 mutation gate 消费完计划并擦除源槽后，才清除 current / 进入已有 idle 尾段。
+
+不新建常驻 scratch 或保存退出请求的长期状态。指针准入要求完整计划落在 exact current 的
+kernel stack 范围内，拒绝空指针、未对齐、部分越界和算术溢出。两个栈域分别进入真实 ELF
+call-depth 门；不能因为汇编切栈就漏计 source 上的预检父帧或 idle 上的 commit 调用链。
+
+本切片保持现有 PM 准入范围和 WaitCore 全局 registration=0 门；因此返回 wake batch 必须为空。
+这条门留到整代 continuation 能消费准确 wake / freeze publication 时再替换，不在首写切栈
+改动中静默丢弃唤醒。PM Unhealthy classifier、MM formal terminal 与整代 typed release 不据此开放。
+
+MM 正式入口的前置审计：ordinary terminal current validator 明确排除 PM/MM；publication 和 AS
+选择本身可以处理 MM 退出并选择 PM，但 PM 后续 trap 会被 Active-only classifier 拒绝。因此
+不能只让 MM 调用普通 continuation。后续需 route-specific exact-current 准入、MM control proof
+的跨栈消费，以及绑定真实 MM termination / retained Armed+Prepared 或 Committed+Revoking 图
+的 PM terminal-only 准入；随后接实际内核整代收尾。此债务保持独立，不扩大当前切片。
+
+PM ReadyFailed 的原 materializer 收尾也保留：只读检查既有 PmStarted/PmReadyFailurePending，
+真实 D90 成功后再清 initial handle journal、转 PmReadyFailurePending；没有绕过旧资源归属。
+908 项 kernel host 测试通过。formal27 拒绝新汇编结束标记的 4-byte 对齐；在 function size
+之后对齐 end marker，执行指令不变，再跑完整 formal28，旧失败日志保留。
+
+formal28 完整门通过并冻结为 v18，尚未运行 QEMU。复核发现 ReadyFailed 也需要作为独立
+source ROOT 计入调用父帧，因此将原有该函数固定为 ELF symbol 并加入 ROOT；最终以覆盖三个
+PM 入口的 formal29 / v19 为准。此补充只扩大验证覆盖，不改变预算或退出语义。
+
+最终 formal29 完整 host/cross/ELF/debt/signed raw 门通过：908 项常规 kernel + 1 项实际 signed
+raw 语义，42 条 runtime ROOT。PM ProcessExit / fatal / ReadyFailed 的 source 调用深度分别
+76,672 / 76,704 / 76,736 bytes；共同 source gate 76,624，idle continuation 32,016。
+256 / 240 / 16 KiB 保持，SoS bootstrap 59,712、HS 122,896 也保持原门。未新增常驻 scratch。
+冻结 `audit-seven-v19/`，kernel SHA256
+`654abb6d6a5de91f0d5802958cf0663453d88d140f425c68b81c89e36df04f77`，signed raw
+`b26d5dee725fdb644665c68e24af16ec27c11f841a25d28ce45911206b7e1189`，provisioned raw
+`7a31f674279089304c761e0c6a3c5deca54081502f6d67fae1c7c3ae52223ee2`。
+slot bundle 16,391,552 bytes、offset 4,096、余量 381,568；resident 仍 878 / 1024 页。
+
+v19 的三个早期 PM QEMU 独立场景全部通过：
+
+- `pm-cross-stack`：自然 Ready 成功后，只替换用户 ProcessExit 请求寄存器并重放同一 ecall。
+- `pm-ready-failed`：在自然 Ready 用户 ecall 前，只把用户寄存器请求换成 ReadyFailed；尚未 Ready。
+- `pm-fault`：自然 Ready 成功后，只将用户 PC 改为未映射 0x1000，真实硬件产生 instruction
+  page fault，scause=12、sepc/stval=0x1000，再进入 canonical PM fault 路径。
+
+三者均观察 source kernel stack top=0x4ebc8d10，短命计划仍在该栈内；进入 idle Rust continuation
+的 SP=0x4eb79000，且原 current 尚未清除。真实 commit 后到 kernel idle 入口 SP=0x4eb78b80，
+current_context=0、sscratch=0，源计划首字回读为零。完整擦除范围由相同计划类型与 volatile loop
+固定；本次 QEMU 不把首字回读说成全槽逐字节读回。输入、observer、trace SHA 与观察值分别保存在
+`audit-seven-v19-pm-cross-stack/`、`audit-seven-v19-pm-ready-failed/`、`audit-seven-v19-pm-fault/`
+的 observations.json。断点均在最终 idle 汇编执行前；仍不代签 D130 release 或整代收尾。
+
+正常启动 `audit-seven-v19-source-proof/` 也通过：普通 Ready 集合 {2,3,4,5,6}、两批成功 RNG
+Reply、CryptoReady，最终 302 条 Drain。本次第一次 RNG 的 Buffer Describe 与 Reply 各观察到
+一次 DeadlineExceeded(8)，随后两批 Reply 成功；RawStore Ready 在 Drain=299，CryptoReady 在302。
+共观察三次 48-byte TakeResult envelope 与三次 Close 成功；不把 envelope 长度等同于其内部应用
+终局成功。保留真实时序，不强行复写成之前的301条。Drain成功分支重新核对冻结ELF为0xa6b8c，
+结果槽仍为sp+0x30/0x38/0x40。该时序差异不混入PM跨栈改动。

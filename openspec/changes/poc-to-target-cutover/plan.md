@@ -111,6 +111,15 @@ raw 语义通过；39 runtime ROOT 最深 185,184 / 245,760 bytes。最新冻结
 清除 current 的回归通过。slot 剩 356,992 bytes，resident 仍 878 / 1024 页；身份与证据见临时决策§34。
 formal MM trap 跨栈尾段、D130 typed final release 和 PM 整代回收仍未完成，2.4 不勾选。
 
+**2026-09-08 PM 跨栈当前切片**：三个 PM 终止入口现在先在源栈准备完整事务，再切到既有 idle
+栈执行 D90，保留 ReadyFailed 的 materializer journal / phase 收尾。formal29 完整门通过，kernel
+909 项（908 常规 + 1 signed raw）、42 条 runtime ROOT，PM source 最深76,736、idle32,016 bytes。
+最新冻结改为 `audit-seven-v19/`；ProcessExit、ReadyFailed、真实 instruction page fault 三个早期
+PM QEMU 场景均观察到首写前切栈、D90后current清零。正常七根启动、两批RNG Reply及CryptoReady
+通过，本次含一次早期DeadlineExceeded，最终302条Drain。完整身份和证据见临时§35。
+PM Unhealthy classifier、可消费wake的整代continuation、MM formal终止与D130 release仍未完成。
+
+
 **2026-09-08执行更新**：用户授权未逐项决策按推荐推进并写临时记录。[D131](../../../docs/decisions/D131-startup-audit-collection.md)
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码已切为 Native6 /

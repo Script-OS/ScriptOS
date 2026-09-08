@@ -5222,13 +5222,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         failure_digest: [u8; 32],
     ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootMaterializerError>
     {
-        if !matches!(
-            self.phase,
-            BootMaterializerPhase::PmStarted | BootMaterializerPhase::PmReadyFailurePending
-        ) {
-            return Err(BootMaterializerError::WrongPhase);
-        }
-        let first_commit = self.phase == BootMaterializerPhase::PmStarted;
+        self.preflight_pm_ready_failure()?;
         let committed = terminate_boot_pm_ready_failed_from_materializer(
             ledger,
             lifecycle,
@@ -5254,14 +5248,33 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 BootMaterializerError::AuthorityRejected(status)
             }
         })?;
-        if first_commit {
-            // All unpublished child tables and their producer references are now terminal. PM's
-            // live attachment snapshot belongs to D90; the materializer keeps only page/layout
-            // and launch cleanup facts for the resumable physical teardown.
+        self.commit_pm_ready_failure();
+        Ok(committed)
+    }
+
+    /// Read-only materializer admission paired with the PM ReadyFailed D90 transaction.
+    pub(crate) fn preflight_pm_ready_failure(&self) -> Result<(), BootMaterializerError> {
+        if !matches!(
+            self.phase,
+            BootMaterializerPhase::PmStarted | BootMaterializerPhase::PmReadyFailurePending
+        ) {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        Ok(())
+    }
+
+    /// Consume the materializer side after the prevalidated PM ReadyFailed D90 commits.
+    pub(crate) fn commit_pm_ready_failure(&mut self) {
+        assert!(matches!(
+            self.phase,
+            BootMaterializerPhase::PmStarted | BootMaterializerPhase::PmReadyFailurePending
+        ));
+        if self.phase == BootMaterializerPhase::PmStarted {
+            // Child producers are terminal; D90 owns PM's attachment snapshot. Retain only
+            // page/layout and launch cleanup facts for the resumable physical teardown.
             self.clear_initial_handle_journal();
             self.phase = BootMaterializerPhase::PmReadyFailurePending;
         }
-        Ok(committed)
     }
 
     #[cfg(test)]

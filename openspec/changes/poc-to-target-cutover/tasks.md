@@ -71,6 +71,12 @@ v16正常启动和早期PM退出QEMU回归通过（正证据目录均带后缀2�
 908 项 kernel（907 常规 + 1 signed raw）及 formal26 完整门通过，最深 185,184 / 245,760 bytes。
 v17 正常启动与早期 PM 退出 QEMU 回归通过；formal MM trap / 跨栈 / 整代 typed 回收仍未完成，
 2.4 保持未勾选，详见临时§34。
+2026-09-08 PM 跨栈切片：ProcessExit / fatal / ReadyFailed 共用源栈预检，idle 栈执行首个 D90
+副作用；ReadyFailed 保留旧 materializer 收尾。909 项 kernel 和 formal29 门通过，42 个 runtime
+ROOT；PM source 最深76,736、idle32,016 bytes。v19 三类早期PM真实QEMU与正常七根/CryptoReady
+回归通过（本次302条Drain）。原registration-zero门保留，Unhealthy PM、MM formal终止及整代
+typed资源回收仍未完成，2.4不勾选；见临时§35。
+
 
 
 - [ ] 2.5 汇合前述证据，完成 C3 的 root failure、published/unpublished final release、raw-store 重挂载/unclean recovery 和恢复验收。验证：closed-world §15.2 C3 出口逐项有证据，formal gate 通过；不建立 normal workspace，不用 host/ELF 结果代签 QEMU。

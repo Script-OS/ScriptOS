@@ -39,7 +39,8 @@ use crate::{
         commit_prevalidated_ordinary_boot_root_d90, prepare_ordinary_boot_root_exit_d90,
         prepare_ordinary_boot_root_ready_failed_d90, revalidate_ordinary_boot_root_d90,
         terminate_boot_mm, terminate_boot_root, terminate_boot_root_ready_failed,
-        BootPmTerminationError, BootRootExitError, BootRootStartError, PreparedBootRootD90,
+        BootPmTerminationError, BootRootExitError, BootRootStartError, PreparedBootPmD90,
+        PreparedBootRootD90,
     },
     capability::{HandleTable, ObjectRef, MAX_HANDLES_PER_PROCESS},
     device_gateway::{
@@ -259,6 +260,8 @@ pub type ProductionFaultAuthority =
     FaultDispatchAuthority<PRODUCTION_THREAD_SLOTS, PRODUCTION_PROCESS_SLOTS, MAX_LAYOUT_MAPPINGS>;
 pub(crate) type ProductionPreparedBootRootD90 =
     PreparedBootRootD90<PRODUCTION_THREAD_SLOTS, PRODUCTION_ENDPOINTS, PRODUCTION_THREAD_SLOTS>;
+pub(crate) type ProductionPreparedBootPmD90 =
+    PreparedBootPmD90<PRODUCTION_THREAD_SLOTS, PRODUCTION_PUBLICATION_PERMITS>;
 
 #[cfg(target_arch = "riscv64")]
 struct FormalBootPermitWaitObjects<'a, PUB>
@@ -4611,6 +4614,124 @@ where
         .ok_or(KernelStatus::StalePermit)?;
         let virtual_hart = lifecycle.current_formal_virtual_hart(execution)?;
         lifecycle.preflight_address_space_switch(Some(address_space), None, virtual_hart)
+    }
+
+    /// Prepare the exact current formal PM D90 transaction directly into source-owned scratch.
+    /// The terminal-only ledger projection admits the canonical PM in either Active or Unhealthy
+    /// without changing the narrower runtime trap classifier. The caller retains the production
+    /// mutation gate while transferring the initialized plan to the idle-stack commit.
+    ///
+    /// # Safety
+    /// `target` must be the uniquely borrowed production aggregate and `output` must be aligned,
+    /// writable, exclusively owned storage disjoint from it. The output may be consumed only
+    /// after this function succeeds.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn prepare_formal_pm_termination_into(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        cause: TerminationCause,
+        actor: TerminationActor,
+        status: u64,
+        ready_failure_digest: Option<[u8; 32]>,
+        output: *mut ProductionPreparedBootPmD90,
+    ) -> Result<(), KernelStatus> {
+        {
+            let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+            ledger.preflight_user_execution_admission()?;
+            if ledger.pending_source_release().is_some() {
+                return Err(KernelStatus::WrongState);
+            }
+            let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+            lifecycle.validate_current_formal_execution(execution)?;
+            let start = *lifecycle.start_fact_ref(execution.process())?;
+            let (blueprint, receipt) = ledger.terminal_started_root_runtime_facts(start)?;
+            let (is_pm, is_mm) = ledger.root_is_pm_or_mm(start.process)?;
+            if !is_pm || is_mm {
+                return Err(KernelStatus::OperationDenied);
+            }
+            if blueprint.root_index != shared::system_boot::C3_PM_ROOT_INDEX
+                || receipt.root_index() != shared::system_boot::C3_PM_ROOT_INDEX
+                || receipt.process() != execution.process()
+                || receipt.thread() != execution.thread()
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let publication_permits =
+            unsafe { &mut *core::ptr::addr_of_mut!((*target).publication_permits) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
+        let resident = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        let mut endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        unsafe {
+            boot.prepare_production_pm_termination_into(
+                ledger,
+                lifecycle,
+                &mut endpoint_authority,
+                publication_permits,
+                invocations,
+                memory_control,
+                objects.devices_mut(),
+                fault,
+                resident,
+                execution.process(),
+                crate::lifecycle::FORMAL_EXIT_OPERATION,
+                cause,
+                actor,
+                status,
+                ready_failure_digest,
+                output,
+            )
+        }
+        .map_err(map_boot_pm_exit_error)
+    }
+
+    /// Consume a successful formal PM preparation after the scheduler has switched to idle.
+    /// Every fallible authority lookup was completed by the source-stack prepare under the same
+    /// production mutation gate.
+    ///
+    /// # Safety
+    /// `prepared` must point to the initialized, exclusively owned output from the matching
+    /// prepare on this aggregate, with no intervening authority mutation.
+    pub(crate) unsafe fn commit_prevalidated_formal_pm_termination_in_place(
+        target: *mut Self,
+        prepared: *mut ProductionPreparedBootPmD90,
+    ) -> BootGenerationWaitCommit<TerminationFact, PRODUCTION_THREAD_SLOTS> {
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let publication_permits =
+            unsafe { &mut *core::ptr::addr_of_mut!((*target).publication_permits) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
+        let resident = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        let mut endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        unsafe {
+            boot.commit_production_pm_termination_in_place(
+                ledger,
+                lifecycle,
+                &mut endpoint_authority,
+                publication_permits,
+                invocations,
+                memory_control,
+                objects.devices_mut(),
+                fault,
+                resident,
+                prepared,
+            )
+        }
     }
 
     /// Read-only admission for the canonical pre-Ready PM `BootRootReadyFailed` form.  The
