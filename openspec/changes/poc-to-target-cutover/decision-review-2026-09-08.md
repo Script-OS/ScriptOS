@@ -2980,3 +2980,50 @@ verifier SHA256 `7dcd62d2e7e8d9112260900a6455e9e9181e208a2b05e1f4e85e10e2ca00c47
 下一项聚焦设备provider作为首因且持有进行中Invocation的实际故障，复核同一D90/IPC/Device
 收尾链；不枚举无架构差异的全部调度排列。staged import最终组合、raw-store恢复和C3其它
 出口证据保持各自边界，整体项不勾选。
+
+## 69. RNG 持有未完成 Invocation 时的首因故障
+
+`audit-seven-v51-rng-pending-fatal/`的runner与独立`verify.py`通过。沿用v51/formal66与原期限，
+六次PM Start已完成；MM及Audit/block/RNG/Entropy实际Ready，raw-store尚未Ready。
+Entropy原FillBatch Start成功返回caller-local Invocation `844424946909191`；RNG原Receive
+交付Reply `562949970198535`和208字节envelope，随后原Reply::Commit仍复用该Reply。
+在这个原用户ecall处仅置PC=0，实际RNG frame及CSR12/0/0被核验，Reply没有执行。
+
+独立校验覆盖完整Start/Receive/Reply wire、Receive envelope revision2/header192、FillBatch
+operation、0个inline/1个descriptor word/1个Buffer attachment、原deadline、call identity(1,4)、
+endpoint/audit字段，以及origin=current sender的Entropy BootRoot身份（role7、generation1）。
+caller-local Invocation handle与envelope call identity属于不同namespace，没有拿二者数值
+相等冒充关联；同一原Entropy SourcePending、唯一Start、收到的完整envelope与原Reply handle
+复用共同构成这里的关联证据。
+
+本次将要提交的provider status是Unavailable5，epoch/sequence均0。因此证明范围是
+“RNG已Receive、仍持有未完成Invocation时死亡”，不声称随机数据填充成功或DMA正在执行。
+不替Entropy注入TakeResult/Close，不替其它根声明退出，也没有改变kernel/PTE/ledger。
+
+RNG原ordinary D90之后，raw-store尝试原TakeResult/Close并自然ReadyFailed6，Audit原Drain
+被拒绝后自然Exit22/stage4；三次source/idle frame与原ordinary D90各自匹配。PM原返回8后
+请求Clock，得到15后自然Exit15/stage4。Entropy没有在故障与PM barrier之间再运行，故这里
+没有用户态Entropy Close成功证据；其残留Invocation由原整代IPC收尾负责。
+
+PM barrier后，原continuation完成剩余根D90（含MM一次）、七根published D130、829份唯一
+且相关的HS scrub请求/响应。7次final prepare先于effect，7份Completion及双方ack共35项
+事件完成后，MemoryControl退役一次；865轮true后下一轮false。死RNG没有再恢复，PM barrier
+后没有用户restore。QEMU/GDB已结束，run.raw已删除，未修改生产代码或栈配置。
+
+runner SHA256 `7ffa81bb670213af11e95873e49b25d53ee4d71800b611f676acd0567f76d628`；
+observer SHA256 `73275fb5563caf0135b46a7c20d99359de5033684d54dc61a1b23a3d89573de2`；
+trace SHA256 `d782bc404256f8863e46e675510b53d516db55879c5008f1766a1db8f3ea4f63`；
+observations SHA256 `f3602611f68064fdd6a97a82744fcb77bb5e802e30439f10cdf77b4eb7cdd662`；
+verifier SHA256 `c67bafeaf04b30575c7191d7533fddb3557df2ef2603847593a64a59b6450b48`。
+
+### 独立待修：Unhealthy 后仍存活 MM 的终态入口
+
+源代码复核确认：MM当前的Armed/committed/active-root分类都要求healthy Active；兜底的
+ordinary terminal-only分类明确排除PM/MM。若另一个root先造成Unhealthy、MM在PM barrier
+前恢复并发出Clock/Wait等原请求，dispatcher会在分类处进入formal stop，无法走MM原错误
+分支。§69本次没有恢复到MM，不能用这次通过覆盖该缺口。
+
+下一独立切片推荐仅增加exact Ready-MM的终态准入：保留原StartFact/current/handoff/control
+及PM barrier证明，非终态请求只返回ProcessExiting；MM原entry_contract_failure产生的真实
+非法指令继续走原Ready-MM D90。不得借此开放Unhealthy MM能力调用、合成Ready或改变调度
+优先级。按用户授权采用该方向，具体实现与验证单独提交，不混入本次证据记录。

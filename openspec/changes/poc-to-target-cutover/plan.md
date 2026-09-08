@@ -111,8 +111,11 @@ terminal retirement预检；未越过Completion/双方ack屏障。§68进一步�
 Uncertain，当前没有该Retry返回用户态的实际运行依据，staged candidate最终组合证据保留为
 未证明；不新增测试专用production接口。全Ready后MM真实故障已通过：原MM D90/control
 revoke各一次，四个ordinary successor自然Exit，PM原Clock拒绝后自然Exit15/stage4，七根
-published、829页scrub、35final、control退役和863轮结束由独立verify核验。下一项聚焦设备
-provider作为首因且有进行中Invocation的故障，其它故障时序和C3出口保持未完成。
+published、829页scrub、35final、control退役和863轮结束由独立verify核验。§69进一步完成
+RNG已Receive且原Unavailable Reply未提交时的首因fault：原Invocation/envelope/Reply关联、
+七根最终释放、829页scrub、35final/control退役及865轮结束通过。不代签DMA执行中或Entropy
+用户态Close；下一项独立修复已确认的Unhealthy存活MM终态准入缺口，保留PM barrier、原
+Ready-MM D90与能力拒绝。其它故障时序和C3出口保持未完成。
 零digest ReadyFailed待办经完整
 decoder/dispatcher调用链核对撤销为误报；证据和边界见[临时§67](decision-review-2026-09-08.md#67-撤销零-digest-误报补初始化后的-pre-ready-mm-时序)。
 

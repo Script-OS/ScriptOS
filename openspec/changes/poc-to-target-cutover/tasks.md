@@ -128,6 +128,12 @@ terminal retirement预检；实际candidate消费与完整final wave的组合仍
 进行中Invocation的故障。staged import的Retry不由当前同步production HS产出，先保留host
 preflight边界，不新增测试专用production接口。2.3/2.4及C3整体保持未完成。
 
+**2026-09-08 RNG持有Invocation时首因故障**：§69沿v51原FillBatch Start/Receive/Reply关联，
+在未提交的Unavailable Reply处仅置RNG PC=0。原D90、raw-store/Audit自然终止、PM自然
+Exit15/stage4、七根published、829页scrub、35final/control退役及865轮结束由独立verify通过。
+不代签DMA执行中故障或Entropy用户态Close。本次MM未在PM barrier前恢复；源代码仍存在
+Unhealthy下存活MM无法进入终态路由的缺口，下一独立切片修复，2.3/2.4保持未完成。
+
 **2026-09-08 全Ready后Audit退出/硬件故障**：共同launch起算与正文一致。v47仅保留8个启动观察断点，
 terminal断点推迟到注入前安装；原30秒窗口内六次Start完成，MM及ordinary roles2–6实际Ready。
 随后Audit公开退出、PM原Clock拒绝15后自然退出，七根published D130/final release/双方ack、
