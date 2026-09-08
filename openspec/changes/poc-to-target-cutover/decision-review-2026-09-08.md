@@ -1115,3 +1115,79 @@ ecall参数触发ProcessExit。六次D90中MM仍最后，随后一次真实bulk/
 receipt；12轮true、第13次false，done=true，各轮SP仍0x50b30000且无用户恢复。observations.json
 固定boot/kernel/raw/PM、runner/observer/trace/UART身份。此证据证明改后的HiveBase仍支持原有
 启动与D90/IPC闭包，不证明新quiesce backend已执行；正式Device硬件回收仍关闭，2.4不勾选。
+
+
+## 40. C3设备静止接入正式退出路径
+
+接续§39，采用已授权的推荐方案。private function 25 `QuiesceDevice`使用fn24相同的exact
+physical/lease/epoch/revision/revoke tuple，返回独立`PhysicalDeviceQuiescedGrant`。它不代表
+attachment已解绑，也不能转换为Stopped/Released。kernel先将事实写入原Device Revoking slot，
+再清空同operation的Stop transport journal，让后续MMIO/DMA解绑可以复用现有transport。
+失败或不完整回复保留原journal；同tuple成功重试直接使用已保存事实，不再次reset。
+
+正式PM退出仍先完成全部root D90（MM最后），再完成全部IPC回收。此后每个idle栈迭代至多
+静止一个Device，从现有Device slot选择，不增加进度列表。每次核对整代termination事实、
+execution inactive、零Wait registration与exact generation owner。关闭用户执行后才允许这条
+路径；不把设备静止当driver级reclaim receipt。Thread/idle stack仍为256KiB。
+
+QEMU backend核对冻结hart/PLIC/MMIO binding、VirtIO modern版本与Block/RNG device ID，
+复用`virtio-mmio-core`的有界完整reset，读回Status=0、queue 0 Ready=0及InterruptStatus=0。
+C3两类driver都只使用queue 0，完整device reset仍停止全部queue。reset失败保留owner与全部
+attachment，允许按原operation重试。遵循[VirtIO 1.3](https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html)。
+
+PLIC claim按整个target选择，不能依赖threshold过滤。不可失败尾段暂存该context的32个enable
+word，关闭其它source，只启用目标source；已有retained claim直接complete，否则只读取一次
+claim以排空目标latched pending。completion时目标仍enabled，随后永久屏蔽该source并恢复其它
+enable位。retained claim清VSEIP并恢复SEIE；没有本设备retained claim时保留原CSR状态，避免
+破坏其它设备的claim。不可重入HS gate内完成全部动作后才记录quiesce；异常硬件读回fail closed。
+这128字节短生命快照用于保护其它source，不引入常驻controller影子表。依据[PLIC规范](https://github.com/riscv/riscv-plic-spec/blob/master/riscv-plic.adoc)。
+
+BeginRevoke至quiesce之间仍可能到达物理IRQ，因此HS claim预检与记录覆盖Live和Revoking route；
+后者不重新开放用户delivery，而由quiesce消费。开放fn25/fn24的同时补上BeginRevoke对当前workspace
+的精确检查，关闭§39记下的身份缺口。这里不扩普通用户ABI，不实现新的driver restart协议。
+
+**实施边界**：本轮接通真实reset/PLIC、可信wire和kernel状态记录。下一步仍是按typed quiesce
+事实逐项DMA/MMIO解绑、pin-use与backing释放，最后取得fn24 Released和driver reclaim receipt。
+§39关于fn24关闭的描述是上一切片边界，现由本节接续；2.4仍不勾选。验证结果在实际完成后追加。
+
+
+**Host与完整门证据**：915项常规kernel、241项shared和3项virtio-mmio-core测试通过。
+新kernel用例带真实机制层Live MMIO attachment，证明quiesce成功及重试后仍无法最终stop；
+不完整fn25回复保留Stop journal。HS hardware harness从当前源码抽取真实backend与测试，
+11项通过（6项既有PLIC closure、5项新quiesce），覆盖目标latched pending、retained claim、
+其它source enable/CSR保留、reset失败和身份拒绝；authority独立3项回归也通过。这些是模型与
+计数机制证据，实际QEMU证据另列。脚本和source/harness/dependency哈希分别保存在
+`device-quiesce-hardware-host/`及`device-quiesce-authority-v25-host/`。
+
+初次host编译发现4处旧mock的enum match未覆盖fn25，已加入明确WrongState分支；初次hardware
+harness的marker受rustfmt换行影响，修正提取定位后通过。formal36在checked profile一致性门
+拒绝：Block/Raw-store完整ELF身份变化，生成的plan/execution/package digest需要同步；其
+root_image_bytes_digest未变。使用同一生成命令和公开provenance测试seed重新生成，仅更新
+这两根的6个digest字段，未跳过一致性检查。失败日志保留在`/tmp/scriptos-audit-seven-formal36.log`。
+
+formal37全量host/cross/ELF/debt/signed raw门通过（915常规kernel + 1签名raw语义测试）。
+退出入口209,696 bytes，HS启动入口126,080 bytes，Thread/idle栈容量仍256KiB。冻结
+`audit-seven-v25/`：boot SHA256 `23484f8b76ca7d6bc83d4e40d840377e12442204c4f4be9e023394de81ed4a88`，
+kernel `acef573d265579b5e284ce5cbe478ad06be12b3cf9bef196fe65bf0e8de6ec61`，
+signed raw `b6c72bd014078a8a5c4a0192e2cc1ce54c75c847b6bab1738f8f8857b26c83ff`。
+正常data区provisioned raw为`381d594de344ee3254b8a744e2cd144499b89e66bcbc4c7e75bc477431a5565e`；
+protected boot prefix逐字节保持不变。
+
+
+**实际QEMU证据**：`audit-seven-v25-generation-quiesce/`六个child Ready后仅改PM用户ecall
+请求触发ProcessExit。6次D90中MM仍第6次；随后1次bulk/Invocation terminal、5份IPC receipt、
+2次真实fn25成功回复及kernel `record_device_quiesced`成功返回。14轮true，第15次false，
+done=true；每轮入口/返回SP为0x536f0000，current_context/sscratch为零，无用户restore。
+false仅说明当前已接线阶段没有更多工作，不代表整代资源已释放。
+
+HS `commit_stop`入口已经完成reset读回；observer只读冻结ELF确认的prepared binding，并在真实
+返回点核对Status/QueueReady/InterruptStatus=0、target priority=0、target pending=0、全部
+32个enable word除目标位之外保持一致。Block位于0x10001000/source1，RNG位于
+0x10002000/source2；enable word0依次6→4→0，SEIE及其它CSR位保持原值。这次两设备均无
+retained claim，因此实际硬件证据只覆盖无retained分支；retained分支证据仍是host模型测试，
+不将它写成已经QEMU覆盖。没有读取有副作用的PLIC claim寄存器，也没有改写kernel状态、PTE、
+ledger或返回值。每次fn25的完整tuple与kernel实际保存grant逐字节核对。
+
+observations.json固定boot/kernel/PM/raw与runner/observer/trace/UART SHA；observer所用kernel
+指令也保存到quiesce-kernel-disassembly.txt。QEMU/GDB已退出，临时run.raw已清理。2.4继续
+保留未完成，后续按原attachment/pin来源闭合解绑、backing释放和最终driver reclaim receipt。

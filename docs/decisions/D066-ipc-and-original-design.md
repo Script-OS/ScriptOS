@@ -148,3 +148,9 @@ owner和backing；随后才能解绑。只有attachment计数归零，才能产�
 [`设备与资源服务§7`](../architecture/system-services/device-and-resource.md#7-revokedriver-death-与-d90)，
 裁决原因与后续wire/journal接线见
 [`临时记录§39`](../../openspec/changes/poc-to-target-cutover/decision-review-2026-09-08.md#39-设备硬件静止先于attachment释放)。
+
+
+**2026-09-08 D72/D90补充的正式接线**：private fn25独立返回quiesced grant，先记入kernel
+原Revoking slot，再清Stop journal供解绑使用。全D90与全IPC后逐设备执行真实VirtIO reset/PLIC
+closure；没有attachment/pin terminal与Released，不签driver级回收完成。保持256KiB栈，
+不增加常驻进度表。实现边界与证据见[临时记录§40](../../openspec/changes/poc-to-target-cutover/decision-review-2026-09-08.md#40-c3设备静止接入正式退出路径)。

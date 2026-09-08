@@ -34,9 +34,9 @@ use shared::device_gateway::{
     DmaBackingControlPhase, DmaBackingControlRecord, DmaBackingPinGrant, DmaBackingPinId,
     DmaBackingUnpinGrant, DmaDeviceAddress, DmaDeviceBindingGrant, DmaDeviceBindingId,
     DmaDeviceUnmapReceipt, DmaDirection, DmaIsolation, PhysicalDeviceId, PhysicalDeviceLeaseGrant,
-    PhysicalDeviceReleasedGrant, PhysicalDeviceResolution, PhysicalDeviceStoppedGrant,
-    WorkspaceResourceIdentity, DEVICE_WINDOW_LIMIT, DMA_CONTROL_PAGE_BYTES,
-    DMA_CONTROL_RECORD_LIMIT,
+    PhysicalDeviceQuiescedGrant, PhysicalDeviceReleasedGrant, PhysicalDeviceResolution,
+    PhysicalDeviceStoppedGrant, WorkspaceResourceIdentity, DEVICE_WINDOW_LIMIT,
+    DMA_CONTROL_PAGE_BYTES, DMA_CONTROL_RECORD_LIMIT,
 };
 use shared::kernel_abi::{
     AbsoluteDeadline, CapInvokeRequest, DeviceDmaBindDescriptor, DeviceMmioMapDescriptor,
@@ -296,6 +296,10 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         &mut DeviceGatewaySession<T>,
     ) {
         (&mut self.operations, &mut self.gateway)
+    }
+
+    pub(crate) const fn generation(&self) -> crate::lifecycle::BootGenerationId {
+        self.generation
     }
 
     fn private_transport(&mut self) -> DevicePrivateTransport<'_, T, P> {
@@ -1140,6 +1144,14 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
     ) -> Result<(), KernelStatus> {
         let request = devices.preflight_device_stop(device, driver, exit)?;
         let source = devices.preflight_interrupt_source_destroy(waits, device)?;
+        if matches!(self.transport_journal, DeviceTransportJournal::Idle)
+            && devices.device_is_quiesced(device, request)?
+        {
+            self.transport_journal = DeviceTransportJournal::Stop {
+                request,
+                begun: true,
+            };
+        }
         let grant = <Self as DeviceRevokeGateway>::stop_and_release(self, request)?;
         let Some(receipt) =
             DeviceReleasedReceipt::from_hivebase_grant(grant, request.device, request.operation)
@@ -1160,6 +1172,30 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
             .record_device_released(device, receipt)
             .expect("same-gate lifecycle stop preflight must publish Device Revoked");
         <Self as DeviceRevokeGateway>::commit_finished(self, request);
+        Ok(())
+    }
+
+    pub(crate) fn quiesce_device_lifecycle_revoke<
+        const DEVICES: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
+        device: ObjectRef,
+        driver: ObjectRef,
+        exit: crate::lifecycle::ExitOperationId,
+    ) -> Result<(), KernelStatus> {
+        let Some(request) = devices.preflight_device_revoke_start(device, driver, exit)? else {
+            return Err(KernelStatus::StalePermit);
+        };
+        if matches!(self.transport_journal, DeviceTransportJournal::Idle)
+            && devices.device_is_quiesced(device, request)?
+        {
+            return Ok(());
+        }
+        let grant = <Self as DeviceRevokeGateway>::quiesce(self, request)?;
+        devices.record_device_quiesced(device, driver, exit, grant)?;
+        <Self as DeviceRevokeGateway>::commit_quiesced(self, request);
         Ok(())
     }
 }
@@ -1195,6 +1231,60 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceRevokeGateway
             begun: true,
         };
         Ok(())
+    }
+
+    fn quiesce(
+        &mut self,
+        request: DeviceRevokeRequest,
+    ) -> Result<PhysicalDeviceQuiescedGrant, KernelStatus> {
+        self.admit_private_transport()?;
+        match self.transport_journal {
+            DeviceTransportJournal::Stop {
+                request: found,
+                begun: true,
+            } if found == request => {}
+            _ => return Err(KernelStatus::ProviderDead),
+        }
+        let words = self.call_private(
+            DeviceGatewayFunction::QuiesceDevice,
+            [
+                request.physical_device.packed(),
+                request.lease.packed(),
+                request.lease_epoch,
+                request.resource_revision,
+                request.operation.raw(),
+                0,
+            ],
+        );
+        Self::require_private_success(words[0])?;
+        if words[1] != request.physical_device.packed()
+            || words[2] != request.lease.packed()
+            || words[3] != request.lease_epoch
+            || words[4] != request.resource_revision
+            || words[5] != request.operation.raw()
+            || words[6..] != [0; 2]
+        {
+            return Err(KernelStatus::ProviderDead);
+        }
+        PhysicalDeviceQuiescedGrant::new(
+            request.physical_device,
+            request.lease,
+            request.lease_epoch,
+            request.resource_revision,
+            request.operation,
+        )
+        .ok_or(KernelStatus::ProviderDead)
+    }
+
+    fn commit_quiesced(&mut self, request: DeviceRevokeRequest) {
+        assert!(matches!(
+            self.transport_journal,
+            DeviceTransportJournal::Stop {
+                request: found,
+                begun: true,
+            } if found == request
+        ));
+        self.transport_journal = DeviceTransportJournal::Idle;
     }
 
     fn stop_and_release(
@@ -3163,6 +3253,11 @@ impl<T: DeviceGatewayTransport> DeviceMmioApertureGateway for DeviceGatewaySessi
 /// exact-idempotent Released tombstone so a lost response can be retried with the same request.
 pub(crate) trait DeviceRevokeGateway {
     fn begin(&mut self, request: DeviceRevokeRequest) -> Result<(), KernelStatus>;
+    fn quiesce(
+        &mut self,
+        request: DeviceRevokeRequest,
+    ) -> Result<PhysicalDeviceQuiescedGrant, KernelStatus>;
+    fn commit_quiesced(&mut self, request: DeviceRevokeRequest);
     fn stop_and_release(
         &mut self,
         request: DeviceRevokeRequest,
@@ -4510,7 +4605,8 @@ mod tests {
                 | DeviceGatewayFunction::ReleaseDmaBinding
                 | DeviceGatewayFunction::ReadInterruptClaim
                 | DeviceGatewayFunction::CompleteInterruptClaim
-                | DeviceGatewayFunction::StopAndReleaseDevice => {
+                | DeviceGatewayFunction::StopAndReleaseDevice
+                | DeviceGatewayFunction::QuiesceDevice => {
                     let mut out = [0; 8];
                     out[0] = DeviceGatewayStatus::WrongState as u64;
                     out
@@ -4626,7 +4722,8 @@ mod tests {
                 | DeviceGatewayFunction::ReleaseDmaBinding
                 | DeviceGatewayFunction::ReadInterruptClaim
                 | DeviceGatewayFunction::CompleteInterruptClaim
-                | DeviceGatewayFunction::StopAndReleaseDevice => {
+                | DeviceGatewayFunction::StopAndReleaseDevice
+                | DeviceGatewayFunction::QuiesceDevice => {
                     let mut out = [0; 8];
                     out[0] = DeviceGatewayStatus::WrongState as u64;
                     out
@@ -6412,6 +6509,63 @@ mod tests {
         quarantined: bool,
     }
 
+    struct QuiesceWireTransport {
+        request: Option<DeviceRevokeRequest>,
+        calls: usize,
+        bad_quiesce_once: bool,
+    }
+
+    impl DeviceGatewayTransport for QuiesceWireTransport {
+        fn call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
+            self.calls += 1;
+            match function {
+                DeviceGatewayFunction::BeginRevoke => {
+                    let lease = DeviceLeaseId::from_packed(args[0]).unwrap();
+                    let operation = DeviceGatewayOperationId::new(args[1]).unwrap();
+                    self.request = Some(DeviceRevokeRequest {
+                        device: ObjectRef {
+                            kind: HandleType::Device,
+                            slot: 0,
+                            generation: 1,
+                        },
+                        physical_device: PhysicalDeviceId::new(1, 1).unwrap(),
+                        lease,
+                        lease_epoch: 7,
+                        resource_revision: 11,
+                        operation,
+                    });
+                    [
+                        DeviceGatewayStatus::Success as u64,
+                        args[0],
+                        args[1],
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ]
+                }
+                DeviceGatewayFunction::QuiesceDevice => {
+                    let mut words = [
+                        DeviceGatewayStatus::Success as u64,
+                        args[0],
+                        args[1],
+                        args[2],
+                        args[3],
+                        args[4],
+                        0,
+                        0,
+                    ];
+                    if core::mem::take(&mut self.bad_quiesce_once) {
+                        words[7] = 1;
+                    }
+                    words
+                }
+                _ => [DeviceGatewayStatus::WrongState as u64, 0, 0, 0, 0, 0, 0, 0],
+            }
+        }
+    }
+
     impl DeviceRevokeGateway for FakeRevokeGateway {
         fn begin(&mut self, request: DeviceRevokeRequest) -> Result<(), KernelStatus> {
             match self.request {
@@ -6425,6 +6579,27 @@ mod tests {
             } else {
                 Ok(())
             }
+        }
+
+        fn quiesce(
+            &mut self,
+            request: DeviceRevokeRequest,
+        ) -> Result<PhysicalDeviceQuiescedGrant, KernelStatus> {
+            if self.request != Some(request) {
+                return Err(KernelStatus::StalePermit);
+            }
+            PhysicalDeviceQuiescedGrant::new(
+                request.physical_device,
+                request.lease,
+                request.lease_epoch,
+                request.resource_revision,
+                request.operation,
+            )
+            .ok_or(KernelStatus::InvalidDescriptor)
+        }
+
+        fn commit_quiesced(&mut self, request: DeviceRevokeRequest) {
+            assert_eq!(self.request, Some(request));
         }
 
         fn stop_and_release(
@@ -6457,6 +6632,109 @@ mod tests {
             assert_eq!(self.request, Some(request));
             self.quarantined = true;
         }
+    }
+
+    #[test]
+    fn lifecycle_quiesce_persists_fact_and_retries_without_transport() {
+        let (mut life, mut objects, driver, device, lease) = live_device_fixture();
+        let mut aperture = FakeApertureGateway::new(lease);
+        let mut map_operations = DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap();
+        let mmio = mmio_request(&mut life, driver);
+        let attachment = map_device_mmio(
+            &mut aperture,
+            &mut life,
+            &mut objects,
+            &mut map_operations,
+            driver,
+            device,
+            mmio,
+        )
+        .unwrap()
+        .attachment;
+        let exit = ExitOperationId::new(70).unwrap();
+        let mut waits = WaitCore::<2, 2, 2>::new();
+        let mut owner = DeviceGenerationOwner::new(
+            BootGenerationId::new(1).unwrap(),
+            DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
+            DeviceGatewaySession::new(QuiesceWireTransport {
+                request: None,
+                calls: 0,
+                bad_quiesce_once: false,
+            }),
+            NoDmaControlPage,
+        );
+        owner
+            .begin_device_lifecycle_revoke(objects.devices_mut(), &mut waits, device, driver, exit)
+            .unwrap();
+        owner
+            .quiesce_device_lifecycle_revoke(objects.devices_mut(), device, driver, exit)
+            .unwrap();
+        assert_eq!(owner.gateway.transport.calls, 2);
+        assert!(objects.devices().live_mmio_attachment(attachment).is_ok());
+        assert_eq!(
+            objects
+                .devices()
+                .preflight_device_stop(device, driver, exit),
+            Err(KernelStatus::StalePermit)
+        );
+        assert!(matches!(
+            objects
+                .devices()
+                .driver_device_needing_quiesce(driver, exit),
+            Ok(None)
+        ));
+        owner
+            .quiesce_device_lifecycle_revoke(objects.devices_mut(), device, driver, exit)
+            .unwrap();
+        assert_eq!(owner.gateway.transport.calls, 2);
+        assert_eq!(
+            objects
+                .devices()
+                .preflight_device_stop(device, driver, exit),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn lifecycle_quiesce_bad_response_keeps_stop_journal() {
+        let (_life, mut objects, driver, device, _) = live_device_fixture();
+        let exit = ExitOperationId::new(70).unwrap();
+        let mut waits = WaitCore::<2, 2, 2>::new();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(200).unwrap();
+        let mut owner = DeviceGenerationOwner::new(
+            BootGenerationId::new(1).unwrap(),
+            DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
+            DeviceGatewaySession::new(QuiesceWireTransport {
+                request: None,
+                calls: 0,
+                bad_quiesce_once: true,
+            }),
+            NoDmaControlPage,
+        );
+        begin_device_revoke(
+            &mut owner,
+            objects.devices_mut(),
+            &mut waits,
+            &mut operations,
+            device,
+            driver,
+            exit,
+        )
+        .unwrap();
+        assert_eq!(
+            owner.quiesce_device_lifecycle_revoke(objects.devices_mut(), device, driver, exit),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert!(matches!(
+            owner.transport_journal,
+            DeviceTransportJournal::Stop { begun: true, .. }
+        ));
+        assert_eq!(
+            objects
+                .devices()
+                .driver_device_needing_quiesce(driver, exit),
+            Ok(Some(device))
+        );
     }
 
     #[test]

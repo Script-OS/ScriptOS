@@ -18397,7 +18397,7 @@ impl<
         }
     }
 
-    fn exit_record_device_reclaim_state(
+    pub(crate) fn exit_record_device_reclaim_state(
         &self,
         process: ObjectRef,
         exit: ExitOperationId,
@@ -25289,7 +25289,8 @@ mod tests {
                 | DeviceGatewayFunction::ReleaseDmaBinding
                 | DeviceGatewayFunction::ReadInterruptClaim
                 | DeviceGatewayFunction::CompleteInterruptClaim
-                | DeviceGatewayFunction::StopAndReleaseDevice => {
+                | DeviceGatewayFunction::StopAndReleaseDevice
+                | DeviceGatewayFunction::QuiesceDevice => {
                     let mut out = [0; 8];
                     out[0] = DeviceGatewayStatus::WrongState as u64;
                     out

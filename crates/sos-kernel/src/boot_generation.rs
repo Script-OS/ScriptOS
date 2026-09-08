@@ -5481,7 +5481,8 @@ mod tests {
                 | DeviceGatewayFunction::CompleteInterruptClaim => {
                     self.interrupt_call(function, args)
                 }
-                DeviceGatewayFunction::UnpinDmaBacking
+                DeviceGatewayFunction::QuiesceDevice
+                | DeviceGatewayFunction::UnpinDmaBacking
                 | DeviceGatewayFunction::ReleaseDmaBacking => {
                     let mut words = [0; 8];
                     words[0] = DeviceGatewayStatus::WrongState as u64;

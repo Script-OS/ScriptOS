@@ -241,6 +241,7 @@ dependencies = [
  "sbi-rt",
  "shared",
  "virtio-block-core",
+ "virtio-mmio-core",
 ]
 
 [[package]]

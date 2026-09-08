@@ -64,6 +64,7 @@ pub enum DeviceGatewayFunction {
     ReadInterruptClaim = 22,
     CompleteInterruptClaim = 23,
     StopAndReleaseDevice = 24,
+    QuiesceDevice = 25,
 }
 
 impl DeviceGatewayFunction {
@@ -94,6 +95,7 @@ impl DeviceGatewayFunction {
             22 => Some(Self::ReadInterruptClaim),
             23 => Some(Self::CompleteInterruptClaim),
             24 => Some(Self::StopAndReleaseDevice),
+            25 => Some(Self::QuiesceDevice),
             _ => None,
         }
     }
@@ -1464,8 +1466,9 @@ impl PhysicalDeviceLeaseGrant {
     }
 }
 
-/// HiveBase 已完成 quiesce/reset 后产生的事实。它尚不证明 physical lease 已完成terminal
-/// release；kernel只能把后续 [`PhysicalDeviceReleasedGrant`] 联结到本地Device transaction。
+/// HiveBase 已完成 quiesce/reset 后产生的事实，表示 MMIO/DMA 计数已归零但尚未完成
+/// terminal release；kernel只能把后续 [`PhysicalDeviceReleasedGrant`] 联结到本地Device
+/// transaction。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PhysicalDeviceStoppedGrant {
     physical_device: PhysicalDeviceId,
@@ -1473,6 +1476,59 @@ pub struct PhysicalDeviceStoppedGrant {
     lease_epoch: u64,
     resource_revision: u64,
     revoke_operation: DeviceGatewayOperationId,
+}
+
+/// HiveBase 已完成硬件 quiesce 后产生的事实。它只证明硬件静止，attachments 与 physical
+/// owner 仍可留存；它尚不证明 physical lease 已完成 terminal release。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhysicalDeviceQuiescedGrant {
+    physical_device: PhysicalDeviceId,
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    resource_revision: u64,
+    revoke_operation: DeviceGatewayOperationId,
+}
+
+impl PhysicalDeviceQuiescedGrant {
+    pub const fn new(
+        physical_device: PhysicalDeviceId,
+        lease: DeviceLeaseId,
+        lease_epoch: u64,
+        resource_revision: u64,
+        revoke_operation: DeviceGatewayOperationId,
+    ) -> Option<Self> {
+        if lease_epoch == 0 || resource_revision == 0 {
+            None
+        } else {
+            Some(Self {
+                physical_device,
+                lease,
+                lease_epoch,
+                resource_revision,
+                revoke_operation,
+            })
+        }
+    }
+
+    pub const fn physical_device(self) -> PhysicalDeviceId {
+        self.physical_device
+    }
+
+    pub const fn lease(self) -> DeviceLeaseId {
+        self.lease
+    }
+
+    pub const fn lease_epoch(self) -> u64 {
+        self.lease_epoch
+    }
+
+    pub const fn resource_revision(self) -> u64 {
+        self.resource_revision
+    }
+
+    pub const fn revoke_operation(self) -> DeviceGatewayOperationId {
+        self.revoke_operation
+    }
 }
 
 impl PhysicalDeviceStoppedGrant {
@@ -1595,6 +1651,7 @@ mod tests {
             DeviceGatewayFunction::ReadInterruptClaim,
             DeviceGatewayFunction::CompleteInterruptClaim,
             DeviceGatewayFunction::StopAndReleaseDevice,
+            DeviceGatewayFunction::QuiesceDevice,
         ];
         for (raw, function) in expected.into_iter().enumerate() {
             assert_eq!(DeviceGatewayFunction::from_raw(raw as u64), Some(function));
@@ -1791,6 +1848,20 @@ mod tests {
         assert_eq!(released.lease_epoch(), 9);
         assert_eq!(released.resource_revision(), 10);
         assert_eq!(released.revoke_operation(), operation);
+    }
+
+    #[test]
+    fn quiesced_grant_rejects_zero_identity_versions_and_preserves_identity() {
+        let (device, lease, _) = ids();
+        let operation = DeviceGatewayOperationId::new(12).unwrap();
+        assert!(PhysicalDeviceQuiescedGrant::new(device, lease, 0, 10, operation).is_none());
+        assert!(PhysicalDeviceQuiescedGrant::new(device, lease, 9, 0, operation).is_none());
+        let quiesced = PhysicalDeviceQuiescedGrant::new(device, lease, 9, 10, operation).unwrap();
+        assert_eq!(quiesced.physical_device(), device);
+        assert_eq!(quiesced.lease(), lease);
+        assert_eq!(quiesced.lease_epoch(), 9);
+        assert_eq!(quiesced.resource_revision(), 10);
+        assert_eq!(quiesced.revoke_operation(), operation);
     }
 
     #[test]

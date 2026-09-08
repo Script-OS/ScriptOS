@@ -4804,6 +4804,76 @@ where
         Ok(true)
     }
 
+    /// Stop device-originated work after every root has passed D90 and IPC reclamation. One
+    /// successful step records a real hardware quiesce fact; DMA/MMIO/pin ownership remains
+    /// retained for the following teardown stages. No user execution or progress cursor is added.
+    ///
+    /// # Safety
+    /// The caller owns the idle mutation gate and verified the exact hardware/current idle tuple.
+    #[inline(never)]
+    pub(crate) unsafe fn progress_generation_device_quiesce(
+        target: *mut Self,
+    ) -> Result<bool, KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
+        let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+        if !lifecycle.execution_inactive() || waits.registration_count() != 0 {
+            return Err(KernelStatus::WrongState);
+        }
+        let mut selected = None;
+        for termination in ledger.terminated_generation_roots()? {
+            if lifecycle.termination_fact(termination.process)? != termination {
+                return Err(KernelStatus::StalePermit);
+            }
+            if lifecycle.reclaim_requires_ipc(termination.process, termination.exit)?
+                && !lifecycle
+                    .exit_record_ipc_reclaim_complete(termination.process, termination.exit)?
+            {
+                return Err(KernelStatus::WrongState);
+            }
+            let (required, complete) = lifecycle
+                .exit_record_device_reclaim_state(termination.process, termination.exit)?;
+            if let Some(device) = objects
+                .devices()
+                .driver_device_needing_quiesce(termination.process, termination.exit)?
+            {
+                if !required || complete {
+                    return Err(KernelStatus::WrongState);
+                }
+                if selected.is_none() {
+                    selected = Some((termination, device));
+                }
+            }
+        }
+        let Some((termination, device)) = selected else {
+            return Ok(false);
+        };
+        let owner =
+            unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) }.get_mut()?;
+        if Some(owner.generation()) != ledger.generation() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let devices = objects.devices_mut();
+        let (_, wakes) = owner.begin_device_lifecycle_revoke(
+            devices,
+            waits,
+            device,
+            termination.process,
+            termination.exit,
+        )?;
+        assert!(wakes.as_slice().is_empty());
+        owner.quiesce_device_lifecycle_revoke(
+            devices,
+            device,
+            termination.process,
+            termination.exit,
+        )?;
+        Ok(true)
+    }
+
     /// Joint terminal preflight for the formal PM scheduler edge.  The exact current execution,
     /// PM AddressSpace and vHart are derived from lifecycle publication; no caller payload can
     /// select them. The PM composite separately preflights and consumes its future wake batch.

@@ -102,6 +102,12 @@ QEMU全Ready退出实测六次D90、一次bulk/Invocation terminal和五份IPC r
 首次Yield退出也完成六次D90及五份receipt。详见临时§38；Device、剩余bulk ownership、fault、D130与
 completion仍待收尾，2.4保持未完成。
 
+**2026-09-08 Device quiesce正式接线（接续下述机制切片）**：fn25返回独立可信静止事实，
+kernel落入原Revoking slot后释放Stop journal；全D90、全IPC之后每轮静止一个Device。
+QEMU backend执行有界VirtIO reset与隔离目标source的PLIC completion，保留全部attachment和pin。
+fn24已接入真实backend，但最终Device reclaim、逐项解绑与pin释放尚未闭合，2.4仍未完成。
+formal37完整门及v25 QEMU通过：14轮推进包含两次真实quiesce，细节与证据边界见临时评审§40。
+
 **2026-09-08 Device quiesce机制切片**：HS原Revoking lease在保留DMA/MMIO attachment时记录
 exact operation的硬件静止事实，计数归零后才最终释放；错误身份与失败保留资源，成功重试不重复
 backend。3项authority/counter测试、formal35完整门及v24七根Ready后PM D90/IPC QEMU回归通过。

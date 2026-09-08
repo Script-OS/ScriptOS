@@ -26,8 +26,9 @@ pub use shared::device_gateway::{
     DeviceInterruptRouteId, DeviceLeaseId, DeviceMmioApertureGrant, DeviceMmioUnmapReceipt,
     DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant, DmaDeviceAddress,
     DmaDeviceBindingGrant, DmaDeviceBindingId, DmaDeviceUnmapReceipt, DmaDirection, DmaIsolation,
-    PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceReleasedGrant,
-    PhysicalDeviceResolution, PhysicalDeviceStoppedGrant, PinnedDmaKind, WorkspaceResourceIdentity,
+    PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceQuiescedGrant,
+    PhysicalDeviceReleasedGrant, PhysicalDeviceResolution, PhysicalDeviceStoppedGrant,
+    PinnedDmaKind, WorkspaceResourceIdentity,
 };
 use shared::device_gateway::{
     DEVICE_KNOWN_RIGHTS, DEVICE_PAGE_BYTES, DEVICE_RIGHT_BIND_DMA, DEVICE_RIGHT_CONTROL,
@@ -2184,6 +2185,7 @@ enum DeviceSlot {
         record: DeviceRecord,
         exit: ExitOperationId,
         revoke_operation: DeviceGatewayOperationId,
+        quiesced: Option<PhysicalDeviceQuiescedGrant>,
     },
     Revoked {
         generation: u32,
@@ -4367,8 +4369,134 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             record,
             exit,
             revoke_operation: operation,
+            quiesced: None,
         };
         request
+    }
+
+    pub(crate) fn record_device_quiesced(
+        &mut self,
+        device: ObjectRef,
+        driver: ObjectRef,
+        exit: ExitOperationId,
+        grant: PhysicalDeviceQuiescedGrant,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(device)?;
+        let DeviceSlot::Revoking {
+            record,
+            exit: found_exit,
+            revoke_operation,
+            quiesced,
+            ..
+        } = &mut self.devices[slot]
+        else {
+            return Err(KernelStatus::StalePermit);
+        };
+        if record.binding.driver != driver
+            || *found_exit != exit
+            || grant.physical_device() != record.binding.physical_device
+            || grant.lease() != record.binding.lease
+            || grant.lease_epoch() != record.binding.lease_epoch
+            || grant.resource_revision() != record.binding.resource_revision
+            || grant.revoke_operation() != *revoke_operation
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        match *quiesced {
+            None => *quiesced = Some(grant),
+            Some(found) if found == grant => {}
+            Some(_) => return Err(KernelStatus::StalePermit),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn device_is_quiesced(
+        &self,
+        device: ObjectRef,
+        request: DeviceRevokeRequest,
+    ) -> Result<bool, KernelStatus> {
+        if request.device != device {
+            return Err(KernelStatus::StalePermit);
+        }
+        let slot = self.locate(device)?;
+        match self.devices[slot] {
+            DeviceSlot::Revoking {
+                record,
+                revoke_operation,
+                quiesced,
+                ..
+            } if record.binding.physical_device == request.physical_device
+                && record.binding.lease == request.lease
+                && record.binding.lease_epoch == request.lease_epoch
+                && record.binding.resource_revision == request.resource_revision
+                && revoke_operation == request.operation =>
+            {
+                Ok(quiesced.is_some())
+            }
+            DeviceSlot::Revoking { .. } => Err(KernelStatus::StalePermit),
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    pub(crate) fn driver_device_needing_quiesce(
+        &self,
+        driver: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<Option<ObjectRef>, KernelStatus> {
+        let mut candidate = None;
+        for (slot_index, slot) in self.devices.iter().enumerate() {
+            let generation = match slot {
+                DeviceSlot::Live { generation, record }
+                | DeviceSlot::Revoking {
+                    generation, record, ..
+                }
+                | DeviceSlot::Revoked {
+                    generation, record, ..
+                } if record.binding.driver == driver => *generation,
+                DeviceSlot::BootReserved { reservation, .. }
+                    if reservation.spec.driver == driver =>
+                {
+                    return Err(KernelStatus::WrongState)
+                }
+                _ => continue,
+            };
+            match *slot {
+                DeviceSlot::Live { .. } => {
+                    if candidate.is_none() {
+                        candidate = Some(ObjectRef {
+                            kind: HandleType::Device,
+                            slot: slot_index as u32,
+                            generation,
+                        });
+                    }
+                }
+                DeviceSlot::Revoking {
+                    exit: found_exit,
+                    quiesced,
+                    ..
+                } => {
+                    if found_exit != exit {
+                        return Err(KernelStatus::AlreadyCompleted);
+                    }
+                    if quiesced.is_none() && candidate.is_none() {
+                        candidate = Some(ObjectRef {
+                            kind: HandleType::Device,
+                            slot: slot_index as u32,
+                            generation,
+                        });
+                    }
+                }
+                DeviceSlot::Revoked {
+                    exit: found_exit, ..
+                } => {
+                    if found_exit != exit {
+                        return Err(KernelStatus::AlreadyCompleted);
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        Ok(candidate)
     }
 
     pub(crate) fn record_device_released(
@@ -4383,6 +4511,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 record,
                 exit,
                 revoke_operation,
+                ..
             } => (generation, record, exit, revoke_operation),
             DeviceSlot::Revoked { released, .. } => {
                 return if released == receipt {

@@ -546,6 +546,7 @@ private gateway在既有append-only `0..=11`之后预留`12..=24`，不重解释
 | 17–21 | `Prepare/Commit/AbortDmaBinding`、`Unmap/ReleaseDmaBinding` |
 | 22–23 | `ReadInterruptClaim`、`CompleteInterruptClaim` |
 | 24 | `StopAndReleaseDevice` |
+| 25 | `QuiesceDevice` |
 
 只有`PrepareDmaBacking`携带最多16个page record，不能塞入六个SBI参数。每个BootGeneration因此预留一个
 4KiB、U=0、VU永不映射的DMA control page；它由同一`DeviceGenerationOwner`串行借用，不是Native
@@ -674,7 +675,7 @@ generational identity，不是PLIC/IMSIC source number；`route_epoch`由HiveBas
 | 22 `ReadInterruptClaim` | `args=[0;6]` | `[route,physical_device,lease,lease_epoch,route_epoch,claim_sequence,0]` |
 | 23 `CompleteInterruptClaim` | `args=[route,physical_device,lease,lease_epoch,route_epoch,claim_sequence]` | 全0 |
 
-function 24只属于已经持有exact D90/revoke journal的generation owner。request固定为
+function 25与24只属于已经持有exact D90/revoke journal的generation owner。request固定为
 `[physical_device,lease,lease_epoch,resource_revision,revoke_operation,0]`；success固定返回
 `[physical_device,lease,lease_epoch,resource_revision,revoke_operation,0,0]`。HiveBase必须从自己的
 Revoking lease重新核对全部字段和当前workspace，不能把register echo当事实。function 24不能在任何
@@ -684,6 +685,13 @@ MMIO aperture、DMA binding或未终结的queue use仍存在时成功。硬件qu
 再生成stopped fact并terminal release physical lease。成功quiesce不重复reset；回复丢失后从Released
 tombstone返回同一grant。可失败的reset/观测保留原Revoking owner与全部资源，不承诺硬件未变化；
 一旦开始消费物理claim的不可失败尾段，就必须在同一gate内记录quiesce事实，不能回到普通错误返回。
+
+function 25使用上述相同request/response布局，但返回独立的`PhysicalDeviceQuiescedGrant`。
+它允许attachment仍存在；kernel将exact grant写入原Revoking slot之后才清空Stop journal。
+全D90与IPC完成后，正式idle路径逐设备调用它，QEMU backend以完整VirtIO reset读回和PLIC
+claim closure证明静止；不铸造driver reclaim receipt。fn24仍需全部attachment计数归零。
+PLIC尾段隔离目标source后claim/complete，恢复其它source enable与非本设备claim的CSR状态。
+BeginRevoke到quiesce期间HS仍可保留Revoking route的物理claim，供静止尾段消费。
 
 function 22没有pending claim时只允许返回`Busy`加全零payload，且不改变ledger；第一次成功读取把HS claim从
 `Claimed`变成`Delivered`，回复丢失后相同workspace重读仍返回同一tuple，不跳到另一个设备。kernel只有在
@@ -725,7 +733,7 @@ canonical最低Ready slot，预演AddressSpace切换，并在publication提交�
 pending claim存在时，普通ack路径不能先把lease推进到Revoking，否则会关闭function 23并把controller claim
 永久卡住；lifecycle路径则必须先在同一个kernel mutation gate发布Terminal并把interrupt facet从Armed推进到
 Closing，再固化exact revoke operation，然后才允许HiveBase `Live -> Revoking`。此时function 23有意关闭，
-唯一恢复路径是function 24的受信reset/detach composite，它必须消费遗留claim。无pending同样不等于route已经
+受信恢复路径是function 25/24的reset/detach composite，它必须消费遗留claim。无pending同样不等于route已经
 detach。kernel只有在function 24返回exact Released grant后才能销毁已经没有registration的WaitSource、把facet
 变回Unarmed并发布Device `Revoked`；任一步未知都保留Closing/Revoking和同一transport journal重试。
 
@@ -1365,8 +1373,8 @@ Vacant -> Live -> Revoking -> Revoked -> Vacant(next generation)
   之后逐项解绑，全部计数归零才进入`Revoked -> Released`。不增加独立quiesce authority或进度游标。
   backend的可失败阶段可以做可重试reset和完成观测，但不得消费物理claim或释放资源；不可失败
   尾段完成route/claim关闭后，同门记录quiesce。超时或未知结果保留原owner，禁止把写入reset命令
-  当成DMA已停止。当前production硬件backend和function 24仍关闭；本切片只补authority机制，
-  private quiesce wire、kernel journal协调与真实PLIC/reset接线另行验证后开放。
+  当成DMA已停止。正式fn25已接入QEMU reset/PLIC与kernel grant记录；fn24复用同一backend。逐项attachment/pin
+  回收与driver级receipt仍是后续闭包，不能用静止事实代替。
 - HiveBase lease同时统计Prepared/Live/Unmapped的MMIO aperture与DMA binding；两类计数、interrupt/
   queue use均为零且平台backend已quiesce/reset，才能产生stopped grant。terminal release进入绑定
   exact lease/epoch/resource revision/revoke operation的`Released`幂等墓碑，并返回不同于stopped fact的
