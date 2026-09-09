@@ -454,6 +454,7 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
 - [ ] 4.4 固定Package Store first-published-wins与reply-loss recovery：exact operation/candidate identity、durable object与revision publication线性点、原raw-store操作取号、冲突/未知结果/下代恢复及journal/receipt格式；正反与恢复corpus覆盖每个声明的持久点，不以host文件hard-link冒充服务持久协议。
   - 临时§130：核对原raw协议后固定exact revision缺席CAS为包发布线性点，完整内容/记录先durable并保留子对象claim；latest-only raw receipt不能代替上层journal。ObjectHash/raw ObjectId分域且存储映射须支持超过256KiB原始对象；取号与unknown fail-stop保持。设计见`package-publication-design.md`，定量映射/journal/receipt及恢复corpus继续完成，4.4不勾选。
   - 临时§131：原始对象存储映射v1共享codec落地，96-byte根/4KiB索引页/256KiB片段保持包身份，最多64KiB一读重算两种摘要与完整覆盖；真实Native、跨索引页及顺序/长度/hash反例通过。它只校验bytes，完整包记录/候选/journal/terminal格式及每个持久点恢复仍待完成，4.4不勾选。
+  - 临时§132：完整package record v1包含manifest全文、全部Objects映射、原policy分量和证明集合映射，shared零分配codec与Native候选联合检查落地；原始self/profile、独立revision/当前policy、全部签名和存储映射共同核对。根记录不因证明集合超过256KiB增长，候选成功不代签publication；operation/journal、索引提交及持久恢复仍待完成，4.4不勾选。
 - [ ] 4.5 联合核对4.1–4.4及PKG-1原设计门后，回填authority docs/design/plan并投影exact十一根无用户准备的下一实施窗口；普通包共享只读D130借用在首个真实consumer前闭合，C5用户激活/持久Audit门不提前混入。
 
 ## 后续 backlog（不是当前 apply 待办）

@@ -55,7 +55,10 @@ host文件存在或回复发送都不能代替它。后到候选核对既有winn
 原始包对象到raw-store的映射由[package object storage v1](../../interfaces/storage-formats/package-object-storage-v1.0.md)
 固定：256KiB片段、4KiB顺序索引页及绑定完整ObjectHash/长度的根描述。shared校验器按
 有界读取核对每个raw对象和完整原始摘要，分片不改变PackageRevision。该检查不证明
-domain claim或durable publication；完整包发布记录与operation journal仍在C4设计门实现。
+domain claim或durable publication。[package record v1](../../interfaces/storage-formats/package-record-v1.0.md)
+现已固定完整manifest、所有对象映射、原policy快照及所选证明集合，Native host检查复用
+原full-self/profile/当前provenance与逐映射完整读取。revision索引提交与operation journal
+恢复仍在C4设计门实现，候选检查成功不能代替发布或当前启动授权。
 
 依赖的选择在装配版本生成时完成，运行期只映射已锁定结果；禁止在首次打开 `/deps` 文件或首次调用接口时静默重新做版本求解。PackageRevision中的requirements只定义可接受集合，不是已选择结果。optional requirement本身变化会产生新PackageRevision；同一requirements下的provider选择变化只产生新PackageInstance与AssemblyRevision。同一workspace内多个版本可以并存，各consumer的exact binding决定使用哪个版本。
 

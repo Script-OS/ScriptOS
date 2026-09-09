@@ -6092,3 +6092,49 @@ terminal，再对每个原raw持久点做恢复corpus，不能由这次bytes校�
 缺少相应feature的audit_ready_contract_digest，导致该配置编译失败。本轮未修改这项
 既有feature门；正式all-features测试和package-format库/RV64构建均通过。工作区原有
 native_code_closure_corpus测试删除保持原样，未纳入本轮提交。
+
+## 132. 完整包根记录与同源Native候选检查
+
+§131已有原始对象存储映射，这轮将它接到完整包根记录。按用户授权采用推荐方案：
+manifest全文直接内联，后接按manifest顺序排列的全部Objects映射、原machine provenance
+policy preimage，以及所选证明集合的一个映射。头32 bytes，最大总长由原组件容量
+推导为`32 + 130768 + 256×96 + 528 + 96 = 156000`，能够直接放进一个raw对象。
+同一记录在索引CAS前后分别作为候选和已发布内容，不增加另一种published wrapper。
+
+完整格式见[package record v1](../../../docs/interfaces/storage-formats/package-record-v1.0.md)。
+记录不另存冗余PackageRevision，按其中完整manifest重算，再与外层请求的expected
+revision核对。每个映射的原始长度/hash必须与manifest对应Object一致，不只保留ELF。
+存储记录的raw ID、所选证明与存储布局不进入PackageRevision。
+
+证明集合按完整512-byte attestation原bytes的字典序严格递增，全部都须验证，拒绝重复
+或换序。同一个key允许提供多个不同build history，不把最多8个trusted keys误当成
+最多8份证明。集合直接串接，不加第二份header/count；其映射总长必须为u32 count×512，
+完整集合采用原字节存储映射和摘要。集合超过256KiB时根记录大小不变，也不新增证明
+索引树或可变attestation registry。真实接收的资源预算仍由后续consumer负责。
+
+磁盘policy bytes只保存历史快照。shared parser只约束80–528的结构长度，不据此构造
+信任；host入口从当前machine取得原ProvenanceTrustPolicy，重新写完整分量逐字比较。
+随后复用现有Native full-self/profile与当前policy的strict验签，再逐个重查所有原始
+对象和证明集合的存储映射。原始slice与存储读取都绑定同一套完整hash/长度，不能拿
+一份候选验签后用另一份存储内容。成功返回unit一致性结果，没有PublishedPackage、
+claim、durability或执行权限对象。根record来自受认证revision索引及其raw ID/长度核对，
+仍由后续发布adapter负责。
+
+低消耗子代理实现shared无分配codec，父代理复核layout与写前检查、修正mutable slice
+转换并把容量和证明长度关联到原组件常量。所有format/对象行/policy长度/证明count/
+output容量错误都在写前返回，成功保留output尾部。父代理另写host联合checker及独立
+集成corpus：六组full/stripped Native使用实际manifest Objects和signed provenance；
+完整根记录golden、逐长度截断、header/count/对象映射/尾随和零写入反例通过。
+
+当前epoch/roster或快照正文漂移、错revision、缺失输入、跨包证明、坏签名、坏ELF均在
+任何存储读取前拒绝。每个原始对象/证明的索引缺失、同长度raw内容损坏、映射重定向、
+另一份合法证明替换已选集合都失败；同key双history、513份真实测试签名跨单raw对象
+成功。另以完整重hash并重签的非法ELF确认full-self/profile门不能被签名替代。u32最大
+证明count只作为metadata解析，输入数量不符时直接失败，不据声明分配或启动读取。
+
+packaging全量272项、shared全量354项通过，日志`target/package-record-full.log`；
+定向日志`target/package-record-tests.log`记录新增最大count反例前的7项通过，最终全量
+包含8项本切片集成测试。RV64 shared package-format no_std、默认无特性check、目标
+rustfmt、OpenSpec strict、diff与新增本地链接检查通过。原工作区测试删除仍未纳入提交。
+4.4继续开放；下一切片固定上层operation/candidate身份、journal与terminal格式，并把
+根记录接入原revision RefCAS和每个持久点的恢复corpus。不新增C4 root或改动256KiB内核栈。

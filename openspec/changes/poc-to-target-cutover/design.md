@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **C4完整包记录（2026-09-09，临时§132）**：同一根记录在CAS前后分别作为候选/已发布内容，不新建published wrapper。完整manifest、所有Objects映射、原policy preimage及证明集合映射最多156,000 bytes；证明按原512-byte字典序严格递增，全部验签，同key可有多个history，较大集合复用既有分片映射。当前policy只能从machine来源取得，磁盘快照不生成信任。Native候选联合重查self/profile、独立expected revision及全部存储映射，详见[package record v1](../../../docs/interfaces/storage-formats/package-record-v1.0.md)；operation/journal、索引CAS和持久恢复继续按4.4完成。
+
 - **C4包对象存储映射（2026-09-09，临时§131）**：原始bytes固定切成256KiB片段，4KiB链式索引页各存126个raw ObjectId，96-byte根描述绑定完整u64长度/Package ObjectHash；空对象无片段。shared流式校验最多64KiB一读，原始摘要与raw摘要使用已有各自域，每页覆盖与片段顺序严格核对，输入错误使本次校验失效。没有声明长度分配、递归或存储权限对象；格式与实现见[package object storage v1](../../../docs/interfaces/storage-formats/package-object-storage-v1.0.md)。完整包记录/journal/持久恢复仍由4.4完成。
 
 - **C4包发布边界（2026-09-09，临时§130）**：Package Store以exact PackageRevision索引的首次缺席CAS发布完整记录；原始对象、manifest、存储映射及准入证据先durable并保留闭包claim。raw对象存在、包发布和workspace Head提交分开。raw仅保留domain最新回执，上层journal须独立恢复reply-loss；取号和效果未知继续遵守原串行domain/anchor/fail-stop契约。存储分片不改变PackageRevision，详见[发布设计](package-publication-design.md)。定量映射/journal/receipt和恢复corpus尚待闭合，4.4不勾选。

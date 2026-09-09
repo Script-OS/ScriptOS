@@ -269,6 +269,11 @@ raw ObjectId分域，原始对象存储映射需支持超过256KiB；映射/jour
 顺序索引页。shared codec及64KiB有界流式校验重算raw/完整原始摘要，支持空对象和
 u64长度，不因单raw对象容量限制manifest。真实full/stripped Native及跨页大对象、
 覆盖/顺序/hash/长度反例已验证；完整包发布记录、候选/journal和持久恢复继续完成，4.4未关闭。
+§132固定并实现完整包根记录：内联manifest、全部对象映射、原policy分量与证明集合
+映射，最大156,000 bytes。Native host入口按独立expected revision和当前machine policy
+重查full-self/profile、每份签名及全部原始对象/证明存储映射；多history和跨raw容量证明
+集合通过，格式、签名/信任、原始内容和存储漂移均拒绝。operation/journal、revision索引
+提交与回复丢失恢复下一步接线，4.4仍开放；本切片不证明根记录已durable或来自获授权索引。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

@@ -17,6 +17,10 @@
 `BLAKE3("ScriptOS Package Object v1\0" || u64LE(byte_length) || original bytes)`。
 两者不能互换；相同片段可复用raw ObjectId，但必须保留每次出现的顺序和长度。
 
+[Package record v1](package-record-v1.0.md)也用此映射保存所选provenance集合的完整bytes。
+辅助集合不因此成为manifest Objects行，不改变PackageRevision；其角色和成员顺序由
+引用它的record格式定义，这里的长度/hash/分片规则保持相同。
+
 ## 根描述：96 bytes
 
 整数LE；无tail。该描述可以作为发布记录的字段或独立raw对象，其raw存储位置不影响

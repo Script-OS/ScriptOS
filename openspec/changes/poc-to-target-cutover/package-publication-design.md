@@ -36,6 +36,11 @@ desired是已经durable的完整发布记录raw ObjectId。发布记录至少要
 manifest的存储位置、每个原始对象的完整存储映射，以及本次准入实际检查的provenance
 证据和policy身份；不能只保存一个caller自报PackageRevision。
 
+临时§132将其固定为[package record v1](../../../docs/interfaces/storage-formats/package-record-v1.0.md)：
+根记录直接内联完整manifest、全部对象映射和原policy preimage分量，并保存所选证明
+集合的映射。最大156,000 bytes可放进一个raw对象，revision索引指向这个exact raw ID。
+提交前后沿用同一格式；不另造published wrapper或从磁盘policy快照构造信任。
+
 发布前逐个核对记录指向的内容和domain持有关系，原始对象、manifest、证据及记录自身
 全部durable以后，才允许CAS索引。M1串行writer在这段流程保留这些claim，不允许清理
 未终结操作仍需的对象。索引成功后仍保留已发布闭包的claim；完整GC/ref回收另行开窗。
@@ -65,9 +70,9 @@ raw-store现有单对象上限为256 KiB，单次传输上限64 KiB。包存储�
 96-byte根描述绑定原始总长/ObjectHash及索引首raw ID；4KiB页按序存126个256KiB片段ID，
 末片只保存实际余长。shared codec及最多64KiB一读的完整流式校验已实现，支持跨索引页
 和重复片段，错误使本次校验失效。它不按声明总长分配内存，不追加manifest长度上限。
-发布记录同样受单raw对象限制：索引指向一个有界
-根记录，较大的映射表和provenance正文由它引用子对象，完整核验与claim保留覆盖所有子对象。
-不能假定“完整发布记录”必须内联全部bytes。此映射codec是后续journal设计的输入。
+发布记录同样受单raw对象限制：所有对象映射最多24,576 bytes，现已内联根记录；较大的
+provenance正文使用同一分片映射。完整核验与claim保留覆盖所有子对象，原始内容不因
+根记录已durable而自动被递归pin。证明集合摘要只固定所选完整bytes，不进入PackageRevision。
 
 ## 原raw回执不能代替发布journal
 
@@ -116,8 +121,9 @@ Package Store的ready reference供assembler验证所选exact包可用，不能�
 
 ## 实现前还要闭合
 
-原始对象的存储映射codec与bounded读取corpus已完成。下一切片固定同一套候选、
-operation journal、revision发布记录及terminal格式，将实际映射接入完整包闭包；每个持久点都以原raw操作和挂载
+原始对象存储映射、完整根记录codec及Native候选的full-self/profile/provenance/存储联合
+检查已完成。下一切片固定上层candidate/operation身份、journal与terminal格式，把根记录
+接入原revision索引CAS和恢复流程；每个持久点都以原raw操作和挂载
 事实验证。跨代journal如何定位未完成操作、保留多久以及清理何时安全必须一起闭合。
 这些格式未齐之前，不生成Package Store root或把host文件hard-link当作服务发布协议。
 
