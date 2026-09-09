@@ -39,8 +39,9 @@ state、namespace、grants、资源承诺或已激活Assembly。C5必须绑定�
 Catalog commitment = BLAKE3(`ScriptOS Bootstrap Package Catalog v1\0` || u64LE全文长度 || 全文)。
 expected值由唯一machine provisioning source提供；parse或磁盘自报值不产生信任。
 原raw ObjectId仍按raw对象域计算，不能与catalog commitment互换。catalog位于Package domain
-的原raw对象/claim闭包，普通应用不得进入BootBundle。具体selector交付、离线raw provision和
-四root initial contracts仍在5.1继续接线，本格式完成不代表十一根机器工件已生成。
+的原raw对象/claim闭包，普通应用不得进入BootBundle。临时§139已接离线raw provision：catalog直接按原raw ObjectId定位，原Package domain保留claim；
+完整PackageRecord和revision RefCAS索引进入同一新文件。selector交付和四root initial
+contracts仍在5.1继续接线，本格式完成不代表十一根机器工件已生成。
 
 shared codec只证明canonical结构。host构建器从原checked DependencyBindings派生forest，
 逐action核对原entry contract及真实Native code closure后编码；导入器先比独立expected
@@ -51,6 +52,6 @@ publication或运行权限；Package实际读盘/当前trust与assembler的同�
 
 ## 当前实现与验收
 
-本切片提供shared有界无分配codec与host真实Native构建/导入消费者；target服务、raw
-provisioning与machine selector尚未接通。正反测试覆盖独立wire、所有截断、reserved/长度/
+shared有界无分配codec与host真实Native构建/导入、离线raw provisioning已实现；target
+服务与machine selector尚未接通。原文件实际Open→RecoverOpen及全部record证明回读已覆盖。正反测试覆盖独立wire、所有截断、reserved/长度/
 名称/根覆盖、相同consumer两合法provider、entry variant、原对象/签名/epoch与完整导入。

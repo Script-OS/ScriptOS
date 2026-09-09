@@ -472,12 +472,13 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
 
 - [ ] 5.1 固定四服务最小Entry/Ready、operation/rights/initial handles、bulk/queue/deadline预算和持久记录契约；闭合BootstrapPackageCatalog canonical wire、唯一machine来源的expected commitment/selector交付以及root工件→manifest→kernel无环构建。offline provisioning复用原raw对象/claims/索引，host与no_std共享有界codec并由真实Native/catalog构建和拒绝corpus消费；不新增opaque配置、环境变量或伪授权句柄。
   - 临时§138：catalog v1复用原dependency forest和1..64条action seed，shared无分配codec、真实Native图构建/导入与独立commitment检查已实现；不使用User或Assembly占位。raw provisioning/selector交付、四服务Entry/Ready与initial contracts继续完成，5.1不勾选。
+  - 临时§139：完整host mount由原恢复corpus迁为构建/测试共用；离线Package域以原ObjectPutNew/RefCAS写原子新文件，catalog、完整record、全部证明/子对象claims及revision索引真实回读通过，实际文件RecoverOpen后重验。Close plan尚无，保留真实Open而不伪Closed；machine selector、四服务初始合同与持久记录继续5.1，不勾选。
 - [ ] 5.2 接入原raw四独占domain/put staging与新服务的MM/bulk来源；按实际anchor checked加一、exact replay、容量不足和unknown fail-stop处理。首个长作用域ordinary ReadBorrowed consumer上线前补D130剩余owner核验/RetainedShared、未发布ReleasedBorrow及最后owner scrub；真实consumer覆盖stale view、alias、取消与并发退出。若5.1只需既有有界IPC Buffer，不提前造sealed cache，但必须完成其原bulk/D90闭包；secret class不降级。
 - [ ] 5.3 实现Package root及原raw adapter：从实际claim/record/对象/证明重查current trust，执行已定first-published-wins与journal恢复，提供绑定catalog commitment及exact revisions的验证结果；original raw corpus与真实服务核心覆盖缺页、坏内容、撤销、reply-loss与容量边界，不以RAM published表或私有closure替代持久事实。
 - [ ] 5.4 实现分离Identity/Credential roots和各自domain恢复，严格检查记录schema、引用与幂等性；空库不建默认用户/密码/membership，恢复记录不签发认证/admission。Credential控制面Ready与CryptoReady分开，秘密暂存和失败路径按原class/bulk/scrub验证；enrollment、KDF执行与可信登录留给C5。
 - [ ] 5.5 实现bootstrap assembler root：从同代已授权Package与Identity接口消费catalog验证及恢复信息，准备默认唯一normal workspace的声明/依赖输入；坏来源、旧代、错commitment/revision拒绝。自身持久输入复用domain 4，恢复不得产生用户Head、假UserId或LaunchAuthority；不新增平行registry。
 - [ ] 5.6 联合生成四新root真实工件与exact十一根profile：完整Entry/Ready/grants、46 objects/12 StartAfter edges、raw四domain/staging、catalog与machine信任输入一次对账；按真实ELF/最坏路径扩大resident、boot slots及Audit spool，保留既定256KiB Thread/idle栈和原全调用图门。host/cross/ELF/debt与signed raw回读通过后才运行整代；所有路由由同一profile来源准入，无C3/C4 runtime兼容分支。
-- [ ] 5.7 同一signed input的stage-only QEMU正常验收：PM-first、十一根真实Ready、CryptoReady、原raw Open→RecoverOpen、Package catalog结果被assembler实际消费、空库仍无用户与唯一normal准备输入；记录实际镜像/ELF/profile身份、持久盘与消费者证据，不提前声明普通用户执行。
+- [ ] 5.7 同一signed input的stage-only QEMU正常验收：PM-first、十一根真实Ready、CryptoReady、原raw恢复（分别记录离线Open、首次runtime RecoverOpen与同盘重启）、Package catalog结果被assembler实际消费、空库仍无用户与唯一normal准备输入；记录实际镜像/ELF/profile身份、持久盘与消费者证据，不提前声明普通用户执行。
 - [ ] 5.8 完成真实服务/外部harness故障矩阵：坏包/签名/catalog、跨domain/旧代caller及Buffer拒绝、部分内容与取消、first-winner/reply-loss、容量不足和每个实际持久点恢复；四新root死亡及PM丢失进入原D90/D130整代回收。Audit预算含失败/终止预留，无覆盖或full-drop；unknown写入不得继续业务。
 - [ ] 5.9 按原C4出口联合复核成功/失败证据、authority docs和debt，移除本窗口临时接线及正式test route的替代executable source，投影C5首用户/激活窗口；C5持久Audit/self-accounting门保留，旧POC默认启动的一次整体删除仍在C7/M1，不把C4标成长期任务VERIFIED。
 

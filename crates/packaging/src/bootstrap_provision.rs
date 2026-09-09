@@ -1,0 +1,193 @@
+//! Offline C4 Package-domain provisioning into a newly created original raw image.
+//! This creates no runtime capability, user or service operation journal.
+
+use crate::dependency_bindings::PackageInput;
+use crate::raw_store_image::{
+    build_seeded_raw_store_image, RawStoreImageBuildSpec, RawStoreSeedRef,
+};
+use shared::machine_generation::ProvenanceTrustPolicy;
+use shared::package_manifest::{object_hash, PackageManifest};
+use shared::package_object_storage::{self as mapping, RootDescriptor};
+use shared::package_record::{self, PackageRecord};
+use std::collections::BTreeMap;
+
+/// Original immutable bytes in catalog forest-node order. Proofs use strict full-byte order.
+pub struct Package<'a> {
+    pub manifest: &'a [u8],
+    pub objects: &'a [&'a [u8]],
+    pub attestations: &'a [&'a [u8]],
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Catalog(crate::bootstrap_catalog::Error),
+    Record(crate::package_record::Error),
+    Mapping(mapping::Error),
+    Raw(crate::raw_store_image::RawStoreImageBuildError),
+    Input,
+    ConflictingRecord,
+}
+
+/// Verify the full catalog/packages/current policy, then publish a fresh Package-domain image.
+/// Returns the catalog's original raw ObjectId, distinct from its supplied content commitment.
+/// The caller must bind store/id/length/commitment through the single machine provisioning source.
+/// No existing image is updated, and no output is published on validation/write/mount failure.
+pub fn build_image(
+    spec: RawStoreImageBuildSpec<'_>,
+    catalog: &[u8],
+    expected: [u8; 32],
+    packages: &[Package<'_>],
+    policy: ProvenanceTrustPolicy<'_>,
+) -> Result<[u8; 32], Error> {
+    let inputs: Vec<_> = packages
+        .iter()
+        .map(|p| {
+            Ok(PackageInput {
+                manifest: p.manifest,
+                objects: p.objects,
+                provenance: p.attestations.first().copied().ok_or(Error::Input)?,
+            })
+        })
+        .collect::<Result<_, Error>>()?;
+    crate::bootstrap_catalog::import(catalog, expected, &inputs, policy.epoch(), policy.keys())
+        .map_err(Error::Catalog)?;
+    let mut policy_bytes = [0; package_record::POLICY_MAX_BYTES];
+    let policy_len = policy
+        .write_preimage_component(&mut policy_bytes)
+        .map_err(|_| Error::Input)?;
+    let mut objects = BTreeMap::new();
+    let mut refs = BTreeMap::new();
+    for package in packages {
+        let manifest = PackageManifest::parse(package.manifest).map_err(|_| Error::Input)?;
+        let revision = manifest.revision_digest();
+        let mappings = package
+            .objects
+            .iter()
+            .map(|b| map_object(b, &mut objects))
+            .collect::<Result<Vec<_>, _>>()?;
+        let proof_count = u32::try_from(package.attestations.len()).map_err(|_| Error::Input)?;
+        // Record checking below validates exact proof sizes, strict order and every signature.
+        let mut proofs = Vec::new();
+        for proof in package.attestations {
+            if proof.len() != shared::build_provenance::BUILD_PROVENANCE_BYTES {
+                return Err(Error::Input);
+            }
+            proofs.extend_from_slice(proof);
+        }
+        let proof_mapping = map_object(&proofs, &mut objects)?;
+        let mut record = vec![0; package_record::MAX_BYTES];
+        let len = package_record::encode(
+            &package_record::RecordInput {
+                manifest: package.manifest,
+                objects: &mappings,
+                policy_component: &policy_bytes[..policy_len],
+                attestation_count: proof_count,
+                provenance: proof_mapping,
+            },
+            &mut record,
+        )
+        .map_err(|_| Error::Input)?;
+        record.truncate(len);
+        crate::package_record::check_native_candidate(
+            &PackageRecord::parse(&record).map_err(|_| Error::Input)?,
+            revision,
+            package.objects,
+            package.attestations,
+            policy,
+            |r| {
+                let bytes = objects.get(&r.object_id)?;
+                let start = usize::try_from(r.offset).ok()?;
+                let end = start.checked_add(r.bytes)?;
+                Some((bytes.len() as u64, bytes.get(start..end)?))
+            },
+        )
+        .map_err(Error::Record)?;
+        let id = insert(&mut objects, &record)?;
+        let key = shared::package_publication::revision_ref_key(revision);
+        if refs.insert(key, id).is_some_and(|previous| previous != id) {
+            return Err(Error::ConflictingRecord);
+        }
+    }
+    let catalog_id = insert(&mut objects, catalog)?;
+    let payloads: Vec<_> = objects.values().map(Vec::as_slice).collect();
+    let references: Vec<_> = refs
+        .into_iter()
+        .map(|(key, object_id)| RawStoreSeedRef { key, object_id })
+        .collect();
+    // D125's C4 Package domain; this is an offline authoring selector, never a caller credential.
+    let domain = shared::raw_store::RawStoreDomainId::new(1).ok_or(Error::Input)?;
+    build_seeded_raw_store_image(spec, domain, &payloads, &references).map_err(Error::Raw)?;
+    Ok(catalog_id)
+}
+
+fn insert(objects: &mut BTreeMap<[u8; 32], Vec<u8>>, bytes: &[u8]) -> Result<[u8; 32], Error> {
+    let id = crate::raw_store_seed::object_id(bytes);
+    match objects.entry(id) {
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            entry.insert(bytes.to_vec());
+        }
+        std::collections::btree_map::Entry::Occupied(entry) => {
+            if entry.get().as_slice() != bytes {
+                return Err(Error::ConflictingRecord);
+            }
+        }
+    }
+    Ok(id)
+}
+
+fn map_object(
+    bytes: &[u8],
+    objects: &mut BTreeMap<[u8; 32], Vec<u8>>,
+) -> Result<RootDescriptor, Error> {
+    let ids = bytes
+        .chunks(mapping::FRAGMENT_BYTES as usize)
+        .map(|b| insert(objects, b))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut next = [0; 32];
+    for (i, chunk) in ids.chunks(mapping::IDS_PER_INDEX).enumerate().rev() {
+        let first = (i as u64)
+            .checked_mul(mapping::IDS_PER_INDEX as u64)
+            .ok_or(Error::Input)?;
+        let mut page = [0; mapping::INDEX_BYTES];
+        mapping::encode_index_page(first, next, chunk, &mut page).map_err(Error::Mapping)?;
+        next = insert(objects, &page)?;
+    }
+    RootDescriptor::new(bytes.len() as u64, object_hash(bytes), next).map_err(Error::Mapping)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn original_mapping_spans_index_pages_and_preserves_empty_objects() {
+        let mut objects = BTreeMap::new();
+        let empty = map_object(&[], &mut objects).unwrap();
+        assert!(objects.is_empty());
+        let verifier = mapping::ObjectVerifier::new(&empty, 0, object_hash(&[])).unwrap();
+        assert!(verifier.next_read().unwrap().is_none());
+        verifier.finish().unwrap();
+        let mut bytes = vec![0; mapping::FRAGMENT_BYTES as usize * mapping::IDS_PER_INDEX + 3];
+        bytes[0] = 1;
+        let last = bytes.len() - 1;
+        bytes[last] = 2;
+        let root = map_object(&bytes, &mut objects).unwrap();
+        let mut verifier =
+            mapping::ObjectVerifier::new(&root, bytes.len() as u64, object_hash(&bytes)).unwrap();
+        while let Some(request) = verifier.next_read().unwrap() {
+            let object = &objects[&request.object_id];
+            let at = request.offset as usize;
+            verifier
+                .accept_read(object.len() as u64, &object[at..at + request.bytes])
+                .unwrap();
+        }
+        verifier.finish().unwrap();
+        assert_eq!(
+            objects
+                .values()
+                .filter(|bytes| bytes.len() == mapping::INDEX_BYTES)
+                .count(),
+            2
+        );
+    }
+}

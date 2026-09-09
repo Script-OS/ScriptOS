@@ -6420,3 +6420,54 @@ parser，不提前勾选5.1。既定256KiB Thread/idle及其余栈预算保持�
 package-format no_std与默认无特性library检查通过，日志`target/bootstrap-catalog-rv64.log`。
 目标rustfmt、OpenSpec strict、diff及新增本地链接检查通过。未修改target服务/boot接线，
 不重复QEMU；原native_code_closure_corpus工作区删除继续保留，不纳入提交。
+
+
+## 139. 原raw计划填充离线Package池与完整文件回读
+
+继续5.1的持久provisioning。原raw image builder只生成Closed formatter，完整业务mount
+只在恢复corpus中使用。本轮把该mount迁为packaging公共host reader（Read+Seek、实际长度
+与显式geometry），原test helper仅用Cursor适配；reserved prefix、allocation/header、
+selected transaction、base/current object merge与payload、Ref/claim、receipt及physical
+write set流程全部保留，没有造private closure。原606个中断快照继续消费同一实现。
+
+新raw seed builder只接受新image：对象按原raw ObjectId严格递增且唯一，refs按key排序且
+目标必须在先写对象集合，明确一个domain。保留原formatter验证后，用实际admitted生成
+Open、逐ObjectPutNew和expected-absent RefCAS；每次operation取当前anchor checked加一。
+原计划write set→transaction→sync→inactive anchor→sync写进未发布文件，每次重新mount，
+不调用promote_after_durable替代回读。计划/容量/I/O错误立即丢弃owner并结束整个artifact，
+没有对外发布的中间成功。最终完整mount通过后才走原AtomicNewFile发布，既有文件不覆盖。
+
+bootstrap_provision先导入catalog及真实Native图，再对每个完整PackageRecord检查当前独立
+policy、所有排序attestations和原始对象。映射复用原256KiB片段/4KiB索引，含空对象和跨
+126-fragment索引页；相同raw bytes在构建材料中去重，所有实际对象获得Package domain 1
+的claim。revision RefCAS指向先写好的完整record，catalog自身直接按raw ObjectId定位，
+无需CatalogHead。返回的raw ID与catalog commitment不同，后续machine仍须一起固定store、
+长度和commitment并交付给Package/assembler。其它三个domain保持空库，没有预建用户。
+
+同revision可以在catalog forest里出现多个独立节点；若对应同一完整record则共用存储，
+若输入不同合法完整record则拒绝离线构建，避免遍历顺序暗选winner。离线初始化并非一次
+运行Promote，不编造caller/token或空journal；服务首次Promote从真实Prepare开始，原索引
+已有winner按原Existing语义处理。本轮host artifact发布不冒充Endpoint durable receipt。
+
+推荐明确保留一个暂时边界：原Close wire已有，但尚无Close authoring plan。离线填充必须
+先Open，因此新image保持真实Open，首次runtime走RecoverOpen，unclean计数含离线会话。
+不能直接改anchor伪Closed。C4验证分别记录离线Open、runtime RecoverOpen及同盘重启，
+不混称都是QEMU证据；POWER/C5真实Close仍要实现，未提前关闭该门。
+
+子代理完成mount机械迁移与raw seed测试，父代理复核全部路径并实现writer/provisioner和
+实际文件集成测试。真实consumer/provider与双consumer证明进入新盘；mount后逐对象查claim、
+验payload，再读catalog和revision索引并重查完整records/当前policy。实际写入RecoverOpen
+两阶段计划、sync并重挂载后重复同一检查。坏追加签名、错policy/commitment以及同revision
+不同record均未发布。512/4096 geometry、多页/空payload和已有文件不覆盖通过；60个256KiB
+对象触发原InvalidAllocationCursor容量失败且不发布。跨索引映射用原ObjectVerifier完整读完。
+
+本轮只接host provisioning，不修改shared格式、target服务或machine profile；四root
+Entry/Ready/initial handles、持久记录合同及machine selector交付继续5.1，不勾选。
+内核栈维持既定较大容量，未做单帧优化。原native_code_closure_corpus工作区删除继续保留，
+不纳入提交。
+
+验证：packaging 291项、shared 359项，共650项全量通过，无warning/error；日志
+`target/bootstrap-provision-full.log`。实际文件/catalog/record恢复见
+`target/bootstrap-provision-tests.log`，精确容量失败复验见`target/raw-store-seed-capacity.log`。
+原606场景迁移定向日志`target/raw-store-mount-host.log`，现也包含在全量回归中。
+目标rustfmt、OpenSpec strict、diff及新增本地链接/锚点检查通过。shared/target未改，不重复RV64/QEMU。

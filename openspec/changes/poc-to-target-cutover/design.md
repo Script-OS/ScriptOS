@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **C4离线Package池（临时§139）**：原完整raw mount从测试迁为host构建/恢复共用，provisioner先验catalog、Native与全部证明，再以原COW ObjectPutNew/RefCAS填充未发布新文件。catalog直接按raw ObjectId定位，所有子对象保留claim，无伪service journal。实际文件RecoverOpen后已重查；Close plan未实现，保持真实Open，不改anchor伪Closed。见[实施边界](c4-implementation-design.md#离线provisioning接线临时139)。5.1 selector/四服务合同仍开放。
+
 - **C4 catalog v1（临时§138）**：复用完整dependency forest，外层只放按name排序的entry/executable action seed，root顺序由action确定；无User/workspace/Assembly或capability。shared有界codec与真实Native图的host构建/导入落地，commitment全字节分域，换provider/entry需重新验证。见[catalog格式](../../../docs/interfaces/storage-formats/bootstrap-package-catalog-v1.0.md)。5.1的raw provisioning、machine selector和四服务契约仍开放。
 
 - **C4十一根实施窗口（临时§137）**：4.1–4.5设计门完成，当前ActiveBatch为`C4-ELEVEN-ROOT-PREPARATION`。四新root/domain、catalog、无用户输入准备、D130首consumer及资源预算按[实施设计](c4-implementation-design.md)与tasks §5共同接线。新root尚未实现；栈保留既定较大预算，C5用户激活/持久Audit门保持。

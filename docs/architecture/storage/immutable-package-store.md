@@ -5,7 +5,7 @@
 > provisioning source，磁盘自报值不生成expected。Package实际重验record/对象/当前trust后，
 > assembler消费同代已授权、绑定exact revisions与原发布事实的结果；它不构成用户启动授权。
 > [Catalog v1](../../interfaces/storage-formats/bootstrap-package-catalog-v1.0.md)复用原dependency
-> forest及action seed，当前shared/host构建导入已实现；真实raw/Endpoint消费仍待接线。
+> forest及action seed，shared/host构建导入和离线raw provisioning已实现；runtime Endpoint消费仍待接线。
 
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
@@ -174,3 +174,17 @@ Package Store从persistent manifest/content独立重算revision，再按当前ad
 [`build-provenance-v1.1.md`](../../interfaces/storage-formats/build-provenance-v1.1.md)唯一固定；当前
 closed-world producer已经输出并自验该detached对象，旧的`NativeBuildContractDigest`不再进入
 PackageRevision公式。
+
+
+### C4离线初始包池（临时§139）
+
+离线provisioner先验证catalog/所有Native对象/全部provenance与独立machine policy，再由
+原raw ObjectPutNew/expected-absent RefCAS生成新normal namespace的Package domain 1。
+原片段、索引页、record、catalog全保留claim；重复raw bytes只存一份，同revision不同完整
+record作为含糊provisioning输入拒绝。离线过程没有服务Promote caller/token，不伪造空journal，
+服务后续操作从自己的真实Prepare开始并观察已有revision winner。其authority是机器离线
+provisioning，不是把host文件发布充作Endpoint的durable receipt。
+
+文件在全部原mount闭包通过后才原子发布，失败不更新既有artifact。当前Close plan未实现，
+新文件保留实际Open，首次runtime走RecoverOpen；不通过改anchor伪造Closed。详细输入交付
+及阶段边界见[实施设计](../../../openspec/changes/poc-to-target-cutover/c4-implementation-design.md)。

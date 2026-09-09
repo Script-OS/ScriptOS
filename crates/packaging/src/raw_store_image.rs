@@ -34,6 +34,7 @@ pub enum RawStoreImageBuildError {
     InvalidFormat(RawStoreFormatError),
     InvalidAnchorSelection(RawStoreAnchorSelectionError),
     InvalidStoreId,
+    InvalidSeed,
     TreeTooDeep,
     AddressOverflow,
     OutputAlreadyExists,
@@ -52,6 +53,7 @@ impl fmt::Display for RawStoreImageBuildError {
                 write!(formatter, "raw-store anchor selection rejected: {error:?}")
             }
             Self::InvalidStoreId => formatter.write_str("store id must be a nonzero 32-byte value"),
+            Self::InvalidSeed => formatter.write_str("seed objects/refs must be canonical, complete and new"),
             Self::TreeTooDeep => formatter.write_str("allocation tree exceeds raw-store v1 depth"),
             Self::AddressOverflow => {
                 formatter.write_str("raw-store address calculation overflowed")
@@ -84,6 +86,22 @@ impl From<io::Error> for RawStoreImageBuildError {
     }
 }
 
+impl From<crate::raw_store_mount::Error> for RawStoreImageBuildError {
+    fn from(error: crate::raw_store_mount::Error) -> Self {
+        match error {
+            crate::raw_store_mount::Error::Io(error) => Self::Io(error),
+            crate::raw_store_mount::Error::Format(error) => Self::InvalidFormat(error),
+        }
+    }
+}
+
+/// One initially absent reference in the seed's explicit domain. No service publication proof.
+#[derive(Clone, Copy, Debug)]
+pub struct RawStoreSeedRef {
+    pub key: [u8; 32],
+    pub object_id: [u8; 32],
+}
+
 pub struct RawStoreImageBuildSpec<'a> {
     pub output_path: &'a Path,
     pub capacity_blocks: u64,
@@ -105,6 +123,55 @@ pub fn build_raw_store_image(
         .map_err(map_atomic_file_error)?;
     layout.write(output.file_mut())?;
     verify_formatter_file(output.file_mut(), geometry, spec.store_id)?;
+    output.publish().map_err(map_publish_error)
+}
+
+/// Create a new, populated normal-namespace artifact. Existing images are never mutated.
+/// Objects must be strictly ordered by original raw ObjectId; refs by key, targeting those objects.
+/// All objects gain claims in the explicit domain. Other domains remain empty.
+/// The real Open/ObjectPut/RefCAS sequence remains Open; first runtime attachment uses RecoverOpen.
+pub fn build_seeded_raw_store_image(
+    spec: RawStoreImageBuildSpec<'_>,
+    domain: shared::raw_store::RawStoreDomainId,
+    objects: &[&[u8]],
+    references: &[RawStoreSeedRef],
+) -> Result<(), RawStoreImageBuildError> {
+    let geometry = RawStoreGeometry::from_blocks(spec.capacity_blocks, spec.logical_block_bytes)?;
+    if spec.store_id == [0; 32] {
+        return Err(RawStoreImageBuildError::InvalidStoreId);
+    }
+    if objects.is_empty()
+        || objects
+            .iter()
+            .any(|b| b.len() as u64 > shared::raw_store::RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES)
+    {
+        return Err(RawStoreImageBuildError::InvalidSeed);
+    }
+    let ids: Vec<_> = objects
+        .iter()
+        .map(|bytes| crate::raw_store_seed::object_id(bytes))
+        .collect();
+    if ids.windows(2).any(|pair| pair[0] >= pair[1])
+        || references.windows(2).any(|pair| pair[0].key >= pair[1].key)
+        || references
+            .iter()
+            .any(|r| ids.binary_search(&r.object_id).is_err())
+    {
+        return Err(RawStoreImageBuildError::InvalidSeed);
+    }
+    let layout = FormatterLayout::build(geometry, spec.store_id)?;
+    let mut output = AtomicNewFile::create(spec.output_path, geometry.live_capacity_bytes())
+        .map_err(map_atomic_file_error)?;
+    layout.write(output.file_mut())?;
+    verify_formatter_file(output.file_mut(), geometry, spec.store_id)?;
+    crate::raw_store_seed::populate(
+        output.file_mut(),
+        geometry,
+        spec.store_id,
+        domain,
+        objects,
+        references,
+    )?;
     output.publish().map_err(map_publish_error)
 }
 

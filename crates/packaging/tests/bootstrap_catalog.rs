@@ -372,3 +372,319 @@ fn build_rejects_invalid_action_entry_executable_and_name_order() {
     ];
     assert!(bootstrap_catalog::build(&deps, &unsorted).is_err());
 }
+
+#[test]
+fn provisioned_catalog_and_full_records_survive_actual_file_recovery() {
+    use packaging::bootstrap_provision::{build_image, Package};
+    use packaging::raw_store_image::RawStoreImageBuildSpec;
+    use packaging::raw_store_mount::{mount, read_page};
+    use shared::package_manifest::PackageManifest;
+    use shared::package_record::PackageRecord;
+    use shared::raw_store::*;
+    use std::collections::BTreeMap;
+    use std::io::{Seek, SeekFrom, Write};
+
+    let dir = std::env::temp_dir().join(format!(
+        "scriptos-catalog-provision-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("store.raw");
+    let spec = || RawStoreImageBuildSpec {
+        output_path: &path,
+        capacity_blocks: RAW_STORE_MINIMUM_CAPACITY_BYTES / 512,
+        logical_block_bytes: 512,
+        store_id: [0x69; 32],
+    };
+    let catalog_bytes = build_catalog(1);
+    let commitment = Catalog::parse(&catalog_bytes).unwrap().commitment();
+    let mut consumer_proofs = vec![FULL[0].provenance, evidence!("second-consumer.provenance")];
+    consumer_proofs.sort();
+    let provider_proofs = [FULL[1].provenance];
+    let packages = [
+        Package {
+            manifest: FULL[0].manifest,
+            objects: FULL[0].objects,
+            attestations: &consumer_proofs,
+        },
+        Package {
+            manifest: FULL[1].manifest,
+            objects: FULL[1].objects,
+            attestations: &provider_proofs,
+        },
+    ];
+    let base = packaging::qemu_virt_m1_c3::manifest();
+    let keys = [trusted()];
+    let machine = shared::machine_generation::MachineGenerationManifest::new(
+        base.machine_policy_epoch(),
+        base.boot_resource(),
+        base.block_resource_digest(),
+        base.logical_block_bytes(),
+        base.control_pages(),
+        base.slots(),
+        base.kernel_bootstrap_profile(),
+        base.kernel_device_aperture(),
+        base.candidate_attempt_ceiling(),
+        base.trusted_keys(),
+        1,
+        &keys,
+        base.boot_service_set_policy(),
+    )
+    .unwrap();
+    let policy = machine.provenance_policy();
+    assert!(build_image(
+        spec(),
+        &catalog_bytes,
+        commitment,
+        &packages,
+        base.provenance_policy()
+    )
+    .is_err());
+    assert!(!path.exists());
+    let mut wrong = commitment;
+    wrong[0] ^= 1;
+    assert!(build_image(spec(), &catalog_bytes, wrong, &packages, policy).is_err());
+    assert!(!path.exists());
+    // Valid first proof must not hide an invalid additional attestation.
+    let mut bad_proof = consumer_proofs[1].to_vec();
+    let last = bad_proof.len() - 1;
+    bad_proof[last] ^= 1;
+    let mut bad_proofs = vec![consumer_proofs[0], bad_proof.as_slice()];
+    bad_proofs.sort();
+    let bad_packages = [
+        Package {
+            manifest: FULL[0].manifest,
+            objects: FULL[0].objects,
+            attestations: &bad_proofs,
+        },
+        Package {
+            manifest: FULL[1].manifest,
+            objects: FULL[1].objects,
+            attestations: &provider_proofs,
+        },
+    ];
+    assert!(build_image(spec(), &catalog_bytes, commitment, &bad_packages, policy).is_err());
+    assert!(!path.exists());
+    // Independent equal-revision nodes are legal, but offline provisioning must not choose
+    // between different complete records by traversal order.
+    let repeated = [
+        copy_input(&FULL[0]),
+        copy_input(&FULL[0]),
+        copy_input(&FULL[1]),
+    ];
+    let edges: Vec<_> = [0, 1]
+        .into_iter()
+        .map(|consumer| ContentBinding {
+            consumer,
+            slot: 9,
+            provider: Some(ContentProvider {
+                node: 2,
+                export: 0,
+                executable: Some(0),
+            }),
+        })
+        .collect();
+    let repeated_graph = DependencyBindings::check(&repeated, &edges, &[], 1, &keys).unwrap();
+    let mut repeated_actions = actions();
+    repeated_actions[1].node = 1;
+    let repeated_bytes = bootstrap_catalog::build(&repeated_graph, &repeated_actions).unwrap();
+    let repeated_commitment = Catalog::parse(&repeated_bytes).unwrap().commitment();
+    let singleton_proof = [FULL[0].provenance];
+    let conflicting = [
+        Package {
+            manifest: FULL[0].manifest,
+            objects: FULL[0].objects,
+            attestations: &consumer_proofs,
+        },
+        Package {
+            manifest: FULL[0].manifest,
+            objects: FULL[0].objects,
+            attestations: &singleton_proof,
+        },
+        Package {
+            manifest: FULL[1].manifest,
+            objects: FULL[1].objects,
+            attestations: &provider_proofs,
+        },
+    ];
+    assert!(matches!(
+        build_image(
+            spec(),
+            &repeated_bytes,
+            repeated_commitment,
+            &conflicting,
+            policy
+        ),
+        Err(packaging::bootstrap_provision::Error::ConflictingRecord)
+    ));
+    assert!(!path.exists());
+    let catalog_id = build_image(spec(), &catalog_bytes, commitment, &packages, policy).unwrap();
+    assert_ne!(catalog_id, commitment);
+    let geometry = RawStoreGeometry::from_blocks(spec().capacity_blocks, 512).unwrap();
+    let count = ((geometry.maximum_committed_capacity_bytes() - RAW_STORE_ARENA_OFFSET)
+        / RAW_STORE_SEGMENT_BYTES) as usize;
+    let mut ledger = vec![RawStoreSegmentPageLedger::EMPTY; count];
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    for recovered in [false, true] {
+        let admitted = mount(&mut file, geometry, &mut ledger).unwrap();
+        assert_eq!(
+            admitted.anchor().session_state,
+            if recovered {
+                RawStoreSessionState::RecoveredOpen
+            } else {
+                RawStoreSessionState::Open
+            }
+        );
+        assert_eq!(
+            admitted.anchor().unclean_recovery_count,
+            u64::from(recovered)
+        );
+        let object_tree = admitted.current_object_tree_closure().unwrap();
+        let ref_tree = admitted.current_ref_tree_closure().unwrap();
+        let capacity = admitted.anchor().committed_capacity_bytes;
+        let mut walker = RawStoreTreeClosureVerifier::new();
+        walker
+            .begin(
+                RawStoreTreeKind::Object,
+                object_tree.root_offset(),
+                object_tree.root_digest(),
+                capacity,
+            )
+            .unwrap();
+        let mut raw = BTreeMap::new();
+        while let Some(request) = walker.next_request().unwrap() {
+            let page = read_page(&mut file, request.offset()).unwrap();
+            let walked = walker.consume(&page).unwrap();
+            if walked.view().level() != 0 {
+                continue;
+            }
+            for i in 0..walked.view().entry_count() as usize {
+                let object = walked.object_entry(i).unwrap();
+                let mut claim = RawStoreRefLookupVerifier::new(
+                    ref_tree,
+                    RawStoreDomainId::new(1).unwrap().claim_tree_domain_raw(),
+                    object.object_id(),
+                    capacity,
+                )
+                .unwrap();
+                let mut found = false;
+                while let Some(request) = claim.next_request().unwrap() {
+                    if let Some(entry) = claim
+                        .consume(&read_page(&mut file, request.offset()).unwrap())
+                        .unwrap()
+                    {
+                        assert_eq!(entry.object_id(), object.object_id());
+                        assert_eq!(entry.ref_sequence(), 1);
+                        assert!(!found);
+                        found = true;
+                    }
+                }
+                assert!(found);
+                let page = read_page(&mut file, object.header_offset()).unwrap();
+                let header = RawStoreObjectHeaderView::parse(&page, capacity).unwrap();
+                assert_eq!(header.page_digest(), object.header_digest());
+                assert_eq!(header.object_id(), object.object_id());
+                let mut verifier = RawStoreObjectRecordVerifier::new(header);
+                let mut bytes = Vec::new();
+                while let Some(request) = verifier.next_request() {
+                    let page = read_page(&mut file, request.offset()).unwrap();
+                    verifier.consume(request.offset(), &page).unwrap();
+                    bytes.extend_from_slice(&page);
+                }
+                verifier.finish().unwrap();
+                bytes.truncate(object.payload_bytes() as usize);
+                assert!(raw.insert(object.object_id(), bytes).is_none());
+            }
+        }
+        assert_eq!(walker.finish().unwrap(), object_tree);
+        let stored_catalog = raw.get(&catalog_id).unwrap();
+        assert_eq!(stored_catalog, &catalog_bytes);
+        let imported = bootstrap_catalog::import(
+            stored_catalog,
+            commitment,
+            &full_provider1(),
+            policy.epoch(),
+            policy.keys(),
+        )
+        .unwrap();
+        assert_eq!(
+            imported
+                .native_code_closure(0, 0, 0)
+                .unwrap()
+                .members()
+                .len(),
+            2
+        );
+        for package in &packages {
+            let revision = PackageManifest::parse(package.manifest)
+                .unwrap()
+                .revision_digest();
+            let mut lookup = RawStoreRefLookupVerifier::new(
+                ref_tree,
+                1,
+                shared::package_publication::revision_ref_key(revision),
+                capacity,
+            )
+            .unwrap();
+            let mut record_id = None;
+            while let Some(request) = lookup.next_request().unwrap() {
+                if let Some(reference) = lookup
+                    .consume(&read_page(&mut file, request.offset()).unwrap())
+                    .unwrap()
+                {
+                    assert!(reference.ref_sequence() > 1);
+                    record_id = Some(reference.object_id());
+                }
+            }
+            let record = PackageRecord::parse(raw.get(&record_id.unwrap()).unwrap()).unwrap();
+            assert_eq!(
+                record.attestation_count() as usize,
+                package.attestations.len()
+            );
+            packaging::package_record::check_native_record_current(
+                &record,
+                revision,
+                package.objects,
+                package.attestations,
+                policy,
+                |r| {
+                    let bytes = raw.get(&r.object_id)?;
+                    Some((
+                        bytes.len() as u64,
+                        bytes.get(r.offset as usize..r.offset as usize + r.bytes)?,
+                    ))
+                },
+            )
+            .unwrap();
+        }
+        if !recovered {
+            let mut scratch = vec![RawStoreAllocationAuthoringPage::EMPTY; count];
+            let plan = admitted.plan_boot_session(&mut scratch).unwrap();
+            assert_eq!(plan.operation(), RawStoreTransactionOperation::RecoverOpen);
+            let mut page = [0; RAW_STORE_PAGE_BYTES];
+            for i in 0..plan.write_set_page_count() {
+                let authored = plan.render_write_set_page(i, &mut page).unwrap();
+                file.seek(SeekFrom::Start(authored.offset())).unwrap();
+                file.write_all(&page).unwrap();
+            }
+            file.seek(SeekFrom::Start(plan.transaction_offset()))
+                .unwrap();
+            file.write_all(plan.transaction_page()).unwrap();
+            file.sync_all().unwrap();
+            file.seek(SeekFrom::Start(plan.inactive_anchor_offset()))
+                .unwrap();
+            file.write_all(plan.inactive_anchor_page()).unwrap();
+            file.sync_all().unwrap();
+        }
+    }
+    drop(file);
+    std::fs::remove_dir_all(dir).unwrap();
+}

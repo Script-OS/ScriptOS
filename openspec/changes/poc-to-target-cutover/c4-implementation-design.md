@@ -121,3 +121,30 @@ loss、容量不足、每个实际持久点、四新root死亡/PM丢失及完整
 C4达到出口后才投影C5；user staging、enrollment、LaunchAuthority/StartCommit、Terminal/
 ENV/VFS/Stream/shell及durable Audit均保留真实验收。正式默认boot对旧POC的一次整体cutover
 仍按C7/M1执行；C4不保留C3/C4运行期兼容模式，也不因本设计门完成而声明长期任务VERIFIED。
+
+
+## 离线provisioning接线（临时§139）
+
+构建器只创建新的normal-namespace文件，完整验证catalog/Native inputs/当前policy后，
+用原256KiB片段/4KiB索引页编码原objects和全部排序证明，形成完整PackageRecord。每个
+PackageRevision只有一份确定record；同revision不同输入record在离线构建阶段拒绝，不能
+由输入遍历顺序偷偷选择winner。catalog forest允许重复节点，但不重复写同一raw对象。
+
+Package domain 1的对象及claims通过原ObjectPutNew建立，revision索引通过原expected-absent
+RefCAS建立；所有引用都指向先写完的完整record及其保留子对象。离线构建不是一次服务Promote，
+不伪造caller/token或空journal：尚无服务operation历史。首次服务Promote照常观察原索引winner
+并从新的Prepare开始，不抹去这份预置发布事实。其它三个业务domain保持空库。
+
+所有写入在原AtomicNewFile的未发布文件内，按原COW write set→transaction→sync→inactive
+anchor→sync顺序写入；随后从实际reader重复完整mount（含object merge、claims、receipts和
+physical write set），不调用promote_after_durable代替回读。host文件最终发布仅证明artifact
+完成，不是运行Endpoint的持久回执。任何错误丢弃该临时artifact，不重用失败owner继续写。
+
+原Close事务wire已经定义，但尚无可消费的Close authoring plan。离线填充先真实Open，再写
+objects/refs，最终保留Open；第一次runtime attachment必须执行原RecoverOpen，unclean计数
+包含这次离线会话。禁止改anchor或构造synthetic closure伪Closed。5.7须明确记录离线Open与
+实际runtime RecoverOpen各自证据来源，并再验同盘重启；POWER/C5的真实Close门不因此关闭。
+
+Catalog采用原raw对象直接定位，不额外建立可漂移的CatalogHead Ref。provisioner返回原raw
+ObjectId，machine还须一起固定store id、catalog长度与独立commitment，供Package按domain
+句柄读取；assembler经Package接口消费结果。5.1的该输入交付与四root contracts仍待完成。

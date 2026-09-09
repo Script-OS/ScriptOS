@@ -300,6 +300,9 @@ record的Published/Existing可区分。host按读取预算核对完整链与指�
 §138开始5.1：catalog v1复用原dependency forest与action seed，shared codec/host真实Native
 构建导入已落地。独立commitment之后重验exact包/签名/entry/code closure，不产生User或
 Assembly。raw provisioning、machine selector和四服务初始合同尚未接通，下一步继续5.1。
+§139接通离线raw provisioning：原完整mount共用，实际ObjectPutNew/RefCAS及全部record/
+claim/证明回读、文件RecoverOpen后重验闭合；输入非法/容量不足不发布。离线会话保持实际
+Open，首runtime必须RecoverOpen，Close仍由后续真实协议完成。5.1继续selector与四root契约。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
