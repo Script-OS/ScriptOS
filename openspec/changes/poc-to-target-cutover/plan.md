@@ -257,6 +257,9 @@ packaging测试通过，完整Native CAP/realm/资源与每workspace外层导入
 namespace、完整ABI profile、段/RELRO、NEEDED成员及相对重定位共同进入SOSNLDP1，
 摘要作为该类计划cache key。实际base不进入内容，host物化拒绝任何不同member重叠。
 独立cache正文导入、获授权发布/当前证据及MM安装封页、交互profile继续实现，4.2未完成。
+§129补SOSNLDP1借用导入视图，复用原组件容量与ABI/profile检查，扫描完整body而不
+构造recipe。metadata用于取得候选source，实际消费仍与独立checked计划全文核对。
+静态导入不承担持久cache或发布认证，4.2继续开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

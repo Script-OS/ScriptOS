@@ -5980,3 +5980,34 @@ provider的root坏base。原低层recipe测试保留，没有放宽失败前不�
 257项通过，日志`target/native-load-plan-tests.log`。追加relocation条数/offset对应断言
 后的7项闭包回归通过，日志`target/native-load-plan-closure.log`。OpenSpec strict、目标
 rustfmt、diff及新增本地链接检查通过；本轮只改host packaging，无kernel/shared变更。
+
+## 129. 计划导入只恢复候选来源，完整语义仍核对原计划
+
+2026-09-09，继续4.2。SOSNLDP1已有完整静态内容和cache key，本轮补独立正文导入。
+采用借用视图NativeLoadPlanProjection，只保留未验证source、target、related、namespace、
+code和member count；不复制段/重定位表，不从cache bytes制造NativeLoadRecipe。
+真正的物化仍由原checked计划完成，所以没有第二套loader规则或运行对象。
+
+扫描完整body但不分配列表。key/namespace/code和members沿原容量；segment复用
+native_elf的program-header上限，provider复用ImportsNote上限，relocation复用recipe
+上限。总长度也从相同字段宽度和组件容量推导，不增加独立运行quota。AbiNote调用
+原parser及native_profile检查；entry presence、成员引用和完整尾部明确核对。workspace/
+User非零，namespace必须full，code头计数与外层成员数一致。段几何、关联及派生值
+只按固定宽度扫描，不把结构可读当成ELF语义有效。
+
+外层可根据metadata取得候选source，但只有check(expected)与独立checked计划全文
+重编码一致后才接受这份内容。没有parsed hash或materialize API，也不返回新的授权
+证明。发布来源、聚合参与者完整性、当前trust/admission、cache持久化及MM seal仍
+独立接线。格式、边界见[Assembly身份设计](assembly-identity-design.md#nativeloadplan静态内容与实际地址临时128)。
+
+验证：真实provider1/provider2的full/stripped计划全部逐长度截断失败；bad magic、零域、
+UTF-8/key长度、namespace模式、blob/count上限、code/外层计数不符、ABI/profile字段、
+entry tag及provider/relocation target越界均拒绝。来源、合法目标key、namespace/code
+正文、ABI的依赖摘要、image/alignment/flags、范围内但错误的provider及相对写入值
+可通过结构扫描，随后都被checked计划全文比较拒绝；旧source的正文不能用于新plan。
+真实多import共享/variant/不同node和双向Runtime环，经原helper在所有full/stripped和
+重编号场景恢复metadata并全文核对。父代理检查实际diff并完成测试，没有增加测试专用
+生产API。packaging全量257项通过，日志`target/native-load-plan-import-tests.log`；
+追加namespace模式及ABI依赖摘要反例后，定向测试通过，日志
+`target/native-load-plan-import-negative.log`。OpenSpec strict、目标rustfmt、diff及新增
+本地链接检查通过。本轮只改host codec，运行准入与持久发布没有因此关闭。

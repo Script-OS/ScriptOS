@@ -154,7 +154,9 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
     use packaging::native_deployment_bindings::{
         NativeAction, NativeDeploymentBindings, UserLimits, WorkspaceIsolation, WorkspacePolicy,
     };
-    use packaging::native_load_plan::{Error as PlanError, NativeLoadPlan};
+    use packaging::native_load_plan::{
+        Error as PlanError, NativeLoadPlan, NativeLoadPlanProjection,
+    };
     use packaging::state_bindings::{self, StateBindings};
     use shared::environment_policy::EnvironmentPolicy;
     use shared::resource_policy::ResourceLimits;
@@ -293,6 +295,14 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
             assert_eq!(plan.members()[0].providers(), &[1]);
             assert!(plan.members()[1].providers().is_empty());
             let bytes = plan.projection();
+            let parsed = NativeLoadPlanProjection::parse(&bytes).unwrap();
+            parsed.check(&plan).unwrap();
+            for length in 0..bytes.len() {
+                assert!(
+                    NativeLoadPlanProjection::parse(&bytes[..length]).is_err(),
+                    "truncated at {length}"
+                );
+            }
             assert_eq!(plan.check_projection(&bytes), Ok(()));
             for at in [0, 8, 40, 56, 64, bytes.len() - 1] {
                 let mut altered = bytes.clone();
@@ -308,6 +318,7 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
             let mut trailing = bytes.clone();
             trailing.push(0);
             assert_eq!(plan.check_projection(&trailing), Err(PlanError::Projection));
+            assert!(NativeLoadPlanProjection::parse(&trailing).is_err());
 
             // Source changes invalidate the plan/cache even when no code or
             // related instance changed. Source is the only changed plan field.
@@ -324,6 +335,7 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
             )
             .unwrap();
             let new_plan = NativeLoadPlan::check(&renamed, owner, 0).unwrap();
+            assert_eq!(parsed.check(&new_plan), Err(PlanError::Projection));
             assert_eq!(new_plan.related_selection(), plan.related_selection());
             assert_ne!(new_plan.content_digest(), plan.content_digest());
             assert_eq!(
@@ -365,6 +377,15 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
             // An independent wire construction from the selected raw objects,
             // including the direct provider's actual symbol definition.
             let mut expected = b"SOSNLDP1".to_vec();
+            let mut bad_framing: Vec<(usize, Vec<u8>)> = vec![
+                (0, b"SOSNACT1".to_vec()),
+                (40, 0u64.to_le_bytes().to_vec()),
+                (48, 0u64.to_le_bytes().to_vec()),
+                (56, u64::MAX.to_le_bytes().to_vec()),
+                (64, vec![0xff]),
+                (114, vec![0]), // Full namespace mode cannot become related-only.
+            ];
+            let mut unchecked_fields = vec![8, 64, 72]; // source, target key, related digest
             expected.extend_from_slice(&checked.assembly_content_digest(owner).unwrap());
             expected.extend_from_slice(&7u64.to_le_bytes());
             expected.extend_from_slice(&11u64.to_le_bytes());
@@ -379,9 +400,14 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
                     .code()
                     .code_projection(),
             ] {
+                bad_framing.push((expected.len(), u64::MAX.to_le_bytes().to_vec()));
+                unchecked_fields.push(expected.len() + 8 + blob.len() - 1);
                 expected.extend_from_slice(&(blob.len() as u64).to_le_bytes());
                 expected.extend_from_slice(&blob);
             }
+            bad_framing.push((expected.len(), 4097u32.to_le_bytes().to_vec()));
+            bad_framing.push((expected.len(), 0u32.to_le_bytes().to_vec()));
+            bad_framing.push((expected.len(), 1u32.to_le_bytes().to_vec()));
             expected.extend_from_slice(&2u32.to_le_bytes());
             let raw = [inputs[0].objects[1], inputs[provider as usize].objects[1]];
             let recipes =
@@ -392,8 +418,14 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
                     .abi();
                 let mut abi = [0; shared::native_notes::ABI_BYTES];
                 note.encode(&mut abi).unwrap();
+                for field in [8, 14, 16, 48, 56, 72, 76, 78, 96, 128, 160] {
+                    bad_framing.push((expected.len() + field, vec![abi[field] ^ 0x80]));
+                }
+                unchecked_fields.extend([expected.len() + 192, expected.len() + 224]);
                 expected.extend_from_slice(&abi);
+                unchecked_fields.push(expected.len()); // image geometry is not trusted at parse
                 expected.extend_from_slice(&recipe.image_bytes().to_le_bytes());
+                bad_framing.push((expected.len(), vec![2]));
                 expected.push(u8::from(index == 0));
                 if index == 0 {
                     expected.extend_from_slice(&recipe.entry().unwrap().to_le_bytes());
@@ -401,8 +433,12 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
                 let (start, end) = recipe.relro_pages();
                 expected.extend_from_slice(&start.to_le_bytes());
                 expected.extend_from_slice(&end.to_le_bytes());
+                bad_framing.push((expected.len(), 257u32.to_le_bytes().to_vec()));
+                bad_framing.push((expected.len(), 0u32.to_le_bytes().to_vec()));
                 expected.extend_from_slice(&(recipe.segments().len() as u32).to_le_bytes());
                 for segment in recipe.segments() {
+                    unchecked_fields.push(expected.len() + 32); // actual LOAD alignment
+                    unchecked_fields.push(expected.len() + 40); // actual final flags input
                     for value in [
                         segment.address,
                         segment.file_offset,
@@ -414,13 +450,23 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
                     }
                     expected.extend_from_slice(&segment.flags.to_le_bytes());
                 }
+                bad_framing.push((expected.len(), 65u32.to_le_bytes().to_vec()));
                 if index == 0 {
+                    bad_framing.push((expected.len() + 4, 2u16.to_le_bytes().to_vec()));
+                    unchecked_fields.push(expected.len() + 4); // valid index, wrong provider
                     expected.extend_from_slice(&[1, 0, 0, 0, 1, 0]);
                 } else {
                     expected.extend_from_slice(&[0; 4]);
                 }
+                bad_framing.push((expected.len(), 4097u32.to_le_bytes().to_vec()));
                 expected.extend_from_slice(&(recipe.relocations().len() as u32).to_le_bytes());
                 for relocation in recipe.relocations() {
+                    bad_framing.push((expected.len() + 24, 2u16.to_le_bytes().to_vec()));
+                    unchecked_fields.extend([
+                        expected.len(),
+                        expected.len() + 24,
+                        expected.len() + 26,
+                    ]);
                     assert_eq!(index, 0);
                     let (target, value) = if relocation.kind == object::elf::R_RISCV_RELATIVE {
                         assert_eq!(relocation.symbol, 0);
@@ -459,6 +505,26 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
                 }
             }
             assert_eq!(bytes, expected);
+            for (at, replacement) in bad_framing {
+                let mut bad = bytes.clone();
+                bad[at..at + replacement.len()].copy_from_slice(&replacement);
+                assert!(
+                    NativeLoadPlanProjection::parse(&bad).is_err(),
+                    "field at {at}"
+                );
+            }
+            for at in unchecked_fields {
+                let mut bad = bytes.clone();
+                bad[at] ^= 1;
+                // Framing can be valid while source, geometry, a valid member
+                // reference or the derived relocation is wrong. Never trust it.
+                let parsed = NativeLoadPlanProjection::parse(&bad).unwrap();
+                assert_eq!(
+                    parsed.check(&plan),
+                    Err(PlanError::Projection),
+                    "field at {at}"
+                );
+            }
             let mut hash_input = b"ScriptOS Ordinary Native Load Plan v1\0".to_vec();
             hash_input.extend_from_slice(&(expected.len() as u64).to_le_bytes());
             hash_input.extend_from_slice(&expected);

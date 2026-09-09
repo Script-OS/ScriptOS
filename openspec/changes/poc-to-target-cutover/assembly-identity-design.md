@@ -745,6 +745,23 @@ blob统一u64字节长度前缀。NoTls/eager、零填充及最终权限算法�
 实际bases和输出bytes不进入它。cache命中仍要求从同一checked装配重编码全文一致；
 来源认证、当前admission、生成者信任与seal独立完成。计划内容不铸造装载权威。
 
+临时§129接通`NativeLoadPlanProjection`的独立有界扫描。视图借用原bytes，只暴露未验证
+source/target/related、完整namespace/code blob和member count，不从正文恢复recipe、
+provider权威或另一套权限/重定位对象。没有parsed digest或materialize入口。
+
+每个blob/count先限界：key复用64字节和原valid_key；namespace/code复用各自原上限；
+members复用4096；segments复用ELF的256 program headers上限，providers复用64个
+ImportsNote槽，relocations复用recipe的4096条。总bytes上限从同一组字段宽度及组件
+上限求和/乘积推导，不新设运行配额。扫描不分配列表，也不按image extent逐页循环。
+workspace/User必须非零，namespace为full模式，code头的member count与外层一致且
+非零；每个AbiNote复用原parse与native_profile检查。未知entry presence、越界provider/
+relocation target、空segment表、截断及尾随拒绝；段几何、其余关联及派生值仍是声明。
+
+`check(expected)`调用原checked计划的check_projection全文比较，不只比较摘要或header。
+外层可用这些未验证名字取得候选source，但仍须认证该source、重建同一checked装配并
+核对完整计划，不能直接按正文的provider或地址写入。这个导入只闭合静态codec；持久
+cache、发布证据完整性/认证、当前admission和MM安装/seal仍未由它实现。
+
 完整codec/corpus必须同时证明：两份实际合法provider选择使同一consumer self/provenance
 得到不同实例、Assembly、Action绑定及LoadPlan/cache；相关realm/grant/资源/state变化能
 进入身份，无关子图、safe正常写入和显示rename不造成代码实例过度失效；节点重编号、服务

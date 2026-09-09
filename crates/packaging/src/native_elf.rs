@@ -13,7 +13,7 @@ use shared::native_notes::{self, AbiNote, ImportsNote};
 use shared::package_manifest::{self, Format, PackageManifest};
 use shared::package_service_requirements::{self, PackageServiceRequirements, ServiceRequirement};
 
-const MAX_PROGRAM_HEADERS: u16 = 256;
+pub(crate) const MAX_PROGRAM_HEADERS: u16 = 256;
 const MAX_NOTE_BYTES: usize = 65_536;
 const ENDIAN: LittleEndian = LittleEndian;
 // RISC-V psABI §9.7; not yet named in object 0.36.

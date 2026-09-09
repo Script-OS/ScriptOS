@@ -307,3 +307,177 @@ fn blob(out: &mut Vec<u8>, bytes: &[u8]) {
 fn count(out: &mut Vec<u8>, count: usize) {
     out.extend_from_slice(&(count as u32).to_le_bytes());
 }
+
+/// Maximum wire size derived from the existing component bounds. This is a
+/// host decoder bound, not a new runtime quota or a promise to allocate it.
+pub const MAX_PROJECTION_BYTES: usize = 8
+    + 32
+    + 16
+    + 8
+    + 64
+    + 32
+    + 8
+    + crate::namespace_bindings::MAX_PROJECTION_BYTES
+    + 8
+    + crate::dependency_bindings::MAX_CODE_PROJECTION_BYTES
+    + 4
+    + crate::dependency_bindings::MAX_CODE_MEMBERS
+        * (ABI_BYTES
+            + 8
+            + 1
+            + 8
+            + 16
+            + 4
+            + crate::native_elf::MAX_PROGRAM_HEADERS as usize * 44
+            + 4
+            + shared::native_notes::MAX_IMPORTS * 2
+            + 4
+            + crate::native_load::MAX_RELOCATIONS * 34);
+
+/// Borrowed, UNVERIFIED SOSNLDP1 metadata. Parsing bounds the entire body but
+/// neither reconstructs recipes nor establishes source/target authority.
+/// Use `check` against an independently derived plan before consuming content.
+pub struct NativeLoadPlanProjection<'a> {
+    bytes: &'a [u8],
+    source: [u8; 32],
+    target: Deployment<'a>,
+    related: [u8; 32],
+    namespace: &'a [u8],
+    code: &'a [u8],
+    member_count: usize,
+}
+
+impl<'a> NativeLoadPlanProjection<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
+        if bytes.len() > MAX_PROJECTION_BYTES {
+            return Err(Error::Projection);
+        }
+        let mut r = Reader { remaining: bytes };
+        if r.take(8)? != b"SOSNLDP1" {
+            return Err(Error::Projection);
+        }
+        let source = r.array()?;
+        let workspace = u64::from_le_bytes(r.array()?);
+        let user = u64::from_le_bytes(r.array()?);
+        let key = core::str::from_utf8(r.blob(64)?).map_err(|_| Error::Projection)?;
+        if workspace == 0 || user == 0 || !crate::external_views::valid_key(key) {
+            return Err(Error::Projection);
+        }
+        let target = Deployment {
+            workspace,
+            user,
+            key,
+        };
+        let related = r.array()?;
+        let namespace = r.blob(crate::namespace_bindings::MAX_PROJECTION_BYTES)?;
+        if namespace.get(..3) != Some(&[1, 0, 1]) {
+            return Err(Error::Projection);
+        }
+        let code = r.blob(crate::dependency_bindings::MAX_CODE_PROJECTION_BYTES)?;
+        let member_count = r.count(crate::dependency_bindings::MAX_CODE_MEMBERS)?;
+        if member_count == 0
+            || code.len() < 76
+            || usize::from(u16::from_le_bytes([code[2], code[3]])) != member_count
+        {
+            return Err(Error::Projection);
+        }
+        for _ in 0..member_count {
+            let abi = AbiNote::parse(r.take(ABI_BYTES)?).map_err(|_| Error::Projection)?;
+            shared::native_profile::check(&abi).map_err(|_| Error::Projection)?;
+            r.take(8)?; // Image extent; geometry is checked against the real ELF.
+            match r.take(1)?[0] {
+                0 => {}
+                1 => {
+                    r.take(8)?;
+                }
+                _ => return Err(Error::Projection),
+            }
+            r.take(16)?; // RELRO start/end.
+            let segments = r.count(crate::native_elf::MAX_PROGRAM_HEADERS as usize)?;
+            if segments == 0 {
+                return Err(Error::Projection);
+            }
+            r.take(segments.checked_mul(44).ok_or(Error::Projection)?)?;
+            for _ in 0..r.count(shared::native_notes::MAX_IMPORTS)? {
+                r.member(member_count)?;
+            }
+            for _ in 0..r.count(crate::native_load::MAX_RELOCATIONS)? {
+                r.take(24)?; // Original offset/kind/dynsym/addend; not authority.
+                r.member(member_count)?;
+                r.take(8)?; // Derived target-relative value, still a claim.
+            }
+        }
+        if !r.remaining.is_empty() {
+            return Err(Error::Projection);
+        }
+        Ok(Self {
+            bytes,
+            source,
+            target,
+            related,
+            namespace,
+            code,
+            member_count,
+        })
+    }
+
+    pub fn source_assembly_content(&self) -> [u8; 32] {
+        self.source
+    }
+    pub fn target(&self) -> Deployment<'a> {
+        self.target
+    }
+    pub fn related_selection(&self) -> [u8; 32] {
+        self.related
+    }
+    pub fn namespace(&self) -> &'a [u8] {
+        self.namespace
+    }
+    pub fn code(&self) -> &'a [u8] {
+        self.code
+    }
+    pub fn member_count(&self) -> usize {
+        self.member_count
+    }
+
+    /// Every byte must equal the plan derived from the complete checked source.
+    /// This does not authenticate that source or grant publication/launch rights.
+    pub fn check(&self, expected: &NativeLoadPlan<'_>) -> Result<(), Error> {
+        expected.check_projection(self.bytes)
+    }
+}
+
+struct Reader<'a> {
+    remaining: &'a [u8],
+}
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
+        let result = self.remaining.get(..n).ok_or(Error::Projection)?;
+        self.remaining = &self.remaining[n..];
+        Ok(result)
+    }
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], Error> {
+        Ok(self.take(N)?.try_into().unwrap())
+    }
+    fn count(&mut self, maximum: usize) -> Result<usize, Error> {
+        let n = u32::from_le_bytes(self.array()?) as usize;
+        if n > maximum {
+            return Err(Error::Projection);
+        }
+        Ok(n)
+    }
+    fn blob(&mut self, maximum: usize) -> Result<&'a [u8], Error> {
+        let n =
+            usize::try_from(u64::from_le_bytes(self.array()?)).map_err(|_| Error::Projection)?;
+        if n > maximum {
+            return Err(Error::Projection);
+        }
+        self.take(n)
+    }
+    fn member(&mut self, count: usize) -> Result<(), Error> {
+        if usize::from(u16::from_le_bytes(self.array()?)) >= count {
+            return Err(Error::Projection);
+        }
+        Ok(())
+    }
+}

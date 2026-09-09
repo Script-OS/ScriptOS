@@ -9,7 +9,7 @@ use object::{elf, LittleEndian};
 
 const LE: LittleEndian = LittleEndian;
 const PAGE: u64 = 4096;
-const MAX_RELOCATIONS: usize = 4096;
+pub(crate) const MAX_RELOCATIONS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
