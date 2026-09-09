@@ -85,6 +85,7 @@ pub enum Error {
     Dependency(crate::dependency_bindings::Error),
     Policy(shared::interface_policy::Error),
     Environment(shared::environment_policy::Error),
+    State(crate::state_bindings::Error),
 }
 
 pub struct NativeCapabilityBindings<'a> {
@@ -99,6 +100,10 @@ impl<'a> NativeCapabilityBindings<'a> {
     /// slot once. An unreferenced provider still needs its own complete policy.
     /// Provider rows must be ordered by (instance input ordinal, target_slot).
     /// Per-origin quotas do not replace admission for all origins' total resources.
+    /// State branches are checked across every instance, including namespaces
+    /// constructed using independent StateBindings. This acquires no write lease.
+    /// Explicit read-only sharing does not prove current schema compatibility
+    /// or authorize migration; those remain activation transaction checks.
     pub fn check(
         graph: &'a DependencyBindings<'a>,
         inputs: &[InstanceInput<'a, '_>],
@@ -142,6 +147,15 @@ impl<'a> NativeCapabilityBindings<'a> {
                 environment: input.environment,
                 namespace_assembler: input.namespace.assembler_deployment(),
             });
+        }
+        for (i, input) in inputs.iter().enumerate() {
+            if input.namespace.state_writers().any(|target| {
+                inputs[..i]
+                    .iter()
+                    .any(|prior| prior.namespace.state_writers().any(|other| other == target))
+            }) {
+                return Err(Error::State(crate::state_bindings::Error::DuplicateWriter));
+            }
         }
         let mut providers = Vec::new();
         // Initial choices already follow the contract's strictly increasing

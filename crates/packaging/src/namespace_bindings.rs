@@ -3,7 +3,7 @@
 use crate::dependency_bindings::{ContentMount, DependencyBindings};
 use crate::external_views::{self, ExternalViews, MountTarget};
 pub use crate::namespace_projection::{NamespaceProjection, MAX_PROJECTION_BYTES};
-use crate::state_bindings::StateBindings;
+use crate::state_bindings::{self, Access, BranchRef, StateBinding, StateBindings};
 use shared::assembly_data_grant::{Owner, PrincipalRef};
 
 pub const ROOTS: [&str; 7] = ["/app", "/bin", "/data", "/deps", "/mnt", "/safe", "/tmp"];
@@ -79,7 +79,7 @@ pub enum Error {
 pub struct NamespaceBindings<'a> {
     input: NamespaceInput<'a>,
     content: Vec<ContentMount<'a>>,
-    state: Vec<u8>,
+    state: Vec<(StateBinding, Option<u16>)>,
     data_targets: Vec<Vec<u8>>,
     mount_targets: Vec<Vec<u8>>,
 }
@@ -128,7 +128,7 @@ impl<'a> NamespaceBindings<'a> {
                 input.user,
             )
             .map_err(Error::State)?;
-        let state = states.projection(input.node).map_err(Error::State)?;
+        let state = states.selection_for(input.node).map_err(Error::State)?;
         for (i, alias) in input.aliases.iter().enumerate() {
             if !matches!(alias.owner, Owner::User { .. })
                 || !external_views::valid_owner(alias.owner)
@@ -222,6 +222,14 @@ impl<'a> NamespaceBindings<'a> {
         self.encode(true)
     }
 
+    /// Already checked branch choices, for cross-instance writer exclusivity.
+    pub(crate) fn state_writers(&self) -> impl Iterator<Item = BranchRef> + '_ {
+        self.state
+            .iter()
+            .filter(|(binding, _)| binding.access == Access::ReadWrite)
+            .map(|(binding, _)| binding.target)
+    }
+
     /// Selected ActionView source key; the outer workspace binding must match.
     /// This name is not proof of the source's current authority.
     pub fn assembler_deployment(&self) -> &'a str {
@@ -308,8 +316,9 @@ impl<'a> NamespaceBindings<'a> {
                 out.extend_from_slice(&object.hash);
             }
         }
-        out.extend_from_slice(&(self.state.len() as u32).to_le_bytes());
-        out.extend_from_slice(&self.state);
+        let state = state_bindings::encode_selection(&self.state);
+        out.extend_from_slice(&(state.len() as u32).to_le_bytes());
+        out.extend_from_slice(&state);
         out.extend_from_slice(&(self.input.data.len() as u16).to_le_bytes());
         for (binding, target) in self.input.data.iter().zip(&self.data_targets) {
             external_views::encode_owner(binding.owner, &mut out);

@@ -137,8 +137,14 @@ revision及owner/charge。外部描述重排后重新解析可以得到另一hos
 PackageInput逐node对应的完整投影表，按原`count:u16 + count*96`恢复选择，保留User/
 Workspace、只读/可写、branch/schema和migration presence。仍调用原联合`check`核对
 manifest对象、owner、schema、迁移entry/variant及重复写者，再比较全部canonical字节；
-派生migration entry不能被blob替换，None也不能藏一个非零executable。外层须联合检查
-本次所有状态选择，不能将同一写者集合拆成互不知情的独立检查来绕过单写约束。
+派生migration entry不能被blob替换，None也不能藏一个非零executable。
+
+临时§124中NamespaceBindings保留实际root的checked StateBinding及派生migration entry，
+替代原内部state blob；输出仍调用同一个96-byte记录encoder。NativeCapabilityBindings
+在单项namespace来源核对后，联合比较全部实例的ReadWrite BranchRef，不允许分别构造
+StateBindings来绕过单写约束。不同namespace可来自不同部署域的状态检查，包graph无需
+为了这个核对复制node；同node的不同entry也按实际branch计数。没有新状态对象、共享
+证明或持久格式。只读共享不等于schema兼容、branch认证或实际lease，后者仍由激活事务核对。
 
 `NamespaceProjection::check`面向ordinary Native，显式接收外层node与既有Deployment，
 要求workspace/user与blob相符，再用外层key构造原输入；这不是由namespace自报执行域。

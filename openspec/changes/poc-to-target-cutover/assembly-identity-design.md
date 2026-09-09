@@ -152,6 +152,12 @@ Some(0)始终拒绝。这个分量不替realm规定workspace-only部署必须有
 
 访问模式明确为ReadOnly或ReadWrite，同一候选集合内同一完整branch至多一个写绑定，
 允许显式只读视图。实际branch当前schema、访问授权、迁移与旧lease回收仍须事务核对。
+临时§124将这个约束接入NativeCapabilityBindings：全部namespace完成单项来源关联后，
+按完整BranchRef比较全部Native的可写状态选择。即使namespace由不同StateBindings
+分别检查，或同一包node部署不同entry，也不能得到两个写绑定。Workspace scope的user
+为None，不因部署用户不同而分开；User scope则按实际user区分。PackageRevision、
+schema_digest和migration variant不属于branch冲突键，变化不能掩盖重复写者。
+一读一写或全只读满足本条静态约束，但不证明schema兼容、branch当前可用或已取得lease。
 可选migration executable只能取该scope声明的migration entry所含Entry-role variant；
 None与Some(0)不同，选择入口不是每次启动强制迁移，也不证明迁移实现符合声明。
 
@@ -308,10 +314,10 @@ count/blob 长度，再恢复部署、ENV、grant source、原始 candidate/limi
 有界结构可读，尚不保证跨表引用、排序、资源或 policy 求交有效。
 
 外层从 forest 获取真实包，按 canonical node 顺序调用 `DependencyBindings::check_forest`；
-从每项的 deployment/namespace bytes 重建原 namespace。状态写者仍须联合检查，完整
-外部 view 正文及来源授权仍由外层取得。不能把逐 namespace 的独立检查当作跨实例
-单写保证；当前 NamespaceBindings 不保留共同 StateBindings 的证明，这一接缝需在
-正式每 workspace 装配入口闭合。
+从每项的 deployment/namespace bytes 重建原 namespace。完整外部 view 正文及来源授权
+仍由外层取得。临时§124使 NamespaceBindings 保留已检查的 typed 状态选择和派生迁移
+entry，编码时复用原 state encoder；原始包node序号不进入字节。Native 联合检查直接
+比较各namespace的写者，不要求它们来自同一个StateBindings实例，也不增加证明对象。
 
 `with_checked` 核对同一 forest 与完整 namespace 字节，从实际 checked graph 重建 code
 closure，再调用原 NativeCapabilityBindings 和 NativeDeploymentBindings。输入中的 code
@@ -321,8 +327,8 @@ closure，再调用原 NativeCapabilityBindings 和 NativeDeploymentBindings。�
 
 空窗口仍是原 40-byte 编码，使用原 checked graph 上的空 Native 组合，不新增空包图。
 此入口接通 host 多 workspace 选择窗口，不改变编码，也没有提前定义每 workspace 的
-Assembly 发布 wire/hash。发布证据取得、当前可用性、联合状态写者与完整身份链仍在
-4.2 后续闭合，回调结果不承担运行准入或来源授权。
+Assembly 发布 wire/hash。发布证据取得、当前可用性、运行状态事务与完整身份链仍在
+4.2 后续闭合；跨Native重复写者已由§124检查，回调结果仍不承担运行准入或来源授权。
 
 ## 节点名、相等性与reconciliation
 

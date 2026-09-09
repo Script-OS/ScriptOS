@@ -281,34 +281,47 @@ impl StateBindings {
     /// and live leases are excluded. This is not a complete instance identity
     /// or an independently importable persistent Assembly format.
     pub fn projection(&self, node: u16) -> Result<Vec<u8>, Error> {
+        Ok(encode_selection(&self.selection_for(node)?))
+    }
+
+    /// Retain the checked choices and derived migration entries for one source.
+    /// Node ordinals remain local references and are excluded from encoding.
+    pub(crate) fn selection_for(
+        &self,
+        node: u16,
+    ) -> Result<Vec<(StateBinding, Option<u16>)>, Error> {
         if node as usize >= self.sources.len() {
             return Err(Error::Reference);
         }
-        let count = self.bindings.iter().filter(|b| b.node == node).count();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&(count as u16).to_le_bytes());
-        for (i, b) in self
+        Ok(self
             .bindings
             .iter()
             .enumerate()
             .filter(|(_, b)| b.node == node)
-        {
-            bytes.extend_from_slice(&[
-                b.target.scope() as u8,
-                b.access as u8,
-                u8::from(b.migration_executable.is_some()),
-                0,
-            ]);
-            bytes.extend_from_slice(&b.target.workspace.to_le_bytes());
-            bytes.extend_from_slice(&b.target.user.unwrap_or(0).to_le_bytes());
-            bytes.extend_from_slice(&b.target.package_id);
-            bytes.extend_from_slice(&b.target.branch.to_le_bytes());
-            bytes.extend_from_slice(&b.schema_digest);
-            bytes.extend_from_slice(&self.migration_entries[i].unwrap_or(0).to_le_bytes());
-            bytes.extend_from_slice(&b.migration_executable.unwrap_or(0).to_le_bytes());
-        }
-        Ok(bytes)
+            .map(|(i, binding)| (*binding, self.migration_entries[i]))
+            .collect())
     }
+}
+
+pub(crate) fn encode_selection(selection: &[(StateBinding, Option<u16>)]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&(selection.len() as u16).to_le_bytes());
+    for (b, migration_entry) in selection {
+        bytes.extend_from_slice(&[
+            b.target.scope() as u8,
+            b.access as u8,
+            u8::from(b.migration_executable.is_some()),
+            0,
+        ]);
+        bytes.extend_from_slice(&b.target.workspace.to_le_bytes());
+        bytes.extend_from_slice(&b.target.user.unwrap_or(0).to_le_bytes());
+        bytes.extend_from_slice(&b.target.package_id);
+        bytes.extend_from_slice(&b.target.branch.to_le_bytes());
+        bytes.extend_from_slice(&b.schema_digest);
+        bytes.extend_from_slice(&migration_entry.unwrap_or(0).to_le_bytes());
+        bytes.extend_from_slice(&b.migration_executable.unwrap_or(0).to_le_bytes());
+    }
+    bytes
 }
 
 fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {

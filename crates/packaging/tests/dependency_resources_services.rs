@@ -1621,6 +1621,346 @@ fn native_self_binds_full_state_declaration_scope_and_migration_choice() {
     }
 }
 
+#[test]
+fn native_capabilities_reject_cross_instance_state_writers() {
+    use packaging::external_views::ExternalViews;
+    use packaging::initial_capability_bindings::{
+        Deployment, GrantChoice, GrantLimits, SlotChoice, Source,
+    };
+    use packaging::namespace_bindings::{
+        ActionView, ActionVisibility, NamespaceBindings, NamespaceInput, TmpPolicy,
+    };
+    use packaging::native_capability_bindings::{
+        Error as JointError, InstanceInput, NativeCapabilityBindings,
+    };
+    use packaging::native_deployment_bindings::{
+        ImportError, NativeDeploymentBindings, NativeSelectionProjection, UserLimits,
+        WorkspaceIsolation, WorkspacePolicy,
+    };
+    use packaging::state_bindings::{
+        Access, BranchRef, PackageInput as StatePackageInput, StateBinding, StateBindings,
+    };
+    use shared::environment_policy::EnvironmentPolicy;
+    use shared::package_manifest::{State, StateScope};
+    use shared::resource_policy::ResourceLimits;
+    use shared::state_schema::StateSchema;
+
+    const SCHEMA: &[u8] = include_bytes!("../../shared/tests/fixtures/state-schema-v1.bin");
+    let base = PackageManifest::parse(CM).unwrap();
+    let make = |scope, id, version| {
+        let objects = [
+            base.object(0).unwrap(),
+            base.object(1).unwrap(),
+            Object {
+                path: "state/schema",
+                kind: ObjectKind::StateSchema,
+                byte_length: SCHEMA.len() as u64,
+                hash: manifest::object_hash(SCHEMA),
+            },
+            base.object(2).unwrap(),
+        ];
+        let entry = manifest::Entry {
+            contract_object: 3,
+            ..base.entry(0).unwrap()
+        };
+        Fixture::synthetic(
+            ManifestInput {
+                package_id: id,
+                version,
+                objects: &objects,
+                executables: &[base.executable(0).unwrap()],
+                entries: &[
+                    manifest::Entry {
+                        name: "first",
+                        ..entry
+                    },
+                    manifest::Entry {
+                        name: "second",
+                        ..entry
+                    },
+                ],
+                exports: &[],
+                interfaces: &[],
+                states: &[State {
+                    scope,
+                    schema_object: 2,
+                    migration_entry: Some(0),
+                }],
+                aliases: &[base.alias(0).unwrap()],
+                content: base.content(),
+                services: base.services(),
+            },
+            vec![
+                ANSWER.to_vec(),
+                ELF.to_vec(),
+                SCHEMA.to_vec(),
+                ENTRY.to_vec(),
+            ],
+        )
+    };
+    let limits = GrantLimits {
+        rights: shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+        operation_budget: 10,
+        max_lease_ticks: 100,
+        delegation_depth: 0,
+    };
+    let choices = [
+        SlotChoice {
+            target_slot: 0,
+            grant: Some(GrantChoice {
+                source: Source::ProcessSelf,
+                limits,
+            }),
+        },
+        SlotChoice {
+            target_slot: 1,
+            grant: Some(GrantChoice {
+                source: Source::Namespace,
+                limits,
+            }),
+        },
+    ];
+    for scope in [StateScope::User, StateScope::Workspace] {
+        let left_package = make(scope, base.package_id(), V1);
+        // Same self at distinct nodes; changed revision; another logical package;
+        // two entries on one graph node. None of these is a branch writer key.
+        for variant in 0..4 {
+            let right_package = make(
+                scope,
+                if variant == 2 {
+                    [0x55; 32]
+                } else {
+                    base.package_id()
+                },
+                if variant == 1 {
+                    PackageVersion::new(2, 0, 0)
+                } else {
+                    V1
+                },
+            );
+            if variant == 1 {
+                assert_ne!(left_package.revision(), right_package.revision());
+            }
+            let runtime = Fixture::provider();
+            let packages = if variant == 3 {
+                vec![&left_package, &runtime]
+            } else {
+                vec![&left_package, &right_package, &runtime]
+            };
+            let roots = [0u16, if variant == 3 { 0 } else { 1 }];
+            let runtime_node = (packages.len() - 1) as u16;
+            let objects: Vec<Vec<_>> = packages
+                .iter()
+                .map(|p| p.objects.iter().map(Vec::as_slice).collect())
+                .collect();
+            let graph_inputs: Vec<_> = packages
+                .iter()
+                .zip(&objects)
+                .map(|(p, objects)| PackageInput {
+                    manifest: &p.manifest,
+                    objects,
+                    provenance: &p.provenance,
+                })
+                .collect();
+            let content: Vec<_> = (0..runtime_node)
+                .map(|node| runtime_edge(node, runtime_node))
+                .collect();
+            let graph =
+                DependencyBindings::check(&graph_inputs, &content, &[], 1, &keys()).unwrap();
+            let external = ExternalViews::check(&[]).unwrap();
+            use Access::{ReadOnly as RO, ReadWrite as RW};
+            // Access pair, right workspace/user/branch, conflict for same logical
+            // package. Workspace-scoped state ignores the deployment's user.
+            let cases = [
+                (RW, RW, 7, 11, 1, true),
+                (RW, RO, 7, 11, 1, false),
+                (RO, RW, 7, 11, 1, false),
+                (RO, RO, 7, 11, 1, false),
+                (RW, RW, 7, 11, 2, false),
+                (RW, RW, 8, 11, 1, false),
+                (RW, RW, 7, 12, 1, scope == StateScope::Workspace),
+            ];
+            for (case, (left_access, right_access, workspace, user, branch, conflict)) in
+                cases.into_iter().enumerate()
+            {
+                let deployments = [
+                    Deployment {
+                        workspace: 7,
+                        user: 11,
+                        key: "left",
+                    },
+                    Deployment {
+                        workspace,
+                        user,
+                        key: "right",
+                    },
+                ];
+                let state_for = |index: usize, access| {
+                    let deployment = deployments[index];
+                    let inputs: Vec<_> = graph_inputs
+                        .iter()
+                        .map(|p| StatePackageInput {
+                            manifest: p.manifest,
+                            objects: p.objects,
+                            workspace: deployment.workspace,
+                            user: Some(deployment.user),
+                        })
+                        .collect();
+                    // All actual packages are checked in each independent state
+                    // input; only the namespace's root selects a writer here.
+                    let bindings: Vec<_> = (0..runtime_node)
+                        .map(|node| StateBinding {
+                            node,
+                            target: BranchRef {
+                                workspace: deployment.workspace,
+                                user: (scope == StateScope::User).then_some(deployment.user),
+                                package_id: PackageManifest::parse(
+                                    graph_inputs[usize::from(node)].manifest,
+                                )
+                                .unwrap()
+                                .package_id(),
+                                branch: if index == 0 { 1 } else { branch },
+                            },
+                            schema_digest: StateSchema::parse(SCHEMA).unwrap().digest(),
+                            access: if node == roots[index] { access } else { RO },
+                            migration_executable: Some(0),
+                        })
+                        .collect();
+                    StateBindings::check(&inputs, &bindings).unwrap()
+                };
+                let states = [state_for(0, left_access), state_for(1, right_access)];
+                let namespace_for = |index: usize, state: &StateBindings| {
+                    let deployment = deployments[index];
+                    NamespaceBindings::check(
+                        &graph,
+                        state,
+                        &external,
+                        NamespaceInput {
+                            node: roots[index],
+                            workspace: deployment.workspace,
+                            user: Some(deployment.user),
+                            deployment: deployment.key,
+                            actions: ActionView {
+                                assembler_deployment: "assembler",
+                                visibility: ActionVisibility::AllAuthorized,
+                            },
+                            tmp: TmpPolicy {
+                                max_bytes: 0,
+                                max_entries: 0,
+                            },
+                            aliases: &[],
+                            data: &[],
+                            mounts: &[],
+                        },
+                    )
+                    .unwrap()
+                };
+                let namespaces = [namespace_for(0, &states[0]), namespace_for(1, &states[1])];
+                let inputs = [0, 1].map(|index| InstanceInput {
+                    root: roots[index],
+                    entry: if variant == 3 && index == 1 { 1 } else { 0 },
+                    executable: 0,
+                    deployment: deployments[index],
+                    namespace: &namespaces[index],
+                    uses: &[],
+                    policies: &[],
+                    choices: &choices,
+                    environment: EnvironmentPolicy::NoEnvironment,
+                });
+                for input in &inputs {
+                    NativeCapabilityBindings::check(&graph, &[*input], &[]).unwrap();
+                }
+                let expected = if conflict && variant != 2 {
+                    Some(JointError::State(
+                        packaging::state_bindings::Error::DuplicateWriter,
+                    ))
+                } else {
+                    None
+                };
+                assert_eq!(
+                    NativeCapabilityBindings::check(&graph, &inputs, &[]).err(),
+                    expected,
+                    "scope={scope:?} variant={variant} case={case}"
+                );
+                assert_eq!(
+                    NativeCapabilityBindings::check(&graph, &[inputs[1], inputs[0]], &[]).err(),
+                    expected
+                );
+
+                if scope == StateScope::User && variant == 0 && case == 1 {
+                    // Importing a byte-consistent selection must run the same
+                    // joint writer gate, even when both namespaces were rebuilt
+                    // successfully using independent state inputs.
+                    let resources = ResourceLimits {
+                        period_ns: 1000,
+                        cpu_time_ns: 100,
+                        io_bytes: 100,
+                        virtual_pages: 100,
+                        preserve_pages: 100,
+                        resident_pages: 100,
+                        io_queue_entries: 10,
+                        processes: 10,
+                        threads: 10,
+                        handle_entries: 10,
+                        inbound_invocations: 10,
+                    };
+                    let workspaces = [WorkspacePolicy {
+                        workspace: 7,
+                        isolation: WorkspaceIsolation::VirtualMachine,
+                        assembler_deployment: "assembler",
+                        limits: resources,
+                    }];
+                    let users = [UserLimits {
+                        workspace: 7,
+                        user: 11,
+                        limits: resources,
+                    }];
+                    let caps = NativeCapabilityBindings::check(&graph, &inputs, &[]).unwrap();
+                    let selection = NativeDeploymentBindings::check(
+                        &caps,
+                        &workspaces,
+                        &users,
+                        &[resources; 2],
+                        &[],
+                        &[],
+                    )
+                    .unwrap();
+                    let bytes = selection.selection_projection();
+                    NativeSelectionProjection::parse(&bytes)
+                        .unwrap()
+                        .with_checked(&graph, &[&namespaces[0], &namespaces[1]], |checked| {
+                            assert_eq!(checked.selection_projection(), bytes)
+                        })
+                        .unwrap();
+                    let writable_state = state_for(1, RW);
+                    let writable_namespace = namespace_for(1, &writable_state);
+                    let original_namespace = namespaces[1].namespace_projection();
+                    let replacement = writable_namespace.namespace_projection();
+                    assert_eq!(original_namespace.len(), replacement.len());
+                    let at = bytes
+                        .windows(original_namespace.len())
+                        .position(|part| part == original_namespace)
+                        .unwrap();
+                    let mut forged = bytes.clone();
+                    forged[at..at + replacement.len()].copy_from_slice(&replacement);
+                    let called = std::cell::Cell::new(false);
+                    assert_eq!(
+                        NativeSelectionProjection::parse(&forged)
+                            .unwrap()
+                            .with_checked(&graph, &[&namespaces[0], &writable_namespace], |_| {
+                                called.set(true)
+                            }),
+                        Err(ImportError::Capabilities(JointError::State(
+                            packaging::state_bindings::Error::DuplicateWriter
+                        )))
+                    );
+                    assert!(!called.get());
+                }
+            }
+        }
+    }
+}
+
 // The following fixtures reuse real ELF code with explicitly synthetic declaration
 // changes and signatures. They test assembly inputs, not an implemented IPC service.
 mod native_service_assembly {

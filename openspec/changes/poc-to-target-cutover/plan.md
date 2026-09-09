@@ -238,6 +238,10 @@ packaging测试通过，完整Native CAP/realm/资源与每workspace外层导入
 复用实际包、namespace及原联合能力/部署检查，重算全部派生字段并全文比较后才调用
 消费方。每workspace发布wire/identity、来源授权及跨实例状态写者入口继续闭合；
 没有新运行对象，4.2保持开放。
+§124在Native联合入口比较全部namespace的checked可写BranchRef，拒绝分别检查也合法
+的两个同branch写者。namespace保留typed状态并复用原encoder，不增加wire或证明对象；
+实际schema兼容、branch授权和lease仍归激活事务。56组矩阵及导入反例、packaging全量
+249项通过；每workspace发布wire/identity继续推进。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

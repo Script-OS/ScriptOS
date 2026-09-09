@@ -243,8 +243,8 @@ impl<'a> NativeSelectionProjection<'a> {
     /// The graph must be checked against actual package/profile/provenance inputs;
     /// namespace rows must follow this parsed declaration order. Their original
     /// checkers still verify the same graph and exact deployment/namespace bytes.
-    /// Callers must check state writers jointly when constructing namespaces;
-    /// separately checked namespaces do not establish cross-instance exclusivity.
+    /// The joint capability checker compares the checked namespaces' state
+    /// writers, including namespaces constructed with independent StateBindings.
     /// Neither this method nor its callback result proves source authorization,
     /// publication, current availability or runtime admission.
     /// The callback keeps borrowed capability/deployment results within scope,

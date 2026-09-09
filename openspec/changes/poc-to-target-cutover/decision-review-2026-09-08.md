@@ -5778,3 +5778,42 @@ packaging248项、shared349项共597项通过，日志`target/native-selection-i
 联合状态夹具调整后定向回归通过，日志`target/native-selection-import-integration.log`。
 RV64 shared package-format no_std编译通过，日志`target/native-selection-import-rv64.log`；
 OpenSpec strict、目标rustfmt、diff及新增本地链接检查通过。
+
+## 124. Native组合直接检查全部状态写者
+
+2026-09-09，闭合§123记录的静态写者接缝。原StateBindings能拒绝本次输入里的重复
+写者，但两个namespace各自通过检查后，Native组合只看到state字节，无法联合比较。
+不要求外层拿同一个StateBindings对象来证明来源；这会把部署域错误绑定到包图node，
+也无法覆盖同一个包node所选的不同entry。
+
+NamespaceBindings现在保留实际root的checked StateBinding与派生migration entry，
+替换内部state blob。StateBindings与namespace编码复用原96-byte记录encoder，没有
+增加字段、摘要、版本或证明对象。typed选择只从原manifest/object/owner/schema/迁移
+检查成功的StateBindings取得；外部投影仍经过原导入检查和canonical全文比较。
+
+NativeCapabilityBindings在全部单项initial/ENV和namespace来源核对成功后，对整个
+候选集合的ReadWrite目标按完整BranchRef比较。最多64个实例、每个最多两条状态，
+直接两两比较足够，无需registry或索引。相同目标出现第二个写者即返回State中的
+DuplicateWriter；正常构造与SOSNSEL1导入均经过同一入口，不能拆开namespace检查绕过。
+
+冲突键固定为workspace、Option<user>、logical PackageId和branch。Workspace scope的
+user为None，两个不同部署用户仍可能指向同一分支；User scope使用实际用户。不同
+包revision、schema或迁移variant不能掩盖同branch重复写者；相同node的不同entry也
+不额外获得一份写权限。不同完整branch、全只读或一读一写继续允许。
+
+本条只证明候选集合没有两个写绑定。一读一写的schema兼容、真实branch当前状态、
+访问授权、迁移和旧lease回收仍由激活事务核对；没有顺带增加静态schema一致性政策。
+设计见[Assembly身份设计](assembly-identity-design.md#已实现的statebinding静态输入)和
+[namespace输入](namespace-input-design.md)。每workspace正式发布wire/identity与获授权
+证据取得继续推进，4.2保持开放。
+
+验证：低消耗代理完成基础双writer/读写夹具，父代理改为56组矩阵并补完整导入反例。
+User/Workspace两种scope，各测同self不同node、同PackageId不同revision、不同PackageId、
+同node不同entry，组合双写/全只读/一读一写、不同branch/workspace/user。每个实例先
+单独检查成功，再按两个Native输入顺序核对预期结果；独立状态输入只让实际namespace
+root选择writer，其余真实包完整检查并选只读，不从占位空包恢复状态。
+非空状态含Some(0)迁移选择，合法RW+RO完整SOSNSEL1导入后字节一致；用独立checked
+RW namespace替换RO正文且同步传入namespace，导入仍返回Capabilities(State中的
+DuplicateWriter)，callback未执行。独立复核确认反例没有被其它错误遮蔽。
+packaging全量249项通过，日志`target/native-state-writers-tests.log`；OpenSpec strict、
+目标rustfmt、diff及新增本地链接检查通过。本轮只改host packaging，无kernel/shared改动。
