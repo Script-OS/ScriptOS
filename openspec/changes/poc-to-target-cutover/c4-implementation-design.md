@@ -82,6 +82,14 @@ Identity和Credential各自恢复自己的domain；禁止合并库或复制对�
 涉及秘密的record/暂存必须按既有MemorySecurityClass及精确bulk policy检查与擦除，
 不能为通过C4直接降为Ordinary或新增全局secret豁免。不承诺新增at-rest confidentiality。
 
+临时§161进一步固定存储中转：raw在domain语义确定前就会读取物理页，因此其读写窗口、
+payload暂存与调用栈，以及block原两页DriverPrivateBounce和调用栈统一规划为SystemSecret。
+公开control仍为Ordinary。Secret DMA仍默认拒绝，只允许受同一签名machine联合门批准的
+exact SYSTEM block私有区；原pin/receipt重验及D90 quiesce/scrub不绕过。raw到block读写
+均使用已有WriteTransferred/RW独占合同，Write的interface/Ready和原READ attachment须
+随C4整代一致更新。业务domain授权及普通响应边界不变，不新增Secret-read接口或通用降级
+API。当前仅完成block每次设备完成/reset后的payload擦除，完整分类与联合门继续5.2。
+
 临时§141已实现[Identity UserRecord v1](../../../docs/interfaces/storage-formats/identity-user-record-v1.0.md)
 的shared严格codec和相邻修订检查，原创建来源内联Receive投影与持久token，避免与创建commit
 fact互相引用。它不证明完整history、名字唯一性、never-reuse或当前授权；head/创建fact/journal、

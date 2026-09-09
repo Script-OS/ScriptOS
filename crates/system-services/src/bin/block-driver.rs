@@ -55,7 +55,7 @@ use shared::{
         block_driver_boot_clock_handle, block_driver_device_handle, block_driver_failure_digest,
         block_driver_memory_endpoint_handle, block_driver_process_self_handle,
         block_driver_ready_contract_digest, block_driver_service_endpoint_handle,
-        BLOCK_DRIVER_DMA_PAGE_COUNT, BLOCK_DRIVER_DMA_PROFILE_KEY, BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+        BLOCK_DRIVER_DMA_PROFILE_KEY, BLOCK_DRIVER_ENTRY_CONTRACT_ID,
         BLOCK_DRIVER_FORBIDDEN_FEATURES, BLOCK_DRIVER_MAX_TRANSFER_BYTES, BLOCK_DRIVER_QUEUE_SIZE,
         BLOCK_DRIVER_RECEIVE_WINDOW_TICKS, BLOCK_DRIVER_REQUEST_WINDOW_TICKS,
         BLOCK_DRIVER_REQUIRED_FEATURES, C3_RAW_STORE_ROOT_INDEX, C3_ROOT_ROLE_IDS,
@@ -68,10 +68,11 @@ use virtio_block_core::{
     ModernBlockRequestError, ModernBlockRequestKind, ModernBlockRequestPlan, SplitQueuePlacement,
 };
 
-#[cfg(target_os = "scriptos")]
+#[cfg(any(target_os = "scriptos", test))]
 const PAGE_BYTES: u64 = 4096;
-#[cfg(target_os = "scriptos")]
-const DMA_BYTES: usize = BLOCK_DRIVER_DMA_PAGE_COUNT as usize * PAGE_BYTES as usize;
+#[cfg(any(target_os = "scriptos", test))]
+const DMA_BYTES: usize =
+    shared::system_boot::BLOCK_DRIVER_DMA_PAGE_COUNT as usize * PAGE_BYTES as usize;
 #[cfg(target_os = "scriptos")]
 const MMIO_MAPPING_KEY: u64 = 1;
 #[cfg(target_os = "scriptos")]
@@ -86,7 +87,7 @@ const USED_RING_OFFSET: usize = 160;
 const REQUEST_HEADER_OFFSET: usize = 256;
 #[cfg(target_os = "scriptos")]
 const REQUEST_STATUS_OFFSET: usize = 272;
-#[cfg(target_os = "scriptos")]
+#[cfg(any(target_os = "scriptos", test))]
 const BOUNCE_OFFSET: usize = PAGE_BYTES as usize;
 #[cfg(target_os = "scriptos")]
 const REQUEST_STATUS_SENTINEL: u8 = 0xff;
@@ -492,23 +493,29 @@ impl DriverRuntime {
         self.publish_request();
 
         let completion = self.wait_for_completion(ticket, plan, invocation_deadline);
-        let device_status = completion.provider_status();
+        let mut status = completion.provider_status();
         if matches!(
             completion,
             BlockCompletionOutcome::Success | BlockCompletionOutcome::DeviceError
         ) && request.buffer_window().is_some()
         {
-            let after = match self.revalidate(request) {
-                Ok(observation) => observation,
-                Err(_) => return BlockServiceProviderStatus::Unavailable,
-            };
-            if completion == BlockCompletionOutcome::Success
-                && matches!(request, BlockRequest::Read { .. })
-            {
-                copy_bounce_to_client(request, after, ticket.transfer_bytes() as usize);
+            match self.revalidate(request) {
+                Ok(after) => {
+                    if completion == BlockCompletionOutcome::Success
+                        && matches!(request, BlockRequest::Read { .. })
+                    {
+                        copy_bounce_to_client(request, after, ticket.transfer_bytes() as usize);
+                    }
+                }
+                Err(_) => status = BlockServiceProviderStatus::Unavailable,
             }
         }
-        device_status
+        // SAFETY: wait_for_completion returns only after the exact used entry is consumed or
+        // reset_active_transport has reset/reinitialized the queue. No request still owns the
+        // payload. Erase on every returned outcome, including failed post-I/O revalidation,
+        // before ReplyCommit can return the client's window or the next request can start.
+        unsafe { erase_completed_payload(dma_cpu_base() as *mut u8) };
+        status
     }
 
     fn revalidate(
@@ -1075,6 +1082,23 @@ fn clear_dma() {
     fence(Ordering::Release);
 }
 
+/// # Safety
+/// `dma_base` covers the driver's complete DMA region. Its sole request has completed or the
+/// device reset has finished, and the caller has already copied any successful read result.
+/// No device or CPU may access the payload until this erasure finishes. Transport indices and
+/// ring metadata remain live and must not be cleared between requests.
+#[cfg(any(target_os = "scriptos", test))]
+unsafe fn erase_completed_payload(dma_base: *mut u8) {
+    const _: () = assert!(
+        BOUNCE_OFFSET + shared::system_boot::BLOCK_DRIVER_MAX_TRANSFER_BYTES as usize == DMA_BYTES
+    );
+    for offset in BOUNCE_OFFSET..DMA_BYTES {
+        // SAFETY: the caller proves completed DMA custody and the fixed region bounds above.
+        unsafe { core::ptr::write_volatile(dma_base.add(offset), 0) };
+    }
+    core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+}
+
 #[cfg(target_os = "scriptos")]
 fn copy_client_to_bounce(
     request: BlockRequest,
@@ -1216,3 +1240,26 @@ fn write_dma_u64(offset: usize, value: u64) {
 
 #[cfg(not(target_os = "scriptos"))]
 fn main() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_payload_erasure_preserves_live_transport_and_surrounding_memory() {
+        let mut memory = [0xa5u8; DMA_BYTES + 16];
+        for (index, byte) in memory[8 + BOUNCE_OFFSET..8 + DMA_BYTES]
+            .iter_mut()
+            .enumerate()
+        {
+            *byte = (index % 251 + 1) as u8;
+        }
+        // SAFETY: this CPU-only test owns the complete region and no device is attached.
+        unsafe { erase_completed_payload(memory.as_mut_ptr().add(8)) };
+        assert!(memory[..8 + BOUNCE_OFFSET].iter().all(|byte| *byte == 0xa5));
+        assert!(memory[8 + BOUNCE_OFFSET..8 + DMA_BYTES]
+            .iter()
+            .all(|byte| *byte == 0));
+        assert!(memory[8 + DMA_BYTES..].iter().all(|byte| *byte == 0xa5));
+    }
+}

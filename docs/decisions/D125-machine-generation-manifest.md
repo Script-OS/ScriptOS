@@ -613,3 +613,11 @@ Catalog expected commitment及selector来自同一machine provisioning source，
 无环构建；5.6前必须齐备真实Entry/Ready、InitialHandlePlan、handle/publication policy、
 grant revision及容量，不用拓扑表代签这些契约。C4只准备默认normal输入，不假造UserId
 或已激活Assembly；本条是实施裁决，尚无十一根运行证据。本文旧日期表保留历史含义。
+
+
+C4临时§161补充存储中转裁决：原Secret默认拒绝门继续适用；在十一根一次投影时，增加
+machine联合验证的exact SYSTEM block两页DriverPrivateBounce和raw/block独占中转，
+不开放generic Secret DMA/bulk。class必须贯穿原mapping、pin plan、receipt与重验，回收
+沿原D90，不建立secret旁路。raw到block读写统一使用WriteTransferred/RW，公开descriptor
+仍为Ordinary；具体边界与当前未实现项见上述实施设计及临时§161。完成后payload擦除已实现，
+不能据此声称Secret DMA已可准入。

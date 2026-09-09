@@ -7517,7 +7517,8 @@ Secret页普通Read/Write仍通过。子代理初稿跨到未提交stack页，�
 或改变生产内核栈。当前默认cargo test无需额外RUST_MIN_STACK即可通过。
 
 独立审计同时确认一个未解决的端到端问题，按原5.2拆开处理：CredentialRecord payload先经
-virtio-blk DATA_BOUNCE，再到raw BLOCK_READ_BUFFER和TRANSFER_SCRATCH，最后才到Credential
+Native block的BOUNCE_OFFSET payload（原审计误引旧virtio-blk，§161更正），再到raw
+BLOCK_READ_BUFFER和TRANSFER_SCRATCH，最后才到Credential
 Secret页；raw完整object header还复制到BLOCK_WRITE_BUFFER。现有bounce、raw读写页、transfer
 scratch及相关调用栈都是Ordinary；最终Drop清零或下次I/O覆盖不能补回运行中的class保护。
 MmDmaPinPlan明确只接受Ordinary，当前Secret bulk例外也只支持Entropy→rng，不能简单把页
@@ -7538,3 +7539,52 @@ credential-control-real-elf.log、credential-control-kernel-check.log（两个ke
 credential-control-full.log；只有原Entropy host二进制12条dead-code warning。kernel回归
 及交叉检查保留既有warning，未混入清理。目标rustfmt、OpenSpec strict和diff检查通过，
 没有运行部分十一根或QEMU。未归属native_code_closure_corpus删除保持原样，不纳入提交。
+
+
+## 161. 存储中转统一保护，先闭合block完成后的payload擦除
+
+先更正§160的实现引用：当前Native block使用`virtio_block_core`，不是旧POC的`virtio-blk`。
+实际DMA region共8192 bytes，第一页是descriptor/rings/request metadata，第二页从
+`BOUNCE_OFFSET=4096`开始，容纳最多4096 bytes payload。原来的秘密中转问题成立，
+但不能拿旧DATA_BOUNCE代码作为当前驱动的执行证据。
+
+按用户授权采用以下C4方向，尚未声称这些分类门已实现。raw恢复先扫描物理页，之后才解释
+object/domain，所以按业务domain临时决定是否保护读入页已经太晚。原raw读写窗口、transfer
+scratch、staging/mutation中的payload和相关调用栈统一使用SystemSecret；block原两页私有
+DMA region及调用栈也使用SystemSecret。公开descriptor/control snapshot仍在Ordinary页。
+不拆新DMA区、不新增Secret-read operation，也不为逐字节copy可能的spill反复压缩单帧。
+Thread/idle沿用户批准的256KiB基线按实际调用链扩容；服务栈同样允许增大。
+
+DMA默认拒绝SystemSecret保留。计划只为原SYSTEM block的DriverPrivateBounce建立exact
+machine联合门：同一已签profile/current generation、owner role、DeviceClassBlock、exact
+Device与profile key、两页ZeroedPrivate RW/NX、private custodian、namespace、direction和
+geometry均须匹配且无alias。原MmDmaPinPlan、receipt以及resume/revalidate继续携带和核对
+同一class，不接受caller boolean来开豁免。Credential不直接DMA，转交来的client Buffer
+也不能BindDma。设备quiesce、unmap/unpin和D90逐页scrub/quarantine仍走原typed闭包。
+这不增加磁盘静态保密或防回滚承诺。
+
+raw到block的读写均采用已有WriteTransferred独占custody。实际机制要求该模式与RW
+attachment精确相等，不能把block Write目前的READ attachment解释成它的权限子集。
+因此完整C4合同将把Write attachment也改为RW；业务Write仍只读取输入，SYSTEM driver
+在独占期间拥有原RW provider映射。这样不用新增ReadTransferred模式或长期Secret共享
+例外。interface/Ready、client、machine和kernel导入须随整代一起更新，不能只改profile。
+Package/Identity仍按各自已授权的普通响应合同取得业务结果，Credential记录只进入它的
+批准Secret窗口；后端页始终保持Secret，不增加通用降级API。实际caller/domain/window
+联合来源仍须在接线时验证。
+
+本轮只修明确的完成后残留：`wait_for_completion`返回时，要么已消费exact used entry并
+结束唯一queue request，要么reset已完成且原队列重新初始化。成功Read先复制到client，
+之后所有返回结果都volatile清零整个payload页，包括DeviceError和完成后revalidate失败。
+清理放在ReplyCommit之前。第一页仍有live ring/indices，不能每请求清零整个DMA region；
+boot/reset才继续使用原全区清零。前置revalidate失败尚未写入本请求payload，operational
+失败走原reset清理；无法证明完成或reset成功的路径继续fail-stop，不抢在设备停下前擦除。
+
+新增CPU边界测试确认整页归零且live transport及前后guard不变；它不模拟硬件完成，也不
+代签quiesce。低消耗子代理只读复核全部返回路径及原custody权限相等门，父代理核对实际
+Native源并落实改动。system-services全部76项通过，日志`target/block-transit-scrub-full.log`；
+定向1项和正式Native block构建也通过，日志`block-transit-scrub-tests.log`与
+`block-transit-scrub-native.log`。保留原Entropy host dead-code warning。未运行QEMU。
+
+本轮bounce仍是Ordinary，擦除不能补回运行中的class保护。下一切片继续原5.2的raw/block
+classified工件与精确Secret bulk/DMA联合门，十一根一次接线要求不变；不把该局部修复算作
+5.2完成。未归属native_code_closure_corpus改动不纳入本轮。
