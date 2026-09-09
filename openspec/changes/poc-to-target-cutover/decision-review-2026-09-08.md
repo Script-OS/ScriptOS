@@ -6555,3 +6555,65 @@ membership引用和Credential安全规格/记录继续5.1；真实domain恢复�
 超长wire、非法名字不改output和修订跳号/回退；最终版本已包含在全量运行中。RV64默认无特性
 no_std library检查通过，日志`target/identity-user-rv64.log`。目标rustfmt、OpenSpec strict、
 diff和新增文档链接检查通过；本轮仅新增codec，未重复与其无关的packaging/QEMU恢复回归。
+
+
+## 142. Identity单Head创建日志、预留烧号与原raw提交验证
+
+继续5.1。仅有UserRecord不能判断用户是否已创建，也不能解决凭据Prepared前如何取得稳定
+UserId。本轮把创建分成两个明确事实：Prepare Head CAS持久预留ID及候选，Created Head CAS
+才成为UserCreatedFact，并同时纳入UserRecord、可选初始membership和首用户bootstrap消费。
+不增加跨domain raw事务，不再分别写User索引、member Active、permit consumed制造多个提交点。
+
+推荐使用Identity domain 2的唯一Journal Head Ref，指向176-byte `SOSICJ01` v1不可变链；
+完整[创建协议与wire](../../../docs/interfaces/storage-formats/identity-creation-journal-v1.0.md)
+固定Prepare/Created/Aborted、Bootstrap/Managed、journal sequence、reserved UserId、previous
+raw ID、store、UserRecord/member对象引用及脱敏CredentialId/Generation。UserRecord已持有
+原创建来源/token，日志不复制第二份。raw ObjectId继续用原raw域，Head key独立域分离。
+后续Identity变更扩同一提交链，不建立第二个可见Head；本v1尚不支持用户变更或membership操作。
+
+分配从恢复高水位checked加一，Prepare纳入Head后才向Credential交付该主体。失败后的Aborted
+仍保留高水位，已预留ID烧掉不复用；首个成功用户不保证是1。候选Active/revision 1的bytes
+在Prepare之前即使ObjectPut，也不代表预留或用户存在，不能提前签发给外部authority。M1
+单writer/单Pending，历史及全部claims保留；journal ordinal与原raw Ref sequence严格分开。
+Prepare必须保留下一terminal ordinal，MAX Prepare拒绝；raw child id仍按实际anchor checked加一。
+
+Credential先准备后激活，但Identity不获得domain 3读取权，也不保存verifier/salt/hash导出。
+它通过当前可信Endpoint核对exact UserId/creation操作对应的CredentialId/Generation；这个
+tuple固定不可变verifier版本，Credential自身协议必须禁止同generation换用户/候选/参数。
+Identity提交Created后，Credential沿同一UserCreatedFact完成activation；Identity先恢复
+Pending/Created/Aborted查询，Credential再读取事实，启动阶段不双向等待。Aborted后旧Prepared
+撤销未完成时，新的首用户仍被原空库条件阻止，不能假装Credential已经清空。
+
+初始membership的原User/WorkspaceGeneration/rights须在提交前完整检查，非零digest不能
+代替记录schema。它不反向包含Created对象hash，与UserRecord一样避免内容哈希环。新的
+bootstrap permit若无法绑定旧Pending的exact候选/WorkspaceGeneration，只能放弃，不能
+用新目标重解释旧记录。无membership时明确零引用，不从machine或User名字猜一个目标。
+
+推荐持久重试namespace为本Identity store内的Bootstrap，或Managed(UserId)，再加原
+creation token；不会因为process slot或workspace incarnation改变就创建另一笔操作。
+旧Pending只能在当前权限/permit下按原候选继续，复用历史UserRecord而不重写origin。完整
+历史必须拒绝同namespace/token换候选、曾有Created后重新Bootstrap、无真实主体的Managed
+创建、名字冲突和断链；局部check_successor不能证明这些全局性质。预算不足不返回缺席。
+Head丢失/损坏不得静默新建身份域。完整业务恢复与Credential/member合同继续5.1/5.4。
+
+shared实现严格codec、原UserRecord hash/id/Active/rev1/来源类型绑定与相邻链接检查，先限长
+解析UserRecord再hash。独立单测由低消耗子代理起草，父代理补齐unknown tags、凭据零值、
+编码失败output不变、ordinal预留和ID耗尽，以及重新绑定合法raw hash后的语义拒绝，避免
+测试只命中第一层hash不符而误称状态/来源检查已覆盖。
+
+父代理新增原raw集成：复用现有ObjectPut/RefCAS/Write/Flush与完整mount helper，实际domain 2
+创建Prepare；另写合法且claimed的孤立Created，Head仍只观察Pending。原Head随后Aborted，
+保留ID 1，再预留并创建ID 2。最终Created Head CAS的16个Write/Flush中断快照分别枚举未flush
+写入丢失/前缀落盘，mount只看到Prepare或Created；执行原RecoverOpen后观察不变。历史孤立
+Created和放弃的UserRecord仍在原对象/claim闭包中，但不因存在而发布。该corpus使用合成凭据
+tuple、没有membership或target Endpoint，因此不宣称真实账户/凭据/admission恢复已完成。
+
+内核栈维持既定较大预算，未改target/profile或重复QEMU；原native_code_closure_corpus删除
+继续保留，不纳入本轮提交。
+
+验证：packaging 292项、shared 378项，共670项全量通过，无warning/error，日志
+`target/identity-creation-full.log`。最终调整UserRecord先限长再hash后，6项wire与原raw集成
+定向复验通过，日志`target/identity-creation-wire.log`、`target/identity-creation-durable.log`；
+后者记录16个Head CAS中断快照。RV64 raw-store-format及默认无特性no_std library检查通过，
+日志`target/identity-creation-rv64.log`、`target/identity-creation-default.log`。目标rustfmt、
+OpenSpec strict、diff及新增本地链接检查通过。

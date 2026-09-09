@@ -315,6 +315,11 @@ UserCreatedFact 完成 verifier activation，不能再次开放 bootstrap。以�
 “credential prepared -> identity commit fact -> credential active”的事务，但必须由持有
 明确 UserManage grant 的已认证主体发起，不再使用 bootstrap permit。
 
+C4的[创建日志 v1](../../interfaces/storage-formats/identity-creation-journal-v1.0.md)固定原Identity
+Head：Prepare先持久预留ID，Created的Head CAS同时纳入UserRecord、可选初始membership与
+脱敏credential版本，Aborted保留并烧掉预留ID。孤立raw Created对象不算UserCreatedFact；
+codec、相邻链接及原raw CAS中断corpus已实现，完整历史/权限/凭据/membership恢复仍须接线。
+
 若系统丢失或损坏身份 store，只能进入显式 recovery，不能静默创建新的首用户覆盖旧
 UserId。账户恢复、凭据重置和离线恢复介质的信任模型仍需单独设计。
 

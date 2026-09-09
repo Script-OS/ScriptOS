@@ -88,6 +88,11 @@ fact互相引用。它不证明完整history、名字唯一性、never-reuse或�
 membership/Credential记录及服务恢复继续5.1/5.4。凭据KDF/参数另有独立安全规格门，不能用
 opaque verifier字段绕过，亦不能以本轮UserRecord测试声称Credential恢复完成。
 
+临时§142已定义[Identity创建日志](../../../docs/interfaces/storage-formats/identity-creation-journal-v1.0.md)：
+单Head串行Prepare/Created/Aborted，预留ID永不复用，Created Head CAS是首用户与可选初始
+membership的共同提交点。codec/原UserRecord绑定及16个原raw Head CAS中断快照已覆盖；
+完整历史/operation与名字唯一性、membership记录、Credential准备来源及运行服务仍待5.1/5.4。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。

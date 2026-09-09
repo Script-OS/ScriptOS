@@ -21,7 +21,8 @@ CreatedByFact在record中保存原kernel Receive `origin`的56-byte `ReceivedCal
 UserCreatedFact是Identity创建事务的提交事实。它可以引用准备完成的UserRecord；record不会
 反向引用该commit fact的ObjectId，从而避免内容哈希环。创建来源的历史进程槽、代际、issuer
 等只保留原事实，不恢复旧handle，不作为当前Receive或当前授权使用。后续变更操作者属于
-对应变更journal，不能覆盖原创建来源。创建fact/head/journal的wire与完整恢复仍待5.1接线。
+对应变更journal，不能覆盖原创建来源。[创建日志 v1](identity-creation-journal-v1.0.md)已定义
+Prepare/Created/Aborted与唯一Head提交；完整业务恢复仍待5.1/5.4接线。
 
 ## 布局
 

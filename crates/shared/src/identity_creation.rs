@@ -1,0 +1,223 @@
+//! Immutable Identity creation journal framing and local linkage checks.
+//! Only the Identity domain's recovered Head CAS makes a Created entry a UserCreatedFact.
+//! Neither these bytes nor a successful check authenticate a caller, credential or membership.
+
+#[cfg(feature = "raw-store-format")]
+use crate::{
+    identity_user_record::{UserRecord, UserState},
+    kernel_abi::ReceivedSubjectKind,
+};
+
+pub const BYTES: usize = 176;
+pub const HEAD_REF_DOMAIN: &[u8] = b"ScriptOS Identity Journal Head v1\0";
+const MAGIC: &[u8; 8] = b"SOSICJ01";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Phase {
+    Prepare = 1,
+    Created = 2,
+    Aborted = 3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CreationKind {
+    Bootstrap = 1,
+    Managed = 2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordInput {
+    pub phase: Phase,
+    pub kind: CreationKind,
+    /// Journal ordinal, not the raw Ref sequence or raw operation ID.
+    pub sequence: u64,
+    /// Durable allocation high-water mark, retained even on abort; never a reusable slot.
+    pub reserved_user_id: u64,
+    pub previous: [u8; 32],
+    pub store_id: [u8; 32],
+    pub user_record: [u8; 32],
+    /// Optional original Identity-domain membership object; zero means no initial membership.
+    pub initial_membership: [u8; 32],
+    /// Sanitized immutable Credential version accepted through the current Credential endpoint.
+    /// Identity has no raw access to its verifier. Both fields are nonzero only in Created.
+    pub credential_id: u64,
+    pub credential_generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Format,
+    Output,
+    Link,
+    User,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreationRecord<'a> {
+    bytes: &'a [u8],
+    input: RecordInput,
+}
+
+impl<'a> CreationRecord<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
+        if bytes.len() != BYTES
+            || &bytes[..8] != MAGIC
+            || u16_at(bytes, 8) != 1
+            || u16_at(bytes, 10) as usize != BYTES
+            || bytes[14..16] != [0; 2]
+        {
+            return Err(Error::Format);
+        }
+        let input = RecordInput {
+            phase: match bytes[12] {
+                1 => Phase::Prepare,
+                2 => Phase::Created,
+                3 => Phase::Aborted,
+                _ => return Err(Error::Format),
+            },
+            kind: match bytes[13] {
+                1 => CreationKind::Bootstrap,
+                2 => CreationKind::Managed,
+                _ => return Err(Error::Format),
+            },
+            sequence: u64_at(bytes, 16),
+            reserved_user_id: u64_at(bytes, 24),
+            previous: bytes[32..64].try_into().unwrap(),
+            store_id: bytes[64..96].try_into().unwrap(),
+            user_record: bytes[96..128].try_into().unwrap(),
+            initial_membership: bytes[128..160].try_into().unwrap(),
+            credential_id: u64_at(bytes, 160),
+            credential_generation: u64_at(bytes, 168),
+        };
+        validate(&input)?;
+        Ok(Self { bytes, input })
+    }
+
+    pub fn as_bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+    pub fn input(&self) -> RecordInput {
+        self.input
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    pub fn raw_object_id(&self) -> [u8; 32] {
+        raw_id(self.bytes)
+    }
+
+    /// Check the exact prepared Active/revision-one bytes. Visibility still depends on Head.
+    #[cfg(feature = "raw-store-format")]
+    pub fn check_user_record<'b>(&self, bytes: &'b [u8]) -> Result<UserRecord<'b>, Error> {
+        let record = UserRecord::parse(bytes).map_err(|_| Error::User)?;
+        if raw_id(bytes) != self.input.user_record {
+            return Err(Error::User);
+        }
+        let user = record.input();
+        let expected_subject = match self.input.kind {
+            CreationKind::Bootstrap => ReceivedSubjectKind::BootRoot,
+            CreationKind::Managed => ReceivedSubjectKind::User,
+        };
+        if user.user_id != self.input.reserved_user_id
+            || user.identity_revision != 1
+            || user.state != UserState::Active
+            || user.created_by.subject_kind != expected_subject
+        {
+            return Err(Error::User);
+        }
+        Ok(record)
+    }
+}
+
+pub fn encode(input: &RecordInput, output: &mut [u8]) -> Result<usize, Error> {
+    validate(input)?;
+    let bytes = output.get_mut(..BYTES).ok_or(Error::Output)?;
+    bytes.fill(0);
+    bytes[..8].copy_from_slice(MAGIC);
+    bytes[8..10].copy_from_slice(&1u16.to_le_bytes());
+    bytes[10..12].copy_from_slice(&(BYTES as u16).to_le_bytes());
+    bytes[12] = input.phase as u8;
+    bytes[13] = input.kind as u8;
+    bytes[16..24].copy_from_slice(&input.sequence.to_le_bytes());
+    bytes[24..32].copy_from_slice(&input.reserved_user_id.to_le_bytes());
+    bytes[32..64].copy_from_slice(&input.previous);
+    bytes[64..96].copy_from_slice(&input.store_id);
+    bytes[96..128].copy_from_slice(&input.user_record);
+    bytes[128..160].copy_from_slice(&input.initial_membership);
+    bytes[160..168].copy_from_slice(&input.credential_id.to_le_bytes());
+    bytes[168..176].copy_from_slice(&input.credential_generation.to_le_bytes());
+    Ok(BYTES)
+}
+
+/// Check adjacent records, not complete history, operation reuse, names or current authority.
+#[cfg(feature = "raw-store-format")]
+pub fn check_successor(
+    previous: &CreationRecord<'_>,
+    next: &CreationRecord<'_>,
+) -> Result<(), Error> {
+    let old = previous.input;
+    let new = next.input;
+    if new.previous != previous.raw_object_id()
+        || old.store_id != new.store_id
+        || old.sequence.checked_add(1) != Some(new.sequence)
+    {
+        return Err(Error::Link);
+    }
+    if old.phase == Phase::Prepare {
+        if new.phase == Phase::Prepare
+            || new.kind != old.kind
+            || new.reserved_user_id != old.reserved_user_id
+            || new.user_record != old.user_record
+            || new.initial_membership != old.initial_membership
+        {
+            return Err(Error::Link);
+        }
+    } else if new.phase != Phase::Prepare
+        || old.reserved_user_id.checked_add(1) != Some(new.reserved_user_id)
+        || (old.phase == Phase::Created && new.kind == CreationKind::Bootstrap)
+    {
+        return Err(Error::Link);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "raw-store-format")]
+pub fn head_ref_key() -> [u8; 32] {
+    *blake3::hash(HEAD_REF_DOMAIN).as_bytes()
+}
+
+fn validate(input: &RecordInput) -> Result<(), Error> {
+    if input.sequence == 0
+        || input.reserved_user_id == 0
+        || input.store_id == [0; 32]
+        || input.user_record == [0; 32]
+        || (input.phase == Phase::Prepare) != (input.sequence % 2 == 1)
+        || (input.phase == Phase::Prepare && input.sequence.checked_add(1).is_none())
+        || (input.sequence == 1) != (input.previous == [0; 32])
+        || (input.sequence == 1
+            && (input.kind != CreationKind::Bootstrap || input.reserved_user_id != 1))
+        || (input.phase == Phase::Created
+            && (input.credential_id == 0 || input.credential_generation == 0))
+        || (input.phase != Phase::Created
+            && (input.credential_id != 0 || input.credential_generation != 0))
+    {
+        return Err(Error::Format);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_id(bytes: &[u8]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(crate::raw_store::RAW_STORE_OBJECT_ID_DIGEST_DOMAIN);
+    hash.update(bytes);
+    *hash.finalize().as_bytes()
+}
+
+fn u16_at(bytes: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap())
+}
+fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
