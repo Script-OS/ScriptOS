@@ -60,6 +60,12 @@ domain claim或durable publication。[package record v1](../../interfaces/storag
 原full-self/profile/当前provenance与逐映射完整读取。revision索引提交与operation journal
 恢复仍在C4设计门实现，候选检查成功不能代替发布或当前启动授权。
 
+operation/terminal现由[publication journal v1](../../interfaces/storage-formats/package-publication-journal-v1.0.md)
+固定：单个Head、交替的Prepare/Terminal不可变链和caller持久重试token；Prepare记录原索引
+缺席/已有winner，使相同candidate的Published与Existing仍可恢复区分。M1保留历史和全部
+claims，预算不足的扫描不能报告缺席，容量不足不能伪造终局。codec与历史检查不提供当前
+caller权限；原raw写入及挂载恢复验证仍待完成。
+
 依赖的选择在装配版本生成时完成，运行期只映射已锁定结果；禁止在首次打开 `/deps` 文件或首次调用接口时静默重新做版本求解。PackageRevision中的requirements只定义可接受集合，不是已选择结果。optional requirement本身变化会产生新PackageRevision；同一requirements下的provider选择变化只产生新PackageInstance与AssemblyRevision。同一workspace内多个版本可以并存，各consumer的exact binding决定使用哪个版本。
 
 因此PackageRevision本身不对某个候选provider revision持有强引用，也不能据此阻止其GC；exact依赖的

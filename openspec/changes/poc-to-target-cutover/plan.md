@@ -274,6 +274,11 @@ u64长度，不因单raw对象容量限制manifest。真实full/stripped Native�
 重查full-self/profile、每份签名及全部原始对象/证明存储映射；多history和跨raw容量证明
 集合通过，格式、签名/信任、原始内容和存储漂移均拒绝。operation/journal、revision索引
 提交与回复丢失恢复下一步接线，4.4仍开放；本切片不证明根记录已durable或来自获授权索引。
+§133固定并实现256-byte publication journal：已知Head、Prepare/Terminal交替与连续
+sequence，caller持久token和exact candidate绑定；Prepare记录原winner/缺席，使相同
+record的Published/Existing可区分。host按读取预算核对完整链与指定操作复用，预算/读取
+失败不变成missing，旧NotPublished不因后续操作发布而失效。M1保留全部历史/claims；
+原raw ObjectPut、Head/revision CAS和实际挂载恢复corpus下一步接线，4.4/4.5保持开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

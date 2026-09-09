@@ -1,7 +1,7 @@
 # C4 Package Store：发布事实与恢复边界
 
 > 2026-09-09，按用户授权采用推荐方案，临时评审§130。属于tasks 4.4的设计前置。
-> 本文固定发布语义及底层约束；journal/receipt的定量格式与恢复corpus仍待实现，4.4不勾选。
+> 本文固定发布语义及底层约束；journal定量格式已落地，原raw持久恢复corpus继续实现，4.4不勾选。
 > Package Store的职责由[包对象正文](../../../docs/architecture/storage/immutable-package-store.md)定义，
 > raw操作唯一协议见[persistent raw store](../../../docs/architecture/storage/persistent-raw-store.md)。
 
@@ -88,6 +88,17 @@ raw层每domain只保存最新terminal receipt。一次逻辑Promote包含多次
 新boot的易失句柄不能作为跨代candidate identity。其authenticated caller域、retention和
 terminal查询格式与journal一并固定，不能先实现一个裸operation整数表。
 
+临时§133固定[publication journal v1](../../../docs/interfaces/storage-formats/package-publication-journal-v1.0.md)：
+单个已知Head Ref指向256-byte不可变链，Prepare/Terminal交替，M1同时只接受一个未终结
+Promote。caller从当前授权关联到稳定User/workspace或BootServiceSet role namespace，
+发送前持久保存32-byte重试token；token和磁盘namespace均不提供权限。Prepare固定
+完整candidate record raw ID/长度/revision及当时已有winner或缺席，避免相同candidate
+在reply-loss后无法区分本次Published和此前Existing。新操作前查完整历史，预算耗尽
+不能当缺席；M1保留全部历史/claims，空间不足拒绝新操作，不另建operation索引或GC。
+先持久根metadata再Prepare，子对象可以随后补齐，但完整闭包durable/claim/当前验证
+仍是publication CAS的前置。原staging不可恢复且索引缺席时可终结NotPublished；已提交
+索引不能因取消回滚。当前实现只有字节、链关系与索引组合检查，原raw写入还需接线。
+
 同root incarnation的raw效果未知仍按原契约fail-stop，禁止换号继续写。下代mount成功后，
 先核对上层journal、已发布索引及其闭包，再从新session取号。旧raw id缺失或Stale不能证明
 旧操作没发生；RAM进度、旧Buffer和写出日志都不能成为恢复事实。
@@ -121,11 +132,11 @@ Package Store的ready reference供assembler验证所选exact包可用，不能�
 
 ## 实现前还要闭合
 
-原始对象存储映射、完整根记录codec及Native候选的full-self/profile/provenance/存储联合
-检查已完成。下一切片固定上层candidate/operation身份、journal与terminal格式，把根记录
-接入原revision索引CAS和恢复流程；每个持久点都以原raw操作和挂载
-事实验证。跨代journal如何定位未完成操作、保留多久以及清理何时安全必须一起闭合。
-这些格式未齐之前，不生成Package Store root或把host文件hard-link当作服务发布协议。
+原始对象存储映射、完整根记录、journal/terminal codec及Native候选联合检查已完成。
+下一切片把同一套记录接入原raw ObjectPut、Head/revision索引CAS与挂载恢复；每个持久点
+必须以实际raw write-set/anchor及挂载事实验证。当前codec和host观察组合不是设备恢复
+证据，4.4继续开放；这些验证完成前不生成Package Store root，也不把host文件hard-link
+当作服务发布协议。清理与全历史压缩仍单独设计，不以隐式删除改变M1保留语义。
 
 当前证据只有原raw-store共享类型和生产提交路径，以及ordinary包/装配的host检查器。
 4.4、4.5仍开放；本轮不改变C3七根基线、内核栈或C4 runtime开窗条件。

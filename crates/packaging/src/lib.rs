@@ -30,6 +30,7 @@ pub mod native_profile;
 mod native_selection;
 mod native_selection_import;
 pub mod native_service_bindings;
+pub mod package_publication;
 pub mod package_record;
 #[path = "../../../machines/qemu-virt-m1-c3.rs"]
 pub mod qemu_virt_m1_c3;

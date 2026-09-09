@@ -6138,3 +6138,65 @@ packaging全量272项、shared全量354项通过，日志`target/package-record-
 rustfmt、OpenSpec strict、diff与新增本地链接检查通过。原工作区测试删除仍未纳入提交。
 4.4继续开放；下一切片固定上层operation/candidate身份、journal与terminal格式，并把
 根记录接入原revision RefCAS和每个持久点的恢复corpus。不新增C4 root或改动256KiB内核栈。
+
+## 133. 包发布journal、重试名字与历史查询
+
+§132的完整根记录已经能绑定实际候选，这轮固定其上层operation/terminal。采用单个
+Package domain writer、同时一个未终结Promote；已知Head Ref指向256-byte不可变链，
+Prepare和Terminal交替。每次先ObjectPut记录、再CAS Head；孤立记录不是已接受操作。
+格式见[publication journal v1](../../../docs/interfaces/storage-formats/package-publication-journal-v1.0.md)。
+
+caller发送前在自己的持久记录中保存非零32-byte token。操作键是本store中的稳定caller
+namespace加token；普通User沿原稳定WorkspaceId/UserId名字，BootServiceSet沿稳定role。
+这些名字都须从当前Receive和权威持久记录的关联中取得，不能把runtime workspace槽/
+generation、process/instance或payload整数直接保存为授权。新boot查询重新验证当前
+issuer、membership和操作权限。未采用Prepare sequence作为caller重试名字，因为第一
+次accepted回复丢失时caller可能根本不知道服务分配了哪个sequence；也不新增scope hash
+或可转发的operation capability。
+
+candidate用原完整根记录raw ID、长度和expected PackageRevision固定，包含所选证明、
+policy快照和存储映射。重试不能以同token更换其中任何字段；新policy下的新候选使用新
+token。先验证完整staging、计算原映射，再持久根metadata和Prepare，其后补齐原始对象；
+raw不理解子引用，允许此时根记录的子对象尚未durable，但索引发布前仍须全闭包和claim
+核对。staging无法恢复且索引仍缺席时可以终结NotPublished，不伪造下载进度或回收事实。
+
+Prepare保存当时索引缺席，或已有winner的exact raw ID及Ref sequence。因未终结Prepare
+不允许被另一Promote越过，缺席Prepare恢复后看到本candidate索引可归属本次Published；
+已有winner的Prepare只能形成Existing，即使winner和candidate完全相同。其他组合失败。
+新token的后到候选不会覆盖winner；取消也不能撤销已经发布的索引。
+
+独立复核抓到初稿把raw Ref sequence当作业务计数器的问题。重新核对raw-store-v1.1
+的Ref COW和生产`proposed_ref`后修正：RefCAS的sequence取实际proposed anchor generation，
+journal另存自己的连续奇偶ordinal，两者从不相等绑定。记录尾16 bytes分别保存原winner
+sequence和terminal publication sequence；Published保存实际首次索引CAS sequence，
+Existing复制原winner sequence，Prepare/NotPublished为零。最终索引即使指向相同raw ID，
+sequence变化也不再被解释为原publication。current anchor上界仍由原raw来源认证承担。
+
+M1完整保留链及全部claims，用raw容量约束持久增长，不新建operation索引/checkpoint/GC。
+host查询只保存相邻记录和目标结果，按给定读取预算核对到genesis；找到目标后也不能
+跳过剩余链。预算耗尽返回Incomplete，缺页或坏hash失败，只有完整遍历才可报告缺席。
+每次接受新操作先查其exact caller/token，跨非相邻操作复用仍拒绝。历史NotPublished
+不会因后来另一操作发布同revision而失效；当前Head关系检查不能用于任意旧记录。
+
+全历史/孤立metadata有真实空间成本。如果Prepare后容量不足、Terminal还没durable，
+原操作保持未终结，不能靠RAM终局放行新Promote。格式不承诺额外存储预留或磁盘耗尽后
+仍能写终局；已发布索引不回滚，adapter须报告未完成并等待原容量条件改善。
+
+低消耗子代理完成shared codec，父代理复核并修正Prepare+Existing误拒绝、feature门及
+上述raw sequence关系。父代理实现host整链查询/完整candidate绑定和9项独立集成测试：
+全文golden、截断/保留位/字段/零写入、相邻操作字段漂移、跨操作token复用、读取预算/
+缺页/坏hash、同bytes Published与Existing、旧NotPublished后新发布均通过。原raw Ref
+observation wire使用publication sequence 77、Head sequence 103、journal ordinal 2
+验证分域；同ID不同Ref sequence、最大序号耗尽和终局sequence漂移拒绝。真实Native
+manifest根记录核对raw ID/长度/revision，policy变化不改变包revision却改变candidate。
+
+packaging 281项、shared 354项全量通过，日志`target/package-publication-full.log`；
+RV64 package-format no_std和默认无特性check通过，日志`target/package-publication-rv64.log`。
+定向日志`target/package-publication-tests.log`为最终第9项加入前的8项通过。目标rustfmt、
+OpenSpec strict、diff与新增本地链接检查通过。工作区原有native_code_closure_corpus测试
+删除继续保留、不纳入提交。
+
+这些测试只验证canonical journal及给定观察之间的关系，没有执行原raw ObjectPut、Head/
+revision CAS、两次Flush或设备断电挂载；host返回metadata不提供成功回复、claim或权限。
+下一步以原raw plan和挂载链连接真实发布/恢复corpus，4.4/4.5不勾选，不新增Package root，
+也不改变已定内核栈。
