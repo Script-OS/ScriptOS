@@ -267,6 +267,13 @@ Package Store 中的原始 ELF/WASM 对象和 manifest 是持久权威。WASM va
 
 派生代码只有在生成者受信、校验完成、write 权撤销并 seal 后才能 RX 映射。cache miss、驱逐或校验失败只能重新生成，或者回到该 executable profile 明确允许的解释执行；不能把派生 native bytes 反向提升为新的 PackageRevision 身份。JIT 若存在必须遵守 write -> seal -> execute，禁止长期 RWX；AOT/JIT/load-plan 生成组件也不能因能生成机器码而获得包选择、CAP 扩权或任意进程映射权。
 
+当前host前置实现`packaging::native_load_plan::NativeLoadPlan`从同一checked Native装配和
+实际ELF生成source-bound计划内容，固定完整profile、段/RELRO及direct provider-relative
+重定位；每成员base仍是外部placement输入。SOSNLDP1及内容cache key见
+[临时§128设计](../../../openspec/changes/poc-to-target-cutover/assembly-identity-design.md#nativeloadplan静态内容与实际地址临时128)。
+它不建立persistent cache或sealed装载权威；发布来源、当前admission、MM资源/地址布局、
+安装封页及普通用户StartCommit仍按上述运行门验收。
+
 ### 2.18.10 Linux ELF、当前 POC 与取代关系
 
 Package Store 可以把 Linux ELF 当普通不可变 bytes/resource 保存，但不得把它 promote 为当前 ScriptOS Entrypoint。能解析 `PT_LOAD`、能生成 flat image、或者 Rust 能编译 `riscv64gc-unknown-linux-musl`，都不等于支持 Linux ABI。重新立项至少要求以下语义形成可测试契约：

@@ -307,6 +307,10 @@ impl<'a> NativeCapabilityBindings<'a> {
         &self.dependencies
     }
 
+    pub(crate) fn graph(&self) -> &'a DependencyBindings<'a> {
+        self.graph
+    }
+
     /// Re-anchor the same checked package graph for a related Native subgraph.
     /// The caller supplies already checked Native instance references.
     pub(crate) fn dependency_forest_for(&self, instances: &[u16]) -> DependencyForest {

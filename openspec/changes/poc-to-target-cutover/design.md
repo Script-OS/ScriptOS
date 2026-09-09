@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **C4 NativeLoadPlan静态内容（2026-09-09，临时§128）**：从同一checked Native装配派生source/related/namespace、实际代码闭包和原256-byte ABI note，NEEDED provider与相对重定位不接受独立输入。SOSNLDP1承诺段/RELRO、原始及派生重定位和loader profile，内容摘要直接作为该类计划cache key；实际base由MM选择，distinct member即使raw相同也不能重叠。host计划不铸造sealed装载权威，详见[Assembly身份设计](assembly-identity-design.md#nativeloadplan静态内容与实际地址临时128)。
+
 - **C4 Native内容摘要（2026-09-09，临时§127）**：SOSWSEL1固定Native-only/headless v1，InteractiveProfile明确缺省为空；新增执行类型或交互profile必须换格式/摘要版本。对完整workspace选择、根相关选择和source固定的Action绑定分别使用域分离BLAKE3；完整32字节内容摘要不充当内核u64身份或发布/启动授权。related相等仍须声明键及跨根共享对应，详见[Assembly身份设计](assembly-identity-design.md#native无交互装配的内容摘要临时127)。M1交互装配及LoadPlan/cache、发布证据链继续实现。
 
 - **C4 namespace/DataGrant设计前置（2026-09-09）**：七根使用同一checked Content/State/Action/授权选择，持久binding名称按UTF-8原bytes比较，显示owner alias显式分域。DataGrant撤销关闭新操作及派生，已打开目录/文件/派生流仍受原lineage约束；完成等待旧访问事务和MM typed映射回收，不回滚已接受业务effect。持久撤销独立于workspace snapshot，原provider处理授权，不新增SYSTEM root。详见[namespace授权设计](namespace-authority-design.md)和临时§98；完整wire/identity及运行验收仍待实现。

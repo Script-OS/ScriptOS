@@ -5,9 +5,26 @@ use packaging::dependency_bindings::{
     ContentBinding, ContentProvider, DependencyBindings, NativeCodeClosure, NativeCodeEdge,
     PackageInput,
 };
+use packaging::external_views::ExternalViews;
+use packaging::initial_capability_bindings::{
+    Deployment, GrantChoice, GrantLimits, SlotChoice, Source,
+};
+use packaging::namespace_bindings::{
+    ActionView, ActionVisibility, NamespaceBindings, NamespaceInput, TmpPolicy,
+};
+use packaging::native_capability_bindings::{InstanceInput, NativeCapabilityBindings};
+use packaging::native_deployment_bindings::{
+    NativeDeploymentBindings, UserLimits, WorkspaceIsolation, WorkspacePolicy,
+};
 use packaging::native_elf::NativeElfDeclarations;
 use packaging::native_load::NativeLoadRecipe;
+use packaging::native_load_plan::NativeLoadPlan;
+use packaging::state_bindings::{self, StateBindings};
 use shared::build_provenance::{provenance_signing_key_id, TrustedProvenanceKey};
+use shared::entry_contract::Purpose;
+use shared::environment_policy::EnvironmentPolicy;
+use shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER;
+use shared::resource_policy::ResourceLimits;
 
 macro_rules! fixture {
     ($name:literal) => {
@@ -114,6 +131,130 @@ fn check<'a>(inputs: &[PackageInput<'a>], bindings: &[ContentBinding]) -> Depend
     DependencyBindings::check(inputs, bindings, &[], 1, &[key]).unwrap()
 }
 
+fn with_checked_plan(
+    inputs: &[PackageInput<'static>],
+    bindings: &[ContentBinding],
+    root: u16,
+    run: impl FnOnce(&NativeLoadPlan<'_>, &NativeDeploymentBindings<'_, '_>),
+) {
+    let graph = check(inputs, bindings);
+    let state_inputs: Vec<_> = inputs
+        .iter()
+        .map(|input| state_bindings::PackageInput {
+            manifest: input.manifest,
+            objects: input.objects,
+            workspace: 7,
+            user: Some(11),
+        })
+        .collect();
+    let states = StateBindings::check(&state_inputs, &[]).unwrap();
+    let views = ExternalViews::check(&[]).unwrap();
+    let namespace = NamespaceBindings::check(
+        &graph,
+        &states,
+        &views,
+        NamespaceInput {
+            node: root,
+            workspace: 7,
+            user: Some(11),
+            deployment: "consumer",
+            actions: ActionView {
+                assembler_deployment: "assembler",
+                visibility: ActionVisibility::AllAuthorized,
+            },
+            tmp: TmpPolicy {
+                max_bytes: 0,
+                max_entries: 0,
+            },
+            aliases: &[],
+            data: &[],
+            mounts: &[],
+        },
+    )
+    .unwrap();
+    let contract = graph.entry_contract(root, 0).unwrap();
+    let choices: Vec<_> = (0..contract.slot_count())
+        .map(|index| {
+            let slot = contract.slot(index).unwrap();
+            let source = match slot.purpose {
+                Purpose::ProcessSelf => Source::ProcessSelf,
+                Purpose::Namespace => Source::Namespace,
+                _ => panic!("unexpected service slot in native closure fixture"),
+            };
+            SlotChoice {
+                target_slot: slot.target_slot,
+                grant: Some(GrantChoice {
+                    source,
+                    limits: GrantLimits {
+                        rights: if matches!(source, Source::ProcessSelf) {
+                            PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
+                        } else {
+                            0
+                        },
+                        operation_budget: 1,
+                        max_lease_ticks: 1,
+                        delegation_depth: 0,
+                    },
+                }),
+            }
+        })
+        .collect();
+    let capabilities = NativeCapabilityBindings::check(
+        &graph,
+        &[InstanceInput {
+            root,
+            entry: 0,
+            executable: 0,
+            deployment: Deployment {
+                workspace: 7,
+                user: 11,
+                key: "consumer",
+            },
+            namespace: &namespace,
+            uses: &[],
+            policies: &[],
+            choices: &choices,
+            environment: EnvironmentPolicy::NoEnvironment,
+        }],
+        &[],
+    )
+    .unwrap();
+    let limits = ResourceLimits {
+        period_ns: 1_000,
+        cpu_time_ns: 1_000,
+        io_bytes: 0,
+        virtual_pages: 8,
+        preserve_pages: 8,
+        resident_pages: 8,
+        io_queue_entries: 0,
+        processes: 1,
+        threads: 1,
+        handle_entries: 2,
+        inbound_invocations: 0,
+    };
+    let owner = WorkspacePolicy {
+        workspace: 7,
+        isolation: WorkspaceIsolation::VirtualMachine,
+        assembler_deployment: "assembler",
+        limits,
+    };
+    let deployment = NativeDeploymentBindings::check(
+        &capabilities,
+        &[owner],
+        &[UserLimits {
+            workspace: 7,
+            user: 11,
+            limits,
+        }],
+        &[limits],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let plan = NativeLoadPlan::check(&deployment, owner, 0).unwrap();
+    run(&plan, &deployment);
+}
+
 fn binding(root: u16, slot: u32, provider: u16, executable: u16) -> ContentBinding {
     ContentBinding {
         consumer: root,
@@ -217,6 +358,99 @@ fn verify_relocations(inputs: &[PackageInput<'_>], closure: &NativeCodeClosure) 
     assert!(checked_imports >= 2);
 }
 
+fn assert_plan_member_materializes(plan: &NativeLoadPlan<'_>, index: usize, bases: &[u64]) {
+    let member = &plan.members()[index];
+    assert_eq!(
+        member.relocations().len(),
+        member.recipe().relocations().len()
+    );
+    let size = member.recipe().image_bytes() as usize;
+    let mut image = vec![0xa5; size + 16];
+    assert_eq!(plan.materialize(index as u16, bases, &mut image), Ok(size));
+    assert_eq!(&image[size..], &[0xa5; 16]);
+    for bound in member.relocations() {
+        let value = bases[usize::from(bound.target_member)]
+            .checked_add(bound.value)
+            .unwrap();
+        let at = bound.offset as usize;
+        assert_eq!(
+            u64::from_le_bytes(image[at..at + 8].try_into().unwrap()),
+            value
+        );
+    }
+    for (raw, bound) in member
+        .recipe()
+        .relocations()
+        .iter()
+        .zip(member.relocations())
+    {
+        assert_eq!(bound.offset, raw.offset);
+        let (target, value) = if raw.kind == elf::R_RISCV_RELATIVE {
+            (index as u16, raw.addend as u64)
+        } else if let Some(import) = member
+            .recipe()
+            .symbols()
+            .imports()
+            .iter()
+            .find(|import| import.dynsym_index == raw.symbol)
+        {
+            let target = member.providers()[import.needed_ordinal as usize];
+            let export = plan.members()[usize::from(target)]
+                .recipe()
+                .symbols()
+                .exports()
+                .iter()
+                .find(|export| export.name == import.name && export.version == import.version)
+                .unwrap();
+            (target, export.value.checked_add_signed(raw.addend).unwrap())
+        } else {
+            panic!("unexpected local relocation in native closure fixture")
+        };
+        assert_eq!((bound.target_member, bound.value), (target, value));
+    }
+
+    for segment in member.recipe().segments() {
+        let file_end = (segment.address + segment.file_bytes) as usize;
+        let memory_end = (segment.address + segment.memory_bytes) as usize;
+        for offset in file_end..memory_end {
+            let relocated = member.relocations().iter().any(|relocation| {
+                let start = relocation.offset as usize;
+                offset >= start && offset < start + 8
+            });
+            if !relocated {
+                assert_eq!(image[offset], 0, "nonzero BSS at {offset:#x}");
+            }
+        }
+    }
+    for page in (0..member.recipe().image_bytes()).step_by(4096) {
+        let expected = member
+            .recipe()
+            .segments()
+            .iter()
+            .find(|segment| {
+                let start = segment.address & !(4096 - 1);
+                let end = (segment.address + segment.memory_bytes + 4095) & !(4096 - 1);
+                page >= start && page < end
+            })
+            .map(|segment| {
+                let (relro_start, relro_end) = member.recipe().relro_pages();
+                if page >= relro_start && page < relro_end {
+                    elf::PF_R
+                } else {
+                    segment.flags
+                }
+            });
+        assert_eq!(member.recipe().final_page_flags(page), expected);
+    }
+    assert_eq!(member.recipe().final_page_flags(4095), None);
+    assert_eq!(
+        member
+            .recipe()
+            .final_page_flags(member.recipe().image_bytes()),
+        None
+    );
+}
+
 #[test]
 fn real_two_imports_preserve_shared_variant_distinct_variants_and_distinct_nodes() {
     for stripped in [false, true] {
@@ -289,6 +523,211 @@ fn real_two_imports_preserve_shared_variant_distinct_variants_and_distinct_nodes
 }
 
 #[test]
+fn checked_load_plan_binds_real_members_and_relocations() {
+    for stripped in [false, true] {
+        for (second_node, second_variant, expected_members) in
+            [(1, 0, 2), (1, 1, 3), (2, 0, 3), (2, 1, 3)]
+        {
+            let inputs = [
+                package(true, stripped),
+                package(false, stripped),
+                package(false, stripped),
+            ];
+            let bindings = [
+                binding(0, 1, 1, 0),
+                binding(0, 2, second_node, second_variant),
+            ];
+            let graph = check(&inputs, &bindings);
+            let closure = graph.native_code_closure(0, 0, 0).unwrap();
+            with_checked_plan(&inputs, &bindings, 0, |plan, _deployment| {
+                assert_eq!(plan.members().len(), expected_members);
+                assert_eq!(
+                    plan.members()[0].providers(),
+                    &[1, if expected_members == 2 { 1 } else { 2 }]
+                );
+                let bases: Vec<_> = (0..plan.members().len())
+                    .map(|i| 0x100_0000 + i as u64 * 0x100_0000)
+                    .collect();
+                for index in 0..plan.members().len() {
+                    assert_plan_member_materializes(plan, index, &bases);
+                }
+                assert_eq!(plan.members().len(), closure.members().len());
+                for (index, member) in plan.members().iter().enumerate() {
+                    let raw = inputs[closure.members()[index].node as usize].objects
+                        [closure.members()[index].object as usize];
+                    let declarations = NativeElfDeclarations::parse(raw).unwrap();
+                    let mut expected = vec![u16::MAX; member.providers().len()];
+                    for i in 0..declarations.imports().len() {
+                        let (ordinal, requirement) = declarations.imports().get(i).unwrap();
+                        let edge = closure
+                            .edges()
+                            .iter()
+                            .find(|edge| {
+                                usize::from(edge.consumer) == index && edge.slot == requirement.slot
+                            })
+                            .unwrap();
+                        expected[ordinal as usize] = edge.provider;
+                    }
+                    assert_eq!(member.providers(), expected);
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn checked_load_plan_projection_tracks_topology_but_survives_node_relabelling_and_cycles() {
+    let make = |second_node| {
+        let inputs = [
+            package(true, false),
+            package(false, false),
+            package(false, false),
+        ];
+        let bindings = [binding(0, 1, 1, 0), binding(0, 2, second_node, 0)];
+        let mut value = None;
+        with_checked_plan(&inputs, &bindings, 0, |plan, _| {
+            value = Some((plan.projection(), plan.content_digest()));
+        });
+        value.unwrap()
+    };
+    let (shared_projection, shared_digest) = make(1);
+    let (distinct_projection, distinct_digest) = make(2);
+    assert_ne!(shared_projection, distinct_projection);
+    assert_ne!(shared_digest, distinct_digest);
+
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let renamed = |node| order.iter().position(|&n| n == node).unwrap() as u16;
+        let inputs = order.map(|node| package(node == 0, false));
+        let bindings = [
+            binding(renamed(0), 1, renamed(1), 0),
+            binding(renamed(0), 2, renamed(1), 0),
+        ];
+        with_checked_plan(&inputs, &bindings, renamed(0), |plan, _| {
+            assert_eq!(plan.projection(), shared_projection);
+            assert_eq!(plan.content_digest(), shared_digest);
+        });
+    }
+
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let renamed = |node| order.iter().position(|&n| n == node).unwrap() as u16;
+        let inputs = order.map(|node| cycle_package(node, false));
+        let mut bindings = vec![
+            binding(renamed(0), 1, renamed(1), 0),
+            binding(renamed(1), 1, renamed(2), 0),
+            binding(renamed(2), 1, renamed(1), 0),
+        ];
+        bindings.sort_by_key(|binding| (binding.consumer, binding.slot));
+        with_checked_plan(&inputs, &bindings, renamed(0), |plan, _| {
+            assert_eq!(plan.members().len(), 3);
+            assert_eq!(plan.members()[0].providers(), &[1]);
+            assert_eq!(plan.members()[1].providers(), &[2]);
+            assert_eq!(plan.members()[2].providers(), &[1]);
+        });
+    }
+}
+
+#[test]
+fn checked_load_plan_rejects_overlap_of_distinct_identical_members_without_output_write() {
+    let inputs = [
+        package(true, false),
+        package(false, false),
+        package(false, false),
+    ];
+    let bindings = [binding(0, 1, 1, 0), binding(0, 2, 2, 0)];
+    with_checked_plan(&inputs, &bindings, 0, |plan, _deployment| {
+        let image_bytes = plan.members()[1].recipe().image_bytes();
+        let assert_failure = |member, bases: &[u64], output_len, expected| {
+            let mut output = vec![0xa5; output_len];
+            let before = output.clone();
+            assert_eq!(plan.materialize(member, bases, &mut output), Err(expected));
+            assert_eq!(output, before);
+        };
+        assert_failure(
+            0,
+            &[0x100_0000, 0x200_0000, 0x200_0000],
+            plan.members()[0].recipe().image_bytes() as usize + 16,
+            packaging::native_load_plan::Error::Recipe(packaging::native_load::Error::Overlap),
+        );
+        assert_failure(
+            0,
+            &[0x100_0001, 0x200_0000, 0x300_0000],
+            plan.members()[0].recipe().image_bytes() as usize + 16,
+            packaging::native_load_plan::Error::Recipe(packaging::native_load::Error::Address),
+        );
+        assert_failure(
+            0,
+            &[u64::MAX, 0x200_0000, 0x300_0000],
+            plan.members()[0].recipe().image_bytes() as usize + 16,
+            packaging::native_load_plan::Error::Recipe(packaging::native_load::Error::Address),
+        );
+        assert_failure(
+            0,
+            &[0x100_0000, 0x200_0000],
+            plan.members()[0].recipe().image_bytes() as usize + 16,
+            packaging::native_load_plan::Error::Reference,
+        );
+        assert_failure(
+            0,
+            &[0x100_0000, 0x200_0000, 0x300_0000, 0x400_0000],
+            plan.members()[0].recipe().image_bytes() as usize + 16,
+            packaging::native_load_plan::Error::Reference,
+        );
+        assert_failure(
+            99,
+            &[0x100_0000, 0x200_0000, 0x300_0000],
+            plan.members()[0].recipe().image_bytes() as usize + 16,
+            packaging::native_load_plan::Error::Reference,
+        );
+        assert_failure(
+            0,
+            &[0x100_0000, 0x200_0000, 0x300_0000],
+            plan.members()[0].recipe().image_bytes() as usize - 1,
+            packaging::native_load_plan::Error::Recipe(
+                packaging::native_load::Error::OutputTooSmall,
+            ),
+        );
+        assert!(image_bytes > 0);
+    });
+
+    let inputs = [
+        cycle_package(0, false),
+        cycle_package(1, false),
+        cycle_package(2, false),
+    ];
+    let bindings = [
+        binding(0, 1, 1, 0),
+        binding(1, 1, 2, 0),
+        binding(2, 1, 1, 0),
+    ];
+    with_checked_plan(&inputs, &bindings, 0, |plan, _deployment| {
+        let bases = [0x100_0001, 0x200_0000, 0x300_0000];
+        let mut output = vec![0xa5; plan.members()[1].recipe().image_bytes() as usize + 16];
+        let before = output.clone();
+        assert_eq!(
+            plan.materialize(1, &bases, &mut output),
+            Err(packaging::native_load_plan::Error::Recipe(
+                packaging::native_load::Error::Address
+            ))
+        );
+        assert_eq!(output, before);
+    });
+}
+
+#[test]
 fn shared_and_distinct_code_topology_survives_every_input_node_permutation() {
     for (second_node, variant) in [(1, 0), (1, 1), (2, 0), (2, 1)] {
         let inputs = [
@@ -334,6 +773,7 @@ fn shared_and_distinct_code_topology_survives_every_input_node_permutation() {
 fn real_runtime_cycle_is_finite_and_all_members_relocate_after_node_relabelling() {
     for stripped in [false, true] {
         let mut original = None;
+        let mut plan_original = None;
         for order in [
             [0, 1, 2],
             [0, 2, 1],
@@ -382,6 +822,20 @@ fn real_runtime_cycle_is_finite_and_all_members_relocate_after_node_relabelling(
             );
             assert!(closure.services().is_empty());
             verify_relocations(&inputs, &closure);
+            with_checked_plan(&inputs, &choices, renamed(0), |plan, _| {
+                assert_eq!(plan.members().len(), 3);
+                let bases = [0x100_0000, 0x200_0000, 0x300_0000];
+                for index in 0..plan.members().len() {
+                    assert_plan_member_materializes(plan, index, &bases);
+                }
+                let projection = plan.projection();
+                let digest = plan.content_digest();
+                if let Some((previous_projection, previous_digest)) = &plan_original {
+                    assert_eq!(&projection, previous_projection);
+                    assert_eq!(&digest, previous_digest);
+                }
+                plan_original = Some((projection, digest));
+            });
             let bytes = closure.code_projection();
             if let Some(ref previous) = original {
                 assert_eq!(&bytes, previous);

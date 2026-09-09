@@ -154,6 +154,7 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
     use packaging::native_deployment_bindings::{
         NativeAction, NativeDeploymentBindings, UserLimits, WorkspaceIsolation, WorkspacePolicy,
     };
+    use packaging::native_load_plan::{Error as PlanError, NativeLoadPlan};
     use packaging::state_bindings::{self, StateBindings};
     use shared::environment_policy::EnvironmentPolicy;
     use shared::resource_policy::ResourceLimits;
@@ -275,10 +276,199 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
                 &[],
             )
             .unwrap();
+            let plan = NativeLoadPlan::check(&checked, owner, 0).unwrap();
+            assert_eq!(
+                plan.target(),
+                capabilities.instances()[0].initial().deployment()
+            );
+            assert_eq!(
+                plan.source_assembly_content(),
+                checked.assembly_content_digest(owner).unwrap()
+            );
+            assert_eq!(
+                plan.related_selection(),
+                checked.related_selection_digest(0).unwrap()
+            );
+            assert_eq!(plan.members().len(), 2);
+            assert_eq!(plan.members()[0].providers(), &[1]);
+            assert!(plan.members()[1].providers().is_empty());
+            let bytes = plan.projection();
+            assert_eq!(plan.check_projection(&bytes), Ok(()));
+            for at in [0, 8, 40, 56, 64, bytes.len() - 1] {
+                let mut altered = bytes.clone();
+                altered[at] ^= 1;
+                assert_eq!(plan.check_projection(&altered), Err(PlanError::Projection));
+            }
+            let mut truncated = bytes.clone();
+            truncated.pop();
+            assert_eq!(
+                plan.check_projection(&truncated),
+                Err(PlanError::Projection)
+            );
+            let mut trailing = bytes.clone();
+            trailing.push(0);
+            assert_eq!(plan.check_projection(&trailing), Err(PlanError::Projection));
+
+            // Source changes invalidate the plan/cache even when no code or
+            // related instance changed. Source is the only changed plan field.
+            let renamed = NativeDeploymentBindings::check(
+                &capabilities,
+                checked.workspaces(),
+                checked.users(),
+                checked.instances(),
+                &[NativeAction {
+                    name: "renamed",
+                    instance: 0,
+                }],
+                &[],
+            )
+            .unwrap();
+            let new_plan = NativeLoadPlan::check(&renamed, owner, 0).unwrap();
+            assert_eq!(new_plan.related_selection(), plan.related_selection());
+            assert_ne!(new_plan.content_digest(), plan.content_digest());
+            assert_eq!(
+                new_plan.check_projection(&bytes),
+                Err(PlanError::Projection)
+            );
+            let mut new_source = bytes.clone();
+            new_source[8..40].copy_from_slice(&new_plan.source_assembly_content());
+            assert_eq!(new_plan.projection(), new_source);
+            assert!(matches!(
+                NativeLoadPlan::check(&checked, owner, u16::MAX),
+                Err(PlanError::Reference)
+            ));
+            assert!(matches!(
+                NativeLoadPlan::check(
+                    &checked,
+                    WorkspacePolicy {
+                        workspace: 8,
+                        ..owner
+                    },
+                    0
+                ),
+                Err(PlanError::Reference)
+            ));
+            assert!(matches!(
+                NativeLoadPlan::check(
+                    &checked,
+                    WorkspacePolicy {
+                        assembler_deployment: "other",
+                        ..owner
+                    },
+                    0
+                ),
+                Err(PlanError::Deployment(
+                    packaging::native_deployment_bindings::Error::WorkspacePolicy
+                ))
+            ));
+
+            // An independent wire construction from the selected raw objects,
+            // including the direct provider's actual symbol definition.
+            let mut expected = b"SOSNLDP1".to_vec();
+            expected.extend_from_slice(&checked.assembly_content_digest(owner).unwrap());
+            expected.extend_from_slice(&7u64.to_le_bytes());
+            expected.extend_from_slice(&11u64.to_le_bytes());
+            expected.extend_from_slice(&8u64.to_le_bytes());
+            expected.extend_from_slice(b"consumer");
+            expected.extend_from_slice(&checked.related_selection_digest(0).unwrap());
+            for blob in [
+                namespace.namespace_projection(),
+                capabilities.instances()[0]
+                    .initial()
+                    .services()
+                    .code()
+                    .code_projection(),
+            ] {
+                expected.extend_from_slice(&(blob.len() as u64).to_le_bytes());
+                expected.extend_from_slice(&blob);
+            }
+            expected.extend_from_slice(&2u32.to_le_bytes());
+            let raw = [inputs[0].objects[1], inputs[provider as usize].objects[1]];
+            let recipes =
+                raw.map(|raw| packaging::native_load::NativeLoadRecipe::parse(raw).unwrap());
+            for (index, recipe) in recipes.iter().enumerate() {
+                let note = packaging::native_elf::NativeElfDeclarations::parse(raw[index])
+                    .unwrap()
+                    .abi();
+                let mut abi = [0; shared::native_notes::ABI_BYTES];
+                note.encode(&mut abi).unwrap();
+                expected.extend_from_slice(&abi);
+                expected.extend_from_slice(&recipe.image_bytes().to_le_bytes());
+                expected.push(u8::from(index == 0));
+                if index == 0 {
+                    expected.extend_from_slice(&recipe.entry().unwrap().to_le_bytes());
+                }
+                let (start, end) = recipe.relro_pages();
+                expected.extend_from_slice(&start.to_le_bytes());
+                expected.extend_from_slice(&end.to_le_bytes());
+                expected.extend_from_slice(&(recipe.segments().len() as u32).to_le_bytes());
+                for segment in recipe.segments() {
+                    for value in [
+                        segment.address,
+                        segment.file_offset,
+                        segment.file_bytes,
+                        segment.memory_bytes,
+                        segment.alignment,
+                    ] {
+                        expected.extend_from_slice(&value.to_le_bytes());
+                    }
+                    expected.extend_from_slice(&segment.flags.to_le_bytes());
+                }
+                if index == 0 {
+                    expected.extend_from_slice(&[1, 0, 0, 0, 1, 0]);
+                } else {
+                    expected.extend_from_slice(&[0; 4]);
+                }
+                expected.extend_from_slice(&(recipe.relocations().len() as u32).to_le_bytes());
+                for relocation in recipe.relocations() {
+                    assert_eq!(index, 0);
+                    let (target, value) = if relocation.kind == object::elf::R_RISCV_RELATIVE {
+                        assert_eq!(relocation.symbol, 0);
+                        (0u16, relocation.addend as u64)
+                    } else {
+                        assert!(matches!(
+                            relocation.kind,
+                            object::elf::R_RISCV_JUMP_SLOT | object::elf::R_RISCV_64
+                        ));
+                        let import = recipe
+                            .symbols()
+                            .imports()
+                            .iter()
+                            .find(|s| s.dynsym_index == relocation.symbol)
+                            .unwrap();
+                        let definition = recipes[1]
+                            .symbols()
+                            .exports()
+                            .iter()
+                            .find(|s| s.name == import.name && s.version == import.version)
+                            .unwrap();
+                        (
+                            1u16,
+                            definition
+                                .value
+                                .checked_add_signed(relocation.addend)
+                                .unwrap(),
+                        )
+                    };
+                    expected.extend_from_slice(&relocation.offset.to_le_bytes());
+                    expected.extend_from_slice(&relocation.kind.to_le_bytes());
+                    expected.extend_from_slice(&relocation.symbol.to_le_bytes());
+                    expected.extend_from_slice(&relocation.addend.to_le_bytes());
+                    expected.extend_from_slice(&target.to_le_bytes());
+                    expected.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            assert_eq!(bytes, expected);
+            let mut hash_input = b"ScriptOS Ordinary Native Load Plan v1\0".to_vec();
+            hash_input.extend_from_slice(&(expected.len() as u64).to_le_bytes());
+            hash_input.extend_from_slice(&expected);
+            assert_eq!(plan.content_digest(), *blake3::hash(&hash_input).as_bytes());
             (
                 checked.related_selection_digest(0).unwrap(),
                 checked.assembly_content_digest(owner).unwrap(),
                 checked.action_binding_digest(owner, 11, "run").unwrap(),
+                plan.content_digest(),
+                bytes,
             )
         };
         let one = derive(1);
@@ -286,6 +476,8 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
         assert_ne!(one.0, two.0, "related instance selection");
         assert_ne!(one.1, two.1, "owner Assembly content");
         assert_ne!(one.2, two.2, "source-bound Action content");
+        assert_ne!(one.3, two.3, "LoadPlan / binding-sensitive cache key");
+        assert_ne!(one.4, two.4, "LoadPlan content");
         assert_eq!(one, derive(1));
     }
 }

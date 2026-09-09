@@ -5930,3 +5930,53 @@ related摘要和完整namespace，错误User/name/域及owner policy拒绝。
 日志`target/native-content-identity-tests.log`；强化目标字段与全根共享断言后，75项
 定向回归通过，日志`target/native-content-identity-strengthened.log`。只改host packaging，
 OpenSpec strict、目标rustfmt、diff及新增本地链接检查通过。
+
+## 128. 同一装配派生NativeLoadPlan，地址留给MM
+
+2026-09-09，按用户授权采用推荐方案。原NativeLoadRecipe能检查并物化单ELF，但
+provider数组和base由调用者独立给出。本轮在它上面接完整checked Native装配，形成
+NativeLoadPlan静态内容；没有换一个loader、缓存服务或运行owner。
+
+计划按owner及本域Native实例派生，固定source Assembly内容摘要、目标域/User/key、
+related摘要、完整namespace和code projection。同目标的多个Action可共用这一计划，
+消费时核对source及目标；它不把Action别名误作代码成员身份。所有ELF只取原checked
+DependencyBindings保留的不可变对象，不接受替代raw/provider表。包self/profile/
+provenance已在这同一图中核对，当前authority/信任仍由外层重新认证。
+
+每个代码成员保留原recipe和256-byte AbiNote，NEEDED ordinal先由实际note slot映射到
+原checked代码边。全部recipe形成后才解析provider-relative写入，因此双import共享、
+同node双variant、不同node同raw和Runtime环都只用原成员引用。相对resolver从原
+materialize提取并由两者复用，继续核对symbol/version/type/size及实际definition范围，
+不新增另一套符号搜索。原ELF object hash、dynsym/slot/export和解析后的target/value
+共同固定exact选择，symbol名字/version不复制成另一张可变输入表。
+
+SOSNLDP1编码source、目标/related/namespace/code、每成员ABI/image/entry/RELRO/LOAD、
+按NEEDED顺序的provider及原RELA与target-relative结果。NoTls/eager、零填充和最终
+权限由原loader profile定义；没有第二份page permissions表。内容摘要使用独立
+Native Load Plan v1域，直接作为这类binding-sensitive计划的cache key，完整格式见
+[Assembly身份设计](assembly-identity-design.md#nativeloadplan静态内容与实际地址临时128)。
+
+实际base不进入持久内容。host materialize在碰输出前检查整个闭包的base数量、逐成员
+alignment、完整image加法及两两不重叠，再用原recipe物化指定成员。同一member多边
+共享一个base；不同member即使raw相同也不能重叠。这是host几何检查，不承诺MM配额、
+canonical地址、entropy、已安装权限或sealed映射。已检查计划可全文核对cache bytes，
+不增加裸bytes到权威对象的导入捷径。独立正文导入、持久cache/发布认证、MM安装封页
+与普通StartCommit、交互profile仍需接线；4.2和联合门继续开放。
+
+验证：同一consumer的provider1/provider2实际已签构建，在full/stripped两种形态下
+都改变LoadPlan全文和cache key，补全§127的provider身份传播链。独立逐字段SOSNLDP1
+golden包含完整ABI、段/RELRO、64/RELATIVE/JUMP_SLOT及实际provider符号，独立域/长度
+hash一致。仅本地Action声明更名时，related保持、计划只有source32字节改变，旧cache
+全文被拒绝；未知实例/错owner、正文篡改、截断和尾随也拒绝。
+
+真实双NEEDED覆盖共享variant、同node双variant及相同raw不同node。原note ordinal
+与checked边逐项比对plan provider表；每个member核对全部relative target/value和实际
+输出、BSS零填充、RELRO精确R及其余页flags。ce→ca↔cb在full/stripped的六种节点
+重编号下保持计划全文/摘要，并逐成员物化。distinct相同raw重叠、未对齐、地址溢出、
+bases过多/过少、错误member及输出过小均保持输出未写；ca的物化也拒绝非direct
+provider的root坏base。原低层recipe测试保留，没有放宽失败前不写输出的保证。
+
+生产复核先核对整个已检查图的不变量，再核对新组合，最终无阻断项。packaging全量
+257项通过，日志`target/native-load-plan-tests.log`。追加relocation条数/offset对应断言
+后的7项闭包回归通过，日志`target/native-load-plan-closure.log`。OpenSpec strict、目标
+rustfmt、diff及新增本地链接检查通过；本轮只改host packaging，无kernel/shared变更。

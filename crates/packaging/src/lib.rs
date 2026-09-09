@@ -25,6 +25,7 @@ pub mod native_deployment_bindings;
 pub mod native_dynamic;
 pub mod native_elf;
 pub mod native_load;
+pub mod native_load_plan;
 pub mod native_profile;
 mod native_selection;
 mod native_selection_import;

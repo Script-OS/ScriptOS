@@ -471,6 +471,22 @@ impl<'a> DependencyBindings<'a> {
             .ok_or(Error::Reference)
     }
 
+    /// Immutable executable bytes from this same admitted graph, never a
+    /// caller-supplied replacement for a selected code member.
+    pub(crate) fn executable_bytes(&self, node: u16, executable: u16) -> Result<&'a [u8], Error> {
+        let manifest = self
+            .packages
+            .get(usize::from(node))
+            .ok_or(Error::Reference)?;
+        let executable = manifest
+            .executable(usize::from(executable))
+            .ok_or(Error::Variant)?;
+        self.objects[usize::from(node)]
+            .get(executable.object as usize)
+            .copied()
+            .ok_or(Error::Reference)
+    }
+
     /// Build the selected Native executable closure for one entry. This only
     /// follows checked RuntimeCode choices; Resource and service providers do
     /// not become code members.

@@ -705,6 +705,46 @@ binding-sensitive缓存必须绑定完整相关输入、支持profile与SourceAs
 
 ## 联合验收仍需完成
 
+### NativeLoadPlan静态内容与实际地址（临时§128）
+
+NativeLoadPlan由原checked NativeDeployment、明确owner policy及本域实例派生。它固定
+source Assembly内容摘要、目标workspace/User/deployment key、related摘要、完整namespace
+和原代码闭包；RuntimeCode成员及其DT_NEEDED provider表只从同一图的实际note slot与
+checked代码边取得，调用者不能另给ELF或provider数组。Service仍通过完整相关选择
+承诺，不映射为本进程代码。计划按实例派生，同一装配中同目标的多个Action可共享计划；
+Action消费时仍须核对同一source与exact目标。
+
+每个成员保存原256-byte AbiNote（含target/features、Kernel/Trap/Startup ABI、loader
+profile和derived policy）、原recipe的段几何/entry/RELRO和精确相对重定位。沿用
+EagerPic.NoTls v1：复制file-backed bytes，BSS及间隙清零，每个重定位写入完整u64，
+GOT.PLT槽全部eager解析，没有lazy resolver、TLS或constructor。最终页权限按原
+segment flags与RELRO页范围唯一派生，继续由原final_page_flags提供；不新增另一份权限表。
+
+相对重定位先固定`(write offset,target member,value)`，表示启动时写入
+`bases[target member] + value`。local/RELATIVE指回当前成员，import只指向其NEEDED
+ordinal的实际provider。复用原recipe的符号、version、type/size和definition范围检查，
+不引入第二个resolver。三种已支持的64位绝对重定位不增加成员间距离约束。
+
+placement只承诺每成员image范围及全部LOAD alignment；成员内部保持p_vaddr关系。
+MM仍为每个成员选择进程内base。host materialize先检查整个成员表的base数量、各自
+alignment、加法及两两不重叠，再沿原recipe物化指定成员。两个不同member即使raw
+相同也不得重叠；同一member被多个边引用只使用一个base。host输出是未sealed模板，
+没有MM mapping、entropy或StartCommit证明。
+
+canonical格式`SOSNLDP1`：magic八字节，source摘要32字节，目标workspace/User各u64，
+key blob，related摘要32字节，完整namespace blob，code projection blob，member count
+u32；随后按原代码BFS顺序写每成员AbiNote256、image_bytes u64、entry presence u8
+（有则entry u64）、RELRO start/end各u64、segment count u32及各段五个u64
+（address/file_offset/file_bytes/memory_bytes/alignment）和flags u32；provider count
+u32及按NEEDED ordinal的member u16；relocation count u32及各条offset u64、kind u32、
+dynsym u32、addend i64、target member u16、target-relative value u64。所有整数LE，
+blob统一u64字节长度前缀。NoTls/eager、零填充及最终权限算法由现有loader profile固定。
+
+内容摘要为`BLAKE3("ScriptOS Ordinary Native Load Plan v1\0" || length:u64le || bytes)`，
+直接作为这类binding-sensitive计划内容的cache key，不重复建立另一个closure摘要。
+实际bases和输出bytes不进入它。cache命中仍要求从同一checked装配重编码全文一致；
+来源认证、当前admission、生成者信任与seal独立完成。计划内容不铸造装载权威。
+
 完整codec/corpus必须同时证明：两份实际合法provider选择使同一consumer self/provenance
 得到不同实例、Assembly、Action绑定及LoadPlan/cache；相关realm/grant/资源/state变化能
 进入身份，无关子图、safe正常写入和显示rename不造成代码实例过度失效；节点重编号、服务

@@ -5,6 +5,11 @@
 NativeLoadPlan：没有AssemblyRevision、完整包/ABI/profile/provenance准入、传递闭包，
 没有MM映射或封页。调用成功不能作为ordinary StartCommit的依据。
 
+临时§128的`NativeLoadPlan`在此recipe之上接入同一checked装配来源和完整代码成员，
+NEEDED表由实际note slot/checked边派生，复用本层的相对重定位解析，再编码静态计划。
+详见[LoadPlan内容设计](../../../openspec/changes/poc-to-target-cutover/assembly-identity-design.md#nativeloadplan静态内容与实际地址临时128)。
+recipe原有显式provider接口仍是无权威的底层几何接口；source-bound消费方使用plan。
+
 本阶段复用[native-symbol-requirements-v1.0](native-symbol-requirements-v1.0.md)的header、
 dynamic和版本符号解析，不从section headers补救。ScriptOS notes/manifest仍由
 NativeElfDeclarations单独核对；本recipe本身不证明这些声明存在或相符。

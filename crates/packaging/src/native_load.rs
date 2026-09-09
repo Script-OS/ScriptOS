@@ -424,6 +424,53 @@ impl<'a> NativeLoadRecipe<'a> {
         Ok(())
     }
 
+    /// Resolve every relocation against the exact NEEDED provider ordinal.
+    /// The returned value is relative to the selected member; placement bases
+    /// are deliberately applied by `materialize` only after all checks pass.
+    pub(crate) fn relocation_bindings(
+        &self,
+        providers: &[&NativeLoadRecipe<'_>],
+    ) -> Result<Vec<(u64, usize, u64)>, Error> {
+        if providers.len() != self.symbols.needed().len() {
+            return Err(Error::Binding);
+        }
+        for (ordinal, provider) in providers.iter().enumerate() {
+            self.symbols
+                .check_provider_symbols(ordinal as u32, &provider.symbols)
+                .map_err(|_| Error::Binding)?;
+        }
+        let mut bindings = Vec::with_capacity(self.relocations.len());
+        for r in &self.relocations {
+            let (target, value) = if r.kind == elf::R_RISCV_RELATIVE {
+                (0, r.addend as u64)
+            } else if let Some(import) = self
+                .symbols
+                .imports()
+                .iter()
+                .find(|i| i.dynsym_index == r.symbol)
+            {
+                let provider = providers
+                    .get(import.needed_ordinal as usize)
+                    .ok_or(Error::Binding)?;
+                let export = provider
+                    .symbols
+                    .exports()
+                    .iter()
+                    .find(|s| s.name == import.name && s.version == import.version)
+                    .ok_or(Error::Binding)?;
+                let value =
+                    provider.definition(export.value, export.size, export.kind, r.addend)?;
+                (1 + import.needed_ordinal as usize, value)
+            } else {
+                let s = self.symbols.symbol(r.symbol).ok_or(Error::Symbol)?;
+                let value = self.definition(r64(s, 8), r64(s, 16), s[4] & 15, r.addend)?;
+                (0, value)
+            };
+            bindings.push((r.offset, target, value));
+        }
+        Ok(bindings)
+    }
+
     /// Produce an unsealed host byte template, with providers in exact NEEDED
     /// ordinal order. Completes all fallible checks BEFORE touching output.
     /// Bases are caller-supplied placement facts, not entropy/authority evidence.
@@ -458,37 +505,13 @@ impl<'a> NativeLoadRecipe<'a> {
                 }
             }
         }
-        for (ordinal, &(provider, _)) in providers.iter().enumerate() {
-            self.symbols
-                .check_provider_symbols(ordinal as u32, &provider.symbols)
-                .map_err(|_| Error::Binding)?;
-        }
+        let provider_refs: Vec<_> = providers.iter().map(|(provider, _)| *provider).collect();
+        let bindings = self.relocation_bindings(&provider_refs)?;
         let mut writes = Vec::with_capacity(self.relocations.len());
-        for r in &self.relocations {
-            let value = if r.kind == elf::R_RISCV_RELATIVE {
-                base.checked_add(r.addend as u64).ok_or(Error::Address)?
-            } else if let Some(import) = self
-                .symbols
-                .imports()
-                .iter()
-                .find(|i| i.dynsym_index == r.symbol)
-            {
-                let (provider, provider_base) = providers[import.needed_ordinal as usize];
-                let export = provider
-                    .symbols
-                    .exports()
-                    .iter()
-                    .find(|s| s.name == import.name && s.version == import.version)
-                    .ok_or(Error::Binding)?;
-                let value =
-                    provider.definition(export.value, export.size, export.kind, r.addend)?;
-                provider_base.checked_add(value).ok_or(Error::Address)?
-            } else {
-                let s = self.symbols.symbol(r.symbol).ok_or(Error::Symbol)?;
-                let value = self.definition(r64(s, 8), r64(s, 16), s[4] & 15, r.addend)?;
-                base.checked_add(value).ok_or(Error::Address)?
-            };
-            writes.push((r.offset as usize, value));
+        for (offset, target, value) in bindings {
+            let base = members.get(target).ok_or(Error::Binding)?.1;
+            let value = base.checked_add(value).ok_or(Error::Address)?;
+            writes.push((usize::try_from(offset).map_err(|_| Error::Address)?, value));
         }
         output[..bytes].fill(0);
         for s in &self.segments {

@@ -253,6 +253,10 @@ packaging测试通过，完整Native CAP/realm/资源与每workspace外层导入
 全文，三种摘要分域，不转换为内核u64身份。Action从实际checked域/User/name声明
 派生；related相等仍需全图共享对应。交互profile、LoadPlan/cache和发布证据链继续
 实现，4.2保持开放；精确格式和取舍见Assembly身份设计与临时记录。
+§128接入从同一checked装配及原始ELF派生的NativeLoadPlan静态内容：source/related/
+namespace、完整ABI profile、段/RELRO、NEEDED成员及相对重定位共同进入SOSNLDP1，
+摘要作为该类计划cache key。实际base不进入内容，host物化拒绝任何不同member重叠。
+独立cache正文导入、获授权发布/当前证据及MM安装封页、交互profile继续实现，4.2未完成。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
