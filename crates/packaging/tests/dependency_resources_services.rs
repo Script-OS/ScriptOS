@@ -2050,6 +2050,9 @@ mod native_service_assembly {
 
             #[test]
             fn external_targets_recheck_aggregate_inputs_and_exact_declarations() {
+                use packaging::native_deployment_bindings::{
+                    ImportError, WorkspaceSelectionProjection,
+                };
                 let deployments = [
                     Deployment {
                         workspace: 7,
@@ -2104,6 +2107,11 @@ mod native_service_assembly {
                         selected.workspace_selection_projection(owner),
                         evidence.workspace_selection_projection(owner)
                     );
+                    let owner_bytes = selected.workspace_selection_projection(owner).unwrap();
+                    WorkspaceSelectionProjection::parse(&owner_bytes)
+                        .unwrap()
+                        .check(owner, &evidence)
+                        .unwrap();
                     assert_ne!(
                         selected.selection_projection(),
                         evidence.selection_projection()
@@ -2134,6 +2142,13 @@ mod native_service_assembly {
                     assert_ne!(
                         selected.workspace_selection_projection(owner),
                         evidence.workspace_selection_projection(owner)
+                    );
+                    let owner_bytes = selected.workspace_selection_projection(owner).unwrap();
+                    assert_eq!(
+                        WorkspaceSelectionProjection::parse(&owner_bytes)
+                            .unwrap()
+                            .check(owner, &evidence),
+                        Err(ImportError::Deployment(ResourceError::WorkspaceSelection))
                     );
                     assert_eq!(
                         selected.check_external_targets(7, &evidence),
@@ -2515,6 +2530,9 @@ mod native_service_assembly {
 
             #[test]
             fn workspace_selection_projection_is_owner_scoped_and_canonical() {
+                use packaging::native_deployment_bindings::{
+                    ImportError, NativeSelectionProjection, WorkspaceSelectionProjection,
+                };
                 with_mixed_clients(|capabilities| {
                     let route = boundary(capabilities);
                     let checked = check(capabilities, &[route]).unwrap();
@@ -2545,6 +2563,111 @@ mod native_service_assembly {
                     let owner8 = with_actions.workspaces()[1];
                     let owner7_bytes = with_actions.workspace_selection_projection(owner7).unwrap();
                     let owner8_bytes = with_actions.workspace_selection_projection(owner8).unwrap();
+                    let parsed7 =
+                        packaging::native_deployment_bindings::WorkspaceSelectionProjection::parse(
+                            &owner7_bytes,
+                        )
+                        .unwrap();
+                    assert_eq!(parsed7.owner(), owner7);
+                    assert_eq!(parsed7.local_instances().len(), 1);
+                    assert_eq!(parsed7.remote_instances().len(), 1);
+                    parsed7.check(owner7, &with_actions).unwrap();
+                    let parsed8 =
+                        packaging::native_deployment_bindings::WorkspaceSelectionProjection::parse(
+                            &owner8_bytes,
+                        )
+                        .unwrap();
+                    assert_eq!(parsed8.owner(), owner8);
+                    assert_eq!(parsed8.local_instances().len(), 2);
+                    assert_eq!(parsed8.remote_instances().len(), 0);
+                    parsed8.check(owner8, &with_actions).unwrap();
+                    for length in 0..owner7_bytes.len() {
+                        assert!(
+                            WorkspaceSelectionProjection::parse(&owner7_bytes[..length]).is_err(),
+                            "length={length}"
+                        );
+                    }
+                    let mut trailing = owner7_bytes.clone();
+                    trailing.push(0);
+                    assert!(WorkspaceSelectionProjection::parse(&trailing).is_err());
+                    assert!(WorkspaceSelectionProjection::parse(
+                        &with_actions.selection_projection()
+                    )
+                    .is_err());
+                    assert!(WorkspaceSelectionProjection::parse(
+                        &with_actions.related_projection(0).unwrap()
+                    )
+                    .is_err());
+                    assert!(NativeSelectionProjection::parse(&owner7_bytes).is_err());
+
+                    // Finals and in-range references are only claims at parse
+                    // time; complete evidence must reproduce every one of them.
+                    let final_rule = shared::invocation_policy::encode_invocation_policy_rule(
+                        *capabilities.providers()[0].effective.last().unwrap(),
+                    )
+                    .unwrap();
+                    let at = owner7_bytes
+                        .windows(final_rule.len())
+                        .rposition(|part| part == final_rule)
+                        .unwrap();
+                    let mut forged = owner7_bytes.clone();
+                    forged[at + 216] ^= 1;
+                    assert_eq!(
+                        WorkspaceSelectionProjection::parse(&forged)
+                            .unwrap()
+                            .check(owner7, &with_actions),
+                        Err(ImportError::Deployment(ResourceError::WorkspaceSelection))
+                    );
+
+                    let client = &capabilities.instances()[0].initial().services().slots()[0];
+                    let candidate = shared::invocation_policy::encode_invocation_policy_rule(
+                        client.candidates[0],
+                    )
+                    .unwrap();
+                    let at = owner7_bytes
+                        .windows(candidate.len())
+                        .position(|part| part == candidate)
+                        .unwrap()
+                        - 16;
+                    assert_eq!(&owner7_bytes[at - 4..at], &2u32.to_le_bytes());
+                    assert_eq!(&owner7_bytes[at..at + 2], &1u16.to_le_bytes());
+                    let mut forged = owner7_bytes.clone();
+                    forged[at..at + 2].copy_from_slice(&0u16.to_le_bytes());
+                    assert_eq!(
+                        WorkspaceSelectionProjection::parse(&forged)
+                            .unwrap()
+                            .check(owner7, &with_actions),
+                        Err(ImportError::Deployment(ResourceError::WorkspaceSelection))
+                    );
+                    forged[at..at + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+                    assert!(WorkspaceSelectionProjection::parse(&forged).is_err());
+
+                    let code = capabilities.instances()[0]
+                        .initial()
+                        .services()
+                        .code()
+                        .code_projection();
+                    let at = owner7_bytes
+                        .windows(code.len())
+                        .position(|part| part == code)
+                        .unwrap()
+                        + code.len()
+                        + 4;
+                    let mut bad_member = owner7_bytes.clone();
+                    bad_member[at..at + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+                    assert!(WorkspaceSelectionProjection::parse(&bad_member).is_err());
+                    let remote = parsed7.remote_instances()[0].namespace;
+                    let at = owner7_bytes
+                        .windows(remote.len())
+                        .position(|part| part == remote)
+                        .unwrap();
+                    let mut wrong_display = owner7_bytes.clone();
+                    wrong_display[at + 2] = 1;
+                    assert!(WorkspaceSelectionProjection::parse(&wrong_display).is_err());
+                    let mut remote_action = owner7_bytes.clone();
+                    let at = remote_action.len() - 2;
+                    remote_action[at..].copy_from_slice(&1u16.to_le_bytes());
+                    assert!(WorkspaceSelectionProjection::parse(&remote_action).is_err());
                     let renamed_remote = [
                         NativeAction {
                             name: "local",
@@ -2638,6 +2761,51 @@ mod native_service_assembly {
                     assert_eq!(empty_bytes, golden);
                     assert_eq!(empty_bytes.len(), 158);
                     assert_ne!(empty_bytes, bytes);
+                    let empty_parsed =
+                        packaging::native_deployment_bindings::WorkspaceSelectionProjection::parse(
+                            &empty_bytes,
+                        )
+                        .unwrap();
+                    assert_eq!(empty_parsed.owner(), empty_owner);
+                    assert!(empty_parsed.local_instances().is_empty());
+                    assert!(empty_parsed.remote_instances().is_empty());
+                    empty_parsed.check(empty_owner, &checked).unwrap();
+                    for length in 0..empty_bytes.len() {
+                        assert!(packaging::native_deployment_bindings::WorkspaceSelectionProjection::parse(&empty_bytes[..length]).is_err());
+                    }
+                    let mut trailing = empty_bytes.clone();
+                    trailing.push(0);
+                    assert!(
+                        packaging::native_deployment_bindings::WorkspaceSelectionProjection::parse(
+                            &trailing
+                        )
+                        .is_err()
+                    );
+                    let mut wrong_magic = empty_bytes.clone();
+                    wrong_magic[..8].copy_from_slice(b"SOSNSEL1");
+                    assert!(
+                        packaging::native_deployment_bindings::WorkspaceSelectionProjection::parse(
+                            &wrong_magic
+                        )
+                        .is_err()
+                    );
+                    let mut too_many_local = owner7_bytes.clone();
+                    too_many_local[122..126].copy_from_slice(&65u32.to_le_bytes());
+                    assert!(
+                        packaging::native_deployment_bindings::WorkspaceSelectionProjection::parse(
+                            &too_many_local
+                        )
+                        .is_err()
+                    );
+                    let mut missing_local = owner7_bytes.clone();
+                    missing_local[122..126].copy_from_slice(&0u32.to_le_bytes());
+                    assert!(
+                        packaging::native_deployment_bindings::WorkspaceSelectionProjection::parse(
+                            &missing_local
+                        )
+                        .is_err()
+                    );
+                    assert!(parsed7.check(owner8, &with_actions).is_err());
                     for alternative in [
                         WorkspacePolicy {
                             workspace: 100,
@@ -4014,6 +4182,19 @@ mod native_service_assembly {
                     .unwrap();
                     let cross_workspaces =
                         domains.map(|owner| cross.workspace_selection_projection(owner).unwrap());
+                    for (index, (owner, bytes)) in
+                        domains.iter().copied().zip(&cross_workspaces).enumerate()
+                    {
+                        let parsed =
+                            packaging::native_deployment_bindings::WorkspaceSelectionProjection::parse(bytes)
+                                .unwrap();
+                        assert_eq!(parsed.owner().workspace, owner.workspace);
+                        assert_eq!(parsed.local_instances().len(), 1);
+                        assert_eq!(parsed.remote_instances().len(), 1);
+                        assert_eq!(parsed.forest().root_count(), 2);
+                        assert_eq!(parsed.forest().node_count(), 3);
+                        parsed.check(cross.workspaces()[index], &cross).unwrap();
+                    }
                     let remote_full = cross_namespace.namespace_projection();
                     let remote_related = cross_namespace.related_projection();
                     let local_full = a_namespace.namespace_projection();

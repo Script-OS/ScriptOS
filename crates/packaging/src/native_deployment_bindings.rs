@@ -3,7 +3,7 @@
 use crate::initial_capability_bindings::GrantRef;
 use crate::native_capability_bindings::{NativeCapabilityBindings, SlotRef};
 pub use crate::native_selection_import::{
-    ImportError, NativeSelectionInstance, NativeSelectionProjection,
+    ImportError, NativeSelectionInstance, NativeSelectionProjection, WorkspaceSelectionProjection,
 };
 use shared::interface_policy::{
     intersect_provider_policy, resolve_resources, OperationResourceLimits,

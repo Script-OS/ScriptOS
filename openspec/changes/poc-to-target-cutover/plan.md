@@ -246,6 +246,9 @@ packaging测试通过，完整Native CAP/realm/资源与每workspace外层导入
 全部local Native先作种子再展开远端服务闭包，保留多根共享；local完整namespace/Action
 与remote相关见证分开，provider final仍取完整联合计算。正式外层独立导入/hash与已发布
 证据绑定继续推进，4.2保持开放。
+§126接通SOSWSEL1有界导入，复用窗口字段Reader；owner/local前缀、namespace模式及
+引用范围先检查，再按外层expected owner与完整checked证据全文核对。远端related输入
+不获得完整窗口重建入口，也不自证聚合。正式hash与发布认证、完整身份链继续实现。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

@@ -5857,3 +5857,34 @@ provider域保持；实际final或provider自身原规则变时，依赖方投�
 packaging全量250项通过，日志`target/workspace-selection-tests.log`；强化empty golden后
 定向回归通过，日志`target/workspace-selection-owner.log`。OpenSpec strict、目标rustfmt、
 diff及新增本地链接检查通过；本轮只改host packaging。
+
+## 126. workspace选择有界导入，完整聚合仍由证据核对
+
+2026-09-09，继续4.2。SOSWSEL1固定每workspace选择后，本轮接上独立解码；沿用原
+Native窗口Reader及grant/policy字段解码，没有另一套规则codec或格式版本。
+WorkspaceSelectionProjection只暴露未验证owner、forest与local/remote声明，内部不
+开放NativeSelectionProjection的with_checked入口。远端仅有related namespace，不能
+拿它重建完整执行namespace或从自报final构造完整provider聚合。
+
+先限界owner/local计数与原body全部列表/字符串/blob。Native数恰等于forest roots数；
+前local count项恰为owner域，local为零不能藏remote，owner不能重复进远端域表。
+local namespace检查full模式，remote检查related模式；Action必须引用local。code成员、
+ServiceUse成员及provider Native/包节点/所属实例先拒绝越界引用。其余合法范围内的
+关联、排序、完整namespace含义和派生规则仍由完整checked证据重编码核对；parse成功
+只说明有界结构可读，不能作为这些检查的替代。
+
+check显式接收外层expected WorkspacePolicy，全部字段与parsed owner一致后，再走
+原check_workspace_selection全文比较。完整证据需包含原provider聚合参与者，不能
+用这个裁剪body重建它。证据的原client输入改变而final/所选相关内容不变，可以仍然
+匹配；final或关联改变就失败。证据来源、参与者是否完整、发布认证与当前可用性仍
+由后续外层接线。设计见[Assembly身份设计](assembly-identity-design.md#单workspace的native选择preimage临时125)。
+
+验证：代理补混合域/empty导入与跨域双向环，父代理补非空全部逐长度截断、类型互换、
+错误namespace模式、remote Action、越界code/provider引用，以及合法范围但指向错误
+Native和伪final的全文拒绝。owner7恢复一local一remote，owner8恢复两local；空owner
+保留完整policy且无实例。两域环在六种包重编号与Native顺序下，各恢复一local一remote，
+forest维持两根三node。错误expected owner拒绝；完整evidence原client变但final不变时
+仍接受，实际final变则失败。旧完整窗口导入回归保持，独立复核无阻断项。
+packaging全量250项通过，日志`target/workspace-selection-import-tests.log`；OpenSpec
+strict、目标rustfmt、diff及新增本地链接检查通过。本轮只改host packaging；正式hash
+域、发布证据绑定及Action/LoadPlan/cache身份继续推进，4.2保持开放。

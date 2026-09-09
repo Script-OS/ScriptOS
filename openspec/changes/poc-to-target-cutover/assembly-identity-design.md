@@ -376,6 +376,24 @@ Native前local count项恰为owner全部声明，后续项是远端相关选择�
 当前固定的是完整Native选择分量；正式Assembly外层的独立导入、hash域、已发布证据
 绑定及Action/LoadPlan/cache身份继续闭合，不以这一投影关闭4.2。
 
+临时§126补`WorkspaceSelectionProjection::parse`，与完整窗口共用有界Reader、grant和
+policy解码。先读owner/local count，再读原body；Native数必须等于forest roots数，前缀
+恰为owner域，local count为零不能藏远端Native。owner不得重复出现在远端workspace表，
+local namespace必须为full、remote必须为related，Action只引用local前缀。code成员、
+ServiceUse成员、provider Native/包节点及provider槽所属实例先检查引用范围。未知tag、
+容量溢出、截断或尾随拒绝，不因恢复metadata就认为跨表关联和canonical顺序已有效。
+
+接口只读提供owner、forest和local/remote实例信息，全部仍是未验证声明。远端namespace
+缺少完整显示输入，不能由它调用原full NamespaceProjection构造执行namespace；
+workspace wrapper也不暴露完整窗口的with_checked入口。provider-native等派生引用与
+final仅参与最终全文核对，不能从这些输入重新合成一个声称完整的聚合组。
+
+`check(expected_owner, evidence)`要求外层expected owner全部字段一致，再调用完整
+checked证据的check_workspace_selection逐byte重编码比较。它可接受另一份原client
+输入不同但所选final/相关内容完全相同的证据；实际final或关联漂移仍拒绝。独立解析
+已接通，正式外层hash域、发布证据完整性/认证与完整身份链继续推进，不能把parser
+成功或内容相等当成来源授权及当前可用性。
+
 ## 节点名、相等性与reconciliation
 
 持久PackageInstances表使用显式、部署域内唯一的声明键，供Actions和各类bindings引用。

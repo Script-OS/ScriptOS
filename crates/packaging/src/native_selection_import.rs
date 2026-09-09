@@ -1,5 +1,5 @@
-//! Decode the existing host Native selection window and re-run its checkers.
-//! This is not the per-workspace Assembly publication format or an authority.
+//! Decode Native selection windows and workspace choices using the same fields.
+//! Parsing is not publication authentication or runtime authority.
 use crate::dependency_bindings::{DependencyBindings, MAX_CODE_MEMBERS, MAX_CODE_PROJECTION_BYTES};
 use crate::initial_capability_bindings::{
     Deployment, GrantChoice, GrantLimits, GrantObject, GrantRef, SlotChoice, Source,
@@ -43,6 +43,7 @@ pub enum ImportError {
 pub struct NativeSelectionInstance<'a> {
     pub root: u16,
     pub deployment: Deployment<'a>,
+    /// Full for window/local rows; related-only for workspace remote witnesses.
     pub namespace: &'a [u8],
     code: &'a [u8],
     resources: ResourceLimits,
@@ -79,30 +80,106 @@ pub struct NativeSelectionProjection<'a> {
     actions: Vec<NativeAction<'a>>,
 }
 
+/// Parsed SOSWSEL1 choices. Remote rows contain related namespace witnesses,
+/// not complete namespaces or enough inputs to recompute provider aggregates.
+/// All exposed metadata remains untrusted until checked against complete input.
+pub struct WorkspaceSelectionProjection<'a> {
+    owner: WorkspacePolicy<'a>,
+    local_count: usize,
+    selection: NativeSelectionProjection<'a>,
+}
+
+impl<'a> WorkspaceSelectionProjection<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, ImportError> {
+        let mut r = Reader { remaining: bytes };
+        if r.take(8)? != b"SOSWSEL1" {
+            return Err(ImportError::Framing);
+        }
+        let owner = r.workspace()?;
+        let local_count = r.count(MAX_INSTANCES)?;
+        let selection = NativeSelectionProjection::parse_body(bytes, r, true)?;
+        if local_count > selection.instances.len()
+            || (local_count == 0 && !selection.instances.is_empty())
+            || selection
+                .instances
+                .iter()
+                .enumerate()
+                .any(|(index, instance)| {
+                    (instance.deployment.workspace == owner.workspace) != (index < local_count)
+                        || instance.namespace.get(..3)
+                            != Some(&[1, 0, u8::from(index < local_count)])
+                })
+            || selection
+                .workspaces
+                .iter()
+                .any(|row| row.workspace == owner.workspace)
+            || selection
+                .actions
+                .iter()
+                .any(|action| usize::from(action.instance) >= local_count)
+        {
+            return Err(ImportError::Framing);
+        }
+        Ok(Self {
+            owner,
+            local_count,
+            selection,
+        })
+    }
+
+    pub fn owner(&self) -> WorkspacePolicy<'a> {
+        self.owner
+    }
+    pub fn forest(&self) -> &DependencyForest<'a> {
+        &self.selection.forest
+    }
+    pub fn local_instances(&self) -> &[NativeSelectionInstance<'a>] {
+        &self.selection.instances[..self.local_count]
+    }
+    pub fn remote_instances(&self) -> &[NativeSelectionInstance<'a>] {
+        &self.selection.instances[self.local_count..]
+    }
+
+    /// Bind the parsed owner to the enclosing expected policy and compare every
+    /// byte with a complete checked composition. This authenticates neither that
+    /// evidence nor its participant coverage/publication/current availability.
+    /// In particular, parsed remote finals are never fed into a policy checker.
+    pub fn check(
+        &self,
+        expected_owner: WorkspacePolicy<'_>,
+        evidence: &NativeDeploymentBindings<'_, '_>,
+    ) -> Result<(), ImportError> {
+        if self.owner != expected_owner {
+            return Err(ImportError::Mismatch);
+        }
+        evidence
+            .check_workspace_selection(expected_owner, self.selection.bytes)
+            .map_err(ImportError::Deployment)
+    }
+}
+
 impl<'a> NativeSelectionProjection<'a> {
     pub fn parse(bytes: &'a [u8]) -> Result<Self, ImportError> {
         let mut r = Reader { remaining: bytes };
         if r.take(8)? != b"SOSNSEL1" {
             return Err(ImportError::Framing);
         }
+        Self::parse_body(bytes, r, false)
+    }
+
+    // Only the workspace wrapper may retain a body lacking reverse clients.
+    // It never exposes this value's full-window with_checked entry point.
+    fn parse_body(
+        bytes: &'a [u8],
+        mut r: Reader<'a>,
+        workspace: bool,
+    ) -> Result<Self, ImportError> {
         let forest = DependencyForest::parse(r.blob(shared::dependency_forest::MAX_BYTES)?)
             .map_err(ImportError::Forest)?;
         let mut workspaces = Vec::new();
         let count = r.count(MAX_INSTANCES)?;
         for _ in 0..count {
-            let workspace = r.u64()?;
-            let isolation = match r.u8()? {
-                1 => WorkspaceIsolation::VirtualMachine,
-                2 => WorkspaceIsolation::TrustedSandbox,
-                _ => return Err(ImportError::Framing),
-            };
-            let assembler_deployment = r.key()?;
-            workspaces.push(WorkspacePolicy {
-                workspace,
-                isolation,
-                assembler_deployment,
-                limits: r.resource()?,
-            });
+            workspaces.push(r.workspace()?);
         }
         let mut users = Vec::new();
         let count = r.count(MAX_INSTANCES)?;
@@ -114,11 +191,11 @@ impl<'a> NativeSelectionProjection<'a> {
             });
         }
         let mut instances = Vec::new();
-        let count = r.count(MAX_INSTANCES)?;
-        if count != forest.root_count() {
+        let native_count = r.count(MAX_INSTANCES)?;
+        if native_count != forest.root_count() {
             return Err(ImportError::Framing);
         }
-        for index in 0..count {
+        for index in 0..native_count {
             let deployment = Deployment {
                 workspace: r.u64()?,
                 user: r.u64()?,
@@ -131,7 +208,13 @@ impl<'a> NativeSelectionProjection<'a> {
             }
             let code = r.blob(MAX_CODE_PROJECTION_BYTES)?;
             let members = r.count(MAX_CODE_MEMBERS)?;
-            r.take(members * 2)?; // Derived member-to-forest mapping, checked by full re-encoding.
+            if workspace {
+                for _ in 0..members {
+                    r.index(forest.node_count())?;
+                }
+            } else {
+                r.take(members * 2)?;
+            } // Derived member mapping still requires full re-encoding.
             let namespace = r.blob(crate::namespace_bindings::MAX_PROJECTION_BYTES)?;
             let environment = match r.u8()? {
                 0 => None,
@@ -161,7 +244,11 @@ impl<'a> NativeSelectionProjection<'a> {
             let count = r.count(MAX_USES)?;
             for _ in 0..count {
                 uses.push(ServiceUseBinding {
-                    member: r.u16()?,
+                    member: if workspace {
+                        r.index(members)?
+                    } else {
+                        r.u16()?
+                    },
                     interface_id: [r.u64()?, r.u64()?],
                     target_slot: r.u32()?,
                 });
@@ -170,7 +257,14 @@ impl<'a> NativeSelectionProjection<'a> {
             let count = r.count(MAX_SLOTS)?;
             for _ in 0..count {
                 let target_slot = r.u32()?;
-                r.take(6)?; // Provider package/interface/executable come from the checked graph.
+                if workspace {
+                    r.index(native_count)?;
+                    r.index(forest.node_count())?;
+                    r.take(4)?;
+                } else {
+                    r.take(6)?;
+                }
+                // Provider Native/package/interface/executable are checked by re-encoding.
                 let provider_slot = r.u32()?;
                 let policy = r.policy()?;
                 let boundary = match r.u8()? {
@@ -201,13 +295,19 @@ impl<'a> NativeSelectionProjection<'a> {
         let count = r.count(MAX_PROVIDERS)?;
         for _ in 0..count {
             let slot = SlotRef {
-                instance: r.u16()?,
+                instance: if workspace {
+                    r.index(native_count)?
+                } else {
+                    r.u16()?
+                },
                 target_slot: r.u32()?,
             };
             r.take(2)?; // Provided interface is derived from the selected entry's slot.
             let policy = r.policy()?;
-            let clients = r.count(MAX_PROVIDERS)?;
-            r.take(clients * 6)?; // The original joint checker reconstructs reverse clients.
+            if !workspace {
+                let clients = r.count(MAX_PROVIDERS)?;
+                r.take(clients * 6)?; // The original joint checker reconstructs reverse clients.
+            }
             providers.push(Provider { slot, policy });
         }
         let mut actions = Vec::new();
@@ -388,6 +488,13 @@ impl<'a> Reader<'a> {
     fn u16(&mut self) -> Result<u16, ImportError> {
         Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
     }
+    fn index(&mut self, count: usize) -> Result<u16, ImportError> {
+        let value = self.u16()?;
+        if usize::from(value) >= count {
+            return Err(ImportError::Framing);
+        }
+        Ok(value)
+    }
     fn u32(&mut self) -> Result<u32, ImportError> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
@@ -424,6 +531,20 @@ impl<'a> Reader<'a> {
             threads: self.u64()?,
             handle_entries: self.u64()?,
             inbound_invocations: self.u64()?,
+        })
+    }
+    fn workspace(&mut self) -> Result<WorkspacePolicy<'a>, ImportError> {
+        let workspace = self.u64()?;
+        let isolation = match self.u8()? {
+            1 => WorkspaceIsolation::VirtualMachine,
+            2 => WorkspaceIsolation::TrustedSandbox,
+            _ => return Err(ImportError::Framing),
+        };
+        Ok(WorkspacePolicy {
+            workspace,
+            isolation,
+            assembler_deployment: self.key()?,
+            limits: self.resource()?,
         })
     }
     fn grant_ref(&mut self) -> Result<GrantRef<'a>, ImportError> {
