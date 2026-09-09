@@ -321,6 +321,95 @@ pub fn encode_invocation_policy_rule(
     Some(bytes)
 }
 
+/// Decode one complete canonical rule. This accepts no alternate wire spelling:
+/// the encoder round-trip below is the final canonicality check.
+pub fn decode_invocation_policy_rule(bytes: &[u8]) -> Option<InvocationPolicyRuleProfile> {
+    if bytes.len() != INVOCATION_POLICY_RULE_CANONICAL_BYTES || bytes[12..16] != [0; 4] {
+        return None;
+    }
+    let mode = InvokeMode::from_raw(bytes[4])?;
+    let call_kind = match bytes[5] {
+        0 => InvocationCallKind::Own,
+        1 => InvocationCallKind::Delegated,
+        _ => return None,
+    };
+    let disposition = match bytes[11] {
+        0 => BulkTerminalDisposition::NoBulk,
+        1 => BulkTerminalDisposition::ReturnOnAnyTerminal,
+        2 => BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+        _ => return None,
+    };
+    let mut attachments =
+        [InvocationAttachmentPolicyProfile::EMPTY; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut index = 0;
+    while index < attachments.len() {
+        let offset = 16 + index * 24;
+        if bytes[offset + 3] != 0 || bytes[offset + 21..offset + 24] != [0; 3] {
+            return None;
+        }
+        let transfer_modes = if bytes[offset + 2] == 0 {
+            if u16::from_le_bytes([bytes[offset], bytes[offset + 1]]) != HandleType::Endpoint as u16
+                || bytes[offset + 4..offset + 21] != [0; 17]
+            {
+                return None;
+            }
+            InvocationTransferModeSet::NONE
+        } else {
+            InvocationTransferModeSet::from_bits(bytes[offset + 2])?
+        };
+        attachments[index] = InvocationAttachmentPolicyProfile {
+            kind: HandleType::from_tag(u16::from_le_bytes([bytes[offset], bytes[offset + 1]]))?,
+            transfer_modes,
+            maximum_rights: read_u64(&bytes[offset + 4..offset + 12]),
+            maximum_operation_budget: read_u64(&bytes[offset + 12..offset + 20]),
+            maximum_delegation_depth: bytes[offset + 20],
+        };
+        index += 1;
+    }
+    let rule = InvocationPolicyRuleProfile {
+        operation: OperationId(read_u32(&bytes[0..4])),
+        mode,
+        call_kind,
+        minimum_inline_words: bytes[6],
+        maximum_inline_words: bytes[7],
+        minimum_descriptor_words: bytes[8],
+        maximum_descriptor_words: bytes[9],
+        attachment_count: bytes[10],
+        attachments,
+        decision: InvocationPolicyDecisionProfile {
+            operation_units: read_u64(&bytes[208..216]),
+            maximum_call_ticks: read_u64(&bytes[216..224]),
+            reservation: decode_budget(&bytes[224..256]),
+            per_origin_outstanding_limit: read_u32(&bytes[256..260]),
+            per_origin_budget_limit: decode_budget(&bytes[260..292]),
+            maximum_delegation_depth: bytes[292],
+            bulk_terminal_disposition: disposition,
+        },
+    };
+    if !rule.is_well_formed() {
+        return None;
+    }
+    let encoded = encode_invocation_policy_rule(rule)?;
+    (encoded.as_slice() == bytes).then_some(rule)
+}
+
+fn read_u32(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(bytes.try_into().unwrap())
+}
+
+fn read_u64(bytes: &[u8]) -> u64 {
+    u64::from_le_bytes(bytes.try_into().unwrap())
+}
+
+fn decode_budget(bytes: &[u8]) -> InvocationBudgetProfile {
+    InvocationBudgetProfile::new(
+        read_u64(&bytes[0..8]),
+        read_u64(&bytes[8..16]),
+        read_u64(&bytes[16..24]),
+        read_u64(&bytes[24..32]),
+    )
+}
+
 fn encode_budget(output: &mut [u8], budget: InvocationBudgetProfile) {
     output[0..8].copy_from_slice(&budget.cpu_ticks.to_le_bytes());
     output[8..16].copy_from_slice(&budget.resident_pages.to_le_bytes());
@@ -500,5 +589,78 @@ mod tests {
             1,
         );
         assert!(!double_bulk.is_well_formed());
+    }
+
+    #[test]
+    fn canonical_rule_decodes_only_exact_profiles() {
+        let mut original = rule(9);
+        original.mode = InvokeMode::Send;
+        original.maximum_inline_words = 2;
+        original.maximum_descriptor_words = 1;
+        original.attachment_count = 2;
+        original.attachments[0] = InvocationAttachmentPolicyProfile::new(
+            HandleType::File,
+            InvocationTransferModeSet::MOVE.union(InvocationTransferModeSet::DELEGATE_EXACT),
+            0x1122,
+            0x3344,
+            3,
+        );
+        original.attachments[1] = InvocationAttachmentPolicyProfile::new(
+            HandleType::Endpoint,
+            InvocationTransferModeSet::DELEGATE,
+            0x5566,
+            0x7788,
+            4,
+        );
+        original.decision.operation_units = 8;
+        original.decision.maximum_call_ticks = 99;
+        original.decision.reservation = InvocationBudgetProfile::new(10, 2, 30, 4);
+        original.decision.per_origin_outstanding_limit = 6;
+        original.decision.per_origin_budget_limit = InvocationBudgetProfile::new(20, 3, 40, 5);
+        original.decision.maximum_delegation_depth = 7;
+        let encoded = encode_invocation_policy_rule(original).unwrap();
+        assert_eq!(decode_invocation_policy_rule(&encoded), Some(original));
+
+        for length in 0..encoded.len() {
+            assert_eq!(decode_invocation_policy_rule(&encoded[..length]), None);
+        }
+        let mut trailing = encoded.to_vec();
+        trailing.push(0);
+        assert_eq!(decode_invocation_policy_rule(&trailing), None);
+        for offset in [12, 15, 16 + 3, 16 + 21, 16 + 24 + 3] {
+            let mut changed = encoded;
+            changed[offset] = 1;
+            assert_eq!(decode_invocation_policy_rule(&changed), None);
+        }
+        for (offset, value) in [(4, 9), (5, 9), (11, 9), (16, 0xff)] {
+            let mut changed = encoded;
+            changed[offset] = value;
+            assert_eq!(decode_invocation_policy_rule(&changed), None);
+        }
+
+        let mut all_slots = rule(10);
+        all_slots.attachment_count = MAX_HANDLE_ATTACHMENTS;
+        for (index, attachment) in all_slots.attachments.iter_mut().enumerate() {
+            *attachment = InvocationAttachmentPolicyProfile::new(
+                if index % 2 == 0 {
+                    HandleType::File
+                } else {
+                    HandleType::Endpoint
+                },
+                InvocationTransferModeSet::MOVE,
+                index as u64 + 1,
+                index as u64 + 11,
+                index as u8,
+            );
+        }
+        let all_slots_bytes = encode_invocation_policy_rule(all_slots).unwrap();
+        assert_eq!(
+            decode_invocation_policy_rule(&all_slots_bytes),
+            Some(all_slots)
+        );
+
+        let mut tail = encoded;
+        tail[303] = 1;
+        assert_eq!(decode_invocation_policy_rule(&tail), None);
     }
 }

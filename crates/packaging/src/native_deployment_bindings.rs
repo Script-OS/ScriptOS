@@ -2,6 +2,9 @@
 //! Selections only: no workspace admission, address spaces or runtime authority.
 use crate::initial_capability_bindings::GrantRef;
 use crate::native_capability_bindings::{NativeCapabilityBindings, SlotRef};
+pub use crate::native_selection_import::{
+    ImportError, NativeSelectionInstance, NativeSelectionProjection,
+};
 use shared::interface_policy::{
     intersect_provider_policy, resolve_resources, OperationResourceLimits,
 };

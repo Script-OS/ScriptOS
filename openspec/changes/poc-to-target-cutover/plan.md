@@ -234,6 +234,10 @@ wire/identity、已发布证据来源和当前可用性继续接线，4.2保持�
 §122补完整namespace/state投影导入，恢复选择后复用原包/域/view/状态检查，再与输入
 canonical字节比较。外部view索引按稳定来源重建；当前授权仍由外层取得。244项
 packaging测试通过，完整Native CAP/realm/资源与每workspace外层导入继续接线。
+§123接通完整SOSNSEL1窗口导入：恢复原始ENV/grant/policy/realm/资源/Action选择，
+复用实际包、namespace及原联合能力/部署检查，重算全部派生字段并全文比较后才调用
+消费方。每workspace发布wire/identity、来源授权及跨实例状态写者入口继续闭合；
+没有新运行对象，4.2保持开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

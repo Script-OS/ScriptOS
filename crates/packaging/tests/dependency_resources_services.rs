@@ -2558,6 +2558,25 @@ mod native_service_assembly {
             assemblers: [&str; 3],
             run: impl FnOnce(&DependencyBindings<'_>, &[InstanceInput<'_, '_>], &[ProviderPolicy<'_>]),
         ) {
+            with_deployment_sources(
+                keys,
+                deployments,
+                assemblers,
+                |graph, inputs, policies, _| run(graph, inputs, policies),
+            );
+        }
+
+        fn with_deployment_sources(
+            keys: Option<&[&str]>,
+            deployments: [Deployment<'_>; 3],
+            assemblers: [&str; 3],
+            run: impl FnOnce(
+                &DependencyBindings<'_>,
+                &[InstanceInput<'_, '_>],
+                &[ProviderPolicy<'_>],
+                &[&Fixture],
+            ),
+        ) {
             let (root, provider, _, interface) = fixtures(false);
             let (root, environment) = if let Some(keys) = keys {
                 let manifest = PackageManifest::parse(&root.manifest).unwrap();
@@ -2672,7 +2691,7 @@ mod native_service_assembly {
                     candidates: &candidates,
                     limits: &provider_limits,
                 });
-                run(graph, &inputs, &providers);
+                run(graph, &inputs, &providers, &packages);
             });
         }
 
@@ -2727,6 +2746,320 @@ mod native_service_assembly {
 
         fn selection(capabilities: &NativeCapabilityBindings<'_>) -> Vec<u8> {
             checked_deployment(capabilities).selection_projection()
+        }
+
+        fn with_imported_selection<R>(
+            bytes: &[u8],
+            sources: &[&Fixture],
+            original_forest: &packaging::dependency_bindings::DependencyForest,
+            run: impl FnOnce(&NativeDeploymentBindings<'_, '_>) -> R,
+        ) -> Result<R, packaging::native_deployment_bindings::ImportError> {
+            use packaging::namespace_bindings::NamespaceProjection;
+            use packaging::native_deployment_bindings::{ImportError, NativeSelectionProjection};
+            let parsed = NativeSelectionProjection::parse(bytes)?;
+            let ordered: Vec<_> = (0..parsed.forest().node_count())
+                .map(|ordinal| {
+                    sources
+                        .iter()
+                        .enumerate()
+                        .find(|(original, _)| {
+                            original_forest.node_ordinal(*original as u16) == Some(ordinal as u16)
+                        })
+                        .unwrap()
+                        .1
+                })
+                .collect();
+            let objects: Vec<Vec<_>> = ordered
+                .iter()
+                .map(|package| package.objects.iter().map(Vec::as_slice).collect())
+                .collect();
+            let packages: Vec<_> = ordered
+                .iter()
+                .zip(&objects)
+                .map(|(package, objects)| PackageInput {
+                    manifest: &package.manifest,
+                    objects,
+                    provenance: &package.provenance,
+                })
+                .collect();
+            let graph = DependencyBindings::check_forest(parsed.forest(), &packages, 1, &keys())
+                .map_err(ImportError::Dependency)?;
+            let external = packaging::external_views::ExternalViews::check(&[]).unwrap();
+            let namespace_inputs: Vec<_> = parsed
+                .instances()
+                .iter()
+                .map(|instance| {
+                    NamespaceProjection::parse(instance.namespace, &external)
+                        .map_err(|_| ImportError::Mismatch)
+                })
+                .collect::<Result<_, _>>()?;
+            // This fixture has one deployment per root and no state on its
+            // remaining runtime package. Reconstruct all root choices together.
+            let state_inputs: Vec<_> = packages
+                .iter()
+                .enumerate()
+                .map(|(node, package)| {
+                    let deployment = parsed
+                        .instances()
+                        .iter()
+                        .find(|instance| usize::from(instance.root) == node)
+                        .unwrap_or(&parsed.instances()[0])
+                        .deployment;
+                    packaging::state_bindings::PackageInput {
+                        manifest: package.manifest,
+                        objects: package.objects,
+                        workspace: deployment.workspace,
+                        user: Some(deployment.user),
+                    }
+                })
+                .collect();
+            let mut state_projections = vec![&[0u8, 0][..]; packages.len()];
+            for (instance, namespace) in parsed.instances().iter().zip(&namespace_inputs) {
+                state_projections[usize::from(instance.root)] = namespace.state_projection();
+            }
+            let states = packaging::state_bindings::StateBindings::check_projections(
+                &state_inputs,
+                &state_projections,
+            )
+            .map_err(|_| ImportError::Mismatch)?;
+            let namespaces: Vec<_> = parsed
+                .instances()
+                .iter()
+                .zip(&namespace_inputs)
+                .map(|(instance, namespace)| {
+                    namespace
+                        .check(
+                            &graph,
+                            &states,
+                            &external,
+                            instance.root,
+                            instance.deployment,
+                        )
+                        .map_err(|_| ImportError::Mismatch)
+                })
+                .collect::<Result<_, _>>()?;
+            let namespaces: Vec<_> = namespaces.iter().collect();
+            parsed.with_checked(&graph, &namespaces, run)
+        }
+
+        #[test]
+        fn complete_native_selection_import_rebuilds_all_checked_inputs_before_callback() {
+            use packaging::native_deployment_bindings::{ImportError, NativeSelectionProjection};
+            let deployments = [
+                Deployment {
+                    workspace: 7,
+                    user: 11,
+                    key: "app",
+                },
+                Deployment {
+                    workspace: 8,
+                    user: 11,
+                    key: "provider",
+                },
+                Deployment {
+                    workspace: 7,
+                    user: 11,
+                    key: "other",
+                },
+            ];
+            with_deployment_sources(
+                Some(&["LANG", "TERM"]),
+                deployments,
+                ["assembler-a", "assembler-b", "assembler-a"],
+                |graph, inputs, policies, packages| {
+                    let capabilities =
+                        NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                    let limits = resource_limits(1_000, 5);
+                    let workspaces = [
+                        WorkspacePolicy {
+                            workspace: 7,
+                            isolation: WorkspaceIsolation::VirtualMachine,
+                            assembler_deployment: "assembler-a",
+                            limits,
+                        },
+                        WorkspacePolicy {
+                            workspace: 8,
+                            isolation: WorkspaceIsolation::TrustedSandbox,
+                            assembler_deployment: "assembler-b",
+                            limits,
+                        },
+                    ];
+                    let users = [7, 8].map(|workspace| UserLimits {
+                        workspace,
+                        user: 11,
+                        limits,
+                    });
+                    let boundaries: Vec<_> = [0, 2]
+                        .into_iter()
+                        .map(|instance| BoundaryPolicy {
+                            client: SlotRef {
+                                instance,
+                                target_slot: 2,
+                            },
+                            gateway: grant_ref(),
+                            candidates: inputs[usize::from(instance)].policies[0].candidates,
+                            limits: inputs[usize::from(instance)].policies[0].limits,
+                        })
+                        .collect();
+                    let actions = [
+                        NativeAction {
+                            name: "other",
+                            instance: 2,
+                        },
+                        NativeAction {
+                            name: "run",
+                            instance: 0,
+                        },
+                        NativeAction {
+                            name: "serve",
+                            instance: 1,
+                        },
+                    ];
+                    let original = NativeDeploymentBindings::check(
+                        &capabilities,
+                        &workspaces,
+                        &users,
+                        &[limits; 3],
+                        &actions,
+                        &boundaries,
+                    )
+                    .unwrap();
+                    let bytes = original.selection_projection();
+                    let forest = capabilities.dependency_forest();
+                    with_imported_selection(&bytes, packages, forest, |imported| {
+                        assert_eq!(imported.selection_projection(), bytes);
+                        assert_eq!(imported.actions().len(), 3);
+                        assert_eq!(imported.boundaries().len(), 2);
+                        assert_eq!(
+                            imported.correspondence(&original),
+                            [
+                                NativeInstanceMatch {
+                                    previous: 0,
+                                    current: 0
+                                },
+                                NativeInstanceMatch {
+                                    previous: 2,
+                                    current: 1
+                                },
+                                NativeInstanceMatch {
+                                    previous: 1,
+                                    current: 2
+                                },
+                            ]
+                        );
+                        assert_eq!(
+                            imported.check_external_targets(7, &original).unwrap(),
+                            [NativeInstanceMatch {
+                                previous: 1,
+                                current: 2
+                            }]
+                        );
+                    })
+                    .unwrap();
+
+                    // Claimed finals are never inputs to policy composition. A
+                    // well-formed alternate final must fail before the callback.
+                    let final_rule = shared::invocation_policy::encode_invocation_policy_rule(
+                        capabilities.providers()[0].effective[0],
+                    )
+                    .unwrap();
+                    let at = bytes
+                        .windows(final_rule.len())
+                        .rposition(|part| part == final_rule)
+                        .unwrap();
+                    let mut forged = bytes.clone();
+                    forged[at + 216] ^= 1;
+                    let called = std::cell::Cell::new(false);
+                    let result =
+                        with_imported_selection(&forged, packages, forest, |_| called.set(true));
+                    assert_eq!(result, Err(ImportError::Mismatch));
+                    assert!(!called.get());
+
+                    let code = capabilities.instances()[0]
+                        .initial()
+                        .services()
+                        .code()
+                        .code_projection();
+                    let at = bytes
+                        .windows(code.len())
+                        .position(|part| part == code)
+                        .unwrap()
+                        + code.len();
+                    let mut forged = bytes.clone();
+                    forged[at + 4..at + 6].copy_from_slice(&u16::MAX.to_le_bytes());
+                    assert_eq!(
+                        with_imported_selection(&forged, packages, forest, |_| ()),
+                        Err(ImportError::Mismatch)
+                    );
+
+                    let final_rule = shared::invocation_policy::encode_invocation_policy_rule(
+                        *capabilities.providers()[0].effective.last().unwrap(),
+                    )
+                    .unwrap();
+                    let at = bytes
+                        .windows(final_rule.len())
+                        .rposition(|part| part == final_rule)
+                        .unwrap()
+                        + final_rule.len();
+                    assert_eq!(&bytes[at..at + 4], &2u32.to_le_bytes());
+                    let mut forged = bytes.clone();
+                    forged[at + 4..at + 6].copy_from_slice(&u16::MAX.to_le_bytes());
+                    assert_eq!(
+                        with_imported_selection(&forged, packages, forest, |_| ()),
+                        Err(ImportError::Mismatch)
+                    );
+
+                    let mut wrong_environment = bytes.clone();
+                    let at = bytes.windows(4).position(|part| part == b"LANG").unwrap();
+                    wrong_environment[at] = b'X';
+                    assert!(matches!(
+                        with_imported_selection(&wrong_environment, packages, forest, |_| ()),
+                        Err(ImportError::Capabilities(JointError::Environment(_)))
+                    ));
+
+                    let mut instance_prefix = Vec::new();
+                    instance_prefix.extend_from_slice(&7u64.to_le_bytes());
+                    instance_prefix.extend_from_slice(&11u64.to_le_bytes());
+                    instance_prefix.extend_from_slice(&3u64.to_le_bytes());
+                    instance_prefix.extend_from_slice(b"app");
+                    let at = bytes
+                        .windows(instance_prefix.len())
+                        .position(|part| part == instance_prefix)
+                        .unwrap()
+                        + instance_prefix.len();
+                    let mut excessive_resources = bytes.clone();
+                    excessive_resources[at + 8..at + 16].copy_from_slice(&u64::MAX.to_le_bytes());
+                    assert_eq!(
+                        with_imported_selection(&excessive_resources, packages, forest, |_| ()),
+                        Err(ImportError::Deployment(ResourceError::Limits))
+                    );
+
+                    // The final three action records are other/run/serve. A
+                    // decoder cannot silently sort a persisted noncanonical list.
+                    let at = bytes.len() - (15 + 13 + 15);
+                    let mut unordered_actions = bytes.clone();
+                    unordered_actions[at..at + 13].copy_from_slice(&bytes[at + 15..at + 28]);
+                    unordered_actions[at + 13..at + 28].copy_from_slice(&bytes[at..at + 15]);
+                    assert_eq!(
+                        with_imported_selection(&unordered_actions, packages, forest, |_| ()),
+                        Err(ImportError::Deployment(ResourceError::ActionOrder))
+                    );
+
+                    for length in 0..bytes.len() {
+                        assert!(
+                            NativeSelectionProjection::parse(&bytes[..length]).is_err(),
+                            "length={length}"
+                        );
+                    }
+                    let mut trailing = bytes.clone();
+                    trailing.push(0);
+                    assert!(NativeSelectionProjection::parse(&trailing).is_err());
+                    assert!(NativeSelectionProjection::parse(
+                        &original.related_projection(0).unwrap()
+                    )
+                    .is_err());
+                },
+            );
         }
 
         fn related(capabilities: &NativeCapabilityBindings<'_>, root: u16) -> Vec<u8> {
@@ -4479,6 +4812,27 @@ mod native_service_assembly {
                 expected[..8].copy_from_slice(b"SOSNSEL1");
                 expected[8] = 4;
                 assert_eq!(empty, expected);
+                let parsed =
+                    packaging::native_deployment_bindings::NativeSelectionProjection::parse(
+                        &expected,
+                    )
+                    .unwrap();
+                parsed
+                    .with_checked(graph, &[], |imported| {
+                        assert_eq!(imported.selection_projection(), expected);
+                        assert!(imported.actions().is_empty());
+                    })
+                    .unwrap();
+                for offset in [8, 20, 24, 28, 32, 36] {
+                    let mut oversized = expected;
+                    oversized[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+                    assert!(
+                        packaging::native_deployment_bindings::NativeSelectionProjection::parse(
+                            &oversized,
+                        )
+                        .is_err()
+                    );
+                }
                 assert_eq!(
                     NativeDeploymentBindings::check(
                         &capabilities,

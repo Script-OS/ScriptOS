@@ -299,6 +299,31 @@ node、entry/executable 的重复身份字段、provenance roster、runtime gene
 ENV。它记录静态选择及其原始 candidate/limit/effective 三份 policy 输入，不因此成为来源
 授权、HiveBase admission、隔离审批、PolicySet 安装或 Process/AddressSpace 身份。
 
+### 完整选择窗口导入（临时§123）
+
+`NativeSelectionProjection::parse` 解码上述 SOSNSEL1。它先按既有各表容量检查
+count/blob 长度，再恢复部署、ENV、grant source、原始 candidate/limit、边界和 Action。
+304-byte candidate 使用 shared 的原编码逆向解码，保留完整 attachment 和四维预算；
+未知枚举、非零保留字节、非规范 unused slot、截断和尾随均拒绝。parse 成功只说明
+有界结构可读，尚不保证跨表引用、排序、资源或 policy 求交有效。
+
+外层从 forest 获取真实包，按 canonical node 顺序调用 `DependencyBindings::check_forest`；
+从每项的 deployment/namespace bytes 重建原 namespace。状态写者仍须联合检查，完整
+外部 view 正文及来源授权仍由外层取得。不能把逐 namespace 的独立检查当作跨实例
+单写保证；当前 NamespaceBindings 不保留共同 StateBindings 的证明，这一接缝需在
+正式每 workspace 装配入口闭合。
+
+`with_checked` 核对同一 forest 与完整 namespace 字节，从实际 checked graph 重建 code
+closure，再调用原 NativeCapabilityBindings 和 NativeDeploymentBindings。输入中的 code
+成员映射、provider package/interface/executable、最终 policy 和反向 client 表只作全文
+核对；实际值从依赖选择和原始 candidate/limit 重新计算。最终 selection_projection 必须
+与整份输入逐 byte 相同，随后才调用消费方；不会先返回部分 checked 结果。
+
+空窗口仍是原 40-byte 编码，使用原 checked graph 上的空 Native 组合，不新增空包图。
+此入口接通 host 多 workspace 选择窗口，不改变编码，也没有提前定义每 workspace 的
+Assembly 发布 wire/hash。发布证据取得、当前可用性、联合状态写者与完整身份链仍在
+4.2 后续闭合，回调结果不承担运行准入或来源授权。
+
 ## 节点名、相等性与reconciliation
 
 持久PackageInstances表使用显式、部署域内唯一的声明键，供Actions和各类bindings引用。

@@ -5737,3 +5737,44 @@ tag/容量/尾随拒绝；AllAuthorized/Named、64名称及256挂载可导入。
 branch/access漂移不再匹配；state覆盖schema/owner/迁移、重复写者、合法只读共享和重编号。
 packaging全量244项通过，日志`target/namespace-import-tests.log`；OpenSpec strict、
 目标rustfmt、diff及新增本地链接检查通过。
+
+## 123. 完整Native选择窗口导入，派生值重算后才交给消费方
+
+2026-09-09，继续4.2。§119–122已分别恢复依赖forest、实际代码闭包与namespace/state，
+本轮把剩余ENV、初始grant、服务candidate/limit、隔离、资源、跨域boundary和Action
+接回原Native联合检查。沿用SOSNSEL1，不增加wire版本、摘要或运行对象。实现边界见
+[Assembly身份设计](assembly-identity-design.md#完整选择窗口导入临时123)。
+
+parse先检查既有各字段容量，字符串/blob借用输入，表项保留typed选择。shared补原
+304-byte InvocationPolicyRule解码，完整读取八个attachment槽、所有预算维度、枚举
+及保留字段，再用原encoder检查唯一编码。Native parser不把输入里的final当candidate，
+也不拿code成员映射、provider interface/executable或反向client表构造实际关联。
+
+with_checked接收从实际包/profile/provenance检查过的graph和按声明顺序重建的namespace。
+先比较多根forest及namespace全文，再从实际graph恢复code closure，调用原能力和部署
+检查器，重新求出provider/client/boundary最终规则、引用、覆盖和排序。最后完整编码
+必须逐byte等于输入，才执行消费方callback。局部借用结果留在回调存活期内，不增加
+自引用owner或可公开使用的半成品。空窗口仍使用原40-byte编码和空Native组合。
+
+架构接缝单独记录：NamespaceBindings目前只保留所选state投影，无法证明多个namespace
+来自同一组StateBindings检查。调用者仍须联合检查全部写者，不能用各自成功的检查
+绕过单写约束。测试夹具已使用共同状态检查，接口明确此前置条件；正式每workspace
+装配入口需要按部署绑定域闭合它，尤其是多个Native共享同一包node但部署域不同的
+情况。本轮不扩展状态对象模型，也不宣称回调结果已具备跨实例lease或授权。
+
+SOSNSEL1仍是host多workspace选择窗口。每workspace持久发布wire/hash、获授权的完整
+target证据取得、当前可用性和Assembly/Action/LoadPlan/cache身份继续实现，4.2不勾选。
+独立代理复核未发现当前解码与回调屏障的阻断问题；父代理补充上述状态接缝的明确限制。
+
+验证：带实际包重新导入的三Native跨workspace组合，含ENV、完整namespace、provider
+聚合、两条boundary和Action；导入前后完整bytes、相关对应和外部target核对一致。
+篡改final、code成员与反向client引用、ENV成员、实例资源或Action顺序均拒绝；final
+失败不会调用消费方。全窗口逐长度截断、尾随、related magic、空窗口和超大计数覆盖。
+grant单元测试覆盖Caller四种TransferMode、File/Endpoint NamedGrant、完整接口revision
+及digest、未知tag/u16 handle kind/非法presence、UTF-8和整数边界。规则解码覆盖全部
+八槽、四维预算、保留字节、尾部与所有截断。
+
+packaging248项、shared349项共597项通过，日志`target/native-selection-import-tests.log`；
+联合状态夹具调整后定向回归通过，日志`target/native-selection-import-integration.log`。
+RV64 shared package-format no_std编译通过，日志`target/native-selection-import-rv64.log`；
+OpenSpec strict、目标rustfmt、diff及新增本地链接检查通过。
