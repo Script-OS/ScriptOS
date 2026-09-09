@@ -4671,3 +4671,50 @@ RecoverOpen通过；host按原shared格式独立核对Closed → Open → Recove
 control中全等，actual Ready请求/回复、PM Start的ClockEpoch1/2与磁盘事实对应。
 OpenSpec严格检查、rustfmt/diff和局部链接检查通过。4.3现已勾选；下一步回到4.2尚缺的
 完整namespace/realm/capability及联合装配identity，4.4持久发布继续独立处理，不提前开4.5。
+
+## 98. namespace完整授权输入与已发布DataGrant访问路径的撤销
+
+承接`4f73c69`，4.3已闭合，回到4.2的完整namespace/realm/capability输入。核对D108和
+architecture index后发现，已打开文件/目录/派生流在DataGrant revoke后的处理明确仍是
+未决项。仅把grant名字或未知digest塞进namespace分量，会绕过这个前置，不能继续用
+“/app与/deps已经派生”代签完整namespace。本轮先按用户授权固定取舍，不先造新wire。
+
+新增`namespace-authority-design.md`，定义同一份持久选择与激活/访问事实的分界。持久
+输入保留完整grant来源、typed subject/对象根、rights、派生范围与lifetime选择；当前
+provider/object/ClockEpoch、grant撤销状态与AbsoluteDeadline必须由原权威重查。持续
+授权须由来源显式声明，session授权不可凭重启续期；扩大或改目标需要新的明确授权。
+对象名字仍由VFS owner认证，不拿raw-store offset、path或任意摘要自证身份。
+
+推荐采用revoke同时覆盖已打开目录/文件及派生ByteSource/ByteSink的语义：来源mutation
+门关闭新操作/派生/发布，与Open/Delegate竞争；所有子授权保持祖先lineage。已接受
+effect按原operation保留，pending和部分I/O必须报告真实终态/count，不把已创建/截断/
+提交写入倒放。结果不确定仍为Unknown/Pending，revoke完成屏障还要等旧事务结果处理、
+buffer/credit附件及MM mapping/fault路径回收。epoch翻转本身不能证明CPU已失去PTE访问。
+已读私有bytes和独立授权不受回收，进程退出不撤销owner授给其它主体的授权。
+
+持久撤销独立于workspace snapshot，来源重启后不得把旧名字或clock重新解释为有效
+handle。VFS owner处理授权，MM处理原typed映射撤销/D130/shootdown，D90处理进程原
+lifecycle附件，不新增SYSTEM grant root、PM授权副本或VFS直接清PTE接口。实际持久
+revoke/journal/receipt、文件effect及reply-loss仍按4.4/VFS独立门设计和验收。
+
+七根namespace全部由同一checked选择导出：content/state不能再传一份重绑定；data是
+明确授权的稀疏子树，合成祖先不暗示遍历owner整树的权限；不做mount shadow、union
+权限合并或默认disk。外部view静态closure要完整且与认证revision一致，DAG共享允许，
+任意cycle拒绝；service环、symlink文本与静态mount图分开。
+
+持久binding名称选UTF-8原bytes、大小写敏感，无Unicode normalization/case-folding/
+转义；规范path拒绝重复/末尾斜线、dot/dotdot及控制字节。这个规则不预处理运行期
+PathText，也不改变D108逐分量的symlink/parent语义。owner alias是显式显示投影，完整
+Namespace/Assembly包含它，相关实例投影只剔除被标记的显示段；owner、grant、对象根、
+rights和其它路径仍保留，避免把用户rename与权限变更混成一种失效。
+
+低消耗子代理只读审计D108、文件流、D90和映射撤销的既有约束，再复核新增设计。父代理
+整理完整输入与完成边界，并同步architecture正文/索引、assembly设计和OpenSpec入口。
+本轮未增加无法真实认证的grant fact、假policy codec或新runtime状态。剩余typed名字/
+rights/容量与完整canonical编码仍须共同实现；4.2保持开放，已完成4.3及C3证据不变。
+
+复核补充：仍有合法ReadBorrowed attachment时禁止scrub，最后引用必须有真实scrub/recycle
+才可复用；选择性grant撤销不铸造整个AddressSpace的D130 receipt。`GrantRevoked`只是
+本设计的VFS/文件流业务终态名，当前kernel ABI没有该状态，后续wire须明确映射而非私占
+错误码。OpenSpec严格检查、diff检查和新增/改动文档的本地链接核验通过；文档设计变更
+不重跑kernel/QEMU，也不把之前的运行证据移作DataGrant实现证明。

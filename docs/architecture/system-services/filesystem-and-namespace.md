@@ -89,7 +89,10 @@ Rename(parent, old, dst, new)        # 移动 link entry 本身
 - ramfs 等 mutable backend 为每个相关 directory 使用 mutation sequence/lock，发布结果前重新验证；
 - 外部 filesystem adapter 必须提供等价的 resolve/open 原子边界或由 provider 持有有界锁；无法证明时返回 `NamespaceChanged/BackendRace`，不能继续使用旧 path tuple。
 
-发生并发 mutation 时，provider 可以在调用 budget 内有界重启；超过 attempt/deadline 返回 `NamespaceChanged`。DataGrant revoke 与 handle publish 同样在线性化门竞争：revoke 先提交时本次 follow 不能发布新 target handle，open 先提交时返回的 handle 进入独立 DataGrant handle-revocation 契约，symlink 本身不提供 grandfathering 或额外 pin。已有 handle 在后续 grant revoke 时的完整处理仍由待确认的通用 DataGrant contract 决定，D108 不偷渡该项决策。
+发生并发 mutation 时，provider 可以在调用 budget 内有界重启；超过 attempt/deadline 返回 `NamespaceChanged`。DataGrant revoke 与 handle publish 同样在线性化门竞争：revoke 先提交时本次 follow 不能发布新 target handle，open 先提交时返回的 handle 进入独立 DataGrant handle-revocation 契约，symlink 本身不提供 grandfathering 或额外 pin。已有handle的后续撤销语义已于2026-09-09按用户授权固定：Directory/File及派生文件流保留
+来源lineage，每次操作重查当前grant；撤销关闭新准入，完成屏障还要等待旧事务及typed
+映射回收。已接受的业务effect不回滚，未知结果不冒充完成；持久撤销独立于workspace
+snapshot。完整分界及待实现验收见[namespace授权设计](../../../openspec/changes/poc-to-target-cutover/namespace-authority-design.md)。
 
 ### 循环、长度和资源耗尽
 

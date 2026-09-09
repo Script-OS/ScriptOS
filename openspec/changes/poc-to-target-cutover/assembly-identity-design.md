@@ -85,8 +85,9 @@ export内只改变执行variant可以保持内容视图相同，但完整实例�
 
 本轮复核保留D108的两种解析来源：进程NamespaceHandle固定其完整namespace root；直接
 委托的窄DirectoryHandle固定synthetic single-binding root。复用底层包/数据内容不合并这两种
-authority，不把窄handle自动提升为进程root。DataGrant对已发布handle的revoke契约及外部
-view静态环检查继续随完整DataGrant/VFS输入单独处理，不混入本内容派生函数。
+authority，不把窄handle自动提升为进程root。DataGrant对已发布handle/流/映射的revoke
+边界、七根的完整来源、显示投影与静态view闭包规则现由[namespace授权设计](namespace-authority-design.md)
+固定（临时§98）。完整typed输入/wire及静态环检查仍须联合实现，不混入本内容派生函数。
 
 ## StateBinding绑定branch，不绑定每次写入后的head
 

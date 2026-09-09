@@ -127,6 +127,10 @@ TargetText，不补隐式依赖或放宽执行选型；namespace canonical输入
 host/cross/ELF/signed raw门、两轮七根Ready/CryptoReady及同盘Open → RecoverOpen均通过。
 shared305、packaging141项通过，4.3完成；4.2完整装配identity和4.4持久发布仍开放。
 栈配置沿用256/240/16KiB，runtime最深231,328字节；bootstrap60,816、HS126,096字节。
+§98核对并补定完整namespace授权前置：七根的单一输入、显式owner显示投影、静态view
+closure，以及DataGrant对已打开目录/文件/派生流/映射的撤销与完成屏障。取舍已进入
+`namespace-authority-design.md`和authority正文；完整typed输入/wire与联合identity仍待实现，
+没有新增VFS运行时或把未知grant digest当作完整policy，4.2保持开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
