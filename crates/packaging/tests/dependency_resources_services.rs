@@ -2639,6 +2639,17 @@ mod native_service_assembly {
                 let joint = NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
                 assert_eq!(joint.instances().len(), 3);
                 assert_eq!(joint.providers().len(), 2);
+                assert_eq!(joint.declaration_order(), [0, 2, 1]);
+                let forest = joint.dependency_forest();
+                assert_eq!(&forest.as_bytes()[..10], &[3, 0, 0, 0, 1, 0, 2, 0, 4, 0]);
+                for (node, ordinal) in [(0, 0), (3, 1), (1, 2), (2, 3)] {
+                    assert_eq!(forest.node_ordinal(node), Some(ordinal));
+                }
+                assert_eq!(forest.node_ordinal(u16::MAX), None);
+                assert_eq!(
+                    forest.as_bytes(),
+                    graph.dependency_forest(&[0, 3, 1]).unwrap().as_bytes()
+                );
                 let shared = &joint.providers()[0];
                 assert_eq!(shared.slot, policies[0].slot);
                 assert_eq!(shared.provided_interface, 0);
@@ -2810,6 +2821,9 @@ mod native_service_assembly {
                 ));
                 let empty = NativeCapabilityBindings::check(graph, &[], &[]).unwrap();
                 assert!(empty.instances().is_empty() && empty.providers().is_empty());
+                assert!(empty.declaration_order().is_empty());
+                assert_eq!(empty.dependency_forest().as_bytes(), &[0, 0, 0, 0]);
+                assert_eq!(empty.dependency_forest().node_ordinal(0), None);
             });
         }
 
@@ -2918,6 +2932,21 @@ mod native_service_assembly {
                     let checked =
                         NativeCapabilityBindings::check(graph, &reordered, &moved_policies)
                             .unwrap();
+                    assert_eq!(
+                        original.dependency_forest().as_bytes(),
+                        checked.dependency_forest().as_bytes()
+                    );
+                    let names: Vec<_> = checked
+                        .declaration_order()
+                        .into_iter()
+                        .map(|i| {
+                            checked.instances()[usize::from(i)]
+                                .initial()
+                                .deployment()
+                                .key
+                        })
+                        .collect();
+                    assert_eq!(names, ["app", "other", "provider"]);
                     for (before, after) in original.providers().iter().zip(checked.providers()) {
                         assert_eq!(before.effective, after.effective);
                         assert_eq!(before.candidates, after.candidates);
@@ -3094,6 +3123,7 @@ mod native_service_assembly {
                         ]
                     );
                     let snapshot = (
+                        joint.dependency_forest().as_bytes().to_vec(),
                         joint.providers()[0].effective.clone(),
                         joint.providers()[0].clients.clone(),
                         joint

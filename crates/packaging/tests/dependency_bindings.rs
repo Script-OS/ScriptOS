@@ -142,6 +142,98 @@ fn actual_two_providers_change_only_the_chosen_dependency_closure() {
 }
 
 #[test]
+fn dependency_forest_handles_empty_repeated_invalid_and_bounded_roots() {
+    let graph = check(&FULL, &[edge(0, 1)], &[]).unwrap();
+    let empty = graph.dependency_forest(&[]).unwrap();
+    assert_eq!(empty.as_bytes(), &[0, 0, 0, 0]);
+    assert_eq!(empty.node_ordinal(0), None);
+    let repeated = graph.dependency_forest(&[1, 1, 0]).unwrap();
+    assert_eq!(&repeated.as_bytes()[..8], &[3, 0, 0, 0, 0, 0, 1, 0]);
+    assert_eq!(repeated.node_ordinal(1), Some(0));
+    assert_eq!(repeated.node_ordinal(0), Some(1));
+    assert_eq!(repeated.node_ordinal(2), None);
+    assert_eq!(graph.dependency_forest(&[3]).err(), Some(Error::Reference));
+    assert_eq!(
+        graph.dependency_forest(&[u16::MAX]).err(),
+        Some(Error::Reference)
+    );
+    let maximum = graph.dependency_forest(&[0; MAX_PACKAGES]).unwrap();
+    assert_eq!(
+        &maximum.as_bytes()[..2],
+        &(MAX_PACKAGES as u16).to_le_bytes()
+    );
+    assert_eq!(
+        graph.dependency_forest(&vec![0; MAX_PACKAGES + 1]).err(),
+        Some(Error::Capacity)
+    );
+}
+
+#[test]
+fn dependency_forest_preserves_alias_roots_and_distinguishes_duplicate_nodes() {
+    let inputs = [
+        copy_input(&FULL[0]),
+        copy_input(&FULL[1]),
+        copy_input(&FULL[0]),
+        copy_input(&FULL[1]),
+    ];
+    let shared = check(&inputs, &[edge(0, 1), edge(2, 1)], &[]).unwrap();
+    let duplicated = check(&inputs, &[edge(0, 1), edge(2, 3)], &[]).unwrap();
+    // Independent rooted projections lose the distinction between these graphs.
+    for root in [0, 2] {
+        assert_eq!(
+            shared.dependency_projection(root).unwrap(),
+            duplicated.dependency_projection(root).unwrap()
+        );
+    }
+    let shared_forest = shared.dependency_forest(&[0, 2]).unwrap();
+    let duplicated_forest = duplicated.dependency_forest(&[0, 2]).unwrap();
+    assert_ne!(shared_forest.as_bytes(), duplicated_forest.as_bytes());
+    assert_eq!(duplicated_forest.node_ordinal(3), Some(3));
+    assert_eq!(shared_forest.node_ordinal(3), None);
+    assert_eq!(shared_forest.node_ordinal(2), Some(1));
+
+    // Independent full expected bytes: two root references, three nodes, both
+    // consumer edges point to canonical node 2 regardless of their input IDs.
+    let mut golden = vec![2, 0, 0, 0, 1, 0, 3, 0];
+    for (ordinal, input) in [0, 2, 1].into_iter().enumerate() {
+        golden.extend_from_slice(
+            &PackageManifest::parse(inputs[input].manifest)
+                .unwrap()
+                .revision_digest(),
+        );
+        let consumer = ordinal < 2;
+        golden.extend_from_slice(&(u16::from(consumer)).to_le_bytes());
+        golden.extend_from_slice(&0u16.to_le_bytes());
+        if consumer {
+            golden.extend_from_slice(&9u32.to_le_bytes());
+            golden.extend_from_slice(&[1, 0, 2, 0, 0, 0, 0, 0]);
+        }
+    }
+    assert_eq!(shared_forest.as_bytes(), golden);
+}
+
+#[test]
+fn single_root_forest_body_is_the_existing_projection_and_is_renumber_stable() {
+    let original = check(&FULL, &[edge(0, 1)], &[]).unwrap();
+    let expected = original.dependency_projection(0).unwrap();
+    let forest = original.dependency_forest(&[0]).unwrap();
+    assert_eq!(&forest.as_bytes()[4..], expected.as_slice());
+    assert_eq!(forest.node_ordinal(0), Some(0));
+    assert_eq!(forest.node_ordinal(1), Some(1));
+
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [2, 1, 0]] {
+        let consumer = order.iter().position(|&n| n == 0).unwrap() as u16;
+        let provider = order.iter().position(|&n| n == 1).unwrap() as u16;
+        let inputs = order.map(|n| copy_input(&FULL[n]));
+        let graph = check(&inputs, &[edge(consumer, provider)], &[]).unwrap();
+        let projection = graph.dependency_projection(consumer).unwrap();
+        let forest = graph.dependency_forest(&[consumer]).unwrap();
+        assert_eq!(&forest.as_bytes()[4..], projection.as_slice());
+        assert_eq!(&forest.as_bytes()[4..], expected.as_slice());
+    }
+}
+
+#[test]
 fn content_mounts_use_exact_self_and_only_the_direct_export() {
     for inputs in [&FULL, &STRIPPED] {
         let first = check(inputs, &[edge(0, 1)], &[]).unwrap();

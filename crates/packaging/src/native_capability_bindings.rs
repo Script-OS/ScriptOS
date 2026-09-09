@@ -1,7 +1,7 @@
 //! Joint ordinary Native initial capabilities and shared provider policies.
 //! Includes persistent environment constraints, never a launch's actual EnvView.
 //! This checks static selections; it authenticates no source and installs no policy.
-use crate::dependency_bindings::{DependencyBindings, MAX_PACKAGES};
+use crate::dependency_bindings::{DependencyBindings, DependencyForest, MAX_PACKAGES};
 use crate::initial_capability_bindings::{
     Deployment, InitialCapabilityBindings, SlotChoice, Source,
 };
@@ -86,6 +86,7 @@ pub enum Error {
 pub struct NativeCapabilityBindings<'a> {
     instances: Vec<NativeInstanceBindings<'a>>,
     providers: Vec<ResolvedProviderPolicy>,
+    dependencies: DependencyForest,
 }
 
 impl<'a> NativeCapabilityBindings<'a> {
@@ -225,9 +226,15 @@ impl<'a> NativeCapabilityBindings<'a> {
                 });
             }
         }
+        let roots: Vec<_> = declaration_order(&instances)
+            .into_iter()
+            .map(|i| inputs[usize::from(i)].root)
+            .collect();
+        let dependencies = graph.dependency_forest(&roots).map_err(Error::Dependency)?;
         Ok(Self {
             instances,
             providers,
+            dependencies,
         })
     }
 
@@ -239,4 +246,26 @@ impl<'a> NativeCapabilityBindings<'a> {
     pub fn providers(&self) -> &[ResolvedProviderPolicy] {
         &self.providers
     }
+
+    /// Declaration order for a complete table, distinct from rooted instance
+    /// equivalence. Keys name selections; they do not mint identities or quotas.
+    pub fn declaration_order(&self) -> Vec<u16> {
+        declaration_order(&self.instances)
+    }
+
+    /// Same checked graph, anchored in declaration order. Keeps all selected
+    /// package dependencies and cross-root sharing, including unused variants'
+    /// choices. This is a dependency component, not the complete Assembly.
+    pub fn dependency_forest(&self) -> &DependencyForest {
+        &self.dependencies
+    }
+}
+
+fn declaration_order(instances: &[NativeInstanceBindings<'_>]) -> Vec<u16> {
+    let mut order: Vec<_> = (0..instances.len() as u16).collect();
+    order.sort_unstable_by_key(|&i| {
+        let deployment = instances[usize::from(i)].initial().deployment();
+        (deployment.workspace, deployment.key)
+    });
+    order
 }

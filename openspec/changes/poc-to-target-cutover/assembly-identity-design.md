@@ -281,6 +281,38 @@ bisimulation折叠。无法证明对应时显式重新建立受影响组，不�
 声明键仍可对应且完整相关输入、拓扑未变的组必须复用；不能以“尚未实现对应证明”为由
 在每次更新时全量重建，或用这种保守路径代签无关子图不受影响的验收。
 
+### Native 组合的多根依赖投影（临时§113）
+
+单独编码每个root会丢失跨root共享关系：两个consumer各自的rooted投影可以完全相同，
+但它们可能共用一个provider节点，也可能各自指向一份相同self的独立节点。完整装配
+必须保留这一区别，不能通过拼接每个root的局部digest恢复它。
+
+`NativeCapabilityBindings`现在从同一checked图保留`DependencyForest`。先按
+`(workspace,deployment key)`排列全部Native声明，再以这个顺序给出package roots；
+原规则已要求workspace内声明键唯一，User仍是实际部署字段，不从排序键推导授权。
+同一package node的多个entry部署可以重复作root，重复root保留引用，不复制图节点。
+
+先按root顺序给所有不同root编号，再沿Content slot优先、Service InterfaceId随后
+的固定边序做BFS；这样完整保留环、共享、相同self不同node和每条optional absence。
+遍历全部包级Content/Service选择，包含当前Native variant没有执行的选择；实际加载
+成员继续只由NativeCodeClosure决定，不能把forest全体节点当作待加载ELF或provider进程。
+
+bytes为LE `root_count:u16`、逐root的canonical ordinal:u16，再接原dependency projection
+的node_count及节点/边正文。至多64个root、64个可达node，最多149,892 bytes。空根表
+编码为两个零u16；不引用任何输入节点。原单根projection及其digest v1字节保持不变，
+两条路径共用正文encoder，forest不再生成局部hash或外部decoder。
+
+原输入node编号只保留在只读的local→canonical查询中，不进入bytes；Native声明顺序
+由`declaration_order()`给出，外层需用相应映射编码原provider/client、Action等引用。
+原字节仍未包含部署键、User/隔离、CAP/ENV/资源及Action正文，所以它不是Assembly或
+PackageInstance身份。外层必须联合所有持久字段后才形成完整身份。
+
+只包含选中roots可达的闭包。未引用的输入包仍经过原self/profile/provenance检查，但
+不因为在host候选集合中出现就成为已装配节点。独立待保留包或其它执行格式若要进入
+完整Assembly，须由对应声明显式锚定，不能沿输入数组顺序补入或静默当作Native部署。
+相关实例身份也不能使用全局forest：新增不相关部署可以改变全局编码，却不应重建
+原实例。其真正相关的有环policy/依赖投影和完整wire/identity仍继续实现。
+
 ## Action、LoadPlan和缓存单向消费装配
 
 Assembly包含action的声明键、目标节点、entry及选型，引用图中同一份binding/policy。

@@ -5377,3 +5377,36 @@ Action 表解析域及 head 联合认证。当前 namespace 只校验其名字�
 UTF-8 64-byte 与 256 项容量边界。原 self/profile/provenance fixture 全部继续通过，
 这些是静态声明/引用证据，不是运行 lookup 或启动证据。packaging 全量 213 项、
 OpenSpec strict、目标 rustfmt、diff 与新增文档本地链接检查通过。
+
+
+## 113. 保留跨 Native 部署的依赖共享关系
+
+2026-09-09，继续 4.2。准备完整身份编码时发现现有结果只保留各 Native code closure
+和初始服务选择，缺少原包级多根依赖拓扑。两个本地 rooted projection 一样，不能
+证明“两个consumer共用一个provider”和“各有相同self的独立provider”相同。本轮按
+用户授权采用推荐方案，补这一实际数据缺口，不新增局部身份或运行registry。
+
+新增 `DependencyForest`：有序root引用、原节点/边正文，以及只在当前组合使用的
+node ordinal 映射。root先全部播种，之后按原Content/Service固定边序做BFS，保留
+环、共享、重复root和optional absence；原node数字不进入编码。root最多64项，
+正文最多149,892 bytes，空roots合法，越界/超长拒绝。单根projection/digest v1
+继续使用原字节，两条路径共用同一正文encoder，并直接写同一输出Vec。
+
+`NativeCapabilityBindings`在全部选择检查成功后，从同一图按
+`(workspace,deployment key)`排序根并保留forest，另提供declaration_order给完整外层
+重编号。没有复制原始包对象、trust roster或运行授权，也不从其它图拼接这份结果。
+包级未执行variant的显式选择得以保留，但加载仍只消费NativeCodeClosure；forest节点
+不等于独立Process。完全不可达的host输入不进入此闭包，仍接受原完整内容/签名检查。
+其它格式或独立待保留节点后续须有显式声明锚点，不能靠数组位置补进Native身份。
+
+完整Assembly还需联合realm/namespace/state、全部CAP/provider/ENV/资源和Action正文，
+并用相同重编号映射关联边。本forest不能单独成为完整identity或cache key，相关实例
+也不能直接hash全局forest，避免不相关部署导致过度失效。详细编码与边界已补入
+[assembly身份设计](assembly-identity-design.md)。4.2及实际来源授权/运行门保持开放。
+
+
+验证：低消耗子代理完成遍历/encoder复用及三项测试初稿；父代理补独立全字节预期、
+同root数量且每个单根投影相同的共享/独立节点反例、64根上界，以及Native声明顺序、
+六种实例重排和带真实RuntimeCode/provider自环的六种图节点重编号。原完整self/profile/
+provenance检查保持，packaging全量216项、OpenSpec strict、目标rustfmt、diff与新增
+文档本地链接检查通过。本轮不改shared/kernel/HiveBase或C3工件，不新增单帧优化。

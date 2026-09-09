@@ -75,6 +75,28 @@ pub struct NativeCodeClosure {
     services: Vec<NativeServiceUse>,
 }
 
+/// Canonical dependency bytes for ordered anchors, plus a local reference map.
+/// Original node numbers never enter `bytes`. No Assembly identity or authority.
+pub struct DependencyForest {
+    nodes: Vec<u16>,
+    bytes: Vec<u8>,
+}
+
+impl DependencyForest {
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Translate a checked graph reference; unreachable and unknown nodes have
+    /// no ordinal. This mapping is local, not a persisted package identifier.
+    pub fn node_ordinal(&self, original: u16) -> Option<u16> {
+        self.nodes
+            .iter()
+            .position(|&node| node == original)
+            .map(|ordinal| ordinal as u16)
+    }
+}
+
 impl NativeCodeClosure {
     pub fn members(&self) -> &[NativeCodeMember] {
         &self.members
@@ -519,12 +541,42 @@ impl<'a> DependencyBindings<'a> {
     /// The checked 64-node / 64-edges-per-kind-per-node bounds limit this output
     /// to 2 + 64 * (36 + 64 * 12 + 64 * 24) = 149,762 bytes.
     pub fn dependency_projection(&self, root: u16) -> Result<Vec<u8>, Error> {
-        if root as usize >= self.packages.len() {
-            return Err(Error::Reference);
+        let (nodes, ordinals) = self.dependency_nodes(&[root])?;
+        let mut out = Vec::new();
+        self.encode_dependency_body(&nodes, &ordinals, &mut out);
+        Ok(out)
+    }
+
+    /// Seed all roots in caller-supplied semantic order before visiting edges.
+    /// Repeated roots remain repeated references; unreachable inputs are omitted.
+    /// LE root count/references precede the existing dependency body (<=149,892
+    /// bytes total). The caller must derive anchor order from its declarations.
+    pub fn dependency_forest(&self, roots: &[u16]) -> Result<DependencyForest, Error> {
+        if roots.len() > MAX_PACKAGES {
+            return Err(Error::Capacity);
         }
+        let (nodes, ordinals) = self.dependency_nodes(roots)?;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&(roots.len() as u16).to_le_bytes());
+        for &root in roots {
+            bytes.extend_from_slice(&ordinals[root as usize].to_le_bytes());
+        }
+        self.encode_dependency_body(&nodes, &ordinals, &mut bytes);
+        Ok(DependencyForest { nodes, bytes })
+    }
+
+    fn dependency_nodes(&self, roots: &[u16]) -> Result<(Vec<u16>, [u16; MAX_PACKAGES]), Error> {
         let mut ordinals = [u16::MAX; MAX_PACKAGES];
-        let mut nodes = vec![root];
-        ordinals[root as usize] = 0;
+        let mut nodes = Vec::new();
+        for &root in roots {
+            if root as usize >= self.packages.len() {
+                return Err(Error::Reference);
+            }
+            if ordinals[root as usize] == u16::MAX {
+                ordinals[root as usize] = nodes.len() as u16;
+                nodes.push(root);
+            }
+        }
         let mut current = 0;
         while current < nodes.len() {
             let node = nodes[current];
@@ -547,9 +599,17 @@ impl<'a> DependencyBindings<'a> {
             }
             current += 1;
         }
-        let mut out = Vec::new();
+        Ok((nodes, ordinals))
+    }
+
+    fn encode_dependency_body(
+        &self,
+        nodes: &[u16],
+        ordinals: &[u16; MAX_PACKAGES],
+        out: &mut Vec<u8>,
+    ) {
         out.extend_from_slice(&(nodes.len() as u16).to_le_bytes());
-        for node in nodes {
+        for &node in nodes {
             let m = &self.packages[node as usize];
             out.extend_from_slice(&m.revision_digest());
             out.extend_from_slice(&(m.content().len() as u16).to_le_bytes());
@@ -576,7 +636,6 @@ impl<'a> DependencyBindings<'a> {
                 out.extend_from_slice(&[0; 2]);
             }
         }
-        Ok(out)
     }
 
     /// Dependency-only fingerprint, NOT PackageInstanceId, AssemblyRevision,

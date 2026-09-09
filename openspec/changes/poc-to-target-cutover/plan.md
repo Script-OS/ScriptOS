@@ -191,6 +191,10 @@ OpenSpec strict与目标格式检查通过，细项见临时§111。
 检查引用，只保存名称和原部署关联，不重复entry/subject。别名不创建实例或额度，
 Named过滤不要求当前表恰覆盖；完整wire/identity、旧Action pin和实际授权继续开放。
 packaging全量213项及OpenSpec/目标格式检查通过；细项见临时§112，4.2不关闭。
+§113补齐同图多根依赖拓扑，按Native声明键排序锚定并保留跨根共享、环和包级全部
+Content/Service选择。原单根projection/digest不变；完整Assembly策略编码、相关实例
+投影与全部identity仍待联合，不能把forest当完整身份。packaging全量216项及OpenSpec/
+目标格式检查通过，细项见临时§113，4.2保持开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
