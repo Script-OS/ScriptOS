@@ -51,8 +51,8 @@ use shared::{
     system_boot::{
         mm_boot_clock_handle, mm_boot_memory_handoff_handle, mm_failure_digest,
         mm_memory_control_handle, mm_process_self_handle, mm_ready_contract_digest,
-        mm_system_memory_endpoint_handle, MM_BOOT_IMPORT_MAX_BYTES, MM_ENTRY_CONTRACT_ID,
-        MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS,
+        mm_system_memory_endpoint_handle, C3_MM_CLIENT_OPERATIONS, MM_BOOT_IMPORT_MAX_BYTES,
+        MM_ENTRY_CONTRACT_ID, MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS,
     },
 };
 
@@ -144,7 +144,7 @@ fn mm_main(context: StartupContext<'static>) -> ! {
         )
     });
 
-    preflight_runtime_contract().unwrap_or_else(|error| {
+    preflight_runtime_contract(registry).unwrap_or_else(|error| {
         park_initialization_pending(
             MmInitializationFailureStage::RuntimeContract,
             kernel_call_failure_status(error),
@@ -196,7 +196,24 @@ fn import_window_description(
 /// BootMonotonic Clock and the provider Endpoint wait facet. A request already visible before
 /// Ready proves a broken StartAfter/invocation-policy graph and is not dequeued.
 #[cfg(target_os = "scriptos")]
-fn preflight_runtime_contract() -> Result<(), KernelCallError> {
+fn preflight_runtime_contract(registry: &C3MmBootRegistry) -> Result<(), KernelCallError> {
+    if registry
+        .header()
+        .is_none_or(|header| header.root_count as usize != C3_MM_CLIENT_OPERATIONS.len())
+        || shared::system_boot::C3_ROOT_ROLE_IDS
+            .iter()
+            .enumerate()
+            .any(|(index, role)| {
+                registry
+                    .root(index)
+                    .is_none_or(|root| root.root_index != index as u32 || root.role != *role)
+            })
+        || C3_MM_CLIENT_OPERATIONS.iter().any(|operations| {
+            !shared::memory_service::mm_system_memory_operations_are_canonical(operations)
+        })
+    {
+        return Err(KernelCallError::Kernel(KernelStatus::AbiRevisionMismatch));
+    }
     let deadline = service_deadline(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS)?;
     // SAFETY: the mm-v4.1 artifact has one thread and no request can be received before this gate.
     unsafe {
@@ -248,6 +265,15 @@ fn serve_system_memory(registry: &'static mut C3MmBootRegistry) -> ! {
     let mut expected_sequence = 0;
     loop {
         let (reply, envelope) = receive_system_memory_request(&mut expected_sequence);
+        if let Err(error) =
+            registry.authorize_system_memory_request(envelope, &C3_MM_CLIENT_OPERATIONS)
+        {
+            commit_system_memory_reply(
+                reply,
+                MmSystemMemoryReply::Failed(mm_runtime_layout_failure_status(error)),
+            );
+            continue;
+        }
         let response = match MmSystemMemoryRequest::decode(envelope) {
             Ok(MmSystemMemoryRequest::Reserve { request, spec }) => handle_reserve(
                 registry,

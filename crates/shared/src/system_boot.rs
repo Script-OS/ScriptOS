@@ -87,6 +87,25 @@ pub const C3_RNG_DRIVER_ROOT_INDEX: u32 = 4;
 pub const C3_RAW_STORE_ROOT_INDEX: u32 = 5;
 pub const C3_ENTROPY_ROOT_INDEX: u32 = 6;
 
+/// Current generation's MM client contract, indexed by the same imported root index. Both the
+/// MM provider and the formal kernel adapter consume this table; neither keeps a role switch.
+/// Empty entries authorize no operation. C4 replaces the complete table with its joint roster.
+#[cfg(feature = "boot-handoff")]
+pub const C3_MM_CLIENT_OPERATIONS: [&[crate::kernel_abi::OperationId];
+    C3_SYSTEM_ROOT_COUNT as usize] = {
+    let mut operations: [&[crate::kernel_abi::OperationId]; C3_SYSTEM_ROOT_COUNT as usize] =
+        [&[]; C3_SYSTEM_ROOT_COUNT as usize];
+    operations[C3_BLOCK_DRIVER_ROOT_INDEX as usize] = &[
+        MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+        MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+    ];
+    operations[C3_RNG_DRIVER_ROOT_INDEX as usize] = operations[C3_BLOCK_DRIVER_ROOT_INDEX as usize];
+    operations[C3_RAW_STORE_ROOT_INDEX as usize] =
+        &[MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW];
+    operations[C3_ENTROPY_ROOT_INDEX as usize] = operations[C3_RAW_STORE_ROOT_INDEX as usize];
+    operations
+};
+
 pub const AUDIT_PROCESS_SELF_SLOT: u32 = 0;
 pub const AUDIT_BOOT_CLOCK_SLOT: u32 = 1;
 pub const AUDIT_STREAM_SLOT: u32 = 2;
@@ -586,7 +605,7 @@ pub const RAW_STORE_BLOCK_WRITE_PROFILE_KEY: BulkBufferProfileKey =
     };
 pub const PM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator ReadyContract v1\0";
 pub const PM_FAILURE_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator Failure v1\0";
-pub const MM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry ReadyContract v4\0";
+pub const MM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry ReadyContract v5\0";
 pub const MM_FAILURE_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry Failure v3\0";
 pub const BLOCK_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS VirtIO Block Driver ReadyContract v2\0";
@@ -1077,6 +1096,17 @@ pub fn pm_failure_digest(stage: u32, status: u32) -> [u8; 32] {
 
 #[cfg(feature = "boot-handoff")]
 pub fn mm_ready_contract_digest() -> [u8; 32] {
+    mm_ready_contract_digest_with_operations(&C3_MM_CLIENT_OPERATIONS)
+}
+
+#[cfg(feature = "boot-handoff")]
+fn mm_ready_contract_digest_with_operations(
+    operations_by_root: &[&[crate::kernel_abi::OperationId]],
+) -> [u8; 32] {
+    assert_eq!(operations_by_root.len(), C3_ROOT_ROLE_IDS.len());
+    assert!(operations_by_root.iter().all(|operations| {
+        crate::memory_service::mm_system_memory_operations_are_canonical(operations)
+    }));
     let mut hasher = blake3::Hasher::new();
     hasher.update(MM_READY_CONTRACT_DOMAIN);
     hasher.update(&BOOT_MEMORY_IMPORT_STREAM_REVISION.to_le_bytes());
@@ -1115,6 +1145,15 @@ pub fn mm_ready_contract_digest() -> [u8; 32] {
     );
     hasher.update(&MM_SYSTEM_MEMORY_PROVIDER_RIGHTS.to_le_bytes());
     hasher.update(&MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS.to_le_bytes());
+    hasher.update(&(operations_by_root.len() as u64).to_le_bytes());
+    for (root_index, operations) in operations_by_root.iter().enumerate() {
+        hasher.update(&(root_index as u32).to_le_bytes());
+        hasher.update(&C3_ROOT_ROLE_IDS[root_index].to_le_bytes());
+        hasher.update(&(operations.len() as u64).to_le_bytes());
+        for operation in *operations {
+            hasher.update(&operation.0.to_le_bytes());
+        }
+    }
     *hasher.finalize().as_bytes()
 }
 
@@ -1696,6 +1735,47 @@ mod tests {
                 BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
             )
         );
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn mm_ready_binds_the_same_closed_operation_table_as_its_consumers() {
+        use crate::kernel_abi::OperationId;
+        use crate::memory_service::mm_system_memory_operations_are_canonical;
+        let expected: [&[OperationId]; 7] = [
+            &[],
+            &[],
+            &[],
+            &[OperationId(1), OperationId(3)],
+            &[OperationId(1), OperationId(3)],
+            &[OperationId(4)],
+            &[OperationId(4)],
+        ];
+        assert_eq!(C3_MM_CLIENT_OPERATIONS, expected);
+        assert_eq!(
+            MM_READY_CONTRACT_DOMAIN,
+            b"ScriptOS SYSTEM MM BootRegistry ReadyContract v5\0"
+        );
+        for operations in expected {
+            assert!(mm_system_memory_operations_are_canonical(operations));
+        }
+        for operations in [
+            &[OperationId(0)][..],
+            &[OperationId(5)],
+            &[OperationId(1), OperationId(1)],
+            &[OperationId(3), OperationId(1)],
+        ] {
+            assert!(!mm_system_memory_operations_are_canonical(operations));
+        }
+        let original = mm_ready_contract_digest();
+        for index in [0, 3, 5] {
+            let mut changed = C3_MM_CLIENT_OPERATIONS;
+            changed[index] = &[OperationId(2)];
+            assert_ne!(original, mm_ready_contract_digest_with_operations(&changed));
+        }
+        let mut moved = C3_MM_CLIENT_OPERATIONS;
+        moved.swap(3, 5);
+        assert_ne!(original, mm_ready_contract_digest_with_operations(&moved));
     }
 
     #[cfg(feature = "boot-handoff")]

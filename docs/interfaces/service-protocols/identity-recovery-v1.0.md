@@ -140,8 +140,12 @@ EntryContractId为16 bytes `SOS.IDN.BOOT.v1!`，grant policy revision 1；复用
 升序且只含已知operation的集合，绑定角色和domain仍各自唯一。Ready中的domain policy
 revision升为2，逐项绑定role、domain、operation数量及原u32编号；不改变raw磁盘或IPC格式。
 当前C3绑定仍为空，Identity三项只读集合在host测试中已逐项验证，实际四domain绑定随
-十一根整代接入。MM的服务gate与Identity实际Receive接线仍在5.2/5.4，不新增Native
-handle mask，也不把静态数组当作实际来源验证。
+十一根整代接入。临时§152已接MM实际Receive的operation gate：当前provider与kernel
+adapter读取同一shared C3合同表，使用导入registry中的root index选择操作集合；不从
+请求提供的角色或index选表。Ready前核对导入root数量、顺序与角色，Ready摘要v5绑定
+完整操作表。表仍只有七根，Identity的AcquireBulk权限随十一根整体加入。Identity实际
+Receive、MM profile/固定页与整代接线仍在5.2/5.4，不新增Native handle mask，也不把
+静态数组当作实际来源验证。
 
 Identity Endpoint queue为2，每origin最多1个outstanding。两项均为Own/Start、一次
 operation、0 inline、恰1或5个descriptor word、一个Borrow RW Buffer，无委托；统一
@@ -177,5 +181,5 @@ Identity Created返回NotFound，Credential恢复拒绝。另有wire及核心正
 临时§149已固定上述Identity启动合同，并测试完整64-event边界及第65条拒绝。
 临时§150的原恢复corpus也已改走当前caller检查入口，并覆盖不授权请求在坏历史/短output
 之前拒绝。host测试没有实际Endpoint或MM；root executable/producer、真实Receive来源、
-raw四domain整代绑定、MM gate、固定页、Ready前动作及其余三root合同仍须接线，不能由
+raw四domain整代绑定、MM的Identity profile/固定页、Ready前动作及其余三root合同仍须接线，不能由
 这些测试代签5.1完成。

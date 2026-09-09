@@ -7026,3 +7026,56 @@ OperationId导入，已修复后重新跑上述完整测试，没有跳过失败
 `target/raw-caller-native.log`，实际产物确认为RISC-V 64-bit static PIE；这只证明该服务
 工件构建，不代签十一根Ready或signed输入。shared默认无特性RV64 no_std检查通过，日志
 `target/raw-caller-default.log`；目标rustfmt、OpenSpec strict与diff检查通过。
+
+## 152. MM在服务入口执行同一份操作合同
+
+§151已经提交raw的联合权限检查。本轮继续MM provider接线：当前允许集合原本只由
+kernel C3 adapter中的role/index分支执行，MM自身在解码后直接进入registry handler。
+把该集合移入shared的C3服务合同，由kernel adapter和MM实际Receive共同消费；不再
+维护两份操作规则。合同仍按唯一import root index排列，PM/MM/Audit为空，block/rng
+为ReserveDeviceLayout与AcquirePinnedDmaWindow，raw/Entropy仅AcquireBulkBufferWindow。
+Release仍不向当前七根开放；不能借新增服务gate扩大原授权。
+
+这里选择原OperationId切片数组，不新增MM能力对象、权限mask或BootMemoryImport字段。
+单项集合允许空集，非空时要求严格升序、无重复且只有原四个MM operation。运行时数组
+长度必须等于本次import root_count，任一坏集合整体拒绝。C4随后用十一根合同整体替换
+这份数组，Identity只获AcquireBulk；不把role 9提前塞入当前七根。
+
+MmBootRegistry新增只读authorize_system_memory_request。它要求Active、结构合法、
+直接reply、无委托和origin/current sender一致，再通过原resolve_requester核对本代
+BootRoot/BootServiceSet、role、workspace、package与已绑定requester，最后从已导入的
+layout/root index选择集合。payload和caller自报index不参与选择；任意host envelope
+不能替代真实Endpoint的Receive。原handler继续验证具体profile、owner mapping、请求
+序号和MemoryControl tuple，操作gate不会授予一个不存在的Bulk/DMA profile。
+
+真实MM循环在payload decode和handler之前调用该gate，失败沿原MM失败Reply路径返回。
+方法只借用registry，不触碰layout、reservation或request high-water。初始化的runtime
+preflight同时检查import root数量、root index顺序、role与当前合同一致，避免带错表
+先发布Ready再拒绝全部请求；不匹配沿原RuntimeContract初始化失败路径停留。
+
+MM Ready摘要域升为v5，保留原import/interface/handle输入，末尾加入root count u64，
+逐项root index u32、role u64、operation count u64与各operation u32，全部LE。
+初始槽与Entry布局没变，不另升MM Entry或import wire。新的摘要必须随实际工件与
+generation构建，旧signed声明不能代替新合同。父代理测试逐项原七根集合及增减/移位
+操作后摘要变化，内核独立闭集测试覆盖每个root与已知/未知操作，确认本轮没有放宽C3。
+
+低消耗子代理在原registry fixture上追加3项测试，父代理复核后补User主体、well-formed
+前置、非法envelope、委托与空集合。拒绝后reservation仍为零、region仍一项、高水位
+仍为零；随后获授权Reserve可继续使用request 1。原generation、role、workspace、package
+和绑定Process drift也拒绝。fixture是局部授权/状态检查，不证明新root的MM页已实际发布。
+
+验证：packaging/shared/system-services全量766项通过，日志`target/mm-caller-full.log`；
+原Entropy host二进制仍有12条dead-code warning。kernel library的formal_mm定向13项
+通过，日志`target/mm-caller-kernel-lib.log`，包括完整原IPC往返和新操作闭集检查。
+最初误选只能在正式目标构建的no_main formal bin作为host测试目标，因目标专用符号和
+panic handler冲突失败；已改为真实包含production_runtime测试的kernel lib，没有删改
+正式bin来绕过它。该失败日志为`target/mm-caller-kernel.log`。
+
+正式nightly-2026-07-20/ScriptOS target/原Native linker的MM release构建通过，日志
+`target/mm-caller-native.log`。shared无特性RV64和kernel library RV64检查通过，日志
+`target/mm-caller-default.log`、`target/mm-caller-kernel-rv64.log`；kernel检查有大量未使用
+代码warning，本轮未混入清理，无编译错误。目标rustfmt、OpenSpec strict与diff通过。
+
+尚未运行十一根或QEMU，也未生成新signed镜像。Identity实际入口、MM profile/固定页、
+四domain/staging和剩余kernel来源/bulk特化的整代替换继续5.2/5.6，不勾选完成。栈继续
+按§147按需扩容，未做单帧压缩；原native_code_closure_corpus删除继续不纳入提交。

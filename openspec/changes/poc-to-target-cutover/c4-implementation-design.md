@@ -135,6 +135,12 @@ Identity三项读取已验证，其它操作包括DescribeCapacity拒绝；C3仍
 尚无独立operation限制；5.2/5.6须从同一machine投影接入provider并替换旧特化，不能另
 写一份Identity role常量或把通用registry扩成内核业务角色表。
 
+临时§152已将MM当前operation限制归并到shared的C3合同表，kernel原角色分支与MM
+实际Receive都消费该表；registry先核对当前caller，再按导入root index查操作，拒绝
+不改变reservation或request high-water。Ready前核对import root数量/顺序/角色，摘要
+v5绑定全部集合。没有改变当前七根的允许操作，也没有新增MM import字段。十一根替换
+同一表与实际profile、handle、bulk以及剩余kernel adapter来源检查仍属5.2/5.6。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。

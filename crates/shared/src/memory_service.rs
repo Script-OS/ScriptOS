@@ -21,6 +21,25 @@ pub const MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT: OperationId = Operat
 pub const MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW: OperationId = OperationId(3);
 pub const MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW: OperationId = OperationId(4);
 
+/// Canonical provider-local operation subset. An empty subset authorizes no operation. This
+/// validates the interface vocabulary only; the provider still binds the set to a current root.
+pub const fn mm_system_memory_operations_are_canonical(operations: &[OperationId]) -> bool {
+    if operations.len() > 4 {
+        return false;
+    }
+    let mut index = 0;
+    while index < operations.len() {
+        let operation = operations[index].0;
+        if !matches!(operation, 1 | 2 | 3 | 4)
+            || (index != 0 && operations[index - 1].0 >= operation)
+        {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
 pub const MM_DEVICE_LAYOUT_MIN_ALIGNMENT_LOG2: u8 = 12;
 pub const MM_DEVICE_LAYOUT_MAX_ALIGNMENT_LOG2: u8 = 38;
 pub const MM_DEVICE_LAYOUT_MAX_BYTES: u64 = 1u64 << MM_DEVICE_LAYOUT_MAX_ALIGNMENT_LOG2;

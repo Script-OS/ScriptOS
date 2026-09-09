@@ -12,10 +12,13 @@ use shared::{
         BootMemoryImportStreamView,
     },
     kernel_abi::{
-        BulkBufferProfileKey, HandleType, RawHandle, ReceivedCallerIdentity, ReceivedIssuerKind,
-        ReceivedSubjectKind, VirtualLayoutReservationId,
+        BulkBufferProfileKey, HandleType, OperationId, RawHandle, ReceivedCallerIdentity,
+        ReceivedInvocationEnvelope, ReceivedIssuerKind, ReceivedSubjectKind,
+        VirtualLayoutReservationId,
     },
-    memory_service::{MmDeviceLayoutSpec, MmSystemMemoryRequestId},
+    memory_service::{
+        mm_system_memory_operations_are_canonical, MmDeviceLayoutSpec, MmSystemMemoryRequestId,
+    },
     system_boot::{MM_LAYOUT_REGIONS_PER_ROOT, MM_RUNTIME_LAYOUT_MAX_RESERVATIONS},
 };
 
@@ -573,6 +576,48 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         self.header
             .filter(|header| root_index < header.root_count as usize)
             .and_then(|_| self.layouts.get(root_index)?.as_ref())
+    }
+
+    /// Check the current Receive caller against the generation's root-indexed operation contract
+    /// before decoding payload or reserving any layout. The contract comes from the same machine
+    /// projection as the import, never from the caller. No request high-water or layout is changed.
+    pub fn authorize_system_memory_request(
+        &self,
+        envelope: ReceivedInvocationEnvelope,
+        operations_by_root: &[&[OperationId]],
+    ) -> Result<(), MmRuntimeLayoutError> {
+        if self.phase != MmBootRegistryPhase::Active {
+            return Err(MmRuntimeLayoutError::NotActive);
+        }
+        if !envelope.is_well_formed() {
+            return Err(MmRuntimeLayoutError::InvalidRequest);
+        }
+        if !envelope.expects_reply
+            || envelope.delegated
+            || envelope.origin != envelope.current_sender
+        {
+            return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+        }
+        let header = self.header.ok_or(MmRuntimeLayoutError::WrongPhase)?;
+        if operations_by_root.len() != header.root_count as usize
+            || operations_by_root
+                .iter()
+                .any(|operations| !mm_system_memory_operations_are_canonical(operations))
+        {
+            return Err(MmRuntimeLayoutError::WrongPhase);
+        }
+        let (layout_index, _) = self.resolve_requester(envelope.origin)?;
+        let root_index = self.layouts[layout_index]
+            .as_ref()
+            .ok_or(MmRuntimeLayoutError::WrongPhase)?
+            .root_index as usize;
+        if !operations_by_root
+            .get(root_index)
+            .is_some_and(|operations| operations.contains(&envelope.operation))
+        {
+            return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+        }
+        Ok(())
     }
 
     /// Resolve the exact driver Process and target AddressSpace for a pinned-DMA request from
@@ -2412,5 +2457,213 @@ mod tests {
 
     const fn pack(low: u32, high: u32) -> u64 {
         low as u64 | ((high as u64) << 32)
+    }
+
+    // Synthetic Receive facts: only the live kernel Endpoint can establish their provenance.
+    fn mm_envelope(
+        caller: ReceivedCallerIdentity,
+        operation: shared::kernel_abi::OperationId,
+    ) -> shared::kernel_abi::ReceivedInvocationEnvelope {
+        shared::kernel_abi::ReceivedInvocationEnvelope {
+            expects_reply: true,
+            delegated: false,
+            interface_revision: shared::memory_service::MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+            operation,
+            inline_count: 0,
+            descriptor_word_count: 0,
+            attachment_count: 0,
+            delegation_depth: 0,
+            deadline: shared::kernel_abi::AbsoluteDeadline::new(100, 7),
+            call_slot: 9,
+            call_generation: 1,
+            audit_trace_epoch: 1,
+            audit_trace_sequence: 1,
+            endpoint_slot: 9,
+            endpoint_generation: 1,
+            endpoint_epoch: 1,
+            origin: caller,
+            current_sender: caller,
+            inline_words: [0; shared::kernel_abi::MAX_INLINE_WORDS as usize],
+            descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
+            attachments: [RawHandle::INVALID; shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize],
+        }
+    }
+
+    #[test]
+    fn system_memory_gate_rejects_disallowed_operations_without_reservation_mutation() {
+        let mut registry = MmBootRegistry::<1, 1, 1>::new();
+        registry
+            .stage(BootMemoryImportStreamView::parse(&fixture()).unwrap())
+            .unwrap();
+        registry.mark_ready().unwrap();
+        let caller = driver_caller();
+        let acquire_bulk =
+            shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW;
+        let allowed = [&[acquire_bulk][..]];
+
+        assert_eq!(
+            registry.authorize_system_memory_request(mm_envelope(caller, acquire_bulk), &allowed),
+            Ok(())
+        );
+
+        for operation in [
+            shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+            shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT,
+            shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+        ] {
+            assert_eq!(
+                registry.authorize_system_memory_request(mm_envelope(caller, operation), &allowed),
+                Err(MmRuntimeLayoutError::UnauthorizedCaller)
+            );
+        }
+        assert_eq!(registry.runtime_layout_count(), 0);
+        assert_eq!(registry.layout(0).unwrap().regions().count(), 1);
+        assert_eq!(registry.layout(0).unwrap().request_high_water, 0);
+
+        let reserve = shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT;
+        assert_eq!(
+            registry.authorize_system_memory_request(mm_envelope(caller, reserve), &[&[reserve]]),
+            Ok(())
+        );
+        let prepared = projection(
+            registry
+                .prepare_degraded_device_layout_reservation(caller, request(1), spec(1, 12, false))
+                .unwrap(),
+        );
+        assert_eq!(registry.runtime_layout_count(), 1);
+        assert_eq!(prepared.record().request(), request(1));
+    }
+
+    #[test]
+    fn system_memory_gate_rejects_identity_drift_only_after_rebinding_both_subject_fields() {
+        let mut registry = MmBootRegistry::<1, 1, 1>::new();
+        registry
+            .stage(BootMemoryImportStreamView::parse(&fixture()).unwrap())
+            .unwrap();
+        registry.mark_ready().unwrap();
+        let caller = driver_caller();
+        let operation = shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT;
+        let allowed = [&[operation][..]];
+
+        let first = projection(
+            registry
+                .prepare_degraded_device_layout_reservation(caller, request(1), spec(1, 12, false))
+                .unwrap(),
+        );
+        registry.abort_runtime_layout_projection(first);
+
+        for drifted in [
+            ReceivedCallerIdentity {
+                process_generation: 2,
+                ..caller
+            },
+            ReceivedCallerIdentity {
+                subject_role: 3,
+                ..caller
+            },
+            ReceivedCallerIdentity {
+                workspace_id: 4,
+                ..caller
+            },
+            ReceivedCallerIdentity {
+                package_instance_id: 5,
+                ..caller
+            },
+            ReceivedCallerIdentity {
+                subject_primary: 8,
+                issuer_revision: 8,
+                ..caller
+            },
+            ReceivedCallerIdentity {
+                subject_kind: ReceivedSubjectKind::User,
+                issuer_kind: ReceivedIssuerKind::Assembler,
+                subject_role: 0,
+                ..caller
+            },
+        ] {
+            assert!(mm_envelope(drifted, operation).is_well_formed());
+            assert_eq!(
+                registry.authorize_system_memory_request(mm_envelope(drifted, operation), &allowed),
+                Err(MmRuntimeLayoutError::UnauthorizedCaller)
+            );
+        }
+
+        let mut source_drift = mm_envelope(caller, operation);
+        source_drift.current_sender = ReceivedCallerIdentity {
+            process_slot: caller.process_slot + 1,
+            ..caller
+        };
+        assert_eq!(
+            registry.authorize_system_memory_request(source_drift, &allowed),
+            Err(MmRuntimeLayoutError::UnauthorizedCaller)
+        );
+    }
+
+    #[test]
+    fn system_memory_gate_validates_phase_envelope_and_per_root_policy_shape() {
+        let caller = driver_caller();
+        let operation = shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT;
+        let allowed = [&[operation][..]];
+        let envelope = mm_envelope(caller, operation);
+        let registry = MmBootRegistry::<1, 1, 1>::new();
+        assert_eq!(
+            registry.authorize_system_memory_request(envelope, &allowed),
+            Err(MmRuntimeLayoutError::NotActive)
+        );
+
+        let mut registry = MmBootRegistry::<1, 1, 1>::new();
+        registry
+            .stage(BootMemoryImportStreamView::parse(&fixture()).unwrap())
+            .unwrap();
+        registry.mark_ready().unwrap();
+        let one_way = shared::kernel_abi::ReceivedInvocationEnvelope {
+            expects_reply: false,
+            ..envelope
+        };
+        assert!(one_way.is_well_formed());
+        assert_eq!(
+            registry.authorize_system_memory_request(one_way, &allowed),
+            Err(MmRuntimeLayoutError::UnauthorizedCaller)
+        );
+        let mut malformed = envelope;
+        malformed.endpoint_epoch = 0;
+        assert_eq!(
+            registry.authorize_system_memory_request(malformed, &allowed),
+            Err(MmRuntimeLayoutError::InvalidRequest)
+        );
+        let mut delegated = envelope;
+        delegated.delegated = true;
+        delegated.delegation_depth = 1;
+        assert!(delegated.is_well_formed());
+        assert_eq!(
+            registry.authorize_system_memory_request(delegated, &allowed),
+            Err(MmRuntimeLayoutError::UnauthorizedCaller)
+        );
+        assert_eq!(
+            registry.authorize_system_memory_request(envelope, &[&[]]),
+            Err(MmRuntimeLayoutError::UnauthorizedCaller)
+        );
+        assert_eq!(
+            registry.authorize_system_memory_request(envelope, &[]),
+            Err(MmRuntimeLayoutError::WrongPhase)
+        );
+        assert_eq!(
+            registry.authorize_system_memory_request(envelope, &[&[][..], &[][..]]),
+            Err(MmRuntimeLayoutError::WrongPhase)
+        );
+        assert_eq!(
+            registry.authorize_system_memory_request(
+                envelope,
+                &[&[shared::kernel_abi::OperationId(2), operation][..]]
+            ),
+            Err(MmRuntimeLayoutError::WrongPhase)
+        );
+        assert_eq!(
+            registry.authorize_system_memory_request(
+                envelope,
+                &[&[shared::kernel_abi::OperationId(99)][..]]
+            ),
+            Err(MmRuntimeLayoutError::WrongPhase)
+        );
     }
 }

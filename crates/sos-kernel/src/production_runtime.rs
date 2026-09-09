@@ -1402,19 +1402,9 @@ fn formal_ordinary_root_allows_memory_operation(
     root_index: u32,
     operation: shared::kernel_abi::OperationId,
 ) -> bool {
-    match root_index {
-        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
-        | shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => matches!(
-            operation,
-            MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
-                | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
-        ),
-        shared::system_boot::C3_RAW_STORE_ROOT_INDEX
-        | shared::system_boot::C3_ENTROPY_ROOT_INDEX => {
-            operation == MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
-        }
-        _ => false,
-    }
+    shared::system_boot::C3_MM_CLIENT_OPERATIONS
+        .get(root_index as usize)
+        .is_some_and(|operations| operations.contains(&operation))
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -12431,6 +12421,26 @@ pub(crate) fn replay_published_d90_completion(
 #[cfg(test)]
 mod tests {
     extern crate std;
+
+    #[test]
+    fn formal_mm_operation_policy_preserves_the_current_closed_root_contract() {
+        let expected = [0u32, 0, 0, 0b1010, 0b1010, 0b10000, 0b10000, 0];
+        for (root, mask) in expected.into_iter().enumerate() {
+            for operation in 0..=5 {
+                assert_eq!(
+                    super::formal_ordinary_root_allows_memory_operation(
+                        root as u32,
+                        shared::kernel_abi::OperationId(operation),
+                    ),
+                    mask & (1 << operation) != 0,
+                );
+            }
+        }
+        assert!(!super::formal_ordinary_root_allows_memory_operation(
+            u32::MAX,
+            shared::kernel_abi::OperationId(4),
+        ));
+    }
 
     #[test]
     fn formal_mm_dispatch_keeps_caller_owned_commit_slot() {

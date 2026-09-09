@@ -485,6 +485,7 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
   - 临时§150：Identity公开服务入口先执行本代BootRoot/角色/operation检查，未鉴权查询收为内部函数；原恢复与raw中断corpus改走同一入口，不授权请求在坏历史/短output前拒绝。实际初始Endpoint/Receive来源与bulk、raw/MM gate及其余root仍待接线，5.1/5.4不勾选。
 - [ ] 5.2 接入原raw四独占domain/put staging与新服务的MM/bulk来源；按实际anchor checked加一、exact replay、容量不足和unknown fail-stop处理。首个长作用域ordinary ReadBorrowed consumer上线前补D130剩余owner核验/RetainedShared、未发布ReleasedBorrow及最后owner scrub；真实consumer覆盖stale view、alias、取消与并发退出。若5.1只需既有有界IPC Buffer，不提前造sealed cache，但必须完成其原bulk/D90闭包；secret class不降级。
   - 临时§151：raw实际Receive接入角色/operation/domain联合授权，原绑定携带明确操作子集并纳入Ready policy revision 2；Identity三项读取与其它操作拒绝已有测试，正式ScriptOS raw ELF构建通过。当前C3仍为空绑定，四domain/staging、MM provider gate和整代接线继续，不勾选。
+  - 临时§152：MM实际Receive在handler前检查当前caller与操作，和kernel旧C3分支共用一份shared合同表；Ready前核对import root绑定，摘要v5覆盖操作集合。拒绝不改变布局或request high-water；当前七根权限不变，Identity实际profile/固定页与十一根整代替换继续，不勾选。
 - [ ] 5.3 实现Package root及原raw adapter：从实际claim/record/对象/证明重查current trust，执行已定first-published-wins与journal恢复，提供绑定catalog commitment及exact revisions的验证结果；original raw corpus与真实服务核心覆盖缺页、坏内容、撤销、reply-loss与容量边界，不以RAM published表或私有closure替代持久事实。
 - [ ] 5.4 实现分离Identity/Credential roots和各自domain恢复，严格检查记录schema、引用与幂等性；空库不建默认用户/密码/membership，恢复记录不签发认证/admission。Credential控制面Ready与CryptoReady分开，秘密暂存和失败路径按原class/bulk/scrub验证；enrollment、KDF执行与可信登录留给C5。
 - [ ] 5.5 实现bootstrap assembler root：从同代已授权Package与Identity接口消费catalog验证及恢复信息，准备默认唯一normal workspace的声明/依赖输入；坏来源、旧代、错commitment/revision拒绝。自身持久输入复用domain 4，恢复不得产生用户Head、假UserId或LaunchAuthority；不新增平行registry。
