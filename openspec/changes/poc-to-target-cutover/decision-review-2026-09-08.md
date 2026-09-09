@@ -6757,3 +6757,64 @@ Locked/Revoked历史状态；原创建版本与后续rotation授权分开处理�
 library检查通过，日志`target/credential-record-rv64.log`、`target/credential-record-default.log`。
 目标rustfmt、OpenSpec strict、diff及新增本地链接/anchor检查通过。本轮没有packaging/target
 执行路径改动，未重复packaging持久corpus或QEMU，也不声称Credential实际持久恢复已完成。
+
+
+## 146. Credential enrollment唯一Head与双domain原raw恢复
+
+继续5.1。CredentialRecord已具备完整schema，本轮接入原创建版本的Prepared/Activated/
+Aborted日志和完整内部历史，仍沿Credential独占domain 3的唯一Head，不增加跨domain事务。
+完整布局和提交规则见[enrollment journal v1](../../../docs/interfaces/storage-formats/credential-enrollment-journal-v1.0.md)。
+160-byte `SOSCEJ01`记录包含phase、sequence、CredentialId高水位、previous/store、原
+CredentialRecord raw引用及原Identity事件引用；没有第二份caller/token或secret payload。
+
+Identity先持久Prepare预留UserId，Credential核对候选/当前授权并准备verifier，完整record
+和journal ObjectPut后以本Head CAS发布Prepared，才返回准备tuple。CredentialId独立从本
+高水位checked加一，首个1，不等于UserId。Identity Created后，Credential将同版本Active/
+ChangedSequence 2随Activated Head发布；Identity Aborted后写同版本Revoked/sequence 2
+随Aborted Head收尾。此前孤立对象不分配可见ID，也不使用户可认证；放弃后的已发布ID烧掉。
+
+M1单writer/单Pending，奇数Prepared/偶数terminal，每次journal序号checked加一并保留
+下一terminal容量。初始版本gen1/ChangedSequence 1，terminal gen1/sequence2，窗口EMPTY。
+记录原secret/候选不变，pair检查复用Credential同版本和Identity相邻规则；不能拿另一
+Identity事件或重写salt/verifier解释原prepare。相同Identity store/UserId的创建只能准备
+一次，旧tuple丢回复沿完整Head查原记录；新token不能为同一创建重新编号。
+
+外部identity_event只定位Identity实际Head历史里的原事件，通过当前窄resolver交付原bytes；
+不是Credential的跨domain读取权，也不通过copy一个digest制造来源。完整历史借用调用方有界
+记录，独立expected own store/Head、genesis/链接/顺序和全历史候选去重，预算不足不返回缺席。
+默认无特性可用codec；raw-store-format启用原hash/关联/历史检查。含secret记录的borrowed
+view不派生Debug/Copy/Eq，journal引用也不自动格式化到日志。raw hash临时算法状态会接触
+secret，已在安全规格补明Credential运行栈/暂存也须分类与擦除，不只检查输入Buffer。
+
+父代理新增实际双domain corpus：Identity Head在domain 2，Credential Head在domain 3，
+分别用原ObjectPut/RefCAS/COW/Write/Flush生成页镜像。测试resolver从实际Identity Head
+回溯完整原journal/UserRecord/claims并检查历史，只交付可达事件。四个Credential Head
+提交点覆盖Prepared 1、Aborted 1、Prepared 2、Activated 2的64个中断快照，每个都实际
+mount、RecoverOpen、再观察；旧/新状态唯一，已Created但尚未Activated仍保持凭据Prepared。
+原已撤销secret记录仍claimed但不复用，没有扫描record按状态猜Head。
+
+额外把合法且claimed的孤立Identity Created与对应Credential Activated写入隔离页镜像。
+二者本地schema/关联/相邻检查全部通过；故障注入Credential Head后，测试resolver因该
+Created不属于实际Identity Head历史而拒绝，原RecoverOpen后仍拒绝。这证明raw存在和
+内部hash正确不足以完成来源门，不把host全盘测试读取解释为target Credential读取授权。
+所有verifier都是合成fixture，不构成真实KDF、秘密class/擦除或Endpoint认证证据。
+
+低消耗子代理机械提取两个旧corpus完全相同的snapshot/complete/claimed-bytes helper，父
+代理复核保留原claim sequence/object/header/digest/fullpayload及Flush断言，新测试复用
+同一helper。另一子代理起草6项journal/历史测试，父代理要求修正genesis与canonical source，
+并补初始Identity完整链、独立Head缺尾部/坏链接、重算hash后的gen/window/tuple语义反例、
+全历史重复候选的明确错误及encode预检/最高ordinal边界，避免只靠is_err掩盖错误命中层。
+
+本v1只覆盖初始enrollment。AttemptPending/全局尝试门、轮换/已激活撤销仍扩同一提交链，
+不能以本轮active_credentials计数代替将来完整账户状态。当前resolver/secret raw/MM/栈和
+四root运行合同继续5.1/5.4；5.1不勾选。内核栈沿既定较大预算，未改target/profile或运行
+QEMU；原native_code_closure_corpus工作区删除仍不纳入提交。
+
+验证：packaging 293项、shared 410项，共703项全量通过，无warning/error，日志
+`target/credential-enrollment-full.log`。最后补充encode预检/最高ordinal边界后，6项journal
+定向复验通过，日志`target/credential-enrollment-wire.log`。原双domain corpus定向日志
+`target/credential-enrollment-durable.log`记录64个Credential Head CAS中断快照，最终全量
+还包含孤立来源故障镜像RecoverOpen后再次拒绝的复验。两个旧corpus复用helper回归通过。
+RV64 raw-store-format与默认无特性no_std library通过，日志`target/credential-enrollment-rv64.log`、
+`target/credential-enrollment-default.log`。目标rustfmt、OpenSpec strict、diff和新增本地
+链接/anchor检查通过；没有target改动，未重复QEMU。

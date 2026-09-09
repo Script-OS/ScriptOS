@@ -31,6 +31,8 @@ profile，可信输入界面需保持同样的字节输入。长度检查在KDF�
 M1同时最多一个KDF，不额外排队保存秘密；忙碌统一返回有界Busy，外层按真实origin计费。
 64MiB工作区通过原MM分配且必须为SystemSecret，连同输入、派生tag、verifier记录缓冲区
 保持NoDump/NoClone/ScrubOnRelease；不能放到内核栈、普通DataGrant或可dump日志对象。
+包含secret的原raw hash校验也会产生临时算法状态；Credential运行栈/暂存页必须一并分类与
+擦除，不能只标输入Buffer而忽略函数局部数据。
 资源不足直接失败，不降为Ordinary或缩小m。KDF依赖与实现选型在C5接线时用RFC向量及
 完整资源/取消/擦除路径验证，不能仅以本记录codec通过宣称密码验证已实现。
 

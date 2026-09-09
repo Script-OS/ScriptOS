@@ -107,6 +107,11 @@ epoch 1、Prepared、来源/token匹配。原raw中断corpus已实际写入并�
 版本不可变性、合法窗口/状态及原Identity创建关联。KDF执行仍在C5，Credential Head/journal、
 当前resolver来源、secret raw/MM和四root合同继续5.1/5.4，不把codec当作Ready。
 
+临时§146已接[Credential enrollment日志](../../../docs/interfaces/storage-formats/credential-enrollment-journal-v1.0.md)
+的单Head、初始版本与完整内部历史检查；原双domain恢复corpus证明64个Credential Head
+中断快照及孤立Identity Created拒绝。当前resolver来源、secret raw/MM/栈、尝试/轮换与
+四root合同继续接线，host双domain读取仅为测试resolver，不是Credential跨domain授权。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。

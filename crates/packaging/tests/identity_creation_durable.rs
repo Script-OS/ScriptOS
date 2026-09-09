@@ -11,10 +11,13 @@ use shared::raw_store::*;
 
 #[path = "support/raw_store_mount.rs"]
 mod raw_store_mount;
+#[path = "support/raw_store_observe.rs"]
+mod raw_store_observe;
 #[path = "support/raw_store_write.rs"]
 mod raw_store_write;
-use raw_store_mount::{mount, read_page};
-use raw_store_write::{boot, cas, lookup_object, lookup_ref, put, Event};
+use raw_store_mount::mount;
+use raw_store_observe::{complete, snapshot};
+use raw_store_write::{boot, cas, lookup_ref, put};
 
 const STORE: [u8; 32] = [0x79; 32];
 const CAPACITY: u64 = RAW_STORE_MINIMUM_CAPACITY_BYTES;
@@ -50,63 +53,8 @@ fn formatter() -> Vec<u8> {
     image
 }
 
-/// A crash drops writes not covered by a Flush, or lets their submitted prefix reach media.
-/// Enumerating every event cut covers every prefix before/after both Flush operations, including
-/// a complete anchor reaching media before its second Flush reply. No in-memory owner is reused.
-fn snapshot(base: &[u8], events: &[Event], cut: usize, persist_pending: bool) -> Vec<u8> {
-    let mut image = base.to_vec();
-    let mut pending = Vec::new();
-    for event in &events[..cut] {
-        match event {
-            Event::Write(offset, page) => pending.push((*offset, page.as_ref())),
-            Event::Flush => {
-                for (offset, page) in pending.drain(..) {
-                    image[offset as usize..offset as usize + RAW_STORE_PAGE_BYTES]
-                        .copy_from_slice(page);
-                }
-            }
-        }
-    }
-    if persist_pending {
-        for (offset, page) in pending {
-            image[offset as usize..offset as usize + RAW_STORE_PAGE_BYTES].copy_from_slice(page);
-        }
-    }
-    image
-}
-fn complete(image: &[u8], events: &[Event]) -> Vec<u8> {
-    assert_eq!(
-        events.iter().filter(|e| matches!(e, Event::Flush)).count(),
-        2
-    );
-    assert!(matches!(events.last(), Some(Event::Flush)));
-    snapshot(image, events, events.len(), false)
-}
-
 fn claimed_bytes(image: &[u8], mounted: &RawStoreAdmittedGeneration<'_>, id: [u8; 32]) -> Vec<u8> {
-    let claim = lookup_ref(image, mounted, domain().claim_tree_domain_raw(), id).unwrap();
-    assert_eq!(claim.object_id(), id);
-    assert_eq!(claim.ref_sequence(), 1);
-    let object = lookup_object(image, mounted, id).unwrap();
-    let header_bytes = read_page(image, object.header_offset()).unwrap();
-    let header =
-        RawStoreObjectHeaderView::parse(&header_bytes, mounted.anchor().committed_capacity_bytes)
-            .unwrap();
-    assert_eq!(header.self_offset(), object.header_offset());
-    assert_eq!(header.page_digest(), object.header_digest());
-    assert_eq!(header.object_id(), id);
-    assert_eq!(header.payload_bytes(), object.payload_bytes());
-    assert_eq!(header.record_pages(), object.record_pages());
-    let mut verifier = RawStoreObjectRecordVerifier::new(header);
-    let mut bytes = Vec::new();
-    while let Some(request) = verifier.next_request() {
-        let page = read_page(image, request.offset()).unwrap();
-        verifier.consume(request.offset(), &page).unwrap();
-        bytes.extend_from_slice(&page);
-    }
-    verifier.finish().unwrap();
-    bytes.truncate(object.payload_bytes() as usize);
-    bytes
+    raw_store_observe::claimed_bytes(image, mounted, domain(), id)
 }
 
 fn user_bytes(id: u64, token: u8, name: &str) -> Vec<u8> {
