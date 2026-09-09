@@ -27,7 +27,9 @@ ordinary执行realm必须带非零UserId；来源仍是WorkspaceAdmission/assemb
 namespace静态描述中的user=None只表示没有User私有绑定，不是可执行的Workspace subject，
 也不允许拿@workspace存储owner或HiveBase WorkspaceResourceIdentity替代执行身份。
 运行期资源槽/generation只在activation绑定到账本，不能成为持久realm选择。隔离属性与
-授权资源规则仍须联合固定，不能为省略这些输入而新增一个自证权限的realm整数。
+授权资源规则由[资源策略](resource-policy-design.md)及[Native 部署域](native-realm-design.md)
+固定持久输入（临时§110–111）；当前来源认证、实际运行门和完整identity仍须联合完成。
+不新增自证权限的realm整数，generation只在activation消费，不进入持久选择。
 
 内核`lifecycle::PackageInstanceId`与`AssemblyRevision`仍是本地u64名字；完整持久摘要不能
 截断成它们。assembler维护已提交图、相关投影和本代局部名字之间的关联，kernel按现有

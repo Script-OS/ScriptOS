@@ -5294,3 +5294,42 @@ active owner 跨版本修改周期/额度的转换事务，都还没有由本 ch
 这些测试声称实际 CPU/I/O 消费已接线。
 shared 全量 344 项、packaging 全量 210 项，共 554 项通过；RV64 package-format 无标准库
 编译、OpenSpec strict、目标 rustfmt、diff 和新增文档本地链接检查通过。
+
+
+## 111. workspace 隔离选择与 Native 部署域
+
+2026-09-09，继续 4.2，按用户授权采用推荐方案。正文已经把 VM/轻量沙盒定义为
+workspace 属性，每个 Process 独立地址空间，RuntimeCode 共享宿主身份/CAP/safe/故障域。
+当前资源组合缺的就是 workspace 隔离选择，不需要再给库定义一套 realm ID。
+详细设计见[Native 部署域](native-realm-design.md)。
+
+把原 `NativeResourceBindings` 直接改名为 `NativeDeploymentBindings`，模块改为
+`native_deployment_bindings`；原 workspace 行改名 `WorkspacePolicy`，显式加入
+`WorkspaceIsolation::{VirtualMachine,TrustedSandbox}`。没有额外 wrapper、兼容别名、
+默认值或数值优先级。workspace 行仍恰覆盖且唯一，User/instance 不重复隔离字段；父子
+资源检查不变。默认 VM 是选择策略，host 输入仍须明确填写，失败不会降级为轻量模式。
+
+realm 的其它事实沿已有输入取得：稳定 workspace/user/deployment 来自原 initial 选择，
+Native 格式/target/ISA/ABI/loader 来自同图已检查 self 与实际所选 executable；不加入
+第二份可漂移的 class/profile 声明。RuntimeCode 使用宿主执行域，同包另有 provider
+不会把其身份/权限/状态注入宿主。只读代码页可共享内容，但独立 Process 的地址空间、
+权限和可写状态不会因此合并。
+
+轻量模式必须通过 trusted/internal 的真实审批，VM 必须匹配 HiveBase 认证的执行容器
+和硬件条件。隔离实现改变需要授权的容器重建与旧 D90 回收，不能仅更新 Assembly 就
+原地改变仍运行的地址空间。`WorkspaceGeneration` 只属于 activation/Launch 的事实；
+子代理审计曾建议把它补进完整 Assembly，本轮明确不采纳，避免跨重启污染持久身份。
+
+跨 workspace provider 边按 IPC §2.16.11 必须经可信 gateway，VM/轻量两种模式都不
+提供豁免。即使同 User 或共用物理 kernel，也不转发原 slot/PID/VA/ReplyHandle。当前
+结果保留 exact 双方部署/服务关联与隔离选择；gateway/boundary policy、来源授权、
+异步 transport/channel、真实资源联合结算仍是待闭合项，不造默认 gateway ID 或授予
+跨域访问。这些工作与完整 wire/identity、ordinary admission 一起继续推进，4.2 保持开放。
+
+
+验证：低消耗子代理完成独立正文复核与 1 项集成测试，父代理复核隔离字段保留和不可变
+capabilities 借用关系。VM/TrustedSandbox 的独立选择、同 workspace 冲突行拒绝、多
+workspace 同 User 的混合模式与原资源层次共同通过；原代码/服务绑定未复制或重选。
+packaging 全量 211 项、目标 rustfmt、OpenSpec strict、diff 和新增文档本地链接检查通过。
+本轮只改 host 装配输入和文档，没有修改 shared/kernel/HiveBase 机制或 C3 冻结工件，
+不声称测试证明了实际 VM/轻量执行或跨域 IPC。栈继续采用原 256KiB Thread/idle 预算。

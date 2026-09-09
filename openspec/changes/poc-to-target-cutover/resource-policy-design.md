@@ -91,7 +91,8 @@ ResourceLimits没有SYSTEM借权、reserve选择或无限值标记。
 
 ## 本轮host检查边界
 
-NativeResourceBindings借用已检查的NativeCapabilityBindings，验证上述完整层次、周期、
+NativeDeploymentBindings借用已检查的NativeCapabilityBindings，验证上述完整层次、周期、
 逐维收窄和已知初始最小数量，保留全部原始规则供完整Assembly/相关实例身份使用。
 不创建新的workspace、User、授权对象或当前账本，不分配Process/MemoryObject，不生成
-wire/hash。执行隔离属性、来源认证、周期实际metering和完整identity仍须联合完成。
+wire/hash。隔离属性的当前认证、来源授权、周期实际metering和完整identity仍须联合完成。
+workspace 隔离选择现由[Native 部署域设计](native-realm-design.md)补齐（临时§111）。

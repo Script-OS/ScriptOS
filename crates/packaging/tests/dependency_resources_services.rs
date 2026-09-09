@@ -1736,9 +1736,10 @@ mod native_service_assembly {
                     resource_limits(1_000, 1),
                     resource_limits(1_000, 0),
                 ];
-                let bindings = NativeResourceBindings::check(
+                let bindings = NativeDeploymentBindings::check(
                     &capabilities,
-                    &[WorkspaceLimits {
+                    &[WorkspacePolicy {
+                        isolation: WorkspaceIsolation::VirtualMachine,
                         workspace: 7,
                         limits: workspace,
                     }],
@@ -1753,7 +1754,8 @@ mod native_service_assembly {
                 assert!(std::ptr::eq(bindings.capabilities(), &capabilities));
                 assert_eq!(
                     bindings.workspaces(),
-                    &[WorkspaceLimits {
+                    &[WorkspacePolicy {
+                        isolation: WorkspaceIsolation::VirtualMachine,
                         workspace: 7,
                         limits: workspace,
                     }]
@@ -1775,11 +1777,81 @@ mod native_service_assembly {
         }
 
         #[test]
+        fn workspace_isolation_is_retained_without_changing_checked_capabilities() {
+            with_inputs(|graph, inputs, policies| {
+                let capabilities =
+                    NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                let limits = resource_limits(1_000, 10);
+                let user = UserLimits {
+                    workspace: 7,
+                    user: 11,
+                    limits: resource_limits(1_000, 9),
+                };
+                let instances = [
+                    resource_limits(1_000, 0),
+                    resource_limits(1_000, 1),
+                    resource_limits(1_000, 0),
+                ];
+                let policy = |isolation| WorkspacePolicy {
+                    workspace: 7,
+                    isolation,
+                    limits,
+                };
+                let vm = NativeDeploymentBindings::check(
+                    &capabilities,
+                    &[policy(WorkspaceIsolation::VirtualMachine)],
+                    &[user],
+                    &instances,
+                )
+                .unwrap();
+                let sandbox = NativeDeploymentBindings::check(
+                    &capabilities,
+                    &[policy(WorkspaceIsolation::TrustedSandbox)],
+                    &[user],
+                    &instances,
+                )
+                .unwrap();
+                assert_eq!(
+                    vm.workspaces()[0].isolation,
+                    WorkspaceIsolation::VirtualMachine
+                );
+                assert_eq!(
+                    sandbox.workspaces()[0].isolation,
+                    WorkspaceIsolation::TrustedSandbox
+                );
+                assert!(std::ptr::eq(vm.capabilities(), &capabilities));
+                assert!(std::ptr::eq(sandbox.capabilities(), &capabilities));
+                assert_eq!(
+                    vm.capabilities().providers(),
+                    sandbox.capabilities().providers()
+                );
+                assert_eq!(
+                    vm.capabilities().instances().len(),
+                    sandbox.capabilities().instances().len()
+                );
+                assert_eq!(
+                    NativeDeploymentBindings::check(
+                        &capabilities,
+                        &[
+                            policy(WorkspaceIsolation::VirtualMachine),
+                            policy(WorkspaceIsolation::TrustedSandbox)
+                        ],
+                        &[user],
+                        &instances,
+                    )
+                    .err(),
+                    Some(ResourceError::Coverage)
+                );
+            });
+        }
+
+        #[test]
         fn resource_bindings_require_exact_coverage_and_instance_count() {
             with_inputs(|graph, inputs, policies| {
                 let capabilities =
                     NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
-                let workspace = WorkspaceLimits {
+                let workspace = WorkspacePolicy {
+                    isolation: WorkspaceIsolation::VirtualMachine,
                     workspace: 7,
                     limits: resource_limits(1_000, 10),
                 };
@@ -1794,11 +1866,11 @@ mod native_service_assembly {
                     resource_limits(1_000, 0),
                 ];
                 assert_eq!(
-                    NativeResourceBindings::check(&capabilities, &[], &[user], &instances).err(),
+                    NativeDeploymentBindings::check(&capabilities, &[], &[user], &instances).err(),
                     Some(ResourceError::Coverage)
                 );
                 assert_eq!(
-                    NativeResourceBindings::check(
+                    NativeDeploymentBindings::check(
                         &capabilities,
                         &[workspace, workspace],
                         &[user],
@@ -1808,12 +1880,12 @@ mod native_service_assembly {
                     Some(ResourceError::Coverage)
                 );
                 assert_eq!(
-                    NativeResourceBindings::check(&capabilities, &[workspace], &[], &instances)
+                    NativeDeploymentBindings::check(&capabilities, &[workspace], &[], &instances)
                         .err(),
                     Some(ResourceError::Coverage)
                 );
                 assert_eq!(
-                    NativeResourceBindings::check(
+                    NativeDeploymentBindings::check(
                         &capabilities,
                         &[workspace],
                         &[user],
@@ -1825,7 +1897,7 @@ mod native_service_assembly {
                 let mut extra = instances.clone();
                 extra.push(resource_limits(800, 0));
                 assert_eq!(
-                    NativeResourceBindings::check(&capabilities, &[workspace], &[user], &extra)
+                    NativeDeploymentBindings::check(&capabilities, &[workspace], &[user], &extra)
                         .err(),
                     Some(ResourceError::Coverage)
                 );
@@ -1837,7 +1909,8 @@ mod native_service_assembly {
             with_inputs(|graph, inputs, policies| {
                 let capabilities =
                     NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
-                let workspace = WorkspaceLimits {
+                let workspace = WorkspacePolicy {
+                    isolation: WorkspaceIsolation::VirtualMachine,
                     workspace: 7,
                     limits: resource_limits(1_000, 10),
                 };
@@ -1851,7 +1924,7 @@ mod native_service_assembly {
                     resource_limits(1_000, 1),
                     resource_limits(1_000, 0),
                 ];
-                assert!(NativeResourceBindings::check(
+                assert!(NativeDeploymentBindings::check(
                     &capabilities,
                     &[workspace],
                     &[user],
@@ -1862,21 +1935,21 @@ mod native_service_assembly {
                 let mut rows = [user];
                 rows[0].limits.cpu_time_ns = workspace.limits.cpu_time_ns + 1;
                 assert_eq!(
-                    NativeResourceBindings::check(&capabilities, &[workspace], &rows, &instances)
+                    NativeDeploymentBindings::check(&capabilities, &[workspace], &rows, &instances)
                         .err(),
                     Some(ResourceError::Limits)
                 );
                 rows[0] = user;
                 rows[0].limits.period_ns -= 1;
                 assert_eq!(
-                    NativeResourceBindings::check(&capabilities, &[workspace], &rows, &instances)
+                    NativeDeploymentBindings::check(&capabilities, &[workspace], &rows, &instances)
                         .err(),
                     Some(ResourceError::Limits)
                 );
                 let mut child = instances;
                 child[0].period_ns = user.limits.period_ns - 1;
                 assert_eq!(
-                    NativeResourceBindings::check(&capabilities, &[workspace], &[user], &child)
+                    NativeDeploymentBindings::check(&capabilities, &[workspace], &[user], &child)
                         .err(),
                     Some(ResourceError::Limits)
                 );
@@ -1888,7 +1961,8 @@ mod native_service_assembly {
             with_inputs(|graph, inputs, policies| {
                 let capabilities =
                     NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
-                let workspace = WorkspaceLimits {
+                let workspace = WorkspacePolicy {
+                    isolation: WorkspaceIsolation::VirtualMachine,
                     workspace: 7,
                     limits: resource_limits(1_000, 10),
                 };
@@ -1914,10 +1988,13 @@ mod native_service_assembly {
                         limits
                     },
                 ];
-                assert!(
-                    NativeResourceBindings::check(&capabilities, &[workspace], &[user], &base)
-                        .is_ok()
-                );
+                assert!(NativeDeploymentBindings::check(
+                    &capabilities,
+                    &[workspace],
+                    &[user],
+                    &base
+                )
+                .is_ok());
                 for mutate in [
                     |v: &mut ResourceLimits| v.processes = 0,
                     |v: &mut ResourceLimits| v.threads = 0,
@@ -1930,7 +2007,7 @@ mod native_service_assembly {
                     let mut candidate = base;
                     mutate(&mut candidate[0]);
                     assert_eq!(
-                        NativeResourceBindings::check(
+                        NativeDeploymentBindings::check(
                             &capabilities,
                             &[workspace],
                             &[user],
@@ -1943,8 +2020,13 @@ mod native_service_assembly {
                 let mut provider = base;
                 provider[1].inbound_invocations = 0;
                 assert_eq!(
-                    NativeResourceBindings::check(&capabilities, &[workspace], &[user], &provider)
-                        .err(),
+                    NativeDeploymentBindings::check(
+                        &capabilities,
+                        &[workspace],
+                        &[user],
+                        &provider
+                    )
+                    .err(),
                     Some(ResourceError::Minimum)
                 );
             });
@@ -1981,11 +2063,13 @@ mod native_service_assembly {
                         limits
                     };
                     let workspaces = [
-                        WorkspaceLimits {
+                        WorkspacePolicy {
+                            isolation: WorkspaceIsolation::VirtualMachine,
                             workspace: 7,
                             limits: first,
                         },
-                        WorkspaceLimits {
+                        WorkspacePolicy {
+                            isolation: WorkspaceIsolation::TrustedSandbox,
                             workspace: 8,
                             limits: second,
                         },
@@ -2036,18 +2120,26 @@ mod native_service_assembly {
                             limits
                         },
                     ];
-                    let result = NativeResourceBindings::check(
+                    let result = NativeDeploymentBindings::check(
                         &capabilities,
                         &workspaces,
                         &users,
                         &instances,
                     );
-                    assert!(result.is_ok());
+                    let bindings = result.unwrap();
+                    assert_eq!(
+                        bindings.workspaces()[0].isolation,
+                        WorkspaceIsolation::VirtualMachine
+                    );
+                    assert_eq!(
+                        bindings.workspaces()[1].isolation,
+                        WorkspaceIsolation::TrustedSandbox
+                    );
 
                     let mut wrong_user = users;
                     wrong_user[1].user = 11;
                     assert_eq!(
-                        NativeResourceBindings::check(
+                        NativeDeploymentBindings::check(
                             &capabilities,
                             &workspaces,
                             &wrong_user,
@@ -2059,7 +2151,7 @@ mod native_service_assembly {
                     let mut wrong_instance = instances;
                     wrong_instance[2].cpu_time_ns = 61;
                     assert_eq!(
-                        NativeResourceBindings::check(
+                        NativeDeploymentBindings::check(
                             &capabilities,
                             &workspaces,
                             &users,
@@ -2072,7 +2164,7 @@ mod native_service_assembly {
                     let mut wrong_parent = workspaces;
                     wrong_parent[0].limits.cpu_time_ns = 1;
                     assert_eq!(
-                        NativeResourceBindings::check(
+                        NativeDeploymentBindings::check(
                             &capabilities,
                             &wrong_parent,
                             &users,
@@ -2083,8 +2175,13 @@ mod native_service_assembly {
                     );
                     let unsorted = [workspaces[1], workspaces[0]];
                     assert_eq!(
-                        NativeResourceBindings::check(&capabilities, &unsorted, &users, &instances)
-                            .err(),
+                        NativeDeploymentBindings::check(
+                            &capabilities,
+                            &unsorted,
+                            &users,
+                            &instances
+                        )
+                        .err(),
                         Some(ResourceError::Coverage)
                     );
                 },
@@ -2097,11 +2194,12 @@ mod native_service_assembly {
             let (content, service) = edges();
             with_graph(&[&root, &provider, &runtime], &content, &service, |graph| {
                 let capabilities = NativeCapabilityBindings::check(graph, &[], &[]).unwrap();
-                assert!(NativeResourceBindings::check(&capabilities, &[], &[], &[]).is_ok());
+                assert!(NativeDeploymentBindings::check(&capabilities, &[], &[], &[]).is_ok());
                 assert_eq!(
-                    NativeResourceBindings::check(
+                    NativeDeploymentBindings::check(
                         &capabilities,
-                        &[WorkspaceLimits {
+                        &[WorkspacePolicy {
+                            isolation: WorkspaceIsolation::VirtualMachine,
                             workspace: 7,
                             limits: resource_limits(1_000, 1)
                         }],
@@ -2743,8 +2841,9 @@ mod native_service_assembly {
     use packaging::namespace_bindings::{
         ActionView, ActionVisibility, NamespaceBindings, NamespaceInput, TmpPolicy,
     };
-    use packaging::native_resource_bindings::{
-        Error as ResourceError, NativeResourceBindings, UserLimits, WorkspaceLimits,
+    use packaging::native_deployment_bindings::{
+        Error as ResourceError, NativeDeploymentBindings, UserLimits, WorkspaceIsolation,
+        WorkspacePolicy,
     };
     use packaging::native_service_bindings::{
         Error as BindError, NativeServiceBindings, ServiceSlotPolicy, ServiceUseBinding,

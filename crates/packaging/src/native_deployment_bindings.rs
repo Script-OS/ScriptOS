@@ -1,11 +1,21 @@
-//! Resource hierarchy joined to checked Native selections. No runtime admission.
+//! Workspace isolation and resource policy joined to checked Native deployments.
+//! Selections only: no workspace admission, address spaces or runtime authority.
 use crate::native_capability_bindings::NativeCapabilityBindings;
 use shared::resource_policy::ResourceLimits;
 use std::collections::BTreeSet;
 
+/// A workspace property, never a library realm or proof of trusted admission.
+/// Activation must authenticate the selected isolation against HiveBase facts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WorkspaceLimits {
+pub enum WorkspaceIsolation {
+    VirtualMachine,
+    TrustedSandbox,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkspacePolicy {
     pub workspace: u64,
+    pub isolation: WorkspaceIsolation,
     pub limits: ResourceLimits,
 }
 
@@ -23,20 +33,23 @@ pub enum Error {
     Minimum,
 }
 
-pub struct NativeResourceBindings<'a, 'bindings> {
+pub struct NativeDeploymentBindings<'a, 'bindings> {
     capabilities: &'bindings NativeCapabilityBindings<'a>,
-    workspaces: Vec<WorkspaceLimits>,
+    workspaces: Vec<WorkspacePolicy>,
     users: Vec<UserLimits>,
     instances: Vec<ResourceLimits>,
 }
 
-impl<'a, 'bindings> NativeResourceBindings<'a, 'bindings> {
+impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
     /// Cover exactly the checked deployments. Parent rows are canonical by
     /// workspace or (workspace, user); instance rows follow the Native inputs.
     /// Child maxima may overlap: runtime must enforce the shared parent ceiling.
+    /// One isolation choice covers the whole workspace. All RuntimeCode members
+    /// execute in their host Process's identity/CAP/state/fault domain; no member
+    /// may acquire another deployment's policy by sharing package bytes.
     pub fn check(
         capabilities: &'bindings NativeCapabilityBindings<'a>,
-        workspaces: &[WorkspaceLimits],
+        workspaces: &[WorkspacePolicy],
         users: &[UserLimits],
         instances: &[ResourceLimits],
     ) -> Result<Self, Error> {
@@ -121,7 +134,7 @@ impl<'a, 'bindings> NativeResourceBindings<'a, 'bindings> {
     pub fn capabilities(&self) -> &'bindings NativeCapabilityBindings<'a> {
         self.capabilities
     }
-    pub fn workspaces(&self) -> &[WorkspaceLimits] {
+    pub fn workspaces(&self) -> &[WorkspacePolicy] {
         &self.workspaces
     }
     pub fn users(&self) -> &[UserLimits] {

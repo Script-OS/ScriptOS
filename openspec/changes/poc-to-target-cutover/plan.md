@@ -182,6 +182,11 @@ shared 337项、packaging 204项全量回归及RV64 package-format无标准库�
 静态ceiling允许子额度重叠，不分配资源或保证同时兑现；Preserve commitment仍须单独
 担保。实际metering、跨owner扣账与回收、active policy转换、realm/来源认证和完整
 identity继续开放，4.2不关闭；设计与验证记录见临时§110。
+§111把每workspace唯一的显式隔离选择并入原资源组合，直接改名NativeDeploymentBindings。
+RuntimeCode共享宿主执行域，Native target/class沿实际self/profile取得；不新增realm ID、
+库级policy或重复format。实际HiveBase容器/trusted admission、跨workspace gateway边界
+及完整identity继续开放；generation不进入持久选择，4.2不关闭。packaging全量211项、
+OpenSpec strict与目标格式检查通过，细项见临时§111。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
