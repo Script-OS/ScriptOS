@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **C4 Native内容摘要（2026-09-09，临时§127）**：SOSWSEL1固定Native-only/headless v1，InteractiveProfile明确缺省为空；新增执行类型或交互profile必须换格式/摘要版本。对完整workspace选择、根相关选择和source固定的Action绑定分别使用域分离BLAKE3；完整32字节内容摘要不充当内核u64身份或发布/启动授权。related相等仍须声明键及跨根共享对应，详见[Assembly身份设计](assembly-identity-design.md#native无交互装配的内容摘要临时127)。M1交互装配及LoadPlan/cache、发布证据链继续实现。
+
 - **C4 namespace/DataGrant设计前置（2026-09-09）**：七根使用同一checked Content/State/Action/授权选择，持久binding名称按UTF-8原bytes比较，显示owner alias显式分域。DataGrant撤销关闭新操作及派生，已打开目录/文件/派生流仍受原lineage约束；完成等待旧访问事务和MM typed映射回收，不回滚已接受业务effect。持久撤销独立于workspace snapshot，原provider处理授权，不新增SYSTEM root。详见[namespace授权设计](namespace-authority-design.md)和临时§98；完整wire/identity及运行验收仍待实现。
 
 - **C4完整ordinary manifest外层（2026-09-09）**：唯一128-byte header和七固定表加已有两requirements表，共享parser/encoder使用相同引用校验。原始对象以独立Package Object域hash，PackageRevision只hash完整canonical manifest；Executable的profile、进程内content ordinal mask和进程外service ordinal mask分离。ProvidedInterface须对self contract原始bytes重算ID/revision/digest；这是结构/内容核对，不代签ELF/WASM/ABI/state语义、provenance或发布。详见package-manifest-v2.0.md与临时§80。

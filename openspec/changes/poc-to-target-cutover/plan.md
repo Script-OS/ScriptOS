@@ -249,6 +249,10 @@ packaging测试通过，完整Native CAP/realm/资源与每workspace外层导入
 §126接通SOSWSEL1有界导入，复用窗口字段Reader；owner/local前缀、namespace模式及
 引用范围先检查，再按外层expected owner与完整checked证据全文核对。远端related输入
 不获得完整窗口重建入口，也不自证聚合。正式hash与发布认证、完整身份链继续实现。
+§127固定Native/headless v1内容摘要及source-bound Action：复用BLAKE3与原canonical
+全文，三种摘要分域，不转换为内核u64身份。Action从实际checked域/User/name声明
+派生；related相等仍需全图共享对应。交互profile、LoadPlan/cache和发布证据链继续
+实现，4.2保持开放；精确格式和取舍见Assembly身份设计与临时记录。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

@@ -325,6 +325,80 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
         crate::native_selection::workspace(self, owner)
     }
 
+    /// Content digest of the complete Native-only, headless v1 owner selection.
+    /// SOSWSEL1 fixes InteractiveProfile to absent; adding another execution or
+    /// interactive profile requires a new format/version. This is not a kernel
+    /// AssemblyRevision ID, an authenticated publication or launch authority.
+    pub fn assembly_content_digest(&self, owner: WorkspacePolicy<'_>) -> Result<[u8; 32], Error> {
+        Ok(content_digest(
+            b"ScriptOS Ordinary Native Assembly Content v1\0",
+            &self.workspace_selection_projection(owner)?,
+        ))
+    }
+
+    /// Digest of one rooted related selection, not a PackageInstanceId or reuse
+    /// permit. Equal digests still need declaration-key matching and graph-wide
+    /// correspondence: cross-root sharing can change without changing either
+    /// root's individual projection.
+    pub fn related_selection_digest(&self, instance: u16) -> Result<[u8; 32], Error> {
+        Ok(content_digest(
+            b"ScriptOS Ordinary Native Related Selection v1\0",
+            &self.related_projection(instance)?,
+        ))
+    }
+
+    /// Bind an actual checked Action to its source content and exact target.
+    /// The source includes all owner Actions, so another local Action's change
+    /// changes this binding too. No alias lookup against a later Head, live
+    /// ActionHandle or caller-supplied target is encoded here. Publication,
+    /// source authority and launch admission remain separate checks.
+    pub fn action_binding_projection(
+        &self,
+        owner: WorkspacePolicy<'_>,
+        user: u64,
+        name: &str,
+    ) -> Result<Vec<u8>, Error> {
+        let source = self.assembly_content_digest(owner)?;
+        let action = self
+            .actions
+            .iter()
+            .find(|action| {
+                let deployment = self.capabilities.instances()[usize::from(action.instance)]
+                    .initial()
+                    .deployment();
+                (deployment.workspace, deployment.user, action.name)
+                    == (owner.workspace, user, name)
+            })
+            .ok_or(Error::ActionTarget)?;
+        let initial = self.capabilities.instances()[usize::from(action.instance)].initial();
+        let mut bytes = b"SOSNACT1".to_vec();
+        bytes.extend_from_slice(&source);
+        bytes.extend_from_slice(&owner.workspace.to_le_bytes());
+        bytes.extend_from_slice(&user.to_le_bytes());
+        for field in [action.name.as_bytes(), initial.deployment().key.as_bytes()] {
+            bytes.extend_from_slice(&(field.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(field);
+        }
+        bytes.extend_from_slice(&self.related_selection_digest(action.instance)?);
+        let namespace = initial.namespace_projection();
+        bytes.extend_from_slice(&(namespace.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(namespace);
+        Ok(bytes)
+    }
+
+    /// Static binding content digest; never an ActionHandle or launch permit.
+    pub fn action_binding_digest(
+        &self,
+        owner: WorkspacePolicy<'_>,
+        user: u64,
+        name: &str,
+    ) -> Result<[u8; 32], Error> {
+        Ok(content_digest(
+            b"ScriptOS Ordinary Native Action Binding v1\0",
+            &self.action_binding_projection(owner, user, name)?,
+        ))
+    }
+
     /// Compare persisted choices against complete, independently checked inputs.
     /// This is exact re-encoding, not standalone decoding or evidence retrieval.
     /// Callers must authenticate publication and ensure the evidence covers all
@@ -415,4 +489,12 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
             })
             .collect()
     }
+}
+
+fn content_digest(domain: &[u8], bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(domain);
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+    *hasher.finalize().as_bytes()
 }

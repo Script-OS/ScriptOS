@@ -373,8 +373,8 @@ Native前local count项恰为owner全部声明，后续项是远端相关选择�
 空owner编码长度为`149 + assembler名字字节数`：完整owner头、零local count、四个
 零字节的空forest blob，以及workspace/user/Native/provider/Action五个零计数。空内容
 仍随owner域、隔离、assembler及资源改变；不隐式继承另一workspace的配置或Head。
-当前固定的是完整Native选择分量；正式Assembly外层的独立导入、hash域、已发布证据
-绑定及Action/LoadPlan/cache身份继续闭合，不以这一投影关闭4.2。
+§126补独立导入，§127固定本格式的Native/headless内容摘要及source-bound Action；
+已发布证据绑定、交互profile及LoadPlan/cache身份继续闭合，不以这一投影关闭4.2。
 
 临时§126补`WorkspaceSelectionProjection::parse`，与完整窗口共用有界Reader、grant和
 policy解码。先读owner/local count，再读原body；Native数必须等于forest roots数，前缀
@@ -391,8 +391,8 @@ final仅参与最终全文核对，不能从这些输入重新合成一个声称
 `check(expected_owner, evidence)`要求外层expected owner全部字段一致，再调用完整
 checked证据的check_workspace_selection逐byte重编码比较。它可接受另一份原client
 输入不同但所选final/相关内容完全相同的证据；实际final或关联漂移仍拒绝。独立解析
-已接通，正式外层hash域、发布证据完整性/认证与完整身份链继续推进，不能把parser
-成功或内容相等当成来源授权及当前可用性。
+已接通，内容摘要按下文§127派生；发布证据完整性/认证与完整身份链继续推进，不能
+把parser成功或内容相等当成来源授权及当前可用性。
 
 ## 节点名、相等性与reconciliation
 
@@ -641,6 +641,43 @@ current指向待核对组合。workspace必须是本组合已有域；该域无�
 当前trust/Head核对仍须接线；不能把host相等性当成这几个门的成功。
 
 ## Action、LoadPlan和缓存单向消费装配
+
+### Native无交互装配的内容摘要（临时§127）
+
+当前`SOSWSEL1`固定为Native-only/headless v1内容preimage：Action只能引用已检查的
+Native目标，`InteractiveProfile = None`，没有隐式shell、seat或会话策略。增加其它执行
+类型或交互profile时必须换格式和摘要版本，不能在v1下给相同bytes补充新含义。
+这固定完整Native静态选择的内容版本；目标M1所需的交互装配仍须实现，不能因此裁掉。
+
+三个内容摘要复用仓库已有BLAKE3与长度前缀：
+`BLAKE3(domain || byte_length:u64le || canonical_bytes)`。domain含末尾一个NUL，
+结果保留完整32字节。它们不转换为内核非零u64身份，也不截断生成运行对象。
+
+| API | domain（末尾`\0`表示NUL） | canonical bytes |
+| --- | --- | --- |
+| `assembly_content_digest(owner)` | `ScriptOS Ordinary Native Assembly Content v1\0` | 原`SOSWSEL1`全文 |
+| `related_selection_digest(instance)` | `ScriptOS Ordinary Native Related Selection v1\0` | 原`SOSNREL1`全文 |
+| `action_binding_digest(owner,user,name)` | `ScriptOS Ordinary Native Action Binding v1\0` | 下述`SOSNACT1`全文 |
+
+`action_binding_projection`按以下顺序编码：`SOSNACT1`八字节、source Assembly内容摘要
+32字节、workspace/user各u64、Action name blob、target deployment key blob、related
+selection摘要32字节、target完整namespace blob。整数为little-endian，blob仍为u64
+字节长度加原bytes。目标只从checked组合的实际`(workspace,user,name)`声明查找，
+不存在或User/域不符返回ActionTarget；owner仍须通过原workspace policy检查。
+entry、variant、grant/realm/ENV等由目标相关选择承诺，不允许调用者另给一套覆盖值。
+
+Assembly只保存Action声明，不反向保存SOSNACT1。Action内容固定source，因此同域
+另一Action更名也会改变它的binding digest；远端无关Action不进入本地source。显示
+alias仍在完整namespace内，改名改变Assembly/Action，但不必改变related selection。
+单根related摘要不承诺不同根之间的共享：共享Runtime改成两个相同内容的节点时，
+各根摘要可能保持，但完整Assembly和Action source改变，原联合correspondence仍拒绝。
+不能用digest相等替代声明键、跨根对应证明或复用授权。
+
+这些API只在原checked NativeDeploymentBindings上派生，没有裸bytes摘要或parsed
+workspace的身份入口。导入仍先按expected owner和完整checked证据逐byte核对，再
+从同一证据派生内容摘要。证据的聚合参与者完整性、来源认证和当前可用性仍需外层
+证明。内容摘要不承担WorkspaceAdmission、发布/CAS、LaunchAuthority、ActionHandle
+或旧handle有效性；NativeLoadPlan/profile/cache绑定与交互profile继续闭合，4.2未完成。
 
 Assembly包含action的声明键、目标节点、entry及选型，引用图中同一份binding/policy。
 它不包含live ActionHandle，也不包含反向引用自身的NativeLoadPlan。提交后的action绑定

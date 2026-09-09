@@ -2879,6 +2879,355 @@ mod native_service_assembly {
                 });
             }
 
+            #[test]
+            fn native_identity_digests_use_canonical_selection_and_action_bytes() {
+                with_mixed_clients(|capabilities| {
+                    let route = boundary(capabilities);
+                    let actions = [
+                        NativeAction {
+                            name: "local",
+                            instance: 0,
+                        },
+                        NativeAction {
+                            name: "local-two",
+                            instance: 0,
+                        },
+                        NativeAction {
+                            name: "remote",
+                            instance: 1,
+                        },
+                    ];
+                    let checked = NativeDeploymentBindings::check(
+                        capabilities,
+                        &[
+                            WorkspacePolicy {
+                                workspace: 7,
+                                isolation: WorkspaceIsolation::VirtualMachine,
+                                assembler_deployment: "assembler",
+                                limits: resource_limits(1_000, 5),
+                            },
+                            WorkspacePolicy {
+                                workspace: 8,
+                                isolation: WorkspaceIsolation::VirtualMachine,
+                                assembler_deployment: "assembler",
+                                limits: resource_limits(1_000, 5),
+                            },
+                        ],
+                        &[
+                            UserLimits {
+                                workspace: 7,
+                                user: 11,
+                                limits: resource_limits(1_000, 5),
+                            },
+                            UserLimits {
+                                workspace: 8,
+                                user: 11,
+                                limits: resource_limits(1_000, 5),
+                            },
+                        ],
+                        &[resource_limits(1_000, 5); 3],
+                        &actions,
+                        &[route],
+                    )
+                    .unwrap();
+                    let owner = checked.workspaces()[0];
+                    let assembly = checked.workspace_selection_projection(owner).unwrap();
+                    let assembly_digest = checked.assembly_content_digest(owner).unwrap();
+                    let mut expected = Vec::new();
+                    expected.extend_from_slice(b"ScriptOS Ordinary Native Assembly Content v1\0");
+                    expected.extend_from_slice(&(assembly.len() as u64).to_le_bytes());
+                    expected.extend_from_slice(&assembly);
+                    assert_eq!(assembly_digest, *blake3::hash(&expected).as_bytes());
+
+                    let related = checked.related_projection(0).unwrap();
+                    let related_digest = checked.related_selection_digest(0).unwrap();
+                    let mut expected = Vec::new();
+                    expected.extend_from_slice(b"ScriptOS Ordinary Native Related Selection v1\0");
+                    expected.extend_from_slice(&(related.len() as u64).to_le_bytes());
+                    expected.extend_from_slice(&related);
+                    assert_eq!(related_digest, *blake3::hash(&expected).as_bytes());
+
+                    let action = checked
+                        .action_binding_projection(owner, 11, "local")
+                        .unwrap();
+                    let target = capabilities.instances()[0].initial().deployment();
+                    let mut expected = Vec::new();
+                    expected.extend_from_slice(b"SOSNACT1");
+                    expected.extend_from_slice(&assembly_digest);
+                    expected.extend_from_slice(&7u64.to_le_bytes());
+                    expected.extend_from_slice(&11u64.to_le_bytes());
+                    expected.extend_from_slice(&(5u64).to_le_bytes());
+                    expected.extend_from_slice(b"local");
+                    expected.extend_from_slice(&(target.key.len() as u64).to_le_bytes());
+                    expected.extend_from_slice(target.key.as_bytes());
+                    expected.extend_from_slice(&related_digest);
+                    let namespace = capabilities.instances()[0].initial().namespace_projection();
+                    expected.extend_from_slice(&(namespace.len() as u64).to_le_bytes());
+                    expected.extend_from_slice(namespace);
+                    assert_eq!(action, expected);
+                    let digest = checked.action_binding_digest(owner, 11, "local").unwrap();
+                    let mut hash_input = Vec::new();
+                    hash_input.extend_from_slice(b"ScriptOS Ordinary Native Action Binding v1\0");
+                    hash_input.extend_from_slice(&(action.len() as u64).to_le_bytes());
+                    hash_input.extend_from_slice(&action);
+                    assert_eq!(digest, *blake3::hash(&hash_input).as_bytes());
+
+                    let mut renamed = actions;
+                    renamed[1].name = "local-three";
+                    let changed = NativeDeploymentBindings::check(
+                        capabilities,
+                        checked.workspaces(),
+                        checked.users(),
+                        checked.instances(),
+                        &renamed,
+                        &[route],
+                    )
+                    .unwrap();
+                    assert_ne!(
+                        changed.action_binding_digest(owner, 11, "local").unwrap(),
+                        digest
+                    );
+                    assert_eq!(changed.related_selection_digest(0), Ok(related_digest));
+
+                    assert_eq!(
+                        checked.action_binding_projection(owner, 99, "local"),
+                        Err(ResourceError::ActionTarget)
+                    );
+                    assert_eq!(
+                        checked.action_binding_projection(owner, 11, "missing"),
+                        Err(ResourceError::ActionTarget)
+                    );
+                    assert_eq!(
+                        checked.assembly_content_digest(WorkspacePolicy {
+                            assembler_deployment: "other",
+                            ..owner
+                        }),
+                        Err(ResourceError::WorkspacePolicy)
+                    );
+
+                    let mut remote_renamed = actions;
+                    remote_renamed[2].name = "remote-renamed";
+                    let remote_changed = NativeDeploymentBindings::check(
+                        capabilities,
+                        checked.workspaces(),
+                        checked.users(),
+                        checked.instances(),
+                        &remote_renamed,
+                        &[route],
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        remote_changed.action_binding_digest(owner, 11, "local"),
+                        checked.action_binding_digest(owner, 11, "local")
+                    );
+                    assert_ne!(
+                        remote_changed.action_binding_digest(
+                            checked.workspaces()[1],
+                            11,
+                            "remote-renamed"
+                        ),
+                        checked.action_binding_digest(checked.workspaces()[1], 11, "remote")
+                    );
+                });
+            }
+
+            #[test]
+            fn same_action_name_is_resolved_by_workspace_and_user_domain() {
+                with_mixed_clients(|capabilities| {
+                    let route = boundary(capabilities);
+                    let actions = [
+                        NativeAction {
+                            name: "run",
+                            instance: 0,
+                        },
+                        NativeAction {
+                            name: "run",
+                            instance: 1,
+                        },
+                    ];
+                    let checked = NativeDeploymentBindings::check(
+                        capabilities,
+                        &[7, 8].map(|workspace| WorkspacePolicy {
+                            workspace,
+                            isolation: WorkspaceIsolation::VirtualMachine,
+                            assembler_deployment: "assembler",
+                            limits: resource_limits(1_000, 5),
+                        }),
+                        &[7, 8].map(|workspace| UserLimits {
+                            workspace,
+                            user: 11,
+                            limits: resource_limits(1_000, 5),
+                        }),
+                        &[resource_limits(1_000, 5); 3],
+                        &actions,
+                        &[route],
+                    )
+                    .unwrap();
+                    let first = checked
+                        .action_binding_projection(checked.workspaces()[0], 11, "run")
+                        .unwrap();
+                    let second = checked
+                        .action_binding_projection(checked.workspaces()[1], 11, "run")
+                        .unwrap();
+                    assert_ne!(first, second);
+                    // Distinct source headers alone would not prove lookup
+                    // selected the right target; inspect each target binding.
+                    for (index, bytes) in [first, second].iter().enumerate() {
+                        let initial = capabilities.instances()[index].initial();
+                        let key = initial.deployment().key.as_bytes();
+                        assert_eq!(&bytes[56..67], b"\x03\0\0\0\0\0\0\0run");
+                        assert_eq!(&bytes[67..75], &(key.len() as u64).to_le_bytes());
+                        assert_eq!(&bytes[75..75 + key.len()], key);
+                        let at = 75 + key.len();
+                        assert_eq!(
+                            &bytes[at..at + 32],
+                            &checked.related_selection_digest(index as u16).unwrap()
+                        );
+                        assert_eq!(&bytes[at + 40..], initial.namespace_projection());
+                    }
+                    assert_eq!(
+                        checked.action_binding_projection(checked.workspaces()[0], 12, "run"),
+                        Err(ResourceError::ActionTarget)
+                    );
+                    assert_eq!(
+                        checked.action_binding_projection(
+                            WorkspacePolicy {
+                                workspace: 99,
+                                ..checked.workspaces()[0]
+                            },
+                            11,
+                            "run"
+                        ),
+                        Err(ResourceError::ActionTarget)
+                    );
+                });
+            }
+
+            #[test]
+            fn native_content_and_related_digests_survive_relabelling_but_track_runtime_split() {
+                let actions = [
+                    NativeAction {
+                        name: "a",
+                        instance: 0,
+                    },
+                    NativeAction {
+                        name: "b",
+                        instance: 2,
+                    },
+                    NativeAction {
+                        name: "p",
+                        instance: 1,
+                    },
+                    NativeAction {
+                        name: "q",
+                        instance: 3,
+                    },
+                ];
+                with_two_external_targets_ordered(
+                    false,
+                    7,
+                    [0, 1, 2, 3, 4, 5],
+                    [0, 1, 2, 3],
+                    &actions,
+                    |base| {
+                        with_two_external_targets_ordered(
+                            true,
+                            7,
+                            [0, 1, 2, 3, 4, 5],
+                            [0, 1, 2, 3],
+                            &actions,
+                            |split| {
+                                for instance in 0..4 {
+                                    assert_eq!(
+                                        base.related_selection_digest(instance).unwrap(),
+                                        split.related_selection_digest(instance).unwrap()
+                                    );
+                                }
+                                for owner in base.workspaces() {
+                                    assert_ne!(
+                                        base.assembly_content_digest(*owner).unwrap(),
+                                        split.assembly_content_digest(*owner).unwrap()
+                                    );
+                                }
+                                for action in actions {
+                                    let workspace = base.capabilities().instances()
+                                        [usize::from(action.instance)]
+                                    .initial()
+                                    .deployment()
+                                    .workspace;
+                                    let owner = *base
+                                        .workspaces()
+                                        .iter()
+                                        .find(|row| row.workspace == workspace)
+                                        .unwrap();
+                                    assert_ne!(
+                                        base.action_binding_digest(owner, 11, action.name).unwrap(),
+                                        split
+                                            .action_binding_digest(owner, 11, action.name)
+                                            .unwrap()
+                                    );
+                                }
+                                assert!(base.correspondence(split).is_empty());
+                            },
+                        );
+                        for native_order in [[2, 0, 3, 1], [3, 2, 1, 0]] {
+                            let remap = |logical: u16| {
+                                native_order
+                                    .iter()
+                                    .position(|&index| index == usize::from(logical))
+                                    .unwrap() as u16
+                            };
+                            let remapped_actions = actions.map(|action| NativeAction {
+                                instance: remap(action.instance),
+                                ..action
+                            });
+                            with_two_external_targets_ordered(
+                                false,
+                                7,
+                                [5, 4, 3, 2, 1, 0],
+                                native_order,
+                                &remapped_actions,
+                                |renumbered| {
+                                    for instance in 0..4 {
+                                        assert_eq!(
+                                            base.related_selection_digest(instance).unwrap(),
+                                            renumbered
+                                                .related_selection_digest(remap(instance))
+                                                .unwrap()
+                                        );
+                                    }
+                                    for owner in base.workspaces() {
+                                        assert_eq!(
+                                            base.assembly_content_digest(*owner).unwrap(),
+                                            renumbered.assembly_content_digest(*owner).unwrap()
+                                        );
+                                    }
+                                    for action in actions {
+                                        let workspace = base.capabilities().instances()
+                                            [usize::from(action.instance)]
+                                        .initial()
+                                        .deployment()
+                                        .workspace;
+                                        let owner = *base
+                                            .workspaces()
+                                            .iter()
+                                            .find(|row| row.workspace == workspace)
+                                            .unwrap();
+                                        assert_eq!(
+                                            base.action_binding_digest(owner, 11, action.name)
+                                                .unwrap(),
+                                            renumbered
+                                                .action_binding_digest(owner, 11, action.name)
+                                                .unwrap()
+                                        );
+                                    }
+                                },
+                            );
+                        }
+                    },
+                );
+            }
+
             fn with_two_external_targets(
                 split_runtime: bool,
                 workspace_b: u64,
@@ -2889,6 +3238,7 @@ mod native_service_assembly {
                     workspace_b,
                     [0, 1, 2, 3, 4, 5],
                     [0, 1, 2, 3],
+                    &[],
                     run,
                 );
             }
@@ -2898,6 +3248,7 @@ mod native_service_assembly {
                 workspace_b: u64,
                 package_order: [usize; 6],
                 native_order: [usize; 4],
+                actions: &[NativeAction<'_>],
                 run: impl FnOnce(&NativeDeploymentBindings<'_, '_>),
             ) {
                 let (root, provider, _, interface) = fixtures(false);
@@ -3109,7 +3460,7 @@ mod native_service_assembly {
                         &workspaces,
                         &users,
                         &[resource; 4],
-                        &[],
+                        actions,
                         &boundaries,
                     )
                     .unwrap();
@@ -3193,6 +3544,7 @@ mod native_service_assembly {
                                     7,
                                     package_order,
                                     native_order,
+                                    &[],
                                     |renumbered| {
                                         assert_eq!(
                                             base.selection_projection(),

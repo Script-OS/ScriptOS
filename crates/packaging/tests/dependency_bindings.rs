@@ -142,6 +142,155 @@ fn actual_two_providers_change_only_the_chosen_dependency_closure() {
 }
 
 #[test]
+fn actual_provider_choices_change_native_assembly_and_action_content() {
+    use packaging::external_views::ExternalViews;
+    use packaging::initial_capability_bindings::{
+        Deployment, GrantChoice, GrantLimits, SlotChoice, Source,
+    };
+    use packaging::namespace_bindings::{
+        ActionView, ActionVisibility, NamespaceBindings, NamespaceInput, TmpPolicy,
+    };
+    use packaging::native_capability_bindings::{InstanceInput, NativeCapabilityBindings};
+    use packaging::native_deployment_bindings::{
+        NativeAction, NativeDeploymentBindings, UserLimits, WorkspaceIsolation, WorkspacePolicy,
+    };
+    use packaging::state_bindings::{self, StateBindings};
+    use shared::environment_policy::EnvironmentPolicy;
+    use shared::resource_policy::ResourceLimits;
+
+    for inputs in [&FULL, &STRIPPED] {
+        // Both graphs borrow the exact same signed consumer manifest, original
+        // ELF and provenance. Only the selected, independently built provider
+        // changes; neither this fixture nor the checker rewrites consumer self.
+        let derive = |provider| {
+            let graph = check(inputs, &[edge(0, provider)], &[]).unwrap();
+            let states = StateBindings::check(
+                &inputs
+                    .iter()
+                    .map(|input| state_bindings::PackageInput {
+                        manifest: input.manifest,
+                        objects: input.objects,
+                        workspace: 7,
+                        user: Some(11),
+                    })
+                    .collect::<Vec<_>>(),
+                &[],
+            )
+            .unwrap();
+            let namespace = NamespaceBindings::check(
+                &graph,
+                &states,
+                &ExternalViews::check(&[]).unwrap(),
+                NamespaceInput {
+                    node: 0,
+                    workspace: 7,
+                    user: Some(11),
+                    deployment: "consumer",
+                    actions: ActionView {
+                        assembler_deployment: "assembler",
+                        visibility: ActionVisibility::AllAuthorized,
+                    },
+                    tmp: TmpPolicy {
+                        max_bytes: 0,
+                        max_entries: 0,
+                    },
+                    aliases: &[],
+                    data: &[],
+                    mounts: &[],
+                },
+            )
+            .unwrap();
+            let choices = [Source::ProcessSelf, Source::Namespace]
+                .into_iter()
+                .enumerate()
+                .map(|(index, source)| SlotChoice {
+                    target_slot: index as u32,
+                    grant: Some(GrantChoice {
+                        source,
+                        limits: GrantLimits {
+                            rights: if index == 0 {
+                                shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
+                            } else {
+                                0
+                            },
+                            operation_budget: 1,
+                            max_lease_ticks: 1,
+                            delegation_depth: 0,
+                        },
+                    }),
+                })
+                .collect::<Vec<_>>();
+            let capabilities = NativeCapabilityBindings::check(
+                &graph,
+                &[InstanceInput {
+                    root: 0,
+                    entry: 0,
+                    executable: 0,
+                    deployment: Deployment {
+                        workspace: 7,
+                        user: 11,
+                        key: "consumer",
+                    },
+                    namespace: &namespace,
+                    uses: &[],
+                    policies: &[],
+                    choices: &choices,
+                    environment: EnvironmentPolicy::NoEnvironment,
+                }],
+                &[],
+            )
+            .unwrap();
+            let limits = ResourceLimits {
+                period_ns: 1000,
+                cpu_time_ns: 1000,
+                io_bytes: 0,
+                virtual_pages: 8,
+                preserve_pages: 8,
+                resident_pages: 8,
+                io_queue_entries: 0,
+                processes: 1,
+                threads: 1,
+                handle_entries: 2,
+                inbound_invocations: 0,
+            };
+            let owner = WorkspacePolicy {
+                workspace: 7,
+                isolation: WorkspaceIsolation::VirtualMachine,
+                assembler_deployment: "assembler",
+                limits,
+            };
+            let checked = NativeDeploymentBindings::check(
+                &capabilities,
+                &[owner],
+                &[UserLimits {
+                    workspace: 7,
+                    user: 11,
+                    limits,
+                }],
+                &[limits],
+                &[NativeAction {
+                    name: "run",
+                    instance: 0,
+                }],
+                &[],
+            )
+            .unwrap();
+            (
+                checked.related_selection_digest(0).unwrap(),
+                checked.assembly_content_digest(owner).unwrap(),
+                checked.action_binding_digest(owner, 11, "run").unwrap(),
+            )
+        };
+        let one = derive(1);
+        let two = derive(2);
+        assert_ne!(one.0, two.0, "related instance selection");
+        assert_ne!(one.1, two.1, "owner Assembly content");
+        assert_ne!(one.2, two.2, "source-bound Action content");
+        assert_eq!(one, derive(1));
+    }
+}
+
+#[test]
 fn dependency_forest_handles_empty_repeated_invalid_and_bounded_roots() {
     let graph = check(&FULL, &[edge(0, 1)], &[]).unwrap();
     let empty = graph.dependency_forest(&[]).unwrap();

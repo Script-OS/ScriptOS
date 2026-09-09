@@ -5888,3 +5888,45 @@ forest维持两根三node。错误expected owner拒绝；完整evidence原client
 packaging全量250项通过，日志`target/workspace-selection-import-tests.log`；OpenSpec
 strict、目标rustfmt、diff及新增本地链接检查通过。本轮只改host packaging；正式hash
 域、发布证据绑定及Action/LoadPlan/cache身份继续推进，4.2保持开放。
+
+## 127. Native内容摘要与固定source的Action绑定
+
+2026-09-09，按用户授权采用推荐方案。SOSWSEL1已经把本域完整Native选择和远端正向
+见证放进同一有限图，本轮固定它的内容摘要。v1明确是Native-only/headless，
+InteractiveProfile固定为None，不会自动获得shell或seat。以后增加交互profile或其它
+执行类型必须换格式/摘要版本；这项选择不削减M1目标，交互装配仍需另行完成。
+
+直接扩展原NativeDeploymentBindings，复用已存在的BLAKE3；三个域分别用于workspace
+完整内容、根相关选择、source-bound Action。公式为domain（含末尾NUL）、LE u64
+字节长度、原canonical全文，保留32字节。没有新身份struct、registry或内核对象。
+精确domain和SOSNACT1字段见[Assembly身份设计](assembly-identity-design.md#native无交互装配的内容摘要临时127)。
+
+Action按原checked声明中的workspace/User/name查找，只能指向原checked目标。
+SOSNACT1固定source Assembly内容摘要、声明域/name、目标deployment key、related
+摘要及完整namespace；entry、variant、grant等继续由原目标选择承诺。Assembly本身
+只收Action声明，不反向收Action binding摘要，所以没有循环。同域另一Action更名
+会改变source及已有Action的绑定；远端无关Action不污染本地，related可保持。
+
+related摘要仍不包含根自己的声明键、显示alias或无关Action，不能单独作为运行
+PackageInstanceId。两个root的Runtime从共享变成各自独立但内容相同的node时，
+各根摘要可能不变；完整Assembly和Action source必须变化，原联合correspondence
+仍拒绝复用。没有因为增加摘要而放松全图共享证明。
+
+没有为parsed workspace或裸bytes提供身份入口。导入先按expected owner和完整
+checked证据全文核对，再从同一证据派生摘要。聚合参与者完整性、获授权发布来源、
+当前trust/可用性仍需外层认证；内容摘要不承担WorkspaceAdmission、LaunchAuthority
+或ActionHandle。LoadPlan/profile/cache、交互profile及发布证据链继续推进，4.2保持开放。
+
+验证：真实consumer及provider1/provider2的完整、无section header两套已签构建，保持
+同一consumer self/provenance，只切换exact provider；三类摘要均变化。三域/长度前缀
+独立hash输入与Action逐字段golden通过。同源另一Action更名改变未改名Action的
+source绑定，远端无关Action不影响本地；同名Action按域解析后核对实际目标key、
+related摘要和完整namespace，错误User/name/域及owner policy拒绝。
+
+共享↔拆分corpus为两consumer、两service provider和Runtime节点：四根related
+摘要全部保持，两workspace内容及四个Action摘要全部变化，联合correspondence拒绝。
+包和Native同时重编号并重映射Action引用，四根、两域及全部Action摘要保持。
+父代理复核并合并重复夹具调用，生产实现独立复核无阻断。packaging全量254项通过，
+日志`target/native-content-identity-tests.log`；强化目标字段与全根共享断言后，75项
+定向回归通过，日志`target/native-content-identity-strengthened.log`。只改host packaging，
+OpenSpec strict、目标rustfmt、diff及新增本地链接检查通过。
