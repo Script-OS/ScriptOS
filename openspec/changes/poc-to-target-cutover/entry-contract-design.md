@@ -109,3 +109,8 @@ Native ABI note/StartupData ABI本身不变，库包无Entry时不凭空增加�
 operation候选/资源上限均核对，保留原始输入与effective规则。此检查不满足ProcessSelf、
 Namespace、ServiceProvider或EntrySpecific授权，也不证明共享来源grant允许这些use。
 这些输入仍须在完整Assembly与activation中核对，不能直接拿检查结果安装初始CAP。
+
+临时§106进一步要求客户端显式选择provider接收槽：从选定ProvidedInterface.entry的
+EntryContract核对该target_slot的ServiceProvider用途及完整接口，不能借用另一入口的
+声明或把record ordinal当slot。这个来源选择不创建Endpoint、不授予Invoke，也不代替
+完整provider授权规则；其它初始来源及运行接线见[来源设计](initial-capability-source-design.md)。

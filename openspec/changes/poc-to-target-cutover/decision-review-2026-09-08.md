@@ -5058,3 +5058,45 @@ ServiceProvider、EntrySpecific槽，不能作为PolicySetSeal或initial CAP已�
 
 下一步接完整initial grant选择、realm与资源授权，再闭合Assembly/Action/LoadPlan身份和
 实际InitialHandleTable/Startup/ENV消费。4.2及C4/C5联合验收保持开放。
+
+## 106. Provider接收槽选择与ordinary初始CAP来源边界
+
+2026-09-09，继续4.2。先复核现有普通StartStageHandles/StartCommit、GrantCeiling和
+BootRoot typed producer，再按用户授权采用推荐裁决。来源分工见
+[初始CAP来源设计](initial-capability-source-design.md)，provider选择接在原
+[Native服务绑定检查](native-service-bindings-design.md)中，没有新建resolver或policy格式。
+
+§105只固定provider节点/ProvidedInterface/variant；同一个entry可以声明多个同接口
+ServiceProvider槽，因此还不能确定具体Endpoint位置。现在ServiceSlotPolicy必须显式
+给出provider_slot，从该ProvidedInterface.entry指向的原始EntryContract按target_slot
+核对ServiceProvider用途和完整interface三元组。拒绝缺失槽、core/client/EntrySpecific
+用途和接口不匹配，不扫描其它Entry，不以record ordinal替代稀疏target_slot。
+
+解析结果保留provider接收槽。同provider、相同接口但不同接收槽是不同Endpoint位置；
+两个client可以显式选择同一个位置，也可以分别选择不同位置。此差异不改变包self或
+宿主代码闭包，但必须进入后续完整授权/身份。接收权不蕴含调用权，不能从receive-only
+capability Delegate出Invoke；有权activation仍须分别签发与同一Endpoint绑定的引用。
+
+审计确认普通handle表事务已支持逐槽Move/Delegate、source escrow、失败原样回滚和
+提交前grant重验，不必另建事务。尚缺的运行producer单独记录：StartPrepare返回的
+ProcessHandle由install_kernel_handle安装，rights/budget均为零，不是可扩权的ProcessSelf
+来源；现有prepare_boot_process_self_handle只适用BootRoot。Namespace当前也只有
+packaging静态描述，没有可拿摘要充当的真实VFS对象。普通self/VFS producer、完整来源
+grant、provider总体规则及realm/资源仍要联合推进，不混用BootRoot专用staging。
+
+来源设计同时分开持久CapabilityPolicy和本次Launch参数：调用者stdio/cwd/EntrySpecific
+raw handle不进入持久Assembly identity，但每次实际转交必须认证并逐槽受限；Optional
+允许明确缺席，Required不能缺失。ProcessSelf取目标自身草稿，Namespace取该目标完整
+namespace，服务来源取已选provider位置；来源grant稳定名字不是当前capability。
+不复制父表、不接纳Borrow、不用任意grant digest或authorized布尔值代签来源。
+
+低消耗子代理完成测试迁移与初稿，父代理修正不存在的Core枚举、双Entry同ID不同描述
+在self门先失败的问题及追加对象排序。最终双入口fixture分别使用独立ID、Metadata引用
+和匹配的真实ELF ABI note，诚实重hash/重签；选entry0缺槽会拒绝，改选entry1及其variant
+则接受，证明检查没有借用别的Entry。其余反例覆盖用途、完整接口、稀疏槽和未知槽；
+同self的不同接收槽选择保留、共享同槽合法、六种节点重编号保持。它们仍是声明式
+host样本，不作为ELF实际IPC或ScriptOS启动运行证据。
+
+验证：packaging全量183项通过；OpenSpec strict、目标rustfmt、diff与改动文档本地链接
+检查通过。独立只读复核未发现阻碍正确性的问题。C3冻结工件与256KiB Thread/idle、
+240KiB runtime加16KiB入口、64KiB bootstrap、128KiB HS预算保持。4.2及C4/C5仍未关闭。

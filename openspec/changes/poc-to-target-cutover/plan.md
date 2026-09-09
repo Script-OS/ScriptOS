@@ -154,6 +154,10 @@ slot/service/source/policy及实际初始表消费仍需联合闭合，4.2继续
 所选Service use和全部ServiceClient槽。共享槽保留provider节点/variant边界，完整operation
 候选、limits与effective规则同时保留；来源grant、其余初始槽、realm及运行消费仍待联合
 接线，没有新增局部identity/cache或准入捷径。packaging全量180项通过，4.2保持开放。
+§106将client对应的provider接收槽显式纳入选择，从所选ProvidedInterface.entry的完整
+契约核对用途/接口，拒绝借用其它Entry或按同接口隐式合并。来源设计分清ProcessSelf、
+Namespace、provider/client与调用者转交；普通self/VFS producer、完整授权及身份仍须按
+联合门实现，既有普通staging与BootRoot路径不混用，4.2保持开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

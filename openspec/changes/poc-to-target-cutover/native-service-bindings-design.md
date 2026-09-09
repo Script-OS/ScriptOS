@@ -51,3 +51,23 @@ Assembly/LoadPlan/cache身份的局部digest。RuntimeCode继续使用宿主显�
 不修改调用方候选或limits，不预留物理HandleTable/Endpoint/预算。当前资源求交不认证
 source、deadline、delegation或charge；这些与完整realm、core/provider槽、ENV和运行期
 InitialHandleTable必须继续联合闭合。此分量不关闭4.2或ordinary StartCommit验收。
+
+## Provider接收槽的明确来源（临时§106）
+
+只有ProvidedInterface/entry/variant还不能确定客户端引用哪个Endpoint：同一provider契约
+允许多个同接口ServiceProvider槽。ServiceSlotPolicy因此必须显式给出provider_slot，
+从已选ProvidedInterface.entry的完整EntryContract按target_slot核对ServiceProvider用途及
+完整接口三元组。不得拿record ordinal当slot，也不能扫描别的Entry或按接口挑第一个槽。
+选定executable属于该Entry的检查仍由原DependencyBindings完成。
+
+返回的NativeServiceProvider保留接收侧target_slot，作为本图中Endpoint创建位置的选择。
+相同provider节点/entry/variant/接口但不同接收槽是不同Endpoint位置，不能在后续身份或
+安装中合并；不同客户端槽可以显式选择同一位置。稀疏槽仍只受契约24-bit范围约束，
+实际HandleTable容量由activation检查，不在host装配中猜物理表容量。
+
+此引用没有授权效果。provider接收权与client调用权在现有Endpoint ABI中分离，不能把
+receive-only grant做Delegate就得到Invoke；有权的启动事务须创建/核对同一个Endpoint，
+分别按完整provider policy和client来源授权签发受限引用，然后由既有staging/StartCommit
+发布。重启必须重查新Endpoint generation，保存slot不复活旧对象。完整initial grants
+仍须覆盖新建ProcessSelf、构造出的Namespace、provider接收权和调用方显式Move/Delegate，
+不复制父进程表，不接受Borrow，不把BootRoot source kind或raw handle写入持久装配。

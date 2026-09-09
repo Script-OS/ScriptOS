@@ -220,6 +220,11 @@ declaration及逐operation候选、limits和effective规则。多个use可以显
 不能把不同节点或variant合并，也没有跨use权限union。后续完整身份必须编码全部相关
 输入与共享关系；当前结果没有局部digest或cache入口。
 
+客户端现在还必须显式选择provider接收槽（临时§106），由所选ProvidedInterface.entry的
+原始EntryContract核对ServiceProvider用途和完整接口。输出保留该target_slot，不按接口
+猜来源或扫描其它Entry；不同接收槽不能合并成同一Endpoint。它不从receive-only grant
+产生调用权。其余来源分工和已核对的运行缺口见[初始CAP来源设计](initial-capability-source-design.md)。
+
 Core、ServiceProvider、EntrySpecific槽的来源授权及实际rights/lifetime/delegation/charge
 仍未由此满足。一个客户端槽还须选择唯一且当前有效的来源grant；policy结构和资源通过
 不代表grant可用。完整realm、资源总额、ENV、initial table staging及运行安装继续联合接线。

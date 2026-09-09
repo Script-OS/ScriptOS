@@ -363,6 +363,19 @@ impl<'a> DependencyBindings<'a> {
         shared::interface_contract::InterfaceContract::parse(raw).map_err(|_| Error::Provider)
     }
 
+    pub(crate) fn provided_entry_contract(
+        &self,
+        node: u16,
+        interface: u16,
+    ) -> Result<shared::entry_contract::EntryContract<'a>, Error> {
+        let manifest = self.packages.get(node as usize).ok_or(Error::Reference)?;
+        let provided = manifest
+            .interface(interface as usize)
+            .ok_or(Error::Reference)?;
+        let entry = u16::try_from(provided.entry).map_err(|_| Error::Reference)?;
+        self.entry_contract(node, entry)
+    }
+
     pub(crate) fn package_revision(&self, node: u16) -> Result<[u8; 32], Error> {
         self.packages
             .get(node as usize)

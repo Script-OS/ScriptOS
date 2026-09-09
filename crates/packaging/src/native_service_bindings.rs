@@ -16,6 +16,8 @@ pub struct ServiceUseBinding {
 #[derive(Clone, Copy, Debug)]
 pub struct ServiceSlotPolicy<'a> {
     pub target_slot: u32,
+    /// Explicit ServiceProvider target slot in the selected provider entry's contract.
+    pub provider_slot: u32,
     pub candidates: &'a [InvocationPolicyRuleProfile],
     pub limits: &'a [OperationResourceLimits],
 }
@@ -26,6 +28,8 @@ pub struct NativeServiceProvider {
     pub node: u16,
     pub provided_interface: u16,
     pub executable: u16,
+    /// Provider-local receiving slot, not a runtime handle or authority to invoke.
+    pub target_slot: u32,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -46,6 +50,7 @@ pub enum Error {
     Slot,
     Interface,
     Provider,
+    ProviderSlot,
     Policy(shared::interface_policy::Error),
 }
 
@@ -102,6 +107,7 @@ impl<'a> NativeServiceBindings<'a> {
                 node: selected.binding.provider,
                 provided_interface: selected.binding.provided_interface,
                 executable: selected.binding.executable,
+                target_slot: policies[index].provider_slot,
             };
             if providers[index].is_some_and(|prior| prior != provider) {
                 return Err(Error::Provider);
@@ -122,6 +128,18 @@ impl<'a> NativeServiceBindings<'a> {
                 || interface.digest() != required.contract_digest
             {
                 return Err(Error::Interface);
+            }
+            let provider_contract = graph
+                .provided_entry_contract(provider.node, provider.provided_interface)
+                .map_err(Error::Dependency)?;
+            let receiving = (0..provider_contract.slot_count())
+                .filter_map(|i| provider_contract.slot(i))
+                .find(|slot| slot.target_slot == provider.target_slot)
+                .ok_or(Error::ProviderSlot)?;
+            if receiving.purpose != Purpose::ServiceProvider
+                || receiving.interface != Some(required)
+            {
+                return Err(Error::ProviderSlot);
             }
             // Bound allocations by the already checked interface's operation count.
             if policy.candidates.len() != interface.operation_count()
