@@ -30,6 +30,25 @@ issuer revision、SYSTEM WorkspaceId/Generation和operation授权。不能仅凭
 payload中的历史created_by放行普通User或其它root。provider接收/等待权与client invoke
 权分开，沿原机器profile一次生成；这里不新增role→permission的内核业务表。
 
+临时§150将这部分业务检查接入system-services公开查询入口：CallerPolicy只保存自身
+ProcessSelf的本代BootContext及唯一machine projection选定的Credential/assembler角色。
+零角色、两种caller角色相同或与provider自身角色相同都拒绝构造。每次查询先检查原
+Receive envelope形状、直接来源、BootRoot/BootServiceSet、本代BootGeneration/issuer
+及SYSTEM workspace，再按角色限制operation；Credential可调用两项，assembler只可
+DescribeRecovery，其它主体拒绝。未鉴权的历史查询函数已收为内部函数。
+
+这里复用原BootServiceSet强制所有root共享同一SYSTEM WorkspaceId/Generation且role
+唯一的约束。Process/Endpoint存活、exact initial Endpoint、package instance和当前
+workspace generation由原StartCommit/Receive保证，不从historical created_by猜，也不
+新增由caller自报的expected epoch。篡改一个非零EndpointEpoch/ProcessSlot后仍结构合法
+的host合成envelope不能作为运行调用：该Rust检查器没有重新认证任意bytes的能力。
+runtime须从实际初始provider handle的本次Receive取得envelope，并核验deadline与bulk；
+CallerPolicy自身也不能跨provider重启复用。其role输入不能从来访请求反推。
+
+不合法policy属于服务初始化错误；不授权请求返回NotAuthorized且不查业务、不写output。
+结构损坏保持Protocol错误；已授权caller的合法请求才可能得到History错误或NotFound。
+runtime仍须沿原Reply/terminal路径返回无body状态，完成已接收Buffer的原custody收尾。
+
 Identity只从自身domain 2的实际Head及完整claimed journal/UserRecord/membership恢复。
 Credential仅从domain 3读取自己的记录，通过本接口取得其中identity_event对应原bytes。
 双方的独立store预期来自本代受信raw绑定及实际session核验，不从响应自报值取得expected。
@@ -116,8 +135,8 @@ EntryContractId为16 bytes `SOS.IDN.BOOT.v1!`，grant policy revision 1；复用
 `ENDPOINT_RIGHT_INVOKE`本身不编码operation子集。上表列出最小业务调用权限；机器表
 绑定完整接口policy，服务在Receive后、查业务数据前以当前caller核对允许的operation。
 尤其assembler调用Identity ResolveCreation、Identity调用raw mutation或MM其它operation
-必须被各provider拒绝。此caller/operation接线仍在5.2/5.4，不为它新增Native handle mask，
-也不把常量数组当作内核已执行了权限收窄。
+必须被各provider拒绝。Identity核心已完成该检查；raw/MM的业务gate及实际Receive接线
+仍在5.2/5.4，不为它新增Native handle mask，也不把常量数组当作内核已执行了权限收窄。
 
 Identity Endpoint queue为2，每origin最多1个outstanding。两项均为Own/Start、一次
 operation、0 inline、恰1或5个descriptor word、一个Borrow RW Buffer，无委托；统一
@@ -150,6 +169,7 @@ root角色、dependency indices、machine grant identity和raw domain映射由�
 四次Credential Head CAS的64个中断快照和实际RecoverOpen保持原结论；合法但孤立的
 Identity Created返回NotFound，Credential恢复拒绝。另有wire及核心正反测试覆盖空库、
 原最新/历史事件、membership、独立store/event绑定、缺前缀/尾部与输出原子性。
-临时§149已固定上述Identity启动合同，并测试完整64-event边界及第65条拒绝。host测试
-没有实际Endpoint或MM；root executable/producer、来源/operation gate、固定页、Ready
-前动作及其余三root合同仍须接线，不能由本codec常量或测试Buffer句柄代签5.1完成。
+临时§149已固定上述Identity启动合同，并测试完整64-event边界及第65条拒绝。
+临时§150的原恢复corpus也已改走当前caller检查入口，并覆盖不授权请求在坏历史/短output
+之前拒绝。host测试没有实际Endpoint或MM；root executable/producer、真实Receive来源、
+raw/MM gate、固定页、Ready前动作及其余三root合同仍须接线，不能由这些测试代签5.1完成。

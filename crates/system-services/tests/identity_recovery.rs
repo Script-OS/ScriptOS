@@ -1,4 +1,7 @@
-use scriptos_system_services::identity_recovery::{reply_to_recovered_history as serve, Error};
+use scriptos_system_services::identity_recovery::Error;
+#[path = "support/identity_receive.rs"]
+mod identity_receive;
+use identity_receive::serve_as_credential as serve;
 use shared::kernel_abi::*;
 use shared::{
     identity_creation as c, identity_membership as m, identity_service as s,

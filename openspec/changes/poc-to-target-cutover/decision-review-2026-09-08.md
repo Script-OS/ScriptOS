@@ -6932,3 +6932,43 @@ dead code。父代理最后补测试字段后4项boot contract定向复验通过
 `target/identity-boot-recovery.log`。system-services RV64 no_std及shared默认无特性RV64
 library检查通过，日志`target/identity-boot-rv64.log`、`target/identity-boot-default.log`。
 目标rustfmt、OpenSpec strict、diff和新增本地链接/anchor检查通过；未运行QEMU或生成新signed镜像。
+
+## 150. Identity公开入口先检查当前caller，再查历史
+
+继续5.1/5.4中已经裁定的provider业务授权。Identity核心的公开入口改为接收原Receive
+envelope与本地CallerPolicy，先检查来源和operation，再进入完整Head恢复检查与查询。
+原未鉴权查询函数收为内部函数，原核心测试与Credential双domain中断corpus统一改走
+公开入口；没有再造authorized token、每操作Endpoint或Native handle权限字段。
+
+CallerPolicy只绑定自身ProcessSelf的BootContext与唯一machine projection选定的两个
+caller角色。零角色、角色重合、自身角色混入拒绝初始化；每次检查直接调用、origin与
+current sender一致、BootRoot/BootServiceSet、本代generation/issuer、SYSTEM workspace。
+Credential可DescribeRecovery和ResolveCreation，assembler只能Describe，其它主体拒绝。
+角色来自machine绑定，不写死10/11，也不能从当前请求或历史created_by反推。
+
+这里使用原BootServiceSet同代所有root共享唯一SYSTEM WorkspaceId/Generation和角色
+唯一的约束。真实Process/Endpoint存活与package instance仍由StartCommit/Receive建立；
+核心不能认证host随意构造的envelope。未来runtime必须从exact initial provider handle
+的本次Receive取得它，并验证deadline、Buffer窗口和custody；policy不可跨重启复用。
+授权函数可在解释Buffer之前调用，公开查询入口仍自行检查，避免绕过权限直接查历史。
+
+不授权请求在坏历史、查询缺席或短output之前拒绝，失败不写output；结构损坏保持
+Protocol错误，合法且获授权请求才进入History/NotFound路径。运行时Reply状态及已接收
+Buffer的terminal收尾仍须接入原机制。raw/MM的Identity operation限制、真实服务入口、
+固定页/Ready动作及其余三root合同继续后续任务，本轮不勾选5.1/5.4。
+
+低消耗子代理起草授权测试，父代理复核发现部分generation/workspace变异只改origin，
+会先被sender不一致挡住；已同步修改双方并先确认well-formed，分别验证目标条件。
+另补非固定角色编号、结构损坏与assembler越权在坏历史/短输出之前拒绝。共7项授权
+测试，原恢复测试和64个实际磁盘中断快照保持。fixture明确只提供合成Receive，不冒充
+真实Endpoint。全量中发现fixture未使用warning，已通过实际调用该共享fixture消除。
+
+验证：rustup stable下全量packaging 293、shared 419、system-services 43，共755项通过，
+日志`target/identity-caller-full.log`；父代理补充两项测试与上述条件后7项授权定向复验
+通过，日志`target/identity-caller-authorization.log`，本轮最终测试集合为757项。
+最终定向日志仅剩原Entropy host二进制12条dead-code warning。system-services RV64
+no_std library检查通过，日志`target/identity-caller-rv64.log`；OpenSpec strict、目标
+rustfmt与diff检查通过。未运行QEMU或生成新signed镜像。
+
+内核栈继续按§147按需扩大，256KiB是当前基线，不以单帧压缩作为推进条件。本轮没有
+新增大栈路径或调整栈容量；原native_code_closure_corpus的工作区删除继续不纳入提交。

@@ -1,7 +1,9 @@
 //! Original two-domain raw histories. All verifier bytes are synthetic; no target secret memory,
 //! authenticated resolver Endpoint, password verification or session is exercised here.
 use packaging::raw_store_image::{build_raw_store_image, RawStoreImageBuildSpec};
-use scriptos_system_services::identity_recovery::reply_to_recovered_history;
+#[path = "../../system-services/tests/support/identity_receive.rs"]
+mod identity_receive;
+use identity_receive::serve_as_credential;
 use shared::kernel_abi::{ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind};
 use shared::raw_store::*;
 use shared::{
@@ -201,7 +203,7 @@ fn observe(image: &[u8]) -> Result<Observation, &'static str> {
         .collect();
     let request = resolver_request(resolver::Query::DescribeRecovery);
     let mut response = [0; resolver::MAX_OBSERVATION_BYTES];
-    let reply = reply_to_recovered_history(
+    let reply = serve_as_credential(
         request,
         STORE,
         source_head.map(|r| r.object_id()),
@@ -244,7 +246,7 @@ fn observe(image: &[u8]) -> Result<Observation, &'static str> {
             event: fields.identity_event,
         });
         let mut response = vec![0; resolver::MAX_OBSERVATION_BYTES];
-        let reply = reply_to_recovered_history(
+        let reply = serve_as_credential(
             request,
             STORE,
             source_head.map(|r| r.object_id()),

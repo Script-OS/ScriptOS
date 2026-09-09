@@ -123,6 +123,11 @@ shared持有strict IPC/body，system-services持有查询核心，原双domain c
 Invoke right没有每handle的operation子集，最小调用集合须由raw/MM/Identity各自当前
 Receive caller gate执行，不能只把数组放进Ready摘要后声称权限已收窄；接线继续5.2/5.4。
 
+临时§150已在Identity公开核心入口执行本代BootRoot/角色/operation检查，原恢复corpus
+也走该入口；assembler只可Describe，Credential可两项，不授权时不查历史/不写output。
+原内核StartCommit/Receive继续保证真实来源、当前Endpoint/Process与唯一SYSTEM世代，
+host构造的envelope不能替代这些边界。实际服务Receive/MM、raw/MM业务gate仍待接线。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。
