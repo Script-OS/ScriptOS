@@ -732,6 +732,8 @@ pub const BLOCK_DRIVER_DMA_PROFILE_KEY: DmaWindowProfileKey = match DmaWindowPro
     None => panic!("the block-driver DMA profile key must be non-zero"),
 };
 pub const BLOCK_DRIVER_DMA_PAGE_COUNT: u32 = 2;
+pub const BLOCK_DRIVER_DMA_BUFFER_OPERATION_BUDGET: u64 = 1;
+pub const BLOCK_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
 pub const BLOCK_DRIVER_MAX_TRANSFER_BYTES: u64 = 4096;
 pub const BLOCK_DRIVER_REQUIRED_FEATURES: u64 = (1 << 32) | (1 << 6) | (1 << 9);
 pub const BLOCK_DRIVER_FORBIDDEN_FEATURES: u64 = 1 << 5;
@@ -819,7 +821,7 @@ pub const PM_FAILURE_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator Failure v1\0"
 pub const MM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry ReadyContract v5\0";
 pub const MM_FAILURE_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry Failure v3\0";
 pub const BLOCK_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS VirtIO Block Driver ReadyContract v2\0";
+    b"ScriptOS VirtIO Block Driver ReadyContract v3\0";
 pub const BLOCK_DRIVER_FAILURE_DOMAIN: &[u8] = b"ScriptOS VirtIO Block Driver Failure v1\0";
 pub const RNG_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS VirtIO RNG Driver ReadyContract v3\0";
@@ -1435,6 +1437,15 @@ pub fn block_driver_ready_contract_digest() -> [u8; 32] {
     hasher.update(&BLOCK_DRIVER_REQUIRED_FEATURES.to_le_bytes());
     hasher.update(&BLOCK_DRIVER_FORBIDDEN_FEATURES.to_le_bytes());
     hasher.update(&(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE).to_le_bytes());
+    hasher.update(&BLOCK_DRIVER_DMA_BUFFER_OPERATION_BUDGET.to_le_bytes());
+    hasher.update(&BLOCK_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS.to_le_bytes());
+    // Exact memory roles: the original DMA region and stack carry storage payload; public
+    // control/receive/result metadata stays Ordinary and may be used for control snapshots.
+    hasher.update(&[
+        crate::memory_security::MemorySecurityClass::SystemSecret.raw(),
+        crate::memory_security::MemorySecurityClass::SystemSecret.raw(),
+        crate::memory_security::MemorySecurityClass::Ordinary.raw(),
+    ]);
     *hasher.finalize().as_bytes()
 }
 

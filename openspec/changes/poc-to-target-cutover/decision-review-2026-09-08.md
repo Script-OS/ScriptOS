@@ -7588,3 +7588,68 @@ Native源并落实改动。system-services全部76项通过，日志`target/bloc
 本轮bounce仍是Ordinary，擦除不能补回运行中的class保护。下一切片继续原5.2的raw/block
 classified工件与精确Secret bulk/DMA联合门，十一根一次接线要求不变；不把该局部修复算作
 5.2完成。未归属native_code_closure_corpus改动不纳入本轮。
+
+
+## 162. block classified工件贯穿原MM绑定与DMA pin
+
+本轮沿§161实现block一侧的分类链。原`MmDmaPinPlan::from_system_mm`只收Ordinary，不能
+仅删除这个条件就让任意Secret进入DMA；需要在原machine来源仍有效时固定被批准的class，
+运行期再和实际mapping/Device比对。后续resident prepare/resume、pin receipt、重复申请及
+回收原本已经携带class，因此保留这些机制，没有新增Secret pin种类或回收authority。
+
+boot semantic门从真实StartupData取得Entry，核对原root index/role与image plan。非空DMA
+profile一旦涉及Secret栈或DMA mapping，必须是canonical SYSTEM block、exact Entry、唯一
+两页DriverPrivateBounce、Bidirectional、原key/预算/deadline；DMA和stack同时Secret，其余
+mapping Ordinary。原ZeroedPrivate/RW/NX、zero source、非保留mapping、排序及不重复检查
+继续执行。Secret stack但没有DMA profile仍通过这道DMA门，不误拒Entropy/Credential。
+两个block DMA预算常量从machine移入shared原合同，machine直接引用；数值未变，没有把
+packaging这个dev-dependency带入生产内核，也没有在kernel复制第二份machine预算。
+
+materializer在原capture流程把完整`BootRootMaterializationSource`交给
+`MemoryControlDmaProfileBinding`，核对完整profile集合digest、membership、root role与上述
+门，再从原image mapping取class。该字段加入原MM Prepared/Active binding，runtime DMA
+profile digest推进v2并覆盖它。没有caller提供的“允许Secret”开关或并行授权表。
+
+production pin构造改为只接受该binding与已核验的live DeviceBinding；profile key、kind和
+方向直接从binding派生。实际mapping class、整页长度、custodian与workspace必须吻合，
+Secret还要求live DeviceClass为Block。MM发布与formal结果重验调用同一构造；原exact
+Device ObjectRef、lease/driver epoch/address-space、resident page/source lease和namespace
+检查仍在原调用链，未只凭class代替它们。手工Ordinary plan构造仅留在cfg(test) fixture。
+子代理曾因`formal_ordinary_*`名字推断这里还有Ordinary class门，父代理核对实际函数后
+更正：它们按当前root/operation/profile选路，不检查class，本轮没有为此造第二条入口。
+
+原root ELF转换器根据准确Block Entry选择内部模式，强制原两页DMA声明且不能同时声明
+raw bulk。同一linker marker/zero-backed region和stack变为Secret，其它mapping仍Ordinary。
+完整block producer再次核对分类；RNG/raw仍用原Ordinary约束。没有新增窗口或classified
+兼容工件。block Ready推进v3，绑定原DMA预算及DMA/stack/control三种内存角色的class。
+公开Snapshot仍从原Ordinary CONTROL_BYTES发起，payload只经过DMA区、caller窗口和栈。
+block本地完成后擦除继续§161的顺序；D90不增加特殊分支。
+
+低消耗子代理实现了boot门与工件机械部分，父代理实现MM/pin链并复核。复核纠正了三处：
+生产不能依赖packaging；Secret stack无DMA不能被误拒；工件class反向测试不能写权限低字节
+制造parser早退。最终测试只改class高字节，先证明降级DMA/stack、升级原Ordinary zeroed
+control页的plan及image仍通用合法，再证明block专用profile门拒绝。还覆盖错root/role/
+Entry/key/方向/预算/deadline、重复/额外Secret mapping、class不匹配、非Block live Device、
+长度/custodian/workspace漂移、class摘要绑定和原Ordinary捕获。pin测试中的已批准binding
+是本层fixture，不冒充实际signed generation的启动证据。
+
+实际Native block ELF与完整producer通过：ELF 79200 bytes，plan 512 bytes，image 57344
+bytes，DMA mapping index 3，image object ordinal 15，服务栈64KiB。PackageRevision为
+815eb95c90c29872c782e0a7f2400bd38551f5486625596d872e98e8a8fe3c8f。
+该producer验证沿用测试provenance，尚不代表完整generation的trusted builder roster已验收。
+
+packaging/shared/system-services全量808项通过，4项真实ELF测试按原规则默认ignored；其中
+本轮block实际ELF已单独运行通过。kernel全935项通过；DMA定向27项通过。大型既有host
+Device fixture在默认测试栈溢出后，统一以RUST_MIN_STACK=16MiB运行，未改写单帧。
+日志均在target/protected-dma-前缀下：full、real-elf、kernel-full、tests、native、kernel-check、
+formal-native。保留既有kernel和Entropy host警告。最终正式ELF的调用图证据在stack/目录；
+这是提取并执行原formal runner的完整call-depth门，不声称本轮运行了整个formal runner。
+45个runtime ROOT全部通过，最深仍231328 bytes/245760-byte运行区；独立bootstrap入口
+60816 bytes/65536-byte预算。Thread/idle仍256KiB（运行240KiB、入口余量16KiB），本轮
+没有增大生产分配或压缩单帧。目标rustfmt、OpenSpec strict与diff检查均通过。
+
+当前checked七根profile未替换，没有重建部分signed generation或运行QEMU。新的block工件
+必须随完整十一根来源重新对账；raw读写窗口、payload暂存/栈、WriteTransferred/RW合同及
+Credential→raw Secret联合门继续5.2。5.2/5.6/5.7均保持开放。内核栈继续按用户决策按需
+扩大，当前Thread/idle 256KiB基线不视为架构上限。未归属native_code_closure_corpus改动
+保持原样，不纳入本轮提交。

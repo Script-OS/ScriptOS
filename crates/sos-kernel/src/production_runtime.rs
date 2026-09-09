@@ -2737,8 +2737,8 @@ where
     let plan = crate::device::MmDmaPinPlan::from_system_mm(
         caller_receipt.generation(),
         request_id,
-        profile_key,
-        device_binding.hivebase_workspace,
+        sealed,
+        device_binding,
         caller_mapping.binding.object,
         caller_process,
         caller_mapping.binding.workspace,
@@ -2746,8 +2746,6 @@ where
         caller_mapping.binding.security_class,
         object_offset,
         caller_mapping.size,
-        profile.kind,
-        profile.allowed_direction,
     )
     .ok_or(KernelStatus::InvalidDescriptor)?;
     let (buffer, receipt) = runtime

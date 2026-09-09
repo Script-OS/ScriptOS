@@ -4811,13 +4811,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 .copied()
                 .flatten()
             {
-                let binding = MemoryControlDmaProfileBinding::from_materializer(
-                    owner_root_index as u32,
-                    profile,
-                    root.blueprint.driver_dma_window_policy_digest(),
-                    device,
-                )
-                .ok_or(BootMaterializerError::WrongTransaction)?;
+                let binding =
+                    MemoryControlDmaProfileBinding::from_materializer(root, profile, device)
+                        .ok_or(BootMaterializerError::WrongTransaction)?;
                 memory_control
                     .stage_dma_profile(memory_control_object, binding)
                     .map_err(BootMaterializerError::AuthorityRejected)?;

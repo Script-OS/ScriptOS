@@ -88,7 +88,9 @@ payload暂存与调用栈，以及block原两页DriverPrivateBounce和调用栈�
 exact SYSTEM block私有区；原pin/receipt重验及D90 quiesce/scrub不绕过。raw到block读写
 均使用已有WriteTransferred/RW独占合同，Write的interface/Ready和原READ attachment须
 随C4整代一致更新。业务domain授权及普通响应边界不变，不新增Secret-read接口或通用降级
-API。当前仅完成block每次设备完成/reset后的payload擦除，完整分类与联合门继续5.2。
+API。§161完成block每次设备完成/reset后的payload擦除；§162接入其classified ELF工件、
+Ready v3及boot/MM/live Device的原Secret DMA绑定。raw的classified暂存/窗口和Secret bulk
+仍待5.2，十一根一次接线与实际signed/QEMU验收要求不变。
 
 临时§141已实现[Identity UserRecord v1](../../../docs/interfaces/storage-formats/identity-user-record-v1.0.md)
 的shared严格codec和相邻修订检查，原创建来源内联Receive投影与持久token，避免与创建commit

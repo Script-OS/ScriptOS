@@ -523,7 +523,7 @@ bits0..2继续表示RWX且bits3..7为零，高octet编码闭集`MemorySecurityCl
 只读StartupData与一页只承载Receive/result/descriptor的exact control scratch为Ordinary；初始
 RootImagePlan除此之外不得有额外writable mapping。invocation期间的caller Ordinary bulk projection不属于
 初始plan。SystemSecret boot mapping只允许zero-backed
-`ZeroedPrivate`或`Stack`、RW+NX、Preserve+Wired并受明确SYSTEM charge；禁止file backing、DMA、
+`ZeroedPrivate`或`Stack`、RW+NX、Preserve+Wired并受明确SYSTEM charge；禁止file backing及未获联合门批准的DMA（C4 block窄例外见本文末）、
 ReadBorrowed/general bulk、snapshot/clone/lore/debug/export。唯一bulk例外是上述exact one-page source
 scratch到exact rng provider的WriteTransferred调用，不能按role以外的普通profile复用。
 
@@ -589,7 +589,8 @@ data、额外ZeroedPrivate或DMA profile。source bulk必须是direct、nondeleg
 `SOSENTSR/v1` client target到canonical rng provider；任何第二条secret transfer或ReadBorrowed都拒绝。
 
 `ProcessSelf` control snapshot、
-non-DMA Endpoint bulk、DMA和未来debug/content-export必须在产生Buffer/pin/handle前拒绝SystemSecret；
+non-DMA Endpoint bulk、DMA和未来debug/content-export默认在产生Buffer/pin/handle前拒绝SystemSecret；
+C4 block仅按本文末的原binding联合门批准Secret DMA，不改变其它默认拒绝；
 默认bulk只接受Ordinary，唯一例外是Entropy联合门批准的exact source scratch。当前D90
 仍缺generic typed AddressSpace reclaim与exact逐页scrub/recycle receipt的全部生产证据；该债务清零前
 Entropy/Credential artifact可以进入受审阅的host profile/bundle，但不得在production runtime
@@ -619,5 +620,7 @@ C4临时§161补充存储中转裁决：原Secret默认拒绝门继续适用；�
 machine联合验证的exact SYSTEM block两页DriverPrivateBounce和raw/block独占中转，
 不开放generic Secret DMA/bulk。class必须贯穿原mapping、pin plan、receipt与重验，回收
 沿原D90，不建立secret旁路。raw到block读写统一使用WriteTransferred/RW，公开descriptor
-仍为Ordinary；具体边界与当前未实现项见上述实施设计及临时§161。完成后payload擦除已实现，
-不能据此声称Secret DMA已可准入。
+仍为Ordinary；具体边界见上述实施设计及临时§161。临时§162已实现block classified工件、Ready v3和
+boot/MM/live Device的窄DMA门：原binding捕获class并纳入runtime digest v2，pin与重验只能
+消费该绑定，Secret要求live Block Device。raw classified窗口/暂存与Secret bulk尚未接齐，
+当前没有完整十一根signed运行证据；不能用该局部准入代签存储端到端闭包。

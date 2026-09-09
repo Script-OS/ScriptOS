@@ -34,9 +34,10 @@ use shared::kernel_abi::{
 use shared::memory_service::{MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_INTERFACE_REVISION};
 use shared::startup_abi::{EntryContractId, StartupDataHeader};
 use shared::system_boot::{
-    C3_ENTROPY_ROOT_INDEX, C3_RNG_DRIVER_ROOT_INDEX, C3_ROOT_ROLE_IDS,
-    ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS, ENTROPY_SOURCE_BULK_MODE,
-    ENTROPY_SOURCE_BULK_OPERATION_BUDGET, ENTROPY_SOURCE_BULK_PAGE_COUNT,
+    BLOCK_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS, BLOCK_DRIVER_DMA_BUFFER_OPERATION_BUDGET,
+    BLOCK_DRIVER_ENTRY_CONTRACT_ID, C3_BLOCK_DRIVER_ROOT_INDEX, C3_ENTROPY_ROOT_INDEX,
+    C3_RNG_DRIVER_ROOT_INDEX, C3_ROOT_ROLE_IDS, ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS,
+    ENTROPY_SOURCE_BULK_MODE, ENTROPY_SOURCE_BULK_OPERATION_BUDGET, ENTROPY_SOURCE_BULK_PAGE_COUNT,
     ENTROPY_SOURCE_BULK_PROFILE_KEY, ENTROPY_SOURCE_CLIENT_RIGHTS, ENTROPY_SOURCE_CLIENT_SLOT,
     ENTROPY_SOURCE_QUEUE_UNITS,
 };
@@ -1310,7 +1311,13 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
             });
         }
         let root_dma_windows = policy.driver_dma_windows(root_index as u32, root.root_role_id);
-        if !driver_dma_windows_match_image(image_plan, root_dma_windows) {
+        if !driver_dma_windows_match_root(
+            root_index as u32,
+            root.root_role_id,
+            startup.header().entry_contract,
+            image_plan,
+            root_dma_windows,
+        ) {
             return Err(
                 BootGenerationVerificationError::DriverDmaWindowPolicyDenied {
                     root_index: root_index as u32,
@@ -1744,7 +1751,10 @@ pub(crate) fn bulk_buffer_window_policy_projection_digest(
     Some(*hasher.finalize().as_bytes())
 }
 
-fn driver_dma_windows_match_image(
+pub(crate) fn driver_dma_windows_match_root(
+    root_index: u32,
+    root_role_id: u64,
+    entry_contract: EntryContractId,
     image_plan: RootImagePlanView<'_>,
     profiles: &[MachineDriverDmaWindowProfile],
 ) -> bool {
@@ -1752,6 +1762,62 @@ fn driver_dma_windows_match_image(
         return false;
     }
     let header = image_plan.header();
+    let stack_is_system_secret = image_plan
+        .mapping(header.stack_mapping_index as usize)
+        .is_ok_and(|mapping| {
+            mapping.security_class == shared::memory_security::MemorySecurityClass::SystemSecret
+        });
+    let is_system_secret = !profiles.is_empty()
+        && (stack_is_system_secret
+            || profiles.iter().any(|profile| {
+                image_plan
+                    .mapping(profile.mapping_index as usize)
+                    .map(|mapping| {
+                        mapping.security_class
+                            == shared::memory_security::MemorySecurityClass::SystemSecret
+                    })
+                    .unwrap_or(false)
+            }));
+    if is_system_secret {
+        let Some(expected_role) = C3_ROOT_ROLE_IDS
+            .get(C3_BLOCK_DRIVER_ROOT_INDEX as usize)
+            .copied()
+        else {
+            return false;
+        };
+        if root_index != C3_BLOCK_DRIVER_ROOT_INDEX
+            || root_role_id != expected_role
+            || entry_contract != BLOCK_DRIVER_ENTRY_CONTRACT_ID
+            || profiles.len() != 1
+            || !stack_is_system_secret
+        {
+            return false;
+        }
+        let profile = profiles[0];
+        for index in 0..header.mapping_count {
+            let expected = if index == profile.mapping_index || index == header.stack_mapping_index
+            {
+                shared::memory_security::MemorySecurityClass::SystemSecret
+            } else {
+                shared::memory_security::MemorySecurityClass::Ordinary
+            };
+            if !image_plan
+                .mapping(index as usize)
+                .is_ok_and(|mapping| mapping.security_class == expected)
+            {
+                return false;
+            }
+        }
+        if profile.profile_key != shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY
+            || profile.page_count != shared::system_boot::BLOCK_DRIVER_DMA_PAGE_COUNT
+            || profile.kind != shared::device_gateway::PinnedDmaKind::DriverPrivateBounce
+            || profile.allowed_direction != shared::device_gateway::DmaDirection::Bidirectional
+            || profile.buffer_operation_budget != BLOCK_DRIVER_DMA_BUFFER_OPERATION_BUDGET
+            || profile.buffer_deadline_window_ticks != BLOCK_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS
+        {
+            return false;
+        }
+    }
     let mut previous_key = 0u64;
     for (index, profile) in profiles.iter().copied().enumerate() {
         if profile.page_count == 0
@@ -4275,6 +4341,31 @@ mod tests {
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let driver = source.blueprint().root(2).unwrap();
         assert_eq!(driver.driver_dma_window_count(), 1);
+        let root = source.root(2).unwrap();
+        let device = ObjectRef::new(HandleType::Device, 1, 1).unwrap();
+        let captured = crate::memory_control::MemoryControlDmaProfileBinding::from_materializer(
+            root,
+            TEST_DRIVER_DMA_WINDOWS[0],
+            device,
+        )
+        .unwrap();
+        assert_eq!(
+            captured.security_class(),
+            shared::memory_security::MemorySecurityClass::Ordinary
+        );
+        assert_eq!(captured.device(), device);
+        assert_eq!(captured.profile(), TEST_DRIVER_DMA_WINDOWS[0]);
+        let mut wrong_profile = TEST_DRIVER_DMA_WINDOWS[0];
+        wrong_profile.mapping_index += 1;
+        assert!(
+            crate::memory_control::MemoryControlDmaProfileBinding::from_materializer(
+                root,
+                wrong_profile,
+                device
+            )
+            .is_none()
+        );
+
         assert_eq!(
             driver.driver_dma_window_policy_digest(),
             driver_dma_window_policy_digest(&TEST_DRIVER_DMA_WINDOWS)
@@ -4309,6 +4400,165 @@ mod tests {
                 BootGenerationVerificationError::DriverDmaWindowPolicyDenied { root_index: 2 }
             );
         }
+    }
+
+    #[test]
+    fn secret_driver_dma_requires_exact_block_root_and_secret_stack() {
+        let mut bytes = root_image_plan_with_dma(11, [0xA6; 32], true);
+        let secret = (shared::memory_security::MemorySecurityClass::SystemSecret.raw() as u16) << 8;
+        let dma = ROOT_IMAGE_PLAN_HEADER_BYTES + 2 * ROOT_IMAGE_MAPPING_BYTES;
+        let stack = ROOT_IMAGE_PLAN_HEADER_BYTES + 3 * ROOT_IMAGE_MAPPING_BYTES;
+        put_u16(&mut bytes, dma + 2, secret | 0b11);
+        put_u16(&mut bytes, stack + 2, secret | 0b11);
+        let image = RootImagePlanView::parse(&bytes).unwrap();
+        let profile = MachineDriverDmaWindowProfile {
+            profile_key: shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY,
+            mapping_index: 2,
+            page_count: shared::system_boot::BLOCK_DRIVER_DMA_PAGE_COUNT,
+            kind: shared::device_gateway::PinnedDmaKind::DriverPrivateBounce,
+            allowed_direction: shared::device_gateway::DmaDirection::Bidirectional,
+            buffer_operation_budget: BLOCK_DRIVER_DMA_BUFFER_OPERATION_BUDGET,
+            buffer_deadline_window_ticks: BLOCK_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS,
+        };
+        let role = C3_ROOT_ROLE_IDS[C3_BLOCK_DRIVER_ROOT_INDEX as usize];
+
+        assert!(driver_dma_windows_match_root(
+            C3_BLOCK_DRIVER_ROOT_INDEX,
+            role,
+            BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+            image,
+            &[profile]
+        ));
+        assert!(!driver_dma_windows_match_root(
+            C3_BLOCK_DRIVER_ROOT_INDEX - 1,
+            role,
+            BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+            image,
+            &[profile]
+        ));
+
+        let mut wrong_profile = profile;
+        wrong_profile.page_count += 1;
+        assert!(!driver_dma_windows_match_root(
+            C3_BLOCK_DRIVER_ROOT_INDEX,
+            role,
+            BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+            image,
+            &[wrong_profile]
+        ));
+
+        for wrong_profile in [
+            MachineDriverDmaWindowProfile {
+                allowed_direction: shared::device_gateway::DmaDirection::DeviceReads,
+                ..profile
+            },
+            MachineDriverDmaWindowProfile {
+                profile_key: shared::kernel_abi::DmaWindowProfileKey::new(2).unwrap(),
+                ..profile
+            },
+            MachineDriverDmaWindowProfile {
+                buffer_operation_budget: BLOCK_DRIVER_DMA_BUFFER_OPERATION_BUDGET + 1,
+                ..profile
+            },
+            MachineDriverDmaWindowProfile {
+                buffer_deadline_window_ticks: BLOCK_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS - 1,
+                ..profile
+            },
+        ] {
+            assert!(!driver_dma_windows_match_root(
+                C3_BLOCK_DRIVER_ROOT_INDEX,
+                role,
+                BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+                image,
+                &[wrong_profile]
+            ));
+        }
+
+        assert!(!driver_dma_windows_match_root(
+            C3_BLOCK_DRIVER_ROOT_INDEX,
+            role + 1,
+            BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+            image,
+            &[profile]
+        ));
+        assert!(!driver_dma_windows_match_root(
+            C3_BLOCK_DRIVER_ROOT_INDEX,
+            role,
+            BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+            image,
+            &[profile, profile]
+        ));
+        assert!(
+            driver_dma_windows_match_root(
+                C3_ENTROPY_ROOT_INDEX,
+                C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+                shared::system_boot::ENTROPY_ENTRY_CONTRACT_ID,
+                image,
+                &[]
+            ),
+            "a Secret stack without a DMA profile is not a DMA export"
+        );
+
+        let mut extra_control = bytes.clone();
+        let extra_offset = extra_control.len();
+        extra_control.extend_from_slice(&bytes[dma..dma + ROOT_IMAGE_MAPPING_BYTES]);
+        put_u32(&mut extra_control, 32, 5);
+        put_u32(&mut extra_control, 52, 5);
+        put_u32(&mut extra_control, extra_offset + 4, 4);
+        put_u16(&mut extra_control, extra_offset + 2, 0b11);
+        assert!(driver_dma_windows_match_root(
+            C3_BLOCK_DRIVER_ROOT_INDEX,
+            role,
+            BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+            RootImagePlanView::parse(&extra_control).unwrap(),
+            &[profile]
+        ));
+        put_u16(&mut extra_control, extra_offset + 2, secret | 0b11);
+        assert!(!driver_dma_windows_match_root(
+            C3_BLOCK_DRIVER_ROOT_INDEX,
+            role,
+            BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+            RootImagePlanView::parse(&extra_control).unwrap(),
+            &[profile]
+        ));
+
+        let mut ordinary_dma = bytes.clone();
+        put_u16(&mut ordinary_dma, dma + 2, 0b11);
+        let ordinary_dma_image = RootImagePlanView::parse(&ordinary_dma).unwrap();
+        assert!(!driver_dma_windows_match_root(
+            C3_BLOCK_DRIVER_ROOT_INDEX,
+            role,
+            BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+            ordinary_dma_image,
+            &[profile]
+        ));
+        let mut ordinary_stack = bytes;
+        put_u16(&mut ordinary_stack, stack + 2, 0b11);
+        let ordinary_stack_image = RootImagePlanView::parse(&ordinary_stack).unwrap();
+        assert!(!driver_dma_windows_match_root(
+            C3_BLOCK_DRIVER_ROOT_INDEX,
+            role,
+            BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+            ordinary_stack_image,
+            &[profile]
+        ));
+        assert!(driver_dma_windows_match_root(
+            C3_BLOCK_DRIVER_ROOT_INDEX,
+            role,
+            BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+            ordinary_stack_image,
+            &[]
+        ));
+
+        let ordinary_bytes = root_image_plan_with_dma(11, [0xA7; 32], true);
+        let ordinary_image = RootImagePlanView::parse(&ordinary_bytes).unwrap();
+        assert!(driver_dma_windows_match_root(
+            C3_BLOCK_DRIVER_ROOT_INDEX,
+            role,
+            BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+            ordinary_image,
+            &[profile]
+        ));
     }
 
     #[test]

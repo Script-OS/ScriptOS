@@ -834,8 +834,89 @@ pub struct MmDmaPinPlan {
 }
 
 impl MmDmaPinPlan {
+    /// Consume the original MM-sealed policy and the exact live Device binding. Callers resolve
+    /// that binding from `profile.device()` and validate its current lease/Process epoch first.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) const fn from_system_mm(
+    pub(crate) fn from_system_mm(
+        boot_generation: BootGenerationId,
+        request_id: u64,
+        profile: crate::memory_control::MemoryControlDmaProfileBinding,
+        device: DeviceBinding,
+        object: MemoryObjectId,
+        custodian: ObjectRef,
+        workspace: WorkspaceId,
+        security_scope: SecurityScopeId,
+        security_class: MemorySecurityClass,
+        object_offset: u64,
+        length: u64,
+    ) -> Option<Self> {
+        let policy = profile.profile();
+        if security_class != profile.security_class()
+            || length != u64::from(policy.page_count) * DEVICE_PAGE_SIZE
+            || device.driver != custodian
+            || device.workspace != workspace
+            || (security_class == MemorySecurityClass::SystemSecret
+                && device.class != DeviceClass::Block)
+        {
+            return None;
+        }
+        Self::from_parts(
+            boot_generation,
+            request_id,
+            policy.profile_key,
+            device.hivebase_workspace,
+            object,
+            custodian,
+            workspace,
+            security_scope,
+            security_class,
+            object_offset,
+            length,
+            policy.kind,
+            policy.allowed_direction,
+        )
+    }
+
+    /// Test fixtures without a boot materializer may construct only ordinary plans.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) const fn for_test(
+        boot_generation: BootGenerationId,
+        request_id: u64,
+        profile_key: DmaWindowProfileKey,
+        hivebase_workspace: WorkspaceResourceIdentity,
+        object: MemoryObjectId,
+        custodian: ObjectRef,
+        workspace: WorkspaceId,
+        security_scope: SecurityScopeId,
+        security_class: MemorySecurityClass,
+        object_offset: u64,
+        length: u64,
+        kind: PinnedDmaKind,
+        allowed_direction: DmaDirection,
+    ) -> Option<Self> {
+        if security_class.raw() != MemorySecurityClass::Ordinary.raw() {
+            return None;
+        }
+        Self::from_parts(
+            boot_generation,
+            request_id,
+            profile_key,
+            hivebase_workspace,
+            object,
+            custodian,
+            workspace,
+            security_scope,
+            security_class,
+            object_offset,
+            length,
+            kind,
+            allowed_direction,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    const fn from_parts(
         boot_generation: BootGenerationId,
         request_id: u64,
         profile_key: DmaWindowProfileKey,
@@ -857,7 +938,6 @@ impl MmDmaPinPlan {
             || custodian.kind as u16 != HandleType::Process as u16
             || custodian.generation == 0
             || security_scope.raw() == 0
-            || security_class.raw() != MemorySecurityClass::Ordinary.raw()
             || length == 0
             || object_offset % DEVICE_PAGE_SIZE != 0
             || length % DEVICE_PAGE_SIZE != 0
@@ -5861,7 +5941,7 @@ mod tests {
         request_id: u64,
         profile_key: u64,
     ) -> MmDmaPinPlan {
-        MmDmaPinPlan::from_system_mm(
+        MmDmaPinPlan::for_test(
             BootGenerationId::new(1).unwrap(),
             request_id,
             DmaWindowProfileKey::new(profile_key).unwrap(),

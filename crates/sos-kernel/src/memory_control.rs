@@ -39,6 +39,7 @@ use shared::{
         MEMORY_CONTROL_RIGHT_PUBLISH_BULK_BUFFER_WINDOW,
         MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW,
     },
+    memory_security::MemorySecurityClass,
     system_boot::{
         C3_ENTROPY_ROOT_INDEX, C3_RNG_DRIVER_ROOT_INDEX, C3_ROOT_ROLE_IDS,
         ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS, ENTROPY_SOURCE_BULK_MODE,
@@ -50,7 +51,7 @@ use shared::{
 use crate::{
     boot_generation::{
         bulk_buffer_window_policy_projection_digest, driver_dma_window_policy_projection_digest,
-        BootRootBlueprint,
+        BootRootBlueprint, BootRootMaterializationSource,
     },
     boot_generation_ledger::BootGenerationLedger,
     boot_memory_handoff::BootMemoryHandoffArmedFact,
@@ -78,7 +79,7 @@ pub(crate) const MAX_MEMORY_CONTROL_DMA_PROFILES: usize = MAX_BOOT_ROOTS * MAX_R
 const MEMORY_CONTROL_BULK_PROFILE_DIGEST_DOMAIN: &[u8] =
     b"ScriptOS MemoryControl runtime bulk profiles v2\0";
 const MEMORY_CONTROL_DMA_PROFILE_DIGEST_DOMAIN: &[u8] =
-    b"ScriptOS MemoryControl runtime DMA profiles v1\0";
+    b"ScriptOS MemoryControl runtime DMA profiles v2\0";
 
 /// One complete DMA policy entry bound to the exact initial Device object while the boot source
 /// is still live. The key is only a selector after activation; neither SYSTEM MM nor a runtime
@@ -89,16 +90,31 @@ pub(crate) struct MemoryControlDmaProfileBinding {
     profile: MachineDriverDmaWindowProfile,
     policy_set_digest: [u8; 32],
     device: ObjectRef,
+    security_class: MemorySecurityClass,
 }
 
 impl MemoryControlDmaProfileBinding {
     pub(crate) fn from_materializer(
-        owner_root_index: u32,
+        root: BootRootMaterializationSource<'_>,
         profile: MachineDriverDmaWindowProfile,
-        policy_set_digest: [u8; 32],
         device: ObjectRef,
     ) -> Option<Self> {
-        if owner_root_index >= MAX_BOOT_ROOTS as u32
+        let owner_root_index = root.blueprint.root_index;
+        let count = root.blueprint.driver_dma_window_count() as usize;
+        let policy_set_digest = root.blueprint.driver_dma_window_policy_digest();
+        if count == 0
+            || driver_dma_window_policy_projection_digest(&root.driver_dma_window_profiles, count)
+                != Some(policy_set_digest)
+            || root.root_role_id != root.blueprint.role.raw()
+            || !root.driver_dma_window_profiles[..count].contains(&Some(profile))
+            || !crate::boot_generation::driver_dma_windows_match_root(
+                owner_root_index,
+                root.root_role_id,
+                root.blueprint.entry_contract,
+                root.image_plan,
+                &[profile],
+            )
+            || owner_root_index >= MAX_BOOT_ROOTS as u32
             || profile.profile_key.raw() == 0
             || profile.mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32
             || profile.page_count == 0
@@ -112,12 +128,25 @@ impl MemoryControlDmaProfileBinding {
         {
             return None;
         }
+        let security_class = root
+            .image_plan
+            .mapping(profile.mapping_index as usize)
+            .ok()?
+            .security_class;
+        if security_class == MemorySecurityClass::SystemSecret && count != 1 {
+            return None;
+        }
         Some(Self {
             owner_root_index,
             profile,
             policy_set_digest,
             device,
+            security_class,
         })
+    }
+
+    pub(crate) const fn security_class(self) -> MemorySecurityClass {
+        self.security_class
     }
 
     pub(crate) const fn owner_root_index(self) -> u32 {
@@ -1383,8 +1412,8 @@ impl MemoryControlAuthority {
         let plan = MmDmaPinPlan::from_system_mm(
             root_receipt.generation(),
             decoded.request_id(),
-            decoded.profile_key(),
-            device_binding.hivebase_workspace,
+            profile_binding,
+            device_binding,
             mapping.binding.object,
             target,
             mapping.binding.workspace,
@@ -1392,8 +1421,6 @@ impl MemoryControlAuthority {
             mapping.binding.security_class,
             object_offset,
             mapping.size,
-            profile.kind,
-            profile.allowed_direction,
         )
         .ok_or(KernelStatus::InvalidDescriptor)?;
         let existing_source =
@@ -2769,6 +2796,7 @@ fn memory_control_dma_profile_field_digest(
         hasher.update(&profile.buffer_deadline_window_ticks.to_le_bytes());
         hasher.update(&binding.policy_set_digest());
         hash_object_ref(&mut hasher, binding.device());
+        hasher.update(&[binding.security_class().raw()]);
     }
     Ok(*hasher.finalize().as_bytes())
 }
@@ -3105,13 +3133,13 @@ mod tests {
         };
         let policy_set_digest =
             driver_dma_window_policy_projection_digest(&[Some(profile)], 1).unwrap();
-        MemoryControlDmaProfileBinding::from_materializer(
+        MemoryControlDmaProfileBinding {
             owner_root_index,
             profile,
             policy_set_digest,
-            ObjectRef::new(HandleType::Device, 2, device_generation).unwrap(),
-        )
-        .unwrap()
+            device: ObjectRef::new(HandleType::Device, 2, device_generation).unwrap(),
+            security_class: MemorySecurityClass::Ordinary,
+        }
     }
 
     fn grant(rights: Rights, budget: u64, revocation: RevocationStamp) -> GrantCeiling {
@@ -3544,6 +3572,143 @@ mod tests {
         assert_ne!(
             changed_active.dma_profile_digest(),
             active.dma_profile_digest()
+        );
+    }
+
+    #[test]
+    fn dma_profile_digest_binds_the_captured_mapping_class() {
+        let binding = dma_profile_binding(2, 17, 3);
+        let mut changed = binding;
+        changed.security_class = MemorySecurityClass::SystemSecret;
+        let generation = BootGenerationId::new(1).unwrap();
+        assert_ne!(
+            memory_control_dma_profile_digest(generation, REGISTRY, &[Some(binding)]).unwrap(),
+            memory_control_dma_profile_digest(generation, REGISTRY, &[Some(changed)]).unwrap(),
+        );
+    }
+
+    #[test]
+    fn dma_pin_plan_uses_sealed_policy_class_and_the_live_block_device() {
+        use crate::device::{
+            DeviceBinding, DeviceClass, DeviceLeaseId, DmaIsolation, PhysicalDeviceId,
+            WorkspaceResourceIdentity, DEVICE_PAGE_SIZE,
+        };
+        use crate::lifecycle::{MemoryObjectId, SecurityScopeId};
+        let start = start_fact(17);
+        let device = DeviceBinding {
+            physical_device: PhysicalDeviceId::new(1, 1).unwrap(),
+            lease: DeviceLeaseId::new(1, 1).unwrap(),
+            lease_epoch: 1,
+            resource_revision: 1,
+            class: DeviceClass::Block,
+            isolation: DmaIsolation::NoIommuBounce,
+            hivebase_workspace: WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            driver: start.process,
+            driver_lifecycle_epoch: start.lifecycle_epoch,
+            workspace: start.context.workspace.workspace,
+            address_space: start.address_space,
+            interface_revision: 1,
+        };
+        // This fixture models an already captured binding. Source/role/shape approval is tested
+        // at the boot semantic boundary; this test checks the separate live pin boundary.
+        let mut binding =
+            dma_profile_binding(shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX, 1, 1);
+        binding.profile = packaging::qemu_virt_m1_c3::block_driver_dma_window_profile(1).unwrap();
+        binding.policy_set_digest =
+            driver_dma_window_policy_projection_digest(&[Some(binding.profile)], 1).unwrap();
+        let make_plan = |binding, device, class, bytes| {
+            MmDmaPinPlan::from_system_mm(
+                BootGenerationId::new(1).unwrap(),
+                1,
+                binding,
+                device,
+                MemoryObjectId::new(1, 1).unwrap(),
+                start.process,
+                start.context.workspace.workspace,
+                SecurityScopeId::new(1).unwrap(),
+                class,
+                0,
+                bytes,
+            )
+        };
+        assert!(make_plan(
+            binding,
+            device,
+            MemorySecurityClass::Ordinary,
+            2 * DEVICE_PAGE_SIZE
+        )
+        .is_some());
+        assert!(make_plan(
+            binding,
+            device,
+            MemorySecurityClass::SystemSecret,
+            2 * DEVICE_PAGE_SIZE
+        )
+        .is_none());
+        binding.security_class = MemorySecurityClass::SystemSecret;
+        let accepted = make_plan(
+            binding,
+            device,
+            MemorySecurityClass::SystemSecret,
+            2 * DEVICE_PAGE_SIZE,
+        )
+        .unwrap();
+        assert!(make_plan(
+            binding,
+            device,
+            MemorySecurityClass::Ordinary,
+            2 * DEVICE_PAGE_SIZE
+        )
+        .is_none());
+        assert!(make_plan(
+            binding,
+            device,
+            MemorySecurityClass::SystemSecret,
+            DEVICE_PAGE_SIZE
+        )
+        .is_none());
+        assert!(make_plan(
+            binding,
+            DeviceBinding {
+                class: DeviceClass::Entropy,
+                ..device
+            },
+            MemorySecurityClass::SystemSecret,
+            2 * DEVICE_PAGE_SIZE
+        )
+        .is_none());
+        assert!(make_plan(
+            binding,
+            DeviceBinding {
+                driver: ObjectRef::new(HandleType::Process, 99, 1).unwrap(),
+                ..device
+            },
+            MemorySecurityClass::SystemSecret,
+            2 * DEVICE_PAGE_SIZE
+        )
+        .is_none());
+        assert!(make_plan(
+            binding,
+            DeviceBinding {
+                workspace: WorkspaceId::new(99).unwrap(),
+                ..device
+            },
+            MemorySecurityClass::SystemSecret,
+            2 * DEVICE_PAGE_SIZE
+        )
+        .is_none());
+        let mut changed = binding;
+        changed.profile.profile_key = DmaWindowProfileKey::new(2).unwrap();
+        assert_ne!(
+            accepted,
+            make_plan(
+                changed,
+                device,
+                MemorySecurityClass::SystemSecret,
+                2 * DEVICE_PAGE_SIZE
+            )
+            .unwrap(),
+            "plan identity derives the profile key from sealed policy"
         );
     }
 

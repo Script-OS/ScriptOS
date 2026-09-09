@@ -219,9 +219,10 @@ const _: () = {
 fn mapping_is_exact_zeroed_rw(
     mapping: shared::boot_root::RootImageMapping,
     page_count: u64,
+    security_class: shared::memory_security::MemorySecurityClass,
 ) -> bool {
     mapping.kind == shared::boot_root::RootImageMappingKind::ZeroedPrivate
-        && mapping.security_class == shared::memory_security::MemorySecurityClass::Ordinary
+        && mapping.security_class == security_class
         && mapping.permissions.read()
         && mapping.permissions.write()
         && !mapping.permissions.execute()
@@ -231,6 +232,30 @@ fn mapping_is_exact_zeroed_rw(
         && mapping.source_bytes == 0
         && mapping.guard_low_bytes == 0
         && mapping.guard_high_bytes == 0
+}
+
+fn block_driver_plan_has_exact_security_classes(
+    plan: RootImagePlanView<'_>,
+    dma_mapping_index: u32,
+) -> bool {
+    let stack_mapping_index = plan.header().stack_mapping_index;
+    if dma_mapping_index == stack_mapping_index {
+        return false;
+    }
+    for index in 0..plan.header().mapping_count {
+        let Ok(mapping) = plan.mapping(index as usize) else {
+            return false;
+        };
+        let expected = if index == dma_mapping_index || index == stack_mapping_index {
+            shared::memory_security::MemorySecurityClass::SystemSecret
+        } else {
+            shared::memory_security::MemorySecurityClass::Ordinary
+        };
+        if mapping.security_class != expected {
+            return false;
+        }
+    }
+    true
 }
 
 /// Build the canonical PM root artifact (root index 0, the only PM genesis).
@@ -675,7 +700,12 @@ impl C3SystemRootArtifact {
                 let mapping = plan
                     .mapping(profile.mapping_index as usize)
                     .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
-                if !mapping_is_exact_zeroed_rw(mapping, u64::from(BLOCK_DRIVER_DMA_PAGE_COUNT)) {
+                if !mapping_is_exact_zeroed_rw(
+                    mapping,
+                    u64::from(BLOCK_DRIVER_DMA_PAGE_COUNT),
+                    shared::memory_security::MemorySecurityClass::SystemSecret,
+                ) || !block_driver_plan_has_exact_security_classes(plan, profile.mapping_index)
+                {
                     return Err(C3SystemRootBuildError::InvalidMachineProfile);
                 }
                 let expected =
@@ -705,7 +735,11 @@ impl C3SystemRootArtifact {
                 let mapping = plan
                     .mapping(profile.mapping_index as usize)
                     .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
-                if !mapping_is_exact_zeroed_rw(mapping, u64::from(RNG_DRIVER_DMA_PAGE_COUNT)) {
+                if !mapping_is_exact_zeroed_rw(
+                    mapping,
+                    u64::from(RNG_DRIVER_DMA_PAGE_COUNT),
+                    shared::memory_security::MemorySecurityClass::Ordinary,
+                ) {
                     return Err(C3SystemRootBuildError::InvalidMachineProfile);
                 }
                 let expected =
@@ -742,6 +776,7 @@ impl C3SystemRootArtifact {
                     if !mapping_is_exact_zeroed_rw(
                         mapping,
                         u64::from(RAW_STORE_BLOCK_BUFFER_PAGE_COUNT),
+                        shared::memory_security::MemorySecurityClass::Ordinary,
                     ) {
                         return Err(C3SystemRootBuildError::InvalidMachineProfile);
                     }
@@ -1240,6 +1275,93 @@ mod tests {
         assert_eq!(
             raw_profile.bulk_buffer_windows[1].mode,
             MachineBulkBufferMode::ReadBorrowed
+        );
+    }
+
+    #[test]
+    fn block_driver_rejects_manual_security_class_downgrades_and_upgrades() {
+        let signing_key = SigningKey::from_bytes(&[0x7a; 32]);
+        let artifact = build_block_driver_root_artifact(
+            &crate::root_elf::tests::driver_fixture_elf(),
+            root_policy(),
+            root_provenance(&signing_key),
+        )
+        .unwrap();
+        let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
+        let dma_index = 3u32;
+        let stack_index = plan.header().stack_mapping_index;
+        assert!(artifact.machine_boot_root_profile().is_ok());
+
+        for (mapping_index, class) in [(dma_index, 0), (stack_index, 0), (2, 1)] {
+            let mut changed = artifact.clone();
+            let offset = shared::boot_root::ROOT_IMAGE_PLAN_HEADER_BYTES
+                + mapping_index as usize * shared::boot_root::ROOT_IMAGE_MAPPING_BYTES;
+            // The high byte is class; retain the low-byte RW permissions. Mapping 2 is the
+            // original ordinary zero-backed control page, so upgrading it is generally legal.
+            changed.plan[offset + 3] = class;
+            let changed_plan = RootImagePlanView::parse(changed.plan()).unwrap();
+            changed_plan
+                .validate_image_bytes(
+                    changed_plan.header().root_image_bytes_object,
+                    changed.image(),
+                )
+                .unwrap();
+            assert_eq!(
+                changed.machine_boot_root_profile().unwrap_err(),
+                C3SystemRootBuildError::InvalidMachineProfile
+            );
+        }
+        let rng = build_rng_driver_root_artifact(
+            &crate::root_elf::tests::driver_fixture_elf(),
+            root_policy(),
+            root_provenance(&signing_key),
+        )
+        .unwrap();
+        rng.machine_boot_root_profile().unwrap();
+        let rng_plan = RootImagePlanView::parse(rng.plan()).unwrap();
+        for index in 0..rng_plan.header().mapping_count {
+            assert_eq!(
+                rng_plan.mapping(index as usize).unwrap().security_class,
+                shared::memory_security::MemorySecurityClass::Ordinary
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the separately built formal Native block ELF"]
+    fn formal_block_driver_elf_is_classified_and_revalidated() {
+        let path = std::env::var("SCRIPTOS_BLOCK_ROOT_ELF")
+            .expect("SCRIPTOS_BLOCK_ROOT_ELF must name the formal block Native ELF");
+        let elf = std::fs::read(&path).expect("read SCRIPTOS_BLOCK_ROOT_ELF");
+        let signing_key = SigningKey::from_bytes(&[0x7b; 32]);
+        let mut policy = root_policy();
+        policy.root_image_bytes_object = 15;
+        let artifact =
+            build_block_driver_root_artifact(&elf, policy, root_provenance(&signing_key))
+                .expect("build formal block root artifact");
+        let profile = artifact
+            .machine_boot_root_profile()
+            .expect("revalidate formal block root profile");
+        let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
+        let dma_index = profile.driver_dma_windows[0].mapping_index;
+        for index in 0..plan.header().mapping_count {
+            let expected = if index == dma_index || index == plan.header().stack_mapping_index {
+                shared::memory_security::MemorySecurityClass::SystemSecret
+            } else {
+                shared::memory_security::MemorySecurityClass::Ordinary
+            };
+            assert_eq!(
+                plan.mapping(index as usize).unwrap().security_class,
+                expected
+            );
+        }
+        println!(
+            "formal block ELF={} plan={} image={} dma_index={} package_revision={:02x?}",
+            elf.len(),
+            artifact.plan().len(),
+            artifact.image().len(),
+            dma_index,
+            artifact.package_revision_digest()
         );
     }
 

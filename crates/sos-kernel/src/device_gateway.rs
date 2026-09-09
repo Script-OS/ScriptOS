@@ -4253,7 +4253,7 @@ mod tests {
         let mut objects = ObjectAuthority::<1, 1, 1, 1>::new();
         let mut resident =
             ResidentPageAuthority::<1, 1>::new(crate::fault::ResidentCapabilityKey::for_test());
-        let plan = MmDmaPinPlan::from_system_mm(
+        let plan = MmDmaPinPlan::for_test(
             BootGenerationId::new(2).unwrap(),
             1,
             shared::kernel_abi::DmaWindowProfileKey::new(1).unwrap(),
@@ -5342,7 +5342,7 @@ mod tests {
             )
             .unwrap()
             .0;
-        let plan = MmDmaPinPlan::from_system_mm(
+        let plan = MmDmaPinPlan::for_test(
             boot_generation,
             1,
             profile_key,
@@ -5693,7 +5693,7 @@ mod tests {
             .publish_dma_window(
                 &mut objects,
                 &mut second_resident,
-                MmDmaPinPlan::from_system_mm(
+                MmDmaPinPlan::for_test(
                     BootGenerationId::new(1).unwrap(),
                     2,
                     shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY,

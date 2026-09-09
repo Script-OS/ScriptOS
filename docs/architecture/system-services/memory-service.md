@@ -492,6 +492,16 @@ DMA pin 不是把 `Residency` 字段从 `Pageable` 改成 `Wired`，也不是由
    `DmaPinId`。Device authority 每次 prepare/commit 都重新解析这条 live record，而不是
    信任调用者保存的 receipt 副本。
 
+C4存储中转的窄例外沿这四份真值实现。`MemoryControlDmaProfileBinding`在boot source仍存活时
+从真实image mapping捕获`MemorySecurityClass`，与原完整profile集合、root角色、Entry和exact初始
+Device一起核对；MM Ready封存的runtime DMA digest v2包含该class。production `MmDmaPinPlan`
+只消费这份绑定，key/kind/direction由绑定派生，live mapping必须同class、同整页范围和custodian，
+Secret还须核对live DeviceClass为Block。重复申请和结果重验重新走同一构造，不能由MM payload
+提出新的class许可。普通pin继续使用Ordinary，Secret只接受唯一canonical SYSTEM block的两页
+DriverPrivateBounce、Secret stack与原精确预算；没有DMA profile的Secret stack不因此被拒绝。
+实际设备namespace/lease仍由原Device reservation和当前capability核验，既有resident/HS排他性
+与D90 quiesce、unmap/unpin、scrub/quarantine均保留。raw中转分类和Secret bulk继续C4整代接线。
+
 跨 kernel resident authority 与 HiveBase backing authority 的提交不能靠“函数返回错误”判断
 是否零副作用。顺序固定为：SYSTEM MM plan、pin slot和全部resident page先完成本地reservation →
 从本BootGeneration唯一`DeviceGatewayOperationAuthority`取号并写入Prepared pin journal →

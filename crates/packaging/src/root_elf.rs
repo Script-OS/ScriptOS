@@ -133,6 +133,9 @@ pub fn build_root_elf_artifact(
     elf: &[u8],
     policy: RootElfBuildPolicy,
 ) -> Result<RootElfArtifact, RootElfBuildError> {
+    if policy.entry_contract == shared::system_boot::BLOCK_DRIVER_ENTRY_CONTRACT_ID {
+        return build_root_elf_artifact_with_mode(elf, policy, RootElfMode::BlockDriver);
+    }
     build_root_elf_artifact_with_mode(elf, policy, RootElfMode::Default)
 }
 
@@ -243,6 +246,7 @@ pub fn build_credential_root_elf_artifact(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RootElfMode {
     Default,
+    BlockDriver,
     Entropy,
     Audit,
     Identity,
@@ -271,6 +275,12 @@ fn build_root_elf_artifact_with_mode(
     if matches!(mode, RootElfMode::Default)
         && policy.driver_dma_page_count.is_some()
         && has_raw_store_bulk
+    {
+        return Err(RootElfBuildError::InvalidPolicy);
+    }
+    if matches!(mode, RootElfMode::BlockDriver)
+        && (policy.driver_dma_page_count != Some(shared::system_boot::BLOCK_DRIVER_DMA_PAGE_COUNT)
+            || has_raw_store_bulk)
     {
         return Err(RootElfBuildError::InvalidPolicy);
     }
@@ -539,6 +549,8 @@ fn build_root_elf_artifact_with_mode(
                 .is_some_and(|indices| indices[0] == index as u32 || indices[1] == index as u32)
                 || credential_mapping_indices
                     .is_some_and(|indices| indices[0] == index as u32 || indices[1] == index as u32)
+                || (matches!(mode, RootElfMode::BlockDriver)
+                    && driver_dma_mapping_index == Some(index as u32))
             {
                 MemorySecurityClass::SystemSecret
             } else {
@@ -581,7 +593,10 @@ fn build_root_elf_artifact_with_mode(
     let stack_mapping_index = mappings.len();
     mappings.push(RootImageMappingSpec {
         kind: RootImageMappingKind::Stack,
-        security_class: if matches!(mode, RootElfMode::Entropy | RootElfMode::Credential) {
+        security_class: if matches!(
+            mode,
+            RootElfMode::BlockDriver | RootElfMode::Entropy | RootElfMode::Credential
+        ) {
             MemorySecurityClass::SystemSecret
         } else {
             MemorySecurityClass::Ordinary
@@ -816,6 +831,51 @@ pub(crate) mod tests {
             build_root_elf_artifact(&fixture_elf(), driver_policy).unwrap_err(),
             RootElfBuildError::InvalidDriverDmaWindow
         );
+    }
+
+    #[test]
+    fn block_driver_classifies_only_dma_and_stack_as_system_secret() {
+        let policy = RootElfBuildPolicy {
+            root_image_bytes_object: 3,
+            stack_bytes: 64 * 1024,
+            package_revision_digest: [0xB3; 32],
+            entry_contract: shared::system_boot::BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+            driver_dma_page_count: Some(shared::system_boot::BLOCK_DRIVER_DMA_PAGE_COUNT),
+            raw_store_bulk_buffer_page_count: None,
+        };
+        for invalid in [
+            RootElfBuildPolicy {
+                driver_dma_page_count: None,
+                ..policy
+            },
+            RootElfBuildPolicy {
+                driver_dma_page_count: Some(1),
+                ..policy
+            },
+            RootElfBuildPolicy {
+                raw_store_bulk_buffer_page_count: Some(1),
+                ..policy
+            },
+        ] {
+            assert_eq!(
+                build_root_elf_artifact(&driver_fixture_elf(), invalid).unwrap_err(),
+                RootElfBuildError::InvalidPolicy
+            );
+        }
+        let artifact = build_root_elf_artifact(&driver_fixture_elf(), policy).unwrap();
+        let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
+        let dma_index = artifact.driver_dma_mapping_index.unwrap();
+        for index in 0..plan.header().mapping_count {
+            let expected = if index == dma_index || index == plan.header().stack_mapping_index {
+                MemorySecurityClass::SystemSecret
+            } else {
+                MemorySecurityClass::Ordinary
+            };
+            assert_eq!(
+                plan.mapping(index as usize).unwrap().security_class,
+                expected
+            );
+        }
     }
 
     #[test]
