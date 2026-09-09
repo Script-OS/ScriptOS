@@ -1558,11 +1558,37 @@ mod native_service_assembly {
             Error as JointError, InstanceInput, NativeCapabilityBindings, ProviderPolicy, SlotRef,
             MAX_INSTANCES,
         };
+        use shared::environment_policy::EnvironmentPolicy;
 
         fn with_inputs(
             run: impl FnOnce(&DependencyBindings<'_>, &[InstanceInput<'_, '_>], &[ProviderPolicy<'_>]),
         ) {
+            with_environment_inputs(None, run);
+        }
+
+        fn with_environment_inputs(
+            keys: Option<&[&str]>,
+            run: impl FnOnce(&DependencyBindings<'_>, &[InstanceInput<'_, '_>], &[ProviderPolicy<'_>]),
+        ) {
             let (root, provider, _, interface) = fixtures(false);
+            let (root, environment) = if let Some(keys) = keys {
+                let manifest = PackageManifest::parse(&root.manifest).unwrap();
+                let entry = manifest.entry(0).unwrap();
+                let contract =
+                    EntryContract::parse(&root.objects[entry.contract_object as usize]).unwrap();
+                let extra: Vec<_> = (2..contract.slot_count())
+                    .map(|i| contract.slot(i).unwrap())
+                    .collect();
+                (
+                    declare_startup_contract(&root, 0x95, &extra, EnvironmentMode::Keys, keys),
+                    EnvironmentPolicy::CallerView {
+                        visible_keys: keys,
+                        maximum_block_bytes: 4096,
+                    },
+                )
+            } else {
+                (root, EnvironmentPolicy::NoEnvironment)
+            };
             let runtime = Fixture::provider();
             // Equal self bytes deliberately remain two graph nodes/deployments.
             let packages = [&root, &provider, &runtime, &root];
@@ -1609,6 +1635,7 @@ mod native_service_assembly {
                 }));
                 let inputs = [
                     InstanceInput {
+                        environment,
                         root: 0,
                         entry: 0,
                         executable: 0,
@@ -1623,6 +1650,7 @@ mod native_service_assembly {
                         choices: &choices,
                     },
                     InstanceInput {
+                        environment: EnvironmentPolicy::NoEnvironment,
                         root: 1,
                         entry: 0,
                         executable: 0,
@@ -1637,6 +1665,7 @@ mod native_service_assembly {
                         choices: &provider_choices,
                     },
                     InstanceInput {
+                        environment,
                         root: 3,
                         entry: 0,
                         executable: 0,
@@ -1660,6 +1689,141 @@ mod native_service_assembly {
                     limits: &provider_limits,
                 });
                 run(graph, &inputs, &providers);
+            });
+        }
+
+        #[test]
+        fn environment_selection_is_retained_without_changing_code_namespace_or_provider_policy() {
+            with_environment_inputs(Some(&["A", "PATH", "Z"]), |graph, inputs, policies| {
+                let original = NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                let mut narrowed = inputs.to_vec();
+                narrowed[0].environment = EnvironmentPolicy::CallerView {
+                    visible_keys: &["PATH"],
+                    maximum_block_bytes: 1024,
+                };
+                let checked = NativeCapabilityBindings::check(graph, &narrowed, policies).unwrap();
+                assert_eq!(
+                    checked.instances()[0].environment(),
+                    narrowed[0].environment
+                );
+                assert_ne!(
+                    checked.instances()[0].environment(),
+                    original.instances()[0].environment()
+                );
+                assert_eq!(checked.providers(), original.providers());
+                for (old, new) in original.instances().iter().zip(checked.instances()) {
+                    assert_eq!(
+                        old.initial().services().code().code_projection(),
+                        new.initial().services().code().code_projection()
+                    );
+                    assert_eq!(
+                        old.initial().namespace_projection(),
+                        new.initial().namespace_projection()
+                    );
+                    assert_eq!(old.initial().choices(), new.initial().choices());
+                }
+                let reordered = [narrowed[2], narrowed[0], narrowed[1]];
+                let provider_rows: Vec<_> = policies
+                    .iter()
+                    .map(|p| ProviderPolicy {
+                        slot: SlotRef {
+                            instance: 2,
+                            ..p.slot
+                        },
+                        ..*p
+                    })
+                    .collect();
+                let moved =
+                    NativeCapabilityBindings::check(graph, &reordered, &provider_rows).unwrap();
+                assert_eq!(
+                    moved.instances()[0].environment(),
+                    checked.instances()[2].environment()
+                );
+                assert_eq!(
+                    moved.instances()[1].environment(),
+                    checked.instances()[0].environment()
+                );
+                assert_eq!(
+                    moved.instances()[2].environment(),
+                    EnvironmentPolicy::NoEnvironment
+                );
+            });
+        }
+
+        #[test]
+        fn environment_mode_key_and_capacity_errors_reject_the_whole_joint_input() {
+            use shared::environment_policy::Error as EnvError;
+            with_environment_inputs(Some(&["PATH", "TERM"]), |graph, inputs, policies| {
+                let bad = [
+                    (EnvironmentPolicy::NoEnvironment, EnvError::Mode),
+                    (
+                        EnvironmentPolicy::CallerView {
+                            visible_keys: &["HOME"],
+                            maximum_block_bytes: 10,
+                        },
+                        EnvError::Keys,
+                    ),
+                    (
+                        EnvironmentPolicy::CallerView {
+                            visible_keys: &["TERM", "PATH"],
+                            maximum_block_bytes: 10,
+                        },
+                        EnvError::Keys,
+                    ),
+                    (
+                        EnvironmentPolicy::CallerView {
+                            visible_keys: &["PATH"],
+                            maximum_block_bytes: 0,
+                        },
+                        EnvError::Capacity,
+                    ),
+                ];
+                for (environment, expected) in bad {
+                    let mut altered = inputs.to_vec();
+                    altered[2].environment = environment; // Fail after two otherwise valid instances.
+                    assert!(
+                        matches!(NativeCapabilityBindings::check(graph, &altered, policies),
+                        Err(JointError::Environment(error)) if error == expected)
+                    );
+                }
+                NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+            });
+            with_inputs(|graph, inputs, policies| {
+                let mut altered = inputs.to_vec();
+                altered[0].environment = EnvironmentPolicy::CallerView {
+                    visible_keys: &[],
+                    maximum_block_bytes: 1,
+                };
+                assert!(matches!(
+                    NativeCapabilityBindings::check(graph, &altered, policies),
+                    Err(JointError::Environment(EnvError::Mode))
+                ));
+            });
+        }
+
+        #[test]
+        fn empty_environment_allowlist_does_not_become_no_environment() {
+            with_environment_inputs(Some(&[]), |graph, inputs, policies| {
+                let checked = NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                assert_eq!(
+                    checked.instances()[0].environment(),
+                    EnvironmentPolicy::CallerView {
+                        visible_keys: &[],
+                        maximum_block_bytes: 4096,
+                    }
+                );
+                assert_eq!(
+                    checked.instances()[0]
+                        .initial()
+                        .services()
+                        .contract()
+                        .environment(),
+                    EnvironmentMode::Keys
+                );
+                assert_eq!(
+                    checked.instances()[1].environment(),
+                    EnvironmentPolicy::NoEnvironment
+                );
             });
         }
 
@@ -1702,7 +1866,9 @@ mod native_service_assembly {
                     == 35
                     && rule.decision.per_origin_outstanding_limit == 2));
                 // Every client input is retained, not silently overwritten by the final policy.
-                for (initial, input) in joint.instances().iter().zip(inputs) {
+                for (bound, input) in joint.instances().iter().zip(inputs) {
+                    assert_eq!(bound.environment(), input.environment);
+                    let initial = bound.initial();
                     assert_eq!(initial.deployment(), input.deployment);
                     assert_eq!(initial.choices(), input.choices);
                     assert_eq!(
@@ -1715,7 +1881,7 @@ mod native_service_assembly {
                     );
                 }
                 assert_eq!(
-                    joint.instances()[0].services().slots()[0].effective[0]
+                    joint.instances()[0].initial().services().slots()[0].effective[0]
                         .decision
                         .maximum_call_ticks,
                     50
@@ -1967,8 +2133,12 @@ mod native_service_assembly {
                         assert_eq!(old_clients, new_clients);
                     }
                     for (new, &old) in order.iter().enumerate() {
-                        let before = &original.instances()[old];
-                        let after = &checked.instances()[new];
+                        assert_eq!(
+                            original.instances()[old].environment(),
+                            checked.instances()[new].environment()
+                        );
+                        let before = original.instances()[old].initial();
+                        let after = checked.instances()[new].initial();
                         assert_eq!(
                             before.services().code().code_projection(),
                             after.services().code().code_projection()
@@ -2071,6 +2241,7 @@ mod native_service_assembly {
                     let provider_uses = [root_uses[1]]; // Its RuntimeCode calls this provider itself.
                     let inputs = [
                         InstanceInput {
+                            environment: EnvironmentPolicy::NoEnvironment,
                             root: remap[0],
                             entry: 0,
                             executable: 0,
@@ -2085,6 +2256,7 @@ mod native_service_assembly {
                             choices: &choices,
                         },
                         InstanceInput {
+                            environment: EnvironmentPolicy::NoEnvironment,
                             root: remap[1],
                             entry: 0,
                             executable: 0,
@@ -2101,7 +2273,7 @@ mod native_service_assembly {
                     ];
                     let joint = NativeCapabilityBindings::check(graph, &inputs, &provider_policies)
                         .unwrap();
-                    assert_eq!(joint.instances()[0].services().uses().len(), 2);
+                    assert_eq!(joint.instances()[0].initial().services().uses().len(), 2);
                     assert_eq!(
                         joint.providers()[0].clients,
                         [
@@ -2121,7 +2293,8 @@ mod native_service_assembly {
                         joint
                             .instances()
                             .iter()
-                            .map(|i| {
+                            .map(|bound| {
+                                let i = bound.initial();
                                 (
                                     i.services().code().code_projection(),
                                     i.namespace_projection().to_vec(),
@@ -2228,6 +2401,16 @@ mod native_service_assembly {
         declare_contract_slots(source, id, &declared)
     }
     fn declare_contract_slots(source: &Fixture, id: u8, slots: &[Slot]) -> Fixture {
+        declare_startup_contract(source, id, slots, EnvironmentMode::NoEnvironment, &[])
+    }
+
+    fn declare_startup_contract(
+        source: &Fixture,
+        id: u8,
+        slots: &[Slot],
+        environment: EnvironmentMode,
+        environment_keys: &[&str],
+    ) -> Fixture {
         let base = PackageManifest::parse(&source.manifest).unwrap();
         let entry = base.entry(0).unwrap();
         let previous =
@@ -2238,9 +2421,9 @@ mod native_service_assembly {
         let n = ec::encode(
             &Input {
                 id: EntryContractId::new([id; 16]).unwrap(),
-                environment: EnvironmentMode::NoEnvironment,
+                environment,
                 slots: &declared,
-                environment_keys: &[],
+                environment_keys,
             },
             &mut description,
         )

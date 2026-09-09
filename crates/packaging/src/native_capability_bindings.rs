@@ -1,4 +1,5 @@
 //! Joint ordinary Native initial capabilities and shared provider policies.
+//! Includes persistent environment constraints, never a launch's actual EnvView.
 //! This checks static selections; it authenticates no source and installs no policy.
 use crate::dependency_bindings::{DependencyBindings, MAX_PACKAGES};
 use crate::initial_capability_bindings::{
@@ -6,6 +7,7 @@ use crate::initial_capability_bindings::{
 };
 use crate::namespace_bindings::NamespaceBindings;
 use crate::native_service_bindings::{ServiceSlotPolicy, ServiceUseBinding};
+use shared::environment_policy::EnvironmentPolicy;
 use shared::interface_policy::{
     intersect_provider_policy, resolve_resources, OperationResourceLimits,
 };
@@ -24,6 +26,23 @@ pub struct InstanceInput<'a, 'input> {
     pub uses: &'input [ServiceUseBinding],
     pub policies: &'input [ServiceSlotPolicy<'input>],
     pub choices: &'input [SlotChoice<'a>],
+    pub environment: EnvironmentPolicy<'a>,
+}
+
+/// Choices checked against this instance's entry, with environment data policy
+/// kept distinct from capability sources and their requested grant ceilings.
+pub struct NativeInstanceBindings<'a> {
+    initial: InitialCapabilityBindings<'a>,
+    environment: EnvironmentPolicy<'a>,
+}
+
+impl<'a> NativeInstanceBindings<'a> {
+    pub fn initial(&self) -> &InitialCapabilityBindings<'a> {
+        &self.initial
+    }
+    pub fn environment(&self) -> EnvironmentPolicy<'a> {
+        self.environment
+    }
 }
 
 /// Reference within this composition, never a persistent identity or live handle.
@@ -61,10 +80,11 @@ pub enum Error {
     Initial(crate::initial_capability_bindings::Error),
     Dependency(crate::dependency_bindings::Error),
     Policy(shared::interface_policy::Error),
+    Environment(shared::environment_policy::Error),
 }
 
 pub struct NativeCapabilityBindings<'a> {
-    instances: Vec<InitialCapabilityBindings<'a>>,
+    instances: Vec<NativeInstanceBindings<'a>>,
     providers: Vec<ResolvedProviderPolicy>,
 }
 
@@ -95,25 +115,32 @@ impl<'a> NativeCapabilityBindings<'a> {
                     return Err(Error::DuplicateDeployment);
                 }
             }
-            instances.push(
-                InitialCapabilityBindings::check(
-                    graph,
-                    input.root,
-                    input.entry,
-                    input.executable,
-                    input.deployment,
-                    input.namespace,
-                    input.uses,
-                    input.policies,
-                    input.choices,
-                )
-                .map_err(Error::Initial)?,
-            );
+            let initial = InitialCapabilityBindings::check(
+                graph,
+                input.root,
+                input.entry,
+                input.executable,
+                input.deployment,
+                input.namespace,
+                input.uses,
+                input.policies,
+                input.choices,
+            )
+            .map_err(Error::Initial)?;
+            input
+                .environment
+                .check(initial.services().contract())
+                .map_err(Error::Environment)?;
+            instances.push(NativeInstanceBindings {
+                initial,
+                environment: input.environment,
+            });
         }
         let mut providers = Vec::new();
         // Initial choices already follow the contract's strictly increasing
         // target slots, so filtering them preserves the policy row order.
-        for (instance, initial) in instances.iter().enumerate() {
+        for (instance, bound) in instances.iter().enumerate() {
+            let initial = bound.initial();
             for choice in initial.choices() {
                 let Some(Source::ServiceProvider { provided_interface }) =
                     choice.grant.map(|grant| grant.source)
@@ -152,7 +179,8 @@ impl<'a> NativeCapabilityBindings<'a> {
         if providers.len() != policies.len() {
             return Err(Error::Coverage);
         }
-        for (instance, initial) in instances.iter().enumerate() {
+        for (instance, bound) in instances.iter().enumerate() {
+            let initial = bound.initial();
             // A slot may be shared by several code members. Its source and
             // policy are nevertheless connected only once, at this slot level.
             for client in initial.services().slots() {
@@ -205,7 +233,7 @@ impl<'a> NativeCapabilityBindings<'a> {
 
     /// Retained inputs. Their per-client effective rules are preliminary demands;
     /// shared provider rules must be taken from `providers()`, not installed twice.
-    pub fn instances(&self) -> &[InitialCapabilityBindings<'a>] {
+    pub fn instances(&self) -> &[NativeInstanceBindings<'a>] {
         &self.instances
     }
     pub fn providers(&self) -> &[ResolvedProviderPolicy] {

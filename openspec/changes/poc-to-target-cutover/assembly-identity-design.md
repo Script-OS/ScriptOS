@@ -162,6 +162,7 @@ manifest导出的migration entry与所选executable各u16；整数为LE，Worksp
 | 执行realm | 稳定部署域、隔离/共享边界、执行格式与目标限制 | 当前Process/AddressSpace/Endpoint数值 |
 | entry/runtime选择 | exact entry及executable，loader支持组合，RuntimeCode绑定 | 失败后临时fallback顺序 |
 | initial grants | 每个typed目标、完整rights/operation集合、grantor范围、期限与delegation约束 | 环境字符串、裸路径、当前RawHandle |
+| environment | NoEnvironment或显式CallerView模式、可见key上限、EnvBlock最大bytes | 本次view/revision、values、expiration、mapping与WorkspaceGeneration |
 | provider IPC policy | 完整interface结构与逐operation effective规则、预算及bulk disposition | 一个任意digest、缺失operation的默认值 |
 | 资源约束 | CPU、resident、I/O等各自的量纲/周期/额度及计费域，进程/线程/handle等必要上限 | 设备物理capacity或当前已用量代替授权额度 |
 | namespace/state | 上述稳定binding和访问/迁移规则 | 当前文件内容、branch head、write lease |
@@ -247,6 +248,13 @@ namespace完整/相关投影，不生成局部hash。此处的Deployment不是�
 生成policy域，不同槽不因bytes相同合并。全部operation共用逐origin累计上限，不能用它
 代替所有origin的provider/workspace总资源门。详见[来源设计§108](initial-capability-source-design.md)。
 当前仍无完整Assembly wire/hash、来源授权、realm/总资源或ENV联合验收。
+
+临时§109将每项Native输入的持久EnvironmentPolicy与原初始选择放入同一检查结果，按
+该项实际EntryContract核对模式、canonical key子集和1..=256KiB容量。没有默认env来源，
+不保存启动时view/generation/revision或values，不新增授权摘要。更换key/容量规则保留为
+装配输入变化，不改包self、代码闭包、namespace或provider policy；后续完整身份必须包含
+这份差异。空key子集仍是CallerView，实际EnvBlock内容、服务认证和MM seal继续由ENV-1
+运行门实现，不能把静态选择的Ok当成可启动的env映射。
 
 ## 节点名、相等性与reconciliation
 

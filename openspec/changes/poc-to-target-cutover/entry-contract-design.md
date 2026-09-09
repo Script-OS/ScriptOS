@@ -52,6 +52,13 @@ RuntimeCode没有私有HandleTable；entry实现按其ABI显式把宿主handle�
 可见键集合，值和当前revision不进入包契约。EnvBlock/provider实际来源、key投影、大小和
 seal须由原ENV/Startup gate核对，codec不替代它们。
 
+临时§109将ENV持久规则接入Native组合：每个部署显式选择NoEnvironment，或CallerView
+及canonical可见key子集、1..=256KiB EnvBlock上限。两种模式必须与EntryContract一致，
+空key子集仍要求ENV服务；key是允许范围而非必填配置。实际EnvView、generation、revision、
+values和mapping只属于本次Launch及seal，不嵌入Assembly身份。旧Action可以接收新Launch
+显式提供的view，但继续使用旧key/容量约束；同Launch重试不能偷偷重读新base。完整EnvBlock
+内容codec、服务签发/撤销、MM seal及ENV-1仍待运行接线，不拿静态策略代签它们。
+
 ## v1 canonical bytes
 
 全部整数LE，header64 bytes：magic `SOSECTR1` @0，schema u16=1 @8，header u16=64 @10，

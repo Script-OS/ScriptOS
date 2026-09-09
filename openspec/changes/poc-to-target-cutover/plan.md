@@ -169,6 +169,13 @@ provider总体规则、realm隔离/资源及ENV继续联合接线，4.2保持开
 和运行安装仍须联合完成，4.2保持开放。
 本轮shared 333项、packaging 201项全量回归及RV64 package-format无标准库编译通过；
 设计取舍和细项证据见临时§108。
+§109把持久EnvironmentPolicy接入逐Native实例检查结果，按实际EntryContract验证模式、
+canonical可见key子集和EnvBlock容量。actual view/revision/values仍是每次Launch的输入，
+不成为Assembly或代码实例身份；ENV-1运行服务/内容codec/MM seal、realm/总资源、来源
+认证及完整identity继续开放。现有LaunchAuthority.resource_budget仅约束staged handles，
+已记录为资源门后续设计边界，不能当CPU/内存/I/O额度。
+shared 337项、packaging 204项全量回归及RV64 package-format无标准库编译通过，细项证据
+见临时§109；4.2保持开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

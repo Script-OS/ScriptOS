@@ -5201,3 +5201,49 @@ producer后续仍须消费这一份最终集合并与当前publication/来源授
 完整Assembly wire/identity、ordinary实际producer与staging均继续开放，4.2不关闭。
 C3冻结工件和256KiB Thread/idle、240KiB runtime加16KiB入口、64KiB bootstrap、128KiB HS
 预算保持，不重新围绕单帧拆分实现。
+
+## 109. 环境持久规则与本次EnvView分离
+
+2026-09-09，继续4.2，按用户授权采用推荐方案。D116要求spawner交付exact EnvView，
+Environment Service生成不可变EnvBlock，MM/Startup seal绑定本次revision/digest/mapping；
+base/session更新只影响新Launch。现有EntryContract已声明NoEnvironment或key allowlist，
+但Native组合尚未保留部署自己的key/容量限制。本轮补这一输入，不提前构建ENV服务。
+
+`shared::environment_policy::EnvironmentPolicy`只保存NoEnvironment，或CallerView的
+canonical visible_keys上限与maximum_block_bytes。模式必须与实际EntryContract相等；
+key须是契约的严格有序、不重复子集，最多64项；通过对parsed contract的成员检查复用
+原ASCII/长度规则，没有复制key grammar。EnvBlock容量沿Startup ABI为1..=256KiB。
+allowlist不是必填值列表：可以选择空子集，但它仍要求ENV服务生成合法空EnvBlock，
+不能退回NoEnvironment。容量限制不是memory commitment，也不证明已经构造出映射。
+
+NativeCapabilityBindings逐实例在原InitialCapabilityBindings检查后，从该实例实际
+EntryContract校验这份规则；输入必须显式提供，没有默认继承。输出NativeInstanceBindings
+把初始选择和环境规则保存在一起，输入序号仍只是内部引用。环境规则改变不改self、
+代码闭包、namespace或provider policy，完整Assembly/相关实例身份后续须保留这份差异。
+没有增加持久ENV wire、局部digest、第二份InitialHandlePlan或运行handle种类。
+
+不采用子代理初次建议的EnvViewSelection（workspace generation、env revision和view
+digest）作为持久Assembly输入。这些是本次Launch的参数/事实；旧Action固定原key/容量
+规则，仍可接收下一次Launch显式传来的新view。相同Launch的Resolve重试保持原exact
+view/revision，不重读新base或自动续期。来源服务当前有效性、revocation与MM seal仍须
+由真实权限链验证；没有从静态规则、裸revision或普通字符串生成权威的入口。
+
+父代理完成shared纯检查和Native组合，低消耗子代理完成测试初稿及独立来源复核。测试
+初稿曾把Keys契约的空子集误判为错误，父代理按上述语义纠正并补两种空模式及大小写
+不同key同时存在的正例。4组shared测试覆盖完整/稀疏/空子集、模式、排序/重复、非法/
+未知key、64项及容量边界；3组新集成测试使用重编码并完整self/profile/签名通过的描述，
+覆盖同图实际EntryContract、后项失败拒绝整组、规则收窄保留及实例重排后的对应关系。
+这些仍是静态声明证据，不声称样本实际执行了getenv或消费ENV映射。
+
+本轮资源审计的后续项单列：LaunchAuthorityScope.resource_budget只计全部outstanding
+draft的staged handle数，draft_budget只计未finalize launch；不能用它们代填CPU/resident/
+I/O总资源。InvocationBudgetProfile则是调用reservation与逐origin累计限制，不是周期
+速率；HiveBase物理capacity也不是部署授权。下一资源设计必须分别固定量纲/周期、
+commitment与ceiling、稳定计费归属及真实owner的准入/回收；不能对这些数字统一取min，
+也不能因输入改名或新Assembly而重置旧运行资源。此缺口不混入ENV改动。
+
+验证：shared全量337项、packaging全量204项，共541项通过；RV64 package-format无标准库
+编译、OpenSpec strict、目标rustfmt、diff与改动文档本地链接检查通过。独立复核确认
+contract来自本实例checked graph，模式/容量/key及重排检查有效。ENV-1内容codec、服务
+签发/撤销/MM seal、realm/总资源、来源认证、完整Assembly identity和普通运行producer
+继续开放；4.2没有关闭。C3冻结工件与既有256KiB/240KiB+16KiB/64KiB/128KiB栈预算保持。

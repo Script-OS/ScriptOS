@@ -96,6 +96,18 @@ Arena，InitialLayoutSeal/StartPermit 同时绑定 `EnvRevision + ViewDigest + M
 只影响新 LaunchOperation。确需 live config 的应用必须另获显式 watch/service handle，
 不能让同一启动页在背后可变。
 
+持久Assembly只固定环境来源规则：NoEnvironment，或调用者显式交付EnvView的模式，
+后者保存可见key上限和EnvBlock最大bytes。key上限必须是EntryContract allowlist的
+canonical子集，容量为1..=Startup ABI的256KiB；空子集仍要求Environment Service生成
+合法空EnvBlock，不等于NoEnvironment。实际view可以更窄，缺少某个允许key不构成
+契约缺失；allowlist不把key声明成必填值。超过容量的新启动失败，不截断配置或静默
+退回NoEnvironment。这个上限不是内存commitment，也不证明已存在可容纳的EnvBlock。
+
+base/session revision、实际values、view digest、expiration/revocation和WorkspaceGeneration
+不进入持久Assembly的环境选择。旧Action仍固定原key/容量规则，每次Launch接收本次
+显式view；同一Launch的Resolve重试继续使用已固定的exact view/revision，不重读最新
+base或自动续期。assembler不能从静态策略构造EnvView，也没有默认继承父环境的分支。
+
 key 大小写敏感并使用受限 ASCII identifier，value 为无 NUL 的 UTF-8；duplicate key、
 非法编码和超过单 key/value/总 map 上限的输入全部拒绝。canonical encoding 按 key
 排序；服务存字面值，不执行变量、`~`、command substitution 或路径展开。

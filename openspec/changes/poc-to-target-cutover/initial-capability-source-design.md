@@ -141,3 +141,8 @@ InitialCapabilityBindings内旧effective仍是client局部输入，不能单独�
 第二份policy。不同接收槽即使规则bytes相同也保留不同位置；输入序号只作内部引用，不是
 持久身份、运行policy ID或对象名。此组合不生成wire/digest，不安装registry，不认证
 GrantRef或创建Endpoint；完整realm/总资源、来源授权、ENV和Assembly身份继续联合推进。
+
+临时§109为每个Native输入增加显式EnvironmentPolicy，输出按实例同时保留初始选择与
+已检查环境规则。ENV只约束CallerView的可见key和最大EnvBlock bytes，或明确NoEnvironment，
+不是另一条capability来源；actual EnvView及revision只在本次Launch固定。详见
+[EntryContract环境分域](entry-contract-design.md)。ENV服务/内容codec和MM seal仍待实现。
