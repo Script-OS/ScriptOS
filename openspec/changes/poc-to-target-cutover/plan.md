@@ -279,6 +279,11 @@ sequence，caller持久token和exact candidate绑定；Prepare记录原winner/�
 record的Published/Existing可区分。host按读取预算核对完整链与指定操作复用，预算/读取
 失败不变成missing，旧NotPublished不因后续操作发布而失效。M1保留全部历史/claims；
 原raw ObjectPut、Head/revision CAS和实际挂载恢复corpus下一步接线，4.4/4.5保持开放。
+§134原raw页级发布corpus已接入：实际ObjectPut/Head/revision CAS COW计划生成页镜像，
+464个Write/Flush中断组合逐个全量mount、RecoverOpen再mount，核对会话/代际与完整
+日志/索引/对象claim。NotPublished后重提、同candidate Existing、持久Conflict replay
+和回复丢失通过，坏payload/同ID不同Ref sequence拒绝。它是host完整页持久前缀模型，
+未运行target Endpoint/设备；下一步按原要求审计4.4完整覆盖，4.4/4.5目前仍开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

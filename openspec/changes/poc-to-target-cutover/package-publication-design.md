@@ -1,7 +1,7 @@
 # C4 Package Store：发布事实与恢复边界
 
 > 2026-09-09，按用户授权采用推荐方案，临时评审§130。属于tasks 4.4的设计前置。
-> 本文固定发布语义及底层约束；journal定量格式已落地，原raw持久恢复corpus继续实现，4.4不勾选。
+> 本文固定发布语义及底层约束；journal定量格式与原raw页级恢复corpus已落地，4.4待完整证据审计。
 > Package Store的职责由[包对象正文](../../../docs/architecture/storage/immutable-package-store.md)定义，
 > raw操作唯一协议见[persistent raw store](../../../docs/architecture/storage/persistent-raw-store.md)。
 
@@ -133,10 +133,14 @@ Package Store的ready reference供assembler验证所选exact包可用，不能�
 ## 实现前还要闭合
 
 原始对象存储映射、完整根记录、journal/terminal codec及Native候选联合检查已完成。
-下一切片把同一套记录接入原raw ObjectPut、Head/revision索引CAS与挂载恢复；每个持久点
-必须以实际raw write-set/anchor及挂载事实验证。当前codec和host观察组合不是设备恢复
-证据，4.4继续开放；这些验证完成前不生成Package Store root，也不把host文件hard-link
-当作服务发布协议。清理与全历史压缩仍单独设计，不以隐式删除改变M1保留语义。
+临时§134已将同一套记录接入原raw ObjectPut、Head/revision CAS纯计划和完整挂载链，
+以真实页/transaction/anchor在host持久化模型中验证464个中断组合，并逐个执行
+RecoverOpen后重查事实。内容未齐终结、新token重提、发布回复丢失、同候选Existing、
+Conflict持久回执重放、坏payload和同ID不同Ref sequence均有实际镜像证据。
+模型只覆盖完整4KiB Write前缀及Flush边界，不是target Endpoint或实际设备测试。
+下一步按4.4原要求联合审计codec、Native、原raw和恢复corpus的覆盖，补齐真实缺口后
+关闭设计门；目前4.4仍开放。不生成Package Store root，也不把host文件hard-link当作
+服务发布协议。清理与全历史压缩仍单独设计，不以隐式删除改变M1保留语义。
 
 当前证据只有原raw-store共享类型和生产提交路径，以及ordinary包/装配的host检查器。
 4.4、4.5仍开放；本轮不改变C3七根基线、内核栈或C4 runtime开窗条件。

@@ -6200,3 +6200,58 @@ OpenSpec strict、diff与新增本地链接检查通过。工作区原有native_
 revision CAS、两次Flush或设备断电挂载；host返回metadata不提供成功回复、claim或权限。
 下一步以原raw plan和挂载链连接真实发布/恢复corpus，4.4/4.5不勾选，不新增Package root，
 也不改变已定内核栈。
+
+## 134. 原raw页镜像上的包发布与恢复corpus
+
+这轮把§131–133的对象映射、完整根和journal接到原raw提交计划。新增代码都在packaging
+测试目录，没有建立Package root、生产RAM store或另一个持久协议。两个低消耗子代理
+分别完成完整mount和原计划渲染的测试适配，父代理连接真实Native候选、审查原路径，
+编写中断/恢复及反例。原工作区native_code_closure_corpus测试删除仍不纳入。
+
+初始镜像由原formatter生成16MiB normal namespace、512-byte logical block。mount辅助
+函数按生产raw-store的顺序消费原公共verifier：选anchor、reserved prefix、Allocation
+inventory/header、selected transaction、current/base Object merge与完整payload、Ref/
+claim关系、Receipt、physical write-set及最终generation closure。没有直接填写private
+fact、闭包flag或树entry。每次查询Head/index均从闭合的当前Ref树下降，取原typed Ref
+relation绑定并检查actual anchor上界；原始bytes还须通过同domain claim和Object record
+读取，journal查询不使用RAM的“已完成”表。
+
+写入侧从当前mounted anchor checked加一取raw operation id，读取实际Receipt admission
+路径后再建立Object/claim或RefCAS路径。ObjectPut复用原staged payload hash和全部COW
+layout，RefCAS复用原desired claim授权；Conflict通过原ReceiptOnly plan持久化。输出
+唯一Write-set→transaction→Flush→inactive anchor→Flush事件顺序。计划渲染后直接
+丢弃owner，不在执行Flush以前调用promote；后续事实只能从镜像重新mount取得。
+
+corpus使用实际consumer Native ELF、完整manifest Objects和signed provenance，先通过
+原Native self/profile/current provenance检查，再写raw根metadata和Prepare。第一操作
+在子对象尚未写入时提交NotPublished；随后用新token接受同一候选，逐个写完整内容和
+索引页，以原revision缺席CAS发布，最后补写Published Terminal。第三操作再次提交完全
+相同的root，记录实际已有winner/sequence并得到Existing，不重复发布。最后一次缺席
+CAS得到真实Conflict receipt，原索引ID/sequence不变，旧request通过Receipt admission
+得到exact durable Replay。
+
+对每笔raw操作的每个Write/Flush边界都丢弃易失状态，分别让未Flush写入丢失或让其
+已提交前缀落盘，共464个中断/落盘组合。每份镜像先完整mount，随后执行原RecoverOpen
+事件并再次mount；逐次检查anchor generation、session sequence、unclean count都加一，
+session state和transaction operation确为RecoveredOpen/RecoverOpen。恢复前后上层
+观测一致：Prepare不等于发布，完整根durable不等于发布，索引CAS成功后丢回复仍是
+Published，后续raw mutation替换latest receipt也不抹掉operation历史。后续发布以后，
+从实际旧链查询第一操作仍得到原NotPublished，而不是按当前索引覆盖历史结果。
+
+两个实际镜像反例也通过：修改已存根payload会使全量raw mount失败；使用原合法RefCAS
+把revision索引重新指向同一raw ID会产生新sequence，raw mount仍合法，但上层journal
+核对拒绝把它当成原publication。不是只改一个host观察整数模拟这种错误。
+
+父代理复核修正了测试adapter对非空Receipt/Object/claim树未完成下降就finish的问题，
+并明确只有TreeLookupNotFound可作为缺席，其他读/解析失败不能降为None。最终独立复核
+无阻塞。packaging 282项、shared 354项全量通过且无warning，日志
+`target/package-publication-durable-full.log`；464组合的定向记录在
+`target/package-publication-durable.log`。目标rustfmt、OpenSpec strict、diff与新增本地
+链接检查通过。本轮没有改shared/runtime实现，因此没有重复RV64或QEMU构建。
+
+证据边界保留：这是host完整4KiB页的持久前缀模型，不模拟任意sector撕裂或写入重排，
+也没有运行target Endpoint、设备或当前User/BootRoot admission。当前Existing恢复
+corpus使用exact同一record；同revision但不同合法record的winner核对、policy变化时
+历史结果与当前准入的分离，仍须在4.4完整覆盖审计中逐项确认。下一轮按原4.4要求核对
+现有codec/Native/raw/恢复证据并补齐实际缺口，不再新增平行格式。4.4/4.5暂不勾选，
+完整OS目标继续有效。

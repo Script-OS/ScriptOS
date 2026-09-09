@@ -1,0 +1,631 @@
+//! Raw page/anchor recovery corpus. This uses the original raw COW plans and mount verifiers;
+//! it does not run the target Endpoint service or claim a C4 root/admission has been installed.
+use std::collections::BTreeMap;
+
+use packaging::package_publication::{check_candidate_binding, inspect_operation};
+use packaging::package_record::check_native_candidate;
+use packaging::raw_store_image::{build_raw_store_image, RawStoreImageBuildSpec};
+use shared::build_provenance::{provenance_signing_key_id, TrustedProvenanceKey};
+use shared::machine_generation::{MachineGenerationManifest, ProvenanceTrustPolicy};
+use shared::package_manifest::{object_hash, PackageManifest};
+use shared::package_object_storage::{encode_index_page, RootDescriptor, INDEX_BYTES};
+use shared::package_publication::{
+    self as journal, journal_head_key, reconcile_head, revision_ref_key, Caller, JournalRecord,
+    Phase, RecordInput,
+};
+use shared::package_record::{self, PackageRecord};
+use shared::raw_store::*;
+
+#[path = "support/raw_store_mount.rs"]
+mod raw_store_mount;
+#[path = "support/raw_store_write.rs"]
+mod raw_store_write;
+use raw_store_mount::{mount, read_page};
+use raw_store_write::{boot, cas, lookup_object, lookup_ref, put, Event};
+
+const STORE: [u8; 32] = [0x53; 32];
+const CAPACITY: u64 = RAW_STORE_MINIMUM_CAPACITY_BYTES;
+const SEGMENTS: usize = ((CAPACITY - RAW_STORE_ARENA_OFFSET) / RAW_STORE_SEGMENT_BYTES) as usize;
+const CALLER: Caller = Caller::User {
+    workspace: 7,
+    user: 9,
+};
+const TOKEN: [u8; 32] = [0x31; 32];
+const MANIFEST: &[u8] = include_bytes!("fixtures/native-content/consumer.manifest");
+const OBJECTS: [&[u8]; 3] = [
+    include_bytes!("fixtures/native-content/answer.contract"),
+    include_bytes!("fixtures/native-content/consumer.elf"),
+    include_bytes!("fixtures/native-content/consumer.entry-contract"),
+];
+const PROOF: &[u8] = include_bytes!("fixtures/native-provenance/consumer.provenance");
+
+fn domain() -> RawStoreDomainId {
+    RawStoreDomainId::new(1).unwrap()
+}
+fn raw_id(bytes: &[u8]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(RAW_STORE_OBJECT_ID_DIGEST_DOMAIN);
+    hash.update(bytes);
+    *hash.finalize().as_bytes()
+}
+fn formatter() -> Vec<u8> {
+    let path = std::env::temp_dir().join(format!(
+        "scriptos-publication-{}-{}.raw",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    build_raw_store_image(RawStoreImageBuildSpec {
+        output_path: &path,
+        capacity_blocks: CAPACITY / 512,
+        logical_block_bytes: 512,
+        store_id: STORE,
+    })
+    .unwrap();
+    let image = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    image
+}
+
+/// A crash drops writes not covered by a Flush, or lets their submitted prefix reach media.
+/// Enumerating every event cut covers every prefix before/after both Flush operations, including
+/// a complete anchor reaching media before its second Flush reply. No in-memory owner is reused.
+fn snapshot(base: &[u8], events: &[Event], cut: usize, persist_pending: bool) -> Vec<u8> {
+    let mut image = base.to_vec();
+    let mut pending = Vec::new();
+    for event in &events[..cut] {
+        match event {
+            Event::Write(offset, page) => pending.push((*offset, page.as_ref())),
+            Event::Flush => {
+                for (offset, page) in pending.drain(..) {
+                    image[offset as usize..offset as usize + RAW_STORE_PAGE_BYTES]
+                        .copy_from_slice(page);
+                }
+            }
+        }
+    }
+    if persist_pending {
+        for (offset, page) in pending {
+            image[offset as usize..offset as usize + RAW_STORE_PAGE_BYTES].copy_from_slice(page);
+        }
+    }
+    image
+}
+fn complete(image: &[u8], events: &[Event]) -> Vec<u8> {
+    assert_eq!(
+        events.iter().filter(|e| matches!(e, Event::Flush)).count(),
+        2
+    );
+    assert!(matches!(events.last(), Some(Event::Flush)));
+    snapshot(image, events, events.len(), false)
+}
+
+fn machine<'a>(keys: &'a [TrustedProvenanceKey]) -> MachineGenerationManifest<'a, 'static> {
+    let base = packaging::qemu_virt_m1_c3::manifest();
+    MachineGenerationManifest::new(
+        base.machine_policy_epoch(),
+        base.boot_resource(),
+        base.block_resource_digest(),
+        base.logical_block_bytes(),
+        base.control_pages(),
+        base.slots(),
+        base.kernel_bootstrap_profile(),
+        base.kernel_device_aperture(),
+        base.candidate_attempt_ceiling(),
+        base.trusted_keys(),
+        1,
+        keys,
+        base.boot_service_set_policy(),
+    )
+    .unwrap()
+}
+fn keys() -> [TrustedProvenanceKey; 1] {
+    let public = *include_bytes!("fixtures/native-provenance/builder.pub");
+    [TrustedProvenanceKey::new(provenance_signing_key_id(public), public).unwrap()]
+}
+struct Candidate {
+    root: Vec<u8>,
+    children: BTreeMap<[u8; 32], Vec<u8>>,
+    revision: [u8; 32],
+}
+impl Candidate {
+    fn new(policy: ProvenanceTrustPolicy<'_>) -> Self {
+        let mut children = BTreeMap::new();
+        let mut mapping = |bytes: &[u8]| {
+            assert!(bytes.len() as u64 <= RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES);
+            let id = raw_id(bytes);
+            children.insert(id, bytes.to_vec());
+            let mut index = [0; INDEX_BYTES];
+            encode_index_page(0, [0; 32], &[id], &mut index).unwrap();
+            let head = raw_id(&index);
+            children.insert(head, index.to_vec());
+            RootDescriptor::new(bytes.len() as u64, object_hash(bytes), head).unwrap()
+        };
+        let maps: Vec<_> = OBJECTS.iter().map(|bytes| mapping(bytes)).collect();
+        let evidence = mapping(PROOF);
+        let mut policy_bytes = [0; package_record::POLICY_MAX_BYTES];
+        let policy_len = policy.write_preimage_component(&mut policy_bytes).unwrap();
+        let mut root = vec![0; package_record::MAX_BYTES];
+        let len = package_record::encode(
+            &package_record::RecordInput {
+                manifest: MANIFEST,
+                objects: &maps,
+                policy_component: &policy_bytes[..policy_len],
+                attestation_count: 1,
+                provenance: evidence,
+            },
+            &mut root,
+        )
+        .unwrap();
+        root.truncate(len);
+        let revision = PackageManifest::parse(MANIFEST).unwrap().revision_digest();
+        check_native_candidate(
+            &PackageRecord::parse(&root).unwrap(),
+            revision,
+            &OBJECTS,
+            &[PROOF],
+            policy,
+            |r| {
+                let bytes = children.get(&r.object_id)?;
+                Some((
+                    bytes.len() as u64,
+                    bytes.get(r.offset as usize..r.offset as usize + r.bytes)?,
+                ))
+            },
+        )
+        .unwrap();
+        Self {
+            root,
+            children,
+            revision,
+        }
+    }
+    fn prepare(&self) -> RecordInput {
+        RecordInput {
+            phase: Phase::Prepare,
+            sequence: 1,
+            previous: [0; 32],
+            store_id: STORE,
+            caller: CALLER,
+            operation_token: TOKEN,
+            candidate_record: raw_id(&self.root),
+            package_revision: self.revision,
+            candidate_bytes: self.root.len() as u64,
+            observed_winner: [0; 32],
+            observed_winner_sequence: 0,
+            publication_sequence: 0,
+        }
+    }
+}
+fn journal_bytes(input: RecordInput) -> Vec<u8> {
+    let mut bytes = vec![0; journal::BYTES];
+    journal::encode(&input, &mut bytes).unwrap();
+    bytes
+}
+
+fn claimed_bytes(image: &[u8], mounted: &RawStoreAdmittedGeneration<'_>, id: [u8; 32]) -> Vec<u8> {
+    let claim = lookup_ref(image, mounted, domain().claim_tree_domain_raw(), id).unwrap();
+    assert_eq!(claim.object_id(), id);
+    assert_eq!(claim.ref_sequence(), 1);
+    let object = lookup_object(image, mounted, id).unwrap();
+    let header_bytes = read_page(image, object.header_offset()).unwrap();
+    let header =
+        RawStoreObjectHeaderView::parse(&header_bytes, mounted.anchor().committed_capacity_bytes)
+            .unwrap();
+    assert_eq!(header.self_offset(), object.header_offset());
+    assert_eq!(header.page_digest(), object.header_digest());
+    assert_eq!(header.object_id(), id);
+    assert_eq!(header.payload_bytes(), object.payload_bytes());
+    assert_eq!(header.record_pages(), object.record_pages());
+    let mut verifier = RawStoreObjectRecordVerifier::new(header);
+    let mut bytes = Vec::new();
+    while let Some(request) = verifier.next_request() {
+        let page = read_page(image, request.offset()).unwrap();
+        verifier.consume(request.offset(), &page).unwrap();
+        bytes.extend_from_slice(&page);
+    }
+    verifier.finish().unwrap();
+    bytes.truncate(object.payload_bytes() as usize);
+    bytes
+}
+
+fn observe(
+    image: &[u8],
+    candidate: &Candidate,
+    policy: ProvenanceTrustPolicy<'_>,
+) -> Option<Phase> {
+    let mut ledger = vec![RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+    let mounted = mount(image, &mut ledger).unwrap();
+    let head = lookup_ref(image, &mounted, domain().raw(), journal_head_key());
+    let index = lookup_ref(
+        image,
+        &mounted,
+        domain().raw(),
+        revision_ref_key(candidate.revision),
+    );
+    let Some(head) = head else {
+        assert!(index.is_none());
+        return None;
+    };
+    // Both observations came through the actual closed current Ref tree, not local counters.
+    let head = mounted
+        .ref_relation_closure()
+        .bind_business_ref(domain(), head)
+        .unwrap();
+    assert!(head.ref_sequence() <= mounted.anchor().anchor_generation);
+    let index = index.map(|reference| {
+        let value = mounted
+            .ref_relation_closure()
+            .bind_business_ref(domain(), reference)
+            .unwrap();
+        assert!(value.ref_sequence() <= mounted.anchor().anchor_generation);
+        (value.object_id(), value.ref_sequence())
+    });
+    let mut history = BTreeMap::new();
+    let mut id = head.object_id();
+    while id != [0; 32] {
+        assert!(
+            history.len() < 16,
+            "this corpus has at most a few journal operations"
+        );
+        let bytes = claimed_bytes(image, &mounted, id);
+        let previous = JournalRecord::parse(&bytes).unwrap().input().previous;
+        assert!(history.insert(id, bytes).is_none());
+        id = previous;
+    }
+    let head_record = JournalRecord::parse(&history[&head.object_id()]).unwrap();
+    let input = inspect_operation(
+        STORE,
+        Some((head.object_id(), head.ref_sequence())),
+        CALLER,
+        head_record.input().operation_token,
+        16,
+        |id| {
+            history
+                .get(&id)
+                .map(|bytes| (bytes.len() as u64, bytes.as_slice()))
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(head_record.input(), input);
+    assert_ne!(head.ref_sequence(), input.sequence);
+    if input.sequence > 2 {
+        let original = inspect_operation(
+            STORE,
+            Some((head.object_id(), head.ref_sequence())),
+            CALLER,
+            TOKEN,
+            16,
+            |id| {
+                history
+                    .get(&id)
+                    .map(|bytes| (bytes.len() as u64, bytes.as_slice()))
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(original.phase, Phase::NotPublished);
+        assert_eq!(original.sequence, 2);
+    }
+    let root = claimed_bytes(image, &mounted, input.candidate_record);
+    check_candidate_binding(&head_record, &PackageRecord::parse(&root).unwrap()).unwrap();
+    let phase = reconcile_head(&head_record, index).unwrap();
+    if matches!(phase, Phase::Published | Phase::Existing) {
+        let children: BTreeMap<_, _> = candidate
+            .children
+            .keys()
+            .map(|id| (*id, claimed_bytes(image, &mounted, *id)))
+            .collect();
+        check_native_candidate(
+            &PackageRecord::parse(&root).unwrap(),
+            candidate.revision,
+            &OBJECTS,
+            &[PROOF],
+            policy,
+            |r| {
+                let bytes = children.get(&r.object_id)?;
+                Some((
+                    bytes.len() as u64,
+                    bytes.get(r.offset as usize..r.offset as usize + r.bytes)?,
+                ))
+            },
+        )
+        .unwrap();
+    }
+    Some(phase)
+}
+
+#[test]
+fn publication_survives_every_raw_write_flush_cut_and_lost_terminal_reply() {
+    let keys = keys();
+    let machine = machine(&keys);
+    let policy = machine.provenance_policy();
+    let candidate = Candidate::new(policy);
+    let initial = formatter();
+    let mut image = complete(&initial, &boot(&initial));
+    let mut cuts = 0;
+    let mut run = |image: &mut Vec<u8>, events: Vec<Event>, label: &str| {
+        eprintln!(
+            "publication raw cut corpus: {label}, {} events",
+            events.len()
+        );
+        for cut in 0..=events.len() {
+            for persist_pending in [false, true] {
+                let crash = snapshot(image, &events, cut, persist_pending);
+                let before = observe(&crash, &candidate, policy);
+                let mut scratch = vec![RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+                let old_anchor = mount(&crash, &mut scratch).unwrap().anchor();
+                let recovery = boot(&crash);
+                let recovered = complete(&crash, &recovery);
+                let new_anchor = mount(&recovered, &mut scratch).unwrap().anchor();
+                assert_eq!(
+                    new_anchor.anchor_generation,
+                    old_anchor.anchor_generation + 1
+                );
+                assert_eq!(new_anchor.session_sequence, old_anchor.session_sequence + 1);
+                assert_eq!(
+                    new_anchor.unclean_recovery_count,
+                    old_anchor.unclean_recovery_count + 1
+                );
+                assert_eq!(
+                    new_anchor.session_state,
+                    RawStoreSessionState::RecoveredOpen
+                );
+                let tx = read_page(&recovered, new_anchor.last_transaction_offset).unwrap();
+                assert_eq!(
+                    RawStoreTransactionPageView::parse(&tx, CAPACITY)
+                        .unwrap()
+                        .operation(),
+                    RawStoreTransactionOperation::RecoverOpen
+                );
+                assert_eq!(
+                    observe(&recovered, &candidate, policy),
+                    before,
+                    "{label} cut {cut}"
+                );
+                cuts += 1;
+            }
+        }
+        *image = complete(image, &events);
+    };
+    let events = put(&image, domain(), &candidate.root);
+    run(&mut image, events, "candidate root metadata");
+    let prepare = journal_bytes(candidate.prepare());
+    let events = put(&image, domain(), &prepare);
+    run(&mut image, events, "Prepare bytes");
+    let events = cas(&image, domain(), journal_head_key(), None, raw_id(&prepare));
+    run(&mut image, events, "Prepare Head CAS");
+    // Accepted metadata with no child objects can be terminated without inventing progress.
+    let mut ledger = vec![RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+    let mounted = mount(&image, &mut ledger).unwrap();
+    let head = lookup_ref(&image, &mounted, domain().raw(), journal_head_key()).unwrap();
+    drop(mounted);
+    let mut cancelled = candidate.prepare();
+    cancelled.phase = Phase::NotPublished;
+    cancelled.sequence = 2;
+    cancelled.previous = raw_id(&prepare);
+    let cancelled = journal_bytes(cancelled);
+    let events = put(&image, domain(), &cancelled);
+    run(
+        &mut image,
+        events,
+        "NotPublished Terminal before content is available",
+    );
+    let events = cas(
+        &image,
+        domain(),
+        journal_head_key(),
+        Some((head.object_id(), head.ref_sequence())),
+        raw_id(&cancelled),
+    );
+    run(&mut image, events, "NotPublished Head CAS");
+    let mounted = mount(&image, &mut ledger).unwrap();
+    let head = lookup_ref(&image, &mounted, domain().raw(), journal_head_key()).unwrap();
+    drop(mounted);
+    let mut retry = candidate.prepare();
+    retry.sequence = 3;
+    retry.previous = raw_id(&cancelled);
+    retry.operation_token = [0x32; 32];
+    let prepare = journal_bytes(retry);
+    let events = put(&image, domain(), &prepare);
+    run(
+        &mut image,
+        events,
+        "same candidate reaccepted under a new token",
+    );
+    let events = cas(
+        &image,
+        domain(),
+        journal_head_key(),
+        Some((head.object_id(), head.ref_sequence())),
+        raw_id(&prepare),
+    );
+    run(&mut image, events, "new Prepare Head CAS");
+    for bytes in candidate.children.values() {
+        let events = put(&image, domain(), bytes);
+        run(&mut image, events, "original content or index");
+    }
+    let events = cas(
+        &image,
+        domain(),
+        revision_ref_key(candidate.revision),
+        None,
+        raw_id(&candidate.root),
+    );
+    run(&mut image, events, "publication CAS; reply may be lost");
+    assert_eq!(observe(&image, &candidate, policy), Some(Phase::Published));
+    // Mount again: no old raw receipt or in-memory progress is used to form the terminal.
+    let mut ledger = vec![RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+    let mounted = mount(&image, &mut ledger).unwrap();
+    let head = lookup_ref(&image, &mounted, domain().raw(), journal_head_key()).unwrap();
+    let index = lookup_ref(
+        &image,
+        &mounted,
+        domain().raw(),
+        revision_ref_key(candidate.revision),
+    )
+    .unwrap();
+    drop(mounted);
+    let mut terminal = retry;
+    terminal.phase = Phase::Published;
+    terminal.sequence = 4;
+    terminal.previous = raw_id(&prepare);
+    terminal.publication_sequence = index.ref_sequence();
+    assert_ne!(terminal.sequence, terminal.publication_sequence);
+    let terminal = journal_bytes(terminal);
+    let events = put(&image, domain(), &terminal);
+    run(
+        &mut image,
+        events,
+        "Terminal bytes replace latest raw receipt",
+    );
+    let events = cas(
+        &image,
+        domain(),
+        journal_head_key(),
+        Some((head.object_id(), head.ref_sequence())),
+        raw_id(&terminal),
+    );
+    run(&mut image, events, "Terminal Head CAS; reply may be lost");
+    assert_eq!(observe(&image, &candidate, policy), Some(Phase::Published));
+    // A third operation using exactly the same root is Existing, not another publication.
+    let mounted = mount(&image, &mut ledger).unwrap();
+    let head = lookup_ref(&image, &mounted, domain().raw(), journal_head_key()).unwrap();
+    drop(mounted);
+    let mut existing = candidate.prepare();
+    existing.sequence = 5;
+    existing.previous = raw_id(&terminal);
+    existing.operation_token = [0x33; 32];
+    existing.observed_winner = index.object_id();
+    existing.observed_winner_sequence = index.ref_sequence();
+    let existing_prepare = journal_bytes(existing);
+    let events = put(&image, domain(), &existing_prepare);
+    run(
+        &mut image,
+        events,
+        "Existing Prepare for identical candidate bytes",
+    );
+    let events = cas(
+        &image,
+        domain(),
+        journal_head_key(),
+        Some((head.object_id(), head.ref_sequence())),
+        raw_id(&existing_prepare),
+    );
+    run(&mut image, events, "Existing Prepare Head CAS");
+    let mounted = mount(&image, &mut ledger).unwrap();
+    let head = lookup_ref(&image, &mounted, domain().raw(), journal_head_key()).unwrap();
+    drop(mounted);
+    existing.phase = Phase::Existing;
+    existing.sequence = 6;
+    existing.previous = raw_id(&existing_prepare);
+    existing.publication_sequence = index.ref_sequence();
+    let existing_terminal = journal_bytes(existing);
+    let events = put(&image, domain(), &existing_terminal);
+    run(
+        &mut image,
+        events,
+        "Existing terminal replaces latest raw receipt",
+    );
+    let events = cas(
+        &image,
+        domain(),
+        journal_head_key(),
+        Some((head.object_id(), head.ref_sequence())),
+        raw_id(&existing_terminal),
+    );
+    run(&mut image, events, "Existing terminal Head CAS");
+    assert_eq!(observe(&image, &candidate, policy), Some(Phase::Existing));
+    // A losing missing-index CAS commits a Conflict receipt, never a different publication.
+    let mut scratch = vec![RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+    let before = mount(&image, &mut scratch).unwrap().anchor();
+    let events = cas(
+        &image,
+        domain(),
+        revision_ref_key(candidate.revision),
+        None,
+        index.object_id(),
+    );
+    run(
+        &mut image,
+        events,
+        "Conflict receipt preserves first publication",
+    );
+    let mounted = mount(&image, &mut scratch).unwrap();
+    let preserved = lookup_ref(
+        &image,
+        &mounted,
+        domain().raw(),
+        revision_ref_key(candidate.revision),
+    )
+    .unwrap();
+    assert_eq!(preserved.object_id(), index.object_id());
+    assert_eq!(preserved.ref_sequence(), index.ref_sequence());
+    let replay_intent = RawStoreRefCasIntent::new(
+        STORE,
+        domain(),
+        before.anchor_generation + 1,
+        revision_ref_key(candidate.revision),
+        [0; 32],
+        0,
+        index.object_id(),
+    )
+    .unwrap();
+    let mut path = [[0; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+    let mut admission = mounted
+        .begin_mutation_admission(replay_intent.mutation_intent(), &mut path)
+        .unwrap();
+    while let Some(request) = admission.next_request().unwrap() {
+        admission
+            .consume(&read_page(&image, request.offset()).unwrap())
+            .unwrap();
+    }
+    match admission.finish().unwrap() {
+        RawStoreMutationAdmission::Replay(receipt) => {
+            assert_eq!(receipt.provider_status(), 4); // Original raw Conflict status.
+            assert_eq!(
+                receipt.anchor_generation(),
+                mounted.anchor().anchor_generation
+            );
+        }
+        other => panic!("lost Conflict reply must replay its exact durable receipt: {other:?}"),
+    }
+    drop(mounted);
+    assert!(cuts > 450);
+    eprintln!("verified {cuts} raw write/flush crash snapshots plus RecoverOpen remounts");
+    let mounted = mount(&image, &mut ledger).unwrap();
+    let root = lookup_object(&image, &mounted, raw_id(&candidate.root)).unwrap();
+    drop(mounted);
+    let mut corrupt = image.clone();
+    corrupt[root.header_offset() as usize + RAW_STORE_PAGE_BYTES] ^= 1;
+    assert!(
+        mount(&corrupt, &mut ledger).is_err(),
+        "damaged content must fail the complete raw mount"
+    );
+    // Even a valid raw CAS cannot rewrite immutable Package publication history silently.
+    let events = cas(
+        &image,
+        domain(),
+        revision_ref_key(candidate.revision),
+        Some((index.object_id(), index.ref_sequence())),
+        index.object_id(),
+    );
+    let replaced = complete(&image, &events);
+    let mounted = mount(&replaced, &mut ledger).unwrap();
+    let changed = lookup_ref(
+        &replaced,
+        &mounted,
+        domain().raw(),
+        revision_ref_key(candidate.revision),
+    )
+    .unwrap();
+    assert_ne!(changed.ref_sequence(), index.ref_sequence());
+    assert!(reconcile_head(
+        &JournalRecord::parse(&existing_terminal).unwrap(),
+        Some((changed.object_id(), changed.ref_sequence()))
+    )
+    .is_err());
+}

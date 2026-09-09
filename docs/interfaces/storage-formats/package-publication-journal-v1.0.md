@@ -131,3 +131,15 @@ Native完整验证、持久写入和每个Write/Flush崩溃点仍须由原raw ad
 是历史字段，不能作为成功回复；`check_candidate_binding`另外核对完整根记录的原raw
 ID、长度和重算PackageRevision，仍不替代Native和闭包检查。现有入口不持有current
 Receive或raw domain authority，来源认证与实际写入留给下一步adapter。
+
+临时§134增加原raw计划的页级恢复corpus：真实Native候选通过原ObjectPut/RefCAS的
+Receipt admission、路径下降与COW author生成Write/Flush序列，随后从每个中断点的
+镜像重新完成全量mount。464个中断/未Flush写入落盘组合都再执行原RecoverOpen，核对
+session、generation和恢复计数，并重查日志、索引及完整对象/claim。覆盖NotPublished
+后新token重提、Published回复丢失、同record的Existing和持久Conflict回执重放。
+旧NotPublished历史不因后来发布而改变；同ID被重新CAS得到不同sequence仍拒绝。
+
+这是host块持久化模型：Flush以前的已提交Write前缀可丢失或落盘，Flush以后保留；
+每次Write使用完整4KiB页。它没有运行target Endpoint、实际设备、用户授权或任意sector
+撕裂/写入重排测试，不能据此宣布C4 root已就绪。模型不提前promote内存owner：生成
+提案后丢弃owner，恢复事实只从实际生成的镜像bytes和原公共verifier重建。
