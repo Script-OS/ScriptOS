@@ -21,6 +21,7 @@ pub mod native_dynamic;
 pub mod native_elf;
 pub mod native_load;
 pub mod native_profile;
+pub mod native_service_bindings;
 #[path = "../../../machines/qemu-virt-m1-c3.rs"]
 pub mod qemu_virt_m1_c3;
 pub mod raw_image;

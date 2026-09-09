@@ -208,6 +208,22 @@ CPU/tick等数值直接沿既有规则量纲，不产生AbsoluteDeadline，也�
 workspace跨operation总额度、当前machine registry容量及运行期安装许可。完整Assembly
 仍须通过这些门，不能直接把函数的Ok当作PolicySetSeal或普通用户执行许可。
 
+### 已实现的ServiceClient装配输入
+
+[Native服务绑定检查](native-service-bindings-design.md)从同一checked依赖图读取root
+EntryContract与provider完整InterfaceContract，按所选代码闭包逐项关联Service use和初始
+客户端槽。跨包相同EntryContractId的不同描述在入图时拒绝，包括未选Entry。节点重编号
+不改变检查结论，相同self的独立节点仍保留各自引用关系。
+
+每个ServiceClient槽保存唯一provider节点/接口/variant、exact PackageRevision、完整
+declaration及逐operation候选、limits和effective规则。多个use可以显式共享同槽，但
+不能把不同节点或variant合并，也没有跨use权限union。后续完整身份必须编码全部相关
+输入与共享关系；当前结果没有局部digest或cache入口。
+
+Core、ServiceProvider、EntrySpecific槽的来源授权及实际rights/lifetime/delegation/charge
+仍未由此满足。一个客户端槽还须选择唯一且当前有效的来源grant；policy结构和资源通过
+不代表grant可用。完整realm、资源总额、ENV、initial table staging及运行安装继续联合接线。
+
 ## 节点名、相等性与reconciliation
 
 持久PackageInstances表使用显式、部署域内唯一的声明键，供Actions和各类bindings引用。

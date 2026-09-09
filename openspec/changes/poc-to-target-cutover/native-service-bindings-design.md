@@ -1,0 +1,53 @@
+# Native Service use到初始客户端槽的装配
+
+> 2026-09-09，4.2，临时§105。接续EntryContract/manifest v2与NativeCodeClosure。
+> 本检查闭合包声明、所选代码使用、客户端槽和完整operation资源规则；来源授权及真实CAP
+> staging仍须由完整Assembly/activation完成，不产生InitialGrantDigest或PolicySetSeal。
+
+## 唯一内容来源
+
+DependencyBindings保留原已联合通过self/profile/provenance的object slice引用。EntryContract
+与ProvidedInterface全文均从该slice的明确manifest索引派生，不能再传第二份描述或接口。
+所有入图包已逐self检查；进一步拒绝图内不同包的同EntryContractId不同hash/length，
+包括未被当前action选中的Entry。此图是已提交候选装配的明确包集合，不是solver候选池。
+输入节点重编号不能改变结论。同ID相同原始描述跨包复用合法，不按ID合并包或实例。
+
+## 覆盖规则
+
+NativeServiceBindings::check在同一DependencyBindings上选择root/entry/executable，内部生成
+NativeCodeClosure并取得root完整EntryContract。调用方提供两个有限表：
+
+- ServiceUseBinding按closure.services()的既定member/InterfaceId顺序逐项显式写target_slot。
+  必须恰好覆盖全部selected use，缺项、多项、重复或重排都拒绝。member是实际BFS代码成员
+  索引，不能拿package node或未选Executable代替。
+- ServiceSlotPolicy按target_slot排序，恰覆盖EntryContract内全部ServiceClient槽。每项保留
+  完整InvocationPolicyRuleProfile候选集合及OperationResourceLimits，不接受任意policy hash。
+
+每个use只能关联ServiceClient槽，完整InterfaceId/revision/contract digest必须与该use的
+已选provider ProvidedInterface一致。每个ServiceClient槽至少被一个selected use引用；
+独立委托、不属于声明式ServiceRequirements的Endpoint用EntrySpecific，不能借此表隐式
+获取未选服务。ServiceProvider/Core/EntrySpecific槽留给完整initial grant输入，不在客户端
+表中伪造已满足的状态。
+
+多个use可共用一个客户端槽，但其provider必须是相同(node, provided_interface, executable)，
+不能因相同包bytes/InterfaceId把独立节点或variant合并。一个槽只接受一份候选/资源规则，
+没有跨use规则union。完整Assembly还须给这个槽选择唯一来源grant及全部authority约束；
+多个use不产生多份grant，也不证明grantor允许共享。
+
+## 完整接口策略
+
+从已选provider的self InterfaceContract原始对象核对每个operation，再复用
+shared::interface_policy::resolve_resources做完整集合/结构/资源检查。不得丢掉未用operation，
+把reservation降到上限内，或接受只匹配InterfaceId的另一个contract。结果同时保留候选、
+显式limits和effective规则，供完整Assembly身份及来源授权检查；只保留求交结果会丢失
+持久输入中的限制来源。结果仍使用既有规则类型，不新增policy wire/hash域。
+
+返回值保留完整root契约、实际NativeCodeClosure、全部use映射、按槽排序的解析结果及
+provider exact PackageRevision。node引用只用于图内关联；这里不提供可独立用作实例/
+Assembly/LoadPlan/cache身份的局部digest。RuntimeCode继续使用宿主显式传递handle，
+不装入provider代码，不创建库私有表或全局service resolver。
+
+所有输入按现有32槽、4096代码成员和每包64声明边界限制；结果只在全部检查成功后返回。
+不修改调用方候选或limits，不预留物理HandleTable/Endpoint/预算。当前资源求交不认证
+source、deadline、delegation或charge；这些与完整realm、core/provider槽、ENV和运行期
+InitialHandleTable必须继续联合闭合。此分量不关闭4.2或ordinary StartCommit验收。

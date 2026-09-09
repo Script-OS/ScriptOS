@@ -150,6 +150,10 @@ realm必须是认证User subject，不能由user=None的静态namespace或资源
 §104将明确描述引用加入ordinary manifest v2，逐对象self检查核对完整描述及ID，并迁移
 真实Native样本/签名。旧schema不回退，同self同ID冲突拒绝；Assembly跨self冲突与
 slot/service/source/policy及实际初始表消费仍需联合闭合，4.2继续开放。
+§105从同一checked图派生root描述与provider接口，拒绝跨self同ID不同描述，逐项覆盖
+所选Service use和全部ServiceClient槽。共享槽保留provider节点/variant边界，完整operation
+候选、limits与effective规则同时保留；来源grant、其余初始槽、realm及运行消费仍待联合
+接线，没有新增局部identity/cache或准入捷径。packaging全量180项通过，4.2保持开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

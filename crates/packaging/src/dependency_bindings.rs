@@ -147,10 +147,12 @@ pub enum Error {
     Provider,
     Variant,
     Symbols,
+    EntryContract,
 }
 
 pub struct DependencyBindings<'a> {
     packages: Vec<PackageManifest<'a>>,
+    objects: Vec<&'a [&'a [u8]]>,
     content: Vec<ContentBinding>,
     services: Vec<ServiceBinding>,
 }
@@ -183,6 +185,7 @@ impl<'a> DependencyBindings<'a> {
             return Err(Error::Order);
         }
         let mut packages = Vec::new();
+        let mut objects = Vec::new();
         for input in inputs {
             let m = PackageManifest::parse(input.manifest).map_err(|_| Error::Manifest)?;
             super::native_profile::check_package(&m, input.objects).map_err(Error::Profile)?;
@@ -195,6 +198,26 @@ impl<'a> DependencyBindings<'a> {
             )
             .map_err(Error::Provenance)?;
             packages.push(m);
+            objects.push(input.objects);
+        }
+        // All objects and references are already checked against the same immutable
+        // slices. One EntryContract ID must describe one structure across this graph,
+        // including entries not selected by the current action. This does not intern nodes.
+        let mut contracts = std::collections::BTreeMap::new();
+        for manifest in &packages {
+            for index in 0..manifest.counts()[2] {
+                let entry = manifest.entry(index).ok_or(Error::EntryContract)?;
+                let object = manifest
+                    .object(entry.contract_object as usize)
+                    .ok_or(Error::EntryContract)?;
+                let content = (object.byte_length, object.hash);
+                if contracts
+                    .insert(entry.contract, content)
+                    .is_some_and(|prior| prior != content)
+                {
+                    return Err(Error::EntryContract);
+                }
+            }
         }
         let mut ci = 0;
         let mut si = 0;
@@ -303,9 +326,48 @@ impl<'a> DependencyBindings<'a> {
         }
         Ok(Self {
             packages,
+            objects,
             content: content.to_vec(),
             services: services.to_vec(),
         })
+    }
+
+    /// Read the explicitly referenced description from the self-checked original bytes.
+    pub fn entry_contract(
+        &self,
+        node: u16,
+        entry: u16,
+    ) -> Result<shared::entry_contract::EntryContract<'a>, Error> {
+        let manifest = self.packages.get(node as usize).ok_or(Error::Reference)?;
+        let record = manifest.entry(entry as usize).ok_or(Error::Reference)?;
+        let raw = self.objects[node as usize]
+            .get(record.contract_object as usize)
+            .copied()
+            .ok_or(Error::EntryContract)?;
+        shared::entry_contract::EntryContract::parse(raw).map_err(|_| Error::EntryContract)
+    }
+
+    pub(crate) fn provided_contract(
+        &self,
+        node: u16,
+        interface: u16,
+    ) -> Result<shared::interface_contract::InterfaceContract<'a>, Error> {
+        let manifest = self.packages.get(node as usize).ok_or(Error::Reference)?;
+        let provided = manifest
+            .interface(interface as usize)
+            .ok_or(Error::Reference)?;
+        let raw = self.objects[node as usize]
+            .get(provided.contract_object as usize)
+            .copied()
+            .ok_or(Error::Provider)?;
+        shared::interface_contract::InterfaceContract::parse(raw).map_err(|_| Error::Provider)
+    }
+
+    pub(crate) fn package_revision(&self, node: u16) -> Result<[u8; 32], Error> {
+        self.packages
+            .get(node as usize)
+            .map(|manifest| manifest.revision_digest())
+            .ok_or(Error::Reference)
     }
 
     /// Build the selected Native executable closure for one entry. This only

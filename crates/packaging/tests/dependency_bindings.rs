@@ -93,6 +93,21 @@ fn copy_input(input: &PackageInput<'static>) -> PackageInput<'static> {
 }
 
 #[test]
+fn checked_entry_contract_borrows_original_bytes_and_rejects_unknown_indices() {
+    let graph = check(&FULL, &[edge(0, 1)], &[]).unwrap();
+    let contract = graph.entry_contract(0, 0).unwrap();
+    assert_eq!(contract.as_bytes().as_ptr(), FULL[0].objects[2].as_ptr());
+    assert!(matches!(
+        graph.entry_contract(u16::MAX, 0),
+        Err(Error::Reference)
+    ));
+    assert!(matches!(
+        graph.entry_contract(0, u16::MAX),
+        Err(Error::Reference)
+    ));
+}
+
+#[test]
 fn actual_two_providers_change_only_the_chosen_dependency_closure() {
     for inputs in [&FULL, &STRIPPED] {
         let one = check(inputs, &[edge(0, 1)], &[]).unwrap();

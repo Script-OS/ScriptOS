@@ -5020,3 +5020,41 @@ rustfmt、diff和改动文档本地链接检查通过。此harness不代签Scrip
 realm/资源、实际InitialHandleTable/ENV消费及完整身份仍待联合实现，4.2保持开放。
 C3冻结工件未重写，Thread/idle256KiB、runtime240KiB加entry16KiB、bootstrap64KiB、HS128KiB
 继续保持，不做单帧优化。
+
+## 105. 所选Native服务使用与EntryContract客户端槽联合检查
+
+2026-09-09，继续4.2，按用户授权采用推荐裁决。实现见
+[Native服务绑定设计](native-service-bindings-design.md)。本次将已有代码闭包、完整启动
+描述和接口资源求交接在同一输入路径；没有新增policy wire、局部identity或CAP安装入口。
+
+DependencyBindings保留通过self/profile/current provenance的原始object slice。root描述
+和provider接口都从明确manifest对象索引读取，不接受第二份描述。图内所有Entry的相同
+ID必须对应相同ObjectHash/length，包括未被当前action选中的入口；同ID相同bytes允许
+跨包复用。这里检查的是明确提交的装配包集合，不是solver候选池，也不按内容合并节点。
+
+NativeServiceBindings内部派生所选代码闭包，将每个Service use按原有顺序恰好映射到一个
+ServiceClient槽。每个此类槽至少有一个use，独立委托Endpoint由EntrySpecific表达。
+多个use共用槽必须指向同一provider节点、ProvidedInterface和executable；不同节点即使
+self相同也不能合并，同节点不同variant也不能合并。代码闭包仍只加载RuntimeCode，
+不载入服务provider，也不向库注入另一进程的CAP。
+
+每个槽核对完整InterfaceId/revision/digest，再按实际接口全部operation检查候选规则与
+资源上限。保留candidates、limits和effective，避免仅保存求交结果丢失部署选择。输入
+数量先与已验证的槽、use和operation数量核对，再复制有限结果；失败不改变调用方输入。
+一个共享槽只有一份规则，没有跨use权限union；完整Assembly仍须核对唯一来源grant及其
+共享权限。本检查不认证grantor、rights、deadline、delegation或charge，也不满足Core、
+ServiceProvider、EntrySpecific槽，不能作为PolicySetSeal或initial CAP已安装的证据。
+
+回归使用真实ELF加显式测试note/metadata重建、有效测试签名的图，覆盖六种节点重编号、
+共享RuntimeCode成员的服务使用、不同provider节点/variant的共享拒绝与分槽接受、缺失/
+多余/错序use和policy、未声明/未使用槽、完整接口不匹配及资源不足。跨self冲突反例先
+通过各自self/profile/provenance，再确认在联合图拒绝；未选Entry也检查，同名相同描述
+和不同名不同描述保持合法。getter测试证明描述借用原始bytes。测试构造的Service声明
+不作为这些ELF实际实现IPC或真实kernel运行的证明。
+
+验证：packaging全量180项通过，OpenSpec strict、目标rustfmt、diff及改动文档本地链接
+检查通过。本轮仅修改packaging host检查及设计记录，不重跑无变化的C3镜像或改写冻结
+工件。Thread/idle256KiB、runtime240KiB加entry16KiB、bootstrap64KiB、HS128KiB继续保持。
+
+下一步接完整initial grant选择、realm与资源授权，再闭合Assembly/Action/LoadPlan身份和
+实际InitialHandleTable/Startup/ENV消费。4.2及C4/C5联合验收保持开放。

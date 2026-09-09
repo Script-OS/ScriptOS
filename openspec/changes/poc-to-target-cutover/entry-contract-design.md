@@ -1,7 +1,7 @@
 # Ordinary EntryContract：结构先于授权
 
 > 2026-09-09，4.2；推荐裁决按用户授权记录到临时§103。
-> 普通EntryContract结构和manifest v2明确引用已实现；Assembly initial CAP联合门仍须接线。
+> 普通EntryContract结构、manifest v2引用和ServiceClient装配检查已实现；完整initial CAP联合门仍须接线。
 
 ## 权威与输入
 
@@ -73,10 +73,10 @@ env key内容或MM seal。
 
 ## 接线门
 
-包内明确引用和完整self校验已由manifest v2实现；下一步必须补Assembly slot/service/
-source/policy覆盖、实际InitialHandleTable staging及Startup/Env消费。未知描述或引用不完整
-不能用户启动。当前
-host codec及其测试不关闭4.2，也不更新C3 root协议或已冻结工件。
+包内明确引用和完整self校验已由manifest v2实现，跨self冲突及ServiceClient覆盖见下文
+§105。下一步必须补来源grant、其余槽位、realm和资源的联合授权，再接实际InitialHandleTable
+staging及Startup/Env消费。未知描述或引用不完整不能用户启动。host检查不关闭4.2，也不
+更新C3 root协议或已冻结工件。
 
 ## Manifest v2明确引用（临时§104）
 
@@ -87,7 +87,7 @@ EntryContract codec范围内；每个Entry都有显式引用，包括共用Execu
 所有variant的16-byte ID仍须与Entry相同，完整对象内容检查再核对描述ID。
 
 同一self内，相同ID的Entry必须引用相同ObjectHash/byte_length（可以是不同路径的相同
-原始bytes），不得给同名契约不同描述。完整装配跨self同ID冲突检查仍由Assembly闭合。
+原始bytes），不得给同名契约不同描述。跨self检查由下文§105接入已验证依赖图。
 完整self检查对每个被引用Metadata执行EntryContract::parse，核对ID、原始长度/hash；
 未引用Metadata仍是普通元数据，不扫描magic、不赋予隐式含义。内容callback只按原有
 对象遍历读取一次，不二次读取可变来源。此检查自动被Native profile/provenance现有
@@ -97,3 +97,15 @@ same-object-slice路径消费，不增加可绕开的平行准入函数。
 Native ABI note/StartupData ABI本身不变，库包无Entry时不凭空增加启动描述；C3格式和
 冻结工件不属于ordinary manifest迁移。测试样本的描述只声明真实使用的结构，不能把
 格式检查声称为entry实现按槽消费或kernel授予CAP的运行证据。
+
+## ServiceClient装配检查（临时§105）
+
+[Native服务绑定设计](native-service-bindings-design.md)将完整描述接入同一已验证依赖图。
+图内所有Entry的相同ID必须对应相同原始hash/length，包括未选入口；描述仍从明确对象
+引用读取。所选Native代码闭包的每个Service use恰好映射一个ServiceClient槽，每个此类
+槽至少有一个use，独立委托Endpoint由EntrySpecific表达。
+
+共享槽要求相同provider节点、ProvidedInterface和executable选择；完整接口三元组及全部
+operation候选/资源上限均核对，保留原始输入与effective规则。此检查不满足ProcessSelf、
+Namespace、ServiceProvider或EntrySpecific授权，也不证明共享来源grant允许这些use。
+这些输入仍须在完整Assembly与activation中核对，不能直接拿检查结果安装初始CAP。

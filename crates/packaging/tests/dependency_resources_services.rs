@@ -1548,3 +1548,573 @@ fn native_self_binds_full_state_declaration_scope_and_migration_choice() {
         );
     }
 }
+
+// The following fixtures reuse real ELF code with explicitly synthetic declaration
+// changes and signatures. They test assembly inputs, not an implemented IPC service.
+mod native_service_assembly {
+    use super::*;
+    use packaging::native_service_bindings::{
+        Error as BindError, NativeServiceBindings, ServiceSlotPolicy, ServiceUseBinding,
+    };
+    use shared::entry_contract::{
+        self as ec, EntryContract, EnvironmentMode, Input, Presence, Purpose, Slot,
+    };
+    use shared::interface_policy::OperationResourceLimits;
+    use shared::invocation_policy::{
+        InvocationBudgetProfile as Budget, InvocationPolicyDecisionProfile,
+        InvocationPolicyRuleProfile as Rule,
+    };
+    use shared::kernel_abi::HandleType;
+    use shared::startup_abi::EntryContractId;
+
+    fn rebuild(
+        source: &Fixture,
+        raw: Vec<Vec<u8>>,
+        execs: &[manifest::Executable],
+        entries: &[manifest::Entry<'_>],
+        service: &PackageServiceRequirements<'_>,
+    ) -> Fixture {
+        let base = PackageManifest::parse(&source.manifest).unwrap();
+        let objects: Vec<_> = raw
+            .iter()
+            .enumerate()
+            .map(|(i, b)| Object {
+                byte_length: b.len() as u64,
+                hash: manifest::object_hash(b),
+                ..base.object(i).unwrap()
+            })
+            .collect();
+        let exports: Vec<_> = (0..base.counts()[3])
+            .map(|i| base.export(i).unwrap())
+            .collect();
+        let interfaces: Vec<_> = (0..base.counts()[4])
+            .map(|i| base.interface(i).unwrap())
+            .collect();
+        let states: Vec<_> = (0..base.counts()[5])
+            .map(|i| base.state(i).unwrap())
+            .collect();
+        let aliases: Vec<_> = (0..base.counts()[6])
+            .map(|i| base.alias(i).unwrap())
+            .collect();
+        Fixture::synthetic(
+            ManifestInput {
+                package_id: base.package_id(),
+                version: base.version(),
+                objects: &objects,
+                executables: execs,
+                entries,
+                exports: &exports,
+                interfaces: &interfaces,
+                states: &states,
+                aliases: &aliases,
+                content: base.content(),
+                services: service,
+            },
+            raw,
+        )
+    }
+    fn declare_clients(source: &Fixture, id: u8, slots: &[(u32, ServiceRequirement)]) -> Fixture {
+        let base = PackageManifest::parse(&source.manifest).unwrap();
+        let entry = base.entry(0).unwrap();
+        let previous =
+            EntryContract::parse(&source.objects[entry.contract_object as usize]).unwrap();
+        let mut declared = vec![previous.slot(0).unwrap(), previous.slot(1).unwrap()];
+        declared.extend(slots.iter().map(|&(target_slot, requirement)| Slot {
+            target_slot,
+            kind: HandleType::Endpoint,
+            purpose: Purpose::ServiceClient,
+            presence: Presence::Required,
+            interface: Some(requirement),
+        }));
+        let mut description = vec![0; ec::MAX_BYTES];
+        let n = ec::encode(
+            &Input {
+                id: EntryContractId::new([id; 16]).unwrap(),
+                environment: EnvironmentMode::NoEnvironment,
+                slots: &declared,
+                environment_keys: &[],
+            },
+            &mut description,
+        )
+        .unwrap();
+        description.truncate(n);
+        let mut raw = source.objects.clone();
+        raw[entry.contract_object as usize] = description;
+        let mut entries: Vec<_> = (0..base.counts()[2])
+            .map(|i| base.entry(i).unwrap())
+            .collect();
+        for e in &mut entries {
+            assert_eq!(e.contract_object, entry.contract_object);
+            e.contract = [id; 16];
+        }
+        let mut execs: Vec<_> = (0..base.counts()[1])
+            .map(|i| base.executable(i).unwrap())
+            .collect();
+        for exec in &mut execs {
+            if exec.roles & manifest::ROLE_ENTRY != 0 {
+                exec.entry_contract = [id; 16];
+                let bytes = &mut raw[exec.object as usize];
+                let (at, n) = note_desc(bytes, native_notes::NT_SOS_ABI);
+                let mut abi = AbiNote::parse(&bytes[at..at + n]).unwrap();
+                abi.entry_contract = [id; 16];
+                abi.encode(&mut bytes[at..at + n]).unwrap();
+            }
+        }
+        rebuild(source, raw, &execs, &entries, base.services())
+    }
+    fn runtime_with_service(required: ServiceRequirement) -> Fixture {
+        let source = Fixture::provider();
+        let base = PackageManifest::parse(&source.manifest).unwrap();
+        let mut sr = vec![0; services::MAX_BYTES];
+        let n = services::encode(&[required], &mut sr).unwrap();
+        let service = PackageServiceRequirements::parse(&sr[..n]).unwrap();
+        let mut exec = base.executable(0).unwrap();
+        exec.service_requirements = 1;
+        let mut raw = source.objects.clone();
+        let (at, n) = note_desc(&raw[1], native_notes::NT_SOS_ABI);
+        let mut abi = AbiNote::parse(&raw[1][at..at + n]).unwrap();
+        abi.service_requirements_digest = native_notes::service_requirements_digest(&service);
+        abi.encode(&mut raw[1][at..at + n]).unwrap();
+        rebuild(&source, raw, &[exec], &[], &service)
+    }
+    fn fixtures(two_slots: bool) -> (Fixture, Fixture, Fixture, Vec<u8>) {
+        let interface = interface_contract([11, 0], 1, false);
+        let required = service_req(&interface);
+        let source = selected_service_node(
+            [10; 32],
+            &interface_contract([10, 0], 1, false),
+            &[required],
+        );
+        let slots = if two_slots {
+            vec![(2, required), (3, required)]
+        } else {
+            vec![(2, required)]
+        };
+        let root = declare_clients(&source, 0x91, &slots);
+        let source = service_node([11; 32], &interface, &[], true);
+        let base = PackageManifest::parse(&source.manifest).unwrap();
+        let entries = [
+            manifest::Entry {
+                variants: 3,
+                ..base.entry(0).unwrap()
+            },
+            base.entry(1).unwrap(),
+        ];
+        let provider = rebuild(
+            &source,
+            source.objects.clone(),
+            &[base.executable(0).unwrap(), base.executable(1).unwrap()],
+            &entries,
+            base.services(),
+        );
+        (root, provider, runtime_with_service(required), interface)
+    }
+    fn rules(raw: &[u8]) -> (Vec<Rule>, Vec<OperationResourceLimits>) {
+        let contract = InterfaceContract::parse(raw).unwrap();
+        let candidates: Vec<_> = (0..contract.operation_count())
+            .map(|i| {
+                let op = contract.operation(i).unwrap();
+                Rule {
+                    operation: op.operation,
+                    mode: op.semantics.kernel_mode(),
+                    call_kind: op.call_kind,
+                    minimum_inline_words: op.request_inline[0],
+                    maximum_inline_words: op.request_inline[1],
+                    minimum_descriptor_words: op.request_descriptor[0],
+                    maximum_descriptor_words: op.request_descriptor[1],
+                    attachment_count: op.request_attachment_count,
+                    attachments: op.request_attachments,
+                    decision: InvocationPolicyDecisionProfile {
+                        operation_units: 1,
+                        maximum_call_ticks: 100,
+                        reservation: Budget::new(10, 1, 0, 0),
+                        per_origin_outstanding_limit: 4,
+                        per_origin_budget_limit: Budget::new(40, 4, 0, 0),
+                        maximum_delegation_depth: 0,
+                        bulk_terminal_disposition: op.bulk_terminal,
+                    },
+                }
+            })
+            .collect();
+        let limits = candidates
+            .iter()
+            .map(|r| OperationResourceLimits {
+                operation: r.operation,
+                mode: r.mode,
+                call_kind: r.call_kind,
+                maximum_call_ticks: 50,
+                maximum_reservation: r.decision.reservation,
+                per_origin_outstanding_limit: 2,
+                per_origin_budget_limit: Budget::new(20, 2, 0, 0),
+                maximum_delegation_depth: 0,
+            })
+            .collect();
+        (candidates, limits)
+    }
+    fn with_graph(
+        packages: &[&Fixture],
+        content: &[ContentBinding],
+        service: &[ServiceBinding],
+        run: impl FnOnce(&DependencyBindings<'_>),
+    ) {
+        let objects: Vec<Vec<&[u8]>> = packages
+            .iter()
+            .map(|p| p.objects.iter().map(Vec::as_slice).collect())
+            .collect();
+        let inputs: Vec<_> = packages
+            .iter()
+            .zip(&objects)
+            .map(|(p, objects)| PackageInput {
+                manifest: &p.manifest,
+                objects,
+                provenance: &p.provenance,
+            })
+            .collect();
+        let graph = DependencyBindings::check(&inputs, content, service, 1, &keys()).unwrap();
+        run(&graph);
+    }
+    fn uses(second_slot: u32) -> [ServiceUseBinding; 2] {
+        [
+            ServiceUseBinding {
+                member: 0,
+                interface_id: [11, 0],
+                target_slot: 2,
+            },
+            ServiceUseBinding {
+                member: 1,
+                interface_id: [11, 0],
+                target_slot: second_slot,
+            },
+        ]
+    }
+    fn edges() -> ([ContentBinding; 2], [ServiceBinding; 2]) {
+        (
+            [runtime_edge(0, 2), runtime_edge(1, 2)],
+            [service_edge(0, 1, [11, 0]), service_edge(2, 1, [11, 0])],
+        )
+    }
+
+    #[test]
+    fn checked_service_uses_bind_full_policy_and_retain_host_code_under_all_node_permutations() {
+        let (root, provider, runtime, interface) = fixtures(false);
+        let packages = [&root, &provider, &runtime];
+        let (candidates, limits) = rules(&interface);
+        let before = (candidates.clone(), limits.clone());
+        let mappings = uses(2);
+        let policies = [ServiceSlotPolicy {
+            target_slot: 2,
+            candidates: &candidates,
+            limits: &limits,
+        }];
+        let (content, service) = edges();
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let mut inverse = [0u16; 3];
+            for (i, &old) in order.iter().enumerate() {
+                inverse[old] = i as u16;
+            }
+            let reordered = order.map(|i| packages[i]);
+            let mut c = content.map(|e| ContentBinding {
+                consumer: inverse[e.consumer as usize],
+                provider: e.provider.map(|p| ContentProvider {
+                    node: inverse[p.node as usize],
+                    ..p
+                }),
+                ..e
+            });
+            c.sort_by_key(|e| (e.consumer, e.slot));
+            let mut s = service.map(|e| ServiceBinding {
+                consumer: inverse[e.consumer as usize],
+                provider: inverse[e.provider as usize],
+                ..e
+            });
+            s.sort_by_key(|e| (e.consumer, e.interface_id));
+            with_graph(&reordered, &c, &s, |graph| {
+                let bound =
+                    NativeServiceBindings::check(graph, inverse[0], 0, 0, &mappings, &policies)
+                        .unwrap();
+                assert_eq!(bound.code().members().len(), 2);
+                assert_eq!(bound.code().members()[0].node, inverse[0]);
+                assert_eq!(bound.code().members()[1].node, inverse[2]);
+                assert_eq!(bound.uses(), mappings);
+                assert_eq!(bound.slots().len(), 1);
+                let slot = &bound.slots()[0];
+                assert_eq!(slot.provider.node, inverse[1]);
+                assert_eq!(slot.provider.executable, 0);
+                assert_eq!(slot.provider.provided_interface, 0);
+                assert_eq!(slot.provider_revision, provider.revision());
+                assert_eq!(slot.candidates, candidates);
+                assert_eq!(slot.limits, limits);
+                assert_eq!(
+                    bound.contract().as_bytes().as_ptr(),
+                    root.objects[2].as_ptr()
+                );
+                for (actual, source) in slot.effective.iter().zip(&candidates) {
+                    assert_eq!(actual.decision.reservation, source.decision.reservation);
+                    assert_eq!(actual.decision.maximum_call_ticks, 50);
+                    assert_eq!(actual.decision.per_origin_outstanding_limit, 2);
+                    assert_eq!(
+                        actual.decision.per_origin_budget_limit,
+                        Budget::new(20, 2, 0, 0)
+                    );
+                }
+            });
+        }
+        assert_eq!((candidates, limits), before);
+    }
+    #[test]
+    fn coverage_rejects_missing_extra_reordered_uses_and_undeclared_slots() {
+        let (root, provider, runtime, interface) = fixtures(false);
+        let (candidates, limits) = rules(&interface);
+        let policies = [ServiceSlotPolicy {
+            target_slot: 2,
+            candidates: &candidates,
+            limits: &limits,
+        }];
+        let mapping = uses(2);
+        let (c, s) = edges();
+        with_graph(&[&root, &provider, &runtime], &c, &s, |graph| {
+            for bad in [
+                vec![],
+                vec![mapping[0]],
+                vec![mapping[0], mapping[0]],
+                vec![mapping[1], mapping[0]],
+                vec![mapping[0], mapping[1], mapping[1]],
+            ] {
+                assert_eq!(
+                    NativeServiceBindings::check(graph, 0, 0, 0, &bad, &policies).err(),
+                    Some(BindError::Coverage)
+                );
+            }
+            for member in [2, u16::MAX] {
+                let mut bad = mapping;
+                bad[1].member = member;
+                assert_eq!(
+                    NativeServiceBindings::check(graph, 0, 0, 0, &bad, &policies).err(),
+                    Some(BindError::Coverage)
+                );
+            }
+            let mut bad = mapping;
+            bad[0].interface_id = [12, 0];
+            assert_eq!(
+                NativeServiceBindings::check(graph, 0, 0, 0, &bad, &policies).err(),
+                Some(BindError::Coverage)
+            );
+            for target_slot in [0, 1, 3, u32::MAX] {
+                let mut bad = mapping;
+                bad[0].target_slot = target_slot;
+                assert_eq!(
+                    NativeServiceBindings::check(graph, 0, 0, 0, &bad, &policies).err(),
+                    Some(BindError::Slot)
+                );
+            }
+            for p in [&[][..], &[policies[0], policies[0]][..]] {
+                assert_eq!(
+                    NativeServiceBindings::check(graph, 0, 0, 0, &mapping, p).err(),
+                    Some(BindError::Coverage)
+                );
+            }
+            let bad = [ServiceSlotPolicy {
+                target_slot: 1,
+                ..policies[0]
+            }];
+            assert_eq!(
+                NativeServiceBindings::check(graph, 0, 0, 0, &mapping, &bad).err(),
+                Some(BindError::Slot)
+            );
+            for (root, entry, exec) in [(3, 0, 0), (0, 1, 0), (0, 0, 64), (0, 0, u16::MAX)] {
+                assert!(matches!(
+                    NativeServiceBindings::check(graph, root, entry, exec, &mapping, &policies),
+                    Err(BindError::Dependency(_))
+                ));
+            }
+        });
+        let (root, provider, runtime, _) = fixtures(true);
+        let policies = [
+            policies[0],
+            ServiceSlotPolicy {
+                target_slot: 3,
+                ..policies[0]
+            },
+        ];
+        with_graph(&[&root, &provider, &runtime], &c, &s, |graph| {
+            assert_eq!(
+                NativeServiceBindings::check(graph, 0, 0, 0, &mapping, &policies).err(),
+                Some(BindError::Coverage)
+            );
+            let reversed = [policies[1], policies[0]];
+            assert_eq!(
+                NativeServiceBindings::check(graph, 0, 0, 0, &uses(3), &reversed).err(),
+                Some(BindError::Slot)
+            );
+        });
+    }
+    #[test]
+    fn same_interface_cannot_merge_different_provider_nodes_or_executable_variants() {
+        for different_node in [false, true] {
+            let (root, provider, runtime, interface) = fixtures(true);
+            let (candidates, limits) = rules(&interface);
+            // Use the exact same self as provider when testing separate graph nodes.
+            let packages = if different_node {
+                vec![&root, &provider, &runtime, &provider]
+            } else {
+                vec![&root, &provider, &runtime]
+            };
+            let (mut c, mut s) = {
+                let (c, s) = edges();
+                (c.to_vec(), s)
+            };
+            if different_node {
+                c.push(runtime_edge(3, 2));
+                s[1].provider = 3;
+            } else {
+                s[1].executable = 1;
+            }
+            let policies = [
+                ServiceSlotPolicy {
+                    target_slot: 2,
+                    candidates: &candidates,
+                    limits: &limits,
+                },
+                ServiceSlotPolicy {
+                    target_slot: 3,
+                    candidates: &candidates,
+                    limits: &limits,
+                },
+            ];
+            with_graph(&packages, &c, &s, |graph| {
+                assert_eq!(
+                    NativeServiceBindings::check(graph, 0, 0, 0, &uses(2), &policies).err(),
+                    Some(BindError::Provider)
+                );
+                let bound =
+                    NativeServiceBindings::check(graph, 0, 0, 0, &uses(3), &policies).unwrap();
+                assert_ne!(bound.slots()[0].provider, bound.slots()[1].provider);
+                assert_eq!(
+                    bound.slots()[0].provider_revision,
+                    bound.slots()[1].provider_revision
+                );
+            });
+        }
+    }
+    #[test]
+    fn client_slot_requires_exact_whole_interface_and_complete_resource_policy() {
+        let (root, provider, runtime, interface) = fixtures(false);
+        let (candidates, limits) = rules(&interface);
+        let (c, s) = edges();
+        let policies = [ServiceSlotPolicy {
+            target_slot: 2,
+            candidates: &candidates,
+            limits: &limits,
+        }];
+        let req = service_req(&interface);
+        for bad in [
+            ServiceRequirement {
+                interface_id: [12, 0],
+                ..req
+            },
+            ServiceRequirement {
+                interface_revision: 2,
+                ..req
+            },
+            ServiceRequirement {
+                contract_digest: [3; 32],
+                ..req
+            },
+        ] {
+            let changed = declare_clients(&root, 0x91, &[(2, bad)]);
+            with_graph(&[&changed, &provider, &runtime], &c, &s, |graph| {
+                assert_eq!(
+                    NativeServiceBindings::check(graph, 0, 0, 0, &uses(2), &policies).err(),
+                    Some(BindError::Interface)
+                );
+            });
+        }
+        with_graph(&[&root, &provider, &runtime], &c, &s, |graph| {
+            for (rules, ceilings) in [
+                (&candidates[..0], limits.as_slice()),
+                (candidates.as_slice(), &limits[..0]),
+            ] {
+                let bad = [ServiceSlotPolicy {
+                    target_slot: 2,
+                    candidates: rules,
+                    limits: ceilings,
+                }];
+                assert_eq!(
+                    NativeServiceBindings::check(graph, 0, 0, 0, &uses(2), &bad).err(),
+                    Some(BindError::Policy(shared::interface_policy::Error::Coverage))
+                );
+            }
+            let mut narrow = limits.clone();
+            narrow[0].maximum_reservation = Budget::new(9, 1, 0, 0);
+            let bad = [ServiceSlotPolicy {
+                limits: &narrow,
+                ..policies[0]
+            }];
+            assert_eq!(
+                NativeServiceBindings::check(graph, 0, 0, 0, &uses(2), &bad).err(),
+                Some(BindError::Policy(
+                    shared::interface_policy::Error::Resources
+                ))
+            );
+            let mut wrong = candidates.clone();
+            wrong[0].maximum_inline_words = 7;
+            let bad = [ServiceSlotPolicy {
+                candidates: &wrong,
+                ..policies[0]
+            }];
+            assert!(matches!(
+                NativeServiceBindings::check(graph, 0, 0, 0, &uses(2), &bad),
+                Err(BindError::Policy(_))
+            ));
+            assert_eq!(policies[0].candidates, candidates);
+            assert_eq!(policies[0].limits, limits);
+        });
+    }
+    #[test]
+    fn graph_rejects_conflicting_descriptions_even_when_no_entry_or_service_use_is_selected() {
+        let interface = interface_contract([11, 0], 1, false);
+        let req = service_req(&interface);
+        let plain = service_node(
+            [10; 32],
+            &interface_contract([10, 0], 1, false),
+            &[req],
+            false,
+        );
+        let provider = service_node([11; 32], &interface, &[], false);
+        let runtime = Fixture::provider();
+        let c = [runtime_edge(0, 2), runtime_edge(1, 2)];
+        let s = [service_edge(0, 1, [11, 0])];
+        project(&[&plain, &provider, &runtime], &c, &s, 0).unwrap();
+        // Both individual selves are valid and signed; same ID now describes different slots.
+        let conflict = declare_clients(&plain, 0x77, &[(2, req)]);
+        conflict.check_self();
+        assert_eq!(
+            project(&[&conflict, &provider, &runtime], &c, &s, 0),
+            Err(Error::EntryContract)
+        );
+        assert_eq!(
+            project(
+                &[&provider, &conflict, &runtime],
+                &[runtime_edge(0, 2), runtime_edge(1, 2)],
+                &[service_edge(1, 0, [11, 0])],
+                0
+            ),
+            Err(Error::EntryContract)
+        );
+        // Choosing a distinct ID is an explicit new contract, not an implicit merge.
+        let distinct = declare_clients(&plain, 0x92, &[(2, req)]);
+        project(&[&distinct, &provider, &runtime], &c, &s, 0).unwrap();
+        with_graph(&[&plain, &provider, &runtime], &c, &s, |graph| {
+            let checked = NativeServiceBindings::check(graph, 0, 0, 0, &[], &[]).unwrap();
+            assert!(checked.uses().is_empty());
+            assert!(checked.slots().is_empty());
+        });
+    }
+}
