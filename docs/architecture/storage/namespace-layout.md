@@ -39,10 +39,13 @@
 当前host装配检查已能从同一checked ContentBindings派生`/app`与`/deps`的只读内容描述：
 完整self与完整显式export集合，保留原相对路径和entry类型，缺省optional不生成alias。
 RuntimeCode export的可读成员集合不因executable选型而缩小；读取未选variant的bytes仍不
-授权载入它。该派生不产生NamespaceHandle或执行权，其余五根及实际VFS解析仍须各自实现。
+授权载入它。该派生不产生NamespaceHandle或执行权。七根的host静态组合已接入完整
+Content/State来源核对、ActionView可见性、私有tmp额度、DataGrant和完整外部view检查；
+当前尚无运行VFS或NamespaceHandle发布，见[输入设计](../../../openspec/changes/poc-to-target-cutover/namespace-input-design.md)。
 
 namespace持久输入与DataGrant撤销的完整前置见[namespace授权设计](../../../openspec/changes/poc-to-target-cutover/namespace-authority-design.md)。
 七根由同一checked选择派生，data/mnt不得隐式开放owner整树、合并权限或用子mount覆盖
 已有授权目标。持久binding path按UTF-8原bytes比较，无大小写/Unicode规范化；显示owner
 alias必须显式标记，完整Namespace保留显示投影，相关实例投影仍保留稳定owner与授权边界。
-静态view closure须完整检查cycle；具体wire与VFS运行验收仍待完成。
+静态view closure已按完整有界描述检查cycle与mount遮挡，并重算每条child revision；
+来源认证、完整Assembly外层wire与VFS运行验收仍待完成。

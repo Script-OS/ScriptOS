@@ -134,6 +134,10 @@ closure，以及DataGrant对已打开目录/文件/派生流/映射的撤销与�
 §99实现DataGrant选择的208-byte无权威编码，固定稳定名字、分型rights、委托深度及有限
 lifetime。来源认证、完整namespace/realm/initial CAP和联合identity继续按原门推进；
 没有新增runtime grant表、独立manifest或用户启动证据，4.2保持开放。
+§100将七根namespace静态输入接入同一checked Content/State来源，补bin/tmp/data/mnt选择
+与完整外部view闭包。canonical投影保留实际授权边界并分离显式显示alias，拒绝source/
+child revision错配、cycle和mount shadow。完整Assembly外层wire及其余policy/identity继续
+推进，host结构检查不作为VFS授权或用户运行证据，4.2保持开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

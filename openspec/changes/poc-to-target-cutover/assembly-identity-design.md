@@ -87,13 +87,20 @@ export内只改变执行variant可以保持内容视图相同，但完整实例�
 委托的窄DirectoryHandle固定synthetic single-binding root。复用底层包/数据内容不合并这两种
 authority，不把窄handle自动提升为进程root。DataGrant对已发布handle/流/映射的revoke
 边界、七根的完整来源、显示投影与静态view闭包规则现由[namespace授权设计](namespace-authority-design.md)
-固定（临时§98）。完整typed输入/wire及静态环检查仍须联合实现，不混入本内容派生函数。
+固定（临时§98）。静态组合和环检查见下文§100，不混入本内容派生函数；运行认证和
+完整Assembly外层wire仍须联合实现。
 
 DataGrant的无权威选择现由[208-byte分量](../../../docs/interfaces/storage-formats/assembly-data-grant-v1.0.md)
 明确编码（临时§99）：来源部署/grant、owner/subject/目标部署、稳定对象与File/Directory
 分型、逐类rights、委托深度和有限lifetime全部保留，不编码live epoch或deadline。
-完整namespace仍须绑定位置/解析来源并核对外部view closure；完整装配仍须联合realm、
+完整namespace由下文组合检查绑定位置/解析来源并核对外部view closure；完整装配仍须联合realm、
 initial CAP、资源和相关投影，不能把这个选择encoder的Ok当成来源授权或完整identity。
+
+上述namespace静态组合现按[完整输入设计](namespace-input-design.md)实现（临时§100）。
+host先核对Content/State的exact self与部署域，完整投影保留显示alias，相关投影只剔除
+这份显式显示选择；外部view按完整有界描述逐边重算revision并检查cycle/shadow。自身
+声明键仅作组合关联，实际grant target/source及ActionView来源键仍在各自binding中；
+不因换声明名铸造独立realm。完整Assembly/Action/LoadPlan identity仍须与其它policy联合。
 
 ## StateBinding绑定branch，不绑定每次写入后的head
 

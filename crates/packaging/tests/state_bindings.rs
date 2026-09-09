@@ -492,3 +492,79 @@ fn limits_and_all_self_objects_are_checked_before_success() {
     let graph = check(&vec![&full; 64], &vec![(10, 20); 64], &bindings).unwrap();
     assert_eq!(graph.projection(63).unwrap().len(), 194);
 }
+
+#[test]
+fn checked_source_identity_covers_revision_domain_and_empty_state_nodes() {
+    let state = package([1; 32], &[StateScope::User]);
+    let empty = package([2; 32], &[]);
+    let edge = binding(0, [1; 32], Some(20));
+    let graph = check(&[&state, &empty], &[(10, 20), (11, 21)], &[edge]).unwrap();
+    let state_manifest = PackageManifest::parse(&state.manifest).unwrap();
+    let empty_manifest = PackageManifest::parse(&empty.manifest).unwrap();
+    assert_eq!(
+        graph.check_binding_source(0, state_manifest.revision_digest(), 10, Some(20)),
+        Ok(())
+    );
+    assert_eq!(
+        graph.check_binding_source(1, empty_manifest.revision_digest(), 11, Some(21)),
+        Ok(())
+    );
+    assert_eq!(graph.bindings_for(0).unwrap().count(), 1);
+    assert_eq!(graph.bindings_for(1).unwrap().count(), 0);
+    assert_eq!(graph.bindings_for(2).err(), Some(Error::Reference));
+
+    let mut changed_version = package([1; 32], &[StateScope::User]);
+    changed_version.manifest[52..56].copy_from_slice(&2u32.to_le_bytes());
+    let changed_revision = PackageManifest::parse(&changed_version.manifest)
+        .unwrap()
+        .revision_digest();
+    assert_ne!(changed_revision, state_manifest.revision_digest());
+    assert_eq!(
+        graph.check_binding_source(0, changed_revision, 10, Some(20)),
+        Err(Error::Reference)
+    );
+    for wrong in [
+        (state_manifest.revision_digest(), 11, Some(20)),
+        (state_manifest.revision_digest(), 10, Some(21)),
+        ([9; 32], 10, Some(20)),
+    ] {
+        assert_eq!(
+            graph.check_binding_source(0, wrong.0, wrong.1, wrong.2),
+            Err(Error::Reference)
+        );
+    }
+    assert_eq!(
+        graph.check_binding_source(2, state_manifest.revision_digest(), 10, Some(20)),
+        Err(Error::Reference)
+    );
+}
+
+#[test]
+fn source_check_rejects_same_count_node_renumbering() {
+    let first = package([1; 32], &[StateScope::User]);
+    let second = package([2; 32], &[StateScope::User]);
+    let first_manifest = PackageManifest::parse(&first.manifest).unwrap();
+    let second_manifest = PackageManifest::parse(&second.manifest).unwrap();
+    let graph = check(
+        &[&first, &second],
+        &[(10, 20), (10, 20)],
+        &[binding(0, [1; 32], Some(20)), binding(1, [2; 32], Some(20))],
+    )
+    .unwrap();
+    assert_eq!(
+        graph.check_binding_source(0, first_manifest.revision_digest(), 10, Some(20)),
+        Ok(())
+    );
+    assert_eq!(
+        graph.check_binding_source(1, second_manifest.revision_digest(), 10, Some(20)),
+        Ok(())
+    );
+    assert_eq!(
+        graph.check_binding_source(1, first_manifest.revision_digest(), 10, Some(20)),
+        Err(Error::Reference)
+    );
+    assert_eq!(
+        graph.check_binding_source(0, second_manifest.revision_digest(), 10, Some(20)),
+        Err(Error::Reference)
+    );
+}

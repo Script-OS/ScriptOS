@@ -171,19 +171,23 @@ owner给其它主体的独立grant。safe write lease仍按原branch owner与rec
 
 ## 下一步实现与验收
 
+七根的host静态输入与canonical投影已按[完整输入设计](namespace-input-design.md)接入
+（临时§100）：Content/State先核对同一self与部署域，data按typed owner保留相对路径，
+显示alias单列；bin/tmp/mnt明确规则和容量。外部view携带完整有界挂载表，逐边核对来源
+和完整child revision，拒绝cycle、缺边及任意mount shadow。结构成功仍不认证来源。
+
 DataGrant选择分量已按[208-byte v1.0编码](../../../docs/interfaces/storage-formats/assembly-data-grant-v1.0.md)
 落地（临时§99）：明确provider部署域、非复用对象/grant名字、owner/subject/target、分型rights、
-委托深度与有限使用时长。结构检查不认证来源；挂载位置和两种解析来源仍须由完整namespace
+委托深度与有限使用时长。结构检查不认证来源；挂载位置和两种解析来源由完整namespace
 绑定，不能把这一个分量当成NamespaceRevision或运行授权。
 v1派生许可由Kind/Lookup/file rights/stream rights组合确定，不另加重复许可开关；局部
 解析取得子handle保留lineage，跨主体/目标委托另受深度和来源检查。Root规则固定为保持
 原来源或显式收窄到认证子树，不能选择扩大；两种解析来源仍由外层binding声明。
 
-下一步完整装配codec应联合接入：稳定部署域与声明键、完整typed grant
-选择、七根namespace、外部view closure、明确的显示投影，以及对应的相关实例/完整Assembly
-两种canonical编码。共用已checked的Content/State输入，不新增“未来再解释”的digest字段。
-DataGrant本地选择rights与字段宽度已固定；namespace外层容量、完整VFS操作wire及其它
-policy分量仍须共同收口。未收口前不新增虚构grant认证fact或运行期authority。
+下一步完整装配codec须把这些已checked namespace输入与realm/initial CAP/资源及相关实例/
+完整Assembly两种canonical身份联合接线，不新增“未来再解释”的digest字段。DataGrant与
+namespace投影字段/容量已固定；完整Assembly外层wire、完整VFS操作wire及其它policy分量
+仍须共同收口。未收口前不新增虚构grant认证fact或运行期authority。
 
 验收至少同时覆盖：
 

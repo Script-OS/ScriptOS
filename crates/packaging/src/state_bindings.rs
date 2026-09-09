@@ -70,9 +70,16 @@ pub enum Error {
 }
 
 pub struct StateBindings {
-    packages: usize,
     bindings: Vec<StateBinding>,
     migration_entries: Vec<Option<u16>>,
+    sources: Vec<BindingSource>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BindingSource {
+    revision: [u8; 32],
+    workspace: u64,
+    user: Option<u64>,
 }
 
 impl StateBindings {
@@ -88,11 +95,17 @@ impl StateBindings {
         }
         let mut cursor = 0;
         let mut migration_entries = Vec::new();
+        let mut sources = Vec::with_capacity(inputs.len());
         for (node, input) in inputs.iter().enumerate() {
             if input.workspace == 0 || input.user == Some(0) {
                 return Err(Error::Domain);
             }
             let m = PackageManifest::parse(input.manifest).map_err(|_| Error::Manifest)?;
+            sources.push(BindingSource {
+                revision: m.revision_digest(),
+                workspace: input.workspace,
+                user: input.user,
+            });
             if input.objects.len() != m.counts()[0] {
                 return Err(Error::Contents);
             }
@@ -146,10 +159,41 @@ impl StateBindings {
             return Err(Error::Coverage);
         }
         Ok(Self {
-            packages: inputs.len(),
             bindings: bindings.to_vec(),
             migration_entries,
+            sources,
         })
+    }
+
+    /// Check that a caller is still referring to the exact checked package and
+    /// owner-domain input at this node. This is a source association check, not
+    /// authentication or branch/lease authority.
+    pub fn check_binding_source(
+        &self,
+        node: u16,
+        revision: [u8; 32],
+        workspace: u64,
+        user: Option<u64>,
+    ) -> Result<(), Error> {
+        let source = self.sources.get(node as usize).ok_or(Error::Reference)?;
+        if source.revision != revision || source.workspace != workspace || source.user != user {
+            return Err(Error::Reference);
+        }
+        Ok(())
+    }
+
+    /// Return the checked bindings associated with one package node.
+    pub fn bindings_for(
+        &self,
+        node: u16,
+    ) -> Result<impl Iterator<Item = &StateBinding> + '_, Error> {
+        if node as usize >= self.sources.len() {
+            return Err(Error::Reference);
+        }
+        Ok(self
+            .bindings
+            .iter()
+            .filter(move |binding| binding.node == node))
     }
 
     /// Canonical state component for one node: u16 count, then 96 bytes per
@@ -157,7 +201,7 @@ impl StateBindings {
     /// and live leases are excluded. This is not a complete instance identity
     /// or an independently importable persistent Assembly format.
     pub fn projection(&self, node: u16) -> Result<Vec<u8>, Error> {
-        if node as usize >= self.packages {
+        if node as usize >= self.sources.len() {
             return Err(Error::Reference);
         }
         let count = self.bindings.iter().filter(|b| b.node == node).count();

@@ -4764,3 +4764,59 @@ shared默认feature提供无分配parser/encoder。精确长度、所有tag/保�
 验证：shared all-features共313项通过（含本分量8组测试，覆盖16种tag组合和逐项正反表），
 RV64 `no_std` library编译通过；OpenSpec strict、rustfmt、diff与文档本地链接核验通过。
 本轮无target消费接线，不重跑kernel/QEMU或改写已冻结的boot/root工件。
+
+## 100. 七根namespace组合与完整外部view检查
+
+2026-09-09，继续4.2。上一轮§99已提交DataGrant编码，本轮把namespace静态输入实际接入
+同一Content/State来源。完整定量和投影布局见[namespace输入设计](namespace-input-design.md)。
+
+复核发现StateBindings原来只保留节点数量：它与另一份同数量DependencyBindings都可能
+各自合法，但属于不同self或部署域。现在保留已checked的完整revision/workspace/optional
+user，namespace组合入口逐节点核对，连没有State的节点也不能错配。删除冗余packages
+计数，继续用同一source表长度；原state projection bytes不变，不保留另一份objects或
+branch授权表。app/deps由原content_mounts派生，safe直接取同源state projection。
+
+七根固定，bin只保留当前workspace assembler声明键和AllAuthorized/有序Named visibility；
+Named空表即不可见，不把当前Action表/AssemblyHead嵌入投影。tmp选用固定私有RW+NX规则，
+最大logical bytes/entries显式输入，同时为零表示空只读根；实际额度预留/退出清理仍须
+runtime实现。data/mnt合计最多256项，owner alias和Named action分别最多64项。
+
+/data由typed owner及owner-relative path构造，User显示alias显式标记，Workspace owner只
+对应本workspace的@workspace；不靠parser猜用户名段。完整namespace保留alias，相关投影
+只去掉这张显示表，剩余binding按typed owner/path排序，避免rename引起排序后间接漂移。
+直接grant的subject/target须与本声明user/workspace/deployment一致；user=None可以构造
+无DataGrant的workspace namespace，不臆造Workspace principal或默认group授权。实际
+UserId和membership仍需admission认证。owner/charge独立保留，挂载不转移原计费域。
+
+自身deployment声明键只供组合关联和grant target核对，完整Assembly另行保存它；它不
+独立产生新的执行realm。真实授权target/source和ActionView来源中的键继续进入bytes，
+不能借改声明名把授权、state write lease或资源账本复制一份。
+
+外部view为provider发布的完整grant-backed静态挂载描述，最多64个view、总共256条边。
+每个稳定source workspace/key/object只定义一次；完整owner/charge/path/target编码进入
+revision，View边必须指向完整子描述并exact核对来源/owner/charge和重算的child revision。
+从叶到根计算内容承诺，节点序号不入bytes；DAG共享保留，cycle/缺失目标/重绑拒绝。
+Object是对真实叶类别的选择，不是认证事实，不能用它隐藏未披露的静态mount；provider
+激活路径仍要证明实际类别/完整revision、当前授权与epoch。内部grant不能被调用者从描述
+抽出来安装为自己的initial CAP，路径权限逐层收窄，不做union。
+
+低消耗子代理完成source关联、外部view初稿和测试，父代理负责七根组合并逐项复核。复核
+修正两处具体问题：target_projection原初稿没有绑定checked集合，可能绕过child/source
+重验，现必须通过同一ExternalViews实例；shadow原先只比相邻路径，/a、/a-、/a/b会漏掉
+祖先，现检查所有已出现mount。合并target编码，移除按魔数倒插tag的重复路径。
+
+测试用实际已签名Native consumer/provider验证同源组合、双provider选择和节点重编号；
+非空User/Workspace safe使用真实schema bytes、测试内扩展metadata与重新签名的attestation，
+分别改变每个scope的branch/access，确认同一self/schema/owner下两种namespace投影均变化。
+该metadata fixture不宣称真实迁移实现或完整构建来源。父代理去掉测试中的Box::leak，使用
+局部借用，并把同时改变branch/access的反例拆开，避免一个字段漏编被另一个变化掩盖。
+
+完整Namespace选择与related投影已实现，完整Assembly外层wire、realm/initial CAP/资源
+组合、Assembly/Action/LoadPlan联合identity及当前VFS授权/撤销仍在原后续门。4.2保持
+开放，没有发布NamespaceHandle、root、grant或用户进程，不把host静态检查代签runtime。
+内核栈继续沿用256KiB和已定完整调用链预算，本轮没有单帧优化、kernel/boot工件变化。
+
+验证：packaging全量161项通过；新增外部view10组、namespace7组及非空state组合1组，
+原state suite扩为9组。独立golden核对完整投影字段；64 view、256总边、1024 bytes和32段
+的正反边界分别验证。OpenSpec strict、rustfmt、diff和改动文档本地链接核验通过。此为
+host-only装配输入变化，不重跑kernel/QEMU，也不改写历史C3 boot/root运行工件。
