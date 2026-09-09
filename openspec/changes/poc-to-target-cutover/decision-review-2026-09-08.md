@@ -6380,3 +6380,43 @@ C4之后才投影C5，默认旧POC整体cutover仍是C7/M1；没有削减完整O
 D131/实施状态指针，避免机械改写历史事实。原native_code_closure_corpus工作区删除保留，
 不纳入本轮。本轮只修改文档，不重复cargo/RV64/QEMU，也不声称新增运行证据。
 OpenSpec strict、diff检查及20个新增本地Markdown链接/锚点通过；独立算术复核十一根、46 objects、12条前序依赖通过，仅证明设计对账。
+
+## 138. Catalog复用原依赖森林，开始5.1
+
+上一轮4.5已完成并提交2a52e50，本轮按5.1实施catalog。先核对D125原要求、当前
+NativeDeploymentBindings的真实User输入和DependencyBindings的无用户图；已有完整forest
+同时携带exact revisions、Content/Service边、sharing/cycle及规范编号，没必要另造第二图。
+
+推荐采用[BootstrapPackageCatalog v1](../../../docs/interfaces/storage-formats/bootstrap-package-catalog-v1.0.md)：
+32-byte header、1..64条按UTF-8 name严格排序的72-byte action seed、原完整forest。action i
+对应root i，seed明确entry/executable；同root多个alias保留，不能按相同包版本合并图节点。
+154532-byte上限能容纳在原raw单对象内。commitment按独立域、u64全文长度和canonical全文
+计算，与raw ObjectId分开；不加入User/workspace/Assembly、grant或激活状态。C5仍要绑定
+实际admission及完整realm/state/namespace/resources，catalog不能代替这些选择或授权。
+
+父代理实现shared无分配借用codec，长度/计数/保留位/名称/entry表界限与forest覆盖完整
+预检，encode错误不修改输出。host builder从原checked Native图检查实际entry contract和
+native_code_closure，按action顺序派生原forest；import先比较独立expected commitment，再
+用原manifest、全部objects、签名与独立当前epoch/keys执行check_forest，最后重查每个
+entry/variant。返回的是原DependencyBindings，没有新增“已授权catalog”或用户身份对象。
+这只证明静态输入一致，Package原raw claims/publication/全部record证明与真实Endpoint
+消费者仍由服务接线完成，不把磁盘自报expected或host文件存在当有效来源。
+
+低消耗子代理核对machine/root构建链并编写真实Native集成测试，父代理复核修改：原输入
+编号与forest ordinal不能混用，import只接可达node且按canonical顺序；乱序action拒绝。
+另补原ELF损坏与结构合法、commitment匹配但实际entry/variant不存在的反例，不能只翻
+catalog末尾byte就声称覆盖原内容损坏。FULL/stripped各自两合法provider，原provider
+revision、导入后的完整forest、alias/重编号和双向合法provider混用都实际检查。
+
+machine selector交付、offline raw provisioning、四服务Entry/Ready/initial handles与
+持久记录契约继续留在5.1。构建必须保持普通包/catalog→root artifacts→manifest→kernel
+单向，catalog不能反向包含承载自身配置的root revision。并不需要让Identity/Credential
+消费catalog配置；它们只获得自己的职责输入。本轮不增加manifest字段、root工件或kernel
+parser，不提前勾选5.1。既定256KiB Thread/idle及其余栈预算保持，无单帧优化。
+
+验证：shared 359项、packaging 287项，共646项全量通过，无warning/error，日志
+`target/bootstrap-catalog-full.log`；其中新增5项shared格式测试与4项真实Native集成测试。
+定向日志`target/bootstrap-catalog-shared.log`、`target/bootstrap-catalog-host.log`；RV64
+package-format no_std与默认无特性library检查通过，日志`target/bootstrap-catalog-rv64.log`。
+目标rustfmt、OpenSpec strict、diff及新增本地链接检查通过。未修改target服务/boot接线，
+不重复QEMU；原native_code_closure_corpus工作区删除继续保留，不纳入提交。

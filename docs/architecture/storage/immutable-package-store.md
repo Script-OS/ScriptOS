@@ -4,6 +4,8 @@
 > Catalog与普通包沿原持久raw namespace供给；expected commitment/selector来自唯一machine
 > provisioning source，磁盘自报值不生成expected。Package实际重验record/对象/当前trust后，
 > assembler消费同代已授权、绑定exact revisions与原发布事实的结果；它不构成用户启动授权。
+> [Catalog v1](../../interfaces/storage-formats/bootstrap-package-catalog-v1.0.md)复用原dependency
+> forest及action seed，当前shared/host构建导入已实现；真实raw/Endpoint消费仍待接线。
 
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。

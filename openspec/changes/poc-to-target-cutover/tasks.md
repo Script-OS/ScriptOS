@@ -471,6 +471,7 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
 5.6完整接线以前不运行部分十一根generation，不以占位Ready、假UserId或host存储替代服务。
 
 - [ ] 5.1 固定四服务最小Entry/Ready、operation/rights/initial handles、bulk/queue/deadline预算和持久记录契约；闭合BootstrapPackageCatalog canonical wire、唯一machine来源的expected commitment/selector交付以及root工件→manifest→kernel无环构建。offline provisioning复用原raw对象/claims/索引，host与no_std共享有界codec并由真实Native/catalog构建和拒绝corpus消费；不新增opaque配置、环境变量或伪授权句柄。
+  - 临时§138：catalog v1复用原dependency forest和1..64条action seed，shared无分配codec、真实Native图构建/导入与独立commitment检查已实现；不使用User或Assembly占位。raw provisioning/selector交付、四服务Entry/Ready与initial contracts继续完成，5.1不勾选。
 - [ ] 5.2 接入原raw四独占domain/put staging与新服务的MM/bulk来源；按实际anchor checked加一、exact replay、容量不足和unknown fail-stop处理。首个长作用域ordinary ReadBorrowed consumer上线前补D130剩余owner核验/RetainedShared、未发布ReleasedBorrow及最后owner scrub；真实consumer覆盖stale view、alias、取消与并发退出。若5.1只需既有有界IPC Buffer，不提前造sealed cache，但必须完成其原bulk/D90闭包；secret class不降级。
 - [ ] 5.3 实现Package root及原raw adapter：从实际claim/record/对象/证明重查current trust，执行已定first-published-wins与journal恢复，提供绑定catalog commitment及exact revisions的验证结果；original raw corpus与真实服务核心覆盖缺页、坏内容、撤销、reply-loss与容量边界，不以RAM published表或私有closure替代持久事实。
 - [ ] 5.4 实现分离Identity/Credential roots和各自domain恢复，严格检查记录schema、引用与幂等性；空库不建默认用户/密码/membership，恢复记录不签发认证/admission。Credential控制面Ready与CryptoReady分开，秘密暂存和失败路径按原class/bulk/scrub验证；enrollment、KDF执行与可信登录留给C5。

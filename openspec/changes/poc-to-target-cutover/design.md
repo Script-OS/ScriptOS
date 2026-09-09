@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **C4 catalog v1（临时§138）**：复用完整dependency forest，外层只放按name排序的entry/executable action seed，root顺序由action确定；无User/workspace/Assembly或capability。shared有界codec与真实Native图的host构建/导入落地，commitment全字节分域，换provider/entry需重新验证。见[catalog格式](../../../docs/interfaces/storage-formats/bootstrap-package-catalog-v1.0.md)。5.1的raw provisioning、machine selector和四服务契约仍开放。
+
 - **C4十一根实施窗口（临时§137）**：4.1–4.5设计门完成，当前ActiveBatch为`C4-ELEVEN-ROOT-PREPARATION`。四新root/domain、catalog、无用户输入准备、D130首consumer及资源预算按[实施设计](c4-implementation-design.md)与tasks §5共同接线。新root尚未实现；栈保留既定较大预算，C5用户激活/持久Audit门保持。
 
 - **C4完整Native静态身份设计门完成（临时§136）**：4.2原manifest/self与双合法provider corpus已核对，真实full/stripped样本的选择重建、workspace全文、Action和LoadPlan/cache贯穿同一checked输入，跨provider合法artifact混用拒绝。kernel本地u64身份、发布来源和运行授权仍由后续activation绑定。4.1–4.4完成，下一步4.5联合PKG-1投影十一根窗口，见[装配身份验收](assembly-identity-design.md)。

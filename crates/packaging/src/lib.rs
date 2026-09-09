@@ -6,6 +6,7 @@
 mod atomic_file;
 pub mod boot_bundle;
 pub mod boot_root;
+pub mod bootstrap_catalog;
 pub mod c3_generation;
 pub mod c3_profile;
 pub mod c3_system_boot;

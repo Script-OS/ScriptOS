@@ -63,6 +63,12 @@ executable source。离线provisioning也必须产生原raw可完整mount的对�
 5.1同时闭合selector交付、catalog完整wire与原root工件→manifest→kernel的无环构建顺序。
 不把尚未固定的字段藏进opaque blob或给运行服务留环境变量开关。
 
+临时§138已实现[catalog v1](../../../docs/interfaces/storage-formats/bootstrap-package-catalog-v1.0.md)：
+32-byte外层、1..64条name/entry/executable action seed及原完整dependency forest；root i
+对应action i，显式选择只供评估，不加入User或激活状态。host从真实checked Native图构建，
+导入时先比独立commitment再重查原图与每个entry/code closure。raw provisioning、selector
+交付和四root合同尚未接通，5.1保持开放。
+
 Package从实际存储重查完整包record、对象、proof和当前trust，再给同代获授权assembler
 提供绑定catalog commitment、exact revision集合和原发布事实的验证结果。它不授予启动。
 assembler验证原结果来源、代际和内容，准备已确认的声明/依赖输入；缺包、错digest、

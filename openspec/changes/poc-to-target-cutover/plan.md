@@ -297,6 +297,9 @@ record的Published/Existing可区分。host按读取预算核对完整链与指�
 §137完成4.5联合审计与authority投影，当前进入tasks §5的十一根实施窗口，下一项5.1。
 四新root/catalog尚未实现；默认normal只准备输入，不通过假UserId激活。四独占domain、
 46 objects/12 edges、D130首consumer与Audit容量门见实施设计。本轮仅文档，不新增运行证据。
+§138开始5.1：catalog v1复用原dependency forest与action seed，shared codec/host真实Native
+构建导入已落地。独立commitment之后重验exact包/签名/entry/code closure，不产生User或
+Assembly。raw provisioning、machine selector和四服务初始合同尚未接通，下一步继续5.1。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

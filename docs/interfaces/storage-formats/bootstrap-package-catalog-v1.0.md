@@ -1,0 +1,56 @@
+# BootstrapPackageCatalog v1
+
+C4的无用户包/装配准备输入；依据D125/D131及[十一根实施设计](../../../openspec/changes/poc-to-target-cutover/c4-implementation-design.md)。
+本格式固定exact package/依赖选择和action seed，不是用户Assembly、capability或启动授权。
+
+## 格式与边界
+
+全部整数little-endian；无对齐填充、未知版本拒绝、reserved必须零、长度必须覆盖全文。
+上限为32 + 64×72 + 149892 = 154532 bytes，能放入原raw单对象256KiB payload。
+
+| offset | bytes | 含义 |
+| --- | --- | --- |
+| 0 | 8 | ASCII `SOSBCAT1` |
+| 8 | 2 | revision = 1 |
+| 10 | 2 | header bytes = 32 |
+| 12 | 2 | action count，1..64 |
+| 14 | 2 | reserved = 0 |
+| 16 | 4 | dependency forest bytes |
+| 20 | 4 | total bytes |
+| 24 | 8 | reserved = 0 |
+| 32 | count×72 | action seed表 |
+| 后接 | forest bytes | 原shared dependency_forest完整component |
+
+每个action seed为entry u16、executable u16、name byte length u16、reserved u16及64-byte
+UTF-8 name槽；未用name尾部为零。name按原Action声明规则：1..64 bytes、非`.`/`..`、无ASCII
+control/DEL/斜杠/反斜杠，按原UTF-8 bytes严格递增，不隐式排序或合并alias。
+entry/executable低于原manifest表上限；是否实际存在/属于该entry及Native code closure由完整
+包检查决定。不同name可以选同一包/entry，不得按相同PackageRevision合并独立图节点。
+
+forest沿用已存在的root-first BFS canonical格式，其版本由本外层v1选择，不再复制图codec。
+root count必须等于action count，root i恰好对应action i；每node携带exact PackageRevision，
+边携带原Content/Service选择。原无隐藏组件/完整可达覆盖、sharing/cycle与reserved规则不变。
+该forest是provisioning给assembler评估的显式选择输入；不携带User/workspace数字、realm、
+state、namespace、grants、资源承诺或已激活Assembly。C5必须绑定真实admission及完整选择，
+不能把catalog摘要当AssemblyRevision或从catalog恢复旧handle。
+
+## 摘要、导入与存储
+
+Catalog commitment = BLAKE3(`ScriptOS Bootstrap Package Catalog v1\0` || u64LE全文长度 || 全文)。
+expected值由唯一machine provisioning source提供；parse或磁盘自报值不产生信任。
+原raw ObjectId仍按raw对象域计算，不能与catalog commitment互换。catalog位于Package domain
+的原raw对象/claim闭包，普通应用不得进入BootBundle。具体selector交付、离线raw provision和
+四root initial contracts仍在5.1继续接线，本格式完成不代表十一根机器工件已生成。
+
+shared codec只证明canonical结构。host构建器从原checked DependencyBindings派生forest，
+逐action核对原entry contract及真实Native code closure后编码；导入器先比独立expected
+commitment，再按forest node顺序用真实manifest、所有objects与当前独立provenance policy
+重跑DependencyBindings::check_forest和逐action检查。错误entry、换provider、坏原对象、
+撤销/错epoch均失败。成功仅得到可继续评估的无用户依赖图，不证明raw claims、revision索引
+publication或运行权限；Package实际读盘/当前trust与assembler的同代Endpoint消费仍须5.3/5.5。
+
+## 当前实现与验收
+
+本切片提供shared有界无分配codec与host真实Native构建/导入消费者；target服务、raw
+provisioning与machine selector尚未接通。正反测试覆盖独立wire、所有截断、reserved/长度/
+名称/根覆盖、相同consumer两合法provider、entry variant、原对象/签名/epoch与完整导入。
