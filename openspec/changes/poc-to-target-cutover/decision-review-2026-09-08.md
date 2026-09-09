@@ -5664,3 +5664,41 @@ RuntimeCode环corpus改为检查导入后的闭包，继续验证六种节点重
 最终页权限。另验证相同代码bytes在不同服务图导入后携带当前uses。
 packaging全量237项通过，日志`target/native-code-import-tests.log`；OpenSpec strict、
 目标rustfmt、diff及新增本地链接检查通过。4.2保持开放。
+
+## 121. 外部目标联合核对，聚合规则仍由完整证据重验
+
+2026-09-09，继续4.2。完整每workspace外层有一个必须先保留的区别：目标相关选择可以
+省略无关反向client，目标provider final的检查证据不能省略原聚合输入。否则解析
+SOSNREL1后从裁剪图重算，会得到另一份更宽的provider policy。只重算相关bytes摘要也
+无法证明聚合正确。这里保留IPC和§108/118的全部client求交语义，不因为外层尚未完成
+而把跨域client移出共享provider的合成，gateway仍只额外限制本route。
+
+持久选择固定目标workspace/声明键和exact相关选择；目标已发布Assembly及其所需的
+完整联合输入承担核验证据，外层还须认证来源、完整覆盖和当前可用性。证据本身不
+全塞进本地identity，否则无关client原始规则或action改变也会污染目标选择。final
+已在相关投影中，不再单独建立aggregate digest；有限图和独立workspace Head继续保留，
+没有相互递归的AssemblyHash或跨Head原子事务。细项见[assembly身份设计](assembly-identity-design.md)。
+
+本轮先接通两份完整checked组合之间的静态target核对。check_external_targets要求
+明确workspace，必须是本组合已有域，从该域全部实际跨域boundary派生provider roots，
+不能靠调用者漏填target来跳过部分边。按本组合canonical声明顺序去重；两个client
+引用同一provider只输出一个pair。别的workspace的无关出口不属于本次目标集合。
+
+原correspondence算法增加内部roots范围：先取目标正向Native闭包的并，再仅在此范围
+构造候选，仍按workspace/key与完整related bytes核对，复用Native固定点、包节点共享
+冲突及再次Native传播。不能先全图匹配再过滤；不相关root的包共享变化不应使本次
+目标失配。但多个所选target之间的共享/拆分必须联合保持，单根bytes相同仍不充分。
+
+所有目标匹配后才返回局部索引pair，任一缺失、改名、选择或共享关系变化即失败。
+previous指evidence，current指当前组合。无外部边返回空；未知workspace返回Reference。
+它不证明证据的发布权威或当前Head，没有裸blob导入、target对象名或新摘要入口。
+完整每workspace wire/identity与获授权证据取得继续实现，4.2仍开放。
+
+验证：低消耗代理抽出限定root的对应逻辑并起草双target夹具，父代理完成workspace
+入口、规则/声明反例、输入重编号和证据范围复核。4项新增测试覆盖client原规则变化但
+final不变、实际final变化、provider自身原规则变化但final不变、缺失/改名、未知域及
+空目标、多client去重；双target单根bytes相同仍拒绝Runtime共享↔拆分。只选P时，
+无关Q共享变化会使全图correspondence失败，但本次目标核对仍通过；两种package和
+三种Native重编号在共享/独立两类图中均返回正确双向pair。
+packaging全量241项通过，日志`target/native-external-target-tests.log`；OpenSpec strict、
+目标rustfmt、diff及新增本地链接检查通过。

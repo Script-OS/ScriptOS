@@ -17,6 +17,37 @@ pub(crate) fn correspondence(
     previous: &NativeDeploymentBindings<'_, '_>,
     current: &NativeDeploymentBindings<'_, '_>,
 ) -> Vec<NativeInstanceMatch> {
+    correspondence_for_indices(previous, current, None)
+}
+
+/// Correspondence restricted to the union of the current roots' forward
+/// Native/provider closures. Unrelated declarations and their package sharing
+/// witnesses are excluded from this evidence window.
+pub(crate) fn correspondence_for_roots(
+    previous: &NativeDeploymentBindings<'_, '_>,
+    current: &NativeDeploymentBindings<'_, '_>,
+    roots: &[u16],
+) -> Result<Vec<NativeInstanceMatch>, crate::native_deployment_bindings::Error> {
+    if roots.is_empty() {
+        return Ok(Vec::new());
+    }
+    let capabilities = current.capabilities();
+    let mut union = Vec::new();
+    for &root in roots {
+        for instance in related_order(capabilities, root)? {
+            if !union.contains(&instance) {
+                union.push(instance);
+            }
+        }
+    }
+    Ok(correspondence_for_indices(previous, current, Some(&union)))
+}
+
+fn correspondence_for_indices(
+    previous: &NativeDeploymentBindings<'_, '_>,
+    current: &NativeDeploymentBindings<'_, '_>,
+    allowed_current: Option<&[u16]>,
+) -> Vec<NativeInstanceMatch> {
     let previous_capabilities = previous.capabilities();
     let current_capabilities = current.capabilities();
     let previous_declaration = previous_capabilities.declaration_order();
@@ -24,6 +55,9 @@ pub(crate) fn correspondence(
     let mut candidates = Vec::new();
 
     for &current_index in &current_declaration {
+        if allowed_current.is_some_and(|allowed| !allowed.contains(&current_index)) {
+            continue;
+        }
         let current_deployment = current_capabilities.instances()[usize::from(current_index)]
             .initial()
             .deployment();

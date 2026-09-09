@@ -110,6 +110,12 @@ host联合窗口变成跨Head原子提交。服务环继续使用有限图引用
 不转发原slot/PID/VA/ReplyHandle，deadline只能缩短，reply关联当前authenticated
 channel及目标generation。当前检查成功不证明这些transport、重放保护或回收路径已实现。
 
+临时§121补上完整检查证据之间的external target核对。目标从已检查跨域边自动取得，
+按exact workspace/声明键及完整正向选择匹配，并联合证明多目标共享关系。provider
+final仍由原全部client求交得出；仅有省略反向client的相关bytes不足以重新验证聚合。
+因此外层还需目标的获授权发布证据，不能把这次host对应当作来源认证或当前可用性。
+选择与证据的边界见[assembly身份设计](assembly-identity-design.md)。
+
 ## 本轮实现
 
 原 `native_resource_bindings::NativeResourceBindings` 直接改为

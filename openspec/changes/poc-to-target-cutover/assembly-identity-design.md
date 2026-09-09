@@ -505,6 +505,40 @@ operation规则，local边不能填入。边界求交作用于该route，不反�
 读取远端新Head换成同名部署；当前来源授权、目标导出、每workspace完整external wire
 和gateway运行门仍待联合闭合。具体输入、求交与资源边界见[部署域设计](native-realm-design.md)。
 
+### 跨域目标的选择与完整检查证据（临时§121）
+
+目标的`SOSNREL1`保留provider final，却有意省略不在正向闭包里的反向client。所以
+拿到这段bytes、重算摘要，只能证明拿到的是所选内容，不能据此重新核验final的合成。
+从裁剪后的图重建provider则会漏掉原client约束。这不通过取消跨workspace client的
+求交来解决：同一接收槽仍只有一份由provider及全部参与client合成的规则，gateway
+继续只收窄自己的route，不把原client的规则转移到另一种policy域。
+
+外层因此分开选择和核验证据。持久选择承诺exact目标workspace/声明键及完整相关
+选择；目标的已发布Assembly及其所需完整联合输入提供来源、聚合和当前可用性的证据。
+证据必须覆盖原聚合参与者，不能用目标自己给的一份final替代。证据中的无关action、
+反向client原始输入或当前Head无需再嵌入本地相关身份；final已在原相关投影内，也
+不增加一个重复的aggregate摘要。每workspace仍独立提交，不递归引用双方AssemblyHash。
+
+`NativeDeploymentBindings::check_external_targets(workspace,evidence)`先完成静态一致性这一步。
+两端都是由原全量检查器构造的组合，原client/provider资源合成不得绕过。待核对的根
+从指定workspace全部已检查boundary的实际provider派生，按声明顺序去重，调用者不能另给一个
+漏掉部分跨域边的target数组。每个根仍按workspace/声明键匹配，再比较完整相关选择。
+
+核对范围是这些根的正向Native闭包之并，包含回边和依赖到的其它域。复用原三阶段
+对应证明，联合检查Native声明对应和包节点的一一关系。两个target单独bytes相等，
+但从共享Runtime节点变为各自独立节点时，整次核对仍失败。不能先对整个证据窗口做
+correspondence再过滤：窗口中不属于本次目标闭包的root不应参与共享冲突判定。它们
+对provider final的真实影响仍由完整已检查组合保留，范围裁剪不改变final的计算。
+
+任一目标缺失、改名、实际选择或共享关系不符，返回`ExternalTarget`，不返回部分成功
+或按新Head选择同名替代。成功只返回每个不同目标的局部索引pair；previous指向evidence，
+current指向待核对组合。workspace必须是本组合已有域；该域无跨域边时返回空表，
+其它workspace的无关出口不进入本次目标集。没有外部target registry或运行对象。
+
+该函数不能证明传入证据确实来自目标获授权的发布、输入没有遗漏已发布的参与者，
+或目标现在可用。完整每workspace外层parser/identity、获授权证据取得及发布认证、
+当前trust/Head核对仍须接线；不能把host相等性当成这几个门的成功。
+
 ## Action、LoadPlan和缓存单向消费装配
 
 Assembly包含action的声明键、目标节点、entry及选型，引用图中同一份binding/policy。

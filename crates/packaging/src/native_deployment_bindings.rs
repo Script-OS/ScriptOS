@@ -88,6 +88,7 @@ pub enum Error {
     Assembler,
     BoundaryCoverage,
     BoundarySource,
+    ExternalTarget,
     Policy(shared::interface_policy::Error),
 }
 
@@ -324,5 +325,61 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
         previous: &NativeDeploymentBindings<'_, '_>,
     ) -> Vec<NativeInstanceMatch> {
         crate::native_correspondence::correspondence(previous, self)
+    }
+
+    /// Match this workspace's selected external providers against a second
+    /// complete checked composition. Compare their forward closures so separate
+    /// equal projections cannot hide changed package or Native sharing.
+    ///
+    /// `evidence` must have undergone the original whole-composition checks,
+    /// including all contributing clients' provider-policy intersections. A bare
+    /// related blob cannot substitute for it. The caller must separately prove
+    /// the evidence's authorized publication and current availability; this
+    /// method neither authenticates a Head nor changes the selected provider.
+    /// Returned pairs map evidence (`previous`) to this selection (`current`),
+    /// one per distinct external target in this declaration's canonical order.
+    pub fn check_external_targets(
+        &self,
+        workspace: u64,
+        evidence: &NativeDeploymentBindings<'_, '_>,
+    ) -> Result<Vec<NativeInstanceMatch>, Error> {
+        if self
+            .workspaces
+            .binary_search_by_key(&workspace, |row| row.workspace)
+            .is_err()
+        {
+            return Err(Error::Reference);
+        }
+        let mut selected = vec![false; self.capabilities.instances().len()];
+        for boundary in &self.boundaries {
+            if self.capabilities.instances()[usize::from(boundary.client.instance)]
+                .initial()
+                .deployment()
+                .workspace
+                != workspace
+            {
+                continue;
+            }
+            let provider = self.capabilities.boundary_provider(boundary.client).0;
+            selected[usize::from(provider.slot.instance)] = true;
+        }
+        let targets: Vec<_> = self
+            .capabilities
+            .declaration_order()
+            .into_iter()
+            .filter(|&instance| selected[usize::from(instance)])
+            .collect();
+        let matches =
+            crate::native_correspondence::correspondence_for_roots(evidence, self, &targets)?;
+        targets
+            .into_iter()
+            .map(|target| {
+                matches
+                    .iter()
+                    .find(|pair| pair.current == target)
+                    .copied()
+                    .ok_or(Error::ExternalTarget)
+            })
+            .collect()
     }
 }

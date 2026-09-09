@@ -226,6 +226,11 @@ external binding/gateway及当前Head授权继续验收，4.2仍开放，见临�
 核对，实际Service uses始终来自当前图。真实多import、共享/独立variant和RuntimeCode环
 导入后继续通过重定位与最终权限检查；packaging全量237项通过。完整Native/Assembly
 外层及联合身份仍继续闭合，4.2保持开放。
+§121区分相关选择与provider聚合的完整核验证据，按指定workspace的全部跨域边派生
+target roots，联合核对两份checked组合的exact声明/相关选择与共享关系。无关root不
+参与本次共享冲突判定，但其对provider final的实际影响仍由完整聚合保留。packaging
+全量241项通过，涵盖双target共享/拆分和包/Native重编号。完整外层
+wire/identity、已发布证据来源和当前可用性继续接线，4.2保持开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

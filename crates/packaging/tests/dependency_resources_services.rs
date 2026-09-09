@@ -1709,6 +1709,146 @@ mod native_service_assembly {
             }
 
             #[test]
+            fn external_targets_recheck_aggregate_inputs_and_exact_declarations() {
+                let deployments = [
+                    Deployment {
+                        workspace: 7,
+                        user: 11,
+                        key: "app",
+                    },
+                    Deployment {
+                        workspace: 8,
+                        user: 11,
+                        key: "provider",
+                    },
+                    Deployment {
+                        workspace: 8,
+                        user: 11,
+                        key: "other",
+                    },
+                ];
+                with_deployments(None, deployments, |graph, inputs, policies| {
+                    let capabilities =
+                        NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                    let selected = check(&capabilities, &[boundary(&capabilities)]).unwrap();
+                    let expected = vec![NativeInstanceMatch {
+                        previous: 1,
+                        current: 1,
+                    }];
+                    assert_eq!(
+                        selected.check_external_targets(7, &selected).unwrap(),
+                        expected
+                    );
+
+                    // A client's original policy changes without narrowing the
+                    // shared result. Its own choices are not target P's choices.
+                    let mut limits = inputs[0].policies[0].limits.to_vec();
+                    limits[0].maximum_call_ticks -= 1;
+                    let client_policy = [ServiceSlotPolicy {
+                        limits: &limits,
+                        ..inputs[0].policies[0]
+                    }];
+                    let mut changed = inputs.to_vec();
+                    changed[0].policies = &client_policy;
+                    let checked =
+                        NativeCapabilityBindings::check(graph, &changed, policies).unwrap();
+                    let evidence = check(&checked, &[boundary(&checked)]).unwrap();
+                    assert_eq!(
+                        capabilities.providers()[0].effective,
+                        checked.providers()[0].effective
+                    );
+                    assert_ne!(
+                        selected.selection_projection(),
+                        evidence.selection_projection()
+                    );
+                    assert_eq!(
+                        selected.check_external_targets(7, &evidence).unwrap(),
+                        expected
+                    );
+
+                    // A contributing client actually tightens P. A checked but
+                    // different final is not a replacement for the pinned target.
+                    let mut tight_limits = inputs[2].policies[0].limits.to_vec();
+                    tight_limits[0].maximum_call_ticks -= 1;
+                    let tight_policy = [ServiceSlotPolicy {
+                        limits: &tight_limits,
+                        ..inputs[2].policies[0]
+                    }];
+                    let mut tighter = inputs.to_vec();
+                    tighter[2].policies = &tight_policy;
+                    let checked =
+                        NativeCapabilityBindings::check(graph, &tighter, policies).unwrap();
+                    let evidence = check(&checked, &[boundary(&checked)]).unwrap();
+                    assert_ne!(
+                        capabilities.providers()[0].effective,
+                        checked.providers()[0].effective
+                    );
+                    assert_eq!(
+                        selected.check_external_targets(7, &evidence),
+                        Err(ResourceError::ExternalTarget)
+                    );
+
+                    // P's original policy is part of its own exact selection,
+                    // even when another client's bound leaves final unchanged.
+                    let mut provider_candidates = policies[0].candidates.to_vec();
+                    provider_candidates[0].decision.maximum_call_ticks += 1;
+                    let mut changed_policies = policies.to_vec();
+                    changed_policies[0].candidates = &provider_candidates;
+                    let checked =
+                        NativeCapabilityBindings::check(graph, inputs, &changed_policies).unwrap();
+                    let evidence = check(&checked, &[boundary(&checked)]).unwrap();
+                    assert_eq!(
+                        capabilities.providers()[0].effective,
+                        checked.providers()[0].effective
+                    );
+                    assert_eq!(
+                        selected.check_external_targets(7, &evidence),
+                        Err(ResourceError::ExternalTarget)
+                    );
+
+                    let empty = NativeCapabilityBindings::check(graph, &[], &[]).unwrap();
+                    let empty =
+                        NativeDeploymentBindings::check(&empty, &[], &[], &[], &[], &[]).unwrap();
+                    assert_eq!(
+                        selected.check_external_targets(7, &empty),
+                        Err(ResourceError::ExternalTarget)
+                    );
+                    assert_eq!(
+                        empty.check_external_targets(7, &selected),
+                        Err(ResourceError::Reference)
+                    );
+                    assert_eq!(
+                        selected.check_external_targets(0, &selected),
+                        Err(ResourceError::Reference)
+                    );
+                    assert_eq!(
+                        selected.check_external_targets(9, &selected),
+                        Err(ResourceError::Reference)
+                    );
+                    // Workspace 8 has only a local client, hence no external targets.
+                    assert_eq!(selected.check_external_targets(8, &empty).unwrap(), []);
+
+                    let mut renamed = deployments;
+                    renamed[1].key = "renamed-provider";
+                    with_deployments(None, renamed, |graph, inputs, policies| {
+                        let checked =
+                            NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                        let evidence = check(&checked, &[boundary(&checked)]).unwrap();
+                        // Related bytes omit declaration names. The target check
+                        // must still bind the exact workspace/declaration key.
+                        assert_eq!(
+                            selected.related_projection(1),
+                            evidence.related_projection(1)
+                        );
+                        assert_eq!(
+                            selected.check_external_targets(7, &evidence),
+                            Err(ResourceError::ExternalTarget)
+                        );
+                    });
+                });
+            }
+
+            #[test]
             fn boundary_coverage_is_exact_even_for_two_trusted_sandboxes() {
                 with_mixed_clients(|capabilities| {
                     let route = boundary(capabilities);
@@ -1764,6 +1904,54 @@ mod native_service_assembly {
                         );
                     }
                 });
+            }
+
+            #[test]
+            fn external_targets_deduplicate_multiple_cross_workspace_clients() {
+                with_deployments(
+                    None,
+                    [
+                        Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key: "app",
+                        },
+                        Deployment {
+                            workspace: 8,
+                            user: 11,
+                            key: "provider",
+                        },
+                        Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key: "other",
+                        },
+                    ],
+                    |graph, inputs, policies| {
+                        let capabilities =
+                            NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                        let first = boundary(&capabilities);
+                        let slot = &capabilities.instances()[2].initial().services().slots()[0];
+                        let second = BoundaryPolicy {
+                            client: SlotRef {
+                                instance: 2,
+                                target_slot: 2,
+                            },
+                            candidates: &slot.candidates,
+                            limits: &slot.limits,
+                            ..first
+                        };
+                        let selected = check(&capabilities, &[first, second]).unwrap();
+                        assert_eq!(selected.boundaries().len(), 2);
+                        assert_eq!(
+                            selected.check_external_targets(7, &selected).unwrap(),
+                            [NativeInstanceMatch {
+                                previous: 1,
+                                current: 1
+                            }]
+                        );
+                    },
+                );
             }
 
             #[test]
@@ -1967,6 +2155,359 @@ mod native_service_assembly {
                         );
                     }
                 });
+            }
+
+            fn with_two_external_targets(
+                split_runtime: bool,
+                workspace_b: u64,
+                run: impl FnOnce(&NativeDeploymentBindings<'_, '_>),
+            ) {
+                with_two_external_targets_ordered(
+                    split_runtime,
+                    workspace_b,
+                    [0, 1, 2, 3, 4, 5],
+                    [0, 1, 2, 3],
+                    run,
+                );
+            }
+
+            fn with_two_external_targets_ordered(
+                split_runtime: bool,
+                workspace_b: u64,
+                package_order: [usize; 6],
+                native_order: [usize; 4],
+                run: impl FnOnce(&NativeDeploymentBindings<'_, '_>),
+            ) {
+                let (root, provider, _, interface) = fixtures(false);
+                let runtime = Fixture::provider();
+                let logical_packages = [&root, &provider, &runtime, &provider, &root, &runtime];
+                let packages = package_order.map(|index| logical_packages[index]);
+                let package_index = |logical| {
+                    package_order
+                        .iter()
+                        .position(|&index| index == logical)
+                        .unwrap() as u16
+                };
+                let native_index = |logical| {
+                    native_order
+                        .iter()
+                        .position(|&index| index == logical)
+                        .unwrap() as u16
+                };
+                let mut content = [
+                    runtime_edge(package_index(0), package_index(2)),
+                    runtime_edge(package_index(1), package_index(2)),
+                    runtime_edge(
+                        package_index(3),
+                        package_index(if split_runtime { 5 } else { 2 }),
+                    ),
+                    runtime_edge(
+                        package_index(4),
+                        package_index(if split_runtime { 5 } else { 2 }),
+                    ),
+                ];
+                content.sort_by_key(|edge| (edge.consumer, edge.slot));
+                let mut services = [
+                    service_edge(package_index(0), package_index(1), [11, 0]),
+                    service_edge(package_index(4), package_index(3), [11, 0]),
+                ];
+                services.sort_by_key(|edge| (edge.consumer, edge.interface_id));
+                with_graph(&packages, &content, &services, |graph| {
+                    let deployments = [
+                        Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key: "a",
+                        },
+                        Deployment {
+                            workspace: 8,
+                            user: 11,
+                            key: "p",
+                        },
+                        Deployment {
+                            workspace: workspace_b,
+                            user: 11,
+                            key: "b",
+                        },
+                        Deployment {
+                            workspace: 8,
+                            user: 11,
+                            key: "q",
+                        },
+                    ];
+                    let namespaces = [0, 1, 4, 3]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &node)| {
+                            namespace_with_assembler(
+                                graph,
+                                &packages,
+                                package_index(node),
+                                deployments[i],
+                                TmpPolicy {
+                                    max_bytes: 0,
+                                    max_entries: 0,
+                                },
+                                "assembler",
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    let (candidates, limits) = rules(&interface);
+                    let uses = [uses(2)[0]];
+                    let client_policy = [ServiceSlotPolicy {
+                        target_slot: 2,
+                        provider_slot: 4,
+                        candidates: &candidates,
+                        limits: &limits,
+                    }];
+                    let choices = full_choices();
+                    let mut provider_choices = choices[..2].to_vec();
+                    provider_choices.extend([4, 9].map(|target_slot| SlotChoice {
+                        target_slot,
+                        grant: Some(GrantChoice {
+                            source: Source::ServiceProvider {
+                                provided_interface: 0,
+                            },
+                            limits: grant_limits(shared::kernel_abi::ENDPOINT_RIGHT_RECEIVE, 1),
+                        }),
+                    }));
+                    let logical_inputs = [
+                        InstanceInput {
+                            environment: EnvironmentPolicy::NoEnvironment,
+                            root: 0,
+                            entry: 0,
+                            executable: 0,
+                            deployment: deployments[0],
+                            namespace: &namespaces[0],
+                            uses: &uses,
+                            policies: &client_policy,
+                            choices: &choices,
+                        },
+                        InstanceInput {
+                            environment: EnvironmentPolicy::NoEnvironment,
+                            root: 1,
+                            entry: 0,
+                            executable: 0,
+                            deployment: deployments[1],
+                            namespace: &namespaces[1],
+                            uses: &[],
+                            policies: &[],
+                            choices: &provider_choices,
+                        },
+                        InstanceInput {
+                            environment: EnvironmentPolicy::NoEnvironment,
+                            root: 4,
+                            entry: 0,
+                            executable: 0,
+                            deployment: deployments[2],
+                            namespace: &namespaces[2],
+                            uses: &uses,
+                            policies: &client_policy,
+                            choices: &choices,
+                        },
+                        InstanceInput {
+                            environment: EnvironmentPolicy::NoEnvironment,
+                            root: 3,
+                            entry: 0,
+                            executable: 0,
+                            deployment: deployments[3],
+                            namespace: &namespaces[3],
+                            uses: &[],
+                            policies: &[],
+                            choices: &provider_choices,
+                        },
+                    ];
+                    let inputs = native_order.map(|index| InstanceInput {
+                        root: package_index(usize::from(logical_inputs[index].root)),
+                        ..logical_inputs[index]
+                    });
+                    let mut providers = [1, 3]
+                        .into_iter()
+                        .flat_map(|logical| {
+                            [4u32, 9].map(|target_slot| ProviderPolicy {
+                                slot: SlotRef {
+                                    instance: native_index(logical),
+                                    target_slot,
+                                },
+                                candidates: &candidates,
+                                limits: &limits,
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    providers.sort_by_key(|policy| policy.slot);
+                    let capabilities =
+                        NativeCapabilityBindings::check(graph, &inputs, &providers).unwrap();
+                    let resource = resource_limits(1_000, 5);
+                    let workspaces = [7, 8].map(|workspace| WorkspacePolicy {
+                        workspace,
+                        isolation: WorkspaceIsolation::TrustedSandbox,
+                        assembler_deployment: "assembler",
+                        limits: resource,
+                    });
+                    let users = [7, 8].map(|workspace| UserLimits {
+                        workspace,
+                        user: 11,
+                        limits: resource,
+                    });
+                    let mut boundaries = if workspace_b == 7 {
+                        vec![
+                            BoundaryPolicy {
+                                client: SlotRef {
+                                    instance: native_index(0),
+                                    target_slot: 2,
+                                },
+                                gateway: grant_ref(),
+                                candidates: &candidates,
+                                limits: &limits,
+                            },
+                            BoundaryPolicy {
+                                client: SlotRef {
+                                    instance: native_index(2),
+                                    target_slot: 2,
+                                },
+                                gateway: grant_ref(),
+                                candidates: &candidates,
+                                limits: &limits,
+                            },
+                        ]
+                    } else {
+                        vec![BoundaryPolicy {
+                            client: SlotRef {
+                                instance: native_index(0),
+                                target_slot: 2,
+                            },
+                            gateway: grant_ref(),
+                            candidates: &candidates,
+                            limits: &limits,
+                        }]
+                    };
+                    boundaries.sort_by_key(|boundary| boundary.client);
+                    let checked = NativeDeploymentBindings::check(
+                        &capabilities,
+                        &workspaces,
+                        &users,
+                        &[resource; 4],
+                        &[],
+                        &boundaries,
+                    )
+                    .unwrap();
+                    run(&checked);
+                });
+            }
+
+            #[test]
+            fn external_targets_are_bounded_per_provider_root() {
+                with_two_external_targets(false, 7, |previous| {
+                    with_two_external_targets(false, 7, |current| {
+                        assert_eq!(
+                            previous.check_external_targets(7, current).unwrap(),
+                            vec![
+                                NativeInstanceMatch {
+                                    previous: 1,
+                                    current: 1
+                                },
+                                NativeInstanceMatch {
+                                    previous: 3,
+                                    current: 3
+                                },
+                            ]
+                        );
+                    });
+                    with_two_external_targets(true, 7, |split| {
+                        assert_eq!(previous.related_projection(1), split.related_projection(1));
+                        assert_eq!(previous.related_projection(3), split.related_projection(3));
+                        assert_eq!(
+                            previous.check_external_targets(7, split),
+                            Err(ResourceError::ExternalTarget)
+                        );
+                    });
+                });
+                with_two_external_targets(true, 7, |previous| {
+                    with_two_external_targets(false, 7, |current| {
+                        assert_eq!(
+                            previous.check_external_targets(7, current),
+                            Err(ResourceError::ExternalTarget)
+                        );
+                    });
+                });
+                with_two_external_targets(false, 8, |previous| {
+                    with_two_external_targets(true, 8, |current| {
+                        assert!(!current
+                            .correspondence(previous)
+                            .iter()
+                            .any(|pair| pair.current == 1));
+                        assert_eq!(
+                            previous.check_external_targets(7, current).unwrap(),
+                            vec![NativeInstanceMatch {
+                                previous: 1,
+                                current: 1
+                            },]
+                        );
+                        assert_eq!(
+                            current.check_external_targets(7, previous).unwrap(),
+                            vec![NativeInstanceMatch {
+                                previous: 1,
+                                current: 1
+                            },]
+                        );
+                    });
+                });
+            }
+
+            #[test]
+            fn external_targets_preserve_package_and_native_relabelling() {
+                for split in [false, true] {
+                    with_two_external_targets(split, 7, |base| {
+                        for package_order in [[5, 4, 3, 2, 1, 0], [1, 0, 5, 4, 3, 2]] {
+                            for native_order in [[3, 2, 1, 0], [2, 0, 3, 1], [1, 3, 0, 2]] {
+                                let index = |logical| {
+                                    native_order
+                                        .iter()
+                                        .position(|&node| node == logical)
+                                        .unwrap() as u16
+                                };
+                                with_two_external_targets_ordered(
+                                    split,
+                                    7,
+                                    package_order,
+                                    native_order,
+                                    |renumbered| {
+                                        assert_eq!(
+                                            base.selection_projection(),
+                                            renumbered.selection_projection()
+                                        );
+                                        assert_eq!(
+                                            renumbered.check_external_targets(7, base).unwrap(),
+                                            [
+                                                NativeInstanceMatch {
+                                                    previous: 1,
+                                                    current: index(1)
+                                                },
+                                                NativeInstanceMatch {
+                                                    previous: 3,
+                                                    current: index(3)
+                                                },
+                                            ]
+                                        );
+                                        assert_eq!(
+                                            base.check_external_targets(7, renumbered).unwrap(),
+                                            [
+                                                NativeInstanceMatch {
+                                                    previous: index(1),
+                                                    current: 1
+                                                },
+                                                NativeInstanceMatch {
+                                                    previous: index(3),
+                                                    current: 3
+                                                },
+                                            ]
+                                        );
+                                    },
+                                );
+                            }
+                        }
+                    });
+                }
             }
         }
 
