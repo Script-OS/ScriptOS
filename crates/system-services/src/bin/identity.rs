@@ -29,7 +29,6 @@ mod native {
     static HISTORY: Local<RecoveredHistory> = Local(UnsafeCell::new(RecoveredHistory::new()));
     #[repr(C, align(4096))]
     struct RawPage([u8; 4096]);
-    #[used]
     #[link_section = ".scriptos.identity.read"]
     static RAW_PAGE: Local<RawPage> = Local(UnsafeCell::new(RawPage([0; 4096])));
 

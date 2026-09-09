@@ -15,6 +15,7 @@ pub mod dependency_bindings;
 mod elf_page_template;
 pub mod entropy_root;
 pub mod external_views;
+pub mod identity_root;
 pub mod initial_capability_bindings;
 pub mod kernel_bootstrap;
 pub mod kernel_elf;

@@ -26,6 +26,7 @@ const DRIVER_DMA_START_SYMBOL: &[u8] = b"__scriptos_driver_dma_start";
 const RAW_STORE_READ_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_raw_store_read_buffer_start";
 const RAW_STORE_WRITE_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_raw_store_write_buffer_start";
 const AUDIT_SPOOL_START_SYMBOL: &[u8] = b"__scriptos_audit_spool_start";
+const IDENTITY_RAW_READ_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_identity_read_buffer_start";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RootElfBuildPolicy {
@@ -51,6 +52,8 @@ pub struct RootElfArtifact {
     pub entropy_mapping_indices: Option<[u32; 3]>,
     /// Audit mode only: exact zero-file-byte RW+NX spool mapping.
     pub audit_spool_mapping_index: Option<u32>,
+    /// Identity mode only: exact zero-file-byte RW+NX raw-read mapping.
+    pub identity_raw_mapping_index: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +65,7 @@ pub struct EntropyRootElfBuildPolicy {
 }
 
 pub type AuditRootElfBuildPolicy = EntropyRootElfBuildPolicy;
+pub type IdentityRootElfBuildPolicy = EntropyRootElfBuildPolicy;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RootElfBuildError {
@@ -84,6 +88,7 @@ pub enum RootElfBuildError {
     InvalidRawStoreBulkWindows,
     InvalidEntropyWindow,
     InvalidAuditSpool,
+    InvalidIdentityRawWindow,
     SizeOverflow,
     Plan(BootRootEncodeError),
 }
@@ -174,11 +179,39 @@ pub fn build_audit_root_elf_artifact(
     )
 }
 
+/// Convert the Identity root ELF. The fixed Identity entry contract is part of the formal
+/// producer boundary; the ELF must export one exact zero-file-byte RW+NX 4KiB raw-read window.
+pub fn build_identity_root_elf_artifact(
+    elf: &[u8],
+    policy: IdentityRootElfBuildPolicy,
+) -> Result<RootElfArtifact, RootElfBuildError> {
+    if policy.stack_bytes < ROOT_PAGE_BYTES
+        || policy.stack_bytes % ROOT_PAGE_BYTES != 0
+        || policy.package_revision_digest == [0; 32]
+        || policy.entry_contract != shared::system_boot::IDENTITY_ENTRY_CONTRACT_ID
+    {
+        return Err(RootElfBuildError::InvalidPolicy);
+    }
+    build_root_elf_artifact_with_mode(
+        elf,
+        RootElfBuildPolicy {
+            root_image_bytes_object: policy.root_image_bytes_object,
+            stack_bytes: policy.stack_bytes,
+            package_revision_digest: policy.package_revision_digest,
+            entry_contract: shared::system_boot::IDENTITY_ENTRY_CONTRACT_ID,
+            driver_dma_page_count: None,
+            raw_store_bulk_buffer_page_count: None,
+        },
+        RootElfMode::Identity,
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RootElfMode {
     Default,
     Entropy,
     Audit,
+    Identity,
 }
 
 fn build_root_elf_artifact_with_mode(
@@ -212,6 +245,8 @@ fn build_root_elf_artifact_with_mode(
         ]
     } else if matches!(mode, RootElfMode::Audit) {
         &[AUDIT_SPOOL_START_SYMBOL]
+    } else if matches!(mode, RootElfMode::Identity) {
+        &[IDENTITY_RAW_READ_BUFFER_START_SYMBOL]
     } else if policy.driver_dma_page_count.is_some() {
         &[DRIVER_DMA_START_SYMBOL]
     } else if policy.raw_store_bulk_buffer_page_count.is_some() {
@@ -300,6 +335,18 @@ fn build_root_elf_artifact_with_mode(
             return Err(RootElfBuildError::InvalidAuditSpool);
         }
         Some(index as u32)
+    } else {
+        None
+    };
+    let identity_raw_mapping_index = if matches!(mode, RootElfMode::Identity) {
+        let declared_start = template.required_absolute_symbols[0]
+            .ok_or(RootElfBuildError::InvalidIdentityRawWindow)?;
+        let index = zeroed_rw_mapping_at(&template.mappings, declared_start, ROOT_PAGE_BYTES)
+            .ok_or(RootElfBuildError::InvalidIdentityRawWindow)?;
+        if index == template.entry_mapping_index {
+            return Err(RootElfBuildError::InvalidIdentityRawWindow);
+        }
+        Some(u32::try_from(index).map_err(|_| RootElfBuildError::SizeOverflow)?)
     } else {
         None
     };
@@ -516,6 +563,7 @@ fn build_root_elf_artifact_with_mode(
         raw_store_bulk_mapping_indices,
         entropy_mapping_indices,
         audit_spool_mapping_index,
+        identity_raw_mapping_index,
     })
 }
 
@@ -1058,6 +1106,92 @@ pub(crate) mod tests {
         assert_eq!(
             build_audit_root_elf_artifact(&wrong_size, policy).unwrap_err(),
             RootElfBuildError::InvalidAuditSpool
+        );
+    }
+
+    pub(crate) fn identity_fixture_elf() -> Vec<u8> {
+        let mut elf = audit_fixture_elf();
+        put_u64(
+            &mut elf,
+            ELF_HEADER_BYTES + 2 * PROGRAM_HEADER_BYTES + 40,
+            ROOT_PAGE_BYTES,
+        );
+        let old_name = b"\0__scriptos_audit_spool_start\0";
+        let new_name = b"\0__scriptos_identity_read_buffer_start\0";
+        elf[0x3130..0x3130 + old_name.len()].fill(0);
+        elf[0x3130..0x3130 + new_name.len()].copy_from_slice(new_name);
+        put_u64(&mut elf, 0x30a0, new_name.len() as u64);
+        elf
+    }
+
+    fn identity_policy() -> IdentityRootElfBuildPolicy {
+        IdentityRootElfBuildPolicy {
+            root_image_bytes_object: 13,
+            stack_bytes: 64 * 1024,
+            package_revision_digest: [0xA7; 32],
+            entry_contract: shared::system_boot::IDENTITY_ENTRY_CONTRACT_ID,
+        }
+    }
+
+    #[test]
+    fn identity_requires_the_named_exact_raw_page() {
+        let mut wrong_entry = identity_policy();
+        wrong_entry.entry_contract = shared::system_boot::ENTROPY_ENTRY_CONTRACT_ID;
+        assert_eq!(
+            build_identity_root_elf_artifact(&identity_fixture_elf(), wrong_entry).unwrap_err(),
+            RootElfBuildError::InvalidPolicy
+        );
+        let artifact =
+            build_identity_root_elf_artifact(&identity_fixture_elf(), identity_policy()).unwrap();
+        assert_eq!(artifact.identity_raw_mapping_index, Some(2));
+        let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
+        let mapping = plan.mapping(2).unwrap();
+        assert_eq!(mapping.kind, RootImageMappingKind::ZeroedPrivate);
+        assert_eq!(mapping.security_class, MemorySecurityClass::Ordinary);
+        assert_eq!(mapping.memory_bytes, ROOT_PAGE_BYTES);
+        assert_eq!(
+            plan.validate_image_bytes(identity_policy().root_image_bytes_object, &artifact.image)
+                .unwrap()
+                .header()
+                .entry_contract,
+            shared::system_boot::IDENTITY_ENTRY_CONTRACT_ID
+        );
+    }
+
+    #[test]
+    fn identity_rejects_nonzero_length_or_nonabsolute_raw_window() {
+        let mut source = identity_fixture_elf();
+        put_u64(
+            &mut source,
+            ELF_HEADER_BYTES + 2 * PROGRAM_HEADER_BYTES + 8,
+            0x2000,
+        );
+        put_u64(
+            &mut source,
+            ELF_HEADER_BYTES + 2 * PROGRAM_HEADER_BYTES + 32,
+            1,
+        );
+        assert_eq!(
+            build_identity_root_elf_artifact(&source, identity_policy()).unwrap_err(),
+            RootElfBuildError::InvalidIdentityRawWindow
+        );
+
+        let mut length = identity_fixture_elf();
+        put_u64(
+            &mut length,
+            ELF_HEADER_BYTES + 2 * PROGRAM_HEADER_BYTES + 40,
+            2 * ROOT_PAGE_BYTES,
+        );
+        assert_eq!(
+            build_identity_root_elf_artifact(&length, identity_policy()).unwrap_err(),
+            RootElfBuildError::InvalidIdentityRawWindow
+        );
+
+        let mut symbol = identity_fixture_elf();
+        put_u16(&mut symbol, 0x3118 + 6, 1);
+        assert_eq!(
+            build_identity_root_elf_artifact(&symbol, identity_policy()).unwrap_err(),
+            RootElfBuildError::InvalidIdentityRawWindow
         );
     }
 

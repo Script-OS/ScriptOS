@@ -7251,3 +7251,56 @@ ScriptOS自定义目标的release Identity ELF构建通过，日志target/identi
 未生成正式Identity artifact/签名镜像，也未运行QEMU，5.1/5.4/5.6不勾选。唯一已有的
 native_code_closure_corpus未归属工作区删除继续保留，不restore、不纳入提交。
 目标rustfmt、OpenSpec strict和diff检查均通过；上述结构/host证据不代替整代启动验收。
+
+
+## 156. Identity从真实ELF生成原boot工件
+
+承接§155。Identity现在有独立offline producer：从实际ELF生成原RootImagePlan与image，
+复用原SYSTEM PackageRevision preimage、原BuildProvenance签名/验证、ExecutionContext和
+InitialHandlePlan编码。它不激活部分十一根generation，不为当前七根增加raw domain或MM
+操作权限。5.1/5.4/5.6继续开放，完整machine信任准入、签名镜像和启动验收仍在整代接线。
+
+按既有授权采用这些实现取舍：
+
+- role、五个initial intents、provider/clock publication、raw bulk和deadline取唯一machine
+  输入；调用者只提供object ordinal、服务栈和workspace/revision metadata。Ready复用v2，
+  不另存可漂移的Ready或StartAfter副本。
+- 专用ELF模式要求Identity Entry，错误Entry输入直接拒绝。原absolute符号定位一页
+  zero-file-byte RW+NX映射，并把实际mapping index交给原MM bulk profile。Identity全部
+  映射保持Ordinary；不借用Entropy的Secret class，也不创建driver DMA载体。
+- 借用MachineBootRootProfile时核对原StartupData的Entry/no argv/NoEnvironment、ABI、
+  context/package/provenance包摘要、exact grants/publications及bulk mapping。该方法检查
+  私有构建结果的一致性，不是外部工件导入或独立trust verifier；最终bundle仍需按当前
+  machine roster验证provenance。原image digest由完整image bytes计算，不把raw ELF hash
+  直接当PackageRevision，也不增加运行时授权实体。
+- direct StartAfter保持Identity←raw-store，MM已经在raw的祖先链就绪；没有增加第十三条
+  冗余依赖边。独立工件测试使用image ordinal 35，完整46 objects接线仍待5.6。
+
+真实ELF消费发现上一轮仅构建成功没有暴露的问题：raw页的Rust #[used]产生
+SHF_GNU_RETAIN，最终OSABI为GNU(3)，原模板严格要求0/0并正确拒绝。页已有实际代码引用
+和linker KEEP，本轮去掉多余#[used]，重建后OSABI/ABIversion=0/0、e_flags=1，无relocation。
+没有放宽loader或改写成品ELF头。这也修正§155对可交付工件的边界：上一轮证明了编译，
+本轮才证明实际ELF通过原模板和完整Identity producer。
+
+新ELF154200 bytes；生成plan512 bytes、image126976 bytes，raw mapping index为3，
+仍是RVA0x1e000的4096-byte NOLOAD页。PackageRevision为
+1bdcaeb183e0e0011c951ec2763e564ad8ece1526ba4c272e977b16204694fcd。
+服务部署测试使用256KiB栈并证明改为512KiB、改object ordinal和workspace metadata不改变
+同一ELF的PackageRevision。内核Thread/idle继续已确认的256KiB基线，按实际需要扩容，
+不以单帧优化为后续实施门。
+
+低消耗子代理完成ELF机械修改、测试初稿和只读审查，父代理修正测试错误字段名，补齐
+raw class、完整intents、部署独立性和StartupData反例，并跑实际ELF。新host测试覆盖错Entry、
+raw页非零source/错误长度/非absolute符号、四对象digest与machine绑定，以及plan/context/
+StartupData/grants/provenance包摘要/bulk/handle/class不一致的拒绝。实际ELF测试显式ignored，
+必须提供绝对路径才能运行；不以缺少环境变量时静默返回算通过。
+
+验证：packaging/shared/system-services全量787项通过，1项实际ELF测试默认ignored，
+日志target/identity-producer-full.log；仍只有原Entropy host二进制12条dead-code warning。
+实际ELF测试另行显式运行通过，日志target/identity-producer-real-elf.log。此测试使用真实
+ELF和测试provenance signer/build fixture，未证明真实compiler环境的attestation或整代
+roster准入，不能称为signed generation验证。Native release重建、RV64 services和shared
+无默认特性检查通过，日志identity-producer-native.log、identity-producer-rv64.log、
+identity-producer-default.log；ELF headers记录于target/identity-producer-elf.log。
+未运行QEMU；OpenSpec strict、目标rustfmt和diff检查通过。已有未归属
+native_code_closure_corpus删除保持原样、不纳入提交。§155 Entropy timeout债务仍单独保留。

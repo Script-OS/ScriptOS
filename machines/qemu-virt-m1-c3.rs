@@ -94,6 +94,7 @@ use shared::system_boot::{
     RNG_DRIVER_PROCESS_SELF_SLOT, RNG_DRIVER_SOURCE_ENDPOINT_SLOT,
     RNG_DRIVER_SOURCE_PROVIDER_RIGHTS,
 };
+use shared::{identity_service as identity, system_boot as boot};
 
 mod exact_seven_profile {
     include!("qemu-virt-m1-c3-exact-seven-profile.rs");
@@ -176,6 +177,123 @@ pub const RNG_DRIVER_SOURCE_TRAMPOLINE_ID: u64 = 0x534f_5352_4e47_5401;
 pub const RAW_STORE_SERVICE_INVOCATION_POLICY_ID: u64 = 0x534f_5352_4157_5001;
 pub const RAW_STORE_SERVICE_TRAMPOLINE_ID: u64 = 0x534f_5352_4157_5401;
 pub const BOOT_CLOCK_FACET_POLICY_ID: u64 = 0x534f_5343_4c4b_4601;
+
+/// C4 artifact inputs only. The complete active profile below remains seven roots until the
+/// joint cutover; these declarations do not add a root or a raw-domain/MM authorization entry.
+pub const IDENTITY_SERVICE_RESOURCE_KEY: u64 = 0x534f_5349_4445_5201;
+pub const IDENTITY_INVOCATION_POLICY_ID: u64 = 0x534f_5349_4445_5001;
+pub const IDENTITY_TRAMPOLINE_ID: u64 = 0x534f_5349_4445_5401;
+pub static IDENTITY_ENDPOINT_POLICY: MachineEndpointPolicyProfile = MachineEndpointPolicyProfile {
+    operation_set_id: identity::OPERATION_SET_ID,
+    invocation_policy_id: IDENTITY_INVOCATION_POLICY_ID,
+    trampoline_id: IDENTITY_TRAMPOLINE_ID,
+    rules: &boot::IDENTITY_INVOCATION_RULES,
+};
+pub const IDENTITY_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
+    boot::IDENTITY_INITIAL_HANDLE_COUNT] = [
+    InitialHandleIntent {
+        target_slot: boot::IDENTITY_PROCESS_SELF_SLOT,
+        source_kind: BootHandleSourceKind::ProcessSelf,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: PROCESS_SELF_INTERFACE_REVISION,
+        rights: boot::IDENTITY_PROCESS_SELF_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: PROCESS_SELF_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::IDENTITY_PROVIDER_SLOT,
+        source_kind: BootHandleSourceKind::EndpointProvider,
+        resource_key: IDENTITY_SERVICE_RESOURCE_KEY,
+        source_root_index: boot::IDENTITY_ROOT_INDEX as u32,
+        interface_revision: identity::INTERFACE_REVISION,
+        rights: boot::IDENTITY_PROVIDER_RIGHTS,
+        operation_budget: boot::IDENTITY_QUEUE_UNITS as u64,
+        delegation_depth: 0,
+        resource_units: boot::IDENTITY_QUEUE_UNITS,
+        interface_id: identity::INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::IDENTITY_CLOCK_SLOT,
+        source_kind: BootHandleSourceKind::BootMonotonicClock,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+        rights: CLOCK_RIGHT_READ_NOW,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::IDENTITY_RAW_CLIENT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: RAW_STORE_SERVICE_RESOURCE_KEY,
+        source_root_index: C3_RAW_STORE_ROOT_INDEX,
+        interface_revision: RAW_STORE_SERVICE_INTERFACE_REVISION,
+        rights: boot::IDENTITY_CLIENT_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS,
+        interface_id: RAW_STORE_SERVICE_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::IDENTITY_MEMORY_CLIENT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
+        source_root_index: C3_MM_ROOT_INDEX,
+        interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        rights: boot::IDENTITY_CLIENT_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS,
+        interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
+    },
+];
+
+pub fn identity_initial_handle_policies(
+    digest: [u8; 32],
+) -> Option<[MachineInitialHandlePolicy; boot::IDENTITY_INITIAL_HANDLE_COUNT]> {
+    if digest == [0; 32] {
+        return None;
+    }
+    let mut handles = [MachineInitialHandlePolicy {
+        initial_handle_plan_digest: digest,
+        handle_index: 0,
+        deadline_window_ticks: SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS,
+        publication: MachineHandlePublicationProfile::None,
+    }; boot::IDENTITY_INITIAL_HANDLE_COUNT];
+    for (index, handle) in handles.iter_mut().enumerate() {
+        handle.handle_index = index as u32;
+    }
+    handles[boot::IDENTITY_PROVIDER_SLOT as usize].publication =
+        MachineHandlePublicationProfile::Endpoint(&IDENTITY_ENDPOINT_POLICY);
+    handles[boot::IDENTITY_CLOCK_SLOT as usize].publication =
+        MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
+            operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+            facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
+        });
+    Some(handles)
+}
+
+pub const fn identity_raw_bulk_profile(
+    owner_mapping_index: u32,
+) -> Option<MachineBulkBufferWindowProfile> {
+    if owner_mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32 {
+        return None;
+    }
+    Some(MachineBulkBufferWindowProfile {
+        profile_key: boot::IDENTITY_RAW_READ_PROFILE_KEY,
+        owner_mapping_index,
+        endpoint_client_slot: boot::IDENTITY_RAW_CLIENT_SLOT,
+        page_count: boot::IDENTITY_RAW_READ_PAGE_COUNT,
+        mode: MachineBulkBufferMode::WriteTransferred,
+        buffer_operation_budget: boot::IDENTITY_BULK_OPERATION_BUDGET,
+        buffer_deadline_window_ticks: boot::IDENTITY_RAW_READ_DEADLINE_WINDOW_TICKS,
+    })
+}
 
 /// QEMU `virt` exposes a 10 MHz BootMonotonic source. Root grants use a finite generation-lifetime
 /// ceiling rather than an operational timeout: generation revocation/D90 owns their normal end.

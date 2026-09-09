@@ -147,12 +147,15 @@ v5绑定全部集合。没有改变当前七根的允许操作，也没有新增
 不再预先构造Identity历史数组；实际Native IPC/MM source与root入口仍属5.4。
 
 临时§154/§155已连接Native raw恢复与独立Identity入口/ELF、MM获取和provider循环。
+临时§156补齐独立Identity producer，真实ELF经过原image模板、四个boot对象、provenance和
+machine五句柄/一页Ordinary bulk转换。移除多余Rust retain后保持ELF OSABI/ABIversion=0/0；
+真实ELF测试使用测试provenance，整代roster准入与启动证据仍待5.6–5.8。
 为打破“工件需要peer角色、完整profile又需要工件”的构建环，原shared层RoleId字面量
 迁为同层唯一QEMU M1十一项身份输入，当前七根表只从中取前缀；Identity和后续完整
 machine投影共用这份不依赖ELF的输入。没有另建Identity角色表、StartupData角色权威或
 runtime兼容分支；真实generation仍由完整profile准入。Identity Ready v2加入本服务及
-Credential/assembler的编译期角色绑定。其正式producer、MM专用页profile和十一根完整
-接线未完成，独立ELF构建不等于已启动或已发布Ready。
+Credential/assembler的编译期角色绑定。其producer和MM专用页profile已在§156形成独立
+工件输入；十一根完整接线仍未完成，工件生成不等于已启动或已发布Ready。
 
 ## 复用与回收门
 
