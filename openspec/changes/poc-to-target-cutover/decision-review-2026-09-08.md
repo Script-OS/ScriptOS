@@ -6818,3 +6818,14 @@ QEMU；原native_code_closure_corpus工作区删除仍不纳入提交。
 RV64 raw-store-format与默认无特性no_std library通过，日志`target/credential-enrollment-rv64.log`、
 `target/credential-enrollment-default.log`。目标rustfmt、OpenSpec strict、diff和新增本地
 链接/anchor检查通过；没有target改动，未重复QEMU。
+
+## 147. 内核栈按需要扩容，256KiB不是架构上限
+
+用户再次明确内核栈可以更大，无需持续优化单帧。当前代码已分配256KiB Thread/idle栈，
+runtime预算240KiB，入口余量16KiB；本轮不凭空改容量。C4设计和5.6原有“保持256KiB”
+改为当前基线，需要更多空间时优先扩大实际栈，并同步修改ELF anchors与验证门、核对
+kernel image/backing及签名bundle容量。不能只提高检查阈值而没有增加实际分配。
+
+继续保留直接、可复核的调用链，不为固定容量增加scratch、拆分单帧或引入新的生命周期。
+完整调用图、未知调用边拒绝和入口余量仍须验证；bootstrap与HS按各自栈域单独核算。
+这不改变已有事务scratch的语义，也不启动无关清理；主线继续C4四root合同及运行接线。

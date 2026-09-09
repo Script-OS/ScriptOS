@@ -131,8 +131,10 @@ C4仍是有界headless准备test generation。Audit沿D131保持收集和终止�
 累计调用、mount/provisioning与失败重试必须计入实际spool预算，不能覆盖或按full drop。
 C5前durable audit checkpoint/self-accounting门保持独立，不给Audit加第五个C4 domain。
 新root/缓冲区会增加resident与boot slot需求，按真实ELF和最坏路径重新测量并增加所需
-容量；Thread/idle 256KiB、runtime 240KiB+entry 16KiB、bootstrap 64KiB、HS 128KiB保持，
-不通过反复压单帧去凑旧七根预算。
+容量。Thread/idle当前基线为256KiB、runtime 240KiB+entry 16KiB；若完整调用链需要更多
+空间，优先扩大栈并同步核对实际分配、ELF anchors、验证门及image/backing容量，不为守住
+256KiB反复拆单帧或增加scratch。完整调用图证明和入口余量仍须保留。bootstrap 64KiB、
+HS 128KiB是独立栈域，按各自真实路径核算，不借用Thread/idle容量抵账。
 
 ## 执行顺序与验收
 
