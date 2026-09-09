@@ -52,6 +52,11 @@ host文件存在或回复发送都不能代替它。后到候选核对既有winn
 自己的operation journal和索引恢复，不能依赖raw层仅保存最新一项的terminal receipt。
 具体边界和仍待完成的定量格式见[发布设计](../../../openspec/changes/poc-to-target-cutover/package-publication-design.md)。
 
+原始包对象到raw-store的映射由[package object storage v1](../../interfaces/storage-formats/package-object-storage-v1.0.md)
+固定：256KiB片段、4KiB顺序索引页及绑定完整ObjectHash/长度的根描述。shared校验器按
+有界读取核对每个raw对象和完整原始摘要，分片不改变PackageRevision。该检查不证明
+domain claim或durable publication；完整包发布记录与operation journal仍在C4设计门实现。
+
 依赖的选择在装配版本生成时完成，运行期只映射已锁定结果；禁止在首次打开 `/deps` 文件或首次调用接口时静默重新做版本求解。PackageRevision中的requirements只定义可接受集合，不是已选择结果。optional requirement本身变化会产生新PackageRevision；同一requirements下的provider选择变化只产生新PackageInstance与AssemblyRevision。同一workspace内多个版本可以并存，各consumer的exact binding决定使用哪个版本。
 
 因此PackageRevision本身不对某个候选provider revision持有强引用，也不能据此阻止其GC；exact依赖的

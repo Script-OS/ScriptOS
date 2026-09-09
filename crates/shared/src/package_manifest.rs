@@ -5,6 +5,7 @@ use crate::package_service_requirements::PackageServiceRequirements;
 use crate::startup_abi::STARTUP_ABI_REVISION;
 
 pub const MAGIC: [u8; 8] = *b"SOSPKG02";
+pub const OBJECT_HASH_DOMAIN: &[u8] = b"ScriptOS Package Object v1\0";
 pub const HEADER_BYTES: usize = 128;
 pub const RECORD_BYTES: [usize; 7] = [304, 208, 128, 136, 64, 16, 72];
 pub const MAX_COUNTS: [usize; 7] = [256, 64, 64, 64, 64, 2, 64];
@@ -908,7 +909,7 @@ pub fn encode(input: &ManifestInput<'_>, output: &mut [u8]) -> Result<usize, Err
 }
 #[cfg(feature = "package-format")]
 pub fn object_hash(bytes: &[u8]) -> [u8; 32] {
-    digest(b"ScriptOS Package Object v1\0", bytes)
+    digest(OBJECT_HASH_DOMAIN, bytes)
 }
 #[cfg(feature = "package-format")]
 fn digest(domain: &[u8], bytes: &[u8]) -> [u8; 32] {

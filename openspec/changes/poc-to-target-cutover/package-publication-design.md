@@ -61,9 +61,11 @@ raw-store现有单对象上限为256 KiB，单次传输上限64 KiB。包存储�
 分片位置、raw ObjectId与传输chunk边界都不进入PackageRevision，也不能把ELF每片分别
 当成可加载对象。空Content/Metadata仍按manifest原语义处理。
 
-本节只固定这个归属。片段表的定量上限、索引分页和读取窗口还须根据实际consumer与
-原格式容量推导；不能为绕开这一工作给ordinary manifest追加256 KiB隐含上限，也不能
-要求一个任意大的片段表塞进单个raw对象。发布记录同样受这个限制：索引指向一个有界
+临时§131已固定[package object storage v1](../../../docs/interfaces/storage-formats/package-object-storage-v1.0.md)：
+96-byte根描述绑定原始总长/ObjectHash及索引首raw ID；4KiB页按序存126个256KiB片段ID，
+末片只保存实际余长。shared codec及最多64KiB一读的完整流式校验已实现，支持跨索引页
+和重复片段，错误使本次校验失效。它不按声明总长分配内存，不追加manifest长度上限。
+发布记录同样受单raw对象限制：索引指向一个有界
 根记录，较大的映射表和provenance正文由它引用子对象，完整核验与claim保留覆盖所有子对象。
 不能假定“完整发布记录”必须内联全部bytes。此映射codec是后续journal设计的输入。
 
@@ -114,8 +116,8 @@ Package Store的ready reference供assembler验证所选exact包可用，不能�
 
 ## 实现前还要闭合
 
-下一切片先固定原始对象的存储映射codec与bounded读取corpus，再固定同一套候选、
-operation journal、revision发布记录及terminal格式；每个持久点都以原raw操作和挂载
+原始对象的存储映射codec与bounded读取corpus已完成。下一切片固定同一套候选、
+operation journal、revision发布记录及terminal格式，将实际映射接入完整包闭包；每个持久点都以原raw操作和挂载
 事实验证。跨代journal如何定位未完成操作、保留多久以及清理何时安全必须一起闭合。
 这些格式未齐之前，不生成Package Store root或把host文件hard-link当作服务发布协议。
 

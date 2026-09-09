@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **C4包对象存储映射（2026-09-09，临时§131）**：原始bytes固定切成256KiB片段，4KiB链式索引页各存126个raw ObjectId，96-byte根描述绑定完整u64长度/Package ObjectHash；空对象无片段。shared流式校验最多64KiB一读，原始摘要与raw摘要使用已有各自域，每页覆盖与片段顺序严格核对，输入错误使本次校验失效。没有声明长度分配、递归或存储权限对象；格式与实现见[package object storage v1](../../../docs/interfaces/storage-formats/package-object-storage-v1.0.md)。完整包记录/journal/持久恢复仍由4.4完成。
+
 - **C4包发布边界（2026-09-09，临时§130）**：Package Store以exact PackageRevision索引的首次缺席CAS发布完整记录；原始对象、manifest、存储映射及准入证据先durable并保留闭包claim。raw对象存在、包发布和workspace Head提交分开。raw仅保留domain最新回执，上层journal须独立恢复reply-loss；取号和效果未知继续遵守原串行domain/anchor/fail-stop契约。存储分片不改变PackageRevision，详见[发布设计](package-publication-design.md)。定量映射/journal/receipt和恢复corpus尚待闭合，4.4不勾选。
 
 - **C4 NativeLoadPlan静态内容（2026-09-09，临时§128）**：从同一checked Native装配派生source/related/namespace、实际代码闭包和原256-byte ABI note，NEEDED provider与相对重定位不接受独立输入。SOSNLDP1承诺段/RELRO、原始及派生重定位和loader profile，内容摘要直接作为该类计划cache key；实际base由MM选择，distinct member即使raw相同也不能重叠。host计划不铸造sealed装载权威，详见[Assembly身份设计](assembly-identity-design.md#nativeloadplan静态内容与实际地址临时128)。

@@ -265,6 +265,10 @@ namespace、完整ABI profile、段/RELRO、NEEDED成员及相对重定位共同
 回复丢失从上层journal/索引恢复，不能借旧raw回执或内容相等代签成功。包ObjectHash与
 raw ObjectId分域，原始对象存储映射需支持超过256KiB；映射/journal定量格式及corpus
 下一步闭合，4.4保持开放。详见[发布设计](package-publication-design.md)，未新增runtime状态。
+§131实现原始对象到raw-store的唯一存储映射：96-byte根、256KiB内容片段与4KiB/126项
+顺序索引页。shared codec及64KiB有界流式校验重算raw/完整原始摘要，支持空对象和
+u64长度，不因单raw对象容量限制manifest。真实full/stripped Native及跨页大对象、
+覆盖/顺序/hash/长度反例已验证；完整包发布记录、候选/journal和持久恢复继续完成，4.4未关闭。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

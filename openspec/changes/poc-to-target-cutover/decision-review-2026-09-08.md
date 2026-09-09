@@ -6046,3 +6046,49 @@ raw层不遍历包内引用，所以Package Store必须保留完整闭包claim�
 引用较大映射/证据子对象。子代理把底层Fresh允许范围误解成caller可自由选号的建议
 未采用：raw正文与PKG-1已经明确caller的actual anchor+1策略，保留该契约。OpenSpec
 strict、diff及新增本地Markdown链接检查通过；本轮无代码修改，不重跑runtime测试。
+
+## 131. 原始包对象的分片存储映射与有界校验
+
+§130已经固定包ObjectHash与raw ObjectId分域，这轮实现两者之间的映射，作为完整发布
+记录和journal的输入。按用户授权选择固定分片：原始bytes每256KiB一片，末片不补零；
+一张4KiB索引页存126个片段raw ID及next，96-byte根描述保存完整u64长度、原始
+ObjectHash和索引首ID。空对象没有片段。完整原始摘要不受raw位置或分片影响，未给
+ordinary manifest增加单raw对象的长度上限。
+
+4KiB索引页直接利用原raw读取粒度，一页覆盖最多31.5MiB原始内容。使用顺序链，是因为
+当前消费者先要完整核验原始对象；不为了尚未开窗的随机访问增加树或cache。每页first
+ordinal、count和next都从根总长派生并核对，不能漏页、跳页或重放旧ordinal。索引页
+自身是raw payload，不复用底层B+tree header，也不携带物理offset。
+
+唯一格式见[package object storage v1](../../../docs/interfaces/storage-formats/package-object-storage-v1.0.md)，
+实现为`shared::package_object_storage`。RootDescriptor/IndexPage的parse只检查结构；
+ObjectVerifier入口另收manifest的expected长度/hash，不能由解析内容自证。每次
+next_read只请求一张索引页或最多64KiB内容，accept_read核对typed raw reply的完整
+对象长度、exact本次长度、索引raw hash和片段raw hash；最后消费finish核对全部覆盖
+及完整Package ObjectHash。错误会使本次校验失效，没有分配、递归、I/O、claim或
+发布权限对象，部分bytes不能以已验证内容对外使用。原raw hash仍无长度前缀，包对象
+hash仍有u64长度前缀；把两处已有domain常量作为唯一共享来源公开，没有改变摘要。
+
+编码失败保持输出原样，索引parser拒绝未知版本、无效count、ordinal边界、零ID和
+非零unused padding。共享测试补了通过raw hash的错误覆盖/next、实际读完126片后
+重放旧ordinal、u64能表示的末索引页和错误后的poison。算术按完整状态不变量复核：
+next_fragment严格小于ceil(length/256KiB)时，片段起点必可表示，u64::MAX也不会溢出。
+
+低消耗子代理独立编写packaging corpus，父代理逐项复核并补强：实际full/stripped三个
+Native ELF从各自manifest取expected长度/hash；完整96/4096-byte独立golden、逐长度
+截断/尾随/字段变异、空对象、256KiB±1、126+1片跨页和重复片段通过；短读、错误total、
+same-length错误内容、提前finish、额外输入、损坏索引、真实manifest错配均失败。
+另用两片各自raw hash正确但顺序颠倒的输入证明最终原始对象hash门实际生效。测试的
+内存对象表只供codec输入，不作为持久发布证据。
+
+packaging全量264项、shared全量354项通过，日志`target/package-object-storage-full.log`；
+定向5项shared与7项packaging日志分别为`target/package-object-storage-shared.log`和
+`target/package-object-storage-tests.log`。RV64 shared package-format no_std、默认无特性
+check、目标rustfmt、OpenSpec strict、diff及新增本地链接检查通过。本轮未改runtime，
+Thread/idle栈仍256KiB。4.4继续开放；下一步把映射接入完整包记录、candidate/journal/
+terminal，再对每个原raw持久点做恢复corpus，不能由这次bytes校验代签发布成功。
+
+独立测试债务：仅启用package-format运行shared单元测试时，既有system_boot测试引用
+缺少相应feature的audit_ready_contract_digest，导致该配置编译失败。本轮未修改这项
+既有feature门；正式all-features测试和package-format库/RV64构建均通过。工作区原有
+native_code_closure_corpus测试删除保持原样，未纳入本轮提交。

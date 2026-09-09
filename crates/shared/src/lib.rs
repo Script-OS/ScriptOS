@@ -47,6 +47,7 @@ pub use memory_security::MemorySecurityClass;
 pub mod native_notes;
 pub mod native_profile;
 pub mod package_manifest;
+pub mod package_object_storage;
 pub mod package_requirements;
 pub mod package_service_requirements;
 #[cfg(feature = "platform-resource")]
