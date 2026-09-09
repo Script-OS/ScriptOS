@@ -1,7 +1,7 @@
 # Ordinary装配身份：持久选择、可变head与运行代际
 
 > 2026-09-09，tasks 4.2设计输入。承接package-manifest-design与临时§89。
-> 本文固定身份分域和实现约束；完整wire、policy codec及联合identity corpus仍待实现。
+> 临时§136已完成Native/headless静态wire、policy组合与联合identity corpus，关闭tasks 4.2设计门。
 > 新裁决按用户授权记入临时§90，不构造C4运行时或普通用户admission。
 
 ## 三个时刻不能混成一个hash
@@ -769,3 +769,27 @@ cache、发布证据完整性/认证、当前admission和MM安装/seal仍未由�
 
 本文不代签4.2、ASM-1或NATIVE-1。C4设计/host corpus不产生用户进程启动证据，实际普通
 用户Action/StartCommit仍在C5通过admission验收；既有验收项继续保留，不以本文取代。
+
+## 4.2静态设计门验收（临时§136）
+
+本节是当前结论，前文带切片编号的“继续闭合”保留实现过程。4.2要求完整Native-capable
+manifest、PackageRevision原始preimage，以及同consumer self/provenance由两个合法
+provider closure产生不同实例、Assembly、Action、LoadPlan/cache身份。这里的身份
+指各自canonical持久选择；kernel的本地u64名字仍在后续activation关联，不能把完整
+摘要截断成运行ID，也不能把未运行的ActionHandle签发算成已完成。
+
+| 要求 | 当前证据 |
+| --- | --- |
+| 完整包自身与requirements分域 | [manifest v2](../../../docs/interfaces/storage-formats/package-manifest-v2.0.md)固定全部表和PackageRevision；共享codec及`native_package_contents`、`dependency_bindings`等corpus覆盖所有self对象、原notes/contract/profile、实际签名、错误版本/ABI/symbol/pin和显式variant选择。Service仍以InterfaceId定位，不混入Content slot。 |
+| 两个真实合法provider的五类身份 | `actual_provider_choices_bind_imported_assembly_action_and_load_cache`同时运行full/stripped真实consumer/provider。每个分支只改变exact provider选择，consumer原manifest/ELF/provenance不变；related、owner Assembly、source-bound Action、LoadPlan/cache key及完整bytes均区分。 |
+| 完整导入与错误闭包拒绝 | 同一测试重新parse SOSNSEL1并以原checked graph/namespace重建，再核对SOSWSEL1全文并重派生Action与SOSNLDP1。另一合法provider的window、workspace记录、plan分别在当前图上拒绝；错误window不能到达消费callback。 |
+| policy字段与无关变化边界 | `selection_commits_each_resource_ceiling_period_and_action_target`、`selection_commits_grant_source_and_limits_without_changing_code`和environment/realm矩阵保留实际部署选择。`state_projection_ignores_node_ordinals_and_unrelated_nodes_but_keeps_choices`与namespace的display alias矩阵分别核对branch/访问变化和纯显示变化。正常safe head没有身份输入字段。 |
+| 环、共享、重编号与相关裁剪 | dependency forest、真实Native closure、`runtime_shared_use_and_provider_self_cycle_survive_all_node_permutations`及`related_projection_follows_providers_without_absorbing_other_clients`等保留有向环、共享和相关影响；跨根correspondence仍独立验证，单根digest相同不代签复用。 |
+
+这些证据完成4.2的schema/canonical corpus要求。Native/headless v1不要求运行交互profile；
+完整M1交互目标继续保留，未来扩充时必须换格式/摘要版本。真实发布来源、全部聚合参与者
+认证、当前授权/可用性、旧Action pin、单写lease回收、MM安装/seal和cache持久消费仍属于
+后续服务/activation实施，不由静态导入恢复权限。
+
+4.1–4.4设计门现均完成。下一步按4.5联合核对PKG-1原边界，投影exact十一根无用户准备的
+实施窗口；当前尚未生成Package/Identity/Credential/assembler新root或发布用户admission。

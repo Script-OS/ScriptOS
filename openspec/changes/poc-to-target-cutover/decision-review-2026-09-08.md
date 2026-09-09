@@ -6301,3 +6301,44 @@ packaging 283项、shared 354项共637项全量通过，无warning/error，日�
 shared格式/runtime未变，不重复RV64/QEMU。目标rustfmt、OpenSpec strict、diff与新增6个
 本地链接检查通过。子代理误触发的shared lib模块排序已按确认归属撤回；原工作区
 native_code_closure_corpus删除继续保留且不纳入提交。内核栈沿已定配置，不做单帧优化。
+
+## 136. 双合法provider的完整导入身份链与4.2收尾
+
+上一轮关闭4.4，这轮回到4.2原要求。核对现有实现发现，同一consumer self/provenance
+在两份合法provider选择下，related、Assembly、Action、LoadPlan/cache的差异已经有
+真实full/stripped样本；缺的是把这些样本贯穿完整选择的导入与重建，而不是再加一种
+PackageInstance或Assembly编号。kernel本地u64与持久32-byte内容摘要仍保持分域。
+
+父代理扩展原`dependency_bindings`测试并改名为
+`actual_provider_choices_bind_imported_assembly_action_and_load_cache`。每个provider
+分支都先用相同consumer原manifest、全部对象、ELF notes/profile和签名构造原checked图，
+联合state、namespace、初始CAP、realm/resource与Action选择。随后从原SOSNSEL1 bytes
+重新parse，以同图和namespace重跑全部组合检查，再逐byte核对SOSWSEL1并派生related、
+Assembly、Action和NativeLoadPlan/cache。导入前后完整bytes与摘要均相同。
+
+负例不再只是翻一个byte：把另一个完全合法provider分支生成的window、workspace记录
+和LoadPlan交给当前分支，三个原入口都拒绝；错误window不得到达消费callback。两个
+方向都执行，最后重新选择原provider仍得到相同结果。原LoadPlan完整golden、截断、
+body反例和source-only变化检查保留；没有新parser、运行registry或cache authority。
+
+低消耗子代理完成4.2要求与现有证据审计，父代理复核原任务、PKG-1设计门和实现。原有
+resource每维/周期、grant source/limits、ENV/realm、namespace display alias、state
+branch/访问选择以及有向环、共享、重编号、相关投影裁剪矩阵继续作为辅助证据。正常
+safe head未进入静态选择，不需要新增一个“当前head”字段再在hash里排除它。
+
+审计时明确纠正了把后续runtime要求当作4.2阻塞的解释：本窗口禁止先造Package root、
+policy page和runtime state core，因而不能用“尚无运行ActionHandle/MM seal”迫使设计门
+等待它自己放行后的实现。SOSWSEL1/SOSNLDP1及完整checked重建已闭合静态wire/identity；
+发布来源、聚合参与者完整性认证、当前授权/可用性、旧Action pin与回收仍在实际服务/
+activation窗口验收。Native/headless v1不削去M1交互目标，后续扩充必须换格式版本。
+
+4.2原manifest/self/schema及canonical corpus要求已完成，设计中新增逐项证据矩阵，
+同步manifest格式、design/plan/tasks，勾选4.2。现在4.1–4.4全部完成；下一步按4.5联合
+核对PKG-1边界并投影exact十一根无用户准备的实施窗口。当前没有生成新root或发布用户
+admission，完整OS目标继续有效，内核栈保持原裁决。
+
+定向测试通过，日志`target/native-identity-gate.log`；packaging 283项、shared 354项
+共637项全量通过，无warning/error，日志`target/native-identity-gate-full.log`。
+本轮只扩展测试与收尾文档，生产代码/格式未变，不重复RV64/QEMU。工作区原有
+native_code_closure_corpus删除继续保留，不纳入提交。
+目标rustfmt、OpenSpec strict、diff与新增4个本地链接检查通过。

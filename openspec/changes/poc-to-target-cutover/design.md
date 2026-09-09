@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **C4完整Native静态身份设计门完成（临时§136）**：4.2原manifest/self与双合法provider corpus已核对，真实full/stripped样本的选择重建、workspace全文、Action和LoadPlan/cache贯穿同一checked输入，跨provider合法artifact混用拒绝。kernel本地u64身份、发布来源和运行授权仍由后续activation绑定。4.1–4.4完成，下一步4.5联合PKG-1投影十一根窗口，见[装配身份验收](assembly-identity-design.md)。
+
 - **C4发布设计门完成（临时§135）**：4.4的格式、身份、原raw取号/回执与恢复要求已逐项核对；606个实际页镜像Write/Flush前缀执行RecoverOpen后重查，含同revision不同合法record的Existing/Conflict。新候选严格匹配当前policy快照；已发布记录复用完整内容检查并独立重验当前trust，历史结果不恢复执行权限。证据及target后续验收见[发布设计](package-publication-design.md)。4.2/4.5继续开放，exact十一根尚未投影。
 
 - **C4包发布journal（临时§133）**：Package domain单writer、单个未终结Promote；已知Head Ref指向256-byte Prepare/Terminal不可变链。稳定caller namespace加发送前持久token定位重试，exact根记录固定candidate；Prepare记录原索引缺席或winner，区分相同候选的Published/Existing。M1保留全历史/claims，有界扫描未完成不得报告缺席。格式及元数据关系检查见[publication journal v1](../../../docs/interfaces/storage-formats/package-publication-journal-v1.0.md)，实际raw持久写入和挂载恢复仍由4.4完成。

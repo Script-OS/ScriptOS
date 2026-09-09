@@ -142,7 +142,7 @@ fn actual_two_providers_change_only_the_chosen_dependency_closure() {
 }
 
 #[test]
-fn actual_provider_choices_change_native_assembly_and_action_content() {
+fn actual_provider_choices_bind_imported_assembly_action_and_load_cache() {
     use packaging::external_views::ExternalViews;
     use packaging::initial_capability_bindings::{
         Deployment, GrantChoice, GrantLimits, SlotChoice, Source,
@@ -152,7 +152,8 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
     };
     use packaging::native_capability_bindings::{InstanceInput, NativeCapabilityBindings};
     use packaging::native_deployment_bindings::{
-        NativeAction, NativeDeploymentBindings, UserLimits, WorkspaceIsolation, WorkspacePolicy,
+        NativeAction, NativeDeploymentBindings, NativeSelectionProjection, UserLimits,
+        WorkspaceIsolation, WorkspacePolicy, WorkspaceSelectionProjection,
     };
     use packaging::native_load_plan::{
         Error as PlanError, NativeLoadPlan, NativeLoadPlanProjection,
@@ -165,7 +166,7 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
         // Both graphs borrow the exact same signed consumer manifest, original
         // ELF and provenance. Only the selected, independently built provider
         // changes; neither this fixture nor the checker rewrites consumer self.
-        let derive = |provider| {
+        let derive = |provider, other: Option<(&[u8], &[u8], &[u8])>| {
             let graph = check(inputs, &[edge(0, provider)], &[]).unwrap();
             let states = StateBindings::check(
                 &inputs
@@ -279,6 +280,63 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
             )
             .unwrap();
             let plan = NativeLoadPlan::check(&checked, owner, 0).unwrap();
+            // Reconstruct the complete selection from its original bytes and the actual
+            // independently checked package graph, then derive the entire identity chain.
+            let window = checked.selection_projection();
+            let workspace = checked.workspace_selection_projection(owner).unwrap();
+            let workspace_view = WorkspaceSelectionProjection::parse(&workspace).unwrap();
+            NativeSelectionProjection::parse(&window)
+                .unwrap()
+                .with_checked(&graph, &[&namespace], |imported| {
+                    workspace_view.check(owner, imported).unwrap();
+                    assert_eq!(
+                        imported.related_projection(0).unwrap(),
+                        checked.related_projection(0).unwrap()
+                    );
+                    assert_eq!(
+                        imported.related_selection_digest(0).unwrap(),
+                        checked.related_selection_digest(0).unwrap()
+                    );
+                    assert_eq!(
+                        imported.assembly_content_digest(owner).unwrap(),
+                        checked.assembly_content_digest(owner).unwrap()
+                    );
+                    assert_eq!(
+                        imported
+                            .action_binding_projection(owner, 11, "run")
+                            .unwrap(),
+                        checked.action_binding_projection(owner, 11, "run").unwrap()
+                    );
+                    assert_eq!(
+                        imported.action_binding_digest(owner, 11, "run").unwrap(),
+                        checked.action_binding_digest(owner, 11, "run").unwrap()
+                    );
+                    let imported_plan = NativeLoadPlan::check(imported, owner, 0).unwrap();
+                    assert_eq!(imported_plan.projection(), plan.projection());
+                    assert_eq!(imported_plan.content_digest(), plan.content_digest());
+                })
+                .unwrap();
+            if let Some((other_window, other_workspace, other_plan)) = other {
+                // Each artifact is structurally valid and came from the other fully checked
+                // provider choice. It must not bind to this graph or reach its consumer.
+                assert!(NativeSelectionProjection::parse(other_window)
+                    .unwrap()
+                    .with_checked(&graph, &[&namespace], |_| panic!(
+                        "wrong provider must not reach imported consumer"
+                    ))
+                    .is_err());
+                assert!(WorkspaceSelectionProjection::parse(other_workspace)
+                    .unwrap()
+                    .check(owner, &checked)
+                    .is_err());
+                assert_eq!(
+                    NativeLoadPlanProjection::parse(other_plan)
+                        .unwrap()
+                        .check(&plan),
+                    Err(PlanError::Projection)
+                );
+            }
+
             assert_eq!(
                 plan.target(),
                 capabilities.instances()[0].initial().deployment()
@@ -535,16 +593,20 @@ fn actual_provider_choices_change_native_assembly_and_action_content() {
                 checked.action_binding_digest(owner, 11, "run").unwrap(),
                 plan.content_digest(),
                 bytes,
+                window,
+                workspace,
             )
         };
-        let one = derive(1);
-        let two = derive(2);
+        let one = derive(1, None);
+        let two = derive(2, Some((&one.5, &one.6, &one.4)));
         assert_ne!(one.0, two.0, "related instance selection");
         assert_ne!(one.1, two.1, "owner Assembly content");
         assert_ne!(one.2, two.2, "source-bound Action content");
         assert_ne!(one.3, two.3, "LoadPlan / binding-sensitive cache key");
         assert_ne!(one.4, two.4, "LoadPlan content");
-        assert_eq!(one, derive(1));
+        assert_ne!(one.5, two.5, "complete checked selection window");
+        assert_ne!(one.6, two.6, "persisted owner selection");
+        assert_eq!(one, derive(1, Some((&two.5, &two.6, &two.4))));
     }
 }
 

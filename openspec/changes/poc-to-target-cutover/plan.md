@@ -289,6 +289,11 @@ record的Published/Existing可区分。host按读取预算核对完整链与指�
 冻结roster，撤销/epoch变化也不擦除发布历史。4.4原设计要求与证据逐项核对完成，关闭
 该门；target Endpoint、unknown fail-stop与容量不足的实际服务验收留在C4实施窗口。
 下一步回到4.2完整装配/身份链剩余项，4.5联合门与exact十一根运行投影尚未开放。
+§136完成4.2原schema/canonical corpus审计：真实full/stripped的同consumer self/provenance
+双provider分支贯穿选择导入、workspace全文核对、Action和LoadPlan/cache重派生；另一
+合法分支的window/workspace/plan不能混入当前图。五类静态身份与原字段/图关系矩阵
+闭合，4.2关闭。4.1–4.4现均完成，下一步4.5联合PKG-1投影exact十一根实施窗口，
+尚不创建新root/policy/runtime或用户admission；M1交互和真实activation仍须后续完成。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
@@ -7034,7 +7039,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 ### PKG-1 SYSTEM Package Store
 
-- **Status**：`ACTIVE`（仅C4设计门；provenance输入/完整machine接线及发布格式/host恢复设计门已闭合，完整装配corpus及runtime尚未完成）
+- **Status**：`ACTIVE`（仅C4设计门；4.1–4.4 schema/静态装配与发布恢复设计门已闭合，待4.5联合投影；runtime尚未实现）
 - **Depends on**：C3 exact七根出口、STORE-1、MM-1/2、AUTH-1、IPC-1、LIFE-1、BOOT-1；
   typed D90 published/unpublished final closure必须已取代raw reclaim bool路径。
 - **Architecture**：`docs/architecture/storage/immutable-package-store.md` §2.12、D92、D125。

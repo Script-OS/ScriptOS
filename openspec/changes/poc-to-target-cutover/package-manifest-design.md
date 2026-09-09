@@ -2,7 +2,7 @@
 
 > 2026-09-09设计稿，属于tasks 4.2。内容/服务requirements子表已有定量规范，本文固定完整
 > manifest的字段归属与验证次序；外层wire现由[package-manifest v2.0](../../../docs/interfaces/storage-formats/package-manifest-v2.0.md)固定，
-> Native note/符号投影、内容ABI声明及联合self检查已有host实现；完整准入与identity corpus尚未完成，
+> 临时§136已完成Native note/符号投影、内容ABI声明、联合self及完整静态identity corpus，
 > 不能作为promote成功或C4 runtime开窗的证据。未决按用户授权推荐，记录见临时§78。
 
 ## 一个包，多个内容特征
@@ -184,3 +184,14 @@ AssemblyRevision、已签发Action所引用的闭包、NativeLoadPlan和binding-
 和描述ID在现有check_objects路径核对；同ID多Entry须相同描述，未引用Metadata不扫描。
 具体规则见[EntryContract设计](entry-contract-design.md)及manifest v2 Entries表。
 Native notes/StartupData的16-byte ID保持命名作用，不能替代描述原始bytes或Assembly实际授权。
+
+## 4.2当前完成边界（临时§136）
+
+4.2的manifest/requirements/self和canonical身份链设计门已完成。真实full/stripped
+consumer各自保持同一manifest/ELF/provenance，两份合法provider选择从完整checked图
+一路导入SOSNSEL1/SOSWSEL1，再重派生Action与SOSNLDP1/cache；跨provider混用另一份
+合法记录也会拒绝。字段、图关系与证据矩阵见[装配身份设计](assembly-identity-design.md)。
+
+这里核对的是已签发Action将引用的静态source/目标选择，不是实际签发或启动证明。
+4.5仍须联合投影十一根实施窗口，真实Package服务、Assembly发布/activation、当前source
+授权及用户Action/StartCommit在原后续阶段实现，不从磁盘摘要恢复kernel局部名字。

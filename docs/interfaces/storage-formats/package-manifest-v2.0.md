@@ -184,3 +184,8 @@ encoder先验证全部结构和引用再写output，失败零写入；不能用�
 ELF/WASM实际行为符合ABI全文，也不解释state业务语义。被Entry引用的Metadata、StateSchema及Symlink还需通过上述
 完整声明/目标文本检查；Symlink合法不证明目标可见或可解析。没有任何parser/hash成功能代替深层
 promote、来源验签、持久发布或运行期授权。
+
+临时§136已完成C4 tasks 4.2的静态schema/身份corpus：实际完整Native self、签名和两个
+合法provider选择贯穿选择重建、workspace内容、Action及LoadPlan/cache。证明细项见
+[装配身份设计](../../../openspec/changes/poc-to-target-cutover/assembly-identity-design.md)。
+该设计门完成不改变上述权限边界，实际服务发布/安装与普通用户启动仍待后续实施。
