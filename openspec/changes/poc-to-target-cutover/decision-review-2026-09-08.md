@@ -6972,3 +6972,57 @@ rustfmt与diff检查通过。未运行QEMU或生成新signed镜像。
 
 内核栈继续按§147按需扩大，256KiB是当前基线，不以单帧压缩作为推进条件。本轮没有
 新增大栈路径或调整栈容量；原native_code_closure_corpus的工作区删除继续不纳入提交。
+
+## 151. raw的domain绑定同时约束operation
+
+上一轮§150已经提交Identity公开入口权限检查，本轮继续5.2。实际raw Receive原先先比
+origin/current sender，再把role解析成domain；同一role没有operation子集，所以只把
+Identity三项读取写入Ready合同不会使mutation自动失效。
+
+在原RawStoreBootDomainBinding增加静态operations切片，复用原OperationId，不新增
+能力对象、权限mask或每操作Endpoint。每份绑定要求非零、严格升序且唯一的role、互异
+domain，操作集合非空、严格升序、无重复且全部属于接口原十项。最多16份绑定、每份
+最多10项；空表仍表示不授权任何client。任一配置损坏使整表拒绝，不部分采用。
+
+原domain resolver替换为authorize_raw_store_boot_request：从实际Receive envelope检查
+结构、直接reply、无委托、双方caller一致、本代BootRoot/BootServiceSet和SYSTEM，随后
+联合role/operation返回唯一domain。raw真实循环在payload decode、Buffer访问与dispatch
+之前调用它；失败沿原NotAuthorized Reply/terminal收尾，不进入lookup或mutation。
+历史caller、request payload和StartupData都不能提供权限选择器；结构合法的合成envelope
+也不能替代本代exact Endpoint的Receive来源。原请求wire解码仍负责业务参数形状。
+
+原Ready中的domain policy revision升为2，绑定编码为revision u32、binding count u64，
+各项依次role u64、domain u64、operation count u64及每个原operation u32，均LE。
+hash复用一处私有函数，父代理以非空绑定的独立preimage检查它，并分别改变role、domain、
+同长度操作集合、集合长度验证摘要变化。raw磁盘版本、请求/回复格式不变；新的Ready
+摘要须随后续完整构建签名输入重建，不能复用旧工件的声明。
+
+当前C3仍为空domain绑定及零ObjectPut staging；未提前插入role 9或只生成半份十一根。
+测试用非默认role和domain绑定Identity三项读取，逐项拒绝其余原操作，包括DescribeCapacity；
+另一role获完整集合时仅解析到自己的domain。未来实际四domain集合来自唯一machine
+projection，C4 Identity只读，C5添加enrollment写入时应同步改变该合同，不能偷用Invoke。
+
+低消耗子代理起草4项授权测试，父代理复核修正generation/subject变异的issuer及role组合，
+先确认结构合法再测试目标授权条件，补未知role/operation与16/17绑定容量边界。完整
+历史和磁盘恢复仍使用原实现，没有把调用权限测试冒充raw读取或写盘证据。
+
+另一子代理只读盘点MM，父代理核对实际源码：MM registry检查当前root/workspace/package
+及profile，服务循环尚未按role收窄operation；C3限制来自production_runtime中的
+formal_ordinary_root_allows_memory_operation及接收/结果门。block/rng为Reserve/PinnedDMA，
+raw/Entropy为AcquireBulk。这里不能只添加一个Identity role常量；5.2/5.6需要从唯一
+machine投影把最小集合交给MM provider，并与旧C3 adapter替换一起核对。此迁移单独处理，
+本轮不修改MM import wire、通用registry或内核角色分派。
+
+内核栈按§147按需扩容；本轮没有新增大frame，不做单帧压缩。原native_code_closure_corpus
+的工作区删除继续不纳入提交，未运行QEMU或生成新的signed十一根镜像。
+
+验证：rustup stable全量packaging/shared/system-services共762项通过，日志
+`target/raw-caller-full.log`；只有原Entropy host二进制12条dead-code warning。补充容量
+边界后4项授权测试定向复验通过，日志`target/raw-caller-authorization.log`。15项原raw
+service单元测试此前通过，日志`target/raw-caller-core.log`。新增Ready测试初次编译缺少
+OperationId导入，已修复后重新跑上述完整测试，没有跳过失败项。
+
+正式nightly-2026-07-20、原ScriptOS target与raw-store linker的release构建通过，日志
+`target/raw-caller-native.log`，实际产物确认为RISC-V 64-bit static PIE；这只证明该服务
+工件构建，不代签十一根Ready或signed输入。shared默认无特性RV64 no_std检查通过，日志
+`target/raw-caller-default.log`；目标rustfmt、OpenSpec strict与diff检查通过。

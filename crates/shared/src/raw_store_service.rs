@@ -7,8 +7,8 @@
 use crate::kernel_abi::{
     AbsoluteDeadline, BufferLocalWindowObservation, HandleAttachment, HandleType,
     InvocationDescriptorHeader, InvocationResultEnvelope, KernelStatus, OperationId, RawHandle,
-    ReceivedCallerIdentity, ReceivedInvocationEnvelope, ReceivedIssuerKind, ReceivedSubjectKind,
-    TransferMode, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, KERNEL_ABI_REVISION,
+    ReceivedInvocationEnvelope, ReceivedIssuerKind, ReceivedSubjectKind, TransferMode,
+    BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, KERNEL_ABI_REVISION,
 };
 use crate::raw_store::{
     RawStoreDomainId, RawStoreSessionState, RAW_STORE_ARENA_OFFSET, RAW_STORE_FORMAT_VERSION,
@@ -102,6 +102,9 @@ impl core::ops::Deref for RawStoreEncodedBufferDescriptor {
 pub struct RawStoreBootDomainBinding {
     pub root_role_id: u64,
     pub domain: RawStoreDomainId,
+    /// Provider-local machine policy, not a request field or an Invoke handle right. The exact
+    /// nonempty sorted subset of the interface's operations participates in the Ready contract.
+    pub operations: &'static [OperationId],
 }
 
 pub const fn raw_store_boot_domain_bindings_are_canonical(
@@ -114,8 +117,28 @@ pub const fn raw_store_boot_domain_bindings_are_canonical(
     while index < bindings.len() {
         if bindings[index].root_role_id == 0
             || (index != 0 && bindings[index - 1].root_role_id >= bindings[index].root_role_id)
+            || bindings[index].operations.is_empty()
+            || bindings[index].operations.len() > RAW_STORE_SERVICE_OPERATIONS.len()
         {
             return false;
+        }
+        let operations = bindings[index].operations;
+        let mut operation_index = 0;
+        while operation_index < operations.len() {
+            let operation = operations[operation_index].0;
+            if operation_index != 0 && operations[operation_index - 1].0 >= operation {
+                return false;
+            }
+            let mut known_index = 0;
+            while known_index < RAW_STORE_SERVICE_OPERATIONS.len()
+                && RAW_STORE_SERVICE_OPERATIONS[known_index].0 != operation
+            {
+                known_index += 1;
+            }
+            if known_index == RAW_STORE_SERVICE_OPERATIONS.len() {
+                return false;
+            }
+            operation_index += 1;
         }
         let mut prior = 0;
         while prior < index {
@@ -129,18 +152,23 @@ pub const fn raw_store_boot_domain_bindings_are_canonical(
     true
 }
 
-/// Resolve one boot caller to its persistent store domain. The caller supplies none of these
-/// selectors; all identity fields came from the kernel Receive observation.
-pub fn resolve_raw_store_boot_domain(
-    caller: ReceivedCallerIdentity,
+/// Authorize one direct boot request and resolve its persistent domain before request decoding,
+/// Buffer access or business lookup. The runtime supplies its actual current Receive envelope;
+/// this helper cannot authenticate arbitrary bytes. Policy selectors come only from the machine.
+pub fn authorize_raw_store_boot_request(
+    envelope: ReceivedInvocationEnvelope,
     active_boot_generation: u64,
     system_workspace_id: u64,
     bindings: &[RawStoreBootDomainBinding],
 ) -> Option<RawStoreDomainId> {
+    let caller = envelope.origin;
     if active_boot_generation == 0
         || system_workspace_id == 0
         || !raw_store_boot_domain_bindings_are_canonical(bindings)
-        || !caller.is_well_formed()
+        || !envelope.is_well_formed()
+        || !envelope.expects_reply
+        || envelope.delegated
+        || caller != envelope.current_sender
         || caller.subject_kind != ReceivedSubjectKind::BootRoot
         || caller.issuer_kind != ReceivedIssuerKind::BootServiceSet
         || caller.subject_primary != active_boot_generation
@@ -151,7 +179,10 @@ pub fn resolve_raw_store_boot_domain(
     }
     bindings
         .iter()
-        .find(|binding| binding.root_role_id == caller.subject_role)
+        .find(|binding| {
+            binding.root_role_id == caller.subject_role
+                && binding.operations.contains(&envelope.operation)
+        })
         .map(|binding| binding.domain)
 }
 
@@ -2646,10 +2677,12 @@ mod tests {
             RawStoreBootDomainBinding {
                 root_role_id: 6,
                 domain: RawStoreDomainId::new(7).unwrap(),
+                operations: &RAW_STORE_SERVICE_OPERATIONS,
             },
             RawStoreBootDomainBinding {
                 root_role_id: 7,
                 domain: RawStoreDomainId::new(8).unwrap(),
+                operations: &RAW_STORE_SERVICE_OPERATIONS,
             },
         ]
     }
@@ -3718,9 +3751,19 @@ mod tests {
 
     #[test]
     fn boot_domain_resolution_uses_only_kernel_observed_identity() {
+        fn received(caller: ReceivedCallerIdentity) -> ReceivedInvocationEnvelope {
+            let mut received =
+                envelope(RAW_STORE_OPERATION_DESCRIBE_CAPACITY, [0, 0], 0, &[], None);
+            received.origin = caller;
+            received.current_sender = caller;
+            received
+        }
         let empty = [];
         assert!(raw_store_boot_domain_bindings_are_canonical(&empty));
-        assert_eq!(resolve_raw_store_boot_domain(caller(), 5, 1, &empty), None);
+        assert_eq!(
+            authorize_raw_store_boot_request(received(caller()), 5, 1, &empty),
+            None
+        );
         #[cfg(feature = "raw-store-format")]
         {
             let mut no_pages: [[u8; RAW_STORE_PAGE_BYTES]; 0] = [];
@@ -3734,36 +3777,48 @@ mod tests {
             RawStoreBootDomainBinding {
                 root_role_id: 6,
                 domain: first,
+                operations: &RAW_STORE_SERVICE_OPERATIONS,
             },
             RawStoreBootDomainBinding {
                 root_role_id: 7,
                 domain: second,
+                operations: &RAW_STORE_SERVICE_OPERATIONS,
             },
         ];
         assert!(raw_store_boot_domain_bindings_are_canonical(&bindings));
         assert_eq!(
-            resolve_raw_store_boot_domain(caller(), 5, 1, &bindings),
+            authorize_raw_store_boot_request(received(caller()), 5, 1, &bindings),
             Some(first)
         );
 
         let mut drift = caller();
         drift.subject_primary = 4;
         drift.issuer_revision = 4;
-        assert_eq!(resolve_raw_store_boot_domain(drift, 5, 1, &bindings), None);
+        assert_eq!(
+            authorize_raw_store_boot_request(received(drift), 5, 1, &bindings),
+            None
+        );
         drift = caller();
         drift.workspace_id = 2;
-        assert_eq!(resolve_raw_store_boot_domain(drift, 5, 1, &bindings), None);
+        assert_eq!(
+            authorize_raw_store_boot_request(received(drift), 5, 1, &bindings),
+            None
+        );
         drift = caller();
         drift.subject_kind = ReceivedSubjectKind::User;
         drift.issuer_kind = ReceivedIssuerKind::Assembler;
         drift.subject_role = 0;
-        assert_eq!(resolve_raw_store_boot_domain(drift, 5, 1, &bindings), None);
+        assert_eq!(
+            authorize_raw_store_boot_request(received(drift), 5, 1, &bindings),
+            None
+        );
 
         let duplicate_domain = [
             bindings[0],
             RawStoreBootDomainBinding {
                 root_role_id: 7,
                 domain: first,
+                operations: &RAW_STORE_SERVICE_OPERATIONS,
             },
         ];
         assert!(!raw_store_boot_domain_bindings_are_canonical(
@@ -3774,7 +3829,7 @@ mod tests {
             &reversed_roles
         ));
         assert_eq!(
-            resolve_raw_store_boot_domain(caller(), 5, 1, &duplicate_domain),
+            authorize_raw_store_boot_request(received(caller()), 5, 1, &duplicate_domain),
             None
         );
     }

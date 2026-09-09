@@ -43,9 +43,8 @@ use shared::{
     },
     kernel_abi::{
         AbsoluteDeadline, BufferLocalWindowObservation, HandleType, InvocationResultEnvelope,
-        KernelStatus, ProcessBootContextObservation, RawHandle, ReceivedCallerIdentity,
-        ReceivedInvocationEnvelope, INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
-        RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
+        KernelStatus, ProcessBootContextObservation, RawHandle, ReceivedInvocationEnvelope,
+        INVOCATION_RESULT_ENVELOPE_MAX_BYTES, RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
     },
     memory_service::{
         MmSystemMemoryProtocolError, MmSystemMemoryProviderStatus, MmSystemMemoryReply,
@@ -77,7 +76,7 @@ use shared::{
         RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES, RAW_STORE_TREE_PATH_MAX_PAGES,
     },
     raw_store_service::{
-        resolve_raw_store_boot_domain, RawStoreBoundBufferWindow, RawStoreCommitDisposition,
+        authorize_raw_store_boot_request, RawStoreBoundBufferWindow, RawStoreCommitDisposition,
         RawStoreEndpointRequest, RawStoreObjectPutAbortResult, RawStoreObjectPutCommitAdmission,
         RawStoreObjectPutCommitTicket, RawStoreObjectPutStagingArena, RawStoreObjectPutStreamError,
         RawStoreObjectPutStreamObservation, RawStoreObjectPutStreamTable, RawStoreProviderStatus,
@@ -240,11 +239,11 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         self.mounted.as_ref().unwrap_or_else(|| fail_after_ready())
     }
 
-    /// The only caller-to-domain projection allowed to the service Receive loop. The request and
-    /// StartupData provide none of the selectors used here.
-    fn resolve_domain(&self, caller: ReceivedCallerIdentity) -> Option<RawStoreDomainId> {
-        resolve_raw_store_boot_domain(
-            caller,
+    /// The only caller/operation-to-domain projection allowed to the service Receive loop.
+    /// Request payload and StartupData provide none of the policy selectors used here.
+    fn authorize_request(&self, envelope: ReceivedInvocationEnvelope) -> Option<RawStoreDomainId> {
+        authorize_raw_store_boot_request(
+            envelope,
             self.boot_context.boot_generation(),
             self.boot_context.system_workspace(),
             &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS,
@@ -1832,14 +1831,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 ReceivedInvocationEnvelope::decode(bytes).unwrap_or_else(|_| fail_after_ready());
             let operation = envelope.operation;
 
-            if envelope.origin != envelope.current_sender {
-                let result =
-                    RawStoreServiceReply::failure(operation, RawStoreProviderStatus::NotAuthorized)
-                        .unwrap_or_else(|| fail_after_ready());
-                commit_raw_store_rejection(reply, operation, result);
-                continue;
-            }
-            let domain = match self.resolve_domain(envelope.origin) {
+            let domain = match self.authorize_request(envelope) {
                 Some(domain) => domain,
                 None => {
                     let result = RawStoreServiceReply::failure(

@@ -152,7 +152,7 @@ pub const SCRIPTOS_NATIVE_RV64_SEMANTIC_PROFILE_ID: [u8; 32] =
 pub const C3_ROOT_ROLE_IDS: [u64; C3_SYSTEM_ROOT_COUNT as usize] = [1, 2, 3, 4, 5, 6, 7];
 
 #[cfg(feature = "boot-handoff")]
-pub const RAW_STORE_BOOT_DOMAIN_POLICY_REVISION: u32 = 1;
+pub const RAW_STORE_BOOT_DOMAIN_POLICY_REVISION: u32 = 2;
 /// C3 has no persistent-store clients. The first client domains enter atomically with the four
 /// C4 roots that consume them; predeclaring those domains here would bind nonexistent roles.
 #[cfg(feature = "boot-handoff")]
@@ -1269,6 +1269,24 @@ pub fn rng_driver_failure_digest(stage: u32, status: u32) -> [u8; 32] {
 }
 
 #[cfg(feature = "boot-handoff")]
+fn hash_raw_store_boot_domain_policy(
+    hasher: &mut blake3::Hasher,
+    bindings: &[RawStoreBootDomainBinding],
+) {
+    assert!(raw_store_boot_domain_bindings_are_canonical(bindings));
+    hasher.update(&RAW_STORE_BOOT_DOMAIN_POLICY_REVISION.to_le_bytes());
+    hasher.update(&(bindings.len() as u64).to_le_bytes());
+    for binding in bindings {
+        hasher.update(&binding.root_role_id.to_le_bytes());
+        hasher.update(&binding.domain.raw().to_le_bytes());
+        hasher.update(&(binding.operations.len() as u64).to_le_bytes());
+        for operation in binding.operations {
+            hasher.update(&operation.0.to_le_bytes());
+        }
+    }
+}
+
+#[cfg(feature = "boot-handoff")]
 pub fn raw_store_ready_contract_digest() -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(RAW_STORE_READY_CONTRACT_DOMAIN);
@@ -1299,15 +1317,7 @@ pub fn raw_store_ready_contract_digest() -> [u8; 32] {
     for operation in RAW_STORE_SERVICE_OPERATIONS {
         hasher.update(&operation.0.to_le_bytes());
     }
-    assert!(raw_store_boot_domain_bindings_are_canonical(
-        &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS
-    ));
-    hasher.update(&RAW_STORE_BOOT_DOMAIN_POLICY_REVISION.to_le_bytes());
-    hasher.update(&(C3_RAW_STORE_BOOT_DOMAIN_BINDINGS.len() as u64).to_le_bytes());
-    for binding in C3_RAW_STORE_BOOT_DOMAIN_BINDINGS {
-        hasher.update(&binding.root_role_id.to_le_bytes());
-        hasher.update(&binding.domain.raw().to_le_bytes());
-    }
+    hash_raw_store_boot_domain_policy(&mut hasher, &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS);
     hasher.update(&RAW_STORE_SERVICE_MAX_OBJECT_BYTES.to_le_bytes());
     hasher.update(&RAW_STORE_SERVICE_MAX_CHUNK_BYTES.to_le_bytes());
     hasher.update(&(RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT as u64).to_le_bytes());
@@ -1688,6 +1698,56 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn raw_store_ready_policy_binds_exact_role_domain_and_operations() {
+        use crate::kernel_abi::OperationId;
+        use crate::raw_store::RawStoreDomainId;
+        let binding = RawStoreBootDomainBinding {
+            root_role_id: 91,
+            domain: RawStoreDomainId::new(2).unwrap(),
+            operations: &IDENTITY_RAW_READ_OPERATIONS,
+        };
+        let digest = |bindings: &[RawStoreBootDomainBinding]| {
+            let mut hasher = blake3::Hasher::new();
+            hash_raw_store_boot_domain_policy(&mut hasher, bindings);
+            *hasher.finalize().as_bytes()
+        };
+        // Independent preimage: policy revision, binding count, role, domain, operation count,
+        // then each original u32 OperationId; no pointer or Rust slice representation is hashed.
+        let mut expected = blake3::Hasher::new();
+        expected.update(&2u32.to_le_bytes());
+        for word in [1u64, 91, 2, 3] {
+            expected.update(&word.to_le_bytes());
+        }
+        for operation in [1u32, 2, 3] {
+            expected.update(&operation.to_le_bytes());
+        }
+        let original = digest(&[binding]);
+        assert_eq!(original, *expected.finalize().as_bytes());
+        for changed in [
+            RawStoreBootDomainBinding {
+                root_role_id: 92,
+                ..binding
+            },
+            RawStoreBootDomainBinding {
+                domain: RawStoreDomainId::new(3).unwrap(),
+                ..binding
+            },
+            RawStoreBootDomainBinding {
+                operations: &[OperationId(1), OperationId(2), OperationId(4)],
+                ..binding
+            },
+            RawStoreBootDomainBinding {
+                operations: &RAW_STORE_SERVICE_OPERATIONS,
+                ..binding
+            },
+        ] {
+            assert_ne!(original, digest(&[changed]));
+        }
+        assert_ne!(original, digest(&[]));
+    }
+
     #[test]
     fn raw_store_initial_handles_are_dense_exact_and_fresh() {
         let handles = [
@@ -1711,7 +1771,7 @@ mod tests {
             assert!(raw_store_boot_domain_bindings_are_canonical(
                 &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS
             ));
-            assert_eq!(RAW_STORE_BOOT_DOMAIN_POLICY_REVISION, 1);
+            assert_eq!(RAW_STORE_BOOT_DOMAIN_POLICY_REVISION, 2);
             assert!(C3_RAW_STORE_BOOT_DOMAIN_BINDINGS.is_empty());
             assert_eq!(C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT, 0);
             assert_eq!(C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT, 0);

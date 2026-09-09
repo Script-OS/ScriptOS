@@ -128,6 +128,13 @@ Receive caller gate执行，不能只把数组放进Ready摘要后声称权限�
 原内核StartCommit/Receive继续保证真实来源、当前Endpoint/Process与唯一SYSTEM世代，
 host构造的envelope不能替代这些边界。实际服务Receive/MM、raw/MM业务gate仍待接线。
 
+临时§151将raw原角色/domain绑定扩为显式operation集合，实际Receive在解码payload、
+访问Buffer和dispatch之前联合授权；Ready绑定完整集合，domain policy revision为2。
+Identity三项读取已验证，其它操作包括DescribeCapacity拒绝；C3仍为空绑定，四domain
+只随整代加入。MM现有限制由kernel C3专用adapter承担，MM registry本身核对来源与profile，
+尚无独立operation限制；5.2/5.6须从同一machine投影接入provider并替换旧特化，不能另
+写一份Identity role常量或把通用registry扩成内核业务角色表。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。
