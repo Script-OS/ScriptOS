@@ -1,0 +1,62 @@
+tool="/opt/homebrew/opt/llvm/bin/clang"
+argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "a.S", "-o", "a.o"]
+tool="/opt/homebrew/opt/llvm/bin/clang"
+argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "b.S", "-o", "b.o"]
+tool="/opt/homebrew/opt/llvm/bin/clang"
+argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "e.S", "-o", "e.o"]
+tool="/opt/homebrew/opt/llvm/bin/clang"
+argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "p.S", "-o", "p.o"]
+tool="/opt/homebrew/opt/llvm/bin/clang"
+argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "p-note.S", "-o", "p-note.o"]
+tool="/opt/homebrew/bin/ld.lld"
+argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-shared", "-soname", "libleft.so", "--version-script=map-left", "a.o", "-o", "a.elf"]
+tool="/opt/homebrew/bin/ld.lld"
+argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-shared", "-soname", "libright.so", "--version-script=map-right", "b.o", "-o", "b.elf"]
+tool="/opt/homebrew/bin/ld.lld"
+argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-shared", "-soname", "libprovider.so", "--version-script=map", "p.o", "p-note.o", "-o", "p.elf"]
+tool="/opt/homebrew/bin/ld.lld"
+argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-pie", "-e", "_start", "--no-as-needed", "a.elf", "b.elf", "e.o", "-o", "e-seed.elf"]
+tool="/opt/homebrew/opt/llvm/bin/clang"
+argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "e-note.S", "-o", "e-note.o"]
+tool="/opt/homebrew/bin/ld.lld"
+argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-pie", "-e", "_start", "--no-as-needed", "a.elf", "b.elf", "e.o", "e-note.o", "-o", "e.elf"]
+tool="/opt/homebrew/opt/llvm/bin/llvm-objcopy"
+argv=["--strip-sections", "p.elf", "p-no-sections.elf"]
+tool="/opt/homebrew/opt/llvm/bin/llvm-objcopy"
+argv=["--strip-sections", "e.elf", "e-no-sections.elf"]
+tool="/opt/homebrew/opt/llvm/bin/clang"
+argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "ca.S", "-o", "ca.o"]
+tool="/opt/homebrew/opt/llvm/bin/clang"
+argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "cb.S", "-o", "cb.o"]
+tool="/opt/homebrew/opt/llvm/bin/clang"
+argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "cb-stub.S", "-o", "cb-stub.o"]
+tool="/opt/homebrew/bin/ld.lld"
+argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-shared", "-soname", "libcycle-b.so", "--version-script=map-cb", "cb-stub.o", "-o", "cb-stub.elf"]
+tool="/opt/homebrew/bin/ld.lld"
+argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-shared", "-soname", "libcycle-a.so", "--version-script=map-ca", "cb-stub.elf", "ca.o", "-o", "ca-seed.elf"]
+tool="/opt/homebrew/bin/ld.lld"
+argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-shared", "-soname", "libcycle-b.so", "--version-script=map-cb", "ca-seed.elf", "cb.o", "-o", "cb-seed.elf"]
+tool="/opt/homebrew/opt/llvm/bin/clang"
+argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "ca-note.S", "-o", "ca-note.o"]
+tool="/opt/homebrew/opt/llvm/bin/clang"
+argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "cb-note.S", "-o", "cb-note.o"]
+tool="/opt/homebrew/bin/ld.lld"
+argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-shared", "-soname", "libcycle-a.so", "--version-script=map-ca", "cb-seed.elf", "ca.o", "ca-note.o", "-o", "ca.elf"]
+tool="/opt/homebrew/bin/ld.lld"
+argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-shared", "-soname", "libcycle-b.so", "--version-script=map-cb", "ca.elf", "cb.o", "cb-note.o", "-o", "cb.elf"]
+tool="/opt/homebrew/bin/ld.lld"
+argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-shared", "-soname", "libcycle-a.so", "--version-script=map-ca", "cb.elf", "ca.o", "ca-note.o", "-o", "ca.elf"]
+tool="/opt/homebrew/opt/llvm/bin/clang"
+argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "ce.S", "-o", "ce.o"]
+tool="/opt/homebrew/bin/ld.lld"
+argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-pie", "-e", "_start", "--no-as-needed", "ca.elf", "ce.o", "-o", "ce-seed.elf"]
+tool="/opt/homebrew/opt/llvm/bin/clang"
+argv=["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-c", "ce-note.S", "-o", "ce-note.o"]
+tool="/opt/homebrew/bin/ld.lld"
+argv=["-z", "now", "-z", "relro", "--hash-style=sysv", "--no-dynamic-linker", "--build-id=none", "-z", "max-page-size=4096", "-pie", "-e", "_start", "--no-as-needed", "ca.elf", "ce.o", "ce-note.o", "-o", "ce.elf"]
+tool="/opt/homebrew/opt/llvm/bin/llvm-objcopy"
+argv=["--strip-sections", "ca.elf", "ca-no-sections.elf"]
+tool="/opt/homebrew/opt/llvm/bin/llvm-objcopy"
+argv=["--strip-sections", "cb.elf", "cb-no-sections.elf"]
+tool="/opt/homebrew/opt/llvm/bin/llvm-objcopy"
+argv=["--strip-sections", "ce.elf", "ce-no-sections.elf"]

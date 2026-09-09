@@ -1,0 +1,2 @@
+Native payloads: clang --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64; lld -z max-page-size=4096.
+No Rust custom target or Cargo-built payload.

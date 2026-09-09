@@ -1,0 +1,16 @@
+ScriptOS Native closure LLVM observations v1
+name=clang
+path="/opt/homebrew/opt/llvm/bin/clang"
+binary-blake3=f3c95bb465f1090d03729d769a0234a79cc9b014bc8cbcd5099ae772b18ab308
+stdout="Homebrew clang version 22.1.8\nTarget: arm64-apple-darwin25.6.0\nThread model: posix\nInstalledDir: /opt/homebrew/Cellar/llvm/22.1.8/bin\nConfiguration file: /opt/homebrew/Cellar/llvm/22.1.8/etc/clang/arm64-apple-darwin25.cfg\n"
+stderr=""
+name=ld.lld
+path="/opt/homebrew/bin/ld.lld"
+binary-blake3=bb76f71885a83a4eec340aa3e67d205712d33fd081ab820441fa547858a21529
+stdout="Homebrew LLD 22.1.8 (compatible with GNU linkers)\n"
+stderr=""
+name=llvm-objcopy
+path="/opt/homebrew/opt/llvm/bin/llvm-objcopy"
+binary-blake3=8732b005e27cd8a8f7a235b0450f7deaa8695c9ac72e352a57564591b1f77c3e
+stdout="llvm-objcopy, compatible with GNU objcopy\nHomebrew LLVM version 22.1.8\n  Optimized build.\n"
+stderr=""

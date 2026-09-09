@@ -4867,3 +4867,58 @@ realm/initial CAP/资源组合、完整Assembly外层wire与联合identity仍待
 同步修改摘要、object hash与attestation后完整重验；父代理补精确member/ServiceBinding
 断言和选中Service环，避免只验证空service表。OpenSpec strict、rustfmt、diff和改动文档
 本地链接核验通过。RuntimeCode多import/共享/环的缺口保持上述记录，未以测试数量代替。
+
+## 102. 真实多import与RuntimeCode环，修正ELF版本表边界
+
+2026-09-09，继续4.2。§101代码成员选择已提交，本轮完成其明确留下的真实链接样本门，
+不再用单import ELF推测多成员行为。[corpus说明](../../../crates/packaging/tests/fixtures/native-closure/README.md)
+保存生成方式、图和证据边界；旧native-content/C3冻结工件保持原样。
+
+E真实链接两个不同SONAME的stub，分别导入answer@LEFT_1和answer_alt@RIGHT_1。stub只
+用于链接，不是部署provider；实际P导出两者，其完整contract覆盖两个使用子集。E两条
+Content requirement均选择同一logical PackageId，故同一checked图可合法选择一个P
+variant共享、同node的两个variant、两个相同self节点的同variant或不同variant。P的两个
+Executable对应不同manifest object路径，raw ELF相同，不违反object严格递增约束。
+
+这份真实双依赖ELF暴露生产parser错误：它把vn_next/vd_next当作当前aux链的上界，lld
+的headers-then-aux布局因此在DynamicSymbols::parse失败。按Native代码闭包设计中引用的
+LSB版本表规范修正：主记录与辅助记录分别按offset链读，image.at继续核对唯一file-backed
+范围，保留非零/对齐/计数/终结约束，收集verneed/verdef全部record span后检查字节重叠。
+这不是放宽ABI或provider门，也不依赖section headers识别记录。
+
+另生成CE→CA→CB→CA真实RuntimeCode环。先用seed DSO建立版本依赖，再发出exact
+ScriptOS note并重链双方；CA/CB都有真实versioned import和相反的RuntimeCode绑定。
+函数参数带有界depth，不依赖constructor或隐藏初始化顺序。完整与strip-sections各五个
+包分别重算manifest/provenance，全部通过现有self/profile/签名检查。
+
+测试直接从NativeCodeClosure成员和每个ELF的note ordinal派生provider表，再调用原
+NativeLoadRecipe，逐项比较真实relocation结果和最终权限。共享时两条导入复用同一成员
+base；两个variant或独立node分配不同base；环保留已有成员回引用。四种双import拓扑、
+真实环及六种输入重编号分别核对。专门对照同node双variant与不同node同样variant，确认
+代码投影仅canonical node字段变化，不被相同object/hash掩盖。
+
+低消耗子代理完成初步链接生成器、环链接probe和parser测试草稿，父代理负责生产修正、
+闭包到重定位集成、完整环metadata与最终复核。复核移除初稿使用同一commands hash填写
+所有provenance字段的做法，源码、LLVM binary/version、target、commands、linker map、
+environment和test builder分别记录；纯汇编payload明确没有Cargo构建，记录host generator
+实际调用。源码archive包含生成器/support、assembly、contract和notes，并核对完整index。
+只提交公钥和观测，测试私钥留在ignored target。它是本地构建事实，不是hermetic断言。
+
+复核也修正测试草稿的等价布局helper：原函数对当前fixture直接返回原bytes，不能证明
+另一种排布。现在真实搬移H0,H1,A0,A1为H0,A0,H1,A1，更新offset并先断言bytes不同，再
+比较导入事实；未对齐、对齐但越界、header/aux重叠和错误终结逐项拒绝。两次fresh build
+的25项ELF/manifest/contract/source工件完全相同；调用/环境观测与attestation允许变化。
+
+realm审计同时明确：ordinary执行只接受admission/assembler认证的User subject。State/
+namespace的user=None不是Workspace执行主体，HiveBase WorkspaceResourceIdentity也不是
+realm身份；资源额度仍须来自独立授权，不能用C3物理容量替代。这里只补明确边界，没有
+临时创建realm manager、自证权限的整数或第二套额度表。
+
+§101真实多import/共享/RuntimeCode环样本缺口关闭。完整realm/initial CAP/资源、Assembly
+外层wire和相关identity仍需联合实现，4.2保持开放；host重定位不作为MM安装、用户准入或
+真实程序启动证据。内核栈继续已批准的256KiB及分域预算，本轮不做单帧优化。
+
+验证：最终工件packaging全量173项通过，包含本轮4组闭包/重定位/观测集成测试和2组
+版本表回归；ABI合同补全后再次fresh重建，两份最终输出的25项工件逐字相同。OpenSpec
+strict、目标rustfmt、diff与改动文档本地链接检查通过。本轮host parser及corpus变化不触及
+kernel/boot/root工件，不以重复QEMU替代ordinary Assembly与实际运行接线验收。

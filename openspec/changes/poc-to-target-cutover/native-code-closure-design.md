@@ -64,12 +64,24 @@ Service provider选择不进入code projection，完整typed Service uses单独�
 
 ## 验收
 
+真实多import链接样本还暴露了版本表解析的错误前提：`vn_next`/`vd_next`表示下一主记录
+的相对偏移，不是当前辅助记录的结束边界；辅助记录通过自身offset链定位，允许位于后续
+主记录之后。按[LSB symbol versioning](https://refspecs.linuxfoundation.org/LSB_5.0.0/LSB-Core-generic/LSB-Core-generic/symversion.html)
+核对，parser应逐记录验证file-backed范围、计数、对齐与链终结，再拒绝主/辅助记录之间的
+字节重叠；不依赖section headers或lld某一版的排布顺序。此修正是本多import验收的直接
+前置，不改变symbol/ABI/provenance或provider选择门。
+
 实际full/stripped Native corpus核对同一consumer选择两个合法provider，root entry/variant
 拒绝路径，manifest成员/hash对应和独立canonical bytes，全部六种包节点重编号保持投影。
 metadata corpus覆盖未选RuntimeCode位、Resource/Service分域及variant选择；测试内改写
 metadata及签名不宣称重新编译后的运行结果。
 
-同时加载同node两个variant、同variant多slot共享和RuntimeCode环还需新的真实链接corpus：
-现有consumer只有一个DT_NEEDED/import，现有provider没有传递依赖，不能靠新增manifest
-位或伪造checked graph代替。此项作为NativeLoadPlan联合验收前的明确缺口保留。实际
-resolver/initial CAP、完整realm、Assembly外层wire及联合identity仍待完成，4.2保持开放。
+临时§102补齐[真实链接corpus](../../../crates/packaging/tests/fixtures/native-closure/README.md)：
+双DT_NEEDED的E通过显式binding选择P的同variant共享、同node双variant或相同self的不同
+node；CE→CA→CB→CA证明实际RuntimeCode环有限展开。全部full/stripped包通过相同
+self/profile/provenance门；测试从代码闭包和真实note ordinal派生provider表，逐成员核对
+relocation值、最终权限和全部六种节点重编号。同node多variant与不同node同样variant的
+对照只改变canonical node字段，不能以object/hash相同折叠共享关系。
+
+该corpus关闭§101记录的多import/共享/环样本缺口；host模板仍不是MM映射或运行证据。
+实际resolver/initial CAP、完整realm、Assembly外层wire及联合identity仍待完成，4.2保持开放。

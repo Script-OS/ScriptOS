@@ -23,6 +23,12 @@ Package Store验证包自身，assembler提交部署选择，activation把这些
 另一个workspace必须重新绑定部署域和授权，不能复制membership、lease或旧运行代际。
 BootRoot身份继续只走immutable BootServiceSet，ordinary schema不提供SYSTEM枚举捷径。
 
+ordinary执行realm必须带非零UserId；来源仍是WorkspaceAdmission/assembler链。State和
+namespace静态描述中的user=None只表示没有User私有绑定，不是可执行的Workspace subject，
+也不允许拿@workspace存储owner或HiveBase WorkspaceResourceIdentity替代执行身份。
+运行期资源槽/generation只在activation绑定到账本，不能成为持久realm选择。隔离属性与
+授权资源规则仍须联合固定，不能为省略这些输入而新增一个自证权限的realm整数。
+
 内核`lifecycle::PackageInstanceId`与`AssemblyRevision`仍是本地u64名字；完整持久摘要不能
 截断成它们。assembler维护已提交图、相关投影和本代局部名字之间的关联，kernel按现有
 LaunchAuthority/StartPermit/StartCommit验证消费，不增加一套从文件直接铸造ID的接口。

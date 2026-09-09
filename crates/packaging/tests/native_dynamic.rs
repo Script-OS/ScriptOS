@@ -15,6 +15,8 @@ const PROVIDER2: &[u8] = include_bytes!("fixtures/native-symbols/provider2.so");
 const PROVIDER_STRIPPED: &[u8] = include_bytes!("fixtures/native-symbols/provider1.so.no-sections");
 const PROVIDER2_STRIPPED: &[u8] =
     include_bytes!("fixtures/native-symbols/provider2.so.no-sections");
+const MULTI: &[u8] = include_bytes!("fixtures/native-closure/e.elf");
+const MULTI_STRIPPED: &[u8] = include_bytes!("fixtures/native-closure/e-no-sections.elf");
 
 fn p32(b: &mut [u8], at: usize, n: u32) {
     b[at..at + 4].copy_from_slice(&n.to_le_bytes());
@@ -61,6 +63,68 @@ fn file_offset(b: &[u8], address: u64) -> usize {
 }
 fn tagged_offset(b: &[u8], kind: u32) -> usize {
     file_offset(b, r64(b, tag(b, kind) + 8))
+}
+
+fn interleave_two_verneed_records(mut raw: Vec<u8>) -> Vec<u8> {
+    let at = tagged_offset(&raw, elf::DT_VERNEED);
+    // The real lld fixture is H0,H1,A0,A1. Relocate those same four records
+    // to H0,A0,H1,A1 and update each relative header/aux offset.
+    assert_eq!(
+        u32::from_le_bytes(raw[at + 12..at + 16].try_into().unwrap()),
+        16
+    );
+    let mut table = [0; 64];
+    table[..16].copy_from_slice(&raw[at..at + 16]);
+    table[16..32].copy_from_slice(&raw[at + 32..at + 48]);
+    table[32..48].copy_from_slice(&raw[at + 16..at + 32]);
+    table[48..].copy_from_slice(&raw[at + 48..at + 64]);
+    p32(&mut table, 8, 16);
+    p32(&mut table, 12, 32);
+    p32(&mut table, 40, 16);
+    p32(&mut table, 44, 0);
+    p32(&mut table, 28, 0);
+    p32(&mut table, 60, 0);
+    raw[at..at + table.len()].copy_from_slice(&table);
+    raw
+}
+
+#[test]
+fn real_multi_imports_accept_both_grouped_and_interleaved_version_records() {
+    for raw in [MULTI, MULTI_STRIPPED] {
+        let original = DynamicSymbols::parse(raw).unwrap();
+        assert_eq!(original.needed().len(), 2);
+        assert_eq!(original.imports().len(), 2);
+        assert!(original.imports().iter().all(|s| !s.version.is_empty()));
+        let interleaved_raw = interleave_two_verneed_records(raw.to_vec());
+        assert_ne!(interleaved_raw, raw);
+        let interleaved = DynamicSymbols::parse(&interleaved_raw).unwrap();
+        assert_eq!(interleaved.needed(), original.needed());
+        assert_eq!(interleaved.imports(), original.imports());
+    }
+}
+
+#[test]
+fn version_record_headers_and_aux_ranges_fail_closed() {
+    let raw = MULTI.to_vec();
+    let at = tagged_offset(&raw, elf::DT_VERNEED);
+    for (offset, value) in [
+        (8, 17),          // unaligned vn_aux
+        (8, 0xffff_fffc), // aligned but outside the PT_LOAD image
+        (8, 16),          // points at the next header, not an aux record
+        (24, 16),         // both headers share the first aux record
+        (12, 0),          // count says two headers but the first ends early
+        (28, 16),         // final header must terminate its chain
+        (24, 20),         // second auxiliary record partially overlaps the first
+        (44, 8),          // first auxiliary chain must terminate at its declared count
+        (60, 16),         // last auxiliary chain must terminate at its declared count
+    ] {
+        let mut bad = raw.clone();
+        p32(&mut bad, at + offset, value);
+        assert!(
+            DynamicSymbols::parse(&bad).is_err(),
+            "version mutation at {offset}"
+        );
+    }
 }
 
 #[test]

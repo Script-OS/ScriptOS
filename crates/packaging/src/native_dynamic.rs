@@ -238,6 +238,7 @@ impl<'a> DynamicSymbols<'a> {
             return Err(Error::Version);
         }
         let mut versions = Vec::new();
+        let mut version_ranges = Vec::new();
         let needs = pair(get(elf::DT_VERNEED), get(elf::DT_VERNEEDNUM))?;
         let defs = pair(get(elf::DT_VERDEF), get(elf::DT_VERDEFNUM))?;
         if (needs.is_some() || defs.is_some()) && versym.is_none() {
@@ -252,6 +253,7 @@ impl<'a> DynamicSymbols<'a> {
                 false,
                 &needed,
                 &mut versions,
+                &mut version_ranges,
             )?;
         }
         if let Some((address, count)) = defs {
@@ -263,7 +265,12 @@ impl<'a> DynamicSymbols<'a> {
                 true,
                 &needed,
                 &mut versions,
+                &mut version_ranges,
             )?;
+        }
+        version_ranges.sort_unstable();
+        if version_ranges.windows(2).any(|w| w[0].1 > w[1].0) {
+            return Err(Error::Version);
         }
         let mut imports = Vec::new();
         let mut exports = Vec::new();
@@ -493,6 +500,7 @@ fn read_versions<'a>(
     definitions: bool,
     needed: &[&[u8]],
     output: &mut Vec<Version<'a>>,
+    ranges: &mut Vec<(u64, u64)>,
 ) -> Result<(), Error> {
     let header_size = if definitions { 20 } else { 16 };
     let aux_size = if definitions { 8 } else { 16 };
@@ -500,6 +508,12 @@ fn read_versions<'a>(
     let mut aux_total = 0usize;
     for record_index in 0..count {
         let record = image.at(address, header_size)?;
+        ranges.push((
+            address,
+            address
+                .checked_add(header_size as u64)
+                .ok_or(Error::Address)?,
+        ));
         if u16_at(record, 0) != 1 {
             return Err(Error::Version);
         }
@@ -515,10 +529,10 @@ fn read_versions<'a>(
         if (record_index + 1 == count) != (next == 0) {
             return Err(Error::Version);
         }
-        let limit = if next == 0 {
-            u64::MAX
+        let next_record = if next == 0 {
+            None
         } else {
-            add(address, next, header_size as u32)?
+            Some(add(address, next, header_size as u32)?)
         };
         let mut aux = add(address, u32_at(record, header_size - 8), header_size as u32)?;
         let ordinal = if definitions {
@@ -536,10 +550,10 @@ fn read_versions<'a>(
             Some(index)
         };
         for i in 0..n {
-            if aux.checked_add(aux_size as u64).ok_or(Error::Address)? > limit {
-                return Err(Error::Version);
-            }
+            // vn_next/vd_next locate another header, not the end of this
+            // header's auxiliary chain. lld may put all headers before auxes.
             let raw = image.at(aux, aux_size)?;
+            ranges.push((aux, aux.checked_add(aux_size as u64).ok_or(Error::Address)?));
             let name = string(strings, u32_at(raw, if definitions { 0 } else { 8 }) as u64)?;
             if !definitions || i == 0 {
                 let (index, flags, hash) = if definitions {
@@ -576,8 +590,8 @@ fn read_versions<'a>(
                 aux = add(aux, next_aux, aux_size as u32)?;
             }
         }
-        if next != 0 {
-            address = limit;
+        if let Some(next) = next_record {
+            address = next;
         }
     }
     Ok(())
