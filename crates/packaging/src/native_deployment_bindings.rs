@@ -1,8 +1,21 @@
-//! Workspace isolation and resource policy joined to checked Native deployments.
+//! Workspace policy and Action declarations joined to checked Native deployments.
 //! Selections only: no workspace admission, address spaces or runtime authority.
 use crate::native_capability_bindings::NativeCapabilityBindings;
 use shared::resource_policy::ResourceLimits;
 use std::collections::BTreeSet;
+
+/// Bounded host composition window, not the workspace's runtime action capacity.
+pub const MAX_ACTIONS: usize = 256;
+
+/// A declaration name in the target deployment's (workspace, User) domain.
+/// The target already fixes entry/executable and all checked deployment choices.
+/// This is neither an ActionHandle nor authority to launch as the target User.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeAction<'a> {
+    pub name: &'a str,
+    /// Reference within this composition; not a persistent PackageInstanceId.
+    pub instance: u16,
+}
 
 /// A workspace property, never a library realm or proof of trusted admission.
 /// Activation must authenticate the selected isolation against HiveBase facts.
@@ -28,9 +41,13 @@ pub struct UserLimits {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
+    Capacity,
     Coverage,
     Limits,
     Minimum,
+    ActionName,
+    ActionTarget,
+    ActionOrder,
 }
 
 pub struct NativeDeploymentBindings<'a, 'bindings> {
@@ -38,6 +55,7 @@ pub struct NativeDeploymentBindings<'a, 'bindings> {
     workspaces: Vec<WorkspacePolicy>,
     users: Vec<UserLimits>,
     instances: Vec<ResourceLimits>,
+    actions: Vec<NativeAction<'a>>,
 }
 
 impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
@@ -47,13 +65,34 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
     /// One isolation choice covers the whole workspace. All RuntimeCode members
     /// execute in their host Process's identity/CAP/state/fault domain; no member
     /// may acquire another deployment's policy by sharing package bytes.
+    /// Actions are ordered by (target workspace, target User, name bytes).
+    /// Empty actions and several aliases for one target are both valid.
     pub fn check(
         capabilities: &'bindings NativeCapabilityBindings<'a>,
         workspaces: &[WorkspacePolicy],
         users: &[UserLimits],
         instances: &[ResourceLimits],
+        actions: &[NativeAction<'a>],
     ) -> Result<Self, Error> {
         let native = capabilities.instances();
+        if actions.len() > MAX_ACTIONS {
+            return Err(Error::Capacity);
+        }
+        let mut previous_action = None;
+        for action in actions {
+            let target = native
+                .get(usize::from(action.instance))
+                .ok_or(Error::ActionTarget)?;
+            if !crate::external_views::valid_key(action.name) {
+                return Err(Error::ActionName);
+            }
+            let deployment = target.initial().deployment();
+            let key = (deployment.workspace, deployment.user, action.name);
+            if previous_action.is_some_and(|previous| previous >= key) {
+                return Err(Error::ActionOrder);
+            }
+            previous_action = Some(key);
+        }
         let expected_workspaces: BTreeSet<_> = native
             .iter()
             .map(|instance| instance.initial().deployment().workspace)
@@ -128,6 +167,7 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
             workspaces: workspaces.to_vec(),
             users: users.to_vec(),
             instances: instances.to_vec(),
+            actions: actions.to_vec(),
         })
     }
 
@@ -142,5 +182,8 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
     }
     pub fn instances(&self) -> &[ResourceLimits] {
         &self.instances
+    }
+    pub fn actions(&self) -> &[NativeAction<'a>] {
+        &self.actions
     }
 }

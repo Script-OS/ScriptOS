@@ -8,6 +8,7 @@
 - **职责收缩**：PM 只负责进程槽/生命周期协调、结构化死亡事实和用于回收/审计的 capability attachment snapshot；assembler 负责 workspace 环境激活、action/entrypoint 解析、启动顺序、provider binding 与死亡后的编排策略。PM snapshot 不是运行期授权来源。
 - **进程与地址空间绑定（`docs/architecture/foundations/philosophy.md` §2.8 E5）**：进程拥有独立地址空间 + 程序包装记录自己的区块表（内部看连续虚拟内存）；Task C POC 两进程共享内核页表为简化，Task D 演进。
 - **typed action**：任何执行/IPC/RPC/资源操作都以类型化 action 或 interface operation 表达；`/bin/<alias>` lookup 返回绑定具体 AssemblyRevision 的 `ActionHandle`，不是可读写二进制或指向调用者 `/app` 的普通 symlink。
+- **Action 名称域**：普通 `/bin` 名称按 namespace 绑定的 workspace/User 区分，同域名称唯一，跨域可同名。Action 引用已选部署及入口，不能从命令字符串补写执行 User；lookup 可见性与实际启动授权分别核对。持久声明与本次 Launch 的分工见[Native Action 设计](../../../openspec/changes/poc-to-target-cutover/native-action-design.md)。
 - **更新一致性**：新的 `/bin` lookup 读取当前 workspace AssemblyRevision；返回的 ActionHandle 固定目标 revision，避免 lookup/exec 竞态。已运行进程的 `/app`、`/deps` 与 CAP 快照保持其启动版本，直到退出或明确重新激活。
 - **进程内信任闭包**：被加载到同一地址空间的动态库/插件共享宿主身份、CAP、safe 与故障域；需要安全隔离的组件必须作为独立 provider 进程运行。
 - **启动输入输出**：assembler 在 `LaunchOperation` 中固定不可变 `StartupData` 与显式 `InitialHandleTable`；标准输入、输出、错误是 typed stream handle，不是环境字符串、公共 PID、裸 UART 或隐式继承的全局 fd。Native libOS 和 WASI adapter 可以在进程内把同一语义适配成各自熟悉的 ABI，不能改变能力边界。完整契约见 `docs/architecture/workspace/sessions-and-switching.md` §2.22。

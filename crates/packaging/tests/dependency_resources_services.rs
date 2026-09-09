@@ -1749,6 +1749,7 @@ mod native_service_assembly {
                         limits: user,
                     }],
                     &instances,
+                    &[],
                 )
                 .unwrap();
                 assert!(std::ptr::eq(bindings.capabilities(), &capabilities));
@@ -1802,6 +1803,7 @@ mod native_service_assembly {
                     &[policy(WorkspaceIsolation::VirtualMachine)],
                     &[user],
                     &instances,
+                    &[],
                 )
                 .unwrap();
                 let sandbox = NativeDeploymentBindings::check(
@@ -1809,6 +1811,7 @@ mod native_service_assembly {
                     &[policy(WorkspaceIsolation::TrustedSandbox)],
                     &[user],
                     &instances,
+                    &[],
                 )
                 .unwrap();
                 assert_eq!(
@@ -1838,10 +1841,169 @@ mod native_service_assembly {
                         ],
                         &[user],
                         &instances,
+                        &[],
                     )
                     .err(),
                     Some(ResourceError::Coverage)
                 );
+            });
+        }
+
+        #[test]
+        fn action_aliases_are_retained_for_checked_instances() {
+            with_inputs(|graph, inputs, policies| {
+                let capabilities =
+                    NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                let workspace = WorkspacePolicy {
+                    workspace: 7,
+                    isolation: WorkspaceIsolation::VirtualMachine,
+                    limits: resource_limits(1_000, 10),
+                };
+                let user = UserLimits {
+                    workspace: 7,
+                    user: 11,
+                    limits: resource_limits(1_000, 9),
+                };
+                let instances = [
+                    resource_limits(1_000, 0),
+                    resource_limits(1_000, 1),
+                    resource_limits(1_000, 0),
+                ];
+                let actions = [
+                    NativeAction {
+                        name: "app",
+                        instance: 0,
+                    },
+                    NativeAction {
+                        name: "run",
+                        instance: 0,
+                    },
+                    NativeAction {
+                        name: "serve",
+                        instance: 1,
+                    },
+                    NativeAction {
+                        name: "view",
+                        instance: 2,
+                    },
+                ];
+                let bindings = NativeDeploymentBindings::check(
+                    &capabilities,
+                    &[workspace],
+                    &[user],
+                    &instances,
+                    &actions,
+                )
+                .unwrap();
+                assert_eq!(bindings.actions(), &actions);
+                assert!(std::ptr::eq(bindings.capabilities(), &capabilities));
+                assert_eq!(
+                    bindings.capabilities().providers().len(),
+                    capabilities.providers().len()
+                );
+            });
+        }
+
+        #[test]
+        fn action_aliases_require_valid_targets_order_and_capacity() {
+            with_inputs(|graph, inputs, policies| {
+                let capabilities =
+                    NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                let workspace = WorkspacePolicy {
+                    workspace: 7,
+                    isolation: WorkspaceIsolation::VirtualMachine,
+                    limits: resource_limits(1_000, 10),
+                };
+                let user = UserLimits {
+                    workspace: 7,
+                    user: 11,
+                    limits: resource_limits(1_000, 9),
+                };
+                let instances = [
+                    resource_limits(1_000, 0),
+                    resource_limits(1_000, 1),
+                    resource_limits(1_000, 0),
+                ];
+                let check = |actions: &[NativeAction<'_>]| {
+                    NativeDeploymentBindings::check(
+                        &capabilities,
+                        &[workspace],
+                        &[user],
+                        &instances,
+                        actions,
+                    )
+                    .err()
+                };
+                for name in [
+                    "",
+                    ".",
+                    "..",
+                    "bad/name",
+                    "bad\\name",
+                    "bad\0name",
+                    "\u{7f}",
+                ] {
+                    assert_eq!(
+                        check(&[NativeAction { name, instance: 0 }]),
+                        Some(ResourceError::ActionName)
+                    );
+                }
+                let exact = "é".repeat(32);
+                assert_eq!(
+                    check(&[NativeAction {
+                        name: &exact,
+                        instance: 0
+                    }]),
+                    None
+                );
+                let long = "é".repeat(33);
+                assert_eq!(
+                    check(&[NativeAction {
+                        name: &long,
+                        instance: 0
+                    }]),
+                    Some(ResourceError::ActionName)
+                );
+                assert_eq!(
+                    check(&[NativeAction {
+                        name: "missing",
+                        instance: 3
+                    }]),
+                    Some(ResourceError::ActionTarget)
+                );
+                assert_eq!(
+                    check(&[
+                        NativeAction {
+                            name: "same",
+                            instance: 0
+                        },
+                        NativeAction {
+                            name: "same",
+                            instance: 2
+                        },
+                    ]),
+                    Some(ResourceError::ActionOrder)
+                );
+                assert_eq!(
+                    check(&[
+                        NativeAction {
+                            name: "z",
+                            instance: 0
+                        },
+                        NativeAction {
+                            name: "a",
+                            instance: 0
+                        },
+                    ]),
+                    Some(ResourceError::ActionOrder)
+                );
+                let names: Vec<_> = (0..=MAX_ACTIONS).map(|i| format!("a{i:03}")).collect();
+                let actions: Vec<_> = names
+                    .iter()
+                    .map(|name| NativeAction { name, instance: 0 })
+                    .collect();
+                assert_eq!(check(&actions[..MAX_ACTIONS]), None);
+                assert_eq!(check(&actions), Some(ResourceError::Capacity));
             });
         }
 
@@ -1866,7 +2028,8 @@ mod native_service_assembly {
                     resource_limits(1_000, 0),
                 ];
                 assert_eq!(
-                    NativeDeploymentBindings::check(&capabilities, &[], &[user], &instances).err(),
+                    NativeDeploymentBindings::check(&capabilities, &[], &[user], &instances, &[])
+                        .err(),
                     Some(ResourceError::Coverage)
                 );
                 assert_eq!(
@@ -1874,14 +2037,21 @@ mod native_service_assembly {
                         &capabilities,
                         &[workspace, workspace],
                         &[user],
-                        &instances
+                        &instances,
+                        &[]
                     )
                     .err(),
                     Some(ResourceError::Coverage)
                 );
                 assert_eq!(
-                    NativeDeploymentBindings::check(&capabilities, &[workspace], &[], &instances)
-                        .err(),
+                    NativeDeploymentBindings::check(
+                        &capabilities,
+                        &[workspace],
+                        &[],
+                        &instances,
+                        &[]
+                    )
+                    .err(),
                     Some(ResourceError::Coverage)
                 );
                 assert_eq!(
@@ -1889,7 +2059,8 @@ mod native_service_assembly {
                         &capabilities,
                         &[workspace],
                         &[user],
-                        &instances[..2]
+                        &instances[..2],
+                        &[]
                     )
                     .err(),
                     Some(ResourceError::Coverage)
@@ -1897,8 +2068,14 @@ mod native_service_assembly {
                 let mut extra = instances.clone();
                 extra.push(resource_limits(800, 0));
                 assert_eq!(
-                    NativeDeploymentBindings::check(&capabilities, &[workspace], &[user], &extra)
-                        .err(),
+                    NativeDeploymentBindings::check(
+                        &capabilities,
+                        &[workspace],
+                        &[user],
+                        &extra,
+                        &[]
+                    )
+                    .err(),
                     Some(ResourceError::Coverage)
                 );
             });
@@ -1928,29 +2105,48 @@ mod native_service_assembly {
                     &capabilities,
                     &[workspace],
                     &[user],
-                    &instances
+                    &instances,
+                    &[]
                 )
                 .is_ok());
 
                 let mut rows = [user];
                 rows[0].limits.cpu_time_ns = workspace.limits.cpu_time_ns + 1;
                 assert_eq!(
-                    NativeDeploymentBindings::check(&capabilities, &[workspace], &rows, &instances)
-                        .err(),
+                    NativeDeploymentBindings::check(
+                        &capabilities,
+                        &[workspace],
+                        &rows,
+                        &instances,
+                        &[]
+                    )
+                    .err(),
                     Some(ResourceError::Limits)
                 );
                 rows[0] = user;
                 rows[0].limits.period_ns -= 1;
                 assert_eq!(
-                    NativeDeploymentBindings::check(&capabilities, &[workspace], &rows, &instances)
-                        .err(),
+                    NativeDeploymentBindings::check(
+                        &capabilities,
+                        &[workspace],
+                        &rows,
+                        &instances,
+                        &[]
+                    )
+                    .err(),
                     Some(ResourceError::Limits)
                 );
                 let mut child = instances;
                 child[0].period_ns = user.limits.period_ns - 1;
                 assert_eq!(
-                    NativeDeploymentBindings::check(&capabilities, &[workspace], &[user], &child)
-                        .err(),
+                    NativeDeploymentBindings::check(
+                        &capabilities,
+                        &[workspace],
+                        &[user],
+                        &child,
+                        &[]
+                    )
+                    .err(),
                     Some(ResourceError::Limits)
                 );
             });
@@ -1992,7 +2188,8 @@ mod native_service_assembly {
                     &capabilities,
                     &[workspace],
                     &[user],
-                    &base
+                    &base,
+                    &[]
                 )
                 .is_ok());
                 for mutate in [
@@ -2011,7 +2208,8 @@ mod native_service_assembly {
                             &capabilities,
                             &[workspace],
                             &[user],
-                            &candidate
+                            &candidate,
+                            &[]
                         )
                         .err(),
                         Some(ResourceError::Minimum)
@@ -2024,7 +2222,8 @@ mod native_service_assembly {
                         &capabilities,
                         &[workspace],
                         &[user],
-                        &provider
+                        &provider,
+                        &[]
                     )
                     .err(),
                     Some(ResourceError::Minimum)
@@ -2125,6 +2324,20 @@ mod native_service_assembly {
                         &workspaces,
                         &users,
                         &instances,
+                        &[
+                            NativeAction {
+                                name: "run",
+                                instance: 0,
+                            },
+                            NativeAction {
+                                name: "run",
+                                instance: 2,
+                            },
+                            NativeAction {
+                                name: "run",
+                                instance: 1,
+                            },
+                        ],
                     );
                     let bindings = result.unwrap();
                     assert_eq!(
@@ -2135,6 +2348,60 @@ mod native_service_assembly {
                         bindings.workspaces()[1].isolation,
                         WorkspaceIsolation::TrustedSandbox
                     );
+                    assert_eq!(bindings.actions()[0].instance, 0);
+                    assert_eq!(bindings.actions()[1].instance, 2);
+                    assert_eq!(bindings.actions()[2].instance, 1);
+
+                    // Input ordinals change; the names retain the same domain and exact target.
+                    let order = [2usize, 0, 1];
+                    let remap = |old: u16| {
+                        order.iter().position(|&i| i == usize::from(old)).unwrap() as u16
+                    };
+                    let moved_inputs = order.map(|i| inputs[i]);
+                    let moved_policies: Vec<_> = policies
+                        .iter()
+                        .map(|p| ProviderPolicy {
+                            slot: SlotRef {
+                                instance: remap(p.slot.instance),
+                                ..p.slot
+                            },
+                            ..*p
+                        })
+                        .collect();
+                    let moved_capabilities =
+                        NativeCapabilityBindings::check(graph, &moved_inputs, &moved_policies)
+                            .unwrap();
+                    let moved_actions: Vec<_> = bindings
+                        .actions()
+                        .iter()
+                        .map(|a| NativeAction {
+                            instance: remap(a.instance),
+                            ..*a
+                        })
+                        .collect();
+                    let moved = NativeDeploymentBindings::check(
+                        &moved_capabilities,
+                        &workspaces,
+                        &users,
+                        &order.map(|i| instances[i]),
+                        &moved_actions,
+                    )
+                    .unwrap();
+                    for (before, after) in bindings.actions().iter().zip(moved.actions()) {
+                        assert_eq!(before.name, after.name);
+                        let old = &capabilities.instances()[usize::from(before.instance)];
+                        let new = &moved_capabilities.instances()[usize::from(after.instance)];
+                        assert_eq!(old.initial().deployment(), new.initial().deployment());
+                        assert_eq!(
+                            old.initial().services().code().code_projection(),
+                            new.initial().services().code().code_projection()
+                        );
+                        assert_eq!(old.initial().choices(), new.initial().choices());
+                        assert_eq!(
+                            bindings.instances()[usize::from(before.instance)],
+                            moved.instances()[usize::from(after.instance)]
+                        );
+                    }
 
                     let mut wrong_user = users;
                     wrong_user[1].user = 11;
@@ -2143,7 +2410,8 @@ mod native_service_assembly {
                             &capabilities,
                             &workspaces,
                             &wrong_user,
-                            &instances
+                            &instances,
+                            &[]
                         )
                         .err(),
                         Some(ResourceError::Coverage)
@@ -2155,7 +2423,8 @@ mod native_service_assembly {
                             &capabilities,
                             &workspaces,
                             &users,
-                            &wrong_instance
+                            &wrong_instance,
+                            &[]
                         )
                         .err(),
                         Some(ResourceError::Limits)
@@ -2168,7 +2437,8 @@ mod native_service_assembly {
                             &capabilities,
                             &wrong_parent,
                             &users,
-                            &instances
+                            &instances,
+                            &[]
                         )
                         .err(),
                         Some(ResourceError::Limits)
@@ -2179,7 +2449,8 @@ mod native_service_assembly {
                             &capabilities,
                             &unsorted,
                             &users,
-                            &instances
+                            &instances,
+                            &[]
                         )
                         .err(),
                         Some(ResourceError::Coverage)
@@ -2194,7 +2465,21 @@ mod native_service_assembly {
             let (content, service) = edges();
             with_graph(&[&root, &provider, &runtime], &content, &service, |graph| {
                 let capabilities = NativeCapabilityBindings::check(graph, &[], &[]).unwrap();
-                assert!(NativeDeploymentBindings::check(&capabilities, &[], &[], &[]).is_ok());
+                assert!(NativeDeploymentBindings::check(&capabilities, &[], &[], &[], &[]).is_ok());
+                assert_eq!(
+                    NativeDeploymentBindings::check(
+                        &capabilities,
+                        &[],
+                        &[],
+                        &[],
+                        &[NativeAction {
+                            name: "orphan",
+                            instance: 0
+                        }],
+                    )
+                    .err(),
+                    Some(ResourceError::ActionTarget)
+                );
                 assert_eq!(
                     NativeDeploymentBindings::check(
                         &capabilities,
@@ -2203,6 +2488,7 @@ mod native_service_assembly {
                             workspace: 7,
                             limits: resource_limits(1_000, 1)
                         }],
+                        &[],
                         &[],
                         &[],
                     )
@@ -2842,8 +3128,8 @@ mod native_service_assembly {
         ActionView, ActionVisibility, NamespaceBindings, NamespaceInput, TmpPolicy,
     };
     use packaging::native_deployment_bindings::{
-        Error as ResourceError, NativeDeploymentBindings, UserLimits, WorkspaceIsolation,
-        WorkspacePolicy,
+        Error as ResourceError, NativeAction, NativeDeploymentBindings, UserLimits,
+        WorkspaceIsolation, WorkspacePolicy, MAX_ACTIONS,
     };
     use packaging::native_service_bindings::{
         Error as BindError, NativeServiceBindings, ServiceSlotPolicy, ServiceUseBinding,

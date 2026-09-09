@@ -5333,3 +5333,47 @@ workspace 同 User 的混合模式与原资源层次共同通过；原代码/服
 packaging 全量 211 项、目标 rustfmt、OpenSpec strict、diff 和新增文档本地链接检查通过。
 本轮只改 host 装配输入和文档，没有修改 shared/kernel/HiveBase 机制或 C3 冻结工件，
 不声称测试证明了实际 VM/轻量执行或跨域 IPC。栈继续采用原 256KiB Thread/idle 预算。
+
+
+## 112. Action 名称引用同一 Native 部署
+
+2026-09-09，继续 4.2，按用户授权采用推荐方案。Native 部署已固定 entry/executable、
+workspace/User、初始 CAP、ENV 和资源；Action 不再保存第二份选型。新增
+`NativeAction { name, instance }`，只引用同一组合内的已检查部署，直接并入
+`NativeDeploymentBindings::check`，旧调用明确传空表，不再套一层绑定对象。
+设计见[Native Action 声明](native-action-design.md)。
+
+名称域选 `(目标 workspace,目标 User,name)`，允许不同用户的同名命令，也允许同一
+目标有多个别名。同域名称唯一，表按完整三元键严格排序，instance 输入序号不决定
+顺序。名称复用现有 ActionView 的 1..=64 UTF-8 bytes 单组件规则；不复制 grammar，
+不做大小写/Unicode 自动归一化。越界引用、非法名称、乱序/重复及超过 256 项 host
+窗口均拒绝。这个上限不是 runtime quota，也不是 Named 可见性集合的 64 项上限。
+部署可以不公开 Action，空 Native 组合只能有空表；别名不创建 Process 或资源份额。
+
+普通 `/bin` 以 namespace 已绑定的 workspace/User 看自己的名称域，再过滤 Named/
+AllAuthorized 和当前授权；不扫描其它 User 的同名项。Named 中的名字可以暂时没有
+目标，后续 lookup 仍沿当前 AssemblyHead，这一点沿用原 namespace 设计。Action 表
+不能改变 namespace 已绑定的 subject，存在一个声明也不意味着调用者已经获准启动。
+真实签发/转交、WorkspaceAdmission、scoped LaunchAuthority 及 StartCommit 保持原链路，
+不会从名称、裸 UserId 或包签名创建跨用户启动权。
+
+Action 原始目标与声明得到保留，完整 Assembly 将承诺名称/目标，相关实例投影则
+不能把整张 Action 表作为输入；新别名不使无关代码实例失效。旧 ActionHandle 的 pin、
+新 lookup 的线性化和真实启动尚未实现，不用当前 host 表代签。argv、实际 EnvView、
+caller RawHandle、deadline/generation 与已用资源仍是每次 Launch 的输入/事实。
+长期直接 RPC 继续按 D71 原后置窗口，NativeAction 不定义永久封闭的 Action 目标全集。
+
+当前仍缺完整 canonical wire/identity、ActionHandle producer 与当前来源授权、gateway
+和普通执行联合验收，4.2 保持开放。没有修改 kernel/HiveBase/BootServiceSet 或栈预算。
+
+
+独立复核补充：`ActionView.assembler_deployment` 必须与真实 assembler binding、当前
+Action 表解析域及 head 联合认证。当前 namespace 只校验其名字格式，不能据此认为
+该来源有权发布 Action；这项继续保留在完整装配/lookup 门。
+
+
+验证：低消耗子代理完成调用迁移与两项测试初稿，父代理补充同域不同目标重名拒绝、
+跨 workspace/跨 User 同名正例、真实部署/provider 引用重排后的目标与资源保持，以及
+UTF-8 64-byte 与 256 项容量边界。原 self/profile/provenance fixture 全部继续通过，
+这些是静态声明/引用证据，不是运行 lookup 或启动证据。packaging 全量 213 项、
+OpenSpec strict、目标 rustfmt、diff 与新增文档本地链接检查通过。

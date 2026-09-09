@@ -187,6 +187,10 @@ RuntimeCode共享宿主执行域，Native target/class沿实际self/profile取�
 库级policy或重复format。实际HiveBase容器/trusted admission、跨workspace gateway边界
 及完整identity继续开放；generation不进入持久选择，4.2不关闭。packaging全量211项、
 OpenSpec strict与目标格式检查通过，细项见临时§111。
+§112将Native Action声明直接接入部署组合，按目标workspace/User/name严格排序并
+检查引用，只保存名称和原部署关联，不重复entry/subject。别名不创建实例或额度，
+Named过滤不要求当前表恰覆盖；完整wire/identity、旧Action pin和实际授权继续开放。
+packaging全量213项及OpenSpec/目标格式检查通过；细项见临时§112，4.2不关闭。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

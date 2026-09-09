@@ -17,7 +17,9 @@ State的节点也须核对部署域。原始node序号只用于输入引用，�
 ActionView选择、DataGrant挂载、tmp额度和外部view完整描述；不接收另一张app/deps/safe表。
 
 /bin保存当前workspace assembler的稳定部署声明键。visibility明确选择AllAuthorized或
-有序的有限action声明键集合（空集合即不可见）；每次lookup仍受当前授权，并读取当前
+有序的有限action声明键集合（空集合即不可见）；声明名按namespace所绑定的workspace/User
+域解析，不搜索其它User的同名项。Named名称不要求存在于某一固定版Action表，具体见
+[Native Action设计](native-action-design.md)。每次lookup仍受当前授权，并读取当前
 AssemblyHead。名称集合可以包含当前尚未发布的action，它是可见性上限，不是Action表。
 不编码action entry/provider或当前AssemblyHead，避免把动态目录反向嵌入实例身份。
 

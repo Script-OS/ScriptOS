@@ -288,6 +288,10 @@ Assembly包含action的声明键、目标节点、entry及选型，引用图中�
 记录再固定SourceAssemblyRevision、相关实例、exact executable、namespace及initial grants；
 由获授权assembler签发handle。旧handle pin原绑定，不能在launch时重新按alias搜索。
 
+Native Action声明现按[Action输入设计](native-action-design.md)接入同一部署组合（临时§112）：
+名称以目标workspace/User分域，只引用已选择的部署，不重复entry/profile或subject。
+完整wire/身份、lookup签发与旧handle的运行验证仍待闭合，不能把静态声明当执行授权。
+
 Package Store使用已提交exact图与原始ELF生成NativeLoadPlan，固定成员、直接边、符号/
 relocation、最终权限和placement约束；只有进程内RuntimeCode进入同一Native映射组，
 Service provider是独立进程。MM每次生成实际随机base和ResolvedNativeLayout，实际地址
