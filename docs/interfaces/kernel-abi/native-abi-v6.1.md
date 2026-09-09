@@ -1406,6 +1406,12 @@ fresh table 的空槽 generation 从 1 开始；EntryContract 静态固定每个
 机械形成。staging 失败不得推进目标 generation；猜中 raw 数值不产生 object reference，后续
 close/reuse 仍按正常 generation 规则。任何初始 handle 只在同一 StartCommit 线性化点可见。
 
+ordinary EntryContract 的完整结构由 [EntryContract v1](../../../openspec/changes/poc-to-target-cutover/entry-contract-design.md)
+和 `shared::entry_contract` 固定：槽位声明、Endpoint 完整接口身份及环境键 allowlist。
+16-byte ID 只是契约名；包内明确对象引用、完整描述 hash 和 Assembly 初始授权仍须联合
+核对。codec 通过或 Startup header 的 ID/环境模式匹配，都不表示 initial CAP 已获授权；
+这份普通进程描述也不替代 BootRootPolicy。
+
 ## 5. `wait_control`
 
 ### 5.1 寄存器和控制字

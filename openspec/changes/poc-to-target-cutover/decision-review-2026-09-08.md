@@ -4922,3 +4922,48 @@ realm身份；资源额度仍须来自独立授权，不能用C3物理容量替�
 版本表回归；ABI合同补全后再次fresh重建，两份最终输出的25项工件逐字相同。OpenSpec
 strict、目标rustfmt、diff与改动文档本地链接检查通过。本轮host parser及corpus变化不触及
 kernel/boot/root工件，不以重复QEMU替代ordinary Assembly与实际运行接线验收。
+
+## 103. Ordinary EntryContract完整结构与initial CAP授权分域
+
+2026-09-09，继续4.2，按用户授权采用推荐裁决。Native ABI已规定契约固定必需槽位，但
+原实现只有StartupData的16-byte ID，没有普通进程的完整声明。先写
+[EntryContract设计](entry-contract-design.md)，再实现shared无分配codec，避免从
+ServiceRequirements猜槽号或把C3固定root表推广成普通程序协议。
+
+EntryContract只声明启动结构：ID、排序的slot/type/purpose/presence、Endpoint完整接口
+三元组和env key allowlist。ID是稳定契约名，完整bytes仍须由manifest对象hash与Assembly
+承诺；同ID冲突描述必须拒绝。推荐复用Metadata作为carrier，但必须新增明确entry到对象
+引用并完成schema/self/profile迁移，禁止扫描magic、猜路径或依赖对象顺序。本轮没有接入
+该引用，已有ordinary包不能因为codec存在就被视为完整契约或通过用户准入。
+
+ProcessSelf和Namespace各恰一条且Required；stdio/cwd可不声明或Optional。ServiceClient/
+ServiceProvider均为Required Endpoint，EntrySpecific允许既有已定义HandleType，真实可转移性
+和权限仍由initial grant gate决定。最多32条描述但target_slot保持完整24-bit编码范围，
+admission另核对真实HandleTable容量，不把声明数量或槽号当成资源预约。
+
+所有Endpoint必须提供非零InterfaceId、exact revision和whole contract digest，非Endpoint
+不携带这些字段。实际provider、rights、source authority、operation budget、deadline、
+delegation和charge属于Assembly。所选NativeCodeClosure的Service use必须显式映射到初始
+槽，共享同槽需相同provider/完整policy/来源授权，不能合并不同grant的权限。RuntimeCode
+由宿主通过明确ABI传handle，不建立库私有HandleTable、ambient GetInterface或全局slot表。
+
+NoEnvironment必须没有key；Keys可以是空allowlist但仍要求EnvBlock。最多64个1..64-byte
+ASCII标识符，严格byte排序，无normalize/trim/case-fold。Startup核对只比较ID和环境模式，
+不替ENV服务认证键内容、来源或MM seal。wire固定64-byte header、64-byte slot和长度前缀
+key表，最大6272bytes，unknown/reserved/非规范长度全部拒绝；encode失败不改输出。
+
+低消耗子代理实现codec及测试初稿，父代理复核修正切片前长度校验、encoder槽号上限和
+服务槽可缺席性漏检，统一重写反例回归。每个wire mutation先断言确实改变了输入，避免
+原草稿把相同key-table长度当反例；最大工件实际同时使用32槽和64个64-byte key，避免用
+3槽样本声称最大容量。测试覆盖全部已定义type、用途/类型/可缺席性、完整接口、每个保留
+字节、诚实重写total的所有短body、环境键和双方Startup模式；Startup header由真实wire
+parser产生。已知线性或特权type的结构正例不作为实际初始授权可授予的证据。
+
+验证：shared all-features全量321项（新增8组）、packaging全量173项通过；RV64
+riscv64gc-unknown-none-elf无默认feature编译通过，OpenSpec strict、目标rustfmt、diff和
+改动文档本地链接检查通过。当前没有kernel/boot/root行为变化，不重写冻结工件。
+内核栈保持Thread/idle256KiB、runtime240KiB加entry16KiB、bootstrap64KiB、HS128KiB。
+
+下一步闭合包内明确契约引用与完整self验证，然后接Assembly slot/service/source/policy
+覆盖及实际InitialHandleTable/Startup/ENV消费。realm、资源、完整Assembly身份和普通用户
+启动仍须联合验收；本分量不关闭4.2。

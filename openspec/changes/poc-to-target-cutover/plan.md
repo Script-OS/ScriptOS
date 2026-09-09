@@ -144,6 +144,9 @@ child revision错配、cycle和mount shadow。完整Assembly外层wire及其余p
 §102以真实双import及循环RuntimeCode链接样本补齐共享/多variant/环证据，并修正ELF版本
 辅助记录不能越过下一个主记录的错误前提。每成员host重定位与重编号检查通过；ordinary
 realm必须是认证User subject，不能由user=None的静态namespace或资源槽身份推出。
+§103补普通EntryContract的完整结构codec：固定必需槽位、接口全文身份和env key allowlist，
+复用既有HandleType/Startup ABI。实际rights、provider/source和资源预算属于Assembly；
+包内明确描述引用、初始CAP覆盖及运行消费继续开放，结构通过不代表admission通过。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
