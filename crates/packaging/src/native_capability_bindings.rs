@@ -34,6 +34,7 @@ pub struct InstanceInput<'a, 'input> {
 pub struct NativeInstanceBindings<'a> {
     initial: InitialCapabilityBindings<'a>,
     environment: EnvironmentPolicy<'a>,
+    namespace_assembler: &'a str,
 }
 
 impl<'a> NativeInstanceBindings<'a> {
@@ -42,6 +43,9 @@ impl<'a> NativeInstanceBindings<'a> {
     }
     pub fn environment(&self) -> EnvironmentPolicy<'a> {
         self.environment
+    }
+    pub(crate) fn namespace_assembler(&self) -> &str {
+        self.namespace_assembler
     }
 }
 
@@ -136,6 +140,7 @@ impl<'a> NativeCapabilityBindings<'a> {
             instances.push(NativeInstanceBindings {
                 initial,
                 environment: input.environment,
+                namespace_assembler: input.namespace.assembler_deployment(),
             });
         }
         let mut providers = Vec::new();

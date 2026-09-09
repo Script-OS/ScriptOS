@@ -97,6 +97,7 @@ pub(crate) fn project(
             WorkspaceIsolation::VirtualMachine => 1,
             WorkspaceIsolation::TrustedSandbox => 2,
         });
+        blob(&mut out, row.assembler_deployment.as_bytes());
         resource(&mut out, row.limits);
     }
     count(

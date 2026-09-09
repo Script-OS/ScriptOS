@@ -220,6 +220,12 @@ impl<'a> NamespaceBindings<'a> {
         self.encode(true)
     }
 
+    /// Selected ActionView source key; the outer workspace binding must match.
+    /// This name is not proof of the source's current authority.
+    pub fn assembler_deployment(&self) -> &'a str {
+        self.input.actions.assembler_deployment
+    }
+
     /// Only explicitly marked owner display aliases are removed. All other names,
     /// owners, grants, roots, content/state choices and policy remain committed.
     pub fn related_projection(&self) -> Vec<u8> {

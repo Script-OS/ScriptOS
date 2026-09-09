@@ -5525,3 +5525,37 @@ checked内部关系缺失则暴露不变量错误，不输出占位引用。
 final变化传播，以及A-B/A-C冲突不能因遍历顺序遗漏。packaging全量228项通过，日志
 `target/native-correspondence-tests.log`；OpenSpec strict、目标rustfmt、diff与新增
 文档本地链接检查通过。shared/kernel/HiveBase及C3工件未变。
+
+## 117. workspace 的 assembler 来源与联合检查窗口分开
+
+2026-09-09，继续4.2，按用户授权采用推荐设计。核对现有workspace lifecycle、authority
+及Action设计后，明确多workspace Native组合只是host联合检查窗口。它可以同时核对
+provider、资源和共享对应，但不是多个workspace共用一份持久Assembly；各workspace
+仍独立拥有AssemblyHead、namespace/action view和snapshot。普通inspect不得因此暴露
+其它workspace的完整声明。当前SOSNSEL1/SOSNREL1是开发中preimage，没有冻结外部协议。
+
+generation、prevHead、CAS、OperationId和当前admission/trust属于提交/激活事务，不放进
+不可变选择identity。跨workspace服务的完整外层格式仍需显式external binding，描述
+目标域、来源和gateway/boundary约束；不能用live handle、原输入ordinal或互相递归引用
+AssemblyHash代填。本轮不添加多Head原子事务，也不删除已有跨workspace联合检查能力。
+
+本轮最小实现是给WorkspacePolicy补必填assembler_deployment，沿用已有稳定键格式。
+每个Native namespace的ActionView必须与所属workspace的来源声明相同。它可以引用
+本检查窗口之外的assembler来源，不按同名Native推断真实进程或权限。匹配检查只证明
+静态选择一致，当前来源认证、Head归属及实际Action签发仍归后续启动/提交门。
+
+NamespaceBindings公开已检查来源键，Native组合沿用原输入字符串的借用供外层核对，
+不另复制字符串、不解析opaque投影、不扩大InitialCapabilityBindings的借用范围。
+全量和相关encoder在workspace
+行的isolation后、11维资源前写入来源blob；相关namespace本来就保留该来源，这里补齐
+父域声明。来源变化会改变选择，不能把旧进程namespace悄悄换到新assembler。
+
+详细边界和字段顺序见[assembly身份设计](assembly-identity-design.md)。完整外层wire、
+identity链、当前授权和activation继续开放，4.2不勾选。内核栈沿用用户批准的较大容量，
+本轮不做单帧优化，不改shared/kernel/HiveBase或C3工件。
+
+验证：低消耗代理实现检查和来源变化反例，父代理复核并消除不必要的字符串复制，
+补多workspace各自不同来源及调换拒绝；原输入重编号仍保持全量/相关投影与静态对应。
+图外assembler来源合法，但来源变化取消旧静态匹配。packaging全量230项通过，日志
+`target/native-workspace-assembler-tests.log`；OpenSpec strict、目标rustfmt、diff与新增
+文档本地链接检查通过。

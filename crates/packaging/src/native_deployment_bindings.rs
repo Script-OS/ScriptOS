@@ -26,9 +26,12 @@ pub enum WorkspaceIsolation {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WorkspacePolicy {
+pub struct WorkspacePolicy<'a> {
     pub workspace: u64,
     pub isolation: WorkspaceIsolation,
+    /// Stable assembler source key within this workspace, not source authority.
+    /// The source need not be a Native deployment in this host check window.
+    pub assembler_deployment: &'a str,
     pub limits: ResourceLimits,
 }
 
@@ -56,11 +59,12 @@ pub enum Error {
     ActionName,
     ActionTarget,
     ActionOrder,
+    Assembler,
 }
 
 pub struct NativeDeploymentBindings<'a, 'bindings> {
     capabilities: &'bindings NativeCapabilityBindings<'a>,
-    workspaces: Vec<WorkspacePolicy>,
+    workspaces: Vec<WorkspacePolicy<'a>>,
     users: Vec<UserLimits>,
     instances: Vec<ResourceLimits>,
     actions: Vec<NativeAction<'a>>,
@@ -73,11 +77,13 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
     /// One isolation choice covers the whole workspace. All RuntimeCode members
     /// execute in their host Process's identity/CAP/state/fault domain; no member
     /// may acquire another deployment's policy by sharing package bytes.
+    /// Every namespace ActionView must select its workspace's assembler source.
+    /// Matching source keys does not authenticate the current Head or publisher.
     /// Actions are ordered by (target workspace, target User, name bytes).
     /// Empty actions and several aliases for one target are both valid.
     pub fn check(
         capabilities: &'bindings NativeCapabilityBindings<'a>,
-        workspaces: &[WorkspacePolicy],
+        workspaces: &[WorkspacePolicy<'a>],
         users: &[UserLimits],
         instances: &[ResourceLimits],
         actions: &[NativeAction<'a>],
@@ -122,6 +128,9 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
             if row.workspace != key {
                 return Err(Error::Coverage);
             }
+            if !crate::external_views::valid_key(row.assembler_deployment) {
+                return Err(Error::Assembler);
+            }
             if !row.limits.is_well_formed() {
                 return Err(Error::Limits);
             }
@@ -140,6 +149,12 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
         for (instance, &limits) in native.iter().zip(instances) {
             let initial = instance.initial();
             let deployment = initial.deployment();
+            let workspace = workspaces
+                .binary_search_by_key(&deployment.workspace, |row| row.workspace)
+                .map_err(|_| Error::Coverage)?;
+            if instance.namespace_assembler() != workspaces[workspace].assembler_deployment {
+                return Err(Error::Assembler);
+            }
             let parent = users
                 .binary_search_by_key(&(deployment.workspace, deployment.user), |row| {
                     (row.workspace, row.user)
@@ -182,7 +197,7 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
     pub fn capabilities(&self) -> &'bindings NativeCapabilityBindings<'a> {
         self.capabilities
     }
-    pub fn workspaces(&self) -> &[WorkspacePolicy] {
+    pub fn workspaces(&self) -> &[WorkspacePolicy<'a>] {
         &self.workspaces
     }
     pub fn users(&self) -> &[UserLimits] {

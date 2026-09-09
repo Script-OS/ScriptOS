@@ -274,7 +274,7 @@ little-endian `u32`；所有 blob/string 先写 little-endian `u64` 字节长度
 | 区段 | 编码内容 |
 | --- | --- |
 | forest | dependency forest blob；保留根序列、共享和环的 checked 投影，内部格式沿用既有 `u16` root/node count |
-| workspace | count；每行 `workspace:u64`、`isolation:u8`（VM=1，TrustedSandbox=2）、11 个资源 `u64`：`period_ns`、`cpu_time_ns`、`io_bytes`、`virtual_pages`、`preserve_pages`、`resident_pages`、`io_queue_entries`、`processes`、`threads`、`handle_entries`、`inbound_invocations` |
+| workspace | count；每行 `workspace:u64`、`isolation:u8`（VM=1，TrustedSandbox=2）、`assembler_deployment` blob、11 个资源 `u64`：`period_ns`、`cpu_time_ns`、`io_bytes`、`virtual_pages`、`preserve_pages`、`resident_pages`、`io_queue_entries`、`processes`、`threads`、`handle_entries`、`inbound_invocations` |
 | user | count；每行 `workspace:u64`、`user:u64`、同样 11 个资源 `u64` |
 | Native | count；实例按 `(workspace,key)` 的 declaration order 编码。每行依次为 deployment `workspace:u64`、`user:u64`、`key` blob、本实例 11 个资源 `u64`、root package 的 forest ordinal `u16`、完整 `code_projection` blob、code member count 与每个 member 的 forest ordinal `u16`、完整 namespace projection blob、ENV、choices、ServiceUse、client slots |
 | ENV | `NoEnvironment=0`；`CallerView=1` 后跟 `maximum_block_bytes:u32`、key count 和逐 key blob |
@@ -434,6 +434,33 @@ Native依赖传播也不引入反向clients集合，仍保持§115的final变化
 对应到确实存在的本代对象，重查当前来源/trust/realm授权、grant与单写lease/D90回收，
 并保持旧Action pin及资源使用事实。尤其不能因为返回pair就把新Assembly的namespace
 或Action绑定写进旧进程。完整Assembly wire/identity链与实际activation事务继续验收。
+
+### 多 workspace 组合与 assembler 来源（临时§117）
+
+`NativeDeploymentBindings` 可以把多个 workspace/User 的 Native 声明放在同一个联合
+host 检查窗口中；这只表示同一份 checked 输入同时核对跨域 provider 关系、资源边界和
+相关选择，不表示它们属于一份持久 Assembly。SOSNSEL1/SOSNREL1 仍是开发中的选择
+preimage，不能作为跨 workspace Assembly 或跨 Head 的持久协议。每个 workspace 独立
+拥有自己的 AssemblyHead、AssemblyRevision、namespace/action view 和 snapshot；普通
+namespace inspect 只能观察当前 workspace 的绑定，不能借联合输入泄漏远端 workspace
+的完整 Assembly、Action 表或 provider 配置。
+
+`WorkspaceGeneration`、当前 admission/trust 认证、CAS、`prevHead`、`OperationId` 和
+activation 事实属于提交/激活事务，不进入不可变选择 identity。它们必须在每个目标
+workspace 的 Head 提交与启动门重新核对；本节不引入跨 Head 原子事务。跨 workspace
+service 若进入完整静态 Assembly，必须以明确的 external binding 描述目标域、来源与
+gateway/boundary 约束；不能用原 Native ordinal、live endpoint/handle，或递归嵌入双方
+AssemblyHash 解决引用和环。
+
+`WorkspacePolicy` 另含必填的 `assembler_deployment` 字符串，格式遵循现有
+`valid_key`。它是该 workspace 内稳定的 assembler 来源声明键，不是权限证明，也不要求
+对应本 Native 图中的进程。`NativeDeploymentBindings::check` 必须要求每个实例的
+Namespace ActionView `assembler_deployment` 与所属 WorkspacePolicy 完全一致；源名字
+仍作为 external binding 保留，不能由声明自身证明 source authority。workspace 空表仍
+按原语义合法。SOSNSEL1 与 SOSNREL1 在每行 workspace 的 isolation 后、11维资源前
+编码该字符串 blob（u64字节长度及UTF-8 bytes）；
+related 投影已保留 ActionView 的同一来源，该字段在这里补充父域声明。其余代码、资源
+和 policy 语义不变，不增加兼容分支。
 
 ## Action、LoadPlan和缓存单向消费装配
 

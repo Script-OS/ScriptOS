@@ -1598,6 +1598,15 @@ mod native_service_assembly {
             deployments: [Deployment<'_>; 3],
             run: impl FnOnce(&DependencyBindings<'_>, &[InstanceInput<'_, '_>], &[ProviderPolicy<'_>]),
         ) {
+            with_deployments_and_assemblers(keys, deployments, ["assembler"; 3], run);
+        }
+
+        fn with_deployments_and_assemblers(
+            keys: Option<&[&str]>,
+            deployments: [Deployment<'_>; 3],
+            assemblers: [&str; 3],
+            run: impl FnOnce(&DependencyBindings<'_>, &[InstanceInput<'_, '_>], &[ProviderPolicy<'_>]),
+        ) {
             let (root, provider, _, interface) = fixtures(false);
             let (root, environment) = if let Some(keys) = keys {
                 let manifest = PackageManifest::parse(&root.manifest).unwrap();
@@ -1623,11 +1632,19 @@ mod native_service_assembly {
             let content = [runtime_edge(0, 2), runtime_edge(1, 2), runtime_edge(3, 2)];
             let services = [service_edge(0, 1, [11, 0]), service_edge(3, 1, [11, 0])];
             with_graph(&packages, &content, &services, |graph| {
-                let namespaces = [
-                    namespace_in(graph, &packages, 0, deployments[0]),
-                    namespace_in(graph, &packages, 1, deployments[1]),
-                    namespace_in(graph, &packages, 3, deployments[2]),
-                ];
+                let namespaces = [0, 1, 2].map(|i| {
+                    namespace_with_assembler(
+                        graph,
+                        &packages,
+                        [0, 1, 3][i],
+                        deployments[i],
+                        TmpPolicy {
+                            max_bytes: 0,
+                            max_entries: 0,
+                        },
+                        assemblers[i],
+                    )
+                });
                 let (candidates, limits) = rules(&interface);
                 let mut provider_limits = limits.clone();
                 let mut second_limits = limits.clone();
@@ -1729,12 +1746,20 @@ mod native_service_assembly {
         fn checked_deployment<'a, 'b>(
             capabilities: &'b NativeCapabilityBindings<'a>,
         ) -> NativeDeploymentBindings<'a, 'b> {
+            checked_deployment_with_assembler(capabilities, "assembler")
+        }
+
+        fn checked_deployment_with_assembler<'a, 'b>(
+            capabilities: &'b NativeCapabilityBindings<'a>,
+            assembler_deployment: &'a str,
+        ) -> NativeDeploymentBindings<'a, 'b> {
             let limits = resource_limits(1_000, 5);
             NativeDeploymentBindings::check(
                 capabilities,
                 &[WorkspacePolicy {
                     workspace: 7,
                     isolation: WorkspaceIsolation::VirtualMachine,
+                    assembler_deployment,
                     limits,
                 }],
                 &[UserLimits {
@@ -2341,6 +2366,7 @@ mod native_service_assembly {
                 let workspace = WorkspacePolicy {
                     workspace: 7,
                     isolation: WorkspaceIsolation::VirtualMachine,
+                    assembler_deployment: "assembler",
                     limits: resource_limits(1_000, 100),
                 };
                 let mut user = UserLimits {
@@ -2606,6 +2632,7 @@ mod native_service_assembly {
                     &capabilities,
                     &[WorkspacePolicy {
                         isolation: WorkspaceIsolation::VirtualMachine,
+                        assembler_deployment: "assembler",
                         workspace: 7,
                         limits: workspace,
                     }],
@@ -2623,6 +2650,7 @@ mod native_service_assembly {
                     bindings.workspaces(),
                     &[WorkspacePolicy {
                         isolation: WorkspaceIsolation::VirtualMachine,
+                        assembler_deployment: "assembler",
                         workspace: 7,
                         limits: workspace,
                     }]
@@ -2662,6 +2690,7 @@ mod native_service_assembly {
                 let policy = |isolation| WorkspacePolicy {
                     workspace: 7,
                     isolation,
+                    assembler_deployment: "assembler",
                     limits,
                 };
                 let vm = NativeDeploymentBindings::check(
@@ -2724,6 +2753,7 @@ mod native_service_assembly {
                 let workspace = WorkspacePolicy {
                     workspace: 7,
                     isolation: WorkspaceIsolation::VirtualMachine,
+                    assembler_deployment: "assembler",
                     limits: resource_limits(1_000, 10),
                 };
                 let user = UserLimits {
@@ -2779,6 +2809,7 @@ mod native_service_assembly {
                 let workspace = WorkspacePolicy {
                     workspace: 7,
                     isolation: WorkspaceIsolation::VirtualMachine,
+                    assembler_deployment: "assembler",
                     limits: resource_limits(1_000, 10),
                 };
                 let user = UserLimits {
@@ -2881,6 +2912,7 @@ mod native_service_assembly {
                     NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
                 let workspace = WorkspacePolicy {
                     isolation: WorkspaceIsolation::VirtualMachine,
+                    assembler_deployment: "assembler",
                     workspace: 7,
                     limits: resource_limits(1_000, 10),
                 };
@@ -2955,6 +2987,7 @@ mod native_service_assembly {
                     NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
                 let workspace = WorkspacePolicy {
                     isolation: WorkspaceIsolation::VirtualMachine,
+                    assembler_deployment: "assembler",
                     workspace: 7,
                     limits: resource_limits(1_000, 10),
                 };
@@ -3026,6 +3059,7 @@ mod native_service_assembly {
                     NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
                 let workspace = WorkspacePolicy {
                     isolation: WorkspaceIsolation::VirtualMachine,
+                    assembler_deployment: "assembler",
                     workspace: 7,
                     limits: resource_limits(1_000, 10),
                 };
@@ -3100,7 +3134,7 @@ mod native_service_assembly {
 
         #[test]
         fn resource_bindings_select_correct_parent_for_multiple_workspaces_and_users() {
-            with_deployments(
+            with_deployments_and_assemblers(
                 None,
                 [
                     Deployment {
@@ -3119,6 +3153,7 @@ mod native_service_assembly {
                         key: "other",
                     },
                 ],
+                ["assembler-seven", "assembler-eight", "assembler-seven"],
                 |graph, inputs, policies| {
                     let capabilities =
                         NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
@@ -3131,11 +3166,13 @@ mod native_service_assembly {
                     let workspaces = [
                         WorkspacePolicy {
                             isolation: WorkspaceIsolation::VirtualMachine,
+                            assembler_deployment: "assembler-seven",
                             workspace: 7,
                             limits: first,
                         },
                         WorkspacePolicy {
                             isolation: WorkspaceIsolation::TrustedSandbox,
+                            assembler_deployment: "assembler-eight",
                             workspace: 8,
                             limits: second,
                         },
@@ -3218,6 +3255,21 @@ mod native_service_assembly {
                     assert_eq!(bindings.actions()[0].instance, 0);
                     assert_eq!(bindings.actions()[1].instance, 2);
                     assert_eq!(bindings.actions()[2].instance, 1);
+
+                    let mut swapped_sources = workspaces;
+                    swapped_sources[0].assembler_deployment = "assembler-eight";
+                    swapped_sources[1].assembler_deployment = "assembler-seven";
+                    assert_eq!(
+                        NativeDeploymentBindings::check(
+                            &capabilities,
+                            &swapped_sources,
+                            &users,
+                            &instances,
+                            bindings.actions(),
+                        )
+                        .err(),
+                        Some(ResourceError::Assembler),
+                    );
 
                     // Input ordinals change; the names retain the same domain and exact target.
                     let order = [2usize, 0, 1];
@@ -3408,6 +3460,7 @@ mod native_service_assembly {
                         &capabilities,
                         &[WorkspacePolicy {
                             isolation: WorkspaceIsolation::VirtualMachine,
+                            assembler_deployment: "assembler",
                             workspace: 7,
                             limits: resource_limits(1_000, 1)
                         }],
@@ -3419,6 +3472,100 @@ mod native_service_assembly {
                     Some(ResourceError::Coverage)
                 );
             });
+        }
+
+        #[test]
+        fn workspace_assembler_must_match_each_native_namespace() {
+            with_inputs(|graph, inputs, policies| {
+                let capabilities =
+                    NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                let limits = resource_limits(1_000, 5);
+                let error = NativeDeploymentBindings::check(
+                    &capabilities,
+                    &[WorkspacePolicy {
+                        workspace: 7,
+                        isolation: WorkspaceIsolation::VirtualMachine,
+                        assembler_deployment: "other-assembler",
+                        limits,
+                    }],
+                    &[UserLimits {
+                        workspace: 7,
+                        user: 11,
+                        limits,
+                    }],
+                    &vec![limits; capabilities.instances().len()],
+                    &[],
+                )
+                .err()
+                .unwrap();
+                assert_eq!(error, ResourceError::Assembler);
+            });
+        }
+
+        #[test]
+        fn external_workspace_assembler_changes_projection_and_correspondence() {
+            with_deployments_and_assemblers(
+                None,
+                [
+                    Deployment {
+                        workspace: 7,
+                        user: 11,
+                        key: "app",
+                    },
+                    Deployment {
+                        workspace: 7,
+                        user: 11,
+                        key: "provider",
+                    },
+                    Deployment {
+                        workspace: 7,
+                        user: 11,
+                        key: "other",
+                    },
+                ],
+                ["assembler"; 3],
+                |graph, inputs, policies| {
+                    let previous =
+                        NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                    let previous = checked_deployment_with_assembler(&previous, "assembler");
+                    with_deployments_and_assemblers(
+                        None,
+                        [
+                            Deployment {
+                                workspace: 7,
+                                user: 11,
+                                key: "app",
+                            },
+                            Deployment {
+                                workspace: 7,
+                                user: 11,
+                                key: "provider",
+                            },
+                            Deployment {
+                                workspace: 7,
+                                user: 11,
+                                key: "other",
+                            },
+                        ],
+                        ["external-assembler"; 3],
+                        |graph, inputs, policies| {
+                            let current =
+                                NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                            let current =
+                                checked_deployment_with_assembler(&current, "external-assembler");
+                            assert_ne!(
+                                current.selection_projection(),
+                                previous.selection_projection()
+                            );
+                            assert_ne!(
+                                current.related_projection(0).unwrap(),
+                                previous.related_projection(0).unwrap()
+                            );
+                            assert!(current.correspondence(&previous).is_empty());
+                        },
+                    );
+                },
+            );
         }
 
         #[test]
@@ -4545,6 +4692,17 @@ mod native_service_assembly {
         deployment: Deployment<'a>,
         tmp: TmpPolicy,
     ) -> NamespaceBindings<'a> {
+        namespace_with_assembler(graph, packages, node, deployment, tmp, "assembler")
+    }
+
+    fn namespace_with_assembler<'a>(
+        graph: &DependencyBindings<'a>,
+        packages: &[&'a Fixture],
+        node: u16,
+        deployment: Deployment<'a>,
+        tmp: TmpPolicy,
+        assembler_deployment: &'a str,
+    ) -> NamespaceBindings<'a> {
         let objects: Vec<Vec<&[u8]>> = packages
             .iter()
             .map(|p| p.objects.iter().map(Vec::as_slice).collect())
@@ -4571,7 +4729,7 @@ mod native_service_assembly {
                 user: Some(deployment.user),
                 deployment: deployment.key,
                 actions: ActionView {
-                    assembler_deployment: "assembler",
+                    assembler_deployment,
                     visibility: ActionVisibility::AllAuthorized,
                 },
                 tmp,

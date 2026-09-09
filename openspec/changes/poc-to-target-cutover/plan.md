@@ -210,6 +210,11 @@ packaging全量225项通过。全局共享对应、完整wire/identity链仍待�
 输出局部索引pair。单根全相等的Runtime共享拆分/合并会排除A/B而保留独立C，前后
 不同包节点/Native顺序及双向环也已验证，packaging全量228项通过。运行对象/授权与
 lease关联、完整wire和identity链继续验收；4.2保持开放，细项见临时§116。
+§117明确多workspace Native组合只是host联合检查窗口，各workspace仍独立拥有
+AssemblyHead；generation/CAS/OperationId属于提交事务，不混入持久选择。WorkspacePolicy
+增加稳定assembler来源键，逐实例核对namespace ActionView同源，并纳入全量/相关投影。
+同名不证明当前来源权限，也不要求source恰在本Native图内。完整外层持久格式、跨域
+external binding/gateway及当前Head授权继续验收，4.2仍开放，见临时§117。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

@@ -32,6 +32,9 @@ assembler binding 读取当前 AssemblyHead。要求它永远恰覆盖某一版 
 外层还必须把 `ActionView.assembler_deployment` 与该 workspace 的真实 assembler
 binding、所解析的 Action 表及当前 head 联合核对；名字格式合法不证明它持有该表的
 权威。当前 checker 没有执行此来源认证，也没有把任意字符串变成可见或可执行目录。
+临时§117已补静态一致性：每个Namespace ActionView来源必须等于所属WorkspacePolicy
+的assembler_deployment；该来源可在本Native检查窗口之外。联合窗口不改变各workspace
+独立Head的边界，名字相等也不代替上述认证，详见[assembly身份设计](assembly-identity-design.md)。
 
 这里区分名称域和授权：表里存在目标、具有相同 UserId 或能读 `/bin` 都不签发启动权。
 ActionHandle 的真正签发/转交、调用者资格与 target LaunchAuthority 仍要消费当前
