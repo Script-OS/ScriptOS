@@ -5,7 +5,7 @@
 
 ## 身份与职责
 
-StateSchema是[完整package manifest](package-manifest-v1.0.md)的ObjectKind=8原始对象。
+StateSchema是[完整package manifest](package-manifest-v2.0.md)的ObjectKind=8原始对象。
 ObjectHash/byte length承诺完整bytes，State表选择scope、schema object和可选migration entry。
 同一schema可以用于User或Workspace scope，scope选择另进入manifest；schema不携带UserId、
 WorkspaceId、SafeBranch、grant、write lease或当前safe head。

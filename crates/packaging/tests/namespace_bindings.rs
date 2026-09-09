@@ -24,7 +24,11 @@ macro_rules! evidence {
 const PACKAGES: [PackageInput<'static>; 3] = [
     PackageInput {
         manifest: content!("consumer.manifest"),
-        objects: &[content!("answer.contract"), content!("consumer.elf")],
+        objects: &[
+            content!("answer.contract"),
+            content!("consumer.elf"),
+            content!("consumer.entry-contract"),
+        ],
         provenance: evidence!("consumer.provenance"),
     },
     PackageInput {

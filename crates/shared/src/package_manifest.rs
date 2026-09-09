@@ -4,7 +4,7 @@ use crate::package_requirements::{PackageContentRequirements, PackageVersion, Re
 use crate::package_service_requirements::PackageServiceRequirements;
 use crate::startup_abi::STARTUP_ABI_REVISION;
 
-pub const MAGIC: [u8; 8] = *b"SOSPKG01";
+pub const MAGIC: [u8; 8] = *b"SOSPKG02";
 pub const HEADER_BYTES: usize = 128;
 pub const RECORD_BYTES: [usize; 7] = [304, 208, 128, 136, 64, 16, 72];
 pub const MAX_COUNTS: [usize; 7] = [256, 64, 64, 64, 64, 2, 64];
@@ -71,6 +71,7 @@ pub struct Executable {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry<'a> {
     pub name: &'a str,
+    pub contract_object: u32,
     pub variants: u64,
     pub contract: [u8; 16],
     pub ready_contract: [u8; 32],
@@ -150,7 +151,7 @@ impl<'a> PackageManifest<'a> {
             return Err(Error::Framing);
         }
         if bytes[..8] != MAGIC
-            || r16(bytes, 8) != 1
+            || r16(bytes, 8) != 2
             || r16(bytes, 10) as usize != HEADER_BYTES
             || r32(bytes, 12) as usize != bytes.len()
         {
@@ -248,7 +249,7 @@ impl<'a> PackageManifest<'a> {
     /// Declaration digest only. Deep executable validation, provenance and publication are separate.
     #[cfg(feature = "package-format")]
     pub fn revision_digest(&self) -> [u8; 32] {
-        digest(b"ScriptOS Ordinary PackageRevision v1\0", self.bytes)
+        digest(b"ScriptOS Ordinary PackageRevision v2\0", self.bytes)
     }
     /// Check every original object, interface and content ABI declaration. Does not prove ELF/WASM
     /// behavior, ABI implementation, state semantics, provenance or executable authority.
@@ -307,6 +308,23 @@ impl<'a> PackageManifest<'a> {
             }
             if object.kind == ObjectKind::Symlink {
                 symlink_target(bytes)?;
+            }
+            if object.kind == ObjectKind::Metadata {
+                let mut contract = None;
+                for i in 0..self.counts[2] {
+                    let entry = Source::entry(self, i)?;
+                    if entry.contract_object == index as u32 {
+                        if contract.is_none() {
+                            contract = Some(
+                                crate::entry_contract::EntryContract::parse(bytes)
+                                    .map_err(|_| Error::Contract)?,
+                            );
+                        }
+                        if contract.as_ref().unwrap().id().bytes() != entry.contract {
+                            return Err(Error::Contract);
+                        }
+                    }
+                }
             }
         }
         if matched_exports.count_ones() as usize != self.counts[3]
@@ -441,9 +459,10 @@ impl<'a> Source<'a> for PackageManifest<'a> {
     }
     fn entry(&self, i: usize) -> Result<Entry<'a>, Error> {
         let b = self.row(2, i)?;
-        zero(&b[2..8])?;
+        zero(&b[2..4])?;
         Ok(Entry {
             name: text(b, 64, 64, r16(b, 0) as usize)?,
+            contract_object: r32(b, 4),
             variants: r64(b, 8),
             contract: array(b, 16),
             ready_contract: array(b, 32),
@@ -603,6 +622,25 @@ fn validate<'a>(s: &impl Source<'a>) -> Result<(), Error> {
         }
         if e.contract == [0; 16] || e.variants == 0 || !mask_valid(e.variants, c[1]) {
             return Err(Error::Contract);
+        }
+        let object = s.object(e.contract_object as usize)?;
+        if object.kind != ObjectKind::Metadata
+            || !(crate::entry_contract::HEADER_BYTES as u64
+                ..=crate::entry_contract::MAX_BYTES as u64)
+                .contains(&object.byte_length)
+        {
+            return Err(Error::Reference);
+        }
+        for j in 0..i {
+            let prior = s.entry(j)?;
+            if prior.contract == e.contract {
+                let prior_object = s.object(prior.contract_object as usize)?;
+                if prior_object.byte_length != object.byte_length
+                    || prior_object.hash != object.hash
+                {
+                    return Err(Error::Contract);
+                }
+            }
         }
         for j in 0..c[1] {
             if bit(e.variants, j) {
@@ -773,7 +811,7 @@ pub fn encode(input: &ManifestInput<'_>, output: &mut [u8]) -> Result<usize, Err
     }
     output[..total].fill(0);
     output[..8].copy_from_slice(&MAGIC);
-    w16(output, 8, 1);
+    w16(output, 8, 2);
     w16(output, 10, HEADER_BYTES as u16);
     w32(output, 12, total as u32);
     output[16..48].copy_from_slice(&input.package_id);
@@ -817,6 +855,7 @@ pub fn encode(input: &ManifestInput<'_>, output: &mut [u8]) -> Result<usize, Err
     for e in input.entries {
         let b = &mut output[cursor..cursor + 128];
         w16(b, 0, e.name.len() as u16);
+        w32(b, 4, e.contract_object);
         w64(b, 8, e.variants);
         b[16..32].copy_from_slice(&e.contract);
         b[32..64].copy_from_slice(&e.ready_contract);
@@ -904,7 +943,7 @@ fn w64(b: &mut [u8], o: usize, v: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const GOLDEN: &[u8] = include_bytes!("../tests/fixtures/package-manifest-v1.bin");
+    const GOLDEN: &[u8] = include_bytes!("../tests/fixtures/package-manifest-v2.bin");
     #[test]
     fn symlinks_cannot_supply_executable_or_runtime_variants() {
         with_input(|input| {
@@ -942,8 +981,8 @@ mod tests {
         });
     }
     fn with_input(run: impl FnOnce(ManifestInput<'_>)) {
-        let content = PackageContentRequirements::parse(&GOLDEN[2104..2288]).unwrap();
-        let services = PackageServiceRequirements::parse(&GOLDEN[2288..2368]).unwrap();
+        let content = PackageContentRequirements::parse(&GOLDEN[2408..2592]).unwrap();
+        let services = PackageServiceRequirements::parse(&GOLDEN[2592..2672]).unwrap();
         let objects = [
             Object {
                 path: "bin/app",
@@ -962,6 +1001,12 @@ mod tests {
                 kind: ObjectKind::Content,
                 byte_length: 9,
                 hash: [0x33; 32],
+            },
+            Object {
+                path: "entry/contract",
+                kind: ObjectKind::Metadata,
+                byte_length: 192,
+                hash: [0x55; 32],
             },
             Object {
                 path: "state/schema",
@@ -989,6 +1034,7 @@ mod tests {
         }];
         let entries = [Entry {
             name: "main",
+            contract_object: 3,
             variants: 1,
             contract: [0x77; 16],
             ready_contract: [0xbb; 32],
@@ -1016,7 +1062,7 @@ mod tests {
         }];
         let states = [State {
             scope: StateScope::User,
-            schema_object: 3,
+            schema_object: 4,
             migration_entry: Some(0),
         }];
         let aliases = [ContentAlias {
@@ -1043,7 +1089,7 @@ mod tests {
             let manifest = PackageManifest::parse(GOLDEN).unwrap();
             assert_eq!(manifest.package_id(), input.package_id);
             assert_eq!(manifest.version(), input.version);
-            assert_eq!(manifest.counts(), [4, 1, 1, 2, 1, 1, 1]);
+            assert_eq!(manifest.counts(), [5, 1, 1, 2, 1, 1, 1]);
             assert_eq!(manifest.as_bytes(), GOLDEN);
             for (i, o) in input.objects.iter().enumerate() {
                 assert_eq!(manifest.object(i), Some(*o));
@@ -1093,7 +1139,7 @@ mod tests {
         assert!(PackageManifest::parse(&bytes[..GOLDEN.len() + 1]).is_err());
         let mutations: &[(usize, &[u8])] = &[
             (0, b"X"),
-            (8, &[2]),
+            (8, &[1]),
             (10, &[127]),
             (12, &[0; 4]),
             (16, &[0; 32]),
@@ -1114,6 +1160,11 @@ mod tests {
         ];
         for (offset, value) in mutations {
             bytes[..GOLDEN.len()].copy_from_slice(GOLDEN);
+            assert_ne!(
+                &bytes[*offset..*offset + value.len()],
+                *value,
+                "ineffective mutation at {offset}"
+            );
             bytes[*offset..*offset + value.len()].copy_from_slice(value);
             assert!(
                 PackageManifest::parse(&bytes[..GOLDEN.len()]).is_err(),
@@ -1132,57 +1183,62 @@ mod tests {
             (176, b"/"),
             (176, &[255]),
             (183, b"x"),
-            (1344, &[4]),
-            (1348, &[2]),
-            (1349, &[0]),
-            (1349, &[4]),
-            (1350, &[1]),
-            (1352, &[0; 32]),
-            (1392, &[0; 16]),
-            (1408, &[5]),
-            (1412, &[0]),
-            (1414, &[0]),
-            (1416, &[0; 16]),
-            (1432, &[0; 32]),
-            (1464, &[0; 32]),
-            (1496, &[0; 32]),
-            (1528, &[2]),
-            (1536, &[2]),
-            (1544, &[1]),
-            (1554, &[1]),
-            (1560, &[0]),
-            (1560, &[2]),
-            (1568, &[1]),
-            (1620, &[1]),
-            (1682, &[3]),
-            (1683, &[1]),
-            (1688, &[0]),
-            (1688, &[16]),
-            (1688, &[4]),
-            (1720, &[0; 32]),
-            (1756, &[1]),
-            (1952, &[0; 16]),
-            (1968, &[0; 4]),
-            (1972, &[2]),
-            (1976, &[1]),
-            (1980, &[1]),
-            (1984, &[0; 32]),
-            (2016, &[3]),
-            (2017, &[2]),
-            (2018, &[1]),
-            (2020, &[0]),
-            (2024, &[1]),
-            (2028, &[1]),
-            (2032, &[2]),
-            (2036, &[0, 0]),
-            (2038, &[1]),
-            (2047, &[1]),
-            (2104, b"X"),
-            (2288, b"X"),
+            (1648, &[4]),
+            (1652, &[2]),
+            (1653, &[0]),
+            (1653, &[4]),
+            (1654, &[1]),
+            (1656, &[0; 32]),
+            (1696, &[0; 16]),
+            (1712, &[5]),
+            (1716, &[0]),
+            (1718, &[0]),
+            (1720, &[0; 16]),
+            (1736, &[0; 32]),
+            (1768, &[0; 32]),
+            (1800, &[0; 32]),
+            (1832, &[2]),
+            (1840, &[2]),
+            (1848, &[1]),
+            (1858, &[1]),
+            (1864, &[0]),
+            (1864, &[2]),
+            (1872, &[1]),
+            (1924, &[1]),
+            (1986, &[3]),
+            (1987, &[1]),
+            (1992, &[0]),
+            (1992, &[16]),
+            (1992, &[4]),
+            (2024, &[0; 32]),
+            (2060, &[1]),
+            (2256, &[0; 16]),
+            (2272, &[0; 4]),
+            (2276, &[2]),
+            (2280, &[1]),
+            (2284, &[1]),
+            (2288, &[0; 32]),
+            (2320, &[3]),
+            (2321, &[2]),
+            (2322, &[1]),
+            (2324, &[0]),
+            (2328, &[1]),
+            (2332, &[1]),
+            (2336, &[2]),
+            (2340, &[0, 0]),
+            (2342, &[1]),
+            (2351, &[1]),
+            (2408, b"X"),
+            (2592, b"X"),
         ];
         let mut bytes = [0; 4096];
         for (offset, value) in cases {
             bytes[..GOLDEN.len()].copy_from_slice(GOLDEN);
+            assert_ne!(
+                &bytes[*offset..*offset + value.len()],
+                *value,
+                "ineffective mutation at {offset}"
+            );
             bytes[*offset..*offset + value.len()].copy_from_slice(value);
             assert!(
                 PackageManifest::parse(&bytes[..GOLDEN.len()]).is_err(),
@@ -1198,7 +1254,7 @@ mod tests {
                 assert!(encode(&input, &mut output[..len]).is_err());
                 assert_eq!(output, [0xa5; 4096]);
             }
-            let mut objects: [Object; 4] = core::array::from_fn(|i| input.objects[i]);
+            let mut objects = input.objects.to_vec();
             for path in [
                 "",
                 "/app",
@@ -1217,7 +1273,7 @@ mod tests {
                 assert_eq!(output, [0xa5; 4096]);
             }
             // Non-adjacent parent conflict: a, a-b, a/b, z.
-            for (o, path) in objects.iter_mut().zip(["a", "a-b", "a/b", "z"]) {
+            for (o, path) in objects.iter_mut().zip(["a", "a-b", "a/b", "y", "z"]) {
                 o.path = path;
             }
             let mut bad = input;
@@ -1287,12 +1343,15 @@ mod tests {
                 (ObjectKind::WasmCore, Format::WasmCore),
                 (ObjectKind::WasmComponent, Format::WasmComponent),
             ] {
-                let objects = [Object {
-                    path: "app",
-                    kind,
-                    byte_length: 8,
-                    hash: [1; 32],
-                }];
+                let objects = [
+                    Object {
+                        path: "app",
+                        kind,
+                        byte_length: 8,
+                        hash: [1; 32],
+                    },
+                    input.objects[3],
+                ];
                 let execs = [Executable {
                     object: 0,
                     format,
@@ -1304,10 +1363,14 @@ mod tests {
                     service_requirements: 0,
                     ..input.executables[0]
                 }];
+                let entries = [Entry {
+                    contract_object: 1,
+                    ..input.entries[0]
+                }];
                 let variant = ManifestInput {
                     objects: &objects,
                     executables: &execs,
-                    entries: input.entries,
+                    entries: &entries,
                     ..resource
                 };
                 let len = encode(&variant, &mut output).unwrap();
@@ -1381,6 +1444,9 @@ mod tests {
                 o.kind = ObjectKind::NativeElf;
                 o.byte_length = 17;
             }
+            objects[64].kind = ObjectKind::Metadata;
+            objects[64].byte_length = 192;
+            objects[64].hash = [0x55; 32];
             let execs: [Executable; 64] = core::array::from_fn(|i| Executable {
                 object: i as u32,
                 roles: ROLE_ENTRY,
@@ -1390,11 +1456,12 @@ mod tests {
             });
             let entries: [Entry; 64] = core::array::from_fn(|i| Entry {
                 name: core::str::from_utf8(&names[i]).unwrap(),
+                contract_object: 64,
                 variants: u64::MAX,
                 ..input.entries[0]
             });
             let large = ManifestInput {
-                objects: &objects[..64],
+                objects: &objects[..65],
                 executables: &execs,
                 entries: &entries,
                 exports: &[],
@@ -1423,7 +1490,7 @@ mod tests {
                 name: "runtime",
             }];
             let mut exports = [input.exports[0], input.exports[1]];
-            exports[1].objects = [12, 0, 0, 0];
+            exports[1].objects = [20, 0, 0, 0];
             let states = [State {
                 migration_entry: None,
                 ..input.states[0]
@@ -1440,7 +1507,7 @@ mod tests {
             let manifest = PackageManifest::parse(&output[..len]).unwrap();
             assert_eq!(manifest.content().get(0).unwrap().slot, 9);
             assert_eq!(manifest.executable(0).unwrap().content_requirements, 1);
-            assert_eq!(manifest.export(1).unwrap().objects, [12, 0, 0, 0]);
+            assert_eq!(manifest.export(1).unwrap().objects, [20, 0, 0, 0]);
             assert_eq!(manifest.state(0).unwrap().migration_entry, None);
             let execs = [Executable {
                 content_requirements: 1 << 9,
@@ -1455,7 +1522,7 @@ mod tests {
             )
             .is_err());
             // Absent migration must not carry an index, including a valid Entry index in another table.
-            output[2024..2028].copy_from_slice(&1u32.to_le_bytes());
+            output[2328..2332].copy_from_slice(&1u32.to_le_bytes());
             assert!(PackageManifest::parse(&output[..len]).is_err());
         });
     }
@@ -1464,13 +1531,32 @@ mod tests {
     #[test]
     fn raw_objects_and_real_interface_contract_are_cross_checked_without_promote_claim() {
         with_input(|input| {
-            let raw: [&[u8]; 4] = [
+            let mut entry_raw = [0u8; 192];
+            entry_raw[..8].copy_from_slice(b"SOSECTR1");
+            w16(&mut entry_raw, 8, 1);
+            w16(&mut entry_raw, 10, 64);
+            w32(&mut entry_raw, 12, 192);
+            entry_raw[16..32].fill(0x77);
+            w32(&mut entry_raw, 32, 6);
+            w16(&mut entry_raw, 36, 1);
+            w16(&mut entry_raw, 38, 2);
+            w16(&mut entry_raw, 40, 64);
+            entry_raw[42] = 1;
+            for (at, slot, kind, purpose) in [(64, 1, 4, 1), (128, 2, 13, 2)] {
+                w32(&mut entry_raw, at, slot);
+                w16(&mut entry_raw, at + 4, kind);
+                entry_raw[at + 6] = purpose;
+                entry_raw[at + 7] = 1;
+            }
+            crate::entry_contract::EntryContract::parse(&entry_raw).unwrap();
+            let raw: [&[u8]; 5] = [
                 b"wire native object\n",
                 include_bytes!("../tests/fixtures/interface-contract-v1.bin"),
                 b"resource\n",
+                &entry_raw,
                 include_bytes!("../tests/fixtures/state-schema-v1.bin"),
             ];
-            let objects: [Object; 4] = core::array::from_fn(|i| Object {
+            let objects: [Object; 5] = core::array::from_fn(|i| Object {
                 byte_length: raw[i].len() as u64,
                 hash: object_hash(raw[i]),
                 ..input.objects[i]
@@ -1555,7 +1641,7 @@ mod tests {
     fn complete_manifest_revision_binds_self_facts_in_one_preimage() {
         let parsed = PackageManifest::parse(GOLDEN).unwrap();
         let mut independent = blake3::Hasher::new();
-        independent.update(b"ScriptOS Ordinary PackageRevision v1\0");
+        independent.update(b"ScriptOS Ordinary PackageRevision v2\0");
         independent.update(&(GOLDEN.len() as u64).to_le_bytes());
         independent.update(GOLDEN);
         assert_eq!(parsed.revision_digest(), *independent.finalize().as_bytes());
@@ -1566,22 +1652,22 @@ mod tests {
             (48, 2),
             (144, 2),
             (176, b'B'),
-            (1352, 1),
-            (1384, 1),
-            (1432, 1),
-            (1496, 1),
-            (1568, 1),
-            (1590, 1),
-            (1720, 1),
-            (1984, 1),
-            (2040, b'R'),
-            (2136, 2),
+            (1656, 1),
+            (1688, 1),
+            (1736, 1),
+            (1800, 1),
+            (1872, 1),
+            (1894, 1),
+            (2024, 1),
+            (2288, 1),
+            (2344, b'R'),
+            (2440, 2),
         ] {
             output[..GOLDEN.len()].copy_from_slice(GOLDEN);
             output[offset] = value;
             // The Entry contract must change in both its declaration and referenced executable.
-            if offset == 1568 {
-                output[1416] = value;
+            if offset == 1872 {
+                output[1720] = value;
             }
             assert_ne!(
                 PackageManifest::parse(&output[..GOLDEN.len()])

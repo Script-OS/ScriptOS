@@ -7,7 +7,7 @@ use shared::package_manifest::{self, PackageManifest};
 
 const ELF: &[u8] = include_bytes!("fixtures/native-notes/carrier.elf");
 const STRIPPED: &[u8] = include_bytes!("fixtures/native-notes/carrier-no-sections.elf");
-const MANIFEST: &[u8] = include_bytes!("../../shared/tests/fixtures/package-manifest-v1.bin");
+const MANIFEST: &[u8] = include_bytes!("../../shared/tests/fixtures/package-manifest-v2.bin");
 
 fn put32(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
@@ -40,8 +40,8 @@ fn manifest_for(raw: &[u8], content: u64, services: u64) -> Vec<u8> {
     let mut manifest = MANIFEST.to_vec();
     put64(&mut manifest, 128 + 8, raw.len() as u64);
     manifest[128 + 16..128 + 48].copy_from_slice(&package_manifest::object_hash(raw));
-    put64(&mut manifest, 1344 + 184, content);
-    put64(&mut manifest, 1344 + 192, services);
+    put64(&mut manifest, 1648 + 184, content);
+    put64(&mut manifest, 1648 + 192, services);
     manifest
 }
 
@@ -176,14 +176,14 @@ fn manifest_checks_exact_object_and_executable_declarations() {
     for offset in [
         128 + 8,
         128 + 16,
-        1344 + 8,
-        1344 + 40,
-        1344 + 48,
-        1344 + 88,
-        1344 + 120,
-        1344 + 152,
-        1344 + 184,
-        1344 + 192,
+        1648 + 8,
+        1648 + 40,
+        1648 + 48,
+        1648 + 88,
+        1648 + 120,
+        1648 + 152,
+        1648 + 184,
+        1648 + 192,
     ] {
         let mut bad = canonical.clone();
         bad[offset] ^= 1;
@@ -253,12 +253,12 @@ fn nonempty_requirements_are_exact_subsets_not_chosen_providers() {
         Some(packaging::native_dynamic::Error::Requirement)
     );
     for offset in [
-        2104 + 24 + 8,
-        2104 + 24 + 40,
-        2104 + 24 + 64,
-        2104 + 24 + 96,
-        2104 + 24 + 128,
-        2288 + 24 + 24,
+        2408 + 24 + 8,
+        2408 + 24 + 40,
+        2408 + 24 + 64,
+        2408 + 24 + 96,
+        2408 + 24 + 128,
+        2592 + 24 + 24,
     ] {
         let mut bad = canonical.clone();
         bad[offset] ^= 1;

@@ -13,6 +13,7 @@ macro_rules! evidence {
     };
 }
 const CONTRACT: &[u8] = content!("answer.contract");
+const ENTRY: &[u8] = content!("consumer.entry-contract");
 const ELF: &[u8] = content!("consumer.elf");
 const MANIFEST: &[u8] = content!("consumer.manifest");
 const ATTESTATION: &[u8] = evidence!("consumer.provenance");
@@ -60,9 +61,13 @@ fn actual_build_records_bind_six_self_revisions_and_preserve_one_to_many_provena
         ),
     ] {
         let manifest = PackageManifest::parse(manifest).unwrap();
+        let objects = if manifest.counts()[2] == 0 {
+            vec![CONTRACT, elf]
+        } else {
+            vec![CONTRACT, elf, ENTRY]
+        };
         let fact =
-            verify_package_provenance(&manifest, &[CONTRACT, elf], attestation, 1, &[trusted()])
-                .unwrap();
+            verify_package_provenance(&manifest, &objects, attestation, 1, &[trusted()]).unwrap();
         assert_eq!(
             fact.expected_package_revision_digest(),
             manifest.revision_digest()
@@ -148,6 +153,8 @@ fn actual_build_records_bind_six_self_revisions_and_preserve_one_to_many_provena
         "provider-imports.bin",
         "generator.rs",
         "provenance.rs",
+        "entry_contract.rs",
+        "consumer.entry-contract",
         "answer.map",
         "answer.contract",
         "native-content-consumer.rs",
@@ -158,11 +165,17 @@ fn actual_build_records_bind_six_self_revisions_and_preserve_one_to_many_provena
         assert!(names.contains(&required));
     }
     let manifest = PackageManifest::parse(MANIFEST).unwrap();
-    let a = verify_package_provenance(&manifest, &[CONTRACT, ELF], ATTESTATION, 1, &[trusted()])
-        .unwrap();
+    let a = verify_package_provenance(
+        &manifest,
+        &[CONTRACT, ELF, ENTRY],
+        ATTESTATION,
+        1,
+        &[trusted()],
+    )
+    .unwrap();
     let b = verify_package_provenance(
         &manifest,
-        &[CONTRACT, ELF],
+        &[CONTRACT, ELF, ENTRY],
         evidence!("second-consumer.provenance"),
         1,
         &[trusted()],
@@ -195,7 +208,7 @@ fn current_policy_and_computed_revision_cannot_be_selected_by_attestation() {
     use BuildProvenanceError as E;
     let manifest = PackageManifest::parse(MANIFEST).unwrap();
     let check = |attestation: &[u8], epoch, keys: &[TrustedProvenanceKey]| {
-        verify_package_provenance(&manifest, &[CONTRACT, ELF], attestation, epoch, keys)
+        verify_package_provenance(&manifest, &[CONTRACT, ELF, ENTRY], attestation, epoch, keys)
             .err()
             .unwrap()
     };
@@ -235,7 +248,14 @@ fn current_policy_and_computed_revision_cannot_be_selected_by_attestation() {
     changed[56..60].copy_from_slice(&7u32.to_le_bytes());
     let changed = PackageManifest::parse(&changed).unwrap();
     assert_eq!(
-        verify_package_provenance(&changed, &[CONTRACT, ELF], ATTESTATION, 1, &[trusted()]).err(),
+        verify_package_provenance(
+            &changed,
+            &[CONTRACT, ELF, ENTRY],
+            ATTESTATION,
+            1,
+            &[trusted()]
+        )
+        .err(),
         Some(ProvenanceError::Attestation(E::PackageRevisionMismatch))
     );
 }
@@ -265,7 +285,7 @@ fn valid_signatures_cannot_bypass_self_checks_or_revision_namespace() {
     let (signed, key) = synthetic_signature(payload);
     verify_build_provenance_attestation(&signed, m.revision_digest(), 1, &[key]).unwrap();
     assert_eq!(
-        verify_package_provenance(&m, &[CONTRACT, &raw], &signed, 1, &[key]).err(),
+        verify_package_provenance(&m, &[CONTRACT, &raw, ENTRY], &signed, 1, &[key]).err(),
         Some(ProvenanceError::Contents(ContentError::UnsupportedHeader))
     );
     // An externally supplied root-domain identity is not an ordinary revision.
@@ -275,7 +295,7 @@ fn valid_signatures_cannot_bypass_self_checks_or_revision_namespace() {
     payload.package_revision_digest = *blake3::hash(&root_preimage).as_bytes();
     let (signed, key) = synthetic_signature(payload);
     assert_eq!(
-        verify_package_provenance(&original, &[CONTRACT, ELF], &signed, 1, &[key]).err(),
+        verify_package_provenance(&original, &[CONTRACT, ELF, ENTRY], &signed, 1, &[key]).err(),
         Some(ProvenanceError::Attestation(
             BuildProvenanceError::PackageRevisionMismatch
         ))
@@ -291,4 +311,51 @@ fn valid_signatures_cannot_bypass_self_checks_or_revision_namespace() {
         .err(),
         Some(ProvenanceError::Contents(ContentError::ObjectContent))
     );
+}
+
+#[test]
+fn full_entry_description_is_package_content_and_signatures_cannot_replace_validation() {
+    let original = PackageManifest::parse(MANIFEST).unwrap();
+    let entry = original.entry(0).unwrap();
+    assert_eq!(entry.contract_object, 2);
+    let original_id = entry.contract;
+    for malformed in [false, true] {
+        let mut description = ENTRY.to_vec();
+        if malformed {
+            description[43] = 1; // EntryContract header reserved byte.
+        } else {
+            // Same ID, different declared Namespace slot: valid structure, different self.
+            description[128..132].copy_from_slice(&2u32.to_le_bytes());
+        }
+        assert_ne!(description, ENTRY);
+        let mut bytes = MANIFEST.to_vec();
+        let at =
+            manifest::HEADER_BYTES + entry.contract_object as usize * manifest::RECORD_BYTES[0];
+        bytes[at + 16..at + 48].copy_from_slice(&manifest::object_hash(&description));
+        let changed = PackageManifest::parse(&bytes).unwrap();
+        assert_eq!(changed.entry(0).unwrap().contract, original_id);
+        assert_ne!(changed.revision_digest(), original.revision_digest());
+        let mut payload = BuildProvenanceView::parse(ATTESTATION).unwrap().payload();
+        payload.package_revision_digest = changed.revision_digest();
+        let (signed, key) = synthetic_signature(payload);
+        verify_build_provenance_attestation(&signed, changed.revision_digest(), 1, &[key]).unwrap();
+        let objects = [CONTRACT, ELF, description.as_slice()];
+        let result = verify_package_provenance(&changed, &objects, &signed, 1, &[key]);
+        if malformed {
+            assert_eq!(
+                result.err(),
+                Some(ProvenanceError::Contents(ContentError::ObjectContent))
+            );
+            assert!(packaging::native_profile::check_package(&changed, &objects).is_err());
+        } else {
+            result.unwrap();
+            packaging::native_profile::check_package(&changed, &objects).unwrap();
+            assert_eq!(
+                verify_package_provenance(&changed, &objects, ATTESTATION, 1, &[trusted()]).err(),
+                Some(ProvenanceError::Attestation(
+                    BuildProvenanceError::PackageRevisionMismatch
+                ))
+            );
+        }
+    }
 }

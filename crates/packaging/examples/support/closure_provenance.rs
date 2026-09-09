@@ -13,6 +13,10 @@ fn record(out: &Path, name: &str, bytes: &[u8]) -> [u8; 32] {
 pub(super) fn finish(out: &Path, stems: &[&str], key: &SigningKey) {
     let mut sources = BTreeMap::from([
         (
+            "entry_contract.rs".to_owned(),
+            include_bytes!("entry_contract.rs").to_vec(),
+        ),
+        (
             "closure_cycle.rs".to_owned(),
             include_bytes!("closure_cycle.rs").to_vec(),
         ),
@@ -31,7 +35,7 @@ pub(super) fn finish(out: &Path, stems: &[&str], key: &SigningKey) {
         if name.starts_with("map")
             || matches!(
                 path.extension().and_then(|s| s.to_str()),
-                Some("S" | "bin" | "contract")
+                Some("S" | "bin" | "contract" | "entry-contract")
             )
         {
             sources.insert(name.to_owned(), fs::read(path).unwrap());

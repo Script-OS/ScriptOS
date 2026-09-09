@@ -23,7 +23,7 @@
 
 - **C4 namespace/DataGrant设计前置（2026-09-09）**：七根使用同一checked Content/State/Action/授权选择，持久binding名称按UTF-8原bytes比较，显示owner alias显式分域。DataGrant撤销关闭新操作及派生，已打开目录/文件/派生流仍受原lineage约束；完成等待旧访问事务和MM typed映射回收，不回滚已接受业务effect。持久撤销独立于workspace snapshot，原provider处理授权，不新增SYSTEM root。详见[namespace授权设计](namespace-authority-design.md)和临时§98；完整wire/identity及运行验收仍待实现。
 
-- **C4完整ordinary manifest外层（2026-09-09）**：唯一128-byte header和七固定表加已有两requirements表，共享parser/encoder使用相同引用校验。原始对象以独立Package Object域hash，PackageRevision只hash完整canonical manifest；Executable的profile、进程内content ordinal mask和进程外service ordinal mask分离。ProvidedInterface须对self contract原始bytes重算ID/revision/digest；这是结构/内容核对，不代签ELF/WASM/ABI/state语义、provenance或发布。详见package-manifest-v1.0.md与临时§80。
+- **C4完整ordinary manifest外层（2026-09-09）**：唯一128-byte header和七固定表加已有两requirements表，共享parser/encoder使用相同引用校验。原始对象以独立Package Object域hash，PackageRevision只hash完整canonical manifest；Executable的profile、进程内content ordinal mask和进程外service ordinal mask分离。ProvidedInterface须对self contract原始bytes重算ID/revision/digest；这是结构/内容核对，不代签ELF/WASM/ABI/state语义、provenance或发布。详见package-manifest-v2.0.md与临时§80。
 
 - **C4 package interface contract（2026-09-09）**：完整契约使用有界machine operation表及每操作十个固定协议栏目，摘要覆盖完整bytes。业务Invoke/Send/StreamControl映射现有kernel Start/Send，reply结构独立表达，bulk terminal语义不可被部署改变。文本是作者协议声明，parser不证明provider行为；实际资源与授权仍由Assembly policy求交。唯一shared codec和`package-format`摘要feature见interface-contract-v1.0.md，取舍/证据见临时§79。
 

@@ -1,4 +1,4 @@
-# Ordinary package manifest v1.0
+# Ordinary package manifest v2.0
 
 > 2026-09-09，按用户授权采用推荐方案。语义归属为Package Store §2.12与Native §2.18。
 > 唯一wire实现：`crates/shared/src/package_manifest.rs`。
@@ -13,8 +13,8 @@ ServiceRequirements。最后两表使用各自现有v1 codec，连完整header�
 
 | header offset | bytes | 值 |
 | --- | --- | --- |
-| 0 | 8 | ASCII `SOSPKG01` |
-| 8 | 2 | schema=1 |
+| 0 | 8 | ASCII `SOSPKG02` |
+| 8 | 2 | schema=2 |
 | 10 | 2 | header bytes=128 |
 | 12 | 4 | total bytes，必须与完整布局及输入全长相等 |
 | 16 | 32 | 非零logical PackageId |
@@ -32,7 +32,7 @@ Objects至少一项，其余可空。末两表即使没有requirements也各有2
 
 ```text
 ObjectHash = BLAKE3("ScriptOS Package Object v1\0" || u64LE(raw byte length) || raw bytes)
-PackageRevision = BLAKE3("ScriptOS Ordinary PackageRevision v1\0"
+PackageRevision = BLAKE3("ScriptOS Ordinary PackageRevision v2\0"
                         || u64LE(manifest byte length) || canonical complete manifest bytes)
 ```
 
@@ -109,12 +109,24 @@ ABI/loader/derived profile及未支持WASM不能promote，不能降级为Resourc
 
 ## Entries：128 bytes
 
-name byte length u16@0、reserved0@2..8、Executable variant mask u64@8、EntryContractId[16]@16、
+name byte length u16@0、reserved0 u16@2、EntryContract object index u32@4、
+Executable variant mask u64@8、EntryContractId[16]@16、
 optional ReadyContractDigest[32]@32（全零=无声明）、name[64]@64（尾部全零）。
 
 mask非空且引用Entry role；全部候选的EntryContract与本组相等。每个Entry role必须被至少一个
 Entry引用；同object可用不同entry name公开同一启动契约。按name bytes严格排序。Ready声明
 不含StartAfter/timeout或bootstrap authority；无声明不自动获得任意service启动时序保证。
+
+每个Entry的contract_object必须指向同self的Metadata，声明长度在64..6272内，完整内容
+再由[EntryContract v1](../../../openspec/changes/poc-to-target-cutover/entry-contract-design.md)解析，
+核对描述ID与Entry相等。相同ID的各Entry引用对象须有相同ObjectHash/byte length；允许不同
+路径保存相同描述，拒绝同名契约的冲突内容。所有variant仍须匹配同一ID，不能只用16-byte
+名字掩盖完整描述的差异。跨包同ID冲突及真实初始授权继续由Assembly联合检查。
+
+check_objects在原有逐对象读取中检查被明确引用的Metadata，不再次调用内容callback，也
+不扫描其它Metadata的magic。未引用元数据保持普通内容身份；格式通过不证明ProcessSelf、
+Namespace或服务CAP已实际授予。schema v1不再接受，旧包须由生产者重新生成manifest及
+对应provenance；没有自动迁移或隐式契约。
 
 所有64-byte name/alias为1–64-byte UTF8单个路径分量，沿用path分量禁则；名字不等于Action alias。
 variant的目标兼容性与唯一选型仍由assembler完成，并锁入Assembly；启动失败无隐式fallback。
@@ -169,6 +181,6 @@ encoder先验证全部结构和引用再写output，失败零写入；不能用�
 
 `revision_digest`只重算已canonical manifest的声明身份。对象内容核对必须覆盖每个self对象的
 原始长度/hash，并对InterfaceContract和AbiContract使用各自codec交叉校验全部引用；这仍不证明
-ELF/WASM实际行为符合ABI全文，也不解释state业务语义。StateSchema及Symlink还需通过上述
+ELF/WASM实际行为符合ABI全文，也不解释state业务语义。被Entry引用的Metadata、StateSchema及Symlink还需通过上述
 完整声明/目标文本检查；Symlink合法不证明目标可见或可解析。没有任何parser/hash成功能代替深层
 promote、来源验签、持久发布或运行期授权。

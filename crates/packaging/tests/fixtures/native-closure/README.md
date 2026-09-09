@@ -20,6 +20,9 @@ imports `alpha` from `ca`. The builder first links a seed DSO, then builds both
 versioned dependency edges, emits exact ScriptOS notes, and relinks both final
 libraries. The code uses a bounded depth argument and needs no constructors.
 Each cycle package contains alpha and beta contracts followed by its ELF object.
+Entry packages `e` and `ce` append `z/entry.contract` Metadata and reference it explicitly
+from manifest v2. Their descriptors require ProcessSelf slot 0, Namespace slot 1 and
+NoEnvironment; these do not claim actual CAP staging or startup implementation.
 
 Tests pass the complete self/profile/provenance gate, derive closure members and
 map each Content slot to its real note/NEEDED ordinal before materializing every
@@ -38,11 +41,12 @@ RUST_MIN_STACK=33554432 cargo +stable test -p packaging --test native_code_closu
 The output directory must not exist. Use a test key authorized for local fixtures;
 its public key becomes this corpus's explicit test trust input. To replace the
 corpus, copy only the ten checked ELF/manifest/provenance triples (`e`, `p`,
-`ca`, `cb`, `ce`, with full and `-no-sections` variants), the three contracts,
+`ca`, `cb`, `ce`, with full and `-no-sections` variants), the three ABI contracts, `e.entry-contract`, `ce.entry-contract`,
 `builder.pub` and the nine `.record` files. Preserve this README.
 
 `source-content.record` contains a length-coded archive of the actual generator,
-its support modules, assembly, version scripts, contracts and native note inputs.
+its support modules (including `entry_contract.rs`), assembly, version scripts,
+ABI/EntryContract descriptors and native note inputs.
 `source-revision.record` indexes their hashes. Other records separately capture
 LLVM binaries/versions, target flags, commands, linker inputs, local environment
 and the public test builder. Cargo does not compile these Native payloads; its

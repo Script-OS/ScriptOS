@@ -7,6 +7,7 @@ use shared::machine_generation::MachineGenerationManifest;
 use shared::package_manifest::PackageManifest;
 
 const CONTRACT: &[u8] = include_bytes!("fixtures/native-content/answer.contract");
+const ENTRY: &[u8] = include_bytes!("fixtures/native-content/consumer.entry-contract");
 const PUBLIC: [u8; 32] = *include_bytes!("fixtures/native-provenance/builder.pub");
 
 macro_rules! sample {
@@ -65,7 +66,12 @@ fn actual_native_attestations_consume_the_checked_policy_epoch_and_roster() {
     assert_eq!(policy.keys(), keys);
     for (bytes, elf, attestation) in SAMPLES {
         let manifest = PackageManifest::parse(bytes).unwrap();
-        native_profile::check_package(&manifest, &[CONTRACT, elf]).unwrap();
+        let objects = if manifest.counts()[2] == 0 {
+            vec![CONTRACT, elf]
+        } else {
+            vec![CONTRACT, elf, ENTRY]
+        };
+        native_profile::check_package(&manifest, &objects).unwrap();
         let expected = manifest.revision_digest();
         let fact = policy.verify(attestation, expected).unwrap();
         assert_eq!(fact.expected_package_revision_digest(), expected);
@@ -82,7 +88,7 @@ fn valid_signature_does_not_override_current_policy_or_expected_self() {
     let policy = machine.provenance_policy();
     let (bytes, elf, attestation) = SAMPLES[0];
     let manifest = PackageManifest::parse(bytes).unwrap();
-    native_profile::check_package(&manifest, &[CONTRACT, elf]).unwrap();
+    native_profile::check_package(&manifest, &[CONTRACT, elf, ENTRY]).unwrap();
     let revision = manifest.revision_digest();
     let changed_epoch = machine_with_provenance(2, &keys).provenance_policy();
     assert_eq!(

@@ -162,7 +162,9 @@ pub(super) fn build(out: &Path, service: &PackageServiceRequirements<'_>) -> Vec
         );
         for name in [stem, stripped] {
             let raw = fs::read(out.join(format!("{name}.elf"))).unwrap();
-            let objects = [
+            let entry_raw = (note.roles & ROLE_ENTRY != 0)
+                .then(|| super::entry_contract::encode_core(note.entry_contract));
+            let mut objects = vec![
                 Object {
                     path: "contracts/alpha",
                     kind: ObjectKind::AbiContract,
@@ -182,6 +184,17 @@ pub(super) fn build(out: &Path, service: &PackageServiceRequirements<'_>) -> Vec
                     hash: pm::object_hash(&raw),
                 },
             ];
+            let mut raw_objects = vec![&alpha[..], &beta[..], raw.as_slice()];
+            if let Some(ref entry_raw) = entry_raw {
+                fs::write(out.join(format!("{name}.entry-contract")), entry_raw).unwrap();
+                objects.push(Object {
+                    path: "z/entry.contract",
+                    kind: ObjectKind::Metadata,
+                    byte_length: entry_raw.len() as u64,
+                    hash: pm::object_hash(entry_raw),
+                });
+                raw_objects.push(entry_raw.as_slice());
+            }
             let exports: Vec<_> = exported
                 .into_iter()
                 .map(|contract| Export {
@@ -197,6 +210,7 @@ pub(super) fn build(out: &Path, service: &PackageServiceRequirements<'_>) -> Vec
                     variants: 1,
                     contract: note.entry_contract,
                     ready_contract: [0; 32],
+                    contract_object: 3,
                 })
                 .into_iter()
                 .collect();
@@ -205,7 +219,7 @@ pub(super) fn build(out: &Path, service: &PackageServiceRequirements<'_>) -> Vec
                 name,
                 id,
                 &objects,
-                &[&alpha, &beta, &raw],
+                &raw_objects,
                 &[executable(note, 2, 1)],
                 &exports,
                 &entries,

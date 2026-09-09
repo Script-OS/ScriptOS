@@ -4,7 +4,7 @@ from pathlib import Path
 import struct
 
 ROOT = Path(__file__).resolve().parent
-OUT = ROOT / "package-manifest-v1.bin"
+OUT = ROOT / "package-manifest-v2.bin"
 
 def u16(v): return struct.pack("<H", v)
 def u32(v): return struct.pack("<I", v)
@@ -25,7 +25,7 @@ def executable():
             bytes([0xaa]) * 32 + u64(1) + u64(1) + u64(0))
 
 def entry():
-    return u16(4) + bytes(6) + u64(1) + bytes([0x77]) * 16 + bytes([0xbb]) * 32 + fixed_text("main", 64)
+    return u16(4) + u16(0) + u32(3) + u64(1) + bytes([0x77]) * 16 + bytes([0xbb]) * 32 + fixed_text("main", 64)
 
 def export(name, kind, mask, digest):
     return u16(len(name.encode())) + bytes([kind]) + bytes(5) + u64(mask) + bytes(24) + bytes([digest]) * 32 + fixed_text(name, 64)
@@ -34,7 +34,7 @@ def provided():
     return u64(0x0102030405060708) + u64(9) + u32(3) + u32(1) + u32(0) + u32(0) + bytes([0xdd]) * 32
 
 def state():
-    return bytes([1, 1]) + u16(0) + u32(3) + u32(0) + u32(0)
+    return bytes([1, 1]) + u16(0) + u32(4) + u32(0) + u32(0)
 
 def alias():
     return u32(1) + u16(7) + u16(0) + fixed_text("runtime", 64)
@@ -54,18 +54,19 @@ def service_requirement():
 def build():
     tables = [
         b"".join((obj("bin/app", 3, 17, 0x11), obj("contracts/echo", 6, 1081, 0x22),
-                  obj("data/text", 1, 9, 0x33), obj("state/schema", 8, 15, 0x44))),
+                  obj("data/text", 1, 9, 0x33), obj("entry/contract", 2, 192, 0x55),
+                  obj("state/schema", 8, 15, 0x44))),
         executable(), entry(),
         export("code", 1, 1, 0x99) + export("data", 2, 4, 0xcc),
         provided(), state(), alias(), content_requirement(), service_requirement(),
     ]
-    counts = [4, 1, 1, 2, 1, 1, 1]
-    header = (b"SOSPKG01" + u16(1) + u16(128) + u32(2368) + bytes([0xee]) * 32 +
+    counts = [5, 1, 1, 2, 1, 1, 1]
+    header = (b"SOSPKG02" + u16(2) + u16(128) + u32(2672) + bytes([0xee]) * 32 +
               u32(1) + u32(2) + u32(3) + u32(0) +
               b"".join(u16(x) for x in counts) + u16(0) + u32(184) + u32(80) + bytes(40))
     out = header + b"".join(tables)
-    assert len(header) == 128 and len(out) == 2368
-    assert [len(tables[i]) for i in range(7)] == [1216, 208, 128, 272, 64, 16, 72]
+    assert len(header) == 128 and len(out) == 2672
+    assert [len(tables[i]) for i in range(7)] == [1520, 208, 128, 272, 64, 16, 72]
     return out
 
 if __name__ == "__main__":

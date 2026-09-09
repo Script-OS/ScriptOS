@@ -1,5 +1,5 @@
 Local, non-hermetic corpus build.
 os=macos
 arch=aarch64
-output="/Users/lordcasser/workspace/projects/ScriptOS/target/native-closure-final-3"
+output="/Users/lordcasser/workspace/projects/ScriptOS/target/native-closure-manifest-v2-final-1"
 generator="/Users/lordcasser/workspace/projects/ScriptOS/target/debug/examples/build-native-closure-corpus"

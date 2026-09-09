@@ -7,6 +7,8 @@ use shared::package_manifest::{self as manifest, *};
 use shared::package_requirements::{self as requirements, *};
 use shared::package_service_requirements::{self as services, PackageServiceRequirements};
 use std::{fs, path::Path};
+#[path = "support/entry_contract.rs"]
+mod entry_contract;
 #[path = "support/provenance.rs"]
 mod provenance;
 use provenance::run;
@@ -123,7 +125,9 @@ fn write_manifest(
     service: &PackageServiceRequirements<'_>,
 ) {
     let raw = fs::read(out.join(format!("{stem}.elf"))).unwrap();
-    let objects = [
+    let entry_raw =
+        (abi.roles & ROLE_ENTRY != 0).then(|| entry_contract::encode_core(abi.entry_contract));
+    let mut objects = vec![
         Object {
             path: "contracts/answer",
             kind: ObjectKind::AbiContract,
@@ -141,6 +145,15 @@ fn write_manifest(
             hash: manifest::object_hash(&raw),
         },
     ];
+    if let Some(ref entry_raw) = entry_raw {
+        fs::write(out.join(format!("{stem}.entry-contract")), entry_raw).unwrap();
+        objects.push(Object {
+            path: "z/entry.contract",
+            kind: ObjectKind::Metadata,
+            byte_length: entry_raw.len() as u64,
+            hash: manifest::object_hash(entry_raw),
+        });
+    }
     let executables = [Executable {
         object: 1,
         format: Format::NativeElf,
@@ -163,6 +176,7 @@ fn write_manifest(
         variants: 1,
         contract: abi.entry_contract,
         ready_contract: [0; 32],
+        contract_object: 2,
     }];
     let exports = [Export {
         name: "answer",
@@ -192,7 +206,11 @@ fn write_manifest(
     let n = manifest::encode(&input, &mut bytes).unwrap();
     bytes.truncate(n);
     let parsed = PackageManifest::parse(&bytes).unwrap();
-    packaging::native_profile::check_package(&parsed, &[contract, &raw]).unwrap();
+    let mut raw_objects = vec![contract, raw.as_slice()];
+    if let Some(ref entry_raw) = entry_raw {
+        raw_objects.push(entry_raw.as_slice());
+    }
+    packaging::native_profile::check_package(&parsed, &raw_objects).unwrap();
     fs::write(out.join(format!("{stem}.manifest")), bytes).unwrap();
 }
 fn main() {

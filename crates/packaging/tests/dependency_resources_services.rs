@@ -22,6 +22,7 @@ use shared::package_service_requirements::{
 };
 
 const CM: &[u8] = include_bytes!("fixtures/native-content/consumer.manifest");
+const ENTRY: &[u8] = include_bytes!("fixtures/native-content/consumer.entry-contract");
 const ELF: &[u8] = include_bytes!("fixtures/native-content/consumer.elf");
 const ANSWER: &[u8] = include_bytes!("fixtures/native-content/answer.contract");
 const V1: PackageVersion = PackageVersion::new(1, 0, 0);
@@ -851,6 +852,12 @@ fn service_node(
             ..entries[0]
         });
     }
+    let entry_object = raw.len() as u32;
+    raw.push(ENTRY.to_vec());
+    objects.push(base.object(2).unwrap());
+    for entry in &mut entries {
+        entry.contract_object = entry_object;
+    }
     let contract_object = raw.len() as u32;
     raw.push(own.to_vec());
     objects.push(Object {
@@ -930,20 +937,13 @@ fn selected_service_node(id: [u8; 32], own: &[u8], required: &[ServiceRequiremen
     abi_note
         .encode(&mut elf_bytes[abi_at..abi_at + abi_len])
         .unwrap();
-    let objects = [
-        source_manifest.object(0).unwrap(),
-        Object {
-            byte_length: elf_bytes.len() as u64,
-            hash: manifest::object_hash(&elf_bytes),
-            ..source_manifest.object(1).unwrap()
-        },
-        source_manifest.object(2).unwrap(),
-    ];
-    let raw = vec![
-        source.objects[0].clone(),
-        elf_bytes,
-        source.objects[2].clone(),
-    ];
+    let mut objects: Vec<_> = (0..source_manifest.counts()[0])
+        .map(|i| source_manifest.object(i).unwrap())
+        .collect();
+    objects[1].byte_length = elf_bytes.len() as u64;
+    objects[1].hash = manifest::object_hash(&elf_bytes);
+    let mut raw = source.objects.clone();
+    raw[1] = elf_bytes;
     Fixture::synthetic(
         ManifestInput {
             package_id: id,
@@ -1035,6 +1035,7 @@ fn runtime_consumer(provider: [u8; 32], resource_provider: [u8; 32], content_mas
             byte_length: resource.len() as u64,
             hash: manifest::object_hash(&resource),
         },
+        base.object(2).unwrap(),
     ];
     let aliases = [
         ContentAlias {
@@ -1056,7 +1057,10 @@ fn runtime_consumer(provider: [u8; 32], resource_provider: [u8; 32], content_mas
             version: base.version(),
             objects: &objects,
             executables: &[executable],
-            entries: &[base.entry(0).unwrap()],
+            entries: &[manifest::Entry {
+                contract_object: 3,
+                ..base.entry(0).unwrap()
+            }],
             exports: &[],
             interfaces: &[],
             states: &[],
@@ -1064,7 +1068,7 @@ fn runtime_consumer(provider: [u8; 32], resource_provider: [u8; 32], content_mas
             content: &content,
             services: base.services(),
         },
-        vec![ANSWER.to_vec(), ELF.to_vec(), resource],
+        vec![ANSWER.to_vec(), ELF.to_vec(), resource, ENTRY.to_vec()],
     )
 }
 
@@ -1467,6 +1471,7 @@ fn native_self_binds_full_state_declaration_scope_and_migration_choice() {
                 byte_length: schema.len() as u64,
                 hash: manifest::object_hash(schema),
             },
+            base.object(2).unwrap(),
         ];
         Fixture::synthetic(
             ManifestInput {
@@ -1474,7 +1479,10 @@ fn native_self_binds_full_state_declaration_scope_and_migration_choice() {
                 version: base.version(),
                 objects: &objects,
                 executables: &[base.executable(0).unwrap()],
-                entries: &[base.entry(0).unwrap()],
+                entries: &[manifest::Entry {
+                    contract_object: 3,
+                    ..base.entry(0).unwrap()
+                }],
                 exports: &[],
                 interfaces: &[],
                 states: &[State {
@@ -1486,7 +1494,12 @@ fn native_self_binds_full_state_declaration_scope_and_migration_choice() {
                 content: base.content(),
                 services: base.services(),
             },
-            vec![ANSWER.to_vec(), ELF.to_vec(), schema.to_vec()],
+            vec![
+                ANSWER.to_vec(),
+                ELF.to_vec(),
+                schema.to_vec(),
+                ENTRY.to_vec(),
+            ],
         )
     };
     // Metadata/synthetic provenance only: the real consumer ELF is not claimed

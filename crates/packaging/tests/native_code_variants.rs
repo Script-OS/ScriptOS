@@ -143,7 +143,11 @@ fn checked(
     provider: &Fixture,
     executable: u16,
 ) -> packaging::dependency_bindings::NativeCodeClosure {
-    let consumer_objects = [ANSWER, content!("consumer.elf")];
+    let consumer_objects = [
+        ANSWER,
+        content!("consumer.elf"),
+        content!("consumer.entry-contract"),
+    ];
     let provider_objects = [
         provider.objects[0].as_slice(),
         provider.objects[1].as_slice(),

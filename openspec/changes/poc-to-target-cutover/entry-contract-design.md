@@ -1,7 +1,7 @@
 # Ordinary EntryContract：结构先于授权
 
 > 2026-09-09，4.2；推荐裁决按用户授权记录到临时§103。
-> 本分量固定普通EntryContract完整结构；包内引用和Assembly initial CAP联合门仍须接线。
+> 普通EntryContract结构和manifest v2明确引用已实现；Assembly initial CAP联合门仍须接线。
 
 ## 权威与输入
 
@@ -17,9 +17,9 @@ delegation、charge或grant来源。后者仍由Assembly及激活时的当前授
 
 ID仍是16-byte契约名字，不是截断的内容授权摘要；完整bytes由自身manifest对象hash及
 Assembly引用承诺。同一ID的冲突描述在完整装配中必须拒绝，不能让ID相同掩盖槽位差异。
-拟复用Metadata作为immutable carrier，但必须增加明确的entry→对象引用并检查同一self；
-不能扫描magic、按文件顺序或猜路径找描述。引用字段/manifest schema升级单独闭合，
-本codec的存在不使旧ordinary包自动具备完整EntryContract或通过初始CAP门。
+manifest v2复用Metadata作为immutable carrier，以明确的entry→对象引用检查同一self；
+不能扫描magic、按文件顺序或猜路径找描述。schema升级和实际样本迁移见后文§104，
+描述格式与self通过不表示通过初始CAP门。
 
 ## 槽位与服务
 
@@ -73,6 +73,27 @@ env key内容或MM seal。
 
 ## 接线门
 
-下一步必须补明确包内引用和完整self校验、Assembly slot/service/source/policy覆盖、实际
-InitialHandleTable staging及Startup/Env消费；未知描述或引用不完整不能用户启动。当前
+包内明确引用和完整self校验已由manifest v2实现；下一步必须补Assembly slot/service/
+source/policy覆盖、实际InitialHandleTable staging及Startup/Env消费。未知描述或引用不完整
+不能用户启动。当前
 host codec及其测试不关闭4.2，也不更新C3 root协议或已冻结工件。
+
+## Manifest v2明确引用（临时§104）
+
+ordinary manifest升级为`SOSPKG02`、schema=2，PackageRevision域同步为v2；不保留v1
+fallback。Entry固定128-byte记录保留布局，在原reserved的offset4加入u32
+`contract_object`，offset2..4仍须为零。引用必须指向同self的Metadata对象，长度在
+EntryContract codec范围内；每个Entry都有显式引用，包括共用Executable的多个入口。
+所有variant的16-byte ID仍须与Entry相同，完整对象内容检查再核对描述ID。
+
+同一self内，相同ID的Entry必须引用相同ObjectHash/byte_length（可以是不同路径的相同
+原始bytes），不得给同名契约不同描述。完整装配跨self同ID冲突检查仍由Assembly闭合。
+完整self检查对每个被引用Metadata执行EntryContract::parse，核对ID、原始长度/hash；
+未引用Metadata仍是普通元数据，不扫描magic、不赋予隐式含义。内容callback只按原有
+对象遍历读取一次，不二次读取可变来源。此检查自动被Native profile/provenance现有
+same-object-slice路径消费，不增加可绕开的平行准入函数。
+
+迁移同时更新所有ordinary生产者、独立golden和真实Native样本及detached provenance。
+Native ABI note/StartupData ABI本身不变，库包无Entry时不凭空增加启动描述；C3格式和
+冻结工件不属于ordinary manifest迁移。测试样本的描述只声明真实使用的结构，不能把
+格式检查声称为entry实现按槽消费或kernel授予CAP的运行证据。

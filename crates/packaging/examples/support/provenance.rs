@@ -163,6 +163,10 @@ pub(super) fn finish(out: &Path, key: &SigningKey) {
         include_bytes!("../build-native-content-corpus.rs").to_vec(),
     );
     sources.insert(
+        "entry_contract.rs".to_owned(),
+        include_bytes!("entry_contract.rs").to_vec(),
+    );
+    sources.insert(
         "provenance.rs".to_owned(),
         include_bytes!("provenance.rs").to_vec(),
     );
@@ -182,6 +186,7 @@ pub(super) fn finish(out: &Path, key: &SigningKey) {
             ".map",
             ".bin",
             ".contract",
+            ".entry-contract",
             "rust-source-inputs.record",
             "rust-target.json",
         ]
@@ -268,9 +273,15 @@ pub(super) fn finish(out: &Path, key: &SigningKey) {
             encode_build_provenance_attestation(prefix, key.sign(&prefix).to_bytes()).unwrap();
         let elf = fs::read(out.join(format!("{stem}.elf"))).unwrap();
         let contract = fs::read(out.join("answer.contract")).unwrap();
+        let entry = (manifest.counts()[2] != 0)
+            .then(|| fs::read(out.join(format!("{stem}.entry-contract"))).unwrap());
+        let mut objects = vec![contract.as_slice(), elf.as_slice()];
+        if let Some(ref entry) = entry {
+            objects.push(entry.as_slice());
+        }
         packaging::native_elf::verify_package_provenance(
             &manifest,
-            &[&contract, &elf],
+            &objects,
             &attestation,
             1,
             &[trusted],

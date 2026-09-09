@@ -1,7 +1,7 @@
 # C4 ordinary manifest：完整内容声明与装配身份
 
 > 2026-09-09设计稿，属于tasks 4.2。内容/服务requirements子表已有定量规范，本文固定完整
-> manifest的字段归属与验证次序；外层wire现由[package-manifest v1.0](../../../docs/interfaces/storage-formats/package-manifest-v1.0.md)固定，
+> manifest的字段归属与验证次序；外层wire现由[package-manifest v2.0](../../../docs/interfaces/storage-formats/package-manifest-v2.0.md)固定，
 > Native note/符号投影、内容ABI声明及联合self检查已有host实现；完整准入与identity corpus尚未完成，
 > 不能作为promote成功或C4 runtime开窗的证据。未决按用户授权推荐，记录见临时§78。
 
@@ -89,10 +89,10 @@ canonical空集合。不能只hashDT_NEEDED字符串或拿host构造的非零值
 
 ## 自身身份与已选择闭包
 
-ordinary PackageRevision现由package-manifest v1.0的唯一canonical manifest承诺全部self facts：
+ordinary PackageRevision现由package-manifest v2.0的唯一canonical manifest承诺全部self facts：
 
 ```text
-BLAKE3("ScriptOS Ordinary PackageRevision v1\0"
+BLAKE3("ScriptOS Ordinary PackageRevision v2\0"
        || u64LE(manifest byte length)
        || canonical complete manifest bytes)
 ```
@@ -177,3 +177,10 @@ AssemblyRevision、已签发Action所引用的闭包、NativeLoadPlan和binding-
 版本/ABI/symbol/pin不满足、服务contract错配、部署预算变化不改self revision、self契约变化
 必改revision、无关subgraph不替换现有instance，以及选型失败不执行Native/WASM fallback。
 外层规范/codec、interface contract、Native投影、身份图与这些corpus全部闭合后才能勾4.2。
+
+## EntryContract完整描述引用（2026-09-09，临时§104）
+
+外层manifest已升级v2，每Entry的contract_object指向同self Metadata，完整对象hash/length
+和描述ID在现有check_objects路径核对；同ID多Entry须相同描述，未引用Metadata不扫描。
+具体规则见[EntryContract设计](entry-contract-design.md)及manifest v2 Entries表。
+Native notes/StartupData的16-byte ID保持命名作用，不能替代描述原始bytes或Assembly实际授权。

@@ -32,6 +32,7 @@ macro_rules! evidence {
 
 const SCHEMA: &[u8] = include_bytes!("../../shared/tests/fixtures/state-schema-v1.bin");
 const CONTRACT: &[u8] = content!("answer.contract");
+const ENTRY: &[u8] = content!("consumer.entry-contract");
 const ELF: &[u8] = content!("consumer.elf");
 const CONSUMER: &[u8] = content!("consumer.manifest");
 const PROVIDER1: &[u8] = content!("provider1.manifest");
@@ -79,9 +80,13 @@ fn consumer_with_states() -> Package {
             byte_length: SCHEMA.len() as u64,
             hash: manifest::object_hash(SCHEMA),
         },
+        base.object(2).unwrap(),
     ];
     let executable = [base.executable(0).unwrap()];
-    let entries = [base.entry(0).unwrap()];
+    let entries = [manifest::Entry {
+        contract_object: 3,
+        ..base.entry(0).unwrap()
+    }];
     let aliases = [base.alias(0).unwrap()];
     let states = [
         State {
@@ -112,7 +117,12 @@ fn consumer_with_states() -> Package {
     let length = manifest::encode(&input, &mut bytes).unwrap();
     bytes.truncate(length);
     let parsed = PackageManifest::parse(&bytes).unwrap();
-    let owned_objects = vec![CONTRACT.to_vec(), ELF.to_vec(), SCHEMA.to_vec()];
+    let owned_objects = vec![
+        CONTRACT.to_vec(),
+        ELF.to_vec(),
+        SCHEMA.to_vec(),
+        ENTRY.to_vec(),
+    ];
     parsed
         .check_objects(|index| owned_objects.get(index as usize).map(Vec::as_slice))
         .unwrap();

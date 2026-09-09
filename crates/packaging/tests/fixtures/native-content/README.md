@@ -5,8 +5,8 @@ complete content ABI declarations and canonical package manifests. It validates
 self-content consistency and the supported ordinary Native profile through
 `packaging::native_profile::check_package`: existing RV64 target identity, Native
 LP64 ABI, EagerPic.NoTls loader, full platform ABI requirement digest and
-ClosureCache policy. Application entry contract 77 remains an independent fixture
-contract. There is no full admission, AssemblyRevision or MM seal. Detached signed
+ClosureCache policy. Application EntryContract 77 now has a complete referenced Metadata descriptor
+(`consumer.entry-contract`): Required ProcessSelf slot 0 and Namespace slot 1, NoEnvironment. These are structural declarations; this fixture does not receive real kernel CAP grants. There is no full admission, AssemblyRevision or MM seal. Detached signed
 build observations in `native-provenance` do not grant execution authority.
 
 The consumer has one exact versioned direct import, `answer@SOS_TEST_1` from
@@ -22,7 +22,8 @@ exit with its result. Unexpected exit return enters the existing illegal-instruc
 failure path. `consumer.S` retains only data/BSS relocation coverage.
 
 Every manifest lists Objects in this order: contracts/answer (AbiContract), then
-lib/answer.so or program/app (NativeElf). Runtime-only provider notes have no
+lib/answer.so or program/app (NativeElf); the consumer appends z/entry.contract (Metadata).
+Manifest v2 explicitly references that third object from Entry. Runtime-only provider notes have no
 entry contract. The consumer note declares only Entry role and its exact import
 requirement. The contract is the same full byte sequence in all packages.
 The profile gate additionally reads the unique PT_RISCV_ATTRIBUTES, including
@@ -53,11 +54,14 @@ noted ELF still has those exact dynamic requirements.
 The key must be an explicitly supplied Ed25519 PKCS#8 DER test key. It is separate
 from boot signing; no private key is written into the output directory. Rebuilding
 with another key or output directory changes detached observations/signatures,
-while the 13 self files below remain unchanged with the stated toolchain.
+while the 14 self files below reproduce with the stated toolchain.
 
 The stripped variants remove all section headers. Each has its own manifest
 because raw ELF bytes/hash/PackageRevision change; ABI notes and requirements do
-not change. All 13 files were independently rebuilt and compared byte for byte.
+not change. All 14 files were independently rebuilt twice and compared byte for byte.
+The v2 migration leaves the section-stripped consumer and all provider ELF bytes unchanged;
+the unstripped consumer has different non-loadable bytes, with identical disassembly.
+The complete new ELF is hashed and signed as built, without patching it back to the old self.
 The tests use the same immutable object slices for every inspection layer, and
 exercise coordinated note/manifest/hash forgeries as well as ordinary corruption.
 The Cargo tests do not start QEMU. Explicitly run the separate instruction harness
@@ -88,14 +92,15 @@ all kernel stack budgets remain unchanged.
 | --- | ---: | --- |
 | answer.contract | 535 | `566f4200607385c97ac90e0c364d3db0cccfb0924af0d378eb7727cb5ce2966a` |
 | consumer-no-sections.elf | 9891 | `ebce66cd9432a88ac7ea4a2d90daba8388acc4f43d30b7d3525c030013f05e8a` |
-| consumer-no-sections.manifest | 1352 | `eb8900f5ec254f0c96bad0462b205466bd607d73d0780482157106f64863222e` |
-| consumer.elf | 19224 | `7ca9e045fb0fe8949307e2955d803d27e2fecf8cf4dc24c25ce4ce8a40b9c01f` |
-| consumer.manifest | 1352 | `e8ef60433a93ff4050673045c2be72f27d7c9faf73831346eae7a2e42dee6f46` |
+| consumer-no-sections.manifest | 1656 | `9a27ddd2e220a122280cf003675eaf71b63e1c97b155f3d8f4c98295101b08ea` |
+| consumer.elf | 19224 | `8e1a7ebac6b1bad92006f8810a575687416d5eb37f20e6d1d2d431dcb18dd7ed` |
+| consumer.entry-contract | 192 | `b857599e8816b49c0b44eb3e321bbc65bb53586c34d55a4b7c04809f609c8b61` |
+| consumer.manifest | 1656 | `d9647a0af7f38dfecf6c8958ed818fead4431b4396adbd1358427c6efbc43d5c` |
 | provider1-no-sections.elf | 1356 | `92293a180fcef38c8eb9b0ee946b6c8dabbadb4cf884972063e9ca895e792b45` |
-| provider1-no-sections.manifest | 1128 | `3468f18c4f6e5e7512f5c8fe72d4f59a6c1d97fdb913e98b81751e095e4e5082` |
+| provider1-no-sections.manifest | 1128 | `dbec00df86fd90595dbb3dcb9f2de18f8d8338566bf0457368e8decacce5d3c9` |
 | provider1.elf | 2808 | `c5b96188d0e1cac4389aedb80474ad5aff05e1ddda4899930545a486dd3208f1` |
-| provider1.manifest | 1128 | `cb0ef3ffbfedcdf740c1a2c6b656fff39cec17959c53e0bdc1bf09c589d62a75` |
+| provider1.manifest | 1128 | `49b82a9de5be8cb8286c042ae57db4a03879e040b06699be14fadefacc6cb28d` |
 | provider2-no-sections.elf | 1356 | `a2dea0b0614a232b61e2dcd6ce09b6edca6271e92237e9ac412dcc651e615b68` |
-| provider2-no-sections.manifest | 1128 | `d8b1674d06fe493f36717ee85527ed6b58bfae0302b579fd58142fc52298bf2b` |
+| provider2-no-sections.manifest | 1128 | `50a4884acd43c820e8c2cad48072a87a12b655063ca050527139b7adc5d9037f` |
 | provider2.elf | 2808 | `865ce5e2d464915143b1f11646764f1cd20c2401f2ac1a5486701a5f2d2cbc0f` |
-| provider2.manifest | 1128 | `ee34177db29cfde2b56b17e6aa0d8219571c54a1b7efbfb19183eb4b9149071a` |
+| provider2.manifest | 1128 | `719fe5d9d8a97e2007bede6b0844e8df1812f9eaedfb7793b4032e154c76e72a` |

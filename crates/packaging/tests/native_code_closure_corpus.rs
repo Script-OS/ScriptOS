@@ -21,7 +21,11 @@ fn package(entry: bool, stripped: bool) -> PackageInput<'static> {
             const {
                 PackageInput {
                     manifest: fixture!("e.manifest"),
-                    objects: &[fixture!("api.contract"), fixture!("e.elf")],
+                    objects: &[
+                        fixture!("api.contract"),
+                        fixture!("e.elf"),
+                        fixture!("e.entry-contract"),
+                    ],
                     provenance: fixture!("e.provenance"),
                 }
             }
@@ -30,7 +34,11 @@ fn package(entry: bool, stripped: bool) -> PackageInput<'static> {
             const {
                 PackageInput {
                     manifest: fixture!("e-no-sections.manifest"),
-                    objects: &[fixture!("api.contract"), fixture!("e-no-sections.elf")],
+                    objects: &[
+                        fixture!("api.contract"),
+                        fixture!("e-no-sections.elf"),
+                        fixture!("e.entry-contract"),
+                    ],
                     provenance: fixture!("e-no-sections.provenance"),
                 }
             }
@@ -66,7 +74,7 @@ fn package(entry: bool, stripped: bool) -> PackageInput<'static> {
 
 fn cycle_package(node: u16, stripped: bool) -> PackageInput<'static> {
     macro_rules! input {
-        ($stem:literal) => {
+        ($stem:literal $(, $entry:literal)?) => {
             const {
                 PackageInput {
                     manifest: include_bytes!(concat!(
@@ -78,6 +86,7 @@ fn cycle_package(node: u16, stripped: bool) -> PackageInput<'static> {
                         fixture!("alpha.contract"),
                         fixture!("beta.contract"),
                         include_bytes!(concat!("fixtures/native-closure/", $stem, ".elf")),
+                        $(fixture!($entry),)?
                     ],
                     provenance: include_bytes!(concat!(
                         "fixtures/native-closure/",
@@ -89,8 +98,8 @@ fn cycle_package(node: u16, stripped: bool) -> PackageInput<'static> {
         };
     }
     match (node, stripped) {
-        (0, false) => input!("ce"),
-        (0, true) => input!("ce-no-sections"),
+        (0, false) => input!("ce", "ce.entry-contract"),
+        (0, true) => input!("ce-no-sections", "ce.entry-contract"),
         (1, false) => input!("ca"),
         (1, true) => input!("ca-no-sections"),
         (2, false) => input!("cb"),
@@ -431,6 +440,9 @@ fn signed_provenance_binds_actual_source_tool_and_command_records() {
         "generator.rs",
         "closure_provenance.rs",
         "closure_cycle.rs",
+        "entry_contract.rs",
+        "e.entry-contract",
+        "ce.entry-contract",
         "a.S",
         "b.S",
         "p.S",

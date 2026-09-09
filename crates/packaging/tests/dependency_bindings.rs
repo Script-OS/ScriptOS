@@ -23,7 +23,11 @@ const CONTRACT: &[u8] = content!("answer.contract");
 const FULL: [PackageInput<'static>; 3] = [
     PackageInput {
         manifest: content!("consumer.manifest"),
-        objects: &[CONTRACT, content!("consumer.elf")],
+        objects: &[
+            CONTRACT,
+            content!("consumer.elf"),
+            content!("consumer.entry-contract"),
+        ],
         provenance: evidence!("consumer.provenance"),
     },
     PackageInput {
@@ -40,7 +44,11 @@ const FULL: [PackageInput<'static>; 3] = [
 const STRIPPED: [PackageInput<'static>; 3] = [
     PackageInput {
         manifest: content!("consumer-no-sections.manifest"),
-        objects: &[CONTRACT, content!("consumer-no-sections.elf")],
+        objects: &[
+            CONTRACT,
+            content!("consumer-no-sections.elf"),
+            content!("consumer.entry-contract"),
+        ],
         provenance: evidence!("consumer-no-sections.provenance"),
     },
     PackageInput {
@@ -134,7 +142,8 @@ fn content_mounts_use_exact_self_and_only_the_direct_export() {
             mounts[0].objects,
             vec![
                 (0, consumer.object(0).unwrap()),
-                (1, consumer.object(1).unwrap())
+                (1, consumer.object(1).unwrap()),
+                (2, consumer.object(2).unwrap())
             ]
         );
         assert_eq!(

@@ -4967,3 +4967,56 @@ riscv64gc-unknown-none-elf无默认feature编译通过，OpenSpec strict、目�
 下一步闭合包内明确契约引用与完整self验证，然后接Assembly slot/service/source/policy
 覆盖及实际InitialHandleTable/Startup/ENV消费。realm、资源、完整Assembly身份和普通用户
 启动仍须联合验收；本分量不关闭4.2。
+
+## 104. Manifest v2明确EntryContract对象引用与真实样本联合迁移
+
+2026-09-09，继续4.2，按用户授权采用推荐裁决。§103结构codec已提交，本轮把完整描述
+接入唯一ordinary self检查路径；权威格式更新为
+[package manifest v2](../../../docs/interfaces/storage-formats/package-manifest-v2.0.md)。
+没有新增准入入口、Metadata magic扫描或以路径命名代替对象引用的约定。
+
+Entry的128-byte记录复用原reserved空间：u32 contract_object在offset4，offset2..4仍为零。
+每个Entry必须指向同self Metadata，长度64..6272；variant的16-byte ID继续与Entry相等。
+check_objects在原有逐对象读取中先核对原始长度/hash，再解析被明确引用的EntryContract
+并检查ID。同对象被多个Entry引用只解析一次，callback仍对每个对象调用一次；未引用
+Metadata不解析，即使其内容以EntryContract magic开头。相同ID的Entry必须引用相同
+ObjectHash/byte length，允许不同路径的相同bytes，拒绝同名冲突描述。
+
+ordinary magic/schema升级SOSPKG02/2，PackageRevision域升级v2；ObjectHash域和Native
+note/Startup ABI保持现有定义。schema v1拒绝，不加fallback或自动补描述。完整self检查
+已经被Native profile/provenance的同一objects slice路径消费，签名不能覆盖非法描述。
+同ID冲突目前闭合到一个self，跨self联合装配检查和真正initial CAP授权仍由Assembly推进。
+
+同步所有生成器、独立golden、Resource/State/namespace/Service测试构造器和真实样本。
+普通entry样本追加z/entry.contract，但读取只认Entry中的显式object index；consumer/e为
+object2，ce为object3，其余已有对象索引不动。Runtime-only库包没有Entry，不增加描述。
+描述采用Required ProcessSelf slot0、Namespace slot1及NoEnvironment，与consumer的已有
+无环境入口要求一致；这些声明不作为真实kernel CAP授予或应用已消费句柄的证明。
+
+低消耗子代理完成manifest与生成器初稿，父代理统一复核与迁移全部测试。复核修正旧
+golden表偏移、遗漏Metadata的完整对象slice、64-variant边界缺少第65个Metadata对象、
+旧schema反例未实际改变bytes等问题。生成器新增helper和描述原始bytes均收录实际源码
+archive；按实际构建记录签名，不用旧签名或只改manifest后冒充重新构建。
+
+两组corpus各自两次fresh重建：native-content的14项self、native-closure的25项self
+分别逐字相同，双方source archive/index也相同。最终目录为ignored target下各组
+manifest-v2-final-1/2，提交第一份及consumer第二份独立attestation/调用/环境观测。
+旧ELF对照中，仅未剥离consumer有4bytes变化，位于所有program header引用段之外；其
+program headers、全部file-backed段、反汇编和section-stripped版本与旧样本完全相同。
+仍保留新构建原始ELF并重算完整hash/signature，不回写旧内容。其余15个ELF原始bytes未变。
+
+新增4组shared集成测试覆盖同ID共享/不同对象相同bytes、callback次数、坏引用/type/长度、
+同ID hash/length冲突、重hash坏描述/ID漂移、缺失原始对象、拒绝旧schema及未引用Metadata
+保持opaque。新增Native provenance测试证明：同ID合法槽位变化改变PackageRevision并使旧
+签名失配；诚实重hash并有效重签的非法描述仍在self/profile门失败。原有真实多import/
+RuntimeCode环、依赖重编号、State/namespace和完整策略组合回归保留。
+
+验证：shared all-features全量325项、packaging全量174项通过；RV64无默认feature并启用
+package-format编译通过。独立Python golden重生逐字相同；Startup QEMU指令harness全部
+11项通过，包括两provider、坏输入、意外返回及harness自身反例。OpenSpec strict、目标
+rustfmt、diff和改动文档本地链接检查通过。此harness不代签ScriptOS MM/StartCommit/D90。
+
+包内完整描述绑定缺口关闭；Assembly跨self契约冲突、slot/service/source/policy覆盖、
+realm/资源、实际InitialHandleTable/ENV消费及完整身份仍待联合实现，4.2保持开放。
+C3冻结工件未重写，Thread/idle256KiB、runtime240KiB加entry16KiB、bootstrap64KiB、HS128KiB
+继续保持，不做单帧优化。

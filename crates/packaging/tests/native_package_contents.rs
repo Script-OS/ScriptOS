@@ -7,6 +7,7 @@ use shared::native_notes::ImportsNote;
 use shared::package_manifest::{self as manifest, PackageManifest};
 
 const CONTRACT: &[u8] = include_bytes!("fixtures/native-content/answer.contract");
+const ENTRY: &[u8] = include_bytes!("fixtures/native-content/consumer.entry-contract");
 const CONSUMER: &[u8] = include_bytes!("fixtures/native-content/consumer.elf");
 const CM: &[u8] = include_bytes!("fixtures/native-content/consumer.manifest");
 const P1: &[u8] = include_bytes!("fixtures/native-content/provider1.elf");
@@ -84,7 +85,13 @@ fn rehash(m: &mut [u8], object: usize, raw: &[u8]) {
     m[at + 16..at + 48].copy_from_slice(&manifest::object_hash(raw));
 }
 fn check(raw: &[u8], m: &[u8], contract: &[u8]) -> Result<(), Error> {
-    check_package_contents(&PackageManifest::parse(m).unwrap(), &[contract, raw])
+    let manifest = PackageManifest::parse(m).unwrap();
+    let objects = if manifest.counts()[2] == 0 {
+        vec![contract, raw]
+    } else {
+        vec![contract, raw, ENTRY]
+    };
+    check_package_contents(&manifest, &objects)
 }
 fn rewrite_consumer_requirement(raw: &mut [u8], m: &mut [u8], field: usize, value: [u8; 32]) {
     let (imports, len) = note(raw, 2);
@@ -190,7 +197,7 @@ fn whole_object_set_and_raw_identity_are_mandatory() {
     assert_eq!(
         PackageManifest::parse(&m)
             .unwrap()
-            .check_objects(|i| [CONTRACT, raw.as_slice()].get(i as usize).copied()),
+            .check_objects(|i| [CONTRACT, raw.as_slice(), ENTRY].get(i as usize).copied()),
         Ok(())
     );
     assert_eq!(check(&raw, &m, CONTRACT), Err(Error::ManifestMismatch));
@@ -228,7 +235,7 @@ fn mutually_matching_declarations_cannot_override_real_dynamic_facts() {
     PackageManifest::parse(&m)
         .unwrap()
         .check_objects(|i| {
-            [contract.as_slice(), raw.as_slice()]
+            [contract.as_slice(), raw.as_slice(), ENTRY]
                 .get(i as usize)
                 .copied()
         })
@@ -309,10 +316,13 @@ fn supported_profile_gate_requires_matching_supported_declarations_and_real_attr
         .into_iter()
         .chain(STRIPPED)
     {
-        assert_eq!(
-            check_package(&PackageManifest::parse(m).unwrap(), &[CONTRACT, raw]),
-            Ok(())
-        );
+        let manifest = PackageManifest::parse(m).unwrap();
+        let objects = if manifest.counts()[2] == 0 {
+            vec![CONTRACT, raw]
+        } else {
+            vec![CONTRACT, raw, ENTRY]
+        };
+        assert_eq!(check_package(&manifest, &objects), Ok(()));
     }
     // Coherent self hashes and matching declarations still cannot select support.
     for (note_field, manifest_field, error) in [
@@ -332,7 +342,10 @@ fn supported_profile_gate_requires_matching_supported_declarations_and_real_attr
         rehash(&mut m, 1, &raw);
         assert_eq!(check(&raw, &m, CONTRACT), Ok(()));
         assert_eq!(
-            check_package(&PackageManifest::parse(&m).unwrap(), &[CONTRACT, &raw]),
+            check_package(
+                &PackageManifest::parse(&m).unwrap(),
+                &[CONTRACT, &raw, ENTRY]
+            ),
             Err(ProfileError::Declaration(error))
         );
     }
@@ -350,7 +363,10 @@ fn supported_profile_gate_requires_matching_supported_declarations_and_real_attr
     rehash(&mut m, 1, &raw);
     assert_eq!(check(&raw, &m, CONTRACT), Ok(()));
     assert_eq!(
-        check_package(&PackageManifest::parse(&m).unwrap(), &[CONTRACT, &raw]),
+        check_package(
+            &PackageManifest::parse(&m).unwrap(),
+            &[CONTRACT, &raw, ENTRY]
+        ),
         Err(ProfileError::Attributes)
     );
 }

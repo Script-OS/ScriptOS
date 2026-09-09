@@ -147,6 +147,9 @@ realm必须是认证User subject，不能由user=None的静态namespace或资源
 §103补普通EntryContract的完整结构codec：固定必需槽位、接口全文身份和env key allowlist，
 复用既有HandleType/Startup ABI。实际rights、provider/source和资源预算属于Assembly；
 包内明确描述引用、初始CAP覆盖及运行消费继续开放，结构通过不代表admission通过。
+§104将明确描述引用加入ordinary manifest v2，逐对象self检查核对完整描述及ID，并迁移
+真实Native样本/签名。旧schema不回退，同self同ID冲突拒绝；Assembly跨self冲突与
+slot/service/source/policy及实际初始表消费仍需联合闭合，4.2继续开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

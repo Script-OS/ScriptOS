@@ -14,6 +14,8 @@ use std::{
 
 #[path = "support/closure_cycle.rs"]
 mod cycle;
+#[path = "support/entry_contract.rs"]
+mod entry_contract;
 #[path = "support/closure_provenance.rs"]
 mod provenance;
 
@@ -369,6 +371,7 @@ fn main() {
         ("e-no-sections", false),
     ] {
         let raw = fs::read(out.join(format!("{stem}.elf"))).unwrap();
+        let entry_raw = (!provider).then(|| entry_contract::encode_core(e_note.entry_contract));
         let mut objects = vec![
             Object {
                 path: "contracts/api",
@@ -397,6 +400,15 @@ fn main() {
             });
             raws.push(&raw);
             execs.push(executable(note, 2, 0));
+        } else if let Some(ref entry_raw) = entry_raw {
+            fs::write(out.join(format!("{stem}.entry-contract")), entry_raw).unwrap();
+            objects.push(Object {
+                path: "z/entry.contract",
+                kind: ObjectKind::Metadata,
+                byte_length: entry_raw.len() as u64,
+                hash: pm::object_hash(entry_raw),
+            });
+            raws.push(entry_raw.as_slice());
         }
         let exports: Vec<_> = provider
             .then_some(Export {
@@ -413,6 +425,7 @@ fn main() {
                 variants: 1,
                 contract: note.entry_contract,
                 ready_contract: [0; 32],
+                contract_object: 2,
             })
             .into_iter()
             .collect();

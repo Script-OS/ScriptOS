@@ -53,7 +53,7 @@ Package Store只能按这些已提交引用维护refs/GC，不能把“满足过
 它只表达RuntimeCode/Resource的包内slot及logical PackageId约束；进程外ServiceRequirements保持
 InterfaceId键域，其[服务表v1.0](../../interfaces/storage-formats/package-service-requirements-v1.0.md)
 采用mandatory、exact revision与whole contract匹配，不绑定provider或deployment policy。
-完整manifest外层、自身对象hash/revision及引用规则现由[package-manifest v1.0](../../interfaces/storage-formats/package-manifest-v1.0.md)固定，
+完整manifest外层、自身对象hash/revision及引用规则现由[package-manifest v2.0](../../interfaces/storage-formats/package-manifest-v2.0.md)固定，
 设计边界见[C4设计稿](../../../openspec/changes/poc-to-target-cutover/package-manifest-design.md)。共享codec可核对完整
 结构、原始对象hash与ProvidedInterface全文；真实provider行为、Native深验证与装配corpus尚未完成。Native DT_NEEDED必须有binding，只有Resource内容依赖可标optional；完整manifest
 与PackageRevision preimage仍须C4设计门闭合，不能把该表parser当作包或ELF验证器。

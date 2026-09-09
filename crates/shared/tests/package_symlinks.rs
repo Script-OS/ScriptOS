@@ -91,8 +91,8 @@ mod package {
         let raw = b"../deps/answer/lib/answer.so";
         // Construct the complete 480-byte manifest independently of its encoder.
         let mut golden = [0u8; 480];
-        golden[..8].copy_from_slice(b"SOSPKG01");
-        golden[8..10].copy_from_slice(&1u16.to_le_bytes());
+        golden[..8].copy_from_slice(b"SOSPKG02");
+        golden[8..10].copy_from_slice(&2u16.to_le_bytes());
         golden[10..12].copy_from_slice(&128u16.to_le_bytes());
         golden[12..16].copy_from_slice(&480u32.to_le_bytes());
         golden[16..48].fill(1);

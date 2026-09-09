@@ -13,6 +13,7 @@ use shared::state_schema::StateSchema;
 const SCHEMA: &[u8] = include_bytes!("../../shared/tests/fixtures/state-schema-v1.bin");
 const CM: &[u8] = include_bytes!("fixtures/native-content/consumer.manifest");
 const ELF: &[u8] = include_bytes!("fixtures/native-content/consumer.elf");
+const ENTRY: &[u8] = include_bytes!("fixtures/native-content/consumer.entry-contract");
 const ABI: &[u8] = include_bytes!("fixtures/native-content/answer.contract");
 struct Package {
     manifest: Vec<u8>,
@@ -82,9 +83,13 @@ fn native(migration_entry: Option<u32>) -> Package {
             byte_length: SCHEMA.len() as u64,
             hash: manifest::object_hash(SCHEMA),
         },
+        base.object(2).unwrap(),
     ];
     let exec = base.executable(0).unwrap();
-    let entry = base.entry(0).unwrap();
+    let entry = manifest::Entry {
+        contract_object: 4,
+        ..base.entry(0).unwrap()
+    };
     let result = encode(
         ManifestInput {
             package_id: base.package_id(),
@@ -110,7 +115,13 @@ fn native(migration_entry: Option<u32>) -> Package {
             content: base.content(),
             services: base.services(),
         },
-        vec![ABI.to_vec(), ELF.to_vec(), ELF.to_vec(), SCHEMA.to_vec()],
+        vec![
+            ABI.to_vec(),
+            ELF.to_vec(),
+            ELF.to_vec(),
+            SCHEMA.to_vec(),
+            ENTRY.to_vec(),
+        ],
     );
     let raw: Vec<_> = result.objects.iter().map(Vec::as_slice).collect();
     packaging::native_profile::check_package(
