@@ -89,6 +89,12 @@ authority，不把窄handle自动提升为进程root。DataGrant对已发布hand
 边界、七根的完整来源、显示投影与静态view闭包规则现由[namespace授权设计](namespace-authority-design.md)
 固定（临时§98）。完整typed输入/wire及静态环检查仍须联合实现，不混入本内容派生函数。
 
+DataGrant的无权威选择现由[208-byte分量](../../../docs/interfaces/storage-formats/assembly-data-grant-v1.0.md)
+明确编码（临时§99）：来源部署/grant、owner/subject/目标部署、稳定对象与File/Directory
+分型、逐类rights、委托深度和有限lifetime全部保留，不编码live epoch或deadline。
+完整namespace仍须绑定位置/解析来源并核对外部view closure；完整装配仍须联合realm、
+initial CAP、资源和相关投影，不能把这个选择encoder的Ok当成来源授权或完整identity。
+
 ## StateBinding绑定branch，不绑定每次写入后的head
 
 每条StateBinding完整保留：声明scope、exact owner域、logical PackageId、目标SafeBranch、

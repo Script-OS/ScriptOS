@@ -171,11 +171,19 @@ owner给其它主体的独立grant。safe write lease仍按原branch owner与rec
 
 ## 下一步实现与验收
 
-本轮先固定语义，下一步完整装配codec应一次接入：稳定部署域与声明键、完整typed grant
+DataGrant选择分量已按[208-byte v1.0编码](../../../docs/interfaces/storage-formats/assembly-data-grant-v1.0.md)
+落地（临时§99）：明确provider部署域、非复用对象/grant名字、owner/subject/target、分型rights、
+委托深度与有限使用时长。结构检查不认证来源；挂载位置和两种解析来源仍须由完整namespace
+绑定，不能把这一个分量当成NamespaceRevision或运行授权。
+v1派生许可由Kind/Lookup/file rights/stream rights组合确定，不另加重复许可开关；局部
+解析取得子handle保留lineage，跨主体/目标委托另受深度和来源检查。Root规则固定为保持
+原来源或显式收窄到认证子树，不能选择扩大；两种解析来源仍由外层binding声明。
+
+下一步完整装配codec应联合接入：稳定部署域与声明键、完整typed grant
 选择、七根namespace、外部view closure、明确的显示投影，以及对应的相关实例/完整Assembly
 两种canonical编码。共用已checked的Content/State输入，不新增“未来再解释”的digest字段。
-完整wire的字段宽度、容量上限、VFS operation rights编码仍需从这些已定语义和现有接口
-共同收口；未收口前不新增namespace parser、虚构grant认证fact或运行期authority。
+DataGrant本地选择rights与字段宽度已固定；namespace外层容量、完整VFS操作wire及其它
+policy分量仍须共同收口。未收口前不新增虚构grant认证fact或运行期authority。
 
 验收至少同时覆盖：
 

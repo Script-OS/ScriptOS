@@ -131,6 +131,9 @@ shared305、packaging141项通过，4.3完成；4.2完整装配identity和4.4持
 closure，以及DataGrant对已打开目录/文件/派生流/映射的撤销与完成屏障。取舍已进入
 `namespace-authority-design.md`和authority正文；完整typed输入/wire与联合identity仍待实现，
 没有新增VFS运行时或把未知grant digest当作完整policy，4.2保持开放。
+§99实现DataGrant选择的208-byte无权威编码，固定稳定名字、分型rights、委托深度及有限
+lifetime。来源认证、完整namespace/realm/initial CAP和联合identity继续按原门推进；
+没有新增runtime grant表、独立manifest或用户启动证据，4.2保持开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

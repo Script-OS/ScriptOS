@@ -14,6 +14,7 @@
 
 #![no_std]
 
+pub mod assembly_data_grant;
 pub mod audit_record;
 pub mod block_service;
 pub mod boot_bundle;

@@ -4718,3 +4718,49 @@ rights/容量与完整canonical编码仍须共同实现；4.2保持开放，已�
 本设计的VFS/文件流业务终态名，当前kernel ABI没有该状态，后续wire须明确映射而非私占
 错误码。OpenSpec严格检查、diff检查和新增/改动文档的本地链接核验通过；文档设计变更
 不重跑kernel/QEMU，也不把之前的运行证据移作DataGrant实现证明。
+
+## 99. DataGrant选择的稳定名字与分型编码
+
+2026-09-09，继续4.2。按用户授权采用推荐值：选择分量固定208 bytes，部署声明键各最多
+64 UTF-8 bytes，后续委托深度0–8。固定长度便于无分配检查，两个名称槽的零尾确保一种
+语义只有一种编码；这不是新增持久对象或独立manifest，也不改kernel全局委托上限。
+完整格式见[DataGrant选择 v1.0](../../../docs/interfaces/storage-formats/assembly-data-grant-v1.0.md)。
+
+来源使用`(WorkspaceId, provider deployment key, grant)`，对象使用同一provider域内不
+复用的非零u64名字；owner保留User/workspace或Workspace，subject保留User/Group，目标
+另绑定workspace与exact deployment key。跨workspace以及owner与subject不同可以是合法
+共享选择，不能由本地codec一律拒绝；实际来源、对象与目标关联仍须激活路径认证。
+Group只固定schema形状，不开放M1 group授权。声明键不是新执行realm，不能靠改名字
+获得第二份生命周期、权限或额度。
+
+Directory与File分别编码本地rights，另有ByteSource/ByteSink派生选择，不复用kernel
+全局HandleRights。Directory的file rights是解析后子文件的权限上限，要求Lookup；对目录
+自身的Metadata/List/Create不强制附赠Lookup。File不能携带目录rights；MapRead须有Read，
+ByteSource须有Read，ByteSink须有Write或Append。Read不隐含mapping或execute，Append-only
+流不能改写任意offset。子handle继续保持或显式收窄原ResolutionRoot，不接受调用者自报
+ancestry事实；挂载位置及进程namespace/窄synthetic view两种来源由完整namespace接线。
+
+独立审计指出派生许可不能只写成模糊的“遵循来源”。补定v1采用现有字段的固定组合：
+Directory Lookup允许在原授权域派生子Directory，非零file rights允许派生该ceiling的
+File，stream rights对应流派生。不新增“可Lookup但禁止返回等权限窄子目录”的开关。
+局部解析取得子handle不等于跨主体/目标委托；后者仍受深度和来源检查。Root只可保持或
+显式收窄到认证子树，是本profile固定规则，不存在可选择扩大的bit。
+
+Session与ContinuousSource都选择每次激活的有限时长。持续来源必须是原授权记录明示且
+当前仍有效，不能重放session或旧ClockEpoch/deadline。来源必须覆盖已选rights及委托深度，
+不足则拒绝；本代deadline受来源与所选时长共同限制。grant epoch、tombstone、签发proof、
+原授权记录及Endpoint均不编码为持久选择，不以非零整数或decoder成功代替授权事实。
+
+shared默认feature提供无分配parser/encoder。精确长度、所有tag/保留位/文本零尾和UTF-8
+均检查；名称按原bytes比较，不case-fold、Unicode normalize或trim。encode先检查全部
+输入和输出容量，失败零写入、成功只写本分量。新增tag/right须升级完整Assembly schema，
+不保留忽略未知权限的兼容路径。
+
+低消耗子代理补测试，父代理复核后要求拆开多重违规反例，补合法权限组合、两侧名称边界
+和全部身份字段变化；另委托只读审计编码与D108/namespace设计的一致性。完整namespace
+静态closure、realm/initial CAP及Assembly/Action/LoadPlan联合identity仍待实现，4.2保持
+开放；原C3和4.3运行证据不作为DataGrant授权、撤销或用户启动证据。内核栈沿用已放宽预算。
+
+验证：shared all-features共313项通过（含本分量8组测试，覆盖16种tag组合和逐项正反表），
+RV64 `no_std` library编译通过；OpenSpec strict、rustfmt、diff与文档本地链接核验通过。
+本轮无target消费接线，不重跑kernel/QEMU或改写已冻结的boot/root工件。
