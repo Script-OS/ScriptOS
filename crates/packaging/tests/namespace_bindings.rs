@@ -3,6 +3,7 @@ use packaging::dependency_bindings::{
     ContentBinding, ContentProvider, DependencyBindings, PackageInput,
 };
 use packaging::external_views::{ExternalViews, MountTarget, ViewBinding, ViewInput};
+use packaging::initial_capability_bindings::Deployment;
 use packaging::namespace_bindings::*;
 use packaging::state_bindings::{self as state, StateBindings};
 use shared::assembly_data_grant::{
@@ -193,6 +194,12 @@ fn seven_roots_use_the_same_checked_content_and_state_with_independent_bytes() {
     expected.extend_from_slice(&0u16.to_le_bytes()); // Empty state projection.
     expected.extend_from_slice(&[0; 4]); // Empty data and mnt; no implicit grants.
     assert_eq!(checked.namespace_projection(), expected);
+    let parsed = NamespaceProjection::parse(&expected, &views).unwrap();
+    let restored = parsed
+        .check(&deps, &states, &views, 0, deployment())
+        .unwrap();
+    assert_eq!(restored.namespace_projection(), expected);
+    assert_eq!(restored.related_projection(), checked.related_projection());
     let (_, wrong) = sources(&[0, 1, 2], 1, 2, Some(7));
     assert!(matches!(
         NamespaceBindings::check(&deps, &wrong, &views, input()),
@@ -203,6 +210,226 @@ fn seven_roots_use_the_same_checked_content_and_state_with_independent_bytes() {
         NamespaceBindings::check(&deps, &wrong, &views, input()),
         Err(Error::State(_))
     ));
+}
+
+fn deployment() -> Deployment<'static> {
+    Deployment {
+        workspace: 1,
+        user: 7,
+        key: "app",
+    }
+}
+
+#[test]
+fn namespace_projection_rebuilds_content_and_checks_outer_domain() {
+    let (deps, states) = sources(&[0, 1, 2], 1, 1, Some(7));
+    let views = ExternalViews::check(&[]).unwrap();
+    let checked = NamespaceBindings::check(&deps, &states, &views, input()).unwrap();
+    let bytes = checked.namespace_projection();
+    for length in 0..bytes.len() {
+        assert!(
+            NamespaceProjection::parse(&bytes[..length], &views).is_err(),
+            "length={length}"
+        );
+    }
+    // This fixture's header is 48 bytes; the complete content table is followed
+    // by a 4-byte state length, 2-byte empty state and two empty binding counts.
+    for offset in 48..bytes.len() - 10 {
+        let mut forged = bytes.clone();
+        forged[offset] ^= 0x80;
+        let result = NamespaceProjection::parse(&forged, &views);
+        if let Ok(parsed) = result {
+            assert!(
+                parsed
+                    .check(&deps, &states, &views, 0, deployment())
+                    .is_err(),
+                "offset={offset}"
+            );
+        }
+    }
+    let parsed = NamespaceProjection::parse(&bytes, &views).unwrap();
+    for wrong in [
+        Deployment {
+            workspace: 2,
+            ..deployment()
+        },
+        Deployment {
+            user: 8,
+            ..deployment()
+        },
+    ] {
+        assert!(matches!(
+            parsed.check(&deps, &states, &views, 0, wrong),
+            Err(Error::Domain)
+        ));
+    }
+    assert!(parsed
+        .check(&deps, &states, &views, 1, deployment())
+        .is_err());
+    let (other, other_states) = sources(&[0, 1, 2], 2, 1, Some(7));
+    assert!(matches!(
+        parsed.check(&other, &other_states, &views, 0, deployment()),
+        Err(Error::Projection)
+    ));
+    let (reordered, reordered_states) = sources(&[2, 1, 0], 1, 1, Some(7));
+    let restored = parsed
+        .check(&reordered, &reordered_states, &views, 2, deployment())
+        .unwrap();
+    assert_eq!(restored.namespace_projection(), bytes);
+    assert!(NamespaceProjection::parse(&checked.related_projection(), &views).is_err());
+
+    for (offset, value) in [
+        (0, 2),
+        (2, 0),
+        (11, 2),
+        (31, 3),
+        (32, 65),
+        (46, 65),
+        (48, 66),
+        (89, 2),
+    ] {
+        let mut changed = bytes.clone();
+        changed[offset] = value;
+        assert!(
+            NamespaceProjection::parse(&changed, &views).is_err(),
+            "offset={offset}"
+        );
+    }
+    let mut long_state = bytes.clone();
+    let at = bytes.len() - 10;
+    long_state[at..at + 4].copy_from_slice(&195u32.to_le_bytes());
+    assert!(NamespaceProjection::parse(&long_state, &views).is_err());
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert!(NamespaceProjection::parse(&trailing, &views).is_err());
+    assert!(NamespaceProjection::parse(&vec![0; MAX_PROJECTION_BYTES + 1], &views).is_err());
+}
+
+#[test]
+fn namespace_projection_rebinds_external_views_by_exact_source_and_revision() {
+    let (deps, states) = sources(&[0, 1, 2], 1, 1, Some(7));
+    let leaf = ViewInput {
+        source_workspace: 2,
+        source_deployment: "vfs",
+        object: 89,
+        owner: OWNER,
+        charge: OWNER,
+        bindings: &[],
+    };
+    let leaf_views = ExternalViews::check(&[leaf]).unwrap();
+    let nested = [ViewBinding {
+        path: "/child",
+        target: MountTarget::View {
+            grant: DataGrantChoice {
+                object: 89,
+                ..grant()
+            },
+            charge: OWNER,
+            view: 1,
+            revision: leaf_views.revision(0).unwrap(),
+        },
+    }];
+    let root = ViewInput {
+        object: 88,
+        bindings: &nested,
+        ..leaf
+    };
+    let unrelated = ViewInput { object: 90, ..leaf };
+    let views = ExternalViews::check(&[root, leaf, unrelated]).unwrap();
+    let aliases = [OwnerAlias {
+        owner: OWNER,
+        alias: "alice",
+    }];
+    let data = [DataBinding {
+        owner: OWNER,
+        path: "document",
+        target: MountTarget::Object {
+            grant: DataGrantChoice {
+                kind: ObjectKind::File,
+                directory_rights: 0,
+                ..grant()
+            },
+            charge: OWNER,
+        },
+    }];
+    let mounts = [MountBinding {
+        name: "shared",
+        target: MountTarget::View {
+            grant: grant(),
+            charge: OWNER,
+            view: 0,
+            revision: views.revision(0).unwrap(),
+        },
+    }];
+    let original = NamespaceBindings::check(
+        &deps,
+        &states,
+        &views,
+        NamespaceInput {
+            actions: ActionView {
+                visibility: ActionVisibility::Named(&["edit", "run"]),
+                ..input().actions
+            },
+            aliases: &aliases,
+            data: &data,
+            mounts: &mounts,
+            ..input()
+        },
+    )
+    .unwrap();
+    let bytes = original.namespace_projection();
+    let reordered = ExternalViews::check(&[unrelated, leaf, root]).unwrap();
+    let parsed = NamespaceProjection::parse(&bytes, &reordered).unwrap();
+    let restored = parsed
+        .check(&deps, &states, &reordered, 0, deployment())
+        .unwrap();
+    assert_eq!(restored.namespace_projection(), bytes);
+    assert_eq!(restored.related_projection(), original.related_projection());
+    assert!(matches!(
+        parsed.check(
+            &deps,
+            &states,
+            &reordered,
+            0,
+            Deployment {
+                key: "other",
+                ..deployment()
+            }
+        ),
+        Err(Error::Grant)
+    ));
+    let missing = ExternalViews::check(&[]).unwrap();
+    assert!(matches!(
+        NamespaceProjection::parse(&bytes, &missing),
+        Err(Error::External(_))
+    ));
+    let wrong_body = ExternalViews::check(&[ViewInput {
+        bindings: &[],
+        ..root
+    }])
+    .unwrap();
+    assert!(matches!(
+        NamespaceProjection::parse(&bytes, &wrong_body),
+        Err(Error::External(_))
+    ));
+    let wrong_charge = ExternalViews::check(&[
+        ViewInput {
+            charge: Owner::Workspace { workspace: 2 },
+            ..root
+        },
+        leaf,
+    ])
+    .unwrap();
+    assert!(matches!(
+        NamespaceProjection::parse(&bytes, &wrong_charge),
+        Err(Error::External(_))
+    ));
+    for length in 0..bytes.len() {
+        assert!(
+            NamespaceProjection::parse(&bytes[..length], &views).is_err(),
+            "length={length}"
+        );
+    }
 }
 
 #[test]
@@ -499,12 +726,15 @@ fn bin_visibility_tmp_limits_and_charge_are_identity_inputs() {
             ..input()
         },
     ] {
-        assert_ne!(
-            base,
-            NamespaceBindings::check(&deps, &states, &views, selected)
-                .unwrap()
-                .related_projection()
-        );
+        let original = NamespaceBindings::check(&deps, &states, &views, selected).unwrap();
+        let bytes = original.namespace_projection();
+        let parsed = NamespaceProjection::parse(&bytes, &views).unwrap();
+        let imported = parsed
+            .check(&deps, &states, &views, 0, deployment())
+            .unwrap();
+        assert_eq!(imported.namespace_projection(), bytes);
+        assert_eq!(imported.related_projection(), original.related_projection());
+        assert_ne!(base, imported.related_projection());
     }
     assert!(matches!(
         NamespaceBindings::check(
@@ -675,6 +905,29 @@ fn root_input_bounds_and_workspace_owner_rules_are_explicit() {
         Err(Error::Capacity)
     ));
     let action_names: Vec<_> = names[..64].iter().map(String::as_str).collect();
+    let maximum = NamespaceBindings::check(
+        &deps,
+        &states,
+        &views,
+        NamespaceInput {
+            mounts: &mounts,
+            actions: ActionView {
+                visibility: ActionVisibility::Named(&action_names),
+                ..input().actions
+            },
+            ..input()
+        },
+    )
+    .unwrap();
+    let maximum_bytes = maximum.namespace_projection();
+    let parsed = NamespaceProjection::parse(&maximum_bytes, &views).unwrap();
+    assert_eq!(
+        parsed
+            .check(&deps, &states, &views, 0, deployment())
+            .unwrap()
+            .namespace_projection(),
+        maximum_bytes
+    );
     assert!(NamespaceBindings::check(
         &deps,
         &states,

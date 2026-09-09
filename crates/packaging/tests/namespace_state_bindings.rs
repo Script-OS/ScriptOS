@@ -6,7 +6,7 @@ use packaging::dependency_bindings::{
 };
 use packaging::namespace_bindings::{
     ActionView, ActionVisibility, Error as NamespaceError, NamespaceBindings, NamespaceInput,
-    TmpPolicy,
+    NamespaceProjection, TmpPolicy,
 };
 use packaging::state_bindings::{self as state, Access, BranchRef, StateBinding, StateBindings};
 use shared::build_provenance::{
@@ -255,6 +255,33 @@ fn real_user_and_workspace_state_choices_change_namespace_and_related_projection
     let (deps, states) = checked_graph(&inputs, 7, 8, Access::ReadWrite, Access::ReadWrite);
     let views = packaging::external_views::ExternalViews::check(&[]).unwrap();
     let base = NamespaceBindings::check(&deps, &states, &views, namespace_input()).unwrap();
+    let bytes = base.namespace_projection();
+    let parsed = NamespaceProjection::parse(&bytes, &views).unwrap();
+    let state_inputs: Vec<_> = inputs
+        .iter()
+        .map(|input| state::PackageInput {
+            manifest: input.manifest,
+            objects: input.objects,
+            workspace: 1,
+            user: Some(7),
+        })
+        .collect();
+    let mut projections: Vec<_> = (0..inputs.len())
+        .map(|node| states.projection(node as u16).unwrap())
+        .collect();
+    projections[0] = parsed.state_projection().to_vec();
+    let projections: Vec<_> = projections.iter().map(Vec::as_slice).collect();
+    let imported_states = StateBindings::check_projections(&state_inputs, &projections).unwrap();
+    let deployment = packaging::initial_capability_bindings::Deployment {
+        workspace: 1,
+        user: 7,
+        key: "app",
+    };
+    let imported = parsed
+        .check(&deps, &imported_states, &views, 0, deployment)
+        .unwrap();
+    assert_eq!(imported.namespace_projection(), bytes);
+    assert_eq!(imported.related_projection(), base.related_projection());
     // Same package bytes, provenance, schema and owner; change each branch and
     // access choice independently, including Workspace-scoped state.
     for (user_branch, workspace_branch, user_access, workspace_access) in [
@@ -279,6 +306,10 @@ fn real_user_and_workspace_state_choices_change_namespace_and_related_projection
                 .unwrap();
         assert_ne!(base.namespace_projection(), changed.namespace_projection());
         assert_ne!(base.related_projection(), changed.related_projection());
+        assert!(matches!(
+            parsed.check(&changed_deps, &changed_states, &views, 0, deployment),
+            Err(NamespaceError::Projection)
+        ));
     }
 
     let wrong_source = NamespaceBindings::check(

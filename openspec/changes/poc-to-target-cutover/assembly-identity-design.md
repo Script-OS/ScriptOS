@@ -110,6 +110,12 @@ host先核对Content/State的exact self与部署域，完整投影保留显示al
 声明键仅作组合关联，实际grant target/source及ActionView来源键仍在各自binding中；
 不因换声明名铸造独立realm。完整Assembly/Action/LoadPlan identity仍须与其它policy联合。
 
+临时§122补完整namespace与state选择的导入。namespace只恢复选择字段，包内容仍从
+checked图重建；外部view按稳定来源及完整revision重定位。state按实际manifest、owner、
+schema、迁移选择和联合写者约束重验，最后两层canonical字节均须一致。Native入口
+显式核对外层Deployment域，细项见[namespace输入设计](namespace-input-design.md)。
+这仍不是完整Assembly parser或来源授权，后续初始CAP/realm/资源及外层需一起接线。
+
 ## StateBinding绑定branch，不绑定每次写入后的head
 
 每条StateBinding完整保留：声明scope、exact owner域、logical PackageId、目标SafeBranch、

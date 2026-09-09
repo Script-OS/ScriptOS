@@ -231,6 +231,9 @@ target roots，联合核对两份checked组合的exact声明/相关选择与共�
 参与本次共享冲突判定，但其对provider final的实际影响仍由完整聚合保留。packaging
 全量241项通过，涵盖双target共享/拆分和包/Native重编号。完整外层
 wire/identity、已发布证据来源和当前可用性继续接线，4.2保持开放。
+§122补完整namespace/state投影导入，恢复选择后复用原包/域/view/状态检查，再与输入
+canonical字节比较。外部view索引按稳定来源重建；当前授权仍由外层取得。244项
+packaging测试通过，完整Native CAP/realm/资源与每workspace外层导入继续接线。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

@@ -120,6 +120,33 @@ impl<'a> ExternalViews<'a> {
         }
         encode_target(target)
     }
+
+    /// Recover the local view reference from its stable source, never from a
+    /// persisted input ordinal. The existing source/revision checks still apply.
+    pub(crate) fn resolve_view<'b>(
+        &self,
+        grant: dg::DataGrantChoice<'b>,
+        charge: dg::Owner,
+        revision: [u8; 32],
+    ) -> Result<MountTarget<'b>, Error> {
+        let view = self
+            .inputs
+            .iter()
+            .position(|input| {
+                input.source_workspace == grant.source_workspace
+                    && input.source_deployment == grant.source_deployment
+                    && input.object == grant.object
+            })
+            .ok_or(Error::Source)?;
+        let target = MountTarget::View {
+            grant,
+            charge,
+            view: view as u16,
+            revision,
+        };
+        self.target_projection(&target)?;
+        Ok(target)
+    }
 }
 
 fn check_bindings(bindings: &[ViewBinding<'_>]) -> Result<(), Error> {

@@ -17,6 +17,7 @@ pub mod initial_capability_bindings;
 pub mod kernel_bootstrap;
 pub mod kernel_elf;
 pub mod namespace_bindings;
+mod namespace_projection;
 mod native_attributes;
 pub mod native_capability_bindings;
 mod native_correspondence;

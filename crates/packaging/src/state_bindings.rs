@@ -67,6 +67,7 @@ pub enum Error {
     Migration,
     DuplicateWriter,
     Reference,
+    Projection,
 }
 
 pub struct StateBindings {
@@ -83,6 +84,85 @@ struct BindingSource {
 }
 
 impl StateBindings {
+    /// Recheck checked state choices carried in the canonical per-node
+    /// projection. The projection is only a compact selection witness; all
+    /// manifest, object, owner, schema, migration, and writer checks remain
+    /// delegated to `check`.
+    pub fn check_projections(
+        inputs: &[PackageInput<'_>],
+        projections: &[&[u8]],
+    ) -> Result<Self, Error> {
+        if projections.len() != inputs.len() || inputs.is_empty() || inputs.len() > MAX_PACKAGES {
+            return Err(Error::Projection);
+        }
+        let mut bindings = Vec::new();
+        for (node, bytes) in projections.iter().enumerate() {
+            let count = read_u16(bytes, 0).ok_or(Error::Projection)? as usize;
+            if count > 2 || bytes.len() != 2 + count * 96 {
+                return Err(Error::Projection);
+            }
+            for index in 0..count {
+                let at = 2 + index * 96;
+                let scope = match bytes[at] {
+                    x if x == StateScope::Workspace as u8 => StateScope::Workspace,
+                    x if x == StateScope::User as u8 => StateScope::User,
+                    _ => return Err(Error::Projection),
+                };
+                let access = match bytes[at + 1] {
+                    x if x == Access::ReadOnly as u8 => Access::ReadOnly,
+                    x if x == Access::ReadWrite as u8 => Access::ReadWrite,
+                    _ => return Err(Error::Projection),
+                };
+                let migration = match bytes[at + 2] {
+                    0 => None,
+                    1 => Some(read_u16(bytes, at + 94).ok_or(Error::Projection)?),
+                    _ => return Err(Error::Projection),
+                };
+                if bytes[at + 3] != 0 {
+                    return Err(Error::Projection);
+                }
+                let workspace = read_u64(bytes, at + 4).ok_or(Error::Projection)?;
+                let user = read_u64(bytes, at + 12).ok_or(Error::Projection)?;
+                if scope == StateScope::Workspace && user != 0 {
+                    return Err(Error::Projection);
+                }
+                let mut package_id = [0; 32];
+                package_id.copy_from_slice(&bytes[at + 20..at + 52]);
+                let branch = read_u64(bytes, at + 52).ok_or(Error::Projection)?;
+                let mut schema_digest = [0; 32];
+                schema_digest.copy_from_slice(&bytes[at + 60..at + 92]);
+                let selected_entry = read_u16(bytes, at + 92).ok_or(Error::Projection)?;
+                if migration.is_none() && selected_entry != 0 {
+                    return Err(Error::Projection);
+                }
+                bindings.push(StateBinding {
+                    node: node as u16,
+                    target: BranchRef {
+                        workspace,
+                        user: (scope == StateScope::User).then_some(user),
+                        package_id,
+                        branch,
+                    },
+                    schema_digest,
+                    access,
+                    migration_executable: migration,
+                });
+            }
+        }
+        let checked = Self::check(inputs, &bindings)?;
+        for (node, projection) in projections.iter().enumerate() {
+            if checked
+                .projection(node as u16)
+                .map_err(|_| Error::Projection)?
+                .as_slice()
+                != *projection
+            {
+                return Err(Error::Projection);
+            }
+        }
+        Ok(checked)
+    }
+
     /// Validate the entire declaration set before retaining a checked copy.
     /// Full Native/profile/provenance and source-grant checks belong to the
     /// enclosing admission path; this component checks self objects and states.
@@ -229,6 +309,18 @@ impl StateBindings {
         }
         Ok(bytes)
     }
+}
+
+fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    bytes
+        .get(at..at + 2)
+        .map(|v| u16::from_le_bytes([v[0], v[1]]))
+}
+
+fn read_u64(bytes: &[u8], at: usize) -> Option<u64> {
+    bytes
+        .get(at..at + 8)
+        .map(|v| u64::from_le_bytes(v.try_into().unwrap()))
 }
 
 fn key(binding: StateBinding) -> (u16, u8) {

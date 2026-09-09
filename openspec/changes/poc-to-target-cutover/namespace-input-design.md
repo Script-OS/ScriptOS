@@ -81,7 +81,7 @@ file/dir分型、path冲突、完整child revision、cycle/DAG、表重编号、
 
 ## Canonical投影布局
 
-这是host构造的输入分量，不是独立可导入的磁盘manifest；完整Assembly outer schema负责
+这是host输入分量，§122增加原字节的重验入口，仍不是独立磁盘manifest；完整Assembly outer schema负责
 承载和版本。所有整数LE、字符串为u16 byte length加原UTF-8，无原生repr或索引截断。
 Owner占17 bytes：User=1或Workspace=2的u8 tag、workspace u64、user u64；Workspace时user为0。
 
@@ -114,3 +114,38 @@ deployment；user=None可构造无DataGrant的workspace namespace，不发明Wor
 
 当前实现为packaging::namespace_bindings与external_views；StateBindings保留已checked来源
 摘要及域用于组合核对。来源/view/object generation/epoch的运行认证和外层Assembly尚未完成。
+
+## 从完整投影重新构造namespace（临时§122）
+
+`NamespaceProjection::parse(bytes, external)`只接收既有v1、display=1的完整投影。相关
+投影缺少显示选择，不能充当导入格式。每个字符串先核对长度和UTF-8，计数在分配前
+受原容量限制；全部字段完整消费，未知tag、截断和尾随bytes拒绝。按现有各字段上限
+推得总长最多5,358,429 bytes，不改变任何单项容量，也不复制原始对象内容。
+
+导入分两类字段。ActionView、tmp、alias、DataGrant、data/mnt位置是实际选择，要恢复
+到原typed输入；content mount/object段则只作有界结构读取，不能根据其中的hash、path
+或对象序号建立包对象。`check`从同一个checked DependencyBindings重新派生这些字段，
+最后整份namespace投影须与输入逐byte相等，原alias/order/overlap/recipient检查全保留。
+
+View target没有持久host序号。parser按DataGrant的source workspace、source deployment
+和object，在已检查ExternalViews中找唯一来源，再走原target_projection检查完整child
+revision及owner/charge。外部描述重排后重新解析可以得到另一host index，但同一选择
+字节不变；缺失、同名不同body、错误owner/charge仍拒绝。Object仍保留File/Directory
+类型和完整授权选择，不因导入而把view隐藏为叶。真实provider仍须在admission认证类别。
+
+状态投影从`state_projection()`原样取出。`StateBindings::check_projections`接收与实际
+PackageInput逐node对应的完整投影表，按原`count:u16 + count*96`恢复选择，保留User/
+Workspace、只读/可写、branch/schema和migration presence。仍调用原联合`check`核对
+manifest对象、owner、schema、迁移entry/variant及重复写者，再比较全部canonical字节；
+派生migration entry不能被blob替换，None也不能藏一个非零executable。外层须联合检查
+本次所有状态选择，不能将同一写者集合拆成互不知情的独立检查来绕过单写约束。
+
+`NamespaceProjection::check`面向ordinary Native，显式接收外层node与既有Deployment，
+要求workspace/user与blob相符，再用外层key构造原输入；这不是由namespace自报执行域。
+自身key原本就不在该投影里，仍由外层声明绑定，真正出现于grant target的key必须一致。
+通用workspace namespace的user=None形态保持原构造器语义，不通过这个Native入口执行。
+返回值借用解析对象及其原bytes，不能在bytes释放后留下悬空名字。
+
+外部view的完整描述与包原始对象仍须另行取得并核验；这一步没有生成NamespaceHandle、
+branch lease或grant权限。完整Native初始CAP/realm/资源字段导入、每workspace Assembly
+外层及发布来源认证继续接线，不以这两个分量的导入成功代签4.2。

@@ -2,6 +2,7 @@
 //! handle and authenticates neither a grant nor a VFS provider's exported view.
 use crate::dependency_bindings::{ContentMount, DependencyBindings};
 use crate::external_views::{self, ExternalViews, MountTarget};
+pub use crate::namespace_projection::{NamespaceProjection, MAX_PROJECTION_BYTES};
 use crate::state_bindings::StateBindings;
 use shared::assembly_data_grant::{Owner, PrincipalRef};
 
@@ -61,6 +62,7 @@ pub struct NamespaceInput<'a> {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
+    Projection,
     Capacity,
     Domain,
     Name,

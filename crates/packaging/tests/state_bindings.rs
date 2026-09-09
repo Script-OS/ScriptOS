@@ -202,6 +202,169 @@ fn both_scopes_have_distinct_exact_owner_domains_and_total_coverage() {
     );
     assert_eq!(graph.projection(1), Err(Error::Reference));
 }
+
+#[test]
+fn state_projections_round_trip_and_reject_noncanonical_bytes() {
+    let p = package([1; 32], &[StateScope::User, StateScope::Workspace]);
+    let user = binding(0, [1; 32], Some(20));
+    let workspace = binding(0, [1; 32], None);
+    let graph = check(&[&p], &[(10, 20)], &[user, workspace]).unwrap();
+    let projection = graph.projection(0).unwrap();
+    let objects: Vec<&[u8]> = p.objects.iter().map(Vec::as_slice).collect();
+    let inputs = [PackageInput {
+        manifest: &p.manifest,
+        objects: &objects,
+        workspace: 10,
+        user: Some(20),
+    }];
+    let restored = StateBindings::check_projections(&inputs, &[&projection]).unwrap();
+    assert_eq!(restored.projection(0).unwrap(), projection);
+
+    let mut truncated = projection.clone();
+    truncated.pop();
+    assert_eq!(
+        StateBindings::check_projections(&inputs, &[&truncated]).err(),
+        Some(Error::Projection)
+    );
+    let mut trailing = projection.clone();
+    trailing.push(0);
+    assert_eq!(
+        StateBindings::check_projections(&inputs, &[&trailing]).err(),
+        Some(Error::Projection)
+    );
+    let mut reserved = projection.clone();
+    reserved[5] = 1;
+    assert_eq!(
+        StateBindings::check_projections(&inputs, &[&reserved]).err(),
+        Some(Error::Projection)
+    );
+    let mut invalid_access = projection.clone();
+    invalid_access[3] = 0;
+    assert_eq!(
+        StateBindings::check_projections(&inputs, &[&invalid_access]).err(),
+        Some(Error::Projection)
+    );
+
+    for length in 0..projection.len() {
+        assert_eq!(
+            StateBindings::check_projections(&inputs, &[&projection[..length]]).err(),
+            Some(Error::Projection)
+        );
+    }
+    let mut too_many = projection.clone();
+    too_many[0] = 3;
+    assert_eq!(
+        StateBindings::check_projections(&inputs, &[&too_many]).err(),
+        Some(Error::Projection)
+    );
+    assert_eq!(
+        StateBindings::check_projections(&inputs, &[]).err(),
+        Some(Error::Projection)
+    );
+
+    let native_package = native(Some(1));
+    let native_id = PackageManifest::parse(&native_package.manifest)
+        .unwrap()
+        .package_id();
+    let native_binding = StateBinding {
+        migration_executable: Some(1),
+        ..binding(0, native_id, Some(20))
+    };
+    let native_graph = check(&[&native_package], &[(10, 20)], &[native_binding]).unwrap();
+    let native_projection = native_graph.projection(0).unwrap();
+    let native_objects: Vec<&[u8]> = native_package.objects.iter().map(Vec::as_slice).collect();
+    let native_inputs = [PackageInput {
+        manifest: &native_package.manifest,
+        objects: &native_objects,
+        workspace: 10,
+        user: Some(20),
+    }];
+    StateBindings::check_projections(&native_inputs, &[&native_projection]).unwrap();
+    let mut changed_entry = native_projection.clone();
+    changed_entry[94] = 0;
+    assert_eq!(
+        StateBindings::check_projections(&native_inputs, &[&changed_entry]).err(),
+        Some(Error::Projection)
+    );
+    let mut absent_with_executable = native_projection.clone();
+    absent_with_executable[4] = 0;
+    absent_with_executable[94..96].fill(0);
+    absent_with_executable[96] = 1;
+    assert_eq!(
+        StateBindings::check_projections(&native_inputs, &[&absent_with_executable]).err(),
+        Some(Error::Projection)
+    );
+
+    let mut wrong_owner = projection.clone();
+    wrong_owner[6] = 11;
+    assert_eq!(
+        StateBindings::check_projections(&inputs, &[&wrong_owner]).err(),
+        Some(Error::Owner)
+    );
+    let mut wrong_schema = projection.clone();
+    wrong_schema[62] ^= 1;
+    assert_eq!(
+        StateBindings::check_projections(&inputs, &[&wrong_schema]).err(),
+        Some(Error::Schema)
+    );
+
+    let p_objects: Vec<&[u8]> = p.objects.iter().map(Vec::as_slice).collect();
+    let duplicate_inputs = [
+        PackageInput {
+            manifest: &p.manifest,
+            objects: &p_objects,
+            workspace: 10,
+            user: Some(20),
+        },
+        PackageInput {
+            manifest: &p.manifest,
+            objects: &p_objects,
+            workspace: 10,
+            user: Some(20),
+        },
+    ];
+    assert_eq!(
+        StateBindings::check_projections(&duplicate_inputs, &[&projection, &projection]).err(),
+        Some(Error::DuplicateWriter)
+    );
+    let mut read_only = projection.clone();
+    read_only[3] = Access::ReadOnly as u8;
+    read_only[99] = Access::ReadOnly as u8;
+    let shared =
+        StateBindings::check_projections(&duplicate_inputs, &[&read_only, &read_only]).unwrap();
+    assert_eq!(shared.projection(0).unwrap(), read_only);
+    assert_eq!(shared.projection(1).unwrap(), read_only);
+
+    let q = package([2; 32], &[StateScope::User]);
+    let q_binding = StateBinding {
+        target: BranchRef {
+            workspace: 11,
+            ..binding(0, [2; 32], Some(21)).target
+        },
+        ..binding(0, [2; 32], Some(21))
+    };
+    let q_graph = check(&[&q], &[(11, 21)], &[q_binding]).unwrap();
+    let q_projection = q_graph.projection(0).unwrap();
+    let q_objects: Vec<&[u8]> = q.objects.iter().map(Vec::as_slice).collect();
+    let reordered_inputs = [
+        PackageInput {
+            manifest: &q.manifest,
+            objects: &q_objects,
+            workspace: 11,
+            user: Some(21),
+        },
+        PackageInput {
+            manifest: &p.manifest,
+            objects: &p_objects,
+            workspace: 10,
+            user: Some(20),
+        },
+    ];
+    let reordered =
+        StateBindings::check_projections(&reordered_inputs, &[&q_projection, &projection]).unwrap();
+    assert_eq!(reordered.projection(0).unwrap(), q_projection);
+    assert_eq!(reordered.projection(1).unwrap(), projection);
+}
 #[test]
 fn private_owner_mismatch_is_rejected_even_for_read_only_access() {
     let p = package([1; 32], &[StateScope::User]);

@@ -5702,3 +5702,38 @@ final不变、实际final变化、provider自身原规则变化但final不变、
 三种Native重编号在共享/独立两类图中均返回正确双向pair。
 packaging全量241项通过，日志`target/native-external-target-tests.log`；OpenSpec strict、
 目标rustfmt、diff及新增本地链接检查通过。
+
+## 122. 完整namespace与state选择接回原检查器
+
+2026-09-09，继续4.2的持久导入。沿§119/120复用已有编码：NamespaceProjection只接收
+v1完整display=1投影，所有字符串和计数先限界；相关display=0缺少显示输入，拒绝拿它
+代替完整namespace。按既有字段容量推得总长5,358,429 bytes，不扩大单项容量。
+
+ActionView/tmp/alias/data/mnt恢复为原typed选择，content段仅作有界结构读取。检查时
+从真实checked DependencyBindings重新派生/app与/deps，再逐byte比较整份投影，不能
+信任blob里的对象hash/path/序号。Native入口要求外层node和Deployment，workspace/user
+必须一致；自身声明key仍由外层绑定，grant中明确出现的target key继续核对。
+
+View按DataGrant的source workspace/deployment/object定位同一checked ExternalViews，
+再复用原source/owner/charge/完整revision核对；不编码或信任持久host view index。
+表重排可以恢复另一局部index，namespace bytes保持；解析对象借用原bytes，返回的
+namespace不能脱离其存活期。这里没有来源认证或把View隐藏成Object的权限。
+
+StateBindings::check_projections接收与真实包输入逐node对应的全部状态投影，按原
+96-byte记录取回scope/access/branch/schema/migration选择，复用原manifest/object/
+owner/迁移与重复写者检查，随后整份canonical比较。派生entry漂移、None附带非零
+executable等均拒绝。namespace取出自己的state bytes，再与这份checked StateBindings
+联合重建；外层不能把一组写者拆成多个互不知情的检查以绕过单写约束。
+
+实现和格式边界见[namespace输入设计](namespace-input-design.md)。外部view完整描述、
+实际包内容及当前授权仍需分别取得和核验；完整初始CAP/realm/资源与每workspace
+Assembly outer继续接线。没有新namespace/branch/grant运行对象，4.2保持开放。
+
+验证：低消耗代理完成state入口及基础反例，父代理完成namespace导入、域核对、外部
+来源重定位和联合测试，并修正migration反例使其只留下非法executable字段。已有独立
+namespace golden重验通过；所有截断、content段逐byte篡改、错误domain/root/provider、
+tag/容量/尾随拒绝；AllAuthorized/Named、64名称及256挂载可导入。外部嵌套view重排
+保持结果，缺失/正文或charge变化拒绝。非空User/Workspace状态从namespace bytes恢复，
+branch/access漂移不再匹配；state覆盖schema/owner/迁移、重复写者、合法只读共享和重编号。
+packaging全量244项通过，日志`target/namespace-import-tests.log`；OpenSpec strict、
+目标rustfmt、diff及新增本地链接检查通过。
