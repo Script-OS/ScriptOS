@@ -5599,3 +5599,42 @@ final相等仍改变A；真正收窄final也不回写P或使本地client失配�
 用不同gateway grant验证boundary重排及完整/相关投影、correspondence不变，乱序拒绝。
 packaging全量233项通过，日志`target/native-service-boundary-tests.log`；OpenSpec strict、
 目标rustfmt、diff与新增本地文档链接检查通过。
+
+## 119. 从依赖森林结构导入回到真实包核验
+
+2026-09-09，继续4.2。核对完整每workspace Assembly与外部target witness时，先澄清一个
+边界：现有SOSNREL1是一次有限BFS，整数边可以表达A↔B，并不递归嵌另一份SOSNREL1或
+AssemblyHash。完整相关选择不能为压缩外部描述而丢掉远端实际依赖/资源/policy。未来
+目标引用还须绑定workspace/声明键、完整preimage的获授权取得与核验；共享对应必须
+在同一联合图证明，单独拼几个相关摘要不能证明共享/拆分/合并。完整外层和摘要域仍待
+闭合，不在本轮增加另一种局部digest。
+
+本轮实现导入链的依赖分量。唯一shared parser读取原forest bytes，沿原64 roots/nodes、
+每node每kind64边和149,892-byte边界工作，无堆分配。root重复、Content/Service共享、
+服务环和相同revision的独立节点均保留；canonical顺序先seed全部root，再按node BFS
+及Content slot、Service InterfaceId数值对访问。外层仍负责root声明的语义排序。
+
+复核修正草稿中一个漏洞：不能先遍历隐藏节点的出边，最后才看discovery总数。否则两个
+未被锚定的自环可能靠自己“补齐可达”。现在访问node正文前就要求它已被root或此前节点
+发现；规范已访问集合就是ordinal前缀。截断、尾随、未知presence、非零reserved、非法
+absence、越界引用/manifest全局索引、重复/倒序边和跳号全部拒绝，不禁止合法回边。
+
+结构正确仍不证明记录中的revision、包内容或来源。host新增check_forest，接收按canonical
+node顺序提供的实际PackageInput，从解析边构建原DependencyBindings。所有self/profile、
+当前epoch/roster provenance、requirements/export/interface/variant和符号检查继续走原路径，
+再核对每node的实际PackageRevision。替换为另一个同样满足requirements的合法provider
+仍因revision不符而失败。没有runtime ID、来源权限、完整Assembly或当前授权导入入口。
+
+零根/零节点的4-byte结构仍合法；原非空包图constructor不对空组件铸造含包图。parser不
+增加独立magic，其版本由包含forest的完整格式选择；原producer bytes与单根dependency
+hash域不变。详细结构及检查边界见[assembly身份设计](assembly-identity-design.md)。
+4.2仍开放；shared仅加无权威格式模块，kernel/HiveBase/C3工件与内核栈预算不变。
+
+验证：低消耗代理起草parser，父代理复核修正隐藏节点检查并接host导入。独立140-byte
+golden含重复root、Resource/Service共享和回边；覆盖每个截断位置、尾随、非法字段、
+跳号/隐藏自环、数值排序及149,892-byte满容量。真实full/stripped consumer+provider导入
+覆盖exact revision、内容篡改、epoch/未知trust和RuntimeCode/Resource错选；相同revision
+节点共享/拆分分别保留，实际Service环的六种重编号重新导入后字节一致。
+shared/packaging全量583项通过，日志`target/dependency-forest-import-tests.log`；RV64
+`package-format` no_std检查通过，日志`target/dependency-forest-rv64-check.log`。
+OpenSpec strict、目标rustfmt、diff及新增本地链接检查通过。

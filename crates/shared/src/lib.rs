@@ -29,6 +29,7 @@ pub mod boot_root;
 pub mod boot_slot;
 pub mod build_provenance;
 pub mod content_abi_contract;
+pub mod dependency_forest;
 pub mod device_gateway;
 pub mod entry_contract;
 pub mod environment_policy;

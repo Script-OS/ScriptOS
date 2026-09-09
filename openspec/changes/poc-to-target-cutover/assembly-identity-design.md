@@ -346,6 +346,37 @@ PackageInstance身份。外层必须联合所有持久字段后才形成完整�
 只包含选中roots可达的闭包。未引用的输入包仍经过原self/profile/provenance检查，但
 不因为在host候选集合中出现就成为已装配节点。独立待保留包或其它执行格式若要进入
 完整Assembly，须由对应声明显式锚定，不能沿输入数组顺序补入或静默当作Native部署。
+
+### 依赖森林导入先重建规范图，再重验实际包（临时§119）
+
+完整target related witness采用一次有限闭图遍历，可以保留跨workspace服务环；图中只有
+局部整数引用，不递归嵌套另一份SOSNREL1或AssemblyHash。未来每workspace外部引用须
+绑定目标workspace/声明键和exact相关选择，并有获授权的完整preimage取得/核验路径。
+只存若干摘要不能证明跨根共享，reconciliation仍须取得同一联合图的一一对应见证。
+当前完整外层格式与摘要域尚未闭合，不以edge-local描述省掉远端实际依赖或policy。
+
+先实现已有forest分量的唯一`shared::dependency_forest`结构parser，不增加新magic、
+摘要或运行名字。其版本由包含它的格式选择，字节仍是上述root表及node/edge正文。
+64 roots、64 nodes、每node每kind64边和149,892-byte上限保持；零根只允许零节点。
+parser无堆分配，保留原bytes和有界offset表。重复root保留，字节相同的revision不合并。
+
+规范性按原producer顺序核对：先给全部root编号，再按BFS node顺序遍历Content slot与
+Service InterfaceId数值对。第一次引用新节点必须恰为下一个ordinal，旧节点可回指。
+访问一个node正文之前，它必须已经由root或此前访问节点发现，隐藏节点不能靠自己的
+自环变得可达。全部节点须被锚定闭包覆盖；截断、尾随bytes、越界引用、重复/倒序edge、
+非法presence和非零reserved拒绝。Content absence后8bytes必须全零，Resource的
+executable以65535表达，其余export/interface/variant受manifest全局容量约束。
+
+结构parser不认证32-byte revision或provider语义。host `DependencyBindings::check_forest`
+要求按forest node顺序提供实际包输入，从解析边重建原checked图；完整self/profile、当前
+epoch/roster的provenance、requirements/export/interface/variant和符号检查全部复用原路径，
+再逐node比较实际PackageRevision。合法但不同的provider包也不能代填记录中的revision。
+来源可为同一不可变包的重复slice，仍保持不同node。空forest用于空组件，host非空包图
+构造器不把它当成含包图；根声明的语义排序仍由外层Native/其它声明验证。
+
+该入口只完成依赖分量导入，不能绕过其余namespace、realm、grant、boundary及当前授权
+检查，也不直接恢复PackageInstanceId或完整Assembly。原单根dependency_projection及
+dependency_digest字节/域保持，未新增内容相等即获得运行权限的入口。
 相关实例身份也不能使用全局forest：新增不相关部署可以改变全局编码，却不应重建
 原实例。当前Native相关选择投影见下节，完整wire/identity及运行对应证明仍继续实现。
 

@@ -1226,6 +1226,50 @@ fn native_code_closure_keeps_selected_service_use_outside_code() {
 
 #[test]
 fn service_cycle_is_invariant_under_relabelling_and_preserves_shared_nodes() {
+    fn check_import(
+        packages: &[&Fixture],
+        content: &[ContentBinding],
+        services: &[ServiceBinding],
+        root: u16,
+    ) {
+        let objects: Vec<Vec<&[u8]>> = packages
+            .iter()
+            .map(|p| p.objects.iter().map(Vec::as_slice).collect())
+            .collect();
+        let inputs: Vec<_> = packages
+            .iter()
+            .zip(&objects)
+            .map(|(p, objects)| PackageInput {
+                manifest: &p.manifest,
+                objects,
+                provenance: &p.provenance,
+            })
+            .collect();
+        let graph = DependencyBindings::check(&inputs, content, services, 1, &keys()).unwrap();
+        let encoded = graph.dependency_forest(&[root]).unwrap();
+        let parsed =
+            shared::dependency_forest::DependencyForest::parse(encoded.as_bytes()).unwrap();
+        let mut order: Vec<_> = (0..inputs.len())
+            .filter(|&i| encoded.node_ordinal(i as u16).is_some())
+            .collect();
+        order.sort_unstable_by_key(|&i| encoded.node_ordinal(i as u16).unwrap());
+        let canonical: Vec<_> = order
+            .into_iter()
+            .map(|i| PackageInput {
+                manifest: inputs[i].manifest,
+                objects: inputs[i].objects,
+                provenance: inputs[i].provenance,
+            })
+            .collect();
+        let restored = DependencyBindings::check_forest(&parsed, &canonical, 1, &keys()).unwrap();
+        assert_eq!(
+            restored
+                .dependency_forest(&[parsed.root(0).unwrap()])
+                .unwrap()
+                .as_bytes(),
+            encoded.as_bytes()
+        );
+    }
     let ca = interface_contract([10, 0], 1, false);
     let cb = interface_contract([11, 0], 1, false);
     let a = service_node([10; 32], &ca, &[service_req(&cb)], false);
@@ -1271,6 +1315,7 @@ fn service_cycle_is_invariant_under_relabelling_and_preserves_shared_nodes() {
             project(&order.map(|i| inputs[i]), &c, &s, index(0)),
             Ok(original.clone())
         );
+        check_import(&order.map(|i| inputs[i]), &c, &s, index(0));
     }
     // Byte-identical explicit provider nodes remain distinct. The same input
     // set can either share node 2 or split the choices across nodes 2 and 3.

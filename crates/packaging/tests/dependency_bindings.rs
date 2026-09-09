@@ -536,3 +536,105 @@ fn native_code_projection_retains_selection_under_all_package_node_permutations(
         original
     );
 }
+
+#[test]
+fn imported_forest_rechecks_self_trust_exact_revisions_and_binding_semantics() {
+    use shared::dependency_forest::DependencyForest as ParsedForest;
+    for source in [&FULL, &STRIPPED] {
+        let graph = check(source, &[edge(0, 1)], &[]).unwrap();
+        let encoded = graph.dependency_forest(&[0, 0]).unwrap();
+        let parsed = ParsedForest::parse(encoded.as_bytes()).unwrap();
+        let inputs = [copy_input(&source[0]), copy_input(&source[1])];
+        let restored = DependencyBindings::check_forest(&parsed, &inputs, 1, &[trusted()]).unwrap();
+        assert_eq!(
+            restored.dependency_forest(&[0, 0]).unwrap().as_bytes(),
+            encoded.as_bytes()
+        );
+        assert_eq!(
+            DependencyBindings::check_forest(&parsed, &inputs[..1], 1, &[trusted()]).err(),
+            Some(Error::Coverage)
+        );
+        let another_valid_provider = [copy_input(&source[0]), copy_input(&source[2])];
+        assert_eq!(
+            DependencyBindings::check_forest(&parsed, &another_valid_provider, 1, &[trusted()])
+                .err(),
+            Some(Error::Revision)
+        );
+        assert!(matches!(
+            DependencyBindings::check_forest(&parsed, &inputs, 2, &[trusted()]),
+            Err(Error::Provenance(_))
+        ));
+        assert!(matches!(
+            DependencyBindings::check_forest(&parsed, &inputs, 1, &[]),
+            Err(Error::Provenance(_))
+        ));
+
+        let mut altered = encoded.as_bytes().to_vec();
+        altered[8] ^= 1; // Root revision, not its selected edges or manifest.
+        let parsed_altered = ParsedForest::parse(&altered).unwrap();
+        assert_eq!(
+            DependencyBindings::check_forest(&parsed_altered, &inputs, 1, &[trusted()]).err(),
+            Some(Error::Revision)
+        );
+        altered = encoded.as_bytes().to_vec();
+        altered[54..56].fill(255); // Structurally valid Resource selection for a RuntimeCode requirement.
+        let parsed_altered = ParsedForest::parse(&altered).unwrap();
+        assert!(
+            DependencyBindings::check_forest(&parsed_altered, &inputs, 1, &[trusted()]).is_err()
+        );
+
+        let mut elf = source[0].objects[1].to_vec();
+        let end = elf.len() - 1;
+        elf[end] ^= 1;
+        let mut objects = source[0].objects.to_vec();
+        objects[1] = &elf;
+        let tampered = [
+            PackageInput {
+                objects: &objects,
+                ..copy_input(&source[0])
+            },
+            copy_input(&source[1]),
+        ];
+        assert!(matches!(
+            DependencyBindings::check_forest(&parsed, &tampered, 1, &[trusted()]),
+            Err(Error::Profile(_))
+        ));
+    }
+}
+
+#[test]
+fn imported_forest_preserves_shared_and_separate_equal_revision_nodes() {
+    use shared::dependency_forest::DependencyForest as ParsedForest;
+    let inputs = [
+        copy_input(&FULL[0]),
+        copy_input(&FULL[1]),
+        copy_input(&FULL[0]),
+        copy_input(&FULL[1]),
+    ];
+    for split in [false, true] {
+        let graph = check(
+            &inputs,
+            &[edge(0, 1), edge(2, if split { 3 } else { 1 })],
+            &[],
+        )
+        .unwrap();
+        let encoded = graph.dependency_forest(&[0, 2]).unwrap();
+        let parsed = ParsedForest::parse(encoded.as_bytes()).unwrap();
+        let originals: Vec<_> = (0..inputs.len())
+            .filter(|&i| encoded.node_ordinal(i as u16).is_some())
+            .collect();
+        let mut canonical = originals;
+        canonical.sort_unstable_by_key(|&i| encoded.node_ordinal(i as u16).unwrap());
+        let ordered: Vec<_> = canonical.iter().map(|&i| copy_input(&inputs[i])).collect();
+        let restored =
+            DependencyBindings::check_forest(&parsed, &ordered, 1, &[trusted()]).unwrap();
+        assert_eq!(parsed.node_count(), if split { 4 } else { 3 });
+        let roots: Vec<_> = (0..parsed.root_count())
+            .map(|i| parsed.root(i).unwrap())
+            .collect();
+        assert_eq!(
+            restored.dependency_forest(&roots).unwrap().as_bytes(),
+            encoded.as_bytes()
+        );
+    }
+}

@@ -9,7 +9,7 @@ use shared::package_manifest::{Format, Object, PackageManifest, ROLE_ENTRY};
 use shared::package_requirements::RecordKind;
 
 /// Host checker bound, not a system-wide Package Store or workspace limit.
-pub const MAX_PACKAGES: usize = 64;
+pub const MAX_PACKAGES: usize = shared::dependency_forest::MAX_NODES;
 pub const MAX_BINDINGS_PER_KIND: usize = MAX_PACKAGES * 64;
 pub const MAX_CODE_MEMBERS: usize = MAX_PACKAGES * shared::package_manifest::MAX_COUNTS[1];
 
@@ -174,6 +174,7 @@ pub enum Error {
     Variant,
     Symbols,
     EntryContract,
+    Revision,
 }
 
 pub struct DependencyBindings<'a> {
@@ -184,6 +185,56 @@ pub struct DependencyBindings<'a> {
 }
 
 impl<'a> DependencyBindings<'a> {
+    /// Import a canonical dependency component against exact package inputs in
+    /// forest-node order. Parsing alone authenticates no package or provenance:
+    /// this reuses the full self/profile/current-trust and binding checks.
+    /// Empty forests are valid structural components, but have no package graph
+    /// to admit through this nonempty-graph constructor.
+    pub fn check_forest(
+        forest: &shared::dependency_forest::DependencyForest<'_>,
+        inputs: &[PackageInput<'a>],
+        epoch: u64,
+        keys: &[TrustedProvenanceKey],
+    ) -> Result<Self, Error> {
+        if inputs.len() != forest.node_count() {
+            return Err(Error::Coverage);
+        }
+        let mut content = Vec::new();
+        let mut services = Vec::new();
+        for index in 0..forest.node_count() {
+            let node = forest.node(index).expect("parsed forest node");
+            for edge in 0..node.content_count() {
+                let binding = node.content(edge).expect("parsed content binding");
+                content.push(ContentBinding {
+                    consumer: index as u16,
+                    slot: binding.slot,
+                    provider: binding.provider.map(|provider| ContentProvider {
+                        node: provider.node,
+                        export: provider.export,
+                        executable: provider.executable,
+                    }),
+                });
+            }
+            for edge in 0..node.service_count() {
+                let binding = node.service(edge).expect("parsed service binding");
+                services.push(ServiceBinding {
+                    consumer: index as u16,
+                    interface_id: binding.interface_id,
+                    provider: binding.provider,
+                    provided_interface: binding.provided_interface,
+                    executable: binding.executable,
+                });
+            }
+        }
+        let graph = Self::check(inputs, &content, &services, epoch, keys)?;
+        for (index, package) in graph.packages.iter().enumerate() {
+            if package.revision_digest() != forest.node(index).unwrap().revision() {
+                return Err(Error::Revision);
+            }
+        }
+        Ok(graph)
+    }
+
     /// Check all self objects, current provenance policy and exact choices before
     /// retaining the immutable graph. Services may cycle; startup readiness is
     /// a separate contract. No lookup by SONAME, path or implicit provider occurs.
