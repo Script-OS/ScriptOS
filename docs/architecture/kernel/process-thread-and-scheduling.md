@@ -675,6 +675,14 @@ grant 检查盖章。runtime 以返回值 checked-add 相对 timeout，之后所
 
 ### 2.21.8 调度预算、唤醒和真正的 idle
 
+ordinary持久资源策略采用workspace → user → instance的共同上限。CPU按所有可归因
+Running区间的执行时间之和计量，持久单位为纳秒；同一workspace的父子规则使用相同
+非零周期，不按平均速率比较不同burst。窗口随BootMonotonic推进，spawn、freeze、
+前后台切换和新Assembly不重置它；未用周期额度不结转。换算须消费认证timebase，不能
+硬编码counter频率。进程/线程/handle/内存/queue的同时占用不随窗口清零；具体字段及
+静态/运行检查分工见[资源策略设计](../../../openspec/changes/poc-to-target-cutover/resource-policy-design.md)。
+该持久选择检查不等于scheduler实际metering或跨scheduler/MM/device结算已经接通。
+
 wake 只使 Thread 具备 Ready 资格，不凭空增加 CPU budget、提升 priority 或改变 workspace quota。IPC direct handoff 的 donation 仍服从 origin budget、priority ceiling、deadline 和调用深度；调用完成/取消后未用预算归还，不能被 provider 永久保留。AtomicWait 因为没有可信 owner，不进行隐式 priority inheritance。
 
 SYSTEM root 使用与普通 Thread 相同的调度状态机。BootServiceSet 可以为 pager、PM、shutdown/reclaim control path 明确预留有界 recovery CPU budget、priority ceiling 和每周期上限，这解决的是“资源压力时仍能推进恢复”，不是授予 SYSTEM 无界自由执行。reserve 使用和耗尽必须计数/审计；reserve 仍无法推进时按相应 generation unhealthy/forced path 升级，不能无限抢占普通 workspace。

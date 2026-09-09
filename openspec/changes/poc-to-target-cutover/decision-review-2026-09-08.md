@@ -5247,3 +5247,50 @@ commitment与ceiling、稳定计费归属及真实owner的准入/回收；不能
 contract来自本实例checked graph，模式/容量/key及重排检查有效。ENV-1内容codec、服务
 签发/撤销/MM seal、realm/总资源、来源认证、完整Assembly identity和普通运行producer
 继续开放；4.2没有关闭。C3冻结工件与既有256KiB/240KiB+16KiB/64KiB/128KiB栈预算保持。
+
+
+## 110. 资源上限的量纲和 Native 层次检查
+
+2026-09-09，继续 4.2，按用户授权采用推荐方案。现有 LaunchAuthority 计 outstanding
+launch/staged handles，Invocation 计调用 reservation；两者都不能代填 ordinary 的
+CPU/I/O 速率或进程总资源。因此本轮先补持久输入及层次检查，运行账本单列后续处理。
+完整字段与运行约束见[资源策略设计](resource-policy-design.md)。
+
+`ResourceLimits` 用非零 `period_ns` 与 `cpu_time_ns` 表达每周期 CPU 执行时间，允许多核
+累计超过一个周期；`io_bytes` 计实际设备提交的数据量。其余字段分别限制同时占用的
+virtual/Preserve/resident 页、队列项、Process、Thread、handle 表项和全部接收位置的
+非 terminal Invocation 数。页单位为 4KiB，三类内存上限互不推导；零 I/O/存量额度可以
+表达禁止，但已选 Native 必须容得下首 Process、Thread、非空初始栈和启用 initial 槽。
+页数下界目前只证明非零，真实 layout/activation 仍须计算完整映射和元数据成本。
+provider 至少有一个 inbound 名额；handle 计启用表项，不能按最大 raw slot 加一收费。
+
+`NativeResourceBindings` 借用原 `NativeCapabilityBindings`，按其实际 deployment 恰好
+覆盖 workspace、(workspace,user) 和实例。两张父级表严格按数值键排序，实例行沿用原
+Native 顺序；全部字段保留，不生成摘要或新授权。每层同周期、逐维不增；不同 workspace
+可选择不同周期。不能用平均速率比较不同周期，因为 burst 边界不同。
+
+父级是所有 child 共用的 ceiling，所以 child 上限之和可以超过它；真实请求仍须联合
+检查父子剩余额度。这个 overlap 不授权 Preserve commitment overcommit：具体承诺
+成功必须已经取得 MM 的可靠容量担保。多进程、接收槽、新 Assembly 或部署改名不会
+复制 workspace/user 额度，静态 ID 也不证明 membership 或 source grant 当前有效。
+
+CPU 窗口沿 BootMonotonic 推进，只累计可归因 Running 区间；可信 timebase 换算纳秒，
+不能硬编码 QEMU 频率或反复舍入微小分段制造免费执行。I/O 实际提交后失败/Cancel 不退
+消费；queue 和所有存量只按原事务回收，窗口变化不会释放它们。Invocation 规则仍是
+请求 reservation，不与不同时间范围的全局字段直接取 min。实际调用执行归因、跨
+logical ChargeOwner 与 provider hosting 的联合扣账、usage receipt、D90 回收，以及
+active owner 跨版本修改周期/额度的转换事务，都还没有由本 checker 实现。
+
+本轮不扩展 kernel/runtime 或冻结 C3 工件。沿用用户确认的 256KiB Thread/idle、
+240KiB runtime 加 16KiB 入口余量、64KiB bootstrap 和 128KiB HS 栈预算，不因新增
+资源字段重新拆单帧。realm、来源认证、完整 Assembly/相关实例身份、ordinary producer
+和实际激活仍待闭合，4.2 保持开放。
+
+
+验证：新增 7 项 shared 量纲/逐维/整数边界测试及 6 项完整 Native fixture 集成测试。
+子代理完成测试初稿，父代理纠正其把周期逐层减小的正例，复核同周期约束、同 user ID
+跨 workspace 的父级区分、同 workspace 不同 user 的独立上限，以及 slot9 只占第4个
+启用 handle 的边界。样本先通过真实 ELF/self/profile/provenance 静态检查；没有以
+这些测试声称实际 CPU/I/O 消费已接线。
+shared 全量 344 项、packaging 全量 210 项，共 554 项通过；RV64 package-format 无标准库
+编译、OpenSpec strict、目标 rustfmt、diff 和新增文档本地链接检查通过。

@@ -32,6 +32,7 @@ pub mod content_abi_contract;
 pub mod device_gateway;
 pub mod entry_contract;
 pub mod environment_policy;
+pub mod resource_policy;
 pub mod entropy_source;
 pub mod interface_contract;
 pub mod interface_policy;

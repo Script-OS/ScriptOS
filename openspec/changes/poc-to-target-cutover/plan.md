@@ -176,6 +176,12 @@ canonical可见key子集和EnvBlock容量。actual view/revision/values仍是每
 已记录为资源门后续设计边界，不能当CPU/内存/I/O额度。
 shared 337项、packaging 204项全量回归及RV64 package-format无标准库编译通过，细项证据
 见临时§109；4.2保持开放。
+§110将持久资源规则接到checked Native组合，区分纳秒周期CPU/I/O与进程、线程、handle、
+内存、队列和全部provider接收位置的同时占用上限。workspace/user/instance必须恰覆盖，
+父子周期相同且逐维收窄；初始Process/Thread/页与启用handle的必要下界不可省略。
+静态ceiling允许子额度重叠，不分配资源或保证同时兑现；Preserve commitment仍须单独
+担保。实际metering、跨owner扣账与回收、active policy转换、realm/来源认证和完整
+identity继续开放，4.2不关闭；设计与验证记录见临时§110。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

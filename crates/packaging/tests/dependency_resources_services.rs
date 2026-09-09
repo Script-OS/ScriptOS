@@ -1570,6 +1570,34 @@ mod native_service_assembly {
             keys: Option<&[&str]>,
             run: impl FnOnce(&DependencyBindings<'_>, &[InstanceInput<'_, '_>], &[ProviderPolicy<'_>]),
         ) {
+            with_deployments(
+                keys,
+                [
+                    Deployment {
+                        workspace: 7,
+                        user: 11,
+                        key: "app",
+                    },
+                    Deployment {
+                        workspace: 7,
+                        user: 11,
+                        key: "provider",
+                    },
+                    Deployment {
+                        workspace: 7,
+                        user: 11,
+                        key: "other",
+                    },
+                ],
+                run,
+            );
+        }
+
+        fn with_deployments(
+            keys: Option<&[&str]>,
+            deployments: [Deployment<'_>; 3],
+            run: impl FnOnce(&DependencyBindings<'_>, &[InstanceInput<'_, '_>], &[ProviderPolicy<'_>]),
+        ) {
             let (root, provider, _, interface) = fixtures(false);
             let (root, environment) = if let Some(keys) = keys {
                 let manifest = PackageManifest::parse(&root.manifest).unwrap();
@@ -1596,9 +1624,9 @@ mod native_service_assembly {
             let services = [service_edge(0, 1, [11, 0]), service_edge(3, 1, [11, 0])];
             with_graph(&packages, &content, &services, |graph| {
                 let namespaces = [
-                    namespace_at(graph, &packages, 0, "app"),
-                    namespace_at(graph, &packages, 1, "provider"),
-                    namespace_at(graph, &packages, 3, "other"),
+                    namespace_in(graph, &packages, 0, deployments[0]),
+                    namespace_in(graph, &packages, 1, deployments[1]),
+                    namespace_in(graph, &packages, 3, deployments[2]),
                 ];
                 let (candidates, limits) = rules(&interface);
                 let mut provider_limits = limits.clone();
@@ -1639,11 +1667,7 @@ mod native_service_assembly {
                         root: 0,
                         entry: 0,
                         executable: 0,
-                        deployment: Deployment {
-                            workspace: 7,
-                            user: 11,
-                            key: "app",
-                        },
+                        deployment: deployments[0],
                         namespace: &namespaces[0],
                         uses: &uses,
                         policies: &client_policies,
@@ -1654,11 +1678,7 @@ mod native_service_assembly {
                         root: 1,
                         entry: 0,
                         executable: 0,
-                        deployment: Deployment {
-                            workspace: 7,
-                            user: 11,
-                            key: "provider",
-                        },
+                        deployment: deployments[1],
                         namespace: &namespaces[1],
                         uses: &[],
                         policies: &[],
@@ -1669,11 +1689,7 @@ mod native_service_assembly {
                         root: 3,
                         entry: 0,
                         executable: 0,
-                        deployment: Deployment {
-                            workspace: 7,
-                            user: 11,
-                            key: "other",
-                        },
+                        deployment: deployments[2],
                         namespace: &namespaces[2],
                         uses: &uses,
                         policies: &second_policies,
@@ -1689,6 +1705,412 @@ mod native_service_assembly {
                     limits: &provider_limits,
                 });
                 run(graph, &inputs, &providers);
+            });
+        }
+
+        fn resource_limits(period_ns: u64, inbound_invocations: u64) -> ResourceLimits {
+            ResourceLimits {
+                period_ns,
+                cpu_time_ns: 100,
+                io_bytes: 100,
+                virtual_pages: 100,
+                preserve_pages: 100,
+                resident_pages: 100,
+                io_queue_entries: 100,
+                processes: 100,
+                threads: 100,
+                handle_entries: 100,
+                inbound_invocations,
+            }
+        }
+
+        #[test]
+        fn resource_bindings_retain_capabilities_and_allow_overlapping_children() {
+            with_inputs(|graph, inputs, policies| {
+                let capabilities =
+                    NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                let workspace = resource_limits(1_000, 10);
+                let user = resource_limits(1_000, 9);
+                let instances = [
+                    resource_limits(1_000, 0),
+                    resource_limits(1_000, 1),
+                    resource_limits(1_000, 0),
+                ];
+                let bindings = NativeResourceBindings::check(
+                    &capabilities,
+                    &[WorkspaceLimits {
+                        workspace: 7,
+                        limits: workspace,
+                    }],
+                    &[UserLimits {
+                        workspace: 7,
+                        user: 11,
+                        limits: user,
+                    }],
+                    &instances,
+                )
+                .unwrap();
+                assert!(std::ptr::eq(bindings.capabilities(), &capabilities));
+                assert_eq!(
+                    bindings.workspaces(),
+                    &[WorkspaceLimits {
+                        workspace: 7,
+                        limits: workspace,
+                    }]
+                );
+                assert_eq!(
+                    bindings.users(),
+                    &[UserLimits {
+                        workspace: 7,
+                        user: 11,
+                        limits: user,
+                    }]
+                );
+                assert_eq!(bindings.instances(), &instances);
+                assert!(
+                    instances[0].processes + instances[1].processes + instances[2].processes
+                        > workspace.processes
+                );
+            });
+        }
+
+        #[test]
+        fn resource_bindings_require_exact_coverage_and_instance_count() {
+            with_inputs(|graph, inputs, policies| {
+                let capabilities =
+                    NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                let workspace = WorkspaceLimits {
+                    workspace: 7,
+                    limits: resource_limits(1_000, 10),
+                };
+                let user = UserLimits {
+                    workspace: 7,
+                    user: 11,
+                    limits: resource_limits(1_000, 9),
+                };
+                let instances = vec![
+                    resource_limits(1_000, 0),
+                    resource_limits(1_000, 1),
+                    resource_limits(1_000, 0),
+                ];
+                assert_eq!(
+                    NativeResourceBindings::check(&capabilities, &[], &[user], &instances).err(),
+                    Some(ResourceError::Coverage)
+                );
+                assert_eq!(
+                    NativeResourceBindings::check(
+                        &capabilities,
+                        &[workspace, workspace],
+                        &[user],
+                        &instances
+                    )
+                    .err(),
+                    Some(ResourceError::Coverage)
+                );
+                assert_eq!(
+                    NativeResourceBindings::check(&capabilities, &[workspace], &[], &instances)
+                        .err(),
+                    Some(ResourceError::Coverage)
+                );
+                assert_eq!(
+                    NativeResourceBindings::check(
+                        &capabilities,
+                        &[workspace],
+                        &[user],
+                        &instances[..2]
+                    )
+                    .err(),
+                    Some(ResourceError::Coverage)
+                );
+                let mut extra = instances.clone();
+                extra.push(resource_limits(800, 0));
+                assert_eq!(
+                    NativeResourceBindings::check(&capabilities, &[workspace], &[user], &extra)
+                        .err(),
+                    Some(ResourceError::Coverage)
+                );
+            });
+        }
+
+        #[test]
+        fn resource_bindings_enforce_two_level_shrink_and_equal_periods() {
+            with_inputs(|graph, inputs, policies| {
+                let capabilities =
+                    NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                let workspace = WorkspaceLimits {
+                    workspace: 7,
+                    limits: resource_limits(1_000, 10),
+                };
+                let user = UserLimits {
+                    workspace: 7,
+                    user: 11,
+                    limits: resource_limits(1_000, 9),
+                };
+                let instances = [
+                    resource_limits(1_000, 0),
+                    resource_limits(1_000, 1),
+                    resource_limits(1_000, 0),
+                ];
+                assert!(NativeResourceBindings::check(
+                    &capabilities,
+                    &[workspace],
+                    &[user],
+                    &instances
+                )
+                .is_ok());
+
+                let mut rows = [user];
+                rows[0].limits.cpu_time_ns = workspace.limits.cpu_time_ns + 1;
+                assert_eq!(
+                    NativeResourceBindings::check(&capabilities, &[workspace], &rows, &instances)
+                        .err(),
+                    Some(ResourceError::Limits)
+                );
+                rows[0] = user;
+                rows[0].limits.period_ns -= 1;
+                assert_eq!(
+                    NativeResourceBindings::check(&capabilities, &[workspace], &rows, &instances)
+                        .err(),
+                    Some(ResourceError::Limits)
+                );
+                let mut child = instances;
+                child[0].period_ns = user.limits.period_ns - 1;
+                assert_eq!(
+                    NativeResourceBindings::check(&capabilities, &[workspace], &[user], &child)
+                        .err(),
+                    Some(ResourceError::Limits)
+                );
+            });
+        }
+
+        #[test]
+        fn resource_bindings_enforce_native_minimums_and_allow_zero_client_inbound() {
+            with_inputs(|graph, inputs, policies| {
+                let capabilities =
+                    NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                let workspace = WorkspaceLimits {
+                    workspace: 7,
+                    limits: resource_limits(1_000, 10),
+                };
+                let user = UserLimits {
+                    workspace: 7,
+                    user: 11,
+                    limits: resource_limits(1_000, 9),
+                };
+                let base = [
+                    {
+                        let mut limits = resource_limits(1_000, 0);
+                        limits.handle_entries = 3;
+                        limits
+                    },
+                    {
+                        let mut limits = resource_limits(1_000, 1);
+                        limits.handle_entries = 4;
+                        limits
+                    },
+                    {
+                        let mut limits = resource_limits(1_000, 0);
+                        limits.handle_entries = 3;
+                        limits
+                    },
+                ];
+                assert!(
+                    NativeResourceBindings::check(&capabilities, &[workspace], &[user], &base)
+                        .is_ok()
+                );
+                for mutate in [
+                    |v: &mut ResourceLimits| v.processes = 0,
+                    |v: &mut ResourceLimits| v.threads = 0,
+                    |v: &mut ResourceLimits| v.virtual_pages = 0,
+                    |v: &mut ResourceLimits| v.preserve_pages = 0,
+                    |v: &mut ResourceLimits| v.resident_pages = 0,
+                    |v: &mut ResourceLimits| v.handle_entries = 2,
+                ] as [fn(&mut ResourceLimits); 6]
+                {
+                    let mut candidate = base;
+                    mutate(&mut candidate[0]);
+                    assert_eq!(
+                        NativeResourceBindings::check(
+                            &capabilities,
+                            &[workspace],
+                            &[user],
+                            &candidate
+                        )
+                        .err(),
+                        Some(ResourceError::Minimum)
+                    );
+                }
+                let mut provider = base;
+                provider[1].inbound_invocations = 0;
+                assert_eq!(
+                    NativeResourceBindings::check(&capabilities, &[workspace], &[user], &provider)
+                        .err(),
+                    Some(ResourceError::Minimum)
+                );
+            });
+        }
+
+        #[test]
+        fn resource_bindings_select_correct_parent_for_multiple_workspaces_and_users() {
+            with_deployments(
+                None,
+                [
+                    Deployment {
+                        workspace: 7,
+                        user: 11,
+                        key: "app",
+                    },
+                    Deployment {
+                        workspace: 8,
+                        user: 11,
+                        key: "provider",
+                    },
+                    Deployment {
+                        workspace: 7,
+                        user: 33,
+                        key: "other",
+                    },
+                ],
+                |graph, inputs, policies| {
+                    let capabilities =
+                        NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                    let first = resource_limits(1_000, 10);
+                    let second = {
+                        let mut limits = resource_limits(2_000, 10);
+                        limits.cpu_time_ns = 200;
+                        limits
+                    };
+                    let workspaces = [
+                        WorkspaceLimits {
+                            workspace: 7,
+                            limits: first,
+                        },
+                        WorkspaceLimits {
+                            workspace: 8,
+                            limits: second,
+                        },
+                    ];
+                    let users = [
+                        UserLimits {
+                            workspace: 7,
+                            user: 11,
+                            limits: {
+                                let mut limits = resource_limits(1_000, 9);
+                                limits.cpu_time_ns = 80;
+                                limits
+                            },
+                        },
+                        UserLimits {
+                            workspace: 7,
+                            user: 33,
+                            limits: {
+                                let mut limits = resource_limits(1_000, 9);
+                                limits.cpu_time_ns = 60;
+                                limits
+                            },
+                        },
+                        UserLimits {
+                            workspace: 8,
+                            user: 11,
+                            limits: {
+                                let mut limits = resource_limits(2_000, 9);
+                                limits.cpu_time_ns = 150;
+                                limits
+                            },
+                        },
+                    ];
+                    let instances = [
+                        {
+                            let mut limits = resource_limits(1_000, 0);
+                            limits.cpu_time_ns = 70;
+                            limits
+                        },
+                        {
+                            let mut limits = resource_limits(2_000, 1);
+                            limits.cpu_time_ns = 140;
+                            limits
+                        },
+                        {
+                            let mut limits = resource_limits(1_000, 0);
+                            limits.cpu_time_ns = 50;
+                            limits
+                        },
+                    ];
+                    let result = NativeResourceBindings::check(
+                        &capabilities,
+                        &workspaces,
+                        &users,
+                        &instances,
+                    );
+                    assert!(result.is_ok());
+
+                    let mut wrong_user = users;
+                    wrong_user[1].user = 11;
+                    assert_eq!(
+                        NativeResourceBindings::check(
+                            &capabilities,
+                            &workspaces,
+                            &wrong_user,
+                            &instances
+                        )
+                        .err(),
+                        Some(ResourceError::Coverage)
+                    );
+                    let mut wrong_instance = instances;
+                    wrong_instance[2].cpu_time_ns = 61;
+                    assert_eq!(
+                        NativeResourceBindings::check(
+                            &capabilities,
+                            &workspaces,
+                            &users,
+                            &wrong_instance
+                        )
+                        .err(),
+                        Some(ResourceError::Limits)
+                    );
+
+                    let mut wrong_parent = workspaces;
+                    wrong_parent[0].limits.cpu_time_ns = 1;
+                    assert_eq!(
+                        NativeResourceBindings::check(
+                            &capabilities,
+                            &wrong_parent,
+                            &users,
+                            &instances
+                        )
+                        .err(),
+                        Some(ResourceError::Limits)
+                    );
+                    let unsorted = [workspaces[1], workspaces[0]];
+                    assert_eq!(
+                        NativeResourceBindings::check(&capabilities, &unsorted, &users, &instances)
+                            .err(),
+                        Some(ResourceError::Coverage)
+                    );
+                },
+            );
+        }
+
+        #[test]
+        fn empty_native_selection_accepts_empty_policy_and_rejects_extra_rows() {
+            let (root, provider, runtime, _) = fixtures(false);
+            let (content, service) = edges();
+            with_graph(&[&root, &provider, &runtime], &content, &service, |graph| {
+                let capabilities = NativeCapabilityBindings::check(graph, &[], &[]).unwrap();
+                assert!(NativeResourceBindings::check(&capabilities, &[], &[], &[]).is_ok());
+                assert_eq!(
+                    NativeResourceBindings::check(
+                        &capabilities,
+                        &[WorkspaceLimits {
+                            workspace: 7,
+                            limits: resource_limits(1_000, 1)
+                        }],
+                        &[],
+                        &[],
+                    )
+                    .err(),
+                    Some(ResourceError::Coverage)
+                );
             });
         }
 
@@ -2321,6 +2743,9 @@ mod native_service_assembly {
     use packaging::namespace_bindings::{
         ActionView, ActionVisibility, NamespaceBindings, NamespaceInput, TmpPolicy,
     };
+    use packaging::native_resource_bindings::{
+        Error as ResourceError, NativeResourceBindings, UserLimits, WorkspaceLimits,
+    };
     use packaging::native_service_bindings::{
         Error as BindError, NativeServiceBindings, ServiceSlotPolicy, ServiceUseBinding,
     };
@@ -2334,6 +2759,7 @@ mod native_service_assembly {
         InvocationPolicyRuleProfile as Rule,
     };
     use shared::kernel_abi::HandleType;
+    use shared::resource_policy::ResourceLimits;
     use shared::startup_abi::EntryContractId;
 
     fn rebuild(
@@ -2707,6 +3133,24 @@ mod native_service_assembly {
         node: u16,
         deployment: &'a str,
     ) -> NamespaceBindings<'a> {
+        namespace_in(
+            graph,
+            packages,
+            node,
+            Deployment {
+                workspace: 7,
+                user: 11,
+                key: deployment,
+            },
+        )
+    }
+
+    fn namespace_in<'a>(
+        graph: &DependencyBindings<'a>,
+        packages: &[&'a Fixture],
+        node: u16,
+        deployment: Deployment<'a>,
+    ) -> NamespaceBindings<'a> {
         let objects: Vec<Vec<&[u8]>> = packages
             .iter()
             .map(|p| p.objects.iter().map(Vec::as_slice).collect())
@@ -2717,8 +3161,8 @@ mod native_service_assembly {
             .map(|(p, objects)| state_bindings::PackageInput {
                 manifest: &p.manifest,
                 objects,
-                workspace: 7,
-                user: Some(11),
+                workspace: deployment.workspace,
+                user: Some(deployment.user),
             })
             .collect();
         let states = StateBindings::check(&inputs, &[]).unwrap();
@@ -2729,9 +3173,9 @@ mod native_service_assembly {
             &views,
             NamespaceInput {
                 node,
-                workspace: 7,
-                user: Some(11),
-                deployment,
+                workspace: deployment.workspace,
+                user: Some(deployment.user),
+                deployment: deployment.key,
                 actions: ActionView {
                     assembler_deployment: "assembler",
                     visibility: ActionVisibility::AllAuthorized,
