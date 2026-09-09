@@ -43,6 +43,16 @@ expected值由唯一machine provisioning source提供；parse或磁盘自报值�
 完整PackageRecord和revision RefCAS索引进入同一新文件。selector交付和四root initial
 contracts仍在5.1继续接线，本格式完成不代表十一根机器工件已生成。
 
+临时§140将构建前的预期输入收敛为shared `CatalogBinding`：store id、原raw ObjectId、
+全文byte length和catalog commitment，四项一起固定。它是可const构造的Rust输入，没有新增
+磁盘wire或ABI布局。构造器仅检查非零标识/摘要与有界长度，`check_catalog`另行核对独立观察
+的store、实际全文长度、完整canonical语法及两个摘要；`for_catalog`供离线构建材料派生输入，
+不证明材料来源可信。不能从本次读盘结果派生expected再自证。
+
+provisioner现在要求预先给定此binding，四项全部匹配后才创建新文件，不再事后返回locator
+让调用者补绑。Package运行时仍须从已授权原raw domain句柄读取并核对实际store与claim；
+assembler经同代Package接口消费结果。绑定类型本身不代替该来源验证或manifest准入。
+
 shared codec只证明canonical结构。host构建器从原checked DependencyBindings派生forest，
 逐action核对原entry contract及真实Native code closure后编码；导入器先比独立expected
 commitment，再按forest node顺序用真实manifest、所有objects与当前独立provenance policy
@@ -52,6 +62,7 @@ publication或运行权限；Package实际读盘/当前trust与assembler的同�
 
 ## 当前实现与验收
 
-shared有界无分配codec与host真实Native构建/导入、离线raw provisioning已实现；target
-服务与machine selector尚未接通。原文件实际Open→RecoverOpen及全部record证明回读已覆盖。正反测试覆盖独立wire、所有截断、reserved/长度/
+shared有界无分配codec、完整定位绑定与host真实Native构建/导入、离线raw provisioning已实现；
+target服务与machine输入交付尚未接通。原文件实际Open→RecoverOpen及全部record证明回读已覆盖，
+两次mount均按实际store及catalog bytes核对预期绑定。正反测试覆盖独立wire、四项绑定不匹配、所有截断、reserved/长度/
 名称/根覆盖、相同consumer两合法provider、entry variant、原对象/签名/epoch与完整导入。

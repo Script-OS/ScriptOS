@@ -5,6 +5,7 @@ use crate::dependency_bindings::PackageInput;
 use crate::raw_store_image::{
     build_seeded_raw_store_image, RawStoreImageBuildSpec, RawStoreSeedRef,
 };
+use shared::bootstrap_catalog::CatalogBinding;
 use shared::machine_generation::ProvenanceTrustPolicy;
 use shared::package_manifest::{object_hash, PackageManifest};
 use shared::package_object_storage::{self as mapping, RootDescriptor};
@@ -29,16 +30,18 @@ pub enum Error {
 }
 
 /// Verify the full catalog/packages/current policy, then publish a fresh Package-domain image.
-/// Returns the catalog's original raw ObjectId, distinct from its supplied content commitment.
-/// The caller must bind store/id/length/commitment through the single machine provisioning source.
+/// The caller fixes store/id/length/commitment before provisioning through the machine source.
 /// No existing image is updated, and no output is published on validation/write/mount failure.
 pub fn build_image(
     spec: RawStoreImageBuildSpec<'_>,
     catalog: &[u8],
-    expected: [u8; 32],
+    expected: CatalogBinding,
     packages: &[Package<'_>],
     policy: ProvenanceTrustPolicy<'_>,
-) -> Result<[u8; 32], Error> {
+) -> Result<(), Error> {
+    expected
+        .check_catalog(spec.store_id, catalog)
+        .map_err(|e| Error::Catalog(crate::bootstrap_catalog::Error::Wire(e)))?;
     let inputs: Vec<_> = packages
         .iter()
         .map(|p| {
@@ -49,8 +52,14 @@ pub fn build_image(
             })
         })
         .collect::<Result<_, Error>>()?;
-    crate::bootstrap_catalog::import(catalog, expected, &inputs, policy.epoch(), policy.keys())
-        .map_err(Error::Catalog)?;
+    crate::bootstrap_catalog::import(
+        catalog,
+        expected.commitment(),
+        &inputs,
+        policy.epoch(),
+        policy.keys(),
+    )
+    .map_err(Error::Catalog)?;
     let mut policy_bytes = [0; package_record::POLICY_MAX_BYTES];
     let policy_len = policy
         .write_preimage_component(&mut policy_bytes)
@@ -109,6 +118,9 @@ pub fn build_image(
         }
     }
     let catalog_id = insert(&mut objects, catalog)?;
+    if catalog_id != expected.object_id() {
+        return Err(Error::Input);
+    }
     let payloads: Vec<_> = objects.values().map(Vec::as_slice).collect();
     let references: Vec<_> = refs
         .into_iter()
@@ -117,7 +129,7 @@ pub fn build_image(
     // D125's C4 Package domain; this is an offline authoring selector, never a caller credential.
     let domain = shared::raw_store::RawStoreDomainId::new(1).ok_or(Error::Input)?;
     build_seeded_raw_store_image(spec, domain, &payloads, &references).map_err(Error::Raw)?;
-    Ok(catalog_id)
+    Ok(())
 }
 
 fn insert(objects: &mut BTreeMap<[u8; 32], Vec<u8>>, bytes: &[u8]) -> Result<[u8; 32], Error> {

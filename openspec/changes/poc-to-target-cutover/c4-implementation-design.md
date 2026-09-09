@@ -66,8 +66,8 @@ executable source。离线provisioning也必须产生原raw可完整mount的对�
 临时§138已实现[catalog v1](../../../docs/interfaces/storage-formats/bootstrap-package-catalog-v1.0.md)：
 32-byte外层、1..64条name/entry/executable action seed及原完整dependency forest；root i
 对应action i，显式选择只供评估，不加入User或激活状态。host从真实checked Native图构建，
-导入时先比独立commitment再重查原图与每个entry/code closure。raw provisioning、selector
-交付和四root合同尚未接通，5.1保持开放。
+导入时先比独立commitment再重查原图与每个entry/code closure。临时§139/140已接原raw
+provisioning及构建前完整定位绑定；向root交付machine输入和四root合同继续5.1。
 
 Package从实际存储重查完整包record、对象、proof和当前trust，再给同代获授权assembler
 提供绑定catalog commitment、exact revision集合和原发布事实的验证结果。它不授予启动。
@@ -145,6 +145,10 @@ objects/refs，最终保留Open；第一次runtime attachment必须执行原Reco
 包含这次离线会话。禁止改anchor或构造synthetic closure伪Closed。5.7须明确记录离线Open与
 实际runtime RecoverOpen各自证据来源，并再验同盘重启；POWER/C5的真实Close门不因此关闭。
 
-Catalog采用原raw对象直接定位，不额外建立可漂移的CatalogHead Ref。provisioner返回原raw
-ObjectId，machine还须一起固定store id、catalog长度与独立commitment，供Package按domain
-句柄读取；assembler经Package接口消费结果。5.1的该输入交付与四root contracts仍待完成。
+Catalog采用原raw对象直接定位，不额外建立可漂移的CatalogHead Ref。临时§140引入原shared
+catalog模块内的typed `CatalogBinding`，将store id、原raw ObjectId、长度与独立commitment
+在provisioning前一起固定。provisioner要求该输入并在创建文件前完成四项核对，实际文件
+mount/RecoverOpen回读按观察到的store id和全文重复核对；不再事后返回raw ID补绑。
+该类型可const构造，但不是新的wire、capability或可信来源证明，也未增加manifest字段。
+后续Package按原domain句柄读取，assembler经Package接口消费结果；服务须独立接收expected，
+不得从该次读盘数据派生。5.1的root输入交付、构建顺序接线与四root contracts仍待完成。

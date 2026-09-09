@@ -6471,3 +6471,46 @@ Entry/Ready/initial handles、持久记录合同及machine selector交付继续5
 `target/bootstrap-provision-tests.log`，精确容量失败复验见`target/raw-store-seed-capacity.log`。
 原606场景迁移定向日志`target/raw-store-mount-host.log`，现也包含在全量回归中。
 目标rustfmt、OpenSpec strict、diff及新增本地链接/锚点检查通过。shared/target未改，不重复RV64/QEMU。
+
+
+## 140. 在provisioning之前固定catalog完整定位绑定
+
+继续5.1。上一轮provisioner只接expected commitment，raw ObjectId在写盘后返回给调用者；
+store和长度尚未成为这个API的共同输入。内容正确但machine预期指向另一盘或另一locator时，
+旧API不能在写盘前拒绝。本轮将四项收敛到原shared catalog模块的`CatalogBinding`：store id、
+原raw ObjectId、全文byte length和独立catalog commitment。provisioner先核对全部四项，再验证
+完整Native图/record/当前policy，最后创建新文件；返回完成状态，locator在构建前就已确定。
+
+推荐明确采用编译期typed输入。该类型是普通Rust值，可const构造，不是新增磁盘wire、ABI
+结构、能力或用户身份。字段私有，构造器检查非零标识/摘要与HEADER..MAX粗长度界；有界构造
+不声称内容有效，完整canonical语法只能在拿到bytes后检查。`for_catalog`为离线材料派生
+raw ID、长度及commitment，不能证明材料的来源。禁止从待验证的读盘结果派生expected自证。
+
+`check_catalog`接受独立观察到的store和完整bytes，核对实际长度、原canonical语法、原raw
+hash及catalog语义hash。两个摘要域保持原定义，raw hash不加长度，catalog hash覆盖长度；
+store不加入内容摘要，同样bytes移到另一个store需要另一个binding。运行服务仍必须从已授权
+原raw domain句柄读取并验证store/claim/current source，调用此helper不取代能力、来源或
+publication验证。Identity/Credential不因此携带catalog输入。
+
+审阅现有root工件后，后续输入交付应沿原root不可变内容及完整root revision进入machine
+构建链。不能把catalog commitment塞进package_revision_digest冒充root身份，也不能只给
+Package一个policy digest却没有实际验签keys/epoch。当前ProvenanceTrustPolicy仍仅由完整
+MachineGenerationManifest校验产生；本轮不开放任意policy构造器，不新增manifest字段或
+kernel业务parser。具体root静态输入、Entry/Ready/initial handles与无环生成接线继续5.1，
+不能因这个host闭环而勾选整个任务。
+
+shared测试覆盖const构造、三个非零字段及首尾长度界、独立raw/semantic域计算、跨store、
+相同长度但不同合法catalog、以及两个hash都匹配但grammar非法的输入。低消耗子代理迁移
+实际文件恢复测试，父代理复核：分别只改store/ObjectId/长度/commitment，精确拒绝Binding且
+不发布输出；保留错policy/追加坏proof/冲突records。有效新文件按预先固定的raw ObjectId查找，
+实际mount和写入RecoverOpen后的mount均用anchor观察的store及原始读盘全文核对binding，再以
+独立expected commitment导入原图和重验完整records。
+
+内核Thread/idle栈保留256KiB及既定其它栈预算，未做单帧优化。未接十一根target，未重复QEMU。
+原native_code_closure_corpus工作区删除继续保留，不纳入本轮提交。
+
+验证：packaging 291项、shared 361项，共652项全量通过，无warning/error，日志
+`target/catalog-binding-full.log`。定向shared 7项与实际文件Native集成5项通过，日志
+`target/catalog-binding-shared.log`、`target/catalog-binding-integration.log`；RV64 package-format
+no_std与默认无特性library检查通过，日志`target/catalog-binding-rv64.log`、
+`target/catalog-binding-default.log`。目标rustfmt、OpenSpec strict与diff检查通过。

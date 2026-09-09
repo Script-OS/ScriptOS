@@ -8,7 +8,7 @@ use packaging::bootstrap_catalog::{self, ActionSeed};
 use packaging::dependency_bindings::{
     ContentBinding, ContentProvider, DependencyBindings, PackageInput,
 };
-use shared::bootstrap_catalog::Catalog;
+use shared::bootstrap_catalog::{Catalog, CatalogBinding};
 use shared::build_provenance::{provenance_signing_key_id, TrustedProvenanceKey};
 
 macro_rules! content {
@@ -401,7 +401,8 @@ fn provisioned_catalog_and_full_records_survive_actual_file_recovery() {
         store_id: [0x69; 32],
     };
     let catalog_bytes = build_catalog(1);
-    let commitment = Catalog::parse(&catalog_bytes).unwrap().commitment();
+    let catalog = Catalog::parse(&catalog_bytes).unwrap();
+    let binding = CatalogBinding::for_catalog([0x69; 32], &catalog).unwrap();
     let mut consumer_proofs = vec![FULL[0].provenance, evidence!("second-consumer.provenance")];
     consumer_proofs.sort();
     let provider_proofs = [FULL[1].provenance];
@@ -439,15 +440,76 @@ fn provisioned_catalog_and_full_records_survive_actual_file_recovery() {
     assert!(build_image(
         spec(),
         &catalog_bytes,
-        commitment,
+        binding,
         &packages,
         base.provenance_policy()
     )
     .is_err());
     assert!(!path.exists());
-    let mut wrong = commitment;
-    wrong[0] ^= 1;
-    assert!(build_image(spec(), &catalog_bytes, wrong, &packages, policy).is_err());
+    let mut wrong_store = binding.store_id();
+    wrong_store[0] ^= 1;
+    let wrong_store = CatalogBinding::new(
+        wrong_store,
+        binding.object_id(),
+        binding.byte_length(),
+        binding.commitment(),
+    )
+    .unwrap();
+    assert!(matches!(
+        build_image(spec(), &catalog_bytes, wrong_store, &packages, policy),
+        Err(packaging::bootstrap_provision::Error::Catalog(
+            packaging::bootstrap_catalog::Error::Wire(shared::bootstrap_catalog::Error::Binding)
+        ))
+    ));
+    assert!(!path.exists());
+
+    let mut wrong_object = binding.object_id();
+    wrong_object[0] ^= 1;
+    let wrong_object = CatalogBinding::new(
+        binding.store_id(),
+        wrong_object,
+        binding.byte_length(),
+        binding.commitment(),
+    )
+    .unwrap();
+    assert!(matches!(
+        build_image(spec(), &catalog_bytes, wrong_object, &packages, policy),
+        Err(packaging::bootstrap_provision::Error::Catalog(
+            packaging::bootstrap_catalog::Error::Wire(shared::bootstrap_catalog::Error::Binding)
+        ))
+    ));
+    assert!(!path.exists());
+
+    let wrong_length = CatalogBinding::new(
+        binding.store_id(),
+        binding.object_id(),
+        binding.byte_length() + 1,
+        binding.commitment(),
+    )
+    .unwrap();
+    assert!(matches!(
+        build_image(spec(), &catalog_bytes, wrong_length, &packages, policy),
+        Err(packaging::bootstrap_provision::Error::Catalog(
+            packaging::bootstrap_catalog::Error::Wire(shared::bootstrap_catalog::Error::Binding)
+        ))
+    ));
+    assert!(!path.exists());
+
+    let mut wrong_commitment = binding.commitment();
+    wrong_commitment[0] ^= 1;
+    let wrong_commitment = CatalogBinding::new(
+        binding.store_id(),
+        binding.object_id(),
+        binding.byte_length(),
+        wrong_commitment,
+    )
+    .unwrap();
+    assert!(matches!(
+        build_image(spec(), &catalog_bytes, wrong_commitment, &packages, policy),
+        Err(packaging::bootstrap_provision::Error::Catalog(
+            packaging::bootstrap_catalog::Error::Wire(shared::bootstrap_catalog::Error::Binding)
+        ))
+    ));
     assert!(!path.exists());
     // Valid first proof must not hide an invalid additional attestation.
     let mut bad_proof = consumer_proofs[1].to_vec();
@@ -467,7 +529,7 @@ fn provisioned_catalog_and_full_records_survive_actual_file_recovery() {
             attestations: &provider_proofs,
         },
     ];
-    assert!(build_image(spec(), &catalog_bytes, commitment, &bad_packages, policy).is_err());
+    assert!(build_image(spec(), &catalog_bytes, binding, &bad_packages, policy).is_err());
     assert!(!path.exists());
     // Independent equal-revision nodes are legal, but offline provisioning must not choose
     // between different complete records by traversal order.
@@ -492,7 +554,9 @@ fn provisioned_catalog_and_full_records_survive_actual_file_recovery() {
     let mut repeated_actions = actions();
     repeated_actions[1].node = 1;
     let repeated_bytes = bootstrap_catalog::build(&repeated_graph, &repeated_actions).unwrap();
-    let repeated_commitment = Catalog::parse(&repeated_bytes).unwrap().commitment();
+    let repeated_catalog = Catalog::parse(&repeated_bytes).unwrap();
+    let repeated_binding =
+        CatalogBinding::for_catalog(binding.store_id(), &repeated_catalog).unwrap();
     let singleton_proof = [FULL[0].provenance];
     let conflicting = [
         Package {
@@ -515,15 +579,15 @@ fn provisioned_catalog_and_full_records_survive_actual_file_recovery() {
         build_image(
             spec(),
             &repeated_bytes,
-            repeated_commitment,
+            repeated_binding,
             &conflicting,
             policy
         ),
         Err(packaging::bootstrap_provision::Error::ConflictingRecord)
     ));
     assert!(!path.exists());
-    let catalog_id = build_image(spec(), &catalog_bytes, commitment, &packages, policy).unwrap();
-    assert_ne!(catalog_id, commitment);
+    build_image(spec(), &catalog_bytes, binding, &packages, policy).unwrap();
+    assert_ne!(binding.object_id(), binding.commitment());
     let geometry = RawStoreGeometry::from_blocks(spec().capacity_blocks, 512).unwrap();
     let count = ((geometry.maximum_committed_capacity_bytes() - RAW_STORE_ARENA_OFFSET)
         / RAW_STORE_SEGMENT_BYTES) as usize;
@@ -605,11 +669,14 @@ fn provisioned_catalog_and_full_records_survive_actual_file_recovery() {
             }
         }
         assert_eq!(walker.finish().unwrap(), object_tree);
-        let stored_catalog = raw.get(&catalog_id).unwrap();
+        let stored_catalog = raw.get(&binding.object_id()).unwrap();
         assert_eq!(stored_catalog, &catalog_bytes);
+        let checked_catalog = binding
+            .check_catalog(admitted.anchor().store_id, stored_catalog)
+            .unwrap();
         let imported = bootstrap_catalog::import(
-            stored_catalog,
-            commitment,
+            checked_catalog.as_bytes(),
+            binding.commitment(),
             &full_provider1(),
             policy.epoch(),
             policy.keys(),

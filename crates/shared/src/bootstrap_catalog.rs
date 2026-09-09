@@ -27,9 +27,102 @@ pub struct Action<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Format,
+    Binding,
     Forest(crate::dependency_forest::Error),
     Action,
     Output,
+}
+
+/// Machine-supplied catalog expectation, not a capability or an authenticated source.
+/// This is a Rust build input, not a disk format or an ABI structure. Keep it independent
+/// of the observed store and bytes; deriving it from an untrusted read proves nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CatalogBinding {
+    store_id: [u8; 32],
+    object_id: [u8; 32],
+    byte_length: u64,
+    commitment: [u8; 32],
+}
+
+impl CatalogBinding {
+    /// Check coarse bounds for a compile-time input; check_catalog validates the full grammar.
+    pub const fn new(
+        store_id: [u8; 32],
+        object_id: [u8; 32],
+        byte_length: u64,
+        commitment: [u8; 32],
+    ) -> Result<Self, Error> {
+        if !nonzero(&store_id)
+            || !nonzero(&object_id)
+            || !nonzero(&commitment)
+            || byte_length < HEADER_BYTES as u64
+            || byte_length > MAX_BYTES as u64
+        {
+            return Err(Error::Binding);
+        }
+        Ok(Self {
+            store_id,
+            object_id,
+            byte_length,
+            commitment,
+        })
+    }
+
+    pub const fn store_id(&self) -> [u8; 32] {
+        self.store_id
+    }
+
+    pub const fn object_id(&self) -> [u8; 32] {
+        self.object_id
+    }
+
+    pub const fn byte_length(&self) -> u64 {
+        self.byte_length
+    }
+
+    pub const fn commitment(&self) -> [u8; 32] {
+        self.commitment
+    }
+
+    /// Derive a build input before provisioning. This does not establish trusted origin.
+    #[cfg(feature = "package-format")]
+    pub fn for_catalog(store_id: [u8; 32], catalog: &Catalog<'_>) -> Result<Self, Error> {
+        Self::new(
+            store_id,
+            catalog.raw_object_id(),
+            catalog.as_bytes().len() as u64,
+            catalog.commitment(),
+        )
+    }
+
+    /// Compare with an independently observed store and complete original object bytes.
+    /// Runtime callers must still authenticate their raw handle and current source.
+    #[cfg(feature = "package-format")]
+    pub fn check_catalog<'a>(
+        &self,
+        observed_store_id: [u8; 32],
+        bytes: &'a [u8],
+    ) -> Result<Catalog<'a>, Error> {
+        if observed_store_id != self.store_id || bytes.len() as u64 != self.byte_length {
+            return Err(Error::Binding);
+        }
+        let catalog = Catalog::parse(bytes)?;
+        if catalog.raw_object_id() != self.object_id || catalog.commitment() != self.commitment {
+            return Err(Error::Binding);
+        }
+        Ok(catalog)
+    }
+}
+
+const fn nonzero(bytes: &[u8; 32]) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != 0 {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 pub struct Catalog<'a> {
@@ -93,6 +186,14 @@ impl<'a> Catalog<'a> {
             return None;
         }
         parse_action(&self.bytes[HEADER_BYTES + index * ACTION_BYTES..][..ACTION_BYTES]).ok()
+    }
+
+    #[cfg(feature = "package-format")]
+    pub fn raw_object_id(&self) -> [u8; 32] {
+        let mut hash = blake3::Hasher::new();
+        hash.update(crate::raw_store::RAW_STORE_OBJECT_ID_DIGEST_DOMAIN);
+        hash.update(self.bytes);
+        *hash.finalize().as_bytes()
     }
 
     #[cfg(feature = "package-format")]
@@ -392,7 +493,18 @@ mod tests {
         let mut raw = blake3::Hasher::new();
         raw.update(b"ScriptOS RawStore Object v1\0");
         raw.update(&bytes);
-        assert_ne!(catalog.commitment(), *raw.finalize().as_bytes());
+        let object_id = *raw.finalize().as_bytes();
+        assert_eq!(catalog.raw_object_id(), object_id);
+        assert_ne!(catalog.commitment(), object_id);
+        let binding = CatalogBinding::for_catalog([1; 32], &catalog).unwrap();
+        assert_eq!(
+            binding,
+            CatalogBinding::new([1; 32], object_id, 146, *hash.finalize().as_bytes()).unwrap()
+        );
+        let other_store = CatalogBinding::for_catalog([2; 32], &catalog).unwrap();
+        assert_ne!(binding, other_store);
+        assert_eq!(binding.object_id(), other_store.object_id());
+        assert_eq!(binding.commitment(), other_store.commitment());
         let mut renamed = bytes.clone();
         renamed[40] = b's';
         assert_ne!(
@@ -405,5 +517,94 @@ mod tests {
             catalog.commitment(),
             Catalog::parse(&revision).unwrap().commitment()
         );
+    }
+
+    #[test]
+    fn binding_is_const_constructible_with_bounded_nonzero_inputs() {
+        const BINDING: CatalogBinding = match CatalogBinding::new([1; 32], [2; 32], 146, [3; 32]) {
+            Ok(binding) => binding,
+            Err(_) => panic!("valid build input"),
+        };
+        assert_eq!(BINDING.store_id(), [1; 32]);
+        assert_eq!(BINDING.object_id(), [2; 32]);
+        assert_eq!(BINDING.byte_length(), 146);
+        assert_eq!(BINDING.commitment(), [3; 32]);
+        for field in 0..3 {
+            let mut ids = [[1; 32]; 3];
+            ids[field] = [0; 32];
+            assert_eq!(
+                CatalogBinding::new(ids[0], ids[1], 146, ids[2]),
+                Err(Error::Binding)
+            );
+            ids[field][31] = 1;
+            assert!(CatalogBinding::new(ids[0], ids[1], 146, ids[2]).is_ok());
+        }
+        for length in [0, HEADER_BYTES as u64 - 1, MAX_BYTES as u64 + 1, u64::MAX] {
+            assert_eq!(
+                CatalogBinding::new([1; 32], [2; 32], length, [3; 32]),
+                Err(Error::Binding)
+            );
+        }
+        // Construction checks coarse bounds, not the still-unavailable catalog grammar.
+        for length in [HEADER_BYTES as u64, MAX_BYTES as u64] {
+            assert!(CatalogBinding::new([1; 32], [2; 32], length, [3; 32]).is_ok());
+        }
+    }
+
+    #[cfg(feature = "package-format")]
+    #[test]
+    fn binding_checks_independent_store_full_identity_and_canonical_bytes() {
+        let bytes = golden();
+        let catalog = Catalog::parse(&bytes).unwrap();
+        let binding = CatalogBinding::for_catalog([1; 32], &catalog).unwrap();
+        assert_eq!(
+            binding.check_catalog([1; 32], &bytes).unwrap().as_bytes(),
+            bytes
+        );
+        assert!(matches!(
+            binding.check_catalog([2; 32], &bytes),
+            Err(Error::Binding)
+        ));
+        assert!(matches!(
+            binding.check_catalog([1; 32], &bytes[..145]),
+            Err(Error::Binding)
+        ));
+        for wrong in [
+            CatalogBinding::new([1; 32], [2; 32], 146, binding.commitment()).unwrap(),
+            CatalogBinding::new([1; 32], binding.object_id(), 146, [3; 32]).unwrap(),
+        ] {
+            assert!(matches!(
+                wrong.check_catalog([1; 32], &bytes),
+                Err(Error::Binding)
+            ));
+        }
+        let mut changed = bytes.clone();
+        changed[40] = b's'; // A different, still-canonical action name with the same length.
+        assert!(Catalog::parse(&changed).is_ok());
+        assert!(matches!(
+            binding.check_catalog([1; 32], &changed),
+            Err(Error::Binding)
+        ));
+
+        // Matching hashes cannot admit malformed bytes, even from a faulty build input.
+        changed[24] = 1;
+        let mut raw = blake3::Hasher::new();
+        raw.update(b"ScriptOS RawStore Object v1\0");
+        raw.update(&changed);
+        let mut semantic = blake3::Hasher::new();
+        semantic.update(b"ScriptOS Bootstrap Package Catalog v1\0");
+        semantic.update(&146u64.to_le_bytes());
+        semantic.update(&changed);
+        let malformed = CatalogBinding::new(
+            [1; 32],
+            *raw.finalize().as_bytes(),
+            146,
+            *semantic.finalize().as_bytes(),
+        )
+        .unwrap();
+        assert!(matches!(
+            malformed.check_catalog([1; 32], &changed),
+            Err(Error::Format)
+        ));
     }
 }
