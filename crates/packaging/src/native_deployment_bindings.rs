@@ -1,6 +1,11 @@
 //! Workspace policy and Action declarations joined to checked Native deployments.
 //! Selections only: no workspace admission, address spaces or runtime authority.
-use crate::native_capability_bindings::NativeCapabilityBindings;
+use crate::initial_capability_bindings::GrantRef;
+use crate::native_capability_bindings::{NativeCapabilityBindings, SlotRef};
+use shared::interface_policy::{
+    intersect_provider_policy, resolve_resources, OperationResourceLimits,
+};
+use shared::invocation_policy::InvocationPolicyRuleProfile;
 use shared::resource_policy::ResourceLimits;
 use std::collections::BTreeSet;
 
@@ -42,6 +47,27 @@ pub struct UserLimits {
     pub limits: ResourceLimits,
 }
 
+/// Explicit gateway access and service-rule ceilings for one cross-workspace edge.
+/// The provider and complete interface come only from the checked client binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoundaryPolicy<'a, 'policy> {
+    pub client: SlotRef,
+    /// Separate from the provider call grant; not proof of a trusted gateway.
+    pub gateway: GrantRef<'a>,
+    pub candidates: &'policy [InvocationPolicyRuleProfile],
+    pub limits: &'policy [OperationResourceLimits],
+}
+
+/// A route-specific intersection; never replaces the shared provider policy.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ResolvedBoundaryPolicy<'a> {
+    pub client: SlotRef,
+    pub gateway: GrantRef<'a>,
+    pub candidates: Vec<InvocationPolicyRuleProfile>,
+    pub limits: Vec<OperationResourceLimits>,
+    pub effective: Vec<InvocationPolicyRuleProfile>,
+}
+
 /// Original input indices in two checked compositions, not persistent IDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeInstanceMatch {
@@ -60,6 +86,9 @@ pub enum Error {
     ActionTarget,
     ActionOrder,
     Assembler,
+    BoundaryCoverage,
+    BoundarySource,
+    Policy(shared::interface_policy::Error),
 }
 
 pub struct NativeDeploymentBindings<'a, 'bindings> {
@@ -68,6 +97,7 @@ pub struct NativeDeploymentBindings<'a, 'bindings> {
     users: Vec<UserLimits>,
     instances: Vec<ResourceLimits>,
     actions: Vec<NativeAction<'a>>,
+    boundaries: Vec<ResolvedBoundaryPolicy<'a>>,
 }
 
 impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
@@ -81,12 +111,16 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
     /// Matching source keys does not authenticate the current Head or publisher.
     /// Actions are ordered by (target workspace, target User, name bytes).
     /// Empty actions and several aliases for one target are both valid.
+    /// Boundaries cover exactly the cross-workspace client slots, ordered by
+    /// original SlotRef. Local edges cannot select a boundary. Gateway grants
+    /// still require current authority and transport checks at activation.
     pub fn check(
         capabilities: &'bindings NativeCapabilityBindings<'a>,
         workspaces: &[WorkspacePolicy<'a>],
         users: &[UserLimits],
         instances: &[ResourceLimits],
         actions: &[NativeAction<'a>],
+        boundaries: &[BoundaryPolicy<'a, '_>],
     ) -> Result<Self, Error> {
         let native = capabilities.instances();
         if actions.len() > MAX_ACTIONS {
@@ -185,12 +219,64 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
                 return Err(Error::Minimum);
             }
         }
+        let mut expected_boundaries = Vec::new();
+        for (instance, bound) in native.iter().enumerate() {
+            let deployment = bound.initial().deployment();
+            for slot in bound.initial().services().slots() {
+                let client = SlotRef {
+                    instance: instance as u16,
+                    target_slot: slot.declaration.target_slot,
+                };
+                let (provider, _) = capabilities.boundary_provider(client);
+                let provider_deployment = native[usize::from(provider.slot.instance)]
+                    .initial()
+                    .deployment();
+                if deployment.workspace != provider_deployment.workspace {
+                    expected_boundaries.push(client);
+                }
+            }
+        }
+        if boundaries.len() != expected_boundaries.len() {
+            return Err(Error::BoundaryCoverage);
+        }
+        let mut resolved_boundaries = Vec::with_capacity(boundaries.len());
+        for (boundary, expected) in boundaries.iter().zip(expected_boundaries) {
+            if boundary.client != expected {
+                return Err(Error::BoundaryCoverage);
+            }
+            if boundary.gateway.workspace == 0
+                || boundary.gateway.grant == 0
+                || !crate::external_views::valid_key(boundary.gateway.deployment)
+            {
+                return Err(Error::BoundarySource);
+            }
+            let (provider, contract) = capabilities.boundary_provider(boundary.client);
+            let mut resolved = provider.effective.clone();
+            resolve_resources(
+                &contract,
+                boundary.candidates,
+                boundary.limits,
+                &mut resolved,
+            )
+            .map_err(Error::Policy)?;
+            let mut effective = resolved.clone();
+            intersect_provider_policy(&contract, &provider.effective, &resolved, &mut effective)
+                .map_err(Error::Policy)?;
+            resolved_boundaries.push(ResolvedBoundaryPolicy {
+                client: boundary.client,
+                gateway: boundary.gateway,
+                candidates: boundary.candidates.to_vec(),
+                limits: boundary.limits.to_vec(),
+                effective,
+            });
+        }
         Ok(Self {
             capabilities,
             workspaces: workspaces.to_vec(),
             users: users.to_vec(),
             instances: instances.to_vec(),
             actions: actions.to_vec(),
+            boundaries: resolved_boundaries,
         })
     }
 
@@ -208,6 +294,9 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
     }
     pub fn actions(&self) -> &[NativeAction<'a>] {
         &self.actions
+    }
+    pub fn boundaries(&self) -> &[ResolvedBoundaryPolicy<'a>] {
+        &self.boundaries
     }
 
     /// Canonical static selection for these checked Native declarations, with

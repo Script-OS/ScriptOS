@@ -194,6 +194,26 @@ pub(crate) fn project(
             out.extend_from_slice(&slot.provider.executable.to_le_bytes());
             out.extend_from_slice(&slot.provider.target_slot.to_le_bytes());
             encode_policy_group(&mut out, &slot.candidates, &slot.limits, &slot.effective);
+            let client = SlotRef {
+                instance: original,
+                target_slot: slot.declaration.target_slot,
+            };
+            if let Some(boundary) = bindings
+                .boundaries()
+                .iter()
+                .find(|boundary| boundary.client == client)
+            {
+                out.push(1);
+                encode_grant_ref(&mut out, boundary.gateway);
+                encode_policy_group(
+                    &mut out,
+                    &boundary.candidates,
+                    &boundary.limits,
+                    &boundary.effective,
+                );
+            } else {
+                out.push(0);
+            }
         }
     }
     let mut providers: Vec<_> = capabilities

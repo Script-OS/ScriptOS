@@ -215,6 +215,10 @@ AssemblyHead；generation/CAS/OperationId属于提交事务，不混入持久选
 增加稳定assembler来源键，逐实例核对namespace ActionView同源，并纳入全量/相关投影。
 同名不证明当前来源权限，也不要求source恰在本Native图内。完整外层持久格式、跨域
 external binding/gateway及当前Head授权继续验收，4.2仍开放，见临时§117。
+§118补全host跨workspace服务边的gateway来源和边界规则输入：恰覆盖实际跨域client槽，
+完整接口求交结果单独留在route，避免一个出口限制反向改变共享provider。全量/相关
+选择承诺来源及原规则，仍不创建gateway、不导入当前channel/generation或跨Head事务。
+完整external wire、目标导出认证及运行资源门继续验收，4.2保持开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

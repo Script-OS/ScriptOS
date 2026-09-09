@@ -1558,7 +1558,345 @@ mod native_service_assembly {
             Error as JointError, InstanceInput, NativeCapabilityBindings, ProviderPolicy, SlotRef,
             MAX_INSTANCES,
         };
+        use packaging::native_deployment_bindings::BoundaryPolicy;
         use shared::environment_policy::EnvironmentPolicy;
+
+        mod service_boundaries {
+            use super::*;
+            use packaging::native_deployment_bindings::BoundaryPolicy;
+
+            fn with_mixed_clients(run: impl FnOnce(&NativeCapabilityBindings<'_>)) {
+                with_deployments(
+                    None,
+                    [
+                        Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key: "app",
+                        },
+                        Deployment {
+                            workspace: 8,
+                            user: 11,
+                            key: "provider",
+                        },
+                        Deployment {
+                            workspace: 8,
+                            user: 11,
+                            key: "other",
+                        },
+                    ],
+                    |graph, inputs, policies| {
+                        let capabilities =
+                            NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                        run(&capabilities);
+                    },
+                );
+            }
+
+            fn boundary<'a, 'b>(
+                capabilities: &'b NativeCapabilityBindings<'a>,
+            ) -> BoundaryPolicy<'a, 'b> {
+                let slot = &capabilities.instances()[0].initial().services().slots()[0];
+                BoundaryPolicy {
+                    client: SlotRef {
+                        instance: 0,
+                        target_slot: 2,
+                    },
+                    gateway: GrantRef {
+                        workspace: 7,
+                        deployment: "gateway-access",
+                        grant: 17,
+                    },
+                    candidates: &slot.candidates,
+                    limits: &slot.limits,
+                }
+            }
+
+            fn check<'a, 'b>(
+                capabilities: &'b NativeCapabilityBindings<'a>,
+                boundaries: &[BoundaryPolicy<'a, '_>],
+            ) -> Result<NativeDeploymentBindings<'a, 'b>, ResourceError> {
+                let limits = resource_limits(1_000, 5);
+                NativeDeploymentBindings::check(
+                    capabilities,
+                    &[7, 8].map(|workspace| WorkspacePolicy {
+                        workspace,
+                        isolation: WorkspaceIsolation::TrustedSandbox,
+                        assembler_deployment: "assembler",
+                        limits,
+                    }),
+                    &[7, 8].map(|workspace| UserLimits {
+                        workspace,
+                        user: 11,
+                        limits,
+                    }),
+                    &[limits; 3],
+                    &[],
+                    boundaries,
+                )
+            }
+
+            #[test]
+            fn boundary_coverage_is_exact_even_for_two_trusted_sandboxes() {
+                with_mixed_clients(|capabilities| {
+                    let route = boundary(capabilities);
+                    assert!(check(capabilities, &[route]).is_ok());
+                    assert_eq!(
+                        check(capabilities, &[]).err(),
+                        Some(ResourceError::BoundaryCoverage)
+                    );
+                    assert_eq!(
+                        check(capabilities, &[route, route]).err(),
+                        Some(ResourceError::BoundaryCoverage)
+                    );
+                    for client in [
+                        SlotRef {
+                            instance: 2,
+                            target_slot: 2,
+                        }, // Local client of the same provider.
+                        SlotRef {
+                            instance: 1,
+                            target_slot: 4,
+                        }, // Receiving slot, not a client.
+                        SlotRef {
+                            instance: 0,
+                            target_slot: 9,
+                        }, // Undeclared client slot.
+                        SlotRef {
+                            instance: 3,
+                            target_slot: 2,
+                        },
+                    ] {
+                        assert_eq!(
+                            check(capabilities, &[BoundaryPolicy { client, ..route }]).err(),
+                            Some(ResourceError::BoundaryCoverage)
+                        );
+                    }
+                    for gateway in [
+                        GrantRef {
+                            workspace: 0,
+                            ..route.gateway
+                        },
+                        GrantRef {
+                            grant: 0,
+                            ..route.gateway
+                        },
+                        GrantRef {
+                            deployment: "bad/source",
+                            ..route.gateway
+                        },
+                    ] {
+                        assert_eq!(
+                            check(capabilities, &[BoundaryPolicy { gateway, ..route }]).err(),
+                            Some(ResourceError::BoundarySource)
+                        );
+                    }
+                });
+            }
+
+            #[test]
+            fn boundary_uses_complete_contract_and_never_rewrites_shared_provider() {
+                with_mixed_clients(|capabilities| {
+                    let route = boundary(capabilities);
+                    let original_providers: Vec<_> = capabilities
+                        .providers()
+                        .iter()
+                        .map(|p| p.effective.clone())
+                        .collect();
+                    let base = check(capabilities, &[route]).unwrap();
+                    let receiving = capabilities
+                        .providers()
+                        .iter()
+                        .find(|p| {
+                            p.slot
+                                == SlotRef {
+                                    instance: 1,
+                                    target_slot: 4,
+                                }
+                        })
+                        .unwrap();
+                    assert_eq!(base.boundaries()[0].effective, receiving.effective);
+                    assert!(receiving
+                        .effective
+                        .iter()
+                        .all(|r| r.decision.maximum_call_ticks == 25));
+                    let mut limits = route.limits.to_vec();
+                    for row in &mut limits {
+                        row.maximum_call_ticks = 20;
+                    }
+                    let narrow = check(
+                        capabilities,
+                        &[BoundaryPolicy {
+                            limits: &limits,
+                            ..route
+                        }],
+                    )
+                    .unwrap();
+                    assert!(narrow.boundaries()[0]
+                        .effective
+                        .iter()
+                        .all(|r| r.decision.maximum_call_ticks == 20));
+                    assert_eq!(
+                        capabilities
+                            .providers()
+                            .iter()
+                            .map(|p| p.effective.clone())
+                            .collect::<Vec<_>>(),
+                        original_providers
+                    );
+
+                    assert_eq!(
+                        check(
+                            capabilities,
+                            &[BoundaryPolicy {
+                                candidates: &route.candidates[1..],
+                                ..route
+                            }]
+                        )
+                        .err(),
+                        Some(ResourceError::Policy(
+                            shared::interface_policy::Error::Coverage
+                        ))
+                    );
+                    assert_eq!(
+                        check(
+                            capabilities,
+                            &[BoundaryPolicy {
+                                limits: &route.limits[1..],
+                                ..route
+                            }]
+                        )
+                        .err(),
+                        Some(ResourceError::Policy(
+                            shared::interface_policy::Error::Coverage
+                        ))
+                    );
+                    let mut wrong_limits = route.limits.to_vec();
+                    wrong_limits[0].maximum_reservation = Budget::new(9, 1, 0, 0);
+                    assert_eq!(
+                        check(
+                            capabilities,
+                            &[BoundaryPolicy {
+                                limits: &wrong_limits,
+                                ..route
+                            }]
+                        )
+                        .err(),
+                        Some(ResourceError::Policy(
+                            shared::interface_policy::Error::Resources
+                        ))
+                    );
+                    let mut wrong_contract = route.candidates.to_vec();
+                    wrong_contract[0].operation = shared::kernel_abi::OperationId(u32::MAX);
+                    assert!(check(
+                        capabilities,
+                        &[BoundaryPolicy {
+                            candidates: &wrong_contract,
+                            ..route
+                        }]
+                    )
+                    .is_err());
+                    let mut wrong_cost = route.candidates.to_vec();
+                    wrong_cost[0].decision.operation_units += 1;
+                    assert!(check(
+                        capabilities,
+                        &[BoundaryPolicy {
+                            candidates: &wrong_cost,
+                            ..route
+                        }]
+                    )
+                    .is_err());
+                    assert_eq!(
+                        capabilities
+                            .providers()
+                            .iter()
+                            .map(|p| p.effective.clone())
+                            .collect::<Vec<_>>(),
+                        original_providers
+                    );
+                });
+            }
+
+            #[test]
+            fn boundary_changes_only_its_forward_dependents_even_when_final_is_equal() {
+                with_mixed_clients(|capabilities| {
+                    let route = boundary(capabilities);
+                    let base = check(capabilities, &[route]).unwrap();
+                    let mut candidates = route.candidates.to_vec();
+                    candidates[0].decision.maximum_call_ticks += 1;
+                    let mut limits = route.limits.to_vec();
+                    limits[0].maximum_call_ticks += 1;
+                    let mut narrowed = route.limits.to_vec();
+                    narrowed[0].maximum_call_ticks = 20;
+                    let changes = [
+                        BoundaryPolicy {
+                            gateway: GrantRef {
+                                grant: 18,
+                                ..route.gateway
+                            },
+                            ..route
+                        },
+                        BoundaryPolicy {
+                            gateway: GrantRef {
+                                workspace: 9,
+                                ..route.gateway
+                            },
+                            ..route
+                        },
+                        BoundaryPolicy {
+                            gateway: GrantRef {
+                                deployment: "another-gateway-access",
+                                ..route.gateway
+                            },
+                            ..route
+                        },
+                        BoundaryPolicy {
+                            candidates: &candidates,
+                            ..route
+                        },
+                        BoundaryPolicy {
+                            limits: &limits,
+                            ..route
+                        },
+                        BoundaryPolicy {
+                            limits: &narrowed,
+                            ..route
+                        },
+                    ];
+                    for (index, changed) in changes.iter().enumerate() {
+                        let next = check(capabilities, &[*changed]).unwrap();
+                        if index != changes.len() - 1 {
+                            assert_eq!(
+                                base.boundaries()[0].effective,
+                                next.boundaries()[0].effective
+                            );
+                        } else {
+                            assert_ne!(
+                                base.boundaries()[0].effective,
+                                next.boundaries()[0].effective
+                            );
+                        }
+                        assert_ne!(base.selection_projection(), next.selection_projection());
+                        assert_ne!(base.related_projection(0), next.related_projection(0));
+                        assert_eq!(base.related_projection(1), next.related_projection(1));
+                        assert_eq!(base.related_projection(2), next.related_projection(2));
+                        assert_eq!(
+                            next.correspondence(&base),
+                            vec![
+                                NativeInstanceMatch {
+                                    previous: 2,
+                                    current: 2
+                                },
+                                NativeInstanceMatch {
+                                    previous: 1,
+                                    current: 1
+                                },
+                            ]
+                        );
+                    }
+                });
+            }
+        }
 
         fn with_inputs(
             run: impl FnOnce(&DependencyBindings<'_>, &[InstanceInput<'_, '_>], &[ProviderPolicy<'_>]),
@@ -1768,6 +2106,7 @@ mod native_service_assembly {
                     limits,
                 }],
                 &vec![limits; capabilities.instances().len()],
+                &[],
                 &[],
             )
             .unwrap()
@@ -2320,6 +2659,7 @@ mod native_service_assembly {
                             base.users(),
                             base.instances(),
                             &actions,
+                            &[],
                         )
                         .unwrap();
                         assert_ne!(base.selection_projection(), named.selection_projection());
@@ -2392,6 +2732,7 @@ mod native_service_assembly {
                         &[user],
                         instances,
                         &[action],
+                        &[],
                     )
                     .unwrap()
                     .selection_projection()
@@ -2643,6 +2984,7 @@ mod native_service_assembly {
                     }],
                     &instances,
                     &[],
+                    &[],
                 )
                 .unwrap();
                 assert!(std::ptr::eq(bindings.capabilities(), &capabilities));
@@ -2699,6 +3041,7 @@ mod native_service_assembly {
                     &[user],
                     &instances,
                     &[],
+                    &[],
                 )
                 .unwrap();
                 let sandbox = NativeDeploymentBindings::check(
@@ -2706,6 +3049,7 @@ mod native_service_assembly {
                     &[policy(WorkspaceIsolation::TrustedSandbox)],
                     &[user],
                     &instances,
+                    &[],
                     &[],
                 )
                 .unwrap();
@@ -2738,6 +3082,7 @@ mod native_service_assembly {
                         &[user],
                         &instances,
                         &[],
+                        &[]
                     )
                     .err(),
                     Some(ResourceError::Coverage)
@@ -2790,6 +3135,7 @@ mod native_service_assembly {
                     &[user],
                     &instances,
                     &actions,
+                    &[],
                 )
                 .unwrap();
                 assert_eq!(bindings.actions(), &actions);
@@ -2829,6 +3175,7 @@ mod native_service_assembly {
                         &[user],
                         &instances,
                         actions,
+                        &[],
                     )
                     .err()
                 };
@@ -2927,8 +3274,15 @@ mod native_service_assembly {
                     resource_limits(1_000, 0),
                 ];
                 assert_eq!(
-                    NativeDeploymentBindings::check(&capabilities, &[], &[user], &instances, &[])
-                        .err(),
+                    NativeDeploymentBindings::check(
+                        &capabilities,
+                        &[],
+                        &[user],
+                        &instances,
+                        &[],
+                        &[]
+                    )
+                    .err(),
                     Some(ResourceError::Coverage)
                 );
                 assert_eq!(
@@ -2937,6 +3291,7 @@ mod native_service_assembly {
                         &[workspace, workspace],
                         &[user],
                         &instances,
+                        &[],
                         &[]
                     )
                     .err(),
@@ -2948,6 +3303,7 @@ mod native_service_assembly {
                         &[workspace],
                         &[],
                         &instances,
+                        &[],
                         &[]
                     )
                     .err(),
@@ -2959,6 +3315,7 @@ mod native_service_assembly {
                         &[workspace],
                         &[user],
                         &instances[..2],
+                        &[],
                         &[]
                     )
                     .err(),
@@ -2972,6 +3329,7 @@ mod native_service_assembly {
                         &[workspace],
                         &[user],
                         &extra,
+                        &[],
                         &[]
                     )
                     .err(),
@@ -3006,6 +3364,7 @@ mod native_service_assembly {
                     &[workspace],
                     &[user],
                     &instances,
+                    &[],
                     &[]
                 )
                 .is_ok());
@@ -3018,6 +3377,7 @@ mod native_service_assembly {
                         &[workspace],
                         &rows,
                         &instances,
+                        &[],
                         &[]
                     )
                     .err(),
@@ -3031,6 +3391,7 @@ mod native_service_assembly {
                         &[workspace],
                         &rows,
                         &instances,
+                        &[],
                         &[]
                     )
                     .err(),
@@ -3044,6 +3405,7 @@ mod native_service_assembly {
                         &[workspace],
                         &[user],
                         &child,
+                        &[],
                         &[]
                     )
                     .err(),
@@ -3090,6 +3452,7 @@ mod native_service_assembly {
                     &[workspace],
                     &[user],
                     &base,
+                    &[],
                     &[]
                 )
                 .is_ok());
@@ -3110,6 +3473,7 @@ mod native_service_assembly {
                             &[workspace],
                             &[user],
                             &candidate,
+                            &[],
                             &[]
                         )
                         .err(),
@@ -3124,6 +3488,7 @@ mod native_service_assembly {
                         &[workspace],
                         &[user],
                         &provider,
+                        &[],
                         &[]
                     )
                     .err(),
@@ -3223,6 +3588,46 @@ mod native_service_assembly {
                             limits
                         },
                     ];
+                    let boundary_interface = interface_contract([11, 0], 1, false);
+                    let (boundary_candidates, boundary_limits) = rules(&boundary_interface);
+                    let boundaries = [
+                        BoundaryPolicy {
+                            client: SlotRef {
+                                instance: 0,
+                                target_slot: 2,
+                            },
+                            gateway: GrantRef {
+                                grant: 101,
+                                ..grant_ref()
+                            },
+                            candidates: &boundary_candidates,
+                            limits: &boundary_limits,
+                        },
+                        BoundaryPolicy {
+                            client: SlotRef {
+                                instance: 2,
+                                target_slot: 2,
+                            },
+                            gateway: GrantRef {
+                                grant: 102,
+                                ..grant_ref()
+                            },
+                            candidates: &boundary_candidates,
+                            limits: &boundary_limits,
+                        },
+                    ];
+                    assert_eq!(
+                        NativeDeploymentBindings::check(
+                            &capabilities,
+                            &workspaces,
+                            &users,
+                            &instances,
+                            &[],
+                            &[boundaries[1], boundaries[0]],
+                        )
+                        .err(),
+                        Some(ResourceError::BoundaryCoverage),
+                    );
                     let result = NativeDeploymentBindings::check(
                         &capabilities,
                         &workspaces,
@@ -3242,6 +3647,7 @@ mod native_service_assembly {
                                 instance: 1,
                             },
                         ],
+                        &boundaries,
                     );
                     let bindings = result.unwrap();
                     assert_eq!(
@@ -3266,6 +3672,7 @@ mod native_service_assembly {
                             &users,
                             &instances,
                             bindings.actions(),
+                            &boundaries,
                         )
                         .err(),
                         Some(ResourceError::Assembler),
@@ -3298,12 +3705,24 @@ mod native_service_assembly {
                             ..*a
                         })
                         .collect();
+                    let mut moved_boundaries: Vec<_> = boundaries
+                        .iter()
+                        .map(|boundary| BoundaryPolicy {
+                            client: SlotRef {
+                                instance: remap(boundary.client.instance),
+                                ..boundary.client
+                            },
+                            ..*boundary
+                        })
+                        .collect();
+                    moved_boundaries.sort_unstable_by_key(|boundary| boundary.client);
                     let moved = NativeDeploymentBindings::check(
                         &moved_capabilities,
                         &workspaces,
                         &users,
                         &order.map(|i| instances[i]),
                         &moved_actions,
+                        &moved_boundaries,
                     )
                     .unwrap();
                     assert_eq!(
@@ -3347,6 +3766,7 @@ mod native_service_assembly {
                         &unrelated_user,
                         &instances,
                         bindings.actions(),
+                        &boundaries,
                     )
                     .unwrap();
                     assert_ne!(
@@ -3374,7 +3794,8 @@ mod native_service_assembly {
                             &workspaces,
                             &wrong_user,
                             &instances,
-                            &[]
+                            &[],
+                            &boundaries,
                         )
                         .err(),
                         Some(ResourceError::Coverage)
@@ -3387,7 +3808,8 @@ mod native_service_assembly {
                             &workspaces,
                             &users,
                             &wrong_instance,
-                            &[]
+                            &[],
+                            &boundaries,
                         )
                         .err(),
                         Some(ResourceError::Limits)
@@ -3401,7 +3823,8 @@ mod native_service_assembly {
                             &wrong_parent,
                             &users,
                             &instances,
-                            &[]
+                            &[],
+                            &boundaries,
                         )
                         .err(),
                         Some(ResourceError::Limits)
@@ -3413,7 +3836,8 @@ mod native_service_assembly {
                             &unsorted,
                             &users,
                             &instances,
-                            &[]
+                            &[],
+                            &boundaries,
                         )
                         .err(),
                         Some(ResourceError::Coverage)
@@ -3429,7 +3853,8 @@ mod native_service_assembly {
             with_graph(&[&root, &provider, &runtime], &content, &service, |graph| {
                 let capabilities = NativeCapabilityBindings::check(graph, &[], &[]).unwrap();
                 let empty_binding =
-                    NativeDeploymentBindings::check(&capabilities, &[], &[], &[], &[]).unwrap();
+                    NativeDeploymentBindings::check(&capabilities, &[], &[], &[], &[], &[])
+                        .unwrap();
                 assert_eq!(
                     empty_binding.related_projection(0),
                     Err(ResourceError::Reference)
@@ -3451,6 +3876,7 @@ mod native_service_assembly {
                             name: "orphan",
                             instance: 0
                         }],
+                        &[]
                     )
                     .err(),
                     Some(ResourceError::ActionTarget)
@@ -3467,6 +3893,7 @@ mod native_service_assembly {
                         &[],
                         &[],
                         &[],
+                        &[]
                     )
                     .err(),
                     Some(ResourceError::Coverage)
@@ -3494,6 +3921,7 @@ mod native_service_assembly {
                         limits,
                     }],
                     &vec![limits; capabilities.instances().len()],
+                    &[],
                     &[],
                 )
                 .err()

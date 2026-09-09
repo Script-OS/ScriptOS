@@ -254,6 +254,32 @@ impl<'a> NativeCapabilityBindings<'a> {
         &self.providers
     }
 
+    /// Resolve a client already retained by this checked composition.
+    pub(crate) fn boundary_provider(
+        &self,
+        client: SlotRef,
+    ) -> (
+        &ResolvedProviderPolicy,
+        shared::interface_contract::InterfaceContract<'a>,
+    ) {
+        let provider = self
+            .providers
+            .iter()
+            .find(|provider| provider.clients.contains(&client))
+            .expect("checked client has a provider");
+        let root = self.instances[usize::from(provider.slot.instance)]
+            .initial()
+            .services()
+            .code()
+            .members()[0]
+            .node;
+        let contract = self
+            .graph
+            .provided_contract(root, provider.provided_interface)
+            .expect("checked provider has a complete interface contract");
+        (provider, contract)
+    }
+
     /// Declaration order for a complete table, distinct from rooted instance
     /// equivalence. Keys name selections; they do not mint identities or quotas.
     pub fn declaration_order(&self) -> Vec<u16> {

@@ -5559,3 +5559,43 @@ identity链、当前授权和activation继续开放，4.2不勾选。内核栈�
 图外assembler来源合法，但来源变化取消旧静态匹配。packaging全量230项通过，日志
 `target/native-workspace-assembler-tests.log`；OpenSpec strict、目标rustfmt、diff与新增
 文档本地链接检查通过。
+
+## 118. 跨 workspace 服务边显式选择 gateway 来源和规则
+
+2026-09-09，继续4.2，按用户授权采用推荐设计。§117已分开每workspace Head和多域
+host检查窗口，本轮补跨域边缺少的静态来源/规则。核对IPC §2.16.11及原realm/initial CAP
+设计：两端同User或都选TrustedSandbox仍须gateway，不能默认为local handoff。
+
+每条实际跨workspace client槽要求一条BoundaryPolicy，引用已有client SlotRef，再明确
+gateway GrantRef和完整operation candidates/原始limits；同workspace边不得填写。exact
+provider及两端域从原checked图派生，不重复传入另一份目标。漏项、多项、乱序、重复、
+不存在的槽和非法来源名字拒绝。gateway可来自当前Native窗口之外，其GrantRef只命名
+来源域不可变授权记录，实际TCB、当前授权及channel均不由字符串或nonzero整数证明。
+
+provider调用权和gateway边界权分开：前者仍在原ServiceClient GrantRef，后者放在边界
+字段。二者须同时经当前权威核验，不能互相代替，也不新增导出ID或gateway对象ID。
+远端仍固定已选择的exact包/entry/variant/接收槽和相关选择，不在activation读新Head
+换成同名provider；不可用就失败，重绑定要显式改变装配。完整每workspace外部引用wire
+及目标侧导出认证继续闭合，不递归双方AssemblyHash，不引入跨Head原子事务。
+
+边界规则复用目标provider完整InterfaceContract和现有资源求交，再与已完成全部client
+合成的共享provider effective求交，只形成该route的结果。它不能回写共享provider，否则
+A的出口收窄会影响P的另一个本地client。原candidate/limits与结果全部保留。必需cost、
+reservation和bulk不能压低凑额度；gateway额外buffer/channel开销不由这份服务规则代算。
+
+全量/相关encoder直接在已有client槽之后写local=0或gateway=1+GrantRef+PolicyGroup，
+无需另建route索引表。只按既有canonical遍历编码，原SlotRef不入bytes。related沿owner
+正向边保留边界规则，不沿provider的反向clients把无关出口带进来。详细约束见
+[部署域设计](native-realm-design.md)和[assembly字段表](assembly-identity-design.md)。
+
+此轮不创建gateway、转发handle或安装PolicySet。异步transport、真实来源/目标context、
+重放保护、deadline/资源和D90回收仍在运行门验收；完整wire/identity链尚未完成，4.2
+保持开放。shared/kernel/HiveBase、内核栈和C3工件不变。
+
+验证：低消耗代理起草检查器及机械迁移，父代理完成后续复核、夹具重编号和行为测试。
+新增3项覆盖两端TrustedSandbox仍需边界、漏项/重复/错槽/非法来源、完整operation覆盖、
+reservation不足和cost漂移拒绝。更换gateway来源的三个字段、原candidate/limits即使
+final相等仍改变A；真正收窄final也不回写P或使本地client失配。原多workspace/User夹具
+用不同gateway grant验证boundary重排及完整/相关投影、correspondence不变，乱序拒绝。
+packaging全量233项通过，日志`target/native-service-boundary-tests.log`；OpenSpec strict、
+目标rustfmt、diff与新增本地文档链接检查通过。

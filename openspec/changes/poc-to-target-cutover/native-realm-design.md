@@ -66,6 +66,50 @@ CallContext，保留真实 origin/delegation/audit provenance，执行边界 pol
 边界授权、异步 transport/channel 和联合资源事务仍须在完整装配与实际激活门闭合。
 不从这份静态图创建 gateway ID、隐式出口或已授权的跨域通道。
 
+### 显式 gateway 来源与逐 route 策略（临时§118）
+
+继续按用户授权采用推荐方案。跨workspace边不能只靠两端workspace整数就被视为完整
+静态选择。`NativeDeploymentBindings::check`要求显式`boundaries`输入，恰覆盖同一
+checked组合中实际client槽→provider槽的所有跨workspace边。同域边不得填入，漏项、
+多项、重复、乱序和不对应实际client槽均拒绝；空服务图配空表仍合法。输入按原client
+`SlotRef(instance,target_slot)`排序，源名字或用户相同不改变是否跨workspace的判断。
+
+每条`BoundaryPolicy`只增加client引用、gateway `GrantRef`、完整operation candidates
+和原始`OperationResourceLimits`。provider目标、两端workspace及完整接口均来自已检查
+关系，不另收第二份可能漂移的provider选择。gateway字段引用既有来源域中的不可变授权
+记录；当前ServiceClient的GrantRef仍选择provider调用权/服务导出来源。二者分别承诺
+不同权限，不能用provider的调用权默认获得跨域权，也不能凭gateway权访问任意provider。
+结构相同的GrantRef不要求值相异，是否同一权威记录可授予两种用途由实际授权链证明。
+
+来源workspace/grant非零、deployment满足原稳定键规则，只是名字格式检查。gateway
+来源可以在当前Native检查窗口之外，不按同名Native、VM或TrustedSandbox值推断TCB。
+实际激活须认证该来源确实授予此origin/目标域/接口/操作的边界访问，并与provider调用
+grant同时有效；不能导入一个`trusted=true`或用保存的整数恢复gateway/channel对象。
+
+边界候选先按目标provider的完整InterfaceContract执行原`resolve_resources`，再与
+已经完成所有client合成的共享provider effective求交。结果单独保留在该client route，
+不回写provider规则；一个出口收窄不应迫使另一个local client使用该出口的限制。
+candidate、原始limits、最终effective全部入选择，即使两份输入求交后相同也不丢原约束。
+全部operation必须覆盖，reservation、operation units和bulk语义不能缩小以凑预算。
+这仍是所调用服务的规则交集，不包含gateway额外buffer/channel开销；实际跨域总资源
+和异步transport账本须在运行门独立检查，不能把一次服务reservation代算所有开销。
+
+SOSNSEL1/SOSNREL1在每个client槽原PolicyGroup之后编码route：同workspace为`0:u8`；
+跨workspace为`1:u8`、gateway GrantRef及边界PolicyGroup。SlotRef只用于host关联，
+投影按已有canonical Native/client槽遍历写入，不重复写原input ordinal。related只含
+被遍历Native自己的出边；provider的反向clients不会把其它出口来源/规则带进投影。
+更换A的gateway来源或边界规则影响A及依赖A的根，不应因A调用P就改变独立的P。
+
+远端仍固定当前checked图选择的exact包/entry/variant/接收槽及相关静态选择，激活时
+不得根据目标新Head改选同名provider。目标不可用应失败，重绑定需显式装配变化。
+本节只闭合host输入里的来源和规则缺项；每workspace的持久external binding、完整
+身份codec及目标侧导出认证仍需联合实现。它们不得递归嵌入双方AssemblyHash，也不把
+host联合窗口变成跨Head原子提交。服务环继续使用有限图引用，不用runtime对象解环。
+
+运行时沿IPC §2.16.11重新封装目标handle/CallContext并保持origin/delegation/audit；
+不转发原slot/PID/VA/ReplyHandle，deadline只能缩短，reply关联当前authenticated
+channel及目标generation。当前检查成功不证明这些transport、重放保护或回收路径已实现。
+
 ## 本轮实现
 
 原 `native_resource_bindings::NativeResourceBindings` 直接改为

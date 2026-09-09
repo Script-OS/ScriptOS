@@ -280,7 +280,8 @@ little-endian `u32`；所有 blob/string 先写 little-endian `u64` 字节长度
 | ENV | `NoEnvironment=0`；`CallerView=1` 后跟 `maximum_block_bytes:u32`、key count 和逐 key blob |
 | choices | count；每项 `target_slot:u32`、grant present `u8`；启用 grant 按 Source tag 编码：Self=1、Namespace=2、ServiceClient=3（GrantRef）、ServiceProvider=4（`provided_interface:u16`）、Caller=5（mode `u8`）、NamedGrant=6（GrantRef、object `u64`、native `kind:u16`、interface presence `u8`，存在时完整 ServiceRequirement：两个 `u64` interface words、revision `u32`、digest 32 bytes，再跟 mode `u8`）；GrantRef 固定为 `workspace:u64`、deployment blob、`grant:u64`；随后所有 grant limits：rights、operation budget、max lease 各 `u64`，delegation depth `u8` |
 | ServiceUse | count；每项 member `u16`、interface id 两个 `u64`、target slot `u32` |
-| client slots | count；每项 declaration target slot `u32`、provider package forest ordinal `u16`、provided interface `u16`、executable `u16`、provider target slot `u32`，再写 PolicyGroup |
+| client slots | count；每项 declaration target slot `u32`、provider package forest ordinal `u16`、provided interface `u16`、executable `u16`、provider target slot `u32`，再写 PolicyGroup 和 route |
+| route | 同workspace为 `0:u8`；跨workspace为 `1:u8`，随后 gateway GrantRef（workspace `u64`、deployment blob、grant `u64`）及边界 PolicyGroup；owner/目标来自所在client槽，不写原输入SlotRef |
 | PolicyGroup | operation count；每项按 operation 顺序写 candidate 的既有 304-byte canonical rule、原始 OperationResourceLimits（operation `u32`、mode `u8`、call kind `u8`、maximum call `u64`、maximum reservation 四个 `u64`，顺序为 `cpu_ticks`、`resident_pages`、`io_bytes`、`io_queue_entries`、outstanding `u32`、per-origin budget 四个 `u64`，顺序相同、maximum delegation depth `u8`）、effective 的既有 304-byte canonical rule |
 | provider | count；按 canonical Native index、target slot 排序；每项 slot(instance canonical `u16`, target slot `u32`)、provided interface `u16`、PolicyGroup、client count 与排序后的 canonical SlotRef（instance `u16`、target slot `u32`） |
 | Action | count；actions 已按目标 `(workspace,user,name)` canonical 排序，每项 name blob 与 canonical instance `u16` |
@@ -461,6 +462,12 @@ Namespace ActionView `assembler_deployment` 与所属 WorkspacePolicy 完全一�
 编码该字符串 blob（u64字节长度及UTF-8 bytes）；
 related 投影已保留 ActionView 的同一来源，该字段在这里补充父域声明。其余代码、资源
 和 policy 语义不变，不增加兼容分支。
+
+临时§118进一步要求每条实际跨workspace client边显式选择gateway GrantRef和完整边界
+operation规则，local边不能填入。边界求交作用于该route，不反向收窄共享provider，也
+不把其它client的出口带进相关投影。exact provider仍来自原checked图，不能在activation
+读取远端新Head换成同名部署；当前来源授权、目标导出、每workspace完整external wire
+和gateway运行门仍待联合闭合。具体输入、求交与资源边界见[部署域设计](native-realm-design.md)。
 
 ## Action、LoadPlan和缓存单向消费装配
 
