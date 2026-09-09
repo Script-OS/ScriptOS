@@ -50,15 +50,17 @@ host文件存在或回复发送都不能代替它。后到候选核对既有winn
 原raw层不理解包记录中的子引用，Package Store必须保留整个已发布闭包的持有关系。
 发布历史不冻结当前trust policy，也不授予Assembly或启动权限。回复丢失由Package Store
 自己的operation journal和索引恢复，不能依赖raw层仅保存最新一项的terminal receipt。
-具体边界和仍待完成的定量格式见[发布设计](../../../openspec/changes/poc-to-target-cutover/package-publication-design.md)。
+具体边界、定量格式和实施验收见[发布设计](../../../openspec/changes/poc-to-target-cutover/package-publication-design.md)。
 
 原始包对象到raw-store的映射由[package object storage v1](../../interfaces/storage-formats/package-object-storage-v1.0.md)
 固定：256KiB片段、4KiB顺序索引页及绑定完整ObjectHash/长度的根描述。shared校验器按
 有界读取核对每个raw对象和完整原始摘要，分片不改变PackageRevision。该检查不证明
 domain claim或durable publication。[package record v1](../../interfaces/storage-formats/package-record-v1.0.md)
 现已固定完整manifest、所有对象映射、原policy快照及所选证明集合，Native host检查复用
-原full-self/profile/当前provenance与逐映射完整读取。revision索引提交与operation journal
-恢复仍在C4设计门实现，候选检查成功不能代替发布或当前启动授权。
+原full-self/profile/当前provenance与逐映射完整读取。发布格式及原raw计划/页镜像恢复
+已通过C4的4.4设计门，真实Package服务仍待实施。候选要求policy快照匹配当前输入；
+已发布记录按独立当前policy重验原证明，roster增补不会仅因快照不同而失效，撤销key或
+epoch变化仍拒绝当前检查。历史发布结果保留，候选或当前检查成功都不代替启动授权。
 
 operation/terminal现由[publication journal v1](../../interfaces/storage-formats/package-publication-journal-v1.0.md)
 固定：单个Head、交替的Prepare/Terminal不可变链和caller持久重试token；Prepare记录原索引

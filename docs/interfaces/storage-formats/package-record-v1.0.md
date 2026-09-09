@@ -43,7 +43,11 @@ machine generation唯一解释，record codec只检查分量长度。读取记�
 policy，重新编码并与记录逐字比较，再用该policy验证证明。
 
 这是一份历史快照：当前epoch/roster不同会使当前候选检查失败，但不因此删除旧发布
-记录或否定曾经提交的事实。原发布结果查询与当前准入仍由上层协议分别表达；本格式
+记录或否定曾经提交的事实。读取已发布记录时，`check_native_record_current`不要求快照
+等于当前policy，仍用独立machine policy对记录中的全部证明重新验签，并执行同一套
+Native/profile和全部存储映射核对。roster增加且原key/epoch仍可信可以通过；撤销原key
+或改变epoch仍失败。它不能从旧快照恢复信任，也不能拿另一份合法证明替换已存集合。
+原发布结果查询与当前准入仍由上层协议分别表达；本格式
 不把旧签名、PackageRevision或policy快照当成执行capability。
 
 ## 所选证明集合
@@ -87,5 +91,7 @@ full/stripped Native候选消费其manifest Objects与signed provenance。反例
 坏profile、不同包证明、签名篡改、当前epoch/roster漂移、证明重复/重排、原始slice或raw
 映射被替换、缺失存储页及超过256KiB的证明集合。
 
-上层candidate/operation身份、journal状态、terminal回复及每个raw持久点的恢复corpus
-仍按4.4继续闭合；本格式不启动Package Store root，不改变C3运行基线。
+临时§135已完成4.4的格式/语义与host页级恢复设计门。不同合法provenance的同revision
+候选保留原winner；roster增补、撤销和epoch变化分别验证当前检查与历史结果。原raw计划
+606个Write/Flush前缀逐个执行RecoverOpen并重查，不代表target服务已经接入。本格式
+不启动Package Store root，不改变C3运行基线。

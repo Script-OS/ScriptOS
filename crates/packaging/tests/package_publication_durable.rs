@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 
 use packaging::package_publication::{check_candidate_binding, inspect_operation};
-use packaging::package_record::check_native_candidate;
+use packaging::package_record::{
+    check_native_candidate, check_native_record_current, Error as RecordError,
+};
 use packaging::raw_store_image::{build_raw_store_image, RawStoreImageBuildSpec};
 use shared::build_provenance::{provenance_signing_key_id, TrustedProvenanceKey};
 use shared::machine_generation::{MachineGenerationManifest, ProvenanceTrustPolicy};
@@ -102,7 +104,10 @@ fn complete(image: &[u8], events: &[Event]) -> Vec<u8> {
     snapshot(image, events, events.len(), false)
 }
 
-fn machine<'a>(keys: &'a [TrustedProvenanceKey]) -> MachineGenerationManifest<'a, 'static> {
+fn machine<'a>(
+    epoch: u64,
+    keys: &'a [TrustedProvenanceKey],
+) -> MachineGenerationManifest<'a, 'static> {
     let base = packaging::qemu_virt_m1_c3::manifest();
     MachineGenerationManifest::new(
         base.machine_policy_epoch(),
@@ -115,7 +120,7 @@ fn machine<'a>(keys: &'a [TrustedProvenanceKey]) -> MachineGenerationManifest<'a
         base.kernel_device_aperture(),
         base.candidate_attempt_ceiling(),
         base.trusted_keys(),
-        1,
+        epoch,
         keys,
         base.boot_service_set_policy(),
     )
@@ -129,9 +134,10 @@ struct Candidate {
     root: Vec<u8>,
     children: BTreeMap<[u8; 32], Vec<u8>>,
     revision: [u8; 32],
+    proof: &'static [u8],
 }
 impl Candidate {
-    fn new(policy: ProvenanceTrustPolicy<'_>) -> Self {
+    fn new(policy: ProvenanceTrustPolicy<'_>, proof: &'static [u8]) -> Self {
         let mut children = BTreeMap::new();
         let mut mapping = |bytes: &[u8]| {
             assert!(bytes.len() as u64 <= RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES);
@@ -144,7 +150,7 @@ impl Candidate {
             RootDescriptor::new(bytes.len() as u64, object_hash(bytes), head).unwrap()
         };
         let maps: Vec<_> = OBJECTS.iter().map(|bytes| mapping(bytes)).collect();
-        let evidence = mapping(PROOF);
+        let evidence = mapping(proof);
         let mut policy_bytes = [0; package_record::POLICY_MAX_BYTES];
         let policy_len = policy.write_preimage_component(&mut policy_bytes).unwrap();
         let mut root = vec![0; package_record::MAX_BYTES];
@@ -165,7 +171,7 @@ impl Candidate {
             &PackageRecord::parse(&root).unwrap(),
             revision,
             &OBJECTS,
-            &[PROOF],
+            &[proof],
             policy,
             |r| {
                 let bytes = children.get(&r.object_id)?;
@@ -180,6 +186,7 @@ impl Candidate {
             root,
             children,
             revision,
+            proof,
         }
     }
     fn prepare(&self) -> RecordInput {
@@ -233,7 +240,7 @@ fn claimed_bytes(image: &[u8], mounted: &RawStoreAdmittedGeneration<'_>, id: [u8
 
 fn observe(
     image: &[u8],
-    candidate: &Candidate,
+    expected_winner: &Candidate,
     policy: ProvenanceTrustPolicy<'_>,
 ) -> Option<Phase> {
     let mut ledger = vec![RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
@@ -243,7 +250,7 @@ fn observe(
         image,
         &mounted,
         domain().raw(),
-        revision_ref_key(candidate.revision),
+        revision_ref_key(expected_winner.revision),
     );
     let Some(head) = head else {
         assert!(index.is_none());
@@ -310,40 +317,95 @@ fn observe(
         assert_eq!(original.phase, Phase::NotPublished);
         assert_eq!(original.sequence, 2);
     }
+    // The current operation candidate comes from the persisted Head, independently of the
+    // expected winner fixture. In operation four this root is later.root, not the index root.
     let root = claimed_bytes(image, &mounted, input.candidate_record);
     check_candidate_binding(&head_record, &PackageRecord::parse(&root).unwrap()).unwrap();
     let phase = reconcile_head(&head_record, index).unwrap();
     if matches!(phase, Phase::Published | Phase::Existing) {
-        let children: BTreeMap<_, _> = candidate
-            .children
-            .keys()
-            .map(|id| (*id, claimed_bytes(image, &mounted, *id)))
-            .collect();
-        check_native_candidate(
-            &PackageRecord::parse(&root).unwrap(),
-            candidate.revision,
-            &OBJECTS,
-            &[PROOF],
-            policy,
-            |r| {
-                let bytes = children.get(&r.object_id)?;
-                Some((
-                    bytes.len() as u64,
-                    bytes.get(r.offset as usize..r.offset as usize + r.bytes)?,
-                ))
-            },
-        )
-        .unwrap();
+        // Existing must check the actual index winner, which may differ from the candidate.
+        let winner = index.unwrap().0;
+        let winner_root = claimed_bytes(image, &mounted, winner);
+        let winner_record = PackageRecord::parse(&winner_root).unwrap();
+        if input.sequence >= 7 {
+            assert_ne!(input.candidate_record, winner);
+            assert!(
+                check_candidate_binding(&head_record, &winner_record).is_err(),
+                "an Existing winner cannot be substituted for the operation's exact candidate"
+            );
+        }
+        assert_eq!(
+            winner_record.manifest_bytes(),
+            PackageRecord::parse(&root).unwrap().manifest_bytes()
+        );
+        assert_eq!(
+            winner_record.manifest().revision_digest(),
+            input.package_revision
+        );
+        check_winner(image, expected_winner, policy).unwrap();
     }
     Some(phase)
+}
+
+fn check_winner(
+    image: &[u8],
+    winner: &Candidate,
+    policy: ProvenanceTrustPolicy<'_>,
+) -> Result<(), RecordError> {
+    let mut ledger = vec![RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+    let mounted = mount(image, &mut ledger).unwrap();
+    let index = lookup_ref(
+        image,
+        &mounted,
+        domain().raw(),
+        revision_ref_key(winner.revision),
+    )
+    .unwrap();
+    let index = mounted
+        .ref_relation_closure()
+        .bind_business_ref(domain(), index)
+        .unwrap();
+    assert!(index.ref_sequence() <= mounted.anchor().anchor_generation);
+    assert_eq!(
+        index.object_id(),
+        raw_id(&winner.root),
+        "first-published record must remain the winner"
+    );
+    let root = claimed_bytes(image, &mounted, index.object_id());
+    let children: BTreeMap<_, _> = winner
+        .children
+        .keys()
+        .map(|id| (*id, claimed_bytes(image, &mounted, *id)))
+        .collect();
+    check_native_record_current(
+        &PackageRecord::parse(&root).unwrap(),
+        winner.revision,
+        &OBJECTS,
+        &[winner.proof],
+        policy,
+        |r| {
+            let bytes = children.get(&r.object_id)?;
+            Some((
+                bytes.len() as u64,
+                bytes.get(r.offset as usize..r.offset as usize + r.bytes)?,
+            ))
+        },
+    )
 }
 
 #[test]
 fn publication_survives_every_raw_write_flush_cut_and_lost_terminal_reply() {
     let keys = keys();
-    let machine = machine(&keys);
-    let policy = machine.provenance_policy();
-    let candidate = Candidate::new(policy);
+    let initial_machine = machine(1, &keys);
+    let policy = initial_machine.provenance_policy();
+    let candidate = Candidate::new(policy, PROOF);
+    let later = Candidate::new(
+        policy,
+        include_bytes!("fixtures/native-provenance/second-consumer.provenance"),
+    );
+    assert_eq!(later.revision, candidate.revision);
+    assert_ne!(raw_id(&later.root), raw_id(&candidate.root));
+    assert_ne!(later.proof, candidate.proof);
     let initial = formatter();
     let mut image = complete(&initial, &boot(&initial));
     let mut cuts = 0;
@@ -539,6 +601,67 @@ fn publication_survives_every_raw_write_flush_cut_and_lost_terminal_reply() {
     );
     run(&mut image, events, "Existing terminal Head CAS");
     assert_eq!(observe(&image, &candidate, policy), Some(Phase::Existing));
+    // A different, fully valid build history has the same PackageRevision. Persist its own
+    // exact record and proof closure, then recover Existing against the original winner.
+    for (id, bytes) in &later.children {
+        if !candidate.children.contains_key(id) {
+            let events = put(&image, domain(), bytes);
+            run(&mut image, events, "later candidate provenance closure");
+        }
+    }
+    let events = put(&image, domain(), &later.root);
+    run(
+        &mut image,
+        events,
+        "different candidate root for same revision",
+    );
+    let mounted = mount(&image, &mut ledger).unwrap();
+    let head = lookup_ref(&image, &mounted, domain().raw(), journal_head_key()).unwrap();
+    drop(mounted);
+    let mut different = later.prepare();
+    different.sequence = 7;
+    different.previous = raw_id(&existing_terminal);
+    different.operation_token = [0x34; 32];
+    different.observed_winner = index.object_id();
+    different.observed_winner_sequence = index.ref_sequence();
+    let different_prepare = journal_bytes(different);
+    let events = put(&image, domain(), &different_prepare);
+    run(&mut image, events, "different candidate Existing Prepare");
+    let events = cas(
+        &image,
+        domain(),
+        journal_head_key(),
+        Some((head.object_id(), head.ref_sequence())),
+        raw_id(&different_prepare),
+    );
+    run(
+        &mut image,
+        events,
+        "different candidate Existing Prepare Head CAS",
+    );
+    let mounted = mount(&image, &mut ledger).unwrap();
+    let head = lookup_ref(&image, &mounted, domain().raw(), journal_head_key()).unwrap();
+    drop(mounted);
+    different.phase = Phase::Existing;
+    different.sequence = 8;
+    different.previous = raw_id(&different_prepare);
+    different.publication_sequence = index.ref_sequence();
+    let different_terminal = journal_bytes(different);
+    let events = put(&image, domain(), &different_terminal);
+    run(&mut image, events, "different candidate Existing Terminal");
+    let events = cas(
+        &image,
+        domain(),
+        journal_head_key(),
+        Some((head.object_id(), head.ref_sequence())),
+        raw_id(&different_terminal),
+    );
+    run(
+        &mut image,
+        events,
+        "different candidate Existing Terminal Head CAS",
+    );
+    assert_eq!(observe(&image, &candidate, policy), Some(Phase::Existing));
     // A losing missing-index CAS commits a Conflict receipt, never a different publication.
     let mut scratch = vec![RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
     let before = mount(&image, &mut scratch).unwrap().anchor();
@@ -547,7 +670,7 @@ fn publication_survives_every_raw_write_flush_cut_and_lost_terminal_reply() {
         domain(),
         revision_ref_key(candidate.revision),
         None,
-        index.object_id(),
+        raw_id(&later.root),
     );
     run(
         &mut image,
@@ -571,7 +694,7 @@ fn publication_survives_every_raw_write_flush_cut_and_lost_terminal_reply() {
         revision_ref_key(candidate.revision),
         [0; 32],
         0,
-        index.object_id(),
+        raw_id(&later.root),
     )
     .unwrap();
     let mut path = [[0; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
@@ -596,6 +719,93 @@ fn publication_survives_every_raw_write_flush_cut_and_lost_terminal_reply() {
     drop(mounted);
     assert!(cuts > 450);
     eprintln!("verified {cuts} raw write/flush crash snapshots plus RecoverOpen remounts");
+    // Roster growth preserves current support for the original evidence even though the
+    // immutable publication snapshot differs. Revocation/epoch change must not erase history.
+    let extra_public = ed25519_dalek::SigningKey::from_bytes(&[0x6a; 32])
+        .verifying_key()
+        .to_bytes();
+    let extra =
+        TrustedProvenanceKey::new(provenance_signing_key_id(extra_public), extra_public).unwrap();
+    let mut expanded_keys = vec![keys[0], extra];
+    expanded_keys.sort_by_key(|key| key.key_id());
+    let expanded = machine(1, &expanded_keys);
+    assert_eq!(
+        observe(&image, &candidate, expanded.provenance_policy()),
+        Some(Phase::Existing)
+    );
+    let revoked_keys = [extra];
+    let revoked = machine(1, &revoked_keys);
+    let next_epoch = machine(2, &keys);
+    let recovered = complete(&image, &boot(&image));
+    let mounted = mount(&recovered, &mut ledger).unwrap();
+    let head = lookup_ref(&recovered, &mounted, domain().raw(), journal_head_key()).unwrap();
+    let published = lookup_ref(
+        &recovered,
+        &mounted,
+        domain().raw(),
+        revision_ref_key(candidate.revision),
+    )
+    .unwrap();
+    assert_eq!(
+        (published.object_id(), published.ref_sequence()),
+        (index.object_id(), index.ref_sequence())
+    );
+    let mut history = BTreeMap::new();
+    let mut id = head.object_id();
+    while id != [0; 32] {
+        assert!(history.len() < 16);
+        let bytes = claimed_bytes(&recovered, &mounted, id);
+        let previous = JournalRecord::parse(&bytes).unwrap().input().previous;
+        assert!(history.insert(id, bytes).is_none());
+        id = previous;
+    }
+    for current in [revoked.provenance_policy(), next_epoch.provenance_policy()] {
+        assert!(matches!(
+            check_winner(&recovered, &candidate, current),
+            Err(RecordError::Provenance(_))
+        ));
+        for (token, phase, sequence, record) in [
+            (TOKEN, Phase::NotPublished, 2, raw_id(&candidate.root)),
+            ([0x32; 32], Phase::Published, 4, raw_id(&candidate.root)),
+            ([0x33; 32], Phase::Existing, 6, raw_id(&candidate.root)),
+            ([0x34; 32], Phase::Existing, 8, raw_id(&later.root)),
+        ] {
+            let result = inspect_operation(
+                STORE,
+                Some((head.object_id(), head.ref_sequence())),
+                CALLER,
+                token,
+                16,
+                |id| {
+                    history
+                        .get(&id)
+                        .map(|bytes| (bytes.len() as u64, bytes.as_slice()))
+                },
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                (result.phase, result.sequence, result.candidate_record),
+                (phase, sequence, record)
+            );
+            assert_eq!(
+                result.publication_sequence,
+                if phase == Phase::NotPublished {
+                    0
+                } else {
+                    index.ref_sequence()
+                }
+            );
+        }
+        assert_eq!(
+            reconcile_head(
+                &JournalRecord::parse(&history[&head.object_id()]).unwrap(),
+                Some((published.object_id(), published.ref_sequence()))
+            ),
+            Ok(Phase::Existing)
+        );
+    }
+    drop(mounted);
     let mounted = mount(&image, &mut ledger).unwrap();
     let root = lookup_object(&image, &mounted, raw_id(&candidate.root)).unwrap();
     drop(mounted);
@@ -624,7 +834,7 @@ fn publication_survives_every_raw_write_flush_cut_and_lost_terminal_reply() {
     .unwrap();
     assert_ne!(changed.ref_sequence(), index.ref_sequence());
     assert!(reconcile_head(
-        &JournalRecord::parse(&existing_terminal).unwrap(),
+        &JournalRecord::parse(&different_terminal).unwrap(),
         Some((changed.object_id(), changed.ref_sequence()))
     )
     .is_err());

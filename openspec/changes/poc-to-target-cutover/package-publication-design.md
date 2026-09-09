@@ -1,7 +1,7 @@
 # C4 Package Store：发布事实与恢复边界
 
 > 2026-09-09，按用户授权采用推荐方案，临时评审§130。属于tasks 4.4的设计前置。
-> 本文固定发布语义及底层约束；journal定量格式与原raw页级恢复corpus已落地，4.4待完整证据审计。
+> 本文固定发布语义及底层约束；journal格式、原raw页级恢复及覆盖审计已完成，临时§135关闭4.4设计门。
 > Package Store的职责由[包对象正文](../../../docs/architecture/storage/immutable-package-store.md)定义，
 > raw操作唯一协议见[persistent raw store](../../../docs/architecture/storage/persistent-raw-store.md)。
 
@@ -97,7 +97,7 @@ Promote。caller从当前授权关联到稳定User/workspace或BootServiceSet ro
 不能当缺席；M1保留全部历史/claims，空间不足拒绝新操作，不另建operation索引或GC。
 先持久根metadata再Prepare，子对象可以随后补齐，但完整闭包durable/claim/当前验证
 仍是publication CAS的前置。原staging不可恢复且索引缺席时可终结NotPublished；已提交
-索引不能因取消回滚。当前实现只有字节、链关系与索引组合检查，原raw写入还需接线。
+索引不能因取消回滚。同一套字节/链关系与索引检查已接入原raw计划和完整mount的host恢复corpus；target adapter仍待实施。
 
 同root incarnation的raw效果未知仍按原契约fail-stop，禁止换号继续写。下代mount成功后，
 先核对上层journal、已发布索引及其闭包，再从新session取号。旧raw id缺失或Stale不能证明
@@ -105,7 +105,7 @@ Promote。caller从当前授权关联到稳定User/workspace或BootServiceSet ro
 
 ## 持久点的恢复裁决
 
-下表是journal/恢复corpus必须覆盖的语义结果，不声称目前已有上层恢复实现。
+下表是journal/恢复corpus覆盖的语义结果；target服务恢复接线仍待实施。
 其中“已提交”均指原raw-store的完整durable anchor，不指某个Write或第一次Flush成功。
 
 | 崩溃位置/可验证事实 | 恢复要求 |
@@ -130,17 +130,30 @@ Package Store的ready reference供assembler验证所选exact包可用，不能�
 [Assembly设计](assembly-identity-design.md)的每workspace Head和完整联合输入闭合。
 内容摘要、已发布包、当前信任、WorkspaceAdmission和LaunchAuthority继续分别核验。
 
-## 实现前还要闭合
+## 4.4设计门验收与后续实施
 
-原始对象存储映射、完整根记录、journal/terminal codec及Native候选联合检查已完成。
-临时§134已将同一套记录接入原raw ObjectPut、Head/revision CAS纯计划和完整挂载链，
-以真实页/transaction/anchor在host持久化模型中验证464个中断组合，并逐个执行
-RecoverOpen后重查事实。内容未齐终结、新token重提、发布回复丢失、同候选Existing、
-Conflict持久回执重放、坏payload和同ID不同Ref sequence均有实际镜像证据。
-模型只覆盖完整4KiB Write前缀及Flush边界，不是target Endpoint或实际设备测试。
-下一步按4.4原要求联合审计codec、Native、原raw和恢复corpus的覆盖，补齐真实缺口后
-关闭设计门；目前4.4仍开放。不生成Package Store root，也不把host文件hard-link当作
-服务发布协议。清理与全历史压缩仍单独设计，不以隐式删除改变M1保留语义。
+临时§135按tasks 4.4原要求核对；完成的是发布格式、语义及原raw计划恢复corpus，
+不是Package Store运行服务。每个正反结果仍沿原验证路径，不建立第二个持久协议。
 
-当前证据只有原raw-store共享类型和生产提交路径，以及ordinary包/装配的host检查器。
-4.4、4.5仍开放；本轮不改变C3七根基线、内核栈或C4 runtime开窗条件。
+| 4.4要求 | 已核对证据 |
+| --- | --- |
+| exact operation/candidate identity、journal/receipt格式 | [journal v1](../../../docs/interfaces/storage-formats/package-publication-journal-v1.0.md)固定caller/token、完整record及交替终局；`package_publication.rs` corpus核对完整链、复用、字段漂移与查询预算。终局历史保存在同一journal记录，不另建持久receipt格式。 |
+| durable object与revision publication线性点 | [完整记录](../../../docs/interfaces/storage-formats/package-record-v1.0.md)与[分片映射](../../../docs/interfaces/storage-formats/package-object-storage-v1.0.md)闭合原始内容；原ObjectPut、Head CAS和revision首次缺席CAS各自经过write-set/transaction、Flush、anchor、Flush。 |
+| raw取号、冲突、未知效果 | 原`fresh_mutation_operation_id_is_generation_bounded_and_domain_local`与`mutation_admission_is_fresh_replay_or_stale_from_current_receipt`测试覆盖边界。测试adapter每次从实际anchor checked加一；不同合法record的缺席CAS产生原Conflict receipt且精确重放。原[raw契约](../../../docs/architecture/storage/persistent-raw-store.md)与生产`write_runtime_page`/`flush_runtime_block`规定效果未知为Fatal，不产生伪terminal。 |
+| reply loss与下代恢复、每个声明持久点 | `package_publication_durable.rs`的606个完整页Write/Flush前缀都完整mount，再执行原RecoverOpen并重查。覆盖metadata/部分内容未发布、NotPublished后重提、索引提交丢回复、两类Existing、终局丢回复、latest raw receipt替换及历史保留；坏payload/索引sequence漂移拒绝。 |
+| first-published-wins及当前trust | 两份不同合法构建证明生成不同record但同revision；当前Head绑定后到candidate，索引及完整读取仍指向原winner。roster增补且原证明仍可信通过当前检查；撤销或epoch变化使当前检查失败，历史Published/Existing与索引保持。 |
+
+已发布记录读取使用`check_native_record_current`；新候选仍用`check_native_candidate`
+严格绑定当前policy快照。两入口复用完整Native、全部证明与存储映射检查，不能用后来
+候选的合法证明为原winner补签。整个corpus只在host模拟完整4KiB页前缀及Flush边界，
+没有运行target Endpoint、实际设备、用户/BootRoot授权或任意sector撕裂/写入重排。
+
+后续C4 Package adapter实施必须接入当前Receive授权与独占domain，按原操作序列执行
+实际Endpoint I/O，并验证未知结果后同incarnation停止、下代先恢复journal再从新session
+取号。容量不足且Terminal ObjectPut/Head CAS未durable时仍保留Prepare，不能靠RAM
+终局放行下一笔；实际资源耗尽和设备故障注入也在该实施窗口验收。这里引用原raw规则，
+不凭空增加一个host假服务状态机来代签target行为。
+
+4.4关闭不放行C4运行窗口：4.2的完整装配/身份链与4.5联合门仍开放。Package Store root、
+exact十一根投影、当前admission和D130首个只读借用消费者仍受原开窗条件约束。
+全历史压缩/GC单独设计，C3七根基线与已定内核栈不变。

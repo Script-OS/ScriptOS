@@ -451,12 +451,13 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
 - [x] 4.3 固定唯一MachineGenerationManifest的独立provenance roster/epoch输入及消费路径：复用typed验签结果，证明boot/provenance public key与key-id域隔离、epoch/expected revision/tamper拒绝及canonical machine digest绑定；不把attestation/private key写入policy或PackageRevision，不半接入C3。
   - 临时§96：实现独立ProvenanceTrustPolicy规范输入、cross-role key隔离及既有typed verifier消费，实际六组ordinary Native attestation通过正反corpus；`machine-provenance-design.md`固定唯一manifest/v4 digest及全部producer/target联合迁移约束。完整machine摘要、root发布验签与formal/raw接线仍待闭合，4.3保持开放。
   - 临时§97：同一manifest mandatory provenance输入和v4完整digest、machine epoch5、producer取固定epoch/公钥及发布逐root验签联合落地；独立完整preimage、446项shared/packaging测试与完整formal/signed raw门通过。新工件两轮QEMU完成七根Ready/CryptoReady及同盘Open → RecoverOpen，磁盘control绑定同一epoch/digest。BootBundle不承载detached签名，target认证相同policy/内容，不声称target重复验provenance；4.2、4.4和新root门仍开放。
-- [ ] 4.4 固定Package Store first-published-wins与reply-loss recovery：exact operation/candidate identity、durable object与revision publication线性点、原raw-store操作取号、冲突/未知结果/下代恢复及journal/receipt格式；正反与恢复corpus覆盖每个声明的持久点，不以host文件hard-link冒充服务持久协议。
+- [x] 4.4 固定Package Store first-published-wins与reply-loss recovery：exact operation/candidate identity、durable object与revision publication线性点、原raw-store操作取号、冲突/未知结果/下代恢复及journal/receipt格式；正反与恢复corpus覆盖每个声明的持久点，不以host文件hard-link冒充服务持久协议。
   - 临时§130：核对原raw协议后固定exact revision缺席CAS为包发布线性点，完整内容/记录先durable并保留子对象claim；latest-only raw receipt不能代替上层journal。ObjectHash/raw ObjectId分域且存储映射须支持超过256KiB原始对象；取号与unknown fail-stop保持。设计见`package-publication-design.md`，定量映射/journal/receipt及恢复corpus继续完成，4.4不勾选。
   - 临时§131：原始对象存储映射v1共享codec落地，96-byte根/4KiB索引页/256KiB片段保持包身份，最多64KiB一读重算两种摘要与完整覆盖；真实Native、跨索引页及顺序/长度/hash反例通过。它只校验bytes，完整包记录/候选/journal/terminal格式及每个持久点恢复仍待完成，4.4不勾选。
   - 临时§132：完整package record v1包含manifest全文、全部Objects映射、原policy分量和证明集合映射，shared零分配codec与Native候选联合检查落地；原始self/profile、独立revision/当前policy、全部签名和存储映射共同核对。根记录不因证明集合超过256KiB增长，候选成功不代签publication；operation/journal、索引提交及持久恢复仍待完成，4.4不勾选。
   - 临时§133：256-byte publication journal固定单Head/交替Prepare与Terminal、完整caller/token/candidate绑定和原winner观察。shared codec/关系检查、host整链查询及候选根记录绑定落地，预算耗尽/缺页不返回missing，同字节Published与Existing可区分；M1保留全部历史/claims。实际raw写入/挂载恢复corpus仍待完成，4.4不勾选。
   - 临时§134：同一Native根/分片/日志通过原raw ObjectPut/RefCAS COW计划生成实际页镜像，464个Write/Flush中断组合全部mount→RecoverOpen→mount；原NotPublished历史、新tokenPublished、相同candidate Existing、Conflict receipt replay和闭包检查通过，坏payload与同ID改Ref sequence拒绝。这是host完整页前缀模型，未运行target Endpoint或实际设备；4.4待原要求的完整覆盖审计，不勾选。
+  - 临时§135：补齐不同合法provenance/record同revision的Existing与Conflict恢复，606个原raw页级中断组合通过；新候选严格policy快照、已发布记录独立current trust检查共用完整Native/证明/存储验证。roster增补可用、撤销/epoch变化失败且历史不变。按原4.4要求完成证据矩阵，设计门关闭；target Endpoint授权、unknown fail-stop与容量不足实测保留给C4服务实施，4.2/4.5仍开放。
 - [ ] 4.5 联合核对4.1–4.4及PKG-1原设计门后，回填authority docs/design/plan并投影exact十一根无用户准备的下一实施窗口；普通包共享只读D130借用在首个真实consumer前闭合，C5用户激活/持久Audit门不提前混入。
 
 ## 后续 backlog（不是当前 apply 待办）

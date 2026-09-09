@@ -1,4 +1,4 @@
-//! Joint Native candidate byte checks, before Package Store publication.
+//! Joint Native candidate and stored-record byte checks for Package Store.
 //!
 //! The record parser is shared with VU consumers. This host adapter composes existing full-self,
 //! profile, provenance and storage-mapping checks over the same immutable candidate. It does not
@@ -33,6 +33,39 @@ pub fn check_native_candidate<'raw>(
     objects: &[&[u8]],
     attestations: &[&[u8]],
     current_policy: ProvenanceTrustPolicy<'_>,
+    read: impl FnMut(ReadRequest) -> Option<(u64, &'raw [u8])>,
+) -> Result<(), Error> {
+    let mut policy = [0; POLICY_MAX_BYTES];
+    let policy_len = current_policy
+        .write_preimage_component(&mut policy)
+        .map_err(|_| Error::PolicySnapshot)?;
+    if record.policy_component() != &policy[..policy_len] {
+        return Err(Error::PolicySnapshot);
+    }
+    check_native_record_current(
+        record,
+        expected_revision,
+        objects,
+        attestations,
+        current_policy,
+        read,
+    )
+}
+
+/// Recheck a complete Native-capable record against the current independent inputs.
+///
+/// Unlike [`check_native_candidate`], this accepts a historical policy snapshot in the
+/// record. The supplied current policy still verifies every attestation and therefore
+/// determines whether the old record still has current provenance support. Both entry points
+/// check the same complete contents and storage mappings; neither authenticates the source index,
+/// domain claims, historical publication, caller or execution permission. Never derive the
+/// supplied current policy from this record's stored snapshot.
+pub fn check_native_record_current<'raw>(
+    record: &PackageRecord<'_>,
+    expected_revision: [u8; 32],
+    objects: &[&[u8]],
+    attestations: &[&[u8]],
+    current_policy: ProvenanceTrustPolicy<'_>,
     mut read: impl FnMut(ReadRequest) -> Option<(u64, &'raw [u8])>,
 ) -> Result<(), Error> {
     let manifest = record.manifest();
@@ -47,13 +80,6 @@ pub fn check_native_candidate<'raw>(
     let revision = manifest.revision_digest();
     if revision != expected_revision {
         return Err(Error::Revision);
-    }
-    let mut policy = [0; POLICY_MAX_BYTES];
-    let policy_len = current_policy
-        .write_preimage_component(&mut policy)
-        .map_err(|_| Error::PolicySnapshot)?;
-    if record.policy_component() != &policy[..policy_len] {
-        return Err(Error::PolicySnapshot);
     }
     if attestations.windows(2).any(|pair| pair[0] >= pair[1]) {
         return Err(Error::AttestationOrder);

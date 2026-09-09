@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use ed25519_dalek::{Signer, SigningKey};
-use packaging::package_record::{check_native_candidate, Error};
+use packaging::package_record::{check_native_candidate, check_native_record_current, Error};
 use packaging::qemu_virt_m1_c3;
 use shared::build_provenance::*;
 use shared::machine_generation::{MachineGenerationManifest, ProvenanceTrustPolicy};
@@ -134,6 +134,25 @@ fn check(
     storage: &Storage,
 ) -> Result<(), Error> {
     check_native_candidate(
+        &PackageRecord::parse(record).unwrap(),
+        PackageManifest::parse(expected_manifest)
+            .unwrap()
+            .revision_digest(),
+        objects,
+        proofs,
+        policy,
+        |request| storage.read(request),
+    )
+}
+fn check_current(
+    record: &[u8],
+    expected_manifest: &[u8],
+    objects: &[&[u8]],
+    proofs: &[&[u8]],
+    policy: ProvenanceTrustPolicy<'_>,
+    storage: &Storage,
+) -> Result<(), Error> {
+    check_native_record_current(
         &PackageRecord::parse(record).unwrap(),
         PackageManifest::parse(expected_manifest)
             .unwrap()
@@ -404,6 +423,142 @@ fn trust_content_and_evidence_fail_before_storage_reads() {
             Err(Error::PolicySnapshot)
         );
     }
+}
+
+#[test]
+fn current_record_check_keeps_old_snapshot_but_requires_current_trust_and_bytes() {
+    let old_keys = [fixture_key()];
+    let old_machine = machine(1, &old_keys);
+    let old_policy = old_machine.provenance_policy();
+    let objects = [CONTRACT, ELF, ENTRY];
+    let mut storage = Storage::default();
+    let bytes = make_record(MANIFEST, &objects, &[PROOF], old_policy, &mut storage);
+
+    let extra_signing = SigningKey::from_bytes(&[42; 32]);
+    let current_keys = [fixture_key(), key(extra_signing.verifying_key().to_bytes())];
+    let current_machine = machine(1, &current_keys);
+    let current_policy = current_machine.provenance_policy();
+    assert_eq!(
+        check(
+            &bytes,
+            MANIFEST,
+            &objects,
+            &[PROOF],
+            current_policy,
+            &storage
+        ),
+        Err(Error::PolicySnapshot)
+    );
+    check_current(
+        &bytes,
+        MANIFEST,
+        &objects,
+        &[PROOF],
+        current_policy,
+        &storage,
+    )
+    .unwrap();
+
+    assert!(matches!(
+        check_current(
+            &bytes,
+            MANIFEST,
+            &objects,
+            &[PROOF],
+            machine(2, &current_keys).provenance_policy(),
+            &storage,
+        ),
+        Err(Error::Provenance(_))
+    ));
+    let revoked_keys = [key(extra_signing.verifying_key().to_bytes())];
+    assert!(matches!(
+        check_current(
+            &bytes,
+            MANIFEST,
+            &objects,
+            &[PROOF],
+            machine(1, &revoked_keys).provenance_policy(),
+            &storage,
+        ),
+        Err(Error::Provenance(_))
+    ));
+    assert_eq!(
+        check_native_record_current(
+            &PackageRecord::parse(&bytes).unwrap(),
+            [3; 32],
+            &objects,
+            &[PROOF],
+            current_policy,
+            |request| storage.read(request),
+        ),
+        Err(Error::Revision)
+    );
+    let mut bad_proof = PROOF.to_vec();
+    bad_proof[384] ^= 1;
+    assert!(matches!(
+        check_current(
+            &bytes,
+            MANIFEST,
+            &objects,
+            &[&bad_proof],
+            current_policy,
+            &storage,
+        ),
+        Err(Error::Provenance(_))
+    ));
+    let mut bad_object = ELF.to_vec();
+    bad_object[0] ^= 1;
+    assert!(matches!(
+        check_current(
+            &bytes,
+            MANIFEST,
+            &[CONTRACT, &bad_object, ENTRY],
+            &[PROOF],
+            current_policy,
+            &storage,
+        ),
+        Err(Error::Profile(_))
+    ));
+    // A different proof may also be trusted, but cannot replace the evidence committed by
+    // this immutable record. Current trust does not waive exact stored-byte binding.
+    assert!(matches!(
+        check_current(
+            &bytes,
+            MANIFEST,
+            &objects,
+            &[evidence!("second-consumer.provenance")],
+            current_policy,
+            &storage
+        ),
+        Err(Error::Storage(_))
+    ));
+    let mut corrupt = storage.clone();
+    corrupt.0.get_mut(&raw_id(ELF)).unwrap()[0] ^= 1;
+    assert!(matches!(
+        check_current(
+            &bytes,
+            MANIFEST,
+            &objects,
+            &[PROOF],
+            current_policy,
+            &corrupt
+        ),
+        Err(Error::Storage(_))
+    ));
+    let mut missing = storage.clone();
+    let parsed = PackageRecord::parse(&bytes).unwrap();
+    missing.0.remove(&parsed.provenance_mapping().first_index());
+    assert_eq!(
+        check_current(
+            &bytes,
+            MANIFEST,
+            &objects,
+            &[PROOF],
+            current_policy,
+            &missing
+        ),
+        Err(Error::Read)
+    );
 }
 
 #[test]

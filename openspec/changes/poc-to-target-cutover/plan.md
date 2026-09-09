@@ -284,6 +284,11 @@ record的Published/Existing可区分。host按读取预算核对完整链与指�
 日志/索引/对象claim。NotPublished后重提、同candidate Existing、持久Conflict replay
 和回复丢失通过，坏payload/同ID不同Ref sequence拒绝。它是host完整页持久前缀模型，
 未运行target Endpoint/设备；下一步按原要求审计4.4完整覆盖，4.4/4.5目前仍开放。
+§135补齐不同合法record的first-published winner和当前trust变化，606个原raw中断组合通过。
+候选必须匹配当前policy快照；已发布记录按独立当前policy重验全部原证明，不以历史快照
+冻结roster，撤销/epoch变化也不擦除发布历史。4.4原设计要求与证据逐项核对完成，关闭
+该门；target Endpoint、unknown fail-stop与容量不足的实际服务验收留在C4实施窗口。
+下一步回到4.2完整装配/身份链剩余项，4.5联合门与exact十一根运行投影尚未开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
@@ -7029,7 +7034,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 ### PKG-1 SYSTEM Package Store
 
-- **Status**：`ACTIVE`（仅C4设计门；provenance输入/完整machine接线已闭合，完整装配corpus、发布恢复及runtime尚未完成）
+- **Status**：`ACTIVE`（仅C4设计门；provenance输入/完整machine接线及发布格式/host恢复设计门已闭合，完整装配corpus及runtime尚未完成）
 - **Depends on**：C3 exact七根出口、STORE-1、MM-1/2、AUTH-1、IPC-1、LIFE-1、BOOT-1；
   typed D90 published/unpublished final closure必须已取代raw reclaim bool路径。
 - **Architecture**：`docs/architecture/storage/immutable-package-store.md` §2.12、D92、D125。

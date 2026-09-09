@@ -143,3 +143,10 @@ session、generation和恢复计数，并重查日志、索引及完整对象/cl
 每次Write使用完整4KiB页。它没有运行target Endpoint、实际设备、用户授权或任意sector
 撕裂/写入重排测试，不能据此宣布C4 root已就绪。模型不提前promote内存owner：生成
 提案后丢弃owner，恢复事实只从实际生成的镜像bytes和原公共verifier重建。
+
+临时§135将恢复corpus扩展到606组合：后到record使用不同合法构建证明，但同一完整
+PackageRevision仍得到Existing，原winner ID/sequence不变；失败CAS绑定后到record的
+exact desired，并重放原Conflict receipt。当前Head的candidate从磁盘记录读取，winner
+从实际revision索引另读，不能把后到candidate当成原winner。roster增补仍可重验原证明；
+撤销key或epoch变化后当前检查失败，RecoverOpen后的旧Published/Existing历史仍保留。
+4.4设计门已按原要求核对完成；实际服务授权、未知效果停机和容量不足接线仍待C4实施。

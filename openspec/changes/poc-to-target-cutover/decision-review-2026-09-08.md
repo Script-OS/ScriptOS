@@ -6255,3 +6255,49 @@ corpus使用exact同一record；同revision但不同合法record的winner核对�
 历史结果与当前准入的分离，仍须在4.4完整覆盖审计中逐项确认。下一轮按原4.4要求核对
 现有codec/Native/raw/恢复证据并补齐实际缺口，不再新增平行格式。4.4/4.5暂不勾选，
 完整OS目标继续有效。
+
+## 135. 已发布记录的当前检查与4.4设计门收尾
+
+按用户授权采用推荐方向。新候选与已发布记录使用同一个immutable record，但检查时
+面对的问题不同：候选必须绑定当次实际policy快照；历史record的快照不能冻结后来的
+trust roster。单纯增补一个无关key不应让原本仍可信的包失效，撤销原key或改变epoch
+则必须重新拒绝当前检查。无论哪一种变化，都不能抹掉已经发生的publication。
+
+`check_native_candidate`保留当前快照逐字比较，然后调用新入口
+`check_native_record_current`。后者用独立machine policy对原记录的全部证明验签，
+复用完整Native/self/profile、expected revision和每个对象/证据的存储映射检查。
+没有磁盘policy转trust入口，没有跳过校验的bool模式或第二套内容验证。两个接口都不
+提供发布来源、claim、caller或执行权限；来源索引仍须由原raw闭包另行认证。
+
+一个低消耗子代理完成当前检查入口与正反测试，父代理把实现收敛为candidate直接复用
+current入口，补充“另一份合法证明仍不能替换已存证明”和实际raw内容损坏反例。新增
+测试同时覆盖roster增补、撤销、epoch、错误revision、坏proof/Native和缺页。
+
+原raw恢复corpus增加第四操作：用第二份真实合法构建证明生成不同record，完整包revision
+与首个候选一致。先写新证明闭包和record，再以同一条Head链接受并提交Existing。每个
+恢复点都从actual Head读取操作candidate，按actual revision索引另读原winner；不能拿
+winner替换该操作candidate，也不能用后来证明补验原winner。原缺席CAS的Conflict
+改为绑定后到record的exact desired，原Receipt admission仍能精确重放。
+
+新增持久点连同原场景共606个Write/Flush前缀组合，每份镜像都执行原RecoverOpen并
+完整重挂载。随后用扩充roster重验原winner成功；撤销和新epoch下当前检查失败，但
+从恢复后的原链查四个token仍分别得到NotPublished、Published、Existing、Existing，
+原publication ID/sequence保持。模型仍只覆盖完整4KiB页前缀，不扩大为设备断电结论。
+
+另一低消耗子代理核对4.4原要求，父代理复核原raw契约、生成计划/挂载流程和生产fatal
+路径。raw Fresh边界、exact Replay/Stale已有原shared测试；设备效果未知时原服务
+`write_runtime_page`/`flush_runtime_block`返回Fatal，提交owner丢弃而不恢复成可继续写
+的mounted状态。Package adapter尚未建立，不能靠新增host假状态机代签其unknown处理。
+容量不足又未提交Terminal时保持Prepare的规则已固定，实际Endpoint/授权、unknown
+停机和容量耗尽验收保留在C4服务实施，不与格式/语义设计门循环依赖。
+
+`package-publication-design.md`已列出4.4每项要求、证据和后续实施边界。本轮关闭4.4，
+并同步格式/authority/design/plan；4.2完整装配/身份链及4.5联合门仍开放，未新增Package
+root或投影十一根。下一步回到4.2现有实现的真实缺口，不再追加平行发布格式。
+
+packaging 283项、shared 354项共637项全量通过，无warning/error，日志
+`target/package-publication-winner-policy-full.log`；606组合定向日志为
+`target/package-publication-winner-policy.log`。本轮只改host packaging检查及corpus，
+shared格式/runtime未变，不重复RV64/QEMU。目标rustfmt、OpenSpec strict、diff与新增6个
+本地链接检查通过。子代理误触发的shared lib模块排序已按确认归属撤回；原工作区
+native_code_closure_corpus删除继续保留且不纳入提交。内核栈沿已定配置，不做单帧优化。
