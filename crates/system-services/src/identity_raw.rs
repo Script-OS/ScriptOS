@@ -181,7 +181,7 @@ fn copy_object(id: [u8; 32], bytes: &[u8], output: &mut [u8]) -> Result<usize, R
     Ok(bytes.len())
 }
 
-fn deadline(
+pub(crate) fn deadline(
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<AbsoluteDeadline, KernelCallError> {
     let clock = system_boot::identity_initial_handles()[system_boot::IDENTITY_CLOCK_SLOT as usize];
@@ -232,7 +232,7 @@ fn call_raw(
         (Err(_), Err(_)) => return Err(ReadError::Kernel(KernelCallError::NonCanonicalSuccess)),
     };
     // Even descriptor-close failure after Start must reap this invocation before failing.
-    let result = take_terminal(invocation, end, execute);
+    let result = take_terminal(invocation.invocation(), end, execute);
     let close = invocation
         .close()
         .map_err(KernelCallError::Kernel)
@@ -246,13 +246,13 @@ fn call_raw(
         .map_err(ReadError::Protocol)
 }
 
-fn take_terminal(
-    invocation: RawStoreInvocation,
+pub(crate) fn take_terminal(
+    invocation: RawHandle,
     end: AbsoluteDeadline,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<InvocationResultEnvelope, KernelCallError> {
     let wait = |end, execute: &mut _| {
-        TrapCall::wait_invocation_terminal(invocation.invocation(), 0, end)
+        TrapCall::wait_invocation_terminal(invocation, 0, end)
             .map_err(KernelCallError::Kernel)
             .and_then(execute)
             .and_then(IpcWaitResult::from_invocation_call_success)
@@ -262,7 +262,7 @@ fn take_terminal(
         Err(KernelCallError::Kernel(
             status @ (KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch),
         )) => {
-            let cancel = TrapCall::invocation_cancel(invocation.invocation())
+            let cancel = TrapCall::invocation_cancel(invocation)
                 .map_err(KernelCallError::Kernel)
                 .and_then(&mut *execute)
                 .and_then(KernelCallSuccess::expect_empty);
@@ -282,12 +282,12 @@ fn take_terminal(
         Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
     };
     let mut bytes = [0; INVOCATION_RESULT_ENVELOPE_MAX_BYTES];
-    let delivery = invocation
-        .take_result(bytes.as_mut_ptr() as u64, bytes.len() as u64)
-        .map_err(KernelCallError::Kernel)
-        .and_then(&mut *execute)
-        .and_then(InvocationTakeResultDelivery::from_call_success)
-        .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
+    let delivery =
+        TrapCall::invocation_take_result(invocation, bytes.as_mut_ptr() as u64, bytes.len() as u64)
+            .map_err(KernelCallError::Kernel)
+            .and_then(&mut *execute)
+            .and_then(InvocationTakeResultDelivery::from_call_success)
+            .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
     let envelope = InvocationResultEnvelope::decode(&bytes[..delivery.envelope_bytes()])
         .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
     match timeout {

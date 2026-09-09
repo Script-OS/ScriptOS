@@ -146,6 +146,14 @@ v5绑定全部集合。没有改变当前七根的允许操作，也没有新增
 通过才允许查询，失败重试撤销旧观察。原Credential双domain磁盘corpus已使用该读取器，
 不再预先构造Identity历史数组；实际Native IPC/MM source与root入口仍属5.4。
 
+临时§154/§155已连接Native raw恢复与独立Identity入口/ELF、MM获取和provider循环。
+为打破“工件需要peer角色、完整profile又需要工件”的构建环，原shared层RoleId字面量
+迁为同层唯一QEMU M1十一项身份输入，当前七根表只从中取前缀；Identity和后续完整
+machine投影共用这份不依赖ELF的输入。没有另建Identity角色表、StartupData角色权威或
+runtime兼容分支；真实generation仍由完整profile准入。Identity Ready v2加入本服务及
+Credential/assembler的编译期角色绑定。其正式producer、MM专用页profile和十一根完整
+接线未完成，独立ELF构建不等于已启动或已发布Ready。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。

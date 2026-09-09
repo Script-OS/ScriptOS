@@ -162,6 +162,10 @@ fn identity_ready_digest_matches_an_independent_complete_preimage() {
     h.update(IDENTITY_READY_CONTRACT_DOMAIN);
     h.update(&IDENTITY_ENTRY_CONTRACT_ID.bytes());
     u32le(&mut h, IDENTITY_GRANT_POLICY_REVISION);
+    // Independent expected own/Credential/assembler binding, not an alternate machine table.
+    for role in [9u64, 10, 11] {
+        u64le(&mut h, role);
+    }
     for handle in identity_initial_handles() {
         u64le(&mut h, handle.raw());
     }

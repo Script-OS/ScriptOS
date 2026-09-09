@@ -167,8 +167,24 @@ pub const ENTROPY_FAILURE_DOMAIN: &[u8] = b"ScriptOS Entropy Service Failure v1\
 pub const SCRIPTOS_NATIVE_RV64_SEMANTIC_PROFILE_ID: [u8; 32] =
     *b"SOS.Native.RV64IMAC.lp64.v1\0\0\0\0\0";
 
-/// C3 root roles are generation-local and deliberately equal to `root_index + 1`.
-pub const C3_ROOT_ROLE_IDS: [u64; C3_SYSTEM_ROOT_COUNT as usize] = [1, 2, 3, 4, 5, 6, 7];
+/// Acyclic identity input for the QEMU M1 machine projection and its service artifacts. This
+/// contains no ELF/profile digest or activation state. The running generation remains selected
+/// by the complete machine profile; compiling a new service does not admit a partial generation.
+pub const QEMU_VIRT_M1_ROOT_ROLE_IDS: [u64; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+pub const IDENTITY_ROOT_INDEX: usize = 8;
+pub const CREDENTIAL_ROOT_INDEX: usize = 9;
+pub const ASSEMBLER_ROOT_INDEX: usize = 10;
+
+/// Current seven-artifact projection of the same machine identity input.
+pub const C3_ROOT_ROLE_IDS: [u64; C3_SYSTEM_ROOT_COUNT as usize] = {
+    let mut roles = [0; C3_SYSTEM_ROOT_COUNT as usize];
+    let mut index = 0;
+    while index < roles.len() {
+        roles[index] = QEMU_VIRT_M1_ROOT_ROLE_IDS[index];
+        index += 1;
+    }
+    roles
+};
 
 #[cfg(feature = "boot-handoff")]
 pub const RAW_STORE_BOOT_DOMAIN_POLICY_REVISION: u32 = 2;
@@ -273,7 +289,7 @@ pub const IDENTITY_RAW_READ_OPERATIONS: [crate::kernel_abi::OperationId; 3] = [
     crate::raw_store_service::RAW_STORE_OPERATION_READ_OBJECT_RANGE,
     crate::raw_store_service::RAW_STORE_OPERATION_READ_REF,
 ];
-pub const IDENTITY_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Identity Recovery ReadyContract v1\0";
+pub const IDENTITY_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Identity Recovery ReadyContract v2\0";
 
 pub const fn identity_initial_handles() -> [RawHandle; IDENTITY_INITIAL_HANDLE_COUNT] {
     let kinds = [
@@ -358,6 +374,13 @@ pub fn identity_ready_contract_digest() -> [u8; 32] {
     h.update(IDENTITY_READY_CONTRACT_DOMAIN);
     h.update(&IDENTITY_ENTRY_CONTRACT_ID.bytes());
     h.update(&IDENTITY_GRANT_POLICY_REVISION.to_le_bytes());
+    for index in [
+        IDENTITY_ROOT_INDEX,
+        CREDENTIAL_ROOT_INDEX,
+        ASSEMBLER_ROOT_INDEX,
+    ] {
+        h.update(&QEMU_VIRT_M1_ROOT_ROLE_IDS[index].to_le_bytes());
+    }
     for handle in identity_initial_handles() {
         h.update(&handle.raw().to_le_bytes());
     }

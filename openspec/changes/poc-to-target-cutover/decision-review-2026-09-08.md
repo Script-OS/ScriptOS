@@ -7184,3 +7184,70 @@ UserRecord四次调用；对象NotFound、同长坏hash和合法但不完整的r
 目标rustfmt、OpenSpec strict和diff检查通过。没有构建Identity root ELF或运行QEMU/
 signed镜像；实际Entry/MM获取/接收循环与整代接线仍未完成，5.4保持未勾选。
 原native_code_closure_corpus工作区改动不纳入提交。
+
+## 155. Identity实际入口、MM获取和provider循环
+
+继续5.4，新增scriptos-identity独立Native ELF。入口检查原EntryContract和无argv/
+NoEnvironment形状，从ProcessSelf获取本代context并核对own role，再构造原CallerPolicy。
+MM返回的Buffer必须对应linker单独保留的精确单页地址和长度，才能进入§154恢复器；
+完整恢复成功后才调用原BootRootReady，随后Wait/Receive提供只读观察。初始handles和
+bulk权限仍由StartCommit/签名机器合同封装，入口没有把地址或slot当作权限来源。
+所有pre-Ready失败报告原ReadyFailed并进入fault路径；Ready后的内部错误执行原
+process_exit_declare。History/NotRecovered等不变量破坏走root fail-stop和D90，不能
+伪造普通Unavailable回复后继续。现有root故障/整代回收仍需在5.8实测。
+
+角色输入的构建环需要在这里解开：包含ELF身份的完整BootServiceSetPolicyProfile不能
+反过来作为同一ELF的编译前提。原C3 RoleId字面量位于shared::system_boot；现在将其
+移为同层唯一QEMU_VIRT_M1_ROOT_ROLE_IDS十一项身份种子，旧C3表仅从该源复制前七项。
+Identity直接从同源取own/Credential/assembler项，后续完整machine profile也必须同源。
+这一输入只持有generation-local角色值，不包含ELF/Ready/initial plan摘要或activation。
+当前仍只有七根真实profile，没有提前激活Identity或增加C3/C4运行选择分支。
+没有把整份machine源反向include进shared，也没有新增peer projection对象、argv/env
+配置或Identity私有角色表。三项编译期角色现在纳入Identity Ready v2；固定preimage
+测试中的9/10/11是独立oracle。角色用于本代业务授权，不作为普通PackageRevision身份。
+
+MM获取只对明确Pending重试，request ID 1、profile key和首次business deadline不变；
+最多沿原bootstrap ceiling尝试4次，中间yield。每次都先TakeResult再Close，Close错误
+支配Pending/其它结果，不能发起下一次获取。超时不重试未知publication，复用本Identity
+服务已有的单次Cancel/grace/reap收尾；原raw调用仍由RawStoreInvocation绑定请求和decode，
+仅本服务内部terminal函数参数改为原RawHandle，避免复制第二套取消算法。
+MM返回错地址/错长度/拒绝后不读页，交给pre-Ready失败/D90处理新交付handle和窗口。
+
+provider从初始Endpoint取得原Receive envelope，先检查caller，再查完整历史并在本地
+880-byte上限数组编码结果。只有需要写结果时才DescribeLocalWindow；它必须是live RW
+映射，原buffer_offset加完整request window必须落在窗口内。Describe是最后一次trap，
+随后只复制实际编码长度再ReplyCommit；不保留provider映射引用、不触碰padding，也不
+将历史O(N²)检查放在Describe与写回之间。未授权/协议错误/NotFound不读取或写入映射；
+权限/范围/已取消窗口按原终态reply收尾。ReplyCommit迟到取消等终态竞态允许结束这一
+请求；其它边界错误退出root，不继续使用不明映射。
+
+linker复用原Native PIE模式，允许普通.data/.bss持有RecoveredHistory，单独声明
+.scriptos.identity.read的4KiB NOLOAD RW+NX PT_LOAD，导出原页start/end符号。没有
+新增raw写页、secret页或通用scratch池。ELF页布局仍需正式Identity producer识别并写入
+原image plan/MM profile；不能用driver DMA模式或host数组冒充这一页的源合同。
+当前ELF只有RX代码、R只读、RW普通数据和RW单页四个LOAD；raw页FileSiz=0、MemSiz=4096，
+无运行时relocation，GNU_STACK无执行位。普通历史初始数据为0xc500 bytes，保留编译器
+实际布局；后续按真实工件配置resident和用户栈。Thread/idle内核栈继续§147按需扩容，
+不以压缩单帧作为进度条件。
+
+低消耗子代理完成linker机械工作和独立只读复核，父代理核对实际ELF并完成边界测试。
+5项新增测试通过同一私有Native调用函数注入原typed ABI：精确输出prefix和padding、
+鉴权优先于未恢复历史/Buffer操作、缺失事件不写页、RW/范围/取消拒绝、迟到Reply取消、
+MM Pending同ID同deadline重试、Close失败不重试、次数上限及错地址/长度/拒绝收尾。
+原7项raw调用测试继续通过。初次目标构建暴露入口宏已含panic handler、Wait方法名不符，
+修正为直接使用原macro与wait_endpoint_request；测试初稿MM reply取状态方法名也已修正。
+
+另记审计债务，单独处理、不混入本改动：现有Entropy的MM bootstrap take_invocation_result
+在首次取消之后仍可不断刷新等待deadline，并可接受迟到provider结果；该路径与Entropy
+source异步收尾、raw原严格收尾不同。后续应按原publication/timeout合同验证并闭合，
+不在本轮顺带重构Entropy或通用IPC层。
+
+验证：packaging/shared/system-services全量782项通过，日志target/identity-entry-full.log，
+仅原Entropy host二进制12条dead-code warning。Identity定向组14项通过（含原raw7项、
+新增runtime5项及MM原identity相关2项），日志target/identity-runtime-tests.log。
+ScriptOS自定义目标的release Identity ELF构建通过，日志target/identity-entry-native.log；
+实际program headers/relocations记录于target/identity-entry-elf.log。RV64 no_std services
+和shared无默认特性检查分别通过，日志target/identity-entry-rv64.log、identity-entry-default.log。
+未生成正式Identity artifact/签名镜像，也未运行QEMU，5.1/5.4/5.6不勾选。唯一已有的
+native_code_closure_corpus未归属工作区删除继续保留，不restore、不纳入提交。
+目标rustfmt、OpenSpec strict和diff检查均通过；上述结构/host证据不代替整代启动验收。
