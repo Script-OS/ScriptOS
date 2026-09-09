@@ -452,6 +452,7 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
   - 临时§96：实现独立ProvenanceTrustPolicy规范输入、cross-role key隔离及既有typed verifier消费，实际六组ordinary Native attestation通过正反corpus；`machine-provenance-design.md`固定唯一manifest/v4 digest及全部producer/target联合迁移约束。完整machine摘要、root发布验签与formal/raw接线仍待闭合，4.3保持开放。
   - 临时§97：同一manifest mandatory provenance输入和v4完整digest、machine epoch5、producer取固定epoch/公钥及发布逐root验签联合落地；独立完整preimage、446项shared/packaging测试与完整formal/signed raw门通过。新工件两轮QEMU完成七根Ready/CryptoReady及同盘Open → RecoverOpen，磁盘control绑定同一epoch/digest。BootBundle不承载detached签名，target认证相同policy/内容，不声称target重复验provenance；4.2、4.4和新root门仍开放。
 - [ ] 4.4 固定Package Store first-published-wins与reply-loss recovery：exact operation/candidate identity、durable object与revision publication线性点、原raw-store操作取号、冲突/未知结果/下代恢复及journal/receipt格式；正反与恢复corpus覆盖每个声明的持久点，不以host文件hard-link冒充服务持久协议。
+  - 临时§130：核对原raw协议后固定exact revision缺席CAS为包发布线性点，完整内容/记录先durable并保留子对象claim；latest-only raw receipt不能代替上层journal。ObjectHash/raw ObjectId分域且存储映射须支持超过256KiB原始对象；取号与unknown fail-stop保持。设计见`package-publication-design.md`，定量映射/journal/receipt及恢复corpus继续完成，4.4不勾选。
 - [ ] 4.5 联合核对4.1–4.4及PKG-1原设计门后，回填authority docs/design/plan并投影exact十一根无用户准备的下一实施窗口；普通包共享只读D130借用在首个真实consumer前闭合，C5用户激活/持久Audit门不提前混入。
 
 ## 后续 backlog（不是当前 apply 待办）

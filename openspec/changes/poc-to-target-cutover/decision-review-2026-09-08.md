@@ -6011,3 +6011,38 @@ entry tag及provider/relocation target越界均拒绝。来源、合法目标key
 追加namespace模式及ABI依赖摘要反例后，定向测试通过，日志
 `target/native-load-plan-import-negative.log`。OpenSpec strict、目标rustfmt、diff及新增
 本地链接检查通过。本轮只改host codec，运行准入与持久发布没有因此关闭。
+
+## 130. Package Store发布线性点与恢复边界
+
+本轮继续核对发布证据。正式Thread/idle栈已经是256KiB，调用预算240KiB加16KiB入口
+余量；沿用用户裁决，不为降低单帧增加scratch或拆函数。
+
+查原raw-store发现两个必须先固定的输入：每domain只保留最新terminal receipt，不能
+用它重放一个多步骤Promote的全部历史；raw ObjectId不同于manifest ObjectHash，而且
+单raw对象上限256KiB，不能把一个任意大的原始ELF直接当成单raw对象。当前manifest
+最大130,768 bytes可单独存放，原始对象的完整映射仍需格式。
+
+按用户“未决按推荐执行”的授权，采用[Package Store发布设计](package-publication-design.md)：
+原始对象、manifest、存储映射和本次准入证据先durable；exact PackageRevision索引首次
+缺席CAS的durable anchor是唯一包发布点。后到同revision只核对winner，不改写历史。
+raw层不遍历包内引用，所以Package Store必须保留完整闭包claim，不能只pin外层记录。
+同logical PackageId/version但不同revision的选择继续由assembler处理，不增加全局latest别名。
+
+上层journal保存原operation/candidate与结果语义，原raw id仍从actual anchor checked加一；
+效果未知同代fail-stop，下代从mount后的对象/索引/journal恢复，不凭Stale猜未发生。
+当前trust撤销不抹去发布历史，也不能被旧成功回执绕过。Package Store发布、assembler
+各workspace Head和WorkspaceAdmission/LaunchAuthority分开，没有新增跨Head事务、
+签名key、通用receipt registry或Package Store runtime。正式raw-store消费方在
+`crates/system-services/src/bin/raw-store.rs`，旧`sos-services/service_store`的RAM POC
+不作为这次持久协议的实现证据。
+
+本轮只关闭语义前置，4.4保持开放。下一切片先固定超过单raw对象的存储映射及有界读取，
+随后把候选、operation journal、发布记录和terminal的定量格式一起闭合，并覆盖每个
+持久点的恢复corpus；不以设计稿或host hard-link代签服务恢复。完整GC和信任证据追加
+留在各自消费者窗口，不混入当前最小发布闭环。
+
+复核对照正式raw-store的`commit_generation_plan`与`commit_runtime_generation_plan`，
+确认各raw步骤独立走两次Flush，包发布不是跨步骤原子事务；补明发布记录使用有界根
+引用较大映射/证据子对象。子代理把底层Fresh允许范围误解成caller可自由选号的建议
+未采用：raw正文与PKG-1已经明确caller的actual anchor+1策略，保留该契约。OpenSpec
+strict、diff及新增本地Markdown链接检查通过；本轮无代码修改，不重跑runtime测试。

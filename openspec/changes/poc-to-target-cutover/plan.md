@@ -260,6 +260,11 @@ namespace、完整ABI profile、段/RELRO、NEEDED成员及相对重定位共同
 §129补SOSNLDP1借用导入视图，复用原组件容量与ABI/profile检查，扫描完整body而不
 构造recipe。metadata用于取得候选source，实际消费仍与独立checked计划全文核对。
 静态导入不承担持久cache或发布认证，4.2继续开放。
+§130核对正式raw-store的ObjectPut/RefCAS、最新terminal receipt和双Flush提交路径，
+固定Package Store发布边界：完整记录durable后以exact revision缺席CAS发布，保留闭包claim；
+回复丢失从上层journal/索引恢复，不能借旧raw回执或内容相等代签成功。包ObjectHash与
+raw ObjectId分域，原始对象存储映射需支持超过256KiB；映射/journal定量格式及corpus
+下一步闭合，4.4保持开放。详见[发布设计](package-publication-design.md)，未新增runtime状态。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

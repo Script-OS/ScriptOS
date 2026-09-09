@@ -43,6 +43,15 @@ ceiling 属于 AssemblyRevision 的 provider resource/capability policy。Assemb
 4. Package Store 返回 ready reference；assembler 与 workspace 持有者按策略生成新的 AssemblyRevision。
 5. 新装配版本原子激活；成功后 staging 可回收。已有进程和 rollback references 继续固定旧对象。
 
+普通包发布采用exact PackageRevision索引的first-published-wins：完整原始对象、manifest、
+存储映射与本次准入证据先持久化，再由Package Store在自己的raw domain中以缺席CAS发布
+指向完整发布记录的Ref。这个CAS的durable anchor是包发布线性点；单个raw ObjectPut、
+host文件存在或回复发送都不能代替它。后到候选核对既有winner，不覆盖发布历史。
+原raw层不理解包记录中的子引用，Package Store必须保留整个已发布闭包的持有关系。
+发布历史不冻结当前trust policy，也不授予Assembly或启动权限。回复丢失由Package Store
+自己的operation journal和索引恢复，不能依赖raw层仅保存最新一项的terminal receipt。
+具体边界和仍待完成的定量格式见[发布设计](../../../openspec/changes/poc-to-target-cutover/package-publication-design.md)。
+
 依赖的选择在装配版本生成时完成，运行期只映射已锁定结果；禁止在首次打开 `/deps` 文件或首次调用接口时静默重新做版本求解。PackageRevision中的requirements只定义可接受集合，不是已选择结果。optional requirement本身变化会产生新PackageRevision；同一requirements下的provider选择变化只产生新PackageInstance与AssemblyRevision。同一workspace内多个版本可以并存，各consumer的exact binding决定使用哪个版本。
 
 因此PackageRevision本身不对某个候选provider revision持有强引用，也不能据此阻止其GC；exact依赖的
