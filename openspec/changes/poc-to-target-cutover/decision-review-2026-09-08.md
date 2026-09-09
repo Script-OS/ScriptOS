@@ -7479,3 +7479,62 @@ credential-producer-boot-check.log，含已有内核/HS警告及未启用machine
 目标rustfmt、OpenSpec strict与diff检查通过；未重建未改动的Native ELF或运行部分generation。
 完整Credential→raw Secret联合门、raw/I/O秘密中转、Package/assembler工件和十一根signed
 启动继续原任务，5.1/5.2/5.4/5.6保持开放。未归属native_code_closure_corpus删除不纳入提交。
+
+## 160. 控制快照落实Ordinary门，Credential复用原Identity页
+
+沿§159继续5.2秘密数据路径核对时，发现D125已有要求尚未落实：ProcessSelf的两个production
+SnapshotControlBuffer source都调用一般prepare_current_user_range，而该通用检查没有class限制。
+所以Secret栈可以被复制成普通immutable Buffer。Credential §158直接把栈上descriptor交给
+Snapshot，恰好依赖了这个缺口。本轮先修原拒绝门和对应consumer，不为继续运行放宽D125。
+
+lifecycle新增具名prepare_current_control_snapshot，固定Read、480-byte上限、Ordinary；复用
+原current execution、Live Process/AddressSpace、exact mapping generation、resident PTE和
+权限检查，在每个mapping上核对class，第二页不例外。拒绝发生在uaccess复制与Buffer mint
+之前。原private bounded helper只增加内部required class选项；普通IPC与Audit仍使用原访问
+语义，不把Secret栈的结果copyout或普通本地读取一并禁止。proc与formal runtime两个source
+均改用具名门，wire/rights/ABI revision不变。这是落实已有约束，不是新增用户权限接口。
+
+不为Credential另建control page。它已通过MM取得一页Ordinary Identity响应窗口，单线程
+恢复又严格串行，故在无outstanding invocation时复用该页暂存公开raw/Identity descriptor。
+步骤固定：从typed request编码公开metadata→复制到这页→同步Snapshot获得独立immutable
+对象→无论Snapshot成功或失败都zeroize整页→只有成功才Endpoint Start。Snapshot从不transfer
+原页，所以失败后的这次擦除有明确owner证据；不是用错误码猜测bulk已经归还。
+
+后续Identity调用才把同一页WriteTransferred。Take/Close成功以后，响应按原规则解析并清零，
+然后才能用于下一次descriptor；late success、取消收尾或任何Close失败都不再触碰响应页，
+直接原root fail-stop/D90。raw秘密页没有用于控制暂存，verifier/history没有复制到Ordinary。
+原MM双profile和ELF布局不变，Ready v2额外绑定control使用的profile key 2和480-byte上限。
+
+6项Credential调用测试现在逐次断言Snapshot source恰为该Identity页、原descriptor bytes一致、
+Start前整页已清零。Snapshot内核失败和非规范success都不Start，并清零仍owned的control页；
+取消/Close失败留下模拟provider写入的响应marker，证明没有未经归还证明的擦除。原空库、
+Prepared链、hash/来源拒绝、MM Pending和未知raw sentinel测试保留。
+
+kernel新测试构造真实sealed fixture：普通code的两页Snapshot通过，Secret TLS拒绝；另把
+普通code尾与Secret TLS页相邻，先证明generic跨页Read成功，再证明Snapshot在第二页拒绝。
+Secret页普通Read/Write仍通过。子代理初稿跨到未提交stack页，父代理修正了这个假阳性。
+三份lifecycle owner在host默认测试栈溢出，按用户取舍给该测试显式16MiB线程栈，未压单帧
+或改变生产内核栈。当前默认cargo test无需额外RUST_MIN_STACK即可通过。
+
+独立审计同时确认一个未解决的端到端问题，按原5.2拆开处理：CredentialRecord payload先经
+virtio-blk DATA_BOUNCE，再到raw BLOCK_READ_BUFFER和TRANSFER_SCRATCH，最后才到Credential
+Secret页；raw完整object header还复制到BLOCK_WRITE_BUFFER。现有bounce、raw读写页、transfer
+scratch及相关调用栈都是Ordinary；最终Drop清零或下次I/O覆盖不能补回运行中的class保护。
+MmDmaPinPlan明确只接受Ordinary，当前Secret bulk例外也只支持Entropy→rng，不能简单把页
+标Secret后跳过Device/MM门。子代理提出“保留普通bounce即可”的结论因遗漏同一秘密bytes
+在中途存在而未采用；也未采用为此新增业务Secret-read operation或并行registry的建议。
+下一切片需沿原storage/bulk/DMA对象确定受签名profile绑定的中转分类与完整quiesce/scrub
+路径，再接入Credential；当前DMA拒绝门保持，未声称5.2或十一根启动已完成。
+
+实际Credential重建与完整producer测试通过：ELF 101824 bytes，plan 576 bytes，image 73728
+bytes，mapping [2,3,4]，服务栈仍512KiB。PackageRevision为
+47cb489ed9fb77b838588d24ed5dec31f843a9deddc330103691289bff8750f4；provenance仍是测试输入，
+不代表实际trusted builder roster或签名generation验收。
+
+验证日志：credential-control-tests.log（6项定向）、credential-control-kernel-regression.log
+（29项snapshot/current-user-range/Audit等回归）、credential-control-native.log、
+credential-control-real-elf.log、credential-control-kernel-check.log（两个kernel binary RV64
+检查）。全部在target/下。packaging/shared/system-services全量805项通过，日志
+credential-control-full.log；只有原Entropy host二进制12条dead-code warning。kernel回归
+及交叉检查保留既有warning，未混入清理。目标rustfmt、OpenSpec strict和diff检查通过，
+没有运行部分十一根或QEMU。未归属native_code_closure_corpus删除保持原样，不纳入提交。

@@ -368,7 +368,9 @@ block与rng root只取得bit0；这不是所有BootRoot默认获得bit1的全局
 exact `ProcessSelf` handle，并具有 current lifecycle revocation、right bit 0、未到期 deadline 与
 足够 operation budget；不能用另一个 Process handle读取其地址空间。内核在任何 object/handle
 发布前，用当前 `StartFact` 中的 exact AddressSpace 校验完整 range 为 U=1、可读、resident、非
-Device/MMIO、非 guard 且不会触发 pager，然后在一个受控 SUM/uaccess 窗口中复制一次。验证、复制、
+Device/MMIO、非 guard 且不会触发 pager。范围涉及的每个mapping都必须为`Ordinary`，跨页时
+任一页为`SystemSecret`均返回`InvalidUserBuffer`，不得先复制再拒绝。随后才在一个受控
+SUM/uaccess窗口中复制一次。这条class门只用于控制快照，不改变普通IPC结果copyout到秘密栈的语义。验证、复制、
 对象容量或 HandleTable 容量任一步失败都不发布 Buffer；copy 期间出现异常返回
 `InvalidUserBuffer`，绝不能把 kernel fault 交给用户 pager 后继续半个事务。
 

@@ -172,6 +172,11 @@ raw/I/O暂存链仍属5.2/5.6；当前ELF与host证明不能代替实际secret�
 额外可写mapping在Credential门拒绝。完整generation、provider caller/Secret授权与秘密
 中转仍待5.2/5.6，不以离线工件代替启动与回收证据。
 
+临时§160落实原控制快照禁止SystemSecret的逐页门，Credential以已持有的Ordinary Identity
+页暂存公开descriptor，Snapshot结束清零后才Start；Ready v2绑定该用途，无新增页面。
+审计同时确认现有raw/block/DMA中转含Ordinary秘密bytes，必须按5.2继续闭合，不能只把
+Credential终点标Secret或仅擦除普通中转就声称端到端成立。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。

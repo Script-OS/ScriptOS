@@ -129,6 +129,7 @@ struct Response {
     body: Vec<u8>,
 }
 struct Fake {
+    control: *mut u8,
     responses: VecDeque<Response>,
     active: Option<Response>,
     faults: VecDeque<(Event, KernelCallError)>,
@@ -138,8 +139,9 @@ struct Fake {
     clocks: u64,
 }
 impl Fake {
-    fn new(responses: Vec<Response>) -> Self {
+    fn new(responses: Vec<Response>, control: *mut u8) -> Self {
         Self {
+            control,
             responses: responses.into(),
             active: None,
             faults: VecDeque::new(),
@@ -174,6 +176,7 @@ impl Fake {
             DecodedKernelRequest::CapInvoke(cap) => match (cap.target, cap.control.operation()) {
                 (target, CLOCK_OPERATION_NOW) if target == initial[1] => Clock,
                 (target, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER) if target == initial[0] => {
+                    assert_eq!(cap.inline_words[0], self.control as u64);
                     let expected = self
                         .responses
                         .front()
@@ -198,6 +201,12 @@ impl Fake {
                             .start(snapshot(), self.snapshot_end.unwrap())
                     );
                     assert!(self.active.is_none());
+                    assert!(
+                        core::slice::from_raw_parts(self.control, PAGE_BYTES)
+                            .iter()
+                            .all(|b| *b == 0),
+                        "control metadata must be erased before transfer"
+                    );
                     Start
                 }
                 (target, META_OPERATION_CLOSE) if target == snapshot() => SnapshotClose,
@@ -455,7 +464,10 @@ fn actual_descriptors_restore_empty_and_prepared_histories_and_erase_both_pages(
         let mut raw = Page([0xa5; PAGE_BYTES]);
         let mut idn = Page([0xa6; PAGE_BYTES]);
         let mut history = RecoveredHistory::new();
-        let mut fake = Fake::new(responses(raw.0.as_mut_ptr(), idn.0.as_mut_ptr(), populated));
+        let mut fake = Fake::new(
+            responses(raw.0.as_mut_ptr(), idn.0.as_mut_ptr(), populated),
+            idn.0.as_mut_ptr(),
+        );
         let summary = unsafe {
             recover_with(
                 &mut history,
@@ -498,7 +510,7 @@ fn credential_raw_hash_and_identity_observation_errors_cannot_publish_recovery()
             }
             _ => replies[5].envelope = envelope(0, [256, 128]),
         }
-        let mut fake = Fake::new(replies);
+        let mut fake = Fake::new(replies, idn.0.as_mut_ptr());
         let result = unsafe {
             recover_with(
                 &mut history,
@@ -529,12 +541,16 @@ fn credential_raw_hash_and_identity_observation_errors_cannot_publish_recovery()
 fn identity_timeout_and_close_errors_reap_same_invocation_and_reject_late_success() {
     let request = identity_request(identity::Query::DescribeRecovery);
     for event in [Wait, SnapshotClose, Close] {
-        let mut fake = Fake::new(vec![Response {
-            owner: core::ptr::null_mut(),
-            request: Query::Identity(request),
-            envelope: envelope(0, [104, 0]),
-            body: vec![],
-        }]);
+        let mut idn = Page([0xa6; PAGE_BYTES]);
+        let mut fake = Fake::new(
+            vec![Response {
+                owner: idn.0.as_mut_ptr(),
+                request: Query::Identity(request),
+                envelope: envelope(0, [104, 0]),
+                body: vec![0xb5; 104],
+            }],
+            idn.0.as_mut_ptr(),
+        );
         fake.fail(
             event,
             if event == Wait {
@@ -543,8 +559,13 @@ fn identity_timeout_and_close_errors_reap_same_invocation_and_reject_late_succes
                 KernelStatus::OperationDenied
             },
         );
-        let result = call_identity(request, &mut |call| unsafe { fake.run(call) });
+        let result =
+            unsafe { call_identity(request, idn.0.as_mut_ptr(), &mut |call| fake.run(call)) };
         assert!(result.is_err());
+        assert!(
+            idn.0[..104].iter().all(|b| *b == 0xb5),
+            "no cleanup may touch a response without a successful custody proof"
+        );
         assert!(fake.events.contains(&Take));
         assert_eq!(fake.events.last(), Some(&Close));
         assert_eq!(fake.events.iter().filter(|e| **e == Start).count(), 1);
@@ -564,12 +585,12 @@ fn identity_timeout_and_close_errors_reap_same_invocation_and_reject_late_succes
 fn failed_terminal_never_reads_or_scrubs_unknown_raw_owner() {
     for event in [SnapshotClose, Take, Close] {
         let raw = 0x1000 as *mut u8;
-        let idn = 0x2000 as *mut u8;
-        let mut replies = responses(raw, idn, false);
+        let mut idn = Page([0xa6; PAGE_BYTES]);
+        let mut replies = responses(raw, idn.0.as_mut_ptr(), false);
         for reply in &mut replies {
             reply.body.clear();
         }
-        let mut fake = Fake::new(replies);
+        let mut fake = Fake::new(replies, idn.0.as_mut_ptr());
         fake.fail(event, KernelStatus::OperationDenied);
         let mut history = RecoveredHistory::new();
         assert!(unsafe {
@@ -578,7 +599,7 @@ fn failed_terminal_never_reads_or_scrubs_unknown_raw_owner() {
                 raw_buffer(),
                 raw,
                 identity_buffer(),
-                idn,
+                idn.0.as_mut_ptr(),
                 &mut |call| fake.run(call),
             )
         }
@@ -731,4 +752,40 @@ fn mm_pending_is_bounded_same_request_and_each_window_has_distinct_binding() {
         assert_eq!(events.last(), Some(&"close"));
     }
     assert!(acquire_with(0x1000, 0x1000, &mut |_| panic!("aliased page invoked MM")).is_err());
+}
+
+#[test]
+fn failed_snapshot_erases_owned_control_metadata_without_starting_a_provider() {
+    for malformed_success in [false, true] {
+        let raw = 0x1000 as *mut u8;
+        let mut idn = Page([0xa6; PAGE_BYTES]);
+        let mut fake = Fake::new(
+            responses(raw, idn.0.as_mut_ptr(), false),
+            idn.0.as_mut_ptr(),
+        );
+        if !malformed_success {
+            fake.fail(Snapshot, KernelStatus::OperationDenied);
+        }
+        let mut history = RecoveredHistory::new();
+        assert!(unsafe {
+            recover_with(
+                &mut history,
+                raw_buffer(),
+                raw,
+                identity_buffer(),
+                idn.0.as_mut_ptr(),
+                &mut |call| {
+                    let mut result = fake.run(call)?;
+                    if malformed_success && fake.events.last() == Some(&Snapshot) {
+                        result.words[0] = RawHandle::INVALID.raw();
+                    }
+                    Ok(result)
+                },
+            )
+        }
+        .is_err());
+        assert_eq!(fake.events, [Clock, Snapshot]);
+        assert!(idn.0.iter().all(|b| *b == 0));
+        assert!(history.summary().is_none());
+    }
 }

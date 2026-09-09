@@ -91,6 +91,13 @@ owner deadline window为u64::MAX/2，实际调用沿各自Endpoint的ReturnOnAny
 独立的1,000,000-tick上限，grace只回收同一调用，不重新执行业务；Ready后的idle sleep
 同样为1,000,000 ticks。
 
+Ordinary Identity页在无outstanding invocation时也用于公开descriptor暂存：先编码原raw或
+Identity描述符并复制到该页，SnapshotControlBuffer同步生成独立不可变对象后，不论成功失败
+都立即清零原页；只有成功才继续Endpoint Start。不得从SystemSecret栈直接Snapshot。
+响应仍须等typed terminal/Take/Close完成后才能读；未知归还状态直接D90，不再复用该页。
+Ready v2额外绑定control staging所用profile key 2及原480-byte snapshot上限，实际mapping
+仍来自ELF。该复用不新增control mapping，也不把verifier复制到Ordinary页。
+
 固定恢复存储保留最多64条原记录，放在独立96KiB/24页ZeroedPrivate SystemSecret区域，
 调用栈也必须SystemSecret。linker只预留零文件字节，入口原地构造有效Rust状态；禁止
 把含secret的可写初始化image、普通.data/.bss或GOT当秘密载体。状态/raw页、Identity页
@@ -102,8 +109,8 @@ owner deadline window为u64::MAX/2，实际调用沿各自Endpoint的ReturnOnAny
 不能为了清零而重新读取可能已transfer的页。正常路径的本地zeroize与进程死亡的分类回收
 是不同证据，二者都必须验收。
 
-当前独立Native ELF和原plan/image转换已实现；完整ExecutionContext/initial-handle工件、
-provenance与machine profile尚待整代接线。现有SystemSecret bulk联合门只支持Entropy→rng；
+当前独立Native ELF、原plan/image、ExecutionContext、initial-handle工件、provenance和
+machine profile输入已实现；完整generation准入仍待整代接线。现有SystemSecret bulk联合门只支持Entropy→rng；
 Credential→raw须增加绑定角色、Endpoint、operation、完整owner映射及原回收规则的精确门，
 不能放宽generic Ordinary门。raw provider自身及下游I/O暂存的秘密数据路径也须在5.2核对
 并闭合。ELF分类和host调用脚本不能代替该端到端证据，十一根实际启动仍在5.6–5.8。

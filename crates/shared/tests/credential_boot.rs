@@ -152,6 +152,8 @@ fn credential_ready_digest_matches_independent_canonical_preimage() {
         shared::MemorySecurityClass::SystemSecret as u8,
         shared::MemorySecurityClass::SystemSecret as u8,
     ]);
+    u64le(&mut h, 2); // Ordinary Identity window also stages public control metadata.
+    u64le(&mut h, 480);
     for (key, slot, class) in [
         (1u64, 2u32, shared::MemorySecurityClass::SystemSecret),
         (2, 4, shared::MemorySecurityClass::Ordinary),

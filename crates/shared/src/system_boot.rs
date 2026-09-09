@@ -337,7 +337,7 @@ pub const CREDENTIAL_IDENTITY_OPERATIONS: [crate::kernel_abi::OperationId; 2] = 
     crate::identity_service::RESOLVE_CREATION,
 ];
 pub const CREDENTIAL_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS Credential Recovery ReadyContract v1\0";
+    b"ScriptOS Credential Recovery ReadyContract v2\0";
 
 pub const fn credential_initial_handles() -> [RawHandle; CREDENTIAL_INITIAL_HANDLE_COUNT] {
     let kinds = [
@@ -452,6 +452,9 @@ pub fn credential_ready_contract_digest() -> [u8; 32] {
         crate::MemorySecurityClass::SystemSecret as u8,
         crate::MemorySecurityClass::SystemSecret as u8,
     ]);
+    // The already-owned Ordinary Identity page stages public descriptors before Endpoint Start.
+    h.update(&CREDENTIAL_IDENTITY_PROFILE_KEY.raw().to_le_bytes());
+    h.update(&crate::kernel_abi::PROCESS_CONTROL_BUFFER_MAX_BYTES.to_le_bytes());
     for (key, slot, class) in [
         (
             CREDENTIAL_RAW_READ_PROFILE_KEY,

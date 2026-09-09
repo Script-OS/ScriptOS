@@ -12,6 +12,7 @@ use runtime_native::trap::{
 };
 use shared::kernel_abi::{
     AbsoluteDeadline, BulkBufferProfileKey, InvocationResultEnvelope, KernelStatus, RawHandle,
+    PROCESS_CONTROL_BUFFER_MAX_BYTES,
 };
 use shared::memory_service::{
     MmSystemMemoryProtocolError, MmSystemMemoryProviderStatus, MmSystemMemoryReply,
@@ -130,7 +131,9 @@ fn acquire_one(
 /// owner mapping for identity_buffer. Both are exclusive WriteTransferred, ReturnOnAnyTerminal
 /// windows of the sole thread, with no aliases or outstanding calls. No page reference may cross
 /// an invocation. On any error caller must enter pre-Ready failure/D90 without touching either
-/// transferred window. This function clears only locally owned history and proven returned pages.
+/// transferred window. The Ordinary Identity page also stages public snapshot descriptors before
+/// any Endpoint Start; it is erased once Snapshot returns and before transfer. This function clears
+/// only locally owned history, control metadata and proven returned response pages.
 #[cfg(target_os = "scriptos")]
 pub unsafe fn recover(
     history: &mut RecoveredHistory,
@@ -164,13 +167,16 @@ unsafe fn recover_with(
     if !separate_pages(raw_page as u64, identity_page as u64) || raw_buffer == identity_buffer {
         return Err(RecoveryError::Source(ReadError::Body));
     }
-    let reply = call_raw(
-        RawRequest::DescribeSession {
-            buffer_offset: 0,
-            buffer: raw_buffer,
-        },
-        execute,
-    )
+    let reply = unsafe {
+        call_raw(
+            RawRequest::DescribeSession {
+                buffer_offset: 0,
+                buffer: raw_buffer,
+            },
+            identity_page,
+            execute,
+        )
+    }
     .map_err(RecoveryError::Source)?;
     // SAFETY: call_raw completed TakeResult and both closes; only now is owner custody proven.
     let store = unsafe {
@@ -189,14 +195,17 @@ unsafe fn recover_with(
         })
     }
     .map_err(RecoveryError::Source)?;
-    let reply = call_raw(
-        RawRequest::ReadRef {
-            ref_key: words(journal::head_ref_key()),
-            buffer_offset: 0,
-            buffer: raw_buffer,
-        },
-        execute,
-    )
+    let reply = unsafe {
+        call_raw(
+            RawRequest::ReadRef {
+                ref_key: words(journal::head_ref_key()),
+                buffer_offset: 0,
+                buffer: raw_buffer,
+            },
+            identity_page,
+            execute,
+        )
+    }
     .map_err(RecoveryError::Source)?;
     // SAFETY: the original terminal rule returned this same exclusive window before decoding.
     let head = unsafe {
@@ -228,16 +237,19 @@ unsafe fn recover_with(
             let mut executor = execute
                 .try_borrow_mut()
                 .map_err(|_| ReadError::Kernel(KernelCallError::NonCanonicalSuccess))?;
-            let reply = call_raw(
-                RawRequest::ReadObjectRange {
-                    object_id: words(id),
-                    object_offset: 0,
-                    requested_bytes: output.len() as u64,
-                    buffer_offset: 0,
-                    buffer: raw_buffer,
-                },
-                &mut **executor,
-            )?;
+            let reply = unsafe {
+                call_raw(
+                    RawRequest::ReadObjectRange {
+                        object_id: words(id),
+                        object_offset: 0,
+                        requested_bytes: output.len() as u64,
+                        buffer_offset: 0,
+                        buffer: raw_buffer,
+                    },
+                    identity_page,
+                    &mut **executor,
+                )
+            }?;
             // SAFETY: successful call completion/close returned the raw owner page. No trap
             // occurs in the bounded hash/copy, and both success and parse failure erase it.
             unsafe {
@@ -267,7 +279,7 @@ unsafe fn recover_with(
             let mut executor = execute
                 .try_borrow_mut()
                 .map_err(|_| ReadError::Kernel(KernelCallError::NonCanonicalSuccess))?;
-            let reply = call_identity(request, &mut **executor)?;
+            let reply = unsafe { call_identity(request, identity_page, &mut **executor) }?;
             // SAFETY: original Identity ReturnOnAnyTerminal and both closes restored this distinct
             // Ordinary window. Only its actual bounded prefix is copied into classified history.
             unsafe {
@@ -315,20 +327,31 @@ fn require_success(reply: RawStoreServiceReply) -> Result<(), ReadError> {
     }
 }
 
-fn snapshot(
+unsafe fn snapshot(
     bytes: &[u8],
+    control_page: *mut u8,
     end: AbsoluteDeadline,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<ControlBufferSnapshot, KernelCallError> {
-    let call = TrapCall::snapshot_control_buffer(
+    if bytes.is_empty() || bytes.len() > PROCESS_CONTROL_BUFFER_MAX_BYTES as usize {
+        return Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor));
+    }
+    // SAFETY: the exact Ordinary Identity page is caller-owned with no invocation outstanding.
+    // Only encoded public control metadata enters it; no verifier/history bytes are copied here.
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), control_page, bytes.len()) };
+    let result = TrapCall::snapshot_control_buffer(
         credential_initial_handles()[CREDENTIAL_PROCESS_SELF_SLOT as usize],
-        bytes.as_ptr() as u64,
+        control_page as u64,
         bytes.len() as u64,
         end,
     )
-    .map_err(KernelCallError::Kernel)?;
-    execute(call)
-        .and_then(|result| ControlBufferSnapshot::from_call_success(result, bytes.len() as u64))
+    .map_err(KernelCallError::Kernel)
+    .and_then(execute)
+    .and_then(|result| ControlBufferSnapshot::from_call_success(result, bytes.len() as u64));
+    // Snapshot copies into a separate immutable object and never transfers the source window.
+    // Thus both success and failure leave this page locally owned. Erase before Endpoint Start.
+    unsafe { core::slice::from_raw_parts_mut(control_page, PAGE_BYTES) }.zeroize();
+    result
 }
 fn close_snapshot(
     snapshot: ControlBufferSnapshot,
@@ -340,15 +363,17 @@ fn close_snapshot(
         .and_then(KernelCallSuccess::expect_empty)
 }
 
-fn call_raw(
+unsafe fn call_raw(
     request: RawRequest,
+    control_page: *mut u8,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<RawStoreServiceReply, ReadError> {
     let end = deadline(execute).map_err(ReadError::Kernel)?;
     let descriptor = request
         .encode_buffer_descriptor(end)
         .ok_or(ReadError::Body)?;
-    let snapshot = snapshot(descriptor.as_bytes(), end, execute).map_err(ReadError::Kernel)?;
+    let snapshot = unsafe { snapshot(descriptor.as_bytes(), control_page, end, execute) }
+        .map_err(ReadError::Kernel)?;
     let start = TrapCall::raw_store_service_invoke_start(
         credential_initial_handles()[CREDENTIAL_RAW_CLIENT_SLOT as usize],
         request,
@@ -372,8 +397,9 @@ fn call_raw(
         .map_err(ReadError::RawProtocol)
 }
 
-fn call_identity(
+unsafe fn call_identity(
     request: identity::Request,
+    control_page: *mut u8,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<identity::Reply, ReadError> {
     let end = deadline(execute).map_err(ReadError::Kernel)?;
@@ -381,7 +407,8 @@ fn call_identity(
     let length = request
         .encode_descriptor(end, &mut descriptor)
         .map_err(ReadError::IdentityProtocol)?;
-    let snapshot = snapshot(&descriptor[..length], end, execute).map_err(ReadError::Kernel)?;
+    let snapshot = unsafe { snapshot(&descriptor[..length], control_page, end, execute) }
+        .map_err(ReadError::Kernel)?;
     let start = TrapCall::endpoint_invoke_start(
         credential_initial_handles()[CREDENTIAL_IDENTITY_CLIENT_SLOT as usize],
         request.operation(),

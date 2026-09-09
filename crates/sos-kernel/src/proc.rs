@@ -629,11 +629,9 @@ impl ControlBufferSnapshotSource for ProductionControlSnapshotSource<'_> {
         local_va: u64,
         output: &mut [u8],
     ) -> Result<(), KernelStatus> {
-        let permit = self.lifecycle.prepare_current_user_range(
-            local_va,
-            output.len(),
-            CurrentUserAccess::Read,
-        )?;
+        let permit = self
+            .lifecycle
+            .prepare_current_control_snapshot(local_va, output.len())?;
         if permit.process() != fact.process
             || permit.lifecycle_epoch() != fact.lifecycle_epoch
             || permit.address_space() != fact.address_space

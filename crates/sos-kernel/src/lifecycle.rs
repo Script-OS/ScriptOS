@@ -16122,7 +16122,25 @@ impl<
         if bytes > PROCESS_CONTROL_BUFFER_MAX_BYTES as usize {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        self.prepare_bounded_current_user_range(local_va, bytes, access)
+        self.prepare_bounded_current_user_range(local_va, bytes, access, None)
+    }
+
+    /// Prepare a control snapshot source. Control snapshots are restricted to Ordinary mappings;
+    /// secret mappings remain available to the regular typed IPC uaccess path.
+    pub fn prepare_current_control_snapshot(
+        &self,
+        local_va: u64,
+        bytes: usize,
+    ) -> Result<CurrentUserRangePermit<'_>, KernelStatus> {
+        if bytes > PROCESS_CONTROL_BUFFER_MAX_BYTES as usize {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        self.prepare_bounded_current_user_range(
+            local_va,
+            bytes,
+            CurrentUserAccess::Read,
+            Some(MemorySecurityClass::Ordinary),
+        )
     }
 
     /// Audit Drain is the only 656-byte copyout. Its typed authorization must precede this
@@ -16135,6 +16153,7 @@ impl<
             local_va,
             shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES,
             CurrentUserAccess::Write,
+            None,
         )
     }
 
@@ -16143,6 +16162,7 @@ impl<
         local_va: u64,
         bytes: usize,
         access: CurrentUserAccess,
+        required_security_class: Option<MemorySecurityClass>,
     ) -> Result<CurrentUserRangePermit<'_>, KernelStatus> {
         if local_va == 0 || bytes == 0 {
             return Err(KernelStatus::InvalidDescriptor);
@@ -16228,6 +16248,11 @@ impl<
             });
             let record = matching.next().ok_or(KernelStatus::InvalidUserBuffer)?;
             if matching.next().is_some() || record.generation != layout.seal.layout_generation {
+                return Err(KernelStatus::InvalidUserBuffer);
+            }
+            if required_security_class
+                .is_some_and(|security_class| record.binding.security_class != security_class)
+            {
                 return Err(KernelStatus::InvalidUserBuffer);
             }
             let expected_permissions = vm::PagePerms {
@@ -35579,14 +35604,16 @@ mod tests {
     type FakeAuth = StartCommitAuthority<2, 2, 2, 4, 2, 2, FakePublication, 34>;
 
     fn current_fake_auth() -> (FakeAuth, StartFact) {
+        current_fake_auth_with_layout(testutil::fixture_layout(launch(), assembly()))
+    }
+
+    fn current_fake_auth_with_layout(layout: SealedLayout) -> (FakeAuth, StartFact) {
         let mut auth = FakeAuth::new(FakePublication::default());
         let mut source: HandleTable<4> = HandleTable::new();
         let authority = auth
             .mint_launch_authority(testutil::fixture_scope(package()))
             .unwrap();
-        let space = auth
-            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
-            .unwrap();
+        let space = auth.mint_sealed_address_space(layout).unwrap();
         let prepared = testutil::prepare_launch(
             &mut auth,
             &mut source,
@@ -35608,6 +35635,111 @@ mod tests {
                 .unwrap(),
         );
         (auth, fact)
+    }
+
+    #[test]
+    fn control_snapshot_requires_ordinary_source_but_ipc_uaccess_keeps_secret_support() {
+        // The three sealed lifecycle fixtures are large host-test owners; give this test an
+        // explicit stack budget rather than compressing their frames or changing kernel stacks.
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let (auth, fact) = current_fake_auth();
+                let layout = match auth.address_spaces[fact.address_space.slot as usize] {
+                    AddressSpaceSlot::Live { layout, .. } => layout,
+                    _ => unreachable!(),
+                };
+                let ordinary = *layout_record(&layout, testutil::FIXTURE_ENTRY).unwrap();
+                assert!(auth
+                    .prepare_current_control_snapshot(ordinary.base, 8)
+                    .is_ok());
+                assert!(auth
+                    .prepare_current_control_snapshot(ordinary.base + vm::PAGE_SIZE - 16, 32)
+                    .is_ok());
+
+                let secret_layout = testutil::mutate_layout(
+                    &testutil::fixture_layout(launch(), assembly()),
+                    |mappings| {
+                        let record = mappings
+                            .iter_mut()
+                            .flatten()
+                            .find(|record| {
+                                record.id == MappingId::new(testutil::FIXTURE_TLS).unwrap()
+                            })
+                            .unwrap();
+                        record.binding.security_class = MemorySecurityClass::SystemSecret;
+                    },
+                );
+                let (secret_auth, secret_fact) = current_fake_auth_with_layout(secret_layout);
+                let secret_layout =
+                    match secret_auth.address_spaces[secret_fact.address_space.slot as usize] {
+                        AddressSpaceSlot::Live { layout, .. } => layout,
+                        _ => unreachable!(),
+                    };
+                let secret = *layout_record(&secret_layout, testutil::FIXTURE_TLS).unwrap();
+                assert_eq!(
+                    secret_auth
+                        .prepare_current_control_snapshot(secret.base, 8)
+                        .err(),
+                    Some(KernelStatus::InvalidUserBuffer)
+                );
+                assert!(secret_auth
+                    .prepare_current_user_range(secret.base, 8, CurrentUserAccess::Read)
+                    .is_ok());
+
+                let cross_page_layout = testutil::mutate_layout(
+                    &testutil::fixture_layout(launch(), assembly()),
+                    |mappings| {
+                        let code = mappings
+                            .iter_mut()
+                            .flatten()
+                            .find(|record| {
+                                record.id == MappingId::new(testutil::FIXTURE_ENTRY).unwrap()
+                            })
+                            .unwrap();
+                        code.base = 0x7fff_0000;
+                        let tls = mappings
+                            .iter_mut()
+                            .flatten()
+                            .find(|record| {
+                                record.id == MappingId::new(testutil::FIXTURE_TLS).unwrap()
+                            })
+                            .unwrap();
+                        tls.base = 0x7fff_2000;
+                        tls.binding.security_class = MemorySecurityClass::SystemSecret;
+                    },
+                );
+                let (cross_auth, cross_fact) = current_fake_auth_with_layout(cross_page_layout);
+                let cross_layout =
+                    match cross_auth.address_spaces[cross_fact.address_space.slot as usize] {
+                        AddressSpaceSlot::Live { layout, .. } => layout,
+                        _ => unreachable!(),
+                    };
+                let cross = *layout_record(&cross_layout, testutil::FIXTURE_ENTRY).unwrap();
+                let crossing = cross.base + cross.size - 8;
+                assert!(
+                    cross_auth
+                        .prepare_current_user_range(crossing, 16, CurrentUserAccess::Read)
+                        .is_ok(),
+                    "both pages must be resident and readable before testing the second page class"
+                );
+                assert_eq!(
+                    cross_auth
+                        .prepare_current_control_snapshot(cross.base + cross.size - 8, 16)
+                        .err(),
+                    Some(KernelStatus::InvalidUserBuffer)
+                );
+                let tls = *layout_record(&cross_layout, testutil::FIXTURE_TLS).unwrap();
+                assert!(cross_auth
+                    .prepare_current_user_range(tls.base, 8, CurrentUserAccess::Read)
+                    .is_ok());
+                assert!(cross_auth
+                    .prepare_current_user_range(tls.base, 8, CurrentUserAccess::Write)
+                    .is_ok());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

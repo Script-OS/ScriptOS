@@ -88,8 +88,6 @@ use crate::buffer::{snapshot_control_buffer, ControlBufferSnapshotSource};
 #[cfg(any(test, target_arch = "riscv64"))]
 use crate::endpoint::ENDPOINT_INVOKE;
 #[cfg(target_arch = "riscv64")]
-use crate::lifecycle::CurrentUserAccess;
-#[cfg(target_arch = "riscv64")]
 use crate::lifecycle::CurrentUserRangePermit;
 
 #[cfg(target_arch = "riscv64")]
@@ -6798,8 +6796,7 @@ where
         if local_va == 0 || length == 0 || length > PROCESS_CONTROL_BUFFER_MAX_BYTES as usize {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        let permit =
-            lifecycle.prepare_current_user_range(local_va, length, CurrentUserAccess::Read)?;
+        let permit = lifecycle.prepare_current_control_snapshot(local_va, length)?;
         let fact = lifecycle.start_fact(execution.process())?;
         if permit.process() != execution.process()
             || permit.thread() != execution.thread()
