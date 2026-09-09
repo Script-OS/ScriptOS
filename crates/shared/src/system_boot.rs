@@ -1,4 +1,4 @@
-//! Authority-free contracts for the canonical C3 SYSTEM boot roots.
+//! Authority-free contracts for SYSTEM boot roots, including C4 artifacts awaiting joint wiring.
 //!
 //! This module does not select a machine generation, mint a capability or authorize a package.
 //! It only keeps the service artifact, D125 manifest producer and formal verifier on one exact
@@ -217,6 +217,221 @@ pub const ENTROPY_ENTRY_CONTRACT_ID: EntryContractId =
         Some(value) => value,
         None => panic!("the entropy EntryContract identifier must be non-zero"),
     };
+
+/// C4 Identity contracts do not add a root to the running C3 roster.
+pub const IDENTITY_ENTRY_CONTRACT_ID: EntryContractId =
+    match EntryContractId::new(*b"SOS.IDN.BOOT.v1!") {
+        Some(value) => value,
+        None => panic!("the Identity EntryContract identifier must be non-zero"),
+    };
+pub const IDENTITY_PROCESS_SELF_SLOT: u32 = 0;
+pub const IDENTITY_PROVIDER_SLOT: u32 = 1;
+pub const IDENTITY_CLOCK_SLOT: u32 = 2;
+pub const IDENTITY_RAW_CLIENT_SLOT: u32 = 3;
+pub const IDENTITY_MEMORY_CLIENT_SLOT: u32 = 4;
+pub const IDENTITY_INITIAL_HANDLE_COUNT: usize = 5;
+pub const IDENTITY_GRANT_POLICY_REVISION: u32 = 1;
+pub const IDENTITY_PROCESS_SELF_RIGHTS: u64 =
+    PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
+pub const IDENTITY_PROVIDER_RIGHTS: u64 = ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE;
+pub const IDENTITY_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
+pub const IDENTITY_QUEUE_UNITS: u32 = 2;
+pub const IDENTITY_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
+pub const IDENTITY_CALL_DEADLINE_TICKS: u64 = 2_500_000;
+pub const IDENTITY_CPU_TICKS: u64 = 500_000;
+pub const IDENTITY_RAW_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
+/// Artifact recovery ceiling, not a persistent format or UserId-space limit. Never truncate.
+pub const IDENTITY_MAX_HISTORY_RECORDS: u64 = 64;
+pub const IDENTITY_RAW_READ_PAGE_COUNT: u32 = 1;
+pub const IDENTITY_RAW_READ_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(1) {
+    Some(value) => value,
+    None => panic!("the Identity raw-read profile key must be non-zero"),
+};
+pub const IDENTITY_BULK_OPERATION_BUDGET: u64 = 1;
+pub const IDENTITY_RAW_READ_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
+pub const IDENTITY_RAW_READ_OPERATIONS: [crate::kernel_abi::OperationId; 3] = [
+    crate::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_SESSION,
+    crate::raw_store_service::RAW_STORE_OPERATION_READ_OBJECT_RANGE,
+    crate::raw_store_service::RAW_STORE_OPERATION_READ_REF,
+];
+pub const IDENTITY_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Identity Recovery ReadyContract v1\0";
+
+pub const fn identity_initial_handles() -> [RawHandle; IDENTITY_INITIAL_HANDLE_COUNT] {
+    let kinds = [
+        HandleType::Process,
+        HandleType::Endpoint,
+        HandleType::Clock,
+        HandleType::Endpoint,
+        HandleType::Endpoint,
+    ];
+    let mut handles = [RawHandle::INVALID; IDENTITY_INITIAL_HANDLE_COUNT];
+    let mut index = 0;
+    while index < handles.len() {
+        handles[index] =
+            match RawHandle::new(index as u32, BOOT_INITIAL_HANDLE_GENERATION, kinds[index]) {
+                Some(handle) => handle,
+                None => panic!("the Identity initial handles must be representable"),
+            };
+        index += 1;
+    }
+    handles
+}
+
+/// The single machine projection must consume this complete rule set; it still owns policy and
+/// trampoline IDs, exact Endpoint references and cross-root grants.
+pub const IDENTITY_INVOCATION_RULES: [crate::invocation_policy::InvocationPolicyRuleProfile; 2] = [
+    identity_invocation_rule(
+        crate::identity_service::DESCRIBE_RECOVERY,
+        1,
+        crate::identity_service::OBSERVATION_HEADER_BYTES as u64,
+    ),
+    identity_invocation_rule(
+        crate::identity_service::RESOLVE_CREATION,
+        5,
+        crate::identity_service::MAX_OBSERVATION_BYTES as u64,
+    ),
+];
+const fn identity_invocation_rule(
+    operation: crate::kernel_abi::OperationId,
+    words: u8,
+    bytes: u64,
+) -> crate::invocation_policy::InvocationPolicyRuleProfile {
+    use crate::invocation_policy::*;
+    let mut attachments = InvocationPolicyRuleProfile::empty_attachments();
+    attachments[0] = InvocationAttachmentPolicyProfile::new(
+        HandleType::Buffer,
+        InvocationTransferModeSet::BORROW,
+        BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        0,
+        0,
+    );
+    // MM reserves the bulk pages before invocation; the call allocates no new resident page.
+    let budget = InvocationBudgetProfile::new(IDENTITY_CPU_TICKS, 0, bytes, 1);
+    InvocationPolicyRuleProfile {
+        operation,
+        mode: crate::kernel_abi::InvokeMode::Start,
+        call_kind: InvocationCallKind::Own,
+        minimum_inline_words: 0,
+        maximum_inline_words: 0,
+        minimum_descriptor_words: words,
+        maximum_descriptor_words: words,
+        attachment_count: 1,
+        attachments,
+        decision: InvocationPolicyDecisionProfile {
+            operation_units: 1,
+            maximum_call_ticks: IDENTITY_CALL_DEADLINE_TICKS,
+            reservation: budget,
+            per_origin_outstanding_limit: 1,
+            per_origin_budget_limit: budget,
+            maximum_delegation_depth: 0,
+            bulk_terminal_disposition: BulkTerminalDisposition::ReturnOnAnyTerminal,
+        },
+    }
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn identity_ready_contract_digest() -> [u8; 32] {
+    use crate::invocation_policy::{
+        encode_invocation_policy_rule, invocation_policy_rules_are_canonical,
+    };
+    use crate::{identity_service as identity, raw_store_service as raw};
+    let mut h = blake3::Hasher::new();
+    h.update(IDENTITY_READY_CONTRACT_DOMAIN);
+    h.update(&IDENTITY_ENTRY_CONTRACT_ID.bytes());
+    h.update(&IDENTITY_GRANT_POLICY_REVISION.to_le_bytes());
+    for handle in identity_initial_handles() {
+        h.update(&handle.raw().to_le_bytes());
+    }
+    for value in [
+        IDENTITY_PROCESS_SELF_RIGHTS,
+        IDENTITY_PROVIDER_RIGHTS,
+        CLOCK_RIGHT_READ_NOW,
+        IDENTITY_CLIENT_RIGHTS,
+        IDENTITY_CLIENT_RIGHTS,
+    ] {
+        h.update(&value.to_le_bytes());
+    }
+    for (id, revision, operations) in [
+        (
+            PROCESS_SELF_INTERFACE_ID,
+            PROCESS_SELF_INTERFACE_REVISION,
+            PROCESS_SELF_OPERATION_SET_ID,
+        ),
+        (
+            identity::INTERFACE_ID,
+            identity::INTERFACE_REVISION,
+            identity::OPERATION_SET_ID,
+        ),
+        (
+            BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+            BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+            BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+        ),
+        (
+            raw::RAW_STORE_SERVICE_INTERFACE_ID,
+            raw::RAW_STORE_SERVICE_INTERFACE_REVISION,
+            raw::RAW_STORE_SERVICE_OPERATION_SET_ID,
+        ),
+        (
+            MM_SYSTEM_MEMORY_INTERFACE_ID,
+            MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+            MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+        ),
+    ] {
+        h.update(&id[0].to_le_bytes());
+        h.update(&id[1].to_le_bytes());
+        h.update(&revision.to_le_bytes());
+        h.update(&operations.to_le_bytes());
+    }
+    for op in [
+        PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+        PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
+        CLOCK_OPERATION_NOW,
+        MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+    ] {
+        h.update(&op.0.to_le_bytes());
+    }
+    h.update(&(IDENTITY_RAW_READ_OPERATIONS.len() as u32).to_le_bytes());
+    for op in IDENTITY_RAW_READ_OPERATIONS {
+        h.update(&op.0.to_le_bytes());
+    }
+    assert!(invocation_policy_rules_are_canonical(
+        &IDENTITY_INVOCATION_RULES
+    ));
+    h.update(&(IDENTITY_INVOCATION_RULES.len() as u32).to_le_bytes());
+    for rule in IDENTITY_INVOCATION_RULES {
+        h.update(&encode_invocation_policy_rule(rule).expect("canonical Identity rule"));
+    }
+    h.update(&IDENTITY_QUEUE_UNITS.to_le_bytes());
+    h.update(&IDENTITY_RECEIVE_WINDOW_TICKS.to_le_bytes());
+    h.update(&IDENTITY_RAW_REQUEST_WINDOW_TICKS.to_le_bytes());
+    h.update(&C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS.to_le_bytes());
+    h.update(&IDENTITY_MAX_HISTORY_RECORDS.to_le_bytes());
+    h.update(&(identity::OBSERVATION_HEADER_BYTES as u64).to_le_bytes());
+    h.update(&(identity::MAX_OBSERVATION_BYTES as u64).to_le_bytes());
+    h.update(&raw::RAW_STORE_SERVICE_REPLY_SCHEMA_REVISION.to_le_bytes());
+    h.update(&(raw::RAW_STORE_SESSION_OBSERVATION_BYTES as u64).to_le_bytes());
+    h.update(&(raw::RAW_STORE_REF_OBSERVATION_BYTES as u64).to_le_bytes());
+    h.update(&IDENTITY_RAW_READ_PROFILE_KEY.raw().to_le_bytes());
+    h.update(&IDENTITY_RAW_READ_PAGE_COUNT.to_le_bytes());
+    h.update(&IDENTITY_BULK_OPERATION_BUDGET.to_le_bytes());
+    h.update(&IDENTITY_RAW_READ_DEADLINE_WINDOW_TICKS.to_le_bytes());
+    h.update(&(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE).to_le_bytes());
+    h.update(&[
+        MachineBulkBufferMode::WriteTransferred as u8,
+        crate::MemorySecurityClass::Ordinary as u8,
+        BulkTerminalDisposition::ReturnOnAnyTerminal as u8,
+    ]);
+    h.update(crate::identity_creation::HEAD_REF_DOMAIN);
+    for bytes in [
+        crate::identity_creation::BYTES,
+        crate::identity_user_record::MAX_BYTES,
+        crate::identity_membership::BYTES,
+    ] {
+        h.update(&(bytes as u64).to_le_bytes());
+    }
+    *h.finalize().as_bytes()
+}
 
 pub const PM_PROCESS_SELF_SLOT: u32 = 0;
 pub const PM_FIRST_CHILD_PERMIT_SLOT: u32 = 1;

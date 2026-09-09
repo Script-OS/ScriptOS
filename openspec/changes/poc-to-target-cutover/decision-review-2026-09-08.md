@@ -6881,3 +6881,54 @@ hash/相邻关系均合法的Identity Created由resolver返回NotFound，Credent
 默认无特性RV64检查通过，日志`target/identity-service-rv64.log`、`target/identity-service-default.log`。
 5项wire/5项核心测试及原64快照包含于最终全量；定向磁盘日志为`target/identity-resolver-durable.log`。
 目标文件rustfmt、OpenSpec strict、diff及6个新增本地文档链接检查通过。
+
+## 149. Identity五槽启动合同与恢复容量
+
+继续5.1。核对现有Native入口、InitialHandleIntent和原production gate后，沿原机制固定
+Identity的`SOS.IDN.BOOT.v1!` Entry与grant revision 1，不另造runtime初始表解析器。
+五槽为ProcessSelf、Identity provider、Clock、raw client、MM client；权能分别为原
+SnapshotControlBuffer/DescribeBootContext、Receive/WaitReceive、ReadNow和两份Invoke。
+当前C3七根表不扩一半，role/index/Endpoint/resource key仍由5.6唯一整代projection绑定。
+
+Identity业务只需raw DescribeSession/ReadObjectRange/ReadRef和MM AcquireBulkBufferWindow。
+本轮同时确认原Invoke handle没有operation子集字段；上面数组不能单独限制调用。
+选择在各provider的当前Receive caller gate落实最小业务operation，不扩Native handle
+mask、不为每项操作新建Endpoint。Identity拒绝assembler的ResolveCreation，raw拒绝
+Identity mutation，MM拒绝Identity其它操作，都必须在查业务数据前完成。具体接线继续
+5.2/5.4，当前没有把静态合同标为已生效权限。
+
+原两项InvocationPolicyRuleProfile闭集固定Own/Start、零inline、恰1/5 descriptor、
+一个Borrow RW Buffer、无委托、ReturnOnAnyTerminal。queue 2、每origin outstanding 1、
+operation units 1；call最大2,500,000 ticks、CPU 500,000、resident新增0、I/O bytes为
+104/880、queue预留1，per-origin budget等于单call。共享MM已预留bulk页，不能在本call
+再次把它算成新增页。Receive/raw请求窗口各1,000,000 ticks；启动尝试沿原上限4与
+绝对期限，具体wall time仍由机器Clock决定。
+
+raw读取profile key 1用一页Ordinary WriteTransferred RW，bulk单次budget 1，owner
+deadline window沿既有u64::MAX/2，仍checked计算当前期限。恢复只读原176/≤456/144-byte
+记录，初始工件选择64个journal事件、最多49,664 bytes原材料；view/暂存另计入真实
+内存。这个数不是用户ID空间或持久格式上限，Prepare/Aborted同样占事件。先用足够覆盖
+M1初始控制面的有界容量实现，后续按真实工件预算扩大，不先引入分页历史cache或GC。
+
+查询核心已把local budget与64取min，source adapter还须在获取前使用同一上限。父代理
+构造完整64-event合法历史与第65条合法Prepare：原通用history checker接受65，当前
+服务工件拒绝65，64可正常返回；较小local budget仍有效，失败不改output、不截断为
+前64条或返回NotFound。任何超容量存储必须明确拒绝恢复/Ready，不能清空库重新编号。
+
+Ready摘要绑定Entry/grant、五handle/rights/interface、必要operation、完整原canonical
+rule bytes及queue/deadline/history/bulk/记录布局；不把实际Head/count、root role或
+deployment index塞进package身份。Ready前实际来源/session、完整历史与固定资源仍
+必须由未来入口完成。规格更新见[Identity recovery v1](../../../docs/interfaces/service-protocols/identity-recovery-v1.0.md#c4-entryready与初始预算)。
+
+低消耗子代理起草4项slots/只读operation/完整规则及独立Ready preimage测试，父代理
+复核并补Entry字节、槽位常量、literal预算、完整set与unused attachment尾部。没有新增
+可运行root或假Ready，四root的实际artifact/入口、provider授权与MM页仍继续接线。
+内核栈按需扩容的裁决保持，本轮不改栈或旧POC；未纳入原native_code_closure_corpus删除。
+
+验证：rustup stable下packaging 293、shared 419、system-services 38，共750项全量通过，
+日志`target/identity-boot-full.log`；无error，12条warning仍仅为未改动Entropy host二进制
+dead code。父代理最后补测试字段后4项boot contract定向复验通过，日志
+`target/identity-boot-wire.log`；6项恢复核心测试通过，含合法64/65边界，日志
+`target/identity-boot-recovery.log`。system-services RV64 no_std及shared默认无特性RV64
+library检查通过，日志`target/identity-boot-rv64.log`、`target/identity-boot-default.log`。
+目标rustfmt、OpenSpec strict、diff和新增本地链接/anchor检查通过；未运行QEMU或生成新signed镜像。

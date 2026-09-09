@@ -118,6 +118,11 @@ shared持有strict IPC/body，system-services持有查询核心，原双domain c
 改为消费该响应。实际Endpoint来源、MM bulk、Entry/Ready与initial/资源预算继续5.1/5.4；
 不由核心函数或host合成Buffer句柄声称四root已运行。
 
+临时§149已固定Identity五槽Entry/Ready、完整两项invocation rule与有界资源；恢复核心
+执行64-event初始工件上限，容量不足拒绝完整恢复而不截断。细节归上述接口规格。原
+Invoke right没有每handle的operation子集，最小调用集合须由raw/MM/Identity各自当前
+Receive caller gate执行，不能只把数组放进Ready摘要后声称权限已收窄；接线继续5.2/5.4。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。

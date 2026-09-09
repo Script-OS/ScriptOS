@@ -308,3 +308,88 @@ fn observation_encoder_preflights_shape_and_capacity() {
     assert_eq!(observation.encode(&mut out), Err(s::Error::Observation));
     assert!(out.iter().all(|b| *b == 0xa5));
 }
+
+#[test]
+fn artifact_history_limit_accepts_a_complete_boundary_and_never_truncates_the_next_event() {
+    let fixture = Fixture::new(false);
+    let limit = shared::system_boot::IDENTITY_MAX_HISTORY_RECORDS;
+    assert_eq!(limit, 64);
+    let mut material = Vec::new();
+    let mut previous = [0; 32];
+    for sequence in 1..=limit + 1 {
+        let user_id = sequence.div_ceil(2);
+        let mut user_fields = u::UserRecord::parse(&fixture.user).unwrap().input();
+        user_fields.user_id = user_id;
+        user_fields.creation_operation = [0; 32];
+        user_fields.creation_operation[..8].copy_from_slice(&user_id.to_le_bytes());
+        let mut user = vec![0; u::MAX_BYTES];
+        u::encode(&user_fields, &mut user).unwrap();
+        let mut log = [0; c::BYTES];
+        c::encode(
+            &c::RecordInput {
+                phase: if sequence % 2 == 1 {
+                    c::Phase::Prepare
+                } else {
+                    c::Phase::Aborted
+                },
+                kind: c::CreationKind::Bootstrap,
+                sequence,
+                reserved_user_id: user_id,
+                previous,
+                store_id: STORE,
+                user_record: id(&user),
+                initial_membership: [0; 32],
+                credential_id: 0,
+                credential_generation: 0,
+            },
+            &mut log,
+        )
+        .unwrap();
+        previous = id(&log);
+        material.push((log, user));
+    }
+    let entries: Vec<_> = material
+        .iter()
+        .map(|(log, user)| c::HistoryEntry::parse(log, user, None).unwrap())
+        .collect();
+    // The 65th event is a valid next Prepare; the persistent format has not run out of IDs.
+    assert_eq!(
+        c::check_history(STORE, Some(previous), &entries, limit + 1)
+            .unwrap()
+            .created_users,
+        0
+    );
+    let request = request(s::Query::DescribeRecovery);
+    let mut out = [0xa5; s::MAX_OBSERVATION_BYTES];
+    let head = Some(id(&material[limit as usize - 1].0));
+    let reply = serve(
+        request,
+        STORE,
+        head,
+        &entries[..limit as usize],
+        u64::MAX,
+        &mut out,
+    )
+    .unwrap();
+    let observation =
+        s::Observation::parse(request, STORE, &out[..reply.inline_words()[0] as usize]).unwrap();
+    assert_eq!(
+        (
+            observation.sequence,
+            observation.created_users,
+            observation.head
+        ),
+        (limit, 0, head)
+    );
+    out.fill(0xa5);
+    for (head, history, budget) in [
+        (Some(previous), entries.as_slice(), u64::MAX),
+        (head, &entries[..limit as usize], limit - 1),
+    ] {
+        assert_eq!(
+            serve(request, STORE, head, history, budget, &mut out),
+            Err(Error::History(c::Error::Incomplete))
+        );
+        assert!(out.iter().all(|b| *b == 0xa5));
+    }
+}

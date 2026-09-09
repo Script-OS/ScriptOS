@@ -13,6 +13,8 @@ pub enum Error {
 /// `head = None` means verified absence in the current recovered domain, never an I/O error.
 /// The adapter must bound record acquisition before calling, authorize the direct caller before
 /// business lookup, and keep this immutable history pinned until the reply's write is complete.
+/// Its acquisition ceiling cannot exceed IDENTITY_MAX_HISTORY_RECORDS; this core also enforces
+/// that artifact limit even when the supplied local budget is larger.
 /// `output` starts at the already checked request offset within the granted writable window.
 pub fn reply_to_recovered_history(
     request: service::Request,
@@ -25,8 +27,13 @@ pub fn reply_to_recovered_history(
     if !request.is_canonical() {
         return Err(Error::Protocol(service::Error::Shape));
     }
-    let summary =
-        creation::check_history(store_id, head, entries, max_records).map_err(Error::History)?;
+    let summary = creation::check_history(
+        store_id,
+        head,
+        entries,
+        max_records.min(shared::system_boot::IDENTITY_MAX_HISTORY_RECORDS),
+    )
+    .map_err(Error::History)?;
     let entry = match request.query {
         service::Query::DescribeRecovery => None,
         service::Query::ResolveCreation { event } => {

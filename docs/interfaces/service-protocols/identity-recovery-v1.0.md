@@ -99,11 +99,57 @@ claimed对象作为fallback。查询期间由adapter固定这份不可变历史�
 取得结果；复制head/hash不会获得权限，也不证明事件仍属于当前服务的Head。跨次响应
 不能拼成账户当前状态；未来账户修改/撤销仍需扩同一Identity提交链及对应协议。
 
+## C4 Entry/Ready与初始预算
+
+EntryContractId为16 bytes `SOS.IDN.BOOT.v1!`，grant policy revision 1；复用原Native
+入口和NoEnvironment启动数据，不新增初始表解析器。初始generation为原固定fresh值，
+槽位如下；来源root/Endpoint/resource key由唯一machine projection绑定。
+
+| slot | 类型/用途 | rights | 必要operation |
+| --- | --- | --- | --- |
+| 0 | ProcessSelf | SnapshotControlBuffer、DescribeBootContext | 同左 |
+| 1 | Identity provider Endpoint | Receive、WaitReceive | 本接口两项 |
+| 2 | BootMonotonic Clock | ReadNow | Now |
+| 3 | raw client Endpoint | Invoke | DescribeSession、ReadObjectRange、ReadRef |
+| 4 | MM client Endpoint | Invoke | AcquireBulkBufferWindow |
+
+`ENDPOINT_RIGHT_INVOKE`本身不编码operation子集。上表列出最小业务调用权限；机器表
+绑定完整接口policy，服务在Receive后、查业务数据前以当前caller核对允许的operation。
+尤其assembler调用Identity ResolveCreation、Identity调用raw mutation或MM其它operation
+必须被各provider拒绝。此caller/operation接线仍在5.2/5.4，不为它新增Native handle mask，
+也不把常量数组当作内核已执行了权限收窄。
+
+Identity Endpoint queue为2，每origin最多1个outstanding。两项均为Own/Start、一次
+operation、0 inline、恰1或5个descriptor word、一个Borrow RW Buffer，无委托；统一
+`ReturnOnAnyTerminal`，失败body无效。最大call期限2,500,000 ticks，CPU预留500,000
+ticks；resident新增预留0（bulk页已由MM预留），I/O bytes按104/880，queue预留1，
+per-origin budget等于单call预留。完整两条原InvocationPolicyRuleProfile参与Ready摘要。
+
+Receive等待窗口1,000,000 ticks，raw单次请求窗口1,000,000 ticks；启动请求沿原最多4次
+尝试，每次仍受Boot/Clock绝对期限约束。tick到时间的换算由machine Clock决定，不能把
+这些整数当跨机器毫秒。raw读取使用profile key 1的一页Ordinary、WriteTransferred、RW
+Buffer，单次bulk operation预算1，owner deadline window为u64::MAX/2；实际有限deadline
+仍须checked计算。raw回复继续原ReturnOnAnyTerminal，不使用秘密class例外。
+
+初始恢复容量为64个创建journal事件，每条最多176+456+144=776 bytes，原bytes最多
+49,664 bytes；借用view/索引和调用暂存另行计入真实ELF/内存预算。事件包含Prepare和
+terminal，不能用“64个活跃用户”替代计数。source读取前须按此上限截住获取，核心也将
+外部local budget与64取较小值。第65条合法事件仍报Incomplete，不截断、不删除历史、
+不把耗尽当缺席；扩大容量应更新同一artifact/Ready预算，不改变持久格式或复用UserId。
+
+Ready仅在本代初始来源与raw session核验、完整Head历史恢复、固定有界缓冲区及provider
+循环准备完成后发布。摘要域为`ScriptOS Identity Recovery ReadyContract v1\0`，绑定
+Entry/grant、五handle/rights/interface、必要operation、完整canonical invocation rules、
+queue/deadline/history/bulk和原响应/记录布局。runtime实际Head/count不写进静态摘要。
+root角色、dependency indices、machine grant identity和raw domain映射由原整代profile
+绑定，不能重复作为可变package identity输入。摘要匹配本身不证明上述Ready前动作完成。
+
 ## 验收与剩余接线
 
 原双domain页镜像corpus已调用system-services resolver，再由Credential消费序列化响应：
 四次Credential Head CAS的64个中断快照和实际RecoverOpen保持原结论；合法但孤立的
 Identity Created返回NotFound，Credential恢复拒绝。另有wire及核心正反测试覆盖空库、
 原最新/历史事件、membership、独立store/event绑定、缺前缀/尾部与输出原子性。
-host测试没有实际Endpoint或MM；机器queue/CPU/deadline定量预算、初始槽及Entry/Ready
-digest仍随四root合同联合固定，不能由本codec常量或测试Buffer句柄代签5.1完成。
+临时§149已固定上述Identity启动合同，并测试完整64-event边界及第65条拒绝。host测试
+没有实际Endpoint或MM；root executable/producer、来源/operation gate、固定页、Ready
+前动作及其余三root合同仍须接线，不能由本codec常量或测试Buffer句柄代签5.1完成。
