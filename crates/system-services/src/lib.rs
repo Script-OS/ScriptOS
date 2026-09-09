@@ -7,6 +7,8 @@
 #![no_std]
 
 pub mod device_data;
+#[cfg(any(target_os = "scriptos", test))]
+pub mod identity_raw;
 pub mod identity_recovery;
 pub mod mm_registry;
 

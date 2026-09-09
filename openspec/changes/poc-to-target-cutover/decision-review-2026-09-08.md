@@ -7130,3 +7130,57 @@ warning。父代理新增预算测试初次缺少泛型source错误类型标注�
 warning已通过上述wrapper移位消除，最终全量未再出现。
 system-services RV64 no_std library检查通过，日志`target/identity-reader-rv64.log`。
 目标rustfmt、OpenSpec strict与diff检查通过；库检查不代签尚未构建的Identity root ELF。
+
+## 154. Identity恢复连接Native raw调用与原owner窗口收尾
+
+按已定方向继续实现。新增Identity专用Native适配器，读取DescribeSession、Identity
+自己的Head ref及完整journal/UserRecord/membership对象，然后交给§153的同一有界
+恢复器。Endpoint仍来自§149五槽Entry合同；请求不携带domain或提供其它来源配置。
+Session给出受信raw服务的store_id，Head捕获不可变对象链；其它domain推进anchor
+不需要额外全局snapshot。Session调用之前先撤销旧恢复状态，任何失败都不能留下旧库
+或被当成默认空库。只有成功解码的ReadRef NotFound表示Head缺席，对象NotFound仍失败。
+
+复用runtime-native原RawStoreInvocation绑定请求与Invocation，descriptor使用原
+SnapshotControlBuffer即时复制；kernel对当前AddressSpace的源range做Read许可核验，
+无需额外静态descriptor池。描述符close失败发生在Start之后时，仍等待/收取/关闭原
+Invocation再报错。Invocation close失败支配先前业务错误，不将Close当Cancel。
+
+第一次DeadlineExceeded或ClockEpochMismatch只取消这一次调用，允许Cancel已完成的
+正常竞态，再领取一次纯清理grace等待terminal并TakeResult/Close。原业务deadline不
+延长、不重新发起raw请求，迟到的成功只用于回收，最终保留原timeout。第二次等待失败、
+无法TakeResult或close失败进入custody失败。raw ResourceExhausted不借用block接口的
+QueueExhausted重试语义；当前每项读取只发起一次，不引入通用重试器。
+
+WriteTransferred期间只保存owner原指针，不持有跨调用的Rust页引用。只有成功的原
+TakeResult和封装的ReturnOnAnyTerminal恢复owner映射，再完成描述符/Invocation关闭后，
+才借用并读取页内容；下一次借用前消费完毕。DescribeLocalWindow是provider-local
+观察，不能拿它充当owner MM绑定证明。当前unsafe入口要求调用者已检查Identity Entry、
+初始handles及MM实际给出的单页Ordinary RW窗口和独占生命周期；所有错误交给原
+pre-Ready失败/D90路径，不能在custody未确定时读、清零或重新借用页。真实入口/MM获取
+会在后续接线，当前没有凭空构造owner证明或发布Ready。
+
+Session与Ref复用shared原schema和reply/body匹配器。对象要求copied等于total且完整
+内容适合输出和单页；可以小于requested容量，例如短UserRecord放入456-byte槽。
+部分范围不能冒充完整对象。先对完整payload计算原raw ObjectId再复制，hash错误不改
+输出；随后原恢复器继续检查字段、引用和完整历史，单个对象hash不替代Head可达性。
+
+测试只在同一私有调用函数注入typed Trap执行结果，实际ScriptOS目标使用原invoke。
+这个接点不形成可配置传输层或新的运行时对象。保留原栈策略：Thread/idle当前256KiB
+基线，实际需求大时连同分配和验证门扩容，不围绕这轮Native代码压单帧。
+
+低消耗子代理完成独立只读复核，主路径未发现具体缺陷。父代理复核测试初稿后改为
+原decode_request分派，核对实际descriptor bytes、Endpoint和原Invocation；不靠猜测
+寄存器或调用序号模拟。7项新测试覆盖正常收尾、两种timeout及Cancel竞态、描述符和
+Invocation关闭失败、TakeResult/第二次wait失败、Session/Head失败撤销旧状态、body
+回显与hash/完整长度。非空Prepare历史实际经过Session→Head→journal→137-byte
+UserRecord四次调用；对象NotFound、同长坏hash和合法但不完整的raw range均拒绝。
+不可解引用的对齐哨兵只用于错误路径，验证TakeResult失败不读取owner页。
+
+验证：packaging/shared/system-services全量777项通过，日志`target/identity-raw-full.log`，
+只有原Entropy host二进制12条dead-code warning。Native适配器7项定向测试通过，日志
+`target/identity-raw-tests.log`；原runtime-native raw typed wrapper定向测试通过，日志
+`target/identity-raw-trap.log`。实际ScriptOS自定义目标的release库构建通过，日志
+`target/identity-raw-native.log`；RV64 no_std库检查通过，日志`target/identity-raw-rv64.log`。
+目标rustfmt、OpenSpec strict和diff检查通过。没有构建Identity root ELF或运行QEMU/
+signed镜像；实际Entry/MM获取/接收循环与整代接线仍未完成，5.4保持未勾选。
+原native_code_closure_corpus工作区改动不纳入提交。

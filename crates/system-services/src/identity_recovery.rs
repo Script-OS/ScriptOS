@@ -68,6 +68,11 @@ pub struct RecoveredHistory {
 }
 
 impl RecoveredHistory {
+    pub(crate) fn invalidate(&mut self) {
+        self.state = None;
+        self.count = 0;
+    }
+
     pub const fn new() -> Self {
         Self {
             records: [const { RecordBytes::EMPTY }; HISTORY_CAPACITY],
@@ -89,8 +94,7 @@ impl RecoveredHistory {
         max_records: u64,
         mut read_object: impl FnMut([u8; 32], &mut [u8]) -> Result<usize, E>,
     ) -> Result<creation::HistorySummary, RecoveryError<E>> {
-        self.state = None;
-        self.count = 0;
+        self.invalidate();
         let head = head.map_err(RecoveryError::Source)?;
         if store_id == [0; 32] || head == Some([0; 32]) {
             return Err(RecoveryError::History(creation::Error::Head));
