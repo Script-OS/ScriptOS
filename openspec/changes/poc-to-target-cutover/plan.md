@@ -71,21 +71,21 @@
 | `VERIFIED` | 所有验收门通过，旧路径已删除，文档和状态表已回填 |
 | `BLOCKED` | 架构输入或外部条件确实缺失；必须写明证据，不能用来代替困难实现 |
 
-当前唯一 `ActiveBatch = C4-PACKAGE-DESIGN-GATES`。C1/C2机制出口与C3七根phase exit均已达到；
-C3最后证据为临时§76和`a501ebb`。本窗口只推进PKG-1/NATIVE-1的设计子集：ordinary内容/服务
-requirements、完整Native manifest与PackageRevision preimage、provenance信任输入及发布恢复。
-允许与规范共同提交无权威的共享codec和canonical corpus；不启动C4 root artifact、policy page或
-runtime state core，不能用C3 RootImagePlan、空requirements或opaque lifecycle ID顶替这些格式。
-其它长期任务保留原checkpoint及待完成项，其历史状态不授权在当前窗口另开机制扩展。
+当前唯一 `ActiveBatch = C4-ELEVEN-ROOT-PREPARATION`。C1/C2机制出口与C3七根phase exit均已达到；
+C3最后出口证据为临时§76和`a501ebb`。4.1–4.5已关闭PKG-1原设计门并联合投影，当前执行
+[tasks §5](tasks.md#5-c4-十一根无用户准备当前-apply-窗口)与[十一根实施设计](c4-implementation-design.md)。
+本窗口只推进PKG-1、IDENTITY-1、ASM-1、NATIVE-1的C4子集：四个真实SYSTEM root、原raw四domain、
+包/catalog验证及无用户装配输入准备。四个新root尚未实现，不能以设计门完成宣称Ready。
+其它长期任务保留原checkpoint及待完成项，不另开机制扩展。
 
-**范围闸门（2026-09-09）**：先关闭PKG-1三个原设计门，再原子投影exact十一根无用户准备的
-实施窗口。内容依赖的slot、进程外服务的InterfaceId与运行期capability保持分离；Package Store
-验证候选，assembler唯一选择exact closure。所有新格式共用host/VU可消费的单一wire source，
-不在kernel引入包解析、依赖求解或新authority。不能为了复用新格式重写已经冻结的C3身份输入。
-4.3的唯一machine信任输入联合迁移生成新的测试generation，需重新完成formal/raw对账；
-保留旧C3工件作为历史证据，不按runtime mode兼容旧roster或摘要。
-后续普通PackageRevision的共享只读D130借用在首个真实consumer前补齐；多workspace、SMP深层
-竞争、任意pager或性能扩展仍跟随对应消费者开窗，不重开已完成C3。
+**范围闸门（2026-09-09，临时§137）**：允许分别构建并验证四新root工件；只有四domain/staging、
+catalog/profile、初始授权、内核准入/回收和实际资源预算共同闭合后，才运行exact十一根test generation。
+所有新格式共用host/VU的单一wire source，不在kernel引入包解析、依赖求解或业务authority。
+ordinary共享只读D130借用在首个真实consumer前闭合；若只需原有界IPC Buffer，不提前造sealed cache。
+空库无用户；C5真实admission后才完成用户Assembly/Action与启动，不能使用占位UserId。
+C4 Audit沿D131保持有界收集及终止预留，C5持久checkpoint/self-accounting仍是首次用户激活硬门。
+C3历史证据冻结，新generation按原签名/formal/raw门完整对账，不保留运行期兼容模式。
+Thread/idle 256KiB、runtime 240KiB+entry 16KiB、bootstrap 64KiB、HS 128KiB保持；容量按实际需求增加。
 
 ### 2.1 当前执行快照（2026-09-07，C3 调用图证明切片）
 
@@ -93,7 +93,7 @@ runtime state core，不能用C3 RootImagePlan、空requirements或opaque lifecy
 补齐真实block首段/中点/末页与越界Read：合法4KiB逐字copyback，越界InvalidRequest且Buffer
 不变，四次原Close成功。v52/formal67生产基线、256KiB栈不变；无注入七根Ready/CryptoReady、
 同盘RecoverOpen及published/unpublished故障回收证据分别由§72–75支撑。
-3.1已完成交接，当前只执行tasks §4的C4设计门。§77采用内容依赖v1.0的分型/范围/身份规则，
+3.1完成交接后进入tasks §4的C4设计门。§77采用内容依赖v1.0的分型/范围/身份规则，
 与ServiceRequirements的InterfaceId键域分开；4.1共享codec与独立corpus已完成，shared 247项测试及RV64 no_std检查通过。
 4.2已补服务依赖表v1、`package-manifest-design.md`草案及interface contract v1的结构/全文codec（临时§78–79）；
 完整manifest v1外层、self revision和对象/interface交叉校验现已落地（§80），shared 269项测试及默认/带摘要RV64 no_std通过。
@@ -294,6 +294,9 @@ record的Published/Existing可区分。host按读取预算核对完整链与指�
 合法分支的window/workspace/plan不能混入当前图。五类静态身份与原字段/图关系矩阵
 闭合，4.2关闭。4.1–4.4现均完成，下一步4.5联合PKG-1投影exact十一根实施窗口，
 尚不创建新root/policy/runtime或用户admission；M1交互和真实activation仍须后续完成。
+§137完成4.5联合审计与authority投影，当前进入tasks §5的十一根实施窗口，下一项5.1。
+四新root/catalog尚未实现；默认normal只准备输入，不通过假UserId激活。四独占domain、
+46 objects/12 edges、D130首consumer与Audit容量门见实施设计。本轮仅文档，不新增运行证据。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
@@ -7027,7 +7030,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 ### IDENTITY-1 本机用户、凭据、认证与单 workspace admission
 
-- **Status**：`TODO`（C4 开始 root/控制面恢复，C5 完成可信首用户与登录集成）
+- **Status**：`ACTIVE`（仅C4 root/控制面恢复；C5可信首用户与登录集成尚未开窗）
 - **Stage boundary**：C4 空库时保持无用户，已有记录只恢复，不签发用户 admission；
   C5 才经 trusted local seat 完成 enrollment、正常 authentication/admission 和初始 membership。
   不把本任务的完整 Required gates 全部设为 C4 出口。
@@ -7039,7 +7042,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 ### PKG-1 SYSTEM Package Store
 
-- **Status**：`ACTIVE`（仅C4设计门；4.1–4.4 schema/静态装配与发布恢复设计门已闭合，待4.5联合投影；runtime尚未实现）
+- **Status**：`ACTIVE`（C4包/catalog真实服务实施；4.1–4.5设计门完成，runtime尚未实现）
 - **Depends on**：C3 exact七根出口、STORE-1、MM-1/2、AUTH-1、IPC-1、LIFE-1、BOOT-1；
   typed D90 published/unpublished final closure必须已取代raw reclaim bool路径。
 - **Architecture**：`docs/architecture/storage/immutable-package-store.md` §2.12、D92、D125。
@@ -7087,7 +7090,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 ### ASM-1 AssemblyRevision、NamespaceRevision 与 ActionHandle
 
-- **Status**：`TODO`
+- **Status**：`ACTIVE`（仅C4无用户装配输入准备；C5用户Head/启动尚未开窗）
 - **Depends on**：PKG-1、LIFE-1、IPC-1；normal 用户 launch integration 另依赖 IDENTITY-1。
 - **Goal**：实现 Actions、PackageInstances、ContentBindings、ServiceBindings、StateBindings、CapabilityPolicy、AssemblyHead journal/CAS 和增量 reconciliation。
 - **Required gates**：T1–T6；多版本 direct binding、同一PackageRevision在两个合法exact closure下产生不同PackageInstance/AssemblyRevision/ActionHandle、old ActionHandle pin、provider death/rebind、HeadCommitted 前后 crash、single writer、inspect 脱敏、assembler recovery/death journal replay。
@@ -7100,7 +7103,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 C4 只构建/验证普通 Native artifact、依赖 corpus 与装配输入；首次普通用户 StartCommit/执行
 在 C5 的真实 admission 路径验收。C4 的 host/ELF checkpoint 不代签此运行证据。
 
-- **Status**：`TODO`
+- **Status**：`ACTIVE`（仅C4普通工件/catalog消费；C5用户装载/执行尚未开窗）
 - **Depends on**：ABI-5、MM-2、PKG-1、ASM-1、LIFE-1；正式 Native runtime heap 依赖 MEM-HEAP-1 的 M1 切片（D122），纯 target/ELF codec 不因此等待 heap runtime。
 - **Goal**：提供 Rust custom target、linker policy、CRT/`_start`、panic/allocator、StartupData/EnvBlock parser、最小 libOS 和 package builder；输出真实 `ET_DYN` PIE/PIC、`NT_SOS_ABI/IMPORTS`、content/runtime-semantic PackageRevision inputs与detached signed BuildProvenanceAttestation，先跑通 single-member LoadPlan，再以真实 `/deps` 多 ELF corpus 完成 edge-bound eager relocation、GOT/PLT、TLS/RELRO；StartCommit 前 exact ABI/InitialThreadPlan 核对。
 - **Required gates**：T1–T5；hello/coreutils 由 SDK 从零构建、malformed ELF corpus、segment/relocation overflow、ASLR 多次启动、W^X/text relocation、unknown note、dependency/version/symbol mismatch、两个版本并存、同一PackageRevision在两个合法exact closure下得到不同NativeLoadPlan/closure digest/cache entry、至少一个超出纯 `R_RISCV_RELATIVE` 的真实依赖调用、old kernel revision拒绝、无 runtime path/SONAME 搜索。

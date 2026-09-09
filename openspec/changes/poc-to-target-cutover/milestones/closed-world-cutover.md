@@ -5,8 +5,8 @@
 
 ## 15. 当前执行窗口
 
-当前唯一 ActiveBatch 是 `C4-PACKAGE-DESIGN-GATES`。
-当前七根test generation（`PM/MM/Audit/block/rng/raw-store/Entropy`）已达到C3出口：签名启动、Audit、CryptoReady、block边界数据面、同盘RecoverOpen及ordinary/PM整代终止闭包均已验收。当前窗口只推进C4设计门；带日期的历史证据不覆盖当前状态。
+当前唯一 ActiveBatch 是 `C4-ELEVEN-ROOT-PREPARATION`。
+当前七根test generation（`PM/MM/Audit/block/rng/raw-store/Entropy`）已达到C3出口：签名启动、Audit、CryptoReady、block边界数据面、同盘RecoverOpen及ordinary/PM整代终止闭包均已验收。4.1–4.5设计门已完成，当前按tasks §5推进C4十一根实施；带日期的历史证据不覆盖当前状态。
 开工状态见 [plan §2.1](../plan.md#21-当前执行快照2026-09-07c3-调用图证明切片)，
 可执行切片见 [tasks.md](../tasks.md)。P0-A 已完成，C1/C2 已到机制出口；
 C3证据保持冻结；后续机制缺口只能随C4及以后真实消费者开窗，不按旧P1列表从头执行。
@@ -69,10 +69,10 @@ C4/C5 边界按 2026-09-07 用户裁决与 D125/D128 修正：C4 不需要可信
 | C1 | **MECHANISM EXIT / ABI-5 HARD-CUT GATE COMPLETE** | 保留已完成的机制与 ABI hard-cut 证据；不表示当前全部 formal ELF gate 通过 |
 | C2 | **EXIT REACHED** | 保留 4KiB/W^X/guard/pager、RAM extent 与 enabled/online/remote ACK 的 resource-only 证据；不等于 BootGeneration/QEMU 全链完成 |
 | C3 | **EXIT REACHED** | 2026-09-09：v52/formal67的host/cross/ELF/debt/signed raw门及tasks 2.1–2.8全部闭合。七根Ready/mount/CryptoReady、同盘RecoverOpen、ordinary/PM故障与published/unpublished final release逐项有证据；§76补block首段/中点/末页实际4KiB copyback及越界拒绝。Thread/idle仍256KiB，runtime最深231,328/245,760 bytes。C4 runtime须等待设计门；不等同C7或长期VERIFIED。详见临时§72–76。 |
-| C4 | **DESIGN GATES ACTIVE；runtime未开窗** | D125/D128确认无用户准备、首次用户执行在C5；D131把当前目标更新为十一根。C3出口已满足，下一步关闭D92 ordinary requirements/corpus、独立provenance及完整manifest/发布恢复设计门。 |
+| C4 | **IMPLEMENTATION ACTIVE；出口未达** | D125/D128确认无用户准备、首次用户执行在C5；D131把当前目标更新为十一根。C3出口及4.1–4.5设计门已满足，tasks §5投影十一根实施；下一项5.1固定四服务最小契约与catalog/provisioning，尚无新root运行证据。 |
 
 当前状态与下一切片以 plan §2.1 为准，本表只投影 phase；历史 checkpoint 不反向覆盖当前门。
-C3 已达到出口；C4 root实施仍须先关闭ordinary requirement/provenance及完整manifest/发布恢复设计门，不创建占位root。
+C3已达到出口，C4原设计门已关闭；当前实施边界见[十一根设计](../c4-implementation-design.md)，不创建占位root。
 
 这里的 `EXIT REACHED` 是本节定义的 closed-world **phase exit**，不是对应长期 task 的
 `VERIFIED`，更不是可部署 runtime：production trap/driver/pager binding、normal workspace、

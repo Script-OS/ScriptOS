@@ -1,7 +1,7 @@
 # Tasks: poc-to-target-cutover
 
-> 本文件是当前 **C4-PACKAGE-DESIGN-GATES** 窗口的执行清单。
-> §1–3保留已完成C3窗口的证据；当前只执行§4，C4 runtime尚未开窗。
+> 本文件是当前 **C4-ELEVEN-ROOT-PREPARATION** 窗口的执行清单。
+> §1–4保留已完成C3窗口与C4设计门的证据；当前执行§5，十一根运行出口尚未达到。
 > 开工先读 [plan §2](plan.md#2-任务状态和证据等级) 的当前快照、
 > [phase 游标](milestones/closed-world-cutover.md#1521-当前-phase-游标2026-09-07) 与
 > [M1 归属](../../../docs/roadmap/milestones/m1.md)。下列切片不是长期任务的 VERIFIED 标签。
@@ -459,13 +459,31 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
   - 临时§133：256-byte publication journal固定单Head/交替Prepare与Terminal、完整caller/token/candidate绑定和原winner观察。shared codec/关系检查、host整链查询及候选根记录绑定落地，预算耗尽/缺页不返回missing，同字节Published与Existing可区分；M1保留全部历史/claims。实际raw写入/挂载恢复corpus仍待完成，4.4不勾选。
   - 临时§134：同一Native根/分片/日志通过原raw ObjectPut/RefCAS COW计划生成实际页镜像，464个Write/Flush中断组合全部mount→RecoverOpen→mount；原NotPublished历史、新tokenPublished、相同candidate Existing、Conflict receipt replay和闭包检查通过，坏payload与同ID改Ref sequence拒绝。这是host完整页前缀模型，未运行target Endpoint或实际设备；4.4待原要求的完整覆盖审计，不勾选。
   - 临时§135：补齐不同合法provenance/record同revision的Existing与Conflict恢复，606个原raw页级中断组合通过；新候选严格policy快照、已发布记录独立current trust检查共用完整Native/证明/存储验证。roster增补可用、撤销/epoch变化失败且历史不变。按原4.4要求完成证据矩阵，设计门关闭；target Endpoint授权、unknown fail-stop与容量不足实测保留给C4服务实施，4.2/4.5仍开放。
-- [ ] 4.5 联合核对4.1–4.4及PKG-1原设计门后，回填authority docs/design/plan并投影exact十一根无用户准备的下一实施窗口；普通包共享只读D130借用在首个真实consumer前闭合，C5用户激活/持久Audit门不提前混入。
+- [x] 4.5 联合核对4.1–4.4及PKG-1原设计门后，回填authority docs/design/plan并投影exact十一根无用户准备的下一实施窗口；普通包共享只读D130借用在首个真实consumer前闭合，C5用户激活/持久Audit门不提前混入。
+
+**临时§137**：4.1–4.4与PKG-1原设计门已联合核对，当前authority与以下实施窗口完成投影。
+[十一根实施设计](c4-implementation-design.md)固定四domain、root依赖、catalog来源、无用户
+准备和资源/回收门；四个新root尚未实现，4.5完成不代表C4运行出口。
+
+## 5. C4 十一根无用户准备（当前 apply 窗口）
+
+每项沿同一[实施设计](c4-implementation-design.md)形成可验证闭环。允许分别构建工件；
+5.6完整接线以前不运行部分十一根generation，不以占位Ready、假UserId或host存储替代服务。
+
+- [ ] 5.1 固定四服务最小Entry/Ready、operation/rights/initial handles、bulk/queue/deadline预算和持久记录契约；闭合BootstrapPackageCatalog canonical wire、唯一machine来源的expected commitment/selector交付以及root工件→manifest→kernel无环构建。offline provisioning复用原raw对象/claims/索引，host与no_std共享有界codec并由真实Native/catalog构建和拒绝corpus消费；不新增opaque配置、环境变量或伪授权句柄。
+- [ ] 5.2 接入原raw四独占domain/put staging与新服务的MM/bulk来源；按实际anchor checked加一、exact replay、容量不足和unknown fail-stop处理。首个长作用域ordinary ReadBorrowed consumer上线前补D130剩余owner核验/RetainedShared、未发布ReleasedBorrow及最后owner scrub；真实consumer覆盖stale view、alias、取消与并发退出。若5.1只需既有有界IPC Buffer，不提前造sealed cache，但必须完成其原bulk/D90闭包；secret class不降级。
+- [ ] 5.3 实现Package root及原raw adapter：从实际claim/record/对象/证明重查current trust，执行已定first-published-wins与journal恢复，提供绑定catalog commitment及exact revisions的验证结果；original raw corpus与真实服务核心覆盖缺页、坏内容、撤销、reply-loss与容量边界，不以RAM published表或私有closure替代持久事实。
+- [ ] 5.4 实现分离Identity/Credential roots和各自domain恢复，严格检查记录schema、引用与幂等性；空库不建默认用户/密码/membership，恢复记录不签发认证/admission。Credential控制面Ready与CryptoReady分开，秘密暂存和失败路径按原class/bulk/scrub验证；enrollment、KDF执行与可信登录留给C5。
+- [ ] 5.5 实现bootstrap assembler root：从同代已授权Package与Identity接口消费catalog验证及恢复信息，准备默认唯一normal workspace的声明/依赖输入；坏来源、旧代、错commitment/revision拒绝。自身持久输入复用domain 4，恢复不得产生用户Head、假UserId或LaunchAuthority；不新增平行registry。
+- [ ] 5.6 联合生成四新root真实工件与exact十一根profile：完整Entry/Ready/grants、46 objects/12 StartAfter edges、raw四domain/staging、catalog与machine信任输入一次对账；按真实ELF/最坏路径扩大resident、boot slots及Audit spool，保留既定256KiB Thread/idle栈和原全调用图门。host/cross/ELF/debt与signed raw回读通过后才运行整代；所有路由由同一profile来源准入，无C3/C4 runtime兼容分支。
+- [ ] 5.7 同一signed input的stage-only QEMU正常验收：PM-first、十一根真实Ready、CryptoReady、原raw Open→RecoverOpen、Package catalog结果被assembler实际消费、空库仍无用户与唯一normal准备输入；记录实际镜像/ELF/profile身份、持久盘与消费者证据，不提前声明普通用户执行。
+- [ ] 5.8 完成真实服务/外部harness故障矩阵：坏包/签名/catalog、跨domain/旧代caller及Buffer拒绝、部分内容与取消、first-winner/reply-loss、容量不足和每个实际持久点恢复；四新root死亡及PM丢失进入原D90/D130整代回收。Audit预算含失败/终止预留，无覆盖或full-drop；unknown写入不得继续业务。
+- [ ] 5.9 按原C4出口联合复核成功/失败证据、authority docs和debt，移除本窗口临时接线及正式test route的替代executable source，投影C5首用户/激活窗口；C5持久Audit/self-accounting门保留，旧POC默认启动的一次整体删除仍在C7/M1，不把C4标成长期任务VERIFIED。
 
 ## 后续 backlog（不是当前 apply 待办）
 
 | 窗口 | 任务与开窗条件 |
 |---|---|
-| C4 | IDENTITY-1、PKG-1、ASM-1、NATIVE-1；C3 出口和 ordinary schema/provenance 门先闭合；只验收十一根无用户准备 |
 | Native heap consumer | MEM-HEAP-1 的 D122/M1 切片随 NATIVE-1 消费开窗；不属于 C3，无权以当前 caller-arena 原型代替 |
 | C5 | VFS-1/2/3/4 minimal、ENV-1、STREAM-1、TERM-1、SHELL-1、POWER-1/2/3；连同 IDENTITY/ASM/NATIVE 首用户与首次普通执行，按已确认身份/终端依赖交付 |
 | C6 | 适用 T0–T4/T6、D121 资源矩阵、旧断言覆盖映射、删除清单与回滚演练 |

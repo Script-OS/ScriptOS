@@ -599,3 +599,17 @@ D109还要求先将Native ABI无兼容推进至v5：StartCommit全链保留`Work
 `ReceivedInvocationEnvelope v2`增加received Endpoint ObjectRef/Epoch。Entropy package只编译ABI v5；
 不得从v4信封、InitialHandle槽位或payload猜这些domain事实。完整算法、health、reseed、quota和
 NORMAL/VERIFY隔离见RandomInterface规格。
+
+## C4实施投影（2026-09-09，临时§137）
+
+C3出口和4.1–4.5设计门完成，当前按[十一根实施设计](../../openspec/changes/poc-to-target-cutover/c4-implementation-design.md)
+及tasks §5实现。D131七根后按Package、Identity、Credential、assembler顺序加入，
+四个raw domain分别为1/2/3/4；roles为8/9/10/11，两个编号域不得混用。
+按既有四object/root加kernel pair规则推得46 objects、kernel indices 44/45和12条依赖；
+完整拓扑见实施设计，生产值仍由唯一profile派生，不另建kernel角色表。
+
+Catalog expected commitment及selector来自同一machine provisioning source，普通包位于
+原raw namespace，不进入BootBundle。5.1必须固定交付wire与root工件→manifest→kernel
+无环构建；5.6前必须齐备真实Entry/Ready、InitialHandlePlan、handle/publication policy、
+grant revision及容量，不用拓扑表代签这些契约。C4只准备默认normal输入，不假造UserId
+或已激活Assembly；本条是实施裁决，尚无十一根运行证据。本文旧日期表保留历史含义。

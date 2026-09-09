@@ -1,5 +1,9 @@
 # 安全熵、随机接口与无熵降级（原 §2.23）
 
+> 2026-09-09 当前阶段：D131 的 C3 七根已验收；C4 十一根无用户准备进入实施，
+> 见[实施窗口](../../../openspec/changes/poc-to-target-cutover/c4-implementation-design.md)。
+> 下文带日期的六根、未接线与不可达记录保留历史含义，不覆盖当前阶段结论。
+
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 

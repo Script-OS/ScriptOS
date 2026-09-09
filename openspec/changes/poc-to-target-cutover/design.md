@@ -21,6 +21,8 @@
 
 ## Decisions
 
+- **C4十一根实施窗口（临时§137）**：4.1–4.5设计门完成，当前ActiveBatch为`C4-ELEVEN-ROOT-PREPARATION`。四新root/domain、catalog、无用户输入准备、D130首consumer及资源预算按[实施设计](c4-implementation-design.md)与tasks §5共同接线。新root尚未实现；栈保留既定较大预算，C5用户激活/持久Audit门保持。
+
 - **C4完整Native静态身份设计门完成（临时§136）**：4.2原manifest/self与双合法provider corpus已核对，真实full/stripped样本的选择重建、workspace全文、Action和LoadPlan/cache贯穿同一checked输入，跨provider合法artifact混用拒绝。kernel本地u64身份、发布来源和运行授权仍由后续activation绑定。4.1–4.4完成，下一步4.5联合PKG-1投影十一根窗口，见[装配身份验收](assembly-identity-design.md)。
 
 - **C4发布设计门完成（临时§135）**：4.4的格式、身份、原raw取号/回执与恢复要求已逐项核对；606个实际页镜像Write/Flush前缀执行RecoverOpen后重查，含同revision不同合法record的Existing/Conflict。新候选严格匹配当前policy快照；已发布记录复用完整内容检查并独立重验当前trust，历史结果不恢复执行权限。证据及target后续验收见[发布设计](package-publication-design.md)。4.2/4.5继续开放，exact十一根尚未投影。
@@ -109,4 +111,4 @@
   - **验收**：三页 exact RW+NX/U=0、相邻未映射、用户取指/读写拒绝；封存/继承/最终释放检查；正式栈预算与签名镜像；真实 MM Ready、后续 DMA gateway 和故障收尾路径。当前 2.2 仍未完成。
 - C4 冷启动冲突已于 2026-09-07 由用户裁决：保留 exact 十根，只完成无用户准备；首次 enrollment/admission 与普通用户执行移到 C5。正文与 D125/D128 已同步。
 - 每 workspace 选择 kernel/外来 guest、无需包装二进制的直接 RPC 命令均已确认保留，M1 后置，见 D77/D71 补充与 deferred 路标；其具体格式、启动/调用契约仍需后续独立设计，不在当前 C3 推定。
-- C4 开工前仍需关闭 plan PKG-1 所列 ordinary requirement schema/corpus 和 provenance roster/epoch 设计门。目标方向的确认不代替这些定量规格。
+- C4开工所需的PKG-1设计门已由4.1–4.5关闭（临时§137）；当前按tasks §5实施，格式/host证据不能代签实际root、授权和恢复出口。

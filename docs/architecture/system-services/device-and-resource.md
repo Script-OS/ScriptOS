@@ -1,5 +1,9 @@
 # 设备与资源服务
 
+> 2026-09-09 当前阶段：D131 的 C3 七根已验收；C4 十一根无用户准备进入实施，
+> 见[实施窗口](../../../openspec/changes/poc-to-target-cutover/c4-implementation-design.md)。
+> 下文带日期的六根、未接线与不可达记录保留历史含义，不覆盖当前阶段结论。
+
 > D131启动收集补充（2026-09-08）：block/rng在Ready前申请MMIO layout与DMA window时，
 > 每个原MM request最多4次attempt（含首次），最多3次yield/retry。仍只重试既有Pending/
 > Cancelled/deadline/ClockEpoch结果，request id与profile不变；每次沿用原有限window，

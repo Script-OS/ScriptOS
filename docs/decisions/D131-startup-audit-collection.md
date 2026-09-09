@@ -135,3 +135,12 @@ bounded Receive最多`PREFIX + 2`，不新建通知队列。
 Audit死亡关闭用户读取权和Wait注册；内部source及未交付记录保留至重启，使其余D90终局仍能
 提交。source属于generation而非消费者进程的可回收存储，留存不表示允许已死消费者运行或同代替换。
 七根真实安装、typed handle和用户copyout另行接线；内部Wait机制不能冒充公开AuditStream已可用。
+
+## C4实施预算（2026-09-09，临时§137）
+
+当前进入[十一根实施窗口](../../openspec/changes/poc-to-target-cutover/c4-implementation-design.md)。
+本ADR七根前缀和D125四根后缀合为十一根；既有object规则推得46 objects/12条direct
+StartAfter edges，实际值从唯一profile生成。四个新业务root各持独占raw domain，Audit
+不增加第五个domain。C4仍是有界headless准备：需从真实mount、包验证、恢复和失败调用
+核算spool及终止预留，容量不足不得覆盖记录或full-drop。C5首次用户激活前的durable
+checkpoint与递归self-accounting硬门保持，本窗口的易失收集不代签该门。

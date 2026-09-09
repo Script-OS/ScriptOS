@@ -6342,3 +6342,41 @@ admission，完整OS目标继续有效，内核栈保持原裁决。
 本轮只扩展测试与收尾文档，生产代码/格式未变，不重复RV64/QEMU。工作区原有
 native_code_closure_corpus删除继续保留，不纳入提交。
 目标rustfmt、OpenSpec strict、diff与新增4个本地链接检查通过。
+
+
+## 137. 十一根实施窗口与无用户准备边界
+
+按用户允许推荐方案落地、次日统一复核的授权，完成4.5联合核对。4.1/4.2已有ordinary
+requirements、完整manifest/self和真实双provider导入身份corpus；4.3已落地唯一machine
+provenance输入；4.4已完成原raw持久页/RecoverOpen、first-winner与current trust设计门。
+这些是新服务实现的前置证据，不是新root运行证据。
+
+当前ActiveBatch切为C4-ELEVEN-ROOT-PREPARATION，tasks §5为实施清单。唯一详细投影见
+[c4-implementation-design.md](c4-implementation-design.md)。低消耗子代理核对现有root
+producer、profile、共享Entry/Ready与正式路由，父代理复核D125/D131、身份/启动/内存
+正文：现有BootBundle支持变长表与16-root上限，无需仅为十一根新增格式；四新root尚无
+真实工件或合同。按原规则得46 objects、12条依赖和四独占domain，不在kernel另造角色权威。
+
+新的推荐取舍有三处。第一，C4默认normal workspace仅准备catalog、声明和选择输入；
+现有NativeDeploymentBindings要求真实非零User，不以假用户或临时admission绕过。C5认证后
+才形成用户Assembly/Action/LoadPlan与启动授权。第二，catalog和包都从原raw namespace
+取得，expected commitment/selector来自唯一machine source；5.1一起固定交付wire和无环
+构建顺序，离线provisioning也必须经原对象/claims/索引闭包。Package重验结果必须被实际
+assembler消费，不能靠host存在文件或Ready日志完成任务。第三，C4 Audit保持D131有界
+易失收集，按新调用量扩大spool及终止预留；不造第五个raw domain，C5持久Audit门不变。
+
+Identity/Credential分别恢复自身库，空库无用户、默认密码或membership。严格记录与引用
+检查属于C4，可信enrollment/认证/KDF执行仍在C5；secret class与失败擦除不得降级。
+普通长作用域ReadBorrowed在首个真实consumer前完成D130剩余owner核验/RetainedShared、
+未发布ReleasedBorrow和最后owner scrub。若最小接口只需既有有界IPC Buffer，不提前扩大
+sealed code cache范围，但原bulk/D90回收仍必须通过。
+
+资源按真实ELF和最坏路径增加。用户再次指出内核栈可大一些，继续保留Thread/idle 256KiB、
+runtime 240KiB+entry 16KiB、bootstrap 64KiB、HS 128KiB；不为旧七根容量反复优化单帧。
+新服务工件可逐模块完成，但四root/domain/catalog/profile/内核准入与回收齐备后才跑十一根。
+C4之后才投影C5，默认旧POC整体cutover仍是C7/M1；没有削减完整OS目标。
+
+本轮同步authority docs、design、plan和phase/tasks；旧日期六根/不可达记录保留，并加当前
+D131/实施状态指针，避免机械改写历史事实。原native_code_closure_corpus工作区删除保留，
+不纳入本轮。本轮只修改文档，不重复cargo/RV64/QEMU，也不声称新增运行证据。
+OpenSpec strict、diff检查及20个新增本地Markdown链接/锚点通过；独立算术复核十一根、46 objects、12条前序依赖通过，仅证明设计对账。

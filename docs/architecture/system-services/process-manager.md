@@ -164,16 +164,17 @@ StartCommit 拉起 shell；一次认证、admission 或 controller attach 失败
 `StrictGenerationUnhealthy`。这条边界也意味着当前 `normal_boot -> shell` 的 PM 直连路径是
 待删除 POC，不是允许保留的 M1 快捷方式。
 
-当前C3 headless generation的exact六根顺序、role id与direct `StartAfter` DAG由
-[`D125`](../../decisions/D125-machine-generation-manifest.md)固定：PM、MM、block、virtio-rng、
-raw-store、Entropy。它让Entropy Service只消费typed approved source而不持有DeviceHandle；C3必须先闭合
-D90 production closure与Entropy静态 service implementation，再把 exact 六根 profile/manifest、
-signed bundle/raw image 接入 `formal-c3`，经 materialize/StartCommit 后发布 `Ready(Unseeded)`，
-随后 source loop 才能从 virtio-rng 获取批次并最终到 `CryptoReady`；不能把当前哨兵算作Ready。C4才用
-新的exact十根generation原子加入Package Store、Identity、Credential与bootstrap assembler，只闭合
-无用户的控制面恢复与包/装配输入准备。首次普通用户执行在 C5 通过可信 enrollment/admission
-完成；两代之间不保留可选root或兼容分支。Terminal、
-Environment和shell留到C5。root数量仍由manifest固定，不提升为kernel ABI常量。
+当前C3 headless generation的exact七根顺序、role id与direct `StartAfter` DAG由
+[D131](../../decisions/D131-startup-audit-collection.md)更新D125：PM、MM、Audit、block、
+virtio-rng、raw-store、Entropy。Audit在MM之后、block/rng之前收集；Entropy只消费typed
+approved source而不持有DeviceHandle，Ready(Unseeded)与CryptoReady保持独立。
+C3七根运行出口已经验收，具体证据由OpenSpec持有。
+
+C4用新的exact十一根generation原子加入Package Store、Identity、Credential与bootstrap
+assembler，只闭合无用户控制面恢复与包/装配输入准备，见[当前实施窗口](../../../openspec/changes/poc-to-target-cutover/c4-implementation-design.md)。
+PM仍只消费整代预封permits，不理解catalog、包选择或用户身份；不能用占位UserId激活
+默认normal workspace。首次普通用户执行在C5经可信enrollment/admission完成，Terminal、
+Environment和shell留到C5。两代无可选root或兼容分支，root数量不提升为kernel ABI常量。
 
 以上是目标协议，不得用单个typed mechanism或host fixture冒充整代production证据。当前`formal-c3`已经由
 唯一kernel-private coordinator初始化真实`ProductionRuntimeAuthority`，并接通raw-slot generation导入、

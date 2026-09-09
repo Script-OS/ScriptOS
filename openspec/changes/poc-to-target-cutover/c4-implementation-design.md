@@ -1,0 +1,117 @@
+# C4：十一根无用户准备的实施窗口
+
+> 临时§137，按用户已授权的推荐方向推进。4.1–4.4已验收，本文件完成4.5联合投影。
+> 本窗口只准备机器控制面与包/装配输入。C5的用户admission、交互与普通执行仍须真实完成。
+
+## 原设计门与当前事实
+
+PKG-1的三个原设计门分别由4.1/4.2的ordinary requirements、完整manifest与身份corpus，
+4.3的唯一machine provenance输入，以及4.4的发布格式/恢复语义闭合。具体证据仍由
+[装配身份设计](assembly-identity-design.md#42静态设计门验收临时136)、
+[machine provenance设计](machine-provenance-design.md)和
+[发布设计](package-publication-design.md#44设计门验收与后续实施)持有，不再重复编码。
+
+当前可运行证据仍是C3七根。唯一machine source在`machines/qemu-virt-m1-c3.rs`及其
+生成的exact-seven profile；`shared::system_boot`持有Entry/Ready/initial-slot契约，
+`c3_system_boot`、`c3_generation`完成真实root工件与signed bundle对账。BootBundle已有
+变长表和16-root上限，十一根无需新增bundle格式。四个新root、catalog、Identity/Credential
+持久恢复和assembler服务尚未实现；旧`sos-services` POC不算这些服务的正式接线。
+
+## 一次投影的root与权限边界
+
+D131七根前缀保持，D125四根按原顺序接在后面。RootRoleId只在本generation中解释。
+
+| index / role | root | direct StartAfter | 业务owner与必要来源 |
+| --- | --- | --- | --- |
+| 0 / 1 | PM | — | 原生命周期监督；十个child permits由整代账本产生，PM不解析角色表 |
+| 1 / 2 | SYSTEM MM | PM | 原BootMemoryHandoff/MemoryControl及system-memory服务 |
+| 2 / 3 | Audit | MM | 原AuditStream与有界收集，不获取raw domain |
+| 3 / 4 | block | Audit | 原exact Device/DMA与MM来源 |
+| 4 / 5 | virtio-rng | Audit | 原exact Device/DMA与MM来源 |
+| 5 / 6 | raw-store | block | 原block/MM；四个新root分别解析到独占domain |
+| 6 / 7 | Entropy | virtio-rng | 原approved source/MM；Ready与CryptoReady仍分开 |
+| 7 / 8 | Package Store | raw-store | domain 1、MM、唯一manifest绑定的当前provenance policy；包记录/索引/journal和catalog验证 |
+| 8 / 9 | Identity | raw-store | domain 2、MM；User/membership持久记录与恢复，空库保持无用户 |
+| 9 / 10 | Credential | Entropy、Identity | domain 3、MM、Identity与Entropy；凭据控制面恢复，不反向修改Identity |
+| 10 / 11 | bootstrap assembler | Package、Identity | domain 4、MM、Package与Identity；消费catalog验证结果并准备唯一normal workspace的输入 |
+
+所有新服务仍由ProcessSelf取得本代BootGeneration/role/SYSTEM workspace；业务Receive
+使用kernel-authenticated origin/current sender、issuer与实际InitialHandleTable。表中的
+来源是contract最小职责，不授权generic全部operation；exact rights/operation集合、bulk
+mode、queue/调用预算、deadline、Entry/Ready digest在5.1从真实业务契约一起固定。
+raw domain按`Package→1 / Identity→2 / Credential→3 / assembler→4`绑定，不能用role
+直接转domain，也不能由payload带入。每个domain串行mutation，从实际anchor checked加一
+取号；未明效果停机，下代先恢复语义事实再取号。原raw mount/COW/两次Flush路径保持唯一。
+
+按每root四object和最后kernel pair的既有规则，十一根对应44个root objects与kernel
+objects 44/45，共46个objects；image indices为3/7/11/15/19/23/27/31/35/39/43。
+按每root升序列依赖，flattened表为`[0,1,2,2,3,4,5,5,6,8,7,8]`，共12条。这些是本次
+投影的对账值，生产值必须由唯一profile派生，不在kernel另建角色、路由或root数量权威。
+
+## Catalog与无用户装配准备
+
+`BootstrapPackageCatalog`只携带exact PackageRevision及action seed/所需选择输入，
+不携带capability、UserId、已激活AssemblyRevision或kernel运行名字。正常workspace
+默认数量仍为一，SYSTEM不计入；C4准备其描述和候选输入，不通过假UserId或临时
+WorkspaceAdmission运行当前要求非零User的NativeDeploymentBindings/普通StartCommit。
+已有用户的持久记录也不等于本代已认证用户。
+
+Catalog及其包内容必须来自原持久raw namespace，普通应用不得塞进BootBundle形成第二
+executable source。离线provisioning也必须产生原raw可完整mount的对象、claims与索引，
+不能直接填写private closure或把host文件存在当包已发布。其expected commitment及定位
+输入由唯一machine provisioning source固定，Package不能从磁盘自报值取得expected；
+5.1同时闭合selector交付、catalog完整wire与原root工件→manifest→kernel的无环构建顺序。
+不把尚未固定的字段藏进opaque blob或给运行服务留环境变量开关。
+
+Package从实际存储重查完整包record、对象、proof和当前trust，再给同代获授权assembler
+提供绑定catalog commitment、exact revision集合和原发布事实的验证结果。它不授予启动。
+assembler验证原结果来源、代际和内容，准备已确认的声明/依赖输入；缺包、错digest、
+错revision或旧结果都失败。C5取得真实User/workspace admission后才完成用户绑定、
+Assembly/namespace/Action、LoadPlan与启动授权，不能继承C4的handle或把准备结果当用户Head。
+
+Identity和Credential各自恢复自己的domain；禁止合并库或复制对方的authority。空库没有
+默认用户、密码、membership或credential。现有记录的严格schema、幂等恢复与相互引用
+检查属于C4；enrollment/认证/admission/KDF运行与可信终端在C5接入。Credential Ready
+只表示控制面恢复完成，不能宣称CryptoReady；新salt/凭据仍受原CryptoReady条件约束。
+涉及秘密的record/暂存必须按既有MemorySecurityClass及精确bulk policy检查与擦除，
+不能为通过C4直接降为Ordinary或新增全局secret豁免。不承诺新增at-rest confidentiality。
+
+## 复用与回收门
+
+所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。
+新root终止和未发布清理必须进入原D90/D130整代闭包，不另建服务专用回收或ReadyFailed
+捷径。原C3运行adapter对caller/provider、槽数和bulk的特化只允许由同一新profile完整
+替换；kernel验证已签发的接口/handle关系，不解释包、用户或assembler业务。
+
+普通Package不可变页若首次形成长作用域跨AddressSpace只读借用，必须在该consumer
+上线前完成D130：published剩余owner逐个核对当前view/PTE/attachment/class后才允许
+RetainedShared；unpublished rollback只释放自身ReleasedBorrow，不能擦掉外部owner；
+最后owner消失必须scrub/recycle。stale/revoked view、alias、并发退出和取消都要过原
+prepared事务与真实consumer测试。5.2是这条接线门，不能用已有BootRoot只读页或host
+构造的非零摘要代签。若5.1的首次consumer仅使用既有有界IPC Buffer，不提前扩出sealed
+code cache；其原bulk/D90闭包仍必须完整验收。M1 sealed cache与完整GC保持原后置边界。
+
+C4仍是有界headless准备test generation。Audit沿D131保持收集和终止预留；新服务的
+累计调用、mount/provisioning与失败重试必须计入实际spool预算，不能覆盖或按full drop。
+C5前durable audit checkpoint/self-accounting门保持独立，不给Audit加第五个C4 domain。
+新root/缓冲区会增加resident与boot slot需求，按真实ELF和最坏路径重新测量并增加所需
+容量；Thread/idle 256KiB、runtime 240KiB+entry 16KiB、bootstrap 64KiB、HS 128KiB保持，
+不通过反复压单帧去凑旧七根预算。
+
+## 执行顺序与验收
+
+当前唯一ActiveBatch切换为`C4-ELEVEN-ROOT-PREPARATION`，tasks §5为当前apply窗口。
+5.1先固定四服务的最小wire/持久恢复输入与catalog/provisioning；然后接原raw四domain、
+MM/bulk与首个D130 consumer，再实现Package、Identity/Credential与assembler实际服务。
+工件可分模块构建和验证，但只有全部四新root、domain/staging、catalog、profile、内核
+准入/回收和资源预算一起闭合后，才生成并运行新十一根test generation。
+
+5.7须以同一signed input证明PM-first、十一根Ready、CryptoReady、raw Open→RecoverOpen、
+Package catalog结果被assembler实际消费、空库仍无用户及默认唯一normal输入。5.8覆盖
+坏包/签名/catalog、跨domain/旧代caller与Buffer拒绝、部分内容/取消、first-published/reply
+loss、容量不足、每个实际持久点、四新root死亡/PM丢失及完整D90。服务只消费公开接口，
+故障由外部harness或独立test generation注入，不把成功日志变成生产状态开关。
+
+C4达到出口后才投影C5；user staging、enrollment、LaunchAuthority/StartCommit、Terminal/
+ENV/VFS/Stream/shell及durable Audit均保留真实验收。正式默认boot对旧POC的一次整体cutover
+仍按C7/M1执行；C4不保留C3/C4运行期兼容模式，也不因本设计门完成而声明长期任务VERIFIED。

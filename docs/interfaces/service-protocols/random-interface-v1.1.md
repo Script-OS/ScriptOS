@@ -451,11 +451,11 @@ AddressSpace reclaim 与 exact scrub receipt，失败时允许 Process 退出等
 4. `scriptos-entropy`静态 service implementation、secret mappings、source bulk、InitialHandlePlan、Ready
    contract与 machine policy；随后形成 provenance 完整的 root package artifact，但仍不进入运行时。
 5. 先闭合 D90 production closure，再完成 Entropy 的静态 service implementation；随后把
-   PM/MM/block/virtio-rng/raw-store/Entropy 的 exact 六根 profile/manifest、signed bundle/raw image
+   PM/MM/Audit/block/virtio-rng/raw-store/Entropy 的 exact 七根 profile/manifest、signed bundle/raw image
    接入 `formal-c3`，再经 materialize/StartCommit 发布 `Ready(Unseeded)`，随后 source loop 才能从
    virtio-rng 获取批次并最终到 `CryptoReady`；才允许 QEMU NORMAL/VERIFY 故障矩阵。
-6. Package Store/Identity/Credential/bootstrap assembler不进入C3。它们只在C4的新generation中与前六根
-   一次形成exact十根，并同时闭合首个普通workspace；禁止把后四根以占位、可选root或兼容分支提前塞回C3。
+6. Package Store/Identity/Credential/bootstrap assembler不进入C3。它们只在C4的新generation中与前七根
+   一次形成exact十一根，并准备默认唯一normal workspace的装配输入（不激活用户workspace）；禁止把后四根以占位、可选root或兼容分支提前塞回C3。
 
 参考算法与术语边界：
 

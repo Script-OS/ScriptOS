@@ -1,5 +1,9 @@
 # 启动文件系统与启动交接（原 §2.13 主干）
 
+> 2026-09-09：C3七根出口与C4设计门已完成，当前按[十一根实施窗口](../../../openspec/changes/poc-to-target-cutover/c4-implementation-design.md)接线。
+> C4默认唯一normal workspace只准备声明/依赖输入；已有用户记录不等于本代认证，
+> 不使用占位UserId生成用户Assembly、admission或StartCommit。新root运行出口尚未达到。
+
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 
