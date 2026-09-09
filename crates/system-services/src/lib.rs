@@ -6,6 +6,7 @@
 
 #![no_std]
 
+pub mod credential_recovery;
 pub mod device_data;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod identity_raw;

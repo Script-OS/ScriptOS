@@ -220,72 +220,62 @@ fn observe(image: &[u8]) -> Result<Observation, &'static str> {
         observed.sequence,
         summary.latest.map_or(0, |record| record.sequence)
     );
-    // The original provider core checks the complete actual Head history. Credential below consumes
-    // only serialized resolver responses; this host harness still does not authenticate an Endpoint.
     let current = lookup_ref(
         image,
         &mounted,
         credential_domain().raw(),
         cj::head_ref_key(),
     );
-    let mut material = Vec::new();
-    let mut cursor = current.map(|r| r.object_id());
-    while let Some(id) = cursor {
-        if material.len() >= 4 {
-            return Err("Credential history budget");
-        }
-        let log = claimed_bytes(image, &mounted, credential_domain(), id);
-        let fields = cj::JournalRecord::parse(&log).unwrap().input();
-        let request = resolver_request(resolver::Query::ResolveCreation {
-            event: fields.identity_event,
-        });
-        let mut response = vec![0; resolver::MAX_OBSERVATION_BYTES];
-        let reply = source
-            .reply(
-                identity_receive::policy(),
-                identity_receive::envelope(request, 10),
-                &mut response,
-            )
-            .unwrap();
-        if reply.status() == resolver::Status::NotFound {
-            return Err("Identity event is outside recovered Head");
-        }
-        assert_eq!(reply.status(), resolver::Status::Success);
-        response.truncate(reply.inline_words()[0] as usize);
-        let record = claimed_bytes(
-            image,
-            &mounted,
-            credential_domain(),
-            fields.credential_record,
-        );
-        cursor = (fields.previous != [0; 32]).then_some(fields.previous);
-        material.push((log, record, response));
-    }
-    material.reverse();
-    let entries: Vec<_> = material
-        .iter()
-        .map(|(log, record, response)| {
-            let event = cj::JournalRecord::parse(log)
-                .unwrap()
-                .input()
-                .identity_event;
-            let observation = resolver::Observation::parse(
-                resolver_request(resolver::Query::ResolveCreation { event }),
-                STORE,
-                response,
-            )
-            .unwrap();
-            let source = observation.entry.unwrap();
-            cj::HistoryEntry::parse(
-                log,
-                record,
-                source.record().as_bytes(),
-                source.user().as_bytes(),
-            )
-            .unwrap()
-        })
-        .collect();
-    let summary = cj::check_history(STORE, current.map(|r| r.object_id()), &entries, 4).unwrap();
+    let buffer = resolver_request(resolver::Query::DescribeRecovery).buffer;
+    let mut recovered = scriptos_system_services::credential_recovery::RecoveredHistory::new();
+    let summary = recovered
+        .recover(
+            STORE,
+            Ok(current.map(|r| r.object_id())),
+            4,
+            buffer,
+            |object_id, output| {
+                let bytes = claimed_bytes(image, &mounted, credential_domain(), object_id);
+                if bytes.len() > output.len() {
+                    return Err("Credential object too large");
+                }
+                output[..bytes.len()].copy_from_slice(&bytes);
+                Ok(bytes.len())
+            },
+            |request, output| {
+                let reply = source
+                    .reply(
+                        identity_receive::policy(),
+                        identity_receive::envelope(request, 10),
+                        output,
+                    )
+                    .map_err(|_| "Identity resolver failed")?;
+                if reply.status() == resolver::Status::NotFound {
+                    return Err("Identity event is outside recovered Head");
+                }
+                if reply.status() != resolver::Status::Success {
+                    return Err("Identity resolver failed");
+                }
+                Ok(reply.inline_words()[0] as usize)
+            },
+        )
+        .map_err(|error| match error {
+            scriptos_system_services::credential_recovery::RecoveryError::Source(message) => {
+                message
+            }
+            scriptos_system_services::credential_recovery::RecoveryError::IdentityHeadChanged => {
+                "Identity Head changed during recovery"
+            }
+            scriptos_system_services::credential_recovery::RecoveryError::Identity(_) => {
+                "Identity resolver failed"
+            }
+            scriptos_system_services::credential_recovery::RecoveryError::History(_) => {
+                "Credential history invalid"
+            }
+            scriptos_system_services::credential_recovery::RecoveryError::ObjectBinding => {
+                "Credential object binding failed"
+            }
+        })?;
     Ok(Observation {
         latest: summary.latest.map(|i| (i.phase, i.credential_id)),
         active: summary.active_credentials,

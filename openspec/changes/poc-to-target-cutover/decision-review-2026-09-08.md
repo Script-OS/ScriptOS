@@ -7304,3 +7304,54 @@ roster准入，不能称为signed generation验证。Native release重建、RV64
 identity-producer-default.log；ELF headers记录于target/identity-producer-elf.log。
 未运行QEMU；OpenSpec strict、目标rustfmt和diff检查通过。已有未归属
 native_code_closure_corpus删除保持原样、不纳入提交。§155 Entropy timeout债务仍单独保留。
+
+
+## 157. Credential恢复消费本domain Head与固定Identity观察
+
+承接§156，继续5.4。新增Credential RecoveredHistory，把原enrollment checker接到有界
+取数路径；原双domain磁盘恢复corpus也改用它，不再先由host Vec拼出Credential历史。
+它仍是实际服务将调用的恢复核心，尚未交付Credential Entry/Ready、Native IPC、secret
+MM profile或服务ELF；不把恢复summary当作CryptoReady、authentication或session。
+
+按授权采用的实现取舍：
+
+- C4初始工件最多恢复64条Credential journal，调用方预算只能收紧。取每条journal前检查
+  容量，已解析Head sequence超过上限时在读取子记录前拒绝；缺页、短对象或预算不足不
+  变成空库。Head None只接受实际ReadRef的已验证缺席，Head错误先撤销旧summary。
+- store来自本服务已核对的原raw session；C4的Identity与Credential共享同一个raw store，
+  权限分别落在domain 2/3。先DescribeRecovery捕获Identity的Head、sequence、created_users，
+  每个ResolveCreation都必须和这次观察完全一致。原Response parser检查请求事件、独立
+  store及原User/membership bytes；NotFound仍是恢复错误，不是可自行Abort的依据。
+- resolver callback接实际Request及原MM owner Buffer句柄。核心不合成handle、不直接读
+  domain 2、不创建Head证明token；当前Endpoint来源、terminal/custody和完整raw claimed
+  对象由后续Native adapter负责。C4 Identity只读，观察变化直接使整个load失败，不拼接
+  多个Head视图，也不在核心自行重试未知调用。
+- 每条原journal、256-byte CredentialRecord和完整Identity响应留在固定root-local存储。
+  从数组尾部逆向填充后已经是oldest-first，不reverse秘密bytes。只为原check_history临时
+  建立MaybeUninit借用前缀；它只含已初始化的借用视图，没有owned/drop资源，不给秘密
+  RecordBytes或CredentialRecord增加Clone/Copy/Debug，也不新增第二份历史检查器或索引。
+- 复用仓库已有zeroize 1.9无默认特性依赖。重载开始、任一返回错误、显式invalidate与正常
+  Drop都清零全部槽，包括读取失败前已经写入的部分数据；只有完整原checker成功才发布
+  summary。Secret存储与调用栈的分类、raw/Identity Buffer的窗口和D90回收仍需实际接线。
+  此处清零不证明raw custody，不触碰可能仍在transfer中的source页，也不声称Rust Drop
+  能处理异常终止。Native调用栈须为SystemSecret，不能因局部数据是借用而省去分类/擦除。
+
+原Prepared/Activated/Aborted、ID烧号、同版本verifier不可变、EMPTY window及Identity
+相邻事件绑定全部复用shared checker。恢复可以报告未终结Prepared，但不据此生成terminal、
+默认用户或凭据。后续正式Entry/Ready和machine预算须绑定这项64-record上限及实际secret
+布局；C5 KDF、尝试/轮换链与会话门保持独立。内核栈沿用256KiB基线，允许按实测扩大。
+
+新增5项测试覆盖0/1/2/3/4/63/64条合法前缀、Pending/terminal与显式清零；4条历史的全部
+8次raw读取和5次resolver调用逐点失败，先载入旧成功状态再验证撤销及部分写入清零；
+0/63预算与65条Head在子读取前拒绝；错store、另一合法Head观察、NotFound、截断响应，
+以及原对象hash/长度/verifier篡改均拒绝。测试数据为合成verifier，无真实密码或runtime权限。
+原双domain corpus保留64个真实raw Head CAS中断快照、RecoverOpen和孤立Identity Created
+拒绝，改由同一个服务恢复器消费；没有降低原持久链或跨domain来源门。
+
+验证：5项恢复定向测试及原64快照corpus通过，日志target/credential-recovery-tests.log和
+credential-recovery-durable.log。Native自定义target的release服务库、RV64服务库与shared
+无默认特性检查通过，日志credential-recovery-native.log、credential-recovery-rv64.log和
+credential-recovery-default.log。packaging/shared/system-services全量792项通过，日志
+target/credential-recovery-full.log；只有原Entropy host二进制12条dead-code warning。
+目标rustfmt、OpenSpec strict和diff检查通过。尚未构建Credential服务ELF或运行QEMU，
+5.4保持开放。未归属native_code_closure_corpus工作区删除保持原样、不纳入提交。

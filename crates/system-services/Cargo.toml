@@ -15,6 +15,7 @@ runtime-native = { path = "../runtime-native" }
 shared = { path = "../shared", features = ["boot-handoff", "raw-store-format"] }
 virtio-block-core = { path = "../virtio-block-core" }
 virtio-mmio-core = { path = "../virtio-mmio-core" }
+zeroize = { version = "1.9", default-features = false }
 
 [[bin]]
 name = "scriptos-pm"

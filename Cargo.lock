@@ -396,6 +396,7 @@ dependencies = [
  "shared",
  "virtio-block-core",
  "virtio-mmio-core",
+ "zeroize",
 ]
 
 [[package]]

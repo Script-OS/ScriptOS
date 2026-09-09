@@ -157,6 +157,11 @@ runtime兼容分支；真实generation仍由完整profile准入。Identity Ready
 Credential/assembler的编译期角色绑定。其producer和MM专用页profile已在§156形成独立
 工件输入；十一根完整接线仍未完成，工件生成不等于已启动或已发布Ready。
 
+临时§157为Credential接入固定64条Head读取器，原enrollment checker消费实际获取的
+Credential bytes与同一次Identity恢复观察；失败和重载清零全部owned槽。原双domain
+64个raw快照改用此恢复器。当前只是Native可构建核心，实际Entry/Ready、secret raw/MM
+窗口、调用栈和D90回收仍需随Credential root接线验证，不把库测试当作服务运行证据。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。
