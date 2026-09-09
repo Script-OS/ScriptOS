@@ -10,7 +10,7 @@ use shared::{
 use zeroize::Zeroize;
 
 /// Initial C4 artifact ceiling. A longer history is incomplete, never silently truncated.
-pub const MAX_HISTORY_RECORDS: usize = 64;
+pub const MAX_HISTORY_RECORDS: usize = shared::system_boot::CREDENTIAL_MAX_HISTORY_RECORDS as usize;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RecoveryError<E> {

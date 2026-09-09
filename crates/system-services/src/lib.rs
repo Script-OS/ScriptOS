@@ -6,7 +6,11 @@
 
 #![no_std]
 
+#[cfg(any(target_os = "scriptos", test))]
+mod boot_invocation;
 pub mod credential_recovery;
+#[cfg(any(target_os = "scriptos", test))]
+pub mod credential_runtime;
 pub mod device_data;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod identity_raw;

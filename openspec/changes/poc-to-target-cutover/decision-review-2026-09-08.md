@@ -7355,3 +7355,77 @@ credential-recovery-default.log。packaging/shared/system-services全量792项�
 target/credential-recovery-full.log；只有原Entropy host二进制12条dead-code warning。
 目标rustfmt、OpenSpec strict和diff检查通过。尚未构建Credential服务ELF或运行QEMU，
 5.4保持开放。未归属native_code_closure_corpus工作区删除保持原样、不纳入提交。
+
+
+## 158. Credential真实入口、双窗口调用和classified ELF
+
+承接§157，继续5.1/5.4。Credential现在有可构建的Native入口、原MM/raw/Identity调用路径，
+以及把实际ELF转换为原RootImagePlan/image的专用模式。它还没有完整root工件producer、
+provenance和十一根machine接线；当前七根generation未改变，不提前启动部分新根。
+合同补入credential-security-v1.0.md的C4恢复入口一节，以下是本轮按授权采用的取舍。
+
+C4只恢复控制面，不预建没有consumer的Credential provider或未使用的Entropy client。
+五槽为ProcessSelf/Clock/raw/MM/Identity，Entry为SOS.CRD.BOOT.v1!，grant revision 1；
+Ready只表示64条上限内的完整enrollment恢复，不表示verify或CryptoReady。原十二条依赖边
+中的Credential←Entropy+Identity保持，依赖就绪不自动产生Endpoint授权。C5新salt、KDF、
+用户创建、session和admission仍需自己的完整门，不能把C4 summary升级为这些能力。
+
+Ready v1绑定原五句柄、rights、接口与operation集合、own/Identity角色、call/idle/retry预算、
+raw和Identity wire尺寸、原Credential journal/record、96KiB状态区与SystemSecret栈、两个
+bulk key/slot/class/mode/budget/deadline/RW/ReturnOnAnyTerminal。实际mapping index从ELF取，
+不写进shared输入造成工件构建环。64条容量由原shared合同唯一提供，服务读取器引用它。
+
+入口检查原StartupData Entry/no argv/NoEnvironment，再从ProcessSelf检查role 10；依然使用
+唯一QEMU十一角色种子。MM以key/request ID 1获取raw秘密页，以2获取Identity普通页，各自
+只有明确Pending可在同一request和首次deadline重试。两页地址必须不同、非零、对齐，MM
+返回同handle、错GVA/长度或关闭失败立即fail-stop；第二项失败也不继续使用第一项结果。
+恢复成功后原BootRootReady提交，之后只沿原Clock SleepUntil停驻；非预期错误进入D90。
+
+raw沿原RawStoreInvocation解码完整Session、Credential Head与claimed对象；Identity用原
+Request descriptor/Snapshot/Endpoint Start/Reply decoder。两路都完整TakeResult和Close后
+才进入owner页。在有限的无trap回调中解析/hash/copy后zeroize全页，包括业务正文错误；
+原Credential核心还负责清零本地历史。非规范typed结果或关闭失败不算成功归还证明，此时
+不碰窗口，交给原pre-Ready失败/D90。测试明确区分这条边界，没有把额外内存访问当作擦除。
+两个同步回调用局部RefCell的checked borrow共享executor，避免构造裸指针别名；没有堆、
+并行调用或持久client registry。
+
+Identity原terminal算法移到本服务族内部boot_invocation，增加实际clock与grace参数，
+Identity仍用自己的角色合同调用。算法保持一次cancel、一次有界grace、同invocation回收，
+迟到成功不恢复业务；Credential三个client复用它。没有顺带修改§155的Entropy timeout债务。
+
+linker采用原PIE动态metadata与PC-relative lla符号寻址。状态96KiB、raw 4KiB、Identity 4KiB
+三个PT_LOAD都是zero-file-byte RW/NX；禁止多余.data/.bss，未使用#[used]或ELF头改写。
+入口在状态区原地构造RecoveredHistory并有容量编译断言。专用ELF producer核对三个绝对符号、
+精确长度、互异与无额外可写LOAD，state/raw和stack标SystemSecret、Identity响应页Ordinary，
+其余mode不变。测试工件采用512KiB服务栈；内核Thread/idle仍为256KiB基线，按需扩容，
+不压构造函数或借用视图的单帧。
+
+实际Credential ELF为ET_DYN、RV64 integer lp64/RVC、OSABI/ABIversion=0/0，无relocation；
+state RVA0x11000/96KiB，raw RVA0x29000/4KiB，Identity RVA0x2a000/4KiB。实际ELF测试已通过
+原plan/image转换及class/stack/Entry核对，使用fixture package digest、image ordinal39；
+不能据此声称完整provenance或signed generation验证。完整producer继续下一切片。
+
+现有MM/MemoryControl SystemSecret例外只允许Entropy→rng。Credential→raw还必须随5.2/5.6
+加入精确联合门，核对owner/provider角色、Endpoint、operation与mapping；raw服务及I/O暂存
+中的秘密流也需要闭合，不把当前Credential页的正确分类当作端到端保密证据。Identity窗口
+保持Ordinary，不复用秘密页，不添加全局Secret豁免。没有运行QEMU，5.1/5.2/5.4/5.6保持开放。
+
+低消耗子代理完成合同、入口/linker和ELF机械修改，父代理核对实际构建并修正遗漏的PC-relative
+寻址、PIE metadata与测试字段/窗口假设，补齐真实typed调用脚本。新增5项runtime测试覆盖
+空库和一条Prepared的完整raw→Identity链、原descriptor和Request绑定、成功页擦除、坏raw
+hash/截断/错Identity store/NotFound、timeout迟到结果、Snapshot/Invocation Close失败、
+无归还证明时aligned sentinel页不被访问，以及MM两个request/key、同deadline Pending/四次
+上限与错窗口/alias拒绝。原Identity调用回归继续通过；共享合同另有独立Ready preimage两项
+测试。无默认特性检查发现并修正Clock right名称只在boot-handoff导入的问题，原generated
+profile编译测试也覆盖了该故障。
+
+验证日志：target/credential-runtime-tests.log、credential-reaper-regression.log；实际Credential
+release构建credential-entry-native.log和ELF转换credential-entry-real-elf.log通过。原Identity
+release及完整独立producer回归通过，日志credential-entry-identity-native.log与
+credential-entry-identity-producer.log，使用测试provenance。RV64库/无默认shared分别记录于
+credential-entry-rv64.log、credential-entry-default.log。packaging/shared/system-services全量
+800项通过，日志target/credential-entry-full.log；仅保留原Entropy host二进制12条dead-code
+warning。最终Credential release重建及实际ELF转换复验通过，目标rustfmt、OpenSpec strict
+和diff检查通过。并行Cargo曾在嵌套profile编译时等待共享缓存锁，结束本任务等待进程后
+按顺序重跑完整验证；没有修改测试或干预其他项目的构建。
+未归属native_code_closure_corpus工作区删除保持原样；无关shared/lib.rs排序噪声已恢复。

@@ -7,13 +7,9 @@ mod tests;
 
 use crate::identity_recovery::{RecoveredHistory, RecoveryError};
 use runtime_native::trap::{
-    BootMonotonicInstant, ControlBufferSnapshot, InvocationTakeResultDelivery, IpcWaitResult,
-    KernelCallError, KernelCallSuccess, RawStoreInvocation, TrapCall,
+    ControlBufferSnapshot, KernelCallError, KernelCallSuccess, RawStoreInvocation, TrapCall,
 };
-use shared::kernel_abi::{
-    AbsoluteDeadline, InvocationResultEnvelope, KernelStatus, RawHandle,
-    INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
-};
+use shared::kernel_abi::{AbsoluteDeadline, InvocationResultEnvelope, RawHandle};
 use shared::raw_store::RAW_STORE_PAGE_BYTES;
 use shared::raw_store_service::{
     RawStoreEndpointRequest as Request, RawStoreProviderStatus as Status, RawStoreRefObservation,
@@ -184,11 +180,11 @@ fn copy_object(id: [u8; 32], bytes: &[u8], output: &mut [u8]) -> Result<usize, R
 pub(crate) fn deadline(
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<AbsoluteDeadline, KernelCallError> {
-    let clock = system_boot::identity_initial_handles()[system_boot::IDENTITY_CLOCK_SLOT as usize];
-    let now = execute(TrapCall::clock_now(clock).map_err(KernelCallError::Kernel)?)
-        .and_then(BootMonotonicInstant::from_call_success)?;
-    now.checked_add_ticks(system_boot::IDENTITY_RAW_REQUEST_WINDOW_TICKS)
-        .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+    crate::boot_invocation::deadline(
+        system_boot::identity_initial_handles()[system_boot::IDENTITY_CLOCK_SLOT as usize],
+        system_boot::IDENTITY_RAW_REQUEST_WINDOW_TICKS,
+        execute,
+    )
 }
 
 fn call_raw(
@@ -251,47 +247,11 @@ pub(crate) fn take_terminal(
     end: AbsoluteDeadline,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<InvocationResultEnvelope, KernelCallError> {
-    let wait = |end, execute: &mut _| {
-        TrapCall::wait_invocation_terminal(invocation, 0, end)
-            .map_err(KernelCallError::Kernel)
-            .and_then(execute)
-            .and_then(IpcWaitResult::from_invocation_call_success)
-    };
-    let timeout = match wait(end, &mut *execute) {
-        Ok(_) => None,
-        Err(KernelCallError::Kernel(
-            status @ (KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch),
-        )) => {
-            let cancel = TrapCall::invocation_cancel(invocation)
-                .map_err(KernelCallError::Kernel)
-                .and_then(&mut *execute)
-                .and_then(KernelCallSuccess::expect_empty);
-            match cancel {
-                Ok(())
-                | Err(KernelCallError::Kernel(
-                    KernelStatus::AlreadyCompleted | KernelStatus::Cancelled,
-                )) => {}
-                Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
-            }
-            // One new deadline only for reaping this same cancelled invocation; never retry
-            // the provider operation or accept its late success as recovery evidence.
-            let grace = deadline(execute).map_err(|_| KernelCallError::NonCanonicalSuccess)?;
-            wait(grace, &mut *execute).map_err(|_| KernelCallError::NonCanonicalSuccess)?;
-            Some(status)
-        }
-        Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
-    };
-    let mut bytes = [0; INVOCATION_RESULT_ENVELOPE_MAX_BYTES];
-    let delivery =
-        TrapCall::invocation_take_result(invocation, bytes.as_mut_ptr() as u64, bytes.len() as u64)
-            .map_err(KernelCallError::Kernel)
-            .and_then(&mut *execute)
-            .and_then(InvocationTakeResultDelivery::from_call_success)
-            .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
-    let envelope = InvocationResultEnvelope::decode(&bytes[..delivery.envelope_bytes()])
-        .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
-    match timeout {
-        Some(status) => Err(KernelCallError::Kernel(status)),
-        None => Ok(envelope),
-    }
+    crate::boot_invocation::take_terminal(
+        invocation,
+        end,
+        system_boot::identity_initial_handles()[system_boot::IDENTITY_CLOCK_SLOT as usize],
+        system_boot::IDENTITY_RAW_REQUEST_WINDOW_TICKS,
+        execute,
+    )
 }

@@ -48,3 +48,7 @@ path = "src/bin/audit.rs"
 [[bin]]
 name = "scriptos-identity"
 path = "src/bin/identity.rs"
+
+[[bin]]
+name = "scriptos-credential"
+path = "src/bin/credential.rs"

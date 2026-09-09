@@ -27,6 +27,9 @@ const RAW_STORE_READ_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_raw_store_read_bu
 const RAW_STORE_WRITE_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_raw_store_write_buffer_start";
 const AUDIT_SPOOL_START_SYMBOL: &[u8] = b"__scriptos_audit_spool_start";
 const IDENTITY_RAW_READ_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_identity_read_buffer_start";
+const CREDENTIAL_STATE_START_SYMBOL: &[u8] = b"__scriptos_credential_state_start";
+const CREDENTIAL_RAW_READ_START_SYMBOL: &[u8] = b"__scriptos_credential_raw_read_start";
+const CREDENTIAL_IDENTITY_READ_START_SYMBOL: &[u8] = b"__scriptos_credential_identity_read_start";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RootElfBuildPolicy {
@@ -54,6 +57,8 @@ pub struct RootElfArtifact {
     pub audit_spool_mapping_index: Option<u32>,
     /// Identity mode only: exact zero-file-byte RW+NX raw-read mapping.
     pub identity_raw_mapping_index: Option<u32>,
+    /// Credential mode only: state, raw-read and Identity-response mapping indices.
+    pub credential_mapping_indices: Option<[u32; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +71,7 @@ pub struct EntropyRootElfBuildPolicy {
 
 pub type AuditRootElfBuildPolicy = EntropyRootElfBuildPolicy;
 pub type IdentityRootElfBuildPolicy = EntropyRootElfBuildPolicy;
+pub type CredentialRootElfBuildPolicy = EntropyRootElfBuildPolicy;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RootElfBuildError {
@@ -89,6 +95,7 @@ pub enum RootElfBuildError {
     InvalidEntropyWindow,
     InvalidAuditSpool,
     InvalidIdentityRawWindow,
+    InvalidCredentialWindows,
     SizeOverflow,
     Plan(BootRootEncodeError),
 }
@@ -206,12 +213,40 @@ pub fn build_identity_root_elf_artifact(
     )
 }
 
+/// Convert the Credential root ELF. Its two secret windows and classified stack are part of the
+/// formal producer boundary; the Identity response window remains Ordinary.
+pub fn build_credential_root_elf_artifact(
+    elf: &[u8],
+    policy: CredentialRootElfBuildPolicy,
+) -> Result<RootElfArtifact, RootElfBuildError> {
+    if policy.stack_bytes < ROOT_PAGE_BYTES
+        || policy.stack_bytes % ROOT_PAGE_BYTES != 0
+        || policy.package_revision_digest == [0; 32]
+        || policy.entry_contract != shared::system_boot::CREDENTIAL_ENTRY_CONTRACT_ID
+    {
+        return Err(RootElfBuildError::InvalidPolicy);
+    }
+    build_root_elf_artifact_with_mode(
+        elf,
+        RootElfBuildPolicy {
+            root_image_bytes_object: policy.root_image_bytes_object,
+            stack_bytes: policy.stack_bytes,
+            package_revision_digest: policy.package_revision_digest,
+            entry_contract: shared::system_boot::CREDENTIAL_ENTRY_CONTRACT_ID,
+            driver_dma_page_count: None,
+            raw_store_bulk_buffer_page_count: None,
+        },
+        RootElfMode::Credential,
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RootElfMode {
     Default,
     Entropy,
     Audit,
     Identity,
+    Credential,
 }
 
 fn build_root_elf_artifact_with_mode(
@@ -226,8 +261,10 @@ fn build_root_elf_artifact_with_mode(
         return Err(RootElfBuildError::InvalidPolicy);
     }
     let has_raw_store_bulk = policy.raw_store_bulk_buffer_page_count.is_some();
-    if matches!(mode, RootElfMode::Entropy | RootElfMode::Audit)
-        && (policy.driver_dma_page_count.is_some() || has_raw_store_bulk)
+    if matches!(
+        mode,
+        RootElfMode::Entropy | RootElfMode::Audit | RootElfMode::Credential
+    ) && (policy.driver_dma_page_count.is_some() || has_raw_store_bulk)
     {
         return Err(RootElfBuildError::InvalidPolicy);
     }
@@ -247,6 +284,12 @@ fn build_root_elf_artifact_with_mode(
         &[AUDIT_SPOOL_START_SYMBOL]
     } else if matches!(mode, RootElfMode::Identity) {
         &[IDENTITY_RAW_READ_BUFFER_START_SYMBOL]
+    } else if matches!(mode, RootElfMode::Credential) {
+        &[
+            CREDENTIAL_STATE_START_SYMBOL,
+            CREDENTIAL_RAW_READ_START_SYMBOL,
+            CREDENTIAL_IDENTITY_READ_START_SYMBOL,
+        ]
     } else if policy.driver_dma_page_count.is_some() {
         &[DRIVER_DMA_START_SYMBOL]
     } else if policy.raw_store_bulk_buffer_page_count.is_some() {
@@ -347,6 +390,41 @@ fn build_root_elf_artifact_with_mode(
             return Err(RootElfBuildError::InvalidIdentityRawWindow);
         }
         Some(u32::try_from(index).map_err(|_| RootElfBuildError::SizeOverflow)?)
+    } else {
+        None
+    };
+    let credential_mapping_indices = if matches!(mode, RootElfMode::Credential) {
+        let expected = [
+            u64::from(shared::system_boot::CREDENTIAL_STATE_PAGE_COUNT)
+                .checked_mul(ROOT_PAGE_BYTES)
+                .ok_or(RootElfBuildError::InvalidCredentialWindows)?,
+            ROOT_PAGE_BYTES,
+            ROOT_PAGE_BYTES,
+        ];
+        let mut found = [0u32; 3];
+        for (symbol_index, declared_start) in template.required_absolute_symbols.iter().enumerate()
+        {
+            let declared_start =
+                declared_start.ok_or(RootElfBuildError::InvalidCredentialWindows)?;
+            let index =
+                zeroed_rw_mapping_at(&template.mappings, declared_start, expected[symbol_index])
+                    .ok_or(RootElfBuildError::InvalidCredentialWindows)?;
+            if found[..symbol_index].contains(&(index as u32))
+                || index == template.entry_mapping_index
+            {
+                return Err(RootElfBuildError::InvalidCredentialWindows);
+            }
+            found[symbol_index] = index as u32;
+        }
+        if template
+            .mappings
+            .iter()
+            .enumerate()
+            .any(|(index, mapping)| mapping.write && !found.contains(&(index as u32)))
+        {
+            return Err(RootElfBuildError::InvalidCredentialWindows);
+        }
+        Some(found)
     } else {
         None
     };
@@ -459,6 +537,8 @@ fn build_root_elf_artifact_with_mode(
             },
             security_class: if entropy_mapping_indices
                 .is_some_and(|indices| indices[0] == index as u32 || indices[1] == index as u32)
+                || credential_mapping_indices
+                    .is_some_and(|indices| indices[0] == index as u32 || indices[1] == index as u32)
             {
                 MemorySecurityClass::SystemSecret
             } else {
@@ -501,7 +581,7 @@ fn build_root_elf_artifact_with_mode(
     let stack_mapping_index = mappings.len();
     mappings.push(RootImageMappingSpec {
         kind: RootImageMappingKind::Stack,
-        security_class: if matches!(mode, RootElfMode::Entropy) {
+        security_class: if matches!(mode, RootElfMode::Entropy | RootElfMode::Credential) {
             MemorySecurityClass::SystemSecret
         } else {
             MemorySecurityClass::Ordinary
@@ -564,6 +644,7 @@ fn build_root_elf_artifact_with_mode(
         entropy_mapping_indices,
         audit_spool_mapping_index,
         identity_raw_mapping_index,
+        credential_mapping_indices,
     })
 }
 
@@ -914,6 +995,46 @@ pub(crate) mod tests {
         elf
     }
 
+    pub(crate) fn credential_fixture_elf() -> Vec<u8> {
+        let mut elf = entropy_fixture_elf();
+        put_u64(
+            &mut elf,
+            ELF_HEADER_BYTES + 2 * PROGRAM_HEADER_BYTES + 40,
+            u64::from(shared::system_boot::CREDENTIAL_STATE_PAGE_COUNT) * ROOT_PAGE_BYTES,
+        );
+        put_u64(
+            &mut elf,
+            ELF_HEADER_BYTES + 3 * PROGRAM_HEADER_BYTES + 16,
+            0x1a000,
+        );
+        put_u64(
+            &mut elf,
+            ELF_HEADER_BYTES + 4 * PROGRAM_HEADER_BYTES + 16,
+            0x1b000,
+        );
+        let names = [
+            b"__scriptos_credential_state_start".as_slice(),
+            b"__scriptos_credential_raw_read_start".as_slice(),
+            b"__scriptos_credential_identity_read_start".as_slice(),
+        ];
+        let mut strings = vec![0u8];
+        let mut offsets = [0u32; 3];
+        for (index, name) in names.iter().enumerate() {
+            offsets[index] = strings.len() as u32;
+            strings.extend_from_slice(name);
+            strings.push(0);
+        }
+        elf[0x3160..0x3160 + 96].fill(0);
+        elf[0x3160..0x3160 + strings.len()].copy_from_slice(&strings);
+        put_u64(&mut elf, 0x30a0, strings.len() as u64);
+        for (index, offset) in offsets.into_iter().enumerate() {
+            put_u32(&mut elf, 0x3118 + index * 24, offset);
+        }
+        put_u64(&mut elf, 0x3118 + 1 * 24 + 8, 0x1a000);
+        put_u64(&mut elf, 0x3118 + 2 * 24 + 8, 0x1b000);
+        elf
+    }
+
     pub(crate) fn entropy_policy() -> EntropyRootElfBuildPolicy {
         EntropyRootElfBuildPolicy {
             root_image_bytes_object: 3,
@@ -1106,6 +1227,146 @@ pub(crate) mod tests {
         assert_eq!(
             build_audit_root_elf_artifact(&wrong_size, policy).unwrap_err(),
             RootElfBuildError::InvalidAuditSpool
+        );
+    }
+
+    #[test]
+    fn credential_requires_exact_secret_and_identity_windows() {
+        let policy = CredentialRootElfBuildPolicy {
+            root_image_bytes_object: 11,
+            stack_bytes: 64 * 1024,
+            package_revision_digest: [0xC4; 32],
+            entry_contract: shared::system_boot::CREDENTIAL_ENTRY_CONTRACT_ID,
+        };
+        let artifact =
+            build_credential_root_elf_artifact(&credential_fixture_elf(), policy).unwrap();
+        let indices = artifact.credential_mapping_indices.unwrap();
+        let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
+        assert_eq!(
+            plan.mapping(indices[0] as usize).unwrap().memory_bytes,
+            u64::from(shared::system_boot::CREDENTIAL_STATE_PAGE_COUNT) * ROOT_PAGE_BYTES
+        );
+        assert_eq!(
+            plan.mapping(indices[1] as usize).unwrap().memory_bytes,
+            ROOT_PAGE_BYTES
+        );
+        assert_eq!(
+            plan.mapping(indices[2] as usize).unwrap().memory_bytes,
+            ROOT_PAGE_BYTES
+        );
+        assert_eq!(
+            plan.mapping(indices[0] as usize).unwrap().security_class,
+            MemorySecurityClass::SystemSecret
+        );
+        assert_eq!(
+            plan.mapping(indices[1] as usize).unwrap().security_class,
+            MemorySecurityClass::SystemSecret
+        );
+        assert_eq!(
+            plan.mapping(indices[2] as usize).unwrap().security_class,
+            MemorySecurityClass::Ordinary
+        );
+        assert_eq!(
+            plan.mapping(plan.header().stack_mapping_index as usize)
+                .unwrap()
+                .security_class,
+            MemorySecurityClass::SystemSecret
+        );
+
+        let wrong_entry = credential_fixture_elf();
+        assert_eq!(
+            build_credential_root_elf_artifact(
+                &wrong_entry,
+                CredentialRootElfBuildPolicy {
+                    entry_contract: shared::system_boot::IDENTITY_ENTRY_CONTRACT_ID,
+                    ..policy
+                }
+            )
+            .unwrap_err(),
+            RootElfBuildError::InvalidPolicy
+        );
+        let mut missing = credential_fixture_elf();
+        put_u32(&mut missing, 0x3118, 0);
+        assert_eq!(
+            build_credential_root_elf_artifact(&missing, policy).unwrap_err(),
+            RootElfBuildError::InvalidCredentialWindows
+        );
+        let mut alias = credential_fixture_elf();
+        put_u32(&mut alias, 0x3148, 1);
+        assert_eq!(
+            build_credential_root_elf_artifact(&alias, policy).unwrap_err(),
+            RootElfBuildError::InvalidCredentialWindows
+        );
+        let mut source = credential_fixture_elf();
+        put_u64(
+            &mut source,
+            ELF_HEADER_BYTES + 3 * PROGRAM_HEADER_BYTES + 32,
+            1,
+        );
+        assert_eq!(
+            build_credential_root_elf_artifact(&source, policy).unwrap_err(),
+            RootElfBuildError::InvalidCredentialWindows
+        );
+        let mut size = credential_fixture_elf();
+        put_u64(
+            &mut size,
+            ELF_HEADER_BYTES + 2 * PROGRAM_HEADER_BYTES + 40,
+            4096,
+        );
+        assert_eq!(
+            build_credential_root_elf_artifact(&size, policy).unwrap_err(),
+            RootElfBuildError::InvalidCredentialWindows
+        );
+        let mut extra = credential_fixture_elf();
+        program_header(&mut extra, 6, PT_LOAD, PF_R | PF_W, 0, 0x1c000, 0, 4096);
+        put_u16(&mut extra, 56, 7);
+        assert_eq!(
+            build_credential_root_elf_artifact(&extra, policy).unwrap_err(),
+            RootElfBuildError::InvalidCredentialWindows
+        );
+    }
+
+    #[test]
+    #[ignore = "requires SCRIPTOS_FORMAL_CREDENTIAL_ELF to name the built Native ELF"]
+    fn credential_real_elf_has_the_formal_root_shape() {
+        let path = std::env::var("SCRIPTOS_FORMAL_CREDENTIAL_ELF")
+            .expect("SCRIPTOS_FORMAL_CREDENTIAL_ELF must name an absolute Credential ELF path");
+        assert!(std::path::Path::new(&path).is_absolute());
+        let elf = std::fs::read(path).expect("read formal Credential ELF");
+        let policy = CredentialRootElfBuildPolicy {
+            root_image_bytes_object: 39,
+            stack_bytes: 512 * 1024,
+            package_revision_digest: [0xC4; 32],
+            entry_contract: shared::system_boot::CREDENTIAL_ENTRY_CONTRACT_ID,
+        };
+        let artifact = build_credential_root_elf_artifact(&elf, policy).unwrap();
+        let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
+        plan.validate_image_bytes(policy.root_image_bytes_object, &artifact.image)
+            .unwrap();
+        let indices = artifact.credential_mapping_indices.unwrap();
+        assert_eq!(
+            plan.mapping(indices[0] as usize).unwrap().security_class,
+            MemorySecurityClass::SystemSecret
+        );
+        assert_eq!(
+            plan.mapping(indices[1] as usize).unwrap().security_class,
+            MemorySecurityClass::SystemSecret
+        );
+        assert_eq!(
+            plan.mapping(indices[2] as usize).unwrap().security_class,
+            MemorySecurityClass::Ordinary
+        );
+        assert_eq!(
+            plan.mapping(plan.header().stack_mapping_index as usize)
+                .unwrap()
+                .security_class,
+            MemorySecurityClass::SystemSecret
+        );
+        assert_eq!(
+            plan.mapping(plan.header().entry_mapping_index as usize)
+                .unwrap()
+                .kind,
+            RootImageMappingKind::SealedImage
         );
     }
 

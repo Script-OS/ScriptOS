@@ -67,3 +67,43 @@ M1会话为原authority-local generational handle，最大1800秒硬期限，不
 exact UserId/credential generation/authentication epoch、当前Endpoint/Machine/ClockEpoch与
 目标许可。服务代际或clock代际变化使旧session失效；会话不上盘，不是可复制bearer token。
 会话slot/operation/attachment与完整Entry/Ready的定量编码继续5.1，不能从这些时长推导句柄。
+
+
+## C4恢复入口与秘密页
+
+C4使用`SOS.CRD.BOOT.v1!`入口，只完成原enrollment Head恢复；其ReadyContract为
+`ScriptOS Credential Recovery ReadyContract v1\0`。这不是verify、CryptoReady或登录许可。
+当前没有Credential provider Endpoint，也不持有未使用的Entropy client；原十一根
+StartAfter的Entropy/Identity边保持，C5上线enrollment/rotation时另行修订完整操作合同。
+
+五个初始槽固定为ProcessSelf 0、Clock 1、raw EndpointClient 2、MM EndpointClient 3、
+Identity EndpointClient 4，初始generation 1，grant revision 1。ProcessSelf只需
+SnapshotControlBuffer/DescribeBootContext，Clock只需ReadNow，三个client只有Invoke。
+raw允许DescribeSession/ReadObjectRange/ReadRef，Identity允许DescribeRecovery/ResolveCreation，
+MM只需AcquireBulkBufferWindow。原Invoke right没有operation子集，实际provider caller gate
+必须按同一machine输入收窄这些操作；Ready摘要不能代替入口授权。
+
+原MM profile key 1绑定Credential的一个4KiB SystemSecret RW/NX raw读取页，key 2绑定
+独立的4KiB Ordinary Identity响应页。两者均为WriteTransferred，operation budget 1，
+owner deadline window为u64::MAX/2，实际调用沿各自Endpoint的ReturnOnAnyTerminal规则。
+两个key各用request ID 1/2获取，只有明确Pending可在同一ID/首次deadline内重试，最多4次。
+错地址、错长度、相同Buffer handle或未知publication都失败。业务call和cleanup grace各有
+独立的1,000,000-tick上限，grace只回收同一调用，不重新执行业务；Ready后的idle sleep
+同样为1,000,000 ticks。
+
+固定恢复存储保留最多64条原记录，放在独立96KiB/24页ZeroedPrivate SystemSecret区域，
+调用栈也必须SystemSecret。linker只预留零文件字节，入口原地构造有效Rust状态；禁止
+把含secret的可写初始化image、普通.data/.bss或GOT当秘密载体。状态/raw页、Identity页
+和栈的实际mapping index由原ELF producer识别，不能写死在shared Ready合同中。
+
+任何source窗口都在typed terminal结果、Snapshot Close与Invocation Close完成后才读；
+在不含trap的有限读取/hash/copy后清零整个已归还页。恢复核心错误同时清零本地历史。
+非规范结果、取消收尾或Close失败没有成功的窗口归还证明，停止访问并进入原root失败/D90；
+不能为了清零而重新读取可能已transfer的页。正常路径的本地zeroize与进程死亡的分类回收
+是不同证据，二者都必须验收。
+
+当前独立Native ELF和原plan/image转换已实现；完整ExecutionContext/initial-handle工件、
+provenance与machine profile尚待整代接线。现有SystemSecret bulk联合门只支持Entropy→rng；
+Credential→raw须增加绑定角色、Endpoint、operation、完整owner映射及原回收规则的精确门，
+不能放宽generic Ordinary门。raw provider自身及下游I/O暂存的秘密数据路径也须在5.2核对
+并闭合。ELF分类和host调用脚本不能代替该端到端证据，十一根实际启动仍在5.6–5.8。

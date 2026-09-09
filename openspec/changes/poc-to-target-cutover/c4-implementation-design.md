@@ -162,6 +162,11 @@ Credential bytes与同一次Identity恢复观察；失败和重载清零全部ow
 64个raw快照改用此恢复器。当前只是Native可构建核心，实际Entry/Ready、secret raw/MM
 窗口、调用栈和D90回收仍需随Credential root接线验证，不把库测试当作服务运行证据。
 
+临时§158接入Credential consumer Entry/Ready、MM/raw/Identity双窗口调用及Native ELF。
+原ELF producer已将96KiB状态区、raw页和栈标为SystemSecret，Identity响应页保持Ordinary；
+C4不预建未使用的provider/Entropy client。完整root工件和Credential→raw精确Secret联合门、
+raw/I/O暂存链仍属5.2/5.6；当前ELF与host证明不能代替实际secret回收和十一根启动验收。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。

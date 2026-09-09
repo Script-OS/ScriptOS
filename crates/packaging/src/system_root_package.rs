@@ -147,6 +147,7 @@ pub fn build_system_root_package_artifact(
         entropy_mapping_indices: _,
         audit_spool_mapping_index,
         identity_raw_mapping_index: _,
+        credential_mapping_indices: _,
     } = artifact;
     let build_provenance_attestation =
         build_provenance_attestation(package_revision_digest, provenance)?;

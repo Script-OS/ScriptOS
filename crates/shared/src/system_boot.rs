@@ -291,6 +291,191 @@ pub const IDENTITY_RAW_READ_OPERATIONS: [crate::kernel_abi::OperationId; 3] = [
 ];
 pub const IDENTITY_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Identity Recovery ReadyContract v2\0";
 
+/// C4 Credential recovery is a consumer root. It owns no provider Endpoint; its only service
+/// calls are the three read-only raw-store operations, the two Identity queries, and MM bulk
+/// acquisition. These facts are deliberately separate from the C3 roster.
+pub const CREDENTIAL_ENTRY_CONTRACT_ID: EntryContractId =
+    match EntryContractId::new(*b"SOS.CRD.BOOT.v1!") {
+        Some(value) => value,
+        None => panic!("the Credential EntryContract identifier must be non-zero"),
+    };
+pub const CREDENTIAL_PROCESS_SELF_SLOT: u32 = 0;
+pub const CREDENTIAL_CLOCK_SLOT: u32 = 1;
+pub const CREDENTIAL_RAW_CLIENT_SLOT: u32 = 2;
+pub const CREDENTIAL_MEMORY_CLIENT_SLOT: u32 = 3;
+pub const CREDENTIAL_IDENTITY_CLIENT_SLOT: u32 = 4;
+pub const CREDENTIAL_INITIAL_HANDLE_COUNT: usize = 5;
+pub const CREDENTIAL_GRANT_POLICY_REVISION: u32 = 1;
+pub const CREDENTIAL_PROCESS_SELF_RIGHTS: u64 =
+    PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
+pub const CREDENTIAL_CLOCK_RIGHTS: u64 = crate::kernel_abi::CLOCK_RIGHT_READ_NOW;
+pub const CREDENTIAL_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
+pub const CREDENTIAL_CALL_DEADLINE_TICKS: u64 = 1_000_000;
+pub const CREDENTIAL_IDLE_SLEEP_TICKS: u64 = 1_000_000;
+pub const CREDENTIAL_MAX_HISTORY_RECORDS: u64 = 64;
+pub const CREDENTIAL_RAW_READ_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(1)
+{
+    Some(value) => value,
+    None => panic!("the Credential raw-read profile key must be non-zero"),
+};
+pub const CREDENTIAL_IDENTITY_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(2)
+{
+    Some(value) => value,
+    None => panic!("the Credential Identity profile key must be non-zero"),
+};
+pub const CREDENTIAL_BULK_PAGE_COUNT: u32 = 1;
+pub const CREDENTIAL_BULK_OPERATION_BUDGET: u64 = 1;
+pub const CREDENTIAL_BULK_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
+pub const CREDENTIAL_STATE_PAGE_COUNT: u32 = 24;
+pub const CREDENTIAL_RAW_READ_OPERATIONS: [crate::kernel_abi::OperationId; 3] = [
+    crate::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_SESSION,
+    crate::raw_store_service::RAW_STORE_OPERATION_READ_OBJECT_RANGE,
+    crate::raw_store_service::RAW_STORE_OPERATION_READ_REF,
+];
+pub const CREDENTIAL_IDENTITY_OPERATIONS: [crate::kernel_abi::OperationId; 2] = [
+    crate::identity_service::DESCRIBE_RECOVERY,
+    crate::identity_service::RESOLVE_CREATION,
+];
+pub const CREDENTIAL_READY_CONTRACT_DOMAIN: &[u8] =
+    b"ScriptOS Credential Recovery ReadyContract v1\0";
+
+pub const fn credential_initial_handles() -> [RawHandle; CREDENTIAL_INITIAL_HANDLE_COUNT] {
+    let kinds = [
+        HandleType::Process,
+        HandleType::Clock,
+        HandleType::Endpoint,
+        HandleType::Endpoint,
+        HandleType::Endpoint,
+    ];
+    let mut handles = [RawHandle::INVALID; CREDENTIAL_INITIAL_HANDLE_COUNT];
+    let mut index = 0;
+    while index < handles.len() {
+        handles[index] =
+            match RawHandle::new(index as u32, BOOT_INITIAL_HANDLE_GENERATION, kinds[index]) {
+                Some(handle) => handle,
+                None => panic!("the Credential initial handles must be representable"),
+            };
+        index += 1;
+    }
+    handles
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn credential_ready_contract_digest() -> [u8; 32] {
+    use crate::raw_store_service as raw;
+    let mut h = blake3::Hasher::new();
+    h.update(CREDENTIAL_READY_CONTRACT_DOMAIN);
+    h.update(&CREDENTIAL_ENTRY_CONTRACT_ID.bytes());
+    h.update(&CREDENTIAL_GRANT_POLICY_REVISION.to_le_bytes());
+    for role in [
+        QEMU_VIRT_M1_ROOT_ROLE_IDS[CREDENTIAL_ROOT_INDEX],
+        QEMU_VIRT_M1_ROOT_ROLE_IDS[IDENTITY_ROOT_INDEX],
+    ] {
+        h.update(&role.to_le_bytes());
+    }
+    for handle in credential_initial_handles() {
+        h.update(&handle.raw().to_le_bytes());
+    }
+    for value in [
+        CREDENTIAL_PROCESS_SELF_RIGHTS,
+        CREDENTIAL_CLOCK_RIGHTS,
+        CREDENTIAL_CLIENT_RIGHTS,
+        CREDENTIAL_CLIENT_RIGHTS,
+        CREDENTIAL_CLIENT_RIGHTS,
+    ] {
+        h.update(&value.to_le_bytes());
+    }
+    for (id, revision, operations) in [
+        (
+            PROCESS_SELF_INTERFACE_ID,
+            PROCESS_SELF_INTERFACE_REVISION,
+            PROCESS_SELF_OPERATION_SET_ID,
+        ),
+        (
+            BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+            BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+            BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+        ),
+        (
+            raw::RAW_STORE_SERVICE_INTERFACE_ID,
+            raw::RAW_STORE_SERVICE_INTERFACE_REVISION,
+            raw::RAW_STORE_SERVICE_OPERATION_SET_ID,
+        ),
+        (
+            MM_SYSTEM_MEMORY_INTERFACE_ID,
+            MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+            MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+        ),
+        (
+            crate::identity_service::INTERFACE_ID,
+            crate::identity_service::INTERFACE_REVISION,
+            crate::identity_service::OPERATION_SET_ID,
+        ),
+    ] {
+        h.update(&id[0].to_le_bytes());
+        h.update(&id[1].to_le_bytes());
+        h.update(&revision.to_le_bytes());
+        h.update(&operations.to_le_bytes());
+    }
+    for op in [
+        PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+        PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
+        CLOCK_OPERATION_NOW,
+        MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+    ] {
+        h.update(&op.0.to_le_bytes());
+    }
+    for ops in [
+        CREDENTIAL_RAW_READ_OPERATIONS.as_slice(),
+        CREDENTIAL_IDENTITY_OPERATIONS.as_slice(),
+    ] {
+        h.update(&(ops.len() as u32).to_le_bytes());
+        for op in ops {
+            h.update(&op.0.to_le_bytes());
+        }
+    }
+    h.update(&0u32.to_le_bytes());
+    h.update(&CREDENTIAL_CALL_DEADLINE_TICKS.to_le_bytes());
+    h.update(&CREDENTIAL_IDLE_SLEEP_TICKS.to_le_bytes());
+    h.update(&C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS.to_le_bytes());
+    h.update(&CREDENTIAL_MAX_HISTORY_RECORDS.to_le_bytes());
+    h.update(&(raw::RAW_STORE_SERVICE_REPLY_SCHEMA_REVISION).to_le_bytes());
+    h.update(&(raw::RAW_STORE_SESSION_OBSERVATION_BYTES as u64).to_le_bytes());
+    h.update(&(raw::RAW_STORE_REF_OBSERVATION_BYTES as u64).to_le_bytes());
+    h.update(&(crate::identity_service::OBSERVATION_HEADER_BYTES as u64).to_le_bytes());
+    h.update(&(crate::identity_service::MAX_OBSERVATION_BYTES as u64).to_le_bytes());
+    h.update(&(crate::credential_enrollment::BYTES as u64).to_le_bytes());
+    h.update(&(crate::credential_record::BYTES as u64).to_le_bytes());
+    h.update(crate::credential_enrollment::HEAD_REF_DOMAIN);
+    h.update(&CREDENTIAL_STATE_PAGE_COUNT.to_le_bytes());
+    h.update(&[
+        crate::MemorySecurityClass::SystemSecret as u8,
+        crate::MemorySecurityClass::SystemSecret as u8,
+    ]);
+    for (key, slot, class) in [
+        (
+            CREDENTIAL_RAW_READ_PROFILE_KEY,
+            CREDENTIAL_RAW_CLIENT_SLOT,
+            crate::MemorySecurityClass::SystemSecret,
+        ),
+        (
+            CREDENTIAL_IDENTITY_PROFILE_KEY,
+            CREDENTIAL_IDENTITY_CLIENT_SLOT,
+            crate::MemorySecurityClass::Ordinary,
+        ),
+    ] {
+        h.update(&key.raw().to_le_bytes());
+        h.update(&slot.to_le_bytes());
+        h.update(&CREDENTIAL_BULK_PAGE_COUNT.to_le_bytes());
+        h.update(&[MachineBulkBufferMode::WriteTransferred as u8, class as u8]);
+        h.update(&CREDENTIAL_BULK_OPERATION_BUDGET.to_le_bytes());
+        h.update(&CREDENTIAL_BULK_DEADLINE_WINDOW_TICKS.to_le_bytes());
+        h.update(&(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE).to_le_bytes());
+        h.update(&[BulkTerminalDisposition::ReturnOnAnyTerminal as u8]);
+    }
+    *h.finalize().as_bytes()
+}
+
 pub const fn identity_initial_handles() -> [RawHandle; IDENTITY_INITIAL_HANDLE_COUNT] {
     let kinds = [
         HandleType::Process,
