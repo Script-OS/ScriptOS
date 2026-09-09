@@ -114,3 +114,8 @@ Namespace、ServiceProvider或EntrySpecific授权，也不证明共享来源gran
 EntryContract核对该target_slot的ServiceProvider用途及完整接口，不能借用另一入口的
 声明或把record ordinal当slot。这个来源选择不创建Endpoint、不授予Invoke，也不代替
 完整provider授权规则；其它初始来源及运行接线见[来源设计](initial-capability-source-design.md)。
+
+临时§107已将全部槽选择与同图服务/namespace组合：Required不可禁用，Optional允许显式
+禁用；core、provider/client、调用者转交和持久grant的来源类型分别检查，命名对象须匹配
+完整type/interface。Deployment明确普通User域，source名字不作授权证明；真实producer、
+来源授权和InitialHandleTable安装仍按[来源设计](initial-capability-source-design.md)推进。

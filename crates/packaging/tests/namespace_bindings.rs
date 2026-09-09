@@ -795,3 +795,251 @@ fn root_input_bounds_and_workspace_owner_rules_are_explicit() {
         Err(Error::Grant)
     ));
 }
+
+mod initial_capability_join {
+    use super::*;
+    use packaging::initial_capability_bindings::{
+        Deployment, Error as InitialError, GrantChoice, GrantLimits, InitialCapabilityBindings,
+        SlotChoice, Source,
+    };
+    use shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER;
+
+    fn choices() -> [SlotChoice<'static>; 2] {
+        let limits = GrantLimits {
+            rights: PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+            operation_budget: 10,
+            max_lease_ticks: 100,
+            delegation_depth: 0,
+        };
+        [
+            SlotChoice {
+                target_slot: 0,
+                grant: Some(GrantChoice {
+                    source: Source::ProcessSelf,
+                    limits,
+                }),
+            },
+            SlotChoice {
+                target_slot: 1,
+                grant: Some(GrantChoice {
+                    source: Source::Namespace,
+                    limits,
+                }),
+            },
+        ]
+    }
+    fn deployment() -> Deployment<'static> {
+        Deployment {
+            workspace: 1,
+            user: 7,
+            key: "app",
+        }
+    }
+
+    #[test]
+    fn initial_capability_namespace_and_code_join_preserves_node_reordering() {
+        let views = ExternalViews::check(&[]).unwrap();
+        let choices = choices();
+        let (graph, states) = sources(&[0, 1, 2], 1, 1, Some(7));
+        let namespace = NamespaceBindings::check(&graph, &states, &views, input()).unwrap();
+        let bound = InitialCapabilityBindings::check(
+            &graph,
+            0,
+            0,
+            0,
+            deployment(),
+            &namespace,
+            &[],
+            &[],
+            &choices,
+        )
+        .unwrap();
+        assert_eq!(bound.deployment(), deployment());
+        assert_eq!(bound.choices(), choices);
+        assert_eq!(
+            bound.namespace_projection(),
+            namespace.namespace_projection()
+        );
+        assert_eq!(
+            bound.related_namespace_projection(),
+            namespace.related_projection()
+        );
+        assert!(bound.services().slots().is_empty());
+        assert_eq!(bound.services().code().members().len(), 2);
+        for order in [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            let root = order.iter().position(|&i| i == 0).unwrap() as u16;
+            let (graph, states) = sources(&order, 1, 1, Some(7));
+            let namespace = NamespaceBindings::check(
+                &graph,
+                &states,
+                &views,
+                NamespaceInput {
+                    node: root,
+                    ..input()
+                },
+            )
+            .unwrap();
+            let reordered = InitialCapabilityBindings::check(
+                &graph,
+                root,
+                0,
+                0,
+                deployment(),
+                &namespace,
+                &[],
+                &[],
+                &choices,
+            )
+            .unwrap();
+            assert_eq!(
+                reordered.namespace_projection(),
+                bound.namespace_projection()
+            );
+            assert_eq!(
+                reordered.related_namespace_projection(),
+                bound.related_namespace_projection()
+            );
+            assert_eq!(
+                reordered.services().code().code_projection(),
+                bound.services().code().code_projection()
+            );
+            assert_eq!(reordered.choices(), bound.choices());
+        }
+    }
+
+    #[test]
+    fn initial_capability_rejects_namespace_from_other_content_choice_or_deployment() {
+        let views = ExternalViews::check(&[]).unwrap();
+        let choices = choices();
+        let (a, states) = sources(&[0, 1, 2], 1, 1, Some(7));
+        let (b, states_b) = sources(&[0, 1, 2], 2, 1, Some(7));
+        let namespace = NamespaceBindings::check(&a, &states, &views, input()).unwrap();
+        let other = NamespaceBindings::check(&b, &states_b, &views, input()).unwrap();
+        // Same root bytes/entry, different selected /deps and loaded provider.
+        assert_eq!(
+            a.entry_contract(0, 0).unwrap().as_bytes(),
+            b.entry_contract(0, 0).unwrap().as_bytes()
+        );
+        assert_ne!(
+            namespace.namespace_projection(),
+            other.namespace_projection()
+        );
+        assert!(InitialCapabilityBindings::check(
+            &b,
+            0,
+            0,
+            0,
+            deployment(),
+            &other,
+            &[],
+            &[],
+            &choices
+        )
+        .is_ok());
+        assert_eq!(
+            InitialCapabilityBindings::check(
+                &b,
+                0,
+                0,
+                0,
+                deployment(),
+                &namespace,
+                &[],
+                &[],
+                &choices
+            )
+            .err(),
+            Some(InitialError::Namespace(Error::Domain))
+        );
+        for domain in [
+            Deployment {
+                workspace: 0,
+                ..deployment()
+            },
+            Deployment {
+                user: 0,
+                ..deployment()
+            },
+            Deployment {
+                key: "",
+                ..deployment()
+            },
+            Deployment {
+                key: "../app",
+                ..deployment()
+            },
+        ] {
+            assert_eq!(
+                InitialCapabilityBindings::check(
+                    &a,
+                    0,
+                    0,
+                    0,
+                    domain,
+                    &namespace,
+                    &[],
+                    &[],
+                    &choices
+                )
+                .err(),
+                Some(InitialError::Domain)
+            );
+        }
+        for domain in [
+            Deployment {
+                workspace: 2,
+                ..deployment()
+            },
+            Deployment {
+                user: 8,
+                ..deployment()
+            },
+            Deployment {
+                key: "other",
+                ..deployment()
+            },
+        ] {
+            assert_eq!(
+                InitialCapabilityBindings::check(
+                    &a,
+                    0,
+                    0,
+                    0,
+                    domain,
+                    &namespace,
+                    &[],
+                    &[],
+                    &choices
+                )
+                .err(),
+                Some(InitialError::Namespace(Error::Domain))
+            );
+        }
+        let (anonymous, states) = sources(&[0, 1, 2], 1, 1, None);
+        let anonymous_namespace = NamespaceBindings::check(
+            &anonymous,
+            &states,
+            &views,
+            NamespaceInput {
+                user: None,
+                ..input()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            InitialCapabilityBindings::check(
+                &anonymous,
+                0,
+                0,
+                0,
+                deployment(),
+                &anonymous_namespace,
+                &[],
+                &[],
+                &choices
+            )
+            .err(),
+            Some(InitialError::Namespace(Error::Domain))
+        );
+    }
+}

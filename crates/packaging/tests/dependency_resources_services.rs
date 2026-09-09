@@ -1553,9 +1553,18 @@ fn native_self_binds_full_state_declaration_scope_and_migration_choice() {
 // changes and signatures. They test assembly inputs, not an implemented IPC service.
 mod native_service_assembly {
     use super::*;
+    use packaging::external_views::ExternalViews;
+    use packaging::initial_capability_bindings::{
+        Deployment, GrantChoice, GrantLimits, GrantObject, GrantRef, InitialCapabilityBindings,
+        SlotChoice, Source,
+    };
+    use packaging::namespace_bindings::{
+        ActionView, ActionVisibility, NamespaceBindings, NamespaceInput, TmpPolicy,
+    };
     use packaging::native_service_bindings::{
         Error as BindError, NativeServiceBindings, ServiceSlotPolicy, ServiceUseBinding,
     };
+    use packaging::state_bindings::{self, StateBindings};
     use shared::entry_contract::{
         self as ec, EntryContract, EnvironmentMode, Input, Presence, Purpose, Slot,
     };
@@ -1619,18 +1628,25 @@ mod native_service_assembly {
         purpose: Purpose,
         slots: &[(u32, ServiceRequirement)],
     ) -> Fixture {
+        let declared: Vec<_> = slots
+            .iter()
+            .map(|&(target_slot, requirement)| Slot {
+                target_slot,
+                kind: HandleType::Endpoint,
+                purpose,
+                presence: Presence::Required,
+                interface: Some(requirement),
+            })
+            .collect();
+        declare_contract_slots(source, id, &declared)
+    }
+    fn declare_contract_slots(source: &Fixture, id: u8, slots: &[Slot]) -> Fixture {
         let base = PackageManifest::parse(&source.manifest).unwrap();
         let entry = base.entry(0).unwrap();
         let previous =
             EntryContract::parse(&source.objects[entry.contract_object as usize]).unwrap();
         let mut declared = vec![previous.slot(0).unwrap(), previous.slot(1).unwrap()];
-        declared.extend(slots.iter().map(|&(target_slot, requirement)| Slot {
-            target_slot,
-            kind: HandleType::Endpoint,
-            purpose,
-            presence: Presence::Required,
-            interface: Some(requirement),
-        }));
+        declared.extend_from_slice(slots);
         let mut description = vec![0; ec::MAX_BYTES];
         let n = ec::encode(
             &Input {
@@ -1669,6 +1685,17 @@ mod native_service_assembly {
     }
     fn declare_clients(source: &Fixture, id: u8, slots: &[(u32, ServiceRequirement)]) -> Fixture {
         declare_slots(source, id, Purpose::ServiceClient, slots)
+    }
+    fn append_contract_slots(source: &Fixture, id: u8, slots: &[Slot]) -> Fixture {
+        let manifest = PackageManifest::parse(&source.manifest).unwrap();
+        let entry = manifest.entry(0).unwrap();
+        let contract =
+            EntryContract::parse(&source.objects[entry.contract_object as usize]).unwrap();
+        let mut extra: Vec<_> = (2..contract.slot_count())
+            .map(|i| contract.slot(i).unwrap())
+            .collect();
+        extra.extend_from_slice(slots);
+        declare_contract_slots(source, id, &extra)
     }
     fn runtime_with_service(required: ServiceRequirement) -> Fixture {
         let source = Fixture::provider();
@@ -1895,6 +1922,756 @@ mod native_service_assembly {
             [runtime_edge(0, 2), runtime_edge(1, 2)],
             [service_edge(0, 1, [11, 0]), service_edge(2, 1, [11, 0])],
         )
+    }
+
+    fn namespace_for<'a>(
+        graph: &DependencyBindings<'a>,
+        packages: &[&'a Fixture],
+    ) -> NamespaceBindings<'a> {
+        let objects: Vec<Vec<&[u8]>> = packages
+            .iter()
+            .map(|p| p.objects.iter().map(Vec::as_slice).collect())
+            .collect();
+        let inputs: Vec<_> = packages
+            .iter()
+            .zip(&objects)
+            .map(|(p, objects)| state_bindings::PackageInput {
+                manifest: &p.manifest,
+                objects,
+                workspace: 7,
+                user: Some(11),
+            })
+            .collect();
+        let states = StateBindings::check(&inputs, &[]).unwrap();
+        let views = ExternalViews::check(&[]).unwrap();
+        NamespaceBindings::check(
+            graph,
+            &states,
+            &views,
+            NamespaceInput {
+                node: 0,
+                workspace: 7,
+                user: Some(11),
+                deployment: "app",
+                actions: ActionView {
+                    assembler_deployment: "assembler",
+                    visibility: ActionVisibility::AllAuthorized,
+                },
+                tmp: TmpPolicy {
+                    max_bytes: 0,
+                    max_entries: 0,
+                },
+                aliases: &[],
+                data: &[],
+                mounts: &[],
+            },
+        )
+        .unwrap()
+    }
+
+    fn grant_limits(rights: u64, operation_budget: u64) -> GrantLimits {
+        GrantLimits {
+            rights,
+            operation_budget,
+            max_lease_ticks: 1,
+            delegation_depth: 0,
+        }
+    }
+
+    fn grant_ref() -> GrantRef<'static> {
+        GrantRef {
+            workspace: 7,
+            deployment: "source",
+            grant: 1,
+        }
+    }
+
+    fn initial_check<'a>(
+        graph: &DependencyBindings<'a>,
+        packages: &[&'a Fixture],
+        choices: &[SlotChoice<'a>],
+    ) -> Result<InitialCapabilityBindings<'a>, packaging::initial_capability_bindings::Error> {
+        let namespace = namespace_for(graph, packages);
+        let (candidates, limits) = rules(&interface_contract([11, 0], 1, false));
+        let uses = uses(2);
+        let policies = [ServiceSlotPolicy {
+            target_slot: 2,
+            provider_slot: 4,
+            candidates: &candidates,
+            limits: &limits,
+        }];
+        InitialCapabilityBindings::check(
+            graph,
+            0,
+            0,
+            0,
+            Deployment {
+                workspace: 7,
+                user: 11,
+                key: "app",
+            },
+            &namespace,
+            &uses,
+            &policies,
+            choices,
+        )
+    }
+
+    fn full_choices<'a>() -> [SlotChoice<'a>; 3] {
+        [
+            SlotChoice {
+                target_slot: 0,
+                grant: Some(GrantChoice {
+                    source: Source::ProcessSelf,
+                    limits: grant_limits(
+                        shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+                        1,
+                    ),
+                }),
+            },
+            SlotChoice {
+                target_slot: 1,
+                grant: Some(GrantChoice {
+                    source: Source::Namespace,
+                    limits: grant_limits(0, 0),
+                }),
+            },
+            SlotChoice {
+                target_slot: 2,
+                grant: Some(GrantChoice {
+                    source: Source::ServiceClient { grant: grant_ref() },
+                    limits: grant_limits(
+                        shared::kernel_abi::ENDPOINT_RIGHT_INVOKE
+                            | shared::kernel_abi::ENDPOINT_RIGHT_SEND,
+                        10,
+                    ),
+                }),
+            },
+        ]
+    }
+
+    #[test]
+    fn initial_capability_bindings_retain_complete_core_service_and_namespace_inputs() {
+        let (root, provider, runtime, _) = fixtures(false);
+        let (c, s) = edges();
+        with_graph(&[&root, &provider, &runtime], &c, &s, |graph| {
+            let choices = full_choices();
+            let checked = initial_check(graph, &[&root, &provider, &runtime], &choices).unwrap();
+            assert_eq!(checked.choices(), &choices);
+            assert_eq!(
+                checked.deployment(),
+                Deployment {
+                    workspace: 7,
+                    user: 11,
+                    key: "app"
+                }
+            );
+            assert!(!checked.namespace_projection().is_empty());
+            assert!(!checked.related_namespace_projection().is_empty());
+            assert_eq!(checked.services().slots().len(), 1);
+            assert_eq!(checked.services().slots()[0].provider.target_slot, 4);
+        });
+    }
+
+    #[test]
+    fn initial_capability_bindings_require_exact_coverage_and_required_presence() {
+        let (root, provider, runtime, _) = fixtures(false);
+        let (c, s) = edges();
+        with_graph(&[&root, &provider, &runtime], &c, &s, |graph| {
+            let choices = full_choices();
+            for bad in [
+                vec![choices[0], choices[1]],
+                vec![choices[0], choices[1], choices[2], choices[2]],
+            ] {
+                assert_eq!(
+                    initial_check(graph, &[&root, &provider, &runtime], &bad).err(),
+                    Some(packaging::initial_capability_bindings::Error::Coverage)
+                );
+            }
+            let reordered = vec![choices[0], choices[2], choices[1]];
+            assert_eq!(
+                initial_check(graph, &[&root, &provider, &runtime], &reordered).err(),
+                Some(packaging::initial_capability_bindings::Error::Slot)
+            );
+            let mut missing = choices;
+            missing[0].grant = None;
+            assert_eq!(
+                initial_check(graph, &[&root, &provider, &runtime], &missing).err(),
+                Some(packaging::initial_capability_bindings::Error::Coverage)
+            );
+
+            let optional = append_contract_slots(
+                &root,
+                0x94,
+                &[Slot {
+                    target_slot: 3,
+                    kind: HandleType::ByteSource,
+                    purpose: Purpose::StandardInput,
+                    presence: Presence::Optional,
+                    interface: None,
+                }],
+            );
+            with_graph(&[&optional, &provider, &runtime], &c, &s, |graph| {
+                let mut disabled = full_choices().to_vec();
+                disabled.push(SlotChoice {
+                    target_slot: 3,
+                    grant: None,
+                });
+                assert!(initial_check(graph, &[&optional, &provider, &runtime], &disabled).is_ok());
+            });
+        });
+    }
+
+    #[test]
+    fn initial_capability_bindings_reject_domain_namespace_and_source_mismatches() {
+        let (root, provider, runtime, _) = fixtures(false);
+        let (c, s) = edges();
+        with_graph(&[&root, &provider, &runtime], &c, &s, |graph| {
+            let choices = full_choices();
+            let namespace = namespace_for(graph, &[&root, &provider, &runtime]);
+            let (candidates, limits) = rules(&interface_contract([11, 0], 1, false));
+            let uses = uses(2);
+            let policies = [ServiceSlotPolicy {
+                target_slot: 2,
+                provider_slot: 4,
+                candidates: &candidates,
+                limits: &limits,
+            }];
+            for deployment in [
+                Deployment {
+                    workspace: 0,
+                    user: 11,
+                    key: "app",
+                },
+                Deployment {
+                    workspace: 7,
+                    user: 0,
+                    key: "app",
+                },
+                Deployment {
+                    workspace: 7,
+                    user: 11,
+                    key: "bad key",
+                },
+            ] {
+                assert!(matches!(
+                    InitialCapabilityBindings::check(
+                        graph, 0, 0, 0, deployment, &namespace, &uses, &policies, &choices
+                    ),
+                    Err(packaging::initial_capability_bindings::Error::Domain)
+                        | Err(packaging::initial_capability_bindings::Error::Namespace(_))
+                ));
+            }
+            for (index, source) in [
+                Source::Namespace,
+                Source::Caller {
+                    mode: shared::kernel_abi::TransferMode::Move,
+                },
+                Source::NamedGrant {
+                    grant: grant_ref(),
+                    object: GrantObject {
+                        object: 1,
+                        kind: HandleType::Endpoint,
+                        interface: None,
+                    },
+                    mode: shared::kernel_abi::TransferMode::Move,
+                },
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut bad = choices;
+                bad[index].grant.as_mut().unwrap().source = source;
+                assert_eq!(
+                    initial_check(graph, &[&root, &provider, &runtime], &bad).err(),
+                    Some(packaging::initial_capability_bindings::Error::Source)
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn initial_capability_bindings_check_named_grant_types_refs_and_transfer_modes() {
+        let (root, provider, runtime, interface) = fixtures(false);
+        let req = service_req(&interface);
+        let extra = [
+            Slot {
+                target_slot: 3,
+                kind: HandleType::ByteSource,
+                purpose: Purpose::StandardInput,
+                presence: Presence::Required,
+                interface: None,
+            },
+            Slot {
+                target_slot: 4,
+                kind: HandleType::Endpoint,
+                purpose: Purpose::EntrySpecific,
+                presence: Presence::Required,
+                interface: Some(req),
+            },
+            Slot {
+                target_slot: 5,
+                kind: HandleType::StartPermit,
+                purpose: Purpose::EntrySpecific,
+                presence: Presence::Required,
+                interface: None,
+            },
+        ];
+        let root = append_contract_slots(&root, 0x95, &extra);
+        let (c, s) = edges();
+        with_graph(&[&root, &provider, &runtime], &c, &s, |graph| {
+            let mut choices = full_choices().to_vec();
+            choices.extend([
+                SlotChoice {
+                    target_slot: 3,
+                    grant: Some(GrantChoice {
+                        source: Source::NamedGrant {
+                            grant: grant_ref(),
+                            object: GrantObject {
+                                object: 10,
+                                kind: HandleType::ByteSource,
+                                interface: None,
+                            },
+                            mode: shared::kernel_abi::TransferMode::Delegate,
+                        },
+                        limits: grant_limits(0, 0),
+                    }),
+                },
+                SlotChoice {
+                    target_slot: 4,
+                    grant: Some(GrantChoice {
+                        source: Source::NamedGrant {
+                            grant: grant_ref(),
+                            object: GrantObject {
+                                object: 11,
+                                kind: HandleType::Endpoint,
+                                interface: Some(req),
+                            },
+                            mode: shared::kernel_abi::TransferMode::Move,
+                        },
+                        limits: grant_limits(0, 0),
+                    }),
+                },
+                SlotChoice {
+                    target_slot: 5,
+                    grant: Some(GrantChoice {
+                        source: Source::Caller {
+                            mode: shared::kernel_abi::TransferMode::Move,
+                        },
+                        limits: grant_limits(0, 0),
+                    }),
+                },
+            ]);
+            assert!(initial_check(graph, &[&root, &provider, &runtime], &choices).is_ok());
+
+            let mut wrong_kind = choices.clone();
+            if let Source::NamedGrant { object, .. } =
+                &mut wrong_kind[3].grant.as_mut().unwrap().source
+            {
+                object.kind = HandleType::File;
+            }
+            assert_eq!(
+                initial_check(graph, &[&root, &provider, &runtime], &wrong_kind).err(),
+                Some(packaging::initial_capability_bindings::Error::Source)
+            );
+            let mut wrong_interface = choices.clone();
+            if let Source::NamedGrant { object, .. } =
+                &mut wrong_interface[4].grant.as_mut().unwrap().source
+            {
+                object.interface = None;
+            }
+            assert_eq!(
+                initial_check(graph, &[&root, &provider, &runtime], &wrong_interface).err(),
+                Some(packaging::initial_capability_bindings::Error::Interface)
+            );
+            for grant in [
+                GrantRef {
+                    workspace: 0,
+                    ..grant_ref()
+                },
+                GrantRef {
+                    grant: 0,
+                    ..grant_ref()
+                },
+                GrantRef {
+                    deployment: "",
+                    ..grant_ref()
+                },
+            ] {
+                let mut bad = choices.clone();
+                if let Source::NamedGrant {
+                    grant: selected, ..
+                } = &mut bad[3].grant.as_mut().unwrap().source
+                {
+                    *selected = grant;
+                }
+                assert_eq!(
+                    initial_check(graph, &[&root, &provider, &runtime], &bad).err(),
+                    Some(packaging::initial_capability_bindings::Error::Source)
+                );
+            }
+            let mut named_start = choices.clone();
+            named_start[5].grant.as_mut().unwrap().source = Source::NamedGrant {
+                grant: grant_ref(),
+                object: GrantObject {
+                    object: 10,
+                    kind: HandleType::StartPermit,
+                    interface: None,
+                },
+                mode: shared::kernel_abi::TransferMode::Move,
+            };
+            assert_eq!(
+                initial_check(graph, &[&root, &provider, &runtime], &named_start).err(),
+                Some(packaging::initial_capability_bindings::Error::Transfer)
+            );
+            let mut delegate_start = choices;
+            delegate_start[5].grant.as_mut().unwrap().source = Source::Caller {
+                mode: shared::kernel_abi::TransferMode::Delegate,
+            };
+            assert_eq!(
+                initial_check(graph, &[&root, &provider, &runtime], &delegate_start).err(),
+                Some(packaging::initial_capability_bindings::Error::Transfer)
+            );
+        });
+    }
+
+    #[test]
+    fn initial_capability_limits_preserve_cap_transfer_and_rpc_depth_as_separate_domains() {
+        use packaging::initial_capability_bindings::Error as E;
+        use shared::kernel_abi::*;
+        let (root, provider, runtime, interface) = fixtures(false);
+        let (c, s) = edges();
+        let packages = [&root, &provider, &runtime];
+        with_graph(&packages, &c, &s, |graph| {
+            let choices = full_choices();
+            for index in 0..3 {
+                let mut bad = choices;
+                bad[index].grant.as_mut().unwrap().limits.max_lease_ticks = 0;
+                assert_ne!(bad, choices);
+                assert_eq!(initial_check(graph, &packages, &bad).err(), Some(E::Limits));
+            }
+            for (rights, budget, depth) in [(0, 1, 0), (2, 1, 0), (3, 1, 0), (1, 0, 0), (1, 1, 1)] {
+                let mut bad = choices;
+                bad[0].grant.as_mut().unwrap().limits = GrantLimits {
+                    rights,
+                    operation_budget: budget,
+                    delegation_depth: depth,
+                    ..choices[0].grant.unwrap().limits
+                };
+                assert_ne!(bad, choices);
+                assert_eq!(initial_check(graph, &packages, &bad).err(), Some(E::Limits));
+            }
+            for rights in [
+                0,
+                ENDPOINT_RIGHT_RECEIVE,
+                ENDPOINT_RIGHT_INVOKE | ENDPOINT_RIGHT_RECEIVE,
+                u64::MAX,
+            ] {
+                let mut bad = choices;
+                bad[2].grant.as_mut().unwrap().limits.rights = rights;
+                assert_eq!(initial_check(graph, &packages, &bad).err(), Some(E::Limits));
+            }
+            let mut transfer = choices;
+            transfer[2].grant.as_mut().unwrap().limits.delegation_depth = 3;
+            let bound = initial_check(graph, &packages, &transfer).unwrap();
+            assert!(bound.services().slots()[0]
+                .effective
+                .iter()
+                .all(|r| r.decision.maximum_delegation_depth == 0));
+            assert_eq!(bound.choices()[2].grant.unwrap().limits.delegation_depth, 3);
+            let namespace = namespace_for(graph, &packages);
+            let (mut candidates, limits) = rules(&interface);
+            candidates[0].decision.operation_units = 11;
+            let policies = [ServiceSlotPolicy {
+                target_slot: 2,
+                provider_slot: 4,
+                candidates: &candidates,
+                limits: &limits,
+            }];
+            assert!(NativeServiceBindings::check(graph, 0, 0, 0, &uses(2), &policies).is_ok());
+            assert_eq!(
+                InitialCapabilityBindings::check(
+                    graph,
+                    0,
+                    0,
+                    0,
+                    bound.deployment(),
+                    &namespace,
+                    &uses(2),
+                    &policies,
+                    &choices
+                )
+                .err(),
+                Some(E::Limits)
+            );
+            for grant in [
+                GrantRef {
+                    workspace: 0,
+                    ..grant_ref()
+                },
+                GrantRef {
+                    grant: 0,
+                    ..grant_ref()
+                },
+                GrantRef {
+                    deployment: "",
+                    ..grant_ref()
+                },
+            ] {
+                let mut bad = choices;
+                bad[2].grant.as_mut().unwrap().source = Source::ServiceClient { grant };
+                assert_eq!(initial_check(graph, &packages, &bad).err(), Some(E::Source));
+            }
+            assert_eq!(choices, full_choices());
+        });
+    }
+
+    #[test]
+    fn initial_capability_transfer_rejects_borrow_and_boot_only_handles() {
+        use packaging::initial_capability_bindings::Error as E;
+        use shared::kernel_abi::TransferMode::*;
+        let (source, provider, runtime, _) = fixtures(false);
+        let (c, s) = edges();
+        for kind in [
+            HandleType::File,
+            HandleType::StartPermit,
+            HandleType::BootMemoryHandoff,
+            HandleType::MemoryControl,
+            HandleType::AuditStream,
+        ] {
+            let root = append_contract_slots(
+                &source,
+                0x96,
+                &[Slot {
+                    target_slot: 3,
+                    kind,
+                    purpose: Purpose::EntrySpecific,
+                    presence: Presence::Required,
+                    interface: None,
+                }],
+            );
+            let packages = [&root, &provider, &runtime];
+            with_graph(&packages, &c, &s, |graph| {
+                for mode in [Move, Delegate, Borrow, DelegateExact] {
+                    let mut choices = full_choices().to_vec();
+                    choices.push(SlotChoice {
+                        target_slot: 3,
+                        grant: Some(GrantChoice {
+                            source: Source::Caller { mode },
+                            limits: grant_limits(0, 0),
+                        }),
+                    });
+                    let expected = match kind {
+                        HandleType::File => matches!(mode, Move | Delegate),
+                        HandleType::StartPermit => mode == Move,
+                        _ => false,
+                    };
+                    let result = initial_check(graph, &packages, &choices);
+                    if expected {
+                        assert!(result.is_ok());
+                    } else {
+                        assert_eq!(result.err(), Some(E::Transfer));
+                    }
+                    choices[3].grant.as_mut().unwrap().source = Source::NamedGrant {
+                        grant: grant_ref(),
+                        object: GrantObject {
+                            object: 1,
+                            kind,
+                            interface: None,
+                        },
+                        mode,
+                    };
+                    let result = initial_check(graph, &packages, &choices);
+                    if kind == HandleType::File && matches!(mode, Move | Delegate) {
+                        assert!(result.is_ok());
+                    } else {
+                        assert_eq!(result.err(), Some(E::Transfer));
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn initial_capability_provider_source_matches_exact_entry_interface_and_receiving_rights() {
+        use packaging::initial_capability_bindings::Error as E;
+        use shared::kernel_abi::*;
+        let interface = interface_contract([11, 0], 1, false);
+        let req = service_req(&interface);
+        let runtime = Fixture::provider();
+        let deployment = Deployment {
+            workspace: 7,
+            user: 11,
+            key: "app",
+        };
+        for selected in 0..2 {
+            let root = provider_slot_only_on_other_entry(&interface, req, selected);
+            let packages = [&root, &runtime];
+            with_graph(&packages, &[runtime_edge(0, 1)], &[], |graph| {
+                let namespace = namespace_for(graph, &packages);
+                let mut choices = full_choices()[..2].to_vec();
+                choices.push(SlotChoice {
+                    target_slot: 4,
+                    grant: Some(GrantChoice {
+                        source: Source::ServiceProvider {
+                            provided_interface: 0,
+                        },
+                        limits: grant_limits(ENDPOINT_RIGHT_RECEIVE, 1),
+                    }),
+                });
+                // Execute entry 1 in both cases. Only the ProvidedInterface's declared
+                // entry changes; both complete selves and variants remain valid.
+                let result = InitialCapabilityBindings::check(
+                    graph,
+                    0,
+                    1,
+                    1,
+                    deployment,
+                    &namespace,
+                    &[],
+                    &[],
+                    &choices,
+                );
+                if selected == 0 {
+                    assert_eq!(result.err(), Some(E::Source));
+                    return;
+                }
+                let good = result.unwrap();
+                assert_eq!(good.choices(), choices);
+                for rights in [
+                    0,
+                    ENDPOINT_RIGHT_INVOKE,
+                    ENDPOINT_RIGHT_WAIT_RECEIVE,
+                    ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_SEND,
+                    u64::MAX,
+                ] {
+                    let mut bad = choices.clone();
+                    bad[2].grant.as_mut().unwrap().limits.rights = rights;
+                    assert_eq!(
+                        InitialCapabilityBindings::check(
+                            graph,
+                            0,
+                            1,
+                            1,
+                            deployment,
+                            &namespace,
+                            &[],
+                            &[],
+                            &bad
+                        )
+                        .err(),
+                        Some(E::Limits)
+                    );
+                }
+                let mut unknown = choices.clone();
+                unknown[2].grant.as_mut().unwrap().source = Source::ServiceProvider {
+                    provided_interface: u16::MAX,
+                };
+                assert!(matches!(
+                    InitialCapabilityBindings::check(
+                        graph,
+                        0,
+                        1,
+                        1,
+                        deployment,
+                        &namespace,
+                        &[],
+                        &[],
+                        &unknown
+                    ),
+                    Err(E::Dependency(_))
+                ));
+            });
+        }
+        for bad in [
+            ServiceRequirement {
+                interface_id: [12, 0],
+                ..req
+            },
+            ServiceRequirement {
+                interface_revision: 2,
+                ..req
+            },
+            ServiceRequirement {
+                contract_digest: [3; 32],
+                ..req
+            },
+        ] {
+            let root = provider_slot_only_on_other_entry(&interface, bad, 1);
+            let packages = [&root, &runtime];
+            with_graph(&packages, &[runtime_edge(0, 1)], &[], |graph| {
+                let namespace = namespace_for(graph, &packages);
+                let mut choices = full_choices()[..2].to_vec();
+                choices.push(SlotChoice {
+                    target_slot: 4,
+                    grant: Some(GrantChoice {
+                        source: Source::ServiceProvider {
+                            provided_interface: 0,
+                        },
+                        limits: grant_limits(ENDPOINT_RIGHT_RECEIVE, 1),
+                    }),
+                });
+                assert_eq!(
+                    InitialCapabilityBindings::check(
+                        graph,
+                        0,
+                        1,
+                        1,
+                        deployment,
+                        &namespace,
+                        &[],
+                        &[],
+                        &choices
+                    )
+                    .err(),
+                    Some(E::Interface)
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn initial_capability_service_choice_changes_do_not_invalidate_equal_namespace_content() {
+        let (root, provider, runtime, interface) = fixtures(false);
+        let packages = [&root, &provider, &runtime, &provider];
+        let c = [runtime_edge(0, 2), runtime_edge(1, 2), runtime_edge(3, 2)];
+        let a = [service_edge(0, 1, [11, 0]), service_edge(2, 1, [11, 0])];
+        let b = [service_edge(0, 3, [11, 0]), service_edge(2, 3, [11, 0])];
+        with_graph(&packages, &c, &a, |graph_a| {
+            let namespace = namespace_for(graph_a, &packages);
+            with_graph(&packages, &c, &b, |graph_b| {
+                let own = namespace_for(graph_b, &packages);
+                assert_eq!(own.namespace_projection(), namespace.namespace_projection());
+                let (candidates, limits) = rules(&interface);
+                let policies = [ServiceSlotPolicy {
+                    target_slot: 2,
+                    provider_slot: 4,
+                    candidates: &candidates,
+                    limits: &limits,
+                }];
+                let bound = InitialCapabilityBindings::check(
+                    graph_b,
+                    0,
+                    0,
+                    0,
+                    Deployment {
+                        workspace: 7,
+                        user: 11,
+                        key: "app",
+                    },
+                    &namespace,
+                    &uses(2),
+                    &policies,
+                    &full_choices(),
+                )
+                .unwrap();
+                assert_eq!(bound.services().slots()[0].provider.node, 3);
+                assert_eq!(
+                    bound.namespace_projection(),
+                    namespace.namespace_projection()
+                );
+            });
+        });
     }
 
     #[test]

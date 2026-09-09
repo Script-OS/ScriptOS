@@ -158,6 +158,10 @@ slot/service/source/policy及实际初始表消费仍需联合闭合，4.2继续
 契约核对用途/接口，拒绝借用其它Entry或按同接口隐式合并。来源设计分清ProcessSelf、
 Namespace、provider/client与调用者转交；普通self/VFS producer、完整授权及身份仍须按
 联合门实现，既有普通staging与BootRoot路径不混用，4.2保持开放。
+§107把全部初始槽来源选择、服务和namespace接入同一图，Required/Optional、用途/来源、
+完整对象type/interface、转交模式和服务两侧rights联合检查；namespace必须同User部署域
+且与同图/app、/deps相等。输出保留选择，不铸造授权或局部identity；完整source认证、
+provider总体规则、realm隔离/资源及ENV继续联合接线，4.2保持开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

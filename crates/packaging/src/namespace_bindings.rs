@@ -226,6 +226,33 @@ impl<'a> NamespaceBindings<'a> {
         self.encode(false)
     }
 
+    /// Join an ordinary launch to its explicit deployment and the same graph's
+    /// complete content choices. Equal self bytes alone do not fix /deps.
+    pub(crate) fn check_initial_source(
+        &self,
+        dependencies: &DependencyBindings<'_>,
+        node: u16,
+        workspace: u64,
+        user: u64,
+        deployment: &str,
+    ) -> Result<(), Error> {
+        if self.input.node != node
+            || self.input.workspace != workspace
+            || self.input.user != Some(user)
+            || self.input.deployment != deployment
+        {
+            return Err(Error::Domain);
+        }
+        if self.content
+            != dependencies
+                .content_mounts(node)
+                .map_err(Error::Dependency)?
+        {
+            return Err(Error::Domain);
+        }
+        Ok(())
+    }
+
     fn encode(&self, display: bool) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&1u16.to_le_bytes());

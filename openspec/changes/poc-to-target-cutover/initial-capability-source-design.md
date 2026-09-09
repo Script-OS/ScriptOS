@@ -66,3 +66,43 @@ source deadline，重试保留首次绝对deadline，重启/rollback必须重查
 不引入任意`authorized=true`、外部自报grant digest或第二套InitialHandleVector。
 普通kernel/VFS producer作为独立运行改动实现，保留D90中止、授权撤销、失败零发布和精确
 回收证据。当前provider槽检查不关闭4.2，不声称这些运行路径已经存在。
+
+## 全部初始槽的静态选择（临时§107）
+
+`InitialCapabilityBindings`在同一DependencyBindings上内部生成NativeServiceBindings，
+结合目标Deployment(workspace、非零User、deployment key)、已检查的NamespaceBindings
+和按target_slot排序的全部槽选择。Namespace须明确绑定该User（即使没有User-private
+state），并重新比较同图派生的/app、/deps；静态user=None仍可用于独立描述，但不能被
+此普通启动组合当作已绑定的执行subject。部署名字只是选择输入，不认证membership。
+“同图”在这里指当前图重算出的相关挂载相等，不要求同一checker对象或整幅图相等；
+Service边、未选执行variant和无关子图不属于namespace内容，不能因此拒绝等价namespace。
+
+每个EntryContract槽恰有一条选择；Optional可显式禁用，Required不能禁用。启用项保留
+完整grant上限：rights、interface-scoped operation budget、有限max_lease_ticks和delegation
+深度。这里的rights属于该槽的typed域，预算不与CPU等多维资源相加，时长不是absolute
+deadline；对象专有的已知right集合和操作语义仍须由各自producer核对。零rights/budget
+可以表达仅观察引用，不能用统一非零规则误拒；ProcessSelf明确只允许已有普通self-control
+right且必须有非零operation budget、depth=0，不能带BootContext观察权。ServiceClient只允许
+Invoke/Send且覆盖effective规则所需mode，标量budget不能小于任一operation_units；provider
+必须有Receive，只允许Receive/WaitReceive，不能把两侧rights混合。这些仍不代替来源grant
+和provider总体资源策略。CAP的delegation_depth限制跨表派生，operation policy的
+maximum_delegation_depth限制RPC CallChain；它们是不同授权域，不能相互取min或直接比较。
+
+Source按用途封闭匹配：ProcessSelf、Namespace各取目标自身；ServiceClient只接内部已解析
+的客户端绑定和一个明确GrantRef；ServiceProvider显式选择同一entry的ProvidedInterface，
+完整接口须相等。stdio/cwd/EntrySpecific可以选Caller(Move或Delegate)，或NamedGrant加
+明确typed object。GrantRef保留source workspace、source deployment、非复用grant名字；
+NamedGrant另保留该来源对象域内非复用object名字、HandleType和完整Endpoint接口三元组。
+source/target名字仅供未来当前权威解析，不是对象槽/generation或有效授权证明。GrantRef
+命名来源域中的不可变授权记录；改变授权内容需新名字，当前撤销/失效事实独立维护，
+不能在旧名字下更新内容后让旧Action获得新的来源权限。
+
+Caller是该target_slot对应的本次Launch参数，不接受持久RawHandle，也不隐式继承父表。
+NamedGrant是长期可重新解析的来源选择，不能表达StartPermit这类一次性运行对象；
+StartPermit只允许本次Caller Move。BootMemoryHandoff、MemoryControl、AuditStream不能
+经普通转交选择进入此表。其它typed对象的当前可转移性、source有效性和能否收窄仍由
+真实producer/HandleTable核对，结构检查不授予跨workspace访问。
+
+静态结果同时保留namespace完整/相关投影、全部槽选择和已解析NativeServiceBindings，
+不新增局部digest或wire；完整Assembly仍须加入来源授权、provider总体规则、realm隔离/
+资源和ENV后统一编码。source grants/资源不因通过本表而视为已认证，4.2仍开放。

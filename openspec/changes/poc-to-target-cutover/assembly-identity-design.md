@@ -229,6 +229,18 @@ Core、ServiceProvider、EntrySpecific槽的来源授权及实际rights/lifetime
 仍未由此满足。一个客户端槽还须选择唯一且当前有效的来源grant；policy结构和资源通过
 不代表grant可用。完整realm、资源总额、ENV、initial table staging及运行安装继续联合接线。
 
+### 初始槽与namespace联合输入
+
+临时§107将[全部初始来源选择](initial-capability-source-design.md)接入同一checked图。
+每个契约槽恰有一个启用或Optional禁用选择，用途限定来源种类；ServiceProvider须属于
+本entry，client使用已解析的provider接收槽。NamedGrant保留来源域/稳定grant名字和完整
+typed对象，Caller只表示该目标槽的本次显式转交参数，持久选择不含RawHandle。
+
+普通Deployment明确workspace、User和部署键；namespace必须同域，重新比较该图派生的
+/app与/deps，避免相同self掩盖不同content选择。结果保留全部来源、上限、服务检查结果和
+namespace完整/相关投影，不生成局部hash。此处的Deployment不是已认证realm，GrantLimits
+也不是完整Grant；当前来源认证、provider总体规则、隔离/资源和ENV仍须联合纳入完整身份。
+
 ## 节点名、相等性与reconciliation
 
 持久PackageInstances表使用显式、部署域内唯一的声明键，供Actions和各类bindings引用。

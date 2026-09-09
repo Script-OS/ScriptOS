@@ -5100,3 +5100,54 @@ host样本，不作为ELF实际IPC或ScriptOS启动运行证据。
 验证：packaging全量183项通过；OpenSpec strict、目标rustfmt、diff与改动文档本地链接
 检查通过。独立只读复核未发现阻碍正确性的问题。C3冻结工件与256KiB Thread/idle、
 240KiB runtime加16KiB入口、64KiB bootstrap、128KiB HS预算保持。4.2及C4/C5仍未关闭。
+
+## 107. 全部初始槽的来源选择与namespace联合检查
+
+2026-09-09，继续4.2，按用户授权实现[初始CAP来源设计](initial-capability-source-design.md)
+中的静态组合。InitialCapabilityBindings内部从同一checked依赖图生成NativeServiceBindings，
+再核对完整EntryContract槽表、目标Deployment和NamespaceBindings；没有第二份描述输入、
+任意authorized布尔值、局部授权摘要或InitialHandleVector。
+
+每个槽恰有一条按target_slot排序的选择；Required不能禁用，Optional可以明确禁用。
+启用项保留Source和完整GrantLimits（rights、interface-scoped operation budget、有限
+max_lease_ticks、CAP转交深度）。ProcessSelf/Namespace只接受目标自身来源；ServiceClient
+接已有provider接收槽选择及明确GrantRef；ServiceProvider必须选择属于当前entry的
+ProvidedInterface，并核对完整接口。stdio/cwd/EntrySpecific可以取本次Caller转交或
+NamedGrant。NamedGrant保留来源workspace/deployment/grant及对象稳定名字、type和完整
+接口；这些只是当前权威的解析输入，不是live handle或来源有效的证明。
+
+GrantRef命名来源域中的不可变授权记录，改变内容需要新名字；当前撤销、过期和membership
+不进入workspace snapshot，也不因rollback复活。Caller是该目标槽的本次Launch参数，
+不把实际RawHandle写入持久装配。普通转交只允许Move/Delegate；StartPermit只允许本次
+Caller Move，不能作为持久NamedGrant；BootMemoryHandoff、MemoryControl和AuditStream
+拒绝普通转交。其它对象的当前可转移性和专有rights仍由真实producer核对。
+
+ProcessSelf只允许已有SnapshotControlBuffer right、非零budget和depth0，不带BootContext
+观察权。ServiceClient只允许Invoke/Send并覆盖effective operation的mode，标量budget须
+容纳每个operation_units；provider必须Receive且只允许Receive/WaitReceive。零rights/budget
+仍可表达其它typed观察引用，没有为所有对象发明统一非零权限规则。
+
+普通Deployment明确workspace、非零User和部署键；Namespace须同域并显式带该User，即使
+没有User-private state。user=None仍允许独立静态描述，但不能在本普通启动组合里当作
+已绑定subject。namespace来源复核重新计算当前图的/app与/deps并逐字段比较，不能用
+consumer self相同掩盖不同依赖。结果保留namespace完整/相关投影、全部槽选择及服务输出，
+没有新增持久wire或cache入口；隔离/资源、来源授权、provider总体规则和ENV仍须联合编码。
+
+独立复核曾建议把namespace绑定到整幅图，以及把CAP转交深度限制到RPC policy深度；父
+代理按实际数据流核对后未采用，复核代理也已撤回。namespace不引用Service边、未选
+variant或无关子图；只要相关内容和部署相等就应允许复用。GrantLimits的depth由security
+跨表派生规则解释，InvocationPolicy的maximum_delegation_depth进入CallContext并限制
+RPC CallChain，两者不能直接比较。新增正例分别固定这两条边界。
+
+低消耗子代理完成4组测试初稿，父代理补4组来源/provider/权限/转交反例和2组真实namespace
+联合回归，并修正fixture扩展误改变旧替换语义的问题。完整测试覆盖缺项/多项/重排、
+Required/Optional、用途错配、完整named对象及非法来源、同entry provider正反、两侧rights、
+operation units不足、Borrow/DelegateExact/Boot专有类型拒绝、StartPermit单次Move、
+不同deps拒绝及六种节点重编号。同namespace内容更换服务节点合法且保留新的service选择，
+CAP可转交depth3与RPC depth0也明确共存。样本仍是完整self/profile/签名通过后的静态
+声明检查，不代签真实IPC、VFS、StartCommit或来源授权。
+
+验证：packaging全量193项通过；OpenSpec strict、目标rustfmt、diff及改动文档本地链接
+检查通过。子代理cargo fmt引入的无关shared模块排序已恢复，未改kernel/shared行为或C3
+冻结工件。栈预算继续沿用256KiB Thread/idle、240KiB runtime加16KiB入口、64KiB bootstrap、
+128KiB HS，不围绕单帧优化。4.2以及普通用户激活/持久Audit的C4/C5联合门保持开放。
