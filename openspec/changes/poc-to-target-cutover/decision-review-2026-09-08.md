@@ -6658,3 +6658,47 @@ HistorySummary只有latest与created_users，不是store-empty许可、Ready或a
 和默认无特性no_std library检查通过，日志`target/creation-history-rv64.log`、
 `target/creation-history-default.log`。目标rustfmt、OpenSpec strict、diff和新增本地链接
 检查通过。没有target执行路径改动，本轮未重复QEMU。
+
+
+## 144. 初始membership完整记录与创建Head共同提交
+
+继续5.1。此前创建日志的membership字段仍是未检查引用，本轮补其真实schema并接入同一
+历史入口及原raw恢复测试。推荐144-byte固定记录`SOSWMR01` v1，完整布局见
+[Membership v1](../../../docs/interfaces/storage-formats/identity-membership-v1.0.md)。
+复用现有typed PrincipalRef，不再定义另一套User/Group枚举；WorkspaceGeneration沿原ABI
+使用非零u32，WorkspaceId与MembershipEpoch非零u64。GrantedByFact以内联原56-byte
+Receive origin和32-byte operation保存，不反向包含未来Created fact hash形成环。
+
+按原权威文档要求，权限分为admission（Enter）、membership-control（Inspect/Manage）与
+workspace-management（Manage）三个独立有界字段；已知掩码1/3/1，至少一个非零，字段间
+不隐式授予权利。这些是Identity评估范围，不是kernel opcode或可直接使用的capability。
+workspace管理仍走原permit/HiveBase，不带来任意创建workspace或读取用户data/safe的权利。
+Group与四种state可作格式解析，但M1初始创建只接受direct User，不激活group-derived授权。
+
+初始membership固定epoch 1和Prepared，原授权origin/token必须与同一候选UserRecord一致。
+HistoryEntry改为要求调用方交付可选完整membership bytes，先固定长度/schema后hash，再验
+exact原引用、User、epoch、state、来源和operation。零引用只接None，非零引用缺bytes
+或零引用多带bytes都报错；不再允许只靠一个非零digest通过历史入口。
+
+Prepare/Created/Aborted保留同一Prepared记录。Created Head使用户与初始membership同时
+生效，不单独写Active/CAS；历史中Prepared不等于当前有效成员。完整当前许可仍须独立绑定
+exact目标WorkspaceGeneration、rights与候选digest，目标不能从磁盘自报值推导expected。
+初始grant不要求origin workspace等于目标，因为原设计允许从A获授权操作B；这不是继承权。
+普通成员变更/撤销epoch与创建新workspace的HiveBase事实协议仍未接入，保持独立后续工作。
+
+原raw corpus新增两个实际claimed membership对象，分别与放弃的User 1和成功的User 2绑定。
+从原Head回溯时读取并验证完整membership，16个最终Created CAS Write/Flush中断快照及实际
+RecoverOpen恢复中，用户与成员可见性保持一致。旧member 1即使仍有claim也不获得有效性。
+这不证明真实target permit、Credential来源或admission，C4仍保持无用户，5.1/5.4不勾选。
+
+低消耗子代理起草8项独立wire测试；父代理复核后补独立caller golden、两类零主体、decoder
+身份零值、合法slot 0及Format错误输出不变，并新增重新计算hash后的创建绑定语义反例。
+反例覆盖另一User、Group、epoch、非Prepared状态、origin/token、缺失/额外记录和错raw引用。
+未修改machine/BootBundle/target或内核栈预算；原native_code_closure_corpus删除继续不纳入提交。
+
+验证：packaging 292项、shared 394项，共686项全量通过，无warning/error，日志
+`target/membership-full.log`。原raw集成定向运行记录16个Head CAS中断快照，日志
+`target/membership-creation-durable.log`；8项创建历史/绑定测试亦通过。RV64 raw-store-format
+及默认无特性no_std library检查通过，日志`target/membership-rv64.log`、
+`target/membership-default.log`。目标rustfmt、OpenSpec strict、diff及新增本地链接/anchor
+检查通过；本轮没有target路径改动，未重复QEMU。

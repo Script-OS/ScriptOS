@@ -3,7 +3,8 @@
 依据[身份事务与首用户](../../architecture/system-services/identity-and-credentials.md#2257-首个用户与安全熵)。
 本格式承载创建流程的预留、提交与放弃事实，和[UserRecord v1](identity-user-record-v1.0.md)共同
 用于C4恢复输入。当前已实现严格codec、相邻链接/UserRecord绑定、完整创建链内部一致性检查
-及原raw Head CAS中断corpus；来源/权限、凭据/membership验证与运行入口仍待接线，C4不因此创建用户。
+及原raw Head CAS中断corpus；初始membership完整wire与创建绑定已接入。来源/权限、凭据
+验证与运行入口仍待接线，C4不因此创建用户。
 
 ## 一个Head与两个不同的事实
 
@@ -88,8 +89,11 @@ ID。首项必须Bootstrap Prepare，sequence/reserved ID均为1。Prepare为奇
 Terminal高水位上checked加一，不能因Aborted而回收编号。数值耗尽时不接受新的预留。
 
 membership非零时必须进一步读取完整原记录并验证引用/权限；摘要不代替完整schema。
+临时§144的[Membership v1](identity-membership-v1.0.md)已经接入HistoryEntry：完整raw hash、
+direct User、epoch 1、Prepared和原创建来源/token必须匹配；None仅与零引用成对。
+同一Prepared bytes随Created Head共同生效，目标workspace与rights仍需独立许可核验。
 Created中的Credential tuple也必须经独立当前Endpoint核对UserId、creation操作和准备状态。
-字段/原始UserRecord/历史链检查均不执行这两个业务核验。
+字段/原始UserRecord/历史链检查均不执行当前许可与Credential来源核验。
 
 ## 完整恢复与重试约束
 

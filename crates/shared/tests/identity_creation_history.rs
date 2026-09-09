@@ -115,7 +115,7 @@ fn entries<'a>(journals: &'a [Vec<u8>], users: &'a [Vec<u8>]) -> Vec<ic::History
     journals
         .iter()
         .zip(users)
-        .map(|(journal, user)| ic::HistoryEntry::parse(journal, user).unwrap())
+        .map(|(journal, user)| ic::HistoryEntry::parse(journal, user, None).unwrap())
         .collect()
 }
 
@@ -408,4 +408,124 @@ fn created_credential_version_cannot_bind_two_users() {
     let (journals, users) = make_chain(&different_version);
     let es = entries(&journals, &users);
     assert!(ic::check_history(STORE, Some(raw_id(journals.last().unwrap())), &es, 6).is_ok());
+}
+
+#[test]
+fn initial_membership_must_match_the_exact_creation_candidate() {
+    use shared::assembly_data_grant::PrincipalRef;
+    use shared::identity_membership as member;
+    let nodes = [
+        bootstrap(ic::Phase::Prepare, 1, "owner", 1),
+        bootstrap(ic::Phase::Created, 1, "owner", 1),
+    ];
+    let (original_journals, users) = make_chain(&nodes);
+    let user = ur::UserRecord::parse(&users[0]).unwrap().input();
+    let candidate = member::RecordInput {
+        workspace_id: 77,
+        workspace_generation: 3,
+        subject: PrincipalRef::User(user.user_id),
+        rights: member::Rights {
+            admission: 1,
+            membership: 3,
+            workspace: 1,
+        },
+        membership_epoch: 1,
+        state: member::State::Prepared,
+        granted_by: user.created_by,
+        operation: user.creation_operation,
+    };
+    let encode_member = |input: &member::RecordInput| {
+        let mut bytes = [0; member::BYTES];
+        member::encode(input, &mut bytes).unwrap();
+        bytes
+    };
+    let bind = |bytes: &[u8]| {
+        let mut journals = original_journals.clone();
+        for i in 0..journals.len() {
+            let mut input = ic::CreationRecord::parse(&journals[i]).unwrap().input();
+            input.initial_membership = raw_id(bytes);
+            if i != 0 {
+                input.previous = raw_id(&journals[i - 1]);
+            }
+            ic::encode(&input, &mut journals[i]).unwrap();
+        }
+        journals
+    };
+    let bytes = encode_member(&candidate);
+    let journals = bind(&bytes);
+    let es: Vec<_> = journals
+        .iter()
+        .zip(&users)
+        .map(|(journal, user)| ic::HistoryEntry::parse(journal, user, Some(&bytes)).unwrap())
+        .collect();
+    let summary = ic::check_history(STORE, Some(raw_id(&journals[1])), &es, 2).unwrap();
+    assert_eq!(summary.created_users, 1);
+    // Both phases reference the same immutable Prepared record; no second activation CAS.
+    for entry in &es {
+        assert_eq!(entry.membership().unwrap().input(), candidate);
+    }
+    assert_eq!(
+        ic::HistoryEntry::parse(&journals[0], &users[0], None).err(),
+        Some(ic::Error::Membership)
+    );
+    assert_eq!(
+        ic::HistoryEntry::parse(&original_journals[0], &users[0], Some(&bytes)).err(),
+        Some(ic::Error::Membership)
+    );
+    assert!(
+        ic::HistoryEntry::parse(&original_journals[0], &users[0], None)
+            .unwrap()
+            .membership()
+            .is_none()
+    );
+
+    let mut wrong_hash = bytes;
+    wrong_hash[32] = 4; // Still canonical, but another WorkspaceGeneration and raw object.
+    member::MembershipRecord::parse(&wrong_hash).unwrap();
+    assert_eq!(
+        ic::HistoryEntry::parse(&journals[0], &users[0], Some(&wrong_hash)).err(),
+        Some(ic::Error::Membership)
+    );
+
+    let mut variants = Vec::new();
+    variants.push(member::RecordInput {
+        subject: PrincipalRef::User(2),
+        ..candidate
+    });
+    variants.push(member::RecordInput {
+        subject: PrincipalRef::Group(1),
+        ..candidate
+    });
+    variants.push(member::RecordInput {
+        membership_epoch: 2,
+        ..candidate
+    });
+    for state in [
+        member::State::Active,
+        member::State::Suspended,
+        member::State::Revoked,
+    ] {
+        variants.push(member::RecordInput { state, ..candidate });
+    }
+    variants.push(member::RecordInput {
+        operation: [2; 32],
+        ..candidate
+    });
+    let mut origin = candidate.granted_by;
+    origin.process_generation += 1;
+    variants.push(member::RecordInput {
+        granted_by: origin,
+        ..candidate
+    });
+    for input in variants {
+        // Rebind both journal hashes so rejection tests the semantic binding, not stale hashes.
+        let bytes = encode_member(&input);
+        let journals = bind(&bytes);
+        for (journal, user) in journals.iter().zip(&users) {
+            assert_eq!(
+                ic::HistoryEntry::parse(journal, user, Some(&bytes)).err(),
+                Some(ic::Error::Membership)
+            );
+        }
+    }
 }

@@ -1,8 +1,10 @@
 //! Original raw Head CAS visibility and crash snapshots, not target service or credential admission.
 use packaging::raw_store_image::{build_raw_store_image, RawStoreImageBuildSpec};
+use shared::assembly_data_grant::PrincipalRef;
 use shared::identity_creation::{
     self as journal, CreationKind, CreationRecord, Phase, RecordInput,
 };
+use shared::identity_membership as member;
 use shared::identity_user_record::{self as user_wire, UserState};
 use shared::kernel_abi::{ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind};
 use shared::raw_store::*;
@@ -137,6 +139,30 @@ fn user_bytes(id: u64, token: u8, name: &str) -> Vec<u8> {
     bytes
 }
 
+fn membership_bytes(user: &[u8]) -> Vec<u8> {
+    let user = user_wire::UserRecord::parse(user).unwrap().input();
+    let mut bytes = vec![0; member::BYTES];
+    member::encode(
+        &member::RecordInput {
+            workspace_id: 77,
+            workspace_generation: 3,
+            subject: PrincipalRef::User(user.user_id),
+            rights: member::Rights {
+                admission: 1,
+                membership: 3,
+                workspace: 1,
+            },
+            membership_epoch: 1,
+            state: member::State::Prepared,
+            granted_by: user.created_by,
+            operation: user.creation_operation,
+        },
+        &mut bytes,
+    )
+    .unwrap();
+    bytes
+}
+
 fn log_bytes(input: RecordInput) -> Vec<u8> {
     let mut bytes = vec![0; journal::BYTES];
     journal::encode(&input, &mut bytes).unwrap();
@@ -150,7 +176,7 @@ fn head(image: &[u8]) -> Option<([u8; 32], u64)> {
         .map(|r| (r.object_id(), r.ref_sequence()))
 }
 
-// Test observation follows the admitted Head, then original claimed journal/UserRecord objects.
+// Test observation follows Head, then original claimed journal/UserRecord/membership objects.
 // It does not check current caller permissions or authenticate the synthetic Credential tuple.
 fn observe(image: &[u8]) -> (Phase, u64, Vec<u64>) {
     let mut ledger = vec![RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
@@ -166,10 +192,10 @@ fn observe(image: &[u8]) -> (Phase, u64, Vec<u64>) {
         let bytes = claimed_bytes(image, &mounted, object_id);
         let record = CreationRecord::parse(&bytes).unwrap();
         let fields = record.input();
-        assert_eq!(fields.initial_membership, [0; 32]); // This corpus has no membership objects.
         let user_bytes = claimed_bytes(image, &mounted, fields.user_record);
+        let membership_bytes = claimed_bytes(image, &mounted, fields.initial_membership);
         object_id = fields.previous;
-        material.push((bytes, user_bytes));
+        material.push((bytes, user_bytes, membership_bytes));
         if object_id == [0; 32] {
             break;
         }
@@ -177,7 +203,7 @@ fn observe(image: &[u8]) -> (Phase, u64, Vec<u64>) {
     material.reverse();
     let entries: Vec<_> = material
         .iter()
-        .map(|(log, user)| journal::HistoryEntry::parse(log, user).unwrap())
+        .map(|(log, user, member)| journal::HistoryEntry::parse(log, user, Some(member)).unwrap())
         .collect();
     let summary =
         journal::check_history(STORE, Some(reference.object_id()), &entries, RECORD_BUDGET)
@@ -193,6 +219,28 @@ fn observe(image: &[u8]) -> (Phase, u64, Vec<u64>) {
         })
         .collect();
     assert_eq!(created.len() as u64, summary.created_users);
+    let mut effective_members = Vec::new();
+    for entry in entries.iter().rev() {
+        let member = entry.membership().unwrap().input();
+        assert_eq!((member.workspace_id, member.workspace_generation), (77, 3));
+        assert_eq!(
+            member.rights,
+            member::Rights {
+                admission: 1,
+                membership: 3,
+                workspace: 1
+            }
+        );
+        assert_eq!(member.state, member::State::Prepared);
+        // A stored Prepared record is effective only through its corresponding Created fact.
+        if entry.record().input().phase == Phase::Created {
+            let PrincipalRef::User(id) = member.subject else {
+                panic!("M1 requires a direct User");
+            };
+            effective_members.push(id);
+        }
+    }
+    assert_eq!(effective_members, created);
     (latest.phase, latest.reserved_user_id, created)
 }
 
@@ -201,6 +249,7 @@ fn creation_head_cas_controls_visibility_and_aborted_ids_are_not_reused() {
     let mut image = formatter();
     image = complete(&image, &boot(&image));
     let user1 = user_bytes(1, 1, "alice");
+    let member1 = membership_bytes(&user1);
     let prepare1_input = RecordInput {
         phase: Phase::Prepare,
         kind: CreationKind::Bootstrap,
@@ -209,12 +258,12 @@ fn creation_head_cas_controls_visibility_and_aborted_ids_are_not_reused() {
         previous: [0; 32],
         store_id: STORE,
         user_record: raw_id(&user1),
-        initial_membership: [0; 32],
+        initial_membership: raw_id(&member1),
         credential_id: 0,
         credential_generation: 0,
     };
     let prepare1 = log_bytes(prepare1_input);
-    for bytes in [&user1, &prepare1] {
+    for bytes in [&user1, &member1, &prepare1] {
         image = complete(&image, &put(&image, domain(), bytes));
     }
     let absent = head(&image);
@@ -265,15 +314,17 @@ fn creation_head_cas_controls_visibility_and_aborted_ids_are_not_reused() {
     assert_eq!(observe(&image), (Phase::Aborted, 1, vec![]));
 
     let user2 = user_bytes(2, 2, "alice");
+    let member2 = membership_bytes(&user2);
     let prepare2_input = RecordInput {
         sequence: 3,
         reserved_user_id: 2,
         previous: raw_id(&aborted),
         user_record: raw_id(&user2),
+        initial_membership: raw_id(&member2),
         ..prepare1_input
     };
     let prepare2 = log_bytes(prepare2_input);
-    for bytes in [&user2, &prepare2] {
+    for bytes in [&user2, &member2, &prepare2] {
         image = complete(&image, &put(&image, domain(), bytes));
     }
     image = complete(
@@ -324,5 +375,9 @@ fn creation_head_cas_controls_visibility_and_aborted_ids_are_not_reused() {
     let mounted = mount(&committed, &mut ledger).unwrap();
     assert_eq!(claimed_bytes(&committed, &mounted, raw_id(&orphan)), orphan);
     assert_eq!(claimed_bytes(&committed, &mounted, raw_id(&user1)), user1);
+    assert_eq!(
+        claimed_bytes(&committed, &mounted, raw_id(&member1)),
+        member1
+    );
     eprintln!("Identity creation Head CAS snapshots checked: {checks}");
 }

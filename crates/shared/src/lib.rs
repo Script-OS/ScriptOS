@@ -38,6 +38,7 @@ pub mod resource_policy;
 pub mod entropy_source;
 pub mod identity_user_record;
 pub mod identity_creation;
+pub mod identity_membership;
 pub mod interface_contract;
 pub mod interface_policy;
 pub mod invocation_policy;

@@ -97,6 +97,11 @@ membership的共同提交点。codec/原UserRecord绑定及16个原raw Head CAS�
 此前Created主体、二次bootstrap和重复credential版本拒绝，原16个raw中断快照消费同一检查器。
 结果仍非完整服务恢复；历史/当前授权、membership/Credential来源和后续账户变更继续接线。
 
+临时§144已实现[Membership v1](../../../docs/interfaces/storage-formats/identity-membership-v1.0.md)：
+144-byte记录按接口拆分rights，复用原PrincipalRef/origin，创建链要求完整原bytes与同一User、
+epoch 1、Prepared、来源/token匹配。原raw中断corpus已实际写入并恢复初始membership，
+与Created共用Head；独立permit/workspace授权、成员变更及Credential合同继续5.1/5.4。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。

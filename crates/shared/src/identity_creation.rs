@@ -4,6 +4,8 @@
 
 #[cfg(feature = "raw-store-format")]
 use crate::{
+    assembly_data_grant::PrincipalRef,
+    identity_membership::{MembershipRecord, State as MembershipState},
     identity_user_record::{UserRecord, UserState},
     kernel_abi::ReceivedSubjectKind,
 };
@@ -59,6 +61,7 @@ pub enum Error {
     Bootstrap,
     Creator,
     Credential,
+    Membership,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,20 +197,49 @@ pub fn head_ref_key() -> [u8; 32] {
     *blake3::hash(HEAD_REF_DOMAIN).as_bytes()
 }
 
-/// One exact journal/UserRecord pair. Its membership and Credential references are not checked.
+/// Exact journal/UserRecord/optional initial membership bytes. Credential source is not checked.
 #[cfg(feature = "raw-store-format")]
 #[derive(Clone, Copy, Debug)]
 pub struct HistoryEntry<'a> {
     record: CreationRecord<'a>,
     user: UserRecord<'a>,
+    membership: Option<MembershipRecord<'a>>,
 }
 
 #[cfg(feature = "raw-store-format")]
 impl<'a> HistoryEntry<'a> {
-    pub fn parse(journal: &'a [u8], user: &'a [u8]) -> Result<Self, Error> {
+    pub fn parse(
+        journal: &'a [u8],
+        user: &'a [u8],
+        membership: Option<&'a [u8]>,
+    ) -> Result<Self, Error> {
         let record = CreationRecord::parse(journal)?;
         let user = record.check_user_record(user)?;
-        Ok(Self { record, user })
+        let membership = match (record.input.initial_membership, membership) {
+            (id, None) if id == [0; 32] => None,
+            (id, Some(bytes)) if id != [0; 32] => {
+                // Parse the fixed-size record before hashing untrusted material.
+                let member = MembershipRecord::parse(bytes).map_err(|_| Error::Membership)?;
+                let fields = member.input();
+                let user_fields = user.input();
+                if raw_id(bytes) != id
+                    || fields.subject != PrincipalRef::User(user_fields.user_id)
+                    || fields.membership_epoch != 1
+                    || fields.state != MembershipState::Prepared
+                    || fields.granted_by != user_fields.created_by
+                    || fields.operation != user_fields.creation_operation
+                {
+                    return Err(Error::Membership);
+                }
+                Some(member)
+            }
+            _ => return Err(Error::Membership),
+        };
+        Ok(Self {
+            record,
+            user,
+            membership,
+        })
     }
 
     pub fn record(&self) -> &CreationRecord<'a> {
@@ -215,6 +247,9 @@ impl<'a> HistoryEntry<'a> {
     }
     pub fn user(&self) -> &UserRecord<'a> {
         &self.user
+    }
+    pub fn membership(&self) -> Option<&MembershipRecord<'a>> {
+        self.membership.as_ref()
     }
 }
 
@@ -230,8 +265,8 @@ pub struct HistorySummary {
 /// `None` must mean verified Head absence, never a read failure. Callers bound acquisition before
 /// constructing this slice; a missing prefix/tail or insufficient budget cannot prove absence.
 /// This allocation-free check is quadratic in the bounded entry count. It introduces no second
-/// index or persisted cache. Raw claims, current authority, and the referenced membership and
-/// Credential facts still require their respective source/schema checks before service recovery.
+/// index or persisted cache. Raw claims, current authority, exact workspace/rights authorization
+/// and Credential facts still require their respective source checks before service recovery.
 #[cfg(feature = "raw-store-format")]
 pub fn check_history(
     store_id: [u8; 32],

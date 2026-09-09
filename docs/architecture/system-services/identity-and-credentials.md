@@ -209,6 +209,12 @@ M1 只激活 `Subject = User(UserId)` 和一个本地 owner 用户，但 wire/sc
 `PrincipalRef`，避免以后把 GroupId 塞进 UserId 或复制第二套授权表。成员关系的具体 rights
 应按接口拆分，不把上面示例枚举固化成一个无限增长的全局 bitset。
 
+C4的[Membership v1](../../interfaces/storage-formats/identity-membership-v1.0.md)已固定144-byte
+记录，复用原typed PrincipalRef与Receive origin，显式绑定exact WorkspaceGeneration。
+admission、成员管理和workspace管理分别编码；初始记录保持Prepared，由创建日志的同一
+Created Head提交点生效。shared已检查原raw引用、direct User、epoch 1及创建来源/token，
+独立permit/目标/权限核验与普通成员变更仍由服务接线完成，不能从codec推导admission。
+
 成员关系属于 SYSTEM 身份控制面，具有以下语义：
 
 - workspace snapshot/rollback 只恢复 assembly/data/safe/env 等 workspace revision，
