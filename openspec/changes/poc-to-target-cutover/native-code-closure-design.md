@@ -55,7 +55,7 @@ NativeLoadRecipe::materialize的geometry接口或创建RuntimeCode专属权限�
 
 package-node ordinal保留“同一node的多个variant”和“不同node的variant”的区别。输入
 node重编号不影响bytes，slot/export/variant及共享关系变化则保留。最多2,392,068 bytes，
-没有独立摘要域、持久导入器或运行时对象名；它只是代码布局选择分量。
+没有独立摘要域或运行时对象名；它只是代码布局选择分量，host重验入口见临时§120。
 
 Service provider选择不进入code projection，完整typed Service uses单独保留。它改变后
 纯代码成员可以保持相同，但完整PackageInstance/Assembly/Action/LoadPlan/cache仍须绑定
@@ -85,3 +85,20 @@ relocation值、最终权限和全部六种节点重编号。同node多variant�
 
 该corpus关闭§101记录的多import/共享/环样本缺口；host模板仍不是MM映射或运行证据。
 实际resolver/initial CAP、完整realm、Assembly外层wire及联合identity仍待完成，4.2保持开放。
+
+## 代码投影导入按同图重新派生（临时§120）
+
+`DependencyBindings::check_native_code_projection(root,bytes)`消费上述既有布局。外层
+从forest/Native声明确定root；输入长度先限定为76..=2,392,068，再只读取root entry
+和首成员executable作为选型参数。成员数量、节点ordinal、revision、object/hash、边
+和export均由原`native_code_closure`从已检查图重新产生，输出投影必须与输入逐byte相等。
+返回派生的闭包，不能按blob中的对象或引用另建代码成员。root_entry getter也返回派生值。
+
+这个入口继续要求合法entry/variant、Native Entry role和完整RuntimeCode选择。数据
+截断、尾随、超界、任一不符字段或图中另一份合法provider选择都会拒绝；图重编号仍可
+通过原canonical投影核对。同一node多variant、独立同revision节点及代码环保持原语义。
+
+实际Service uses从传入checked图重新取得。code bytes不承诺Service选择，因此另一份
+服务选择可保留相同代码投影，但导入结果必须携带新图的uses；完整Native/Assembly仍须
+检查ServiceClient、provider、来源、namespace/realm和资源。该入口不导入授权、实际
+LoadPlan/placement或运行对象，不改变既有编码，也不增加新的摘要域。

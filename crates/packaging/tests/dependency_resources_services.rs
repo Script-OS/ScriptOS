@@ -1151,6 +1151,29 @@ fn native_code_closure_selects_masked_runtime_and_excludes_resources() {
 }
 
 #[test]
+fn code_projection_import_recovers_nonzero_entry_and_executable_selectors() {
+    let root = service_node([10; 32], &interface_contract([10, 0], 1, false), &[], true);
+    let runtime = Fixture::provider();
+    with_checked(&[&root, &runtime], &[runtime_edge(0, 1)], &[], |graph| {
+        for (entry, executable) in [(0, 0), (1, 1)] {
+            let original = graph.native_code_closure(0, entry, executable).unwrap();
+            let bytes = original.code_projection();
+            let imported = graph.check_native_code_projection(0, &bytes).unwrap();
+            assert_eq!(imported.root_entry(), entry);
+            assert_eq!(imported.members()[0].executable, executable);
+            assert_eq!(imported.members(), original.members());
+            assert_eq!(imported.edges(), original.edges());
+        }
+        let mut mismatched = graph
+            .native_code_closure(0, 1, 1)
+            .unwrap()
+            .code_projection();
+        mismatched[..2].fill(0); // Entry 0 does not select executable 1.
+        assert!(graph.check_native_code_projection(0, &mismatched).is_err());
+    });
+}
+
+#[test]
 fn native_code_closure_does_not_follow_service_cycle_into_code() {
     let ca = interface_contract([10, 0], 1, false);
     let cb = interface_contract([11, 0], 1, false);
@@ -1214,7 +1237,11 @@ fn native_code_closure_keeps_selected_service_use_outside_code() {
         &content,
         &services_b,
         |graph| {
-            let closure = graph.native_code_closure(0, 0, 0).unwrap();
+            // The old code-only bytes are valid here, but imported service uses
+            // must come from this graph's different provider selection.
+            let closure = graph
+                .check_native_code_projection(0, &projection_a)
+                .unwrap();
             assert_eq!(closure.services().len(), 1);
             assert_eq!(closure.services()[0].member, 0);
             assert_eq!(closure.services()[0].binding, services_b[0]);

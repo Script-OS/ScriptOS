@@ -638,3 +638,55 @@ fn imported_forest_preserves_shared_and_separate_equal_revision_nodes() {
         );
     }
 }
+
+#[test]
+fn code_projection_import_rejects_every_changed_byte_and_wrong_checked_closure() {
+    use packaging::dependency_bindings::MAX_CODE_PROJECTION_BYTES;
+    for inputs in [&FULL, &STRIPPED] {
+        let graph = check(inputs, &[edge(0, 1)], &[]).unwrap();
+        let expected = graph.native_code_closure(0, 0, 0).unwrap();
+        let bytes = expected.code_projection();
+        let restored = graph.check_native_code_projection(0, &bytes).unwrap();
+        assert_eq!(restored.root_entry(), 0);
+        assert_eq!(restored.members(), expected.members());
+        assert_eq!(restored.edges(), expected.edges());
+        assert_eq!(restored.services(), expected.services());
+        for length in 0..bytes.len() {
+            assert!(
+                graph
+                    .check_native_code_projection(0, &bytes[..length])
+                    .is_err(),
+                "length={length}"
+            );
+        }
+        for offset in 0..bytes.len() {
+            let mut changed = bytes.clone();
+            changed[offset] ^= 0x80;
+            assert!(
+                graph.check_native_code_projection(0, &changed).is_err(),
+                "offset={offset}"
+            );
+        }
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert_eq!(
+            graph.check_native_code_projection(0, &trailing).err(),
+            Some(Error::CodeProjection)
+        );
+        assert_eq!(
+            graph
+                .check_native_code_projection(0, &vec![0; MAX_CODE_PROJECTION_BYTES + 1])
+                .err(),
+            Some(Error::CodeProjection)
+        );
+        assert_eq!(
+            graph.check_native_code_projection(3, &bytes).err(),
+            Some(Error::Reference)
+        );
+        let other = check(inputs, &[edge(0, 2)], &[]).unwrap();
+        assert_eq!(
+            other.check_native_code_projection(0, &bytes).err(),
+            Some(Error::CodeProjection)
+        );
+    }
+}

@@ -377,6 +377,11 @@ epoch/roster的provenance、requirements/export/interface/variant和符号检查
 该入口只完成依赖分量导入，不能绕过其余namespace、realm、grant、boundary及当前授权
 检查，也不直接恢复PackageInstanceId或完整Assembly。原单根dependency_projection及
 dependency_digest字节/域保持，未新增内容相等即获得运行权限的入口。
+
+临时§120将code blob接回同一checked graph：仅取既有root entry/首成员variant作为
+选型参数，重新派生NativeCodeClosure并逐byte核对输入，成员/object/hash/edge均不从
+不可信blob物化。实际Service uses仍从图取得，不能凭code相等恢复旧服务选择；具体
+边界见[代码闭包导入](native-code-closure-design.md)。完整Native字段和Assembly导入继续闭合。
 相关实例身份也不能使用全局forest：新增不相关部署可以改变全局编码，却不应重建
 原实例。当前Native相关选择投影见下节，完整wire/identity及运行对应证明仍继续实现。
 

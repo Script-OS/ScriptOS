@@ -5638,3 +5638,29 @@ golden含重复root、Resource/Service共享和回边；覆盖每个截断位置
 shared/packaging全量583项通过，日志`target/dependency-forest-import-tests.log`；RV64
 `package-format` no_std检查通过，日志`target/dependency-forest-rv64-check.log`。
 OpenSpec strict、目标rustfmt、diff及新增本地链接检查通过。
+
+## 120. 代码投影从已检查图重新派生后核对
+
+2026-09-09，继续4.2的导入链。依赖forest已能回到真实包核验，代码分量直接复用原
+NativeCodeClosure派生器：host入口check_native_code_projection接收外层确定的root和
+既有code bytes，先检查76..=2,392,068-byte长度，只取root entry与首成员executable，
+再从checked graph重新派生成员、object/hash、revision和RuntimeCode边，逐byte比较。
+返回派生的闭包；不另写一套把不可信member/edge字段物化成对象的decoder。
+
+root所属Native声明与外层forest的对应仍须由完整导入检查。这里能证明代码选择与
+传入图一致，不能凭同一代码投影认证调用者原本要哪个root。entry/variant依旧经过
+合法Entry角色和选择检查，新增root_entry getter只暴露派生结果。没有新格式、摘要域
+或运行对象，也不接受blob里的hash作为对象真实内容的证明。
+
+Service选择刻意不在code projection中。另一份checked图如果只换Service provider，
+旧code bytes仍可通过，但返回uses必须从新图取得。完整Native字段导入随后还要核对
+ServiceClient/provider、namespace、realm、grant及资源；不能沿用旧闭包的服务选择或
+把代码相等当作实例可复用。细项见[代码闭包设计](native-code-closure-design.md)。
+
+验证：低消耗代理完成入口，父代理复核并补行为测试。真实full/stripped包覆盖逐byte
+篡改、所有截断、尾随、超容量、错误root及另一合法provider闭包拒绝；非零entry和
+variant可恢复，不匹配选型拒绝。现有多import、同节点多variant、独立同revision节点和
+RuntimeCode环corpus改为检查导入后的闭包，继续验证六种节点重编号、实际重定位和
+最终页权限。另验证相同代码bytes在不同服务图导入后携带当前uses。
+packaging全量237项通过，日志`target/native-code-import-tests.log`；OpenSpec strict、
+目标rustfmt、diff及新增本地链接检查通过。4.2保持开放。

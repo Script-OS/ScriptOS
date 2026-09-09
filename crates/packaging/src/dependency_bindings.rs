@@ -12,6 +12,7 @@ use shared::package_requirements::RecordKind;
 pub const MAX_PACKAGES: usize = shared::dependency_forest::MAX_NODES;
 pub const MAX_BINDINGS_PER_KIND: usize = MAX_PACKAGES * 64;
 pub const MAX_CODE_MEMBERS: usize = MAX_PACKAGES * shared::package_manifest::MAX_COUNTS[1];
+pub const MAX_CODE_PROJECTION_BYTES: usize = 4 + MAX_CODE_MEMBERS * (72 + 64 * 8);
 
 pub struct PackageInput<'a> {
     pub manifest: &'a [u8],
@@ -102,6 +103,10 @@ impl DependencyForest {
 }
 
 impl NativeCodeClosure {
+    pub fn root_entry(&self) -> u16 {
+        self.root_entry
+    }
+
     pub fn members(&self) -> &[NativeCodeMember] {
         &self.members
     }
@@ -175,6 +180,7 @@ pub enum Error {
     Symbols,
     EntryContract,
     Revision,
+    CodeProjection,
 }
 
 pub struct DependencyBindings<'a> {
@@ -556,6 +562,28 @@ impl<'a> DependencyBindings<'a> {
             edges,
             services,
         })
+    }
+
+    /// Rebuild the code closure from the checked package graph and compare an
+    /// untrusted projection blob with that result. The outer dependency forest
+    /// supplies `root`; the blob cannot authenticate members, objects, hashes or
+    /// edges, and service uses remain sourced from the graph. This is neither a
+    /// full Assembly decoder nor an authorization check.
+    pub fn check_native_code_projection(
+        &self,
+        root: u16,
+        bytes: &[u8],
+    ) -> Result<NativeCodeClosure, Error> {
+        if bytes.len() < 76 || bytes.len() > MAX_CODE_PROJECTION_BYTES {
+            return Err(Error::CodeProjection);
+        }
+        let entry = u16::from_le_bytes(bytes[0..2].try_into().unwrap());
+        let executable = u16::from_le_bytes(bytes[6..8].try_into().unwrap());
+        let closure = self.native_code_closure(root, entry, executable)?;
+        if closure.code_projection() != bytes {
+            return Err(Error::CodeProjection);
+        }
+        Ok(closure)
     }
 
     /// Derive /app and /deps directly from checked self and ContentBindings.

@@ -222,6 +222,10 @@ external binding/gateway及当前Head授权继续验收，4.2仍开放，见临�
 §119落实已有依赖forest分量的无堆shared导入检查及host真实包重验，不改变producer字节
 或单根hash域。583项shared/packaging测试及RV64 no_std检查通过；完整target witness和
 外层身份链继续定稿，不能以分量parser成功代签4.2或运行授权。
+§120将既有code projection接回checked graph，按root entry/variant重新派生闭包并逐byte
+核对，实际Service uses始终来自当前图。真实多import、共享/独立variant和RuntimeCode环
+导入后继续通过重定位与最终权限检查；packaging全量237项通过。完整Native/Assembly
+外层及联合身份仍继续闭合，4.2保持开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

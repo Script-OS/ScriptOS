@@ -244,6 +244,9 @@ fn real_two_imports_preserve_shared_variant_distinct_variants_and_distinct_nodes
             ];
             let graph = check(&inputs, &bindings);
             let closure = graph.native_code_closure(0, 0, 0).unwrap();
+            let closure = graph
+                .check_native_code_projection(0, &closure.code_projection())
+                .unwrap();
             assert_eq!(closure.members().len(), expected_members);
             assert_eq!(closure.members()[1].node, 1);
             assert_eq!(closure.members()[1].executable, 0);
@@ -319,6 +322,9 @@ fn shared_and_distinct_code_topology_survives_every_input_node_permutation() {
                 ],
             );
             let closure = graph.native_code_closure(root, 0, 0).unwrap();
+            let closure = graph
+                .check_native_code_projection(root, &closure.code_projection())
+                .unwrap();
             assert_eq!(closure.code_projection(), original);
         }
     }
@@ -346,6 +352,9 @@ fn real_runtime_cycle_is_finite_and_all_members_relocate_after_node_relabelling(
             choices.sort_by_key(|b| b.consumer);
             let graph = check(&inputs, &choices);
             let closure = graph.native_code_closure(renamed(0), 0, 0).unwrap();
+            let closure = graph
+                .check_native_code_projection(renamed(0), &closure.code_projection())
+                .unwrap();
             assert_eq!(closure.members().len(), 3);
             assert_eq!(
                 closure
