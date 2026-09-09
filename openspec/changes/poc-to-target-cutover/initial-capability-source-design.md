@@ -106,3 +106,38 @@ StartPermit只允许本次Caller Move。BootMemoryHandoff、MemoryControl、Audi
 静态结果同时保留namespace完整/相关投影、全部槽选择和已解析NativeServiceBindings，
 不新增局部digest或wire；完整Assembly仍须加入来源授权、provider总体规则、realm隔离/
 资源和ENV后统一编码。source grants/资源不因通过本表而视为已认证，4.2仍开放。
+
+## 同一接收槽只合成一份provider规则（临时§108）
+
+`NativeCapabilityBindings`在同一DependencyBindings内构造全部InitialCapabilityBindings，
+再连接client槽和实际provider初始槽。当前host窗口至多64个显式Native部署，沿用依赖
+检查的有界规模，不规定系统总容量；RuntimeCode成员不因此变成独立部署。每项明确
+root节点、entry、executable及原全部初始输入。同一(root, entry, executable)不能重复，
+否则ServiceBinding无法唯一选择provider；需要独立拓扑时使用原图的不同节点。来源名字
+按(workspace, deployment key)唯一，不能只换User就让同一GrantRef指向两个来源域。
+空输入和空provider表允许表达本窗口没有普通部署，不作为普通启动已满足契约的证明。
+
+每个启用ServiceProvider槽恰有一份明确provider候选规则和资源限制，按部署输入序号和
+target_slot排序。即使尚无client引用也不能省略。每个client根据已选provider node、
+ProvidedInterface.entry、executable和接收槽找到唯一部署，核对该槽选择同一完整接口；
+缺失provider、借用其它entry/variant或另一个接收位置均拒绝。单个client槽被多个实际
+RuntimeCode Service use共用时只连接一次，不按use数复制规则或资源。
+
+先由provider自己的候选/限制产生完整规则，再逐个与client局部effective规则求交。
+每个dispatch key都必须出现，operation_units、必需reservation和bulk terminal disposition
+必须完全相等；inline/descriptor区间取交集，attachment数量/类型相同，transfer modes和
+rights按位交，附件budget/派生深度及调用时长/RPC深度取min。无可用区间或transfer mode
+则整组失败，不缩小实际成本来凑额度。client过窄会收窄整个共享端点；需要独立策略的
+接收位置必须在原EntryContract/选择中明确，不能由checker隐式拆出新Endpoint。
+
+按[IPC计费域](../../../docs/architecture/kernel/ipc.md)，每份provider规则集合的全部operation
+必须共用同一个per-origin outstanding和四维累计quota。取全部operation的candidate/limit
+及所有client选择的逐维最小值，并逐项检查reservation可容纳。这里的origin取sealed
+CallContext，包含间接/委托调用来源；不能按静态client数乘额度或把它冒充全provider总量。
+所有origin的合计资源仍交给未来workspace/provider资源准入门。
+
+结果保留每项初始选择、provider候选/限制、唯一最终effective集合和显式client槽引用。
+InitialCapabilityBindings内旧effective仍是client局部输入，不能单独安装成共享端点的
+第二份policy。不同接收槽即使规则bytes相同也保留不同位置；输入序号只作内部引用，不是
+持久身份、运行policy ID或对象名。此组合不生成wire/digest，不安装registry，不认证
+GrantRef或创建Endpoint；完整realm/总资源、来源授权、ENV和Assembly身份继续联合推进。

@@ -241,6 +241,13 @@ typed对象，Caller只表示该目标槽的本次显式转交参数，持久选
 namespace完整/相关投影，不生成局部hash。此处的Deployment不是已认证realm，GrantLimits
 也不是完整Grant；当前来源认证、provider总体规则、隔离/资源和ENV仍须联合纳入完整身份。
 
+临时§108进一步用NativeCapabilityBindings在同一图内构造这些初始输入，将每个client槽
+连接到唯一的provider部署/entry/variant/接收槽，并以provider显式规则为起点合成全部client
+限制。结果同时保留provider候选、limits、唯一最终effective和client槽引用；同槽不重复
+生成policy域，不同槽不因bytes相同合并。全部operation共用逐origin累计上限，不能用它
+代替所有origin的provider/workspace总资源门。详见[来源设计§108](initial-capability-source-design.md)。
+当前仍无完整Assembly wire/hash、来源授权、realm/总资源或ENV联合验收。
+
 ## 节点名、相等性与reconciliation
 
 持久PackageInstances表使用显式、部署域内唯一的声明键，供Actions和各类bindings引用。

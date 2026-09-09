@@ -162,6 +162,13 @@ Namespace、provider/client与调用者转交；普通self/VFS producer、完整
 完整对象type/interface、转交模式和服务两侧rights联合检查；namespace必须同User部署域
 且与同图/app、/deps相等。输出保留选择，不铸造授权或局部identity；完整source认证、
 provider总体规则、realm隔离/资源及ENV继续联合接线，4.2保持开放。
+§108将全部client槽连接到同图唯一provider部署/entry/variant/接收槽，以provider明确
+候选为起点求交完整规则。每个接收槽只保留一个最终集合，所有operation共享逐origin
+累计上限；单个槽被RuntimeCode重复引用不重复计费域，服务环和节点重编号保持。
+这是静态共享策略组合，当前来源认证、所有origin的资源总量、realm/ENV及完整identity
+和运行安装仍须联合完成，4.2保持开放。
+本轮shared 333项、packaging 201项全量回归及RV64 package-format无标准库编译通过；
+设计取舍和细项证据见临时§108。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

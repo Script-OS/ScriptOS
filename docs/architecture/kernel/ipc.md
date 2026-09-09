@@ -1048,6 +1048,15 @@ PackageInstanceId)`，故同一 package principal 不能靠生成多个 Process 
 reservation 必须逐维不超过累计 ceiling。即使 operation 最终只返回错误，也会消耗内核与
 provider CPU，不能用零 CPU reservation 制造“不计费调用”。
 
+ordinary assembler因此必须先按同一provider实例的接收槽合成完整规则集合，再交给原
+publication/registry安装。provider明确提供候选成本和资源规则，全部client槽只能继续
+收窄；operation units、必需reservation及bulk terminal语义不能被client改写。同一集合
+的全部operation使用同一个per-origin outstanding和四维累计上限，取所有候选/部署限制
+的逐维交集；任何必需reservation放不进去则整组拒绝。多个client引用同一接收槽不会
+产生第二个policy计费域，相同bytes的不同接收槽也不能因此合并。这个上限约束每个sealed
+origin，不能用静态client数量推导所有origin的资源总额；workspace/provider总体资源
+准入仍须独立闭合，静态合成成功不产生当前授权或reservation。
+
 `OperationSetId` 与 `InvocationPolicyId` 在 M1 中只是当前 BootGeneration 内的非零、
 不透明 registry key：它们不是 capability，也不是 content hash，不能因为一个 `u64`
 “看起来像摘要”就把它当成不可变性证据。真正的不可变事实是 kernel-owned

@@ -5151,3 +5151,53 @@ CAP可转交depth3与RPC depth0也明确共存。样本仍是完整self/profile/
 检查通过。子代理cargo fmt引入的无关shared模块排序已恢复，未改kernel/shared行为或C3
 冻结工件。栈预算继续沿用256KiB Thread/idle、240KiB runtime加16KiB入口、64KiB bootstrap、
 128KiB HS，不围绕单帧优化。4.2以及普通用户激活/持久Audit的C4/C5联合门保持开放。
+
+## 108. 同一provider接收槽的完整共享策略
+
+2026-09-09，继续4.2。核对IPC正文和InvocationArena计费路径后确认：计费域取provider
+workspace/package instance/policy ID，owner取sealed origin；同一active域内出现不同
+累计上限会被视为immutable registry矛盾而拒绝。原静态resolve_resources逐operation
+独立收窄，可能输出这样的不一致集合。本轮按用户授权采用推荐方案，先在原规则集合
+中统一逐origin上限，再接入跨部署的provider/client组合，不新增运行账本或计费名字。
+
+`resolve_resources`对完整operation集合求共同outstanding和四维累计quota，逐维取全部
+candidate/limit最小值；每项必需reservation必须放得进去。新增纯函数
+`intersect_provider_policy`，只接受同一完整contract的全部canonical dispatch keys。
+provider与client的operation_units、reservation和bulk terminal语义须完全相等；区间取
+交，附件数量/类型相同，transfer modes和rights按位交，附件budget/派生深度、调用时长
+和RPC深度取min，再统一全集合累计quota。失败时output整体不变，成功不改尾部；无
+alloc依赖、不扩304-byte规则格式，不把更低reservation当成可协商的实际成本。
+
+host的NativeCapabilityBindings在同一checked图内构造全部InitialCapabilityBindings，
+再把client槽连接到唯一provider部署/entry/variant/接收槽。沿用现有host窗口规模，至多
+64个显式Native部署，允许空窗口；这不是系统总容量。相同(root,entry,executable)不能
+重复，独立实例须在原图选择不同节点；(workspace,deployment key)也必须唯一，不能用
+另一个User制造同名GrantRef来源。RuntimeCode成员不因参与调用而成为独立部署。
+
+全部ServiceProvider槽恰有一份按部署序号/target_slot排列的显式provider候选和限制，
+无client的槽也不能省略。provider先产生自身完整规则，再与所有client局部effective
+求交；任何不相容都拒绝整个结果，不从第一个client猜provider规则。一个client槽被
+多个RuntimeCode use共用时只连接一次。不同接收槽保留不同位置，不因规则bytes相同
+合并；服务环允许静态连接，不要求拓扑启动顺序。已保留的client effective只作局部
+输入，未来安装必须消费唯一provider最终集合，不能分别安装成第二个计费域。
+
+共同quota约束每个sealed origin，包含间接委托来源。静态client数量不等于origin数量，
+不能乘一个额度来冒充provider总量；所有origin合计资源仍由workspace/provider资源门
+独立处理。过窄client会收窄共享端点；需要独立policy的接收位置必须在原契约中显式
+表达，不由checker拆出新Endpoint。原始provider候选/limits、最终规则、client槽引用和
+全部初始输入均保留，继续供后续完整身份使用，没有局部hash或可伪造的runtime ID。
+
+低消耗子代理完成shared合成及测试初稿，父代理复核实际charge域、补真实rights按位交/
+descriptor空交和零写断言，移除重复dispatch-key检查，并完成host组合与8组联合测试。
+覆盖provider全槽覆盖、未引用槽资源失败、缺失/错误entry/variant、来源域歧义、局部合法
+成本漂移、同槽共享与不同槽保留、六种部署行重排，以及带RuntimeCode重复use的provider
+自环在六种graph节点重编号下相等。全部fixture先通过完整self/profile/签名；这些是
+静态声明证据，不声称实际ELF执行IPC、VFS对象或StartCommit已经消费这些选择。
+
+验证：shared全量333项、packaging全量201项，共534项通过；RV64 package-format无标准库
+编译、OpenSpec strict、目标rustfmt、diff及改动文档本地链接检查通过。普通registry
+producer后续仍须消费这一份最终集合并与当前publication/来源授权联合绑定；本轮没有
+改变通用registry安装入口或kernel ledger。realm/所有origin总资源、来源认证、ENV、
+完整Assembly wire/identity、ordinary实际producer与staging均继续开放，4.2不关闭。
+C3冻结工件和256KiB Thread/idle、240KiB runtime加16KiB入口、64KiB bootstrap、128KiB HS
+预算保持，不重新围绕单帧拆分实现。

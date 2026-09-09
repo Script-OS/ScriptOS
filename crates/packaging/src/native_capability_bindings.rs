@@ -1,0 +1,214 @@
+//! Joint ordinary Native initial capabilities and shared provider policies.
+//! This checks static selections; it authenticates no source and installs no policy.
+use crate::dependency_bindings::{DependencyBindings, MAX_PACKAGES};
+use crate::initial_capability_bindings::{
+    Deployment, InitialCapabilityBindings, SlotChoice, Source,
+};
+use crate::namespace_bindings::NamespaceBindings;
+use crate::native_service_bindings::{ServiceSlotPolicy, ServiceUseBinding};
+use shared::interface_policy::{
+    intersect_provider_policy, resolve_resources, OperationResourceLimits,
+};
+use shared::invocation_policy::InvocationPolicyRuleProfile;
+
+/// A host composition window, not the workspace's runtime instance capacity.
+pub const MAX_INSTANCES: usize = MAX_PACKAGES;
+
+#[derive(Clone, Copy)]
+pub struct InstanceInput<'a, 'input> {
+    pub root: u16,
+    pub entry: u16,
+    pub executable: u16,
+    pub deployment: Deployment<'a>,
+    pub namespace: &'input NamespaceBindings<'a>,
+    pub uses: &'input [ServiceUseBinding],
+    pub policies: &'input [ServiceSlotPolicy<'input>],
+    pub choices: &'input [SlotChoice<'a>],
+}
+
+/// Reference within this composition, never a persistent identity or live handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SlotRef {
+    pub instance: u16,
+    pub target_slot: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ProviderPolicy<'a> {
+    pub slot: SlotRef,
+    pub candidates: &'a [InvocationPolicyRuleProfile],
+    pub limits: &'a [OperationResourceLimits],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ResolvedProviderPolicy {
+    pub slot: SlotRef,
+    pub provided_interface: u16,
+    pub candidates: Vec<InvocationPolicyRuleProfile>,
+    pub limits: Vec<OperationResourceLimits>,
+    /// The sole shared result, including every client's constraints.
+    pub effective: Vec<InvocationPolicyRuleProfile>,
+    pub clients: Vec<SlotRef>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    Capacity,
+    DuplicateInstance,
+    DuplicateDeployment,
+    Coverage,
+    Provider,
+    Initial(crate::initial_capability_bindings::Error),
+    Dependency(crate::dependency_bindings::Error),
+    Policy(shared::interface_policy::Error),
+}
+
+pub struct NativeCapabilityBindings<'a> {
+    instances: Vec<InitialCapabilityBindings<'a>>,
+    providers: Vec<ResolvedProviderPolicy>,
+}
+
+impl<'a> NativeCapabilityBindings<'a> {
+    /// Construct all initial inputs against one graph and compose each receiving
+    /// slot once. An unreferenced provider still needs its own complete policy.
+    /// Provider rows must be ordered by (instance input ordinal, target_slot).
+    /// Per-origin quotas do not replace admission for all origins' total resources.
+    pub fn check(
+        graph: &DependencyBindings<'a>,
+        inputs: &[InstanceInput<'a, '_>],
+        policies: &[ProviderPolicy<'_>],
+    ) -> Result<Self, Error> {
+        if inputs.len() > MAX_INSTANCES {
+            return Err(Error::Capacity);
+        }
+        let mut instances = Vec::with_capacity(inputs.len());
+        for (i, input) in inputs.iter().enumerate() {
+            for prior in &inputs[..i] {
+                if (prior.root, prior.entry, prior.executable)
+                    == (input.root, input.entry, input.executable)
+                {
+                    return Err(Error::DuplicateInstance);
+                }
+                if (prior.deployment.workspace, prior.deployment.key)
+                    == (input.deployment.workspace, input.deployment.key)
+                {
+                    return Err(Error::DuplicateDeployment);
+                }
+            }
+            instances.push(
+                InitialCapabilityBindings::check(
+                    graph,
+                    input.root,
+                    input.entry,
+                    input.executable,
+                    input.deployment,
+                    input.namespace,
+                    input.uses,
+                    input.policies,
+                    input.choices,
+                )
+                .map_err(Error::Initial)?,
+            );
+        }
+        let mut providers = Vec::new();
+        // Initial choices already follow the contract's strictly increasing
+        // target slots, so filtering them preserves the policy row order.
+        for (instance, initial) in instances.iter().enumerate() {
+            for choice in initial.choices() {
+                let Some(Source::ServiceProvider { provided_interface }) =
+                    choice.grant.map(|grant| grant.source)
+                else {
+                    continue;
+                };
+                let slot = SlotRef {
+                    instance: instance as u16,
+                    target_slot: choice.target_slot,
+                };
+                let policy = policies.get(providers.len()).ok_or(Error::Coverage)?;
+                if policy.slot != slot {
+                    return Err(Error::Coverage);
+                }
+                let contract = graph
+                    .provided_contract(inputs[instance].root, provided_interface)
+                    .map_err(Error::Dependency)?;
+                if policy.candidates.len() != contract.operation_count()
+                    || policy.limits.len() != contract.operation_count()
+                {
+                    return Err(Error::Policy(shared::interface_policy::Error::Coverage));
+                }
+                let mut effective = policy.candidates.to_vec();
+                resolve_resources(&contract, policy.candidates, policy.limits, &mut effective)
+                    .map_err(Error::Policy)?;
+                providers.push(ResolvedProviderPolicy {
+                    slot,
+                    provided_interface,
+                    candidates: policy.candidates.to_vec(),
+                    limits: policy.limits.to_vec(),
+                    effective,
+                    clients: Vec::new(),
+                });
+            }
+        }
+        if providers.len() != policies.len() {
+            return Err(Error::Coverage);
+        }
+        for (instance, initial) in instances.iter().enumerate() {
+            // A slot may be shared by several code members. Its source and
+            // policy are nevertheless connected only once, at this slot level.
+            for client in initial.services().slots() {
+                let selected = client.provider;
+                let entry = graph
+                    .provided_entry(selected.node, selected.provided_interface)
+                    .map_err(Error::Dependency)?;
+                let provider_instance = inputs
+                    .iter()
+                    .position(|input| {
+                        input.root == selected.node
+                            && u32::from(input.entry) == entry
+                            && input.executable == selected.executable
+                    })
+                    .ok_or(Error::Provider)?;
+                let slot = SlotRef {
+                    instance: provider_instance as u16,
+                    target_slot: selected.target_slot,
+                };
+                let index = providers
+                    .binary_search_by_key(&slot, |provider| provider.slot)
+                    .map_err(|_| Error::Provider)?;
+                let provider = &mut providers[index];
+                if provider.provided_interface != selected.provided_interface {
+                    return Err(Error::Provider);
+                }
+                let contract = graph
+                    .provided_contract(selected.node, selected.provided_interface)
+                    .map_err(Error::Dependency)?;
+                let mut effective = provider.effective.clone();
+                intersect_provider_policy(
+                    &contract,
+                    &provider.effective,
+                    &client.effective,
+                    &mut effective,
+                )
+                .map_err(Error::Policy)?;
+                provider.effective = effective;
+                provider.clients.push(SlotRef {
+                    instance: instance as u16,
+                    target_slot: client.declaration.target_slot,
+                });
+            }
+        }
+        Ok(Self {
+            instances,
+            providers,
+        })
+    }
+
+    /// Retained inputs. Their per-client effective rules are preliminary demands;
+    /// shared provider rules must be taken from `providers()`, not installed twice.
+    pub fn instances(&self) -> &[InitialCapabilityBindings<'a>] {
+        &self.instances
+    }
+    pub fn providers(&self) -> &[ResolvedProviderPolicy] {
+        &self.providers
+    }
+}

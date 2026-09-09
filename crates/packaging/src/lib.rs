@@ -18,6 +18,7 @@ pub mod kernel_bootstrap;
 pub mod kernel_elf;
 pub mod namespace_bindings;
 mod native_attributes;
+pub mod native_capability_bindings;
 pub mod native_dynamic;
 pub mod native_elf;
 pub mod native_load;
