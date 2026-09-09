@@ -186,4 +186,11 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
     pub fn actions(&self) -> &[NativeAction<'a>] {
         &self.actions
     }
+
+    /// Canonical static selection for these checked Native declarations, with
+    /// graph and instance references renumbered independently of input order.
+    /// This is not a complete Assembly identity or proof of launch authority.
+    pub fn selection_projection(&self) -> Vec<u8> {
+        crate::native_selection::encode(self)
+    }
 }

@@ -258,6 +258,40 @@ namespace完整/相关投影，不生成局部hash。此处的Deployment不是�
 这份差异。空key子集仍是CallerView，实际EnvBlock内容、服务认证和MM seal继续由ENV-1
 运行门实现，不能把静态选择的Ok当成可启动的env映射。
 
+### 当前 checked Native 选择的静态投影（SOSNSEL1）
+
+`NativeDeploymentBindings::selection_projection()` 当前输出 `SOSNSEL1` 选择投影，作为
+checked Native 选择的静态 preimage。它不是完整 Assembly wire、全局 hash、decoder、授权
+凭证或 launch/runtime 身份；不能直接把整张表 hash 成某个相关实例的身份。相关实例投影仍
+须按真实依赖和 policy 引用裁剪，不能递归吸收无关 workspace、provider 或 action。
+
+除 8-byte magic `SOSNSEL1` 外，字段按下列顺序编码。本投影外层各列表数量为
+little-endian `u32`；所有 blob/string 先写 little-endian `u64` 字节长度，再写完整 bytes；
+整数均为 little-endian。嵌入的 forest、code、namespace 和既有 304-byte rule 保留各自
+既有格式，不因本投影重编码；其中 forest 内部 root/node count 仍为 `u16`。森林引用统一
+为 canonical `u16`，不写原始 package node 或 input index。
+
+| 区段 | 编码内容 |
+| --- | --- |
+| forest | dependency forest blob；保留根序列、共享和环的 checked 投影，内部格式沿用既有 `u16` root/node count |
+| workspace | count；每行 `workspace:u64`、`isolation:u8`（VM=1，TrustedSandbox=2）、11 个资源 `u64`：`period_ns`、`cpu_time_ns`、`io_bytes`、`virtual_pages`、`preserve_pages`、`resident_pages`、`io_queue_entries`、`processes`、`threads`、`handle_entries`、`inbound_invocations` |
+| user | count；每行 `workspace:u64`、`user:u64`、同样 11 个资源 `u64` |
+| Native | count；实例按 `(workspace,key)` 的 declaration order 编码。每行依次为 deployment `workspace:u64`、`user:u64`、`key` blob、本实例 11 个资源 `u64`、root package 的 forest ordinal `u16`、完整 `code_projection` blob、code member count 与每个 member 的 forest ordinal `u16`、完整 namespace projection blob、ENV、choices、ServiceUse、client slots |
+| ENV | `NoEnvironment=0`；`CallerView=1` 后跟 `maximum_block_bytes:u32`、key count 和逐 key blob |
+| choices | count；每项 `target_slot:u32`、grant present `u8`；启用 grant 按 Source tag 编码：Self=1、Namespace=2、ServiceClient=3（GrantRef）、ServiceProvider=4（`provided_interface:u16`）、Caller=5（mode `u8`）、NamedGrant=6（GrantRef、object `u64`、native `kind:u16`、interface presence `u8`，存在时完整 ServiceRequirement：两个 `u64` interface words、revision `u32`、digest 32 bytes，再跟 mode `u8`）；GrantRef 固定为 `workspace:u64`、deployment blob、`grant:u64`；随后所有 grant limits：rights、operation budget、max lease 各 `u64`，delegation depth `u8` |
+| ServiceUse | count；每项 member `u16`、interface id 两个 `u64`、target slot `u32` |
+| client slots | count；每项 declaration target slot `u32`、provider package forest ordinal `u16`、provided interface `u16`、executable `u16`、provider target slot `u32`，再写 PolicyGroup |
+| PolicyGroup | operation count；每项按 operation 顺序写 candidate 的既有 304-byte canonical rule、原始 OperationResourceLimits（operation `u32`、mode `u8`、call kind `u8`、maximum call `u64`、maximum reservation 四个 `u64`，顺序为 `cpu_ticks`、`resident_pages`、`io_bytes`、`io_queue_entries`、outstanding `u32`、per-origin budget 四个 `u64`，顺序相同、maximum delegation depth `u8`）、effective 的既有 304-byte canonical rule |
+| provider | count；按 canonical Native index、target slot 排序；每项 slot(instance canonical `u16`, target slot `u32`)、provided interface `u16`、PolicyGroup、client count 与排序后的 canonical SlotRef（instance `u16`、target slot `u32`） |
+| Action | count；actions 已按目标 `(workspace,user,name)` canonical 排序，每项 name blob 与 canonical instance `u16` |
+
+Forest lookup、canonical instance map 和 code member lookup 只依赖已经通过 checked graph
+和部署绑定的不变量；查找失败属于实现不变量破坏，不是运行时 fallback。投影保留完整
+namespace（包括 state 选择），但不复制 related namespace、contract 正文、raw package
+node、entry/executable 的重复身份字段、provenance roster、runtime generation 或实际
+ENV。它记录静态选择及其原始 candidate/limit/effective 三份 policy 输入，不因此成为来源
+授权、HiveBase admission、隔离审批、PolicySet 安装或 Process/AddressSpace 身份。
+
 ## 节点名、相等性与reconciliation
 
 持久PackageInstances表使用显式、部署域内唯一的声明键，供Actions和各类bindings引用。

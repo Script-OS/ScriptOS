@@ -1724,6 +1724,298 @@ mod native_service_assembly {
             }
         }
 
+        // Uniform policy for the single workspace/User fixtures; deliberately
+        // independent of input ordinals, including which row hosts a provider.
+        fn selection(capabilities: &NativeCapabilityBindings<'_>) -> Vec<u8> {
+            let limits = resource_limits(1_000, 5);
+            NativeDeploymentBindings::check(
+                capabilities,
+                &[WorkspacePolicy {
+                    workspace: 7,
+                    isolation: WorkspaceIsolation::VirtualMachine,
+                    limits,
+                }],
+                &[UserLimits {
+                    workspace: 7,
+                    user: 11,
+                    limits,
+                }],
+                &vec![limits; capabilities.instances().len()],
+                &[],
+            )
+            .unwrap()
+            .selection_projection()
+        }
+
+        #[test]
+        fn selection_commits_each_resource_ceiling_period_and_action_target() {
+            with_inputs(|graph, inputs, policies| {
+                let capabilities =
+                    NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                let fields: [fn(&mut ResourceLimits) -> &mut u64; 10] = [
+                    |r| &mut r.cpu_time_ns,
+                    |r| &mut r.io_bytes,
+                    |r| &mut r.virtual_pages,
+                    |r| &mut r.preserve_pages,
+                    |r| &mut r.resident_pages,
+                    |r| &mut r.io_queue_entries,
+                    |r| &mut r.processes,
+                    |r| &mut r.threads,
+                    |r| &mut r.handle_entries,
+                    |r| &mut r.inbound_invocations,
+                ];
+                let workspace = WorkspacePolicy {
+                    workspace: 7,
+                    isolation: WorkspaceIsolation::VirtualMachine,
+                    limits: resource_limits(1_000, 100),
+                };
+                let mut user = UserLimits {
+                    workspace: 7,
+                    user: 11,
+                    limits: workspace.limits,
+                };
+                let mut instances = [workspace.limits; 3];
+                for field in fields {
+                    *field(&mut user.limits) = 90;
+                    for instance in &mut instances {
+                        *field(instance) = 80;
+                    }
+                }
+                let action = NativeAction {
+                    name: "run",
+                    instance: 0,
+                };
+                let project = |workspace, user, instances: &[ResourceLimits], action| {
+                    NativeDeploymentBindings::check(
+                        &capabilities,
+                        &[workspace],
+                        &[user],
+                        instances,
+                        &[action],
+                    )
+                    .unwrap()
+                    .selection_projection()
+                };
+                let baseline = project(workspace, user, &instances, action);
+                // Each level is retained, including limits that never bind a child.
+                for field in fields {
+                    let mut changed = workspace;
+                    *field(&mut changed.limits) += 1;
+                    assert_ne!(baseline, project(changed, user, &instances, action));
+                    let mut changed = user;
+                    *field(&mut changed.limits) += 1;
+                    assert_ne!(baseline, project(workspace, changed, &instances, action));
+                    for i in 0..instances.len() {
+                        let mut changed = instances;
+                        *field(&mut changed[i]) += 1;
+                        assert_ne!(baseline, project(workspace, user, &changed, action));
+                    }
+                }
+                let mut next_workspace = workspace;
+                let mut next_user = user;
+                let mut next_instances = instances;
+                next_workspace.limits.period_ns += 1;
+                next_user.limits.period_ns += 1;
+                for instance in &mut next_instances {
+                    instance.period_ns += 1;
+                }
+                assert_ne!(
+                    baseline,
+                    project(next_workspace, next_user, &next_instances, action)
+                );
+                assert_ne!(
+                    baseline,
+                    project(
+                        workspace,
+                        user,
+                        &instances,
+                        NativeAction {
+                            name: "other",
+                            ..action
+                        }
+                    )
+                );
+                assert_ne!(
+                    baseline,
+                    project(
+                        workspace,
+                        user,
+                        &instances,
+                        NativeAction {
+                            instance: 2,
+                            ..action
+                        }
+                    )
+                );
+            });
+        }
+
+        #[test]
+        fn selection_commits_grant_source_and_limits_without_changing_code() {
+            with_inputs(|graph, inputs, policies| {
+                let original = NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                let baseline = selection(&original);
+                for mutation in 0..7 {
+                    let mut choices = inputs[0].choices.to_vec();
+                    let grant = choices[2].grant.as_mut().unwrap();
+                    let Source::ServiceClient { grant: source } = &mut grant.source else {
+                        unreachable!()
+                    };
+                    match mutation {
+                        0 => source.workspace += 1,
+                        1 => source.deployment = "different-source",
+                        2 => source.grant += 1,
+                        3 => grant.limits.operation_budget += 1,
+                        4 => grant.limits.max_lease_ticks += 1,
+                        5 => grant.limits.delegation_depth += 1,
+                        6 => grant.limits.rights = shared::kernel_abi::ENDPOINT_RIGHT_INVOKE,
+                        _ => unreachable!(),
+                    }
+                    let mut changed = inputs.to_vec();
+                    changed[0].choices = &choices;
+                    let checked =
+                        NativeCapabilityBindings::check(graph, &changed, policies).unwrap();
+                    assert_eq!(original.providers(), checked.providers());
+                    assert_eq!(
+                        original.instances()[0]
+                            .initial()
+                            .services()
+                            .code()
+                            .code_projection(),
+                        checked.instances()[0]
+                            .initial()
+                            .services()
+                            .code()
+                            .code_projection()
+                    );
+                    assert_ne!(baseline, selection(&checked), "mutation {mutation}");
+                }
+            });
+        }
+
+        #[test]
+        fn selection_retains_original_policy_even_when_effective_intersection_is_equal() {
+            with_inputs(|graph, inputs, policies| {
+                let original = NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                let baseline = selection(&original);
+                for provider_side in [false, true] {
+                    for candidate_side in [false, true] {
+                        let (source_candidates, source_limits) = if provider_side {
+                            (policies[0].candidates, policies[0].limits)
+                        } else {
+                            (
+                                inputs[0].policies[0].candidates,
+                                inputs[0].policies[0].limits,
+                            )
+                        };
+                        let mut candidates = source_candidates.to_vec();
+                        let mut limits = source_limits.to_vec();
+                        if candidate_side {
+                            candidates[0].decision.maximum_call_ticks -= 1;
+                        } else {
+                            limits[0].maximum_call_ticks += 1;
+                        }
+                        let mut providers = policies.to_vec();
+                        let mut clients = inputs[0].policies.to_vec();
+                        if provider_side {
+                            providers[0].candidates = &candidates;
+                            providers[0].limits = &limits;
+                        } else {
+                            clients[0].candidates = &candidates;
+                            clients[0].limits = &limits;
+                        }
+                        let mut changed = inputs.to_vec();
+                        changed[0].policies = &clients;
+                        let checked =
+                            NativeCapabilityBindings::check(graph, &changed, &providers).unwrap();
+                        for (before, after) in original.providers().iter().zip(checked.providers())
+                        {
+                            assert_eq!(before.effective, after.effective);
+                        }
+                        assert_ne!(baseline, selection(&checked));
+                    }
+                }
+            });
+        }
+
+        #[test]
+        fn selection_retains_optional_grants_and_namespace_choices() {
+            let source = service_node([10; 32], &interface_contract([10, 0], 1, false), &[], false);
+            let root = append_contract_slots(
+                &source,
+                0x95,
+                &[Slot {
+                    target_slot: 2,
+                    kind: HandleType::File,
+                    purpose: Purpose::EntrySpecific,
+                    presence: Presence::Optional,
+                    interface: None,
+                }],
+            );
+            let runtime = Fixture::provider();
+            with_graph(&[&root, &runtime], &[runtime_edge(0, 1)], &[], |graph| {
+                let namespace = namespace_for(graph, &[&root, &runtime]);
+                let mut choices = full_choices()[..2].to_vec();
+                choices.push(SlotChoice {
+                    target_slot: 2,
+                    grant: None,
+                });
+                let project = |choices, namespace| {
+                    let capabilities = NativeCapabilityBindings::check(
+                        graph,
+                        &[InstanceInput {
+                            root: 0,
+                            entry: 0,
+                            executable: 0,
+                            deployment: Deployment {
+                                workspace: 7,
+                                user: 11,
+                                key: "app",
+                            },
+                            namespace,
+                            uses: &[],
+                            policies: &[],
+                            choices,
+                            environment: EnvironmentPolicy::NoEnvironment,
+                        }],
+                        &[],
+                    )
+                    .unwrap();
+                    selection(&capabilities)
+                };
+                let absent = project(&choices, &namespace);
+                let mut enabled = choices.clone();
+                enabled[2].grant = Some(GrantChoice {
+                    source: Source::NamedGrant {
+                        grant: grant_ref(),
+                        object: GrantObject {
+                            object: 10,
+                            kind: HandleType::File,
+                            interface: None,
+                        },
+                        mode: shared::kernel_abi::TransferMode::Move,
+                    },
+                    limits: grant_limits(0, 0),
+                });
+                assert_ne!(absent, project(&enabled, &namespace));
+                let changed_namespace = namespace_with_tmp(
+                    graph,
+                    &[&root, &runtime],
+                    0,
+                    Deployment {
+                        workspace: 7,
+                        user: 11,
+                        key: "app",
+                    },
+                    TmpPolicy {
+                        max_bytes: 4096,
+                        max_entries: 1,
+                    },
+                );
+                assert_ne!(absent, project(&choices, &changed_namespace));
+            });
+        }
+
         #[test]
         fn resource_bindings_retain_capabilities_and_allow_overlapping_children() {
             with_inputs(|graph, inputs, policies| {
@@ -1814,6 +2106,7 @@ mod native_service_assembly {
                     &[],
                 )
                 .unwrap();
+                assert_ne!(vm.selection_projection(), sandbox.selection_projection());
                 assert_eq!(
                     vm.workspaces()[0].isolation,
                     WorkspaceIsolation::VirtualMachine
@@ -2387,6 +2680,10 @@ mod native_service_assembly {
                         &moved_actions,
                     )
                     .unwrap();
+                    assert_eq!(
+                        bindings.selection_projection(),
+                        moved.selection_projection()
+                    );
                     for (before, after) in bindings.actions().iter().zip(moved.actions()) {
                         assert_eq!(before.name, after.name);
                         let old = &capabilities.instances()[usize::from(before.instance)];
@@ -2465,7 +2762,14 @@ mod native_service_assembly {
             let (content, service) = edges();
             with_graph(&[&root, &provider, &runtime], &content, &service, |graph| {
                 let capabilities = NativeCapabilityBindings::check(graph, &[], &[]).unwrap();
-                assert!(NativeDeploymentBindings::check(&capabilities, &[], &[], &[], &[]).is_ok());
+                let empty = NativeDeploymentBindings::check(&capabilities, &[], &[], &[], &[])
+                    .unwrap()
+                    .selection_projection();
+                // Magic, u64-sized four-byte empty forest, five empty u32 tables.
+                let mut expected = [0u8; 40];
+                expected[..8].copy_from_slice(b"SOSNSEL1");
+                expected[8] = 4;
+                assert_eq!(empty, expected);
                 assert_eq!(
                     NativeDeploymentBindings::check(
                         &capabilities,
@@ -2502,12 +2806,29 @@ mod native_service_assembly {
         fn environment_selection_is_retained_without_changing_code_namespace_or_provider_policy() {
             with_environment_inputs(Some(&["A", "PATH", "Z"]), |graph, inputs, policies| {
                 let original = NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                for environment in [
+                    EnvironmentPolicy::CallerView {
+                        visible_keys: &["PATH"],
+                        maximum_block_bytes: 4096,
+                    },
+                    EnvironmentPolicy::CallerView {
+                        visible_keys: &["A", "PATH", "Z"],
+                        maximum_block_bytes: 1024,
+                    },
+                ] {
+                    let mut changed = inputs.to_vec();
+                    changed[0].environment = environment;
+                    let checked =
+                        NativeCapabilityBindings::check(graph, &changed, policies).unwrap();
+                    assert_ne!(selection(&original), selection(&checked));
+                }
                 let mut narrowed = inputs.to_vec();
                 narrowed[0].environment = EnvironmentPolicy::CallerView {
                     visible_keys: &["PATH"],
                     maximum_block_bytes: 1024,
                 };
                 let checked = NativeCapabilityBindings::check(graph, &narrowed, policies).unwrap();
+                assert_ne!(selection(&original), selection(&checked));
                 assert_eq!(
                     checked.instances()[0].environment(),
                     narrowed[0].environment
@@ -2541,6 +2862,7 @@ mod native_service_assembly {
                     .collect();
                 let moved =
                     NativeCapabilityBindings::check(graph, &reordered, &provider_rows).unwrap();
+                assert_eq!(selection(&checked), selection(&moved));
                 assert_eq!(
                     moved.instances()[0].environment(),
                     checked.instances()[2].environment()
@@ -2909,6 +3231,7 @@ mod native_service_assembly {
         fn instance_row_order_only_renumbers_references_and_not_shared_policy() {
             with_inputs(|graph, inputs, policies| {
                 let original = NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                let projection = selection(&original);
                 for order in [
                     [0, 1, 2],
                     [0, 2, 1],
@@ -2932,6 +3255,7 @@ mod native_service_assembly {
                     let checked =
                         NativeCapabilityBindings::check(graph, &reordered, &moved_policies)
                             .unwrap();
+                    assert_eq!(projection, selection(&checked));
                     assert_eq!(
                         original.dependency_forest().as_bytes(),
                         checked.dependency_forest().as_bytes()
@@ -3123,6 +3447,7 @@ mod native_service_assembly {
                         ]
                     );
                     let snapshot = (
+                        selection(&joint),
                         joint.dependency_forest().as_bytes().to_vec(),
                         joint.providers()[0].effective.clone(),
                         joint.providers()[0].clients.clone(),
@@ -3566,6 +3891,25 @@ mod native_service_assembly {
         node: u16,
         deployment: Deployment<'a>,
     ) -> NamespaceBindings<'a> {
+        namespace_with_tmp(
+            graph,
+            packages,
+            node,
+            deployment,
+            TmpPolicy {
+                max_bytes: 0,
+                max_entries: 0,
+            },
+        )
+    }
+
+    fn namespace_with_tmp<'a>(
+        graph: &DependencyBindings<'a>,
+        packages: &[&'a Fixture],
+        node: u16,
+        deployment: Deployment<'a>,
+        tmp: TmpPolicy,
+    ) -> NamespaceBindings<'a> {
         let objects: Vec<Vec<&[u8]>> = packages
             .iter()
             .map(|p| p.objects.iter().map(Vec::as_slice).collect())
@@ -3595,10 +3939,7 @@ mod native_service_assembly {
                     assembler_deployment: "assembler",
                     visibility: ActionVisibility::AllAuthorized,
                 },
-                tmp: TmpPolicy {
-                    max_bytes: 0,
-                    max_entries: 0,
-                },
+                tmp,
                 aliases: &[],
                 data: &[],
                 mounts: &[],

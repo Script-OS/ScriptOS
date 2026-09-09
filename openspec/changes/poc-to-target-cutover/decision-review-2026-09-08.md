@@ -5410,3 +5410,41 @@ node ordinal 映射。root先全部播种，之后按原Content/Service固定边
 六种实例重排和带真实RuntimeCode/provider自环的六种图节点重编号。原完整self/profile/
 provenance检查保持，packaging全量216项、OpenSpec strict、目标rustfmt、diff与新增
 文档本地链接检查通过。本轮不改shared/kernel/HiveBase或C3工件，不新增单帧优化。
+
+## 114. 联合编码当前 checked Native 选择
+
+2026-09-09，继续 4.2。§113 已保留跨根拓扑，本轮将同一份 checked Native 部署结果
+联合编码为 `SOSNSEL1`。按用户授权采用推荐方案，先闭合现有静态输入，不新增局部
+hash、运行 registry 或从磁盘数字恢复权限的入口。
+
+`NativeDeploymentBindings::selection_projection()` 依次保留 dependency forest、workspace
+隔离/资源、User 资源、Native 部署及资源、实际 code closure、完整 namespace（含 state）、
+ENV 规则、全部初始 grant choice、ServiceUse/client policy、provider policy/client 引用及
+Action 表。代码成员另编码到 forest 的映射，避免本地 closure 相同掩盖跨根共享差异。
+实例按 `(workspace,deployment key)` 排列，provider/client/Action 引用全部重编号；原输入
+ordinal 不进入 bytes。完整 namespace 保留显示选择，不能换成 related namespace 分量。
+
+外层列表统一 `u32` count，blob/string 为 `u64` 字节长度加原 bytes；已有嵌入格式不变。
+ServiceUse 数量可能超过单个包的 64 项，不能因为实例和包表上限为64就把全部 count
+缩成 `u16`。节点/实例引用仍用已检查容量内的 `u16`，NamedGrant 对象类型使用 ABI 的
+原生 `u16`。已检查引用若意外缺失，暴露内部不变量错误，不写占位 ordinal。
+
+provider 和 client 均保留 candidate、原始 OperationResourceLimits 和 effective。最终
+交集相同不意味着原始选择相同；例如另一个 client 已把调用上限压到25，此时 provider
+自身上限35改为36仍是装配变化。11维资源、grant 来源/限制、ENV key/容量和 Action
+目标也分别进入编码。没有实际 ENV 内容、当前资源使用量、绝对 deadline、运行代际或
+provenance/trust roster。精确字段顺序见 [assembly 身份设计](assembly-identity-design.md)。
+
+此输出是当前 checked Native 选择的静态 preimage，仍不是完整 Assembly wire/identity。
+外部 parser、相关实例的有环引用投影与 reconciliation、其它格式/独立声明锚点和完整
+binding-sensitive identity corpus 继续处理；来源认证、跨 workspace gateway、实际
+PolicySet/资源门及 launch 保持各自运行验收。不能直接 hash 全局表作为相关实例身份，
+也不能借本轮越过 4.2/4.4 去构造 C4 新根。内核栈沿用已批准容量，不新增单帧优化。
+
+验证：低消耗子代理实现私有encoder、复核字段并补NamedGrant/Caller固定字节测试；
+父代理复核并修正原生类型宽度和引用不变量，补空投影40-byte预期、六种Native输入
+重排、真实RuntimeCode/provider自环的六种图重编号、多workspace/User Action引用、
+资源各层全部字段、ENV key/容量、grant来源与limits、optional absence/NamedGrant、
+namespace变化及最终交集相同的provider/client原始规则反例。packaging全量222项通过，
+日志为`target/native-selection-tests.log`；OpenSpec strict、目标rustfmt、diff和新增
+文档本地链接检查通过。shared/kernel/HiveBase和C3工件未变。

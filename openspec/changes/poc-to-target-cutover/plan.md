@@ -195,6 +195,11 @@ packaging全量213项及OpenSpec/目标格式检查通过；细项见临时§112
 Content/Service选择。原单根projection/digest不变；完整Assembly策略编码、相关实例
 投影与全部identity仍待联合，不能把forest当完整身份。packaging全量216项及OpenSpec/
 目标格式检查通过，细项见临时§113，4.2保持开放。
+§114将当前checked Native的依赖、部署域/资源、code/namespace、ENV/初始grant、
+provider/client原始与最终policy及Action统一为SOSNSEL1静态投影，全部图/实例引用
+canonical重编号。重排不变、各字段变更及交集相同而原始规则不同的反例已覆盖，
+packaging全量222项通过。完整Assembly wire、相关实例/SCC投影和identity corpus
+继续推进；没有新增hash或runtime authority，4.2保持开放。细项见临时§114。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
