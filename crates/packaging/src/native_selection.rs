@@ -19,10 +19,19 @@ pub(crate) fn related(
     bindings: &NativeDeploymentBindings<'_, '_>,
     root: u16,
 ) -> Result<Vec<u8>, crate::native_deployment_bindings::Error> {
-    if usize::from(root) >= bindings.capabilities().instances().len() {
+    let capabilities = bindings.capabilities();
+    let order = related_order(capabilities, root)?;
+    let forest = capabilities.dependency_forest_for(&order);
+    Ok(project(bindings, &order, &forest, true))
+}
+
+pub(crate) fn related_order(
+    capabilities: &NativeCapabilityBindings<'_>,
+    root: u16,
+) -> Result<Vec<u16>, crate::native_deployment_bindings::Error> {
+    if usize::from(root) >= capabilities.instances().len() {
         return Err(crate::native_deployment_bindings::Error::Reference);
     }
-    let capabilities = bindings.capabilities();
     let mut order = vec![root];
     let mut cursor = 0;
     while cursor < order.len() {
@@ -40,8 +49,7 @@ pub(crate) fn related(
         }
         cursor += 1;
     }
-    let forest = capabilities.dependency_forest_for(&order);
-    Ok(project(bindings, &order, &forest, true))
+    Ok(order)
 }
 
 fn provider_instance(capabilities: &NativeCapabilityBindings<'_>, client: SlotRef) -> u16 {
@@ -53,7 +61,7 @@ fn provider_instance(capabilities: &NativeCapabilityBindings<'_>, client: SlotRe
         .expect("checked client has a provider")
 }
 
-fn project(
+pub(crate) fn project(
     bindings: &NativeDeploymentBindings<'_, '_>,
     declaration: &[u16],
     forest: &DependencyForest,

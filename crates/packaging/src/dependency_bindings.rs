@@ -95,6 +95,10 @@ impl DependencyForest {
             .position(|&node| node == original)
             .map(|ordinal| ordinal as u16)
     }
+
+    pub(crate) fn original_nodes(&self) -> &[u16] {
+        &self.nodes
+    }
 }
 
 impl NativeCodeClosure {

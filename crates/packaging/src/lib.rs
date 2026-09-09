@@ -19,6 +19,7 @@ pub mod kernel_elf;
 pub mod namespace_bindings;
 mod native_attributes;
 pub mod native_capability_bindings;
+mod native_correspondence;
 pub mod native_deployment_bindings;
 pub mod native_dynamic;
 pub mod native_elf;

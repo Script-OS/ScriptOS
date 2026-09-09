@@ -1758,6 +1758,155 @@ mod native_service_assembly {
                 .unwrap()
         }
 
+        fn with_shared_runtime_case(
+            split: bool,
+            package_order: [usize; 6],
+            native_order: [usize; 3],
+            run: impl FnOnce(&NativeDeploymentBindings<'_, '_>),
+        ) {
+            let interface = interface_contract([10, 0], 1, false);
+            let root = service_node([10; 32], &interface, &[], false);
+            let runtime = Fixture::provider();
+            let logical_packages = [&root, &root, &runtime, &runtime, &root, &runtime];
+            let remap = |logical: usize| {
+                package_order
+                    .iter()
+                    .position(|&node| node == logical)
+                    .unwrap() as u16
+            };
+            let packages = package_order.map(|node| logical_packages[node]);
+            let mut edges = [
+                runtime_edge(0, 2),
+                runtime_edge(1, if split { 3 } else { 2 }),
+                runtime_edge(4, 5),
+            ]
+            .map(|edge| ContentBinding {
+                consumer: remap(usize::from(edge.consumer)),
+                provider: edge.provider.map(|provider| ContentProvider {
+                    node: remap(usize::from(provider.node)),
+                    ..provider
+                }),
+                ..edge
+            });
+            edges.sort_by_key(|edge| (edge.consumer, edge.slot));
+            with_graph(&packages, &edges, &[], |graph| {
+                let namespaces = [0usize, 1, 4].map(|logical| {
+                    namespace_in(
+                        graph,
+                        &packages,
+                        remap(logical),
+                        Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key: match logical {
+                                0 => "a",
+                                1 => "b",
+                                4 => "c",
+                                _ => unreachable!(),
+                            },
+                        },
+                    )
+                });
+                let choices = full_choices();
+                let inputs: Vec<_> = native_order
+                    .iter()
+                    .map(|&logical| InstanceInput {
+                        environment: EnvironmentPolicy::NoEnvironment,
+                        root: remap(logical),
+                        entry: 0,
+                        executable: 0,
+                        deployment: Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key: match logical {
+                                0 => "a",
+                                1 => "b",
+                                4 => "c",
+                                _ => unreachable!(),
+                            },
+                        },
+                        namespace: &namespaces[match logical {
+                            0 => 0,
+                            1 => 1,
+                            4 => 2,
+                            _ => unreachable!(),
+                        }],
+                        uses: &[],
+                        policies: &[],
+                        choices: &choices[..2],
+                    })
+                    .collect();
+                let capabilities = NativeCapabilityBindings::check(graph, &inputs, &[]).unwrap();
+                let deployment = checked_deployment(&capabilities);
+                run(&deployment);
+            });
+        }
+
+        #[test]
+        fn correspondence_rejects_runtime_node_share_split_but_keeps_independent_root() {
+            let previous_package_order = [0, 1, 2, 3, 4, 5];
+            let previous_native_order = [0, 1, 4];
+            for package_order in [[0, 1, 2, 3, 4, 5], [1, 0, 3, 2, 4, 5], [5, 4, 2, 3, 1, 0]] {
+                for native_order in [
+                    [0, 1, 4],
+                    [1, 4, 0],
+                    [4, 0, 1],
+                    [0, 4, 1],
+                    [1, 0, 4],
+                    [4, 1, 0],
+                ] {
+                    let ordinal = |logical: usize| {
+                        native_order
+                            .iter()
+                            .position(|&node| node == logical)
+                            .unwrap() as u16
+                    };
+                    for (previous_split, current_split) in
+                        [(false, false), (false, true), (true, false)]
+                    {
+                        with_shared_runtime_case(
+                            previous_split,
+                            previous_package_order,
+                            previous_native_order,
+                            |previous| {
+                                with_shared_runtime_case(
+                                    current_split,
+                                    package_order,
+                                    native_order,
+                                    |current| {
+                                        for (old, logical) in [(0, 0), (1, 1), (2, 4)] {
+                                            assert_eq!(
+                                                previous.related_projection(old).unwrap(),
+                                                current
+                                                    .related_projection(ordinal(logical))
+                                                    .unwrap()
+                                            );
+                                        }
+                                        let matches = current.correspondence(previous);
+                                        assert_eq!(
+                                            matches
+                                                .iter()
+                                                .map(|m| (m.previous, m.current))
+                                                .collect::<Vec<_>>(),
+                                            if previous_split == current_split {
+                                                vec![
+                                                    (0, ordinal(0)),
+                                                    (1, ordinal(1)),
+                                                    (2, ordinal(4)),
+                                                ]
+                                            } else {
+                                                vec![(2, ordinal(4))]
+                                            }
+                                        );
+                                    },
+                                );
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
         #[test]
         fn related_projection_preserves_a_bidirectional_native_service_cycle() {
             let interface = interface_contract([11, 0], 1, false);
@@ -1934,6 +2083,43 @@ mod native_service_assembly {
                     );
                     let a_related = related(&checked, a_index);
                     let b_related = related(&checked, b_index);
+                    let deployment = checked_deployment(&checked);
+                    assert_eq!(
+                        deployment.correspondence(&deployment),
+                        [
+                            NativeInstanceMatch {
+                                previous: a_index,
+                                current: a_index
+                            },
+                            NativeInstanceMatch {
+                                previous: b_index,
+                                current: b_index
+                            },
+                        ]
+                    );
+                    let renamed_namespace = namespace_in(
+                        graph,
+                        &packages,
+                        remap[1],
+                        Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key: "renamed-b",
+                        },
+                    );
+                    let mut renamed_inputs = inputs;
+                    renamed_inputs[usize::from(b_index)].deployment.key = "renamed-b";
+                    renamed_inputs[usize::from(b_index)].namespace = &renamed_namespace;
+                    let renamed =
+                        NativeCapabilityBindings::check(graph, &renamed_inputs, &provider_policies)
+                            .unwrap();
+                    assert_eq!(a_related, related(&renamed, a_index));
+                    assert_eq!(b_related, related(&renamed, b_index));
+                    // A cycle cannot retain only A when its exact B declaration
+                    // has no default correspondence in the next composition.
+                    assert!(checked_deployment(&renamed)
+                        .correspondence(&deployment)
+                        .is_empty());
                     assert_ne!(a_related, b_related);
                     let projections = (a_related, b_related);
                     if let Some(expected) = &baseline {
@@ -1958,6 +2144,19 @@ mod native_service_assembly {
                 assert_eq!(related(&original, 0), related(&checked, 0));
                 assert_eq!(related(&original, 1), related(&checked, 1));
                 assert_ne!(related(&original, 2), related(&checked, 2));
+                assert_eq!(
+                    checked_deployment(&checked).correspondence(&checked_deployment(&original)),
+                    [
+                        NativeInstanceMatch {
+                            previous: 0,
+                            current: 0
+                        },
+                        NativeInstanceMatch {
+                            previous: 1,
+                            current: 1
+                        },
+                    ]
+                );
 
                 let mut tighter = inputs[2].policies[0].limits.to_vec();
                 tighter[0].maximum_call_ticks -= 1;
@@ -1974,6 +2173,9 @@ mod native_service_assembly {
                 );
                 assert_ne!(related(&original, 0), related(&checked, 0));
                 assert_ne!(related(&original, 1), related(&checked, 1));
+                assert!(checked_deployment(&checked)
+                    .correspondence(&checked_deployment(&original))
+                    .is_empty());
 
                 // Adding/removing a non-binding client does not change the
                 // provider or an existing consumer's rooted choices.
@@ -1986,6 +2188,64 @@ mod native_service_assembly {
                 for root in [0, 1] {
                     assert_eq!(related(&all, root), related(&fewer, root));
                 }
+                let expected = [
+                    NativeInstanceMatch {
+                        previous: 0,
+                        current: 0,
+                    },
+                    NativeInstanceMatch {
+                        previous: 1,
+                        current: 1,
+                    },
+                ];
+                assert_eq!(
+                    checked_deployment(&fewer).correspondence(&checked_deployment(&all)),
+                    expected
+                );
+                assert_eq!(
+                    checked_deployment(&all).correspondence(&checked_deployment(&fewer)),
+                    expected
+                );
+            });
+        }
+
+        #[test]
+        fn correspondence_requires_the_selected_provider_to_have_a_declaration_match() {
+            with_inputs(|old_graph, old_inputs, old_policies| {
+                let previous =
+                    NativeCapabilityBindings::check(old_graph, old_inputs, old_policies).unwrap();
+                with_deployments(
+                    None,
+                    [
+                        Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key: "app",
+                        },
+                        Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key: "renamed-provider",
+                        },
+                        Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key: "other",
+                        },
+                    ],
+                    |graph, inputs, policies| {
+                        let current =
+                            NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                        for root in 0..3 {
+                            assert_eq!(related(&previous, root), related(&current, root));
+                        }
+                        // There is no implicit rename operation. Although every
+                        // rooted choice matches, both consumers need this provider.
+                        assert!(checked_deployment(&current)
+                            .correspondence(&checked_deployment(&previous))
+                            .is_empty());
+                    },
+                );
             });
         }
 
@@ -2039,6 +2299,18 @@ mod native_service_assembly {
                         .unwrap();
                         assert_ne!(base.selection_projection(), named.selection_projection());
                         assert_eq!(base.related_projection(0), named.related_projection(0));
+                        let expected_order = if key == "app" {
+                            [0u16, 2, 1]
+                        } else {
+                            [2, 1, 0]
+                        };
+                        assert_eq!(
+                            named.correspondence(&base),
+                            expected_order.map(|index| NativeInstanceMatch {
+                                previous: index,
+                                current: index
+                            })
+                        );
                         assert_eq!(base.related_projection(3), Err(ResourceError::Reference));
                         assert_eq!(
                             base.related_projection(u16::MAX),
@@ -2992,6 +3264,13 @@ mod native_service_assembly {
                             moved.related_projection(remap(root))
                         );
                     }
+                    assert_eq!(
+                        moved.correspondence(&bindings),
+                        [0u16, 2, 1].map(|previous| NativeInstanceMatch {
+                            previous,
+                            current: remap(previous)
+                        })
+                    );
                     for (before, after) in bindings.actions().iter().zip(moved.actions()) {
                         assert_eq!(before.name, after.name);
                         let old = &capabilities.instances()[usize::from(before.instance)];
@@ -3104,6 +3383,7 @@ mod native_service_assembly {
                     Err(ResourceError::Reference)
                 );
                 let empty = empty_binding.selection_projection();
+                assert!(empty_binding.correspondence(&empty_binding).is_empty());
                 // Magic, u64-sized four-byte empty forest, five empty u32 tables.
                 let mut expected = [0u8; 40];
                 expected[..8].copy_from_slice(b"SOSNSEL1");
@@ -3595,6 +3875,16 @@ mod native_service_assembly {
                         NativeCapabilityBindings::check(graph, &reordered, &moved_policies)
                             .unwrap();
                     assert_eq!(projection, selection(&checked));
+                    assert_eq!(
+                        checked_deployment(&checked).correspondence(&checked_deployment(&original)),
+                        [0u16, 2, 1].map(|previous| NativeInstanceMatch {
+                            previous,
+                            current: order
+                                .iter()
+                                .position(|&i| i == usize::from(previous))
+                                .unwrap() as u16,
+                        })
+                    );
                     for old in 0..3 {
                         let new = order.iter().position(|&i| i == old).unwrap() as u16;
                         assert_eq!(related(&original, old as u16), related(&checked, new));
@@ -3828,8 +4118,8 @@ mod native_service_assembly {
         ActionView, ActionVisibility, NamespaceBindings, NamespaceInput, TmpPolicy,
     };
     use packaging::native_deployment_bindings::{
-        Error as ResourceError, NativeAction, NativeDeploymentBindings, UserLimits,
-        WorkspaceIsolation, WorkspacePolicy, MAX_ACTIONS,
+        Error as ResourceError, NativeAction, NativeDeploymentBindings, NativeInstanceMatch,
+        UserLimits, WorkspaceIsolation, WorkspacePolicy, MAX_ACTIONS,
     };
     use packaging::native_service_bindings::{
         Error as BindError, NativeServiceBindings, ServiceSlotPolicy, ServiceUseBinding,

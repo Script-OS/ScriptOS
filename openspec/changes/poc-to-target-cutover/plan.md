@@ -205,6 +205,11 @@ packaging全量222项通过。完整Assembly wire、相关实例/SCC投影和ide
 省略反向clients、Action表和自身声明key。其它client仅通过final变化影响共享provider；
 GrantRef不按名字建图。双向环/自环与重排、无关client/User变更和实际final变化已验证，
 packaging全量225项通过。全局共享对应、完整wire/identity链仍待实现，4.2保持开放。
+§116在两份checked组合间实现静态correspondence：同workspace/key且SOSNREL1相等的
+候选，经过Native依赖收敛、同快照包节点双射冲突检查及失效传播，按current声明顺序
+输出局部索引pair。单根全相等的Runtime共享拆分/合并会排除A/B而保留独立C，前后
+不同包节点/Native顺序及双向环也已验证，packaging全量228项通过。运行对象/授权与
+lease关联、完整wire和identity链继续验收；4.2保持开放，细项见临时§116。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

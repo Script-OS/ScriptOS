@@ -39,6 +39,13 @@ pub struct UserLimits {
     pub limits: ResourceLimits,
 }
 
+/// Original input indices in two checked compositions, not persistent IDs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeInstanceMatch {
+    pub previous: u16,
+    pub current: u16,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Capacity,
@@ -201,5 +208,17 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
     /// correspondence before reusing an existing group of runtime instances.
     pub fn related_projection(&self, instance: u16) -> Result<Vec<u8>, Error> {
         crate::native_selection::related(self, instance)
+    }
+
+    /// Static same-declaration matches with equal related choices and consistent
+    /// Native/package sharing. Ordered by this composition's declaration keys.
+    /// Missing matches need reconciliation; returned matches still require
+    /// current authorization, live object correspondence and lease/reclaim checks.
+    /// Renaming a key does not implicitly authorize a rename or runtime reuse.
+    pub fn correspondence(
+        &self,
+        previous: &NativeDeploymentBindings<'_, '_>,
+    ) -> Vec<NativeInstanceMatch> {
+        crate::native_correspondence::correspondence(previous, self)
     }
 }

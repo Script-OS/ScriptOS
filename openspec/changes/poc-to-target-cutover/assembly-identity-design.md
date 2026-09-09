@@ -311,7 +311,8 @@ assembler须在同一subject/workspace域核对现有认证关联并做reconcili
 有环子图的整组复用需要验证节点/边对应和已有共享关系。不能只比较各节点digest，忽略
 “两个consumer共用一个provider”与“各自独立provider”的差别；也不为方便去重把闭包做
 bisimulation折叠。无法证明对应时显式重新建立受影响组，不能凭hash碰到相同self就复用
-旧Endpoint、tmp或write lease。此算法与corpus尚待实现，当前依赖模块没有代做运行期合并。
+旧Endpoint、tmp或write lease。当前Native静态对应检查见临时§116；运行期对象关联和复用
+事务仍未由host依赖模块代做。
 声明键仍可对应且完整相关输入、拓扑未变的组必须复用；不能以“尚未实现对应证明”为由
 在每次更新时全量重建，或用这种保守路径代签无关子图不受影响的验收。
 
@@ -391,7 +392,48 @@ GrantRef是来源域中的不可变授权记录名字，不能因为workspace/de
 省略外部client也不丢弃共享证明要求。可达子图内A→P和B→P由同一个ordinal保留；跨根
 关系仍由完整Assembly及reconciliation核对。一组单根投影分别相等，不能证明两幅全局
 图有相同共享关系，也不能直接复活旧endpoint/lease。本节只闭合当前Native静态相关
-preimage，不签发PackageInstanceId，不实现全局对应算法或完整Assembly parser/hash。
+preimage，不签发PackageInstanceId；下一节检查全局静态对应，完整Assembly parser/hash
+及运行复用仍待闭合。
+
+### 两份 checked Native 组合的静态对应（临时§116）
+
+`current.correspondence(previous)` 返回 `NativeInstanceMatch { previous, current }`，两字段
+都只是各自原输入的Native索引。输出按current的 `(workspace,deployment key)` 顺序排列，
+不按输入数组位置分配身份。pair只对传入的两份组合有意义，不得跨版本缓存成授权结果。
+空组合、无对应键或无合格项返回空表。
+
+先按相同workspace/key找唯一候选，再比较完整SOSNREL1 bytes。User、代码/依赖、
+相关namespace、grant、ENV和资源/provider policy等任何相关差异都会排除该根。
+声明key自身不进入SOSNREL1，但这里仍用它确定两版显式声明的默认对应；改名不自动
+变成rename操作，更不能以另一声明bytes相同来搜索并接管它的运行对象。
+
+单根相等只给出两组局部见证：根优先Native BFS的逐项对应，以及相关forest原包节点
+到另一图包节点的对应。后者来自同一checked图的只读内部映射，不从bytes猜原始节点，
+也不把host ordinal写入持久格式。完整相关编码已核对节点内容、边及引用位置，见证
+负责把这些局部对应放在一起检查。
+
+检查分为三个阶段：
+
+1. 核对每个Native见证中的pair都符合同一workspace/key候选映射，且被依赖的Native
+   也合格；反复剔除直到稳定。包级RuntimeCode/Resource节点不需要Native声明键。
+2. 冻结此时合格集合，再比较任意两根的包节点见证。旧同一node不能对应两个新node，
+   新同一node也不能来自两个旧node；冲突涉及的两根均排除。整个比较使用同一快照，
+   不能先删A再漏掉A与C的冲突，导致结果取决于遍历顺序。
+3. 再沿Native依赖剔除失去被依赖对应的consumer，直到稳定，返回剩余pair。
+
+例如旧A/B共用一个Runtime包node，新A/B分别指向两个相同self的node，两个单根投影
+可以分别相同。本检查仍识别共享拆分，排除A/B；反向合并也一样。独立C保持对应。
+这里不求“任意保留一边”的最大子集，避免用输入顺序决定哪个声明继承旧共享关系；
+实际发生变化的组需要重建，配置/拓扑未变的独立组必须保留。
+
+只比较仍合格根的相关闭包。新增、删除或已因自身配置变化被排除的根，不参与后续
+共享冲突；否则增加一个不改变provider final的外部client会无谓重建既有A/P。
+Native依赖传播也不引入反向clients集合，仍保持§115的final变化边界。
+
+这是给reconciliation使用的静态证据，不是复用许可或运行ID。调用方仍须把这些声明
+对应到确实存在的本代对象，重查当前来源/trust/realm授权、grant与单写lease/D90回收，
+并保持旧Action pin及资源使用事实。尤其不能因为返回pair就把新Assembly的namespace
+或Action绑定写进旧进程。完整Assembly wire/identity链与实际activation事务继续验收。
 
 ## Action、LoadPlan和缓存单向消费装配
 

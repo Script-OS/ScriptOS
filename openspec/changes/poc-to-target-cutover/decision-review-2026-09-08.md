@@ -5488,3 +5488,40 @@ checked内部关系缺失则暴露不变量错误，不输出占位引用。
 不相关User父资源，以及空表/越界根。packaging全量225项通过，日志为
 `target/native-related-tests.log`；OpenSpec strict、目标rustfmt、diff与新增本地链接
 检查通过。shared/kernel/HiveBase及C3工件未改。
+
+## 116. 先证明共享对应，再保留静态匹配
+
+2026-09-09，继续4.2。§115的单根投影分别相等，仍不能证明两幅图保持相同跨根共享。
+本轮按用户授权采用推荐方案，为两份checked Native组合实现静态correspondence，
+不将局部bytes相等直接当作运行实例复用许可。
+
+候选先按相同 `(workspace,deployment key)` 对齐，并比较完整SOSNREL1；改名不隐式
+授权rename，也不按相同self从其它声明搜索替身。保留每候选Native BFS与相关forest
+原节点的一一见证。Native关系必须符合同一候选映射，所有被依赖Native也必须合格；
+收敛后冻结合格集合，再检查全局包节点双射。旧共享→新拆分、新独立→新合并都会
+排除参与冲突的两根；最后再向依赖它们的consumer传播失效。
+
+只在当时合格根间比较共享，不让新增/删除或自身选择已变化的根反过来淘汰独立组。
+冲突检查必须基于同一快照，不能遍历到A-B时删A，随后遗漏A-C。也不尝试选择某个
+最大保留子集：实际共享关系变化的一组显式重建，未受影响的C必须保留；不能整幅图
+一处不一致就全量重建。低消耗复核代理独立核对后确认与现有裁剪/共享要求一致。
+
+`NativeDeploymentBindings::correspondence(previous)`返回按current声明键顺序排列的
+`NativeInstanceMatch { previous, current }`。二者是原输入局部ordinal，非持久或运行
+身份。空组合和无匹配返回空表。内部复用相关遍历/encoder，临时保留有界见证数组，
+不生成新hash、持久格式、通用图框架或registry。详细流程见
+[assembly身份设计](assembly-identity-design.md)。
+
+这些pair只证明当前静态选择及共享对应，运行reconciliation还须验证真实本代对象、
+来源/trust/realm授权、grant和lease/D90回收，保持旧Action pin和既有资源使用事实。
+不能据此热替换旧进程namespace或重置账本。完整外层wire/identity链与实际activation
+仍继续推进，4.2保持开放；本轮不碰内核栈和C3工件。
+
+验证：低消耗代理实现检查器和强共享反例，父代理复核阶段边界并修正前后必须使用
+不同重编号的corpus。真实self/profile/provenance的Runtime包节点分别供A/B共享或
+拆分，C独立；每个单根投影前后相等，但拆分/合并仅留下C。覆盖3种current包排列与
+6种Native排列，previous保持固定顺序；不变拓扑保留全部。另验证双向服务环保持
+对应、provider声明改名使依赖失配、无关grant/Action/新增删除client保持匹配、共享
+final变化传播，以及A-B/A-C冲突不能因遍历顺序遗漏。packaging全量228项通过，日志
+`target/native-correspondence-tests.log`；OpenSpec strict、目标rustfmt、diff与新增
+文档本地链接检查通过。shared/kernel/HiveBase及C3工件未变。
