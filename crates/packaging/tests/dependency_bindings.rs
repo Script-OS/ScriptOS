@@ -325,3 +325,98 @@ fn current_trust_and_same_raw_objects_are_required_even_for_unreachable_inputs()
         )))
     );
 }
+
+#[test]
+fn native_code_members_match_actual_full_and_stripped_packages_and_golden_bytes() {
+    for inputs in [&FULL, &STRIPPED] {
+        let mut projections = Vec::new();
+        for provider in [1, 2] {
+            let graph = check(inputs, &[edge(0, provider)], &[]).unwrap();
+            let closure = graph.native_code_closure(0, 0, 0).unwrap();
+            assert_eq!(closure.members().len(), 2);
+            assert_eq!(closure.edges().len(), 1);
+            assert!(closure.services().is_empty());
+            let link = &closure.edges()[0];
+            assert_eq!(
+                (link.consumer, link.slot, link.provider, link.export),
+                (0, 9, 1, 0)
+            );
+            let mut golden = Vec::new();
+            golden.extend_from_slice(&0u16.to_le_bytes()); // Root entry.
+            golden.extend_from_slice(&2u16.to_le_bytes()); // Two code members.
+            for (ordinal, node) in [0, provider].into_iter().enumerate() {
+                let manifest = PackageManifest::parse(inputs[node as usize].manifest).unwrap();
+                let executable = manifest.executable(0).unwrap();
+                let object = manifest.object(executable.object as usize).unwrap();
+                let member = &closure.members()[ordinal];
+                assert_eq!(
+                    (member.node, member.executable, member.object),
+                    (node, 0, executable.object as u16)
+                );
+                assert_eq!(member.package_revision, manifest.revision_digest());
+                assert_eq!(member.object_hash, object.hash);
+                golden.extend_from_slice(&(ordinal as u16).to_le_bytes());
+                golden.extend_from_slice(&0u16.to_le_bytes());
+                golden.extend_from_slice(&manifest.revision_digest());
+                golden.extend_from_slice(&(executable.object as u16).to_le_bytes());
+                golden.extend_from_slice(&object.hash);
+                golden.extend_from_slice(&(if ordinal == 0 { 1u16 } else { 0 }).to_le_bytes());
+                if ordinal == 0 {
+                    golden.extend_from_slice(&9u32.to_le_bytes());
+                    golden.extend_from_slice(&1u16.to_le_bytes());
+                    golden.extend_from_slice(&0u16.to_le_bytes());
+                }
+            }
+            assert_eq!(closure.code_projection(), golden);
+            assert_eq!(golden.len(), 156);
+            projections.push(golden);
+            for (root, entry, executable, error) in [
+                (3, 0, 0, Error::Reference),
+                (0, 1, 0, Error::Reference),
+                (0, 0, 64, Error::Variant),
+                (0, 0, u16::MAX, Error::Variant),
+                (provider, 0, 0, Error::Reference),
+            ] {
+                assert_eq!(
+                    graph.native_code_closure(root, entry, executable).err(),
+                    Some(error)
+                );
+            }
+        }
+        assert_ne!(projections[0], projections[1]);
+    }
+}
+
+#[test]
+fn native_code_projection_retains_selection_under_all_package_node_permutations() {
+    let graph = check(&FULL, &[edge(0, 1)], &[]).unwrap();
+    let original = graph
+        .native_code_closure(0, 0, 0)
+        .unwrap()
+        .code_projection();
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let consumer = order.iter().position(|&n| n == 0).unwrap() as u16;
+        let provider = order.iter().position(|&n| n == 1).unwrap() as u16;
+        let inputs = order.map(|n| copy_input(&FULL[n]));
+        let graph = check(&inputs, &[edge(consumer, provider)], &[]).unwrap();
+        let closure = graph.native_code_closure(consumer, 0, 0).unwrap();
+        assert_eq!(closure.members()[0].node, consumer);
+        assert_eq!(closure.members()[1].node, provider);
+        assert_eq!(closure.code_projection(), original);
+    }
+    let minimal = check(&FULL[..2], &[edge(0, 1)], &[]).unwrap();
+    assert_eq!(
+        minimal
+            .native_code_closure(0, 0, 0)
+            .unwrap()
+            .code_projection(),
+        original
+    );
+}

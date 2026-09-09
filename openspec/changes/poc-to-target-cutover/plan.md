@@ -138,6 +138,9 @@ lifetime。来源认证、完整namespace/realm/initial CAP和联合identity继�
 与完整外部view闭包。canonical投影保留实际授权边界并分离显式显示alias，拒绝source/
 child revision错配、cycle和mount shadow。完整Assembly外层wire及其余policy/identity继续
 推进，host结构检查不作为VFS授权或用户运行证据，4.2保持开放。
+§101在realm/initial CAP接线前补实际Native代码成员边界：只沿所选executable的RuntimeCode
+位展开，按(node, executable)保留variant与共享，Service uses另行交给完整授权检查。
+该代码投影不代替实例/Assembly/LoadPlan身份；其余完整policy与普通用户启动门仍开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

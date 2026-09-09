@@ -1,12 +1,15 @@
 //! Synthetic metadata graphs, signed by an explicit test-only key. These tests
 //! prove dependency checks and topology, not an implemented/running IPC service.
 use ed25519_dalek::{Signer, SigningKey};
+use object::read::elf::{FileHeader, ProgramHeader};
+use object::{elf, LittleEndian};
 use packaging::dependency_bindings::{
     ContentBinding, ContentProvider, DependencyBindings, Error, PackageInput, ServiceBinding,
 };
 use shared::build_provenance::*;
 use shared::content_abi_contract::{self as abi, ContentAbiContract};
 use shared::interface_contract::{self as interface, InterfaceContract};
+use shared::native_notes::{self, AbiNote};
 use shared::package_manifest::{
     self as manifest, ContentAlias, Export, ManifestInput, Object, ObjectKind, PackageManifest,
 };
@@ -886,6 +889,78 @@ fn service_node(
         raw,
     )
 }
+
+fn note_desc(raw: &[u8], kind: u32) -> (usize, usize) {
+    let header = elf::FileHeader64::<LittleEndian>::parse(raw).unwrap();
+    for program in header
+        .program_headers(LittleEndian, raw)
+        .unwrap()
+        .iter()
+        .filter(|p| p.p_type(LittleEndian) == elf::PT_NOTE)
+    {
+        let mut at = program.p_offset(LittleEndian) as usize;
+        let end = at + program.p_filesz(LittleEndian) as usize;
+        while at < end {
+            let name_len = u32::from_le_bytes(raw[at..at + 4].try_into().unwrap()) as usize;
+            let desc_len = u32::from_le_bytes(raw[at + 4..at + 8].try_into().unwrap()) as usize;
+            let note_kind = u32::from_le_bytes(raw[at + 8..at + 12].try_into().unwrap());
+            let desc = (at + 12 + name_len + 3) & !3;
+            if note_kind == kind && &raw[at + 12..at + 12 + name_len] == b"ScriptOS\0" {
+                return (desc, desc_len);
+            }
+            at = (desc + desc_len + 3) & !3;
+        }
+    }
+    panic!("missing native note {kind}");
+}
+
+fn selected_service_node(id: [u8; 32], own: &[u8], required: &[ServiceRequirement]) -> Fixture {
+    assert_eq!(required.len(), 1);
+    let base = PackageManifest::parse(CM).unwrap();
+    let source = service_node(id, own, required, false);
+    let source_manifest = PackageManifest::parse(&source.manifest).unwrap();
+    let mut executable = source_manifest.executable(0).unwrap();
+    executable.service_requirements = 1;
+    let service_digest = native_notes::service_requirements_digest(source_manifest.services());
+    let mut elf_bytes = source.objects[1].clone();
+    let (abi_at, abi_len) = note_desc(&elf_bytes, native_notes::NT_SOS_ABI);
+    assert_eq!(abi_len, native_notes::ABI_BYTES);
+    let mut abi_note = AbiNote::parse(&elf_bytes[abi_at..abi_at + abi_len]).unwrap();
+    abi_note.service_requirements_digest = service_digest;
+    abi_note
+        .encode(&mut elf_bytes[abi_at..abi_at + abi_len])
+        .unwrap();
+    let objects = [
+        source_manifest.object(0).unwrap(),
+        Object {
+            byte_length: elf_bytes.len() as u64,
+            hash: manifest::object_hash(&elf_bytes),
+            ..source_manifest.object(1).unwrap()
+        },
+        source_manifest.object(2).unwrap(),
+    ];
+    let raw = vec![
+        source.objects[0].clone(),
+        elf_bytes,
+        source.objects[2].clone(),
+    ];
+    Fixture::synthetic(
+        ManifestInput {
+            package_id: id,
+            version: base.version(),
+            objects: &objects,
+            executables: &[executable],
+            entries: &[source_manifest.entry(0).unwrap()],
+            exports: &[],
+            interfaces: &[source_manifest.interface(0).unwrap()],
+            states: &[],
+            aliases: &[source_manifest.alias(0).unwrap()],
+            content: source_manifest.content(),
+            services: source_manifest.services(),
+        },
+        raw,
+    )
+}
 fn runtime_edge(consumer: u16, provider: u16) -> ContentBinding {
     ContentBinding {
         consumer,
@@ -906,6 +981,245 @@ fn service_edge(consumer: u16, provider: u16, interface_id: [u64; 2]) -> Service
         executable: 0,
     }
 }
+
+fn runtime_consumer(provider: [u8; 32], resource_provider: [u8; 32], content_mask: u64) -> Fixture {
+    let base = PackageManifest::parse(CM).unwrap();
+    let base_runtime = base.content().get(0).unwrap();
+    let runtime_abi = base_runtime.abi_contract;
+    let runtime_symbols = base_runtime.symbol_version_set_digest;
+    let resource = resource_contract("runtime closure resource");
+    let resource_abi = ContentAbiContract::parse(&resource).unwrap().digest();
+    let records = [
+        PackageContentRequirement {
+            slot: 9,
+            kind: RecordKind::RuntimeCode,
+            optional: false,
+            provider_package_id: provider,
+            version: base_runtime.version,
+            abi_contract: runtime_abi,
+            symbol_version_set_digest: runtime_symbols,
+            optional_revision_pin: [0; 32],
+        },
+        PackageContentRequirement {
+            slot: 10,
+            kind: RecordKind::RuntimeCode,
+            optional: false,
+            provider_package_id: provider,
+            version: base_runtime.version,
+            abi_contract: runtime_abi,
+            symbol_version_set_digest: runtime_symbols,
+            optional_revision_pin: [0; 32],
+        },
+        PackageContentRequirement {
+            slot: 11,
+            kind: RecordKind::Resource,
+            optional: false,
+            provider_package_id: resource_provider,
+            version: VersionRange::exact(V1),
+            abi_contract: resource_abi,
+            symbol_version_set_digest: [0; 32],
+            optional_revision_pin: [0; 32],
+        },
+    ];
+    let mut content_bytes = vec![0; requirements::MAX_BYTES];
+    let n = requirements::encode(&records, &mut content_bytes).unwrap();
+    let content = PackageContentRequirements::parse(&content_bytes[..n]).unwrap();
+    let mut executable = base.executable(0).unwrap();
+    executable.content_requirements = content_mask;
+    let objects = [
+        base.object(0).unwrap(),
+        base.object(1).unwrap(),
+        Object {
+            path: "resource/contract",
+            kind: ObjectKind::AbiContract,
+            byte_length: resource.len() as u64,
+            hash: manifest::object_hash(&resource),
+        },
+    ];
+    let aliases = [
+        ContentAlias {
+            slot: 9,
+            name: "runtime-a",
+        },
+        ContentAlias {
+            slot: 10,
+            name: "runtime-b",
+        },
+        ContentAlias {
+            slot: 11,
+            name: "resource",
+        },
+    ];
+    Fixture::synthetic(
+        ManifestInput {
+            package_id: base.package_id(),
+            version: base.version(),
+            objects: &objects,
+            executables: &[executable],
+            entries: &[base.entry(0).unwrap()],
+            exports: &[],
+            interfaces: &[],
+            states: &[],
+            aliases: &aliases,
+            content: &content,
+            services: base.services(),
+        },
+        vec![ANSWER.to_vec(), ELF.to_vec(), resource],
+    )
+}
+
+fn with_checked<R>(
+    packages: &[&Fixture],
+    content: &[ContentBinding],
+    service_bindings: &[ServiceBinding],
+    f: impl FnOnce(&DependencyBindings<'_>) -> R,
+) -> R {
+    let objects: Vec<Vec<&[u8]>> = packages
+        .iter()
+        .map(|p| p.objects.iter().map(Vec::as_slice).collect())
+        .collect();
+    let inputs: Vec<_> = packages
+        .iter()
+        .zip(&objects)
+        .map(|(p, objects)| PackageInput {
+            manifest: &p.manifest,
+            objects,
+            provenance: &p.provenance,
+        })
+        .collect();
+    let graph = DependencyBindings::check(&inputs, content, service_bindings, 1, &keys()).unwrap();
+    f(&graph)
+}
+
+#[test]
+fn native_code_closure_selects_masked_runtime_and_excludes_resources() {
+    let provider = Fixture::provider();
+    let provider_id = PackageManifest::parse(&provider.manifest)
+        .unwrap()
+        .package_id();
+    let resource_id = [62; 32];
+    let resource = resource(
+        resource_id,
+        V1,
+        &resource_contract("runtime closure resource"),
+        None,
+        6,
+    );
+    let content = [
+        ContentBinding {
+            consumer: 0,
+            slot: 9,
+            provider: Some(ContentProvider {
+                node: 1,
+                export: 0,
+                executable: Some(0),
+            }),
+        },
+        ContentBinding {
+            consumer: 0,
+            slot: 10,
+            provider: Some(ContentProvider {
+                node: 1,
+                export: 0,
+                executable: Some(0),
+            }),
+        },
+        ContentBinding {
+            consumer: 0,
+            slot: 11,
+            provider: Some(ContentProvider {
+                node: 2,
+                export: 0,
+                executable: None,
+            }),
+        },
+    ];
+    let selected = runtime_consumer(provider_id, resource_id, 1);
+    with_checked(&[&selected, &provider, &resource], &content, &[], |graph| {
+        let closure = graph.native_code_closure(0, 0, 0).unwrap();
+        assert_eq!(closure.members().len(), 2);
+        assert_eq!(closure.members()[1].executable, 0);
+        assert_eq!(closure.edges().len(), 1);
+        assert_eq!(closure.edges()[0].slot, 9);
+        assert!(closure.services().is_empty());
+        assert!(!closure.code_projection().is_empty());
+    });
+}
+
+#[test]
+fn native_code_closure_does_not_follow_service_cycle_into_code() {
+    let ca = interface_contract([10, 0], 1, false);
+    let cb = interface_contract([11, 0], 1, false);
+    let a = service_node([10; 32], &ca, &[service_req(&cb)], false);
+    let b = service_node([11; 32], &cb, &[service_req(&ca)], false);
+    let provider = Fixture::provider();
+    let content = [runtime_edge(0, 2), runtime_edge(1, 2)];
+    let services = [service_edge(0, 1, [11, 0]), service_edge(1, 0, [10, 0])];
+    with_checked(&[&a, &b, &provider], &content, &services, |graph| {
+        let closure = graph.native_code_closure(0, 0, 0).unwrap();
+        // service_node uses the existing ELF's zero service mask. The service
+        // cycle is therefore retained by the checked graph but not selected by
+        // this executable and cannot add either service provider as code.
+        assert!(closure.services().is_empty());
+        assert_eq!(closure.members().len(), 2);
+        assert_eq!(closure.edges().len(), 1);
+        assert_eq!(closure.members()[1].node, 2);
+    });
+    let a = selected_service_node([10; 32], &ca, &[service_req(&cb)]);
+    let b = selected_service_node([11; 32], &cb, &[service_req(&ca)]);
+    with_checked(&[&a, &b, &provider], &content, &services, |graph| {
+        for root in 0..2 {
+            let closure = graph.native_code_closure(root, 0, 0).unwrap();
+            assert_eq!(closure.members().len(), 2);
+            assert_eq!(closure.members()[0].node, root);
+            assert_eq!(closure.members()[1].node, 2);
+            assert_eq!(closure.edges().len(), 1);
+            assert_eq!(closure.services().len(), 1);
+            assert_eq!(closure.services()[0].member, 0);
+            assert_eq!(closure.services()[0].binding, services[root as usize]);
+        }
+    });
+}
+
+#[test]
+fn native_code_closure_keeps_selected_service_use_outside_code() {
+    let ca = interface_contract([10, 0], 1, false);
+    let cb = interface_contract([11, 0], 1, false);
+    let root = selected_service_node([10; 32], &ca, &[service_req(&cb)]);
+    let provider_a = service_node([11; 32], &cb, &[], false);
+    let provider_b = service_node([12; 32], &cb, &[], false);
+    let native = Fixture::provider();
+    let content = [runtime_edge(0, 3), runtime_edge(1, 3), runtime_edge(2, 3)];
+    let services_a = [service_edge(0, 1, [11, 0])];
+    let services_b = [service_edge(0, 2, [11, 0])];
+    let closure_a = with_checked(
+        &[&root, &provider_a, &provider_b, &native],
+        &content,
+        &services_a,
+        |graph| graph.native_code_closure(0, 0, 0).unwrap(),
+    );
+    // The derived closure owns its metadata; no checked graph borrow escapes.
+    let projection_a = closure_a.code_projection();
+    assert_eq!(closure_a.members().len(), 2);
+    assert_eq!(closure_a.services().len(), 1);
+    assert_eq!(closure_a.services()[0].member, 0);
+    assert_eq!(closure_a.services()[0].binding, services_a[0]);
+    assert_eq!(closure_a.members()[1].node, 3);
+    let projection_b = with_checked(
+        &[&root, &provider_a, &provider_b, &native],
+        &content,
+        &services_b,
+        |graph| {
+            let closure = graph.native_code_closure(0, 0, 0).unwrap();
+            assert_eq!(closure.services().len(), 1);
+            assert_eq!(closure.services()[0].member, 0);
+            assert_eq!(closure.services()[0].binding, services_b[0]);
+            closure.code_projection()
+        },
+    );
+    assert_eq!(projection_a, projection_b);
+}
+
 #[test]
 fn service_cycle_is_invariant_under_relabelling_and_preserves_shared_nodes() {
     let ca = interface_contract([10, 0], 1, false);

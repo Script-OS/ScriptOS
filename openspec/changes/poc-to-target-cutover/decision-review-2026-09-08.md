@@ -4820,3 +4820,50 @@ Object是对真实叶类别的选择，不是认证事实，不能用它隐藏�
 原state suite扩为9组。独立golden核对完整投影字段；64 view、256总边、1024 bytes和32段
 的正反边界分别验证。OpenSpec strict、rustfmt、diff和改动文档本地链接核验通过。此为
 host-only装配输入变化，不重跑kernel/QEMU，也不改写历史C3 boot/root运行工件。
+
+## 101. 实际Native代码闭包先于realm与initial CAP组合
+
+2026-09-09，继续4.2。核对realm输入时发现，完整声明依赖图不能直接作为同一进程的加载
+成员表：一个包的不同Executable可以选择不同Content/Service位，Resource不执行，Service
+provider另有进程。按用户授权采用推荐边界，完整布局见[Native代码闭包设计](native-code-closure-design.md)。
+
+复用DependencyBindings的已checked包、ContentBinding和ServiceBinding，从指定root
+entry/executable派生NativeCodeClosure。成员键采用原输入(package node, executable index)，
+不按object/hash/raw指针合并；同一对只加载一次，全部slot/export边保留。不同node保持原
+声明的独立性，同node的不同variant保持各自代码选择。BFS只沿所选Executable的RuntimeCode
+位，不把未选声明或Resource加载进来；manifest自身也禁止Executable的content位选Resource。
+
+所选Service位导出(member ordinal, exact ServiceBinding)，供后续宿主initial CAP和realm
+核对，不递归加载其provider，也不继承provider的safe/state/grants。RuntimeCode成员属于
+宿主ExecutionSubject、namespace和故障域；另一个variant名称不能提供进程隔离。这里不
+创建额外权限表、运行期handle或独立loader registry。
+
+成员保留exact PackageRevision、manifest object index/hash；代码投影包含root entry、按
+BFS重编号的node/executable成员与完整slot/target/export边。原输入节点编号不进入bytes，
+同node多variant与不同node仍可区分。Service provider变化可以不改变纯代码投影，但
+typed Service uses不能丢弃，完整相关身份必须另绑定服务和授权。本分量没有独立摘要域，
+不冒充PackageInstance/Assembly/Action身份、NativeLoadPlan或可直接使用的cache key。
+
+包数64、每包Executable最多64沿用既有输入约束，故最多4096成员；通过固定成员索引
+去重，checked有序binding表直接定位对应声明，避免每条边重新扫描全部选择。没有另建
+第二份raw objects表，也未改变NativeLoadRecipe的地址几何接口或MM的placement authority。
+
+父代理复核生产实现并补实际full/stripped包的manifest成员与独立golden bytes、六种输入
+节点重编号和不可达节点移除测试；低消耗子代理负责metadata选择测试。所有metadata
+fixture仍通过真实self/native profile/provenance检查，测试签名不宣称重新编译或运行结果。
+
+明确保留验收缺口：现有真实consumer只有一个DT_NEEDED/import，provider没有传递依赖，
+同时选择同node多个variant、同variant多slot共享和RuntimeCode环须扩展真实链接corpus。
+不能把manifest改成两个选中位而沿用单import ELF，也不能伪造checked graph代替这些证据。
+此项已写入4.2后续验收，不与Service环或分别选择两个provider的现有测试混称。
+
+realm/initial CAP/资源组合、完整Assembly外层wire与联合identity仍待完成，4.2保持开放。
+当前没有target消费变化，不重跑kernel/QEMU或改写冻结boot/root工件。内核Thread/idle
+继续256KiB、runtime240KiB加entry16KiB、bootstrap64KiB、HS128KiB，不围绕单帧微调。
+
+验证：packaging全量167项通过。本轮新增6组测试：实际full/stripped成员与golden、六种
+节点重编号、未选RuntimeCode/Resource、Service环的选中与未选位、selected Service provider
+替换、同node两个variant分别选择。Service metadata通过真实PT_NOTE定位ScriptOS ABI note，
+同步修改摘要、object hash与attestation后完整重验；父代理补精确member/ServiceBinding
+断言和选中Service环，避免只验证空service表。OpenSpec strict、rustfmt、diff和改动文档
+本地链接核验通过。RuntimeCode多import/共享/环的缺口保持上述记录，未以测试数量代替。

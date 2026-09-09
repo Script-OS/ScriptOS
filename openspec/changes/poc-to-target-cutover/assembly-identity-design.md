@@ -237,6 +237,12 @@ relocation、最终权限和placement约束；只有进程内RuntimeCode进入�
 Service provider是独立进程。MM每次生成实际随机base和ResolvedNativeLayout，实际地址
 不是持久装配身份或可跨进程共享的模板输入。
 
+实际进程内成员现按[Native代码闭包设计](native-code-closure-design.md)派生（临时§101）：
+从所选entry/executable开始，只沿该variant的RuntimeCode位展开，成员按(node, executable)
+保留一次，全部slot/export边和不同node的共享关系保留；Resource与Service不加载。
+所选Service uses单独输出供宿主initial CAP/realm核对，不带入provider自己的state/grants。
+code projection只承诺实际代码选择，不替代本节完整NativeLoadPlan或相关实例身份。
+
 binding-sensitive缓存必须绑定完整相关输入、支持profile与SourceAssemblyRevision，不能
 使用§89 dependency_digest单独命中。无关action变化可以保留现有实例，但新Assembly派生
 的LoadPlan仍须绑定新source；可以重用经验证的底层纯代码页，不能偷换旧plan的source。
