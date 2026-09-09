@@ -157,32 +157,43 @@ fn observe(image: &[u8]) -> (Phase, u64, Vec<u64>) {
     let mounted = mount(image, &mut ledger).unwrap();
     assert_eq!(mounted.anchor().store_id, STORE);
     let reference = lookup_ref(image, &mounted, domain().raw(), journal::head_ref_key()).unwrap();
-    let mut bytes = claimed_bytes(image, &mounted, reference.object_id());
-    let first = CreationRecord::parse(&bytes).unwrap().input();
-    assert!(reference.ref_sequence() > first.sequence);
-    let mut created = Vec::new();
-    let mut visited = 0;
+    const RECORD_BUDGET: u64 = 4;
+    let mut object_id = reference.object_id();
+    let mut material = Vec::new();
     loop {
+        // The reader enforces its own budget before fetching; check_history also bounds validation.
+        assert!((material.len() as u64) < RECORD_BUDGET);
+        let bytes = claimed_bytes(image, &mounted, object_id);
         let record = CreationRecord::parse(&bytes).unwrap();
         let fields = record.input();
-        assert_eq!(fields.store_id, STORE);
         assert_eq!(fields.initial_membership, [0; 32]); // This corpus has no membership objects.
         let user_bytes = claimed_bytes(image, &mounted, fields.user_record);
-        record.check_user_record(&user_bytes).unwrap();
-        if fields.phase == Phase::Created {
-            created.push(fields.reserved_user_id);
-        }
-        visited += 1;
-        if fields.previous == [0; 32] {
+        object_id = fields.previous;
+        material.push((bytes, user_bytes));
+        if object_id == [0; 32] {
             break;
         }
-        let older_bytes = claimed_bytes(image, &mounted, fields.previous);
-        journal::check_successor(&CreationRecord::parse(&older_bytes).unwrap(), &record).unwrap();
-        bytes = older_bytes;
-        assert!(visited < first.sequence);
     }
-    assert_eq!(visited, first.sequence);
-    (first.phase, first.reserved_user_id, created)
+    material.reverse();
+    let entries: Vec<_> = material
+        .iter()
+        .map(|(log, user)| journal::HistoryEntry::parse(log, user).unwrap())
+        .collect();
+    let summary =
+        journal::check_history(STORE, Some(reference.object_id()), &entries, RECORD_BUDGET)
+            .unwrap();
+    let latest = summary.latest.unwrap();
+    assert!(reference.ref_sequence() > latest.sequence);
+    let created: Vec<_> = entries
+        .iter()
+        .rev()
+        .filter_map(|entry| {
+            let input = entry.record().input();
+            (input.phase == Phase::Created).then_some(input.reserved_user_id)
+        })
+        .collect();
+    assert_eq!(created.len() as u64, summary.created_users);
+    (latest.phase, latest.reserved_user_id, created)
 }
 
 #[test]
@@ -206,6 +217,11 @@ fn creation_head_cas_controls_visibility_and_aborted_ids_are_not_reused() {
     for bytes in [&user1, &prepare1] {
         image = complete(&image, &put(&image, domain(), bytes));
     }
+    let absent = head(&image);
+    assert!(absent.is_none());
+    let empty = journal::check_history(STORE, absent.map(|(id, _)| id), &[], 0).unwrap();
+    assert_eq!(empty.latest, None);
+    assert_eq!(empty.created_users, 0);
     image = complete(
         &image,
         &cas(

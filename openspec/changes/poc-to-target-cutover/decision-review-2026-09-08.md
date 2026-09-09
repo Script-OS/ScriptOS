@@ -6617,3 +6617,44 @@ tuple、没有membership或target Endpoint，因此不宣称真实账户/凭据/
 后者记录16个Head CAS中断快照。RV64 raw-store-format及默认无特性no_std library检查通过，
 日志`target/identity-creation-rv64.log`、`target/identity-creation-default.log`。目标rustfmt、
 OpenSpec strict、diff及新增本地链接检查通过。
+
+
+## 143. 创建历史的完整内部检查与原Head恢复接线
+
+继续5.1。单条格式和相邻链接已经可用，本轮补齐整条创建链的内部约束，复用已有journal、
+UserRecord和唯一Head，不增加用户表、名字索引或token持久缓存。完整规则补入
+[创建日志规格](../../../docs/interfaces/storage-formats/identity-creation-journal-v1.0.md)。
+
+调用方按读预算取得原Head与全部journal/UserRecord bytes，HistoryEntry先检查精确绑定。
+check_history要求独立expected store、实际Head raw ID和从genesis开始的有序完整记录。
+缺前缀、缺尾部、坏链接、预算不足均返回错误；只有已核实的Head缺席可以传None，读取失败
+不能折算为空历史。检查器不读盘、不分配，借用调用方记录，以显式max_records限制二次遍历。
+调用方还必须在取数前执行自己的预算，不能等全部读完才限制检查器。
+
+Prepare检查此前同namespace/token未使用、名字未被Created占用、Managed创建者确实来自
+更早的Created，以及Bootstrap之前从未Created。原进程槽或workspace代际变化不改变
+Managed(UserId) namespace；另一个已创建User可以使用相同token。Aborted允许后来重用
+未发布名字，但预留ID仍按原链递增烧号。Created拒绝重复CredentialId/Generation tuple。
+这些是创建链一致性，不证明历史授权、当前权限或Credential来源；不同generation通过
+本地检查也不等于其服务绑定有效。v1仅含创建事件，账户变更必须连同恢复规则一起扩展。
+
+原raw集成从实际domain 2 Head回溯全部claimed对象，检查预算后读取，改为消费同一个
+check_history。孤立UserRecord和journal已落盘但Head缺席时，观察仍是零个已创建用户；
+最终Created Head CAS的原16个Write/Flush中断快照继续通过实际mount和RecoverOpen核对。
+HistorySummary只有latest与created_users，不是store-empty许可、Ready或admission。
+外部membership、Credential、授权及四root运行合同仍待5.1/5.4，不据此勾选5.1。
+
+低消耗子代理起草7项历史测试，父代理复核并补入缺尾部、零store/Head、候选不能自证创建者、
+精确Credential版本比较，以及相邻检查全部通过但全历史必须拒绝二次bootstrap的案例。
+测试使用规范UserRecord和重新计算的原hash链，使语义失败不会被无关的hash错误遮蔽。
+
+用户再次明确内核栈可以更大，无需持续优化单帧。核对正式runtime现为Thread/idle 256KiB，
+调用预算240KiB加入口16KiB，bootstrap 64KiB、HS 128KiB；继续沿用。后续容量按真实
+调用深度及总内存预算调整，不为压低单帧引入额外scratch或拆函数。本轮没有target栈改动。
+原native_code_closure_corpus工作区删除仍保留，不纳入提交。
+
+验证：packaging/shared全量677项通过（292/385），无warning/error，日志
+`target/creation-history-full.log`，含7项新历史测试及原raw恢复集成。RV64 raw-store-format
+和默认无特性no_std library检查通过，日志`target/creation-history-rv64.log`、
+`target/creation-history-default.log`。目标rustfmt、OpenSpec strict、diff和新增本地链接
+检查通过。没有target执行路径改动，本轮未重复QEMU。

@@ -2,8 +2,8 @@
 
 依据[身份事务与首用户](../../architecture/system-services/identity-and-credentials.md#2257-首个用户与安全熵)。
 本格式承载创建流程的预留、提交与放弃事实，和[UserRecord v1](identity-user-record-v1.0.md)共同
-用于C4恢复输入。当前已实现严格codec、相邻链接/UserRecord绑定检查及原raw Head CAS中断
-corpus；完整业务恢复、凭据/membership验证与运行入口仍待接线，C4不因此创建用户。
+用于C4恢复输入。当前已实现严格codec、相邻链接/UserRecord绑定、完整创建链内部一致性检查
+及原raw Head CAS中断corpus；来源/权限、凭据/membership验证与运行入口仍待接线，C4不因此创建用户。
 
 ## 一个Head与两个不同的事实
 
@@ -89,7 +89,7 @@ Terminal高水位上checked加一，不能因Aborted而回收编号。数值耗�
 
 membership非零时必须进一步读取完整原记录并验证引用/权限；摘要不代替完整schema。
 Created中的Credential tuple也必须经独立当前Endpoint核对UserId、creation操作和准备状态。
-本codec只检查字段、原始UserRecord与局部链接，不执行这两个业务核验。
+字段/原始UserRecord/历史链检查均不执行这两个业务核验。
 
 ## 完整恢复与重试约束
 
@@ -101,6 +101,24 @@ Created中的Credential tuple也必须经独立当前Endpoint核对UserId、crea
 Prepare只允许在此前没有任何Created时出现；紧邻检查能拒绝Created后的Bootstrap，但仅看
 最后一项Aborted不能证明更早没有成功创建。Managed的原创建User必须能关联到当时的已提交
 主体与被接受操作，不能只因为其数字较小就当作真实用户。
+
+临时§143的`check_history`已实现完整v1创建链内部检查。调用方先按自己的读预算取得实际
+Head及全部原journal/UserRecord bytes，`HistoryEntry::parse`逐项核对其exact绑定，再按
+oldest-to-newest顺序交给检查器。检查器独立比对expected store与Head raw ID，要求始于
+sequence 1并逐项检查原hash链接/递增sequence和ID；尾部不匹配、缺genesis、带Head却无
+记录、预算不足或以None掩盖非空输入均失败。它不自己读盘，不允许把读取失败传成Head None。
+
+在每个Prepare处，检查同namespace/token未在此前Prepare使用、当前名字未被此前Created
+占用、Bootstrap之前没有Created，以及Managed创建者确实出现在更早的Created中。只有
+Aborted或Prepare提到的UserId不够。Aborted未发布的名字可以重用，预留ID依旧不能重用。
+在每个Created处，还拒绝与其他已创建用户共用同一CredentialId/Generation。不同已创建
+User拥有各自Managed token namespace；进程槽或workspace incarnation变化不产生新namespace。
+
+检查器无分配，复用调用方持有的不可变记录；按显式max_records预算作二次遍历，没有新增
+用户/名字/token持久索引。HistorySummary只报告latest与created_users。结果为零不签发
+bootstrap权限：原store/domain/claims/current authority、历史创建授权及外部引用仍需各自
+业务检查。v1没有账户变更事件，因此这些名字/主体检查只覆盖创建链，不能推广为完整账户
+生命周期恢复。新增变更操作前必须一起更新恢复规则，不能跳过未知事件。
 
 持久重试namespace为本Identity store内的`Bootstrap`或`Managed(UserId)`，再加原UserRecord
 的32-byte creation token。它们只定位历史操作；调用者仍需当前权限。新代trusted bootstrap

@@ -93,6 +93,10 @@ opaque verifier字段绕过，亦不能以本轮UserRecord测试声称Credential
 membership的共同提交点。codec/原UserRecord绑定及16个原raw Head CAS中断快照已覆盖；
 完整历史/operation与名字唯一性、membership记录、Credential准备来源及运行服务仍待5.1/5.4。
 
+临时§143已补创建链的完整内部检查：独立Head/store、完整genesis覆盖、全历史token/名字冲突、
+此前Created主体、二次bootstrap和重复credential版本拒绝，原16个raw中断快照消费同一检查器。
+结果仍非完整服务恢复；历史/当前授权、membership/Credential来源和后续账户变更继续接线。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。

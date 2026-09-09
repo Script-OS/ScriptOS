@@ -1,4 +1,4 @@
-//! Immutable Identity creation journal framing and local linkage checks.
+//! Immutable Identity creation journal framing and creation-chain consistency checks.
 //! Only the Identity domain's recovered Head CAS makes a Created entry a UserCreatedFact.
 //! Neither these bytes nor a successful check authenticate a caller, credential or membership.
 
@@ -52,6 +52,13 @@ pub enum Error {
     Output,
     Link,
     User,
+    Head,
+    Incomplete,
+    ReusedOperation,
+    NameConflict,
+    Bootstrap,
+    Creator,
+    Credential,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +192,132 @@ pub fn check_successor(
 #[cfg(feature = "raw-store-format")]
 pub fn head_ref_key() -> [u8; 32] {
     *blake3::hash(HEAD_REF_DOMAIN).as_bytes()
+}
+
+/// One exact journal/UserRecord pair. Its membership and Credential references are not checked.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug)]
+pub struct HistoryEntry<'a> {
+    record: CreationRecord<'a>,
+    user: UserRecord<'a>,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl<'a> HistoryEntry<'a> {
+    pub fn parse(journal: &'a [u8], user: &'a [u8]) -> Result<Self, Error> {
+        let record = CreationRecord::parse(journal)?;
+        let user = record.check_user_record(user)?;
+        Ok(Self { record, user })
+    }
+
+    pub fn record(&self) -> &CreationRecord<'a> {
+        &self.record
+    }
+    pub fn user(&self) -> &UserRecord<'a> {
+        &self.user
+    }
+}
+
+/// Intrinsic creation-history facts, not service Ready, store-empty permission or admission.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistorySummary {
+    pub latest: Option<RecordInput>,
+    pub created_users: u64,
+}
+
+/// Check the complete v1 creation chain in oldest-to-newest order against an independent Head.
+/// `None` must mean verified Head absence, never a read failure. Callers bound acquisition before
+/// constructing this slice; a missing prefix/tail or insufficient budget cannot prove absence.
+/// This allocation-free check is quadratic in the bounded entry count. It introduces no second
+/// index or persisted cache. Raw claims, current authority, and the referenced membership and
+/// Credential facts still require their respective source/schema checks before service recovery.
+#[cfg(feature = "raw-store-format")]
+pub fn check_history(
+    store_id: [u8; 32],
+    head: Option<[u8; 32]>,
+    entries: &[HistoryEntry<'_>],
+    max_records: u64,
+) -> Result<HistorySummary, Error> {
+    if store_id == [0; 32] || head == Some([0; 32]) {
+        return Err(Error::Head);
+    }
+    if entries.len() as u64 > max_records {
+        return Err(Error::Incomplete);
+    }
+    let Some(head) = head else {
+        if !entries.is_empty() {
+            return Err(Error::Head);
+        }
+        return Ok(HistorySummary {
+            latest: None,
+            created_users: 0,
+        });
+    };
+    let first = entries.first().ok_or(Error::Incomplete)?;
+    if first.record.input.sequence != 1 {
+        return Err(Error::Incomplete);
+    }
+    let last = entries.last().ok_or(Error::Incomplete)?;
+    if last.record.raw_object_id() != head {
+        return Err(Error::Head);
+    }
+    let mut created_users = 0;
+    for (index, entry) in entries.iter().enumerate() {
+        let input = entry.record.input;
+        let user = entry.user.input();
+        if input.store_id != store_id {
+            return Err(Error::Link);
+        }
+        if index != 0 {
+            check_successor(&entries[index - 1].record, &entry.record)?;
+        }
+        if input.phase == Phase::Prepare {
+            if input.kind == CreationKind::Bootstrap && created_users != 0 {
+                return Err(Error::Bootstrap);
+            }
+            let mut known_creator = input.kind == CreationKind::Bootstrap;
+            for old in &entries[..index] {
+                let prior = old.record.input;
+                let prior_user = old.user.input();
+                if prior.phase == Phase::Prepare
+                    && prior.kind == input.kind
+                    && prior_user.creation_operation == user.creation_operation
+                    && (input.kind == CreationKind::Bootstrap
+                        || prior_user.created_by.subject_primary == user.created_by.subject_primary)
+                {
+                    return Err(Error::ReusedOperation);
+                }
+                if prior.phase == Phase::Created {
+                    if prior_user.login_name == user.login_name {
+                        return Err(Error::NameConflict);
+                    }
+                    if prior.reserved_user_id == user.created_by.subject_primary {
+                        known_creator = true;
+                    }
+                }
+            }
+            if !known_creator {
+                return Err(Error::Creator);
+            }
+        } else if input.phase == Phase::Created {
+            // One immutable verifier version cannot be bound to two newly created users.
+            for old in &entries[..index] {
+                let prior = old.record.input;
+                if prior.phase == Phase::Created
+                    && prior.credential_id == input.credential_id
+                    && prior.credential_generation == input.credential_generation
+                {
+                    return Err(Error::Credential);
+                }
+            }
+            created_users += 1;
+        }
+    }
+    Ok(HistorySummary {
+        latest: Some(last.record.input),
+        created_users,
+    })
 }
 
 fn validate(input: &RecordInput) -> Result<(), Error> {
