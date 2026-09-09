@@ -242,6 +242,10 @@ packaging测试通过，完整Native CAP/realm/资源与每workspace外层导入
 的两个同branch写者。namespace保留typed状态并复用原encoder，不增加wire或证明对象；
 实际schema兼容、branch授权和lease仍归激活事务。56组矩阵及导入反例、packaging全量
 249项通过；每workspace发布wire/identity继续推进。
+§125将每workspace选择从host联合窗口分离：SOSWSEL1显式owner policy（含空装配），
+全部local Native先作种子再展开远端服务闭包，保留多根共享；local完整namespace/Action
+与remote相关见证分开，provider final仍取完整联合计算。正式外层独立导入/hash与已发布
+证据绑定继续推进，4.2保持开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

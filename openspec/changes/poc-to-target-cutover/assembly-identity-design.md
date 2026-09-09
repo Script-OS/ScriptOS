@@ -330,6 +330,52 @@ closure，再调用原 NativeCapabilityBindings 和 NativeDeploymentBindings。�
 Assembly 发布 wire/hash。发布证据取得、当前可用性、运行状态事务与完整身份链仍在
 4.2 后续闭合；跨Native重复写者已由§124检查，回调结果仍不承担运行准入或来源授权。
 
+### 单workspace的Native选择preimage（临时§125）
+
+`workspace_selection_projection(owner)`把完整host窗口转换为指定workspace的选择内容，
+magic为`SOSWSEL1`。owner显式使用原WorkspacePolicy：非零workspace、隔离类型、
+assembler来源及11维资源上限。若窗口中已有该域，owner必须与checked行完全一致；
+没有该域则表示显式构造空Native装配，仍检查owner本身的名字和资源规则。没有隐式
+默认workspace、假Native或空包图；所有权和初始Head发布仍由创建/提交事务认证。
+
+先将owner的全部Native按声明键排列为种子，再按client target slot顺序多源BFS展开
+实际Service provider。先放全体种子，再处理任一远端，回边只引用已有Native；相关
+节点仍通过原多根forest保留完整包级选择、RuntimeCode共享与环。不同workspace的
+持久选择各自独立，不把完整SOSNSEL1窗口复制为同一个跨域Assembly。
+
+本格式复用前文数字宽度、blob及字段encoder，顺序如下：
+
+| 字段 | 编码及约束 |
+| --- | --- |
+| magic / owner | `SOSWSEL1`；owner workspace `u64`、isolation `u8`、assembler blob、11个资源 `u64` |
+| local count / forest | owner种子数 `u32`；原DependencyForest blob，其roots按全部local种子及随后远端Native的BFS序排列 |
+| remote workspace rows | count及原workspace行；只保留闭包所需远端域，按workspace排序；owner已在头部，不重复 |
+| User rows | count及原User行；只保留全部已收录Native使用的 `(workspace,user)`，按原键排序；没有Native时为空 |
+| Native rows | count及SOSNSEL1原Native字段，所有声明保留workspace/user/key；local使用full namespace，remote使用related namespace；每个client在target slot后显式写provider Native ordinal `u16`，其余沿原字段顺序 |
+| provider rows | count及所选provider的canonical slot/interface、原candidate/limit/final；不写反向client count或表 |
+| Actions | 只编码owner域的Action count、name blob及canonical Native target；顺序仍为 `(workspace,user,name)` |
+
+Native前local count项恰为owner全部声明，后续项是远端相关选择见证，不能据此取得
+远端namespace、Action或policy管理权。远端显示alias和Action不进入本地版本；真正的
+声明key、namespace binding、资源、原provider规则和最终规则仍保留。多根共享不能
+由分别比较每个related digest代替，完整forest必须一致。
+
+反向client是聚合证据，不另建本地可变client registry。local client的正向槽已完整
+编码；其它域的原client输入仍从获授权的完整联合证据取得并重新核验。原client变化
+但provider final不变，不应仅因这份证据变化生成另一owner选择；final或被选provider
+自身原规则、完整相关选择变化仍必须改变结果。不能从裁剪后的SOSWSEL1重算aggregate。
+
+`check_workspace_selection(owner, bytes)`复用同一完整checked窗口重新编码，全文一致
+才成功。它不从blob创建组合，也不认证证据来源、是否覆盖所有已发布参与者或当前
+可用性；这些仍沿§121接线。完整SOSNSEL1导入可用于重建检查窗口，但其发布权威也
+须另验。SOSNSEL1/SOSNREL1字节保持，三种投影共用字段encoder，没有兼容解析分支。
+
+空owner编码长度为`149 + assembler名字字节数`：完整owner头、零local count、四个
+零字节的空forest blob，以及workspace/user/Native/provider/Action五个零计数。空内容
+仍随owner域、隔离、assembler及资源改变；不隐式继承另一workspace的配置或Head。
+当前固定的是完整Native选择分量；正式Assembly外层的独立导入、hash域、已发布证据
+绑定及Action/LoadPlan/cache身份继续闭合，不以这一投影关闭4.2。
+
 ## 节点名、相等性与reconciliation
 
 持久PackageInstances表使用显式、部署域内唯一的声明键，供Actions和各类bindings引用。

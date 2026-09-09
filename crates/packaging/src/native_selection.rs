@@ -1,7 +1,9 @@
 use crate::dependency_bindings::DependencyForest;
 use crate::initial_capability_bindings::{GrantChoice, GrantLimits, GrantRef, Source};
 use crate::native_capability_bindings::{NativeCapabilityBindings, SlotRef};
-use crate::native_deployment_bindings::{NativeDeploymentBindings, WorkspaceIsolation};
+use crate::native_deployment_bindings::{
+    Error, NativeDeploymentBindings, WorkspaceIsolation, WorkspacePolicy,
+};
 use shared::environment_policy::EnvironmentPolicy;
 use shared::interface_policy::OperationResourceLimits;
 use shared::invocation_policy::{
@@ -33,6 +35,11 @@ pub(crate) fn related_order(
         return Err(crate::native_deployment_bindings::Error::Reference);
     }
     let mut order = vec![root];
+    extend_providers(capabilities, &mut order);
+    Ok(order)
+}
+
+fn extend_providers(capabilities: &NativeCapabilityBindings<'_>, order: &mut Vec<u16>) {
     let mut cursor = 0;
     while cursor < order.len() {
         let instance = order[cursor];
@@ -49,7 +56,48 @@ pub(crate) fn related_order(
         }
         cursor += 1;
     }
-    Ok(order)
+}
+
+pub(crate) fn workspace(
+    bindings: &NativeDeploymentBindings<'_, '_>,
+    owner: WorkspacePolicy<'_>,
+) -> Result<Vec<u8>, Error> {
+    if owner.workspace == 0 {
+        return Err(Error::Reference);
+    }
+    if !crate::external_views::valid_key(owner.assembler_deployment) {
+        return Err(Error::Assembler);
+    }
+    if !owner.limits.is_well_formed() {
+        return Err(Error::Limits);
+    }
+    if bindings
+        .workspaces()
+        .iter()
+        .any(|row| row.workspace == owner.workspace && *row != owner)
+    {
+        return Err(Error::WorkspacePolicy);
+    }
+    let capabilities = bindings.capabilities();
+    let mut declaration: Vec<_> = capabilities
+        .declaration_order()
+        .into_iter()
+        .filter(|&index| {
+            capabilities.instances()[usize::from(index)]
+                .initial()
+                .deployment()
+                .workspace
+                == owner.workspace
+        })
+        .collect();
+    extend_providers(capabilities, &mut declaration);
+    let forest = capabilities.dependency_forest_for(&declaration);
+    Ok(project_mode(
+        bindings,
+        &declaration,
+        &forest,
+        Projection::Workspace(owner),
+    ))
 }
 
 fn provider_instance(capabilities: &NativeCapabilityBindings<'_>, client: SlotRef) -> u16 {
@@ -67,38 +115,80 @@ pub(crate) fn project(
     forest: &DependencyForest,
     related: bool,
 ) -> Vec<u8> {
+    project_mode(
+        bindings,
+        declaration,
+        forest,
+        if related {
+            Projection::Related
+        } else {
+            Projection::Window
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Projection<'a> {
+    Window,
+    Related,
+    Workspace(WorkspacePolicy<'a>),
+}
+
+fn project_mode(
+    bindings: &NativeDeploymentBindings<'_, '_>,
+    declaration: &[u16],
+    forest: &DependencyForest,
+    mode: Projection<'_>,
+) -> Vec<u8> {
+    let full_window = matches!(mode, Projection::Window);
+    let related = matches!(mode, Projection::Related);
+    let owner = match mode {
+        Projection::Workspace(owner) => Some(owner),
+        _ => None,
+    };
     let mut out = Vec::new();
-    out.extend_from_slice(if related { b"SOSNREL1" } else { b"SOSNSEL1" });
+    out.extend_from_slice(match mode {
+        Projection::Window => b"SOSNSEL1",
+        Projection::Related => b"SOSNREL1",
+        Projection::Workspace(_) => b"SOSWSEL1",
+    });
+    if let Some(owner) = owner {
+        workspace_policy(&mut out, owner);
+        count(
+            &mut out,
+            declaration
+                .iter()
+                .filter(|&&index| {
+                    bindings.capabilities().instances()[usize::from(index)]
+                        .initial()
+                        .deployment()
+                        .workspace
+                        == owner.workspace
+                })
+                .count(),
+        );
+    }
     blob(&mut out, forest.as_bytes());
 
     let native = bindings.capabilities().instances();
     let domains = |workspace: u64, user: Option<u64>| {
-        !related
+        full_window
             || declaration.iter().any(|&original| {
                 let deployment = native[usize::from(original)].initial().deployment();
                 deployment.workspace == workspace && user.map_or(true, |u| deployment.user == u)
             })
     };
-    count(
-        &mut out,
-        bindings
-            .workspaces()
-            .iter()
-            .filter(|row| domains(row.workspace, None))
-            .count(),
-    );
-    for row in bindings
+    let workspace_rows: Vec<_> = bindings
         .workspaces()
         .iter()
-        .filter(|row| domains(row.workspace, None))
-    {
-        u64v(&mut out, row.workspace);
-        out.push(match row.isolation {
-            WorkspaceIsolation::VirtualMachine => 1,
-            WorkspaceIsolation::TrustedSandbox => 2,
-        });
-        blob(&mut out, row.assembler_deployment.as_bytes());
-        resource(&mut out, row.limits);
+        .filter(|row| {
+            domains(row.workspace, None)
+                && owner.map_or(true, |owner| owner.workspace != row.workspace)
+        })
+        .collect();
+    count(&mut out, workspace_rows.len());
+    for row in workspace_rows {
+        workspace_policy(&mut out, *row);
     }
     count(
         &mut out,
@@ -148,7 +238,7 @@ pub(crate) fn project(
                 .expect("checked code member belongs to the dependency forest");
             out.extend_from_slice(&ordinal.to_le_bytes());
         }
-        if related {
+        if !full_window && owner.map_or(true, |owner| deployment.workspace != owner.workspace) {
             blob(&mut out, instance.initial().related_namespace_projection());
         } else {
             blob(&mut out, instance.initial().namespace_projection());
@@ -176,7 +266,7 @@ pub(crate) fn project(
         count(&mut out, services.slots().len());
         for slot in services.slots() {
             out.extend_from_slice(&slot.declaration.target_slot.to_le_bytes());
-            if related {
+            if !full_window {
                 let client = SlotRef {
                     instance: original,
                     target_slot: slot.declaration.target_slot,
@@ -219,7 +309,9 @@ pub(crate) fn project(
     let mut providers: Vec<_> = capabilities
         .providers()
         .iter()
-        .filter(|provider| !related || canonical[usize::from(provider.slot.instance)] != u16::MAX)
+        .filter(|provider| {
+            full_window || canonical[usize::from(provider.slot.instance)] != u16::MAX
+        })
         .collect();
     providers.sort_unstable_by_key(|provider| {
         (
@@ -238,7 +330,7 @@ pub(crate) fn project(
             &provider.limits,
             &provider.effective,
         );
-        if related {
+        if !full_window {
             continue;
         }
         let mut clients = provider.clients.clone();
@@ -252,8 +344,21 @@ pub(crate) fn project(
         }
     }
     if !related {
-        count(&mut out, bindings.actions().len());
-        for action in bindings.actions() {
+        let actions: Vec<_> = bindings
+            .actions()
+            .iter()
+            .filter(|action| {
+                owner.map_or(true, |owner| {
+                    native[usize::from(action.instance)]
+                        .initial()
+                        .deployment()
+                        .workspace
+                        == owner.workspace
+                })
+            })
+            .collect();
+        count(&mut out, actions.len());
+        for action in actions {
             blob(&mut out, action.name.as_bytes());
             out.extend_from_slice(&canonical[usize::from(action.instance)].to_le_bytes());
         }
@@ -263,6 +368,16 @@ pub(crate) fn project(
 
 fn count(out: &mut Vec<u8>, value: usize) {
     out.extend_from_slice(&(value as u32).to_le_bytes());
+}
+
+fn workspace_policy(out: &mut Vec<u8>, row: WorkspacePolicy<'_>) {
+    u64v(out, row.workspace);
+    out.push(match row.isolation {
+        WorkspaceIsolation::VirtualMachine => 1,
+        WorkspaceIsolation::TrustedSandbox => 2,
+    });
+    blob(out, row.assembler_deployment.as_bytes());
+    resource(out, row.limits);
 }
 
 fn u64v(out: &mut Vec<u8>, value: u64) {

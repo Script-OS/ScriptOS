@@ -5817,3 +5817,43 @@ RW namespace替换RO正文且同步传入namespace，导入仍返回Capabilities
 DuplicateWriter)，callback未执行。独立复核确认反例没有被其它错误遮蔽。
 packaging全量249项通过，日志`target/native-state-writers-tests.log`；OpenSpec strict、
 目标rustfmt、diff及新增本地链接检查通过。本轮只改host packaging，无kernel/shared改动。
+
+## 125. 每workspace独立选择，空owner也保留完整policy
+
+2026-09-09，继续4.2外层设计。按用户授权采用推荐方案：完整host联合窗口只作检查
+证据，每个workspace分别生成自己的Native持久选择preimage。SOSWSEL1明确owner
+WorkspacePolicy，不从当前Native列表猜默认owner；窗口已有该域则全部字段必须一致，
+没有该域则允许显式空装配。空owner仍保留隔离、assembler与资源，user/Native/Action
+表为空，不虚构一个实例或删掉workspace属性。初始AssemblyHead提交仍归原创建事务，
+本轮不新增默认Head或自行发布它。
+
+所有local Native先按声明键作为BFS种子，再只沿实际client→provider展开远端，回边
+和共享继续保留。同一forest覆盖全部根，不拼接独立相关摘要。local保留full namespace
+与全部本域Action；远端仅保留带exact声明key的相关选择，不带显示alias和Action。
+完整字段/顺序和空owner的独立编码见[Assembly身份设计](assembly-identity-design.md#单workspace的native选择preimage临时125)。
+
+provider反向client不是owner的另一张持久权威表：本域正向槽已经完整，远端输入来自
+另行取得的完整联合证据。仍先运行全部client求交，再投影其final；不得从裁剪内容
+自行构造final。外部原client变化而final不变，证据可变、owner选择不变；provider原
+规则或final、被选相关内容或共享变化则影响版本。远端数据作为exact选择见证，不
+赋予本域管理权，普通inspect仍须遵守各域授权。
+
+check_workspace_selection只把输入bytes与完整checked组合重新生成的投影比较，不是
+独立parser或认证入口。SOSNSEL1仍可重建完整检查窗口，但证据来源、原聚合参与者
+是否完整、发布认证及当前可用性不能靠字节相等代签。三种投影共用原字段encoder，
+旧SOSNSEL1/SOSNREL1不改；没有加入hash、target registry或跨Head原子事务。正式
+Assembly外层独立导入、hash域与Action/LoadPlan/cache身份继续实现，4.2保持开放。
+
+验证：低消耗代理完成owner/Action及错误路径测试，父代理补完整独立empty golden、
+owner字段变更、跨域双向环和包/Native重编号、共享与拆分以及全client聚合边界。
+空owner逐字段golden为158 bytes（assembler九字节），四类owner选择变化均改变内容；
+非法域/名字/资源与已存在owner字段不一致拒绝，全文篡改返回WorkspaceSelection。
+本地Action更名只影响所属workspace，远端Action不污染本地；完整窗口仍记录两者。
+双向跨域环在六种包重编号与Native顺序中保持每域结果，forest只有两个Native根和
+三个包node，local full/remote related namespace的混合编码逐项核对。单根相关选择
+相同的Runtime共享↔拆分仍改变完整workspace投影。外部client原限制变而final不变时
+provider域保持；实际final或provider自身原规则变时，依赖方投影变化。
+独立复核未发现旧Window/Related字节、域过滤、共享或聚合规则的阻断问题。
+packaging全量250项通过，日志`target/workspace-selection-tests.log`；强化empty golden后
+定向回归通过，日志`target/workspace-selection-owner.log`。OpenSpec strict、目标rustfmt、
+diff及新增本地链接检查通过；本轮只改host packaging。

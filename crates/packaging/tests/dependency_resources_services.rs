@@ -1975,7 +1975,7 @@ mod native_service_assembly {
 
         mod service_boundaries {
             use super::*;
-            use packaging::native_deployment_bindings::BoundaryPolicy;
+            use packaging::native_deployment_bindings::{BoundaryPolicy, NativeAction};
 
             fn with_mixed_clients(run: impl FnOnce(&NativeCapabilityBindings<'_>)) {
                 with_deployments(
@@ -2097,6 +2097,13 @@ mod native_service_assembly {
                         capabilities.providers()[0].effective,
                         checked.providers()[0].effective
                     );
+                    // Workspace 8 owns P and its local client, but not the
+                    // incoming workspace 7 client whose original limit changed.
+                    let owner = selected.workspaces()[1];
+                    assert_eq!(
+                        selected.workspace_selection_projection(owner),
+                        evidence.workspace_selection_projection(owner)
+                    );
                     assert_ne!(
                         selected.selection_projection(),
                         evidence.selection_projection()
@@ -2123,6 +2130,11 @@ mod native_service_assembly {
                         capabilities.providers()[0].effective,
                         checked.providers()[0].effective
                     );
+                    let owner = selected.workspaces()[0];
+                    assert_ne!(
+                        selected.workspace_selection_projection(owner),
+                        evidence.workspace_selection_projection(owner)
+                    );
                     assert_eq!(
                         selected.check_external_targets(7, &evidence),
                         Err(ResourceError::ExternalTarget)
@@ -2137,6 +2149,10 @@ mod native_service_assembly {
                     let checked =
                         NativeCapabilityBindings::check(graph, inputs, &changed_policies).unwrap();
                     let evidence = check(&checked, &[boundary(&checked)]).unwrap();
+                    assert_ne!(
+                        selected.workspace_selection_projection(selected.workspaces()[0]),
+                        evidence.workspace_selection_projection(evidence.workspaces()[0])
+                    );
                     assert_eq!(
                         capabilities.providers()[0].effective,
                         checked.providers()[0].effective
@@ -2494,6 +2510,204 @@ mod native_service_assembly {
                             ]
                         );
                     }
+                });
+            }
+
+            #[test]
+            fn workspace_selection_projection_is_owner_scoped_and_canonical() {
+                with_mixed_clients(|capabilities| {
+                    let route = boundary(capabilities);
+                    let checked = check(capabilities, &[route]).unwrap();
+                    let owner = checked.workspaces()[0];
+                    let bytes = checked.workspace_selection_projection(owner).unwrap();
+                    assert_eq!(checked.check_workspace_selection(owner, &bytes), Ok(()));
+
+                    let actions = [
+                        NativeAction {
+                            name: "local",
+                            instance: 0,
+                        },
+                        NativeAction {
+                            name: "remote",
+                            instance: 1,
+                        },
+                    ];
+                    let with_actions = NativeDeploymentBindings::check(
+                        capabilities,
+                        checked.workspaces(),
+                        checked.users(),
+                        checked.instances(),
+                        &actions,
+                        &[route],
+                    )
+                    .unwrap();
+                    let owner7 = with_actions.workspaces()[0];
+                    let owner8 = with_actions.workspaces()[1];
+                    let owner7_bytes = with_actions.workspace_selection_projection(owner7).unwrap();
+                    let owner8_bytes = with_actions.workspace_selection_projection(owner8).unwrap();
+                    let renamed_remote = [
+                        NativeAction {
+                            name: "local",
+                            instance: 0,
+                        },
+                        NativeAction {
+                            name: "remote-renamed",
+                            instance: 1,
+                        },
+                    ];
+                    let remote_changed = NativeDeploymentBindings::check(
+                        capabilities,
+                        checked.workspaces(),
+                        checked.users(),
+                        checked.instances(),
+                        &renamed_remote,
+                        &[route],
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        owner7_bytes,
+                        remote_changed
+                            .workspace_selection_projection(remote_changed.workspaces()[0])
+                            .unwrap()
+                    );
+                    assert_ne!(
+                        owner8_bytes,
+                        remote_changed
+                            .workspace_selection_projection(remote_changed.workspaces()[1])
+                            .unwrap()
+                    );
+                    let renamed_local = [
+                        NativeAction {
+                            name: "local-renamed",
+                            instance: 0,
+                        },
+                        NativeAction {
+                            name: "remote",
+                            instance: 1,
+                        },
+                    ];
+                    let local_changed = NativeDeploymentBindings::check(
+                        capabilities,
+                        checked.workspaces(),
+                        checked.users(),
+                        checked.instances(),
+                        &renamed_local,
+                        &[route],
+                    )
+                    .unwrap();
+                    assert_ne!(
+                        owner7_bytes,
+                        local_changed
+                            .workspace_selection_projection(local_changed.workspaces()[0])
+                            .unwrap()
+                    );
+                    assert_eq!(
+                        owner8_bytes,
+                        local_changed
+                            .workspace_selection_projection(local_changed.workspaces()[1])
+                            .unwrap()
+                    );
+                    assert_ne!(
+                        with_actions.selection_projection(),
+                        remote_changed.selection_projection()
+                    );
+
+                    let mut changed = bytes.clone();
+                    *changed.last_mut().unwrap() ^= 1;
+                    assert_eq!(
+                        checked.check_workspace_selection(owner, &changed),
+                        Err(ResourceError::WorkspaceSelection)
+                    );
+
+                    let empty_owner = WorkspacePolicy {
+                        workspace: 99,
+                        ..owner
+                    };
+                    let empty_bytes = checked.workspace_selection_projection(empty_owner).unwrap();
+                    let mut golden = b"SOSWSEL1".to_vec();
+                    golden.extend_from_slice(&99u64.to_le_bytes());
+                    golden.push(2); // TrustedSandbox.
+                    golden.extend_from_slice(&9u64.to_le_bytes());
+                    golden.extend_from_slice(b"assembler");
+                    for value in [1000u64, 100, 100, 100, 100, 100, 100, 100, 100, 100, 5] {
+                        golden.extend_from_slice(&value.to_le_bytes());
+                    }
+                    golden.extend_from_slice(&0u32.to_le_bytes()); // Local seeds.
+                    golden.extend_from_slice(&4u64.to_le_bytes()); // Forest blob.
+                    golden.extend_from_slice(&[0u8; 24]); // Empty forest + five tables.
+                    assert_eq!(empty_bytes, golden);
+                    assert_eq!(empty_bytes.len(), 158);
+                    assert_ne!(empty_bytes, bytes);
+                    for alternative in [
+                        WorkspacePolicy {
+                            workspace: 100,
+                            ..empty_owner
+                        },
+                        WorkspacePolicy {
+                            isolation: WorkspaceIsolation::VirtualMachine,
+                            ..empty_owner
+                        },
+                        WorkspacePolicy {
+                            assembler_deployment: "other",
+                            ..empty_owner
+                        },
+                        WorkspacePolicy {
+                            limits: resource_limits(1001, 5),
+                            ..empty_owner
+                        },
+                    ] {
+                        assert_ne!(
+                            empty_bytes,
+                            checked.workspace_selection_projection(alternative).unwrap()
+                        );
+                    }
+                    assert_eq!(
+                        checked.check_workspace_selection(empty_owner, &empty_bytes),
+                        Ok(())
+                    );
+                    let wrong_limits = WorkspacePolicy {
+                        limits: resource_limits(1_001, 5),
+                        ..owner
+                    };
+                    assert_eq!(
+                        checked.workspace_selection_projection(wrong_limits),
+                        Err(ResourceError::WorkspacePolicy)
+                    );
+                    assert_eq!(
+                        checked.workspace_selection_projection(WorkspacePolicy {
+                            assembler_deployment: "another",
+                            ..owner
+                        }),
+                        Err(ResourceError::WorkspacePolicy)
+                    );
+                    assert_eq!(
+                        checked.workspace_selection_projection(WorkspacePolicy {
+                            workspace: 0,
+                            ..owner
+                        }),
+                        Err(ResourceError::Reference)
+                    );
+                    assert_eq!(
+                        checked.workspace_selection_projection(WorkspacePolicy {
+                            assembler_deployment: "",
+                            ..owner
+                        }),
+                        Err(ResourceError::Assembler)
+                    );
+                    assert_eq!(
+                        checked.workspace_selection_projection(WorkspacePolicy {
+                            isolation: WorkspaceIsolation::VirtualMachine,
+                            ..owner
+                        }),
+                        Err(ResourceError::WorkspacePolicy)
+                    );
+                    assert_eq!(
+                        checked.workspace_selection_projection(WorkspacePolicy {
+                            limits: resource_limits(0, 5),
+                            ..owner
+                        }),
+                        Err(ResourceError::Limits)
+                    );
                 });
             }
 
@@ -3533,6 +3747,18 @@ mod native_service_assembly {
                                             );
                                         }
                                         let matches = current.correspondence(previous);
+                                        let old_workspace = previous
+                                            .workspace_selection_projection(
+                                                previous.workspaces()[0],
+                                            )
+                                            .unwrap();
+                                        let new_workspace = current
+                                            .workspace_selection_projection(current.workspaces()[0])
+                                            .unwrap();
+                                        assert_eq!(
+                                            old_workspace == new_workspace,
+                                            previous_split == current_split
+                                        );
                                         assert_eq!(
                                             matches
                                                 .iter()
@@ -3734,6 +3960,88 @@ mod native_service_assembly {
                     let a_related = related(&checked, a_index);
                     let b_related = related(&checked, b_index);
                     let deployment = checked_deployment(&checked);
+                    let workspace = deployment
+                        .workspace_selection_projection(deployment.workspaces()[0])
+                        .unwrap();
+                    // The same bidirectional service graph also crosses two
+                    // independent owners. Each owner seeds only its own Native;
+                    // the remote back edge must refer to that seed, not copy it.
+                    let cross_namespace = namespace_in(
+                        graph,
+                        &packages,
+                        remap[1],
+                        Deployment {
+                            workspace: 8,
+                            user: 11,
+                            key: "b",
+                        },
+                    );
+                    let mut cross_inputs = inputs;
+                    cross_inputs[usize::from(b_index)].deployment.workspace = 8;
+                    cross_inputs[usize::from(b_index)].namespace = &cross_namespace;
+                    let cross_caps =
+                        NativeCapabilityBindings::check(graph, &cross_inputs, &provider_policies)
+                            .unwrap();
+                    let resource = resource_limits(1_000, 5);
+                    let domains = [7, 8].map(|workspace| WorkspacePolicy {
+                        workspace,
+                        isolation: WorkspaceIsolation::VirtualMachine,
+                        assembler_deployment: "assembler",
+                        limits: resource,
+                    });
+                    let users = [7, 8].map(|workspace| UserLimits {
+                        workspace,
+                        user: 11,
+                        limits: resource,
+                    });
+                    let routes = [0, 1].map(|instance| BoundaryPolicy {
+                        client: SlotRef {
+                            instance,
+                            target_slot: 2,
+                        },
+                        gateway: grant_ref(),
+                        candidates: &candidates,
+                        limits: &limits,
+                    });
+                    let cross = NativeDeploymentBindings::check(
+                        &cross_caps,
+                        &domains,
+                        &users,
+                        &[resource; 2],
+                        &[],
+                        &routes,
+                    )
+                    .unwrap();
+                    let cross_workspaces =
+                        domains.map(|owner| cross.workspace_selection_projection(owner).unwrap());
+                    let remote_full = cross_namespace.namespace_projection();
+                    let remote_related = cross_namespace.related_projection();
+                    let local_full = a_namespace.namespace_projection();
+                    assert!(cross_workspaces[0]
+                        .windows(local_full.len())
+                        .any(|part| part == local_full));
+                    assert!(cross_workspaces[0]
+                        .windows(remote_related.len())
+                        .any(|part| part == remote_related));
+                    assert!(!cross_workspaces[0]
+                        .windows(remote_full.len())
+                        .any(|part| part == remote_full));
+                    assert!(cross_workspaces[1]
+                        .windows(remote_full.len())
+                        .any(|part| part == remote_full));
+                    for bytes in &cross_workspaces {
+                        let at = 8 + 105 + "assembler".len();
+                        assert_eq!(&bytes[at..at + 4], &1u32.to_le_bytes());
+                        let forest_len =
+                            u64::from_le_bytes(bytes[at + 4..at + 12].try_into().unwrap()) as usize;
+                        let forest = shared::dependency_forest::DependencyForest::parse(
+                            &bytes[at + 12..at + 12 + forest_len],
+                        )
+                        .unwrap();
+                        assert_eq!(forest.root_count(), 2);
+                        assert_eq!(forest.node_count(), 3);
+                    }
+                    assert_ne!(cross_workspaces[0], cross_workspaces[1]);
                     assert_eq!(
                         deployment.correspondence(&deployment),
                         [
@@ -3765,13 +4073,20 @@ mod native_service_assembly {
                             .unwrap();
                     assert_eq!(a_related, related(&renamed, a_index));
                     assert_eq!(b_related, related(&renamed, b_index));
+                    let renamed_deployment = checked_deployment(&renamed);
+                    assert_ne!(
+                        workspace,
+                        renamed_deployment
+                            .workspace_selection_projection(renamed_deployment.workspaces()[0])
+                            .unwrap()
+                    );
                     // A cycle cannot retain only A when its exact B declaration
                     // has no default correspondence in the next composition.
                     assert!(checked_deployment(&renamed)
                         .correspondence(&deployment)
                         .is_empty());
                     assert_ne!(a_related, b_related);
-                    let projections = (a_related, b_related);
+                    let projections = (a_related, b_related, workspace, cross_workspaces);
                     if let Some(expected) = &baseline {
                         assert_eq!(expected, &projections);
                     } else {

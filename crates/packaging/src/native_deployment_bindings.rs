@@ -92,6 +92,8 @@ pub enum Error {
     BoundaryCoverage,
     BoundarySource,
     ExternalTarget,
+    WorkspacePolicy,
+    WorkspaceSelection,
     Policy(shared::interface_policy::Error),
 }
 
@@ -308,6 +310,34 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
     /// This is not a complete Assembly identity or proof of launch authority.
     pub fn selection_projection(&self) -> Vec<u8> {
         crate::native_selection::encode(self)
+    }
+
+    /// This owner's complete Native declarations and forward remote witnesses.
+    /// Owner policy is explicit even with no local Native; otherwise it must
+    /// equal the checked workspace row. Remote display aliases/actions and
+    /// reverse-client evidence are excluded, but their aggregate policy effects
+    /// still come from this fully checked composition. These bytes establish
+    /// neither publication authority nor current target availability.
+    pub fn workspace_selection_projection(
+        &self,
+        owner: WorkspacePolicy<'_>,
+    ) -> Result<Vec<u8>, Error> {
+        crate::native_selection::workspace(self, owner)
+    }
+
+    /// Compare persisted choices against complete, independently checked inputs.
+    /// This is exact re-encoding, not standalone decoding or evidence retrieval.
+    /// Callers must authenticate publication and ensure the evidence covers all
+    /// participating clients before treating the result as an activation input.
+    pub fn check_workspace_selection(
+        &self,
+        owner: WorkspacePolicy<'_>,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        if self.workspace_selection_projection(owner)? != bytes {
+            return Err(Error::WorkspaceSelection);
+        }
+        Ok(())
     }
 
     /// Rooted static choices, following checked client-to-provider edges and
