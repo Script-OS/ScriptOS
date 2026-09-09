@@ -112,6 +112,12 @@ epoch 1、Prepared、来源/token匹配。原raw中断corpus已实际写入并�
 中断快照及孤立Identity Created拒绝。当前resolver来源、secret raw/MM/栈、尝试/轮换与
 四root合同继续接线，host双domain读取仅为测试resolver，不是Credential跨domain授权。
 
+临时§148已实现[Identity只读恢复接口](../../../docs/interfaces/service-protocols/identity-recovery-v1.0.md)：
+DescribeRecovery与ResolveCreation从原完整Head历史返回原事件及UserRecord/可选membership，
+shared持有strict IPC/body，system-services持有查询核心，原双domain corpus中的Credential
+改为消费该响应。实际Endpoint来源、MM bulk、Entry/Ready与initial/资源预算继续5.1/5.4；
+不由核心函数或host合成Buffer句柄声称四root已运行。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。

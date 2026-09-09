@@ -301,6 +301,11 @@ verifier 不修改 Identity，因而启动阶段没有双向等待。assembler�
 先启动自己的无用户闭包，但在 Identity+Credential ready 前 normal admission/login 一律
 关闭，不能退回固定 UserId。
 
+临时§148的[Identity recovery interface v1](../../interfaces/service-protocols/identity-recovery-v1.0.md)
+已实现只读恢复查询核心和原记录响应，Credential原双domain恢复corpus通过该响应消费
+实际Identity Head历史；target当前Endpoint、MM bulk与Entry/Ready仍待接线，查询计数
+不能代替认证、bootstrap permit或admission。
+
 首个用户不能靠硬编码 `uid=0/password`、空密码、镜像中的通用 hash 或普通 workspace
 自注册产生。boot generation 向 trusted local enrollment path 交付一次性
 `IdentityBootstrapPermit`，仅当下列条件同时成立时可用：

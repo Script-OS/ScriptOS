@@ -6829,3 +6829,55 @@ kernel image/backing及签名bundle容量。不能只提高检查阈值而没有
 继续保留直接、可复核的调用链，不为固定容量增加scratch、拆分单帧或引入新的生命周期。
 完整调用图、未知调用边拒绝和入口余量仍须验证；bootstrap与HS按各自栈域单独核算。
 这不改变已有事务scratch的语义，也不启动无关清理；主线继续C4四root合同及运行接线。
+
+## 148. Identity恢复查询接入原Credential双domain恢复
+
+继续5.1/5.4。现有Credential corpus直接遍历测试内的Identity完整历史，目标服务缺少
+对应的窄resolver。本轮实现[Identity recovery interface v1](../../../docs/interfaces/service-protocols/identity-recovery-v1.0.md)
+及system-services查询核心，让Credential消费同一协议的原记录响应，不新增raw domain、
+持久格式、历史索引或跨domain读取权。
+
+接口`SOSIDENT/v1`固定两个只读operation：DescribeRecovery和ResolveCreation。两者
+直接Start、零inline、一个Buffer；descriptor只有offset，Resolve再带原事件raw ID。
+拒绝delegation/current sender漂移、额外字段、无效Buffer/zero event和窗口溢出。Handle
+attachment沿原Borrow RW及exact deadline，bulk要求仍是原MM的WriteTransferred，一次
+operation、Ordinary class。身份metadata受访问控制，不含Credential verifier或其raw引用。
+Describe预留104 bytes，Resolve固定预留880 bytes，一页既有IPC Buffer足够；不提前造
+长作用域ReadBorrowed cache或sealed对象。
+
+响应header绑定独立expected store、本次实际Head、journal sequence和Created历史计数；
+Resolve附原176-byte journal/UserRecord/可选membership全文。复用原HistoryEntry的全部
+hash和语义关联，另比requested event/独立store、事件与Head序号关系，严格长度和原始
+body。查询历史事件时返回本次观察Head，不把原事件替换成最新事件；这些bytes不是可以
+脱离当前Endpoint转交的来源证明，Created计数也不是Active或已认证用户数。
+
+system-services的只读核心在查event前用原check_history验证完整store/Head/预算，
+只有完整历史内缺席才返回NotFound；缺前缀/尾部、坏Head、预算不足返回History错误。
+adapter仍须在调用核心前完成当前root/Endpoint/operation权限与Buffer范围/custody核验，
+并固定查询期间的历史视图。Identity自己恢复Ready后Credential再查；assembler只获
+DescribeRecovery，Credential需要两项。初始槽、queue/CPU/deadline定量预算与Entry/Ready
+digest继续随四root合同固定，不从codec代签target启动门。
+
+原16MiB双domain corpus现在先调用同一provider核心，Credential只拿序列化响应并执行
+shared parser，再检查自己的enrollment链。四次Credential Head CAS的64个中断快照与
+actual RecoverOpen维持原prepare/abort/reprepare/activate结果。孤立但claimed、schema/
+hash/相邻关系均合法的Identity Created由resolver返回NotFound，Credential恢复继续拒绝，
+不是在consumer里直接查测试数组。packaging仅新增测试依赖system-services以消费真实核心，
+没有把host存储实现链接进target。
+
+低消耗子代理只读盘点既有Entry/Ready路径，另一子代理起草5项Request/descriptor/Reply
+测试；父代理复核并补齐两种descriptor、原bytes/MBZ、精确offset/结果长度边界和错误字段。
+父代理另写5项恢复核心/response测试，包含独立golden、完整880-byte可选membership、历史
+与最新事件、独立store/event、所有截断及child hash变异、失败不改output。修正了缺prefix
+应保留原Incomplete错误的测试预期，没有放宽原history检查。
+
+本轮不改变栈容量、不运行部分十一根或QEMU。原native_code_closure_corpus工作区删除
+继续不纳入提交；四root实际Entry/Ready、来源/bulk和SecretBuffer接线仍待后续实现。
+
+验证：统一PATH使用rustup stable rustc 1.88.0后，packaging 293、shared 415、system-services
+37，共745项全量通过，日志`target/identity-service-full.log`。无error；12条warning均来自
+未改动的Entropy host二进制dead code，本轮不混入清理。最初PATH混用了Homebrew rustc，
+导致RV64缺core，已核实并修正命令环境；最终system-services RV64 no_std library与shared
+默认无特性RV64检查通过，日志`target/identity-service-rv64.log`、`target/identity-service-default.log`。
+5项wire/5项核心测试及原64快照包含于最终全量；定向磁盘日志为`target/identity-resolver-durable.log`。
+目标文件rustfmt、OpenSpec strict、diff及6个新增本地文档链接检查通过。

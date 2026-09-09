@@ -7,6 +7,7 @@
 #![no_std]
 
 pub mod device_data;
+pub mod identity_recovery;
 pub mod mm_registry;
 
 use mm_registry::{MmBootRegistryError, MmRuntimeLayoutError};

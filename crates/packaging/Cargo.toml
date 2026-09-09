@@ -9,6 +9,9 @@ ed25519-dalek = { version = "3.0.0", features = ["pkcs8"] }
 object = { version = "0.36.7", default-features = false, features = ["read_core", "elf", "unaligned"] }
 shared = { path = "../shared", features = ["machine-generation", "raw-store-format", "package-format"] }
 
+[dev-dependencies]
+scriptos-system-services = { path = "../system-services" }
+
 [[bin]]
 name = "build-c3-raw-image"
 path = "src/bin/build-c3-raw-image.rs"

@@ -8,6 +8,10 @@
 
 ## 已定稿
 
+- [`Identity recovery interface v1`](identity-recovery-v1.0.md)：C4只读DescribeRecovery与
+  ResolveCreation，原Head/完整历史resolver、104..880-byte响应及当前来源边界；target
+  Entry/Ready与bulk接线尚未完成，用户写入/认证接口仍待后续协议。
+
 - [`RandomInterface v1.1`](random-interface-v1.1.md)：SYSTEM Entropy Service的状态查询、
   non-idempotent RandomFill、HMAC_DRBG/health/reseed定量profile、Buffer custody、quota和VERIFY隔离。
 

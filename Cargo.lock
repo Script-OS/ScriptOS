@@ -318,6 +318,7 @@ dependencies = [
  "blake3",
  "ed25519-dalek",
  "object",
+ "scriptos-system-services",
  "shared",
 ]
 

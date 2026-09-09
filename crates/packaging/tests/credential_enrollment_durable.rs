@@ -1,11 +1,12 @@
 //! Original two-domain raw histories. All verifier bytes are synthetic; no target secret memory,
 //! authenticated resolver Endpoint, password verification or session is exercised here.
 use packaging::raw_store_image::{build_raw_store_image, RawStoreImageBuildSpec};
+use scriptos_system_services::identity_recovery::reply_to_recovered_history;
 use shared::kernel_abi::{ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind};
 use shared::raw_store::*;
 use shared::{
     credential_enrollment as cj, credential_record as cr, identity_creation as ic,
-    identity_user_record as ur,
+    identity_service as resolver, identity_user_record as ur,
 };
 #[path = "support/raw_store_mount.rs"]
 mod raw_store_mount;
@@ -198,15 +199,33 @@ fn observe(image: &[u8]) -> Result<Observation, &'static str> {
         .iter()
         .map(|(log, user)| ic::HistoryEntry::parse(log, user, None).unwrap())
         .collect();
-    ic::check_history(
+    let request = resolver_request(resolver::Query::DescribeRecovery);
+    let mut response = [0; resolver::MAX_OBSERVATION_BYTES];
+    let reply = reply_to_recovered_history(
+        request,
         STORE,
         source_head.map(|r| r.object_id()),
         &source_entries,
         4,
+        &mut response,
     )
     .unwrap();
-    // This host harness acts as the resolver: only entries under the actual Identity Head qualify.
-    // A production Credential consumer must obtain the corresponding proof through its Endpoint.
+    assert_eq!(reply.status(), resolver::Status::Success);
+    let observed = resolver::Observation::parse(
+        request,
+        STORE,
+        &response[..reply.inline_words()[0] as usize],
+    )
+    .unwrap();
+    assert_eq!(observed.head, source_head.map(|r| r.object_id()));
+    assert_eq!(
+        observed.sequence,
+        source_entries
+            .last()
+            .map_or(0, |e| e.record().input().sequence)
+    );
+    // The original provider core checks the complete actual Head history. Credential below consumes
+    // only serialized resolver responses; this host harness still does not authenticate an Endpoint.
     let current = lookup_ref(
         image,
         &mounted,
@@ -221,12 +240,24 @@ fn observe(image: &[u8]) -> Result<Observation, &'static str> {
         }
         let log = claimed_bytes(image, &mounted, credential_domain(), id);
         let fields = cj::JournalRecord::parse(&log).unwrap().input();
-        let Some(source_index) = source_entries
-            .iter()
-            .position(|entry| entry.record().raw_object_id() == fields.identity_event)
-        else {
+        let request = resolver_request(resolver::Query::ResolveCreation {
+            event: fields.identity_event,
+        });
+        let mut response = vec![0; resolver::MAX_OBSERVATION_BYTES];
+        let reply = reply_to_recovered_history(
+            request,
+            STORE,
+            source_head.map(|r| r.object_id()),
+            &source_entries,
+            4,
+            &mut response,
+        )
+        .unwrap();
+        if reply.status() == resolver::Status::NotFound {
             return Err("Identity event is outside recovered Head");
-        };
+        }
+        assert_eq!(reply.status(), resolver::Status::Success);
+        response.truncate(reply.inline_words()[0] as usize);
         let record = claimed_bytes(
             image,
             &mounted,
@@ -234,13 +265,30 @@ fn observe(image: &[u8]) -> Result<Observation, &'static str> {
             fields.credential_record,
         );
         cursor = (fields.previous != [0; 32]).then_some(fields.previous);
-        material.push((log, record, source_index));
+        material.push((log, record, response));
     }
     material.reverse();
     let entries: Vec<_> = material
         .iter()
-        .map(|(log, record, index)| {
-            cj::HistoryEntry::parse(log, record, &source[*index].0, &source[*index].1).unwrap()
+        .map(|(log, record, response)| {
+            let event = cj::JournalRecord::parse(log)
+                .unwrap()
+                .input()
+                .identity_event;
+            let observation = resolver::Observation::parse(
+                resolver_request(resolver::Query::ResolveCreation { event }),
+                STORE,
+                response,
+            )
+            .unwrap();
+            let source = observation.entry.unwrap();
+            cj::HistoryEntry::parse(
+                log,
+                record,
+                source.record().as_bytes(),
+                source.user().as_bytes(),
+            )
+            .unwrap()
         })
         .collect();
     let summary = cj::check_history(STORE, current.map(|r| r.object_id()), &entries, 4).unwrap();
@@ -248,6 +296,14 @@ fn observe(image: &[u8]) -> Result<Observation, &'static str> {
         latest: summary.latest.map(|i| (i.phase, i.credential_id)),
         active: summary.active_credentials,
     })
+}
+fn resolver_request(query: resolver::Query) -> resolver::Request {
+    resolver::Request {
+        query,
+        buffer_offset: 0,
+        buffer: shared::kernel_abi::RawHandle::new(1, 1, shared::kernel_abi::HandleType::Buffer)
+            .unwrap(),
+    }
 }
 fn publish_credential(image: &[u8], log: &[u8], expected: Observation) -> (Vec<u8>, usize) {
     let before = observe(image).unwrap();
