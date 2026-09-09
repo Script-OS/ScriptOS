@@ -102,6 +102,11 @@ membership的共同提交点。codec/原UserRecord绑定及16个原raw Head CAS�
 epoch 1、Prepared、来源/token匹配。原raw中断corpus已实际写入并恢复初始membership，
 与Created共用Head；独立permit/workspace授权、成员变更及Credential合同继续5.1/5.4。
 
+临时§145已固定[Credential安全profile](../../../docs/interfaces/service-protocols/credential-security-v1.0.md)
+及[256-byte记录](../../../docs/interfaces/storage-formats/credential-record-v1.0.md)，实现同verifier
+版本不可变性、合法窗口/状态及原Identity创建关联。KDF执行仍在C5，Credential Head/journal、
+当前resolver来源、secret raw/MM和四root合同继续5.1/5.4，不把codec当作Ready。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。

@@ -30,6 +30,7 @@ pub mod boot_slot;
 pub mod bootstrap_catalog;
 pub mod build_provenance;
 pub mod content_abi_contract;
+pub mod credential_record;
 pub mod dependency_forest;
 pub mod device_gateway;
 pub mod entry_contract;

@@ -6702,3 +6702,58 @@ RecoverOpen恢复中，用户与成员可见性保持一致。旧member 1即使�
 及默认无特性no_std library检查通过，日志`target/membership-rv64.log`、
 `target/membership-default.log`。目标rustfmt、OpenSpec strict、diff及新增本地链接/anchor
 检查通过；本轮没有target路径改动，未重复QEMU。
+
+
+## 145. Credential安全profile、完整记录与原创建关联
+
+继续5.1。原权威文档要求在实现Credential前固定安全参数，本轮核对RFC 9106与当前NIST
+SP 800-63B-4的原文后，按用户授权选择推荐值，写入独立
+[security profile v1](../../../docs/interfaces/service-protocols/credential-security-v1.0.md)。
+采用RFC的第二推荐Argon2id配置：version 0x13、64MiB、3 passes、4 lanes、16-byte salt、
+32-byte tag；可选K/X为空，不引入没有设备密钥来源的pepper。只接受这个exact profile，
+不因资源少降配，也不让磁盘声明更大参数扩张资源预算。4 lanes可由单worker顺序完成。
+
+输入固定完整UTF-8、最多1024 bytes，enroll/rotate最少15 Unicode scalar；不trim、截断、
+case-fold或自动归一化，不附加字符类别规则。新密码还需受信machine提供的常见/泄漏
+密码blocklist。最大一个KDF，不排队保存secret；64MiB工作区及输入/tag/record缓冲区均沿
+SystemSecret、NoDump/NoClone/ScrubOnRelease，资源不足失败，不借普通内存或内核栈绕过。
+KDF执行、依赖选型、RFC向量、trusted输入与完整擦除证据仍在C5，codec不是密码验证实现。
+
+连续失败最多100，第n次退避min(2^(n-1),30)秒，不因等待经过清零；100次后Locked禁用该
+版本，不能自动解锁，重新绑定/轮换须新generation。原ClockEpoch/ticks持久保存；同epoch
+保留期限，跨epoch未Locked版本保留计数并重施完整退避，Locked仍禁用。ticks换算checked，
+回退/溢出关闭verify。KDF前必须先在同一Credential链写AttemptPending计费事实，结果或
+恢复才落最终failure window；不能将尚未得出结果的第100次提前写成不可解锁的Locked。
+服务级持久尝试门、origin计费、未知用户dummy等成本与统一失败仍须C5上线前落实。
+会话选择1800秒硬期限、敏感freshness 300秒、LocalPassword单因素，不滑动续期或落盘。
+当前Clock/Endpoint/Machine与typed handle/权限合同继续独立核验，不据此宣称NIST符合性。
+
+[CredentialRecord v1](../../../docs/interfaces/storage-formats/credential-record-v1.0.md)固定256 bytes：
+原非零CredentialId/UserId/Generation/ChangedSequence、Identity store、原UserRecord raw
+引用/token、显式KDF参数、完整salt/verifier与FailureWindow。最后16 bytes为MBZ。零失败
+只有全零窗口一种编码；非零失败需非零ClockEpoch和严格递增的窗口ticks。Prepared为空，
+Active小于100，Locked恰为100，Revoked保留合法历史。salt/verifier允许任意bytes，包括
+全零合法输出；格式不能证明熵来源。解析借用secret bytes，RecordInput/Record不实现
+Debug/Copy/普通Eq，同版本secret比较复用constant_time_eq，错误不含内容。
+
+同版本相邻检查固定全部绑定与secret，ChangedSequence checked加一；Prepared到Active或
+Revoked，Active到Active/Locked/Revoked，Locked只到Revoked，Revoked无同版本后继。
+exact replay、首次Prepared/gen1/sequence1、清零原因和轮换必须由journal证明，不从局部
+比较推导恢复事实。下一步仍要实现Credential Head/journal及当前resolver/secret raw/MM接口。
+
+原Identity创建关联检查在Credential消费窄resolver结果时执行，不授予跨domain raw读取权。
+复用原UserRecord绑定，核对store/UserRecord/UserId/token；Created再比凭据tuple，Prepare/
+Aborted不能关联Active/Locked。它不激活record或认证Endpoint/Head，Created也可关联后续
+Locked/Revoked历史状态；原创建版本与后续rotation授权分开处理。
+
+低消耗子代理起草8项wire/相邻测试，父代理复核并要求补全16种状态矩阵、全部MBZ/profile
+上下界与真实MAX sequence溢出，修正Active+EMPTY合法及非Copy借用。父代理另补decoder
+窗口组合、encode独立golden/尾部和失败不改output，以及2项跨Identity绑定测试，含重新
+绑定合法hash后的非法UserRecord反例。未改target/profile、栈预算或实际业务domain；未创建
+真实credential。原native_code_closure_corpus工作区删除继续不纳入提交。
+
+验证：shared全量404项通过，无warning/error，日志`target/credential-record-full.log`；
+其中新增8项record/相邻和2项Identity绑定测试。RV64 raw-store-format及默认无特性no_std
+library检查通过，日志`target/credential-record-rv64.log`、`target/credential-record-default.log`。
+目标rustfmt、OpenSpec strict、diff及新增本地链接/anchor检查通过。本轮没有packaging/target
+执行路径改动，未重复packaging持久corpus或QEMU，也不声称Credential实际持久恢复已完成。

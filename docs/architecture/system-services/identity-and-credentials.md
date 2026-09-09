@@ -109,6 +109,11 @@ CredentialRecord
 默认常量。参数升级通过新 CredentialGeneration 完成，不原地伪装旧 verifier 已满足
 新策略。
 
+临时§145的[security profile v1](../../interfaces/service-protocols/credential-security-v1.0.md)
+已固定Argon2id/输入/退避与会话定量参数；[CredentialRecord v1](../../interfaces/storage-formats/credential-record-v1.0.md)
+实现完整记录、同版本不可变字段和Identity创建关联检查。它不执行KDF或签发会话；当前来源、
+Credential journal/raw恢复、全局尝试门及秘密内存运行路径继续接线。
+
 Credential Service 只公开 verify、enroll、rotate、revoke、受限状态查询和恢复所需
 接口：
 

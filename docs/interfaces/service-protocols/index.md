@@ -11,9 +11,14 @@
 - [`RandomInterface v1.1`](random-interface-v1.1.md)：SYSTEM Entropy Service的状态查询、
   non-idempotent RandomFill、HMAC_DRBG/health/reseed定量profile、Buffer custody、quota和VERIFY隔离。
 
+- [`Credential security profile v1`](credential-security-v1.0.md)：临时§145固定Argon2id参数、
+  UTF-8输入边界、失败退避/上界、秘密资源及会话时长；CredentialRecord codec已实现，实际
+  KDF、Attempt journal、全局尝试门与session/SecretBuffer运行路径尚未接线。
+
 需建立的身份规格：IdentityInterface、CredentialInterface、SecretBuffer、
 AuthenticatedSession、WorkspaceAdmission/WorkspaceCreate permit 与 prepared receipt 的
 wire schema 归属本目录；语义权威为
 [`architecture/system-services/identity-and-credentials.md`](../../architecture/system-services/identity-and-credentials.md)
-§2.25。实现前还必须固定 password verifier、限速和session lifetime（架构未决问题15）；entropy
-source health已经由RandomInterface规格收口。其余值不得由服务私有常量形成事实ABI。
+§2.25。password verifier、限速和session lifetime的定量profile已由上述安全规格固定；
+持久journal与完整IPC/SecretBuffer合同仍属架构问题15和5.1。entropy source health已由
+RandomInterface规格收口，其余值不得由服务私有常量形成事实ABI。
