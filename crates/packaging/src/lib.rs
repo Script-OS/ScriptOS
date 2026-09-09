@@ -11,6 +11,7 @@ pub mod bootstrap_provision;
 pub mod c3_generation;
 pub mod c3_profile;
 pub mod c3_system_boot;
+pub mod credential_root;
 pub mod dependency_bindings;
 mod elf_page_template;
 pub mod entropy_root;

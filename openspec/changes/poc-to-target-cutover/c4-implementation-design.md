@@ -167,6 +167,11 @@ Credential bytes与同一次Identity恢复观察；失败和重载清零全部ow
 C4不预建未使用的provider/Entropy client。完整root工件和Credential→raw精确Secret联合门、
 raw/I/O暂存链仍属5.2/5.6；当前ELF与host证明不能代替实际secret回收和十一根启动验收。
 
+临时§159已补Credential完整离线producer和machine五槽/双bulk输入，原package、四boot对象
+及provenance闭合；真实ELF使用测试provenance验证。通用合法但错误Secret/Ordinary分类或
+额外可写mapping在Credential门拒绝。完整generation、provider caller/Secret授权与秘密
+中转仍待5.2/5.6，不以离线工件代替启动与回收证据。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。

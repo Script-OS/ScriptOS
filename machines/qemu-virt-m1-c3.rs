@@ -295,6 +295,125 @@ pub const fn identity_raw_bulk_profile(
     })
 }
 
+pub const CREDENTIAL_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
+    boot::CREDENTIAL_INITIAL_HANDLE_COUNT] = [
+    InitialHandleIntent {
+        target_slot: boot::CREDENTIAL_PROCESS_SELF_SLOT,
+        source_kind: BootHandleSourceKind::ProcessSelf,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: PROCESS_SELF_INTERFACE_REVISION,
+        rights: boot::CREDENTIAL_PROCESS_SELF_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: PROCESS_SELF_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::CREDENTIAL_CLOCK_SLOT,
+        source_kind: BootHandleSourceKind::BootMonotonicClock,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+        rights: boot::CREDENTIAL_CLOCK_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::CREDENTIAL_RAW_CLIENT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: RAW_STORE_SERVICE_RESOURCE_KEY,
+        source_root_index: C3_RAW_STORE_ROOT_INDEX,
+        interface_revision: RAW_STORE_SERVICE_INTERFACE_REVISION,
+        rights: boot::CREDENTIAL_CLIENT_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS,
+        interface_id: RAW_STORE_SERVICE_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::CREDENTIAL_MEMORY_CLIENT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
+        source_root_index: C3_MM_ROOT_INDEX,
+        interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        rights: boot::CREDENTIAL_CLIENT_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS,
+        interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::CREDENTIAL_IDENTITY_CLIENT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: IDENTITY_SERVICE_RESOURCE_KEY,
+        source_root_index: boot::IDENTITY_ROOT_INDEX as u32,
+        interface_revision: identity::INTERFACE_REVISION,
+        rights: boot::CREDENTIAL_CLIENT_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: boot::IDENTITY_QUEUE_UNITS,
+        interface_id: identity::INTERFACE_ID,
+    },
+];
+
+pub fn credential_initial_handle_policies(
+    digest: [u8; 32],
+) -> Option<[MachineInitialHandlePolicy; boot::CREDENTIAL_INITIAL_HANDLE_COUNT]> {
+    if digest == [0; 32] {
+        return None;
+    }
+    let mut handles = [MachineInitialHandlePolicy {
+        initial_handle_plan_digest: digest,
+        handle_index: 0,
+        deadline_window_ticks: SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS,
+        publication: MachineHandlePublicationProfile::None,
+    }; boot::CREDENTIAL_INITIAL_HANDLE_COUNT];
+    for (index, handle) in handles.iter_mut().enumerate() {
+        handle.handle_index = index as u32;
+    }
+    handles[boot::CREDENTIAL_CLOCK_SLOT as usize].publication =
+        MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
+            operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+            facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
+        });
+    Some(handles)
+}
+
+pub const fn credential_bulk_profiles(
+    raw_mapping_index: u32,
+    identity_mapping_index: u32,
+) -> Option<[MachineBulkBufferWindowProfile; 2]> {
+    if raw_mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32
+        || identity_mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32
+        || raw_mapping_index == identity_mapping_index
+    {
+        return None;
+    }
+    Some([
+        MachineBulkBufferWindowProfile {
+            profile_key: boot::CREDENTIAL_RAW_READ_PROFILE_KEY,
+            owner_mapping_index: raw_mapping_index,
+            endpoint_client_slot: boot::CREDENTIAL_RAW_CLIENT_SLOT,
+            page_count: boot::CREDENTIAL_BULK_PAGE_COUNT,
+            mode: MachineBulkBufferMode::WriteTransferred,
+            buffer_operation_budget: boot::CREDENTIAL_BULK_OPERATION_BUDGET,
+            buffer_deadline_window_ticks: boot::CREDENTIAL_BULK_DEADLINE_WINDOW_TICKS,
+        },
+        MachineBulkBufferWindowProfile {
+            profile_key: boot::CREDENTIAL_IDENTITY_PROFILE_KEY,
+            owner_mapping_index: identity_mapping_index,
+            endpoint_client_slot: boot::CREDENTIAL_IDENTITY_CLIENT_SLOT,
+            page_count: boot::CREDENTIAL_BULK_PAGE_COUNT,
+            mode: MachineBulkBufferMode::WriteTransferred,
+            buffer_operation_budget: boot::CREDENTIAL_BULK_OPERATION_BUDGET,
+            buffer_deadline_window_ticks: boot::CREDENTIAL_BULK_DEADLINE_WINDOW_TICKS,
+        },
+    ])
+}
+
 /// QEMU `virt` exposes a 10 MHz BootMonotonic source. Root grants use a finite generation-lifetime
 /// ceiling rather than an operational timeout: generation revocation/D90 owns their normal end.
 /// The half-range keeps `boot_now + window` representable for any realistic boot epoch without

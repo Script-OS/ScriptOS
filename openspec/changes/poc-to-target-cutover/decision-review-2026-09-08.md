@@ -7429,3 +7429,53 @@ warning。最终Credential release重建及实际ELF转换复验通过，目标r
 和diff检查通过。并行Cargo曾在嵌套profile编译时等待共享缓存锁，结束本任务等待进程后
 按顺序重跑完整验证；没有修改测试或干预其他项目的构建。
 未归属native_code_closure_corpus工作区删除保持原样；无关shared/lib.rs排序噪声已恢复。
+
+## 159. Credential完整离线root工件与machine输入
+
+承接§158，继续5.1/5.4/5.6。Credential现在由实际Native ELF生成原RootImagePlan、image、
+ExecutionContext、InitialHandlePlan和BuildProvenanceAttestation。新producer沿用Identity的
+独立工件接口和原SYSTEM PackageRevision计算：ELF/Entry/Ready决定package identity，部署
+ordinal、栈大小、workspace/revision和构建来源分别进入自己的原对象，不拼进package identity。
+没有新增磁盘wire、服务registry或运行配置层。
+
+machine新增独立五槽输入：ProcessSelf、Clock、raw、MM、Identity。三个client各自复用实际
+provider的resource key、interface/revision与queue，rights沿shared合同，depth 0。只有Clock
+发布原MachineFacet，client publication均为None；没有Credential provider或Entropy client。
+StartAfter仍为Entropy+Identity，raw/MM由这两支的原祖先路径满足依赖。operation子集由各
+provider的caller gate执行，不以client publication伪造新的Endpoint授权，也不缩小原provider
+供其它角色使用的整个operation set。当前active七根profile、raw/MM门和generation不变。
+
+两个bulk profile的mapping index来自ELF，分别绑定key 1/raw slot 2和key 2/Identity slot 4；
+各一页、WriteTransferred、budget 1、原half-range custody deadline。helper拒绝同index和
+越界，不以索引充当security class。producer解析原plan/image后另核对state 96KiB与两页的
+ZeroedPrivate、zero source、RW/NX和精确大小；state/raw/stack必须SystemSecret，Identity页
+及其它mapping必须Ordinary。除三块声明内存和原stack外拒绝其它可写mapping。stack自身的
+唯一kind、RW/NX、双guard、source以及placement由原RootImagePlanView承担，不重写解析器。
+
+工件字段保持private，machine_boot_root_profile再次核对实际StartupData的Entry/no argv/
+NoEnvironment、角色10、workspace/revision、package/provenance关联、原五句柄、双bulk和
+四个BootObject digest。返回原MachineBootRootProfile的借用视图，不生成运行时权限。构建时
+沿原签名/verify路径检查provenance；profile重验是内部工件一致性门，不能替代最终bundle的
+trusted builder roster与实际构建环境证明。
+
+4项host测试覆盖五槽来源与无provider、两条依赖边、三块内存/stack分类、四对象digest、
+部署元数据及构建来源对各自identity的影响，并用原verifier拒绝错epoch和伪签名。拒绝测试
+先证明降级state/raw/stack、升级Identity页、缩小state和把rodata改为可写PrivateImage仍是
+通用合法plan，再证明Credential专用门拒绝；双窗口错route/mapping/预算/deadline/mode、
+互换、alias、越界、坏原对象/初始句柄和零policy也拒绝。
+
+真实ELF独立producer测试已通过：ELF 101648 bytes，plan 576 bytes，image 73728 bytes，
+三个mapping index为[2,3,4]，服务栈512KiB，image object ordinal 39。PackageRevision为
+9c4fd59c6c785055e4ff9117e54f3bc7c6e711c6f158f5261f477be0096fcaa0。
+provenance输入和签名key仍是测试fixture；没有声称当前generation已信任该builder或已启动。
+内核栈继续按§147按需扩容，本轮没有改栈容量或压缩单帧。
+
+低消耗子代理只补machine机械输入，父代理实现producer及测试并复核；另一只读复核确认
+原parser承担的通用约束和Credential新增分类门，没有引入重复stack解析。验证日志为
+target/credential-producer-tests.log、credential-producer-real-elf.log。packaging/shared/system-services
+全量804项通过，日志credential-producer-full.log；保留原Entropy host二进制12条dead-code
+warning。formal kernel与boot RV64交叉检查通过，日志credential-producer-kernel-check.log和
+credential-producer-boot-check.log，含已有内核/HS警告及未启用machine声明的dead-code警告。
+目标rustfmt、OpenSpec strict与diff检查通过；未重建未改动的Native ELF或运行部分generation。
+完整Credential→raw Secret联合门、raw/I/O秘密中转、Package/assembler工件和十一根signed
+启动继续原任务，5.1/5.2/5.4/5.6保持开放。未归属native_code_closure_corpus删除不纳入提交。
