@@ -6514,3 +6514,44 @@ shared测试覆盖const构造、三个非零字段及首尾长度界、独立raw
 `target/catalog-binding-shared.log`、`target/catalog-binding-integration.log`；RV64 package-format
 no_std与默认无特性library检查通过，日志`target/catalog-binding-rv64.log`、
 `target/catalog-binding-default.log`。目标rustfmt、OpenSpec strict与diff检查通过。
+
+
+## 141. Identity UserRecord的精确wire与不可变创建来源
+
+继续5.1。上一轮catalog的构建前定位绑定已闭合，但四服务运行合同还依赖业务恢复记录。
+本轮核对D117–D120与实际shared类型：UserId已经以非零u64进入ReceivedCallerIdentity和
+PrincipalRef::User，无需再造一种slot/generation布局；IdentityRevision是该主体的记录
+修订，不是重新分配UserId。Credential最小record则还依赖独立KDF/参数安全规格，不能在
+服务里偷放默认值或用opaque verifier绕过。先落地已具备明确语义的Identity UserRecord。
+
+推荐采用136-byte固定header与紧随的有界UTF-8名字：wire `SOSUSR01` rev1，最大456 bytes。
+完整字段/布局见[UserRecord v1](../../../docs/interfaces/storage-formats/identity-user-record-v1.0.md)。
+LoginName 1..64 bytes，DisplayName None或1..256 bytes；精确字节比较，不做case folding
+或隐式Unicode归一化。control及login分隔码点固定在v1规格中，不依赖编译器Unicode表改变。
+DisplayName可含空格，但只用于展示；Some空串拒绝，None唯一编码为零长度。
+
+CreatedByFact采用内联原Receive origin的56-byte ReceivedCallerIdentity和32-byte非零creation operation
+token；复用原subject/issuer/代际/reserved检查，不新增来源wire。它保留被Identity当时接受
+的原创建来源，后续修订不能改写。UserCreatedFact作为创建事务commit可以引用已准备record，
+record不反向引用commit ObjectId，避免哈希环且无需另造只放摘要的fact对象。落盘的caller
+投影只是历史数据，不是当前Receive真实性证明；token不是kernel operation selector或认证
+bearer。恢复也不能让任意BootRoot来源绕过原bootstrap permit/seat/store-empty/CryptoReady。
+后续变更操作者由对应journal记录，不能覆盖CreatedByFact冒充原创建者。
+
+shared仅新增authority-free codec和相邻record检查：UserId、创建来源/token不变，revision
+必须checked加一；Draft可保持或转Active，Active/Disabled可保持、互转或转Tombstoned。
+Tombstoned没有下一修订，旧owner和ID不释放复用；相同record重试应由operation journal判断
+exact replay，不伪装为新修订。编码前完整检查，失败不改变output，原no_std默认特性可用。
+
+这里保留明确的后续接线：单个合法record无法证明名字唯一、UserId从未用过、相邻revision
+来自真实历史或哪个head已提交。不能扫描raw对象挑最大revision，也不能见Active就签发
+admission、查不到某个record就宣布store-empty。Identity head/创建commit/journal及高水位、
+membership引用和Credential安全规格/记录继续5.1；真实domain恢复与服务入口仍须5.4。
+本轮不预建用户、密码或membership，不修改machine/BootBundle/内核。内核栈预算保持较大值，
+原native_code_closure_corpus工作区删除仍不纳入提交。
+
+验证：shared全量372项通过，无warning/error，日志`target/identity-user-full.log`。新增11项
+独立wire/caller/名字/修订测试由低消耗子代理起草，父代理复核并补齐独立状态矩阵、全部reserved、
+超长wire、非法名字不改output和修订跳号/回退；最终版本已包含在全量运行中。RV64默认无特性
+no_std library检查通过，日志`target/identity-user-rv64.log`。目标rustfmt、OpenSpec strict、
+diff和新增文档链接检查通过；本轮仅新增codec，未重复与其无关的packaging/QEMU恢复回归。

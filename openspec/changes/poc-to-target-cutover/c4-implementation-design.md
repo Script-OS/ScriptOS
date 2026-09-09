@@ -82,6 +82,12 @@ Identity和Credential各自恢复自己的domain；禁止合并库或复制对�
 涉及秘密的record/暂存必须按既有MemorySecurityClass及精确bulk policy检查与擦除，
 不能为通过C4直接降为Ordinary或新增全局secret豁免。不承诺新增at-rest confidentiality。
 
+临时§141已实现[Identity UserRecord v1](../../../docs/interfaces/storage-formats/identity-user-record-v1.0.md)
+的shared严格codec和相邻修订检查，原创建来源内联Receive投影与持久token，避免与创建commit
+fact互相引用。它不证明完整history、名字唯一性、never-reuse或当前授权；head/创建fact/journal、
+membership/Credential记录及服务恢复继续5.1/5.4。凭据KDF/参数另有独立安全规格门，不能用
+opaque verifier字段绕过，亦不能以本轮UserRecord测试声称Credential恢复完成。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。

@@ -78,6 +78,11 @@ NamespaceHandle 或 DataGrant 鉴权。
 data/safe，也不能读取 Credential Service 的 verifier。列出用户与列出凭据是两个
 不同权限域。
 
+C4的[UserRecord v1](../../interfaces/storage-formats/identity-user-record-v1.0.md)已固定原非零u64
+UserId、不可变创建来源与精确递增修订，shared提供严格codec和相邻状态检查。创建来源内联
+原Receive投影与operation token，不反向引用UserCreatedFact形成哈希环；完整head/journal、
+名字唯一性、never-reuse分配与提交恢复仍须接线，格式检查不证明用户已创建或可登录。
+
 ### 2.25.3 凭据不是文件，也不是用户记录字段
 
 M1 的认证方式是本地密码 verifier；接口和存储模型必须允许以后增加硬件凭据或恢复
