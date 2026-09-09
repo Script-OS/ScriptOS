@@ -165,6 +165,19 @@ terminal，不能用“64个活跃用户”替代计数。source读取前须按�
 外部local budget与64取较小值。第65条合法事件仍报Incomplete，不截断、不删除历史、
 不把耗尽当缺席；扩大容量应更新同一artifact/Ready预算，不改变持久格式或复用UserId。
 
+临时§153的RecoveredHistory已负责有界获取：接收实际ReadRef的Result，从捕获的Head
+逆向读取journal及其UserRecord/可选membership，逐项检查请求ObjectId、原schema/hash与
+store，最后按旧到新顺序执行完整history检查。读取前应用local budget与64的较小值；
+Head序号已经超过预算时，只读该journal就拒绝，不继续读取其引用。缺失对象、短读、超长
+或ReadRef失败都不能转换成空库。回溯成功且完整检查通过后才发布可查询的恢复状态。
+
+原bytes保存在固定root-local存储中，不用堆或新增持久索引；49,664 bytes之外还需各条
+有效长度、状态及临时借用view的实际预算。重试先撤销旧恢复状态，失败后不能查询旧Head，
+也不返回NotFound。只读服务仍在查询前检查caller，输出沿原精确观察格式。
+当前reader的source adapter必须读取同一受信raw session中本domain的完整claimed对象；
+其它domain推进raw anchor不要求新增全局snapshot，捕获的Head及对象hash固定逻辑历史。
+host磁盘corpus已消费该路径；Native raw IPC、MM窗口与实际Identity入口继续接线。
+
 Ready仅在本代初始来源与raw session核验、完整Head历史恢复、固定有界缓冲区及provider
 循环准备完成后发布。摘要域为`ScriptOS Identity Recovery ReadyContract v1\0`，绑定
 Entry/grant、五handle/rights/interface、必要operation、完整canonical invocation rules、

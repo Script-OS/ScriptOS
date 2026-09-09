@@ -7079,3 +7079,54 @@ panic handler冲突失败；已改为真实包含production_runtime测试的kern
 尚未运行十一根或QEMU，也未生成新signed镜像。Identity实际入口、MM profile/固定页、
 四domain/staging和剩余kernel来源/bulk特化的整代替换继续5.2/5.6，不勾选完成。栈继续
 按§147按需扩容，未做单帧压缩；原native_code_closure_corpus删除继续不纳入提交。
+
+## 153. Identity从捕获Head获取完整历史
+
+§152已提交MM provider权限接线，本轮继续5.4。此前查询核心接收外部预先拼好的历史
+slice；原磁盘corpus自己回溯并拼Vec，这部分还不是服务实际可用的恢复路径。现在由
+system-services的RecoveredHistory持有固定原bytes并完成回溯，corpus改为只提供本domain
+完整claimed对象的读取，不再替Identity拼历史。
+
+恢复输入为受信raw session的store_id、实际ReadRef Result、本地预算和原对象读取函数。
+先撤销旧恢复状态，再处理Head结果；ReadRef失败原样保留Source错误，Ok(None)才表示
+已核验缺席。每次对象读取也必须返回完整payload长度，不能将I/O失败或超长对象截断成
+成功。reader检查journal的请求ObjectId、原格式与store，再读取原UserRecord/可选
+membership并复用原hash/字段绑定。Credential自己的秘密记录不进入这份存储。
+
+从Head逆向回溯，获取前把local budget与工件64-event上限取较小值；Head的journal
+序号已经超过预算时，在读取其引用前直接拒绝。全部原bytes获得后按旧到新排列，再跑
+原完整history checker，检查连续前缀、创建/终止关系、名字/token/ID等全链约束。
+只有这一步成功才发布恢复状态。单个对象schema/hash合法不能替代整条历史合法。
+
+存储为64组原journal/UserRecord/membership定长区加有效长度与状态，原bytes上限仍
+49,664；元数据和临时HistoryEntry数组另计真实工件预算。构造器可用于root-local静态
+初始化，无heap、自引用、持久索引或额外权限对象。原临时view在借用期内重建，query仍
+先验证caller并使用原观察编码；失败恢复后的授权query返回NotRecovered，未授权query
+优先NotAuthorized，均不改output，不把旧Head或默认空库作为回退。
+
+当前只读恢复捕获的是逻辑Head及其不可变ObjectId，不需要新增全局raw snapshot；其它
+domain推进anchor不会改变这些bytes。source仍必须通过同一受信raw session验证本domain
+claims和完整对象，不能用任意host bytes代替来源。真实Native raw IPC、MM窗口和Identity
+入口尚待接线，当前没有发布假Ready或将这个Rust容器当内核对象。
+
+原Credential双domain测试现经同一reader恢复Identity，再消费其caller检查后的序列化
+响应。原Head CAS中断快照、实际RecoverOpen和合法孤立Created拒绝保持。旧查询wrapper
+只剩单个测试使用，移回该测试文件；共享fixture只保留合成Receive/policy，未添加lint
+豁免或保留未用的公共测试函数。
+
+低消耗子代理追加3项完整membership、错误源/对象和重试/空库测试，父代理补每一个
+读取位置失败与Head读取失败，先成功再失败确认旧观察撤销、output保持。另复用原
+64/65事件材料验证获取边界：64事件读128个journal/user对象；序号65只读一条journal
+便拒绝；预算0不发起对象读取。所有对象hash合法但跳过中间ordinal的链仍被原完整
+检查器拒绝。临时slice比较测试继续保留，未放宽任何历史约束。
+
+本轮未改栈容量或做单帧压缩，后续Identity真实ELF/栈预算按§147核算和扩容。没有运行
+QEMU、生成signed镜像或勾选5.4；原native_code_closure_corpus的工作区删除不纳入提交。
+
+验证：packaging/shared/system-services全量770项通过，日志`target/identity-reader-full.log`，
+包括10项Identity核心测试和原64个磁盘中断快照；只有原Entropy host二进制12条dead-code
+warning。父代理新增预算测试初次缺少泛型source错误类型标注，修正后完整重跑通过。
+原磁盘定向测试此前通过，日志`target/identity-reader-durable.log`；其中旧fixture未用
+warning已通过上述wrapper移位消除，最终全量未再出现。
+system-services RV64 no_std library检查通过，日志`target/identity-reader-rv64.log`。
+目标rustfmt、OpenSpec strict与diff检查通过；库检查不代签尚未构建的Identity root ELF。

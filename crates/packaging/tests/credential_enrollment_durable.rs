@@ -3,7 +3,7 @@
 use packaging::raw_store_image::{build_raw_store_image, RawStoreImageBuildSpec};
 #[path = "../../system-services/tests/support/identity_receive.rs"]
 mod identity_receive;
-use identity_receive::serve_as_credential;
+use scriptos_system_services::identity_recovery::RecoveredHistory;
 use shared::kernel_abi::{ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind};
 use shared::raw_store::*;
 use shared::{
@@ -183,35 +183,31 @@ fn observe(image: &[u8]) -> Result<Observation, &'static str> {
     let mounted = mount(image, &mut ledger).unwrap();
     assert_eq!(mounted.anchor().store_id, STORE);
     let source_head = lookup_ref(image, &mounted, identity_domain().raw(), ic::head_ref_key());
-    let mut source = Vec::new();
-    let mut cursor = source_head.map(|r| r.object_id());
-    while let Some(id) = cursor {
-        if source.len() >= 4 {
-            return Err("Identity history budget");
-        }
-        let log = claimed_bytes(image, &mounted, identity_domain(), id);
-        let fields = ic::CreationRecord::parse(&log).unwrap().input();
-        assert_eq!(fields.initial_membership, [0; 32]);
-        let user = claimed_bytes(image, &mounted, identity_domain(), fields.user_record);
-        cursor = (fields.previous != [0; 32]).then_some(fields.previous);
-        source.push((log, user));
-    }
-    source.reverse();
-    let source_entries: Vec<_> = source
-        .iter()
-        .map(|(log, user)| ic::HistoryEntry::parse(log, user, None).unwrap())
-        .collect();
+    let mut source = RecoveredHistory::new();
+    let summary = source
+        .recover(
+            STORE,
+            Ok(source_head.map(|r| r.object_id())),
+            4,
+            |object_id, output| {
+                let bytes = claimed_bytes(image, &mounted, identity_domain(), object_id);
+                if bytes.len() > output.len() {
+                    return Err("Identity object too large");
+                }
+                output[..bytes.len()].copy_from_slice(&bytes);
+                Ok(bytes.len())
+            },
+        )
+        .map_err(|_| "Identity recovery failed")?;
     let request = resolver_request(resolver::Query::DescribeRecovery);
     let mut response = [0; resolver::MAX_OBSERVATION_BYTES];
-    let reply = serve_as_credential(
-        request,
-        STORE,
-        source_head.map(|r| r.object_id()),
-        &source_entries,
-        4,
-        &mut response,
-    )
-    .unwrap();
+    let reply = source
+        .reply(
+            identity_receive::policy(),
+            identity_receive::envelope(request, 10),
+            &mut response,
+        )
+        .unwrap();
     assert_eq!(reply.status(), resolver::Status::Success);
     let observed = resolver::Observation::parse(
         request,
@@ -222,9 +218,7 @@ fn observe(image: &[u8]) -> Result<Observation, &'static str> {
     assert_eq!(observed.head, source_head.map(|r| r.object_id()));
     assert_eq!(
         observed.sequence,
-        source_entries
-            .last()
-            .map_or(0, |e| e.record().input().sequence)
+        summary.latest.map_or(0, |record| record.sequence)
     );
     // The original provider core checks the complete actual Head history. Credential below consumes
     // only serialized resolver responses; this host harness still does not authenticate an Endpoint.
@@ -246,15 +240,13 @@ fn observe(image: &[u8]) -> Result<Observation, &'static str> {
             event: fields.identity_event,
         });
         let mut response = vec![0; resolver::MAX_OBSERVATION_BYTES];
-        let reply = serve_as_credential(
-            request,
-            STORE,
-            source_head.map(|r| r.object_id()),
-            &source_entries,
-            4,
-            &mut response,
-        )
-        .unwrap();
+        let reply = source
+            .reply(
+                identity_receive::policy(),
+                identity_receive::envelope(request, 10),
+                &mut response,
+            )
+            .unwrap();
         if reply.status() == resolver::Status::NotFound {
             return Err("Identity event is outside recovered Head");
         }

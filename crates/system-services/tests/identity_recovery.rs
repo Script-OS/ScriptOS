@@ -1,7 +1,6 @@
 use scriptos_system_services::identity_recovery::Error;
 #[path = "support/identity_receive.rs"]
 mod identity_receive;
-use identity_receive::serve_as_credential as serve;
 use shared::kernel_abi::*;
 use shared::{
     identity_creation as c, identity_membership as m, identity_service as s,
@@ -111,6 +110,22 @@ impl Fixture {
     }
     fn head(&self) -> Option<[u8; 32]> {
         Some(id(&self.logs[1]))
+    }
+
+    fn read_object(&self, object: [u8; 32], output: &mut [u8]) -> Result<usize, &'static str> {
+        let bytes = self
+            .logs
+            .iter()
+            .map(|log| log.as_slice())
+            .chain(core::iter::once(self.user.as_slice()))
+            .chain(self.member.as_ref().map(|member| member.as_slice()))
+            .find(|bytes| id(bytes) == object)
+            .ok_or("missing")?;
+        if bytes.len() > output.len() {
+            return Err("too large");
+        }
+        output[..bytes.len()].copy_from_slice(bytes);
+        Ok(bytes.len())
     }
 }
 
@@ -395,4 +410,285 @@ fn artifact_history_limit_accepts_a_complete_boundary_and_never_truncates_the_ne
         );
         assert!(out.iter().all(|b| *b == 0xa5));
     }
+    use scriptos_system_services::identity_recovery::{RecoveredHistory, RecoveryError};
+    let mut recovered = RecoveredHistory::new();
+    for (selected, budget, expected_reads) in [
+        (head, u64::MAX, 128),
+        (Some(previous), u64::MAX, 1),
+        (head, 0, 0),
+    ] {
+        let mut reads = 0;
+        let result = recovered.recover(
+            STORE,
+            Ok::<_, &'static str>(selected),
+            budget,
+            |object, output| {
+                reads += 1;
+                let bytes = material
+                    .iter()
+                    .flat_map(|(log, user)| [log.as_slice(), user.as_slice()])
+                    .find(|bytes| id(bytes) == object)
+                    .ok_or("missing")?;
+                output[..bytes.len()].copy_from_slice(bytes);
+                Ok(bytes.len())
+            },
+        );
+        assert_eq!(reads, expected_reads);
+        if expected_reads == 128 {
+            assert_eq!(result.unwrap().latest.unwrap().sequence, 64);
+        } else {
+            assert_eq!(result, Err(RecoveryError::History(c::Error::Incomplete)));
+            assert_eq!(recovered.summary(), None);
+        }
+    }
+}
+
+#[test]
+fn every_partial_read_failure_and_head_failure_leave_no_queryable_history() {
+    use scriptos_system_services::identity_recovery::{RecoveredHistory, RecoveryError};
+    let fixture = Fixture::new(true);
+    let req = request(s::Query::DescribeRecovery);
+    let mut recovered = RecoveredHistory::new();
+    for failed_read in 0..=6 {
+        recovered
+            .recover(STORE, Ok(fixture.head()), 2, |id, out| {
+                fixture.read_object(id, out)
+            })
+            .unwrap();
+        let head = if failed_read == 0 {
+            Err("unavailable")
+        } else {
+            Ok(fixture.head())
+        };
+        let mut reads = 0;
+        assert_eq!(
+            recovered.recover(STORE, head, 2, |id, out| {
+                reads += 1;
+                if reads == failed_read {
+                    Err("unavailable")
+                } else {
+                    fixture.read_object(id, out)
+                }
+            }),
+            Err(RecoveryError::Source("unavailable"))
+        );
+        assert_eq!(reads, failed_read);
+        assert_eq!(recovered.summary(), None);
+        let mut out = [0xa5; s::MAX_OBSERVATION_BYTES];
+        assert_eq!(
+            recovered.reply(
+                identity_receive::policy(),
+                identity_receive::envelope(req, 10),
+                &mut out
+            ),
+            Err(Error::NotRecovered)
+        );
+        assert_eq!(
+            recovered.reply(
+                identity_receive::policy(),
+                identity_receive::envelope(req, 12),
+                &mut out
+            ),
+            Err(Error::NotAuthorized)
+        );
+        assert!(out.iter().all(|byte| *byte == 0xa5));
+    }
+}
+
+#[test]
+fn recovered_history_reads_reverse_head_with_membership_and_replies_original_bytes() {
+    use scriptos_system_services::identity_recovery::RecoveredHistory;
+
+    let fixture = Fixture::new(true);
+    let mut recovered = RecoveredHistory::new();
+    let mut reads = Vec::new();
+    let summary = recovered
+        .recover(STORE, Ok(fixture.head()), 2, |object, output| {
+            reads.push(object);
+            if object == id(&fixture.logs[1]) {
+                output.copy_from_slice(&fixture.logs[1]);
+                Ok::<usize, ()>(c::BYTES)
+            } else if object == id(&fixture.logs[0]) {
+                output.copy_from_slice(&fixture.logs[0]);
+                Ok(c::BYTES)
+            } else if object == id(&fixture.user) {
+                output[..fixture.user.len()].copy_from_slice(&fixture.user);
+                Ok(fixture.user.len())
+            } else if object == id(fixture.member.as_ref().unwrap()) {
+                output.copy_from_slice(fixture.member.as_ref().unwrap());
+                Ok(m::BYTES)
+            } else {
+                panic!("unexpected object {object:?}")
+            }
+        })
+        .unwrap();
+    assert_eq!(summary, recovered.summary().unwrap());
+    assert_eq!(
+        (summary.latest.unwrap().sequence, summary.created_users),
+        (2, 1)
+    );
+    assert_eq!(reads[0], id(&fixture.logs[1]));
+    assert_eq!(reads[1], id(&fixture.user));
+    assert_eq!(reads[2], id(fixture.member.as_ref().unwrap()));
+    assert_eq!(reads[3], id(&fixture.logs[0]));
+
+    let req = request(s::Query::ResolveCreation {
+        event: id(&fixture.logs[0]),
+    });
+    let mut output = [0xa5; s::MAX_OBSERVATION_BYTES];
+    let reply = recovered
+        .reply(
+            identity_receive::policy(),
+            identity_receive::envelope(req, 10),
+            &mut output,
+        )
+        .unwrap();
+    let observation =
+        s::Observation::parse(req, STORE, &output[..reply.inline_words()[0] as usize]).unwrap();
+    let entry = observation.entry.unwrap();
+    assert_eq!(entry.record().as_bytes(), fixture.logs[0]);
+    assert_eq!(entry.user().as_bytes(), fixture.user);
+    assert_eq!(
+        entry.membership().unwrap().as_bytes(),
+        fixture.member.unwrap()
+    );
+}
+
+#[test]
+fn recovered_history_rejects_source_failures_oversized_objects_and_wrong_bindings() {
+    use scriptos_system_services::identity_recovery::{RecoveredHistory, RecoveryError};
+
+    let fixture = Fixture::new(false);
+    let mut recovered = RecoveredHistory::new();
+    assert_eq!(
+        recovered.recover(STORE, Ok(fixture.head()), 2, |_object, _output| Err::<
+            usize,
+            _,
+        >(
+            "missing"
+        )),
+        Err(RecoveryError::Source("missing"))
+    );
+    assert_eq!(recovered.summary(), None);
+    let req = request(s::Query::DescribeRecovery);
+    let mut output = [0xa5; s::MAX_OBSERVATION_BYTES];
+    assert_eq!(
+        recovered.reply(
+            identity_receive::policy(),
+            identity_receive::envelope(req, 10),
+            &mut output
+        ),
+        Err(Error::NotRecovered)
+    );
+    assert_eq!(
+        recovered.recover(STORE, Err("head unavailable"), 64, |_object, _output| Ok::<
+            usize,
+            &str,
+        >(
+            0
+        )),
+        Err(RecoveryError::Source("head unavailable"))
+    );
+    assert_eq!(recovered.summary(), None);
+
+    let mut oversized = RecoveredHistory::new();
+    assert_eq!(
+        oversized.recover(STORE, Ok(fixture.head()), 2, |_object, output| Ok::<
+            usize,
+            (),
+        >(
+            output.len() + 1
+        )),
+        Err(RecoveryError::History(c::Error::Format))
+    );
+    let mut wrong_binding = RecoveredHistory::new();
+    assert_eq!(
+        wrong_binding.recover(STORE, Ok(fixture.head()), 2, |_object, output| {
+            output.copy_from_slice(&fixture.logs[0]);
+            Ok::<usize, ()>(c::BYTES)
+        }),
+        Err(RecoveryError::ObjectBinding)
+    );
+
+    // Every object is hash-bound and locally valid, but this Head skips journal ordinals 2/3.
+    let mut skipped = [0; c::BYTES];
+    let mut fields = c::CreationRecord::parse(&fixture.logs[1]).unwrap().input();
+    fields.sequence = 4;
+    c::encode(&fields, &mut skipped).unwrap();
+    let skipped_id = id(&skipped);
+    assert_eq!(
+        recovered.recover(STORE, Ok(Some(skipped_id)), 64, |object, output| {
+            if object == skipped_id {
+                output.copy_from_slice(&skipped);
+                Ok(c::BYTES)
+            } else {
+                fixture.read_object(object, output)
+            }
+        }),
+        Err(RecoveryError::History(c::Error::Link))
+    );
+    assert_eq!(recovered.summary(), None);
+}
+
+#[test]
+fn failed_reload_clears_old_history_and_empty_head_does_not_read_objects() {
+    use scriptos_system_services::identity_recovery::{RecoveredHistory, RecoveryError};
+
+    let fixture = Fixture::new(false);
+    let mut recovered = RecoveredHistory::new();
+    recovered
+        .recover(STORE, Ok(fixture.head()), 2, |object, output| {
+            if object == id(&fixture.logs[1]) {
+                output.copy_from_slice(&fixture.logs[1]);
+                Ok::<usize, ()>(c::BYTES)
+            } else if object == id(&fixture.logs[0]) {
+                output.copy_from_slice(&fixture.logs[0]);
+                Ok(c::BYTES)
+            } else {
+                output[..fixture.user.len()].copy_from_slice(&fixture.user);
+                Ok(fixture.user.len())
+            }
+        })
+        .unwrap();
+    assert!(recovered.summary().is_some());
+    assert_eq!(
+        recovered.recover(STORE, Ok(fixture.head()), 2, |_object, _output| Err::<
+            usize,
+            _,
+        >(
+            "retry"
+        )),
+        Err(RecoveryError::Source("retry"))
+    );
+    assert_eq!(recovered.summary(), None);
+
+    let mut called = false;
+    let empty = recovered
+        .recover(STORE, Ok(None), 0, |_object, _output| {
+            called = true;
+            Ok::<usize, ()>(0)
+        })
+        .unwrap();
+    assert!(!called);
+    assert_eq!(empty.latest, None);
+    assert_eq!(recovered.summary(), Some(empty));
+}
+
+fn serve(
+    request: s::Request,
+    store: [u8; 32],
+    head: Option<[u8; 32]>,
+    entries: &[c::HistoryEntry<'_>],
+    max_records: u64,
+    output: &mut [u8],
+) -> Result<s::Reply, Error> {
+    scriptos_system_services::identity_recovery::reply_to_received_request(
+        identity_receive::policy(),
+        identity_receive::envelope(request, 10),
+        store,
+        head,
+        entries,
+        max_records,
+        output,
+    )
 }

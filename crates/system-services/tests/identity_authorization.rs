@@ -40,9 +40,6 @@ fn credential_can_describe_and_resolve_while_assembler_can_only_describe() {
     let mut output = [0xa5; service::MAX_OBSERVATION_BYTES];
 
     assert!(invoke(describe, 10, None, &[], &mut output).is_ok());
-    let reply =
-        identity_receive::serve_as_credential(describe, STORE, None, &[], 0, &mut output).unwrap();
-    assert_eq!(reply.status(), service::Status::Success);
     assert_eq!(
         invoke(resolve, 10, None, &[], &mut output)
             .unwrap()

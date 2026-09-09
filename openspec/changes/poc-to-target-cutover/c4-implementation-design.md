@@ -141,6 +141,11 @@ Identity三项读取已验证，其它操作包括DescribeCapacity拒绝；C3仍
 v5绑定全部集合。没有改变当前七根的允许操作，也没有新增MM import字段。十一根替换
 同一表与实际profile、handle、bulk以及剩余kernel adapter来源检查仍属5.2/5.6。
 
+临时§153把Identity Head逆向获取与固定原bytes存储接入服务核心。ReadRef结果和每次
+完整claimed对象读取错误保留，达到预算前截住获取；只有完整前缀与原history语义检查
+通过才允许查询，失败重试撤销旧观察。原Credential双domain磁盘corpus已使用该读取器，
+不再预先构造Identity历史数组；实际Native IPC/MM source与root入口仍属5.4。
+
 ## 复用与回收门
 
 所有新root使用现有BootWired、MM handoff、InitialHandleTable与同一production gate。

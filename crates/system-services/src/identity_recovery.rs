@@ -14,6 +14,181 @@ pub enum Error {
     History(creation::Error),
     InvalidCallerPolicy,
     NotAuthorized,
+    NotRecovered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryError<E> {
+    Source(E),
+    History(creation::Error),
+    ObjectBinding,
+}
+
+const HISTORY_CAPACITY: usize = shared::system_boot::IDENTITY_MAX_HISTORY_RECORDS as usize;
+
+struct RecordBytes {
+    journal: [u8; creation::BYTES],
+    user: [u8; shared::identity_user_record::MAX_BYTES],
+    user_len: usize,
+    membership: [u8; shared::identity_membership::BYTES],
+}
+
+impl RecordBytes {
+    const EMPTY: Self = Self {
+        journal: [0; creation::BYTES],
+        user: [0; shared::identity_user_record::MAX_BYTES],
+        user_len: 0,
+        membership: [0; shared::identity_membership::BYTES],
+    };
+
+    fn entry(&self) -> Result<creation::HistoryEntry<'_>, creation::Error> {
+        let record = creation::CreationRecord::parse(&self.journal)?;
+        creation::HistoryEntry::parse(
+            &self.journal,
+            &self.user[..self.user_len],
+            (record.input().initial_membership != [0; 32]).then_some(self.membership.as_slice()),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RecoveredState {
+    store_id: [u8; 32],
+    head: Option<[u8; 32]>,
+    summary: creation::HistorySummary,
+}
+
+/// Owned, bounded original bytes for one immutable recovered Head. Suitable for a root-local
+/// static allocation; it needs no heap, persistent index or self-referential borrowed views.
+/// A failed reload invalidates the previous observation before any source read can occur.
+pub struct RecoveredHistory {
+    records: [RecordBytes; HISTORY_CAPACITY],
+    count: usize,
+    state: Option<RecoveredState>,
+}
+
+impl RecoveredHistory {
+    pub const fn new() -> Self {
+        Self {
+            records: [const { RecordBytes::EMPTY }; HISTORY_CAPACITY],
+            count: 0,
+            state: None,
+        }
+    }
+
+    /// The adapter passes the actual ReadRef result (Ok(None) only for verified absence), and
+    /// store_id from the independently authenticated raw session. Each object read must
+    /// return the complete claimed object in this same domain and authenticated raw session,
+    /// or an error. The captured Head names immutable objects; unrelated domains may advance
+    /// the raw anchor without changing this history. No global raw snapshot is required.
+    /// Transport failure and a too-large object must never become truncated success or absence.
+    pub fn recover<E>(
+        &mut self,
+        store_id: [u8; 32],
+        head: Result<Option<[u8; 32]>, E>,
+        max_records: u64,
+        mut read_object: impl FnMut([u8; 32], &mut [u8]) -> Result<usize, E>,
+    ) -> Result<creation::HistorySummary, RecoveryError<E>> {
+        self.state = None;
+        self.count = 0;
+        let head = head.map_err(RecoveryError::Source)?;
+        if store_id == [0; 32] || head == Some([0; 32]) {
+            return Err(RecoveryError::History(creation::Error::Head));
+        }
+        let limit = max_records.min(HISTORY_CAPACITY as u64) as usize;
+        let mut cursor = head;
+        while let Some(object_id) = cursor {
+            if self.count == limit {
+                return Err(RecoveryError::History(creation::Error::Incomplete));
+            }
+            let slot = &mut self.records[self.count];
+            let length =
+                read_object(object_id, &mut slot.journal).map_err(RecoveryError::Source)?;
+            if length != creation::BYTES {
+                return Err(RecoveryError::History(creation::Error::Format));
+            }
+            let record =
+                creation::CreationRecord::parse(&slot.journal).map_err(RecoveryError::History)?;
+            if record.raw_object_id() != object_id {
+                return Err(RecoveryError::ObjectBinding);
+            }
+            let fields = record.input();
+            if fields.store_id != store_id {
+                return Err(RecoveryError::History(creation::Error::Link));
+            }
+            // The Head ordinal already proves a necessary lower bound on the complete prefix.
+            if fields.sequence > limit as u64 {
+                return Err(RecoveryError::History(creation::Error::Incomplete));
+            }
+            let length =
+                read_object(fields.user_record, &mut slot.user).map_err(RecoveryError::Source)?;
+            if length > slot.user.len() {
+                return Err(RecoveryError::History(creation::Error::Format));
+            }
+            slot.user_len = length;
+            if fields.initial_membership != [0; 32] {
+                let length = read_object(fields.initial_membership, &mut slot.membership)
+                    .map_err(RecoveryError::Source)?;
+                if length != shared::identity_membership::BYTES {
+                    return Err(RecoveryError::History(creation::Error::Format));
+                }
+            }
+            slot.entry().map_err(RecoveryError::History)?;
+            self.count += 1;
+            cursor = (fields.previous != [0; 32]).then_some(fields.previous);
+        }
+        self.records[..self.count].reverse();
+        let summary = self
+            .with_entries(|entries| creation::check_history(store_id, head, entries, limit as u64))
+            .map_err(RecoveryError::History)?
+            .map_err(RecoveryError::History)?;
+        self.state = Some(RecoveredState {
+            store_id,
+            head,
+            summary,
+        });
+        Ok(summary)
+    }
+
+    pub fn summary(&self) -> Option<creation::HistorySummary> {
+        self.state.map(|state| state.summary)
+    }
+
+    pub fn reply(
+        &self,
+        policy: CallerPolicy,
+        envelope: ReceivedInvocationEnvelope,
+        output: &mut [u8],
+    ) -> Result<service::Reply, Error> {
+        let request = policy.authorize(envelope)?;
+        let state = self.state.ok_or(Error::NotRecovered)?;
+        self.with_entries(|entries| {
+            reply_to_recovered_history(
+                request,
+                state.store_id,
+                state.head,
+                entries,
+                HISTORY_CAPACITY as u64,
+                output,
+            )
+        })
+        .map_err(Error::History)?
+    }
+
+    fn with_entries<T>(
+        &self,
+        use_entries: impl FnOnce(&[creation::HistoryEntry<'_>]) -> T,
+    ) -> Result<T, creation::Error> {
+        if self.count == 0 {
+            return Ok(use_entries(&[]));
+        }
+        let first = self.records[0].entry()?;
+        let mut entries = [first; HISTORY_CAPACITY];
+        for (entry, bytes) in entries.iter_mut().zip(&self.records[..self.count]) {
+            *entry = bytes.entry()?;
+        }
+        Ok(use_entries(&entries[..self.count]))
+    }
 }
 
 /// Provider-local binding of its live ProcessSelf observation and machine-selected caller roles.

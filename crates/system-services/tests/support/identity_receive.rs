@@ -1,8 +1,8 @@
 //! Synthetic Receive fixture shared by service-core tests and the original raw recovery corpus.
 //! It exercises the service's checks; it does not authenticate a live kernel Endpoint.
-use scriptos_system_services::identity_recovery::{self, CallerPolicy, Error};
+use scriptos_system_services::identity_recovery::CallerPolicy;
+use shared::identity_service;
 use shared::kernel_abi::*;
-use shared::{identity_creation, identity_service};
 
 pub fn policy() -> CallerPolicy {
     CallerPolicy::new(ProcessBootContextObservation::new(7, 9, 1).unwrap(), 10, 11).unwrap()
@@ -48,23 +48,4 @@ pub fn envelope(request: identity_service::Request, role: u64) -> ReceivedInvoca
         descriptor_words: words,
         attachments,
     }
-}
-
-pub fn serve_as_credential(
-    request: identity_service::Request,
-    store: [u8; 32],
-    head: Option<[u8; 32]>,
-    entries: &[identity_creation::HistoryEntry<'_>],
-    max_records: u64,
-    output: &mut [u8],
-) -> Result<identity_service::Reply, Error> {
-    identity_recovery::reply_to_received_request(
-        policy(),
-        envelope(request, 10),
-        store,
-        head,
-        entries,
-        max_records,
-        output,
-    )
 }
