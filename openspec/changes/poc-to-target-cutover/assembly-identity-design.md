@@ -345,7 +345,53 @@ PackageInstance身份。外层必须联合所有持久字段后才形成完整�
 不因为在host候选集合中出现就成为已装配节点。独立待保留包或其它执行格式若要进入
 完整Assembly，须由对应声明显式锚定，不能沿输入数组顺序补入或静默当作Native部署。
 相关实例身份也不能使用全局forest：新增不相关部署可以改变全局编码，却不应重建
-原实例。其真正相关的有环policy/依赖投影和完整wire/identity仍继续实现。
+原实例。当前Native相关选择投影见下节，完整wire/identity及运行对应证明仍继续实现。
+
+### 当前 Native 相关选择投影（临时§115，SOSNREL1）
+
+`NativeDeploymentBindings::related_projection(instance)` 从一个已检查的 Native 实例出发。
+先给根编号0，沿该实例 client target slot 递增顺序，对已解析的 provider 实例做 BFS。
+同一 provider 再次出现只写回引用；自环、互相调用和共享节点均保留，不递归 hash。
+输入序号只用于选择根，越界（包括空部署表）返回 Reference，不产生默认身份。
+
+这里有两层图。Native 层只沿真正已检查的 client→provider 初始槽关系展开；包级层则以
+这些 Native roots 的 BFS 顺序重新生成 dependency forest。包级层保留这些根的全部
+resolved Content/Service choices，包括当前 executable 没有使用的选择；这承接
+[包实例语义](../../../docs/architecture/storage/immutable-package-store.md)：相同self下
+exact dependency binding 改变，仍是不同 PackageInstance。包节点可达不等于另一个
+Native 进程可达，不因此吸收那个部署的 realm/grant/ENV。实际加载仍只取 code closure。
+
+`NativeCapabilityBindings` 借用原只读 checked graph，相关 forest 从这同一图重建。
+不导入第二份图、不解析自己刚编码的 bytes、不为每个可能根预存一份森林。借用期内
+保持原包对象和选择有效，后续 activation 仍需按当前 trust/authority 重新核对。
+
+SOSNREL1 与上节共享字段 encoder，长度和数字宽度相同；与 SOSNSEL1 的差别固定为：
+
+- magic 为 `SOSNREL1`；forest 改为上述重新锚定的相关包图。
+- workspace/User 表只保留可达 Native 部署引用的父域，仍按原数值键排序。
+- Native 表按根优先 BFS 排列；保留 workspace/User 和全部自身资源，省略自身声明 key。
+  namespace 使用既有 related projection，只剔除显式显示 alias，保留 state、grant、
+  对象/解析根、ActionView 可见性及 tmp 等实际选择。
+- 每个 client slot 在 `target_slot:u32` 后增加 provider 的 Native canonical ordinal `u16`，
+  后续 provider package/interface/executable/slot 和完整 PolicyGroup 顺序不变。
+- provider 表仅保留可达实例的所有接收槽，按 BFS ordinal/slot 排序；candidate、原始
+  limits、最终 effective 全部保留，但省略整个反向 clients count/list。
+- 省略整个 Action count/list。GrantRef、NamedGrant 中显式出现的来源 key 仍原样编码。
+
+省略反向 clients 是有意的边界。B 改变自己的grant、ENV或不影响最终交集的client规则，
+不应重建共用P的A；B若改变P的最终effective，P以及沿正向关系依赖P的A的投影都会改变。
+P自身的candidate/limits变化仍是P的选择变化，即便最终交集相同也进入相关投影。
+新增或删除一个不改变final的外部client，不改变既有A/P的相关输入。
+
+GrantRef是来源域中的不可变授权记录名字，不能因为workspace/deployment文字恰好匹配
+某个Native声明，就建立静态实例边。实际来源和当前有效性属于授权验证；本投影保留
+引用值，但不复制外部authority的实现/进程配置。Source::ServiceClient的执行关系来自
+另行检查的服务绑定；Source::ServiceProvider自身不代表已创建Endpoint。
+
+省略外部client也不丢弃共享证明要求。可达子图内A→P和B→P由同一个ordinal保留；跨根
+关系仍由完整Assembly及reconciliation核对。一组单根投影分别相等，不能证明两幅全局
+图有相同共享关系，也不能直接复活旧endpoint/lease。本节只闭合当前Native静态相关
+preimage，不签发PackageInstanceId，不实现全局对应算法或完整Assembly parser/hash。
 
 ## Action、LoadPlan和缓存单向消费装配
 

@@ -5448,3 +5448,43 @@ PolicySet/资源门及 launch 保持各自运行验收。不能直接 hash 全�
 namespace变化及最终交集相同的provider/client原始规则反例。packaging全量222项通过，
 日志为`target/native-selection-tests.log`；OpenSpec strict、目标rustfmt、diff和新增
 文档本地链接检查通过。shared/kernel/HiveBase和C3工件未变。
+
+## 115. 相关 Native 选择沿正向服务边展开
+
+2026-09-09，继续4.2。上一轮已提交完整当前选择的SOSNSEL1，本轮按用户授权采用
+推荐边界，实现 `related_projection(instance)` 的SOSNREL1。只添加相关静态preimage，
+不把全局Assembly表hash成每个实例身份，不扩展运行registry或新授权实体。
+
+Native实例从指定根按client target slot递增做BFS，沿同一checked组合的实际provider
+关系展开，保留环和共享引用。Provider的全部自身candidate/原始limits/final effective
+进入相关输入；其反向clients集合和整张Action表不进入。其它client的grant/ENV变化
+不自动影响当前实例；改变共同provider的final时则影响所有沿正向关系依赖它的实例。
+新增/删除不改变final的client也不强迫原服务集重建。低消耗复核代理独立核对现有
+相关裁剪和共享对应要求后，确认该边界无具体冲突；完整装配仍保留反向client集合。
+
+包级选择与Native执行关系分开：以可达Native根的BFS顺序从原checked包图重建forest，
+保留它们的全部resolved Content/Service bindings。D92包实例语义要求exact选择改变
+产生不同PackageInstance，不能因为当前variant没用某一位就忽略该选择；包图中某节点
+可达也不使对应Native部署的realm/grant自动进入闭包。加载成员仍由code closure决定。
+
+只编码可达Native所引用workspace/User的父资源/隔离策略，省掉自身deployment声明key，
+namespace采用已有related版本；显式GrantRef等字段中的来源key仍保留。GrantRef是
+外部授权记录名字，不按同名Native声明推断图边。client slot明确编码provider的BFS
+ordinal，provider表使用同一重编号；没有递归hash或按相同bytes合并节点。
+
+原checked graph由NativeCapabilityBindings只读借用，按需重锚定，不复制原始对象或
+预存64份候选森林。SOSNSEL1原字段和字节保持；两种输出复用主体encoder。完整格式
+差别及边界见 [assembly身份设计](assembly-identity-design.md)。根越界返回Reference，
+checked内部关系缺失则暴露不变量错误，不输出占位引用。
+
+相关投影相等仍不能代替全局reconciliation：两个根分别相等不证明共享provider对应
+相同，旧进程/endpoint/lease仍须核对真实关联。完整外层parser/hash、跨根对应算法和
+合法双provider的完整身份链验收继续推进，4.2保持开放。内核栈沿用现有批准容量。
+
+验证：低消耗代理实现共享encoder路径和双Native互调夹具，父代理复核并简化重复
+集合/查找，使用不同self/EntryContract的A/B验证根身份及六种包重编号与交替Native
+顺序；原RuntimeCode/provider自环和六种实例排列也接入相关bytes核对。新反例覆盖
+其它client仅改grant、改变共享final、增删不改变final的client、声明key/Action表、
+不相关User父资源，以及空表/越界根。packaging全量225项通过，日志为
+`target/native-related-tests.log`；OpenSpec strict、目标rustfmt、diff与新增本地链接
+检查通过。shared/kernel/HiveBase及C3工件未改。

@@ -200,6 +200,11 @@ provider/client原始与最终policy及Action统一为SOSNSEL1静态投影，全
 canonical重编号。重排不变、各字段变更及交集相同而原始规则不同的反例已覆盖，
 packaging全量222项通过。完整Assembly wire、相关实例/SCC投影和identity corpus
 继续推进；没有新增hash或runtime authority，4.2保持开放。细项见临时§114。
+§115落地SOSNREL1当前Native相关投影：从根按client槽顺序沿checked provider关系BFS，
+重锚定同一包图，只取可达Native的父域/自身policy，保留provider原始与最终规则，
+省略反向clients、Action表和自身声明key。其它client仅通过final变化影响共享provider；
+GrantRef不按名字建图。双向环/自环与重排、无关client/User变更和实际final变化已验证，
+packaging全量225项通过。全局共享对应、完整wire/identity链仍待实现，4.2保持开放。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
 **2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB

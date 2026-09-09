@@ -42,6 +42,7 @@ pub struct UserLimits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Capacity,
+    Reference,
     Coverage,
     Limits,
     Minimum,
@@ -192,5 +193,13 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
     /// This is not a complete Assembly identity or proof of launch authority.
     pub fn selection_projection(&self) -> Vec<u8> {
         crate::native_selection::encode(self)
+    }
+
+    /// Rooted static choices, following checked client-to-provider edges and
+    /// retaining their shared effective policies. Excludes actions, display-only
+    /// aliases and unrelated declarations. Equality still requires graph-wide
+    /// correspondence before reusing an existing group of runtime instances.
+    pub fn related_projection(&self, instance: u16) -> Result<Vec<u8>, Error> {
+        crate::native_selection::related(self, instance)
     }
 }

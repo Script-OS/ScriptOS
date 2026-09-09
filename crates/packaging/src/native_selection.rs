@@ -1,4 +1,6 @@
+use crate::dependency_bindings::DependencyForest;
 use crate::initial_capability_bindings::{GrantChoice, GrantLimits, GrantRef, Source};
+use crate::native_capability_bindings::{NativeCapabilityBindings, SlotRef};
 use crate::native_deployment_bindings::{NativeDeploymentBindings, WorkspaceIsolation};
 use shared::environment_policy::EnvironmentPolicy;
 use shared::interface_policy::OperationResourceLimits;
@@ -8,15 +10,80 @@ use shared::invocation_policy::{
 use shared::package_service_requirements::ServiceRequirement;
 
 pub(crate) fn encode(bindings: &NativeDeploymentBindings<'_, '_>) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(b"SOSNSEL1");
-    blob(
-        &mut out,
-        bindings.capabilities().dependency_forest().as_bytes(),
-    );
+    let declaration = bindings.capabilities().declaration_order();
+    let forest = bindings.capabilities().dependency_forest();
+    project(bindings, &declaration, forest, false)
+}
 
-    count(&mut out, bindings.workspaces().len());
-    for row in bindings.workspaces() {
+pub(crate) fn related(
+    bindings: &NativeDeploymentBindings<'_, '_>,
+    root: u16,
+) -> Result<Vec<u8>, crate::native_deployment_bindings::Error> {
+    if usize::from(root) >= bindings.capabilities().instances().len() {
+        return Err(crate::native_deployment_bindings::Error::Reference);
+    }
+    let capabilities = bindings.capabilities();
+    let mut order = vec![root];
+    let mut cursor = 0;
+    while cursor < order.len() {
+        let instance = order[cursor];
+        let bound = &capabilities.instances()[usize::from(instance)];
+        for slot in bound.initial().services().slots() {
+            let client = SlotRef {
+                instance,
+                target_slot: slot.declaration.target_slot,
+            };
+            let provider = provider_instance(capabilities, client);
+            if !order.contains(&provider) {
+                order.push(provider);
+            }
+        }
+        cursor += 1;
+    }
+    let forest = capabilities.dependency_forest_for(&order);
+    Ok(project(bindings, &order, &forest, true))
+}
+
+fn provider_instance(capabilities: &NativeCapabilityBindings<'_>, client: SlotRef) -> u16 {
+    capabilities
+        .providers()
+        .iter()
+        .find(|provider| provider.clients.contains(&client))
+        .map(|provider| provider.slot.instance)
+        .expect("checked client has a provider")
+}
+
+fn project(
+    bindings: &NativeDeploymentBindings<'_, '_>,
+    declaration: &[u16],
+    forest: &DependencyForest,
+    related: bool,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(if related { b"SOSNREL1" } else { b"SOSNSEL1" });
+    blob(&mut out, forest.as_bytes());
+
+    let native = bindings.capabilities().instances();
+    let domains = |workspace: u64, user: Option<u64>| {
+        !related
+            || declaration.iter().any(|&original| {
+                let deployment = native[usize::from(original)].initial().deployment();
+                deployment.workspace == workspace && user.map_or(true, |u| deployment.user == u)
+            })
+    };
+    count(
+        &mut out,
+        bindings
+            .workspaces()
+            .iter()
+            .filter(|row| domains(row.workspace, None))
+            .count(),
+    );
+    for row in bindings
+        .workspaces()
+        .iter()
+        .filter(|row| domains(row.workspace, None))
+    {
         u64v(&mut out, row.workspace);
         out.push(match row.isolation {
             WorkspaceIsolation::VirtualMachine => 1,
@@ -24,45 +91,59 @@ pub(crate) fn encode(bindings: &NativeDeploymentBindings<'_, '_>) -> Vec<u8> {
         });
         resource(&mut out, row.limits);
     }
-    count(&mut out, bindings.users().len());
-    for row in bindings.users() {
+    count(
+        &mut out,
+        bindings
+            .users()
+            .iter()
+            .filter(|row| domains(row.workspace, Some(row.user)))
+            .count(),
+    );
+    for row in bindings
+        .users()
+        .iter()
+        .filter(|row| domains(row.workspace, Some(row.user)))
+    {
         u64v(&mut out, row.workspace);
         u64v(&mut out, row.user);
         resource(&mut out, row.limits);
     }
 
     let capabilities = bindings.capabilities();
-    let declaration = capabilities.declaration_order();
-    let native = capabilities.instances();
     let mut canonical = vec![u16::MAX; native.len()];
     for (index, &original) in declaration.iter().enumerate() {
         canonical[usize::from(original)] = index as u16;
     }
     count(&mut out, declaration.len());
-    for &original in &declaration {
+    for &original in declaration {
         let instance = &native[usize::from(original)];
         let deployment = instance.initial().deployment();
         u64v(&mut out, deployment.workspace);
         u64v(&mut out, deployment.user);
-        blob(&mut out, deployment.key.as_bytes());
+        if !related {
+            blob(&mut out, deployment.key.as_bytes());
+        }
         resource(&mut out, bindings.instances()[usize::from(original)]);
         let code = instance.initial().services().code();
         let root_ordinal = code
             .members()
             .first()
-            .and_then(|member| capabilities.dependency_forest().node_ordinal(member.node))
+            .and_then(|member| forest.node_ordinal(member.node))
             .expect("checked Native root belongs to the dependency forest");
         out.extend_from_slice(&root_ordinal.to_le_bytes());
         blob(&mut out, &code.code_projection());
         count(&mut out, code.members().len());
         for member in code.members() {
-            let ordinal = capabilities
-                .dependency_forest()
+            let ordinal = forest
                 .node_ordinal(member.node)
                 .expect("checked code member belongs to the dependency forest");
             out.extend_from_slice(&ordinal.to_le_bytes());
         }
-        blob(&mut out, instance.initial().namespace_projection());
+        if related {
+            blob(&mut out, instance.initial().related_namespace_projection());
+        } else {
+            blob(&mut out, instance.initial().namespace_projection());
+        }
         encode_environment(&mut out, instance.environment());
         count(&mut out, instance.initial().choices().len());
         for choice in instance.initial().choices() {
@@ -86,8 +167,17 @@ pub(crate) fn encode(bindings: &NativeDeploymentBindings<'_, '_>) -> Vec<u8> {
         count(&mut out, services.slots().len());
         for slot in services.slots() {
             out.extend_from_slice(&slot.declaration.target_slot.to_le_bytes());
-            let provider = capabilities
-                .dependency_forest()
+            if related {
+                let client = SlotRef {
+                    instance: original,
+                    target_slot: slot.declaration.target_slot,
+                };
+                let provider = provider_instance(capabilities, client);
+                let related_ordinal = canonical[usize::from(provider)];
+                assert_ne!(related_ordinal, u16::MAX);
+                out.extend_from_slice(&related_ordinal.to_le_bytes());
+            }
+            let provider = forest
                 .node_ordinal(slot.provider.node)
                 .expect("checked provider belongs to the dependency forest");
             out.extend_from_slice(&provider.to_le_bytes());
@@ -97,7 +187,11 @@ pub(crate) fn encode(bindings: &NativeDeploymentBindings<'_, '_>) -> Vec<u8> {
             encode_policy_group(&mut out, &slot.candidates, &slot.limits, &slot.effective);
         }
     }
-    let mut providers: Vec<_> = capabilities.providers().iter().collect();
+    let mut providers: Vec<_> = capabilities
+        .providers()
+        .iter()
+        .filter(|provider| !related || canonical[usize::from(provider.slot.instance)] != u16::MAX)
+        .collect();
     providers.sort_unstable_by_key(|provider| {
         (
             canonical[usize::from(provider.slot.instance)],
@@ -115,6 +209,9 @@ pub(crate) fn encode(bindings: &NativeDeploymentBindings<'_, '_>) -> Vec<u8> {
             &provider.limits,
             &provider.effective,
         );
+        if related {
+            continue;
+        }
         let mut clients = provider.clients.clone();
         clients.sort_unstable_by_key(|client| {
             (canonical[usize::from(client.instance)], client.target_slot)
@@ -125,10 +222,12 @@ pub(crate) fn encode(bindings: &NativeDeploymentBindings<'_, '_>) -> Vec<u8> {
             out.extend_from_slice(&client.target_slot.to_le_bytes());
         }
     }
-    count(&mut out, bindings.actions().len());
-    for action in bindings.actions() {
-        blob(&mut out, action.name.as_bytes());
-        out.extend_from_slice(&canonical[usize::from(action.instance)].to_le_bytes());
+    if !related {
+        count(&mut out, bindings.actions().len());
+        for action in bindings.actions() {
+            blob(&mut out, action.name.as_bytes());
+            out.extend_from_slice(&canonical[usize::from(action.instance)].to_le_bytes());
+        }
     }
     out
 }

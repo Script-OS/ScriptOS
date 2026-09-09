@@ -1726,7 +1726,9 @@ mod native_service_assembly {
 
         // Uniform policy for the single workspace/User fixtures; deliberately
         // independent of input ordinals, including which row hosts a provider.
-        fn selection(capabilities: &NativeCapabilityBindings<'_>) -> Vec<u8> {
+        fn checked_deployment<'a, 'b>(
+            capabilities: &'b NativeCapabilityBindings<'a>,
+        ) -> NativeDeploymentBindings<'a, 'b> {
             let limits = resource_limits(1_000, 5);
             NativeDeploymentBindings::check(
                 capabilities,
@@ -1744,7 +1746,307 @@ mod native_service_assembly {
                 &[],
             )
             .unwrap()
-            .selection_projection()
+        }
+
+        fn selection(capabilities: &NativeCapabilityBindings<'_>) -> Vec<u8> {
+            checked_deployment(capabilities).selection_projection()
+        }
+
+        fn related(capabilities: &NativeCapabilityBindings<'_>, root: u16) -> Vec<u8> {
+            checked_deployment(capabilities)
+                .related_projection(root)
+                .unwrap()
+        }
+
+        #[test]
+        fn related_projection_preserves_a_bidirectional_native_service_cycle() {
+            let interface = interface_contract([11, 0], 1, false);
+            let required = service_req(&interface);
+            let source_a = selected_service_node([10; 32], &interface, &[required]);
+            let source_b = selected_service_node([11; 32], &interface, &[required]);
+            let slots = [
+                Slot {
+                    target_slot: 2,
+                    kind: HandleType::Endpoint,
+                    presence: Presence::Required,
+                    purpose: Purpose::ServiceClient,
+                    interface: Some(required),
+                },
+                Slot {
+                    target_slot: 4,
+                    kind: HandleType::Endpoint,
+                    presence: Presence::Required,
+                    purpose: Purpose::ServiceProvider,
+                    interface: Some(required),
+                },
+            ];
+            let a = declare_contract_slots(&source_a, 0xa1, &slots);
+            let b = declare_contract_slots(&source_b, 0xb1, &slots);
+            let runtime = Fixture::provider();
+            let original = [&a, &b, &runtime];
+            let (candidates, limits) = rules(&interface);
+            let client_policy = [ServiceSlotPolicy {
+                target_slot: 2,
+                provider_slot: 4,
+                candidates: &candidates,
+                limits: &limits,
+            }];
+            let mut a_choices = full_choices().to_vec();
+            a_choices.push(SlotChoice {
+                target_slot: 4,
+                grant: Some(GrantChoice {
+                    source: Source::ServiceProvider {
+                        provided_interface: 0,
+                    },
+                    limits: grant_limits(shared::kernel_abi::ENDPOINT_RIGHT_RECEIVE, 1),
+                }),
+            });
+            let b_choices = a_choices.clone();
+            let a_uses = [ServiceUseBinding {
+                member: 0,
+                interface_id: [11, 0],
+                target_slot: 2,
+            }];
+            let b_uses = a_uses;
+            let mut baseline = None;
+
+            for (iteration, order) in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let packages = order.map(|i| original[i]);
+                let mut remap = [0u16; 3];
+                for (new, &old) in order.iter().enumerate() {
+                    remap[old] = new as u16;
+                }
+                let mut content = [
+                    runtime_edge(remap[0], remap[2]),
+                    runtime_edge(remap[1], remap[2]),
+                ];
+                content.sort_by_key(|edge| (edge.consumer, edge.slot));
+                let mut services = [
+                    service_edge(remap[0], remap[1], [11, 0]),
+                    service_edge(remap[1], remap[0], [11, 0]),
+                ];
+                services.sort_by_key(|edge| (edge.consumer, edge.interface_id));
+
+                with_graph(&packages, &content, &services, |graph| {
+                    let a_namespace = namespace_in(
+                        graph,
+                        &packages,
+                        remap[0],
+                        Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key: "a",
+                        },
+                    );
+                    let b_namespace = namespace_in(
+                        graph,
+                        &packages,
+                        remap[1],
+                        Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key: "b",
+                        },
+                    );
+                    let a_input = InstanceInput {
+                        environment: EnvironmentPolicy::NoEnvironment,
+                        root: remap[0],
+                        entry: 0,
+                        executable: 0,
+                        deployment: Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key: "a",
+                        },
+                        namespace: &a_namespace,
+                        uses: &a_uses,
+                        policies: &client_policy,
+                        choices: &a_choices,
+                    };
+                    let b_input = InstanceInput {
+                        environment: EnvironmentPolicy::NoEnvironment,
+                        root: remap[1],
+                        entry: 0,
+                        executable: 0,
+                        deployment: Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key: "b",
+                        },
+                        namespace: &b_namespace,
+                        uses: &b_uses,
+                        policies: &client_policy,
+                        choices: &b_choices,
+                    };
+                    let (inputs, a_index, b_index) = if iteration % 2 == 0 {
+                        ([a_input, b_input], 0u16, 1u16)
+                    } else {
+                        ([b_input, a_input], 1u16, 0u16)
+                    };
+                    let provider_policies = [0u16, 1u16].map(|instance| ProviderPolicy {
+                        slot: SlotRef {
+                            instance,
+                            target_slot: 4,
+                        },
+                        candidates: &candidates,
+                        limits: &limits,
+                    });
+                    let checked =
+                        NativeCapabilityBindings::check(graph, &inputs, &provider_policies)
+                            .unwrap();
+                    let a_provider = checked
+                        .providers()
+                        .iter()
+                        .find(|provider| {
+                            provider.slot.instance == a_index && provider.slot.target_slot == 4
+                        })
+                        .unwrap();
+                    let b_provider = checked
+                        .providers()
+                        .iter()
+                        .find(|provider| {
+                            provider.slot.instance == b_index && provider.slot.target_slot == 4
+                        })
+                        .unwrap();
+                    assert_eq!(
+                        a_provider.clients,
+                        [SlotRef {
+                            instance: b_index,
+                            target_slot: 2,
+                        }]
+                    );
+                    assert_eq!(
+                        b_provider.clients,
+                        [SlotRef {
+                            instance: a_index,
+                            target_slot: 2,
+                        }]
+                    );
+                    let a_related = related(&checked, a_index);
+                    let b_related = related(&checked, b_index);
+                    assert_ne!(a_related, b_related);
+                    let projections = (a_related, b_related);
+                    if let Some(expected) = &baseline {
+                        assert_eq!(expected, &projections);
+                    } else {
+                        baseline = Some(projections);
+                    }
+                });
+            }
+        }
+
+        #[test]
+        fn related_projection_follows_providers_without_absorbing_other_clients() {
+            with_inputs(|graph, inputs, policies| {
+                let original = NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                let mut choices = inputs[2].choices.to_vec();
+                choices[2].grant.as_mut().unwrap().limits.operation_budget += 1;
+                let mut changed = inputs.to_vec();
+                changed[2].choices = &choices;
+                let checked = NativeCapabilityBindings::check(graph, &changed, policies).unwrap();
+                assert_ne!(selection(&original), selection(&checked));
+                assert_eq!(related(&original, 0), related(&checked, 0));
+                assert_eq!(related(&original, 1), related(&checked, 1));
+                assert_ne!(related(&original, 2), related(&checked, 2));
+
+                let mut tighter = inputs[2].policies[0].limits.to_vec();
+                tighter[0].maximum_call_ticks -= 1;
+                let client_policy = [ServiceSlotPolicy {
+                    limits: &tighter,
+                    ..inputs[2].policies[0]
+                }];
+                let mut changed = inputs.to_vec();
+                changed[2].policies = &client_policy;
+                let checked = NativeCapabilityBindings::check(graph, &changed, policies).unwrap();
+                assert_ne!(
+                    original.providers()[0].effective,
+                    checked.providers()[0].effective
+                );
+                assert_ne!(related(&original, 0), related(&checked, 0));
+                assert_ne!(related(&original, 1), related(&checked, 1));
+
+                // Adding/removing a non-binding client does not change the
+                // provider or an existing consumer's rooted choices.
+                let mut broad = inputs.to_vec();
+                broad[2].policies = inputs[0].policies;
+                let all = NativeCapabilityBindings::check(graph, &broad, policies).unwrap();
+                let fewer = NativeCapabilityBindings::check(graph, &inputs[..2], policies).unwrap();
+                assert_eq!(all.providers()[0].effective, fewer.providers()[0].effective);
+                assert_ne!(selection(&all), selection(&fewer));
+                for root in [0, 1] {
+                    assert_eq!(related(&all, root), related(&fewer, root));
+                }
+            });
+        }
+
+        #[test]
+        fn related_projection_ignores_declaration_keys_and_action_table() {
+            let mut baseline = None;
+            for key in ["app", "renamed-app"] {
+                with_deployments(
+                    None,
+                    [
+                        Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key,
+                        },
+                        Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key: "provider",
+                        },
+                        Deployment {
+                            workspace: 7,
+                            user: 11,
+                            key: "other",
+                        },
+                    ],
+                    |graph, inputs, policies| {
+                        let capabilities =
+                            NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                        let full = selection(&capabilities);
+                        let rooted = related(&capabilities, 0);
+                        assert_eq!(&rooted[..8], b"SOSNREL1");
+                        if let Some((before_full, before_rooted)) = &baseline {
+                            assert_ne!(before_full, &full);
+                            assert_eq!(before_rooted, &rooted);
+                        } else {
+                            baseline = Some((full, rooted));
+                        }
+                        let base = checked_deployment(&capabilities);
+                        let actions = [NativeAction {
+                            name: "launch",
+                            instance: 0,
+                        }];
+                        let named = NativeDeploymentBindings::check(
+                            &capabilities,
+                            base.workspaces(),
+                            base.users(),
+                            base.instances(),
+                            &actions,
+                        )
+                        .unwrap();
+                        assert_ne!(base.selection_projection(), named.selection_projection());
+                        assert_eq!(base.related_projection(0), named.related_projection(0));
+                        assert_eq!(base.related_projection(3), Err(ResourceError::Reference));
+                        assert_eq!(
+                            base.related_projection(u16::MAX),
+                            Err(ResourceError::Reference)
+                        );
+                    },
+                );
+            }
         }
 
         #[test]
@@ -2684,6 +2986,12 @@ mod native_service_assembly {
                         bindings.selection_projection(),
                         moved.selection_projection()
                     );
+                    for root in 0..3u16 {
+                        assert_eq!(
+                            bindings.related_projection(root),
+                            moved.related_projection(remap(root))
+                        );
+                    }
                     for (before, after) in bindings.actions().iter().zip(moved.actions()) {
                         assert_eq!(before.name, after.name);
                         let old = &capabilities.instances()[usize::from(before.instance)];
@@ -2699,6 +3007,33 @@ mod native_service_assembly {
                             moved.instances()[usize::from(after.instance)]
                         );
                     }
+
+                    let mut unrelated_user = users;
+                    unrelated_user[1].limits.cpu_time_ns += 1;
+                    let changed = NativeDeploymentBindings::check(
+                        &capabilities,
+                        &workspaces,
+                        &unrelated_user,
+                        &instances,
+                        bindings.actions(),
+                    )
+                    .unwrap();
+                    assert_ne!(
+                        bindings.selection_projection(),
+                        changed.selection_projection()
+                    );
+                    assert_eq!(
+                        bindings.related_projection(0),
+                        changed.related_projection(0)
+                    );
+                    assert_eq!(
+                        bindings.related_projection(1),
+                        changed.related_projection(1)
+                    );
+                    assert_ne!(
+                        bindings.related_projection(2),
+                        changed.related_projection(2)
+                    );
 
                     let mut wrong_user = users;
                     wrong_user[1].user = 11;
@@ -2762,9 +3097,13 @@ mod native_service_assembly {
             let (content, service) = edges();
             with_graph(&[&root, &provider, &runtime], &content, &service, |graph| {
                 let capabilities = NativeCapabilityBindings::check(graph, &[], &[]).unwrap();
-                let empty = NativeDeploymentBindings::check(&capabilities, &[], &[], &[], &[])
-                    .unwrap()
-                    .selection_projection();
+                let empty_binding =
+                    NativeDeploymentBindings::check(&capabilities, &[], &[], &[], &[]).unwrap();
+                assert_eq!(
+                    empty_binding.related_projection(0),
+                    Err(ResourceError::Reference)
+                );
+                let empty = empty_binding.selection_projection();
                 // Magic, u64-sized four-byte empty forest, five empty u32 tables.
                 let mut expected = [0u8; 40];
                 expected[..8].copy_from_slice(b"SOSNSEL1");
@@ -3256,6 +3595,10 @@ mod native_service_assembly {
                         NativeCapabilityBindings::check(graph, &reordered, &moved_policies)
                             .unwrap();
                     assert_eq!(projection, selection(&checked));
+                    for old in 0..3 {
+                        let new = order.iter().position(|&i| i == old).unwrap() as u16;
+                        assert_eq!(related(&original, old as u16), related(&checked, new));
+                    }
                     assert_eq!(
                         original.dependency_forest().as_bytes(),
                         checked.dependency_forest().as_bytes()
@@ -3447,6 +3790,8 @@ mod native_service_assembly {
                         ]
                     );
                     let snapshot = (
+                        related(&joint, 0),
+                        related(&joint, 1),
                         selection(&joint),
                         joint.dependency_forest().as_bytes().to_vec(),
                         joint.providers()[0].effective.clone(),

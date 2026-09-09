@@ -84,6 +84,7 @@ pub enum Error {
 }
 
 pub struct NativeCapabilityBindings<'a> {
+    graph: &'a DependencyBindings<'a>,
     instances: Vec<NativeInstanceBindings<'a>>,
     providers: Vec<ResolvedProviderPolicy>,
     dependencies: DependencyForest,
@@ -95,7 +96,7 @@ impl<'a> NativeCapabilityBindings<'a> {
     /// Provider rows must be ordered by (instance input ordinal, target_slot).
     /// Per-origin quotas do not replace admission for all origins' total resources.
     pub fn check(
-        graph: &DependencyBindings<'a>,
+        graph: &'a DependencyBindings<'a>,
         inputs: &[InstanceInput<'a, '_>],
         policies: &[ProviderPolicy<'_>],
     ) -> Result<Self, Error> {
@@ -232,6 +233,7 @@ impl<'a> NativeCapabilityBindings<'a> {
             .collect();
         let dependencies = graph.dependency_forest(&roots).map_err(Error::Dependency)?;
         Ok(Self {
+            graph,
             instances,
             providers,
             dependencies,
@@ -258,6 +260,25 @@ impl<'a> NativeCapabilityBindings<'a> {
     /// choices. This is a dependency component, not the complete Assembly.
     pub fn dependency_forest(&self) -> &DependencyForest {
         &self.dependencies
+    }
+
+    /// Re-anchor the same checked package graph for a related Native subgraph.
+    /// The caller supplies already checked Native instance references.
+    pub(crate) fn dependency_forest_for(&self, instances: &[u16]) -> DependencyForest {
+        let roots: Vec<_> = instances
+            .iter()
+            .map(|&i| {
+                self.instances[usize::from(i)]
+                    .initial()
+                    .services()
+                    .code()
+                    .members()[0]
+                    .node
+            })
+            .collect();
+        self.graph
+            .dependency_forest(&roots)
+            .expect("checked Native roots")
     }
 }
 
