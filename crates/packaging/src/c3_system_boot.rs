@@ -755,8 +755,8 @@ impl C3SystemRootArtifact {
                 }
                 let read = self.bulk_buffer_windows[0];
                 let write = self.bulk_buffer_windows[1];
-                if read.mode != shared::boot_policy::MachineBulkBufferMode::WriteTransferred
-                    || write.mode != shared::boot_policy::MachineBulkBufferMode::ReadBorrowed
+                if read.mode != shared::system_boot::RAW_STORE_BLOCK_BUFFER_MODE
+                    || write.mode != shared::system_boot::RAW_STORE_BLOCK_BUFFER_MODE
                     || read.page_count != RAW_STORE_BLOCK_BUFFER_PAGE_COUNT
                     || write.page_count != RAW_STORE_BLOCK_BUFFER_PAGE_COUNT
                     || read.owner_mapping_index == write.owner_mapping_index
@@ -1274,7 +1274,7 @@ mod tests {
         );
         assert_eq!(
             raw_profile.bulk_buffer_windows[1].mode,
-            MachineBulkBufferMode::ReadBorrowed
+            MachineBulkBufferMode::WriteTransferred
         );
     }
 
@@ -1398,9 +1398,11 @@ mod tests {
         aliased_bulk.bulk_buffer_windows[1].owner_mapping_index =
             aliased_bulk.bulk_buffer_windows[0].owner_mapping_index;
         assert!(aliased_bulk.machine_boot_root_profile().is_err());
-        let mut wrong_bulk_mode = raw;
-        wrong_bulk_mode.bulk_buffer_windows[0].mode = MachineBulkBufferMode::ReadBorrowed;
-        assert!(wrong_bulk_mode.machine_boot_root_profile().is_err());
+        for index in 0..2 {
+            let mut wrong_bulk_mode = raw.clone();
+            wrong_bulk_mode.bulk_buffer_windows[index].mode = MachineBulkBufferMode::ReadBorrowed;
+            assert!(wrong_bulk_mode.machine_boot_root_profile().is_err());
+        }
 
         let raw = build_raw_store_root_artifact(
             &crate::root_elf::tests::raw_store_fixture_elf(),
@@ -1670,7 +1672,7 @@ mod tests {
         let MachineHandlePublicationProfile::Endpoint(endpoint_policy) =
             artifact.machine_handles[BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT as usize].publication
         else {
-            panic!("slot 1 must publish SOSBLOCK/v1");
+            panic!("slot 1 must publish SOSBLOCK/v2");
         };
         assert_eq!(endpoint_policy.rules.len(), 4);
         assert!(invocation_policy_rules_are_canonical(endpoint_policy.rules));
@@ -1702,7 +1704,7 @@ mod tests {
         );
         assert_eq!(
             endpoint_policy.rules[1].attachments[0].maximum_rights,
-            BUFFER_RIGHT_READ
+            BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE
         );
 
         let MachineHandlePublicationProfile::MachineFacet(_) =
@@ -1975,7 +1977,7 @@ mod tests {
         assert_eq!(bulk[0].mode, MachineBulkBufferMode::WriteTransferred);
         assert_eq!(bulk[1].profile_key, RAW_STORE_BLOCK_WRITE_PROFILE_KEY);
         assert_eq!(bulk[1].owner_mapping_index, 4);
-        assert_eq!(bulk[1].mode, MachineBulkBufferMode::ReadBorrowed);
+        assert_eq!(bulk[1].mode, MachineBulkBufferMode::WriteTransferred);
         assert!(qemu_virt_m1_c3::raw_store_bulk_buffer_profiles(3, 3).is_none());
         assert!(qemu_virt_m1_c3::raw_store_bulk_buffer_profiles(
             shared::boot_root::MAX_ROOT_IMAGE_MAPPINGS as u32,

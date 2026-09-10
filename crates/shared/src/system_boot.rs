@@ -780,6 +780,8 @@ pub const RAW_STORE_MEMORY_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
 pub const RAW_STORE_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
 pub const RAW_STORE_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
 pub const RAW_STORE_BLOCK_BUFFER_PAGE_COUNT: u32 = 1;
+pub const RAW_STORE_BLOCK_BUFFER_MODE: MachineBulkBufferMode =
+    MachineBulkBufferMode::WriteTransferred;
 /// C3 M1 raw-store mount verifier ceiling. The service still observes the complete live block
 /// namespace, but refuses an anchor whose committed prefix exceeds this package-bound budget.
 /// This is neither an on-disk format limit nor a Native ABI promise; a later private-paging
@@ -821,13 +823,13 @@ pub const PM_FAILURE_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator Failure v1\0"
 pub const MM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry ReadyContract v5\0";
 pub const MM_FAILURE_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry Failure v3\0";
 pub const BLOCK_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS VirtIO Block Driver ReadyContract v3\0";
+    b"ScriptOS VirtIO Block Driver ReadyContract v4\0";
 pub const BLOCK_DRIVER_FAILURE_DOMAIN: &[u8] = b"ScriptOS VirtIO Block Driver Failure v1\0";
 pub const RNG_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS VirtIO RNG Driver ReadyContract v3\0";
 pub const RNG_DRIVER_FAILURE_DOMAIN: &[u8] = b"ScriptOS VirtIO RNG Driver Failure v1\0";
 pub const RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS Persistent RawStore ReadyContract v2\0";
+    b"ScriptOS Persistent RawStore ReadyContract v3\0";
 pub const RAW_STORE_FAILURE_DOMAIN: &[u8] = b"ScriptOS Persistent RawStore Failure v1\0";
 pub const fn pm_process_self_handle() -> RawHandle {
     match RawHandle::new(
@@ -1446,6 +1448,7 @@ pub fn block_driver_ready_contract_digest() -> [u8; 32] {
         crate::memory_security::MemorySecurityClass::SystemSecret.raw(),
         crate::memory_security::MemorySecurityClass::Ordinary.raw(),
     ]);
+    hasher.update(&[RAW_STORE_BLOCK_BUFFER_MODE as u8]);
     *hasher.finalize().as_bytes()
 }
 
@@ -1621,6 +1624,8 @@ pub fn raw_store_ready_contract_digest() -> [u8; 32] {
     hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_ID[1].to_le_bytes());
     hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION.to_le_bytes());
     hasher.update(&CLOCK_RIGHT_READ_NOW.to_le_bytes());
+    hasher.update(&[RAW_STORE_BLOCK_BUFFER_MODE as u8]);
+    hasher.update(&(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE).to_le_bytes());
     *hasher.finalize().as_bytes()
 }
 

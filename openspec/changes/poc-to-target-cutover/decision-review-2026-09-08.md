@@ -7653,3 +7653,49 @@ formal-native。保留既有kernel和Entropy host警告。最终正式ELF的调�
 Credential→raw Secret联合门继续5.2。5.2/5.6/5.7均保持开放。内核栈继续按用户决策按需
 扩大，当前Thread/idle 256KiB基线不视为架构上限。未归属native_code_closure_corpus改动
 保持原样，不纳入本轮提交。
+
+## 163. block读写统一独占转交，接口v2（2026-09-10）
+
+继续§161的已授权方向。block Write虽然只读取业务输入，实际WriteTransferred provider
+PTE仍为RW，因此descriptor、machine maximum rights、kernel Start/Receive和provider实际
+observation必须一致，不能用READ子集伪装RW映射。本轮将原read/write两个独立profile均
+设为WriteTransferred，原OperationId 1/2/3/4和LBA/count/offset wire不变。InterfaceId保留
+原SOSBLOCK namespace，InterfaceRevision升为2、OperationSetId尾项升为2；没有旧版解码
+或运行期兼容分支。原Borrow仍只表示attachment的Invocation寿命，不表示ReadBorrowed。
+
+block Ready v4、raw Ready v3绑定新接口与独占模式；raw还绑定RW rights。完整root producer
+重验两个profile的mode，旧只读写窗口拒绝；active checked七根profile不在本轮重生成。
+这只是完整十一根替换的构建增量，不把未闭合的Secret bulk提早激活。
+
+raw写页生命周期已从实际Native路径复核。render只在owner拥有原BLOCK_WRITE_BUFFER时
+发生，返回的RawStoreAuthoredPage只持offset/digest，不借用output。call_block_once完成
+原TakeResult和Close后才允许复用；Close失败升级NonCanonicalSuccess，不能进入业务
+重试。runtime只对明确QueueExhausted重试；取消/不可用没有既有写效应时返回错误，有
+既有写效应或任何unknown路径仍Fatal。bootstrap原Cancelled重试同样先完成原terminal
+收取和Close。没有新增重试队列、cleanup循环或第二枚窗口。
+
+新增/扩展检查覆盖Write RW成功、旧RO拒绝且不占credit、GVA/length/access观察漂移、
+terminal release后旧transfer失效，以及read/write旧v1请求和两项ReadBorrowed profile
+拒绝。内核已有bulk_mapping_publication_is_multi_page_atomic_and_holds_execution_until_outer_visibility
+覆盖WriteTransferred期间owner无PTE、provider RW/NX、abort/terminal归还和外层可见性；
+无需为block业务另造一份PTE机制。quiescent_bulk_terminal_selects_exact_live_and_frozen_views
+本来就使用WriteTransferred，保留其退出冻结视图检查。
+
+packaging/shared/system-services全量809项通过，4项实际ELF测试默认ignored；block实际ELF
+完整producer单独通过，ELF 79336 bytes、plan 512 bytes、image 57344 bytes、DMA mapping
+index 3，PackageRevision为72e550b87e169a4be335637a59a56e9dd8f035759871ec03cefa0772b03c68d0。
+沿用测试provenance，不等同于完整signed generation信任验证。raw Native ELF构建同样通过。
+首轮新增长度漂移fixture误用了非整页2048 bytes，在构造观察时提前拒绝；复核后改为合法
+8192 bytes，重跑全量通过，实际抵达adapter的ObservationDrift门。
+
+kernel全935项通过（host RUST_MIN_STACK=16MiB），formal-c3 RV64交叉check与正式Native
+内核ELF构建通过。原formal runner完整call-depth段逐字提取执行通过，45个runtime ROOT
+最深231328/245760 bytes，独立bootstrap入口仍60816/65536 bytes。Thread/idle实际分配
+保持256KiB，内核与服务栈按实际容量需要增大，不为本次合同变化拆单帧。日志位于
+ target/block-exclusive- 前缀的full、kernel-full、native-block、native-raw、real-elf、
+kernel-check、formal-native与stack.log；调用图输出在target/block-exclusive-stack/。
+这是调用栈门证据，不声称本轮运行完整formal runner或QEMU。原有编译警告保留。
+
+raw payload暂存/窗口的Secret分类、Credential→raw exact Secret bulk门继续独立闭合；
+5.2/5.6/5.7仍开放。OpenSpec strict、目标文件rustfmt与diff检查通过；未归属的
+native_code_closure_corpus改动保持原样，不纳入提交。

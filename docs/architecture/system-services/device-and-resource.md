@@ -1130,9 +1130,9 @@ block数据面使用普通Endpoint/Invocation/Buffer，不新增BlockHandle、Re
 接口身份固定为：
 
 ```text
-InterfaceId      [0x534f_5342_4c4f_434b, 0x0000_0000_0000_0001] # SOSBLOCK/v1
-InterfaceRevision 1
-OperationSetId    0x534f_5342_4c4b_0001
+InterfaceId      [0x534f_5342_4c4f_434b, 0x0000_0000_0000_0001] # SOSBLOCK namespace
+InterfaceRevision 2
+OperationSetId    0x534f_5342_4c4b_0002
 Read              OperationId(1)
 Write             OperationId(2)
 Flush             OperationId(3)
@@ -1148,28 +1148,28 @@ prefix或原始VirtIO sector capacity。driver只能从Ready前核对过的一�
 
 #### C3 block driver root deployment contract
 
-C3 的第三个 canonical SYSTEM root 是 block driver（root index 2），direct dependency 只有
-MM（root index 1）。它的 EntryContract 固定为 `SOS.BLK.BOOT.v1`，initial HandleTable 必须
+七根canonical前缀中block driver的root index为3，direct dependency为Audit（root index 2），
+MM（root index 1）位于其StartAfter ancestry。它的 EntryContract 固定为 `SOS.BLK.BOOT.v1`，initial HandleTable 必须
 按下列五项从 slot 0 起连续物化；slot 是这个 package/EntryContract 的私有启动 ABI，不是所有
 driver 共用的全局 fd 表：
 
 | slot | handle | source | exact contract |
 |---:|---|---|---|
 | 0 | ProcessSelf | 当前 root | ProcessSelf v2.1，只授予 `SnapshotControlBuffer` bit0 |
-| 1 | block provider Endpoint | 当前 root | `SOSBLOCK/v1`，只含 Receive/WaitReceive |
+| 1 | block provider Endpoint | 当前 root | `SOSBLOCK/v2`，只含 Receive/WaitReceive |
 | 2 | BootMonotonic Clock | machine facet | Clock v1，只含 ReadNow |
 | 3 | Device | Frozen HiveBase inventory | QEMU boot block resource，Block、NoIommuBounce，MapMmio/BindDma/Control |
 | 4 | SystemMemory client Endpoint | MM root | `SOSMMPRO/v1`，只含 Invoke |
 
 Endpoint provider 与 Device 使用两个不同 symbolic resource key；前者标识 bundle 内唯一
-`SOSBLOCK/v1` provider，后者只供 machine policy 把 signed intent exact-or-reject 地绑定到
+`SOSBLOCK/v2` provider，后者只供 machine policy 把 signed intent exact-or-reject 地绑定到
 `BOOT_BLOCK_RESOURCE_DIGEST`，二者不得因都指向“块设备”而混成一个命名权威。SystemMemory
 client 必须精确指向 MM root 已发布的 provider key、interface revision 和 queue units，不能运行期
 按名字搜索 MM，也不能由 driver payload 自报 source root。
 
 machine invocation policy 只接受 direct、non-delegated、reply-bearing `Start`。Read/Write 的
-transport shape 精确为 2 inline words、1 descriptor word和1枚 Borrow Buffer；Read 的最大 child
-rights 是 `Read|Write`，Write 是 `Read`；Flush与DescribeNamespace精确为全零shape。四个operation的
+transport shape 精确为 2 inline words、1 descriptor word和1枚 Borrow Buffer；Read/Write 的最大 child
+rights 均为 `Read|Write`；Flush与DescribeNamespace精确为全零shape。四个operation的
 `operation_units=1`、per-origin outstanding ceiling=1，资源 reservation 分别绑定最大 4096-byte
 I/O、一个queue entry或零字节geometry observation；这不是物理 queue depth，也不能被 payload 放大。provider Endpoint 的
 有界 queue units、每次调用时限和 BootGeneration-lifetime handle deadline属于 machine policy，
@@ -1207,9 +1207,11 @@ attachment[0]        exact one Buffer, TransferMode::Borrow
 
 `Read`表示设备向client Buffer写入，因此attachment精确请求`Buffer.Read | Buffer.Write`；RISC-V没有
 可用的write-only leaf，`WriteTransferred`的provider mapping是RW，grant必须如实覆盖实际可访问集合。
-`Write`表示设备从client Buffer读取，因此只请求`Buffer.Read`。attachment的absolute deadline与Invocation deadline相同，operation
-budget和delegation depth均为0。这里的`Borrow`只描述Invocation lifetime，不能被解释成普通共享映射：
-SYSTEM MM预先封入Buffer generation的`WriteTransferred`或`ReadBorrowed`才决定provider PTE权限。IPC bulk
+`Write`表示设备从client Buffer读取，但同样以`WriteTransferred`独占转交原页，attachment也精确请求
+`Buffer.Read | Buffer.Write`。业务只读取输入不改变RW provider mapping的实际权限；owner在原Invocation
+完成收取并成功Close前不得访问该页。attachment的absolute deadline与Invocation deadline相同，operation
+budget为1、delegation depth为0。这里的`Borrow`只描述Invocation lifetime，不能被解释成普通共享映射：
+SYSTEM MM预先封入两个Buffer generation的`WriteTransferred`决定provider PTE权限。IPC bulk
 outer gate还必须要求child grant rights与sealed mapping access精确相等；只有maximum-rights policy不够，
 因为把request rights收窄为0却仍发布RO/RW PTE会使capability事实与真实访问不一致。
 形状与operation不匹配、rights缺失或夹带`BindDma`、`Move/Delegate`、Send、第二枚bulk Buffer都必须在handle/PTE/credit

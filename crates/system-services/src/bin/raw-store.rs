@@ -3060,8 +3060,8 @@ fn commit_generation_plan(
 ) -> Result<(), RawStoreGenerationError> {
     let mut write_effect = false;
     for ordinal in 0..plan.write_set_page_count() {
-        // SAFETY: this is the sole root thread, the provider only receives a scoped ReadBorrowed
-        // view after rendering completes, and the next render cannot occur before terminal reply.
+        // SAFETY: this sole owner renders before Start transfers the page exclusively. No local
+        // access occurs while block owns it; TakeResult/Close must succeed before the next render.
         let output = unsafe { &mut *BLOCK_WRITE_BUFFER.0.get() };
         let authored = match plan.render_write_set_page(ordinal, output) {
             Ok(authored) => authored,
@@ -3093,7 +3093,7 @@ fn commit_generation_plan(
     }
 
     // SAFETY: no write invocation is live; the transaction bytes remain unchanged until the
-    // terminal provider reply returns the invocation-scoped ReadBorrowed view.
+    // terminal collection and Close return the original WriteTransferred owner mapping.
     unsafe { (&mut *BLOCK_WRITE_BUFFER.0.get()).copy_from_slice(plan.transaction_page()) };
     match mode {
         CommitGenerationMode::Bootstrap => write_owner_buffer_page(

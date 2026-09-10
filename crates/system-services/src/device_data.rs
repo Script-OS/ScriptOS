@@ -146,12 +146,14 @@ impl BlockRequest {
                     ..
                 },
                 Some((transfer, observation)),
-            ) if observation.access() == BUFFER_RIGHT_READ => Ok(Self::Write {
-                lba,
-                block_count,
-                buffer: BoundBufferWindow::from_kernel_observation(transfer, observation),
-                buffer_offset,
-            }),
+            ) if observation.access() == BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE => {
+                Ok(Self::Write {
+                    lba,
+                    block_count,
+                    buffer: BoundBufferWindow::from_kernel_observation(transfer, observation),
+                    buffer_offset,
+                })
+            }
             (BlockEndpointRequest::Flush, None) => Ok(Self::Flush),
             _ => Err(BlockServiceProtocolError::InvalidShape),
         }
@@ -619,7 +621,7 @@ impl<const N: usize> BlockQueue<N> {
                 block_count,
                 Some(buffer),
                 buffer_offset,
-                Some(BufferCustody::ReadBorrowed),
+                Some(BufferCustody::WriteTransferred),
             ),
             BlockRequest::Flush => return Ok(0),
         };
@@ -1086,6 +1088,18 @@ mod tests {
                 write_wire,
                 Some(binding(BufferCustody::WriteTransferred, 4096)),
             ),
+            Ok(BlockRequest::Write {
+                lba: 2,
+                block_count: 1,
+                buffer: window(BufferCustody::WriteTransferred, 4096),
+                buffer_offset: 0,
+            })
+        );
+        assert_eq!(
+            BlockRequest::from_endpoint(
+                write_wire,
+                Some(binding(BufferCustody::ReadBorrowed, 4096)),
+            ),
             Err(BlockServiceProtocolError::InvalidShape)
         );
     }
@@ -1176,6 +1190,67 @@ mod tests {
             .unwrap();
         let completed = queue.take_completion(next_ticket).unwrap();
         adapter.release_after_terminal(completed.request()).unwrap();
+    }
+
+    #[test]
+    fn endpoint_adapter_accepts_write_transferred_window_and_rejects_reobservation_drift() {
+        let raw = RawHandle::new(3, 7, HandleType::Buffer).unwrap();
+        let wire = BlockEndpointRequest::write(2, 1, 0, raw).unwrap();
+        let envelope = received_envelope(8, 10, wire);
+        let observation = BufferLocalWindowObservation::new(
+            0x5000_0000,
+            4096,
+            BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        )
+        .unwrap();
+        let mut adapter = BlockEndpointAdapter::<1>::new();
+        let mut queue = BlockQueue::<1>::new(8, 512, 4096, 5).unwrap();
+        let (ticket, request) = adapter
+            .submit_received(&mut queue, envelope, Some(observation))
+            .unwrap();
+        assert_eq!(
+            request.buffer_window().unwrap().custody(),
+            BufferCustody::WriteTransferred
+        );
+        assert_eq!(adapter.revalidate(request, observation), Ok(observation));
+        let read_only =
+            BufferLocalWindowObservation::new(0x5000_0000, 4096, BUFFER_RIGHT_READ).unwrap();
+        assert_eq!(
+            adapter.revalidate(request, read_only),
+            Err(BlockAdapterError::ObservationDrift)
+        );
+        let gva_drift = BufferLocalWindowObservation::new(
+            0x5000_1000,
+            4096,
+            BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        )
+        .unwrap();
+        assert_eq!(
+            adapter.revalidate(request, gva_drift),
+            Err(BlockAdapterError::ObservationDrift)
+        );
+        let length_drift = BufferLocalWindowObservation::new(
+            0x5000_0000,
+            8192,
+            BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        )
+        .unwrap();
+        assert_eq!(
+            adapter.revalidate(request, length_drift),
+            Err(BlockAdapterError::ObservationDrift)
+        );
+        queue.mark_dispatched(ticket).unwrap();
+        queue
+            .complete(ticket, BlockCompletionOutcome::Success)
+            .unwrap();
+        let completion = queue.take_completion(ticket).unwrap();
+        adapter
+            .release_after_terminal(completion.request())
+            .unwrap();
+        assert_eq!(
+            adapter.revalidate(request, observation),
+            Err(BlockAdapterError::StaleTransfer)
+        );
     }
 
     #[test]
@@ -1272,6 +1347,15 @@ mod tests {
             }),
             Err(BlockDataError::InvalidRequest)
         );
+        assert_eq!(
+            queue.submit(BlockRequest::Write {
+                lba: 0,
+                block_count: 1,
+                buffer: window(BufferCustody::ReadBorrowed, 4096),
+                buffer_offset: 0,
+            }),
+            Err(BlockDataError::InvalidRequest)
+        );
         assert_eq!(queue.occupied(), 0);
         assert_eq!(queue.maximum_transfer_bytes(), 4096);
         let mut wide_queue = BlockQueue::<1>::new(16, 512, 4096, 5).unwrap();
@@ -1320,7 +1404,7 @@ mod tests {
             .submit(BlockRequest::Write {
                 lba: 1,
                 block_count: 1,
-                buffer: window(BufferCustody::ReadBorrowed, 4096),
+                buffer: window(BufferCustody::WriteTransferred, 4096),
                 buffer_offset: 0,
             })
             .unwrap();
@@ -1379,7 +1463,7 @@ mod tests {
         let write = BlockRequest::Write {
             lba: 1,
             block_count: 1,
-            buffer: window(BufferCustody::ReadBorrowed, 4096),
+            buffer: window(BufferCustody::WriteTransferred, 4096),
             buffer_offset: 0,
         };
         let ticket = queue.submit(write).unwrap();

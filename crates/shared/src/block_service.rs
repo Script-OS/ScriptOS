@@ -12,8 +12,8 @@ use crate::kernel_abi::{
 };
 
 pub const BLOCK_SERVICE_INTERFACE_ID: [u64; 2] = [0x534f_5342_4c4f_434b, 0x0000_0000_0000_0001];
-pub const BLOCK_SERVICE_INTERFACE_REVISION: u32 = 1;
-pub const BLOCK_SERVICE_OPERATION_SET_ID: u64 = 0x534f_5342_4c4b_0001;
+pub const BLOCK_SERVICE_INTERFACE_REVISION: u32 = 2;
+pub const BLOCK_SERVICE_OPERATION_SET_ID: u64 = 0x534f_5342_4c4b_0002;
 pub const BLOCK_SERVICE_OPERATION_READ: OperationId = OperationId(1);
 pub const BLOCK_SERVICE_OPERATION_WRITE: OperationId = OperationId(2);
 pub const BLOCK_SERVICE_OPERATION_FLUSH: OperationId = OperationId(3);
@@ -189,7 +189,7 @@ impl BlockEndpointRequest {
 
     /// Encode the exact control descriptor that a client snapshots before `Endpoint::Invoke`.
     /// The attached Buffer remains Invocation-scoped `Borrow`; the sealed Buffer generation, not
-    /// this record, decides whether the provider receives ReadBorrowed or WriteTransferred access.
+    /// this record, decides whether the provider receives WriteTransferred access.
     pub fn encode_buffer_descriptor(
         self,
         deadline: AbsoluteDeadline,
@@ -208,7 +208,11 @@ impl BlockEndpointRequest {
                 buffer_offset,
                 buffer,
                 ..
-            } => (buffer_offset, buffer, BUFFER_RIGHT_READ),
+            } => (
+                buffer_offset,
+                buffer,
+                BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+            ),
             Self::Flush | Self::DescribeNamespace => return None,
         };
         if !is_buffer(buffer) || deadline.clock_epoch == 0 || !deadline.is_well_formed() {
@@ -508,7 +512,7 @@ mod tests {
         let write = BlockEndpointRequest::write(9, 2, 4096, buffer()).unwrap();
         for (request, expected_rights) in [
             (read, BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE),
-            (write, BUFFER_RIGHT_READ),
+            (write, BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE),
         ] {
             let bytes = request.encode_buffer_descriptor(DEADLINE).unwrap();
             let mut header = [0; InvocationDescriptorHeader::BYTE_LEN];
@@ -534,6 +538,18 @@ mod tests {
     fn provider_decode_rejects_delegation_caller_drift_and_noncanonical_shapes() {
         let request = BlockEndpointRequest::read(7, 1, 0, buffer()).unwrap();
         assert_eq!(BlockEndpointRequest::decode(envelope(request)), Ok(request));
+
+        for request in [
+            request,
+            BlockEndpointRequest::write(7, 1, 0, buffer()).unwrap(),
+        ] {
+            let mut old_revision = envelope(request);
+            old_revision.interface_revision = 1;
+            assert_eq!(
+                BlockEndpointRequest::decode(old_revision),
+                Err(BlockServiceProtocolError::InvalidShape)
+            );
+        }
 
         let mut malformed = envelope(request);
         malformed.delegated = true;

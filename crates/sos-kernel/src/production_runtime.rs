@@ -7528,7 +7528,7 @@ where
             (
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 shared::block_service::BLOCK_SERVICE_OPERATION_WRITE,
-            ) => BUFFER_READ,
+            ) => BUFFER_READ_WRITE,
             (
                 shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
                 shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH,
@@ -8577,14 +8577,7 @@ where
             let (handle, rights) = crate::capability::preflight_borrowed_request_attachment(
                 table, invocation, buffer,
             )?;
-            let required = match (root, request.operation) {
-                (
-                    shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
-                    shared::block_service::BLOCK_SERVICE_OPERATION_WRITE,
-                ) => BUFFER_READ,
-                _ => BUFFER_READ_WRITE,
-            };
-            if rights != required {
+            if rights != BUFFER_READ_WRITE {
                 return Err(KernelStatus::StalePermit);
             }
             if let Some(encoded) = prepared.encoded_envelope() {

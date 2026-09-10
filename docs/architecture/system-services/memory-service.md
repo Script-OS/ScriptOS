@@ -919,8 +919,8 @@ MM 从当前 Invocation 的 kernel-owned caller identity 解析 owner，不接�
 以 `(generation, owner, request_id)` 从唯一 `ObjectAuthority` 解析 Buffer，并要求 current MM HandleTable 中只有
 一枚 exact source handle；再用 active `MemoryControl` 的 `(owner_root_index, profile_key)` binding 重验 owner
 mapping、Endpoint/publication/epoch、下游 provider、provider mapping、mode、长度、grant deadline 与 operation
-budget。raw-store 的两个 profile 分别指向 block 的 `WriteTransferred` read window 与 `ReadBorrowed` write
-window；Entropy 的唯一 SystemSecret profile 指向 rng 的 `WriteTransferred` source window。SYSTEM MM 不得
+budget。raw-store 的两个 profile 分别指向 block 的 read/write window，两者均为 `WriteTransferred`、RW
+独占转交；Entropy 的唯一 SystemSecret profile 指向 rng 的 `WriteTransferred` source window。SYSTEM MM 不得
 把自己写入 `BulkBufferBinding.provider`，也不得仅凭 Reply route 证明数据面 route。
 
 成功只返回 `[owner_gva, length] + exact one Buffer`，source descriptor 必须为全零收窄字段的
@@ -953,8 +953,8 @@ canonical集合后使其Active，materializer retirement同时擦除自己的临
 Buffer本身在调用间保持CallerOwned；每次Invocation的PTE restriction/provider publication/return仍由IPC
 outer transaction完成。相同profile request重放返回同一Buffer object和原grant，不能再次建provider
 mapping或滚动deadline。一个profile只铸造一个Buffer；需要双向协议时必须使用两个独立mapping/profile，
-例如raw store分别使用block-read `WriteTransferred`与block-write `ReadBorrowed`，不得把同一generation
-运行时改mode。
+例如raw store为block-read和block-write各保留一个`WriteTransferred`窗口，两者不别名；不得把
+同一generation运行时改mode。
 
 这项扩展不新增HandleType、Buffer服务、Volume对象或InitialHandleSourceKind。它复用既有Buffer、SYSTEM
 MM、Endpoint与bulk custody机制，但为DMA和non-DMA Endpoint bulk保留不同profile/operation/rights，从类型上阻止
