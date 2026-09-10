@@ -6,25 +6,17 @@
 mod tests;
 
 use crate::identity_recovery::{RecoveredHistory, RecoveryError};
-use runtime_native::trap::{
-    ControlBufferSnapshot, KernelCallError, KernelCallSuccess, RawStoreInvocation, TrapCall,
-};
+use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
 use shared::kernel_abi::{AbsoluteDeadline, InvocationResultEnvelope, RawHandle};
 use shared::raw_store::RAW_STORE_PAGE_BYTES;
 use shared::raw_store_service::{
     RawStoreEndpointRequest as Request, RawStoreProviderStatus as Status, RawStoreRefObservation,
-    RawStoreServiceProtocolError, RawStoreServiceReply, RawStoreSessionObservation,
-    RAW_STORE_REF_OBSERVATION_BYTES, RAW_STORE_SESSION_OBSERVATION_BYTES,
+    RawStoreServiceReply, RawStoreSessionObservation, RAW_STORE_REF_OBSERVATION_BYTES,
+    RAW_STORE_SESSION_OBSERVATION_BYTES,
 };
 use shared::{identity_creation, system_boot};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadError {
-    Kernel(KernelCallError),
-    Protocol(RawStoreServiceProtocolError),
-    Provider(Status),
-    Body,
-}
+pub use crate::boot_invocation::RawCallError as ReadError;
 
 /// Recover only from Identity's sealed raw Endpoint and its domain's claimed objects.
 ///
@@ -191,55 +183,15 @@ fn call_raw(
     request: Request,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<RawStoreServiceReply, ReadError> {
-    let end = deadline(execute).map_err(ReadError::Kernel)?;
-    let descriptor = request
-        .encode_buffer_descriptor(end)
-        .ok_or(ReadError::Body)?;
     let handles = system_boot::identity_initial_handles();
-    let snapshot_call = TrapCall::snapshot_control_buffer(
+    crate::boot_invocation::raw_call(
         handles[system_boot::IDENTITY_PROCESS_SELF_SLOT as usize],
-        descriptor.as_bytes().as_ptr() as u64,
-        descriptor.len() as u64,
-        end,
-    )
-    .map_err(|status| ReadError::Kernel(KernelCallError::Kernel(status)))?;
-    // Snapshot copies these original, live descriptor bytes synchronously before they expire.
-    let snapshot = execute(snapshot_call)
-        .and_then(|result| {
-            ControlBufferSnapshot::from_call_success(result, descriptor.len() as u64)
-        })
-        .map_err(ReadError::Kernel)?;
-    let start = TrapCall::raw_store_service_invoke_start(
+        handles[system_boot::IDENTITY_CLOCK_SLOT as usize],
         handles[system_boot::IDENTITY_RAW_CLIENT_SLOT as usize],
+        system_boot::IDENTITY_RAW_REQUEST_WINDOW_TICKS,
         request,
-        snapshot.handle(),
-        end,
+        execute,
     )
-    .map_err(KernelCallError::Kernel)
-    .and_then(&mut *execute)
-    .and_then(|result| RawStoreInvocation::from_call_success(request, result));
-    let snapshot_close = TrapCall::close_control_buffer(snapshot.handle())
-        .map_err(KernelCallError::Kernel)
-        .and_then(&mut *execute)
-        .and_then(KernelCallSuccess::expect_empty);
-    let invocation = match (start, snapshot_close) {
-        (Ok(invocation), _) => invocation,
-        (Err(error), Ok(())) => return Err(ReadError::Kernel(error)),
-        (Err(_), Err(_)) => return Err(ReadError::Kernel(KernelCallError::NonCanonicalSuccess)),
-    };
-    // Even descriptor-close failure after Start must reap this invocation before failing.
-    let result = take_terminal(invocation.invocation(), end, execute);
-    let close = invocation
-        .close()
-        .map_err(KernelCallError::Kernel)
-        .and_then(&mut *execute)
-        .and_then(KernelCallSuccess::expect_empty);
-    if snapshot_close.is_err() || close.is_err() {
-        return Err(ReadError::Kernel(KernelCallError::NonCanonicalSuccess));
-    }
-    invocation
-        .decode_result(result.map_err(ReadError::Kernel)?)
-        .map_err(ReadError::Protocol)
 }
 
 pub(crate) fn take_terminal(

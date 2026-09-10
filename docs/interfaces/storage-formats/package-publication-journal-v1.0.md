@@ -165,3 +165,10 @@ exact desired，并重放原Conflict receipt。当前Head的candidate从磁盘�
 从实际revision索引另读，不能把后到candidate当成原winner。roster增补仍可重验原证明；
 撤销key或epoch变化后当前检查失败，RecoverOpen后的旧Published/Existing历史仍保留。
 4.4设计门已按原要求核对完成；实际服务授权、未知效果停机和容量不足接线仍待C4实施。
+
+临时§168增加`system-services::package_raw`的Native读取路径。它从原DescribeSession、
+ReadRef和ReadObjectRange逐次恢复上述原bytes，复用Identity已有的Snapshot/Start和terminal
+收尾；只有成功TakeResult及必要Close以后才复制MM owner窗口，任何失败撤销旧观察。
+超时只回收同一invocation，不能消费迟到成功继续恢复。当前入口要求调用方先建立真实
+Package initial handles、MM Ordinary独占窗口和raw domain授权；该Entry/profile尚待接线，
+不由此读取函数或scripted executor产生权限、完整包准入或Ready。

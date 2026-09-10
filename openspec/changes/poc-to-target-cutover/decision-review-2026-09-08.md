@@ -7893,3 +7893,52 @@ ELF、allocator、Endpoint或Ready。没有内核运行代码变更，本轮未�
 日志在target/package-journal-{durable,full,rv64,native}.log。OpenSpec strict、目标rustfmt和
 完整diff检查通过。5.3/5.6/5.7继续开放；未归属native_code_closure_corpus修改保持原样，
 不纳入提交。
+
+## 168. Package journal的Native raw调用路径（2026-09-10）
+
+沿5.3把§167恢复器接到原raw Endpoint调用。先DescribeSession取得实际store/anchor，再读
+固定journal Head，按原对象ID逐条读取完整SOSPPJ01，最后从同一domain核对revision Ref。
+业务恢复仍由同一RecoveredJournal处理，不建立RAM published表或另一份history规则。
+ReadRef只有原NotFound能形成缺席；坏session/ref正文、inline/body不一致、对象长度/hash/
+store错误和provider/transport失败均停止。读取器在Session调用前就撤销旧history观察。
+
+Identity原raw调用的Snapshot→Start→snapshot Close→Wait/TakeResult→invocation Close
+移入已有boot_invocation，Identity与Package共用，原顺序和错误语义保持。已Start的调用在
+snapshot Close失败后仍尝试收尾；超时只取消并回收原invocation，迟到成功不能重新作为
+恢复证据。只有原terminal delivery和必要Close全部成功以后才读取owner页，每次复制在
+下一次调用以前结束。Credential的Secret stack仍使用自己的Ordinary控制窗口路径，不能
+把这里从Ordinary stack做Snapshot的帮助函数直接接过去。
+
+本段要求调用方交付一个一页Ordinary RW、WriteTransferred/ReturnOnAnyTerminal MM窗口，
+journal/Session/Ref都能完整容纳，实际交付仍待Entry/profile接线。ProcessSelf、Clock、raw Endpoint、Buffer与调用期限
+由未来Package Entry的sealed合同传入，不从payload、磁盘role或环境变量构造；读取器不
+签发这些来源，也不借Identity的槽位充当Package initial table。MM owner/window和本代
+Package独占domain授权仍是Entry/联合profile前置。此处只关闭journal读取路径，不固定
+完整包验证的bulk大小或未来整个root的预算，不产生占位Entry或Ready。
+
+返回的Session是最初的原始观察，不能当作下一笔mutation的预留号码。恢复期间Package
+自身不写入，其它domain可以推进anchor；原Head和不可变索引仍受起始可信anchor约束。
+完整Native验证继续需要§166的当前policy、对象/claim和D122 runtime heap，不能为链接
+Package root加临时bump heap。catalog、真实Entry/Ready、MM来源与十一根接线继续原任务。
+内核栈策略保持按完整调用链扩大，本轮不做单帧优化。
+
+服务库68项测试通过，其中新增7项Package raw脚本检查真实TrapCall解码、完整descriptor、
+exact Endpoint Start与terminal事件顺序。覆盖空Head、Published完整原链、pending Prepare
+及缺席index、session/ref inline与正文漂移、原object长度/hash/store、Head/index provider
+失败与object NotFound、取消后迟到成功、snapshot Close/Take/Close失败时不访问sentinel
+owner，以及无效窗口几何/零调用预算在任何trap前拒绝。测试句柄与回执是有类型脚本输入，
+不冒充本代已激活的Package Endpoint或MM签发事实。
+
+ScriptOS自定义target的Native服务库构建通过。共用调用路径后的真实Identity ELF重新构建，
+并通过原完整producer检查：ELF 158376 bytes、plan 512 bytes、image 131072 bytes、raw mapping
+index 3，测试工件stack 256KiB；PackageRevision为
+1ce931c0912c87f7b87308c59c13627968ca312d184d4f184f150371a8cf62e5。
+其provenance仍为原测试fixture，不证明完整generation信任或服务调用栈门。没有Package
+ELF/Ready和部分十一根启动；实际各root栈、D90/D130以及signed/QEMU继续5.6–5.8。
+
+全量package-native-core/packaging/shared/system-services回归827项通过，5项真实ELF专用
+测试仍默认ignored（本轮另行显式运行Identity工件检查）。原606个Package磁盘中断组合、
+Identity/Credential恢复、当前trust撤销和raw mount/RecoverOpen验证保持通过。OpenSpec
+strict、目标rustfmt及diff检查通过。日志在target/package-raw-{unit,native,identity-native,
+identity-artifact,full}.log。本轮没有内核运行代码变更，未重跑内核或QEMU门。
+5.3/5.6/5.7保持开放；未归属native_code_closure_corpus修改原样保留，不纳入提交。

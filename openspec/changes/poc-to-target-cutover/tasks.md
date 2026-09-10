@@ -494,6 +494,7 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
 - [ ] 5.3 实现Package root及原raw adapter：从实际claim/record/对象/证明重查current trust，执行已定first-published-wins与journal恢复，提供绑定catalog commitment及exact revisions的验证结果；original raw corpus与真实服务核心覆盖缺页、坏内容、撤销、reply-loss与容量边界，不以RAM published表或私有closure替代持久事实。
   - 临时§166：完整Native/ABI/profile/provenance/存储映射验证从host整体迁入no_std+alloc共用核心，原host调用和持久corpus改用同一实现；storage回调使用caller-owned scratch，避免Native窗口跨调用借用。真实Package Entry/Ready、D122 heap、raw/journal与catalog服务仍待接线，不勾选。
   - 临时§167：Package服务核心从原Head及immutable journal bytes完成有界恢复，整链核对caller/token唯一性和历史Published/Existing的原索引，保留历史NotPublished；恢复失败先撤销旧查询。原606个磁盘前缀改用该核心；实际raw IPC、完整验证/current trust、catalog、Entry/Ready及heap继续接线，不勾选。
+  - 临时§168：Package Native journal读取路径调用原raw Session/ReadRef/ReadObjectRange，复用Identity的Snapshot与terminal收尾，只有归还成功才复制owner页；失败撤销旧history，迟到成功不恢复业务。完整Package Entry/initial合同、MM窗口/profile、完整包验证与D122 heap、catalog和十一根运行仍待接线，不勾选。
 - [ ] 5.4 实现分离Identity/Credential roots和各自domain恢复，严格检查记录schema、引用与幂等性；空库不建默认用户/密码/membership，恢复记录不签发认证/admission。Credential控制面Ready与CryptoReady分开，秘密暂存和失败路径按原class/bulk/scrub验证；enrollment、KDF执行与可信登录留给C5。
   - 临时§153：Identity固定存储与Head逆向读取落地，ReadRef/对象失败保留且撤销旧观察，获取前执行64-event/local预算，原双domain磁盘corpus改走同一读取器。完整恢复后才可查询；Native raw IPC/MM source与Identity实际入口仍待接线，不勾选。
   - 临时§154：Identity Native raw适配器复用原Snapshot/RawStoreInvocation/Wait/TakeResult/Close，完整读取Session、Head及原对象后交给同一读取器；超时只取消回收原调用，迟到成功不能恢复业务。当前依赖入口核验MM owner窗口，尚未交付Identity ELF/Ready和十一根启动，不勾选。

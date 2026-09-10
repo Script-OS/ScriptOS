@@ -18,6 +18,8 @@ pub mod identity_recovery;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod identity_runtime;
 pub mod mm_registry;
+#[cfg(any(target_os = "scriptos", test))]
+pub mod package_raw;
 pub mod package_recovery;
 
 use mm_registry::{MmBootRegistryError, MmRuntimeLayoutError};
