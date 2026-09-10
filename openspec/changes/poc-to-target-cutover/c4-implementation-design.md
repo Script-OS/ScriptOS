@@ -91,7 +91,9 @@ exact SYSTEM block私有区；原pin/receipt重验及D90 quiesce/scrub不绕过�
 API。§161完成block每次设备完成/reset后的payload擦除；§162接入其classified ELF工件、
 Ready v3及boot/MM/live Device的原Secret DMA绑定。§163将block接口修订为v2、读写均为
 WriteTransferred/RW，block/raw Ready分别更新为v4/v3；原OperationId与业务含义保留。
-raw的classified暂存/窗口和Secret bulk仍待5.2，十一根一次接线与实际signed/QEMU验收要求不变。
+§164已接入raw read/write、transfer/mutation scratch与stack的Secret分类及原raw→block窄bulk门，
+Ready v4绑定新class。Credential→raw Secret门、四domain/staging及完整服务栈核算继续5.2/5.6；
+十一根一次接线与实际signed/QEMU验收要求不变。
 
 临时§141已实现[Identity UserRecord v1](../../../docs/interfaces/storage-formats/identity-user-record-v1.0.md)
 的shared严格codec和相邻修订检查，原创建来源内联Receive投影与持久token，避免与创建commit

@@ -937,8 +937,13 @@ profile完整覆盖；Endpoint client必须指向StartAfter ancestry中的唯一
 GVA、page list、access mode或workspace。target slot是进程sealed HandleTable中的本地身份，不是
 InitialHandlePlan record ordinal；handle intent可以稀疏占槽，任何把ordinal当slot的实现都必须拒绝。
 “non-DMA”只描述数据面类型，不等于`MemorySecurityClass::Ordinary`：通用profile必须拒绝SystemSecret；
-唯一例外是boot联合语义门批准的Entropy source scratch，它必须全等匹配exact SOSENTSR client、canonical
-rng provider、direct/nondelegated WriteTransferred与唯一一页SystemSecret mapping。
+允许的例外由boot联合语义门逐项固定：Entropy source scratch全等匹配exact SOSENTSR client、
+canonical rng provider和唯一一页SystemSecret mapping；raw到block则必须是canonical raw Entry/角色、
+仅直接依赖block、无DMA及完整read/write两profile，exact SOSBLOCK/v2 client/queue/rights/depth和
+预算均匹配。两类都使用direct/nondelegated WriteTransferred。raw两页、唯一private scratch与stack
+必须保持Secret，空/部分profile或任一降级不能落回普通分支。runtime仍从原MemoryControl sealed
+binding、live owner mapping及provider route重验同一事实，Secret provider memory保持Private，
+WriteTransferred表示Buffer的独占custody。Credential到raw的Secret窗口须由后续独立联合门接入。
 
 MM从active import registry解析owner Process/AddressSpace/MappingRecord与client Endpoint，再从live
 provider Process/AddressSpace选择随机runtime projection，建立同一MemoryObject window的exact provider

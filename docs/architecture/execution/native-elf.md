@@ -105,6 +105,11 @@ Ready contract，两个driver package也不得互换Device class、DMA direction
 C3已按D131包含PM/MM/Audit/block/virtio-rng/raw-store/Entropy七根；真实ELF、plan/image与
 provenance可由formal verifier重建，signed raw七根Ready、raw-store mount和Entropy CryptoReady
 已有test BootGeneration运行证据，具体工件与故障边界见plan当前快照。
+C4 raw-store producer只接受原Entry的六个PT_LOAD：RX、R、Ordinary data/control，以及三个以absolute
+marker标识的无文件RW/NX段。read/write各一页，第三段容纳原transfer/mutation scratch；三段与服务栈
+均为SystemSecret，startup保持Ordinary。第三段容量来自真实ELF，不能额外添加未声明的可写段。
+零初始化存储不等于Rust值初始化，含非零哨兵的mutation scratch由入口通过MaybeUninit完成构造。
+
 Package Store/Identity/Credential/bootstrap assembler只在C4的新generation中与这七根原子形成
 exact十一根，完成无用户的包/装配输入准备；首次普通用户Native执行在C5经真实admission后
 验收（D125/D128/D131）。旧

@@ -7699,3 +7699,66 @@ kernel-check、formal-native与stack.log；调用图输出在target/block-exclus
 raw payload暂存/窗口的Secret分类、Credential→raw exact Secret bulk门继续独立闭合；
 5.2/5.6/5.7仍开放。OpenSpec strict、目标文件rustfmt与diff检查通过；未归属的
 native_code_closure_corpus改动保持原样，不纳入提交。
+
+## 164. raw物理页与暂存分类，沿原MM转交到block（2026-09-10）
+
+继续§161/163，不按请求domain临时分类。raw恢复会先读整页，transfer scratch保存对象输出，
+mutation的receipt/object/claim path保存整页输入；即便之后只解释为metadata，也不能由此
+推断原bytes不含秘密。原BLOCK_READ_BUFFER/BLOCK_WRITE_BUFFER保持各一页，原transfer/
+mutation暂存合入一个独立NOLOAD RW/NX段，三段与服务栈全部SystemSecret。公开CONTROL/
+RECEIVE/RESULT仍Ordinary；walker只保存期待项、key/digest/count，segment ledger和allocation
+authoring也不保存object payload，保持原metadata位置。当前ObjectPut staging仍为零页，
+不把新scratch当作四domain或staging授权。
+
+RawStoreMutationScratch的EMPTY含source_path_index=u8::MAX，不能从名字推断全零有效。
+原static改为MaybeUninit，在唯一Native入口完成类型构造后，才把唯一&mut交给service owner；
+原scrub与owner生命周期保留。无新增Buffer、运行期profile或reclaim路径。真实LLVM将该
+构造写入原存储，raw_store_main帧7392 bytes；没有手工拆单帧或改变业务算法。
+
+producer只按原RAW_STORE_ENTRY选择RawStore模式，要求原两项一页bulk且无DMA。六个
+PT_LOAD由真实ELF和absolute marker对账：RX、R、Ordinary data/control、read、write、scratch。
+最后三项必须无文件bytes、RW/NX且不别名，不接受其它Entry带raw profile或旧五段分支。
+scratch容量由完整签名plan绑定，允许按实际实现增大，不新造一份运行期页预算。raw Ready
+升v4，绑定原WT/RW、操作预算/deadline以及四个Secret用途和Ordinary control；原machine
+budget/queue constants移入shared同源定义，数值未变。
+
+boot与完整artifact共用raw storage class检查：read/write/stack及唯一额外private scratch
+为Secret，其它mapping为Ordinary。boot窄门还要求canonical raw index/role/Entry、仅直接
+依赖block、exact两个有序profile、slot/页数/WT/预算/deadline和block client接口v2/rights/
+depth/queue全等。空或部分profile必须进入拒绝门，不能跳过或退回Ordinary路径。
+
+runtime沿原MemoryControl sealed profile与live owner mapping重新核对同一root/Entry/
+完整set digest与count、profile selector/预算和block provider Entry/route/interface/opset。
+两页均复用原derive_transferred_system_secret_provider_mapping；Secret provider mapping
+仍Private，WriteTransferred表示Buffer独占custody，不能把它改成共享Secret内存。
+原resident identity、source lease、Endpoint generation、provider StartFact和PTE发布/归还
+仍由现有外层与lifecycle共同重验。新增不接受Credential→raw或其它Secret窗口。
+
+实际raw Native ELF及完整producer通过：ELF 522232 bytes、plan 640 bytes、image 753664
+bytes，8条最终mapping。read/write各4096 bytes；scratch 172032 bytes（168KiB），file
+bytes为0。本轮实际工件用512KiB服务栈、image object ordinal 23；PackageRevision为
+4b9939e0bb7db207ddb2081204be4e39014162d162e3796cec142cebee40ef0c。
+该检查使用测试provenance，不声称完整signed generation信任或十一根运行已验收。
+
+验证：packaging/shared/system-services全量810项通过，5项真实ELF检查默认ignored，其中
+raw实际ELF已独立运行；kernel全937项通过，新增额外Secret mapping拒绝后boot定向再通过。
+class负例只改flags高字节，先parse（完整producer测试还validate image），再验证专门门拒绝；
+覆盖四类降级、额外Secret、root/role/Entry/依赖、空/部分profile、selector/rights/revision/
+mode/预算/alias、live route和Ordinary downgrade。初轮fixture错误已修正：保留ELF的正确
+VirtAddr字段；Secret内存share仍Private；旧“第三个zero-file段”负例改成未声明额外段，
+并正面验证scratch可扩容。没有修改已有credential/entropy的最终fixture语义。
+
+formal-c3 RV64 check、正式Native内核和原formal runner完整call-depth段通过。45个runtime
+ROOT最深231328/245760 bytes；独立bootstrap仍60816/65536。Thread/idle实际分配仍256KiB，
+可按后续真实需要增加。本轮另取得raw的314条stack-size记录，最大单帧34448、总和471056
+bytes；这不是调用链证明。对该服务ELF运行现有调用图工具，在runtime_native::trap::
+validate_round_trip的fa0e编译器表跳转处返回unresolved-indirect，未作许可旁路。完整服务
+调用图/初始入口余量及每root实际栈分配继续5.6统一核算；不能由512KiB测试工件或帧总和
+宣称正式raw服务栈门通过。
+
+日志在target/raw-secret-前缀下：full、packaging、kernel-full、boot-gate、native、real-elf、
+program-headers、service-stack、kernel-check、formal-native和stack.log；kernel调用图在
+stack/目录，未闭合的服务图在service-depth/。原有编译警告保留。OpenSpec strict、目标
+rustfmt与diff检查通过。当前checked七根profile不重生成，不运行部分signed generation。
+Credential→raw Secret门、四domain/staging、实际Package/assembler及十一根联合启动继续，
+5.2/5.6/5.7保持开放。未归属native_code_closure_corpus修改保留、不纳入提交。

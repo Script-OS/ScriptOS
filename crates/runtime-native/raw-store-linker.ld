@@ -15,6 +15,7 @@ PHDRS
     data PT_LOAD FLAGS(6);
     raw_read PT_LOAD FLAGS(6);
     raw_write PT_LOAD FLAGS(6);
+    raw_scratch PT_LOAD FLAGS(6);
     dynamic PT_DYNAMIC FLAGS(4);
     stack PT_GNU_STACK FLAGS(6);
 }
@@ -74,6 +75,17 @@ SECTIONS
 
     ASSERT(SIZEOF(.scriptos.raw_store.write) == 4K,
            "ScriptOS C3 raw store requires one exact 4KiB block-write buffer")
+
+    . = ALIGN(4K);
+    .scriptos.raw_store.scratch (NOLOAD) : ALIGN(4K) {
+        __scriptos_raw_store_scratch_start = ABSOLUTE(.);
+        KEEP(*(.scriptos.raw_store.scratch))
+        . = ALIGN(4K);
+        __scriptos_raw_store_scratch_end = ABSOLUTE(.);
+    } :raw_scratch
+
+    ASSERT(SIZEOF(.scriptos.raw_store.scratch) >= 4K,
+           "ScriptOS raw store requires one page of Secret scratch")
 
     . = ALIGN(4K);
     __scriptos_native_image_end = .;

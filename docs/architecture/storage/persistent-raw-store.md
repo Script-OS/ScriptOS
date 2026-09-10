@@ -684,12 +684,20 @@ None、试图覆写Some、丢失planning failure或pre-effect recovery中的owne
 还原旧owner，都是authority损坏并必须fail-stop。不允许通过clone/copy、重挂载或第二个mount owner绕过这个
 线性边界。
 
+C4的read/write物理页、transfer/path暂存及服务栈统一为SystemSecret；raw必须在业务domain已知前
+读取整页，不能在读入后按domain临时选择内存class。read/write两页均以WriteTransferred/RW转交block，
+原TakeResult与Close成功前不得复用。公开CONTROL/RECEIVE/RESULT仍在Ordinary mapping，纯key/digest/
+ledger authoring状态不包含object payload。scratch容量由实际ELF段和签名plan绑定，栈可随实际调用深度
+增大。原0页ObjectPut staging仍是当前未激活四domain的事实，不能把新scratch当作staging权限。
+
 Commit也不能复用上述64 KiB transfer scratch。最宽的`absent Object + absent claim`Fresh路径需要
 同时保留Receipt、Object和claim三条各8页的authenticated root-to-leaf path，以及Receipt、Object和
 Ref三类各最多17页的COW authoring metadata。这些内存由唯一service owner的exact mutation scratch
-提供，位于独立普通private BSS；Allocation authoring仍线性复用mount时已有的exact scratch。它不新增
+提供；C4按临时§164将原mutation/transfer合入一个独立Secret ZeroedPrivate段。mutation含非零
+EMPTY哨兵，必须在入口完成类型初始化后才形成唯一可写借用，不能把NOLOAD零字节直接当有效Rust值。
+Allocation authoring仍线性复用mount时已有的exact metadata scratch。它不新增
 Handle、mapping或磁盘格式，不借用其他StoreDomain的staging slot，也不把三条borrowed path压回同一
-buffer。scratch在owner构造的任何可失败检查前先清零；ordinary pre-I/O早退必须先丢弃所有借用值，
+buffer。scratch在owner构造的任何可失败检查前先清零；pre-I/O早退必须先丢弃所有借用值，
 显式清零已访问path并把authoring page复位为`EMPTY`；owner销毁时再整体scrub。Begin的单条Receipt
 high-water下降仍可与transfer scratch顺序复用，但它的borrow不得跨越invocation，也不得进入Commit plan。
 verifier构造、步进、consume或finish检出完整性损坏时也必须在fail-stop之前显式scrub；ScriptOS的

@@ -782,6 +782,75 @@ pub const RAW_STORE_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
 pub const RAW_STORE_BLOCK_BUFFER_PAGE_COUNT: u32 = 1;
 pub const RAW_STORE_BLOCK_BUFFER_MODE: MachineBulkBufferMode =
     MachineBulkBufferMode::WriteTransferred;
+pub const RAW_STORE_BLOCK_BUFFER_OPERATION_BUDGET: u64 = 1;
+pub const RAW_STORE_BLOCK_BUFFER_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
+pub const BLOCK_DRIVER_SERVICE_ENDPOINT_QUEUE_UNITS: u32 = 4;
+
+/// Classified storage layout shared by the raw artifact producer and boot semantic gate.
+/// The two transfer pages, one private scratch segment and the stack carry physical-page bytes.
+/// The signed plan supplies scratch/stack capacity; no extra Buffer or DMA authority is created.
+#[cfg(feature = "boot-handoff")]
+pub fn raw_store_storage_security_classes_match(
+    plan: crate::boot_root::RootImagePlanView<'_>,
+    bulk_indices: [u32; 2],
+) -> bool {
+    use crate::boot_root::{RootImageMappingKind, ROOT_PAGE_BYTES};
+    use crate::memory_security::MemorySecurityClass;
+    let header = plan.header();
+    let reserved = [
+        header.entry_mapping_index,
+        header.stack_mapping_index,
+        header.tls_mapping_index,
+        header.startup_mapping_index,
+        header.env_mapping_index,
+    ];
+    if bulk_indices[0] == bulk_indices[1]
+        || bulk_indices
+            .iter()
+            .any(|index| *index >= header.mapping_count || reserved.contains(index))
+    {
+        return false;
+    }
+    let mut scratch_count = 0;
+    for index in 0..header.mapping_count {
+        let Ok(mapping) = plan.mapping(index as usize) else {
+            return false;
+        };
+        if index == header.stack_mapping_index {
+            if mapping.kind != RootImageMappingKind::Stack
+                || mapping.security_class != MemorySecurityClass::SystemSecret
+            {
+                return false;
+            }
+        } else if bulk_indices.contains(&index)
+            || mapping.security_class == MemorySecurityClass::SystemSecret
+        {
+            if reserved.contains(&index)
+                || mapping.kind != RootImageMappingKind::ZeroedPrivate
+                || mapping.security_class != MemorySecurityClass::SystemSecret
+                || mapping.permissions.bits() != 0b11
+                || mapping.memory_bytes == 0
+                || mapping.memory_bytes % ROOT_PAGE_BYTES != 0
+                || mapping.source_offset != 0
+                || mapping.source_bytes != 0
+                || mapping.guard_low_bytes != 0
+                || mapping.guard_high_bytes != 0
+            {
+                return false;
+            }
+            if bulk_indices.contains(&index) {
+                if mapping.memory_bytes
+                    != u64::from(RAW_STORE_BLOCK_BUFFER_PAGE_COUNT) * ROOT_PAGE_BYTES
+                {
+                    return false;
+                }
+            } else {
+                scratch_count += 1;
+            }
+        }
+    }
+    scratch_count == 1
+}
 /// C3 M1 raw-store mount verifier ceiling. The service still observes the complete live block
 /// namespace, but refuses an anchor whose committed prefix exceeds this package-bound budget.
 /// This is neither an on-disk format limit nor a Native ABI promise; a later private-paging
@@ -829,7 +898,7 @@ pub const RNG_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS VirtIO RNG Driver ReadyContract v3\0";
 pub const RNG_DRIVER_FAILURE_DOMAIN: &[u8] = b"ScriptOS VirtIO RNG Driver Failure v1\0";
 pub const RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS Persistent RawStore ReadyContract v3\0";
+    b"ScriptOS Persistent RawStore ReadyContract v4\0";
 pub const RAW_STORE_FAILURE_DOMAIN: &[u8] = b"ScriptOS Persistent RawStore Failure v1\0";
 pub const fn pm_process_self_handle() -> RawHandle {
     match RawHandle::new(
@@ -1626,6 +1695,18 @@ pub fn raw_store_ready_contract_digest() -> [u8; 32] {
     hasher.update(&CLOCK_RIGHT_READ_NOW.to_le_bytes());
     hasher.update(&[RAW_STORE_BLOCK_BUFFER_MODE as u8]);
     hasher.update(&(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE).to_le_bytes());
+    hasher.update(&RAW_STORE_BLOCK_BUFFER_OPERATION_BUDGET.to_le_bytes());
+    hasher.update(&RAW_STORE_BLOCK_BUFFER_DEADLINE_WINDOW_TICKS.to_le_bytes());
+    // Read/write physical pages, private payload/path scratch and stack are Secret;
+    // invocation control remains Ordinary.
+    use crate::memory_security::MemorySecurityClass::{Ordinary, SystemSecret};
+    hasher.update(&[
+        SystemSecret.raw(),
+        SystemSecret.raw(),
+        SystemSecret.raw(),
+        SystemSecret.raw(),
+        Ordinary.raw(),
+    ]);
     *hasher.finalize().as_bytes()
 }
 

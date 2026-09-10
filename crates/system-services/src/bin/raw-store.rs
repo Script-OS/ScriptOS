@@ -18,9 +18,9 @@ compile_error!("the ScriptOS raw-store root requires a little-endian target");
 compile_error!("the ScriptOS raw-store root requires a 64-bit target");
 
 #[cfg(target_os = "scriptos")]
-use core::cell::UnsafeCell;
-#[cfg(target_os = "scriptos")]
 use core::hint::spin_loop;
+#[cfg(target_os = "scriptos")]
+use core::{cell::UnsafeCell, mem::MaybeUninit};
 #[cfg(target_os = "scriptos")]
 use runtime_native::{
     trap::{
@@ -152,6 +152,19 @@ enum RawStorePreIoVerificationError {
 
 #[cfg(target_os = "scriptos")]
 impl RawStoreMutationScratch {
+    const fn new() -> Self {
+        Self {
+            receipt_path: [[0; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES],
+            object_path: [[0; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES],
+            claim_path: [[0; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES],
+            receipt_pages: [RawStoreReceiptAuthoringPage::EMPTY;
+                RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES],
+            object_pages: [RawStoreObjectAuthoringPage::EMPTY;
+                RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES],
+            ref_pages: [RawStoreRefAuthoringPage::EMPTY; RAW_STORE_REF_COW_MAX_AUTHORED_PAGES],
+        }
+    }
+
     fn scrub(&mut self) {
         self.receipt_path.fill([0; RAW_STORE_PAGE_BYTES]);
         self.object_path.fill([0; RAW_STORE_PAGE_BYTES]);
@@ -2652,6 +2665,7 @@ static CONTROL_BYTES: Scratch<BLOCK_BUFFER_DESCRIPTOR_BYTES> =
     Scratch(UnsafeCell::new([0; BLOCK_BUFFER_DESCRIPTOR_BYTES]));
 
 #[cfg(target_os = "scriptos")]
+#[link_section = ".scriptos.raw_store.scratch"]
 static TRANSFER_SCRATCH: SingleThreadState<[u8; TRANSFER_SCRATCH_BYTES]> =
     SingleThreadState(UnsafeCell::new([0; TRANSFER_SCRATCH_BYTES]));
 
@@ -2678,16 +2692,9 @@ static ALLOCATION_AUTHORING: SingleThreadState<
 ));
 
 #[cfg(target_os = "scriptos")]
-static MUTATION_SCRATCH: SingleThreadState<RawStoreMutationScratch> =
-    SingleThreadState(UnsafeCell::new(RawStoreMutationScratch {
-        receipt_path: [[0; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES],
-        object_path: [[0; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES],
-        claim_path: [[0; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES],
-        receipt_pages: [RawStoreReceiptAuthoringPage::EMPTY;
-            RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES],
-        object_pages: [RawStoreObjectAuthoringPage::EMPTY; RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES],
-        ref_pages: [RawStoreRefAuthoringPage::EMPTY; RAW_STORE_REF_COW_MAX_AUTHORED_PAGES],
-    }));
+#[link_section = ".scriptos.raw_store.scratch"]
+static MUTATION_SCRATCH: SingleThreadState<MaybeUninit<RawStoreMutationScratch>> =
+    SingleThreadState(UnsafeCell::new(MaybeUninit::uninit()));
 
 #[cfg(target_os = "scriptos")]
 const _: () = assert!(
@@ -2765,12 +2772,16 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
     // C3 deliberately authorizes no raw-store client domain, so no ObjectPut stream or staging
     // mapping exists in this generation. C4 supplies both together in its own root package.
     let mut staging_pages: [[u8; PAGE_BYTES]; 0] = [];
-    // SAFETY: this distinct ordinary-BSS scratch is private to the same sole root thread. The
-    // service owner keeps the only mutable reference and scrubs it before releasing the owner.
+    // SAFETY: this Secret scratch is private to the same sole root thread. The service owner keeps
+    // the only mutable reference and scrubs it before releasing the owner.
     let transfer_scratch = unsafe { &mut *TRANSFER_SCRATCH.0.get() };
-    // SAFETY: this exact mutation metadata scratch is private to the sole root thread and is
-    // disjoint from block, staging and transfer mappings.
-    let mutation_scratch = unsafe { &mut *MUTATION_SCRATCH.0.get() };
+    // SAFETY: initialization is performed exactly once after entry validation and before any
+    // mutation scratch access; the owner then retains the only mutable reference.
+    let mutation_scratch = unsafe {
+        let slot = &mut *MUTATION_SCRATCH.0.get();
+        slot.write(RawStoreMutationScratch::new());
+        slot.assume_init_mut()
+    };
     let owner = RawStoreServiceOwner::new(
         boot_context,
         geometry,

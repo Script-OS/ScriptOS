@@ -21,6 +21,7 @@ use shared::boot_policy::{
     MachineEndpointPolicyProfile, MachineHandlePublicationProfile,
 };
 
+use shared::block_service::{BLOCK_SERVICE_INTERFACE_ID, BLOCK_SERVICE_INTERFACE_REVISION};
 use shared::boot_root::{
     BootExecutionContextPlan, BootHandleSourceKind, BootRootPlanError, InitialHandleIntent,
     InitialHandlePlanView, RootImageMappingKind, RootImagePlanHeader, RootImagePlanView,
@@ -35,11 +36,16 @@ use shared::memory_service::{MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_INT
 use shared::startup_abi::{EntryContractId, StartupDataHeader};
 use shared::system_boot::{
     BLOCK_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS, BLOCK_DRIVER_DMA_BUFFER_OPERATION_BUDGET,
-    BLOCK_DRIVER_ENTRY_CONTRACT_ID, C3_BLOCK_DRIVER_ROOT_INDEX, C3_ENTROPY_ROOT_INDEX,
+    BLOCK_DRIVER_ENTRY_CONTRACT_ID, BLOCK_DRIVER_SERVICE_ENDPOINT_QUEUE_UNITS,
+    C3_BLOCK_DRIVER_ROOT_INDEX, C3_ENTROPY_ROOT_INDEX, C3_RAW_STORE_ROOT_INDEX,
     C3_RNG_DRIVER_ROOT_INDEX, C3_ROOT_ROLE_IDS, ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS,
     ENTROPY_SOURCE_BULK_MODE, ENTROPY_SOURCE_BULK_OPERATION_BUDGET, ENTROPY_SOURCE_BULK_PAGE_COUNT,
     ENTROPY_SOURCE_BULK_PROFILE_KEY, ENTROPY_SOURCE_CLIENT_RIGHTS, ENTROPY_SOURCE_CLIENT_SLOT,
-    ENTROPY_SOURCE_QUEUE_UNITS,
+    ENTROPY_SOURCE_QUEUE_UNITS, RAW_STORE_BLOCK_BUFFER_DEADLINE_WINDOW_TICKS,
+    RAW_STORE_BLOCK_BUFFER_MODE, RAW_STORE_BLOCK_BUFFER_OPERATION_BUDGET,
+    RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, RAW_STORE_BLOCK_CLIENT_RIGHTS,
+    RAW_STORE_BLOCK_ENDPOINT_SLOT, RAW_STORE_BLOCK_READ_PROFILE_KEY,
+    RAW_STORE_BLOCK_WRITE_PROFILE_KEY, RAW_STORE_ENTRY_CONTRACT_ID,
 };
 
 use crate::lifecycle::RootRoleId;
@@ -1568,7 +1574,9 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
             }
             system_memory_provider_roots[root_index] = system_memory_provider_root;
         }
-        if !root_bulk_windows.is_empty() {
+        let raw_bulk_identity = root_index as u32 == C3_RAW_STORE_ROOT_INDEX
+            || startup.header().entry_contract == RAW_STORE_ENTRY_CONTRACT_ID;
+        if !root_bulk_windows.is_empty() || raw_bulk_identity {
             let mut dependency_mask = 0u16;
             for local in 0..root.dependency_count as usize {
                 let dependency = view.dependency(root.first_dependency as usize + local)?;
@@ -1580,6 +1588,7 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
                 || !bulk_buffer_windows_match_root(
                     root_index as u32,
                     root.root_role_id,
+                    startup.header().entry_contract,
                     dependency_mask,
                     image_plan,
                     handles,
@@ -1930,9 +1939,74 @@ fn entropy_secret_bulk_window_matches_root(
         && intent.resource_units == ENTROPY_SOURCE_QUEUE_UNITS
 }
 
+fn raw_store_secret_bulk_windows_match_root(
+    root_index: u32,
+    root_role_id: u64,
+    entry_contract: EntryContractId,
+    dependency_mask: u16,
+    image_plan: RootImagePlanView<'_>,
+    handles: InitialHandlePlanView<'_>,
+    dma_profiles: &[MachineDriverDmaWindowProfile],
+    profiles: &[MachineBulkBufferWindowProfile],
+) -> bool {
+    let Some(expected_role) = C3_ROOT_ROLE_IDS
+        .get(C3_RAW_STORE_ROOT_INDEX as usize)
+        .copied()
+    else {
+        return false;
+    };
+    if root_index != C3_RAW_STORE_ROOT_INDEX
+        || root_role_id != expected_role
+        || entry_contract != RAW_STORE_ENTRY_CONTRACT_ID
+        || dependency_mask != (1u16 << C3_BLOCK_DRIVER_ROOT_INDEX)
+        || !dma_profiles.is_empty()
+        || profiles.len() != 2
+    {
+        return false;
+    }
+    let Ok(intent) = handles.intent_at_slot(RAW_STORE_BLOCK_ENDPOINT_SLOT) else {
+        return false;
+    };
+    if intent.source_kind != BootHandleSourceKind::EndpointClient
+        || intent.source_root_index != C3_BLOCK_DRIVER_ROOT_INDEX
+        || intent.interface_id != BLOCK_SERVICE_INTERFACE_ID
+        || intent.interface_revision != BLOCK_SERVICE_INTERFACE_REVISION
+        || intent.rights != RAW_STORE_BLOCK_CLIENT_RIGHTS
+        || intent.delegation_depth != 0
+        || intent.resource_units != BLOCK_DRIVER_SERVICE_ENDPOINT_QUEUE_UNITS
+    {
+        return false;
+    }
+    if profiles[0].profile_key != RAW_STORE_BLOCK_READ_PROFILE_KEY
+        || profiles[1].profile_key != RAW_STORE_BLOCK_WRITE_PROFILE_KEY
+    {
+        return false;
+    }
+    if profiles.iter().any(|profile| {
+        profile.endpoint_client_slot != RAW_STORE_BLOCK_ENDPOINT_SLOT
+            || profile.page_count != RAW_STORE_BLOCK_BUFFER_PAGE_COUNT
+            || profile.mode != RAW_STORE_BLOCK_BUFFER_MODE
+            || profile.buffer_operation_budget != RAW_STORE_BLOCK_BUFFER_OPERATION_BUDGET
+            || profile.buffer_deadline_window_ticks != RAW_STORE_BLOCK_BUFFER_DEADLINE_WINDOW_TICKS
+    }) {
+        return false;
+    }
+    if !shared::system_boot::raw_store_storage_security_classes_match(
+        image_plan,
+        [
+            profiles[0].owner_mapping_index,
+            profiles[1].owner_mapping_index,
+        ],
+    ) {
+        return false;
+    }
+    profiles[0].owner_mapping_index != profiles[1].owner_mapping_index
+}
+
 fn bulk_buffer_windows_match_root(
     root_index: u32,
     root_role_id: u64,
+    entry_contract: EntryContractId,
     dependency_mask: u16,
     image_plan: RootImagePlanView<'_>,
     handles: InitialHandlePlanView<'_>,
@@ -1943,6 +2017,18 @@ fn bulk_buffer_windows_match_root(
         return false;
     }
     let mut previous_key = 0u64;
+    if root_index == C3_RAW_STORE_ROOT_INDEX || entry_contract == RAW_STORE_ENTRY_CONTRACT_ID {
+        return raw_store_secret_bulk_windows_match_root(
+            root_index,
+            root_role_id,
+            entry_contract,
+            dependency_mask,
+            image_plan,
+            handles,
+            dma_profiles,
+            profiles,
+        );
+    }
     for (index, profile) in profiles.iter().copied().enumerate() {
         if profile.page_count == 0
             || profile.buffer_operation_budget == 0
@@ -2801,6 +2887,57 @@ mod tests {
         put_u64(&mut bytes, secret + 40, 0);
         put_u64(&mut bytes, secret + 48, 0);
         put_u64(&mut bytes, secret + 56, 0);
+        bytes
+    }
+
+    fn raw_store_root_image_plan() -> Vec<u8> {
+        let base = root_image_plan_with_dma(11, [0xB6; 32], true);
+        let old_mapping_bytes = ROOT_IMAGE_MAPPING_BYTES;
+        let mut bytes = base;
+        bytes.resize(ROOT_IMAGE_PLAN_HEADER_BYTES + 7 * old_mapping_bytes, 0);
+        put_u32(&mut bytes, 32, 7);
+        put_u32(&mut bytes, 44, 6);
+        put_u32(&mut bytes, 52, 7);
+        let template = bytes[ROOT_IMAGE_PLAN_HEADER_BYTES + 2 * old_mapping_bytes
+            ..ROOT_IMAGE_PLAN_HEADER_BYTES + 3 * old_mapping_bytes]
+            .to_vec();
+        let stack_template = bytes[ROOT_IMAGE_PLAN_HEADER_BYTES + 3 * old_mapping_bytes
+            ..ROOT_IMAGE_PLAN_HEADER_BYTES + 4 * old_mapping_bytes]
+            .to_vec();
+        for index in 2..=5 {
+            let offset = ROOT_IMAGE_PLAN_HEADER_BYTES + index * old_mapping_bytes;
+            bytes[offset..offset + old_mapping_bytes].copy_from_slice(&template);
+            put_u16(
+                &mut bytes,
+                offset,
+                RootImageMappingKind::ZeroedPrivate as u16,
+            );
+            put_u16(
+                &mut bytes,
+                offset + 2,
+                if index == 5 {
+                    0b11
+                } else {
+                    ((shared::memory_security::MemorySecurityClass::SystemSecret.raw() as u16) << 8)
+                        | 0b11
+                },
+            );
+            put_u32(&mut bytes, offset + 4, index as u32);
+            put_u64(&mut bytes, offset + 16, ROOT_PAGE_BYTES);
+            put_u64(&mut bytes, offset + 24, ROOT_PAGE_BYTES);
+            put_u64(&mut bytes, offset + 32, 0);
+            put_u64(&mut bytes, offset + 40, 0);
+            put_u64(&mut bytes, offset + 48, 0);
+            put_u64(&mut bytes, offset + 56, 0);
+        }
+        let stack_offset = ROOT_IMAGE_PLAN_HEADER_BYTES + 6 * old_mapping_bytes;
+        bytes[stack_offset..stack_offset + old_mapping_bytes].copy_from_slice(&stack_template);
+        put_u32(&mut bytes, stack_offset + 4, 6);
+        put_u16(
+            &mut bytes,
+            stack_offset + 2,
+            ((shared::memory_security::MemorySecurityClass::SystemSecret.raw() as u16) << 8) | 0b11,
+        );
         bytes
     }
 
@@ -4594,6 +4731,7 @@ mod tests {
         assert!(bulk_buffer_windows_match_root(
             2,
             3,
+            EntryContractId::new([0xAA; 16]).unwrap(),
             0,
             image,
             handles,
@@ -4607,6 +4745,7 @@ mod tests {
         assert!(!bulk_buffer_windows_match_root(
             2,
             3,
+            EntryContractId::new([0xAA; 16]).unwrap(),
             0,
             image,
             handles,
@@ -4633,6 +4772,7 @@ mod tests {
         assert!(!bulk_buffer_windows_match_root(
             2,
             3,
+            EntryContractId::new([0xAA; 16]).unwrap(),
             0,
             image,
             InitialHandlePlanView::parse(&mm_handle_bytes).unwrap(),
@@ -4642,6 +4782,7 @@ mod tests {
         assert!(!bulk_buffer_windows_match_root(
             2,
             3,
+            EntryContractId::new([0xAA; 16]).unwrap(),
             0,
             image,
             handles,
@@ -4660,6 +4801,248 @@ mod tests {
         let input = boot_root_input_digest(blueprint);
         blueprint.bulk_buffer_window_policy_digest[0] ^= 1;
         assert_ne!(boot_root_input_digest(blueprint), input);
+    }
+
+    #[test]
+    fn raw_store_secret_bulk_gate_requires_exact_profiles_and_storage_classes() {
+        let image_bytes = raw_store_root_image_plan();
+        let image = RootImagePlanView::parse(&image_bytes).unwrap();
+        let mut handle_bytes = handle_plan(&[
+            TestIntent {
+                slot: 0,
+                kind: BootHandleSourceKind::ProcessSelf,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+            TestIntent {
+                slot: RAW_STORE_BLOCK_ENDPOINT_SLOT,
+                kind: BootHandleSourceKind::EndpointClient,
+                key: LAYOUT_ENDPOINT_KEY,
+                source_root: C3_BLOCK_DRIVER_ROOT_INDEX,
+                units: BLOCK_DRIVER_SERVICE_ENDPOINT_QUEUE_UNITS,
+            },
+        ]);
+        let record = INITIAL_HANDLE_PLAN_HEADER_BYTES + INITIAL_HANDLE_RECORD_BYTES;
+        put_u32(
+            &mut handle_bytes,
+            record + 20,
+            BLOCK_SERVICE_INTERFACE_REVISION,
+        );
+        put_u64(
+            &mut handle_bytes,
+            record + 24,
+            RAW_STORE_BLOCK_CLIENT_RIGHTS,
+        );
+        put_u64(
+            &mut handle_bytes,
+            record + 48,
+            BLOCK_SERVICE_INTERFACE_ID[0],
+        );
+        put_u64(
+            &mut handle_bytes,
+            record + 56,
+            BLOCK_SERVICE_INTERFACE_ID[1],
+        );
+        let handles = InitialHandlePlanView::parse(&handle_bytes).unwrap();
+        let profiles = [
+            MachineBulkBufferWindowProfile {
+                profile_key: RAW_STORE_BLOCK_READ_PROFILE_KEY,
+                owner_mapping_index: 2,
+                endpoint_client_slot: RAW_STORE_BLOCK_ENDPOINT_SLOT,
+                page_count: RAW_STORE_BLOCK_BUFFER_PAGE_COUNT,
+                mode: RAW_STORE_BLOCK_BUFFER_MODE,
+                buffer_operation_budget: RAW_STORE_BLOCK_BUFFER_OPERATION_BUDGET,
+                buffer_deadline_window_ticks: RAW_STORE_BLOCK_BUFFER_DEADLINE_WINDOW_TICKS,
+            },
+            MachineBulkBufferWindowProfile {
+                profile_key: RAW_STORE_BLOCK_WRITE_PROFILE_KEY,
+                owner_mapping_index: 3,
+                endpoint_client_slot: RAW_STORE_BLOCK_ENDPOINT_SLOT,
+                page_count: RAW_STORE_BLOCK_BUFFER_PAGE_COUNT,
+                mode: RAW_STORE_BLOCK_BUFFER_MODE,
+                buffer_operation_budget: RAW_STORE_BLOCK_BUFFER_OPERATION_BUDGET,
+                buffer_deadline_window_ticks: RAW_STORE_BLOCK_BUFFER_DEADLINE_WINDOW_TICKS,
+            },
+        ];
+        let role = C3_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize];
+        let entry = RAW_STORE_ENTRY_CONTRACT_ID;
+        assert!(raw_store_secret_bulk_windows_match_root(
+            C3_RAW_STORE_ROOT_INDEX,
+            role,
+            entry,
+            1u16 << C3_BLOCK_DRIVER_ROOT_INDEX,
+            image,
+            handles,
+            &[],
+            &profiles,
+        ));
+        assert!(bulk_buffer_windows_match_root(
+            C3_RAW_STORE_ROOT_INDEX,
+            role,
+            entry,
+            1u16 << C3_BLOCK_DRIVER_ROOT_INDEX,
+            image,
+            handles,
+            &[],
+            &profiles,
+        ));
+
+        for (mapping_index, class) in [(2usize, 0u16), (3, 0), (4, 0), (6, 0), (5, 1)] {
+            let mut changed = image_bytes.clone();
+            put_u16(
+                &mut changed,
+                ROOT_IMAGE_PLAN_HEADER_BYTES + mapping_index * ROOT_IMAGE_MAPPING_BYTES + 2,
+                (class << 8) | 0b11,
+            );
+            let changed = RootImagePlanView::parse(&changed).unwrap();
+            assert!(!raw_store_secret_bulk_windows_match_root(
+                C3_RAW_STORE_ROOT_INDEX,
+                role,
+                entry,
+                1u16 << C3_BLOCK_DRIVER_ROOT_INDEX,
+                changed,
+                handles,
+                &[],
+                &profiles,
+            ));
+        }
+        for (bad_root, bad_role, bad_entry, bad_dependency) in [
+            (
+                C3_RAW_STORE_ROOT_INDEX + 1,
+                role,
+                entry,
+                1u16 << C3_BLOCK_DRIVER_ROOT_INDEX,
+            ),
+            (
+                C3_RAW_STORE_ROOT_INDEX,
+                role + 1,
+                entry,
+                1u16 << C3_BLOCK_DRIVER_ROOT_INDEX,
+            ),
+            (
+                C3_RAW_STORE_ROOT_INDEX,
+                role,
+                EntryContractId::new([0xAB; 16]).unwrap(),
+                1u16 << C3_BLOCK_DRIVER_ROOT_INDEX,
+            ),
+            (C3_RAW_STORE_ROOT_INDEX, role, entry, 0),
+        ] {
+            assert!(!raw_store_secret_bulk_windows_match_root(
+                bad_root,
+                bad_role,
+                bad_entry,
+                bad_dependency,
+                image,
+                handles,
+                &[],
+                &profiles,
+            ));
+        }
+        for bad_profiles in [
+            [
+                MachineBulkBufferWindowProfile {
+                    profile_key: BulkBufferProfileKey::new(99).unwrap(),
+                    ..profiles[0]
+                },
+                profiles[1],
+            ],
+            [
+                MachineBulkBufferWindowProfile {
+                    mode: shared::boot_policy::MachineBulkBufferMode::ReadBorrowed,
+                    ..profiles[0]
+                },
+                profiles[1],
+            ],
+            [
+                MachineBulkBufferWindowProfile {
+                    buffer_operation_budget: 2,
+                    ..profiles[0]
+                },
+                profiles[1],
+            ],
+            [
+                MachineBulkBufferWindowProfile {
+                    buffer_deadline_window_ticks: 2,
+                    ..profiles[0]
+                },
+                profiles[1],
+            ],
+            [
+                MachineBulkBufferWindowProfile {
+                    owner_mapping_index: 3,
+                    ..profiles[0]
+                },
+                profiles[1],
+            ],
+            [
+                MachineBulkBufferWindowProfile {
+                    endpoint_client_slot: RAW_STORE_BLOCK_ENDPOINT_SLOT + 1,
+                    ..profiles[0]
+                },
+                profiles[1],
+            ],
+        ] {
+            assert!(!raw_store_secret_bulk_windows_match_root(
+                C3_RAW_STORE_ROOT_INDEX,
+                role,
+                entry,
+                1u16 << C3_BLOCK_DRIVER_ROOT_INDEX,
+                image,
+                handles,
+                &[],
+                &bad_profiles,
+            ));
+        }
+        assert!(!raw_store_secret_bulk_windows_match_root(
+            C3_RAW_STORE_ROOT_INDEX,
+            role,
+            entry,
+            1u16 << C3_BLOCK_DRIVER_ROOT_INDEX,
+            image,
+            handles,
+            &TEST_DRIVER_DMA_WINDOWS,
+            &profiles,
+        ));
+        for (offset, value) in [
+            (record, u64::from(RAW_STORE_BLOCK_ENDPOINT_SLOT + 1)),
+            (record + 20, u64::from(BLOCK_SERVICE_INTERFACE_REVISION + 1)),
+            (
+                record + 24,
+                RAW_STORE_BLOCK_CLIENT_RIGHTS | ENDPOINT_RIGHT_RECEIVE,
+            ),
+            (record + 48, 0),
+        ] {
+            let mut bad_handles = handle_bytes.clone();
+            if offset == record || offset == record + 20 {
+                put_u32(&mut bad_handles, offset, value as u32);
+            } else {
+                put_u64(&mut bad_handles, offset, value);
+            }
+            let bad_handles = InitialHandlePlanView::parse(&bad_handles).unwrap();
+            assert!(!raw_store_secret_bulk_windows_match_root(
+                C3_RAW_STORE_ROOT_INDEX,
+                role,
+                entry,
+                1u16 << C3_BLOCK_DRIVER_ROOT_INDEX,
+                image,
+                bad_handles,
+                &[],
+                &profiles,
+            ));
+        }
+        for bad_profiles in [&profiles[..1], &[][..]] {
+            assert!(!raw_store_secret_bulk_windows_match_root(
+                C3_RAW_STORE_ROOT_INDEX,
+                role,
+                entry,
+                1u16 << C3_BLOCK_DRIVER_ROOT_INDEX,
+                image,
+                handles,
+                &[],
+                bad_profiles,
+            ));
+        }
     }
 
     #[test]
@@ -4695,6 +5078,7 @@ mod tests {
         assert!(bulk_buffer_windows_match_root(
             C3_ENTROPY_ROOT_INDEX,
             C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            EntryContractId::new([0xAA; 16]).unwrap(),
             1u16 << C3_RNG_DRIVER_ROOT_INDEX,
             image,
             handles,
@@ -4704,6 +5088,7 @@ mod tests {
         assert!(!bulk_buffer_windows_match_root(
             C3_ENTROPY_ROOT_INDEX - 1,
             C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            EntryContractId::new([0xAA; 16]).unwrap(),
             1u16 << C3_RNG_DRIVER_ROOT_INDEX,
             image,
             handles,
@@ -4713,6 +5098,7 @@ mod tests {
         assert!(!bulk_buffer_windows_match_root(
             C3_ENTROPY_ROOT_INDEX,
             C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            EntryContractId::new([0xAA; 16]).unwrap(),
             0,
             image,
             handles,
@@ -4725,6 +5111,7 @@ mod tests {
         assert!(!bulk_buffer_windows_match_root(
             C3_ENTROPY_ROOT_INDEX,
             C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            EntryContractId::new([0xAA; 16]).unwrap(),
             1u16 << C3_RNG_DRIVER_ROOT_INDEX,
             image,
             handles,
@@ -4736,6 +5123,7 @@ mod tests {
         assert!(!bulk_buffer_windows_match_root(
             C3_ENTROPY_ROOT_INDEX,
             C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            EntryContractId::new([0xAA; 16]).unwrap(),
             1u16 << C3_RNG_DRIVER_ROOT_INDEX,
             image,
             handles,
@@ -4762,6 +5150,7 @@ mod tests {
         assert!(!bulk_buffer_windows_match_root(
             C3_ENTROPY_ROOT_INDEX,
             C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            EntryContractId::new([0xAA; 16]).unwrap(),
             1u16 << C3_RNG_DRIVER_ROOT_INDEX,
             image,
             InitialHandlePlanView::parse(&wrong_handle_bytes).unwrap(),
@@ -4787,6 +5176,7 @@ mod tests {
         assert!(!bulk_buffer_windows_match_root(
             C3_ENTROPY_ROOT_INDEX,
             C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            EntryContractId::new([0xAA; 16]).unwrap(),
             1u16 << C3_RNG_DRIVER_ROOT_INDEX,
             image,
             InitialHandlePlanView::parse(&wrong_provider_bytes).unwrap(),
@@ -4812,6 +5202,7 @@ mod tests {
         assert!(!bulk_buffer_windows_match_root(
             C3_ENTROPY_ROOT_INDEX,
             C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            EntryContractId::new([0xAA; 16]).unwrap(),
             1u16 << C3_RNG_DRIVER_ROOT_INDEX,
             image,
             InitialHandlePlanView::parse(&wrong_interface_bytes).unwrap(),
@@ -4856,6 +5247,7 @@ mod tests {
         assert!(!bulk_buffer_windows_match_root(
             2,
             3,
+            EntryContractId::new([0xAA; 16]).unwrap(),
             0,
             ordinary_secret,
             ordinary_handles,

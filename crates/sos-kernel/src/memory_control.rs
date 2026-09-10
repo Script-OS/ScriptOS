@@ -1037,13 +1037,69 @@ impl MemoryControlAuthority {
         found.ok_or(KernelStatus::OperationDenied)
     }
 
+    fn system_secret_bulk_mapping_is_private(
+        owner_mapping: crate::lifecycle::MappingRecord,
+    ) -> bool {
+        owner_mapping.binding.security_class == MemorySecurityClass::SystemSecret
+            && owner_mapping.binding.kind == crate::lifecycle::MappingObjectKind::Anonymous
+            && owner_mapping.binding.share == PageShareMode::Private
+            && owner_mapping.population == crate::lifecycle::MappingPopulation::FullyMapped
+            && owner_mapping.size == crate::vm::PAGE_SIZE
+            && owner_mapping.read
+            && owner_mapping.write
+            && !owner_mapping.execute
+            && !owner_mapping.content_sealed
+            && owner_mapping.guard_low_size == 0
+            && owner_mapping.guard_high_size == 0
+    }
+
+    fn exact_raw_secret_bulk_owner(
+        owner_blueprint: BootRootBlueprint,
+        owner_mapping: crate::lifecycle::MappingRecord,
+        sealed: MemoryControlBulkProfileBinding,
+    ) -> bool {
+        use shared::system_boot::*;
+        let profile = sealed.profile();
+        Self::system_secret_bulk_mapping_is_private(owner_mapping)
+            && sealed.owner_root_index() == C3_RAW_STORE_ROOT_INDEX
+            && owner_blueprint.root_index == C3_RAW_STORE_ROOT_INDEX
+            && owner_blueprint.role.raw() == C3_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize]
+            && owner_blueprint.entry_contract == RAW_STORE_ENTRY_CONTRACT_ID
+            && owner_blueprint.dependency_mask == (1u16 << C3_BLOCK_DRIVER_ROOT_INDEX)
+            && owner_blueprint.bulk_buffer_window_count() == 2
+            && owner_blueprint.bulk_buffer_window_policy_digest() == sealed.policy_set_digest()
+            && [
+                RAW_STORE_BLOCK_READ_PROFILE_KEY,
+                RAW_STORE_BLOCK_WRITE_PROFILE_KEY,
+            ]
+            .contains(&profile.profile_key)
+            && profile.endpoint_client_slot == RAW_STORE_BLOCK_ENDPOINT_SLOT
+            && profile.page_count == RAW_STORE_BLOCK_BUFFER_PAGE_COUNT
+            && profile.mode == RAW_STORE_BLOCK_BUFFER_MODE
+            && profile.buffer_operation_budget == RAW_STORE_BLOCK_BUFFER_OPERATION_BUDGET
+            && profile.buffer_deadline_window_ticks == RAW_STORE_BLOCK_BUFFER_DEADLINE_WINDOW_TICKS
+    }
+
+    fn exact_raw_secret_bulk_provider(
+        provider_blueprint: BootRootBlueprint,
+        route: crate::endpoint::EndpointRoute,
+    ) -> bool {
+        use shared::{block_service::*, system_boot::*};
+        provider_blueprint.root_index == C3_BLOCK_DRIVER_ROOT_INDEX
+            && provider_blueprint.role.raw()
+                == C3_ROOT_ROLE_IDS[C3_BLOCK_DRIVER_ROOT_INDEX as usize]
+            && provider_blueprint.entry_contract == BLOCK_DRIVER_ENTRY_CONTRACT_ID
+            && route.publication.interface_id == BLOCK_SERVICE_INTERFACE_ID
+            && route.publication.interface_revision == BLOCK_SERVICE_INTERFACE_REVISION
+            && route.publication.operation_set_id == BLOCK_SERVICE_OPERATION_SET_ID
+    }
+
     fn exact_entropy_secret_bulk_owner(
         owner_blueprint: BootRootBlueprint,
         owner_mapping: crate::lifecycle::MappingRecord,
         sealed: MemoryControlBulkProfileBinding,
     ) -> bool {
-        owner_mapping.binding.security_class
-            == shared::memory_security::MemorySecurityClass::SystemSecret
+        Self::system_secret_bulk_mapping_is_private(owner_mapping)
             && sealed.owner_root_index() == C3_ENTROPY_ROOT_INDEX
             && owner_blueprint.root_index == C3_ENTROPY_ROOT_INDEX
             && owner_blueprint.role.raw() == C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize]
@@ -1055,16 +1111,6 @@ impl MemoryControlAuthority {
             && sealed.profile().buffer_operation_budget == ENTROPY_SOURCE_BULK_OPERATION_BUDGET
             && sealed.profile().buffer_deadline_window_ticks
                 == ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS
-            && owner_mapping.binding.kind == crate::lifecycle::MappingObjectKind::Anonymous
-            && owner_mapping.binding.share == PageShareMode::Private
-            && owner_mapping.population == crate::lifecycle::MappingPopulation::FullyMapped
-            && owner_mapping.size == crate::vm::PAGE_SIZE
-            && owner_mapping.read
-            && owner_mapping.write
-            && !owner_mapping.execute
-            && !owner_mapping.content_sealed
-            && owner_mapping.guard_low_size == 0
-            && owner_mapping.guard_high_size == 0
     }
 
     fn exact_entropy_secret_bulk_provider(
@@ -1109,7 +1155,24 @@ impl MemoryControlAuthority {
         provider_gva: u64,
         mode: PageShareMode,
     ) -> Result<crate::lifecycle::MappingRecord, KernelStatus> {
-        if Self::exact_entropy_secret_bulk_owner(owner_blueprint, owner_mapping, sealed) {
+        if sealed.owner_root_index() == shared::system_boot::C3_RAW_STORE_ROOT_INDEX
+            || owner_blueprint.root_index == shared::system_boot::C3_RAW_STORE_ROOT_INDEX
+            || owner_blueprint.entry_contract == shared::system_boot::RAW_STORE_ENTRY_CONTRACT_ID
+        {
+            if mode != PageShareMode::WriteTransferred
+                || !Self::exact_raw_secret_bulk_owner(owner_blueprint, owner_mapping, sealed)
+                || !Self::exact_raw_secret_bulk_provider(provider_blueprint, route)
+                || route.provider != provider_start.process
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+            lifecycle.derive_transferred_system_secret_provider_mapping(
+                provider_start,
+                owner_mapping,
+                provider_reservation,
+                provider_gva,
+            )
+        } else if Self::exact_entropy_secret_bulk_owner(owner_blueprint, owner_mapping, sealed) {
             if mode != PageShareMode::WriteTransferred
                 || !Self::exact_entropy_secret_bulk_provider(provider_blueprint, route)
             {
@@ -3774,6 +3837,246 @@ mod tests {
             authority.preflight_activate(object, start_fact(17), REGISTRY),
             Err(KernelStatus::InvalidDescriptor)
         ));
+    }
+
+    #[test]
+    fn raw_secret_bulk_gate_preserves_class_and_rejects_binding_route_and_mapping_drift() {
+        use shared::{block_service::*, system_boot::*};
+        let mut lifecycle = Life::new(NoopPublication::new());
+        let mut objects = Objects::new();
+        let _owner_start = start_live_target(&mut lifecycle, &mut objects);
+        let provider_start = start_boot_live_target(
+            &mut lifecycle,
+            BootGenerationId::new(91).unwrap(),
+            RootRoleId::new(C3_ROOT_ROLE_IDS[C3_BLOCK_DRIVER_ROOT_INDEX as usize]).unwrap(),
+            LaunchOperationId::new(502).unwrap(),
+        );
+        let layout = crate::lifecycle::testutil::fixture_layout(
+            LaunchOperationId::new(70).unwrap(),
+            AssemblyRevision::new(71).unwrap(),
+        );
+        let provider_layout = crate::lifecycle::testutil::fixture_boot_layout(
+            LaunchOperationId::new(502).unwrap(),
+            AssemblyRevision::new(71).unwrap(),
+        );
+        let mut owner_mapping = layout.mappings[2].unwrap();
+        owner_mapping.binding.kind = crate::lifecycle::MappingObjectKind::Anonymous;
+        owner_mapping.binding.security_class = MemorySecurityClass::SystemSecret;
+        owner_mapping.binding.share = PageShareMode::Private;
+        owner_mapping.population = crate::lifecycle::MappingPopulation::FullyMapped;
+        owner_mapping.size = crate::vm::PAGE_SIZE;
+        owner_mapping.read = true;
+        owner_mapping.write = true;
+        owner_mapping.execute = false;
+        owner_mapping.content_sealed = false;
+        owner_mapping.guard_low_size = 0;
+        owner_mapping.guard_high_size = 0;
+        let read_profile = MachineBulkBufferWindowProfile {
+            profile_key: RAW_STORE_BLOCK_READ_PROFILE_KEY,
+            owner_mapping_index: 3,
+            endpoint_client_slot: RAW_STORE_BLOCK_ENDPOINT_SLOT,
+            page_count: RAW_STORE_BLOCK_BUFFER_PAGE_COUNT,
+            mode: RAW_STORE_BLOCK_BUFFER_MODE,
+            buffer_operation_budget: RAW_STORE_BLOCK_BUFFER_OPERATION_BUDGET,
+            buffer_deadline_window_ticks: RAW_STORE_BLOCK_BUFFER_DEADLINE_WINDOW_TICKS,
+        };
+        let write_profile = MachineBulkBufferWindowProfile {
+            profile_key: RAW_STORE_BLOCK_WRITE_PROFILE_KEY,
+            owner_mapping_index: 4,
+            ..read_profile
+        };
+        let digest = bulk_buffer_window_policy_projection_digest(
+            &[Some(read_profile), Some(write_profile)],
+            2,
+        )
+        .unwrap();
+        let mut owner_blueprint = blueprint(
+            C3_RAW_STORE_ROOT_INDEX,
+            C3_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize],
+            1 << C3_BLOCK_DRIVER_ROOT_INDEX,
+            digest,
+        );
+        owner_blueprint.entry_contract = RAW_STORE_ENTRY_CONTRACT_ID;
+        owner_blueprint.bulk_buffer_window_count = 2;
+        let mut provider_blueprint = blueprint(
+            C3_BLOCK_DRIVER_ROOT_INDEX,
+            C3_ROOT_ROLE_IDS[C3_BLOCK_DRIVER_ROOT_INDEX as usize],
+            0,
+            [0; 32],
+        );
+        provider_blueprint.entry_contract = BLOCK_DRIVER_ENTRY_CONTRACT_ID;
+        let route = crate::endpoint::EndpointRoute {
+            provider: provider_start.process,
+            endpoint_epoch: 5,
+            publication: crate::endpoint::EndpointPublication {
+                package_instance_id: [provider_start.context.package_instance.raw(), 0],
+                workspace_id: [provider_start.context.workspace.workspace.raw(), 0],
+                interface_id: BLOCK_SERVICE_INTERFACE_ID,
+                interface_revision: BLOCK_SERVICE_INTERFACE_REVISION,
+                operation_set_id: BLOCK_SERVICE_OPERATION_SET_ID,
+                invocation_policy_id: 9,
+            },
+            policy_set_digest: crate::invocation::PolicySetDigest::from_authority([8; 32]),
+        };
+        let authority = MemoryControlAuthority::new();
+        let derive = |owner, mapping, binding, provider, route, mode| {
+            authority.derive_bulk_provider_mapping_for_binding(
+                &lifecycle,
+                owner,
+                mapping,
+                binding,
+                provider,
+                provider_start,
+                route,
+                VirtualLayoutReservationId::new(0, 1).unwrap(),
+                provider_layout.seal.layout_window_start,
+                mode,
+            )
+        };
+        for profile in [read_profile, write_profile] {
+            // This unit fixture represents the private binding after complete-set activation;
+            // boot admission and materializer capture are verified independently.
+            let sealed = MemoryControlBulkProfileBinding {
+                owner_root_index: C3_RAW_STORE_ROOT_INDEX,
+                profile,
+                policy_set_digest: digest,
+                endpoint: ObjectRef::new(HandleType::Endpoint, 2, 3).unwrap(),
+            };
+            let derived = derive(
+                owner_blueprint,
+                owner_mapping,
+                sealed,
+                provider_blueprint,
+                route,
+                PageShareMode::WriteTransferred,
+            )
+            .unwrap();
+            assert_eq!(
+                derived.binding.security_class,
+                MemorySecurityClass::SystemSecret
+            );
+            // Secret provider memory stays private; WriteTransferred is the Buffer custody mode.
+            assert_eq!(derived.binding.share, PageShareMode::Private);
+            assert_eq!(derived.size, crate::vm::PAGE_SIZE);
+            assert!(derived.read && derived.write && !derived.execute);
+            for variant in 0..7 {
+                let mut wrong = owner_blueprint;
+                match variant {
+                    0 => wrong.root_index += 1,
+                    1 => wrong.role = RootRoleId::new(wrong.role.raw() + 1).unwrap(),
+                    2 => wrong.entry_contract = ENTROPY_ENTRY_CONTRACT_ID,
+                    3 => wrong.dependency_mask = 0,
+                    4 => wrong.bulk_buffer_window_count = 1,
+                    5 => wrong.bulk_buffer_window_policy_digest[0] ^= 1,
+                    _ => wrong.dependency_mask |= 1 << C3_RNG_DRIVER_ROOT_INDEX,
+                }
+                assert_eq!(
+                    derive(
+                        wrong,
+                        owner_mapping,
+                        sealed,
+                        provider_blueprint,
+                        route,
+                        PageShareMode::WriteTransferred
+                    ),
+                    Err(KernelStatus::OperationDenied)
+                );
+            }
+            for variant in 0..7 {
+                let mut wrong = sealed;
+                match variant {
+                    0 => wrong.owner_root_index += 1,
+                    1 => wrong.profile.profile_key = BulkBufferProfileKey::new(9).unwrap(),
+                    2 => wrong.profile.endpoint_client_slot += 1,
+                    3 => wrong.profile.page_count = 2,
+                    4 => wrong.profile.mode = MachineBulkBufferMode::ReadBorrowed,
+                    5 => wrong.profile.buffer_operation_budget += 1,
+                    _ => wrong.profile.buffer_deadline_window_ticks -= 1,
+                }
+                assert_eq!(
+                    derive(
+                        owner_blueprint,
+                        owner_mapping,
+                        wrong,
+                        provider_blueprint,
+                        route,
+                        PageShareMode::WriteTransferred
+                    ),
+                    Err(KernelStatus::OperationDenied)
+                );
+            }
+            for variant in 0..5 {
+                let mut wrong = owner_mapping;
+                match variant {
+                    0 => wrong.binding.security_class = MemorySecurityClass::Ordinary,
+                    1 => wrong.binding.share = PageShareMode::ReadBorrowed,
+                    2 => wrong.size *= 2,
+                    3 => wrong.write = false,
+                    _ => wrong.guard_low_size = crate::vm::PAGE_SIZE,
+                }
+                assert_eq!(
+                    derive(
+                        owner_blueprint,
+                        wrong,
+                        sealed,
+                        provider_blueprint,
+                        route,
+                        PageShareMode::WriteTransferred
+                    ),
+                    Err(KernelStatus::OperationDenied)
+                );
+            }
+            for variant in 0..3 {
+                let mut wrong = provider_blueprint;
+                match variant {
+                    0 => wrong.root_index = C3_RNG_DRIVER_ROOT_INDEX,
+                    1 => wrong.role = RootRoleId::new(wrong.role.raw() + 1).unwrap(),
+                    _ => wrong.entry_contract = RNG_DRIVER_ENTRY_CONTRACT_ID,
+                }
+                assert_eq!(
+                    derive(
+                        owner_blueprint,
+                        owner_mapping,
+                        sealed,
+                        wrong,
+                        route,
+                        PageShareMode::WriteTransferred
+                    ),
+                    Err(KernelStatus::OperationDenied)
+                );
+            }
+            for variant in 0..4 {
+                let mut wrong = route;
+                match variant {
+                    0 => wrong.publication.interface_id = [0x1234, 0],
+                    1 => wrong.publication.interface_revision -= 1,
+                    2 => wrong.publication.operation_set_id += 1,
+                    _ => wrong.provider.generation += 1,
+                }
+                assert_eq!(
+                    derive(
+                        owner_blueprint,
+                        owner_mapping,
+                        sealed,
+                        provider_blueprint,
+                        wrong,
+                        PageShareMode::WriteTransferred
+                    ),
+                    Err(KernelStatus::OperationDenied)
+                );
+            }
+            assert_eq!(
+                derive(
+                    owner_blueprint,
+                    owner_mapping,
+                    sealed,
+                    provider_blueprint,
+                    route,
+                    PageShareMode::ReadBorrowed
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
     }
 
     #[test]

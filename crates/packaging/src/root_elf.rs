@@ -25,6 +25,7 @@ use crate::{
 const DRIVER_DMA_START_SYMBOL: &[u8] = b"__scriptos_driver_dma_start";
 const RAW_STORE_READ_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_raw_store_read_buffer_start";
 const RAW_STORE_WRITE_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_raw_store_write_buffer_start";
+const RAW_STORE_SCRATCH_START_SYMBOL: &[u8] = b"__scriptos_raw_store_scratch_start";
 const AUDIT_SPOOL_START_SYMBOL: &[u8] = b"__scriptos_audit_spool_start";
 const IDENTITY_RAW_READ_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_identity_read_buffer_start";
 const CREDENTIAL_STATE_START_SYMBOL: &[u8] = b"__scriptos_credential_state_start";
@@ -135,6 +136,9 @@ pub fn build_root_elf_artifact(
 ) -> Result<RootElfArtifact, RootElfBuildError> {
     if policy.entry_contract == shared::system_boot::BLOCK_DRIVER_ENTRY_CONTRACT_ID {
         return build_root_elf_artifact_with_mode(elf, policy, RootElfMode::BlockDriver);
+    }
+    if policy.entry_contract == shared::system_boot::RAW_STORE_ENTRY_CONTRACT_ID {
+        return build_root_elf_artifact_with_mode(elf, policy, RootElfMode::RawStore);
     }
     build_root_elf_artifact_with_mode(elf, policy, RootElfMode::Default)
 }
@@ -247,6 +251,7 @@ pub fn build_credential_root_elf_artifact(
 enum RootElfMode {
     Default,
     BlockDriver,
+    RawStore,
     Entropy,
     Audit,
     Identity,
@@ -265,6 +270,9 @@ fn build_root_elf_artifact_with_mode(
         return Err(RootElfBuildError::InvalidPolicy);
     }
     let has_raw_store_bulk = policy.raw_store_bulk_buffer_page_count.is_some();
+    if has_raw_store_bulk && !matches!(mode, RootElfMode::RawStore) {
+        return Err(RootElfBuildError::InvalidPolicy);
+    }
     if matches!(
         mode,
         RootElfMode::Entropy | RootElfMode::Audit | RootElfMode::Credential
@@ -281,6 +289,13 @@ fn build_root_elf_artifact_with_mode(
     if matches!(mode, RootElfMode::BlockDriver)
         && (policy.driver_dma_page_count != Some(shared::system_boot::BLOCK_DRIVER_DMA_PAGE_COUNT)
             || has_raw_store_bulk)
+    {
+        return Err(RootElfBuildError::InvalidPolicy);
+    }
+    if matches!(mode, RootElfMode::RawStore)
+        && (policy.driver_dma_page_count.is_some()
+            || policy.raw_store_bulk_buffer_page_count
+                != Some(shared::system_boot::RAW_STORE_BLOCK_BUFFER_PAGE_COUNT))
     {
         return Err(RootElfBuildError::InvalidPolicy);
     }
@@ -306,6 +321,7 @@ fn build_root_elf_artifact_with_mode(
         &[
             RAW_STORE_READ_BUFFER_START_SYMBOL,
             RAW_STORE_WRITE_BUFFER_START_SYMBOL,
+            RAW_STORE_SCRATCH_START_SYMBOL,
         ]
     } else {
         &[]
@@ -315,7 +331,7 @@ fn build_root_elf_artifact_with_mode(
     if !template.has_non_executable_stack_declaration {
         return Err(RootElfBuildError::UnsupportedProgramHeader);
     }
-    if has_raw_store_bulk && template.mappings.len() != 5 {
+    if has_raw_store_bulk && template.mappings.len() != 6 {
         return Err(RootElfBuildError::InvalidRawStoreBulkWindows);
     }
     if template.mappings.len().checked_add(2) > Some(MAX_ROOT_IMAGE_MAPPINGS) {
@@ -497,6 +513,9 @@ fn build_root_elf_artifact_with_mode(
                             && mapping.source_bytes == 0
                             && index != read_index
                             && index != write_index
+                            && index != template.entry_mapping_index
+                            && template.required_absolute_symbols[2]
+                                .is_none_or(|start| mapping.relative_offset != start)
                     })
                 || template
                     .mappings
@@ -515,7 +534,7 @@ fn build_root_elf_artifact_with_mode(
                     .iter()
                     .filter(|mapping| mapping.write)
                     .count()
-                    != 3
+                    != 4
             {
                 return Err(RootElfBuildError::InvalidRawStoreBulkWindows);
             }
@@ -525,6 +544,37 @@ fn build_root_elf_artifact_with_mode(
             ];
             Some(indices)
         }
+    };
+    let raw_store_scratch_mapping_index = if matches!(mode, RootElfMode::RawStore) {
+        let start = template.required_absolute_symbols[2]
+            .ok_or(RootElfBuildError::InvalidRawStoreBulkWindows)?;
+        let mut found = None;
+        for (index, mapping) in template.mappings.iter().enumerate() {
+            if mapping.relative_offset == start
+                && mapping.source_offset == 0
+                && mapping.source_bytes == 0
+                && mapping.read
+                && mapping.write
+                && !mapping.execute
+                && mapping.memory_bytes >= ROOT_PAGE_BYTES
+                && mapping.memory_bytes % ROOT_PAGE_BYTES == 0
+                && mapping.alignment >= ROOT_PAGE_BYTES
+            {
+                if found.replace(index).is_some() {
+                    return Err(RootElfBuildError::InvalidRawStoreBulkWindows);
+                }
+            }
+        }
+        let index = found.ok_or(RootElfBuildError::InvalidRawStoreBulkWindows)?;
+        if index == template.entry_mapping_index
+            || raw_store_bulk_mapping_indices
+                .is_some_and(|indices| indices.contains(&(index as u32)))
+        {
+            return Err(RootElfBuildError::InvalidRawStoreBulkWindows);
+        }
+        Some(index as u32)
+    } else {
+        None
     };
 
     let mut mappings: Vec<_> = template
@@ -551,6 +601,10 @@ fn build_root_elf_artifact_with_mode(
                     .is_some_and(|indices| indices[0] == index as u32 || indices[1] == index as u32)
                 || (matches!(mode, RootElfMode::BlockDriver)
                     && driver_dma_mapping_index == Some(index as u32))
+                || (matches!(mode, RootElfMode::RawStore)
+                    && (raw_store_scratch_mapping_index == Some(index as u32)
+                        || raw_store_bulk_mapping_indices
+                            .is_some_and(|indices| indices.contains(&(index as u32)))))
             {
                 MemorySecurityClass::SystemSecret
             } else {
@@ -595,7 +649,10 @@ fn build_root_elf_artifact_with_mode(
         kind: RootImageMappingKind::Stack,
         security_class: if matches!(
             mode,
-            RootElfMode::BlockDriver | RootElfMode::Entropy | RootElfMode::Credential
+            RootElfMode::BlockDriver
+                | RootElfMode::RawStore
+                | RootElfMode::Entropy
+                | RootElfMode::Credential
         ) {
             MemorySecurityClass::SystemSecret
         } else {
@@ -881,6 +938,7 @@ pub(crate) mod tests {
     #[test]
     fn raw_store_bulk_mappings_require_two_distinct_declared_zeroed_loads() {
         let mut raw_store_policy = policy();
+        raw_store_policy.entry_contract = shared::system_boot::RAW_STORE_ENTRY_CONTRACT_ID;
         raw_store_policy.raw_store_bulk_buffer_page_count = Some(1);
         let elf = raw_store_fixture_elf();
         let artifact = build_root_elf_artifact(&elf, raw_store_policy).unwrap();
@@ -893,14 +951,50 @@ pub(crate) mod tests {
             assert!(mapping.permissions.write());
             assert!(!mapping.permissions.execute());
             assert_eq!(mapping.memory_bytes, ROOT_PAGE_BYTES);
+            assert_eq!(mapping.security_class, MemorySecurityClass::SystemSecret);
         }
-        assert_eq!(plan.header().mapping_count, 7);
+        assert_eq!(plan.header().mapping_count, 8);
+        assert_eq!(
+            plan.mapping(5).unwrap().security_class,
+            MemorySecurityClass::SystemSecret
+        );
+        assert_eq!(
+            plan.mapping(6).unwrap().security_class,
+            MemorySecurityClass::Ordinary
+        );
+        assert_eq!(
+            plan.mapping(7).unwrap().security_class,
+            MemorySecurityClass::SystemSecret
+        );
+
+        let mut wrong_entry = raw_store_policy;
+        wrong_entry.entry_contract = EntryContractId::new([0xC3; 16]).unwrap();
+        assert_eq!(
+            build_root_elf_artifact(&elf, wrong_entry).unwrap_err(),
+            RootElfBuildError::InvalidPolicy
+        );
+        let mut scratch_source = elf.clone();
+        put_u64(
+            &mut scratch_source,
+            ELF_HEADER_BYTES + 5 * PROGRAM_HEADER_BYTES + 32,
+            1,
+        );
+        assert_eq!(
+            build_root_elf_artifact(&scratch_source, raw_store_policy).unwrap_err(),
+            RootElfBuildError::InvalidRawStoreBulkWindows
+        );
+        let mut scratch_alias = elf.clone();
+        put_u64(&mut scratch_alias, 0x3150, 0x3000);
+        assert_eq!(
+            build_root_elf_artifact(&scratch_alias, raw_store_policy).unwrap_err(),
+            RootElfBuildError::InvalidRawStoreBulkWindows
+        );
 
         let mut wrong_size = raw_store_policy;
         wrong_size.raw_store_bulk_buffer_page_count = Some(2);
         assert_eq!(
             build_root_elf_artifact(&elf, wrong_size).unwrap_err(),
-            RootElfBuildError::InvalidRawStoreBulkWindows
+            RootElfBuildError::InvalidPolicy
         );
         assert_eq!(
             build_root_elf_artifact(&fixture_elf(), raw_store_policy).unwrap_err(),
@@ -919,30 +1013,38 @@ pub(crate) mod tests {
             build_root_elf_artifact(&elf, conflicting).unwrap_err(),
             RootElfBuildError::InvalidPolicy
         );
-        let mut legacy_staging = elf.clone();
-        put_u16(&mut legacy_staging, 56, 7);
+        // Scratch capacity comes from the signed plan, not a second bulk page budget.
+        let mut expanded_scratch = elf.clone();
+        put_u64(
+            &mut expanded_scratch,
+            ELF_HEADER_BYTES + 5 * PROGRAM_HEADER_BYTES + 40,
+            256 * ROOT_PAGE_BYTES,
+        );
+        let expanded = build_root_elf_artifact(&expanded_scratch, raw_store_policy).unwrap();
+        assert_eq!(
+            RootImagePlanView::parse(&expanded.plan)
+                .unwrap()
+                .mapping(5)
+                .unwrap()
+                .memory_bytes,
+            256 * ROOT_PAGE_BYTES
+        );
+
+        let mut extra_staging = elf.clone();
+        put_u16(&mut extra_staging, 56, 8);
         program_header(
-            &mut legacy_staging,
-            5,
+            &mut extra_staging,
+            6,
             PT_LOAD,
             PF_R | PF_W,
             0,
-            0x5000,
+            0x6000,
             0,
-            256 * 4096,
+            4096,
         );
-        program_header(
-            &mut legacy_staging,
-            6,
-            PT_GNU_STACK,
-            PF_R | PF_W,
-            0,
-            0,
-            0,
-            0,
-        );
+        program_header(&mut extra_staging, 7, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0);
         assert_eq!(
-            build_root_elf_artifact(&legacy_staging, raw_store_policy).unwrap_err(),
+            build_root_elf_artifact(&extra_staging, raw_store_policy).unwrap_err(),
             RootElfBuildError::InvalidRawStoreBulkWindows
         );
 
@@ -977,6 +1079,17 @@ pub(crate) mod tests {
             0,
             4096,
         );
+        program_header(
+            &mut hidden_staging,
+            5,
+            PT_LOAD,
+            PF_R | PF_W,
+            0,
+            0x104000,
+            0,
+            4096,
+        );
+        put_u64(&mut hidden_staging, 0x3150, 0x104000);
         put_u64(&mut hidden_staging, 0x3120, 0x102000);
         put_u64(&mut hidden_staging, 0x3138, 0x103000);
         assert_eq!(
@@ -1531,7 +1644,7 @@ pub(crate) mod tests {
         put_u32(&mut elf, 48, 1);
         put_u16(&mut elf, 52, ELF_HEADER_BYTES as u16);
         put_u16(&mut elf, 54, PROGRAM_HEADER_BYTES as u16);
-        put_u16(&mut elf, 56, 6);
+        put_u16(&mut elf, 56, 7);
         put_u16(&mut elf, 58, 64);
         put_u16(&mut elf, 60, 4);
         put_u16(&mut elf, 62, 3);
@@ -1540,20 +1653,25 @@ pub(crate) mod tests {
         program_header(&mut elf, 2, PT_LOAD, PF_R | PF_W, 0x4000, 0x2000, 16, 4096);
         program_header(&mut elf, 3, PT_LOAD, PF_R | PF_W, 0, 0x3000, 0, 4096);
         program_header(&mut elf, 4, PT_LOAD, PF_R | PF_W, 0, 0x4000, 0, 4096);
-        program_header(&mut elf, 5, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0);
+        program_header(&mut elf, 5, PT_LOAD, PF_R | PF_W, 0, 0x5000, 0, 4096);
+        program_header(&mut elf, 6, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0);
         elf[0x1000..0x2000].fill(0x13);
         elf[0x2000..0x3000].fill(0x24);
         elf[0x4000..0x4010].fill(0x35);
 
-        section_header(&mut elf, 1, 2, 0x3100, 72, 2, 1, 8, 24);
+        section_header(&mut elf, 1, 2, 0x3100, 96, 2, 1, 8, 24);
         let read_name = b"__scriptos_raw_store_read_buffer_start";
         let write_name = b"__scriptos_raw_store_write_buffer_start";
+        let scratch_name = b"__scriptos_raw_store_scratch_start";
         let mut symbol_names = Vec::new();
         symbol_names.push(0);
         symbol_names.extend_from_slice(read_name);
         symbol_names.push(0);
         let write_name_offset = symbol_names.len() as u32;
         symbol_names.extend_from_slice(write_name);
+        symbol_names.push(0);
+        let scratch_name_offset = symbol_names.len() as u32;
+        symbol_names.extend_from_slice(scratch_name);
         symbol_names.push(0);
         section_header(
             &mut elf,
@@ -1589,6 +1707,10 @@ pub(crate) mod tests {
         elf[0x3134] = 0x11;
         put_u16(&mut elf, 0x3136, 0xfff1);
         put_u64(&mut elf, 0x3138, 0x4000);
+        put_u32(&mut elf, 0x3148, scratch_name_offset);
+        elf[0x314c] = 0x11;
+        put_u16(&mut elf, 0x314e, 0xfff1);
+        put_u64(&mut elf, 0x3150, 0x5000);
         elf[0x3160..0x3160 + symbol_names.len()].copy_from_slice(&symbol_names);
         elf[0x31e0..0x31e0 + section_names.len()].copy_from_slice(section_names);
         elf

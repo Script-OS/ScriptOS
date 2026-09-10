@@ -776,10 +776,16 @@ impl C3SystemRootArtifact {
                     if !mapping_is_exact_zeroed_rw(
                         mapping,
                         u64::from(RAW_STORE_BLOCK_BUFFER_PAGE_COUNT),
-                        shared::memory_security::MemorySecurityClass::Ordinary,
+                        shared::memory_security::MemorySecurityClass::SystemSecret,
                     ) {
                         return Err(C3SystemRootBuildError::InvalidMachineProfile);
                     }
+                }
+                if !shared::system_boot::raw_store_storage_security_classes_match(
+                    plan,
+                    [read.owner_mapping_index, write.owner_mapping_index],
+                ) {
+                    return Err(C3SystemRootBuildError::InvalidMachineProfile);
                 }
                 let expected = qemu_virt_m1_c3::raw_store_bulk_buffer_profiles(
                     read.owner_mapping_index,
@@ -1361,6 +1367,86 @@ mod tests {
             artifact.plan().len(),
             artifact.image().len(),
             dma_index,
+            artifact.package_revision_digest()
+        );
+    }
+
+    #[test]
+    fn raw_store_rejects_storage_security_class_drift() {
+        let signing_key = SigningKey::from_bytes(&[0x7c; 32]);
+        let artifact = build_raw_store_root_artifact(
+            &crate::root_elf::tests::raw_store_fixture_elf(),
+            root_policy(),
+            root_provenance(&signing_key),
+        )
+        .unwrap();
+        assert!(artifact.machine_boot_root_profile().is_ok());
+        let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
+        // Change only the class byte; every downgraded plan and image remain generically valid.
+        let mut protected = 0;
+        for index in 0..plan.header().mapping_count {
+            if plan.mapping(index as usize).unwrap().security_class
+                != shared::memory_security::MemorySecurityClass::SystemSecret
+            {
+                continue;
+            }
+            protected += 1;
+            let mut downgraded = artifact.clone();
+            let offset = shared::boot_root::ROOT_IMAGE_PLAN_HEADER_BYTES
+                + index as usize * shared::boot_root::ROOT_IMAGE_MAPPING_BYTES;
+            downgraded.plan[offset + 3] = 0;
+            let valid = RootImagePlanView::parse(downgraded.plan()).unwrap();
+            valid
+                .validate_image_bytes(valid.header().root_image_bytes_object, downgraded.image())
+                .unwrap();
+            assert_eq!(
+                downgraded.machine_boot_root_profile().unwrap_err(),
+                C3SystemRootBuildError::InvalidMachineProfile
+            );
+        }
+        assert_eq!(protected, 4);
+    }
+
+    #[test]
+    #[ignore = "requires the separately built formal Native raw-store ELF"]
+    fn formal_raw_store_elf_is_classified_and_revalidated() {
+        let path = std::env::var("SCRIPTOS_RAW_STORE_ROOT_ELF")
+            .expect("SCRIPTOS_RAW_STORE_ROOT_ELF must name the formal raw-store Native ELF");
+        let elf = std::fs::read(&path).expect("read SCRIPTOS_RAW_STORE_ROOT_ELF");
+        let signing_key = SigningKey::from_bytes(&[0x7d; 32]);
+        let mut policy = root_policy();
+        policy.root_image_bytes_object = 23;
+        policy.stack_bytes = 512 * 1024;
+        let artifact = build_raw_store_root_artifact(&elf, policy, root_provenance(&signing_key))
+            .expect("build formal raw-store root artifact");
+        let profile = artifact
+            .machine_boot_root_profile()
+            .expect("revalidate formal raw-store root profile");
+        let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
+        assert!(
+            shared::system_boot::raw_store_storage_security_classes_match(
+                plan,
+                [
+                    profile.bulk_buffer_windows[0].owner_mapping_index,
+                    profile.bulk_buffer_windows[1].owner_mapping_index,
+                ]
+            )
+        );
+        assert_eq!(plan.header().mapping_count, 8);
+        assert_eq!(
+            (0..plan.header().mapping_count)
+                .filter(|index| {
+                    plan.mapping(*index as usize).unwrap().security_class
+                        == shared::memory_security::MemorySecurityClass::SystemSecret
+                })
+                .count(),
+            4
+        );
+        println!(
+            "formal raw-store ELF={} plan={} image={} package_revision={:02x?}",
+            elf.len(),
+            artifact.plan().len(),
+            artifact.image().len(),
             artifact.package_revision_digest()
         );
     }
