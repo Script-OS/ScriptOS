@@ -29,23 +29,34 @@ use shared::boot_root::{
 };
 use shared::device_gateway::DEVICE_RIGHT_BIND_DMA;
 use shared::entropy_source::{ENTROPY_SOURCE_INTERFACE_ID, ENTROPY_SOURCE_INTERFACE_REVISION};
+use shared::identity_service::{
+    INTERFACE_ID as IDENTITY_INTERFACE_ID, INTERFACE_REVISION as IDENTITY_INTERFACE_REVISION,
+};
 use shared::kernel_abi::{
     BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, ENDPOINT_RIGHT_INVOKE, KERNEL_ABI_REVISION,
 };
 use shared::memory_service::{MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_INTERFACE_REVISION};
+use shared::raw_store_service::{
+    RAW_STORE_SERVICE_INTERFACE_ID, RAW_STORE_SERVICE_INTERFACE_REVISION,
+};
 use shared::startup_abi::{EntryContractId, StartupDataHeader};
 use shared::system_boot::{
     BLOCK_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS, BLOCK_DRIVER_DMA_BUFFER_OPERATION_BUDGET,
     BLOCK_DRIVER_ENTRY_CONTRACT_ID, BLOCK_DRIVER_SERVICE_ENDPOINT_QUEUE_UNITS,
     C3_BLOCK_DRIVER_ROOT_INDEX, C3_ENTROPY_ROOT_INDEX, C3_RAW_STORE_ROOT_INDEX,
-    C3_RNG_DRIVER_ROOT_INDEX, C3_ROOT_ROLE_IDS, ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS,
-    ENTROPY_SOURCE_BULK_MODE, ENTROPY_SOURCE_BULK_OPERATION_BUDGET, ENTROPY_SOURCE_BULK_PAGE_COUNT,
+    C3_RNG_DRIVER_ROOT_INDEX, C3_ROOT_ROLE_IDS, CREDENTIAL_BULK_DEADLINE_WINDOW_TICKS,
+    CREDENTIAL_BULK_OPERATION_BUDGET, CREDENTIAL_BULK_PAGE_COUNT, CREDENTIAL_ENTRY_CONTRACT_ID,
+    CREDENTIAL_IDENTITY_CLIENT_SLOT, CREDENTIAL_IDENTITY_PROFILE_KEY, CREDENTIAL_RAW_CLIENT_SLOT,
+    CREDENTIAL_RAW_READ_PROFILE_KEY, CREDENTIAL_ROOT_INDEX,
+    ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS, ENTROPY_SOURCE_BULK_MODE,
+    ENTROPY_SOURCE_BULK_OPERATION_BUDGET, ENTROPY_SOURCE_BULK_PAGE_COUNT,
     ENTROPY_SOURCE_BULK_PROFILE_KEY, ENTROPY_SOURCE_CLIENT_RIGHTS, ENTROPY_SOURCE_CLIENT_SLOT,
-    ENTROPY_SOURCE_QUEUE_UNITS, RAW_STORE_BLOCK_BUFFER_DEADLINE_WINDOW_TICKS,
-    RAW_STORE_BLOCK_BUFFER_MODE, RAW_STORE_BLOCK_BUFFER_OPERATION_BUDGET,
-    RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, RAW_STORE_BLOCK_CLIENT_RIGHTS,
-    RAW_STORE_BLOCK_ENDPOINT_SLOT, RAW_STORE_BLOCK_READ_PROFILE_KEY,
+    ENTROPY_SOURCE_QUEUE_UNITS, IDENTITY_QUEUE_UNITS, QEMU_VIRT_M1_ROOT_ROLE_IDS,
+    RAW_STORE_BLOCK_BUFFER_DEADLINE_WINDOW_TICKS, RAW_STORE_BLOCK_BUFFER_MODE,
+    RAW_STORE_BLOCK_BUFFER_OPERATION_BUDGET, RAW_STORE_BLOCK_BUFFER_PAGE_COUNT,
+    RAW_STORE_BLOCK_CLIENT_RIGHTS, RAW_STORE_BLOCK_ENDPOINT_SLOT, RAW_STORE_BLOCK_READ_PROFILE_KEY,
     RAW_STORE_BLOCK_WRITE_PROFILE_KEY, RAW_STORE_ENTRY_CONTRACT_ID,
+    RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS,
 };
 
 use crate::lifecycle::RootRoleId;
@@ -1576,7 +1587,9 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
         }
         let raw_bulk_identity = root_index as u32 == C3_RAW_STORE_ROOT_INDEX
             || startup.header().entry_contract == RAW_STORE_ENTRY_CONTRACT_ID;
-        if !root_bulk_windows.is_empty() || raw_bulk_identity {
+        let credential_bulk_identity = root_index as u32 == CREDENTIAL_ROOT_INDEX as u32
+            || startup.header().entry_contract == CREDENTIAL_ENTRY_CONTRACT_ID;
+        if !root_bulk_windows.is_empty() || raw_bulk_identity || credential_bulk_identity {
             let mut dependency_mask = 0u16;
             for local in 0..root.dependency_count as usize {
                 let dependency = view.dependency(root.first_dependency as usize + local)?;
@@ -2003,6 +2016,71 @@ fn raw_store_secret_bulk_windows_match_root(
     profiles[0].owner_mapping_index != profiles[1].owner_mapping_index
 }
 
+fn credential_secret_bulk_windows_match_root(
+    root_index: u32,
+    root_role_id: u64,
+    entry_contract: EntryContractId,
+    dependency_mask: u16,
+    image_plan: RootImagePlanView<'_>,
+    handles: InitialHandlePlanView<'_>,
+    dma_profiles: &[MachineDriverDmaWindowProfile],
+    profiles: &[MachineBulkBufferWindowProfile],
+) -> bool {
+    if root_index != CREDENTIAL_ROOT_INDEX as u32
+        || root_role_id != QEMU_VIRT_M1_ROOT_ROLE_IDS[CREDENTIAL_ROOT_INDEX]
+        || entry_contract != CREDENTIAL_ENTRY_CONTRACT_ID
+        || dependency_mask
+            != ((1u16 << C3_ENTROPY_ROOT_INDEX)
+                | (1u16 << shared::system_boot::IDENTITY_ROOT_INDEX))
+        || !dma_profiles.is_empty()
+        || profiles.len() != 2
+    {
+        return false;
+    }
+    let Ok(raw_intent) = handles.intent_at_slot(CREDENTIAL_RAW_CLIENT_SLOT) else {
+        return false;
+    };
+    let Ok(identity_intent) = handles.intent_at_slot(CREDENTIAL_IDENTITY_CLIENT_SLOT) else {
+        return false;
+    };
+    if raw_intent.source_kind != BootHandleSourceKind::EndpointClient
+        || raw_intent.source_root_index != C3_RAW_STORE_ROOT_INDEX
+        || raw_intent.interface_id != RAW_STORE_SERVICE_INTERFACE_ID
+        || raw_intent.interface_revision != RAW_STORE_SERVICE_INTERFACE_REVISION
+        || raw_intent.rights != shared::system_boot::CREDENTIAL_CLIENT_RIGHTS
+        || raw_intent.delegation_depth != 0
+        || raw_intent.resource_units != RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS
+        || identity_intent.source_kind != BootHandleSourceKind::EndpointClient
+        || identity_intent.source_root_index != shared::system_boot::IDENTITY_ROOT_INDEX as u32
+        || identity_intent.interface_id != IDENTITY_INTERFACE_ID
+        || identity_intent.interface_revision != IDENTITY_INTERFACE_REVISION
+        || identity_intent.rights != shared::system_boot::CREDENTIAL_CLIENT_RIGHTS
+        || identity_intent.delegation_depth != 0
+        || identity_intent.resource_units != IDENTITY_QUEUE_UNITS
+    {
+        return false;
+    }
+    if profiles[0].profile_key != CREDENTIAL_RAW_READ_PROFILE_KEY
+        || profiles[0].endpoint_client_slot != CREDENTIAL_RAW_CLIENT_SLOT
+        || profiles[1].profile_key != CREDENTIAL_IDENTITY_PROFILE_KEY
+        || profiles[1].endpoint_client_slot != CREDENTIAL_IDENTITY_CLIENT_SLOT
+        || profiles.iter().any(|profile| {
+            profile.page_count != CREDENTIAL_BULK_PAGE_COUNT
+                || profile.mode != shared::boot_policy::MachineBulkBufferMode::WriteTransferred
+                || profile.buffer_operation_budget != CREDENTIAL_BULK_OPERATION_BUDGET
+                || profile.buffer_deadline_window_ticks != CREDENTIAL_BULK_DEADLINE_WINDOW_TICKS
+        })
+    {
+        return false;
+    }
+    shared::system_boot::credential_storage_mapping_indices(
+        image_plan,
+        profiles[0].owner_mapping_index,
+        profiles[1].owner_mapping_index,
+    )
+    .is_some()
+}
+
 fn bulk_buffer_windows_match_root(
     root_index: u32,
     root_role_id: u64,
@@ -2019,6 +2097,19 @@ fn bulk_buffer_windows_match_root(
     let mut previous_key = 0u64;
     if root_index == C3_RAW_STORE_ROOT_INDEX || entry_contract == RAW_STORE_ENTRY_CONTRACT_ID {
         return raw_store_secret_bulk_windows_match_root(
+            root_index,
+            root_role_id,
+            entry_contract,
+            dependency_mask,
+            image_plan,
+            handles,
+            dma_profiles,
+            profiles,
+        );
+    }
+    if root_index == CREDENTIAL_ROOT_INDEX as u32 || entry_contract == CREDENTIAL_ENTRY_CONTRACT_ID
+    {
+        return credential_secret_bulk_windows_match_root(
             root_index,
             root_role_id,
             entry_contract,
@@ -2938,6 +3029,20 @@ mod tests {
             stack_offset + 2,
             ((shared::memory_security::MemorySecurityClass::SystemSecret.raw() as u16) << 8) | 0b11,
         );
+        bytes
+    }
+
+    fn credential_root_image_plan() -> Vec<u8> {
+        let mut bytes = raw_store_root_image_plan();
+        // state 2, raw 3, Identity 4; mapping 5 is an ordinary read-only extra page.
+        let mapping = |index| ROOT_IMAGE_PLAN_HEADER_BYTES + index * ROOT_IMAGE_MAPPING_BYTES;
+        put_u64(
+            &mut bytes,
+            mapping(2) + 16,
+            u64::from(shared::system_boot::CREDENTIAL_STATE_PAGE_COUNT) * ROOT_PAGE_BYTES,
+        );
+        put_u16(&mut bytes, mapping(4) + 2, 0b11);
+        put_u16(&mut bytes, mapping(5) + 2, 0b01);
         bytes
     }
 
@@ -5043,6 +5148,289 @@ mod tests {
                 bad_profiles,
             ));
         }
+    }
+
+    #[test]
+    fn credential_secret_bulk_gate_requires_exact_raw_and_identity_inputs() {
+        let image_bytes = credential_root_image_plan();
+        let image = RootImagePlanView::parse(&image_bytes).unwrap();
+        let mut handle_bytes = handle_plan(&[
+            TestIntent {
+                slot: 0,
+                kind: BootHandleSourceKind::ProcessSelf,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+            TestIntent {
+                slot: CREDENTIAL_RAW_CLIENT_SLOT,
+                kind: BootHandleSourceKind::EndpointClient,
+                key: LAYOUT_ENDPOINT_KEY,
+                source_root: C3_RAW_STORE_ROOT_INDEX,
+                units: RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS,
+            },
+            TestIntent {
+                slot: CREDENTIAL_IDENTITY_CLIENT_SLOT,
+                kind: BootHandleSourceKind::EndpointClient,
+                key: LAYOUT_ENDPOINT_KEY,
+                source_root: shared::system_boot::IDENTITY_ROOT_INDEX as u32,
+                units: IDENTITY_QUEUE_UNITS,
+            },
+        ]);
+        let raw_record = INITIAL_HANDLE_PLAN_HEADER_BYTES + INITIAL_HANDLE_RECORD_BYTES;
+        let identity_record = raw_record + INITIAL_HANDLE_RECORD_BYTES;
+        put_u32(
+            &mut handle_bytes,
+            raw_record + 20,
+            RAW_STORE_SERVICE_INTERFACE_REVISION,
+        );
+        put_u64(
+            &mut handle_bytes,
+            raw_record + 24,
+            shared::system_boot::CREDENTIAL_CLIENT_RIGHTS,
+        );
+        put_u64(
+            &mut handle_bytes,
+            raw_record + 48,
+            RAW_STORE_SERVICE_INTERFACE_ID[0],
+        );
+        put_u64(
+            &mut handle_bytes,
+            raw_record + 56,
+            RAW_STORE_SERVICE_INTERFACE_ID[1],
+        );
+        put_u32(
+            &mut handle_bytes,
+            identity_record + 20,
+            IDENTITY_INTERFACE_REVISION,
+        );
+        put_u64(
+            &mut handle_bytes,
+            identity_record + 24,
+            shared::system_boot::CREDENTIAL_CLIENT_RIGHTS,
+        );
+        put_u64(
+            &mut handle_bytes,
+            identity_record + 48,
+            IDENTITY_INTERFACE_ID[0],
+        );
+        put_u64(
+            &mut handle_bytes,
+            identity_record + 56,
+            IDENTITY_INTERFACE_ID[1],
+        );
+        let handles = InitialHandlePlanView::parse(&handle_bytes).unwrap();
+        let profiles = [
+            MachineBulkBufferWindowProfile {
+                profile_key: CREDENTIAL_RAW_READ_PROFILE_KEY,
+                owner_mapping_index: 3,
+                endpoint_client_slot: CREDENTIAL_RAW_CLIENT_SLOT,
+                page_count: CREDENTIAL_BULK_PAGE_COUNT,
+                mode: shared::boot_policy::MachineBulkBufferMode::WriteTransferred,
+                buffer_operation_budget: CREDENTIAL_BULK_OPERATION_BUDGET,
+                buffer_deadline_window_ticks: CREDENTIAL_BULK_DEADLINE_WINDOW_TICKS,
+            },
+            MachineBulkBufferWindowProfile {
+                profile_key: CREDENTIAL_IDENTITY_PROFILE_KEY,
+                owner_mapping_index: 4,
+                endpoint_client_slot: CREDENTIAL_IDENTITY_CLIENT_SLOT,
+                page_count: CREDENTIAL_BULK_PAGE_COUNT,
+                mode: shared::boot_policy::MachineBulkBufferMode::WriteTransferred,
+                buffer_operation_budget: CREDENTIAL_BULK_OPERATION_BUDGET,
+                buffer_deadline_window_ticks: CREDENTIAL_BULK_DEADLINE_WINDOW_TICKS,
+            },
+        ];
+        let role = QEMU_VIRT_M1_ROOT_ROLE_IDS[CREDENTIAL_ROOT_INDEX];
+        let dependency =
+            (1u16 << C3_ENTROPY_ROOT_INDEX) | (1u16 << shared::system_boot::IDENTITY_ROOT_INDEX);
+        assert!(bulk_buffer_windows_match_root(
+            CREDENTIAL_ROOT_INDEX as u32,
+            role,
+            CREDENTIAL_ENTRY_CONTRACT_ID,
+            dependency,
+            image,
+            handles,
+            &[],
+            &profiles
+        ));
+        for bad_profiles in [
+            &profiles[..1],
+            &profiles[1..],
+            &[][..],
+            &[profiles[0], profiles[1], profiles[1]][..],
+        ] {
+            assert!(!bulk_buffer_windows_match_root(
+                CREDENTIAL_ROOT_INDEX as u32,
+                role,
+                CREDENTIAL_ENTRY_CONTRACT_ID,
+                dependency,
+                image,
+                handles,
+                &[],
+                bad_profiles
+            ));
+        }
+        for mapping_index in [2usize, 3, 6] {
+            let mut downgraded = image_bytes.clone();
+            put_u16(
+                &mut downgraded,
+                ROOT_IMAGE_PLAN_HEADER_BYTES + mapping_index * ROOT_IMAGE_MAPPING_BYTES + 2,
+                0b11,
+            );
+            assert!(!bulk_buffer_windows_match_root(
+                CREDENTIAL_ROOT_INDEX as u32,
+                role,
+                CREDENTIAL_ENTRY_CONTRACT_ID,
+                dependency,
+                RootImagePlanView::parse(&downgraded).unwrap(),
+                handles,
+                &[],
+                &profiles
+            ));
+        }
+        let mut identity_secret = image_bytes.clone();
+        put_u16(
+            &mut identity_secret,
+            ROOT_IMAGE_PLAN_HEADER_BYTES + 4 * ROOT_IMAGE_MAPPING_BYTES + 2,
+            (shared::memory_security::MemorySecurityClass::SystemSecret.raw() as u16) << 8 | 0b11,
+        );
+        assert!(!bulk_buffer_windows_match_root(
+            CREDENTIAL_ROOT_INDEX as u32,
+            role,
+            CREDENTIAL_ENTRY_CONTRACT_ID,
+            dependency,
+            RootImagePlanView::parse(&identity_secret).unwrap(),
+            handles,
+            &[],
+            &profiles
+        ));
+        for (root, bad_role, entry, deps) in [
+            (8, role, CREDENTIAL_ENTRY_CONTRACT_ID, dependency),
+            (9, role + 1, CREDENTIAL_ENTRY_CONTRACT_ID, dependency),
+            (9, role, RAW_STORE_ENTRY_CONTRACT_ID, dependency),
+            (
+                9,
+                role,
+                CREDENTIAL_ENTRY_CONTRACT_ID,
+                1u16 << C3_ENTROPY_ROOT_INDEX,
+            ),
+        ] {
+            assert!(!bulk_buffer_windows_match_root(
+                root,
+                bad_role,
+                entry,
+                deps,
+                image,
+                handles,
+                &[],
+                &profiles
+            ));
+        }
+        for position in 0..2 {
+            for variant in 0..8 {
+                let mut bad = profiles;
+                let profile = &mut bad[position];
+                match variant {
+                    0 => profile.profile_key = BulkBufferProfileKey::new(9).unwrap(),
+                    1 => profile.endpoint_client_slot = 3,
+                    2 => profile.page_count = 2,
+                    3 => profile.mode = shared::boot_policy::MachineBulkBufferMode::ReadBorrowed,
+                    4 => profile.buffer_operation_budget += 1,
+                    5 => profile.buffer_deadline_window_ticks -= 1,
+                    6 => profile.owner_mapping_index = profiles[1 - position].owner_mapping_index,
+                    _ => bad.swap(0, 1),
+                }
+                assert!(
+                    !bulk_buffer_windows_match_root(
+                        CREDENTIAL_ROOT_INDEX as u32,
+                        role,
+                        CREDENTIAL_ENTRY_CONTRACT_ID,
+                        dependency,
+                        image,
+                        handles,
+                        &[],
+                        &bad
+                    ),
+                    "profile {position}, variant {variant}"
+                );
+            }
+        }
+        for record in [raw_record, identity_record] {
+            for variant in 0..7 {
+                let mut bad = handle_bytes.clone();
+                match variant {
+                    0 => put_u32(&mut bad, record + 16, C3_RNG_DRIVER_ROOT_INDEX),
+                    1 => put_u32(&mut bad, record + 20, 99),
+                    2 => put_u64(
+                        &mut bad,
+                        record + 24,
+                        shared::system_boot::CREDENTIAL_CLIENT_RIGHTS | ENDPOINT_RIGHT_RECEIVE,
+                    ),
+                    3 => put_u64(&mut bad, record + 48, 0x1234),
+                    4 => put_u32(&mut bad, record + 44, 3),
+                    5 => put_u16(&mut bad, record + 40, 1),
+                    _ => {
+                        put_u16(
+                            &mut bad,
+                            record + 4,
+                            BootHandleSourceKind::EndpointProvider as u16,
+                        );
+                    }
+                }
+                let parsed = InitialHandlePlanView::parse(&bad).unwrap_or_else(|error| {
+                    panic!("record {record}, variant {variant}: {error:?}")
+                });
+                assert!(
+                    !bulk_buffer_windows_match_root(
+                        CREDENTIAL_ROOT_INDEX as u32,
+                        role,
+                        CREDENTIAL_ENTRY_CONTRACT_ID,
+                        dependency,
+                        image,
+                        parsed,
+                        &[],
+                        &profiles
+                    ),
+                    "handle record {record}, variant {variant}"
+                );
+            }
+        }
+        for flags in [
+            0b11,
+            (u16::from(shared::memory_security::MemorySecurityClass::SystemSecret.raw()) << 8)
+                | 0b11,
+        ] {
+            let mut bad = image_bytes.clone();
+            put_u16(
+                &mut bad,
+                ROOT_IMAGE_PLAN_HEADER_BYTES + 5 * ROOT_IMAGE_MAPPING_BYTES + 2,
+                flags,
+            );
+            let parsed = RootImagePlanView::parse(&bad).unwrap();
+            assert!(
+                !bulk_buffer_windows_match_root(
+                    CREDENTIAL_ROOT_INDEX as u32,
+                    role,
+                    CREDENTIAL_ENTRY_CONTRACT_ID,
+                    dependency,
+                    parsed,
+                    handles,
+                    &[],
+                    &profiles
+                ),
+                "extra writable mapping flags {flags}"
+            );
+        }
+        assert!(!bulk_buffer_windows_match_root(
+            CREDENTIAL_ROOT_INDEX as u32,
+            role,
+            CREDENTIAL_ENTRY_CONTRACT_ID,
+            dependency,
+            image,
+            handles,
+            &TEST_DRIVER_DMA_WINDOWS,
+            &profiles
+        ));
     }
 
     #[test]

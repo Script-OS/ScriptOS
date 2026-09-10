@@ -690,6 +690,12 @@ C4的read/write物理页、transfer/path暂存及服务栈统一为SystemSecret�
 ledger authoring状态不包含object payload。scratch容量由实际ELF段和签名plan绑定，栈可随实际调用深度
 增大。原0页ObjectPut staging仍是当前未激活四domain的事实，不能把新scratch当作staging权限。
 
+Credential读取自己的持久记录时，原key 1/slot 2的MM窗口也必须保持Secret。临时§165把该窗口
+接到exact raw provider，复用原WriteTransferred/RW与terminal归还检查；Credential到Identity的
+key 2/slot 4仍为Ordinary公开响应页。分类来自完整root工件与MM sealed profile/live mapping，
+请求payload不能指定或修改class。raw原Receive的role/domain/operation授权仍先于读取和输出，
+四domain授权表与十一根整代启动继续C4联合投影，不由这个局部映射门代替。
+
 Commit也不能复用上述64 KiB transfer scratch。最宽的`absent Object + absent claim`Fresh路径需要
 同时保留Receipt、Object和claim三条各8页的authenticated root-to-leaf path，以及Receipt、Object和
 Ref三类各最多17页的COW authoring metadata。这些内存由唯一service owner的exact mutation scratch

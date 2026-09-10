@@ -327,6 +327,74 @@ pub const CREDENTIAL_BULK_PAGE_COUNT: u32 = 1;
 pub const CREDENTIAL_BULK_OPERATION_BUDGET: u64 = 1;
 pub const CREDENTIAL_BULK_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
 pub const CREDENTIAL_STATE_PAGE_COUNT: u32 = 24;
+#[cfg(feature = "boot-handoff")]
+pub fn credential_storage_mapping_indices(
+    plan: crate::boot_root::RootImagePlanView<'_>,
+    raw: u32,
+    identity: u32,
+) -> Option<[u32; 3]> {
+    use crate::boot_root::{RootImageMappingKind, ROOT_PAGE_BYTES};
+    use crate::memory_security::MemorySecurityClass;
+    let header = plan.header();
+    let reserved = [
+        header.entry_mapping_index,
+        header.stack_mapping_index,
+        header.tls_mapping_index,
+        header.startup_mapping_index,
+        header.env_mapping_index,
+    ];
+    if raw == identity
+        || [raw, identity]
+            .iter()
+            .any(|index| *index >= header.mapping_count || reserved.contains(index))
+    {
+        return None;
+    }
+    let exact = |index: u32, pages: u32, class| {
+        let mapping = plan.mapping(index as usize).ok()?;
+        (mapping.kind == RootImageMappingKind::ZeroedPrivate
+            && mapping.security_class == class
+            && mapping.permissions.bits() == 0b11
+            && mapping.memory_bytes == u64::from(pages) * ROOT_PAGE_BYTES
+            && mapping.alignment >= ROOT_PAGE_BYTES
+            && mapping.source_offset == 0
+            && mapping.source_bytes == 0
+            && mapping.guard_low_bytes == 0
+            && mapping.guard_high_bytes == 0)
+            .then_some(())
+    };
+    exact(raw, 1, MemorySecurityClass::SystemSecret)?;
+    exact(identity, 1, MemorySecurityClass::Ordinary)?;
+    let stack = plan.mapping(header.stack_mapping_index as usize).ok()?;
+    if stack.kind != RootImageMappingKind::Stack
+        || stack.security_class != MemorySecurityClass::SystemSecret
+    {
+        return None;
+    }
+    let mut state = None;
+    for index in 0..header.mapping_count {
+        let mapping = plan.mapping(index as usize).ok()?;
+        if index == raw || index == identity || index == header.stack_mapping_index {
+            continue;
+        }
+        if mapping.security_class == MemorySecurityClass::Ordinary && !mapping.permissions.write() {
+            continue;
+        }
+        if reserved.contains(&index)
+            || exact(
+                index,
+                CREDENTIAL_STATE_PAGE_COUNT,
+                MemorySecurityClass::SystemSecret,
+            )
+            .is_none()
+            || state.replace(index).is_some()
+        {
+            return None;
+        }
+    }
+    Some([state?, raw, identity])
+}
+
 pub const CREDENTIAL_RAW_READ_OPERATIONS: [crate::kernel_abi::OperationId; 3] = [
     crate::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_SESSION,
     crate::raw_store_service::RAW_STORE_OPERATION_READ_OBJECT_RANGE,
@@ -785,6 +853,7 @@ pub const RAW_STORE_BLOCK_BUFFER_MODE: MachineBulkBufferMode =
 pub const RAW_STORE_BLOCK_BUFFER_OPERATION_BUDGET: u64 = 1;
 pub const RAW_STORE_BLOCK_BUFFER_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
 pub const BLOCK_DRIVER_SERVICE_ENDPOINT_QUEUE_UNITS: u32 = 4;
+pub const RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS: u32 = 4;
 
 /// Classified storage layout shared by the raw artifact producer and boot semantic gate.
 /// The two transfer pages, one private scratch segment and the stack carry physical-page bytes.

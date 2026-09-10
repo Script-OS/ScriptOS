@@ -3,8 +3,11 @@ use crate::root_elf::tests::credential_fixture_elf;
 use crate::system_root_package::{NativeBuildContract, SystemRootBuildProvenance};
 use ed25519_dalek::SigningKey;
 use shared::boot_bundle::{boot_object_digest, BootObjectKind};
-use shared::boot_root::{BootExecutionContextPlan, InitialHandlePlanView, RootImagePlanView};
+use shared::boot_root::{
+    BootExecutionContextPlan, InitialHandlePlanView, RootImageMappingKind, RootImagePlanView,
+};
 use shared::build_provenance::BuildProvenanceView;
+use shared::memory_security::MemorySecurityClass;
 use shared::system_boot::{CREDENTIAL_GRANT_POLICY_REVISION, CREDENTIAL_INITIAL_HANDLE_COUNT};
 
 fn provenance<'a>(key: &'a SigningKey) -> SystemRootBuildProvenance<'a> {

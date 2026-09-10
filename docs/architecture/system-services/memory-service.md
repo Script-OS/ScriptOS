@@ -943,7 +943,13 @@ canonical rng provider和唯一一页SystemSecret mapping；raw到block则必须
 预算均匹配。两类都使用direct/nondelegated WriteTransferred。raw两页、唯一private scratch与stack
 必须保持Secret，空/部分profile或任一降级不能落回普通分支。runtime仍从原MemoryControl sealed
 binding、live owner mapping及provider route重验同一事实，Secret provider memory保持Private，
-WriteTransferred表示Buffer的独占custody。Credential到raw的Secret窗口须由后续独立联合门接入。
+WriteTransferred表示Buffer的独占custody。临时§165接入Credential原两项profile的联合门：
+key 1/slot 2只允许到raw的一页Secret RW/NX；key 2/slot 4只允许到Identity的一页Ordinary RW/NX。
+两项都是WriteTransferred，绑定原操作预算和deadline。boot与完整producer共用24页Secret state、
+Secret stack、Secret raw页及Ordinary Identity页的检查，其它可写mapping拒绝。MM在原sealed
+profile和live owner/provider重验中核对canonical root/role/Entry、完整set/count、6|8依赖与exact
+route/interface/revision/opset；空集合、错class或错provider不得退回generic。四domain及十一根
+整代运行仍待C4联合接线，该局部门不代表服务已经激活。
 
 MM从active import registry解析owner Process/AddressSpace/MappingRecord与client Endpoint，再从live
 provider Process/AddressSpace选择随机runtime projection，建立同一MemoryObject window的exact provider

@@ -87,9 +87,10 @@ C4 Audit沿D131保持有界收集及终止预留，C5持久checkpoint/self-accou
 C3历史证据冻结，新generation按原签名/formal/raw门完整对账，不保留运行期兼容模式。
 Thread/idle 256KiB、runtime 240KiB+entry 16KiB、bootstrap 64KiB、HS 128KiB保持；容量按实际需求增加。
 
-当前实现增量见临时§164：block接口v2沿原WriteTransferred/RW，raw物理页/暂存/栈分类Secret，
-boot/MM→block窄门及独立真实工件已验证，raw Ready为v4。Credential→raw与四domain/staging仍继续
-5.2；服务ELF调用图的间接跳转和实际各root栈分配继续5.6。局部工件不替代十一根整代启动。
+当前实现增量见临时§165：block接口v2沿原WriteTransferred/RW，raw物理页/暂存/栈分类Secret，
+boot/MM→block窄门和Credential→raw Secret、Credential→Identity Ordinary两窗口已接入。
+Credential Ready仍为v2，原摘要已绑定两类窗口。四domain/staging继续5.2；服务ELF调用图的
+间接跳转和实际各root栈分配继续5.6。局部工件不替代十一根整代启动。
 
 ### 2.1 当前执行快照（2026-09-07，C3 调用图证明切片）
 

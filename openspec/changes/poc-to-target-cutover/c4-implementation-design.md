@@ -177,8 +177,11 @@ Credential bytes与同一次Identity恢复观察；失败和重载清零全部ow
 
 临时§158接入Credential consumer Entry/Ready、MM/raw/Identity双窗口调用及Native ELF。
 原ELF producer已将96KiB状态区、raw页和栈标为SystemSecret，Identity响应页保持Ordinary；
-C4不预建未使用的provider/Entropy client。完整root工件和Credential→raw精确Secret联合门、
-raw/I/O暂存链仍属5.2/5.6；当前ELF与host证明不能代替实际secret回收和十一根启动验收。
+C4不预建未使用的provider/Entropy client。完整root工件已由§159实现，§164/165接入raw/I/O
+暂存分类及Credential→raw精确Secret联合门。Credential的Identity响应窗口保持Ordinary，
+两个profile沿原WriteTransferred/RW，直接依赖仍为Entropy+Identity；raw由Identity的祖先
+依赖先启动。boot与producer共用完整class/geometry检查，MM绑定对应raw/Identity provider。
+当前ELF与host证明不能代替实际secret回收和十一根启动验收，四domain/staging继续5.2/5.6。
 
 临时§159已补Credential完整离线producer和machine五槽/双bulk输入，原package、四boot对象
 及provenance闭合；真实ELF使用测试provenance验证。通用合法但错误Secret/Ordinary分类或

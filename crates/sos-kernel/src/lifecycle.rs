@@ -16603,7 +16603,7 @@ impl<
         )
     }
 
-    /// Narrow mechanical helper for the sole transferred SystemSecret bulk profile. Policy/root
+    /// Narrow mechanical helper for admitted transferred SystemSecret bulk profiles. Policy/root
     /// selection stays in the MemoryControl composite; this helper only re-derives the provider
     /// layout from exact live facts once that composite has authenticated the secret binding.
     pub(crate) fn derive_transferred_system_secret_provider_mapping(

@@ -7,17 +7,16 @@ use shared::{
         MachineBootRootProfile, MachineBulkBufferWindowProfile, MachineInitialHandlePolicy,
     },
     boot_root::{
-        BootExecutionContextPlan, InitialHandlePlanView, RootImageMappingKind, RootImagePlanView,
+        BootExecutionContextPlan, InitialHandlePlanView, RootImagePlanView,
         ROOT_LOADER_POLICY_REVISION, ROOT_PAGE_BYTES, ROOT_STARTUP_ABI_REVISION,
     },
     build_provenance::{BuildProvenanceView, BUILD_PROVENANCE_BYTES},
     kernel_abi::{ExecutionClass, TrapAbiClass, KERNEL_ABI_REVISION},
-    memory_security::MemorySecurityClass,
     startup_abi::{EntryContractId, StartupEnvironment},
     system_boot::{
         credential_ready_contract_digest, C3_ENTROPY_ROOT_INDEX, CREDENTIAL_ENTRY_CONTRACT_ID,
         CREDENTIAL_GRANT_POLICY_REVISION, CREDENTIAL_INITIAL_HANDLE_COUNT, CREDENTIAL_ROOT_INDEX,
-        CREDENTIAL_STATE_PAGE_COUNT, IDENTITY_ROOT_INDEX, QEMU_VIRT_M1_ROOT_ROLE_IDS,
+        IDENTITY_ROOT_INDEX, QEMU_VIRT_M1_ROOT_ROLE_IDS,
     },
 };
 
@@ -213,45 +212,14 @@ impl CredentialRootArtifact {
         {
             return Err(CredentialRootBuildError::InvalidPlan);
         }
-        let [state, raw, identity] = self.mapping_indices;
-        if state == raw || state == identity || raw == identity {
+        let [state, raw, identity] = shared::system_boot::credential_storage_mapping_indices(
+            plan,
+            self.mapping_indices[1],
+            self.mapping_indices[2],
+        )
+        .ok_or(CredentialRootBuildError::InvalidMapping)?;
+        if [state, raw, identity] != self.mapping_indices {
             return Err(CredentialRootBuildError::InvalidMapping);
-        }
-        for (index, pages) in [
-            (state, CREDENTIAL_STATE_PAGE_COUNT),
-            (raw, 1),
-            (identity, 1),
-        ] {
-            let mapping = plan
-                .mapping(index as usize)
-                .map_err(|_| CredentialRootBuildError::InvalidMapping)?;
-            if mapping.kind != RootImageMappingKind::ZeroedPrivate
-                || mapping.source_offset != 0
-                || mapping.source_bytes != 0
-                || mapping.memory_bytes != u64::from(pages) * ROOT_PAGE_BYTES
-                || mapping.permissions.bits() != 0b11
-                || mapping.alignment < ROOT_PAGE_BYTES
-            {
-                return Err(CredentialRootBuildError::InvalidMapping);
-            }
-        }
-        let stack = plan.header().stack_mapping_index;
-        for index in 0..plan.header().mapping_count {
-            let mapping = plan
-                .mapping(index as usize)
-                .map_err(|_| CredentialRootBuildError::InvalidMapping)?;
-            let expected_class = if index == state || index == raw || index == stack {
-                MemorySecurityClass::SystemSecret
-            } else {
-                MemorySecurityClass::Ordinary
-            };
-            if mapping.security_class != expected_class
-                || (mapping.permissions.bits() & 0b10 != 0
-                    && index != stack
-                    && !self.mapping_indices.contains(&index))
-            {
-                return Err(CredentialRootBuildError::InvalidMapping);
-            }
         }
         let initial_handle_plan_digest =
             boot_object_digest(BootObjectKind::InitialHandlePlan, &self.initial_handle_plan);

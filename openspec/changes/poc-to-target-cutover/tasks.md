@@ -490,6 +490,7 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
   - 临时§162：block原两页DMA区和stack classified工件、Ready v3及boot/MM/live Device窄Secret DMA门已接入；class封存在原binding/digest并贯穿pin和重验。raw classified中转和Secret bulk继续，完整十一根signed/QEMU尚未运行，不勾选。
   - 临时§163：block接口v2读写统一WriteTransferred/RW，descriptor、machine、kernel Start/Receive和provider重验已对齐，block/raw Ready为v4/v3。host 809、kernel 935、实际Native构建和block工件/调用栈门通过；raw Secret中转与十一根整代仍待完成，不勾选。
   - 临时§164：raw两物理页、原transfer/mutation scratch及stack已分类Secret，原Entry的六段producer与boot/MM→block窄门闭合；实际raw工件、host 810与kernel 937通过。服务完整调用图仍有编译器间接跳转待5.6核算，Credential→raw、四domain/staging与整代运行继续，不勾选。
+  - 临时§165：Credential原双profile的boot/MM门已接入，raw一页Secret、Identity一页Ordinary，state/stack分类由完整producer与boot共用检查；两条provider路由、完整集合和预算重验，错class不退回generic。host 810、kernel 939和实际Credential完整工件通过。Ready v2与Entropy+Identity直接依赖不变；四domain/staging与十一根实际运行继续，不勾选。
 - [ ] 5.3 实现Package root及原raw adapter：从实际claim/record/对象/证明重查current trust，执行已定first-published-wins与journal恢复，提供绑定catalog commitment及exact revisions的验证结果；original raw corpus与真实服务核心覆盖缺页、坏内容、撤销、reply-loss与容量边界，不以RAM published表或私有closure替代持久事实。
 - [ ] 5.4 实现分离Identity/Credential roots和各自domain恢复，严格检查记录schema、引用与幂等性；空库不建默认用户/密码/membership，恢复记录不签发认证/admission。Credential控制面Ready与CryptoReady分开，秘密暂存和失败路径按原class/bulk/scrub验证；enrollment、KDF执行与可信登录留给C5。
   - 临时§153：Identity固定存储与Head逆向读取落地，ReadRef/对象失败保留且撤销旧观察，获取前执行64-event/local预算，原双domain磁盘corpus改走同一读取器。完整恢复后才可查询；Native raw IPC/MM source与Identity实际入口仍待接线，不勾选。

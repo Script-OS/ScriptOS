@@ -591,7 +591,7 @@ data、额外ZeroedPrivate或DMA profile。source bulk必须是direct、nondeleg
 `ProcessSelf` control snapshot、
 non-DMA Endpoint bulk、DMA和未来debug/content-export默认在产生Buffer/pin/handle前拒绝SystemSecret；
 C4 block仅按本文末的原binding联合门批准Secret DMA，不改变其它默认拒绝；
-默认bulk只接受Ordinary；Entropy exact source scratch和本文末C4 raw→block两窗口由各自窄联合门
+默认bulk只接受Ordinary；Entropy exact source scratch和本文末C4 raw→block、Credential→raw窗口由各自窄联合门
 批准。当前D90
 仍缺generic typed AddressSpace reclaim与exact逐页scrub/recycle receipt的全部生产证据；该债务清零前
 Entropy/Credential artifact可以进入受审阅的host profile/bundle，但不得在production runtime
@@ -626,6 +626,9 @@ boot/MM/live Device的窄DMA门：原binding捕获class并纳入runtime digest v
 消费该绑定，Secret要求live Block Device。临时§164已接入raw read/write/private scratch/stack分类
 以及原raw→block两profile的boot/MM Secret联合门：exact raw Entry/角色、block直接依赖、完整两profile
 与RW独占模式、预算、live endpoint/owner mapping一起重验；错class/空集合不退回Ordinary。
-原Secret memory保持Private，WriteTransferred仅表示Buffer custody。Credential→raw Secret门及四domain
-仍未接齐，
+原Secret memory保持Private，WriteTransferred仅表示Buffer custody。临时§165接入Credential两窗口：
+raw读取页为Secret，Identity响应页为Ordinary，两者均为一页RW/NX、WriteTransferred。boot与producer
+共用state/raw/Identity/stack分类检查，MM按exact root/Entry、完整profile集合和对应provider route重验；
+不能把raw窗口降级为Ordinary后退回generic路径。Credential仅直接依赖Entropy和Identity，raw通过
+Identity的祖先依赖保证先启动。四domain/staging和十一根联合投影仍未接齐，
 当前没有完整十一根signed运行证据；不能用该局部准入代签存储端到端闭包。
