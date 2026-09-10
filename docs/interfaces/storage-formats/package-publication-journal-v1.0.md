@@ -132,6 +132,21 @@ Native完整验证、持久写入和每个Write/Flush崩溃点仍须由原raw ad
 ID、长度和重算PackageRevision，仍不替代Native和闭包检查。现有入口不持有current
 Receive或raw domain authority，来源认证与实际写入留给下一步adapter。
 
+临时§167增加`system-services::package_recovery`的owned恢复核心。它保留最多64条原始
+记录，完整链及所有Prepare的caller/token唯一性核对成功后才允许查询；超出容量返回
+未完成，不能截断为缺席，失败重载先撤销旧观察。Published/Existing逐条核对同revision
+不可替换的原winner及publication sequence，历史NotPublished仍保留原终局。只有当前
+Head执行reconcile，Prepare得到的观察结果不改变持久phase，也不授权terminal写入。
+
+Ref sequence仍是原raw提交的anchor generation：记录中已保存的winner/publication
+sequence必须早于当前Head CAS，journal ordinal不能超过Head的generation。若当前Head
+为原winner缺席的Prepare，后来出现的candidate索引必须晚于该Head CAS。所有当前Ref
+仍受本次可信anchor约束；这些大小关系不把业务ordinal当成raw operation取号器。
+调用方独占Package domain，恢复期间不写入，逐次从原raw session认证Head、Ref和对象
+claim并复制完整bytes。其它domain推进anchor不改变本domain的记录。空Head只表示没有
+Promote历史，不否认离线catalog已发布的包；完整包/当前trust和真实IPC custody继续由
+原验证与adapter完成，本核心不产生服务Ready或成功准入。
+
 临时§134增加原raw计划的页级恢复corpus：真实Native候选通过原ObjectPut/RefCAS的
 Receipt admission、路径下降与COW author生成Write/Flush序列，随后从每个中断点的
 镜像重新完成全量mount。464个中断/未Flush写入落盘组合都再执行原RecoverOpen，核对

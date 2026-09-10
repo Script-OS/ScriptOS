@@ -7847,3 +7847,49 @@ RV64 target release库构建均通过；后者显式build-std=core,alloc,compile
 rustfmt与diff检查通过。剩余Package原raw读取/journal恢复、当前trust/catalog交付、D122
 heap与实际资源预算、assembler、四domain/staging和十一根signed/QEMU继续原目标。未归属
 native_code_closure_corpus改动保留，不纳入提交。
+
+## 167. Package原发布journal的服务恢复核心（2026-09-10）
+
+继续5.3，先把原磁盘事实的恢复接进system-services。复用SOSPPJ01和原codec/successor/
+reconcile，不新增格式、provider或operation索引。RecoveredJournal保留最多64条完整256-byte
+原记录，16KiB root-local存储，不需要heap；容量只是当前资源上限，较长历史返回未完成，
+不能删除或截断。实际Package root预算在联合工件接线时统一核算，可以按需要扩大。
+
+恢复从可信raw session给出的store/anchor/Head开始，逐条读完整对象并核对长度、原raw ID、
+store、连续sequence、前驱和Prepare/Terminal字段。全部Prepare的caller/token都核对唯一性，
+非相邻操作也不能重用。成功前不开放查询，重载首先撤销旧head/lookup观察；
+来源错误保留为错误，不能转成缺席。原始bytes可解析成临时view，不额外保存第二份索引。
+
+历史NotPublished保持原字段，后来的同revision发布不改写它。历史Published/Existing则
+必须仍对应同revision不可替换的原winner ID和publication sequence，不能因为它不再是
+Head就漏查旧索引的丢失或改写。只有当前Head调用原reconcile；Prepare观察到Published或
+NotPublished仍是待终结操作，不在RAM中补terminal，也不提供后续写权限。candidate原record、
+全部对象/claim及当前trust仍须走§166完整验证，历史发布事实不能恢复当前准入权限。
+
+Ref sequence是实际全局raw anchor generation，不是每Ref独立计数器，也不是journal ordinal。
+记录中已经保存的winner/publication sequence必须小于当前Head CAS的generation；连续
+journal ordinal不能超过该generation。当前Prepare原索引缺席但后来读到candidate时，该
+索引必须晚于Prepare Head CAS。完整恢复继续要求每项当前Ref不超过可信anchor。独占
+Package domain在恢复期间不写入，其它domain推进anchor不改变该域的immutable记录；
+无须新增全盘snapshot。空Head只表示没有Promote历史，允许原离线catalog已发布包。
+
+原package_publication_durable的observe现在直接消费此服务核心：Head和索引从真实mount
+的Ref closure绑定，journal从实际claimed bytes复制；candidate、winner与current trust验证
+保留。它仍是host磁盘故障模型，不是已运行的Package Endpoint。实际raw IPC、完整验证
+资源预算/D122 heap、catalog服务和Entry/Ready继续5.3；不先造部分十一根generation。
+
+内核栈沿用户要求按实际调用链留足余量，当前Thread/idle为256KiB，需要时连实际分配和
+验证门一起扩大。本轮没有单帧压缩，也不以局部服务库构建代替实际服务栈核算。
+
+验证：package-native-core/packaging/shared/system-services全量820项通过，5项真实ELF专用
+检查仍默认ignored。新增9项测试分别覆盖原NotPublished后同revision发布、非Head的历史
+Published和Existing索引丢失/ID或sequence漂移、跨非相邻操作的token重用、不同caller同token、
+64条成功与65条/低预算未完成、Head/object/index来源失败撤销旧查询、原bytes长度/hash/
+store/缺页/链跳号，以及anchor和持久先后关系；pending观察保持原Prepare。原606个磁盘
+Write/Flush前缀、实际RecoverOpen、完整包/claim/current trust撤销语料通过。独立RV64 no_std
+check与ScriptOS自定义target的Native release服务库构建通过；未产生或宣称Package可启动
+ELF、allocator、Endpoint或Ready。没有内核运行代码变更，本轮未重跑内核/QEMU门。
+
+日志在target/package-journal-{durable,full,rv64,native}.log。OpenSpec strict、目标rustfmt和
+完整diff检查通过。5.3/5.6/5.7继续开放；未归属native_code_closure_corpus修改保持原样，
+不纳入提交。

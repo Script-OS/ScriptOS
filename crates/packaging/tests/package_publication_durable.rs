@@ -193,75 +193,70 @@ fn observe(
 ) -> Option<Phase> {
     let mut ledger = vec![RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
     let mounted = mount(image, &mut ledger).unwrap();
-    let head = lookup_ref(image, &mounted, domain().raw(), journal_head_key());
-    let index = lookup_ref(
+    let head_ref = lookup_ref(image, &mounted, domain().raw(), journal_head_key());
+    let index_ref = lookup_ref(
         image,
         &mounted,
         domain().raw(),
         revision_ref_key(expected_winner.revision),
     );
+    // Both observations came through the actual closed current Ref tree, not local counters.
+    let head_ref = head_ref.map(|reference| {
+        let bound = mounted
+            .ref_relation_closure()
+            .bind_business_ref(domain(), reference)
+            .unwrap();
+        (bound.object_id(), bound.ref_sequence())
+    });
+    let index = index_ref.map(|reference| {
+        let bound = mounted
+            .ref_relation_closure()
+            .bind_business_ref(domain(), reference)
+            .unwrap();
+        (bound.object_id(), bound.ref_sequence())
+    });
+    let mut recovered = scriptos_system_services::package_recovery::RecoveredJournal::new();
+    let head = recovered
+        .recover(
+            STORE,
+            mounted.anchor().anchor_generation,
+            Ok::<_, ()>(head_ref),
+            16,
+            |id, output| {
+                let bytes = claimed_bytes(image, &mounted, id);
+                if bytes.len() != output.len() {
+                    return Err(());
+                }
+                output.copy_from_slice(&bytes);
+                Ok((bytes.len() as u64, bytes.len()))
+            },
+            |key| {
+                Ok::<_, ()>(
+                    lookup_ref(image, &mounted, domain().raw(), key).map(|reference| {
+                        let bound = mounted
+                            .ref_relation_closure()
+                            .bind_business_ref(domain(), reference)
+                            .unwrap();
+                        (bound.object_id(), bound.ref_sequence())
+                    }),
+                )
+            },
+        )
+        .unwrap();
     let Some(head) = head else {
         assert!(index.is_none());
         return None;
     };
-    // Both observations came through the actual closed current Ref tree, not local counters.
-    let head = mounted
-        .ref_relation_closure()
-        .bind_business_ref(domain(), head)
-        .unwrap();
-    assert!(head.ref_sequence() <= mounted.anchor().anchor_generation);
-    let index = index.map(|reference| {
-        let value = mounted
-            .ref_relation_closure()
-            .bind_business_ref(domain(), reference)
-            .unwrap();
-        assert!(value.ref_sequence() <= mounted.anchor().anchor_generation);
-        (value.object_id(), value.ref_sequence())
-    });
-    let mut history = BTreeMap::new();
-    let mut id = head.object_id();
-    while id != [0; 32] {
-        assert!(
-            history.len() < 16,
-            "this corpus has at most a few journal operations"
-        );
-        let bytes = claimed_bytes(image, &mounted, id);
-        let previous = JournalRecord::parse(&bytes).unwrap().input().previous;
-        assert!(history.insert(id, bytes).is_none());
-        id = previous;
-    }
-    let head_record = JournalRecord::parse(&history[&head.object_id()]).unwrap();
-    let input = inspect_operation(
-        STORE,
-        Some((head.object_id(), head.ref_sequence())),
-        CALLER,
-        head_record.input().operation_token,
-        16,
-        |id| {
-            history
-                .get(&id)
-                .map(|bytes| (bytes.len() as u64, bytes.as_slice()))
-        },
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(head_record.input(), input);
-    assert_ne!(head.ref_sequence(), input.sequence);
-    if input.sequence > 2 {
-        let original = inspect_operation(
-            STORE,
-            Some((head.object_id(), head.ref_sequence())),
-            CALLER,
-            TOKEN,
-            16,
-            |id| {
-                history
-                    .get(&id)
-                    .map(|bytes| (bytes.len() as u64, bytes.as_slice()))
-            },
-        )
+    let head_bytes = claimed_bytes(image, &mounted, head.object_id);
+    let head_record = JournalRecord::parse(&head_bytes).unwrap();
+    let input = recovered
+        .lookup(CALLER, head.record.operation_token)
         .unwrap()
         .unwrap();
+    assert_eq!(head_record.input(), input);
+    assert_ne!(head.ref_sequence, input.sequence);
+    if input.sequence > 2 {
+        let original = recovered.lookup(CALLER, TOKEN).unwrap().unwrap();
         assert_eq!(original.phase, Phase::NotPublished);
         assert_eq!(original.sequence, 2);
     }
@@ -269,7 +264,9 @@ fn observe(
     // expected winner fixture. In operation four this root is later.root, not the index root.
     let root = claimed_bytes(image, &mounted, input.candidate_record);
     check_candidate_binding(&head_record, &PackageRecord::parse(&root).unwrap()).unwrap();
-    let phase = reconcile_head(&head_record, index).unwrap();
+    assert_eq!(head.index, index);
+    let phase = head.observed_phase;
+    assert_eq!(phase, reconcile_head(&head_record, index).unwrap());
     if matches!(phase, Phase::Published | Phase::Existing) {
         // Existing must check the actual index winner, which may differ from the candidate.
         let winner = index.unwrap().0;

@@ -18,6 +18,7 @@ pub mod identity_recovery;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod identity_runtime;
 pub mod mm_registry;
+pub mod package_recovery;
 
 use mm_registry::{MmBootRegistryError, MmRuntimeLayoutError};
 use runtime_native::trap::KernelCallError;

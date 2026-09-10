@@ -171,6 +171,8 @@ pub const SCRIPTOS_NATIVE_RV64_SEMANTIC_PROFILE_ID: [u8; 32] =
 /// contains no ELF/profile digest or activation state. The running generation remains selected
 /// by the complete machine profile; compiling a new service does not admit a partial generation.
 pub const QEMU_VIRT_M1_ROOT_ROLE_IDS: [u64; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+/// Initial Package journal capacity; a longer history is incomplete, never truncated.
+pub const PACKAGE_MAX_HISTORY_RECORDS: u64 = 64;
 pub const IDENTITY_ROOT_INDEX: usize = 8;
 pub const CREDENTIAL_ROOT_INDEX: usize = 9;
 pub const ASSEMBLER_ROOT_INDEX: usize = 10;
