@@ -2,6 +2,7 @@
 //!
 //! This does not validate relocations, executable profiles, ABI contract contents,
 //! provenance or package selection. Matching symbols alone never admits an ELF.
+use alloc::vec::Vec;
 use object::read::elf::{FileHeader, ProgramHeader};
 use object::{elf, LittleEndian};
 use shared::native_notes::ImportsNote;

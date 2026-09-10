@@ -3,6 +3,10 @@
 //! This validates the attribute envelope and the minimum ISA declaration. It does not
 //! prove that machine code obeys the declaration, nor does it inspect section headers.
 
+#[cfg(test)]
+use alloc::vec;
+#[cfg(test)]
+use alloc::vec::Vec;
 use object::read::elf::{FileHeader, ProgramHeader};
 use object::{elf, LittleEndian};
 
@@ -191,12 +195,14 @@ fn ntbs<'a>(bytes: &'a [u8], cursor: &mut usize) -> Result<&'a [u8], Error> {
 mod tests {
     use super::*;
 
-    const CONSUMER: &[u8] = include_bytes!("../tests/fixtures/native-content/consumer.elf");
+    const CONSUMER: &[u8] =
+        include_bytes!("../../packaging/tests/fixtures/native-content/consumer.elf");
     const CONSUMER_STRIPPED: &[u8] =
-        include_bytes!("../tests/fixtures/native-content/consumer-no-sections.elf");
-    const PROVIDER: &[u8] = include_bytes!("../tests/fixtures/native-content/provider1.elf");
+        include_bytes!("../../packaging/tests/fixtures/native-content/consumer-no-sections.elf");
+    const PROVIDER: &[u8] =
+        include_bytes!("../../packaging/tests/fixtures/native-content/provider1.elf");
     const PROVIDER_STRIPPED: &[u8] =
-        include_bytes!("../tests/fixtures/native-content/provider1-no-sections.elf");
+        include_bytes!("../../packaging/tests/fixtures/native-content/provider1-no-sections.elf");
 
     fn arch_bytes() -> &'static [u8] {
         b"rv64i2p1_m2p0_a2p1_c2p0_zicsr2p0_zifencei2p0_zmmul1p0_zaamo1p0_zalrsc1p0_zca1p0\0"

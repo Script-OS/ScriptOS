@@ -143,12 +143,12 @@ impl Candidate {
             &OBJECTS,
             &[proof],
             policy,
-            |r| {
+            &mut vec![0; shared::package_object_storage::MAX_READ_BYTES],
+            |r, output| {
                 let bytes = children.get(&r.object_id)?;
-                Some((
-                    bytes.len() as u64,
-                    bytes.get(r.offset as usize..r.offset as usize + r.bytes)?,
-                ))
+                let source = bytes.get(r.offset as usize..r.offset as usize + r.bytes)?;
+                output[..source.len()].copy_from_slice(source);
+                Some((bytes.len() as u64, source.len()))
             },
         )
         .unwrap();
@@ -331,12 +331,12 @@ fn check_winner(
         &OBJECTS,
         &[winner.proof],
         policy,
-        |r| {
+        &mut vec![0; shared::package_object_storage::MAX_READ_BYTES],
+        |r, output| {
             let bytes = children.get(&r.object_id)?;
-            Some((
-                bytes.len() as u64,
-                bytes.get(r.offset as usize..r.offset as usize + r.bytes)?,
-            ))
+            let source = bytes.get(r.offset as usize..r.offset as usize + r.bytes)?;
+            output[..source.len()].copy_from_slice(source);
+            Some((bytes.len() as u64, source.len()))
         },
     )
 }

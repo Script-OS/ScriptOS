@@ -22,20 +22,18 @@ pub mod kernel_bootstrap;
 pub mod kernel_elf;
 pub mod namespace_bindings;
 mod namespace_projection;
-mod native_attributes;
 pub mod native_capability_bindings;
 mod native_correspondence;
 pub mod native_deployment_bindings;
-pub mod native_dynamic;
-pub mod native_elf;
-pub mod native_load;
 pub mod native_load_plan;
-pub mod native_profile;
 mod native_selection;
 mod native_selection_import;
 pub mod native_service_bindings;
 pub mod package_publication;
-pub mod package_record;
+// Artifact builders and Native consumers use the same complete byte-verification implementation.
+pub use package_native_core::{
+    native_dynamic, native_elf, native_load, native_profile, package_record,
+};
 #[path = "../../../machines/qemu-virt-m1-c3.rs"]
 pub mod qemu_virt_m1_c3;
 pub mod raw_image;

@@ -148,6 +148,12 @@ Package Store的ready reference供assembler验证所选exact包可用，不能�
 候选的合法证明为原winner补签。整个corpus只在host模拟完整4KiB页前缀及Flush边界，
 没有运行target Endpoint、实际设备、用户/BootRoot授权或任意sector撕裂/写入重排。
 
+临时§166将这两个入口及其原ELF/dynamic/load/profile依赖整体迁入`package-native-core`，
+host与Native共用no_std+alloc实现。storage回调填充调用方的64KiB可复用scratch并返回原
+total/copy长度，不能返回跨下一次IPC复用的窗口借用。完整对象与证明仍需immutable输入，
+独立current policy仍由machine交付；该库不持有raw claim、allocator或发布authority。
+真实Package服务的heap/资源、Endpoint、journal恢复与catalog消费继续5.3/5.6。
+
 后续C4 Package adapter实施必须接入当前Receive授权与独占domain，按原操作序列执行
 实际Endpoint I/O，并验证未知结果后同incarnation停止、下代先恢复journal再从新session
 取号。容量不足且Terminal ObjectPut/Head CAS未durable时仍保留Prepare，不能靠RAM

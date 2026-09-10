@@ -18,6 +18,7 @@ members = [
     "crates/mem",
     "crates/net",
     "crates/packaging",
+    "crates/package-native-core",
     "crates/runtime-native",
     "crates/runtime-wasm",
     "crates/security",

@@ -91,6 +91,8 @@ Thread/idle 256KiB、runtime 240KiB+entry 16KiB、bootstrap 64KiB、HS 128KiB保
 boot/MM→block窄门和Credential→raw Secret、Credential→Identity Ordinary两窗口已接入。
 Credential Ready仍为v2，原摘要已绑定两类窗口。四domain/staging继续5.2；服务ELF调用图的
 间接跳转和实际各root栈分配继续5.6。局部工件不替代十一根整代启动。
+临时§166补齐Package前置的no_std完整验证核心，host原六模块整体迁移，共用原算法；
+独立Native构建不代表Package服务已运行，实际heap/MM、raw/journal和catalog接线继续5.3/5.6。
 
 ### 2.1 当前执行快照（2026-09-07，C3 调用图证明切片）
 
@@ -2673,13 +2675,19 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 不因为计划重写就先拆更多 crate。现有 crate 能表达边界时直接重构；只有出现无法通过依赖方向约束的真实循环，才提出新增 crate 的 ADR。
 
+临时§166记录一项实际平台边界裁决：完整Native验证依赖host packaging中的六模块，Native服务
+不能依赖包含文件系统/工件构建的std库；这些算法也不属于shared wire schema。原六模块整体迁入
+`no_std + alloc package-native-core`，host与Native共用唯一实现。此处不新增provider或authority，
+也不把heap/Endpoint/装配求解并入该核心；具体理由与验证见临时决策文档。
+
 | 模块 | 目标职责 | 禁止进入 |
 |---|---|---|
 | `crates/shared` | formal kernel ABI 与跨进程 wire schema；只放 versioned POD/newtype/常量和布局测试 | 进程表、provider 策略、路径解析、分配器实现、旧兼容翻译 |
 | `crates/sos-kernel` | trap、Thread 调度、handle/object、IPC/wait、AddressSpace/PTE、中断、D90 机械提交 | 包/VFS/device/random/terminal/workspace policy、PID 服务字典、场景 harness |
 | `crates/hivebase` | 单一 BootGeneration DTB resource inventory、HPA/G-stage/workspace/设备所有权、hart bring-up、BootMonotonic、focus 与 machine power operation | 包版本、进程依赖、terminal parser、文件事务、各模块独立硬件配置表 |
 | `crates/sos-services` | PM、MM、assembler、Package Store adapter、Identity/Credential、Workspace Environment Service、VFS、terminal、driver 等 VU provider | 通用 syscall ABI 所有权、隐藏内核旁路、VERIFY 场景 |
-| `crates/packaging` | PackageRevision/manifest/AssemblyRevision/NativeLoadPlan 的纯 schema、校验和求解算法 | 持久后端、内核对象、进程表 |
+| `crates/packaging` | host工件构建及AssemblyRevision/NativeLoadPlan校验与求解，复用Native完整内容验证 | runtime持久后端、内核对象、进程表 |
+| `crates/package-native-core` | host/Native共用的完整ELF、ABI/profile、provenance和包存储映射验证 | 文件系统/IPC、runtime heap实现、发布与执行authority |
 | `crates/security` | typed Grant、rights 交集、deadline/delegation/revocation 的纯规则 | 用户数据库、随机数实现、内核 handle table |
 | `crates/mem` | 可复用 allocator 数据结构 | workspace commitment、页表或 pager policy |
 | `crates/fs` | backend-neutral VFS/inode/resolver 与具体 filesystem adapter | caller 身份伪造、进程 PID、assembler provider 选择 |

@@ -4,12 +4,13 @@
 //! admission, complete provider closure and MM installation/sealing. Materializing
 //! bytes does not map or execute them. TLS/RELR/constructors remain unsupported.
 use super::native_dynamic::DynamicSymbols;
+use alloc::{vec, vec::Vec};
 use object::read::elf::{FileHeader, ProgramHeader};
 use object::{elf, LittleEndian};
 
 const LE: LittleEndian = LittleEndian;
 const PAGE: u64 = 4096;
-pub(crate) const MAX_RELOCATIONS: usize = 4096;
+pub const MAX_RELOCATIONS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -427,7 +428,7 @@ impl<'a> NativeLoadRecipe<'a> {
     /// Resolve every relocation against the exact NEEDED provider ordinal.
     /// The returned value is relative to the selected member; placement bases
     /// are deliberately applied by `materialize` only after all checks pass.
-    pub(crate) fn relocation_bindings(
+    pub fn relocation_bindings(
         &self,
         providers: &[&NativeLoadRecipe<'_>],
     ) -> Result<Vec<(u64, usize, u64)>, Error> {

@@ -99,6 +99,14 @@ impl Storage {
             bytes.get(start..start.checked_add(request.bytes)?)?,
         ))
     }
+    fn read_into(&self, request: ReadRequest, output: &mut [u8]) -> Option<(u64, usize)> {
+        let (total, bytes) = self.read(request)?;
+        if bytes.len() > output.len() {
+            return None;
+        }
+        output[..bytes.len()].copy_from_slice(bytes);
+        Some((total, bytes.len()))
+    }
 }
 
 fn make_record(
@@ -141,7 +149,8 @@ fn check(
         objects,
         proofs,
         policy,
-        |request| storage.read(request),
+        &mut vec![0; shared::package_object_storage::MAX_READ_BYTES],
+        |request, output| storage.read_into(request, output),
     )
 }
 fn check_current(
@@ -160,7 +169,8 @@ fn check_current(
         objects,
         proofs,
         policy,
-        |request| storage.read(request),
+        &mut vec![0; shared::package_object_storage::MAX_READ_BYTES],
+        |request, output| storage.read_into(request, output),
     )
 }
 fn sign(
@@ -352,9 +362,15 @@ fn trust_content_and_evidence_fail_before_storage_reads() {
     let parsed = PackageRecord::parse(&bytes).unwrap();
     let revision = parsed.manifest().revision_digest();
     let check_no_io = |expected, objects: &[&[u8]], proofs: &[&[u8]], current| {
-        check_native_candidate(&parsed, expected, objects, proofs, current, |_| {
-            panic!("invalid candidate must not read storage")
-        })
+        check_native_candidate(
+            &parsed,
+            expected,
+            objects,
+            proofs,
+            current,
+            &mut vec![0; shared::package_object_storage::MAX_READ_BYTES],
+            |_, _| panic!("invalid candidate must not read storage"),
+        )
     };
     assert_eq!(
         check_no_io([3; 32], &objects, &[PROOF], policy),
@@ -489,7 +505,8 @@ fn current_record_check_keeps_old_snapshot_but_requires_current_trust_and_bytes(
             &objects,
             &[PROOF],
             current_policy,
-            |request| storage.read(request),
+            &mut vec![0; shared::package_object_storage::MAX_READ_BYTES],
+            |request, output| storage.read_into(request, output),
         ),
         Err(Error::Revision)
     );
@@ -595,6 +612,99 @@ fn actual_storage_must_match_the_same_verified_candidate() {
         check(&bytes, MANIFEST, &objects, &[second], policy, &storage),
         Err(Error::Storage(_))
     ));
+}
+
+#[test]
+fn native_storage_reader_uses_reusable_bounded_scratch() {
+    let keys = [fixture_key()];
+    let policy = machine(1, &keys).provenance_policy();
+    let objects = [CONTRACT, ELF, ENTRY];
+    let mut storage = Storage::default();
+    let bytes = make_record(MANIFEST, &objects, &[PROOF], policy, &mut storage);
+    let parsed = PackageRecord::parse(&bytes).unwrap();
+    let mut scratch = vec![0; shared::package_object_storage::MAX_READ_BYTES];
+    let mut address = None;
+    let mut calls = 0;
+    check_native_candidate(
+        &parsed,
+        parsed.manifest().revision_digest(),
+        &objects,
+        &[PROOF],
+        policy,
+        &mut scratch,
+        |request, output| {
+            assert_eq!(output.len(), request.bytes);
+            let current = output.as_ptr() as usize;
+            if let Some(previous) = address {
+                assert_eq!(previous, current);
+            } else {
+                address = Some(current);
+            }
+            calls += 1;
+            storage.read_into(request, output)
+        },
+    )
+    .unwrap();
+    assert!(calls > 1);
+
+    let mut too_short = vec![0; shared::package_object_storage::MAX_READ_BYTES - 1];
+    let mut called = false;
+    assert_eq!(
+        check_native_candidate(
+            &parsed,
+            parsed.manifest().revision_digest(),
+            &objects,
+            &[PROOF],
+            policy,
+            &mut too_short,
+            |_, _| {
+                called = true;
+                None
+            },
+        ),
+        Err(Error::Input)
+    );
+    assert!(!called);
+
+    let mut scratch = vec![0; shared::package_object_storage::MAX_READ_BYTES];
+    assert_eq!(
+        check_native_candidate(
+            &parsed,
+            parsed.manifest().revision_digest(),
+            &objects,
+            &[PROOF],
+            policy,
+            &mut scratch,
+            |_, _| Some((0, shared::package_object_storage::MAX_READ_BYTES + 1)),
+        ),
+        Err(Error::Read)
+    );
+    for short_copy in [false, true] {
+        let mut calls = 0;
+        assert_eq!(
+            check_native_record_current(
+                &parsed,
+                parsed.manifest().revision_digest(),
+                &objects,
+                &[PROOF],
+                policy,
+                &mut scratch,
+                |request, output| {
+                    calls += 1;
+                    let (total, copied) = storage.read_into(request, output)?;
+                    Some(if short_copy {
+                        (total, copied - 1)
+                    } else {
+                        (total + 1, copied)
+                    })
+                },
+            ),
+            Err(Error::Storage(
+                shared::package_object_storage::Error::ReadLength
+            ))
+        );
+        assert_eq!(calls, 1, "a malformed reply cannot advance verification");
+    }
 }
 
 #[test]
@@ -727,7 +837,8 @@ fn large_declared_evidence_count_is_metadata_not_an_allocation_request() {
             &objects,
             &[PROOF],
             policy,
-            |_| panic!("count mismatch cannot start a storage read")
+            &mut vec![0; shared::package_object_storage::MAX_READ_BYTES],
+            |_, _| panic!("count mismatch cannot start a storage read")
         ),
         Err(Error::Input)
     );

@@ -7807,3 +7807,43 @@ bytes，bootstrap仍60816/65536。Thread/idle当前256KiB（runtime 240KiB+entry
 formal-native、stack.log与stack/目录。OpenSpec strict、目标rustfmt和diff检查通过。四domain/
 staging、Package/assembler真实服务、十一根联合producer与signed/QEMU及故障回收继续；
 5.2/5.4/5.6/5.7仍开放。未归属的native_code_closure_corpus修改保持原样、不纳入提交。
+
+## 166. 完整Native包验证的host/服务共用边界（2026-09-10）
+
+四domain不能先于Package/assembler实际合同填表。当前raw确实只有零页staging；未来四槽
+要作为独立typed存储放入原Secret scratch段，不能复用已有transfer/mutation的活跃bytes。
+原role/domain/operation授权和同代整体切换要求不变。继续接Package时，先处理一个实际
+依赖问题：完整Native ELF、ABI/profile、provenance与package record验证在host packaging中，
+服务端尚无可直接使用的同一实现。
+
+本轮采用package-native-core，作为plan模块边界规则的一项具体平台约束裁决。原native_elf、
+native_dynamic、native_load、native_attributes、native_profile、package_record六模块整体迁入
+no_std+alloc库，host packaging引用它们。shared继续持有wire/view，文件系统、签名工件构建、
+选择/装配求解留在host层。这个crate只隔离已有验证算法，无新provider、authority、格式或
+运行期模式；原算法/错误语义、ELF限制、完整内容与当前信任检查不变。原测试fixture共用，
+只为host NativeLoadPlan现有调用公开两个已有上限和relocation_bindings方法。
+
+原存储回调返回一个跨多次调用的借用，不适合Native服务复用IPC窗口。改为由调用方提供
+至少64KiB的private scratch，每次回调只获得request.bytes长的可写slice，复制已经合法归还的
+IPC结果并返回原total/copy长度。ObjectVerifier立即检查，再复用同一scratch；不返回窗口引用，
+不在core内部申请暂存。读失败、短copy、错total或越界copy长度均停止本次验证；scratch过小
+在任何storage callback前拒绝。Package对象和证明仍必须在整个完整验证期间保持immutable，
+不能拿这条scratch接口当成全包流式ELF解析或storage claim授权。
+
+alloc只来自原有Vec表，core不定义GlobalAlloc、arena或MM权限。实际Package root消费它时，
+仍须接D122的runtime heap及原MM/回收路径，先核算对象、表和暂存的真实资源预算。此次纯
+Native验证库的构建不证明allocator或Package Entry/Ready已经可运行；不得为了链接它塞入
+旧caller-arena allocator或临时bump heap。内核栈没有变化，不做单帧优化。
+
+验证：package-native-core/packaging/shared/system-services全量811项通过、5项真实ELF专用
+检查默认ignored；其中原5项attributes测试随实现迁入core，净新增1项scratch回归。后补
+short copy/total漂移后，package_record原10项再次通过。内核依赖回归939项通过。原完整
+Native对象/证明、catalog/raw回读、606个持久Write/Flush前缀与current trust撤销检查仍走
+同一实现，没有删减原验证条件。独立riscv64gc-unknown-none-elf check与ScriptOS自定义
+RV64 target release库构建均通过；后者显式build-std=core,alloc,compiler_builtins。它是
+验证库产物，不是Package可启动ELF，不声称实际heap、MM调用、Endpoint或Ready已完成。
+
+日志在target/package-core-{unit,full,record,rv64,native,kernel}.log。OpenSpec strict、目标
+rustfmt与diff检查通过。剩余Package原raw读取/journal恢复、当前trust/catalog交付、D122
+heap与实际资源预算、assembler、四domain/staging和十一根signed/QEMU继续原目标。未归属
+native_code_closure_corpus改动保留，不纳入提交。

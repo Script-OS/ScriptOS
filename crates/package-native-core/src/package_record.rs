@@ -1,6 +1,6 @@
-//! Joint Native candidate and stored-record byte checks for Package Store.
+//! Joint host/Native candidate and stored-record byte checks for Package Store.
 //!
-//! The record parser is shared with VU consumers. This host adapter composes existing full-self,
+//! The record parser is shared with VU consumers. This core composes existing full-self,
 //! profile, provenance and storage-mapping checks over the same immutable candidate. It does not
 //! authenticate a revision index, inspect domain claims, write storage or return a ready handle.
 
@@ -24,16 +24,20 @@ pub enum Error {
 /// Recheck a complete Native-capable candidate against independent current inputs.
 ///
 /// `objects` are in manifest order; `attestations` are in strict full-byte lexical order.
-/// The read callback supplies the original raw reply's total_object_bytes and exact range bytes.
+/// `scratch` is caller-owned reusable storage of at least `MAX_READ_BYTES`. The read callback
+/// receives exactly the requested range capacity and returns the original raw reply's total
+/// object length and copied length. Only a successful custody return permits copying from an
+/// IPC window into this private scratch. No scratch borrow survives a callback or verifier step.
 /// All supplied slices must stay immutable during this pass. Success proves byte consistency
 /// and current profile/provenance support, not publication, claim custody or permission to execute.
-pub fn check_native_candidate<'raw>(
+pub fn check_native_candidate(
     record: &PackageRecord<'_>,
     expected_revision: [u8; 32],
     objects: &[&[u8]],
     attestations: &[&[u8]],
     current_policy: ProvenanceTrustPolicy<'_>,
-    read: impl FnMut(ReadRequest) -> Option<(u64, &'raw [u8])>,
+    scratch: &mut [u8],
+    read: impl FnMut(ReadRequest, &mut [u8]) -> Option<(u64, usize)>,
 ) -> Result<(), Error> {
     let mut policy = [0; POLICY_MAX_BYTES];
     let policy_len = current_policy
@@ -48,6 +52,7 @@ pub fn check_native_candidate<'raw>(
         objects,
         attestations,
         current_policy,
+        scratch,
         read,
     )
 }
@@ -59,17 +64,20 @@ pub fn check_native_candidate<'raw>(
 /// determines whether the old record still has current provenance support. Both entry points
 /// check the same complete contents and storage mappings; neither authenticates the source index,
 /// domain claims, historical publication, caller or execution permission. Never derive the
-/// supplied current policy from this record's stored snapshot.
-pub fn check_native_record_current<'raw>(
+/// supplied current policy from this record's stored snapshot. The scratch/read contract is the
+/// same as [`check_native_candidate`]; no callback may manufacture borrowed storage lifetimes.
+pub fn check_native_record_current(
     record: &PackageRecord<'_>,
     expected_revision: [u8; 32],
     objects: &[&[u8]],
     attestations: &[&[u8]],
     current_policy: ProvenanceTrustPolicy<'_>,
-    mut read: impl FnMut(ReadRequest) -> Option<(u64, &'raw [u8])>,
+    scratch: &mut [u8],
+    mut read: impl FnMut(ReadRequest, &mut [u8]) -> Option<(u64, usize)>,
 ) -> Result<(), Error> {
     let manifest = record.manifest();
-    if objects.len() != manifest.counts()[0]
+    if scratch.len() < package_object_storage::MAX_READ_BYTES
+        || objects.len() != manifest.counts()[0]
         || attestations.len() as u64 != u64::from(record.attestation_count())
         || attestations
             .iter()
@@ -98,26 +106,36 @@ pub fn check_native_record_current<'raw>(
     for index in 0..objects.len() {
         let object = manifest.object(index).ok_or(Error::Input)?;
         let mapping = record.object_mapping(index).ok_or(Error::Input)?;
-        check_mapping(&mapping, object.byte_length, object.hash, &mut read)?;
+        check_mapping(
+            &mapping,
+            object.byte_length,
+            object.hash,
+            scratch,
+            &mut read,
+        )?;
     }
     check_mapping(
         &record.provenance_mapping(),
         evidence_length,
         *evidence_hash.finalize().as_bytes(),
+        scratch,
         &mut read,
     )
 }
 
-fn check_mapping<'raw>(
+fn check_mapping(
     mapping: &RootDescriptor,
     expected_length: u64,
     expected_hash: [u8; 32],
-    read: &mut impl FnMut(ReadRequest) -> Option<(u64, &'raw [u8])>,
+    scratch: &mut [u8],
+    read: &mut impl FnMut(ReadRequest, &mut [u8]) -> Option<(u64, usize)>,
 ) -> Result<(), Error> {
     let mut verifier =
         ObjectVerifier::new(mapping, expected_length, expected_hash).map_err(Error::Storage)?;
     while let Some(request) = verifier.next_read().map_err(Error::Storage)? {
-        let (total, bytes) = read(request).ok_or(Error::Read)?;
+        let output = scratch.get_mut(..request.bytes).ok_or(Error::Input)?;
+        let (total, copied) = read(request, output).ok_or(Error::Read)?;
+        let bytes = output.get(..copied).ok_or(Error::Read)?;
         verifier.accept_read(total, bytes).map_err(Error::Storage)?;
     }
     verifier.finish().map_err(Error::Storage)

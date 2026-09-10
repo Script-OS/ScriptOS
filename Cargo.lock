@@ -312,12 +312,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "package-native-core"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "object",
+ "shared",
+]
+
+[[package]]
 name = "packaging"
 version = "0.1.0"
 dependencies = [
  "blake3",
  "ed25519-dalek",
  "object",
+ "package-native-core",
  "scriptos-system-services",
  "shared",
 ]

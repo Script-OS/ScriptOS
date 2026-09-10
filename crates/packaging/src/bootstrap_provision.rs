@@ -103,11 +103,14 @@ pub fn build_image(
             package.objects,
             package.attestations,
             policy,
-            |r| {
+            &mut vec![0; shared::package_object_storage::MAX_READ_BYTES],
+            |r, output| {
                 let bytes = objects.get(&r.object_id)?;
                 let start = usize::try_from(r.offset).ok()?;
                 let end = start.checked_add(r.bytes)?;
-                Some((bytes.len() as u64, bytes.get(start..end)?))
+                let source = bytes.get(start..end)?;
+                output[..source.len()].copy_from_slice(source);
+                Some((bytes.len() as u64, source.len()))
             },
         )
         .map_err(Error::Record)?;

@@ -7,13 +7,14 @@
 //! An unknown nonzero profile remains a declaration. No sealed LoadPlan or
 //! verified-package fact is produced here.
 
+use alloc::vec::Vec;
 use object::read::elf::{FileHeader, ProgramHeader};
 use object::{elf, LittleEndian};
 use shared::native_notes::{self, AbiNote, ImportsNote};
 use shared::package_manifest::{self, Format, PackageManifest};
 use shared::package_service_requirements::{self, PackageServiceRequirements, ServiceRequirement};
 
-pub(crate) const MAX_PROGRAM_HEADERS: u16 = 256;
+pub const MAX_PROGRAM_HEADERS: u16 = 256;
 const MAX_NOTE_BYTES: usize = 65_536;
 const ENDIAN: LittleEndian = LittleEndian;
 // RISC-V psABI §9.7; not yet named in object 0.36.
