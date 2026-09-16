@@ -1,6 +1,7 @@
 # Native note carrier
 
 These are real LLVM 22.1.8 RV64 ET_DYN link outputs for the header/PT_NOTE stage.
+The KernelABIRevision is 10 and StartupDataRevision is 2.
 They contain a single `ret`, deliberately opaque profile markers, and empty
 imports/service requirements. They are not SDK applications, valid startup
 implementations, promoted packages, or provider-closure evidence.
@@ -18,8 +19,8 @@ first file retains section headers. Raw ObjectHash necessarily differs.
 
 | File | Bytes | SHA256 |
 | --- | ---: | --- |
-| carrier.elf | 2600 | b3981987bf62a62030557cc66eb17abc82e6deb8662c35a9f6978eae82dcea79 |
-| carrier-no-sections.elf | 1249 | 752e05b358eab6aa016158e32e24fa3e37d1fe62d5832d3f3ed0ac5e47884f98 |
+| carrier.elf | 2600 | 30c4efea2611da9d55b1f51c0985d8017ba879b6a44d11d574b7de801a920870 |
+| carrier-no-sections.elf | 1249 | ed21683528d63c9dada8da762e8b46ef999ecdbcf1e66ef1ff6dc3d8e97dfcc5 |
 
 The generator independently writes the descriptor layout. Its two fixed empty
 digest vectors are checked by the host reader against the shared BLAKE3 codec.

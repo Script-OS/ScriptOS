@@ -131,9 +131,9 @@ fn write_note(
         target_profile: shared::native_profile::RV64_TARGET,
         required_features: 0,
         native_abi: shared::native_profile::NATIVE_ABI,
-        kernel_abi: 6,
+        kernel_abi: shared::kernel_abi::KERNEL_ABI_REVISION,
         trap_abi: 1,
-        startup_abi: 1,
+        startup_abi: shared::startup_abi::STARTUP_ABI_REVISION,
         entry_contract: if roles & ROLE_ENTRY != 0 {
             [0x77; 16]
         } else {

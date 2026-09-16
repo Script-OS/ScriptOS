@@ -7,6 +7,10 @@
 
 #![no_std]
 
+#[cfg(feature = "c4-memory-import")]
+pub mod heap;
+#[cfg(feature = "c4-memory-import")]
+pub mod memory;
 pub mod trap;
 
 use shared::startup_abi::{

@@ -2068,7 +2068,7 @@ pub(crate) fn pin_boot_staged_start_permits<const T: usize>(
 
 /// StartCommit digest 收集用的只读 staging 视图（不发布任何 mutation）。
 /// `target_generation` 是目标槽在该次 staging 预留时的 generation——digest
-/// 因此携带 exact 目标槽身份（native-abi-v6.1.md §4.3 canonical 字节格式）。
+/// 因此携带 exact 目标槽身份（native-abi-v10.0.md §4.3 canonical 字节格式）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StagedGrantView {
     pub target_slot: u32,
@@ -2821,8 +2821,10 @@ pub(crate) fn preview_request_attachment_delivery<O: ObjectAccess, const T: usiz
     preview_invocation_attachment_delivery(target, invocation, output, count)
 }
 
-/// Bind the sole request attachment to its exact published Borrow reservation, independently of
-/// its current revocation/deadline. Receive needs these identity facts even when delivery fails.
+/// Bind the sole request attachment to its exact Borrow identity, independently of its current
+/// revocation/deadline. Before delivery that identity is the published Borrow reservation; once a
+/// bulk Receive delivered it, the same Borrow lives in an occupied slot, so Receive still needs
+/// these identity facts after a successful delivery.
 pub(crate) fn preflight_borrowed_request_attachment<const T: usize>(
     target: &HandleTable<T>,
     invocation: ObjectRef,
@@ -2831,31 +2833,42 @@ pub(crate) fn preflight_borrowed_request_attachment<const T: usize>(
     let scope = borrow_scope_for(invocation)?;
     let mut selected = None;
     for (index, slot) in target.slots.iter().enumerate() {
-        let Slot::Reserved {
-            generation,
-            capability,
-            operation,
-            mode,
-            published,
-            ..
-        } = slot
-        else {
-            continue;
-        };
-        if *operation != invocation {
-            continue;
+        match slot {
+            Slot::Reserved {
+                generation,
+                capability,
+                operation,
+                mode,
+                published,
+                ..
+            } if *operation == invocation => {
+                if selected.is_some()
+                    || !published
+                    || *mode != TransferMode::Borrow
+                    || capability.object != object
+                    || capability.retention != Retention::Borrowed(scope)
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                let handle = RawHandle::new(index as u32, *generation, object.kind)
+                    .ok_or(KernelStatus::StalePermit)?;
+                selected = Some((handle, capability.grant.bounds.rights));
+            }
+            Slot::Occupied {
+                generation,
+                capability,
+            } if capability.object == object
+                && capability.retention == Retention::Borrowed(scope) =>
+            {
+                if selected.is_some() {
+                    return Err(KernelStatus::StalePermit);
+                }
+                let handle = RawHandle::new(index as u32, *generation, object.kind)
+                    .ok_or(KernelStatus::StalePermit)?;
+                selected = Some((handle, capability.grant.bounds.rights));
+            }
+            _ => {}
         }
-        if selected.is_some()
-            || !published
-            || *mode != TransferMode::Borrow
-            || capability.object != object
-            || capability.retention != Retention::Borrowed(scope)
-        {
-            return Err(KernelStatus::StalePermit);
-        }
-        let handle = RawHandle::new(index as u32, *generation, object.kind)
-            .ok_or(KernelStatus::StalePermit)?;
-        selected = Some((handle, capability.grant.bounds.rights));
     }
     selected.ok_or(KernelStatus::StalePermit)
 }
@@ -4110,6 +4123,105 @@ mod tests {
         assert_eq!(
             target.resolve(output[1], HandleType::File, READ),
             Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn borrowed_request_attachment_survives_delivery() {
+        let mut source: HandleTable<2> = HandleTable::new();
+        let mut target: HandleTable<3> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+        // attachment 的身份是 exact object generation；Receive 之后必须继续可绑定。
+        let borrowed_object = object(HandleType::Buffer, 40, 1);
+        let borrowed = source.issue(borrowed_object, grant(READ, 0)).unwrap();
+        let invocation = object(HandleType::Invocation, 30, 1);
+        let unrelated = object(HandleType::Buffer, 41, 1);
+        prepare_request_attachments(
+            &mut source,
+            &mut target,
+            &[TransferRequest {
+                source: borrowed,
+                mode: TransferMode::Borrow,
+                requested: bounds(READ, 0),
+            }],
+            invocation,
+            &mut objects,
+            Deadline::new(50, 3),
+        )
+        .unwrap();
+        publish_request_attachments(&mut source, &mut target, invocation).unwrap();
+        assert_eq!(target.occupied(), 0);
+        assert_eq!(target.pending(), 1);
+
+        // 交付前的 published reservation 只绑定 exact object；错误 object 与空表 fail-closed。
+        assert_eq!(
+            preflight_borrowed_request_attachment(&target, invocation, unrelated),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            preflight_borrowed_request_attachment(
+                &HandleTable::<3>::new(),
+                invocation,
+                borrowed_object
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        let (reserved, reserved_rights) =
+            preflight_borrowed_request_attachment(&target, invocation, borrowed_object).unwrap();
+        assert_eq!(reserved_rights, READ);
+
+        let mut output = [RawHandle::INVALID; 1];
+        deliver_request_attachments(
+            &mut target,
+            invocation,
+            &mut output,
+            &objects,
+            Deadline::new(60, 3),
+        )
+        .unwrap();
+        assert_eq!(output[0], reserved);
+        assert_eq!(target.occupied(), 1);
+        assert_eq!(target.pending(), 0);
+
+        // delivery 把 Borrow 变成 Occupied；identity 与 handle 不变，reply preflight 仍要绑定。
+        let (delivered, delivered_rights) =
+            preflight_borrowed_request_attachment(&target, invocation, borrowed_object).unwrap();
+        assert_eq!(delivered, reserved);
+        assert_eq!(delivered_rights, reserved_rights);
+        assert!(target.resolve(delivered, HandleType::Buffer, READ).is_ok());
+        assert_eq!(
+            preflight_borrowed_request_attachment(&target, invocation, unrelated),
+            Err(KernelStatus::StalePermit)
+        );
+
+        // 同 object 的 owned Occupied 不是这次 Borrow 的身份，不能凭 object 相等就绑定。
+        let mut owned: HandleTable<1> = HandleTable::new();
+        owned.issue(borrowed_object, grant(READ, 0)).unwrap();
+        assert_eq!(
+            preflight_borrowed_request_attachment(&owned, invocation, borrowed_object),
+            Err(KernelStatus::StalePermit)
+        );
+
+        // 两个可接受槽使身份不再唯一；helper 必须 fail-closed 而不是任选一个。
+        let Slot::Occupied {
+            generation,
+            capability,
+        } = target.slots[0]
+        else {
+            panic!("delivered borrow must occupy the first reserved slot");
+        };
+        let mut ambiguous: HandleTable<2> = HandleTable::new();
+        ambiguous.slots[0] = Slot::Occupied {
+            generation,
+            capability,
+        };
+        ambiguous.slots[1] = Slot::Occupied {
+            generation,
+            capability,
+        };
+        assert_eq!(
+            preflight_borrowed_request_attachment(&ambiguous, invocation, borrowed_object),
+            Err(KernelStatus::StalePermit)
         );
     }
 

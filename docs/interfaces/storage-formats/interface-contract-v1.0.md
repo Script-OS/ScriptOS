@@ -17,7 +17,7 @@
 
 `InterfaceId`为既有两个u64，revision非零u32；kernel ABI固定为当前6，以固定inline/descriptor/
 attachment词汇。ProvidedInterface与ServiceRequirements匹配exact ID/revision及完整contract摘要。
-本文的schema1与kernel ABI6是不同revision域；未来ABI变更必须显式更新消费规则，不能静默接受。
+本文的schema1与kernel ABI7是不同revision域；未来ABI变更必须显式更新消费规则，不能静默接受。
 
 包只声明结构grant上限、operation units的业务解释及bulk custody语义。CPU、resident pages、
 I/O、outstanding、实际deadline、计费operation_units数量和系统delegation ceiling仍是部署策略。
@@ -64,7 +64,7 @@ operation record，随后是protocol区域。protocol区域最多65,536 bytes（
 | 12 | 4 | total bytes，必须等于输入全长和下述布局之和 |
 | 16 | 16 | InterfaceId word0/word1，各u64，不能同时零 |
 | 32 | 4 | InterfaceRevision，非零 |
-| 36 | 4 | KernelABIRevision=6 |
+| 36 | 4 | KernelABIRevision=7 |
 | 40 | 2 | operation count，1–16 |
 | 42 | 2 | operation bytes=408 |
 | 44 | 4 | protocol bytes，包含全部栏目长度和文字 |

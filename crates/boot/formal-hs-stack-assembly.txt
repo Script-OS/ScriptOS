@@ -6,10 +6,10 @@ address t1,_bss_end
 bge t0,t1,_start+44
 sd zero,0(t0)
 c.addi t0,8
-c.j _start+32
+jal zero,_start+32
 c.mv tp,a0
 jal ra,rust_main
-c.j _start+54
+jal zero,_start+54
 [_enter_formal_boot_kernel]
 sd sp,344(a0)
 sd ra,352(a0)
@@ -149,7 +149,7 @@ c.mv t0,s11
 jal zero,_restore_formal_boot_kernel
 [_formal_boot_kernel_fail]
 csrrw zero,sscratch,zero
-c.j _formal_boot_kernel_fail
+jal zero,_formal_boot_kernel_fail
 [_restore_formal_boot_kernel]
 ld t2,480(t0)
 c.li t1,1

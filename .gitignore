@@ -1,5 +1,7 @@
 # 构建产物与依赖缓存
 target/
+__pycache__/
+*.pyc
 # 固件与 QEMU 产物已在 crates/boot/target/ 下，由 target/ 覆盖
 
 # macOS

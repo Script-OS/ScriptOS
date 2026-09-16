@@ -57,6 +57,44 @@ pub(crate) trait BootResidentExchangeTransport {
         &mut self,
         page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
     ) -> Result<(), BootResidentTransportFailure>;
+
+    #[cfg(feature = "c4-memory-import")]
+    fn exchange_workspace_memory_in_place(
+        &mut self,
+        _page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+    ) -> Result<(), BootResidentTransportFailure> {
+        Err(BootResidentTransportFailure::Uncertain)
+    }
+}
+
+/// An authenticated rejection is not an Abort receipt. The original MemoryControl journal
+/// owns the phase-specific absence proof and recovery intent; this adapter never refunds.
+#[cfg(feature = "c4-memory-import")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkspaceMemoryExchangeFailure {
+    /// This attempt did not send. Earlier uncertain attempts may already have committed; this
+    /// result says nothing about their state and cannot authorize any refund by itself.
+    NotSent(KernelStatus),
+    Uncertain,
+    Rejected(shared::workspace_memory_gateway::WorkspaceMemoryStatus),
+}
+
+/// The original adapter alone constructs this after validating the full request and exact-page
+/// correlation. The resident owner still checks its original reservation and physical uniqueness.
+#[cfg(feature = "c4-memory-import")]
+pub(crate) struct AnonymousResidentBackingReceipt {
+    committed: crate::memory_control::CommittedAnonymousPage,
+    backing: shared::workspace_memory_gateway::WorkspaceResidentPage,
+}
+
+#[cfg(feature = "c4-memory-import")]
+impl AnonymousResidentBackingReceipt {
+    pub(crate) fn committed(&self) -> &crate::memory_control::CommittedAnonymousPage {
+        &self.committed
+    }
+    pub(crate) fn backing(&self) -> shared::workspace_memory_gateway::WorkspaceResidentPage {
+        self.backing
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,52 +132,71 @@ impl BootResidentExchangeTransport for ProductionBootResidentExchangeTransport {
         &mut self,
         page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
     ) -> Result<(), BootResidentTransportFailure> {
-        let mailbox = BOOT_PRIVATE_CONTROL_VIRTUAL_BASE as *mut u64;
-        for (index, bytes) in page.chunks_exact(8).enumerate() {
-            let word = u64::from_le_bytes(bytes.try_into().map_err(|_| {
+        exchange_control_page(page, BootPrivateHandoffFunction::ResidentExchange)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn exchange_workspace_memory_in_place(
+        &mut self,
+        page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+    ) -> Result<(), BootResidentTransportFailure> {
+        exchange_control_page(page, BootPrivateHandoffFunction::WorkspaceMemoryExchange)
+    }
+}
+
+/// Both protocols alternate the same original U=0 mailbox under the unique runtime gate.
+/// Selecting the private function never selects backing, workspace or authority.
+#[cfg(target_arch = "riscv64")]
+fn exchange_control_page(
+    page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+    function: BootPrivateHandoffFunction,
+) -> Result<(), BootResidentTransportFailure> {
+    let mailbox = BOOT_PRIVATE_CONTROL_VIRTUAL_BASE as *mut u64;
+    for (index, bytes) in page.chunks_exact(8).enumerate() {
+        let word =
+            u64::from_le_bytes(bytes.try_into().map_err(|_| {
                 BootResidentTransportFailure::Fatal(KernelStatus::InvalidDescriptor)
             })?);
-            // SAFETY: the current decision hart owns the SoS half of this alternating mailbox.
-            unsafe { mailbox.add(index).write_volatile(word) };
-        }
-
-        let mut a0 = 0usize;
-        let mut a1 = 0usize;
-        let mut a2 = 0usize;
-        let mut a3 = 0usize;
-        let mut a4 = 0usize;
-        let mut a5 = 0usize;
-        // SAFETY: the dedicated formal trap path authenticates current workspace/root/hart from
-        // the stopped execution record. Registers carry only the fixed function selector.
-        unsafe {
-            core::arch::asm!(
-                "fence rw, rw",
-                "ecall",
-                "fence rw, rw",
-                inlateout("a0") a0,
-                inlateout("a1") a1,
-                inlateout("a2") a2,
-                inlateout("a3") a3,
-                inlateout("a4") a4,
-                inlateout("a5") a5,
-                in("a6") BootPrivateHandoffFunction::ResidentExchange.raw(),
-                in("a7") BOOT_PRIVATE_HANDOFF_EXTENSION,
-                options(nostack)
-            );
-        }
-        if [a0, a1, a2, a3, a4, a5] != [0; 6] {
-            return Err(BootResidentTransportFailure::Fatal(
-                KernelStatus::ProviderDead,
-            ));
-        }
-        for (index, bytes) in page.chunks_exact_mut(8).enumerate() {
-            // SAFETY: synchronous return transfers the complete mailbox response back to this
-            // hart; copying it ends the live shared-memory borrow before parsing.
-            let word = unsafe { mailbox.add(index).read_volatile() };
-            bytes.copy_from_slice(&word.to_le_bytes());
-        }
-        Ok(())
+        // SAFETY: the current decision hart owns the SoS half of this alternating mailbox.
+        unsafe { mailbox.add(index).write_volatile(word) };
     }
+
+    let mut a0 = 0usize;
+    let mut a1 = 0usize;
+    let mut a2 = 0usize;
+    let mut a3 = 0usize;
+    let mut a4 = 0usize;
+    let mut a5 = 0usize;
+    // SAFETY: the dedicated formal trap path authenticates current workspace/root/hart from
+    // the stopped execution record. Registers carry only the fixed function selector.
+    unsafe {
+        core::arch::asm!(
+            "fence rw, rw",
+            "ecall",
+            "fence rw, rw",
+            inlateout("a0") a0,
+            inlateout("a1") a1,
+            inlateout("a2") a2,
+            inlateout("a3") a3,
+            inlateout("a4") a4,
+            inlateout("a5") a5,
+            in("a6") function.raw(),
+            in("a7") BOOT_PRIVATE_HANDOFF_EXTENSION,
+            options(nostack)
+        );
+    }
+    if [a0, a1, a2, a3, a4, a5] != [0; 6] {
+        return Err(BootResidentTransportFailure::Fatal(
+            KernelStatus::ProviderDead,
+        ));
+    }
+    for (index, bytes) in page.chunks_exact_mut(8).enumerate() {
+        // SAFETY: synchronous return transfers the complete mailbox response back to this
+        // hart; copying it ends the live shared-memory borrow before parsing.
+        let word = unsafe { mailbox.add(index).read_volatile() };
+        bytes.copy_from_slice(&word.to_le_bytes());
+    }
+    Ok(())
 }
 
 #[cfg(not(target_arch = "riscv64"))]
@@ -260,6 +317,8 @@ pub(crate) struct BootResidentGatewayAdapter<T, const SLOTS: usize> {
     next_operation: u64,
     request_slot: RequestSlot,
     quarantined: bool,
+    #[cfg(feature = "c4-memory-import")]
+    hivebase_workspace: Option<WorkspaceResourceIdentity>,
     records: [CorrelationRecord; SLOTS],
     work_page: [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
 }
@@ -296,6 +355,8 @@ impl
             core::ptr::addr_of_mut!((*this).next_operation).write(1);
             core::ptr::addr_of_mut!((*this).request_slot).write(RequestSlot::Empty);
             core::ptr::addr_of_mut!((*this).quarantined).write(false);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*this).hivebase_workspace).write(None);
             let records = core::ptr::addr_of_mut!((*this).records).cast::<CorrelationRecord>();
             for index in 0..BOOT_PRIVATE_RESIDENT_PAGE_SLOTS {
                 records.add(index).write(CorrelationRecord::EMPTY);
@@ -316,8 +377,107 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
             next_operation: 1,
             request_slot: RequestSlot::Empty,
             quarantined: false,
+            #[cfg(feature = "c4-memory-import")]
+            hivebase_workspace: None,
             records: [CorrelationRecord::EMPTY; SLOTS],
             work_page: [0; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+        }
+    }
+
+    /// The Active MemoryControl composite supplies the original journal request. These actions
+    /// observe commitment only; Materialize uses the separate committed-page projection below.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn exchange_workspace_memory(
+        &mut self,
+        action: shared::workspace_memory_gateway::WorkspaceMemoryAction,
+        request: shared::workspace_memory_gateway::MemoryOperationRequest,
+    ) -> Result<
+        shared::workspace_memory_gateway::MemoryOperationState,
+        WorkspaceMemoryExchangeFailure,
+    > {
+        use shared::workspace_memory_gateway::WorkspaceMemoryPage;
+        self.validate_workspace_memory_exchange(request)?;
+        let sent = WorkspaceMemoryPage::request(action, request).map_err(|_| {
+            WorkspaceMemoryExchangeFailure::NotSent(KernelStatus::InvalidDescriptor)
+        })?;
+        self.exchange_workspace_memory_page(sent)?
+            .state()
+            .ok_or(WorkspaceMemoryExchangeFailure::Uncertain)
+    }
+
+    /// Bind an authenticated exact-page reply to the original kernel promise. This carries no
+    /// boot Acquire/content/Seal authority and never allocates a second resident identity.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn materialize_anonymous_page(
+        &mut self,
+        committed: crate::memory_control::CommittedAnonymousPage,
+    ) -> Result<AnonymousResidentBackingReceipt, WorkspaceMemoryExchangeFailure> {
+        use shared::workspace_memory_gateway::WorkspaceMemoryPage;
+        self.validate_workspace_memory_exchange(committed.request())?;
+        let sent = WorkspaceMemoryPage::materialization_request(
+            committed.request(),
+            committed.page_index(),
+        )
+        .map_err(|_| WorkspaceMemoryExchangeFailure::NotSent(KernelStatus::InvalidDescriptor))?;
+        let response = self.exchange_workspace_memory_page(sent)?;
+        let backing = response
+            .resident()
+            .ok_or(WorkspaceMemoryExchangeFailure::Uncertain)?;
+        Ok(AnonymousResidentBackingReceipt { committed, backing })
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn validate_workspace_memory_exchange(
+        &self,
+        request: shared::workspace_memory_gateway::MemoryOperationRequest,
+    ) -> Result<(), WorkspaceMemoryExchangeFailure> {
+        use WorkspaceMemoryExchangeFailure::NotSent;
+        if self.quarantined {
+            return Err(NotSent(KernelStatus::ProviderDead));
+        }
+        if request.boot_generation != self.generation.raw() {
+            return Err(NotSent(KernelStatus::StalePermit));
+        }
+        let workspace = self
+            .hivebase_workspace
+            .ok_or(NotSent(KernelStatus::WrongState))?;
+        if request.workspace != workspace {
+            return Err(NotSent(KernelStatus::StalePermit));
+        }
+        if self.request_slot != RequestSlot::Empty {
+            return Err(NotSent(KernelStatus::WrongState));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn exchange_workspace_memory_page(
+        &mut self,
+        sent: shared::workspace_memory_gateway::WorkspaceMemoryPage,
+    ) -> Result<shared::workspace_memory_gateway::WorkspaceMemoryPage, WorkspaceMemoryExchangeFailure>
+    {
+        use shared::workspace_memory_gateway::{WorkspaceMemoryPage, WorkspaceMemoryStatus};
+        use WorkspaceMemoryExchangeFailure::{NotSent, Rejected, Uncertain};
+        self.work_page = sent
+            .encode()
+            .map_err(|_| NotSent(KernelStatus::InvalidDescriptor))?;
+        self.transport
+            .exchange_workspace_memory_in_place(&mut self.work_page)
+            .map_err(|_| Uncertain)?;
+        let response =
+            WorkspaceMemoryPage::parse_digest_verified(&self.work_page).map_err(|_| Uncertain)?;
+        if response.owner() != ResidentGatewayOwner::HiveBase
+            || response.action() != sent.action()
+            || response.request_parts() != sent.request_parts()
+            || response.page_index() != sent.page_index()
+            || response.correlation_digest() != sent.message_digest()
+        {
+            return Err(Uncertain);
+        }
+        match response.status() {
+            WorkspaceMemoryStatus::Success => Ok(response),
+            WorkspaceMemoryStatus::Request => Err(Uncertain),
+            rejected => Err(Rejected(rejected)),
         }
     }
 
@@ -556,6 +716,15 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
             response.gpa,
             operation,
         ))?;
+        #[cfg(feature = "c4-memory-import")]
+        match self.hivebase_workspace {
+            None => self.hivebase_workspace = Some(hivebase_workspace),
+            Some(expected) if expected == hivebase_workspace => {}
+            Some(_) => {
+                self.quarantined = true;
+                return Err(KernelStatus::ProviderDead);
+            }
+        }
         if let Err(status) = self.publish_acquire(
             page,
             operation,
@@ -570,6 +739,20 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
             return Err(status);
         }
         Ok(receipt)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn workspace_memory_identity(
+        &self,
+        generation: BootGenerationId,
+    ) -> Result<WorkspaceResourceIdentity, KernelStatus> {
+        if self.quarantined {
+            return Err(KernelStatus::ProviderDead);
+        }
+        if generation != self.generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.hivebase_workspace.ok_or(KernelStatus::WrongState)
     }
 
     fn initialize_semantic(
@@ -1269,6 +1452,7 @@ mod tests {
         corrupt_correlation: bool,
         reject_status: Option<ResidentGatewayStatus>,
         transport_status: Option<KernelStatus>,
+        workspace_identity: WorkspaceResourceIdentity,
     }
 
     impl FixtureTransport {
@@ -1280,6 +1464,7 @@ mod tests {
                 corrupt_correlation: false,
                 reject_status: None,
                 transport_status: None,
+                workspace_identity: WorkspaceResourceIdentity::new(0, 7).unwrap(),
             }
         }
     }
@@ -1334,8 +1519,7 @@ mod tests {
                     response.gpa = BOOT_PRIVATE_RESIDENT_ARENA_BASE
                         + u64::from(response.resident_slot) * vm::PAGE_SIZE;
                     if response.page_kind == ResidentGatewayPageKind::Semantic {
-                        response.resource_workspace =
-                            WorkspaceResourceIdentity::new(0, 7).unwrap().packed();
+                        response.resource_workspace = self.workspace_identity.packed();
                     }
                 }
                 ResidentGatewayOperation::Initialize => {
@@ -1368,6 +1552,45 @@ mod tests {
 
     fn semantic_identity(generation: u32) -> (BootResidentPageIdentity, vm::ResidentPageId) {
         semantic_identity_at(0, generation, 2)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn semantic_acquires_bind_one_authenticated_physical_workspace() {
+        let mut adapter = BootResidentGatewayAdapter::<FixtureTransport, 3>::for_test(
+            FixtureTransport::new(),
+            BootGenerationId::new(3).unwrap(),
+            9,
+        );
+        assert_eq!(
+            adapter.workspace_memory_identity(BootGenerationId::new(3).unwrap()),
+            Err(KernelStatus::WrongState)
+        );
+        let workspace = WorkspaceId::new(4).unwrap();
+        let expected = adapter.transport.workspace_identity;
+        for slot in 0..2 {
+            let (identity, page) = semantic_identity_at(slot, 1, slot);
+            adapter.acquire_semantic(identity, page, workspace).unwrap();
+            assert_eq!(
+                adapter.workspace_memory_identity(BootGenerationId::new(3).unwrap()),
+                Ok(expected)
+            );
+        }
+        // A correctly encoded/correlated reply from a different resource generation must not
+        // create a local backing record or replace the previously fixed identity.
+        adapter.transport.workspace_identity = WorkspaceResourceIdentity::new(0, 8).unwrap();
+        let (identity, page) = semantic_identity_at(2, 1, 2);
+        assert!(matches!(
+            adapter.acquire_semantic(identity, page, workspace),
+            Err(KernelStatus::ProviderDead)
+        ));
+        assert_eq!(adapter.hivebase_workspace, Some(expected));
+        assert_eq!(adapter.records[2], CorrelationRecord::EMPTY);
+        assert_eq!(
+            adapter.workspace_memory_identity(BootGenerationId::new(3).unwrap()),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(adapter.transport.operation_count, 3);
     }
 
     fn semantic_identity_at(
@@ -1450,6 +1673,8 @@ mod tests {
         ));
         assert_eq!(adapter.records[0], CorrelationRecord::EMPTY);
         assert!(adapter.quarantined);
+        #[cfg(feature = "c4-memory-import")]
+        assert_eq!(adapter.hivebase_workspace, None);
     }
 
     #[test]
@@ -2004,3 +2229,6 @@ mod tests {
         assert_eq!(adapter.transport.operation_count, 3);
     }
 }
+#[cfg(all(test, feature = "c4-memory-import"))]
+#[path = "workspace_memory_gateway_tests.rs"]
+pub(crate) mod workspace_memory_tests;

@@ -299,10 +299,15 @@ impl<'a> EntryContract<'a> {
     pub const fn as_bytes(&self) -> &'a [u8] {
         self.bytes
     }
-    /// Checks only the contract ID and environment mode; this does not authorize
+    /// Checks the ordinary contract ID, environment mode and absent BootRoot provisioning;
+    /// this does not authorize
     /// handles, capabilities, environment contents, or memory mappings.
     pub fn check_startup_header(&self, header: &StartupDataHeader) -> Result<(), Error> {
-        if header.entry_contract != self.id() {
+        if header.entry_contract != self.id()
+            || header.provisioning_kind != crate::startup_abi::STARTUP_PROVISIONING_KIND_ABSENT
+            || header.provisioning_offset != 0
+            || header.provisioning_bytes != 0
+        {
             return Err(Error::StartupMismatch);
         }
         let mode = match header.environment {

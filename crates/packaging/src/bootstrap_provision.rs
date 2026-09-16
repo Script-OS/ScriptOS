@@ -1,9 +1,10 @@
 //! Offline C4 Package-domain provisioning into a newly created original raw image.
 //! This creates no runtime capability, user or service operation journal.
 
+use crate::atomic_file::AtomicNewFile;
 use crate::dependency_bindings::PackageInput;
 use crate::raw_store_image::{
-    build_seeded_raw_store_image, RawStoreImageBuildSpec, RawStoreSeedRef,
+    prepare_seeded_raw_store_image, RawStoreImageBuildSpec, RawStoreSeedRef,
 };
 use shared::bootstrap_catalog::CatalogBinding;
 use shared::machine_generation::ProvenanceTrustPolicy;
@@ -39,6 +40,20 @@ pub fn build_image(
     packages: &[Package<'_>],
     policy: ProvenanceTrustPolicy<'_>,
 ) -> Result<(), Error> {
+    let output = prepare_image(spec, catalog, expected, packages, policy)?;
+    output
+        .publish()
+        .map_err(crate::raw_store_image::map_publish_error)
+        .map_err(Error::Raw)
+}
+
+pub(crate) fn prepare_image(
+    spec: RawStoreImageBuildSpec<'_>,
+    catalog: &[u8],
+    expected: CatalogBinding,
+    packages: &[Package<'_>],
+    policy: ProvenanceTrustPolicy<'_>,
+) -> Result<AtomicNewFile, Error> {
     expected
         .check_catalog(spec.store_id, catalog)
         .map_err(|e| Error::Catalog(crate::bootstrap_catalog::Error::Wire(e)))?;
@@ -130,9 +145,13 @@ pub fn build_image(
         .map(|(key, object_id)| RawStoreSeedRef { key, object_id })
         .collect();
     // D125's C4 Package domain; this is an offline authoring selector, never a caller credential.
-    let domain = shared::raw_store::RawStoreDomainId::new(1).ok_or(Error::Input)?;
-    build_seeded_raw_store_image(spec, domain, &payloads, &references).map_err(Error::Raw)?;
-    Ok(())
+    prepare_seeded_raw_store_image(
+        spec,
+        shared::system_boot::PACKAGE_RAW_STORE_DOMAIN,
+        &payloads,
+        &references,
+    )
+    .map_err(Error::Raw)
 }
 
 fn insert(objects: &mut BTreeMap<[u8; 32], Vec<u8>>, bytes: &[u8]) -> Result<[u8; 32], Error> {

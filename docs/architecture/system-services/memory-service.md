@@ -60,6 +60,18 @@ D78 的 `Owner=ExecutionContext` 对单进程匿名区足够，但对全局 seal
 
 MM 可以用 interval tree、排序数组或其他有界索引查 `MappingRecord`，但那只是实现。这里拒绝的是把 Linux VMA 携带的 fork、文件写回、signal、overcommit 等语义整包搬入，不是拒绝高效区间查找。内核保留一个由 MM 安装并带 epoch 的 `KernelMappingView`，只包含 fault dispatch 和机械校验需要的范围、对象类型、最大权限和状态；它是派生执行视图，不是第二份映射策略权威。
 
+该投影必须保留MappingRecord的两侧永久guard及其摘要绑定。新Active/Reserved view的
+占用区间包括data与guard，不能覆盖同AddressSpace中已有view的data或guard；两段完整
+占用区间只可相邻，不可重叠。fault命中和PTE安装仍只使用data range，不能因为guard
+进入排斥校验，就把它变成可派发给pager的预留增长页。
+
+运行期安装必须在同一kernel mutation gate内联合核对两侧事实。FaultAuthority验证当前
+Published view集合与exact owner；lifecycle验证sealed LayoutWindow、初始mapping及guard、
+尚未acknowledge释放的runtime reservation，以及完整占用范围内每个4KiB PTE均为空。
+ordinary dynamic view与device/bulk projection都执行这组检查，不能因安装先后顺序不同
+而允许重叠。检查失败不取得mutation slot、不发布view或projection，也不改变PTE。
+Device/bulk由MM registry保留的外围guard仍按其原协议管理；kernel不据此复制placement策略。
+
 `MappingRecord.generation` 与 `KernelMappingView.epoch` 是两个不同事实，不能再复用同一个
 `u32` 含糊解释。前者只说明 record 属于哪一代 sealed layout；后者才是 resident
 attachment、fault reply、动态 revoke/reinstall 与 D130 teardown共同使用的实际 mapping
@@ -143,6 +155,17 @@ G-stage 的“默认 2MiB”不等于“任何情况只能建 2MiB leaf”。普
 
 workspace shrink 只从连续 GPA 窗口高端移除完整 extent。MM 必须先停止新分配，把 DropAndReload 页丢弃、把 Preserve+Movable 页迁到保留 extent，并证明 512 个 slot、页表引用、fault operation 和 device attachment 全部清空；存在 Pinned 页或无法迁移的 Wired 页时返回结构化 `ExtentBusy`，不能强拆。缩小 quota 还不得低于现有 PreserveCommitted、pager/reclaim reserve 和 pinned minima；物理 extent 归还也不自动撤销仍有效 commitment，二者必须分别提交并对账。
 
+底层物理占用复用D121的唯一`FrameLedger`。现有`WorkspaceFrameLease`绑定资源账本的
+`WorkspaceResourceIdentity`、machine ledger内不回绕的租约epoch和exact完整extent；与
+boot/legacy owner互斥。release与quarantine都先核对全部frame，失败交还原线性lease，
+quarantine不归还容量。该内部租约只证明物理占用，尚未接入运行期gateway；OperationId、
+quota/Preserve receipt及映射、撤销和scrub证明仍由外层资源事务持有，不在每个frame复制。
+
+现有formal resident arena已由原`BootResidentArenaReservation`持有该workspace lease；
+资源身份取自已核验的machine profile，private aperture在发布前与source关闭后均重验
+它和G-stage tables属于同一workspace。boot reservation epoch仍只绑定原启动journal，
+不充当物理lease epoch。此接线沿用启动期获取权限，不开放Ready后的匿名分配入口。
+
 撤销/迁移顺序也分层：VS PTE 修改后对相关 ASID/GVA 执行本地和跨 hart `sfence.vma`；G-stage 修改后对 VMID/GPA 执行 `hfence.gvma`。ASID/VMID generation 复用前必须完成对应全局失效。旧页只有在全部 hart 的失效确认、所有 mapping attachment 和 DMA/device attachment 都撤销后才能清零并重新分配。RX 页完成物化或 write→seal 后，还必须在可能执行它的 hart 上完成 `fence.i`/等价 I-cache 同步。
 
 ### 2.19.4 reservation、commitment 与 resident 是三笔账
@@ -156,9 +179,15 @@ workspace shrink 只从连续 GPA 窗口高端移除完整 extent。MM 必须先
 | Resident | 当前已有 HPA backing 并可安装/已经安装 PTE | 取决于对象属性 |
 | ReloadableResident | 当前驻留但可从 exact backing revision 重建的 cache | 不需要 Preserve 承诺 |
 
-初期不提供通用 swap，也不允许匿名内存无担保 overcommit。MM 在让一段 Preserve 内存首次可写之前，必须用 OperationId 向 HiveBase/workspace resource ledger 取得 commitment receipt，先扣 workspace/user/package 的明确额度，再推进 `CommitCeiling`。MM 更新失败要回滚 receipt；HiveBase 扣账失败则 mapping/grow 不可见。物理 extent 可以延迟到 fault 时物化，但是一旦 commitment 已返回成功，后续合法 fault 就不能再把普通 `NoMemory` 交给应用；无法兑现属于系统承诺破坏，应冻结并恢复 generation。
+初期不提供通用 swap，也不允许匿名内存无担保 overcommit。MM 在让一段 Preserve 内存首次可写之前，必须以独立幂等请求 identity 经 exact Active MemoryControl 向 HiveBase/workspace resource ledger 取得 commitment receipt，联合扣 workspace 与逻辑子额度，再推进 `CommitCeiling`。接口 method 的 `kernel_abi::OperationId` 编号不是该请求 identity。MM/HiveBase 沿原 journal 联合提交；只在尚未提交且下层明确确认 terminal abort 后恢复额度。提交结果不明或回复丢失时保留原请求和扣账，通过 exact operation 观察终局；不能因 MM 更新失败就直接回滚 receipt。HiveBase 扣账失败则 mapping/grow 不可见。物理 extent 可以延迟到 fault 时物化，但是一旦 commitment 已返回成功，后续合法 fault 就不能再把普通 `NoMemory` 交给应用；无法兑现属于系统承诺破坏，应冻结并恢复 generation。
 
 HiveBase 的全机 PreserveCommitted 总量必须小于可靠容量扣除 machine/workspace/pager/reclaim reserve 后的上限。尚未 resident 的 commitment 可以暂时由 DropAndReload cache 占用物理帧，但压力到来时必须先驱逐 cache 兑现承诺，不能再借给另一个不可回收 consumer。回收只允许丢弃 exact backing 可用的 clean page 或迁移 Movable page；没有 backing 的 Preserve 页不可因“系统紧张”被静默清空。新申请确实无未承诺额度时返回 ResourceExhausted，而不是随机杀死别的已承诺进程来伪装成功。
+
+2026-09-13 已确认运行期权威分工：HiveBase 保存 workspace 额度与全机可靠容量实际账，SYSTEM MM 保存其下 user/package 或 BootRoot 逻辑额度账；workspace 观察只来自 HiveBase receipt。SYSTEM root 使用 machine-sealed BootServiceSet 的显式页额度，不补虚构 UserId，也不自行消费恢复 reserve。SYSTEM MM 的原 registry journal 绑定 caller Process/lifecycle、MemoryObject generation、MappingId/MappingEpoch、exact aligned range、逻辑子额度与请求终局；HiveBase 的同一 workspace owner journal 绑定 workspace 扣账、可靠容量、物理 lease 与 HS 操作终局。物理 FrameLedger 仍只记唯一 frame owner，不另记用户额度或 allocator block。MM prepare 子额度后，kernel 重验当前 handle/目标，HS prepare 父额度和可靠容量；全部可失败预检完成才沿原 journal 联合 commit，并在 commit 后发布可写范围。未知结果保留原记录，不能超时后另取预算。完整准入、取消和回收顺序见[运行期内存准入设计](../../../openspec/changes/poc-to-target-cutover/runtime-memory-admission-design.md)。
+
+可靠容量以 InventoryFrozen 和唯一 FrameLedger 的实际占用为基础；boot Wired、root stack、页表、resident arena、未关闭 lease、隔离帧、恢复保底及其控制/元数据和 2MiB extent 对齐成本必须对账，同一页 commitment 与 resident 不重复扣容量。尚未实现可证明驱逐路径的 cache 不计为可兑现容量。四类 reserve 是互斥的受保护预算类别，普通 root 不能在请求中选择；具体容量与最小需求由本代工件和控制区测量证明。
+
+owner 只能 decommit 自己的 exact private anonymous range。关闭整个 range 的新 fault/install，证明无 share、DMA、device 或生命周期外借，完成 PTE/TLB/attachment 关闭并消费 exact scrub/revoke receipt 后，才无失败地释放 commitment 并发布 VirtualReserved。关闭不完整时保留事务、额度和 backing；extent 归还另外等待其所有 4KiB slot 与关联 journal 闭合，按 D90 object/range bulk closure 执行。
 
 具体对象按下面处理：
 
@@ -354,9 +383,11 @@ arena 保留连续 4MiB GPA 范围；它与 source、control、kernel placement 
 并按 2MiB 对齐。该build profile定义
 `BOOT_PRIVATE_RESIDENT_ARENA_BASE = BOOT_PRIVATE_CONTROL_WINDOW_BASE +
 BOOT_PRIVATE_CONTROL_BACKING_BYTES`（当前为`0xC420_0000`），end为`0xC460_0000`；这些常量不进入ABI。
-HiveBase 在首次进入 SoS 前从唯一 D121 ledger 取得两个 typed 2MiB extent，清零后
-以两个 RWX G-stage megapage leaf 一次发布；这两个 whole-extent lease 随 formal kernel incarnation
-存活，不在单页 scrub 时拆分、归还或重映射。`ResidentPageAuthority` 的 1024 个 slot 与该 arena 的
+HiveBase 在首次进入 SoS 前从唯一 D121 ledger 取得一个绑定machine-profile workspace、
+覆盖两个连续2MiB frame的`WorkspaceFrameLease`，清零后以两个 RWX G-stage megapage leaf
+一次发布。原reservation持续持有完整4MiB lease，随formal kernel incarnation存活，
+不在单页scrub时拆分、归还或重映射；未发布时可清零释放，已发布时必须等整个private
+branch撤销及fence后才能清零释放，独立Drop只能隔离。`ResidentPageAuthority` 的 1024 个 slot 与该 arena 的
 1024 个 4KiB page 一一对应；semantic resident与temporary import transport必须共同计入这1024格，
 不能先允许1024个语义页、再在构造stream时额外申请transport页。generation admission须按actual
 root/object/semantic-page counts计算exact stream bytes和向上取整的transport page count，并同时证明
@@ -1517,8 +1548,9 @@ working set、fault 与 purge 数据修改 profile，不能为了追随 mimalloc
 
 ##### runtime heap 内部模型
 
-一个 `AllocationPage` 只能服务一个 size class。当前实现允许同一 64KiB page 混入多个
-class，并用全 heap 的每-class free list 找块；这是迁移原型，不是目标结构。目标结构为：
+一个 `AllocationPage` 只能服务一个 size class。早期迁移原型在同一 64KiB page 混入多个
+class，并用全 heap 的每-class free list 找块；这种布局不满足下列结构。实施证据与
+MM 接线状态见 MEM-HEAP-1，不由原型决定长期模型：
 
 ```text
 Process runtime heap
@@ -1663,7 +1695,29 @@ prepared install/fault、生命周期外借和不可迁移依赖。任何验证�
 进程内 bookkeeping 和 decommit 意图；SYSTEM MM 不把它当作跨主体安全证明，只允许 owner
 损失自己 exact private anonymous range 的内容。MM 决定 retain/decommit；kernel 完成
 PTE/TLB；`ResidentPageAuthority` 闭合 exact attachment；HiveBase 完成 backing
-scrub/revoke 和物理回收。把仍在使用的 private block 错报为空只会使该 Process 后续访问
+scrub/revoke 和物理回收。
+HS 私有 [WorkspaceMemoryGateway](../../interfaces/kernel-abi/workspace-memory-gateway-v5.0.md)
+的 Decommit 使用新 OperationId 和 exact 页范围，允许跨原 Preserve source；Prepare 在原
+journal 固定范围锁，Commit 须等 SoS 完成关闭后才清零并返还。源 owner 全部释放后成为
+Released，部分剩余则保留原 request；新 Commit 可占用洞。Release 绑定原 Committed
+operation 全部字段，只选择它仍拥有的页，先检查所有涉及 extent，再执行真实
+G-stage/fence/scrub、归还空 extent 的原 lease，最后发布 Released。其它 range 的 resident
+与 commitment 保留；VirtualReserve 的释放须等原对象所有 Preserve 终结。Released 是
+原 journal 内的幂等终态，不能被迟到的 Commit/Materialize 复活。SoS 在自己的关闭证明
+完成之前不得发送 Release。Native ABI10 op7 只向匿名 client 公开 Reserve/Preserve/Decommit
+以及 Reserve-only 的 public Release；Preserve source Release 仍是 D90/HS 私有路径，
+Released 观察不进入 Native op7。
+当前 live 实现复用原 kernel runtime gate：关闭前已有 Pending/Delivered fault 就明确 Abort；
+整段 PTE/TLB/attachment 关闭后先保存 CommitPending，再请求 HS Commit。后来的 fault 仍
+保留在原 FaultWait，Install 受范围锁阻挡。未知结果只恢复原 Commit，不解锁或提前退款。
+原 Preserve 的 discarded_pages 只记已完成释放，当前 source 页数加完成数必须等于原
+page_count；D90 先恢复 Decommit，再释放源剩余页，Virtual 最后关闭。
+MM 只对成功 Installed 计 resident；HS 已物化但尚未安装的页不能一并退款。kernel 原
+Decommit 记录关闭的 mapped attachment 数，exact HS Committed 后随 ABI10 完成观察返回，
+MM 在原记录中一次结算。fault 重试推进原 pending 事务并重查 Virtual；满额但仍有未确认
+Decommit 时在固定期限内恢复后再判容量。完整 allocator empty/drain、有界终态 ACK 与
+真实跨层运行仍须验证，当前 anonymous client grants 和 HS 十一根 guard 继续关闭。
+把仍在使用的 private block 错报为空只会使该 Process 后续访问
 失效或得到重新物化的零页，绝不能释放其他 Process、shared object 或 device 的 backing。
 
 完整回收链为：
@@ -1735,7 +1789,7 @@ PagerBinding
 └── RecoveryBinding
 ```
 
-普通进程的 binding 来自 assembler 锁定的 LaunchOperation；bootstrap/root 地址空间来自 immutable BootServiceSet。应用不能通过 syscall、payload、环境变量或文件替换自己的 pager。endpoint 使用既有 typed IPC 机制，但直接保存在内核 AddressSpace 对象中，不经过 PID、字符串服务名或运行期 registry lookup；只有内核 fault origin 可以 Invoke，只有当前 pager holder 可以消费一次性 reply。
+普通进程的 binding 来自 assembler 锁定的 LaunchOperation；bootstrap/root 地址空间来自 immutable BootServiceSet。应用不能通过 syscall、payload、环境变量或文件替换自己的 pager。endpoint 使用既有 typed IPC 机制，但直接保存在内核 AddressSpace 对象中，不经过 PID、字符串服务名或运行期 registry lookup；M1 复用 MM 的 SystemMemory Endpoint，fault 作为内核专有的 typed receive 来源；普通 SystemMemory Invocation 继续按原策略处理，不能生成 FaultContext。只有当前 pager holder 可以消费 fault 的一次性 reply。
 
 `FaultDispatchAuthority`必须随唯一`ProductionRuntimeAuthority`原地构造，但其reply capability key初始
 为`Unarmed`。view/epoch registry不依赖秘密，因此BootWired roots可以先完成上述初始view与Thread owner登记；
@@ -1747,11 +1801,93 @@ page-fault IPC的普通进程。
 
 启动时不能先依赖尚未运行的 MM。PM、MM、bootstrap assembler 和 pager-critical provider 先以 BootServiceSet 的 `WiredOnly` root 形态启动：其 `InitialLayoutSeal` 保存的是 typed `InitialPagerMode::BootWired(BootGenerationId, RootRoleId)`，不是指向虚构 MM/endpoint 的普通 PagerBinding。所有启动期可能触达的 code、rodata、private data、TLS、页表、kernel stack 与带双侧 guard 的完整初始用户 stack 都已经安装并计入 boot-reserved resident ledger；PagerReady 之前出现任何额外 VU fault 都是 generation/bootstrap 不变量破坏，必须使该 root/generation unhealthy，不能把 fault 排队等待尚不存在的 MM。
 
-MM 发布 ready epoch 后，root 的非关键 mapping 才能通过正式事务激活
+原 MM Ready 事务提交后，root 的非关键 mapping 才能通过正式事务激活
 `InitialPagerMode::ServicePager(PagerBinding)`；这一步产生新的 MappingEpoch/attachment，
 不能回写初始 seal 假装它启动时已经有 pager。MM 自己的 fault/recovery 路径始终留在
 Wired 闭包中。这样不需要增加“给 pager 再配一个 pager”的递归层，也不会给
 BootServiceSet 引入第二套 fault dispatcher。
+
+这里改变的是原 AddressSpace 的当前 fault route。原 view 数组中初始 seal 固定的连续
+前缀仍属于 BootWired，initial digest/count、页 epoch 和 attachment 不变；运行期不能
+撤销这些 view，也不能把这些页的 fault 投递给 MM。动态 view 继续使用同一数组的后续
+槽位和同一个 epoch 分配器。D90 关闭整个 owner 时才释放启动前缀。无须增加第二张
+每页 pager policy 表，也不能把当前 route 当成初始 layout 的历史事实。
+
+首次激活必须在原 runtime mutation gate 内重验 Armed、当前 Published owner 的完整
+Process/LifecycleEpoch/BootRoot origin、原初始 digest、唯一首 Thread、当前完整 view set
+及 next epoch。D130 reservation、pending fault、冻结或任一身份漂移都阻止提交。
+相同 binding 重放只观察已完成，不能切换到另一 binding；当前 route 进入原 current-view
+摘要，激活前准备的动态 mutation/reclaim token 不能沿用。生产组合层还须从 immutable
+BootServiceSet 和原 Ready MM 取得 exact endpoint、独立 PagerEpoch 与 fault reserve，
+联合新动态 mapping 提交；仅通过 PagerBinding 的字段合法性检查不构成授权。
+
+首次激活的外层组合从原 BootGenerationLedger 的 Active MemoryControl fact 取得 MM，
+同时重验健康代、完整 MM/target StartFact、当前 lifecycle、MM 的原唯一 control 观察权、
+canonical provider capability 及 Published Endpoint route。grant deadline/revocation、
+provider、package/workspace、interface/revision/opset 都必须匹配。Prepared 只保存临时
+事实，提交前重新读取原 owner，并比较两份能力、完整 route（含 publication epoch/policy
+seal）和 fault plan；一般 IPC 队列、HandleTable、Ready 账本均不由激活修改。
+
+MM 必须 Ready，目标可以尚未 Ready：Package 需要先使用动态内存完成包验证，之后才能
+发布 Ready。目标仍必须已 StartCommit 且完整身份一致。M1 MM 只有一个 Thread，禁止其
+自身 AddressSpace 绑定自身 pager；MM 的新页需求必须走独立的 Wired 准入，不能递归缺页。
+首个 PagerEpoch 固定从本 BootGeneration 的 1 开始，是独立生命周期域，不由
+MemoryControlEpoch 或 Endpoint publication epoch 转换。MM 死亡走本代 D90，不原位替换。
+
+FaultBudgetPolicy 的 per-Thread 上限为 1，per-AS ceiling 为原全局已保留 Thread 槽容量。
+所有 AS 共同使用这些原 FaultWait 槽，因此这不是为每个 AS 额外保留同等数量，也不借用
+Endpoint 普通 FIFO 的容量或 Invocation 额度。实际捕获仍受每个 Thread 的单槽和原 AS
+pending 计数约束。原初始 Wired 前缀不变。外层授权与正式 capture、typed receive/reply、
+FaultBlocked、动态 mapping/VM 联合提交组合，不能把独立激活暴露为公开操作。
+
+
+同一 MM Endpoint 的 ordinary request 与 fault 共享原 WaitSource 和单调 sequence，各自
+只更新自己负责的 readiness 位。入队、直接接收和批量接收必须在同一 gate 内读取原
+source，以 `(current & !owned_mask) | owned_level` 计算提交后的完整位图，再进入原
+WaitCore event preview/commit。批量接收的 prefix narrowing 只计算 FIFO 位，完整聚合
+推迟到联合 wait preflight，防止重新写回过期的 fault level。整个 source 的死亡仍由原
+D90 DestroySource 处理；Device/Invocation 的整来源 ack 不用于共享 Endpoint。
+
+WaitResult 返回完整 source 位图，sequence 变化即使没有命中 interests 也会唤醒。因此
+开通 fault 时须同时修改 canonical MM 的双 interest 等待、Native 解码与 typed receive。
+普通 Endpoint 不能仅凭 Receive/WaitReceive 权限请求 fault。fault level 必须从原槽中
+当前可交付、未 delivered 的记录派生，不能直接使用 pending 计数：Frozen、PagerDead、
+D130 reservation 和已接收记录仍可占 pending。捕获、接收及这些状态变化的原组合事务
+负责刷新该位，不能通过第二个队列或常驻就绪缓存保存一份副本。
+
+当前实现证据（临时§246）只覆盖已有 ordinary 更新对其它位的保留、原 event proof 与
+生产入口回归。fault 位尚未进入公开 ABI 或实际发布，MM 双 interest 与 typed fault wire
+尚未开通，KernelABIRevision 仍为7；此处不代表 fault/VM/H3 已运行。
+
+
+匿名 Reserve 的 view 准入与发布（临时§247）：HS Prepare 前，内核同时占用原 lifecycle
+runtime reservation 和原 fault view 槽。view 的 `Prepared` 状态占区间、guard、槽位和
+AS-local epoch，参与当前 view set 的 count/digest，却不进入 fault 查找、PTE 安装、公开
+view 观察或普通 revoke。初始 BootWired 前缀和 seal 不变。不以空闲数量快照代替实际预留，
+也不跨 HS exchange 持有 AS mutation token。
+
+原 HS journal 确认 Reserve Committed 后，正式 op7 返回 live 成功之前重验当前 Ready MM、
+canonical Endpoint、完整 target StartFact 和原区间/PTE holes，在同一 runtime gate 内
+联合首次 pager 激活与 Prepared→Reserved。view epoch 沿用 Prepare 消耗的值。后续映射
+复用相同 pager，不要求其它 mapping 的 pending fault 清空。已有 Reserved 的 exact replay
+允许该映射后来安装合法 PTE；新 Preserve 必须看到这个 exact published Reserved view，
+否则在 HS 与 resident/VM 容量操作之前拒绝。
+
+HS 结果不确定时保留双方原槽；明确 Abort 或从未发送的 Prepare 才释放 Prepared view 和
+runtime reservation，已经消耗的 view epoch 不回退。HS 已 Committed 而本地发布失败时，
+原 journal 和槽位继续保留，重试重新完成发布，不重新扣账或退款。目标已 Frozen 或进入
+TerminalRollback 时，成功观察只表示原 HS commitment 已确认；不发布 view、不恢复线程，
+交给 H4 回收。该路径不要求已退出目标重新具备 live StartFact，也不凭保留记录绕过 D130。
+
+Reserve/Preserve/Decommit 继续使用原 MemoryControl op7 wire；Decommit method tag 为 3，
+15-word descriptor 不变，Committed 结果的 packed observation 携带实际退还的 mapped resident
+页数。其 Native ABI10 定量边界见 [`native-abi-v10.0.md`](../../interfaces/kernel-abi/native-abi-v10.0.md)。逐 fault 运输使用 ABI10 的独立 Endpoint intrinsic。未知结果不退款。旧 Native ELF/trap revision 拒绝；同一 ABI10 generation 内仍须恢复原事务。
+匿名请求的更高 authenticated request id 即使被拒绝，也会退休较低终态回复的重放保证；
+这不改变 C3 device/bulk/query 序列。MM 的 `retire_requested` 可标记仍存活的 Committed
+Reserve，但 GC 继续保留其布局、fault routing 与 live fact。失败 Release 恢复原 Reserve
+的 fault routing，清理失败 wrapper 也不能复活原 Reserve 的旧回复；新 Release 只清除
+自己回复的退休位。D90 MemoryControl 回收先确认终态 HS ACK，再确认全部原始 operation
+slot 已清空；未知 ACK 保持退出门。运输和安装机制不授予匿名 client 操作，也不替代完整 commitment、H4 回收和整代资源门。
 
 进程产生 VS-stage fault 时，线程先从 `Running` 进入 `FaultBlocked`。每个 Thread 在创建时已经内嵌一个 `FaultWait` 槽，因此 fault 路径不需要临时向 MM 申请内存，且单线程同时至多有一个 pending fault。内核从 trap/PTE/进程对象生成可信上下文：
 
@@ -1774,6 +1910,37 @@ FaultContext
 
 内核态自身的 instruction/load/store fault 永远不能伪装成用户 fault 发给 VU MM，否则 MM 可以借内核 bug 改内核映射。公共 syscall/IPC 也不应长期直接解引用 pageable user pointer；优先使用 inline 参数和 typed BufferHandle。少量明确列举的current-Process control snapshot或启动期copyin/copyout必须在显式、可恢复的user-access边界内校验，失败返回`InvalidUserBuffer`，不能把supervisor fault的PC交给pager继续执行。
 
+实际 Native fault 传输采用 canonical MM Endpoint 的内核 intrinsic（ABI10）。
+FaultReceive 与普通 Receive 分开，输出固定可信 FaultContext，24-byte MAC 回复能力保留
+原 FaultWait 的 slot/generation，不加入普通 ReplyHandleTable。输出 body 先复制，revision
+最后发布；失败不消费 delivered，不推进轮转，不丢失原 trap 事实。Ready/Endpoint 能力、
+目标完整 lifecycle、FaultWait、current resident output 和 WaitSource 都在同一 gate 内预检。
+
+FaultBlocked 是原 Thread 的独立状态，不能借 WaitCore WaitId 表示，也不新增 fault 队列。
+trap 保存原 PC，联合捕获和 MM fault readiness 后才离开 Running；安装成功恢复 Ready，
+重试原 PC。D90 必须认识 FaultBlocked 并冻结原槽，不把它当缺失线程或普通 Waiting。
+
+首个 Native 安装动作 InstallAnonymous 只表达 MM 对原 committed Preserve 的兑现决定。
+回复能力已经固定 exact target/page，MM 不再把 resident id、GPA 或 HS operation 放入 wire；
+kernel 从原 MemoryControl journal 机械取得这些事实，消费 HS zero receipt 和原预留的
+resident/VM 槽。此动作不提供 kernel placement、quota 或 backing-provider 策略。其它
+materialization 类型必须有自己的完整授权链后再加入 wire，不能提前建立占位 variant。
+Reject 表示 pager 自己的策略拒绝，与内核直接分类的违规事实区分；Fail/Cancel/Reject
+进入原 generation-aware D90，不通过恢复同一 fault PC 制造循环。任何下层未知结果都不
+构成退款；原承诺和已初始化 backing 保留供同一 fault 重试或原 D90/H4 回收。
+
+C3、C4 的 MM 都等待普通请求与 fault 两个位，消费一份 fault 后让普通请求获得一次
+接收机会。C3 对 fault 固定返回 Reject；C4 只为原 Committed Preserve 的 exact owner、
+lifecycle、mapping 和页范围选择 InstallAnonymous，且必须为 NotPresent 的 Read/Write。
+MM 只在内核确认 Installed 后增加原 resident 子账；准入上限仍以原 boot 页数加所有
+未 Aborted 的承诺范围计算，不能在实际 resident 增加后把同一承诺再次加入需求。
+
+每份 delivered fault 的安装重试共享一个固定 BootMonotonic 期限。超期、时钟 epoch
+失配或确定的 backing 容量失败转换为同一 capability 的 BackingUnavailable，原承诺
+不退款。Install 转 Fail 时仅开启一次固定终态期限；终态不能完成时 MM 走既有 fatal
+整代关闭，不能不断刷新期限、永久持有 fault。PM fault 的 terminal 先冻结原 PM，再
+消费 fault，当前 MM 切到 kernel idle；其 Thread 记录只留待整代 D90，不再回用户态。
+
 ### 2.19.7 fault 解析、回复能力与唯一安装点
 
 基线状态机为：
@@ -1791,7 +1958,10 @@ Captured|Dispatched|Authorized|Materializing|InstallPrepared
   -> Rejected | Failed | Cancelled
 ```
 
-MM 收到 FaultContext 后按 `(AddressSpaceId, MappingId, MappingEpoch, GVA)` 查权威 MappingRecord：
+MM 收到 FaultContext 后按完整目标身份、`AddressSpaceId + MappingId + GVA` 查原权威
+MappingRecord，并验证 lifecycle 与对象身份。FaultContext 的 MappingEpoch 是内核 view 的
+AS-local epoch，作为不透明值绑定并回显给 reply；MM 从自己的原 registry 取得 sealed
+layout generation，用于现有 op7/HS 请求。两者是不同代际域，不能数值比较或互相转换：
 
 1. 再次校验 mapping 仍为 Active、lifecycle 未 freeze、access 在权限内；
 2. 判断这是 zero materialization、stack growth、CoW、resident sealed page，还是需要 backing provider page-in；
@@ -1947,6 +2117,20 @@ PrivateCow 写 fault 的顺序是：保持源页 RO → MM 为该 private anonym
 
 pager IPC 不与普通消息争最后一个动态对象：每个 Thread 的 FaultWait 已预留，pager endpoint 有独立有界 reserve，faulting thread 向 MM 进行有界 direct handoff/priority inheritance，CPU/IO/内存成本仍归因 OriginExecutionContext。攻击者最多占用自己已获准创建的 thread/fault slots；队列拥塞时 fault 留在内核 Thread 状态并等待 pager pull，不能丢失、伪装为成功或无限创建新 envelope。普通 workload 不能消费 pager/reclaim reserve。
 
+捕获只返回可观察的 FaultId，不提前交出 reply capability。原 FaultWait 保存原始 PC、
+page GVA、access/kind、mapping/epoch 和 origin，并记录是否已经接收；不用普通 Invocation
+对象替代它，也不另建一份 fault payload 队列。pager pull 从未接收槽轮转选择，读取 exact
+view 的 ChargeOwner。view 的 pending 引用禁止其被撤销，不能按当前发送者重新归因。
+收到下一次请求前，已经接收但尚未完成的 fault 继续占原 FaultWait 与 AS pending 预算。
+
+接收使用原 runtime gate 下的 prepare/recheck/commit。外层先认证 Ready pager、typed
+Endpoint 与接收输出范围，准备相应 readiness；任一预检或复制失败，原 fault 保持未接收。
+提交才设置 delivered 并推进轮转游标，不重建 fault、不增加 pending，也不立即终结它。
+旧 prepare、错误 endpoint/pager/PagerEpoch、冻结、pager death、D130 reservation 或
+mapping 漂移都不能提交。仅持有内核局部 preview 中的 handle 不能 Reply，必须已完成接收；
+reply MAC 固定捕获时的 PagerEpoch，并与当前 route epoch 再核对。真正的 Install/Cancel
+仍经过原一次性 terminal 事务，不能把“成功接收”解释为缺页已解决。
+
 MM 作为 BootServiceSet root role 必须有一份独立的 wired replacement budget。MM 死亡后不能先“找 MM 给新 MM 分内存”：旧实例先被 freeze，现有 PTE 和 page refs 保留；PM 按 exact RootProcessSpec 启动预留 replacement，assembler/boot recovery 推进 PagerEpoch。故障期间：
 
 1. 已 resident 页继续执行；
@@ -2014,3 +2198,33 @@ SYSTEM MM 属于 TCB，本设计按 fail-stop/buggy 服务防御，不声称容�
 6. 只有基准证明逐 fault IPC 成为主要瓶颈，才实现 FaultPermit/page reserve/oplog 快路径；优化不得改变前五步的安全与失败语义。
 
 在全部迁移完成前，现有 2MiB block 路径可以继续承载 VERIFY，但新增 Native ELF/WASM 正式 loader、stack growth 或 file mapping 不得继续扩展它并宣称符合目标 ABI。
+
+
+### Native backing 实现进度（2026-09-13，review §255）
+
+原Heap现有reserved构造与单pending页范围转换。空页先退出分配队列，未知MM结果下保留
+原metadata与commitment观察；exact结果才完成或撤销，remote必须先经原32项有界collection。
+NativeHeap通过C4 MM客户端接Reserve/Commit/Decommit/Release，没有新增HeapHandle或物理账。
+客户端接续bootstrap的request high water，未知请求不能被更高ID替代；每次poll最多一条
+syscall，Snapshot/Invocation关闭前不交付terminal。Unavailable可能表示MM未Active，不能
+解释成撤销；相关语义债务另列OpenSpec，未知范围不得重用。
+
+实测控制区Page9304、Heap912、NativeHeap1128、client168 bytes；实际RV64编译探针深度
+5872/65536，实际C4 MM仍20544/65536。真实MM host组合覆盖260轮与丢回复/ACK，八项mutation
+均被实际测试拒绝。探针没有SYSTEM授权且未启动；真实Package consumer、wired控制区入账、
+匿名grant/正式kernel路由与跨层all-hart/scrub证据仍未完成，原预算和十一根guard保持不变。
+
+
+### Package Native heap 接入（2026-09-13，review §256）
+
+Package不再把最大154532-byte catalog放在静态BSS。初始Thread读取独立CatalogBinding，
+以其长度选择1..3个原allocator控制页；wired BSS仍持有控制区和NativeHeap，payload由
+MM Reserve/Commit提供。接续raw window的request1，未知操作保留原ID，最多64次单syscall
+poll；确定失败或预算耗尽走ReadyFailed/D90，不把超时当撤销。VerifiedCatalog一直借用
+精确分配的字节，服务终止前不decommit/free。
+
+C4 MM roster只给Package匿名四类操作，Ready v5/grant5与初始client revision3、机器
+两word范围policy及kernel精确句柄/标量回复路径对齐。其他新增root只持bulk操作，完整
+C4启动接线尚未完成。真实Package ELF调用深度43792/65536，LOAD按页从62降到35；
+六mapping与256KiB Thread栈不变。实际wired准入、跨层缺页/all-hart/scrub、GlobalAlloc与
+H5/H6继续验证，不能把offline producer测试视为已运行或已授权的Package。

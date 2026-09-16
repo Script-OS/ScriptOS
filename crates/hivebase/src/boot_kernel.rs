@@ -135,6 +135,10 @@ pub(crate) struct KernelBootstrapMachineProfile {
 }
 
 impl KernelBootstrapMachineProfile {
+    pub(crate) const fn workspace(self) -> WorkspaceResourceIdentity {
+        self.workspace
+    }
+
     /// Construct the one QEMU M1 SYSTEM boot profile. Workspace/vHart/VMID are profile facts,
     /// never caller-selected aliases for a normal workspace.
     pub(crate) fn qemu_virt_m1_system_boot(

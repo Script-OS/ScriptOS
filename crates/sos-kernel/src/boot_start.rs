@@ -2783,12 +2783,12 @@ pub(crate) unsafe fn commit_prevalidated_boot_mm_d90_in_place<
     fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
     prepared: *mut PreparedBootMmD90<THREADS, ENDPOINTS, WAIT_THREADS>,
 ) {
-    let control = unsafe { core::ptr::read(core::ptr::addr_of_mut!((*prepared).control)) };
+    let control = unsafe { &*core::ptr::addr_of!((*prepared).control) };
     if let PreparedMmControlD90::Ready {
         plan: Some(plan), ..
     } = control
     {
-        memory_control.commit_begin_revocation(plan);
+        memory_control.commit_begin_revocation_ref(plan);
     }
     unsafe {
         commit_prevalidated_ordinary_boot_root_d90_in_place(

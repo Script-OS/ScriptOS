@@ -49,10 +49,12 @@ mod native {
     runtime_native::scriptos_native_entry!(credential_main);
 
     fn credential_main(context: StartupContext<'static>) -> ! {
-        let header = context.data().header();
+        let data = context.data();
+        let header = data.header();
         if header.entry_contract != CREDENTIAL_ENTRY_CONTRACT_ID
             || header.argv_count != 0
             || header.environment != StartupEnvironment::NoEnvironment
+            || data.require_absent_provisioning().is_err()
         {
             fail(Stage::Entry, KernelStatus::AbiRevisionMismatch, false);
         }

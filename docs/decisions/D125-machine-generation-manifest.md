@@ -10,6 +10,17 @@
 > [`D124`](D124-modern-virtio-boot-block.md)，实施状态见
 > [`plan.md` 的 BOOT-1](../../openspec/changes/poc-to-target-cutover/plan.md)。
 
+## 当前实施状态（2026-09-13，临时§268）
+
+当前唯一来源是`machines/qemu-virt-m1-c3.rs`及其`qemu-virt-m1-profile.rs`投影：
+machine epoch 6、唯一v5摘要、十一根/十二边/46对象、必选独立CatalogBinding。A/B各32MiB，
+normal namespace从LBA 133120开始；正式host authoring固定96MiB，原发布事务同时写入
+31MiB已验证普通存储区。普通包不进入BootBundle，catalog不授予身份或能力。
+
+原QEMU入口门已以同一签名盘、HS和kernel通过；十一根Ready/持久恢复/无用户准备的完整
+运行出口仍待5.7/5.8验收。下文带旧日期的六根/七根、旧对象索引、旧版本和“当前”实测句子
+均保留当时证据含义，不能作为本代输入。后文运行期内存部分已更新本代实际额度和准入。
+
 ## D125：machine generation 的信任输入只能有一个编译期来源
 
 `BootMachinePolicy` 不能从 raw disk、DTB、设备枚举顺序、环境变量、QEMU 命令行或测试 fixture
@@ -33,6 +44,8 @@ manifest 至少固定：
 - 有界、key-id 与 public key 均唯一的 Ed25519 trust roster，其中每项只有 opaque `key_id`
   与 public key。相同 public key 不能以不同 key-id 重复出现，避免外部 signing key 对应多个
   slot identity；
+- 独立provenance trust epoch与按派生key ID排序的完整公钥roster；
+- 根工件生成前固定的`bootstrap_catalog: CatalogBinding`，104-byte canonical编码位于v5 preimage末尾；
 - exact BootServiceSet policy profile：canonical root顺序、generation-local nonzero
   `RootRoleId`、唯一PM genesis、direct `StartAfter` mask、每个root的四类object/package digest、
   SYSTEM ExecutionContext与ABI/loader/grant revisions、有限launch/initial-grant window、唯一MM
@@ -212,6 +225,9 @@ Device aperture字段曾把digest domain推进为v2；BootServiceSet policy正�
 无兼容推进至`SOS.boot-machine-policy.v4\0`：在原boot roster之后、BootServiceSet digest之前
 编码epoch u64LE、count u32LE、reserved u32LE=0与完整key ID/public key pairs。
 不保留旧摘要计算、旧constructor或运行时选择。
+C4把独立CatalogBinding接到同一字段顺序之后，无兼容推进至
+`SOS.boot-machine-policy.v5\0`；§268已完成唯一manifest及host/HS/SoS联合切换，
+不保留v4/v5运行期探测。CatalogBinding是必选输入，不是handle、UserId或启动许可。
 HiveBase placement owner与formal
 SoS entry consumer只能从manifest取得同一typed profile，不能各自保留一份窗口常量；任何窗口变化都
 必须产生新的machine generation、formal boot工件和raw image。该profile仍是编译期machine policy，
@@ -270,10 +286,10 @@ Service和shell都不属于C3；不得用optional record、disabled root、dummy
 future binding把它们塞进本表。SYSTEM boot workspace仍是machine-local slot 0且不计作
 normal workspace。
 
-C4是一个新machine generation的无兼容hard cut。它在上述六根之后按exact顺序
+C4是一个新machine generation的无兼容hard cut。按D131在七根之后按exact顺序
 原子加入`Package Store / Identity Service / Credential Service / bootstrap assembler`，
 direct edges分别为`Package<-raw-store`、`Identity<-raw-store`、
-`Credential<-Identity+Entropy`、`assembler<-Package+Identity`，形成exact十根profile。
+`Credential<-Identity+Entropy`、`assembler<-Package+Identity`，形成exact十一根profile。
 新profile同时引入四个protected raw-store domain及其bounded put staging、canonical
 `BootstrapPackageCatalog`的exact digest及默认 normal workspace 的装配输入。catalog只携带
 bootstrap assembler要评估的PackageRevision/action seed，不携带capability或AssemblyRevision；
@@ -281,7 +297,7 @@ Package Store验证catalog receipt后，assembler才可以验证并准备后续�
 缺失或错配必须使C4失败，不能从FAT、boot bundle普通应用或RAM store补
 executable source旁路。
 
-**2026-09-07 用户裁决（收窄 C4 出口，保留 M1 目标）**：C4 保留 exact 十根，只完成无用户
+**2026-09-07 用户裁决（收窄 C4 出口，保留 M1 目标；root数已由D131改为十一）**：C4 只完成无用户
 准备；不发布用户 admission，不激活 normal 用户环境，不以普通 StartCommit 启动首个用户程序。
 Identity/Credential 可以恢复控制面状态，空库保持无用户；首用户 enrollment、初始 membership、
 正常 authentication/admission 与首次用户执行统一在 C5 的可信终端路径闭合。C5 以包含 Terminal
@@ -293,11 +309,11 @@ normal workspace/首执行”的阶段要求，不增加 root、login service �
 C4的D92分界已于2026-08-30按方案B硬裁决：PackageRevision固定self content、runtime semantic
 contracts与canonical requirements，exact provider revision/export只由PackageInstance/AssemblyRevision
 固定。实现前仍必须完成ordinary requirement schema与canonical corpus，不能由局部producer自造codec。
-独立provenance roster/epoch形状已于2026-09-09按用户授权固定并进入唯一manifest v4，
+独立provenance roster/epoch形状于2026-09-09固定；§268已连同CatalogBinding进入唯一manifest v5，
 详见[machine provenance设计](../../openspec/changes/poc-to-target-cutover/machine-provenance-design.md)。
 boot签名与provenance签名各自命中对应roster；root发布验签，target认证同一policy与内容，
-不新增attestation bundle object、policy page或运行期authority。在全部C4设计门完成前，
-任何Package codec、state core、ELF或root artifact都只是未批准candidate，不计作C4进度。
+不新增attestation bundle object、policy page或运行期authority。C4设计门已完成，当前按tasks §5
+实施；host工件通过不能代替实际服务消费或用户admission证据。
 
 ## BootServiceSet policy profile 与 SoS exact adapter（2026-08-27）
 
@@ -630,5 +646,31 @@ boot/MM/live Device的窄DMA门：原binding捕获class并纳入runtime digest v
 raw读取页为Secret，Identity响应页为Ordinary，两者均为一页RW/NX、WriteTransferred。boot与producer
 共用state/raw/Identity/stack分类检查，MM按exact root/Entry、完整profile集合和对应provider route重验；
 不能把raw窗口降级为Ordinary后退回generic路径。Credential仅直接依赖Entropy和Identity，raw通过
-Identity的祖先依赖保证先启动。四domain/staging和十一根联合投影仍未接齐，
-当前没有完整十一根signed运行证据；不能用该局部准入代签存储端到端闭包。
+Identity的祖先依赖保证先启动。§268已联合四domain/四slot、十一根投影与签名盘，
+实际QEMU入口通过；十一根Ready与存储端到端闭包仍需服务运行证据。
+
+### 2026-09-13：C4 运行期内存 policy 输入
+
+依据已确认的[运行期内存准入分工](../../openspec/changes/poc-to-target-cutover/runtime-memory-admission-design.md)，C4 的同一 BootServiceSet policy 必须显式给出 workspace 的 virtual/preserve/resident 页 ceiling、machine/workspace/pager/reclaim 四类可靠容量保底，以及完整 root 顺序下每项 RootRoleId 和三类子 ceiling。workspace identity/generation 与 machine epoch 复用原 profile/manifest 字段，不增 UserId、第二份 workspace 身份或独立策略来源。
+
+页数统一以 4KiB 计量，零表示拒绝，不设无限哨兵；页数到字节及 reserve 合计须无溢出。子 ceiling 逐维不超过父 ceiling，virtual ceiling 还受原 LayoutWindow 限制；子 ceiling 可以重叠，不预留其和。四类 reserve 是互斥预算类别；实际 backing/元数据/extent 对齐成本与可兑现容量由资源 owner 对 InventoryFrozen/FrameLedger 核算，静态 policy 不签发 receipt。
+
+完整内存组件使用 `ScriptOS BootServiceSetPolicy v7\0`：保留原 v6 全部字段顺序，在末尾依次追加 workspace 的 virtual/preserve/resident u64LE、machine/workspace/pager/reclaim reserve u64LE，再按原 root 顺序追加 RootRoleId u64LE 与 virtual/preserve/resident u64LE。root 数量复用前部 count；组件必须恰好覆盖相同 root 数量和角色。该摘要仍在同一 machine preimage 的 BootServiceSet digest 位置，C4 外层继续使用含 CatalogBinding 的 v5。C4 摘要入口同时核对十一根 count/role/PM/MM 与直接依赖表，拒绝缺少组件或非 C4 roster 的 profile。
+
+当前实现证据（§268）：唯一QEMU profile的workspace virtual/preserve/resident为
+4096/2048/2048页，十一根各1024/1024/1024页，四类reserve各512页。它们是显式部署额度
+与可靠容量保底，不是最低消费量或静态分配承诺。原HS BootMachinePolicy在C4构建中接原
+WorkspaceMemoryJournal；真实QEMU入口已完成全部启动claim。默认未选C4的HS仍拒绝
+带runtime memory组件的profile；一个工件只接受自己编译的导入契约，没有运行期选择。
+匿名Preserve仍先预留resident/VM metadata才向HS作承诺，未知结果不退款；不能由上述
+ceiling反推一次请求一定成功，也不新增全局ceiling必须小于metadata数组的限制。
+
+### C4 内存导入契约（2026-09-13，实施接线）
+
+`c4-memory-import` 在构建期选中 SOSMMI6，默认冻结 C3 仍只编译 SOSMMI5。一个工件只接受所选 revision；不存在根据 wire 版本或 root 数量选择另一 decoder 的行为。C4 的 semantic verifier 从同一受信 BootServiceSet policy 复制额度与身份，经原 blueprint/materializer 写入 sealed import window；SYSTEM MM stage 原 registry 后保留这些事实，不能从 catalog 或新默认常量补齐。HS已沿原owner/journal接通C4，默认未选C4的拒绝门继续保留。
+
+SOSMMI6 header 保留原 24 words（word22/23 仍必须为零），再追加 machine-policy epoch、SYSTEM workspace ID、workspace generation 各一 word，完整 BootServiceSet policy digest 四 words，workspace virtual/preserve/resident 各一 word，machine/workspace/pager/reclaim reserve 各一 word，共 38 words。root payload 保留原16words后追加三类子额度，共19words。所有 word 为 u64LE，workspace generation 高32位必须为零；magic 为 `SOSMMI6\0`、schema revision 为6，transfer digest 域为 `ScriptOS Boot Memory Import Substrate Stream v6\0`。新字段同时进入原 registry/handoff 绑定，避免只更新 transport 而未更新 Ready 所消费的语义快照。
+
+producer 在对象生成前校验每root初始 virtual（含guard）、Preserve（private image/zero/stack）和 resident 实际需求及整个workspace的合计；ceiling本身的子项和仍可超过父ceiling。MM沿同一stream核对身份和初始占用，额度不足不得stage半个registry。导入不等于HS可靠容量准入，也不授权恢复reserve消费。
+
+C4 使用 `ScriptOS BootMemoryObjectRegistry v4\0` 与 `ScriptOS BootRootInput v7\0`，分别将完整 policy 和 root ceiling 绑定到原交接/启动摘要；C3 仍为原 v3/v6。消费端编译期核对 shared revision，Cargo feature 合并只启用共享 wire 而未启用 kernel/MM 本地准入时必须编译失败。MM 只从内核控制的精确 sealed BootMemoryHandoff 读取该快照；policy digest 是原受信生产链的绑定事实，不是可由客户端提交的独立批准凭据，也不在 MM 内嵌第二份 machine policy。

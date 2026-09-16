@@ -51,7 +51,12 @@ pub const BOOT_PRIVATE_DMA_CONTROL_VIRTUAL_BASE: u64 =
 /// behind this guest-physical view.
 pub const BOOT_PRIVATE_RESIDENT_ARENA_BASE: u64 =
     BOOT_PRIVATE_CONTROL_WINDOW_BASE + BOOT_PRIVATE_CONTROL_BACKING_BYTES;
+#[cfg(not(feature = "c4-memory-import"))]
 pub const BOOT_PRIVATE_RESIDENT_ARENA_BYTES: u64 = 4 * 1024 * 1024;
+/// C4's eleven-root arena includes the MM registry growth and concurrent import transport.
+/// This is the physical extent ceiling; the kernel still admits the exact combined live count.
+#[cfg(feature = "c4-memory-import")]
+pub const BOOT_PRIVATE_RESIDENT_ARENA_BYTES: u64 = 8 * 1024 * 1024;
 pub const BOOT_PRIVATE_RESIDENT_PAGE_BYTES: u64 = 4096;
 pub const BOOT_PRIVATE_RESIDENT_PAGE_SLOTS: usize =
     (BOOT_PRIVATE_RESIDENT_ARENA_BYTES / BOOT_PRIVATE_RESIDENT_PAGE_BYTES) as usize;
@@ -84,7 +89,7 @@ const _: () = {
     );
     assert!(BOOT_PRIVATE_RESIDENT_ARENA_BASE % BOOT_PRIVATE_CONTROL_BACKING_BYTES == 0);
     assert!(BOOT_PRIVATE_RESIDENT_ARENA_BYTES % BOOT_PRIVATE_CONTROL_BACKING_BYTES == 0);
-    assert!(BOOT_PRIVATE_RESIDENT_PAGE_SLOTS == 1024);
+    assert!(BOOT_PRIVATE_RESIDENT_ARENA_BYTES != 0);
 };
 
 #[repr(u64)]
@@ -92,6 +97,7 @@ const _: () = {
 pub enum BootPrivateHandoffFunction {
     Exchange = 0,
     ResidentExchange = 1,
+    WorkspaceMemoryExchange = 2,
 }
 
 impl BootPrivateHandoffFunction {
@@ -99,6 +105,7 @@ impl BootPrivateHandoffFunction {
         match raw {
             0 => Some(Self::Exchange),
             1 => Some(Self::ResidentExchange),
+            2 if cfg!(feature = "c4-memory-import") => Some(Self::WorkspaceMemoryExchange),
             _ => None,
         }
     }
@@ -941,7 +948,7 @@ mod tests {
     }
 
     #[test]
-    fn doorbell_has_two_exact_functions_and_is_disjoint_from_device_gateway() {
+    fn doorbell_functions_follow_the_generation_and_are_disjoint_from_device_gateway() {
         assert_eq!(BOOT_PRIVATE_HANDOFF_EXTENSION, 0x5342_4831);
         assert_ne!(
             BOOT_PRIVATE_HANDOFF_EXTENSION,
@@ -957,7 +964,15 @@ mod tests {
             Some(BootPrivateHandoffFunction::ResidentExchange)
         );
         assert_eq!(BootPrivateHandoffFunction::ResidentExchange.raw(), 1);
-        assert_eq!(BootPrivateHandoffFunction::from_raw(2), None);
+        assert_eq!(
+            BootPrivateHandoffFunction::from_raw(2),
+            if cfg!(feature = "c4-memory-import") {
+                Some(BootPrivateHandoffFunction::WorkspaceMemoryExchange)
+            } else {
+                None
+            }
+        );
+        assert_eq!(BootPrivateHandoffFunction::from_raw(3), None);
         assert_eq!(BootPrivateHandoffFunction::from_raw(u64::MAX), None);
     }
 

@@ -1023,9 +1023,9 @@ mod tests {
             target_profile: [0x55; 32],
             required_features: 0,
             native_abi: [0x66; 16],
-            kernel_abi: 6,
+            kernel_abi: crate::kernel_abi::KERNEL_ABI_REVISION,
             trap_abi: 1,
-            startup_abi: 1,
+            startup_abi: STARTUP_ABI_REVISION,
             entry_contract: [0x77; 16],
             loader_profile: [0x88; 32],
             abi_requirement: [0x99; 32],
@@ -1538,8 +1538,8 @@ mod tests {
             w16(&mut entry_raw, 10, 64);
             w32(&mut entry_raw, 12, 192);
             entry_raw[16..32].fill(0x77);
-            w32(&mut entry_raw, 32, 6);
-            w16(&mut entry_raw, 36, 1);
+            w32(&mut entry_raw, 32, crate::kernel_abi::KERNEL_ABI_REVISION);
+            w16(&mut entry_raw, 36, crate::startup_abi::STARTUP_ABI_REVISION);
             w16(&mut entry_raw, 38, 2);
             w16(&mut entry_raw, 40, 64);
             entry_raw[42] = 1;

@@ -1,4 +1,4 @@
-//! C3 SYSTEM MM root: import the complete immutable boot registry before publishing Ready.
+//! SYSTEM MM root: import the complete immutable boot registry before publishing Ready.
 //!
 //! The mm-v4.1 artifact deliberately has one bootstrap/runtime thread and a statically wired registry. It
 //! performs no heap allocation, paging, VFS or ordinary IPC before the handoff linearization point.
@@ -15,6 +15,8 @@ compile_error!("the ScriptOS boot-memory import stream currently requires a litt
 compile_error!("the ScriptOS boot-memory import window currently requires a 64-bit target");
 
 #[cfg(target_os = "scriptos")]
+use runtime_native::trap::{FaultReceiveDelivery, FaultReplySuccess};
+#[cfg(target_os = "scriptos")]
 use runtime_native::{
     trap::{
         invoke, BootMemoryImportWindowDescription, BootMonotonicInstant, ControlBufferSnapshot,
@@ -28,11 +30,13 @@ use runtime_native::{
 use scriptos_system_services::{
     kernel_call_failure_status, mm_boot_import_failure_status, mm_boot_registry_failure_status,
     mm_registry::{
-        C3MmBootRegistry, MmRuntimeLayoutReservation, MmRuntimeLayoutReserveDecision,
-        PreparedMmRuntimeLayoutProjection,
+        MmRuntimeLayoutReservation, MmRuntimeLayoutReserveDecision,
+        PreparedMmRuntimeLayoutProjection, SystemMmBootRegistry,
     },
     mm_runtime_layout_failure_status, verify_boot_memory_import_window,
 };
+#[cfg(target_os = "scriptos")]
+use shared::fault_ipc::{FaultReplyAction, FaultReplyRequest, ReceivedFaultEnvelope};
 #[cfg(target_os = "scriptos")]
 use shared::{
     kernel_abi::{
@@ -48,16 +52,28 @@ use shared::{
         MmDeviceLayoutSpec, MmSystemMemoryProviderStatus, MmSystemMemoryReply,
         MmSystemMemoryRequest, MmSystemMemoryRequestId,
     },
+    startup_abi::StartupEnvironment,
     system_boot::{
         mm_boot_clock_handle, mm_boot_memory_handoff_handle, mm_failure_digest,
-        mm_memory_control_handle, mm_process_self_handle, mm_ready_contract_digest,
-        mm_system_memory_endpoint_handle, C3_MM_CLIENT_OPERATIONS, MM_BOOT_IMPORT_MAX_BYTES,
-        MM_ENTRY_CONTRACT_ID, MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS,
+        mm_memory_control_handle, mm_process_self_handle, mm_system_memory_endpoint_handle,
+        MM_BOOT_IMPORT_MAX_BYTES, MM_ENTRY_CONTRACT_ID, MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS,
     },
 };
 
+#[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
+use shared::system_boot::{
+    c4_mm_ready_contract_digest as mm_ready_contract_digest,
+    C4_MM_CLIENT_OPERATIONS as MM_CLIENT_OPERATIONS,
+    QEMU_VIRT_M1_ROOT_ROLE_IDS as MM_ROOT_ROLE_IDS,
+};
+#[cfg(all(target_os = "scriptos", not(feature = "c4-memory-import")))]
+use shared::system_boot::{
+    mm_ready_contract_digest, C3_MM_CLIENT_OPERATIONS as MM_CLIENT_OPERATIONS,
+    C3_ROOT_ROLE_IDS as MM_ROOT_ROLE_IDS,
+};
+
 #[cfg(target_os = "scriptos")]
-struct RegistryCell(UnsafeCell<C3MmBootRegistry>);
+struct RegistryCell(UnsafeCell<SystemMmBootRegistry>);
 
 #[cfg(target_os = "scriptos")]
 // SAFETY: mm-v4.1 has one bootstrap/runtime thread. Future workers must replace this with the MM's
@@ -65,7 +81,7 @@ struct RegistryCell(UnsafeCell<C3MmBootRegistry>);
 unsafe impl Sync for RegistryCell {}
 
 #[cfg(target_os = "scriptos")]
-static REGISTRY: RegistryCell = RegistryCell(UnsafeCell::new(C3MmBootRegistry::new()));
+static REGISTRY: RegistryCell = RegistryCell(UnsafeCell::new(SystemMmBootRegistry::new()));
 
 #[cfg(target_os = "scriptos")]
 struct ReceiveBufferCell(UnsafeCell<[u8; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]>);
@@ -97,7 +113,13 @@ runtime_native::scriptos_native_entry!(mm_main);
 
 #[cfg(target_os = "scriptos")]
 fn mm_main(context: StartupContext<'static>) -> ! {
-    if context.data().header().entry_contract != MM_ENTRY_CONTRACT_ID {
+    let data = context.data();
+    let header = data.header();
+    if header.entry_contract != MM_ENTRY_CONTRACT_ID
+        || header.argv_count != 0
+        || header.environment != StartupEnvironment::NoEnvironment
+        || data.require_absent_provisioning().is_err()
+    {
         park_initialization_pending(
             MmInitializationFailureStage::EntryContract,
             KernelStatus::AbiRevisionMismatch,
@@ -177,7 +199,7 @@ fn mm_main(context: StartupContext<'static>) -> ! {
 }
 
 #[cfg(target_os = "scriptos")]
-fn private_registry() -> &'static mut C3MmBootRegistry {
+fn private_registry() -> &'static mut SystemMmBootRegistry {
     // SAFETY: `RegistryCell` has a single SYSTEM MM bootstrap/runtime-thread owner in mm-v4.1.
     unsafe { &mut *REGISTRY.0.get() }
 }
@@ -196,21 +218,18 @@ fn import_window_description(
 /// BootMonotonic Clock and the provider Endpoint wait facet. A request already visible before
 /// Ready proves a broken StartAfter/invocation-policy graph and is not dequeued.
 #[cfg(target_os = "scriptos")]
-fn preflight_runtime_contract(registry: &C3MmBootRegistry) -> Result<(), KernelCallError> {
+fn preflight_runtime_contract(registry: &SystemMmBootRegistry) -> Result<(), KernelCallError> {
     if registry
         .header()
-        .is_none_or(|header| header.root_count as usize != C3_MM_CLIENT_OPERATIONS.len())
-        || shared::system_boot::C3_ROOT_ROLE_IDS
-            .iter()
-            .enumerate()
-            .any(|(index, role)| {
-                registry
-                    .root(index)
-                    .is_none_or(|root| root.root_index != index as u32 || root.role != *role)
-            })
-        || C3_MM_CLIENT_OPERATIONS.iter().any(|operations| {
-            !shared::memory_service::mm_system_memory_operations_are_canonical(operations)
+        .is_none_or(|header| header.root_count as usize != MM_CLIENT_OPERATIONS.len())
+        || MM_ROOT_ROLE_IDS.iter().enumerate().any(|(index, role)| {
+            registry
+                .root(index)
+                .is_none_or(|root| root.root_index != index as u32 || root.role != *role)
         })
+        || MM_CLIENT_OPERATIONS
+            .iter()
+            .any(|operations| !operations.is_supported())
     {
         return Err(KernelCallError::Kernel(KernelStatus::AbiRevisionMismatch));
     }
@@ -258,15 +277,26 @@ fn close_control_buffer(snapshot: ControlBufferSnapshot) -> Result<(), KernelCal
 }
 
 /// Serialized provider loop. The Endpoint policy admits only direct Start invocations for the
-/// four SystemMemory operations, so a missing Reply handle or a noncanonical kernel envelope is an ABI
-/// boundary failure rather than a recoverable client protocol error.
+/// configured SystemMemory operation set, so a missing Reply handle or a noncanonical kernel
+/// envelope is an ABI boundary failure rather than a recoverable client protocol error.
 #[cfg(target_os = "scriptos")]
-fn serve_system_memory(registry: &'static mut C3MmBootRegistry) -> ! {
+fn serve_system_memory(registry: &'static mut SystemMmBootRegistry) -> ! {
     let mut expected_sequence = 0;
+    let mut fault_first = true;
     loop {
-        let (reply, envelope) = receive_system_memory_request(&mut expected_sequence);
+        let work = receive_system_memory_request(&mut expected_sequence, registry, fault_first);
+        if let ReceivedSystemMemoryWork::Fault(fault) = &work {
+            reply_fault(registry, *fault);
+            // Give one ordinary request a chance before the next fault-first iteration.
+            fault_first = false;
+            continue;
+        }
+        let ReceivedSystemMemoryWork::Ordinary { reply, envelope } = work else {
+            unreachable!("fault work is consumed before ordinary dispatch")
+        };
+        fault_first = true;
         if let Err(error) =
-            registry.authorize_system_memory_request(envelope, &C3_MM_CLIENT_OPERATIONS)
+            registry.authorize_system_memory_request(envelope, &MM_CLIENT_OPERATIONS)
         {
             commit_system_memory_reply(
                 reply,
@@ -312,6 +342,23 @@ fn serve_system_memory(registry: &'static mut C3MmBootRegistry) -> ! {
                 profile_key,
                 envelope.deadline,
             ),
+            #[cfg(feature = "c4-memory-import")]
+            Ok(
+                request @ (MmSystemMemoryRequest::ReserveAnonymous { .. }
+                | MmSystemMemoryRequest::CommitAnonymous { .. }
+                | MmSystemMemoryRequest::DecommitAnonymous { .. }),
+            ) => registry
+                .handle_anonymous_admission(envelope.current_sender, request, |request| {
+                    invoke_anonymous_memory_control(request, envelope.deadline)
+                })
+                .unwrap_or_else(|_| runtime_native::entry_contract_failure()),
+            // Whole-reservation Release remains a separate H4 transaction.
+            #[cfg(feature = "c4-memory-import")]
+            Ok(request @ MmSystemMemoryRequest::ReleaseAnonymous { .. }) => registry
+                .handle_anonymous_release(envelope.current_sender, request, |request| {
+                    invoke_anonymous_memory_control(request, envelope.deadline)
+                })
+                .unwrap_or_else(|_| runtime_native::entry_contract_failure()),
             Err(_) => MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::InvalidRequest),
         };
         commit_system_memory_reply(reply, response);
@@ -319,24 +366,82 @@ fn serve_system_memory(registry: &'static mut C3MmBootRegistry) -> ! {
 }
 
 #[cfg(target_os = "scriptos")]
+enum ReceivedSystemMemoryWork {
+    Ordinary {
+        reply: RawHandle,
+        envelope: ReceivedInvocationEnvelope,
+    },
+    Fault(ReceivedFaultEnvelope),
+}
+
+#[cfg(target_os = "scriptos")]
 fn receive_system_memory_request(
     expected_sequence: &mut u64,
-) -> (RawHandle, ReceivedInvocationEnvelope) {
+    _registry: &mut SystemMmBootRegistry,
+    mut fault_first: bool,
+) -> ReceivedSystemMemoryWork {
     loop {
+        #[cfg(feature = "c4-memory-import")]
+        {
+            // Resolve one accepted transaction per existing wait iteration, even if its caller
+            // disappeared. The journal supplies the original identity, not a new request/queue.
+            let mut attempt_deadline = None;
+            _registry
+                .progress_pending_anonymous(|request| {
+                    let deadline = match attempt_deadline {
+                        Some(deadline) => deadline,
+                        None => {
+                            let deadline = service_deadline(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS)?;
+                            attempt_deadline = Some(deadline);
+                            deadline
+                        }
+                    };
+                    invoke_anonymous_memory_control(request, deadline)
+                })
+                .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+        }
         let wait_deadline = service_deadline(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS)
             .unwrap_or_else(|_| runtime_native::entry_contract_failure());
-        let wait = TrapCall::wait_endpoint_request(
+        let wait_interests = shared::kernel_abi::ENDPOINT_REQUEST_AVAILABLE
+            | shared::kernel_abi::ENDPOINT_FAULT_AVAILABLE;
+        let wait = TrapCall::wait_endpoint_request_with_interests(
             mm_system_memory_endpoint_handle(),
+            wait_interests,
             *expected_sequence,
             wait_deadline,
         )
         .unwrap_or_else(|_| runtime_native::entry_contract_failure());
-        match invoke(wait).and_then(IpcWaitResult::from_endpoint_call_success) {
+        match invoke(wait).and_then(|result| {
+            IpcWaitResult::from_endpoint_call_success_with_interests(result, wait_interests)
+        }) {
             Ok(observation) => *expected_sequence = observation.readiness_sequence(),
             Err(KernelCallError::Kernel(
                 KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
             )) => continue,
             Err(_) => runtime_native::entry_contract_failure(),
+        }
+
+        if fault_first {
+            let fault_receive = TrapCall::endpoint_fault_receive(
+                mm_system_memory_endpoint_handle(),
+                RECEIVE_BUFFER.0.get() as u64,
+            )
+            .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+            match invoke(fault_receive).and_then(FaultReceiveDelivery::from_call_success) {
+                Ok(_) => {
+                    // SAFETY: FaultReceive copied exactly the fixed wire envelope into the sole
+                    // MM scratch range before returning success.
+                    let bytes = unsafe { &*RECEIVE_BUFFER.0.get() };
+                    let fault = ReceivedFaultEnvelope::decode(
+                        &bytes[..shared::fault_ipc::RECEIVED_FAULT_ENVELOPE_BYTES],
+                    )
+                    .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+                    return ReceivedSystemMemoryWork::Fault(fault);
+                }
+                Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) => {}
+                Err(_) => runtime_native::entry_contract_failure(),
+            }
+            fault_first = false;
         }
 
         let receive_deadline = service_deadline(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS)
@@ -354,7 +459,12 @@ fn receive_system_memory_request(
                 KernelStatus::WouldBlock
                 | KernelStatus::DeadlineExceeded
                 | KernelStatus::ClockEpochMismatch,
-            )) => continue,
+            )) => {
+                if !fault_first {
+                    fault_first = true;
+                }
+                continue;
+            }
             Err(_) => runtime_native::entry_contract_failure(),
         };
         let reply = delivery
@@ -368,13 +478,159 @@ fn receive_system_memory_request(
         };
         let envelope = ReceivedInvocationEnvelope::decode(envelope_bytes)
             .unwrap_or_else(|_| runtime_native::entry_contract_failure());
-        return (reply, envelope);
+        return ReceivedSystemMemoryWork::Ordinary { reply, envelope };
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn reply_fault(registry: &mut SystemMmBootRegistry, fault: ReceivedFaultEnvelope) {
+    use shared::fault_ipc::FaultReplyFailure;
+    let mut terminal_action = None;
+    // Retries keep the same deadline. Install may transition once to a terminal failure;
+    // that terminal attempt receives one finite window, after which MM fails the generation.
+    let mut deadline = service_deadline(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS)
+        .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+    loop {
+        #[cfg(feature = "c4-memory-import")]
+        if terminal_action.is_none() {
+            // A closed anonymous range may be waiting for the original HS Commit. Progress it
+            // here as well as in Receive; retaining a cached source would deadlock this loop.
+            registry
+                .progress_pending_anonymous(|request| {
+                    invoke_anonymous_memory_control(request, deadline)
+                })
+                .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+        }
+        #[cfg(feature = "c4-memory-import")]
+        let target = registry.anonymous_fault_target(fault);
+        #[cfg(not(feature = "c4-memory-import"))]
+        let target: Option<()> = None;
+        #[cfg(feature = "c4-memory-import")]
+        let install = target.filter(|operation| registry.anonymous_fault_has_headroom(*operation));
+        #[cfg(not(feature = "c4-memory-import"))]
+        let install: Option<()> = None;
+        #[cfg(feature = "c4-memory-import")]
+        if terminal_action.is_none()
+            && install.is_none()
+            && target
+                .is_some_and(|operation| registry.anonymous_fault_accounting_pending(operation))
+        {
+            let now =
+                service_deadline(0).unwrap_or_else(|_| runtime_native::entry_contract_failure());
+            if now.clock_epoch == deadline.clock_epoch && now.ticks < deadline.ticks {
+                yield_once();
+                continue;
+            }
+            terminal_action = Some(FaultReplyAction::Fail(
+                FaultReplyFailure::BackingUnavailable,
+            ));
+            deadline = service_deadline(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS)
+                .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+        }
+        let action = terminal_action.unwrap_or_else(|| match (target, install) {
+            (_, Some(_)) => FaultReplyAction::InstallAnonymous,
+            (Some(_), None) => FaultReplyAction::Fail(FaultReplyFailure::BackingUnavailable),
+            (None, None) => FaultReplyAction::Reject,
+        });
+        if action != FaultReplyAction::InstallAnonymous {
+            terminal_action = Some(action);
+        }
+        let words = FaultReplyRequest {
+            reply: fault.reply,
+            expected_mapping_epoch: fault.mapping_epoch,
+            action,
+        }
+        .to_words()
+        .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+        let result = (|| {
+            let snapshot = snapshot_control_words(&words, deadline)?;
+            let result = TrapCall::endpoint_fault_reply(
+                mm_system_memory_endpoint_handle(),
+                snapshot.handle(),
+            )
+            .map_err(KernelCallError::Kernel)
+            .and_then(invoke)
+            .and_then(FaultReplySuccess::from_call_success);
+            // A successful install may already have consumed the capability. A failed close
+            // cannot turn that result into a retry of the install or a second resident charge.
+            close_control_buffer(snapshot)
+                .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+            result
+        })();
+        match result {
+            Ok(result) => {
+                if u64::from(result.outcome()) != words[0] >> 32
+                    || u64::from(result.detail()) != words[4] >> 32
+                {
+                    runtime_native::entry_contract_failure();
+                }
+                #[cfg(feature = "c4-memory-import")]
+                if result.outcome() == 1 {
+                    let operation =
+                        install.unwrap_or_else(|| runtime_native::entry_contract_failure());
+                    registry
+                        .commit_anonymous_fault_install(operation)
+                        .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+                }
+                #[cfg(not(feature = "c4-memory-import"))]
+                if result.outcome() == 1 {
+                    runtime_native::entry_contract_failure();
+                }
+                return;
+            }
+            Err(KernelCallError::Kernel(status)) => {
+                if action == FaultReplyAction::InstallAnonymous
+                    && status == KernelStatus::WrongState
+                {
+                    // The exact Virtual still exists but the kernel has no current committed
+                    // source for this page. A post-discard touch is an ordinary rejected fault.
+                    terminal_action = Some(FaultReplyAction::Reject);
+                    deadline = service_deadline(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS)
+                        .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+                    continue;
+                }
+                let failure = if action == FaultReplyAction::InstallAnonymous {
+                    match status {
+                        KernelStatus::DeadlineExceeded
+                        | KernelStatus::ClockEpochMismatch
+                        | KernelStatus::ResourceExhausted => {
+                            Some(FaultReplyFailure::BackingUnavailable)
+                        }
+                        KernelStatus::OperationDenied => {
+                            Some(FaultReplyFailure::IntegrityViolation)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(failure) = failure {
+                    // Preserve the exact delivered capability and all uncertain backing; a
+                    // terminal failure chooses D90, never a refund or a new fault generation.
+                    terminal_action = Some(FaultReplyAction::Fail(failure));
+                    deadline = service_deadline(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS)
+                        .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+                    continue;
+                }
+                match status {
+                    KernelStatus::WouldBlock
+                    | KernelStatus::AuditUnavailable
+                    | KernelStatus::ReentrantCall
+                    | KernelStatus::HandleTableFull
+                    | KernelStatus::ResourceExhausted => yield_once(),
+                    // This includes terminal deadline/epoch failure and AlreadyCompleted.
+                    // A duplicate outcome must never become a second successful charge.
+                    _ => runtime_native::entry_contract_failure(),
+                }
+            }
+            Err(_) => runtime_native::entry_contract_failure(),
+        }
     }
 }
 
 #[cfg(target_os = "scriptos")]
 fn handle_reserve(
-    registry: &mut C3MmBootRegistry,
+    registry: &mut SystemMmBootRegistry,
     caller: ReceivedCallerIdentity,
     request: MmSystemMemoryRequestId,
     spec: MmDeviceLayoutSpec,
@@ -387,6 +643,7 @@ fn handle_reserve(
             return MmSystemMemoryReply::Failed(mm_runtime_layout_failure_status(error));
         }
     };
+
     match decision {
         MmRuntimeLayoutReserveDecision::Ready(record) => reserved_reply(record),
         MmRuntimeLayoutReserveDecision::Project(prepared) => {
@@ -397,7 +654,7 @@ fn handle_reserve(
 
 #[cfg(target_os = "scriptos")]
 fn handle_acquire_pinned_dma_window(
-    registry: &C3MmBootRegistry,
+    registry: &SystemMmBootRegistry,
     caller: ReceivedCallerIdentity,
     request: MmSystemMemoryRequestId,
     profile_key: shared::kernel_abi::DmaWindowProfileKey,
@@ -439,7 +696,7 @@ fn handle_acquire_pinned_dma_window(
 
 #[cfg(target_os = "scriptos")]
 fn handle_acquire_bulk_buffer_window(
-    registry: &mut C3MmBootRegistry,
+    registry: &mut SystemMmBootRegistry,
     caller: ReceivedCallerIdentity,
     request: MmSystemMemoryRequestId,
     profile_key: shared::kernel_abi::BulkBufferProfileKey,
@@ -512,7 +769,7 @@ fn handle_acquire_bulk_buffer_window(
 
 #[cfg(target_os = "scriptos")]
 fn reconcile_or_project(
-    registry: &mut C3MmBootRegistry,
+    registry: &mut SystemMmBootRegistry,
     caller: ReceivedCallerIdentity,
     request: MmSystemMemoryRequestId,
     prepared: PreparedMmRuntimeLayoutProjection,
@@ -568,7 +825,7 @@ fn reconcile_or_project(
 
 #[cfg(target_os = "scriptos")]
 fn handle_release(
-    registry: &mut C3MmBootRegistry,
+    registry: &mut SystemMmBootRegistry,
     caller: ReceivedCallerIdentity,
     request: MmSystemMemoryRequestId,
     reservation: VirtualLayoutReservationId,
@@ -646,7 +903,7 @@ fn handle_release(
 
 #[cfg(target_os = "scriptos")]
 fn complete_released_layout(
-    registry: &mut C3MmBootRegistry,
+    registry: &mut SystemMmBootRegistry,
     caller: ReceivedCallerIdentity,
     request: MmSystemMemoryRequestId,
     record: MmRuntimeLayoutReservation,
@@ -786,6 +1043,23 @@ fn invoke_memory_control(
         }
     };
     let result = invoke(call);
+    close_control_buffer(snapshot).unwrap_or_else(|_| runtime_native::entry_contract_failure());
+    result
+}
+
+#[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
+fn invoke_anonymous_memory_control(
+    request: shared::memory_control_anonymous::MemoryControlAnonymousRequest,
+    deadline: AbsoluteDeadline,
+) -> Result<KernelCallSuccess, KernelCallError> {
+    let words = request.to_words().map_err(KernelCallError::Kernel)?;
+    let snapshot = snapshot_control_words(&words, deadline)?;
+    let call = TrapCall::memory_control_transact_anonymous(
+        mm_memory_control_handle(),
+        snapshot.handle(),
+        deadline,
+    );
+    let result = call.map_err(KernelCallError::Kernel).and_then(invoke);
     close_control_buffer(snapshot).unwrap_or_else(|_| runtime_native::entry_contract_failure());
     result
 }

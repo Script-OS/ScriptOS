@@ -1,0 +1,323 @@
+//! Offline assembler artifact construction using the original boot objects and machine inputs.
+//! The complete eleven-root generation supplies runtime admission; this producer publishes none.
+
+use shared::{
+    boot_bundle::{boot_object_digest, BootObjectKind},
+    boot_policy::{
+        MachineBootRootProfile, MachineBulkBufferWindowProfile, MachineInitialHandlePolicy,
+    },
+    boot_root::{
+        BootExecutionContextPlan, InitialHandlePlanView, RootImagePlanView,
+        ROOT_LOADER_POLICY_REVISION, ROOT_PAGE_BYTES, ROOT_STARTUP_ABI_REVISION,
+    },
+    bootstrap_catalog::CatalogBinding,
+    build_provenance::{BuildProvenanceView, BUILD_PROVENANCE_BYTES},
+    kernel_abi::{ExecutionClass, TrapAbiClass, KERNEL_ABI_REVISION},
+    startup_abi::{EntryContractId, StartupEnvironment},
+    system_boot::{
+        assembler_ready_contract_digest, ASSEMBLER_ENTRY_CONTRACT_ID,
+        ASSEMBLER_GRANT_POLICY_REVISION, ASSEMBLER_INITIAL_HANDLE_COUNT, ASSEMBLER_ROOT_INDEX,
+        ASSEMBLER_START_AFTER_MASK, QEMU_VIRT_M1_ROOT_ROLE_IDS,
+    },
+};
+
+use crate::{
+    boot_root::{
+        encode_assembler_boot_provisioning_startup_data, encode_execution_context,
+        encode_initial_handle_plan, BootRootEncodeError,
+    },
+    qemu_virt_m1_c3 as machine,
+    root_elf::{build_assembler_root_elf_artifact, AssemblerRootElfBuildPolicy, RootElfBuildError},
+    system_root_package::{
+        build_provenance_attestation, system_root_package_revision_digest,
+        SystemRootBuildProvenance, SystemRootPackageBuildError,
+    },
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssemblerRootBuildPolicy {
+    pub root_image_bytes_object: u32,
+    pub stack_bytes: u64,
+    pub system_workspace_id: u64,
+    pub workspace_generation: u32,
+    pub identity_policy_revision: u32,
+    pub charge_policy_revision: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssemblerRootArtifact {
+    package_revision_digest: [u8; 32],
+    plan: Vec<u8>,
+    image: Vec<u8>,
+    execution_context: Vec<u8>,
+    initial_handle_plan: Vec<u8>,
+    build_provenance_attestation: [u8; BUILD_PROVENANCE_BYTES],
+    machine_handles: [MachineInitialHandlePolicy; ASSEMBLER_INITIAL_HANDLE_COUNT],
+    bulk_profiles: [MachineBulkBufferWindowProfile; 3],
+    mapping_indices: [u32; 3],
+    catalog_binding: CatalogBinding,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssemblerRootBuildError {
+    InvalidPolicy,
+    InvalidPlan,
+    InvalidMapping,
+    InvalidHandlePlan,
+    InvalidProvenance,
+    InvalidMachineProfile,
+    Root(RootElfBuildError),
+    Encode(BootRootEncodeError),
+    Package(SystemRootPackageBuildError),
+}
+
+impl From<RootElfBuildError> for AssemblerRootBuildError {
+    fn from(value: RootElfBuildError) -> Self {
+        Self::Root(value)
+    }
+}
+impl From<BootRootEncodeError> for AssemblerRootBuildError {
+    fn from(value: BootRootEncodeError) -> Self {
+        Self::Encode(value)
+    }
+}
+impl From<SystemRootPackageBuildError> for AssemblerRootBuildError {
+    fn from(value: SystemRootPackageBuildError) -> Self {
+        Self::Package(value)
+    }
+}
+
+/// Build one independently reviewable root. Role, grants, Ready, publication and bulk policy
+/// come from the machine contract; only artifact placement and workspace metadata are supplied.
+pub fn build_assembler_root_artifact(
+    elf: &[u8],
+    policy: AssemblerRootBuildPolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+    catalog: CatalogBinding,
+) -> Result<AssemblerRootArtifact, AssemblerRootBuildError> {
+    if policy.stack_bytes < ROOT_PAGE_BYTES
+        || policy.stack_bytes % ROOT_PAGE_BYTES != 0
+        || policy.system_workspace_id == 0
+        || policy.workspace_generation == 0
+        || policy.identity_policy_revision == 0
+        || policy.charge_policy_revision == 0
+    {
+        return Err(AssemblerRootBuildError::InvalidPolicy);
+    }
+    let startup_data =
+        encode_assembler_boot_provisioning_startup_data(ASSEMBLER_ENTRY_CONTRACT_ID, catalog)?;
+    let package_revision_digest = system_root_package_revision_digest(
+        elf,
+        ASSEMBLER_ENTRY_CONTRACT_ID,
+        assembler_ready_contract_digest(),
+    )?;
+    let root = build_assembler_root_elf_artifact(
+        elf,
+        AssemblerRootElfBuildPolicy {
+            root_image_bytes_object: policy.root_image_bytes_object,
+            stack_bytes: policy.stack_bytes,
+            package_revision_digest,
+            entry_contract: ASSEMBLER_ENTRY_CONTRACT_ID,
+        },
+        &startup_data,
+    )?;
+    let mapping_indices = root
+        .assembler_mapping_indices
+        .ok_or(AssemblerRootBuildError::InvalidMapping)?;
+    let bulk_profiles = machine::assembler_bulk_profiles(
+        mapping_indices[0],
+        mapping_indices[1],
+        mapping_indices[2],
+    )
+    .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?;
+    let initial_handle_plan = encode_initial_handle_plan(
+        ASSEMBLER_GRANT_POLICY_REVISION,
+        &machine::ASSEMBLER_INITIAL_HANDLE_INTENTS,
+    )?;
+    let machine_handles = machine::assembler_initial_handle_policies(boot_object_digest(
+        BootObjectKind::InitialHandlePlan,
+        &initial_handle_plan,
+    ))
+    .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?;
+    let execution_context = encode_execution_context(BootExecutionContextPlan {
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX],
+        system_workspace_id: policy.system_workspace_id,
+        workspace_generation: policy.workspace_generation,
+        identity_policy_revision: policy.identity_policy_revision,
+        charge_policy_revision: policy.charge_policy_revision,
+        package_revision_digest,
+    })?;
+    let artifact = AssemblerRootArtifact {
+        package_revision_digest,
+        plan: root.plan,
+        image: root.image,
+        execution_context,
+        initial_handle_plan,
+        machine_handles,
+        bulk_profiles,
+        mapping_indices,
+        catalog_binding: catalog,
+        build_provenance_attestation: build_provenance_attestation(
+            package_revision_digest,
+            provenance,
+        )?,
+    };
+    artifact.machine_boot_root_profile()?;
+    Ok(artifact)
+}
+
+impl AssemblerRootArtifact {
+    pub fn package_revision_digest(&self) -> [u8; 32] {
+        self.package_revision_digest
+    }
+    pub fn plan(&self) -> &[u8] {
+        &self.plan
+    }
+    pub fn image(&self) -> &[u8] {
+        &self.image
+    }
+    pub fn execution_context(&self) -> &[u8] {
+        &self.execution_context
+    }
+    pub fn initial_handle_plan(&self) -> &[u8] {
+        &self.initial_handle_plan
+    }
+    pub fn build_provenance_attestation(&self) -> &[u8; BUILD_PROVENANCE_BYTES] {
+        &self.build_provenance_attestation
+    }
+    pub fn entry_contract(&self) -> EntryContractId {
+        ASSEMBLER_ENTRY_CONTRACT_ID
+    }
+    pub fn ready_contract_digest(&self) -> [u8; 32] {
+        assembler_ready_contract_digest()
+    }
+    pub fn start_after_mask(&self) -> u16 {
+        ASSEMBLER_START_AFTER_MASK
+    }
+    /// Exact catalog, Identity-response and domain-4 raw indices recovered from the ELF.
+    pub fn mapping_indices(&self) -> [u32; 3] {
+        self.mapping_indices
+    }
+    pub fn bulk_profiles(&self) -> &[MachineBulkBufferWindowProfile; 3] {
+        &self.bulk_profiles
+    }
+    pub fn catalog_binding(&self) -> CatalogBinding {
+        self.catalog_binding
+    }
+
+    /// Recheck the original objects and borrow their facts. This does not authenticate a runtime
+    /// generation; the bundle assembler still verifies provenance against its trusted roster.
+    pub fn machine_boot_root_profile(
+        &self,
+    ) -> Result<MachineBootRootProfile<'_>, AssemblerRootBuildError> {
+        let plan = RootImagePlanView::parse(&self.plan)
+            .map_err(|_| AssemblerRootBuildError::InvalidPlan)?;
+        let context = BootExecutionContextPlan::parse(&self.execution_context)
+            .map_err(|_| AssemblerRootBuildError::InvalidPlan)?;
+        let handles = InitialHandlePlanView::parse(&self.initial_handle_plan)
+            .map_err(|_| AssemblerRootBuildError::InvalidHandlePlan)?;
+        let provenance = BuildProvenanceView::parse(&self.build_provenance_attestation)
+            .map_err(|_| AssemblerRootBuildError::InvalidProvenance)?;
+        let startup = plan
+            .validate_image_bytes(plan.header().root_image_bytes_object, &self.image)
+            .map_err(|_| AssemblerRootBuildError::InvalidPlan)?;
+        if startup.header().entry_contract != ASSEMBLER_ENTRY_CONTRACT_ID
+            || startup.header().argv_count != 0
+            || startup.header().environment != StartupEnvironment::NoEnvironment
+        {
+            return Err(AssemblerRootBuildError::InvalidPlan);
+        }
+        let provisioned = startup
+            .assembler_boot_provisioning()
+            .map_err(|_| AssemblerRootBuildError::InvalidPlan)?;
+        if provisioned.binding() != self.catalog_binding {
+            return Err(AssemblerRootBuildError::InvalidPlan);
+        }
+        let [catalog, identity, raw] = shared::system_boot::assembler_storage_mapping_indices(
+            plan,
+            self.mapping_indices[0],
+            self.mapping_indices[1],
+            self.mapping_indices[2],
+        )
+        .ok_or(AssemblerRootBuildError::InvalidMapping)?;
+        if [catalog, identity, raw] != self.mapping_indices {
+            return Err(AssemblerRootBuildError::InvalidMapping);
+        }
+        let initial_handle_plan_digest =
+            boot_object_digest(BootObjectKind::InitialHandlePlan, &self.initial_handle_plan);
+        if plan.header().package_revision_digest != self.package_revision_digest
+            || context.package_revision_digest != self.package_revision_digest
+            || provenance.payload().package_revision_digest != self.package_revision_digest
+            || context.root_role_id != QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX]
+            || context.system_workspace_id == 0
+            || context.workspace_generation == 0
+            || context.identity_policy_revision == 0
+            || context.charge_policy_revision == 0
+            || plan.header().execution_class != ExecutionClass::NativeRv64Integer
+            || plan.header().kernel_abi_revision != KERNEL_ABI_REVISION
+            || plan.header().trap_abi_class != TrapAbiClass::ScriptOsNative
+            || plan.header().startup_abi_revision != ROOT_STARTUP_ABI_REVISION
+            || plan.header().loader_policy_revision != ROOT_LOADER_POLICY_REVISION
+            || Some(self.machine_handles)
+                != machine::assembler_initial_handle_policies(initial_handle_plan_digest)
+            || Some(self.bulk_profiles) != machine::assembler_bulk_profiles(catalog, identity, raw)
+        {
+            return Err(AssemblerRootBuildError::InvalidMachineProfile);
+        }
+        if handles.header().grant_policy_revision != ASSEMBLER_GRANT_POLICY_REVISION
+            || handles.header().entry_count as usize != ASSEMBLER_INITIAL_HANDLE_COUNT
+        {
+            return Err(AssemblerRootBuildError::InvalidHandlePlan);
+        }
+        for (index, expected) in machine::ASSEMBLER_INITIAL_HANDLE_INTENTS.iter().enumerate() {
+            if handles
+                .intent(index)
+                .map_err(|_| AssemblerRootBuildError::InvalidHandlePlan)?
+                != *expected
+            {
+                return Err(AssemblerRootBuildError::InvalidHandlePlan);
+            }
+        }
+        Ok(MachineBootRootProfile {
+            root_role_id: context.root_role_id,
+            direct_dependency_mask: self.start_after_mask(),
+            pm_genesis: false,
+            memory_handoff_recipient: false,
+            root_image_plan_digest: boot_object_digest(BootObjectKind::RootImagePlan, &self.plan),
+            execution_context_digest: boot_object_digest(
+                BootObjectKind::ExecutionContext,
+                &self.execution_context,
+            ),
+            initial_handle_plan_digest,
+            root_image_bytes_digest: boot_object_digest(
+                BootObjectKind::RootImageBytes,
+                &self.image,
+            ),
+            package_revision_digest: self.package_revision_digest,
+            ready_contract_digest: self.ready_contract_digest(),
+            execution_class: plan.header().execution_class,
+            kernel_abi_revision: plan.header().kernel_abi_revision,
+            trap_abi_class: plan.header().trap_abi_class,
+            startup_abi_revision: plan.header().startup_abi_revision,
+            loader_policy_revision: plan.header().loader_policy_revision,
+            system_workspace_id: context.system_workspace_id,
+            workspace_generation: context.workspace_generation,
+            identity_policy_revision: context.identity_policy_revision,
+            charge_policy_revision: context.charge_policy_revision,
+            grant_policy_revision: ASSEMBLER_GRANT_POLICY_REVISION,
+            initial_handle_count: ASSEMBLER_INITIAL_HANDLE_COUNT as u32,
+            launch_timeout_ticks: machine::SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS,
+            layout_window_start: machine::C3_LAYOUT_WINDOW_START,
+            layout_window_end: machine::C3_LAYOUT_WINDOW_END,
+            max_stack_random_padding: machine::C3_MAX_STACK_RANDOM_PADDING,
+            initial_handles: &self.machine_handles,
+            driver_dma_windows: &[],
+            bulk_buffer_windows: &self.bulk_profiles,
+            entry_contract: self.entry_contract(),
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "assembler_root_tests.rs"]
+mod tests;

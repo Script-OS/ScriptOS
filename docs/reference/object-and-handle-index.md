@@ -2,8 +2,8 @@
 
 | handle / 对象 | 权威位置 |
 |---|---|
-| RawHandle（slot, generation, type） | `interfaces/kernel-abi/native-abi-v6.1.md` §3 |
-| AuditStream | `interfaces/kernel-abi/native-abi-v6.1.md` AuditStream v1；`decisions/D131-startup-audit-collection.md` |
+| RawHandle（slot, generation, type） | `interfaces/kernel-abi/native-abi-v9.1.md` §3 |
+| AuditStream | `interfaces/kernel-abi/native-abi-v9.1.md` AuditStream v1；`decisions/D131-startup-audit-collection.md` |
 | EndpointHandle / InvocationHandle / ReplyHandle | `architecture/kernel/ipc.md` §2.16.3 |
 | BufferHandle / SharedRegionHandle | `architecture/kernel/ipc.md` §2.16.9 |
 | DirectoryHandle / NamespaceHandle / ResolutionRoot | `architecture/system-services/filesystem-and-namespace.md` §2.13.5 |

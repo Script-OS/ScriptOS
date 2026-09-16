@@ -3,34 +3,78 @@
 //! This module never decides whether a caller is a driver and never resolves an AddressSpace.
 //! It only gives the sealed Endpoint policy, Native clients and SYSTEM MM one canonical
 //! interpretation of the bounded request/reply words.
+//!
+//! C4 revision 3 bounds anonymous terminal replay retention. Sending a well-formed request
+//! with a higher request id on the same authenticated caller stream relinquishes the replay
+//! guarantee for lower terminal anonymous requests, even if admission of the new request
+//! fails. A caller must resolve an uncertain result before advancing its request id if it
+//! needs that result. Prepared/unknown operations retain their recovery records and charges.
+//! Retiring a reply never releases live memory; ReleaseAnonymous is a separate operation.
 
 use crate::{
     boot_root::ROOT_PAGE_BYTES,
     kernel_abi::{
-        BulkBufferProfileKey, DmaWindowProfileKey, HandleType, InvocationResultEnvelope,
-        KernelStatus, OperationId, RawHandle, ReceivedInvocationEnvelope,
-        VirtualLayoutReservationId,
+        BulkBufferProfileKey, DmaWindowProfileKey, HandleType, InvocationDescriptorHeader,
+        InvocationResultEnvelope, KernelStatus, OperationId, RawHandle,
+        ReceivedInvocationEnvelope, VirtualLayoutReservationId, KERNEL_ABI_REVISION,
     },
 };
 
-pub const MM_SYSTEM_MEMORY_INTERFACE_ID: [u64; 2] = [0x534f_534d_4d50_524f, 0x0000_0000_0000_0001];
-pub const MM_SYSTEM_MEMORY_INTERFACE_REVISION: u32 = 1;
-pub const MM_SYSTEM_MEMORY_OPERATION_SET_ID: u64 = 0x534f_534d_5052_0001;
+pub const MM_SYSTEM_MEMORY_INTERFACE_ID: [u64; 2] =
+    [0x534f_534d_4d50_524f, 0x0000_0000_0000_0001];
+pub const C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION: u32 = 1;
+pub const C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION: u32 = 3;
+pub const C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID: u64 = 0x534f_534d_5052_0001;
+pub const C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID: u64 = 0x534f_534d_5052_0003;
+#[cfg(feature = "c4-memory-import")]
+pub const MM_SYSTEM_MEMORY_INTERFACE_REVISION: u32 = C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION;
+#[cfg(not(feature = "c4-memory-import"))]
+pub const MM_SYSTEM_MEMORY_INTERFACE_REVISION: u32 = C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION;
+#[cfg(feature = "c4-memory-import")]
+pub const MM_SYSTEM_MEMORY_OPERATION_SET_ID: u64 = C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID;
+#[cfg(not(feature = "c4-memory-import"))]
+pub const MM_SYSTEM_MEMORY_OPERATION_SET_ID: u64 = C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID;
 pub const MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT: OperationId = OperationId(1);
 pub const MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT: OperationId = OperationId(2);
 pub const MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW: OperationId = OperationId(3);
 pub const MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW: OperationId = OperationId(4);
+pub const MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS: OperationId = OperationId(5);
+pub const MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS: OperationId = OperationId(6);
+pub const MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS: OperationId = OperationId(7);
+pub const MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS: OperationId = OperationId(8);
+pub const MM_SYSTEM_MEMORY_BUFFER_DESCRIPTOR_BYTES: usize =
+    InvocationDescriptorHeader::BYTE_LEN + 16;
 
 /// Canonical provider-local operation subset. An empty subset authorizes no operation. This
 /// validates the interface vocabulary only; the provider still binds the set to a current root.
 pub const fn mm_system_memory_operations_are_canonical(operations: &[OperationId]) -> bool {
-    if operations.len() > 4 {
+    mm_system_memory_operations_are_canonical_for_limit(
+        operations,
+        if cfg!(feature = "c4-memory-import") {
+            8
+        } else {
+            4
+        },
+    )
+}
+
+/// Validate a vocabulary against an explicitly selected C3/C4 operation limit. Digest
+/// constructors use this so their result does not depend on the compiling crate's feature set.
+pub(crate) const fn mm_system_memory_operations_are_canonical_for_limit(
+    operations: &[OperationId],
+    max_operation: u64,
+) -> bool {
+    if max_operation != 4 && max_operation != 8 {
+        return false;
+    }
+    if operations.len() > max_operation as usize {
         return false;
     }
     let mut index = 0;
     while index < operations.len() {
         let operation = operations[index].0;
-        if !matches!(operation, 1 | 2 | 3 | 4)
+        if operation == 0
+            || operation > max_operation as u32
             || (index != 0 && operations[index - 1].0 >= operation)
         {
             return false;
@@ -38,6 +82,147 @@ pub const fn mm_system_memory_operations_are_canonical(operations: &[OperationId
         index += 1;
     }
     true
+}
+
+/// Pointer-free value for the existing per-root operation roster. It is not a grant or a
+/// wire format: Native roots cannot retain static slice pointers requiring runtime relocation.
+/// Construction keeps the original canonical sorted vocabulary; iteration preserves its digest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MmSystemMemoryOperations(u8);
+
+impl MmSystemMemoryOperations {
+    pub const EMPTY: Self = Self(0);
+
+    pub const fn new(operations: &[OperationId]) -> Option<Self> {
+        if !mm_system_memory_operations_are_canonical_for_limit(operations, 8) {
+            return None;
+        }
+        let mut bits = 0;
+        let mut index = 0;
+        while index < operations.len() {
+            bits |= 1 << (operations[index].0 - 1);
+            index += 1;
+        }
+        Some(Self(bits))
+    }
+
+    pub const fn contains(self, operation: &OperationId) -> bool {
+        operation.0 >= 1 && operation.0 <= 8 && self.0 & (1 << (operation.0 - 1)) != 0
+    }
+
+    pub const fn len(self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub const fn is_supported(self) -> bool {
+        self.fits_vocabulary(if cfg!(feature = "c4-memory-import") { 8 } else { 4 })
+    }
+
+    pub(crate) const fn fits_vocabulary(self, max_operation: u64) -> bool {
+        match max_operation {
+            4 => self.0 & 0xf0 == 0,
+            8 => true,
+            _ => false,
+        }
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = OperationId> {
+        (1..=8).map(OperationId).filter(move |operation| self.contains(operation))
+    }
+}
+
+#[cfg(feature = "c4-memory-import")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MmAnonymousReservationSpec {
+    page_count: u32,
+    alignment_log2: u8,
+}
+
+#[cfg(feature = "c4-memory-import")]
+impl MmAnonymousReservationSpec {
+    pub const fn new(page_count: u32, alignment_log2: u8) -> Option<Self> {
+        let length = match (page_count as u64).checked_mul(ROOT_PAGE_BYTES) {
+            Some(length) => length,
+            None => return None,
+        };
+        if page_count == 0
+            || alignment_log2 < MM_DEVICE_LAYOUT_MIN_ALIGNMENT_LOG2
+            || alignment_log2 > MM_DEVICE_LAYOUT_MAX_ALIGNMENT_LOG2
+            || length > MM_DEVICE_LAYOUT_MAX_BYTES
+        {
+            return None;
+        }
+        Some(Self {
+            page_count,
+            alignment_log2,
+        })
+    }
+
+    pub const fn from_word(word: u64) -> Option<Self> {
+        if word & !(SPEC_PAGE_COUNT_MASK | SPEC_ALIGNMENT_MASK) != 0 {
+            return None;
+        }
+        Self::new(
+            (word & SPEC_PAGE_COUNT_MASK) as u32,
+            ((word & SPEC_ALIGNMENT_MASK) >> SPEC_ALIGNMENT_SHIFT) as u8,
+        )
+    }
+
+    pub const fn to_word(self) -> u64 {
+        self.page_count as u64 | ((self.alignment_log2 as u64) << SPEC_ALIGNMENT_SHIFT)
+    }
+    pub const fn page_count(self) -> u32 {
+        self.page_count
+    }
+    pub const fn alignment_log2(self) -> u8 {
+        self.alignment_log2
+    }
+    pub const fn length(self) -> u64 {
+        self.page_count as u64 * ROOT_PAGE_BYTES
+    }
+}
+
+#[cfg(feature = "c4-memory-import")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MmAnonymousPageRange {
+    base_page: u64,
+    page_count: u64,
+}
+
+#[cfg(feature = "c4-memory-import")]
+impl MmAnonymousPageRange {
+    pub const fn new(base_page: u64, page_count: u64) -> Option<Self> {
+        if page_count == 0 {
+            return None;
+        }
+        let end = match base_page.checked_add(page_count) {
+            Some(v) => v,
+            None => return None,
+        };
+        if end > u64::MAX / ROOT_PAGE_BYTES {
+            return None;
+        }
+        Some(Self {
+            base_page,
+            page_count,
+        })
+    }
+    pub const fn from_words(words: [u64; 2]) -> Option<Self> {
+        Self::new(words[0], words[1])
+    }
+    pub const fn to_words(self) -> [u64; 2] {
+        [self.base_page, self.page_count]
+    }
+    pub const fn base_page(self) -> u64 {
+        self.base_page
+    }
+    pub const fn page_count(self) -> u64 {
+        self.page_count
+    }
 }
 
 pub const MM_DEVICE_LAYOUT_MIN_ALIGNMENT_LOG2: u8 = 12;
@@ -150,6 +335,28 @@ pub enum MmSystemMemoryRequest {
         request: MmSystemMemoryRequestId,
         profile_key: BulkBufferProfileKey,
     },
+    #[cfg(feature = "c4-memory-import")]
+    ReserveAnonymous {
+        request: MmSystemMemoryRequestId,
+        spec: MmAnonymousReservationSpec,
+    },
+    #[cfg(feature = "c4-memory-import")]
+    CommitAnonymous {
+        request: MmSystemMemoryRequestId,
+        reservation: VirtualLayoutReservationId,
+        range: MmAnonymousPageRange,
+    },
+    #[cfg(feature = "c4-memory-import")]
+    DecommitAnonymous {
+        request: MmSystemMemoryRequestId,
+        reservation: VirtualLayoutReservationId,
+        range: MmAnonymousPageRange,
+    },
+    #[cfg(feature = "c4-memory-import")]
+    ReleaseAnonymous {
+        request: MmSystemMemoryRequestId,
+        reservation: VirtualLayoutReservationId,
+    },
 }
 
 impl MmSystemMemoryRequest {
@@ -162,13 +369,20 @@ impl MmSystemMemoryRequest {
             || envelope.origin != envelope.current_sender
             || envelope.interface_revision != MM_SYSTEM_MEMORY_INTERFACE_REVISION
             || envelope.inline_count != 2
-            || envelope.descriptor_word_count != 0
             || envelope.attachment_count != 0
         {
             return Err(MmSystemMemoryProtocolError::InvalidShape);
         }
         let request = MmSystemMemoryRequestId::new(envelope.inline_words[0])
             .ok_or(MmSystemMemoryProtocolError::InvalidField)?;
+        let descriptors_are_zero = envelope.descriptor_words.iter().all(|word| *word == 0);
+        let descriptor_request = cfg!(feature = "c4-memory-import")
+            && (envelope.operation == OperationId(6) || envelope.operation == OperationId(7));
+        if (!descriptor_request && envelope.descriptor_word_count != 0)
+            || (!descriptor_request && !descriptors_are_zero)
+        {
+            return Err(MmSystemMemoryProtocolError::InvalidShape);
+        }
         match envelope.operation {
             MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT => {
                 let spec = MmDeviceLayoutSpec::from_word(envelope.inline_words[1])
@@ -176,8 +390,9 @@ impl MmSystemMemoryRequest {
                 Ok(Self::Reserve { request, spec })
             }
             MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT => {
-                let reservation = VirtualLayoutReservationId::from_raw(envelope.inline_words[1])
-                    .ok_or(MmSystemMemoryProtocolError::InvalidField)?;
+                let reservation =
+                    VirtualLayoutReservationId::from_raw(envelope.inline_words[1])
+                        .ok_or(MmSystemMemoryProtocolError::InvalidField)?;
                 Ok(Self::Release {
                     request,
                     reservation,
@@ -199,6 +414,58 @@ impl MmSystemMemoryRequest {
                     profile_key,
                 })
             }
+            #[cfg(feature = "c4-memory-import")]
+            MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS => {
+                if envelope.descriptor_word_count != 0 || !descriptors_are_zero {
+                    return Err(MmSystemMemoryProtocolError::InvalidShape);
+                }
+                let spec = MmAnonymousReservationSpec::from_word(envelope.inline_words[1])
+                    .ok_or(MmSystemMemoryProtocolError::InvalidField)?;
+                Ok(Self::ReserveAnonymous { request, spec })
+            }
+            #[cfg(feature = "c4-memory-import")]
+            MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS
+            | MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS => {
+                if envelope.descriptor_word_count as usize != 2
+                    || envelope.descriptor_words[2..].iter().any(|word| *word != 0)
+                {
+                    return Err(MmSystemMemoryProtocolError::InvalidShape);
+                }
+                let reservation =
+                    VirtualLayoutReservationId::from_raw(envelope.inline_words[1])
+                        .ok_or(MmSystemMemoryProtocolError::InvalidField)?;
+                let range = MmAnonymousPageRange::from_words([
+                    envelope.descriptor_words[0],
+                    envelope.descriptor_words[1],
+                ])
+                .ok_or(MmSystemMemoryProtocolError::InvalidField)?;
+                if envelope.operation == MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS {
+                    Ok(Self::CommitAnonymous {
+                        request,
+                        reservation,
+                        range,
+                    })
+                } else {
+                    Ok(Self::DecommitAnonymous {
+                        request,
+                        reservation,
+                        range,
+                    })
+                }
+            }
+            #[cfg(feature = "c4-memory-import")]
+            MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS => {
+                if envelope.descriptor_word_count != 0 || !descriptors_are_zero {
+                    return Err(MmSystemMemoryProtocolError::InvalidShape);
+                }
+                let reservation =
+                    VirtualLayoutReservationId::from_raw(envelope.inline_words[1])
+                        .ok_or(MmSystemMemoryProtocolError::InvalidField)?;
+                Ok(Self::ReleaseAnonymous {
+                    request,
+                    reservation,
+                })
+            }
             _ => Err(MmSystemMemoryProtocolError::UnsupportedOperation),
         }
     }
@@ -209,6 +476,11 @@ impl MmSystemMemoryRequest {
             | Self::Release { request, .. }
             | Self::AcquirePinnedDmaWindow { request, .. }
             | Self::AcquireBulkBufferWindow { request, .. } => request,
+            #[cfg(feature = "c4-memory-import")]
+            Self::ReserveAnonymous { request, .. }
+            | Self::CommitAnonymous { request, .. }
+            | Self::DecommitAnonymous { request, .. }
+            | Self::ReleaseAnonymous { request, .. } => request,
         }
     }
 
@@ -227,7 +499,72 @@ impl MmSystemMemoryRequest {
                 request,
                 profile_key,
             } => [request.raw(), profile_key.raw()],
+            #[cfg(feature = "c4-memory-import")]
+            Self::ReserveAnonymous { request, spec } => [request.raw(), spec.to_word()],
+            #[cfg(feature = "c4-memory-import")]
+            Self::CommitAnonymous {
+                request,
+                reservation,
+                ..
+            }
+            | Self::DecommitAnonymous {
+                request,
+                reservation,
+                ..
+            }
+            | Self::ReleaseAnonymous {
+                request,
+                reservation,
+            } => [request.raw(), reservation.raw()],
         }
+    }
+
+    pub const fn descriptor_word_count(self) -> usize {
+        match self {
+            #[cfg(feature = "c4-memory-import")]
+            Self::CommitAnonymous { .. } | Self::DecommitAnonymous { .. } => 2,
+            _ => 0,
+        }
+    }
+
+    pub const fn descriptor_words(self) -> [u64; 2] {
+        match self {
+            #[cfg(feature = "c4-memory-import")]
+            Self::CommitAnonymous { range, .. } | Self::DecommitAnonymous { range, .. } => {
+                range.to_words()
+            }
+            _ => [0, 0],
+        }
+    }
+
+    /// Canonical immutable control-buffer input for Commit/Decommit. Reserve, Release and the
+    /// device/DMA/bulk methods have no descriptor. Snapshot these bytes through ProcessSelf;
+    /// neither the source address nor this header becomes target-memory authority.
+    pub fn encode_buffer_descriptor(
+        self,
+    ) -> Option<[u8; MM_SYSTEM_MEMORY_BUFFER_DESCRIPTOR_BYTES]> {
+        if self.descriptor_word_count() != 2 {
+            return None;
+        }
+        let header = InvocationDescriptorHeader {
+            abi_revision: KERNEL_ABI_REVISION,
+            header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+            flags: 0,
+            word_count: 2,
+            attachment_count: 0,
+            words_offset: InvocationDescriptorHeader::BYTE_LEN as u32,
+            attachments_offset: 0,
+            total_bytes: MM_SYSTEM_MEMORY_BUFFER_DESCRIPTOR_BYTES as u32,
+            context_handle_low: 0,
+            context_handle_high: 0,
+        };
+        let mut bytes = [0u8; MM_SYSTEM_MEMORY_BUFFER_DESCRIPTOR_BYTES];
+        bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
+        for (index, word) in self.descriptor_words().into_iter().enumerate() {
+            let start = InvocationDescriptorHeader::BYTE_LEN + index * 8;
+            bytes[start..start + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        Some(bytes)
     }
 
     pub const fn operation(self) -> OperationId {
@@ -240,6 +577,14 @@ impl MmSystemMemoryRequest {
             Self::AcquireBulkBufferWindow { .. } => {
                 MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
             }
+            #[cfg(feature = "c4-memory-import")]
+            Self::ReserveAnonymous { .. } => MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS,
+            #[cfg(feature = "c4-memory-import")]
+            Self::CommitAnonymous { .. } => MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS,
+            #[cfg(feature = "c4-memory-import")]
+            Self::DecommitAnonymous { .. } => MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS,
+            #[cfg(feature = "c4-memory-import")]
+            Self::ReleaseAnonymous { .. } => MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS,
         }
     }
 }
@@ -302,6 +647,14 @@ pub enum MmSystemMemoryReply {
         gva: u64,
         length: u64,
     },
+    #[cfg(feature = "c4-memory-import")]
+    Committed {
+        reservation: VirtualLayoutReservationId,
+    },
+    #[cfg(feature = "c4-memory-import")]
+    Decommitted {
+        reservation: VirtualLayoutReservationId,
+    },
     Failed(MmSystemMemoryProviderStatus),
 }
 
@@ -314,6 +667,7 @@ impl MmSystemMemoryReply {
             && operation != MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT
             && operation != MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
             && operation != MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+            && !(cfg!(feature = "c4-memory-import") && operation.0 >= 5 && operation.0 <= 8)
         {
             return Err(MmSystemMemoryProtocolError::UnsupportedOperation);
         }
@@ -357,8 +711,9 @@ impl MmSystemMemoryReply {
                     && envelope.inline_words[1] != 0
                     && envelope.inline_words[1] % ROOT_PAGE_BYTES == 0 =>
             {
-                let reservation = VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
-                    .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
+                let reservation =
+                    VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
+                        .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
                 Ok(Self::Reserved {
                     reservation,
                     gva: envelope.inline_words[1],
@@ -373,9 +728,64 @@ impl MmSystemMemoryReply {
                         .all(|handle| *handle == RawHandle::INVALID)
                     && envelope.inline_words[1] == 0 =>
             {
-                let reservation = VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
-                    .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
+                let reservation =
+                    VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
+                        .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
                 Ok(Self::Released { reservation })
+            }
+            #[cfg(feature = "c4-memory-import")]
+            MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS
+                if envelope.result_attachment_count == 0
+                    && envelope.delivered_attachment_count == 0
+                    && envelope
+                        .attachments
+                        .iter()
+                        .all(|handle| *handle == RawHandle::INVALID)
+                    && envelope.inline_words[1] != 0
+                    && envelope.inline_words[1] % ROOT_PAGE_BYTES == 0 =>
+            {
+                let reservation =
+                    VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
+                        .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
+                Ok(Self::Reserved {
+                    reservation,
+                    gva: envelope.inline_words[1],
+                })
+            }
+            #[cfg(feature = "c4-memory-import")]
+            MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS
+                if envelope.result_attachment_count == 0
+                    && envelope.delivered_attachment_count == 0
+                    && envelope
+                        .attachments
+                        .iter()
+                        .all(|handle| *handle == RawHandle::INVALID)
+                    && envelope.inline_words[1] == 0 =>
+            {
+                let reservation =
+                    VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
+                        .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
+                Ok(Self::Released { reservation })
+            }
+            #[cfg(feature = "c4-memory-import")]
+            MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS
+            | MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS
+                if envelope.result_attachment_count == 0
+                    && envelope.delivered_attachment_count == 0
+                    && envelope
+                        .attachments
+                        .iter()
+                        .all(|handle| *handle == RawHandle::INVALID)
+                    && envelope.inline_words[1] == 0 =>
+            {
+                let reservation =
+                    VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
+                        .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
+                if operation == MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS {
+                    Ok(Self::Committed { reservation })
+                } else {
+                    Ok(Self::Decommitted { reservation })
+                }
             }
             operation
                 if (operation == MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
@@ -418,6 +828,10 @@ impl MmSystemMemoryReply {
             | Self::Released { .. }
             | Self::PinnedDmaWindow { .. }
             | Self::BulkBufferWindow { .. } => MmSystemMemoryProviderStatus::Success,
+            #[cfg(feature = "c4-memory-import")]
+            Self::Committed { .. } | Self::Decommitted { .. } => {
+                MmSystemMemoryProviderStatus::Success
+            }
             Self::Failed(status) => status,
         }
     }
@@ -428,6 +842,10 @@ impl MmSystemMemoryReply {
             Self::Released { reservation } => [reservation.raw(), 0],
             Self::PinnedDmaWindow { gva, length, .. }
             | Self::BulkBufferWindow { gva, length, .. } => [gva, length],
+            #[cfg(feature = "c4-memory-import")]
+            Self::Committed { reservation } | Self::Decommitted { reservation } => {
+                [reservation.raw(), 0]
+            }
             Self::Failed(_) => [0, 0],
         }
     }
@@ -438,6 +856,8 @@ impl MmSystemMemoryReply {
                 Some(buffer)
             }
             Self::Reserved { .. } | Self::Released { .. } | Self::Failed(_) => None,
+            #[cfg(feature = "c4-memory-import")]
+            Self::Committed { .. } | Self::Decommitted { .. } => None,
         }
     }
 }
@@ -449,6 +869,39 @@ mod tests {
         AbsoluteDeadline, RawHandle, ReceivedCallerIdentity, ReceivedIssuerKind,
         ReceivedSubjectKind, MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
     };
+
+    #[test]
+    fn owned_operation_roster_preserves_all_subsets_and_rejects_noncanonical_inputs() {
+        // Independent enumeration of all 256 subsets checks membership, digest order and
+        // profile separation. The value is a byte, never a promoted static slice pointer.
+        assert_eq!(core::mem::size_of::<MmSystemMemoryOperations>(), 1);
+        for mask in 0u16..=255 {
+            let mut words = [OperationId(0); 8];
+            let mut count = 0;
+            for bit in 0..8 {
+                if mask & (1 << bit) != 0 {
+                    words[count] = OperationId(bit + 1);
+                    count += 1;
+                }
+            }
+            let set = MmSystemMemoryOperations::new(&words[..count]).unwrap();
+            assert_eq!(set.len(), count);
+            assert_eq!(set.is_empty(), count == 0);
+            assert!(set.iter().eq(words[..count].iter().copied()));
+            assert_eq!(set.fits_vocabulary(4), mask < 16);
+            assert!(set.fits_vocabulary(8));
+            assert!(!set.fits_vocabulary(9));
+            assert_eq!(set.is_supported(), cfg!(feature = "c4-memory-import") || mask < 16);
+            for raw in 0..=9 {
+                assert_eq!(set.contains(&OperationId(raw)), words[..count].contains(&OperationId(raw)));
+            }
+            assert!(!set.contains(&OperationId(u32::MAX)));
+        }
+        for words in [&[OperationId(0)][..], &[OperationId(9)],
+            &[OperationId(1), OperationId(1)], &[OperationId(3), OperationId(1)]] {
+            assert_eq!(MmSystemMemoryOperations::new(words), None);
+        }
+    }
 
     fn caller() -> ReceivedCallerIdentity {
         ReceivedCallerIdentity {
@@ -491,7 +944,10 @@ mod tests {
         }
     }
 
-    fn result(status: MmSystemMemoryProviderStatus, words: [u64; 2]) -> InvocationResultEnvelope {
+    fn result(
+        status: MmSystemMemoryProviderStatus,
+        words: [u64; 2],
+    ) -> InvocationResultEnvelope {
         InvocationResultEnvelope {
             transport_status: KernelStatus::Success,
             provider_status: status as u32,
@@ -501,6 +957,100 @@ mod tests {
             inline_words: words,
             attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
         }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn c4_anonymous_codec_is_bounded_and_exact() {
+        assert!(mm_system_memory_operations_are_canonical(&[
+            OperationId(1),
+            OperationId(2),
+            OperationId(3),
+            OperationId(4),
+            OperationId(5),
+            OperationId(6),
+            OperationId(7),
+            OperationId(8),
+        ]));
+        assert!(!mm_system_memory_operations_are_canonical(&[
+            OperationId(1),
+            OperationId(3),
+            OperationId(2)
+        ]));
+        let spec = MmAnonymousReservationSpec::new(4, 16).unwrap();
+        assert_eq!(
+            MmAnonymousReservationSpec::from_word(spec.to_word()),
+            Some(spec)
+        );
+        assert!(MmAnonymousReservationSpec::from_word(spec.to_word() | (1 << 40)).is_none());
+        assert!(MmAnonymousReservationSpec::new(0, 16).is_none());
+        assert!(MmAnonymousReservationSpec::new(1, 11).is_none());
+        assert!(MmAnonymousReservationSpec::new(1, 39).is_none());
+        assert!(MmAnonymousPageRange::new(u64::MAX / ROOT_PAGE_BYTES, 1).is_none());
+        let range = MmAnonymousPageRange::new(7, 3).unwrap();
+        assert_eq!(
+            MmAnonymousPageRange::from_words(range.to_words()),
+            Some(range)
+        );
+        let id = MmSystemMemoryRequestId::new(9).unwrap();
+        let reservation = VirtualLayoutReservationId::new(2, 4).unwrap();
+        let commit = MmSystemMemoryRequest::CommitAnonymous {
+            request: id,
+            reservation,
+            range,
+        };
+        assert_eq!(commit.inline_words(), [id.raw(), reservation.raw()]);
+        assert_eq!(commit.descriptor_word_count(), 2);
+        assert_eq!(commit.descriptor_words(), range.to_words());
+        let mut e = envelope(commit.operation(), commit.inline_words());
+        e.descriptor_word_count = 2;
+        e.descriptor_words[..2].copy_from_slice(&range.to_words());
+        assert_eq!(MmSystemMemoryRequest::decode(e), Ok(commit));
+        let mut trailing = e;
+        trailing.descriptor_words[2] = 1;
+        assert_eq!(
+            MmSystemMemoryRequest::decode(trailing),
+            Err(MmSystemMemoryProtocolError::InvalidShape)
+        );
+        let mut wrong_revision = e;
+        wrong_revision.interface_revision = C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION;
+        assert_eq!(
+            MmSystemMemoryRequest::decode(wrong_revision),
+            Err(MmSystemMemoryProtocolError::InvalidShape)
+        );
+        let mut reply = result(
+            MmSystemMemoryProviderStatus::Success,
+            [reservation.raw(), 0],
+        );
+        assert_eq!(
+            MmSystemMemoryReply::decode(commit.operation(), reply),
+            Ok(MmSystemMemoryReply::Committed { reservation })
+        );
+        reply.inline_words[1] = 1;
+        assert_eq!(
+            MmSystemMemoryReply::decode(commit.operation(), reply),
+            Err(MmSystemMemoryProtocolError::NonCanonicalReply)
+        );
+        assert_eq!(
+            MmSystemMemoryReply::Committed { reservation }.inline_words(),
+            [reservation.raw(), 0]
+        );
+    }
+
+    #[cfg(not(feature = "c4-memory-import"))]
+    #[test]
+    fn c3_rejects_c4_operation_and_keeps_revision() {
+        assert!(!mm_system_memory_operations_are_canonical(&[OperationId(
+            5
+        )]));
+        assert_eq!(
+            MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+            C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION
+        );
+        assert_eq!(
+            MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+            C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID
+        );
     }
 
     #[test]
@@ -525,7 +1075,10 @@ mod tests {
             spec: MmDeviceLayoutSpec::new(2, 12, false).unwrap(),
         };
         assert_eq!(
-            MmSystemMemoryRequest::decode(envelope(request.operation(), request.inline_words())),
+            MmSystemMemoryRequest::decode(envelope(
+                request.operation(),
+                request.inline_words()
+            )),
             Ok(request)
         );
         let reservation = VirtualLayoutReservationId::new(2, 3).unwrap();
@@ -534,7 +1087,10 @@ mod tests {
             reservation,
         };
         assert_eq!(
-            MmSystemMemoryRequest::decode(envelope(release.operation(), release.inline_words())),
+            MmSystemMemoryRequest::decode(envelope(
+                release.operation(),
+                release.inline_words()
+            )),
             Ok(release)
         );
         let acquire = MmSystemMemoryRequest::AcquirePinnedDmaWindow {
@@ -542,7 +1098,10 @@ mod tests {
             profile_key: DmaWindowProfileKey::new(7).unwrap(),
         };
         assert_eq!(
-            MmSystemMemoryRequest::decode(envelope(acquire.operation(), acquire.inline_words())),
+            MmSystemMemoryRequest::decode(envelope(
+                acquire.operation(),
+                acquire.inline_words()
+            )),
             Ok(acquire)
         );
         let mut zero_key = envelope(acquire.operation(), acquire.inline_words());
@@ -688,7 +1247,10 @@ mod tests {
         let mut failed = result(MmSystemMemoryProviderStatus::Success, [0, 0]);
         failed.transport_status = KernelStatus::ProviderDead;
         assert_eq!(
-            MmSystemMemoryReply::decode(MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT, failed),
+            MmSystemMemoryReply::decode(
+                MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+                failed
+            ),
             Err(MmSystemMemoryProtocolError::Transport(
                 KernelStatus::ProviderDead
             ))

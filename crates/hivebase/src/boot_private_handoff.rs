@@ -108,7 +108,7 @@ const _: () = {
     assert!(CONTROL_MID_INDEX == SOURCE_LEAF_CEILING);
     assert!(RESIDENT_MID_INDEX == CONTROL_MID_INDEX + 1);
     assert!(BOOT_PRIVATE_RESIDENT_ARENA_BYTES as usize % MEGAPAGE_BYTES == 0);
-    assert!(RESIDENT_LEAF_COUNT == 2);
+    assert!(RESIDENT_LEAF_COUNT != 0);
     assert!(RESIDENT_MID_INDEX + RESIDENT_LEAF_COUNT <= MID_ENTRIES);
 };
 
@@ -339,9 +339,14 @@ impl BootPrivateApertureMap {
     pub(crate) fn resident_backing(
         &self,
     ) -> Result<BootResidentArenaBacking, BootPrivateApertureError> {
-        self.resident
+        let backing = self
+            .resident
             .mapping_backing()
-            .map_err(|_| BootPrivateApertureError::InvalidBacking)
+            .map_err(|_| BootPrivateApertureError::InvalidBacking)?;
+        if backing.workspace() != self.tables.workspace() {
+            return Err(BootPrivateApertureError::InvalidBacking);
+        }
+        Ok(backing)
     }
 
     #[cfg(target_arch = "riscv64")]
@@ -350,7 +355,9 @@ impl BootPrivateApertureMap {
         // mapping rather than require or restore source leaves.
         match self.state {
             ApertureState::SourceLive => validate_live_mapping(self),
-            ApertureState::SourceClosed => validate_closed_mapping(self),
+            // The enclosing serialized trap already checked the complete runtime tail against
+            // the original workspace journal. Boot scrub mutates neither that journal nor PTEs.
+            ApertureState::SourceClosed => validate_closed_boot_mapping(self),
         }
         .map_err(|_| BootResidentGatewayFatal::DataPlaneInvariant)?;
         self.resident
@@ -948,12 +955,54 @@ impl BootResidentDataPlane for BootPrivateResidentDataPlane<'_> {
 
 #[cfg(target_arch = "riscv64")]
 impl BootPrivateHandoffOwner {
+    fn validate_memory_frozen(
+        &self,
+        workspace: WorkspaceResourceIdentity,
+        hgatp_root: usize,
+    ) -> Result<(), BootPrivateHandoffOwnerError> {
+        self.validate_trap_provenance(workspace, hgatp_root)?;
+        let BootPrivateSessionState::Frozen(frozen) = self.session.state else {
+            return Err(BootPrivateHandoffOwnerError::InventoryTransition);
+        };
+        if crate::platform::frozen_receipt() != Some(frozen)
+            || !self.kernel.matches_bound(frozen.bound())
+        {
+            return Err(BootPrivateHandoffOwnerError::InventoryTransition);
+        }
+        self.aperture
+            .resident_backing()
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        Ok(())
+    }
+
+    /// Runtime promises use the original private mailbox and workspace journal. Frozen does
+    /// not reopen resident Acquire/Initialize/Seal, nor accept any Native-supplied authority.
+    #[cfg(feature = "c4-memory-import")]
+    fn workspace_memory_exchange(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        hgatp_root: usize,
+    ) -> Result<(), BootPrivateHandoffOwnerError> {
+        self.validate_memory_frozen(workspace, hgatp_root)?;
+        let mut page = [0u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES];
+        self.page.read_page_into(&mut page);
+        crate::frames::with_workspace_ledger(|ledger| {
+            self.resident_ledger
+                .memory_mut()
+                .exchange_page(ledger, &mut page, &mut self.aperture)
+        })
+        .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)?;
+        self.page.write_page_from(&page);
+        Ok(())
+    }
+
     /// Publish directly into the one machine-boot slot. Keeping the composite owner out of a
     /// by-value return avoids duplicating it in the caller's bounded HS boot stack frame.
     pub(crate) fn publish_and_install(
         mut page: BootHandoffPageReservation,
         source: BootSourceLeaseAuthority,
         kernel_handoff: PreparedKernelHandoff,
+        manifest: shared::machine_generation::MachineGenerationManifest<'_, '_>,
     ) -> Result<(), BootPrivateHandoffOwnerError> {
         if crate::context::this_hart() != crate::mp::init_hart_id() {
             return Err(BootPrivateHandoffOwnerError::WrongHart);
@@ -1001,7 +1050,20 @@ impl BootPrivateHandoffOwner {
         let gstage = BootWorkspaceGStageOwner::from_boot_execution(device_tables, kernel.receipt())
             .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)?;
         let device_apertures = MmioApertureAuthority::new(gstage.profile());
-        let resident_ledger = ProductionBootResidentLedgerLease::claim()
+        if source_presentation.machine_policy_digest() != manifest.policy_digest() {
+            return Err(BootPrivateHandoffOwnerError::ResidentGateway);
+        }
+        let materialization_source = source
+            .kernel_materialization_source()
+            .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let memory_admission = crate::workspace_memory::boot_memory_admission(
+            manifest.machine_policy_epoch(),
+            manifest.boot_service_set_policy(),
+            materialization_source.bytes(),
+            kernel.receipt().workspace(),
+        )
+        .map_err(|_| BootPrivateHandoffOwnerError::ResidentGateway)?;
+        let resident_ledger = ProductionBootResidentLedgerLease::claim(memory_admission)
             .map_err(|_| BootPrivateHandoffOwnerError::ResidentGateway)?;
         page.write_page_from(&response);
         *slot = Some(Self {
@@ -1094,8 +1156,12 @@ impl BootPrivateHandoffOwner {
                 {
                     return Err(BootPrivateHandoffOwnerError::InvalidBacking);
                 }
-                let source = BootResidentGatewaySource::new(lease.bundle_digest(), source.bytes())
-                    .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
+                let source = BootResidentGatewaySource::from_bound_lease(
+                    lease.bundle_digest(),
+                    lease.bundle_bytes(),
+                    source.bytes(),
+                )
+                .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
                 (receipt, Some(source))
             }
             BootPrivateSessionState::Frozen(receipt) => (receipt.bound(), None),
@@ -1211,7 +1277,29 @@ impl BootPrivateHandoffOwner {
         if crate::context::this_hart() != crate::mp::init_hart_id() {
             return Err(BootPrivateHandoffOwnerError::WrongHart);
         }
-        if !self.aperture.matches_trap_provenance(workspace, hgatp_root) {
+        let control = self
+            .page
+            .mapping_backing()
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        #[cfg(feature = "c4-memory-import")]
+        let private_matches = if matches!(self.session.state, BootPrivateSessionState::Frozen(_)) {
+            crate::frames::with_workspace_ledger(|ledger| {
+                self.aperture.matches_runtime_backings(
+                    workspace,
+                    hgatp_root,
+                    control,
+                    self.resident_ledger.memory_ref(),
+                    ledger,
+                )
+            })
+        } else {
+            self.aperture.matches_trap_provenance(workspace, hgatp_root)
+                && self.aperture.matches_control_backing(control)
+        };
+        #[cfg(not(feature = "c4-memory-import"))]
+        let private_matches = self.aperture.matches_trap_provenance(workspace, hgatp_root)
+            && self.aperture.matches_control_backing(control);
+        if !private_matches {
             return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
         }
         if !self.gstage.matches_trap_provenance(workspace, hgatp_root) {
@@ -1219,13 +1307,6 @@ impl BootPrivateHandoffOwner {
         }
         if !self.kernel.matches_trap_provenance(workspace, hgatp_root) {
             return Err(BootPrivateHandoffOwnerError::KernelExecution);
-        }
-        let control = self
-            .page
-            .mapping_backing()
-            .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
-        if !self.aperture.matches_control_backing(control) {
-            return Err(BootPrivateHandoffOwnerError::InvalidBacking);
         }
         if self.session.source_is_live() {
             let source = self
@@ -1292,6 +1373,15 @@ impl BootPrivateHandoffOwner {
                 )
                 .map_err(|_| BootPrivateHandoffOwnerError::ResourceAccounting)?;
                 let response = encode_handoff_page(response_parts)?;
+
+                // This may claim protected recovery capacity. No fallible work follows it:
+                // source closure, InventoryFrozen and the terminal response commit together.
+                self.aperture
+                    .resident_backing()
+                    .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+                self.resident_ledger
+                    .prepare_memory_frozen(bound)
+                    .map_err(|_| BootPrivateHandoffOwnerError::ResidentGateway)?;
 
                 let closed = self.aperture.commit_close_source(aperture);
                 assert_eq!(closed.source_window_id(), request.source_window_id());
@@ -1371,6 +1461,21 @@ pub(crate) fn enter_formal_kernel() -> ! {
 /// Formal private doorbell endpoint for the future C3 boot-workspace trap. The legacy
 /// `GuestContext` dispatcher is intentionally not a caller: workspace and hgatp must come from the
 /// new stopped boot-workspace execution fact, never from a register payload.
+fn validate_exchange_doorbell(
+    function: u64,
+    arguments: [u64; 6],
+) -> Result<BootPrivateHandoffFunction, BootPrivateHandoffOwnerError> {
+    let function = BootPrivateHandoffFunction::from_raw(function)
+        .ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?;
+    if arguments != [0; 6]
+        || (function == BootPrivateHandoffFunction::WorkspaceMemoryExchange
+            && !cfg!(feature = "c4-memory-import"))
+    {
+        return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+    }
+    Ok(function)
+}
+
 #[cfg(target_arch = "riscv64")]
 pub(crate) fn dispatch_exchange(
     function: u64,
@@ -1381,11 +1486,7 @@ pub(crate) fn dispatch_exchange(
     if crate::context::this_hart() != crate::mp::init_hart_id() {
         return Err(BootPrivateHandoffOwnerError::WrongHart);
     }
-    let function = BootPrivateHandoffFunction::from_raw(function)
-        .ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?;
-    if arguments != [0; 6] {
-        return Err(BootPrivateHandoffOwnerError::InvalidRequest);
-    }
+    let function = validate_exchange_doorbell(function, arguments)?;
     // SAFETY: same decision-hart serialization as installation. `exchange` does not return until
     // the complete response page is release-published.
     let owner = unsafe { &mut *BOOT_PRIVATE_HANDOFF_OWNER.0.get() }
@@ -1395,6 +1496,12 @@ pub(crate) fn dispatch_exchange(
         BootPrivateHandoffFunction::Exchange => owner.exchange(workspace, hgatp_root)?,
         BootPrivateHandoffFunction::ResidentExchange => {
             owner.resident_exchange(workspace, hgatp_root)?
+        }
+        BootPrivateHandoffFunction::WorkspaceMemoryExchange => {
+            #[cfg(feature = "c4-memory-import")]
+            owner.workspace_memory_exchange(workspace, hgatp_root)?;
+            #[cfg(not(feature = "c4-memory-import"))]
+            return Err(BootPrivateHandoffOwnerError::InvalidRequest);
         }
     }
     Ok([0; 6])
@@ -1550,6 +1657,9 @@ fn validate_table_backing_separation(
     control: BootHandoffControlBacking,
     resident: BootResidentArenaBacking,
 ) -> Result<(), BootPrivateApertureError> {
+    if resident.workspace() != tables.workspace() {
+        return Err(BootPrivateApertureError::InvalidBacking);
+    }
     let root = tables.root.as_ptr() as usize;
     let mid = tables.private_mid.as_ptr() as usize;
     if ranges_overlap(root, ROOT_BYTES, source.hpa_start(), source.window_bytes())?
@@ -1623,6 +1733,19 @@ fn validate_live_mapping(map: &BootPrivateApertureMap) -> Result<(), BootPrivate
 }
 
 fn validate_closed_mapping(map: &BootPrivateApertureMap) -> Result<(), BootPrivateApertureError> {
+    validate_closed_boot_mapping(map)?;
+    // Boot-only callers still require every runtime slot to be absent.
+    for index in (RESIDENT_MID_INDEX + RESIDENT_LEAF_COUNT)..MID_ENTRIES {
+        if unsafe { map.tables.private_mid.as_ptr().add(index).read() } != 0 {
+            return Err(BootPrivateApertureError::MappingCorrupt);
+        }
+    }
+    Ok(())
+}
+
+fn validate_closed_boot_mapping(
+    map: &BootPrivateApertureMap,
+) -> Result<(), BootPrivateApertureError> {
     let root = map.tables.root.as_ptr();
     let mid = map.tables.private_mid.as_ptr();
     let resident = map.resident_backing()?;
@@ -1646,13 +1769,158 @@ fn validate_closed_mapping(map: &BootPrivateApertureMap) -> Result<(), BootPriva
                 return Err(BootPrivateApertureError::MappingCorrupt);
             }
         }
-        for index in (RESIDENT_MID_INDEX + RESIDENT_LEAF_COUNT)..MID_ENTRIES {
-            if mid.add(index).read() != 0 {
+    }
+    Ok(())
+}
+
+#[cfg(any(test, feature = "c4-memory-import"))]
+impl BootPrivateApertureMap {
+    fn matches_runtime_backings<const OPS: usize, const EXTENTS: usize>(
+        &self,
+        workspace: WorkspaceResourceIdentity,
+        hgatp_root: usize,
+        control: BootHandoffControlBacking,
+        memory: &crate::workspace_memory::WorkspaceMemoryJournal<OPS, EXTENTS>,
+        ledger: &crate::frame_ledger::FrameLedger,
+    ) -> bool {
+        self.workspace() == workspace
+            && self.hgatp_root() == hgatp_root
+            && self.control == control
+            && self.state == ApertureState::SourceClosed
+            && self.validate_runtime_mapping(memory, ledger).is_ok()
+    }
+
+    fn validate_runtime_mapping<const OPS: usize, const EXTENTS: usize>(
+        &self,
+        memory: &crate::workspace_memory::WorkspaceMemoryJournal<OPS, EXTENTS>,
+        ledger: &crate::frame_ledger::FrameLedger,
+    ) -> Result<(), BootPrivateApertureError> {
+        use shared::workspace_memory_gateway::{
+            WORKSPACE_MEMORY_RESIDENT_BASE, WORKSPACE_MEMORY_RESIDENT_EXTENTS,
+        };
+        const START: usize = RESIDENT_MID_INDEX + RESIDENT_LEAF_COUNT;
+        const _: () = {
+            assert!(((WORKSPACE_MEMORY_RESIDENT_BASE >> 21) & 511) as usize == START);
+            assert!(WORKSPACE_MEMORY_RESIDENT_BASE >> 30 == BOOT_PRIVATE_RESIDENT_ARENA_BASE >> 30);
+            assert!(START + WORKSPACE_MEMORY_RESIDENT_EXTENTS <= MID_ENTRIES);
+        };
+        validate_closed_boot_mapping(self)?;
+        for index in START..MID_ENTRIES {
+            let lease = memory
+                .mapped_extent(ledger, self.workspace(), index - START)
+                .map_err(|_| BootPrivateApertureError::InvalidBacking)?;
+            let expected = lease.map_or(0, |lease| leaf_pte(lease.extent().start, PTE_PRIVATE_RW));
+            // SAFETY: the move-only aperture owns this entire live table. No unchecked tail is
+            // introduced: holes and all slots outside the bounded runtime window require zero.
+            if unsafe { self.tables.private_mid.as_ptr().add(index).read() } != expected {
                 return Err(BootPrivateApertureError::MappingCorrupt);
             }
         }
+        Ok(())
     }
-    Ok(())
+}
+
+#[cfg(any(test, feature = "c4-memory-import"))]
+impl crate::workspace_memory::WorkspaceMemoryDataPlane for BootPrivateApertureMap {
+    fn preflight(
+        &self,
+        slot: usize,
+        lease: &crate::frame_ledger::WorkspaceFrameLease,
+        mapped: bool,
+    ) -> Result<(), crate::workspace_memory::WorkspaceMemoryError> {
+        use crate::workspace_memory::WorkspaceMemoryError::LedgerInvariant;
+        let extent = lease.extent();
+        if self.state != ApertureState::SourceClosed
+            || slot >= shared::workspace_memory_gateway::WORKSPACE_MEMORY_RESIDENT_EXTENTS
+            || self.workspace() != lease.workspace()
+            || extent.start % MEGAPAGE_BYTES != 0
+            || extent.end.checked_sub(extent.start) != Some(MEGAPAGE_BYTES)
+            || !physical_range_valid(extent.start, MEGAPAGE_BYTES)
+            || validate_closed_boot_mapping(self).is_err()
+        {
+            return Err(LedgerInvariant);
+        }
+        let index = RESIDENT_MID_INDEX + RESIDENT_LEAF_COUNT + slot;
+        let expected = if mapped {
+            leaf_pte(extent.start, PTE_PRIVATE_RW)
+        } else {
+            0
+        };
+        if unsafe { self.tables.private_mid.as_ptr().add(index).read() } != expected {
+            return Err(LedgerInvariant);
+        }
+        Ok(())
+    }
+
+    fn commit_materialize(
+        &mut self,
+        slot: usize,
+        lease: &crate::frame_ledger::WorkspaceFrameLease,
+        page_in_extent: usize,
+        mapped: bool,
+    ) {
+        assert_eq!(self.preflight(slot, lease, mapped), Ok(()));
+        assert!(page_in_extent < MEGAPAGE_BYTES / 4096);
+        let host = lease.extent().start;
+        // SAFETY: the original journal checked this exact exclusive FrameLedger lease. The
+        // formal decision hart has stopped its sole guest; the lease and table cannot change
+        // between preflight and commit. First exposure sanitizes every visible 4KiB slot.
+        // Later pages sanitize only their own slot, leaving existing Resident contents intact.
+        unsafe {
+            if mapped {
+                core::ptr::write_bytes((host + page_in_extent * 4096) as *mut u8, 0, 4096);
+                mapping_release_fence();
+            } else {
+                core::ptr::write_bytes(host as *mut u8, 0, MEGAPAGE_BYTES);
+                mapping_release_fence();
+                self.tables
+                    .private_mid
+                    .as_ptr()
+                    .add(RESIDENT_MID_INDEX + RESIDENT_LEAF_COUNT + slot)
+                    .write(leaf_pte(host, PTE_PRIVATE_RW));
+                mapping_release_fence();
+                hfence_gvma();
+            }
+        }
+    }
+
+    fn commit_release(
+        &mut self,
+        slot: usize,
+        lease: &crate::frame_ledger::WorkspaceFrameLease,
+        pages: core::ops::Range<usize>,
+        was_mapped: bool,
+        retain_mapping: bool,
+        release_extent: bool,
+    ) {
+        assert!(pages.start < pages.end && pages.end <= MEGAPAGE_BYTES / 4096);
+        assert!(!retain_mapping || was_mapped);
+        assert!(!release_extent || !retain_mapping);
+        // SAFETY: the original journal preflighted every touched lease/table before the first
+        // data-plane write; this same stopped-workspace owner keeps them stable until commit.
+        // VS PTE/TLB/fault/attachment closure is the trusted SoS sender's prerequisite. When
+        // siblings remain resident the G-stage leaf stays, and only this operation's bytes are
+        // scrubbed. An empty resident set removes the leaf before any physical extent reuse.
+        unsafe {
+            if was_mapped && !retain_mapping {
+                self.tables
+                    .private_mid
+                    .as_ptr()
+                    .add(RESIDENT_MID_INDEX + RESIDENT_LEAF_COUNT + slot)
+                    .write(0);
+                mapping_release_fence();
+                hfence_gvma();
+            }
+            let host = lease.extent().start;
+            let (offset, bytes) = if release_extent {
+                (0, MEGAPAGE_BYTES)
+            } else {
+                (pages.start * 4096, (pages.end - pages.start) * 4096)
+            };
+            core::ptr::write_bytes((host + offset) as *mut u8, 0, bytes);
+            mapping_release_fence();
+        }
+    }
 }
 
 fn ranges_overlap(
@@ -1736,6 +2004,7 @@ mod tests {
 
     fn resident_backing() -> BootResidentArenaBacking {
         BootResidentArenaBacking::for_test(
+            workspace(),
             9,
             0x3_0000_0000,
             BOOT_PRIVATE_RESIDENT_ARENA_BYTES as usize,
@@ -1791,6 +2060,7 @@ mod tests {
         bound_response: BootPrivateHandoffPage,
         operation: HandoffOperation,
         operation_digest: [u8; 32],
+        root_set_digest: [u8; 32],
     ) -> [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES] {
         let mut parts = bound_response.parts();
         parts.owner = HandoffOwner::SoS;
@@ -1799,6 +2069,7 @@ mod tests {
         parts.sequence += 1;
         parts.correlation_digest = bound_response.message_digest();
         parts.operation_digest = operation_digest;
+        parts.root_set_digest = root_set_digest;
         parts.receipt_digest = [0; 32];
         encode_handoff_page(parts).unwrap()
     }
@@ -1812,6 +2083,610 @@ mod tests {
                 NonNull::new(mid.0.as_mut_ptr()).unwrap(),
             )
             .unwrap()
+        }
+    }
+
+    #[test]
+    fn runtime_materialization_zeros_whole_extent_once_and_revalidates_original_mapping() {
+        use crate::frame_ledger::{FrameLedger, Interval};
+        use crate::workspace_memory::*;
+        use core::mem::MaybeUninit;
+        use shared::resource_policy::MemoryPageLimits;
+        use shared::workspace_memory_gateway::{
+            WorkspaceMemoryAction, WorkspaceMemoryPage, WORKSPACE_MEMORY_RESIDENT_BASE,
+        };
+        use std::alloc::{alloc, dealloc, Layout};
+        struct Ram(*mut u8, Layout);
+        impl Drop for Ram {
+            fn drop(&mut self) {
+                unsafe { dealloc(self.0, self.1) }
+            }
+        }
+        let layout = Layout::from_size_align(MEGAPAGE_BYTES, MEGAPAGE_BYTES).unwrap();
+        let ram = Ram(unsafe { alloc(layout) }, layout);
+        assert!(!ram.0.is_null());
+        unsafe { core::ptr::write_bytes(ram.0, 0xa5, MEGAPAGE_BYTES) };
+        let interval = Interval::from_start_bytes(ram.0 as usize, MEGAPAGE_BYTES).unwrap();
+        let mut ledger = FrameLedger::build(&[interval], &[]).unwrap();
+        let mut storage = MaybeUninit::<WorkspaceMemoryJournal<8, 2>>::uninit();
+        let memory = WorkspaceMemoryJournal::init_in_place(&mut storage);
+        memory
+            .bind(
+                &mut ledger,
+                WorkspaceMemoryBinding {
+                    machine_policy_epoch: 1,
+                    boot_service_set_policy_digest: [1; 32],
+                    boot_generation: 1,
+                    logical_workspace_id: 1,
+                    logical_workspace_generation: 1,
+                    physical_workspace: workspace(),
+                    limits: MemoryPageLimits {
+                        virtual_pages: 1024,
+                        preserve_pages: 4,
+                        resident_pages: 4,
+                    },
+                    reserves: shared::boot_policy::MachineMemoryReserves {
+                        machine_pages: 0,
+                        workspace_pages: 0,
+                        pager_pages: 0,
+                        reclaim_pages: 0,
+                    },
+                },
+                WorkspaceMemoryUsage {
+                    virtual_pages: 1,
+                    preserve_pages: 0,
+                    resident_pages: 1,
+                },
+            )
+            .unwrap();
+        let reserve = MemoryOperationRequest {
+            operation_id: 1,
+            machine_policy_epoch: 1,
+            boot_generation: 1,
+            logical_workspace_id: 1,
+            logical_workspace_generation: 1,
+            workspace: workspace(),
+            object: MemoryObjectIdentity {
+                slot: 1,
+                generation: 1,
+            },
+            mapping: MappingIdentity { id: 1, epoch: 1 },
+            range: PageRange {
+                base_page: 0,
+                page_count: 512,
+            },
+            method: MemoryMethod::VirtualReserve {
+                guard_low_pages: 0,
+                guard_high_pages: 0,
+            },
+        };
+        memory.prepare(&mut ledger, reserve).unwrap();
+        memory.commit(&ledger, reserve).unwrap();
+        let request = MemoryOperationRequest {
+            operation_id: 2,
+            range: PageRange {
+                base_page: 7,
+                page_count: 2,
+            },
+            method: MemoryMethod::PreserveCommit,
+            ..reserve
+        };
+        memory.prepare(&mut ledger, request).unwrap();
+        memory.commit(&ledger, request).unwrap();
+        let mut root = Root([0; ROOT_ENTRIES]);
+        let mut mid = Mid([0; MID_ENTRIES]);
+        let mut map = commit_aperture(
+            prepare_aperture(tables(&mut root, &mut mid), source(), control(), resident()).unwrap(),
+        );
+        assert_eq!(
+            memory.materialize(&ledger, request, 7, &mut map),
+            Err(WorkspaceMemoryError::LedgerInvariant)
+        );
+        assert_eq!(unsafe { ram.0.read() }, 0xa5);
+        let close = map.preflight_close_source().unwrap();
+        map.commit_close_source(close);
+        assert!(map.matches_runtime_backings(
+            workspace(),
+            map.hgatp_root(),
+            control(),
+            memory,
+            &ledger
+        ));
+        let sent = WorkspaceMemoryPage::materialization_request(request, 7).unwrap();
+        let mut bytes = sent.encode().unwrap();
+        memory
+            .exchange_page(&mut ledger, &mut bytes, &mut map)
+            .unwrap();
+        let response = WorkspaceMemoryPage::parse_digest_verified(&bytes).unwrap();
+        let backing = response.resident().unwrap();
+        assert_eq!(response.correlation_digest(), sent.message_digest());
+        assert_eq!(
+            backing.guest_physical_address,
+            WORKSPACE_MEMORY_RESIDENT_BASE + 7 * 4096
+        );
+        assert_ne!(backing.lease_epoch, 0);
+        assert!(
+            unsafe { core::slice::from_raw_parts(ram.0, MEGAPAGE_BYTES) }
+                .iter()
+                .all(|b| *b == 0)
+        );
+        assert_eq!(memory.usage().resident_pages, 2);
+        let index = RESIDENT_MID_INDEX + RESIDENT_LEAF_COUNT;
+        assert_eq!(mid.0[index], leaf_pte(ram.0 as usize, PTE_PRIVATE_RW));
+        assert!(map.matches_runtime_backings(
+            workspace(),
+            map.hgatp_root(),
+            control(),
+            memory,
+            &ledger
+        ));
+        assert!(!map.matches_trap_provenance(workspace(), map.hgatp_root())); // boot-only path remains strict
+        unsafe {
+            ram.0.add(7 * 4096).write(0x5a);
+            ram.0.add(8 * 4096).write(0xff);
+        }
+        // A lost reply retries the original wire bytes; contents and resident charge survive.
+        bytes = sent.encode().unwrap();
+        memory
+            .exchange_page(&mut ledger, &mut bytes, &mut map)
+            .unwrap();
+        assert_eq!(
+            WorkspaceMemoryPage::parse_digest_verified(&bytes)
+                .unwrap()
+                .resident(),
+            Some(backing)
+        );
+        assert_eq!(unsafe { ram.0.add(7 * 4096).read() }, 0x5a);
+        assert_eq!(memory.usage().resident_pages, 2);
+        memory.materialize(&ledger, request, 8, &mut map).unwrap();
+        assert_eq!(unsafe { ram.0.add(7 * 4096).read() }, 0x5a);
+        assert!(
+            unsafe { core::slice::from_raw_parts(ram.0.add(8 * 4096), 4096) }
+                .iter()
+                .all(|b| *b == 0)
+        );
+        assert_eq!(memory.usage().resident_pages, 3);
+        let neighbor = MemoryOperationRequest {
+            operation_id: 3,
+            range: PageRange {
+                base_page: 9,
+                page_count: 1,
+            },
+            ..request
+        };
+        memory.prepare(&mut ledger, neighbor).unwrap();
+        memory.abort(&mut ledger, neighbor).unwrap();
+        assert_eq!(ledger.stats().live_workspace_frames, 1);
+        assert_eq!(memory.usage().preserve_pages, 2);
+        assert_eq!(memory.usage().resident_pages, 3);
+        assert_eq!(unsafe { ram.0.add(7 * 4096).read() }, 0x5a);
+        let expected = mid.0[index];
+        mid.0[index] |= PTE_X;
+        assert!(!map.matches_runtime_backings(
+            workspace(),
+            map.hgatp_root(),
+            control(),
+            memory,
+            &ledger
+        ));
+        assert_eq!(
+            memory.materialize(&ledger, request, 7, &mut map),
+            Err(WorkspaceMemoryError::LedgerInvariant)
+        );
+        assert_eq!(unsafe { ram.0.add(7 * 4096).read() }, 0x5a);
+        mid.0[index] = expected;
+        mid.0[MID_ENTRIES - 1] = expected;
+        assert!(!map.matches_runtime_backings(
+            workspace(),
+            map.hgatp_root(),
+            control(),
+            memory,
+            &ledger
+        ));
+        mid.0[MID_ENTRIES - 1] = 0;
+        let stale_ledger = FrameLedger::build(&[interval], &[]).unwrap();
+        assert!(!map.matches_runtime_backings(
+            workspace(),
+            map.hgatp_root(),
+            control(),
+            memory,
+            &stale_ledger
+        ));
+        assert!(map.matches_runtime_backings(
+            workspace(),
+            map.hgatp_root(),
+            control(),
+            memory,
+            &ledger
+        ));
+        assert_eq!(
+            memory.abort(&mut ledger, request),
+            Err(WorkspaceMemoryError::WrongState)
+        );
+        assert_eq!(ledger.stats().live_workspace_frames, 1);
+
+        // Exercise the real original data plane on the full committed range. Corrupting the
+        // G-stage leaf must fail before either bytes, parent charge or the physical lease move.
+        let usage = memory.usage();
+        mid.0[index] |= PTE_X;
+        assert_eq!(
+            memory.release(&mut ledger, request, &mut map),
+            Err(WorkspaceMemoryError::LedgerInvariant)
+        );
+        assert_eq!(memory.usage(), usage);
+        assert_eq!(unsafe { ram.0.add(7 * 4096).read() }, 0x5a);
+        mid.0[index] = expected;
+        let sibling = MemoryOperationRequest {
+            operation_id: 4,
+            ..neighbor
+        };
+        memory.prepare(&mut ledger, sibling).unwrap();
+        memory.commit(&ledger, sibling).unwrap();
+        memory.materialize(&ledger, sibling, 9, &mut map).unwrap();
+        unsafe { ram.0.add(9 * 4096).write(0x33) };
+        let sent_release =
+            WorkspaceMemoryPage::request(WorkspaceMemoryAction::Release, request).unwrap();
+        let mut reply = sent_release.encode().unwrap();
+        memory
+            .exchange_page(&mut ledger, &mut reply, &mut map)
+            .unwrap();
+        let released = WorkspaceMemoryPage::parse_digest_verified(&reply).unwrap();
+        assert_eq!(released.state(), Some(MemoryOperationState::Released));
+        assert_eq!(released.correlation_digest(), sent_release.message_digest());
+        assert!(
+            unsafe { core::slice::from_raw_parts(ram.0.add(7 * 4096), 2 * 4096) }
+                .iter()
+                .all(|b| *b == 0)
+        );
+        assert_eq!(unsafe { ram.0.add(9 * 4096).read() }, 0x33);
+        assert_eq!(mid.0[index], expected); // the sibling still owns this G-stage leaf
+        assert_eq!(memory.usage().preserve_pages, 1);
+        assert_eq!(memory.usage().resident_pages, 2);
+        assert!(map.matches_runtime_backings(
+            workspace(),
+            map.hgatp_root(),
+            control(),
+            memory,
+            &ledger
+        ));
+        let replacement = MemoryOperationRequest {
+            operation_id: 5,
+            range: PageRange {
+                base_page: 7,
+                page_count: 1,
+            },
+            ..request
+        };
+        memory.prepare(&mut ledger, replacement).unwrap();
+        memory.commit(&ledger, replacement).unwrap();
+        memory
+            .materialize(&ledger, replacement, 7, &mut map)
+            .unwrap();
+        unsafe { ram.0.add(7 * 4096).write(0x77) };
+        reply = sent_release.encode().unwrap();
+        memory
+            .exchange_page(&mut ledger, &mut reply, &mut map)
+            .unwrap();
+        assert_eq!(
+            WorkspaceMemoryPage::parse_digest_verified(&reply).unwrap(),
+            released
+        );
+        assert_eq!(unsafe { ram.0.add(7 * 4096).read() }, 0x77); // old release cannot scrub the new range
+        memory.release(&mut ledger, replacement, &mut map).unwrap();
+        let dormant = MemoryOperationRequest {
+            operation_id: 6,
+            range: PageRange {
+                base_page: 10,
+                page_count: 1,
+            },
+            ..replacement
+        };
+        memory.prepare(&mut ledger, dormant).unwrap();
+        memory.release(&mut ledger, sibling, &mut map).unwrap();
+        // The last Resident disappears while a Prepared promise still owns the extent. Its
+        // lease stays, but retaining its G-stage leaf would contradict the original journal.
+        assert_eq!(mid.0[index], 0);
+        assert_eq!(ledger.stats().live_workspace_frames, 1);
+        assert_eq!(memory.usage().preserve_pages, 1);
+        assert_eq!(memory.usage().resident_pages, 1);
+        assert!(map.matches_runtime_backings(
+            workspace(),
+            map.hgatp_root(),
+            control(),
+            memory,
+            &ledger
+        ));
+        memory.commit(&ledger, dormant).unwrap();
+        memory.materialize(&ledger, dormant, 10, &mut map).unwrap();
+        assert_eq!(mid.0[index], expected);
+        memory.release(&mut ledger, dormant, &mut map).unwrap();
+        assert_eq!(mid.0[index], 0);
+        assert!(
+            unsafe { core::slice::from_raw_parts(ram.0, MEGAPAGE_BYTES) }
+                .iter()
+                .all(|b| *b == 0)
+        );
+        assert_eq!(ledger.stats().live_workspace_frames, 0);
+        assert_eq!(memory.usage().preserve_pages, 0);
+        assert_eq!(memory.usage().resident_pages, 1);
+        assert!(map.matches_runtime_backings(
+            workspace(),
+            map.hgatp_root(),
+            control(),
+            memory,
+            &ledger
+        ));
+        let fresh = MemoryOperationRequest {
+            operation_id: 7,
+            ..replacement
+        };
+        memory.prepare(&mut ledger, fresh).unwrap();
+        memory.commit(&ledger, fresh).unwrap();
+        let new_backing = memory.materialize(&ledger, fresh, 7, &mut map).unwrap();
+        assert_eq!(
+            new_backing.guest_physical_address,
+            backing.guest_physical_address
+        );
+        assert!(new_backing.lease_epoch > backing.lease_epoch);
+        assert_eq!(
+            memory.materialize(&ledger, request, 7, &mut map),
+            Err(WorkspaceMemoryError::WrongState)
+        );
+        memory.release(&mut ledger, fresh, &mut map).unwrap();
+        memory.release(&mut ledger, reserve, &mut map).unwrap();
+        assert_eq!(
+            memory.usage(),
+            WorkspaceMemoryUsage {
+                virtual_pages: 1,
+                preserve_pages: 0,
+                resident_pages: 1
+            }
+        );
+    }
+
+    #[test]
+    fn real_aperture_partial_decommit_preserves_recommitted_hole() {
+        use crate::frame_ledger::{FrameLedger, Interval};
+        use crate::workspace_memory::*;
+        use core::mem::MaybeUninit;
+        use shared::resource_policy::MemoryPageLimits;
+        use std::alloc::{alloc, dealloc, Layout};
+
+        struct Ram(*mut u8, Layout);
+        impl Drop for Ram {
+            fn drop(&mut self) {
+                unsafe { dealloc(self.0, self.1) }
+            }
+        }
+
+        let layout = Layout::from_size_align(MEGAPAGE_BYTES, MEGAPAGE_BYTES).unwrap();
+        let ram = Ram(unsafe { alloc(layout) }, layout);
+        assert!(!ram.0.is_null());
+        unsafe { core::ptr::write_bytes(ram.0, 0xa5, MEGAPAGE_BYTES) };
+        let interval = Interval::from_start_bytes(ram.0 as usize, MEGAPAGE_BYTES).unwrap();
+        let mut ledger = FrameLedger::build(&[interval], &[]).unwrap();
+        let mut storage = MaybeUninit::<WorkspaceMemoryJournal<8, 2>>::uninit();
+        let memory = WorkspaceMemoryJournal::init_in_place(&mut storage);
+        memory
+            .bind(
+                &mut ledger,
+                WorkspaceMemoryBinding {
+                    machine_policy_epoch: 1,
+                    boot_service_set_policy_digest: [1; 32],
+                    boot_generation: 1,
+                    logical_workspace_id: 1,
+                    logical_workspace_generation: 1,
+                    physical_workspace: workspace(),
+                    limits: MemoryPageLimits {
+                        virtual_pages: 1024,
+                        preserve_pages: 16,
+                        resident_pages: 4,
+                    },
+                    reserves: shared::boot_policy::MachineMemoryReserves {
+                        machine_pages: 0,
+                        workspace_pages: 0,
+                        pager_pages: 0,
+                        reclaim_pages: 0,
+                    },
+                },
+                WorkspaceMemoryUsage {
+                    virtual_pages: 1,
+                    preserve_pages: 0,
+                    resident_pages: 1,
+                },
+            )
+            .unwrap();
+        let reserve = MemoryOperationRequest {
+            operation_id: 1,
+            machine_policy_epoch: 1,
+            boot_generation: 1,
+            logical_workspace_id: 1,
+            logical_workspace_generation: 1,
+            workspace: workspace(),
+            object: MemoryObjectIdentity {
+                slot: 1,
+                generation: 1,
+            },
+            mapping: MappingIdentity { id: 1, epoch: 1 },
+            range: PageRange {
+                base_page: 0,
+                page_count: 512,
+            },
+            method: MemoryMethod::VirtualReserve {
+                guard_low_pages: 0,
+                guard_high_pages: 0,
+            },
+        };
+        memory.prepare(&mut ledger, reserve).unwrap();
+        memory.commit(&ledger, reserve).unwrap();
+        let preserve = MemoryOperationRequest {
+            operation_id: 2,
+            range: PageRange {
+                base_page: 7,
+                page_count: 3,
+            },
+            method: MemoryMethod::PreserveCommit,
+            ..reserve
+        };
+        memory.prepare(&mut ledger, preserve).unwrap();
+        memory.commit(&ledger, preserve).unwrap();
+
+        let mut root = Root([0; ROOT_ENTRIES]);
+        let mut mid = Mid([0; MID_ENTRIES]);
+        let mut map = commit_aperture(
+            prepare_aperture(tables(&mut root, &mut mid), source(), control(), resident()).unwrap(),
+        );
+        let close = map.preflight_close_source().unwrap();
+        map.commit_close_source(close);
+        memory.materialize(&ledger, preserve, 7, &mut map).unwrap();
+        memory.materialize(&ledger, preserve, 8, &mut map).unwrap();
+        memory.materialize(&ledger, preserve, 9, &mut map).unwrap();
+        unsafe {
+            ram.0.add(7 * 4096).write(0x17);
+            ram.0.add(8 * 4096).write(0x18);
+            ram.0.add(9 * 4096).write(0x19);
+        }
+        let leaf = mid.0[RESIDENT_MID_INDEX + RESIDENT_LEAF_COUNT];
+
+        let discard = MemoryOperationRequest {
+            operation_id: 3,
+            range: PageRange {
+                base_page: 8,
+                page_count: 1,
+            },
+            method: MemoryMethod::Decommit,
+            ..preserve
+        };
+        memory.prepare(&mut ledger, discard).unwrap();
+        memory
+            .commit_decommit(&mut ledger, discard, &mut map)
+            .unwrap();
+        assert_eq!(unsafe { ram.0.add(7 * 4096).read() }, 0x17);
+        assert!(
+            unsafe { core::slice::from_raw_parts(ram.0.add(8 * 4096), 4096) }
+                .iter()
+                .all(|byte| *byte == 0)
+        );
+        assert_eq!(unsafe { ram.0.add(9 * 4096).read() }, 0x19);
+        assert_eq!(mid.0[RESIDENT_MID_INDEX + RESIDENT_LEAF_COUNT], leaf);
+
+        let replacement = MemoryOperationRequest {
+            operation_id: 4,
+            range: PageRange {
+                base_page: 8,
+                page_count: 1,
+            },
+            method: MemoryMethod::PreserveCommit,
+            ..preserve
+        };
+        memory.prepare(&mut ledger, replacement).unwrap();
+        memory.commit(&ledger, replacement).unwrap();
+        memory
+            .materialize(&ledger, replacement, 8, &mut map)
+            .unwrap();
+        unsafe { ram.0.add(8 * 4096).write(0x77) };
+
+        memory.release(&mut ledger, preserve, &mut map).unwrap();
+        assert!(
+            unsafe { core::slice::from_raw_parts(ram.0.add(7 * 4096), 4096) }
+                .iter()
+                .all(|byte| *byte == 0)
+        );
+        assert_eq!(unsafe { ram.0.add(8 * 4096).read() }, 0x77);
+        assert!(
+            unsafe { core::slice::from_raw_parts(ram.0.add(9 * 4096), 4096) }
+                .iter()
+                .all(|byte| *byte == 0)
+        );
+        assert_eq!(mid.0[RESIDENT_MID_INDEX + RESIDENT_LEAF_COUNT], leaf);
+
+        assert_eq!(
+            memory
+                .commit_decommit(&mut ledger, discard, &mut map)
+                .unwrap()
+                .state,
+            MemoryOperationState::Committed
+        );
+        assert_eq!(unsafe { ram.0.add(8 * 4096).read() }, 0x77);
+        memory.release(&mut ledger, replacement, &mut map).unwrap();
+        memory.release(&mut ledger, reserve, &mut map).unwrap();
+        assert_eq!(
+            memory.usage(),
+            WorkspaceMemoryUsage {
+                virtual_pages: 1,
+                preserve_pages: 0,
+                resident_pages: 1,
+            }
+        );
+        assert_eq!(mid.0[RESIDENT_MID_INDEX + RESIDENT_LEAF_COUNT], 0);
+        assert_eq!(ledger.stats().live_workspace_frames, 0);
+        assert!(
+            unsafe { core::slice::from_raw_parts(ram.0, MEGAPAGE_BYTES) }
+                .iter()
+                .all(|byte| *byte == 0)
+        );
+    }
+
+    #[test]
+    fn resident_workspace_must_match_tables_before_any_leaf_is_published() {
+        for wrong_workspace in [
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            WorkspaceResourceIdentity::new(0, 2).unwrap(),
+        ] {
+            let mut root = Root([0; ROOT_ENTRIES]);
+            let mut mid = Mid([0; MID_ENTRIES]);
+            let backing = BootResidentArenaBacking::for_test(
+                wrong_workspace,
+                resident_backing().reservation_epoch(),
+                resident_backing().host_start(),
+                resident_backing().backing_bytes(),
+            );
+            assert!(matches!(
+                prepare_aperture(
+                    tables(&mut root, &mut mid),
+                    source(),
+                    control(),
+                    BootResidentArenaReservation::for_test(backing),
+                ),
+                Err(BootPrivateApertureError::InvalidBacking)
+            ));
+            assert!(root.0.iter().all(|entry| *entry == 0));
+            assert!(mid.0.iter().all(|entry| *entry == 0));
+        }
+    }
+
+    #[test]
+    fn resident_workspace_is_rechecked_before_and_after_source_closure() {
+        let mut root = Root([0; ROOT_ENTRIES]);
+        let mut mid = Mid([0; MID_ENTRIES]);
+        let prepared =
+            prepare_aperture(tables(&mut root, &mut mid), source(), control(), resident()).unwrap();
+        let mut live = commit_aperture(prepared);
+        for source_closed in [false, true] {
+            if source_closed {
+                let close = live.preflight_close_source().unwrap();
+                live.commit_close_source(close);
+            }
+            let wrong = BootResidentArenaBacking::for_test(
+                WorkspaceResourceIdentity::new(0, 2).unwrap(),
+                resident_backing().reservation_epoch(),
+                resident_backing().host_start(),
+                resident_backing().backing_bytes(),
+            );
+            let mut wrong = BootResidentArenaReservation::for_test(wrong);
+            wrong.commit_published();
+            let owned = core::mem::replace(&mut live.resident, wrong);
+            let root_before = root.0;
+            let mid_before = mid.0;
+            assert_eq!(
+                live.resident_backing(),
+                Err(BootPrivateApertureError::InvalidBacking)
+            );
+            assert!(!live.matches_trap_provenance(workspace(), root.0.as_ptr() as usize));
+            assert_eq!(root.0, root_before);
+            assert_eq!(mid.0, mid_before);
+            live.resident = owned;
+            assert!(live.matches_trap_provenance(workspace(), root.0.as_ptr() as usize));
         }
     }
 
@@ -1943,6 +2818,7 @@ mod tests {
             Err(BootPrivateApertureError::InvalidBacking)
         );
         let resident_alias = BootResidentArenaBacking::for_test(
+            workspace(),
             9,
             control().hpa_start(),
             BOOT_PRIVATE_RESIDENT_ARENA_BYTES as usize,
@@ -1952,6 +2828,7 @@ mod tests {
             Err(BootPrivateApertureError::InvalidBacking)
         );
         let resident_misaligned = BootResidentArenaBacking::for_test(
+            workspace(),
             9,
             resident_backing().host_start() + 4096,
             BOOT_PRIVATE_RESIDENT_ARENA_BYTES as usize,
@@ -1962,6 +2839,7 @@ mod tests {
         );
 
         let resident_over_tables = BootResidentArenaBacking::for_test(
+            workspace(),
             9,
             (root.0.as_ptr() as usize) & !(MEGAPAGE_BYTES - 1),
             BOOT_PRIVATE_RESIDENT_ARENA_BYTES as usize,
@@ -1999,6 +2877,7 @@ mod tests {
             bound_response,
             HandoffOperation::CommitMaterialized,
             [0x31; 32],
+            [0x32; 32],
         );
         let terminal_page = parsed(&terminal_bytes);
         assert_eq!(
@@ -2012,6 +2891,7 @@ mod tests {
             terminal_page.message_digest()
         );
         assert_ne!(terminal_parts.receipt_digest, [0; 32]);
+        assert_eq!(terminal_parts.root_set_digest, [0x32; 32]);
         assert!(BootPrivateHandoffPage::new(terminal_parts).is_ok());
     }
 
@@ -2038,6 +2918,7 @@ mod tests {
             bound_response,
             HandoffOperation::CommitRolledBack,
             [0x41; 32],
+            [0; 32],
         ))
         .parts();
         stale.inventory_transition_sequence = 1;
@@ -2064,11 +2945,27 @@ mod tests {
             ),
             Some(BootPrivateHandoffFunction::ResidentExchange)
         );
-        assert_eq!(BootPrivateHandoffFunction::from_raw(2), None);
+        assert_eq!(
+            validate_exchange_doorbell(2, [0; 6]),
+            if cfg!(feature = "c4-memory-import") {
+                Ok(BootPrivateHandoffFunction::WorkspaceMemoryExchange)
+            } else {
+                Err(BootPrivateHandoffOwnerError::InvalidRequest)
+            }
+        );
+        assert_eq!(
+            validate_exchange_doorbell(3, [0; 6]),
+            Err(BootPrivateHandoffOwnerError::InvalidRequest)
+        );
         for index in 0..6 {
             let mut arguments = [0; 6];
             arguments[index] = 1;
-            assert_ne!(arguments, [0; 6]);
+            for function in 0..=2 {
+                assert_eq!(
+                    validate_exchange_doorbell(function, arguments),
+                    Err(BootPrivateHandoffOwnerError::InvalidRequest)
+                );
+            }
         }
     }
 }

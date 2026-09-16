@@ -1,4 +1,6 @@
-use shared::entry_contract::{encode, EntryContract, EnvironmentMode, Presence, Purpose, Slot};
+use shared::entry_contract::{
+    encode, EntryContract, EnvironmentMode, Error, Presence, Purpose, Slot,
+};
 use shared::kernel_abi::{HandleType, KERNEL_ABI_REVISION};
 use shared::package_service_requirements::ServiceRequirement;
 use shared::startup_abi::{EntryContractId, STARTUP_ABI_REVISION};
@@ -452,7 +454,7 @@ fn environment_keys_are_exact_sorted_ascii_and_no_environment_has_no_table() {
 }
 
 #[test]
-fn startup_check_matches_parsed_id_and_both_environment_modes_only() {
+fn startup_check_matches_id_environment_and_rejects_boot_provisioning() {
     use shared::startup_abi::StartupDataView;
     for contract_mode in [EnvironmentMode::NoEnvironment, EnvironmentMode::Keys] {
         let bytes = encoded(&required_core_slots(), contract_mode, &[]);
@@ -460,7 +462,7 @@ fn startup_check_matches_parsed_id_and_both_environment_modes_only() {
         for startup_has_env in [false, true] {
             let mut startup = [0u8; 128];
             startup[..8].copy_from_slice(b"SOSSTRT1");
-            startup[8..10].copy_from_slice(&1u16.to_le_bytes());
+            startup[8..10].copy_from_slice(&STARTUP_ABI_REVISION.to_le_bytes());
             startup[10..12].copy_from_slice(&128u16.to_le_bytes());
             startup[12..16]
                 .copy_from_slice(&(if startup_has_env { 2u32 } else { 1u32 }).to_le_bytes());
@@ -480,6 +482,20 @@ fn startup_check_matches_parsed_id_and_both_environment_modes_only() {
             assert_eq!(
                 contract.check_startup_header(&header).is_ok(),
                 startup_has_env == (contract_mode == EnvironmentMode::Keys)
+            );
+            let binding =
+                shared::bootstrap_catalog::CatalogBinding::new([1; 32], [2; 32], 146, [3; 32])
+                    .unwrap();
+            let mut provisioned = startup.to_vec();
+            provisioned.extend_from_slice(&binding.to_bytes());
+            provisioned[16..20].copy_from_slice(&232u32.to_le_bytes());
+            provisioned[120..124].copy_from_slice(&2u32.to_le_bytes());
+            provisioned[124..126].copy_from_slice(&128u16.to_le_bytes());
+            provisioned[126..128].copy_from_slice(&104u16.to_le_bytes());
+            let header = StartupDataView::parse(&provisioned).unwrap().header();
+            assert_eq!(
+                contract.check_startup_header(&header),
+                Err(Error::StartupMismatch)
             );
             startup[40] = 0x12;
             let wrong = StartupDataView::parse(&startup).unwrap().header();

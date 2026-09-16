@@ -1,0 +1,197 @@
+extern crate std;
+use super::*;
+use crate::memory::tests::{client, FakeMm};
+use shared::kernel_abi::KernelStatus;
+use shared::memory_service::MmSystemMemoryProviderStatus as Status;
+use std::vec::Vec;
+
+fn with_heap(pages: usize, run: impl FnOnce(&mut NativeHeap<'_>, &mut FakeMm)) {
+    let mut bytes = std::vec![0u8; (pages + 1) * PAGE];
+    let offset = (PAGE - bytes.as_ptr() as usize % PAGE) % PAGE;
+    let base = unsafe { bytes.as_mut_ptr().add(offset) };
+    let mut control: Vec<_> = (0..pages).map(|_| Page::EMPTY).collect();
+    let mut heap = unsafe {
+        NativeHeap::new(
+            client(),
+            &mut control,
+            Owner {
+                thread: 7,
+                epoch: 3,
+            },
+            0x9911,
+        )
+    }
+    .unwrap();
+    let mut mm = FakeMm::new(base as u64);
+    run(&mut heap, &mut mm);
+}
+
+fn drive(heap: &mut NativeHeap<'_>, mm: &mut FakeMm) -> Progress {
+    for _ in 0..100 {
+        let result = unsafe { heap.poll_with(&mut |call| mm.execute(call)) };
+        if let Ok(done @ Progress::Completed { .. }) = result {
+            return done;
+        }
+        assert!(
+            !matches!(result, Err(Error::Memory(MemoryError::Poisoned))),
+            "{result:?}"
+        );
+    }
+    panic!("did not complete");
+}
+
+#[test]
+fn real_frontend_reserves_commits_on_demand_decommits_and_releases() {
+    with_heap(3, |heap, mm| {
+        assert_eq!(heap.alloc(16), Err(Error::WrongPhase));
+        drive(heap, mm);
+        assert_eq!(heap.committed_bytes(), 0);
+        assert_eq!(heap.alloc(16), Err(Error::Pending));
+        assert_eq!(heap.committed_bytes(), 0);
+        drive(heap, mm);
+        let pointer = heap.alloc(16).unwrap();
+        unsafe { pointer.as_ptr().write_bytes(0x73, 16) };
+        assert_eq!(heap.committed_bytes(), PAGE);
+        assert_eq!(heap.release(), Err(Error::Allocator(mem::Error::NotEmpty)));
+        assert_eq!(
+            heap.decommit(0, 1),
+            Err(Error::Allocator(mem::Error::NotEmpty))
+        );
+        unsafe { heap.dealloc(pointer) }.unwrap();
+        heap.decommit(0, 1).unwrap();
+        assert_eq!(heap.committed_bytes(), PAGE);
+        drive(heap, mm);
+        assert_eq!(heap.committed_bytes(), 0);
+        heap.release().unwrap();
+        assert!(!heap.is_released());
+        drive(heap, mm);
+        assert!(heap.is_released());
+        assert_eq!(heap.alloc(16), Err(Error::WrongPhase));
+        assert_eq!(
+            mm.starts
+                .iter()
+                .map(|r| r.request_id().raw())
+                .collect::<Vec<_>>(),
+            [2, 3, 4, 5]
+        );
+        assert!(
+            matches!(mm.starts[0], Request::ReserveAnonymous { spec, .. }
+            if spec.page_count() == 48 && spec.alignment_log2() == 16)
+        );
+        assert!(
+            matches!(mm.starts[1], Request::CommitAnonymous { range, .. }
+            if range.base_page() == 0 && range.page_count() == 16)
+        );
+    });
+}
+
+#[test]
+fn unknown_decommit_keeps_charge_and_quarantine_until_exact_same_request_completes() {
+    with_heap(1, |heap, mm| {
+        drive(heap, mm);
+        assert_eq!(heap.alloc(32), Err(Error::Pending));
+        drive(heap, mm);
+        let pointer = heap.alloc(32).unwrap();
+        unsafe { heap.dealloc(pointer) }.unwrap();
+        heap.decommit(0, 1).unwrap();
+        let request = heap.pending_request().unwrap();
+        mm.timeouts = 1;
+        mm.responses.extend([
+            Err(KernelStatus::Cancelled),
+            Ok(Status::Unavailable),
+            Ok(Status::Pending),
+        ]);
+        let previous_closes = mm.invocation_closes;
+        while mm.invocation_closes < previous_closes + 3 {
+            let _ = unsafe { heap.poll_with(&mut |call| mm.execute(call)) };
+            assert_eq!(heap.committed_bytes(), PAGE);
+            assert_eq!(heap.alloc(32), Err(Error::Pending));
+            assert!(heap.release().is_err());
+            assert_eq!(heap.pending_request(), Some(request));
+        }
+        drive(heap, mm);
+        assert_eq!(heap.committed_bytes(), 0);
+        assert_eq!(&mm.starts[2..], &[request; 4]);
+    });
+}
+
+#[test]
+fn definitive_rejection_restores_empty_page_but_close_failure_does_not() {
+    with_heap(1, |heap, mm| {
+        drive(heap, mm);
+        assert_eq!(heap.alloc(32), Err(Error::Pending));
+        drive(heap, mm);
+        let pointer = heap.alloc(32).unwrap();
+        unsafe { heap.dealloc(pointer) }.unwrap();
+        heap.decommit(0, 1).unwrap();
+        mm.responses.push_back(Ok(Status::CapacityExceeded));
+        mm.invocation_close_failures = 2;
+        while mm.invocation_close_failures != 0 {
+            let _ = unsafe { heap.poll_with(&mut |call| mm.execute(call)) };
+            assert_eq!(heap.alloc(32), Err(Error::Pending));
+            assert_eq!(heap.committed_bytes(), PAGE);
+        }
+        assert!(matches!(
+            drive(heap, mm),
+            Progress::Completed {
+                reply: Reply::Failed(Status::CapacityExceeded),
+                ..
+            }
+        ));
+        assert!(heap.alloc(32).is_ok());
+    });
+}
+
+#[test]
+fn commit_rejection_does_not_expose_pages_and_success_does_not_allocate_unrelated_pages() {
+    with_heap(4, |heap, mm| {
+        drive(heap, mm);
+        assert_eq!(heap.alloc(2 * PAGE), Err(Error::Pending));
+        mm.responses.push_back(Ok(Status::CapacityExceeded));
+        drive(heap, mm);
+        assert_eq!(heap.committed_bytes(), 0);
+        assert_eq!(heap.alloc(2 * PAGE), Err(Error::Pending));
+        drive(heap, mm);
+        assert_eq!(heap.committed_bytes(), 2 * PAGE);
+        let pointer = heap.alloc(2 * PAGE).unwrap();
+        unsafe { heap.dealloc(pointer) }.unwrap();
+        heap.decommit(0, 2).unwrap();
+        drive(heap, mm);
+        heap.release().unwrap();
+        drive(heap, mm);
+    });
+}
+
+#[test]
+fn frontend_reuses_one_bounded_pending_record_beyond_mm_journal_capacity() {
+    with_heap(1, |heap, mm| {
+        drive(heap, mm);
+        for _ in 0..130 {
+            assert_eq!(heap.alloc(32), Err(Error::Pending));
+            drive(heap, mm);
+            let pointer = heap.alloc(32).unwrap();
+            unsafe { heap.dealloc(pointer) }.unwrap();
+            heap.decommit(0, 1).unwrap();
+            drive(heap, mm);
+        }
+        heap.release().unwrap();
+        drive(heap, mm);
+        assert_eq!(mm.starts.len(), 262);
+        assert_eq!(mm.invocation_closes, 262);
+        assert_eq!(heap.stats().live_blocks, 0);
+        assert!(heap.is_released());
+    });
+}
+
+#[test]
+fn frontend_control_storage_is_bounded_and_no_page_array_lives_inside_it() {
+    std::println!(
+        "Heap={} NativeHeap={} AnonymousMemory={} Page={}",
+        core::mem::size_of::<Heap<'static>>(),
+        core::mem::size_of::<NativeHeap<'static>>(),
+        core::mem::size_of::<AnonymousMemory>(),
+        core::mem::size_of::<Page>()
+    );
+    assert!(core::mem::size_of::<NativeHeap<'static>>() < 2048);
+    assert!(core::mem::size_of::<AnonymousMemory>() < 512);
+}

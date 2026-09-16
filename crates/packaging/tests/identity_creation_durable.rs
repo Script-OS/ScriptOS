@@ -24,7 +24,7 @@ const CAPACITY: u64 = RAW_STORE_MINIMUM_CAPACITY_BYTES;
 const SEGMENTS: usize = ((CAPACITY - RAW_STORE_ARENA_OFFSET) / RAW_STORE_SEGMENT_BYTES) as usize;
 
 fn domain() -> RawStoreDomainId {
-    RawStoreDomainId::new(2).unwrap()
+    shared::system_boot::IDENTITY_RAW_STORE_DOMAIN
 }
 fn raw_id(bytes: &[u8]) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();

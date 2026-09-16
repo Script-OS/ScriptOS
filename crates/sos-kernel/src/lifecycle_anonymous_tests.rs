@@ -1,0 +1,1362 @@
+extern crate std;
+use super::*;
+use crate::objects::ObjectAuthority;
+use shared::{
+    boot_memory_import::BootMemoryImportIdentity,
+    kernel_abi::{MemoryControlAddressSpaceIdentity, MemoryControlProcessIdentity},
+    workspace_memory_gateway::WorkspaceMemoryAction,
+};
+
+pub(crate) type Life = StartCommitAuthority<2, 2, 2, 4, 2, 2, NoopPublication, 34>;
+
+pub(crate) fn live(mut change: impl FnMut(&mut SealedLayout)) -> (Life, StartFact) {
+    let mut life = Life::new(NoopPublication::new());
+    let generation = BootGenerationId::new(7).unwrap();
+    let role = RootRoleId::new(2).unwrap();
+    let launch = LaunchOperationId::new(70).unwrap();
+    let assembly = AssemblyRevision::new(71).unwrap();
+    let mut layout = testutil::fixture_boot_layout(launch, assembly);
+    layout.seal.pager = InitialPagerMode::BootWired { generation, role };
+    layout.seal.layout_window_end = 1 << 38;
+    let owner = ChargeOwner {
+        subject: ExecutionSubject::BootRoot { generation, role },
+        workspace: WorkspaceId::new(20).unwrap(),
+        package_instance: PackageInstanceId::new(30).unwrap(),
+    };
+    for mapping in layout.mappings.iter_mut().flatten() {
+        mapping.charge_owner = owner;
+    }
+    change(&mut layout);
+    layout.seal.mapping_set_digest = testutil::layout_mapping_digest(&layout.mappings);
+    let space = life.address_space_begin().unwrap();
+    let capacity = life
+        .reserve_boot_root_launch_capacity(space, generation, role, 0)
+        .unwrap();
+    for record in layout.mappings.iter().flatten().copied() {
+        life.address_space_map(space, record).unwrap();
+    }
+    life.address_space_seal(space, layout.seal).unwrap();
+    let prepared = life
+        .prepare_boot_root_launch_draft(
+            &capacity,
+            BootRootLaunchSpec {
+                context: BoundExecutionContext {
+                    subject: owner.subject,
+                    workspace: WorkspaceGeneration {
+                        workspace: owner.workspace,
+                        generation: 1,
+                    },
+                    package_instance: owner.package_instance,
+                    process: capacity.process(),
+                },
+                launch,
+                assembly,
+                abi_revision: KERNEL_ABI_REVISION,
+                execution_class: ExecutionClass::NativeRv64Integer,
+                deadline: AbsoluteDeadline::new(150, 3),
+                entry: MappingId::new(testutil::FIXTURE_ENTRY).unwrap(),
+                entry_offset: testutil::FIXTURE_ENTRY_OFFSET,
+                stack: MappingId::new(testutil::FIXTURE_STACK).unwrap(),
+                initial_sp_offset: testutil::FIXTURE_SP_OFFSET,
+                tls: Some(MappingId::new(testutil::FIXTURE_TLS).unwrap()),
+                tls_offset: 0,
+                initial_handle_count: 0,
+            },
+        )
+        .unwrap();
+    let draft = life.commit_boot_root_launch_draft(capacity, prepared);
+    let objects = ObjectAuthority::<1, 16, 1, 1>::new();
+    let commit = life
+        .preflight_boot_start_commit(
+            &draft,
+            None,
+            life.handles(draft.process()).unwrap().snapshot_id(),
+            &objects,
+            Deadline::new(50, 3),
+        )
+        .unwrap();
+    let start = life.commit_boot_start_with(
+        commit,
+        BootStartPublicationEffects {
+            provides_ipc: false,
+            requires_device_reclaim: false,
+        },
+        |_, _| {},
+    );
+    assert_eq!(life.start_fact(start.process), Ok(start));
+    (life, start)
+}
+
+pub(crate) fn request(start: StartFact) -> MemoryControlAnonymousRequest {
+    MemoryControlAnonymousRequest {
+        operation_id: 7,
+        process: MemoryControlProcessIdentity::new(start.process.slot, start.process.generation)
+            .unwrap(),
+        address_space: MemoryControlAddressSpaceIdentity::new(
+            start.address_space.slot,
+            start.address_space.generation,
+        )
+        .unwrap(),
+        reservation: VirtualLayoutReservationId::new(0, 1).unwrap(),
+        object: BootMemoryImportIdentity {
+            slot: 70,
+            generation: 8,
+        },
+        mapping_id: 90,
+        mapping_epoch: 1,
+        action: WorkspaceMemoryAction::Prepare,
+        method: MemoryControlAnonymousMethod::Reserve,
+        gva: 0x5000_0000,
+        length: 2 * vm::PAGE_SIZE,
+        base_page: 0,
+        page_count: 2,
+        import_digest: [0x55; 32],
+    }
+}
+
+fn root(life: &Life, start: StartFact) -> vm::TableRef {
+    match life.address_spaces[start.address_space.slot as usize] {
+        AddressSpaceSlot::Live { root, .. } | AddressSpaceSlot::Frozen { root, .. } => root,
+        _ => panic!("expected retained root"),
+    }
+}
+
+/// Mechanical fixture only. Production publication authenticates the real Ready MM and Endpoint
+/// through boot_runtime; the journal/resident tests here use an explicitly configured raw pager.
+pub(crate) fn publish(
+    life: &Life,
+    fault: &mut FaultDispatchAuthority<2, 2, MAX_LAYOUT_MAPPINGS>,
+    record: AnonymousVirtualLayoutReservation,
+) {
+    if !life
+        .preflight_anonymous_layout_publication(fault, record)
+        .unwrap()
+    {
+        return;
+    }
+    let binding = pager_binding(record.start.address_space);
+    match fault.preflight_anonymous_view_publication(record.start, record.mapping, binding) {
+        Ok(prepared) => {
+            fault.commit_anonymous_view_publication(prepared);
+        }
+        Err(KernelStatus::AlreadyCompleted) => {}
+        Err(status) => panic!("mechanical anonymous publication: {status:?}"),
+    }
+}
+
+pub(crate) fn vm_capacity(life: &Life) -> (usize, usize) {
+    (life.vm.free_pages(), life.vm.free_leaf_attachments())
+}
+
+#[test]
+fn live_empty_virtual_release_closes_view_retries_and_advances_slot() {
+    let (mut life, start) = live(|_| {});
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let request = request(start);
+    let record = life
+        .prepare_anonymous_layout(&mut fault, start, request)
+        .unwrap();
+    life.commit_anonymous_layout(record);
+    publish(&life, &mut fault, record);
+    let resident =
+        ResidentPageAuthority::<2, 1>::new(crate::fault::ResidentCapabilityKey::for_test());
+
+    life.preflight_live_anonymous_virtual_release(&fault, &resident, record)
+        .unwrap();
+    life.begin_live_anonymous_virtual_release(&mut fault, &resident, record)
+        .unwrap();
+    assert_eq!(
+        fault
+            .retained_anonymous_view(start, record.mapping)
+            .unwrap()
+            .state,
+        MappingViewState::Closing
+    );
+    // Unknown HS outcome retries the same closing view without reopening it or allocating a slot.
+    life.preflight_live_anonymous_virtual_release(&fault, &resident, record)
+        .unwrap();
+    assert!(fault
+        .classify_fault(
+            start.address_space,
+            record.mapping.base,
+            crate::fault::AccessKind::Read
+        )
+        .is_err());
+    life.finish_live_anonymous_virtual_release(&mut fault, record);
+    assert!(fault
+        .retained_anonymous_view(start, record.mapping)
+        .is_err());
+    assert!(matches!(
+        life.runtime_mappings[record.id.slot() as usize],
+        RuntimeAddressMappingSlot::Vacant {
+            next_generation: 2,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn live_sparse_large_virtual_release_uses_allocated_leaf_bound() {
+    let (mut life, start) = live(|_| {});
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let mut request = request(start);
+    // 16 GiB of empty virtual space contains millions of 4 KiB pages but allocates no leaves;
+    // Place it beyond the initial mappings within the fixture's 256 GiB layout window.
+    request.gva = 1 << 36;
+    request.length = 1 << 34;
+    request.page_count = request.length / vm::PAGE_SIZE;
+    let record = life
+        .prepare_anonymous_layout(&mut fault, start, request)
+        .unwrap();
+    life.commit_anonymous_layout(record);
+    publish(&life, &mut fault, record);
+    let resident =
+        ResidentPageAuthority::<2, 1>::new(crate::fault::ResidentCapabilityKey::for_test());
+
+    // The proof visits the allocated page-table leaves only; it must not iterate over the
+    // reservation's virtual page count.
+    life.preflight_live_anonymous_virtual_release(&fault, &resident, record)
+        .unwrap();
+}
+
+#[test]
+fn live_virtual_release_rejects_resident_page_and_pending_fault() {
+    let (mut life, start) = live(|_| {});
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let request = request(start);
+    let record = life
+        .prepare_anonymous_layout(&mut fault, start, request)
+        .unwrap();
+    life.commit_anonymous_layout(record);
+    publish(&life, &mut fault, record);
+    let mut resident =
+        ResidentPageAuthority::<2, 1>::new(crate::fault::ResidentCapabilityKey::for_test());
+    resident
+        .reserve_anonymous_page(record.page_identity(99, 0))
+        .unwrap();
+    assert_eq!(
+        life.preflight_live_anonymous_virtual_release(&fault, &resident, record),
+        Err(KernelStatus::OperationDenied)
+    );
+
+    let thread = ThreadKey::new(start.thread.slot, start.thread.generation).unwrap();
+    assert!(matches!(
+        fault.dispatch_fault(
+            thread,
+            record.mapping.base,
+            0x4000,
+            crate::fault::AccessKind::Read,
+            crate::fault::FaultKind::NotPresent,
+            false,
+        ),
+        crate::fault::DispatchDecision::Captured(_)
+    ));
+    // The page/source is still present, and the pending fault independently blocks the proof.
+    assert_eq!(
+        life.preflight_live_anonymous_virtual_release(
+            &fault,
+            &ResidentPageAuthority::<2, 1>::new(crate::fault::ResidentCapabilityKey::for_test()),
+            record
+        ),
+        Err(KernelStatus::OperationDenied)
+    );
+}
+
+#[test]
+fn live_release_pending_continues_through_d90_frozen_tail() {
+    let (mut life, start) = live(|_| {});
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let request = request(start);
+    let record = life
+        .prepare_anonymous_layout(&mut fault, start, request)
+        .unwrap();
+    life.commit_anonymous_layout(record);
+    publish(&life, &mut fault, record);
+    let resident =
+        ResidentPageAuthority::<2, 1>::new(crate::fault::ResidentCapabilityKey::for_test());
+    life.begin_live_anonymous_virtual_release(&mut fault, &resident, record)
+        .unwrap();
+    freeze(&mut life, &mut fault, start);
+    // The live Closing view is accepted by the existing Frozen recovery primitive; no fake Live
+    // process or second reservation is created during D90 continuation.
+    life.finish_exited_anonymous_layout(&mut fault, record);
+    assert!(fault
+        .retained_anonymous_view(start, record.mapping)
+        .is_err());
+    assert!(matches!(
+        life.runtime_mappings[record.id.slot() as usize],
+        RuntimeAddressMappingSlot::Vacant {
+            next_generation: 2,
+            ..
+        }
+    ));
+}
+
+fn pager_binding(address_space: AddressSpaceId) -> PagerBinding {
+    PagerBinding {
+        address_space,
+        endpoint: ObjectRef::new(HandleType::Endpoint, 5, 1).unwrap(),
+        pager: ObjectRef::new(HandleType::Process, 5, 1).unwrap(),
+        epoch: crate::fault::PagerEpoch::new(1).unwrap(),
+        budget: crate::fault::FaultBudgetPolicy {
+            per_thread: 1,
+            per_address_space: 2,
+        },
+    }
+}
+
+#[test]
+fn reserve_commit_and_preserve_use_the_original_slot_without_installing_ptes() {
+    let (mut life, start) = live(|_| {});
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let request = request(start);
+    let free = life.vm.free_pages();
+    let record = life
+        .prepare_anonymous_layout(&mut fault, start, request)
+        .unwrap();
+    assert_eq!(
+        life.prepare_anonymous_layout(&mut fault, start, request),
+        Ok(record)
+    );
+    assert_eq!(
+        record.mapping.population,
+        MappingPopulation::AnonymousReserved
+    );
+    assert_eq!(record.mapping.binding.kind, MappingObjectKind::Anonymous);
+    assert_eq!(record.mapping.binding.share, PageShareMode::Private);
+    assert_eq!(
+        record.mapping.binding.security_scope,
+        SecurityScopeId::new(40).unwrap()
+    );
+    assert_eq!(record.mapping.charge_owner.subject, start.context.subject);
+    assert!(record.mapping.read && record.mapping.write && !record.mapping.execute);
+    let preserve = MemoryControlAnonymousRequest {
+        method: MemoryControlAnonymousMethod::Preserve,
+        base_page: 1,
+        page_count: 1,
+        ..request
+    };
+    assert_eq!(
+        life.committed_anonymous_layout(start, preserve),
+        Err(KernelStatus::StalePermit)
+    );
+    life.commit_anonymous_layout(record);
+    life.commit_anonymous_layout(record);
+    assert_eq!(life.committed_anonymous_layout(start, preserve), Ok(record));
+    for gva in (request.gva - vm::PAGE_SIZE..request.gva + request.length + vm::PAGE_SIZE)
+        .step_by(vm::PAGE_SIZE as usize)
+    {
+        assert_eq!(life.vm.query_perms(root(&life, start), gva), Ok(None));
+    }
+    assert_eq!(life.vm.free_pages(), free);
+    // Prepare occupies the original fault slot/range without publishing a fault view.
+    assert!(fault
+        .validate_unoccupied_published_range(
+            start.address_space,
+            start.process,
+            record.mapping.id,
+            (
+                request.gva - vm::PAGE_SIZE,
+                request.gva + request.length + vm::PAGE_SIZE
+            )
+        )
+        .is_err());
+    for bad in [
+        MemoryControlAnonymousRequest {
+            object: BootMemoryImportIdentity {
+                slot: 71,
+                ..request.object
+            },
+            ..preserve
+        },
+        MemoryControlAnonymousRequest {
+            mapping_id: 91,
+            ..preserve
+        },
+        MemoryControlAnonymousRequest {
+            mapping_epoch: 2,
+            ..preserve
+        },
+        MemoryControlAnonymousRequest {
+            gva: request.gva + vm::PAGE_SIZE,
+            ..preserve
+        },
+        MemoryControlAnonymousRequest {
+            length: 3 * vm::PAGE_SIZE,
+            ..preserve
+        },
+        MemoryControlAnonymousRequest {
+            base_page: 2,
+            ..preserve
+        },
+        MemoryControlAnonymousRequest {
+            reservation: VirtualLayoutReservationId::new(0, 2).unwrap(),
+            ..preserve
+        },
+        MemoryControlAnonymousRequest {
+            process: MemoryControlProcessIdentity::new(
+                start.process.slot,
+                start.process.generation + 1,
+            )
+            .unwrap(),
+            ..preserve
+        },
+        MemoryControlAnonymousRequest {
+            address_space: MemoryControlAddressSpaceIdentity::new(
+                start.address_space.slot,
+                start.address_space.generation + 1,
+            )
+            .unwrap(),
+            ..preserve
+        },
+    ] {
+        assert!(
+            life.committed_anonymous_layout(start, bad).is_err(),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(
+        life.committed_anonymous_layout(
+            StartFact {
+                start_commit_sequence: start.start_commit_sequence + 1,
+                ..start
+            },
+            preserve
+        ),
+        Err(KernelStatus::StalePermit)
+    );
+}
+
+#[test]
+fn anonymous_and_device_share_slot_generation_and_complete_guard_occupancy() {
+    let (mut life, start) = live(|_| {});
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let request = request(start);
+    life.prepare_anonymous_layout(&mut fault, start, request)
+        .unwrap();
+    assert_eq!(
+        life.project_device_layout_reservation(
+            &mut fault,
+            start.address_space,
+            request.reservation,
+            0x6000_0000,
+            vm::PAGE_SIZE,
+            true
+        ),
+        Err(KernelStatus::AlreadyCompleted)
+    );
+    for gva in [
+        request.gva - vm::PAGE_SIZE,
+        request.gva,
+        request.gva + request.length,
+    ] {
+        assert_eq!(
+            life.project_device_layout_reservation(
+                &mut fault,
+                start.address_space,
+                VirtualLayoutReservationId::new(1, 1).unwrap(),
+                gva,
+                vm::PAGE_SIZE,
+                true
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+    let second = MemoryControlAnonymousRequest {
+        reservation: VirtualLayoutReservationId::new(1, 1).unwrap(),
+        object: BootMemoryImportIdentity {
+            slot: 71,
+            generation: 8,
+        },
+        mapping_id: 91,
+        ..request
+    };
+    for gva in [
+        request.gva - request.length - vm::PAGE_SIZE,
+        request.gva + request.length + vm::PAGE_SIZE,
+    ] {
+        assert_eq!(
+            life.prepare_anonymous_layout(
+                &mut fault,
+                start,
+                MemoryControlAnonymousRequest { gva, ..second }
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+    assert_eq!(
+        life.prepare_anonymous_layout(
+            &mut fault,
+            start,
+            MemoryControlAnonymousRequest {
+                gva: 0x6000_0000,
+                mapping_id: request.mapping_id,
+                ..second
+            }
+        ),
+        Err(KernelStatus::OperationDenied)
+    );
+    life.project_device_layout_reservation(
+        &mut fault,
+        start.address_space,
+        second.reservation,
+        0x6000_0000,
+        vm::PAGE_SIZE,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        life.prepare_anonymous_layout(
+            &mut fault,
+            start,
+            MemoryControlAnonymousRequest {
+                gva: 0x7000_0000,
+                ..second
+            }
+        ),
+        Err(KernelStatus::AlreadyCompleted)
+    );
+    assert_eq!(
+        life.prepare_anonymous_layout(
+            &mut fault,
+            start,
+            MemoryControlAnonymousRequest {
+                reservation: VirtualLayoutReservationId::new(2, 1).unwrap(),
+                gva: 0x6000_0000 + vm::PAGE_SIZE,
+                ..second
+            }
+        ),
+        Err(KernelStatus::OperationDenied)
+    );
+}
+
+#[test]
+fn actual_ptes_in_each_guard_or_data_page_reject_prepare_without_slot_or_vm_effects() {
+    for offset in [-1i64, 0, 1, 2] {
+        let (mut life, start) = live(|_| {});
+        let mut fault = testutil::fault_for_live_layouts(&life);
+        let request = request(start);
+        let root = root(&life, start);
+        let gva = (request.gva as i64 + offset * vm::PAGE_SIZE as i64) as u64;
+        let perms = vm::PagePerms {
+            read: true,
+            write: true,
+            execute: false,
+        };
+        life.vm.map_4k(root, gva, perms).unwrap();
+        let free = life.vm.free_pages();
+        assert_eq!(
+            life.prepare_anonymous_layout(&mut fault, start, request),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert!(matches!(
+            life.runtime_mappings[0],
+            RuntimeAddressMappingSlot::Vacant {
+                next_generation: 1,
+                ..
+            }
+        ));
+        assert_eq!(life.vm.query_perms(root, gva), Ok(Some(perms)));
+        assert_eq!(life.vm.free_pages(), free);
+    }
+}
+
+#[test]
+fn abort_releases_only_prepared_placement_and_advances_generation() {
+    let (mut life, start) = live(|_| {});
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let request = request(start);
+    let record = life
+        .prepare_anonymous_layout(&mut fault, start, request)
+        .unwrap();
+    life.abort_anonymous_layout(&mut fault, record);
+    assert!(
+        matches!(life.runtime_mappings[0], RuntimeAddressMappingSlot::Vacant { next_generation: 2, last_release: Some(RuntimeVirtualLayoutReservation::Anonymous(found)) } if found == record)
+    );
+    assert_eq!(
+        life.prepare_anonymous_layout(&mut fault, start, request),
+        Err(KernelStatus::StaleHandle)
+    );
+    life.prepare_anonymous_layout(
+        &mut fault,
+        start,
+        MemoryControlAnonymousRequest {
+            reservation: VirtualLayoutReservationId::new(0, 2).unwrap(),
+            object: BootMemoryImportIdentity {
+                slot: 71,
+                generation: 8,
+            },
+            mapping_id: 91,
+            ..request
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn class_scope_charge_and_epoch_come_from_the_exact_sealed_root_layout() {
+    let (mut life, start) = live(|layout| {
+        let stack = layout
+            .mappings
+            .iter_mut()
+            .flatten()
+            .find(|m| m.binding.kind == MappingObjectKind::Stack)
+            .unwrap();
+        stack.binding.security_class = MemorySecurityClass::SystemSecret;
+    });
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let record = life
+        .prepare_anonymous_layout(&mut fault, start, request(start))
+        .unwrap();
+    assert_eq!(
+        record.mapping.binding.security_class,
+        MemorySecurityClass::SystemSecret
+    );
+    for drift in 0..2 {
+        let (mut life, start) = live(|layout| {
+            let stack = layout
+                .mappings
+                .iter_mut()
+                .flatten()
+                .find(|m| m.binding.kind == MappingObjectKind::Stack)
+                .unwrap();
+            if drift == 0 {
+                stack.binding.security_scope = SecurityScopeId::new(41).unwrap();
+            } else {
+                stack.charge_owner.package_instance = PackageInstanceId::new(31).unwrap();
+            }
+        });
+        let mut fault = testutil::fault_for_live_layouts(&life);
+        assert_eq!(
+            life.prepare_anonymous_layout(&mut fault, start, request(start)),
+            Err(KernelStatus::StalePermit)
+        );
+        assert!(matches!(
+            life.runtime_mappings[0],
+            RuntimeAddressMappingSlot::Vacant { .. }
+        ));
+    }
+}
+
+#[test]
+fn initial_seal_rejects_anonymous_reserved_and_sparse_large_runtime_range_is_bounded() {
+    let mut initial = testutil::fixture_boot_layout(
+        LaunchOperationId::new(70).unwrap(),
+        AssemblyRevision::new(71).unwrap(),
+    );
+    let record = initial
+        .mappings
+        .iter_mut()
+        .flatten()
+        .find(|m| m.binding.kind == MappingObjectKind::Anonymous)
+        .unwrap();
+    record.population = MappingPopulation::AnonymousReserved;
+    assert_eq!(
+        initial_mapped_range(record),
+        Err(KernelStatus::InvalidDescriptor)
+    );
+    let mut unused = Life::new(NoopPublication::new());
+    let space = unused.address_space_begin().unwrap();
+    assert_eq!(
+        unused.address_space_map(space, *record),
+        Err(KernelStatus::InvalidDescriptor)
+    );
+
+    let (mut life, start) = live(|_| {});
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let request = MemoryControlAnonymousRequest {
+        gva: 1 << 34,
+        length: 1 << 36,
+        page_count: 1 << 24,
+        ..request(start)
+    };
+    let free = life.vm.free_pages();
+    life.prepare_anonymous_layout(&mut fault, start, request)
+        .unwrap();
+    assert_eq!(life.vm.free_pages(), free);
+}
+
+#[test]
+fn exit_blocks_new_admission_and_original_slot_blocks_premature_d90_release() {
+    for commit in [false, true] {
+        let (mut life, start) = live(|_| {});
+        let mut fault = testutil::fault_for_live_layouts(&life);
+        let request = request(start);
+        let record = life
+            .prepare_anonymous_layout(&mut fault, start, request)
+            .unwrap();
+        let generation = BootGenerationId::new(7).unwrap();
+        let mut waits = WaitCore::<2, 4, 4>::new();
+        waits
+            .bind_thread(ThreadKey::new(start.thread.slot, start.thread.generation).unwrap())
+            .unwrap();
+        let exit = life
+            .prepare_d90_exit_freeze_without_child_abort(
+                &mut fault,
+                start.process,
+                ExitOperationId::new(80).unwrap(),
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                0,
+                &waits,
+            )
+            .unwrap();
+        life.commit_d90_exit_freeze_without_child_abort(&mut fault, exit, &mut waits);
+        assert!(life
+            .prepare_anonymous_layout(&mut fault, start, request)
+            .is_err());
+        if commit {
+            // A commit response can arrive after exit: finish the retained slot, retain charge.
+            life.commit_anonymous_layout(record);
+            assert!(life
+                .exited_runtime_layout_to_reclaim(generation, start.address_space)
+                .is_err());
+            let mut objects = ObjectAuthority::<1, 16, 1, 1>::new();
+            let resident =
+                ResidentPageAuthority::<1, 1>::new(crate::fault::ResidentCapabilityKey::for_test());
+            assert_eq!(
+                life.release_exited_runtime_layout(
+                    generation,
+                    request.reservation,
+                    &mut objects,
+                    &resident
+                ),
+                Err(KernelStatus::WouldBlock)
+            );
+        } else {
+            assert!(life
+                .exited_runtime_layout_to_reclaim(generation, start.address_space)
+                .is_err());
+            life.abort_anonymous_layout(&mut fault, record);
+            assert_eq!(
+                life.exited_runtime_layout_to_reclaim(generation, start.address_space),
+                Ok(None)
+            );
+        }
+    }
+}
+
+pub(crate) fn freeze(
+    life: &mut Life,
+    fault: &mut FaultDispatchAuthority<2, 2, MAX_LAYOUT_MAPPINGS>,
+    start: StartFact,
+) {
+    let mut waits = WaitCore::<2, 4, 4>::new();
+    waits
+        .bind_thread(ThreadKey::new(start.thread.slot, start.thread.generation).unwrap())
+        .unwrap();
+    let plan = life
+        .prepare_d90_exit_freeze_without_child_abort(
+            fault,
+            start.process,
+            ExitOperationId::new(80).unwrap(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+            &waits,
+        )
+        .unwrap();
+    life.commit_d90_exit_freeze_without_child_abort(fault, plan, &mut waits);
+}
+
+#[test]
+fn preserve_resident_shortage_rolls_back_only_its_exact_prefix() {
+    let (mut life, start) = live(|_| {});
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let request = request(start);
+    let record = life
+        .prepare_anonymous_layout(&mut fault, start, request)
+        .unwrap();
+    life.commit_anonymous_layout(record);
+    let preserve = MemoryControlAnonymousRequest {
+        operation_id: 8,
+        method: MemoryControlAnonymousMethod::Preserve,
+        ..request
+    };
+    let mut resident =
+        ResidentPageAuthority::<2, 1>::new(crate::fault::ResidentCapabilityKey::for_test());
+    // Occupy an unrelated page so this exercises capacity rollback, not ownership conflict.
+    let other = record.page_identity(99, 2);
+    let held = resident.reserve_anonymous_page(other).unwrap();
+    let free = (life.vm.free_pages(), life.vm.free_leaf_attachments());
+    assert_eq!(
+        life.prepare_anonymous_preserve(&mut resident, start, preserve),
+        Err(KernelStatus::ResourceExhausted)
+    );
+    assert_eq!(
+        (life.vm.free_pages(), life.vm.free_leaf_attachments()),
+        free
+    );
+    assert_eq!(resident.anonymous_reserved_page(other), Ok(held));
+    assert_eq!(
+        resident.anonymous_reserved_page(record.page_identity(8, 0)),
+        Err(KernelStatus::StaleHandle)
+    );
+    let retry = MemoryControlAnonymousRequest {
+        operation_id: 9,
+        page_count: 1,
+        ..preserve
+    };
+    life.prepare_anonymous_preserve(&mut resident, start, retry)
+        .unwrap();
+    let page = resident
+        .anonymous_reserved_page(record.page_identity(9, 0))
+        .unwrap();
+    assert_eq!(page.generation_for_authority(), 2);
+    assert_eq!(
+        life.vm.query_perms(root(&life, start), request.gva),
+        Ok(None)
+    );
+    life.abort_anonymous_preserve(&mut resident, record, retry);
+    assert_eq!(
+        (life.vm.free_pages(), life.vm.free_leaf_attachments()),
+        free
+    );
+    assert_eq!(resident.anonymous_reserved_page(other), Ok(held));
+    let mut no_attachment =
+        ResidentPageAuthority::<2, 0>::new(crate::fault::ResidentCapabilityKey::for_test());
+    assert_eq!(
+        life.prepare_anonymous_preserve(&mut no_attachment, start, preserve),
+        Err(KernelStatus::ResourceExhausted)
+    );
+    assert_eq!(
+        (life.vm.free_pages(), life.vm.free_leaf_attachments()),
+        free
+    );
+}
+
+#[test]
+fn preserve_second_page_table_failure_restores_both_owners_and_overlap_keeps_first_promise() {
+    let (mut life, start) = live(|_| {});
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let request = MemoryControlAnonymousRequest {
+        gva: 0x501f_f000,
+        ..request(start)
+    };
+    let record = life
+        .prepare_anonymous_layout(&mut fault, start, request)
+        .unwrap();
+    life.commit_anonymous_layout(record);
+    // The fixture already owns this L2 branch. Leave one L0 table for the first page,
+    // so the next page across 2 MiB fails after the first real reservation.
+    let mut unused_roots = std::vec::Vec::new();
+    while life.vm.free_pages() > 1 {
+        unused_roots.push(life.vm.alloc_root().unwrap());
+    }
+    let mut resident =
+        ResidentPageAuthority::<4, 1>::new(crate::fault::ResidentCapabilityKey::for_test());
+    let preserve = MemoryControlAnonymousRequest {
+        operation_id: 8,
+        method: MemoryControlAnonymousMethod::Preserve,
+        ..request
+    };
+    let free = (life.vm.free_pages(), life.vm.free_leaf_attachments());
+    assert_eq!(
+        life.prepare_anonymous_preserve(&mut resident, start, preserve),
+        Err(KernelStatus::ResourceExhausted)
+    );
+    assert_eq!(
+        (life.vm.free_pages(), life.vm.free_leaf_attachments()),
+        free
+    );
+    for page_index in 0..2 {
+        assert_eq!(
+            resident.anonymous_reserved_page(record.page_identity(8, page_index)),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+    life.vm.free_root(unused_roots.pop().unwrap()).unwrap();
+    let preserve = MemoryControlAnonymousRequest {
+        operation_id: 9,
+        ..preserve
+    };
+    life.prepare_anonymous_preserve(&mut resident, start, preserve)
+        .unwrap();
+    assert_eq!(life.vm.free_pages(), 0);
+    let first = resident
+        .anonymous_reserved_page(record.page_identity(9, 0))
+        .unwrap();
+    assert!(life
+        .prepare_anonymous_preserve(
+            &mut resident,
+            start,
+            MemoryControlAnonymousRequest {
+                operation_id: 10,
+                ..preserve
+            }
+        )
+        .is_err());
+    assert_eq!(
+        resident.anonymous_reserved_page(record.page_identity(9, 0)),
+        Ok(first)
+    );
+    assert_eq!(life.vm.free_pages(), 0);
+    life.abort_anonymous_preserve(&mut resident, record, preserve);
+    assert_eq!(
+        (life.vm.free_pages(), life.vm.free_leaf_attachments()),
+        (2, free.1)
+    );
+}
+
+#[test]
+fn prepared_views_hold_real_capacity_and_abort_never_reuses_the_view_epoch() {
+    let (mut life, start) = live(|_| {});
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    // Keep runtime ids outside the fixture's initial 100/200/300 namespace even when
+    // the implementation's view capacity grows.
+    let base = MemoryControlAnonymousRequest {
+        mapping_id: 1000,
+        ..request(start)
+    };
+    let initial_count = match &life.address_spaces[start.address_space.slot as usize] {
+        AddressSpaceSlot::Live { layout, .. } => layout.mappings.iter().flatten().count(),
+        _ => panic!("fixture must retain its live initial layout"),
+    };
+    let free = vm_capacity(&life);
+    let mut held = std::vec::Vec::new();
+    let rejected = loop {
+        let i = held.len() as u32;
+        let next = MemoryControlAnonymousRequest {
+            reservation: VirtualLayoutReservationId::new(i, 1).unwrap(),
+            object: BootMemoryImportIdentity {
+                slot: base.object.slot + i,
+                ..base.object
+            },
+            mapping_id: base.mapping_id + i,
+            gva: base.gva + u64::from(i) * 8 * vm::PAGE_SIZE,
+            ..base
+        };
+        match life.prepare_anonymous_layout(&mut fault, start, next) {
+            Ok(record) => held.push((next, record)),
+            Err(status) => {
+                assert_eq!(status, KernelStatus::ResourceExhausted);
+                break next;
+            }
+        }
+        assert!(
+            held.len() < MAX_LAYOUT_MAPPINGS,
+            "initial and prepared views must share the layout capacity"
+        );
+    };
+    assert!(!held.is_empty());
+    assert_eq!(initial_count + held.len(), MAX_LAYOUT_MAPPINGS);
+    assert!(matches!(
+        life.runtime_mappings[rejected.reservation.slot() as usize],
+        RuntimeAddressMappingSlot::Vacant {
+            next_generation: 1,
+            ..
+        }
+    ));
+    let (first_request, first) = held[0];
+    let old = fault.retained_anonymous_view(start, first.mapping).unwrap();
+    let last = fault
+        .retained_anonymous_view(start, held.last().unwrap().1.mapping)
+        .unwrap();
+    for (_, record) in &held {
+        assert_eq!(
+            fault.published_view_observation(start.address_space, record.mapping.id),
+            Err(KernelStatus::InvalidHandle)
+        );
+        assert_eq!(
+            fault.classify_fault(
+                start.address_space,
+                record.mapping.base,
+                crate::fault::AccessKind::Write
+            ),
+            Err(crate::fault::MemoryViolationReason::AddressNotInView)
+        );
+    }
+    // Abort gives back one original view slot, not the consumed epoch or another reservation.
+    life.abort_anonymous_layout(&mut fault, first);
+    assert!(fault.retained_anonymous_view(start, first.mapping).is_err());
+    let replacement = life
+        .prepare_anonymous_layout(
+            &mut fault,
+            start,
+            MemoryControlAnonymousRequest {
+                reservation: VirtualLayoutReservationId::new(0, 2).unwrap(),
+                ..first_request
+            },
+        )
+        .unwrap();
+    let replacement_view = fault
+        .retained_anonymous_view(start, replacement.mapping)
+        .unwrap();
+    assert!(replacement_view.epoch > last.epoch && replacement_view.epoch > old.epoch);
+    life.commit_anonymous_layout(replacement);
+    publish(&life, &mut fault, replacement);
+    assert_eq!(
+        fault
+            .retained_anonymous_view(start, replacement.mapping)
+            .unwrap()
+            .epoch,
+        replacement_view.epoch
+    );
+    for (_, record) in held.iter().skip(1) {
+        let view = fault
+            .retained_anonymous_view(start, record.mapping)
+            .unwrap();
+        assert_eq!(view.state, MappingViewState::Prepared);
+        assert!(fault
+            .preflight_dynamic_view_revoke(start.address_space, start.process, record.mapping, view)
+            .is_err());
+        assert_eq!(
+            fault.classify_fault(
+                start.address_space,
+                record.mapping.base,
+                crate::fault::AccessKind::Write
+            ),
+            Err(crate::fault::MemoryViolationReason::AddressNotInView)
+        );
+    }
+    // Once ServicePager is active, even a different ordinary dynamic install cannot steal space.
+    let competitor = MappingRecord {
+        id: MappingId::new(500).unwrap(),
+        base: 0x7000_0000,
+        ..replacement.mapping
+    };
+    assert!(matches!(
+        fault.preflight_dynamic_view_install(
+            start.address_space,
+            start.process,
+            competitor,
+            MappingViewState::Reserved
+        ),
+        Err(KernelStatus::ResourceExhausted)
+    ));
+    assert_eq!(vm_capacity(&life), free);
+}
+
+#[test]
+fn prepared_view_is_hidden_from_live_reclaim_and_frozen_publication() {
+    let (mut life, start) = live(|_| {});
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let record = life
+        .prepare_anonymous_layout(&mut fault, start, request(start))
+        .unwrap();
+    let held = fault
+        .retained_anonymous_view(start, record.mapping)
+        .unwrap();
+    assert!(fault
+        .d130_live_view_observation(
+            start.address_space,
+            start.process,
+            start.lifecycle_epoch,
+            record.mapping.id,
+            held.epoch,
+            record.mapping.base
+        )
+        .is_err());
+    assert!(fault
+        .preflight_dynamic_view_install(
+            start.address_space,
+            start.process,
+            record.mapping,
+            MappingViewState::Prepared
+        )
+        .is_err());
+    assert!(fault
+        .preflight_dynamic_view_revoke(start.address_space, start.process, record.mapping, held)
+        .is_err());
+    life.commit_anonymous_layout(record);
+    let prepared = fault
+        .preflight_anonymous_view_publication(
+            start,
+            record.mapping,
+            pager_binding(start.address_space),
+        )
+        .unwrap();
+    freeze(&mut life, &mut fault, start);
+    assert_eq!(
+        life.preflight_anonymous_layout_publication(&fault, record),
+        Ok(false)
+    );
+    assert!(fault
+        .frozen_view_observation(start.address_space, record.mapping.id)
+        .is_err());
+    assert!(fault
+        .d130_frozen_view_observation(
+            start.address_space,
+            start.process,
+            start.lifecycle_epoch,
+            record.mapping.id,
+            held.epoch,
+            record.mapping.base
+        )
+        .is_err());
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fault.commit_anonymous_view_publication(prepared);
+    }))
+    .is_err());
+    assert_eq!(
+        fault
+            .retained_anonymous_view(start, record.mapping)
+            .unwrap(),
+        held
+    );
+    assert_eq!(fault.address_space_pending(start.address_space), Ok(0));
+}
+
+#[test]
+fn anonymous_publication_rechecks_pte_holes_but_exact_published_replay_accepts_resident_ptes() {
+    for publish_first in [false, true] {
+        let (mut life, start) = live(|_| {});
+        let mut fault = testutil::fault_for_live_layouts(&life);
+        let record = life
+            .prepare_anonymous_layout(&mut fault, start, request(start))
+            .unwrap();
+        life.commit_anonymous_layout(record);
+        if publish_first {
+            publish(&life, &mut fault, record);
+        }
+        let view = fault
+            .retained_anonymous_view(start, record.mapping)
+            .unwrap();
+        let root = root(&life, start);
+        let perms = vm::PagePerms {
+            read: true,
+            write: true,
+            execute: false,
+        };
+        life.vm.map_4k(root, record.mapping.base, perms).unwrap();
+        let free = vm_capacity(&life);
+        assert_eq!(
+            life.preflight_anonymous_layout_publication(&fault, record),
+            if publish_first {
+                Ok(true)
+            } else {
+                Err(KernelStatus::OperationDenied)
+            }
+        );
+        if publish_first {
+            publish(&life, &mut fault, record);
+        }
+        assert_eq!(
+            fault
+                .retained_anonymous_view(start, record.mapping)
+                .unwrap(),
+            view
+        );
+        assert_eq!(
+            life.vm.query_perms(root, record.mapping.base),
+            Ok(Some(perms))
+        );
+        assert_eq!(vm_capacity(&life), free);
+    }
+}
+
+#[test]
+fn anonymous_fault_reply_installs_retained_leaf_and_keeps_backing_on_failed_attempt() {
+    use crate::boot_resident_gateway::workspace_memory_tests::{exchange_materialization, Mode};
+    use crate::fault::{
+        AccessKind, DispatchDecision, FaultKind, FaultReplyOutcome, FaultWaitPhase,
+    };
+    let (control, mut life, start, mut resident, request, mut fault) =
+        crate::memory_control::committed_fault_fixture();
+    let generation = BootGenerationId::new(7).unwrap();
+    let committed = control
+        .committed_anonymous_page(&life, &resident, generation, start, request.gva, |_| Ok(()))
+        .unwrap();
+    let page = committed.page();
+    let receipt = exchange_materialization(
+        committed,
+        Mode::Materialized(shared::workspace_memory_gateway::WorkspaceResidentPage {
+            guest_physical_address:
+                shared::workspace_memory_gateway::WORKSPACE_MEMORY_RESIDENT_BASE,
+            lease_epoch: 41,
+        }),
+    )
+    .0
+    .unwrap();
+    let resolved = resident.bind_anonymous_backing(receipt).unwrap();
+    let committed = control
+        .committed_anonymous_page(&life, &resident, generation, start, request.gva, |_| Ok(()))
+        .unwrap();
+    let thread = ThreadKey::new(start.thread.slot, start.thread.generation).unwrap();
+    let DispatchDecision::Captured(id) = fault.dispatch_fault(
+        thread,
+        request.gva + 17,
+        0x4008,
+        AccessKind::Write,
+        FaultKind::NotPresent,
+        false,
+    ) else {
+        panic!("anonymous view must dispatch");
+    };
+    let route = pager_binding(start.address_space);
+    let delivery = fault
+        .preflight_next_fault_delivery(route.endpoint, route.pager, route.epoch)
+        .unwrap();
+    let context = fault.commit_fault_delivery(delivery);
+    assert_eq!(context.fault, id);
+    assert_eq!(context.instruction_pc, 0x4008);
+    assert_ne!(context.mapping_epoch, committed.mapping().generation);
+    let table = root(&life, start);
+    let capacity = vm_capacity(&life);
+    let rw = vm::PagePerms {
+        read: true,
+        write: true,
+        execute: false,
+    };
+    // Another local owner temporarily holds this exact original leaf. The fault install must
+    // release its resident mutation on rejection without losing backing or the retained promise.
+    let held = life
+        .vm
+        .prepare_retained_resident_leaf(table, request.gva, page, rw)
+        .unwrap();
+    assert!(life
+        .reply_anonymous_fault_install(
+            &mut fault,
+            &mut resident,
+            route.pager,
+            start,
+            context,
+            &committed,
+            resolved,
+            |_, _| panic!("failed leaf preflight cannot wake the thread")
+        )
+        .is_err());
+    assert!(resident.authorize_install(page).is_ok());
+    assert_eq!(fault.fault_state(thread), Ok(FaultWaitPhase::Pending));
+    assert_eq!(fault.address_space_pending(start.address_space), Ok(1));
+    assert_eq!(life.vm.query_perms(table, request.gva), Ok(None));
+    life.vm.abort_leaf_reservation(held);
+    let mut callbacks = 0;
+    assert_eq!(
+        life.reply_anonymous_fault_install(
+            &mut fault,
+            &mut resident,
+            route.pager,
+            start,
+            context,
+            &committed,
+            resolved,
+            |found, outcome| {
+                assert_eq!(found, start.thread);
+                assert_eq!(outcome, FaultReplyOutcome::Installed);
+                callbacks += 1;
+            }
+        ),
+        Ok(FaultReplyOutcome::Installed)
+    );
+    assert_eq!(callbacks, 1);
+    assert_eq!(vm_capacity(&life), capacity);
+    assert_eq!(life.vm.query_perms(table, request.gva), Ok(Some(rw)));
+    assert_eq!(life.vm.query_resident(table, request.gva), Ok(Some(page)));
+    assert_eq!(fault.address_space_pending(start.address_space), Ok(0));
+    assert!(resident.has_attachment(start.address_space, context.mapping, context.mapping_epoch));
+    assert_eq!(
+        life.reply_anonymous_fault_install(
+            &mut fault,
+            &mut resident,
+            route.pager,
+            start,
+            context,
+            &committed,
+            resolved,
+            |_, _| panic!("replay cannot wake")
+        ),
+        Err(KernelStatus::AlreadyCompleted)
+    );
+    assert_eq!(life.vm.query_resident(table, request.gva), Ok(Some(page)));
+
+    // A second page already has HS backing but no installed PTE. Closing only the mapped
+    // page would leak this retained capacity; closing early would corrupt a partial batch.
+    let second = control
+        .committed_anonymous_page(
+            &life,
+            &resident,
+            generation,
+            start,
+            request.gva + vm::PAGE_SIZE,
+            |_| Ok(()),
+        )
+        .unwrap();
+    let second_page = second.page();
+    resident
+        .bind_anonymous_backing(
+            exchange_materialization(
+                second,
+                Mode::Materialized(shared::workspace_memory_gateway::WorkspaceResidentPage {
+                    guest_physical_address:
+                        shared::workspace_memory_gateway::WORKSPACE_MEMORY_RESIDENT_BASE + 4096,
+                    lease_epoch: 41,
+                }),
+            )
+            .0
+            .unwrap(),
+        )
+        .unwrap();
+    let projection = control
+        .committed_anonymous_layout_to_publish(7)
+        .unwrap()
+        .unwrap();
+    let pending = fault.dispatch_fault(
+        thread,
+        request.gva + vm::PAGE_SIZE,
+        0x4010,
+        AccessKind::Read,
+        FaultKind::NotPresent,
+        false,
+    );
+    assert!(matches!(pending, DispatchDecision::Captured(_)));
+    assert_eq!(fault.address_space_pending(start.address_space), Ok(1));
+    freeze(&mut life, &mut fault, start);
+    let held = life
+        .vm
+        .prepare_retained_resident_leaf(table, request.gva + vm::PAGE_SIZE, second_page, rw)
+        .unwrap();
+    let capacity = vm_capacity(&life);
+    assert!(life
+        .close_exited_anonymous_preserve(
+            &mut fault,
+            &mut resident,
+            projection,
+            request,
+            shared::device_gateway::WorkspaceResourceIdentity::new(23, 29).unwrap(),
+            0
+        )
+        .is_err());
+    assert_eq!(life.vm.query_resident(table, request.gva), Ok(Some(page)));
+    assert!(resident.authorize_install(page).is_ok());
+    assert_eq!(vm_capacity(&life), capacity);
+    assert_eq!(fault.address_space_pending(start.address_space), Ok(1));
+    life.vm.abort_leaf_reservation(held);
+    life.close_exited_anonymous_preserve(
+        &mut fault,
+        &mut resident,
+        projection,
+        request,
+        shared::device_gateway::WorkspaceResourceIdentity::new(23, 29).unwrap(),
+        0,
+    )
+    .unwrap();
+    assert_eq!(life.vm.query_resident(table, request.gva), Ok(None));
+    assert_eq!(fault.address_space_pending(start.address_space), Ok(0));
+    assert!(!life.vm.has_resident_leaf(page) && !life.vm.has_resident_leaf(second_page));
+    assert!(!resident.has_attachment(start.address_space, context.mapping, context.mapping_epoch));
+    for index in 0..2 {
+        let identity = projection.page_identity(request.operation_id, index);
+        assert!(resident.closed_anonymous_page(identity).is_ok());
+        assert!(resident.anonymous_materialization_page(identity).is_err());
+    }
+    assert!(resident.authorize_install(page).is_err());
+    life.preflight_closed_anonymous_preserve(&fault, &resident, projection, request, 0)
+        .unwrap();
+    assert!(life
+        .reply_anonymous_fault_install(
+            &mut fault,
+            &mut resident,
+            route.pager,
+            start,
+            context,
+            &committed,
+            resolved,
+            |_, _| panic!("D90 cannot resume a thread")
+        )
+        .is_err());
+    life.finish_exited_anonymous_preserve(&mut resident, projection, request);
+    assert!(resident
+        .anonymous_page(projection.page_identity(request.operation_id, 0))
+        .is_err());
+}

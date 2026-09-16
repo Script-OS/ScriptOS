@@ -6,15 +6,12 @@
 //! [`ProductionWaitCore`]。因此 StartCommit 不会制造第二张表，scheduler 也不能从调用者
 //! payload 补造 current identity。
 //!
-//! 本模块建立已接线的 raw BootGeneration、PM StartCommit、First VU 与最小 production
-//! dispatcher。当前 dispatcher 支持 PM 的 canonical `Clock::Now`、PM 持有的 exact
-//! BootServiceSet StartPermit `WaitOne`/`StartCommit`/typed `Close`、MM 的同步 bootstrap
-//! `ImportWindowDescribe`/`Clock::Now`/control-buffer snapshot，以及 PM→MM 的一次受控切换；
-//! 同时提交/重放 `BootRootReady`，并允许受限的 PM `ProcessExitDeclare`/`BootRootReadyFailed`
-//! terminal edge，以及 active formal roots 的 `Yield`。普通 IPC、generic scheduler 与
-//! `ThreadExit` 仍未开放。同步
-//! Native fault 只在 PM 仍为 current 的闭世界内进入 generation-aware D90；未来可恢复
-//! page fault 必须先由 pager 分类，不能沿用这里的最小策略。
+//! dispatcher 按 exact current root 路由 bootstrap、Ready、普通 IPC 与 D90。M1 的调度
+//! 仍使用固定 Thread 槽和原 WaitCore，不提供 generic scheduler 或 ThreadExit。
+//! 已激活 ServicePager 的用户缺页在同一 gate 捕获到原 FaultWait，将 Thread 置为
+//! FaultBlocked，并发布 MM Endpoint 的 fault readiness。MM 分类后，C4 可安装已承诺的
+//! 匿名页并从原 PC 重试；Reject/Fail/Cancel 先冻结原 D90 目标，再消费该 fault。
+//! PM 终态走整代屏障，MM 自身和 BootWired 不变量故障继续走既有 fatal 路由。
 
 use core::{
     cell::UnsafeCell,
@@ -77,9 +74,15 @@ extern "C" {
 }
 
 const INVALID_SLOT: usize = usize::MAX;
+#[cfg(not(feature = "c4-memory-import"))]
 pub const FORMAL_RUNTIME_KERNEL_STACK_BYTES: usize = 256 * 1024;
-pub const FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES: usize = 240 * 1024;
+/// The C4 resident/leaf profile increases the complete D130 reclaim scan's live depth.
+/// Thread and idle storage use this same size; bootstrap and Native VU stacks are independent.
+#[cfg(feature = "c4-memory-import")]
+pub const FORMAL_RUNTIME_KERNEL_STACK_BYTES: usize = 512 * 1024;
 pub const FORMAL_NON_IPC_STACK_RESERVE_BYTES: usize = 16 * 1024;
+pub const FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES: usize =
+    FORMAL_RUNTIME_KERNEL_STACK_BYTES - FORMAL_NON_IPC_STACK_RESERVE_BYTES;
 const KERNEL_STACK_BYTES: usize = FORMAL_RUNTIME_KERNEL_STACK_BYTES;
 const FORMAL_IPC_LIVE_SET_LIMIT_BYTES: usize = FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES;
 const FORMAL_IPC_LIVE_SET_BYTES: usize =
@@ -129,6 +132,8 @@ enum ThreadState {
     Frozen = 5,
     Exited = 6,
     Retired = 7,
+    /// Original FaultWait owns the fault identity; this state has no WaitId or queue.
+    FaultBlocked = 8,
 }
 
 /// Formal Native RV64 trap frame。AddressSpace/satp 与 kernel stack 都不是用户寄存器，
@@ -463,6 +468,7 @@ pub(crate) struct PreparedFormalPmTerminal {
     future_wakes: MaybeUninit<PreparedFormalFutureWakeBatch>,
     publication: MaybeUninit<PreparedFormalTerminalDeschedule>,
     address_space: MaybeUninit<crate::lifecycle::PreparedAddressSpaceSwitch>,
+    fault_terminal: Option<crate::fault::PreparedFaultTerminal>,
 }
 
 fn pm_terminal_plan_within_source_stack(plan: usize, stack_top: usize) -> bool {
@@ -1245,6 +1251,13 @@ impl FormalPublicationState {
         {
             return Err(KernelStatus::WrongState);
         }
+        self.preflight_formal_ready_target_from_future_wakes(wakes)
+    }
+
+    fn preflight_formal_ready_target_from_future_wakes(
+        &self,
+        wakes: &PreparedFormalFutureWakeBatch,
+    ) -> Result<PreparedFormalReadyTarget, KernelStatus> {
         for slot in 0..PRODUCTION_THREAD_SLOTS {
             let waking = (0..wakes.count).find_map(|index| {
                 // SAFETY: every entry below count is initialized by future-wake preflight.
@@ -1739,7 +1752,10 @@ impl FormalPublicationState {
         for (slot, thread) in self.threads.iter().enumerate() {
             if !matches!(
                 thread.state,
-                ThreadState::Ready | ThreadState::Running | ThreadState::Waiting
+                ThreadState::Ready
+                    | ThreadState::Running
+                    | ThreadState::Waiting
+                    | ThreadState::FaultBlocked
             ) {
                 continue;
             }
@@ -1804,7 +1820,10 @@ impl FormalPublicationState {
                 || thread.wait != entry.wait
                 || !matches!(
                     thread.state,
-                    ThreadState::Ready | ThreadState::Running | ThreadState::Waiting
+                    ThreadState::Ready
+                        | ThreadState::Running
+                        | ThreadState::Waiting
+                        | ThreadState::FaultBlocked
                 )
                 || (thread.state == ThreadState::Waiting) != thread.wait.is_some()
                 || (thread.state == ThreadState::Running
@@ -1824,7 +1843,10 @@ impl FormalPublicationState {
             if thread.process != process_slot
                 || !matches!(
                     thread.state,
-                    ThreadState::Ready | ThreadState::Running | ThreadState::Waiting
+                    ThreadState::Ready
+                        | ThreadState::Running
+                        | ThreadState::Waiting
+                        | ThreadState::FaultBlocked
                 )
             {
                 continue;
@@ -2970,6 +2992,69 @@ impl FormalPublicationState {
         self.current_kernel_stack_top = 0;
     }
 
+    fn commit_formal_fault_block_publish(&mut self, prepared: &PreparedFormalResumableDeschedule) {
+        let slot = prepared.thread.slot as usize;
+        assert_eq!(self.current_thread, slot);
+        assert_eq!(self.current_context, prepared.frame);
+        assert_eq!(self.current_address_space_satp, prepared.address_space_satp);
+        assert_eq!(self.current_kernel_stack_top, prepared.kernel_stack_top);
+        assert_eq!(self.threads[slot].state, ThreadState::Running);
+        assert_eq!(self.threads[slot].generation, prepared.thread.generation);
+        assert_eq!(self.threads[slot].process, prepared.process.slot as usize);
+        assert_eq!(self.threads[slot].wait, None);
+        // The trap already saved sepc. A memory fault must retry that exact instruction.
+        self.threads[slot].state = ThreadState::FaultBlocked;
+    }
+
+    fn commit_formal_fault_block_clear(&mut self, prepared: PreparedFormalResumableDeschedule) {
+        let slot = prepared.thread.slot as usize;
+        assert_eq!(self.current_thread, slot);
+        assert_eq!(self.current_context, prepared.frame);
+        assert_eq!(self.current_address_space_satp, prepared.address_space_satp);
+        assert_eq!(self.current_kernel_stack_top, prepared.kernel_stack_top);
+        assert_eq!(self.threads[slot].state, ThreadState::FaultBlocked);
+        assert_eq!(self.threads[slot].wait, None);
+        self.current_thread = INVALID_SLOT;
+        self.current_context = 0;
+        self.current_address_space_satp = 0;
+        self.current_kernel_stack_top = 0;
+    }
+
+    fn preflight_formal_fault_resume(
+        &self,
+        context: &crate::fault::FaultContext,
+    ) -> Result<(), KernelStatus> {
+        let slot = context.thread.slot as usize;
+        let process_slot = context.process.slot as usize;
+        let thread = self.threads.get(slot).ok_or(KernelStatus::InvalidHandle)?;
+        let process = self
+            .processes
+            .get(process_slot)
+            .ok_or(KernelStatus::InvalidHandle)?;
+        if context.thread.kind != HandleType::Thread
+            || context.process.kind != HandleType::Process
+            || thread.generation != context.thread.generation
+            || thread.process != process_slot
+            || process.generation != context.process.generation
+            || process.state != ProcessState::Live
+            || process.initial_thread != slot
+            || process.live_threads != 1
+            || thread.state != ThreadState::FaultBlocked
+            || thread.wait.is_some()
+            || thread.execution_class != ExecutionClass::NativeRv64Integer
+            || thread.frame.sepc as u64 != context.instruction_pc
+            || self.current_thread == slot
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    fn commit_formal_fault_resume(&mut self, context: &crate::fault::FaultContext) {
+        assert!(self.preflight_formal_fault_resume(context).is_ok());
+        self.threads[context.thread.slot as usize].state = ThreadState::Ready;
+    }
+
     /// Final idle-resume publication. The wake batch has already moved every expired waiter to
     /// Ready; this tail selects the preflighted canonical target and leaves any other woken
     /// thread Ready.
@@ -3131,6 +3216,30 @@ impl FormalPublicationState {
         self.current_context = 0;
         self.current_address_space_satp = 0;
         self.current_kernel_stack_top = 0;
+    }
+
+    fn assert_formal_fault_frozen(&self, context: &crate::fault::FaultContext) {
+        let thread = &self.threads[context.thread.slot as usize];
+        assert_eq!(thread.generation, context.thread.generation);
+        assert_eq!(thread.process, context.process.slot as usize);
+        assert_eq!(thread.state, ThreadState::Frozen);
+        assert_eq!(thread.wait, None);
+    }
+
+    /// PM's committed barrier prevents user restoration. Keep the live pager Ready for the
+    /// original generation teardown to freeze it later; its source stack is no longer running.
+    fn commit_formal_pager_barrier_clear(&mut self, prepared: PreparedFormalTerminalDeschedule) {
+        let slot = prepared.thread.slot as usize;
+        assert_eq!(self.current_thread, slot);
+        assert_eq!(self.current_context, prepared.frame);
+        assert_eq!(self.current_address_space_satp, prepared.address_space_satp);
+        assert_eq!(self.current_kernel_stack_top, prepared.kernel_stack_top);
+        assert_eq!(self.threads[slot].state, ThreadState::Running);
+        assert_eq!(self.threads[slot].generation, prepared.thread.generation);
+        assert_eq!(self.threads[slot].process, prepared.process.slot as usize);
+        assert_eq!(self.threads[slot].wait, None);
+        self.threads[slot].state = ThreadState::Ready;
+        self.commit_frozen_current_clear(prepared);
     }
 
     /// Project the exact current Process HandleTable without asking lifecycle publication to
@@ -3787,6 +3896,9 @@ impl ProcessPublicationAccess for FormalProcessPublication {
                     ThreadState::Waiting if thread.wait.is_some() => {
                         PublicationThreadFreezeState::Waiting
                     }
+                    ThreadState::FaultBlocked if thread.wait.is_none() => {
+                        PublicationThreadFreezeState::FaultBlocked
+                    }
                     _ => return Err(KernelStatus::WrongState),
                 };
                 prepared.push(key, state, thread.wait)?;
@@ -3801,7 +3913,10 @@ impl ProcessPublicationAccess for FormalProcessPublication {
                 }
                 if !matches!(
                     thread.state,
-                    ThreadState::Ready | ThreadState::Running | ThreadState::Waiting
+                    ThreadState::Ready
+                        | ThreadState::Running
+                        | ThreadState::Waiting
+                        | ThreadState::FaultBlocked
                 ) {
                     continue;
                 }
@@ -3864,6 +3979,7 @@ impl ProcessPublicationAccess for FormalProcessPublication {
                         | ThreadState::Ready
                         | ThreadState::Running
                         | ThreadState::Waiting
+                        | ThreadState::FaultBlocked
                 ) {
                     return Err(KernelStatus::StalePermit);
                 }
@@ -3900,6 +4016,9 @@ impl ProcessPublicationAccess for FormalProcessPublication {
                     ThreadState::Ready => PublicationThreadFreezeState::Ready,
                     ThreadState::Running => PublicationThreadFreezeState::Running,
                     ThreadState::Waiting => PublicationThreadFreezeState::Waiting,
+                    ThreadState::FaultBlocked if thread.wait.is_none() => {
+                        PublicationThreadFreezeState::FaultBlocked
+                    }
                     ThreadState::Frozen => PublicationThreadFreezeState::Frozen,
                     _ => return Err(KernelStatus::StalePermit),
                 };
@@ -3922,6 +4041,7 @@ impl ProcessPublicationAccess for FormalProcessPublication {
                     ThreadState::Ready
                         | ThreadState::Running
                         | ThreadState::Waiting
+                        | ThreadState::FaultBlocked
                         | ThreadState::Frozen
                 );
                 if !active {
@@ -3964,6 +4084,7 @@ impl ProcessPublicationAccess for FormalProcessPublication {
                         PublicationThreadFreezeState::Ready => ThreadState::Ready,
                         PublicationThreadFreezeState::Running => ThreadState::Running,
                         PublicationThreadFreezeState::Waiting => ThreadState::Waiting,
+                        PublicationThreadFreezeState::FaultBlocked => ThreadState::FaultBlocked,
                         PublicationThreadFreezeState::Frozen => ThreadState::Frozen,
                     }
                 );
@@ -3998,6 +4119,7 @@ impl ProcessPublicationAccess for FormalProcessPublication {
                         PublicationThreadFreezeState::Ready => ThreadState::Ready,
                         PublicationThreadFreezeState::Running => ThreadState::Running,
                         PublicationThreadFreezeState::Waiting => ThreadState::Waiting,
+                        PublicationThreadFreezeState::FaultBlocked => ThreadState::FaultBlocked,
                         PublicationThreadFreezeState::Frozen => ThreadState::Frozen,
                     }
                 );
@@ -5187,6 +5309,7 @@ unsafe fn finish_formal_pm_terminal_preflight(
     unsafe {
         core::ptr::addr_of_mut!((*plan).publication).write(MaybeUninit::new(prepared));
         core::ptr::addr_of_mut!((*plan).address_space).write(MaybeUninit::new(address_space));
+        core::ptr::addr_of_mut!((*plan).fault_terminal).write(None);
         formal_pm_terminal_entry(plan)
     }
 }
@@ -5216,6 +5339,13 @@ pub(crate) extern "C" fn formal_pm_terminal_continue_rust(
             core::ptr::addr_of_mut!((*plan).d90).cast(),
         )
     };
+    let fault_terminal = unsafe { core::ptr::addr_of_mut!((*plan).fault_terminal).read() };
+    let pager_source = fault_terminal.is_some();
+    if let Some(terminal) = fault_terminal {
+        unsafe { &*publication }.assert_formal_fault_frozen(terminal.context());
+        unsafe { &mut *FormalRuntime::fault_ptr(runtime) }
+            .commit_fault_terminal_after_freeze(terminal);
+    }
     let future = unsafe { (*plan).future_wakes.assume_init_mut() };
     assert_eq!(commit.wakes(), future.wakes());
     unsafe {
@@ -5237,6 +5367,17 @@ pub(crate) extern "C" fn formal_pm_terminal_continue_rust(
     };
     for offset in 0..core::mem::size_of::<PreparedFormalPmTerminal>() {
         unsafe { plan.cast::<u8>().add(offset).write_volatile(0) };
+    }
+    if pager_source {
+        let idle_satp = prepared.kernel_idle_satp;
+        unsafe {
+            FormalRuntime::commit_formal_address_space_switch(runtime, address_space, |_| {
+                write_satp(idle_satp as u64);
+                core::arch::asm!("sfence.vma", options(nostack));
+            })
+        };
+        unsafe { &mut *publication }.commit_formal_pager_barrier_clear(prepared);
+        unsafe { formal_kernel_idle_entry() }
     }
     unsafe { commit_formal_terminal_deschedule(runtime, publication, prepared, address_space) }
 }
@@ -6066,6 +6207,780 @@ unsafe fn commit_formal_active_wait(
     unsafe { formal_restore_leaf() }
 }
 
+/// Capture and publish the original fault slot together with scheduler deschedule and the
+/// canonical MM Endpoint event. All fallible checks precede the first visible state change.
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_memory_fault(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    frame: &NativeTrapFrame,
+    current_route: FormalCurrentRoute,
+    code: u64,
+) -> ! {
+    use crate::fault::{AccessKind, DispatchDecision};
+    let access = match code {
+        12 => AccessKind::Execute,
+        13 => AccessKind::Read,
+        15 => AccessKind::Write,
+        _ => formal_runtime_stop(),
+    };
+    let prepared = (|| {
+        let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+        let start = lifecycle.start_fact(execution.process())?;
+        if start.thread != execution.thread() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let kind = lifecycle.current_memory_fault_kind(start, frame.stval as u64)?;
+        let fault = unsafe { &*FormalRuntime::fault_ptr(runtime) };
+        let capture = match fault.preflight_fault_capture(
+            ThreadKey::new(execution.thread().slot, execution.thread().generation)
+                .ok_or(KernelStatus::StalePermit)?,
+            frame.stval as u64,
+            frame.sepc as u64,
+            access,
+            kind,
+            false,
+        ) {
+            Ok(capture) => capture,
+            Err(DispatchDecision::Captured(_)) => unreachable!(),
+            Err(_) => return Err(KernelStatus::OperationDenied),
+        };
+        let now = unsafe { FormalRuntime::formal_boot_now(runtime) }?;
+        let route = {
+            let endpoints = crate::endpoint::EndpointAuthority::new(
+                unsafe { &mut *FormalRuntime::endpoints_ptr(runtime) },
+                unsafe { &mut *FormalRuntime::waits_ptr(runtime) },
+            );
+            crate::boot_runtime::authorize_ready_boot_pager_binding(
+                unsafe { &*FormalRuntime::boot_generation_ptr(runtime) },
+                lifecycle,
+                unsafe { &*FormalRuntime::memory_control_ptr(runtime) },
+                &endpoints,
+                start,
+                now,
+            )?
+            .binding()
+        };
+        if capture.process() != start.process
+            || capture.address_space() != start.address_space
+            || capture.thread()
+                != ThreadKey::new(start.thread.slot, start.thread.generation)
+                    .ok_or(KernelStatus::StalePermit)?
+            || capture.route() != route
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let source = unsafe { &*FormalRuntime::endpoints_ptr(runtime) }.resolve_wait_source(
+            route.endpoint,
+            security::Rights::from_bits(
+                shared::kernel_abi::ENDPOINT_RIGHT_RECEIVE
+                    | shared::kernel_abi::ENDPOINT_RIGHT_WAIT_RECEIVE,
+            ),
+            shared::kernel_abi::ENDPOINT_REQUEST_AVAILABLE,
+        )?;
+        let waits = unsafe { &*FormalRuntime::waits_ptr(runtime) };
+        let readiness = waits.readiness_after_update(
+            source,
+            shared::kernel_abi::ENDPOINT_FAULT_AVAILABLE,
+            shared::kernel_abi::ENDPOINT_FAULT_AVAILABLE,
+        )?;
+        let preview =
+            waits.preflight_publish_readiness_batch::<1>(&[(source, readiness, false)])?;
+        let future = unsafe { &*publication }.preflight_formal_future_wake_batch(&preview)?;
+        let deschedule =
+            unsafe { &*publication }.preflight_formal_resumable_deschedule(execution)?;
+        let target = match unsafe { &*publication }
+            .preflight_formal_ready_target_from_future_wakes(&future)
+        {
+            Ok(target) => Some(target),
+            Err(KernelStatus::WouldBlock) => None,
+            Err(error) => return Err(error),
+        };
+        let target_space = if let Some(target) = &target {
+            let next = lifecycle.start_fact(target.process)?;
+            if next.thread != target.thread {
+                return Err(KernelStatus::StalePermit);
+            }
+            unsafe { &*FormalRuntime::boot_generation_ptr(runtime) }
+                .started_root_runtime_facts_after_health_preflight(
+                    unsafe { FormalRuntime::preflight_formal_resumable_idle_generation(runtime) }?,
+                    next,
+                )?;
+            Some(
+                ObjectRef::new(
+                    HandleType::AddressSpace,
+                    next.address_space.slot,
+                    next.address_space.generation,
+                )
+                .ok_or(KernelStatus::StalePermit)?,
+            )
+        } else {
+            None
+        };
+        let old_space = ObjectRef::new(
+            HandleType::AddressSpace,
+            start.address_space.slot,
+            start.address_space.generation,
+        )
+        .ok_or(KernelStatus::StalePermit)?;
+        let switch = lifecycle.preflight_address_space_switch(
+            Some(old_space),
+            target_space,
+            deschedule.virtual_hart,
+        )?;
+        if switch.target_satp() != target.as_ref().map(|next| next.address_space_satp)
+            || !formal_trap_hardware_matches(execution, frame)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        fault.validate_prepared_fault_capture(&capture)?;
+        Ok((capture, preview, future, deschedule, target, switch))
+    })();
+    let (capture, preview, future, deschedule, target, switch) = match prepared {
+        Ok(prepared) => prepared,
+        Err(_) => {
+            return unsafe {
+                formal_handle_terminal_fatal(
+                    runtime,
+                    publication,
+                    execution,
+                    frame,
+                    current_route,
+                    code,
+                )
+            }
+        }
+    };
+    let idle_satp = deschedule.kernel_idle_satp;
+    let hart = deschedule.virtual_hart;
+    unsafe { &mut *FormalRuntime::fault_ptr(runtime) }.commit_fault_capture(capture);
+    unsafe { &mut *publication }.commit_formal_fault_block_publish(&deschedule);
+    let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+    let wakes = waits.commit_publish_readiness_batch(preview);
+    assert_eq!(wakes, *future.wakes());
+    unsafe { &mut *publication }.commit_formal_future_wake_batch(waits, future);
+    unsafe {
+        FormalRuntime::commit_formal_address_space_switch(runtime, switch, |satp| {
+            write_satp(satp.unwrap_or(idle_satp) as u64);
+            core::arch::asm!("sfence.vma", options(nostack));
+        })
+    };
+    unsafe { &mut *publication }.commit_formal_fault_block_clear(deschedule);
+    if let Some(target) = target {
+        unsafe { &mut *publication }.commit_formal_resumable_target_running(
+            PreparedFormalResumableResume {
+                target,
+                virtual_hart: hart,
+            },
+        );
+        unsafe { formal_restore_leaf() }
+    } else {
+        unsafe { formal_resumable_idle_entry() }
+    }
+}
+
+/// Resolve only the current Ready MM's original, uniquely owned provider capability.
+#[cfg(target_arch = "riscv64")]
+unsafe fn formal_fault_pager_endpoint(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    target: shared::kernel_abi::RawHandle,
+    now: security::Deadline,
+) -> Result<ObjectRef, KernelStatus> {
+    use crate::capability::{map_grant_use_error, ObjectAccess};
+    let (current, is_mm) =
+        unsafe { FormalRuntime::validate_formal_current_active_root_trap(runtime) }?;
+    if !is_mm
+        || current.process() != execution.process()
+        || current.thread() != execution.thread()
+        || current.frame() != execution.frame()
+        || current.address_space_satp() != execution.address_space_satp()
+        || current.kernel_stack_top() != execution.kernel_stack_top()
+        || target != shared::system_boot::mm_system_memory_endpoint_handle()
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let table = unsafe { &*publication }.exact_current_handles(execution)?;
+    let rights = security::Rights::from_bits(
+        shared::kernel_abi::ENDPOINT_RIGHT_RECEIVE
+            | shared::kernel_abi::ENDPOINT_RIGHT_WAIT_RECEIVE,
+    );
+    let capability = *table.resolve(target, HandleType::Endpoint, rights)?;
+    if capability.is_borrowed()
+        || table.unique_occupied_handle_for_object(capability.object)? != Some((target, capability))
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let endpoints = crate::endpoint::EndpointAuthority::new(
+        unsafe { &mut *FormalRuntime::endpoints_ptr(runtime) },
+        unsafe { &mut *FormalRuntime::waits_ptr(runtime) },
+    );
+    capability
+        .grant
+        .permits(
+            rights,
+            now,
+            0,
+            endpoints.current_revocation(capability.object)?,
+        )
+        .map_err(map_grant_use_error)?;
+    let route = endpoints.route(capability.object)?;
+    if route.provider != execution.process()
+        || route.publication.interface_id != shared::memory_service::MM_SYSTEM_MEMORY_INTERFACE_ID
+        || route.publication.interface_revision
+            != shared::memory_service::MM_SYSTEM_MEMORY_INTERFACE_REVISION
+        || route.publication.operation_set_id
+            != shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_SET_ID
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    Ok(capability.object)
+}
+
+#[cfg(target_arch = "riscv64")]
+unsafe fn formal_validate_fault_target(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    endpoint: ObjectRef,
+    context: &crate::fault::FaultContext,
+    now: security::Deadline,
+) -> Result<StartFact, KernelStatus> {
+    let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+    let start = lifecycle.start_fact(context.process)?;
+    if start.thread != context.thread
+        || start.address_space != context.address_space
+        || start.lifecycle_epoch != context.lifecycle_epoch
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let route = {
+        let endpoints = crate::endpoint::EndpointAuthority::new(
+            unsafe { &mut *FormalRuntime::endpoints_ptr(runtime) },
+            unsafe { &mut *FormalRuntime::waits_ptr(runtime) },
+        );
+        crate::boot_runtime::authorize_ready_boot_pager_binding(
+            unsafe { &*FormalRuntime::boot_generation_ptr(runtime) },
+            lifecycle,
+            unsafe { &*FormalRuntime::memory_control_ptr(runtime) },
+            &endpoints,
+            start,
+            now,
+        )?
+        .binding()
+    };
+    if route.endpoint != endpoint
+        || route.pager != execution.process()
+        || route.epoch != context.pager_epoch
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    unsafe { &*publication }.preflight_formal_fault_resume(context)?;
+    Ok(start)
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_receive_fault(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> Result<TrapResultWords, KernelStatus> {
+    use shared::kernel_abi::*;
+    if request.control.operation() != ENDPOINT_OPERATION_FAULT_RECEIVE
+        || request.control.mode() != InvokeMode::Receive
+        || request.control.inline_count() != 2
+        || request.control.attachment_count() != 0
+        || request.deadline != AbsoluteDeadline::new(0, 0)
+        || request.descriptor != RawHandle::INVALID
+        || request.inline_words[1] != shared::fault_ipc::ReceivedFaultEnvelope::BYTE_LEN as u64
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let now = unsafe { FormalRuntime::formal_boot_now(runtime) }?;
+    let endpoint = unsafe {
+        formal_fault_pager_endpoint(runtime, publication, execution, request.target, now)
+    }?;
+    let fault = unsafe { &mut *FormalRuntime::fault_ptr(runtime) };
+    let prepared = fault.preflight_next_fault_delivery(
+        endpoint,
+        execution.process(),
+        crate::fault::PagerEpoch::new(1).unwrap(),
+    )?;
+    let context = *prepared.context();
+    let _target = unsafe {
+        formal_validate_fault_target(runtime, publication, execution, endpoint, &context, now)
+    }?;
+    let encoded = context.to_wire()?.encode()?;
+    let source = unsafe { &*FormalRuntime::endpoints_ptr(runtime) }.resolve_wait_source(
+        endpoint,
+        security::Rights::from_bits(ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE),
+        ENDPOINT_REQUEST_AVAILABLE,
+    )?;
+    let remains = fault.fault_delivery_available(
+        endpoint,
+        execution.process(),
+        context.pager_epoch,
+        Some(context.fault),
+    )?;
+    let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+    let readiness = waits.readiness_after_update(
+        source,
+        ENDPOINT_FAULT_AVAILABLE,
+        if remains { ENDPOINT_FAULT_AVAILABLE } else { 0 },
+    )?;
+    let preview = waits.preflight_publish_readiness_batch::<1>(&[(source, readiness, false)])?;
+    let future = unsafe { &*publication }.preflight_formal_future_wake_batch(&preview)?;
+    let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+    let mm = lifecycle.start_fact(execution.process())?;
+    let permit = lifecycle.prepare_current_user_range(
+        request.inline_words[0],
+        encoded.len(),
+        crate::lifecycle::CurrentUserAccess::Write,
+    )?;
+    if permit.process() != mm.process
+        || permit.thread() != mm.thread
+        || permit.address_space() != mm.address_space
+        || permit.lifecycle_epoch() != mm.lifecycle_epoch
+        || permit.address_space_satp() != execution.address_space_satp()
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    fault.validate_prepared_fault_delivery(&prepared)?;
+    crate::uaccess::copy_to_current_user_part(&permit, 0, &[0; 4])?;
+    crate::uaccess::copy_to_current_user_part(&permit, 4, &encoded[4..])?;
+    crate::uaccess::copy_to_current_user_part(&permit, 0, &encoded[..4])?;
+    // Current MM cannot run or issue a reply between revision publication and this gate tail.
+    fault.commit_fault_delivery(prepared);
+    let wakes = waits.commit_publish_readiness_batch(preview);
+    assert_eq!(wakes, *future.wakes());
+    unsafe { &mut *publication }.commit_formal_future_wake_batch(waits, future);
+    Ok(TrapResultWords {
+        words: [KernelStatus::Success as u64, encoded.len() as u64, 0, 0],
+    })
+}
+
+#[cfg(target_arch = "riscv64")]
+unsafe fn formal_read_fault_reply(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> Result<
+    (
+        ObjectRef,
+        shared::fault_ipc::FaultReplyRequest,
+        crate::fault::FaultContext,
+        StartFact,
+    ),
+    KernelStatus,
+> {
+    use crate::capability::{map_grant_use_error, ObjectAccess, BUFFER_READ};
+    use shared::kernel_abi::*;
+    if request.control.operation() != ENDPOINT_OPERATION_FAULT_REPLY
+        || request.control.mode() != InvokeMode::Blocking
+        || request.control.inline_count() != 0
+        || request.control.attachment_count() != 0
+        || request.deadline != AbsoluteDeadline::new(0, 0)
+        || request.descriptor == RawHandle::INVALID
+        || request.inline_words != [0; 2]
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let now = unsafe { FormalRuntime::formal_boot_now(runtime) }?;
+    let endpoint = unsafe {
+        formal_fault_pager_endpoint(runtime, publication, execution, request.target, now)
+    }?;
+    let table = unsafe { &*publication }.exact_current_handles(execution)?;
+    let descriptor = *table.resolve(request.descriptor, HandleType::Buffer, BUFFER_READ)?;
+    if descriptor.is_borrowed() {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let objects = unsafe { &*FormalRuntime::objects_ptr(runtime) };
+    descriptor
+        .grant
+        .permits(
+            BUFFER_READ,
+            now,
+            0,
+            objects.current_revocation(descriptor.object)?,
+        )
+        .map_err(map_grant_use_error)?;
+    let mut bytes = [0; shared::fault_ipc::FaultReplyRequest::WORDS * 8];
+    if objects.buffer_len(descriptor.object)? != bytes.len() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    objects.read_buffer_exact(descriptor.object, &mut bytes)?;
+    let mut words = [0; shared::fault_ipc::FaultReplyRequest::WORDS];
+    for (word, chunk) in words.iter_mut().zip(bytes.chunks_exact(8)) {
+        *word = u64::from_le_bytes(chunk.try_into().unwrap());
+    }
+    let reply = shared::fault_ipc::FaultReplyRequest::from_words(words)?;
+    let context = unsafe { &*FormalRuntime::fault_ptr(runtime) }.authenticated_reply_context(
+        execution.process(),
+        endpoint,
+        crate::fault::FaultReplyHandle::from_wire(reply.reply),
+        reply.expected_mapping_epoch,
+    )?;
+    let start = unsafe {
+        formal_validate_fault_target(runtime, publication, execution, endpoint, &context, now)
+    }?;
+    Ok((endpoint, reply, context, start))
+}
+
+#[cfg(all(target_arch = "riscv64", feature = "c4-memory-import"))]
+#[inline(never)]
+unsafe fn formal_install_anonymous_fault(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    context: crate::fault::FaultContext,
+    start: StartFact,
+) -> Result<TrapResultWords, KernelStatus> {
+    use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure;
+    if context.kind != crate::fault::FaultKind::NotPresent
+        || context.access == crate::fault::AccessKind::Execute
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
+    unsafe { &*publication }.preflight_formal_fault_resume(&context)?;
+    let ledger = unsafe { &*FormalRuntime::boot_generation_ptr(runtime) };
+    let generation = ledger.active_runtime_generation()?;
+    let lifecycle = unsafe { &mut *FormalRuntime::lifecycle_ptr(runtime) };
+    let control = unsafe { &*FormalRuntime::memory_control_ptr(runtime) };
+    let resident = unsafe { &mut *FormalRuntime::resident_ptr(runtime) };
+    if resident.initialized_generation() != Some(generation) {
+        return Err(KernelStatus::StalePermit);
+    }
+    let resident = resident.authority_mut()?;
+    let committed = control.committed_anonymous_page(
+        lifecycle,
+        resident,
+        generation,
+        start,
+        context.fault_page_gva,
+        |active| ledger.validate_active_memory_control(active),
+    )?;
+    let receipt = unsafe { &mut *FormalRuntime::boot_ptr(runtime) }
+        .materialize_anonymous_page(ledger, committed)
+        .map_err(|error| match error {
+            WorkspaceMemoryExchangeFailure::NotSent(status) => status,
+            WorkspaceMemoryExchangeFailure::Uncertain => KernelStatus::WouldBlock,
+            WorkspaceMemoryExchangeFailure::Rejected(status) => match status {
+                shared::workspace_memory_gateway::WorkspaceMemoryStatus::ResourceExhausted => {
+                    KernelStatus::ResourceExhausted
+                }
+                shared::workspace_memory_gateway::WorkspaceMemoryStatus::InvalidRequest => {
+                    KernelStatus::InvalidDescriptor
+                }
+                shared::workspace_memory_gateway::WorkspaceMemoryStatus::Stale => {
+                    KernelStatus::StalePermit
+                }
+                shared::workspace_memory_gateway::WorkspaceMemoryStatus::Conflict => {
+                    KernelStatus::AlreadyCompleted
+                }
+                shared::workspace_memory_gateway::WorkspaceMemoryStatus::WrongState => {
+                    // The local source was Committed and unlocked. HS disagreement is not an
+                    // ordinary uncommitted user page (reported as WrongState before exchange).
+                    KernelStatus::OperationDenied
+                }
+                _ => KernelStatus::ProviderDead,
+            },
+        })?;
+    let resolved = resident.bind_anonymous_backing(receipt)?;
+    // The HS receipt consumed the first projection. Re-read the same retained journal after
+    // binding; any failure leaves the Live backing and dormant leaf available for exact retry.
+    let committed = control.committed_anonymous_page(
+        lifecycle,
+        resident,
+        generation,
+        start,
+        context.fault_page_gva,
+        |active| ledger.validate_active_memory_control(active),
+    )?;
+    let outcome = lifecycle.reply_anonymous_fault_install(
+        unsafe { &mut *FormalRuntime::fault_ptr(runtime) },
+        resident,
+        execution.process(),
+        start,
+        context,
+        &committed,
+        resolved,
+        |thread, outcome| {
+            assert_eq!(thread, context.thread);
+            assert_eq!(outcome, crate::fault::FaultReplyOutcome::Installed);
+            unsafe { &mut *publication }.commit_formal_fault_resume(&context);
+        },
+    )?;
+    assert_eq!(outcome, crate::fault::FaultReplyOutcome::Installed);
+    Ok(TrapResultWords {
+        words: [KernelStatus::Success as u64, 1, 0, 0],
+    })
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_mm_fault_capability(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let result =
+        if request.control.operation() == shared::kernel_abi::ENDPOINT_OPERATION_FAULT_RECEIVE {
+            unsafe { formal_receive_fault(runtime, publication, execution, request) }
+        } else {
+            match unsafe { formal_read_fault_reply(runtime, publication, execution, request) } {
+                Err(status) => Err(status),
+                Ok((endpoint, reply, context, start)) => {
+                    if reply.action != shared::fault_ipc::FaultReplyAction::InstallAnonymous {
+                        return unsafe {
+                            formal_handle_fault_terminal(
+                                runtime,
+                                publication,
+                                execution,
+                                frame,
+                                continuation,
+                                endpoint,
+                                reply,
+                            )
+                        };
+                    }
+                    #[cfg(feature = "c4-memory-import")]
+                    {
+                        unsafe {
+                            formal_install_anonymous_fault(
+                                runtime,
+                                publication,
+                                execution,
+                                context,
+                                start,
+                            )
+                        }
+                    }
+                    #[cfg(not(feature = "c4-memory-import"))]
+                    {
+                        let _ = (context, start);
+                        Err(KernelStatus::UnsupportedOperation)
+                    }
+                }
+            }
+        };
+    return_formal_reply(
+        runtime,
+        execution,
+        frame,
+        continuation,
+        result.unwrap_or_else(formal_trap_failure),
+    );
+}
+
+#[cfg(target_arch = "riscv64")]
+fn fault_terminal_result(outcome: crate::fault::FaultReplyOutcome) -> TrapResultWords {
+    use crate::fault::{FaultFailReason, FaultReplyOutcome, MemoryViolationReason};
+    let (outcome, detail) = match outcome {
+        FaultReplyOutcome::Rejected(MemoryViolationReason::PagerRejected) => (2, 0),
+        FaultReplyOutcome::Failed(FaultFailReason::BackingUnavailable) => (3, 1),
+        FaultReplyOutcome::Failed(FaultFailReason::IntegrityViolation) => (3, 2),
+        FaultReplyOutcome::Cancelled => (4, 0),
+        _ => formal_runtime_stop(),
+    };
+    TrapResultWords {
+        words: [KernelStatus::Success as u64, outcome, detail, 0],
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_fault_terminal(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    endpoint: ObjectRef,
+    request: shared::fault_ipc::FaultReplyRequest,
+) -> ! {
+    let terminal = unsafe { &*FormalRuntime::fault_ptr(runtime) }
+        .preflight_fault_terminal(execution.process(), endpoint, request)
+        .unwrap_or_else(|status| {
+            return_formal_reply(
+                runtime,
+                execution,
+                frame,
+                continuation,
+                formal_trap_failure(status),
+            )
+        });
+    let context = *terminal.context();
+    let now = unsafe { FormalRuntime::formal_boot_now(runtime) }
+        .unwrap_or_else(|_| formal_runtime_stop());
+    unsafe {
+        formal_validate_fault_target(runtime, publication, execution, endpoint, &context, now)
+    }
+    .unwrap_or_else(|status| {
+        return_formal_reply(
+            runtime,
+            execution,
+            frame,
+            continuation,
+            formal_trap_failure(status),
+        )
+    });
+    let (is_pm, is_mm) = unsafe { &*FormalRuntime::boot_generation_ptr(runtime) }
+        .root_is_pm_or_mm(context.process)
+        .unwrap_or_else(|_| formal_runtime_stop());
+    if is_mm {
+        formal_runtime_stop();
+    }
+    let status = match context.access {
+        crate::fault::AccessKind::Execute => 12,
+        crate::fault::AccessKind::Read => 13,
+        crate::fault::AccessKind::Write => 15,
+    };
+    if is_pm {
+        return unsafe {
+            formal_handle_pager_pm_terminal(
+                runtime,
+                publication,
+                execution,
+                frame,
+                continuation,
+                terminal,
+                status,
+            )
+        };
+    }
+    let prepared = (|| {
+        let endpoints = crate::endpoint::EndpointAuthority::new(
+            unsafe { &mut *FormalRuntime::endpoints_ptr(runtime) },
+            unsafe { &mut *FormalRuntime::waits_ptr(runtime) },
+        );
+        let d90 = crate::boot_start::prepare_ordinary_boot_root_exit_d90(
+            unsafe { &*FormalRuntime::boot_generation_ptr(runtime) },
+            unsafe { &*FormalRuntime::lifecycle_ptr(runtime) },
+            &endpoints,
+            unsafe { &*FormalRuntime::fault_ptr(runtime) },
+            context.process,
+            crate::lifecycle::FORMAL_EXIT_OPERATION,
+            crate::lifecycle::TerminationCause::Fault,
+            crate::lifecycle::TerminationActor::Kernel,
+            status,
+        )
+        .map_err(|error| match error {
+            crate::boot_start::BootRootExitError::AuthorityRejected(status) => status,
+            _ => KernelStatus::StalePermit,
+        })?;
+        let future =
+            unsafe { &*publication }.preflight_formal_future_wake_batch(d90.wait_event_batch())?;
+        unsafe { FormalRuntime::revalidate_formal_ordinary_boot_root_d90(runtime, &d90) }?;
+        unsafe { &*publication }.exact_current_handles(execution)?;
+        if !formal_trap_hardware_matches(execution, frame) {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok((d90, future))
+    })();
+    let (d90, future) = prepared.unwrap_or_else(|status| {
+        return_formal_reply(
+            runtime,
+            execution,
+            frame,
+            continuation,
+            formal_trap_failure(status),
+        )
+    });
+    let result = fault_terminal_result(terminal.outcome());
+    let commit =
+        unsafe { FormalRuntime::commit_prevalidated_formal_ordinary_boot_root_d90(runtime, d90) };
+    assert_eq!(commit.wakes(), future.wakes());
+    unsafe { &*publication }.assert_formal_fault_frozen(&context);
+    unsafe { &mut *FormalRuntime::fault_ptr(runtime) }.commit_fault_terminal_after_freeze(terminal);
+    unsafe { &mut *publication }.commit_formal_future_wake_batch(
+        unsafe { &mut *FormalRuntime::waits_ptr(runtime) },
+        future,
+    );
+    // Root loss has marked the generation Unhealthy. The current pager may finish this reply,
+    // then only its existing terminal route is admitted; it cannot resume the rejected target.
+    let after = unsafe { FormalRuntime::validate_formal_unhealthy_mm_trap(runtime) }
+        .unwrap_or_else(|_| formal_runtime_stop());
+    return_formal_revalidated_terminal_reply(execution, after, frame, continuation, result);
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_pager_pm_terminal(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    terminal: crate::fault::PreparedFaultTerminal,
+    status: u64,
+) -> ! {
+    let mut storage = MaybeUninit::<PreparedFormalPmTerminal>::uninit();
+    let plan = storage.as_mut_ptr();
+    if !pm_terminal_plan_within_source_stack(plan as usize, execution.kernel_stack_top()) {
+        formal_runtime_stop();
+    }
+    unsafe {
+        FormalRuntime::prepare_formal_fault_pm_termination_into(
+            runtime,
+            execution,
+            terminal.context(),
+            status,
+            core::ptr::addr_of_mut!((*plan).d90).cast(),
+        )
+    }
+    .unwrap_or_else(|status| {
+        return_formal_reply(
+            runtime,
+            execution,
+            frame,
+            continuation,
+            formal_trap_failure(status),
+        )
+    });
+    let preview = unsafe { (*plan).d90.assume_init_ref() }
+        .event_preview()
+        .unwrap_or_else(|| formal_runtime_stop());
+    unsafe { &*publication }
+        .preflight_formal_future_wake_batch_into(preview, unsafe {
+            core::ptr::addr_of_mut!((*plan).future_wakes).cast()
+        })
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let source = unsafe { &*publication }
+        .preflight_formal_terminal_deschedule(execution)
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+    let mm_start = lifecycle
+        .start_fact(execution.process())
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let old_space = ObjectRef::new(
+        HandleType::AddressSpace,
+        mm_start.address_space.slot,
+        mm_start.address_space.generation,
+    )
+    .unwrap();
+    let switch = lifecycle
+        .preflight_address_space_switch(Some(old_space), None, source.virtual_hart)
+        .unwrap_or_else(|_| formal_runtime_stop());
+    if !formal_trap_hardware_matches(execution, frame) {
+        formal_runtime_stop();
+    }
+    unsafe {
+        core::ptr::addr_of_mut!((*plan).publication).write(MaybeUninit::new(source));
+        core::ptr::addr_of_mut!((*plan).address_space).write(MaybeUninit::new(switch));
+        core::ptr::addr_of_mut!((*plan).fault_terminal).write(Some(terminal));
+        formal_pm_terminal_entry(plan)
+    }
+}
+
 /// Formal production dispatch for the current M1 slice. Every invocation re-derives the exact
 /// active-root execution and HandleTable, validates hardware state before and after the
 /// synchronous authority operation, commits one canonical reply, then returns only through
@@ -6083,6 +6998,26 @@ unsafe fn formal_handle_mm_capability(
     request: shared::kernel_abi::CapInvokeRequest,
 ) -> ! {
     let mm_armed = matches!(current_route, FormalCurrentRoute::MmArmed);
+    if current_route == FormalCurrentRoute::MmActive
+        && request.target == shared::system_boot::mm_system_memory_endpoint_handle()
+        && matches!(
+            request.control.operation(),
+            shared::kernel_abi::ENDPOINT_OPERATION_FAULT_RECEIVE
+                | shared::kernel_abi::ENDPOINT_OPERATION_FAULT_REPLY
+        )
+    {
+        return unsafe {
+            formal_handle_mm_fault_capability(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                continuation,
+                request,
+            )
+        };
+    }
+
     if !mm_armed
         && request.target == shared::system_boot::mm_system_memory_endpoint_handle()
         && request.control.operation() == ENDPOINT_OPERATION_RECEIVE
@@ -6222,11 +7157,13 @@ unsafe fn formal_handle_mm_capability_basic(
                     .target
                     .decode()
                     .is_some_and(|parts| parts.kind == HandleType::MemoryControl)
-                && matches!(
+                && (matches!(
                     request.control.operation(),
                     shared::kernel_abi::MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT
                         | shared::kernel_abi::MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT
-                ) =>
+                ) || (cfg!(feature = "c4-memory-import")
+                    && request.control.operation()
+                        == shared::kernel_abi::MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS)) =>
         {
             let now = match unsafe { FormalRuntime::formal_boot_now(runtime) } {
                 Ok(now) => now,
@@ -7789,6 +8726,31 @@ unsafe fn formal_handle_ordinary_clock_now(
 
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
+unsafe fn formal_handle_boot_fault_key_install(
+    runtime: *mut FormalRuntime,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    source: u64,
+) -> ! {
+    let status = unsafe {
+        FormalRuntime::dispatch_formal_boot_fault_key_install(runtime, execution, source)
+    }
+    .err()
+    .unwrap_or(KernelStatus::Success);
+    return_formal_reply(
+        runtime,
+        execution,
+        trapped_frame,
+        continuation,
+        TrapResultWords {
+            words: [status as u64, 0, 0, 0],
+        },
+    )
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
 unsafe fn formal_handle_ordinary_describe_boot_context(
     runtime: *mut FormalRuntime,
     publication: *mut FormalPublicationState,
@@ -7858,8 +8820,11 @@ unsafe fn formal_handle_pm_capability(
     let result = match decoded {
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
             if pm_current
-                && request.target == shared::system_boot::pm_boot_clock_handle()
-                && request.control.operation() == shared::kernel_abi::CLOCK_OPERATION_NOW =>
+                && request.control.operation() == shared::kernel_abi::CLOCK_OPERATION_NOW
+                && request
+                    .target
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::Clock) =>
         {
             let publication = unsafe { &*publication };
             let table = publication
@@ -9879,6 +10844,22 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
             )
         },
         FormalTrapCause::SynchronousFatal { code }
+            if matches!(code, 12 | 13 | 15)
+                && matches!(
+                    current_route,
+                    FormalCurrentRoute::Pm | FormalCurrentRoute::Ordinary
+                ) =>
+        unsafe {
+            formal_handle_memory_fault(
+                runtime,
+                publication,
+                &execution,
+                &frame,
+                current_route,
+                code,
+            )
+        },
+        FormalTrapCause::SynchronousFatal { code }
             if pm_current || ordinary_current || mm_current =>
         unsafe {
             formal_handle_terminal_fatal(
@@ -10098,6 +11079,11 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
             )
         },
         Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+            shared::kernel_abi::CurrentExecutionRequest::BootInstallFaultReplyKey { source },
+        )) if ordinary_current => unsafe {
+            formal_handle_boot_fault_key_install(runtime, &execution, &frame, continuation, source)
+        },
+        Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
             shared::kernel_abi::CurrentExecutionRequest::BootRootReady {
                 ready_contract_digest,
             },
@@ -10227,10 +11213,18 @@ mod tests {
 
     #[test]
     fn formal_kernel_stack_and_ipc_live_set_profile_is_bounded() {
-        assert_eq!(KERNEL_STACK_BYTES, 256 * 1024);
+        #[cfg(not(feature = "c4-memory-import"))]
+        assert_eq!(
+            (KERNEL_STACK_BYTES, FORMAL_IPC_LIVE_SET_LIMIT_BYTES),
+            (256 * 1024, 240 * 1024)
+        );
+        #[cfg(feature = "c4-memory-import")]
+        assert_eq!(
+            (KERNEL_STACK_BYTES, FORMAL_IPC_LIVE_SET_LIMIT_BYTES),
+            (512 * 1024, 496 * 1024)
+        );
         assert_eq!(core::mem::size_of::<KernelStack>(), KERNEL_STACK_BYTES);
         assert_eq!(PRODUCTION_THREAD_SLOTS, 32);
-        assert_eq!(FORMAL_IPC_LIVE_SET_LIMIT_BYTES, 240 * 1024);
         assert_eq!(FORMAL_NON_IPC_STACK_RESERVE_BYTES, 16 * 1024);
         assert!(FORMAL_IPC_LIVE_SET_BYTES <= FORMAL_IPC_LIVE_SET_LIMIT_BYTES);
         assert_eq!(
@@ -10655,10 +11649,7 @@ mod tests {
         assert!(!batch_tail.contains("preflight_take_result"));
         assert!(tail.ends_with("formal_kernel_idle_entry()\n    }"));
         let clear_start = source.find("fn commit_frozen_current_clear(").unwrap();
-        let clear_end = clear_start
-            + source[clear_start..]
-                .find("\n    }\n\n    /// Project the exact current")
-                .unwrap();
+        let clear_end = clear_start + source[clear_start..].find("\n    }").unwrap();
         let clear = &source[clear_start..clear_end];
         assert!(!clear.contains("Result<"));
         assert!(!clear.contains("assert!"));
@@ -13454,6 +14445,26 @@ mod tests {
     }
 
     #[test]
+    fn formal_pm_clock_route_defers_slot_authority_to_current_publication() {
+        let source = include_str!("formal_runtime.rs");
+        let start = source
+            .find("unsafe fn formal_handle_pm_capability(")
+            .unwrap();
+        let end = source[start..]
+            .find("unsafe fn formal_handle_pm_start_commit(")
+            .unwrap()
+            + start;
+        let route = &source[start..end];
+        assert!(route.contains("parts.kind == HandleType::Clock"));
+        assert!(!route.contains("pm_boot_clock_handle"));
+        let table = route.find("exact_current_handles(execution)").unwrap();
+        let dispatch = route
+            .find("dispatch_formal_clock_now(runtime, execution, table, request)")
+            .unwrap();
+        assert!(table < dispatch);
+    }
+
+    #[test]
     fn formal_pm_post_mm_start_commit_is_a_dedicated_leaf() {
         let source = include_str!("formal_runtime.rs");
         let classifier = source
@@ -14646,5 +15657,160 @@ mod tests {
             MM_REPLY_SCRATCH_EMPTY
         );
         drop(unsafe { scratch.assume_init() });
+    }
+
+    mod formal_fault_tests {
+        use super::*;
+
+        fn fault_origin() -> crate::fault::FaultOrigin {
+            crate::fault::FaultOrigin {
+                subject: crate::lifecycle::ExecutionSubject::User(
+                    crate::lifecycle::UserId::new(1).unwrap(),
+                ),
+                workspace: crate::lifecycle::WorkspaceId::new(1).unwrap(),
+                package_instance: crate::lifecycle::PackageInstanceId::new(1).unwrap(),
+            }
+        }
+
+        fn fault_context(
+            process: ObjectRef,
+            thread: ObjectRef,
+            instruction_pc: u64,
+        ) -> crate::fault::FaultContext {
+            let mut bytes = [0u8; 24];
+            bytes[4..8].copy_from_slice(&1u32.to_le_bytes());
+            let capability = shared::fault_ipc::FaultReplyCapability::from_bytes(bytes).unwrap();
+            crate::fault::FaultContext {
+                fault: crate::fault::FaultId {
+                    slot: thread.slot,
+                    generation: 1,
+                },
+                process,
+                lifecycle_epoch: crate::lifecycle::LifecycleEpoch::new(1).unwrap(),
+                thread,
+                address_space: crate::lifecycle::AddressSpaceId::new(0, 1).unwrap(),
+                pager_epoch: crate::fault::PagerEpoch::new(1).unwrap(),
+                mapping: crate::lifecycle::MappingId::new(1).unwrap(),
+                mapping_epoch: 1,
+                fault_page_gva: 0x4000,
+                instruction_pc,
+                access: crate::fault::AccessKind::Read,
+                kind: crate::fault::FaultKind::NotPresent,
+                origin: fault_origin(),
+                charge_owner: crate::lifecycle::ChargeOwner {
+                    subject: fault_origin().subject,
+                    workspace: fault_origin().workspace,
+                    package_instance: fault_origin().package_instance,
+                },
+                reply: crate::fault::FaultReplyHandle::from_wire(capability),
+            }
+        }
+
+        fn running_publication() -> (
+            Box<PublicationFixture>,
+            ObjectRef,
+            ObjectRef,
+            FormalFirstVuExecution,
+        ) {
+            let mut fixture = PublicationFixture::new();
+            let mut publication = fixture.token();
+            let process = object(HandleType::Process, 0, 1);
+            let thread = object(HandleType::Thread, 0, 1);
+            publish_ready_thread(&mut publication, process, thread, 0x1001);
+            make_running(&mut publication, process, thread, 0x1001);
+            let state = unsafe { &*publication.state };
+            let execution = unsafe {
+                FormalFirstVuExecution::new(
+                    process,
+                    thread,
+                    state.current_address_space_satp,
+                    state.current_context,
+                    state.current_kernel_stack_top,
+                )
+            };
+            (fixture, process, thread, execution)
+        }
+
+        #[test]
+        fn fault_block_preserves_exact_pc_and_has_no_wait_id_then_resumes_exact_context() {
+            let (mut fixture, process, thread, execution) = running_publication();
+            let mut publication = fixture.token();
+            let context = fault_context(
+                process,
+                thread,
+                unsafe { &*publication.state }.threads[0].frame.sepc as u64,
+            );
+            let registers = unsafe { &*publication.state }.threads[0].frame.regs;
+            let prepared = unsafe { &*publication.state }
+                .preflight_formal_resumable_deschedule(&execution)
+                .unwrap();
+            unsafe { &mut *publication.state }.commit_formal_fault_block_publish(&prepared);
+            let blocked = &unsafe { &*publication.state }.threads[0];
+            assert_eq!(blocked.state, ThreadState::FaultBlocked);
+            assert!(blocked.wait.is_none());
+            assert_eq!(blocked.frame.sepc as u64, context.instruction_pc);
+            assert_eq!(blocked.frame.regs, registers);
+            assert!(matches!(
+                unsafe { &*publication.state }.preflight_formal_next_ready_target(),
+                Err(KernelStatus::WouldBlock)
+            ));
+            unsafe { &mut *publication.state }.commit_formal_fault_block_clear(prepared);
+
+            let mut stale_pc = context;
+            stale_pc.instruction_pc += 4;
+            assert!(unsafe { &*publication.state }
+                .preflight_formal_fault_resume(&stale_pc)
+                .is_err());
+            let mut stale_thread = context;
+            stale_thread.thread = ObjectRef::new(HandleType::Thread, 0, 2).unwrap();
+            assert!(unsafe { &*publication.state }
+                .preflight_formal_fault_resume(&stale_thread)
+                .is_err());
+            let mut stale_process = context;
+            stale_process.process = ObjectRef::new(HandleType::Process, 0, 2).unwrap();
+            assert!(unsafe { &*publication.state }
+                .preflight_formal_fault_resume(&stale_process)
+                .is_err());
+            assert!(unsafe { &*publication.state }
+                .preflight_formal_fault_resume(&context)
+                .is_ok());
+            unsafe { &mut *publication.state }.commit_formal_fault_resume(&context);
+            assert_eq!(
+                unsafe { &*publication.state }.threads[0].state,
+                ThreadState::Ready
+            );
+            assert!(unsafe { &*publication.state }
+                .preflight_formal_fault_resume(&context)
+                .is_err());
+        }
+
+        #[test]
+        fn fault_block_is_admitted_to_exact_lifecycle_freeze_but_cannot_resume_frozen_thread() {
+            let (mut fixture, process, thread, execution) = running_publication();
+            let mut publication = fixture.token();
+            let context = fault_context(
+                process,
+                thread,
+                unsafe { &*publication.state }.threads[0].frame.sepc as u64,
+            );
+            let prepared = unsafe { &*publication.state }
+                .preflight_formal_resumable_deschedule(&execution)
+                .unwrap();
+            unsafe { &mut *publication.state }.commit_formal_fault_block_publish(&prepared);
+            unsafe { &mut *publication.state }.commit_formal_fault_block_clear(prepared);
+            commit_lifecycle_freeze(
+                &mut publication,
+                &mut fixture.waits,
+                process,
+                &[ThreadKey::new(0, 1).unwrap()],
+            );
+            assert_eq!(
+                unsafe { &*publication.state }.threads[0].state,
+                ThreadState::Frozen
+            );
+            assert!(unsafe { &*publication.state }
+                .preflight_formal_fault_resume(&context)
+                .is_err());
+        }
     }
 }

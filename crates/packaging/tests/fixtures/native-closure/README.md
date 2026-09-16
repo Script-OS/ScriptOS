@@ -33,9 +33,9 @@ install MM mappings, seal a NativeLoadPlan or grant execution authority.
 From the repository root, with LLVM and the stable Rust toolchain on PATH:
 
 ```sh
-cargo +stable run -p packaging --example build-native-closure-corpus -- \
+/opt/homebrew/bin/cargo run -p packaging --example build-native-closure-corpus -- \
   target/native-closure-rebuild /absolute/path/to/test-key.der
-RUST_MIN_STACK=33554432 cargo +stable test -p packaging --test native_code_closure_corpus
+RUST_MIN_STACK=33554432 /opt/homebrew/bin/cargo test -p packaging --test native_code_closure_corpus
 ```
 
 The output directory must not exist. Use a test key authorized for local fixtures;
@@ -51,6 +51,9 @@ ABI/EntryContract descriptors and native note inputs.
 LLVM binaries/versions, target flags, commands, linker inputs, local environment
 and the public test builder. Cargo does not compile these Native payloads; its
 record explicitly identifies that fact and the host generator invocation. This
-is a local observation, not a hermetic-host claim. Two fresh builds produced
-identical ELF/manifest/contract/source artifacts; attestations may change with
-the recorded invocation, environment or test signer.
+is a local observation, not a hermetic-host claim. The 2026-09-13 rebuild uses
+`SOS.RV64.ABI.v2`, kernel ABI 10 and Startup ABI 2 from the shared requirement
+and entry descriptors. Each full and sectionless variant passes the current
+self/profile/provenance gate; attestations change with the recorded invocation,
+environment or test signer. This closure rebuild was performed once; the adjacent
+ordinary native-content corpus was rebuilt twice and compared byte for byte.

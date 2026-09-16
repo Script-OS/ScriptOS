@@ -9,19 +9,42 @@ use crate::{
     boot_root::{MAX_INITIAL_HANDLE_ENTRIES, MAX_ROOT_IMAGE_MAPPINGS},
     memory_security::MemorySecurityClass,
 };
+#[cfg(feature = "c4-memory-import")]
+use crate::{boot_policy::MachineMemoryReserves, resource_policy::MemoryPageLimits};
 
+#[cfg(not(feature = "c4-memory-import"))]
 pub const BOOT_MEMORY_IMPORT_STREAM_MAGIC: u64 = u64::from_le_bytes(*b"SOSMMI5\0");
-pub const BOOT_MEMORY_IMPORT_STREAM_REVISION: u32 = 5;
+#[cfg(feature = "c4-memory-import")]
+pub const BOOT_MEMORY_IMPORT_STREAM_MAGIC: u64 = u64::from_le_bytes(*b"SOSMMI6\0");
+pub const C3_BOOT_MEMORY_IMPORT_STREAM_REVISION: u32 = 5;
+pub const C4_BOOT_MEMORY_IMPORT_STREAM_REVISION: u32 = 6;
+pub const BOOT_MEMORY_IMPORT_STREAM_REVISION: u32 = if cfg!(feature = "c4-memory-import") {
+    C4_BOOT_MEMORY_IMPORT_STREAM_REVISION
+} else {
+    C3_BOOT_MEMORY_IMPORT_STREAM_REVISION
+};
 pub const BOOT_MEMORY_IMPORT_STREAM_FLAGS: u32 = 0;
+#[cfg(not(feature = "c4-memory-import"))]
 pub const BOOT_MEMORY_IMPORT_TRANSFER_DOMAIN: &[u8] =
     b"ScriptOS Boot Memory Import Substrate Stream v5\0";
+#[cfg(feature = "c4-memory-import")]
+pub const BOOT_MEMORY_IMPORT_TRANSFER_DOMAIN: &[u8] =
+    b"ScriptOS Boot Memory Import Substrate Stream v6\0";
 
+#[cfg(not(feature = "c4-memory-import"))]
 pub const BOOT_MEMORY_IMPORT_HEADER_WORDS: usize = 24;
+#[cfg(feature = "c4-memory-import")]
+pub const BOOT_MEMORY_IMPORT_HEADER_WORDS: usize = 38;
 pub const BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS: usize = 3;
+#[cfg(not(feature = "c4-memory-import"))]
 pub const BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS: usize = 16;
+#[cfg(feature = "c4-memory-import")]
+pub const BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS: usize = 19;
 pub const BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS: usize = 52;
 pub const BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS: usize = 24;
 pub const BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS: usize = 16;
+#[cfg(feature = "c4-memory-import")]
+pub const BOOT_MEMORY_IMPORT_POLICY_WORDS: usize = 14;
 
 const ROOT_RECORD_TAG: u64 = 1;
 const OBJECT_RECORD_TAG: u64 = 2;
@@ -72,6 +95,94 @@ pub struct BootMemoryImportStreamHeader {
     pub next_security_scope_id: u64,
     pub registry_digest: [u8; 32],
     pub transfer_digest: [u8; 32],
+    #[cfg(feature = "c4-memory-import")]
+    pub memory_policy: BootMemoryImportPolicy,
+}
+
+/// Authority-free snapshot from the exact sealed BootMemoryHandoff. The digest binds the
+/// producer's verified machine policy; it is not an independently presentable approval receipt.
+#[cfg(feature = "c4-memory-import")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootMemoryImportPolicy {
+    pub machine_policy_epoch: u64,
+    pub system_workspace_id: u64,
+    pub workspace_generation: u32,
+    pub boot_service_set_policy_digest: [u8; 32],
+    pub workspace_limits: MemoryPageLimits,
+    pub reserves: MachineMemoryReserves,
+}
+
+#[cfg(feature = "c4-memory-import")]
+impl BootMemoryImportPolicy {
+    pub const fn is_well_formed(self) -> bool {
+        let mut digest_nonzero = false;
+        let mut index = 0;
+        while index < self.boot_service_set_policy_digest.len() {
+            digest_nonzero |= self.boot_service_set_policy_digest[index] != 0;
+            index += 1;
+        }
+        self.machine_policy_epoch != 0
+            && self.system_workspace_id != 0
+            && self.workspace_generation != 0
+            && digest_nonzero
+            && self.workspace_limits.is_well_formed()
+            && self.reserves.total_pages().is_some()
+    }
+
+    pub fn encode(self, output: &mut [u64]) -> Result<(), BootMemoryImportStreamError> {
+        if output.len() != BOOT_MEMORY_IMPORT_POLICY_WORDS || !self.is_well_formed() {
+            return Err(BootMemoryImportStreamError::InvalidRecord);
+        }
+        output[0] = self.machine_policy_epoch;
+        output[1] = self.system_workspace_id;
+        output[2] = u64::from(self.workspace_generation);
+        for (i, chunk) in self
+            .boot_service_set_policy_digest
+            .chunks_exact(8)
+            .enumerate()
+        {
+            output[3 + i] = u64::from_le_bytes(chunk.try_into().unwrap());
+        }
+        output[7] = self.workspace_limits.virtual_pages;
+        output[8] = self.workspace_limits.preserve_pages;
+        output[9] = self.workspace_limits.resident_pages;
+        output[10] = self.reserves.machine_pages;
+        output[11] = self.reserves.workspace_pages;
+        output[12] = self.reserves.pager_pages;
+        output[13] = self.reserves.reclaim_pages;
+        Ok(())
+    }
+
+    pub fn decode(words: &[u64]) -> Result<Self, BootMemoryImportStreamError> {
+        if words.len() != BOOT_MEMORY_IMPORT_POLICY_WORDS || words[2] >> 32 != 0 {
+            return Err(BootMemoryImportStreamError::InvalidRecord);
+        }
+        let mut digest = [0u8; 32];
+        for i in 0..4 {
+            digest[i * 8..(i + 1) * 8].copy_from_slice(&words[3 + i].to_le_bytes());
+        }
+        let policy = Self {
+            machine_policy_epoch: words[0],
+            system_workspace_id: words[1],
+            workspace_generation: words[2] as u32,
+            boot_service_set_policy_digest: digest,
+            workspace_limits: MemoryPageLimits {
+                virtual_pages: words[7],
+                preserve_pages: words[8],
+                resident_pages: words[9],
+            },
+            reserves: MachineMemoryReserves {
+                machine_pages: words[10],
+                workspace_pages: words[11],
+                pager_pages: words[12],
+                reclaim_pages: words[13],
+            },
+        };
+        policy
+            .is_well_formed()
+            .then_some(policy)
+            .ok_or(BootMemoryImportStreamError::InvalidRecord)
+    }
 }
 
 /// Storage-level `(slot, generation)` identity copied out of the import window. It is immutable
@@ -95,6 +206,8 @@ pub struct BootMemoryImportRootRecord {
     pub first_object_slot: u32,
     pub object_count: u32,
     pub object_set_digest: [u8; 32],
+    #[cfg(feature = "c4-memory-import")]
+    pub memory_limits: MemoryPageLimits,
 }
 
 /// One compact owned MemoryObject + MappingRecord projection. Duplicate fields in the wire are
@@ -252,6 +365,8 @@ impl<'a> BootMemoryImportStreamView<'a> {
             return Err(BootMemoryImportStreamError::InvalidDigest);
         }
 
+        #[cfg(feature = "c4-memory-import")]
+        let memory_policy = BootMemoryImportPolicy::decode(&words[24..38])?;
         let header = BootMemoryImportStreamHeader {
             logical_word_count,
             root_count,
@@ -267,6 +382,8 @@ impl<'a> BootMemoryImportStreamView<'a> {
             next_security_scope_id: words[13],
             registry_digest,
             transfer_digest,
+            #[cfg(feature = "c4-memory-import")]
+            memory_policy,
         };
         let view = Self { words, header };
         view.validate_records()?;
@@ -470,6 +587,12 @@ fn decode_root_record(
         first_object_slot: low_u32(record[11]),
         object_count: high_u32(record[11]),
         object_set_digest: digest_at(record, 12)?,
+        #[cfg(feature = "c4-memory-import")]
+        memory_limits: MemoryPageLimits {
+            virtual_pages: record[16],
+            preserve_pages: record[17],
+            resident_pages: record[18],
+        },
     })
 }
 
@@ -618,6 +741,12 @@ fn validate_root_records(
         {
             return Err(BootMemoryImportStreamError::InvalidRecord);
         }
+        #[cfg(feature = "c4-memory-import")]
+        if !root_memory_limits(record).fits_within(view.header.memory_policy.workspace_limits)
+            || record[16] > (record[5] - record[4]) / PAGE_BYTES
+        {
+            return Err(BootMemoryImportStreamError::InvalidRecord);
+        }
         for previous_index in 0..index {
             if view.root_payload(previous_index).is_some_and(|previous| {
                 previous[1] == record[1] || previous[2] == record[2] || previous[10] == record[10]
@@ -642,6 +771,15 @@ fn validate_root_records(
         return Err(BootMemoryImportStreamError::InvalidOrder);
     }
     Ok(())
+}
+
+#[cfg(feature = "c4-memory-import")]
+fn root_memory_limits(record: &[u64]) -> MemoryPageLimits {
+    MemoryPageLimits {
+        virtual_pages: record[16],
+        preserve_pages: record[17],
+        resident_pages: record[18],
+    }
 }
 
 fn validate_object_records(
@@ -680,6 +818,10 @@ fn validate_object_records(
         previous = Some((root_index, mapping_index));
         let role = root_role(view, root_index as usize)?;
         validate_charge_owner(record, 7, view.header.generation, role, record[6])?;
+        #[cfg(feature = "c4-memory-import")]
+        if record[6] != view.header.memory_policy.system_workspace_id {
+            return Err(BootMemoryImportStreamError::InvalidIdentity);
+        }
 
         let kind = record[12] & 0xff;
         let share = (record[12] >> 8) & 0xff;
@@ -1185,6 +1327,26 @@ mod tests {
         words[12] = 2;
         words[13] = 2;
         put_digest(&mut words, 14, [0x22; 32]);
+        #[cfg(feature = "c4-memory-import")]
+        BootMemoryImportPolicy {
+            machine_policy_epoch: 1,
+            system_workspace_id: 3,
+            workspace_generation: 1,
+            boot_service_set_policy_digest: [0x23; 32],
+            workspace_limits: MemoryPageLimits {
+                virtual_pages: 4,
+                preserve_pages: 4,
+                resident_pages: 4,
+            },
+            reserves: MachineMemoryReserves {
+                machine_pages: 1,
+                workspace_pages: 1,
+                pager_pages: 1,
+                reclaim_pages: 1,
+            },
+        }
+        .encode(&mut words[24..38])
+        .unwrap();
 
         let root_start = BOOT_MEMORY_IMPORT_HEADER_WORDS;
         put_record_header(
@@ -1208,6 +1370,12 @@ mod tests {
         root[10] = 1;
         root[11] = pack(0, 1);
         put_digest(root, 12, [0x62; 32]);
+        #[cfg(feature = "c4-memory-import")]
+        {
+            root[16] = 4;
+            root[17] = 4;
+            root[18] = 4;
+        }
 
         let object_start = root_start
             + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
@@ -1306,6 +1474,26 @@ mod tests {
         words[12] = 3;
         words[13] = 3;
         put_digest(&mut words, 14, [0x22; 32]);
+        #[cfg(feature = "c4-memory-import")]
+        BootMemoryImportPolicy {
+            machine_policy_epoch: 1,
+            system_workspace_id: 3,
+            workspace_generation: 1,
+            boot_service_set_policy_digest: [0x23; 32],
+            workspace_limits: MemoryPageLimits {
+                virtual_pages: 4,
+                preserve_pages: 4,
+                resident_pages: 4,
+            },
+            reserves: MachineMemoryReserves {
+                machine_pages: 1,
+                workspace_pages: 1,
+                pager_pages: 1,
+                reclaim_pages: 1,
+            },
+        }
+        .encode(&mut words[24..38])
+        .unwrap();
 
         let root_record_words =
             BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS;
@@ -1331,6 +1519,12 @@ mod tests {
                 payload[10] = 2;
                 payload[11] = pack(1, 1);
                 put_digest(payload, 12, [0x64; 32]);
+                #[cfg(feature = "c4-memory-import")]
+                {
+                    payload[16] = 4;
+                    payload[17] = 4;
+                    payload[18] = 4;
+                }
             }
         }
 
@@ -1623,5 +1817,94 @@ mod tests {
             put_digest(&mut words, TRANSFER_DIGEST_START, digest);
             assert!(BootMemoryImportStreamView::parse(&words).is_err());
         }
+    }
+
+    #[test]
+    fn selected_stream_rejects_the_other_memory_import_version() {
+        let mut other = fixture();
+        other[0] = if BOOT_MEMORY_IMPORT_STREAM_REVISION == 5 {
+            u64::from_le_bytes(*b"SOSMMI6\0")
+        } else {
+            u64::from_le_bytes(*b"SOSMMI5\0")
+        };
+        assert_eq!(
+            BootMemoryImportStreamView::parse(&other),
+            Err(BootMemoryImportStreamError::InvalidHeader)
+        );
+        let mut other = fixture();
+        other[1] = if BOOT_MEMORY_IMPORT_STREAM_REVISION == 5 {
+            6
+        } else {
+            5
+        };
+        assert_eq!(
+            BootMemoryImportStreamView::parse(&other),
+            Err(BootMemoryImportStreamError::WrongRevision)
+        );
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn c4_policy_codec_is_exact() {
+        let policy = BootMemoryImportPolicy {
+            machine_policy_epoch: 1,
+            system_workspace_id: 3,
+            workspace_generation: 1,
+            boot_service_set_policy_digest: [0x44; 32],
+            workspace_limits: MemoryPageLimits {
+                virtual_pages: 4,
+                preserve_pages: 3,
+                resident_pages: 2,
+            },
+            reserves: MachineMemoryReserves {
+                machine_pages: 1,
+                workspace_pages: 2,
+                pager_pages: 3,
+                reclaim_pages: 4,
+            },
+        };
+        let mut encoded = [0u64; BOOT_MEMORY_IMPORT_POLICY_WORDS];
+        policy.encode(&mut encoded).unwrap();
+        assert_eq!(BootMemoryImportPolicy::decode(&encoded), Ok(policy));
+        assert!(BootMemoryImportPolicy::decode(&encoded[..13]).is_err());
+        let mut too_long = [0x99u64; BOOT_MEMORY_IMPORT_POLICY_WORDS + 1];
+        let mut too_short = [0x99u64; BOOT_MEMORY_IMPORT_POLICY_WORDS - 1];
+        assert!(BootMemoryImportPolicy::decode(&too_long).is_err());
+        assert!(policy.encode(&mut too_short).is_err());
+        assert!(policy.encode(&mut too_long).is_err());
+        assert!(too_short.iter().chain(&too_long).all(|word| *word == 0x99));
+        let invalid = BootMemoryImportPolicy {
+            machine_policy_epoch: 0,
+            ..policy
+        };
+        let saved = encoded;
+        assert!(invalid.encode(&mut encoded).is_err());
+        assert_eq!(encoded, saved);
+        let mut high = encoded;
+        high[2] = 1 << 32;
+        assert!(BootMemoryImportPolicy::decode(&high).is_err());
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn c4_policy_and_root_tampering_fail_closed() {
+        let mut policy = fixture();
+        policy[24] = 0;
+        let digest = compute_transfer_digest(&policy);
+        put_digest(&mut policy, TRANSFER_DIGEST_START, digest);
+        assert_eq!(
+            BootMemoryImportStreamView::parse(&policy),
+            Err(BootMemoryImportStreamError::InvalidRecord)
+        );
+
+        let root_start = BOOT_MEMORY_IMPORT_HEADER_WORDS + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS;
+        let mut root = fixture();
+        root[root_start + 16] = 5;
+        let digest = compute_transfer_digest(&root);
+        put_digest(&mut root, TRANSFER_DIGEST_START, digest);
+        assert_eq!(
+            BootMemoryImportStreamView::parse(&root),
+            Err(BootMemoryImportStreamError::InvalidRecord)
+        );
     }
 }

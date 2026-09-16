@@ -60,6 +60,21 @@ seed后失效进入ReseedRequired。未来多source policy才可以在一项失�
 
 Entropy Service 自己不能依赖 secure random 才能被 PM/assembler 启动、取得 endpoint、分配内存或注册 provider，否则系统会形成“先有 RNG 才能启动 RNG”的环。它作为 BootServiceSet 中的可降级 root，在 IPC/MM/进程基本机制可用且该root已经通过typed D90/SystemSecret closure capability/admission gate后，以 `Unseeded` 启动；`Unseeded`是合法StartCommit之后的运行时状态，不是允许离线artifact绕过secret teardown gate先运行。PackageRevision 验证、StartCommit 和本地 handle 安装仍走确定性链。只有随后依赖 secure random 的 consumer admission 被它的状态门阻塞。
 
+#### D130-G 启动密钥的唯一消费者
+
+原 FaultDispatchAuthority 在 BootWired 阶段保持 Unarmed。exact Entropy root 的 BootRootReady
+只声明服务可用；首次 CryptoReady 后才从同一个 ProductionEntropyCore/DRBG 生成固定 32-byte
+FaultReply 密钥，使用 `ScriptOS.BootFaultReplyKey.v1\0` 域，并绑定自身 BootGeneration、RootRole、
+EntropyEpoch 与下一 OutputSequence。该生成共用 RandomFill 的健康状态、时钟/reseed 门、调用与
+字节预算，不伪造 kernel caller FillContext，不建立第二个 CSPRNG。
+
+密钥写在现有 private SystemSecret 栈，通过 Native ABI v7.1 的当前执行 bootstrap deposit
+同步提交。内核先按原 ledger 和 live lifecycle 验证 exact Ready Entropy，再读取整个 secret range，
+最后一次性 arm 原 owner。服务与内核清除各自显式临时缓冲区；无非零密钥不得 arm，已 Armed
+请求在读取前拒绝。生成推进的序列不因 trap 失败回滚；发送后错误进入原 D90 终止路径，不自动
+重试。reseed 不触发 re-arm。后续 Entropy 失效不撤回已经生成的内核密钥，也不能替换它；generation
+关闭与 FaultReply 原撤销约束继续生效。该启动例外不授予普通服务读取内核随机字节的能力。
+
 ### 2.23.3 对外接口不是 `/dev/random`
 
 包若需要随机性，在 requirement 中声明 `RandomInterface`；assembler 按 workspace policy 绑定 exact Entropy Service endpoint，并在 `InitialHandleTable` 中显式传给进程。Native runtime 与 WASI `random.get` 只做进程内 ABI 适配，不得在缺少 endpoint 时退回时间戳、地址哈希或固定 PRNG。原生 namespace 不建立 ambient `/dev/random`/`/dev/urandom`；Linux personality 日后可以在自己的 sandbox 中投影，但底层仍必须使用同一 endpoint 与授权。

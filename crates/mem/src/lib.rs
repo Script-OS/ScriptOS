@@ -1,468 +1,856 @@
-//! ScriptOS size-class heap (MEM-1).
-//!
-//! Inspired by mimalloc (size classes + per-class free lists + in-band
-//! header) but **not a port**: `no_std`, no `alloc`, single-hart, caller
-//! arena. MEM-7 coalesces adjacent large frees. MEM-8: 64 KiB pages
-//! (small arenas stay one page). TLS shards remain later.
-//!
-//! MEM-2：16-byte header so user pointers are 16-aligned (`GlobalAlloc`).
-//!
-//! Architecture constraints: [`../README.md`](../README.md).
-
-#![cfg_attr(not(test), no_std)]
-
+//! D122 page-local Native allocator core. No OS backing authority and no `alloc`.
+//! Caller arenas serve host/bootstrap; `runtime-native::heap` owns the C4 MM slow path.
+#![no_std]
+mod page;
+#[cfg(test)]
+mod backing_tests;
 use core::ptr::NonNull;
+pub use page::Page;
+use page::{LARGE, SMALL, TAIL, UNUSED};
 
-/// 16-byte header immediately before the user pointer.
-///
-/// ```text
-/// [0..4]   size   u32  payload bytes (class size or large size)
-/// [4]      class  u8   0..N-1 or CLASS_LARGE
-/// [5]      magic  u8   MAGIC_LIVE / MAGIC_FREE
-/// [6..16]  pad         keeps the user pointer 16-aligned
-/// ```
-const HEADER_SIZE: usize = 16;
-const ALIGN: usize = 16;
-const MAGIC_LIVE: u8 = 0xA5;
-const MAGIC_FREE: u8 = 0x5A;
-const CLASS_LARGE: u8 = 0xFF;
-
-/// Small-object size classes (user payload, not including the header).
-/// Subset of mimalloc's small bins — enough to replace hardcoded buffers
-/// without a 64 KiB page heap.
-pub const SIZE_CLASSES: [u16; 13] = [16, 32, 48, 64, 80, 96, 128, 192, 256, 384, 512, 768, 1024];
-
-const N_CLASSES: usize = SIZE_CLASSES.len();
-
-/// Largest size-class payload. Bigger requests go through the large path.
-pub const MAX_CLASS: usize = SIZE_CLASSES[N_CLASSES - 1] as usize;
-
-/// MEM-8 page size. Arenas smaller than this (tmpfs 8KiB) are one page.
+/// Tuning profile, not ABI. Every allocation page is aligned to this size.
 pub const PAGE: usize = 64 * 1024;
-const MAX_PAGES: usize = 32;
+pub const MAX_PAGES: usize = 64;
+pub const SIZE_CLASSES: [u16; 23] = [
+    16, 32, 48, 64, 80, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192,
+    12288, 16384, 24576, 32768,
+];
+pub const MAX_CLASS: usize = SIZE_CLASSES[SIZE_CLASSES.len() - 1] as usize;
+const CLASSES: usize = SIZE_CLASSES.len();
 
-/// Size-class heap over a caller-owned arena.
-///
-/// Free-list nodes live in the payload of freed blocks (every class is
-/// ≥16 bytes, so an 8-byte next pointer fits). Large objects use a
-/// first-fit list (MEM-7 coalesces). MEM-8 recycles empty 64KiB pages.
-pub struct Heap {
-    base: *mut u8,
-    cap: usize,
-    /// Unified bump (single-page arenas only).
-    bump: usize,
-    /// Heads point at the **header**, not the user payload.
-    free: [*mut u8; N_CLASSES],
-    large: *mut u8,
-    page_sz: usize,
-    n_pages: usize,
-    /// Class pages carved from the low end (split mode).
-    virgin: usize,
-    page_live: [u16; MAX_PAGES],
-    page_bump: [u16; MAX_PAGES],
-    page_free: u32,
-    /// Bytes consumed from the high end (split mode large objects).
-    large_used: usize,
-    current: usize,
+/// Runtime-local ownership identity; never a transferable capability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Owner {
+    pub thread: u64,
+    pub epoch: u64,
 }
 
-impl Heap {
-    /// Wrap `arena[..len]`.
-    ///
-    /// # Safety
-    /// `arena` must be 16-aligned, valid for `len` bytes, and exclusively
-    /// owned for the lifetime of the `Heap`.
-    pub unsafe fn new(arena: *mut u8, len: usize) -> Self {
-        debug_assert!(!arena.is_null());
-        debug_assert!((arena as usize) % ALIGN == 0);
-        let page_sz = if len >= PAGE { PAGE } else { len.max(1) };
-        let n_pages = (len / page_sz).min(MAX_PAGES).max(1);
-        Self {
-            base: arena,
-            cap: len,
-            bump: 0,
-            free: [core::ptr::null_mut(); N_CLASSES],
-            large: core::ptr::null_mut(),
-            page_sz,
-            n_pages,
-            virgin: 0,
-            page_live: [0; MAX_PAGES],
-            page_bump: [0; MAX_PAGES],
-            page_free: 0,
-            large_used: 0,
-            current: usize::MAX,
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    InvalidArena,
+    InvalidOwner,
+    InvalidSize,
+    InvalidPointer,
+    Corrupt,
+    Exhausted,
+    GenerationExhausted,
+    BackingPending,
+    BackingUnavailable,
+    InvalidRange,
+    NotEmpty,
+}
 
-    fn split_mode(&self) -> bool {
-        self.n_pages > 1
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackingAction {
+    Commit,
+    Decommit,
+}
 
-    /// Bytes still sitting past the bump pointer (not counting freed slots).
-    pub fn remaining(&self) -> usize {
-        if self.split_mode() {
-            self.cap
-                .saturating_sub(self.virgin.saturating_mul(self.page_sz))
-                .saturating_sub(self.large_used)
+/// An exact, single-use selector for one external backing transition.
+/// This value carries identity, but is not an MM capability or authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackingChange {
+    base: usize,
+    seed: u64,
+    owner: Owner,
+    epoch: u64,
+    first_page: usize,
+    page_count: usize,
+    action: BackingAction,
+}
+
+impl BackingChange {
+    pub fn first_page(&self) -> usize {
+        self.first_page
+    }
+    pub fn page_count(&self) -> usize {
+        self.page_count
+    }
+    pub fn range(&self) -> (usize, usize) {
+        (self.first_page, self.page_count)
+    }
+    pub fn action(&self) -> BackingAction {
+        self.action
+    }
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+}
+
+/// Payload accounting. Remote frees remain charged until the owner collects them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub requested_bytes: usize,
+    pub allocated_bytes: usize,
+    pub peak_requested_bytes: usize,
+    pub peak_allocated_bytes: usize,
+    pub live_blocks: usize,
+}
+
+/// One serial owner frontend over a reserved/committed arena and independent control storage.
+/// All three lists exist; cross-thread publication races/ownership takeover are H5.
+pub struct Heap<'a> {
+    base: NonNull<u8>,
+    pages: &'a mut [Page],
+    owner: Owner,
+    seed: u64,
+    available: [u64; CLASSES],
+    full: [u64; CLASSES],
+    empty_retained: [u64; CLASSES],
+    free_pages: u64,
+    full_cursor: [usize; CLASSES],
+    stats: Stats,
+    committed_pages: u64,
+    pending: Option<BackingChange>,
+    backing_epoch: u64,
+}
+
+impl<'a> Heap<'a> {
+    fn page_mask(count: usize) -> u64 {
+        if count == MAX_PAGES {
+            u64::MAX
         } else {
-            self.cap.saturating_sub(self.bump)
+            (1u64 << count) - 1
         }
     }
 
-    /// Allocate `size` payload bytes. Size 0 → `None`.
-    pub fn alloc(&mut self, size: usize) -> Option<NonNull<u8>> {
-        if size == 0 {
-            return None;
+    fn range_mask(&self, first_page: usize, page_count: usize) -> Result<u64, Error> {
+        if page_count == 0 || page_count > MAX_PAGES {
+            return Err(Error::InvalidRange);
         }
-        if let Some(idx) = class_for(size) {
-            return self.alloc_class(idx);
+        let end = first_page
+            .checked_add(page_count)
+            .ok_or(Error::InvalidRange)?;
+        if end > self.pages.len() {
+            return Err(Error::InvalidRange);
         }
-        self.alloc_large(align_up(size, ALIGN))
+        Ok(Self::page_mask(page_count) << first_page)
     }
 
-    /// Return a pointer previously produced by [`alloc`](Self::alloc).
-    ///
-    /// Double-free and foreign pointers are no-ops (magic check).
-    ///
+    fn is_quarantined(&self, index: usize) -> bool {
+        self.pending
+            .map(|change| {
+                index >= change.first_page && index < change.first_page + change.page_count
+            })
+            .unwrap_or(false)
+    }
+
+    fn next_backing_epoch(&mut self) -> Result<u64, Error> {
+        let next = self
+            .backing_epoch
+            .checked_add(1)
+            .ok_or(Error::GenerationExhausted)?;
+        self.backing_epoch = next;
+        Ok(next)
+    }
+
+    fn make_change(
+        &mut self,
+        first_page: usize,
+        page_count: usize,
+        action: BackingAction,
+    ) -> Result<BackingChange, Error> {
+        let epoch = self.next_backing_epoch()?;
+        Ok(BackingChange {
+            base: self.base.as_ptr() as usize,
+            seed: self.seed,
+            owner: self.owner,
+            epoch,
+            first_page,
+            page_count,
+            action,
+        })
+    }
+
+    fn exact_pending(&self, change: BackingChange) -> Result<(), Error> {
+        match self.pending {
+            Some(expected) if expected == change => Ok(()),
+            Some(_) => Err(Error::InvalidRange),
+            None => Err(Error::BackingPending),
+        }
+    }
+
+    /// Prepare an external commit. No arena bytes are accessed or changed.
+    pub fn prepare_commit(
+        &mut self,
+        first_page: usize,
+        page_count: usize,
+    ) -> Result<BackingChange, Error> {
+        if self.pending.is_some() {
+            return Err(Error::BackingPending);
+        }
+        let mask = self.range_mask(first_page, page_count)?;
+        if self.committed_pages & mask != 0 {
+            return Err(Error::BackingUnavailable);
+        }
+        for index in first_page..first_page + page_count {
+            if !self.pages[index].releasable_empty() {
+                return Err(Error::Corrupt);
+            }
+        }
+        let change = self.make_change(first_page, page_count, BackingAction::Commit)?;
+        self.pending = Some(change);
+        Ok(change)
+    }
+
+    /// Prepare an external decommit. Remote publications must first be
+    /// collected by the bounded `collect_remote` maintenance route.
+    pub fn prepare_decommit(
+        &mut self,
+        first_page: usize,
+        page_count: usize,
+    ) -> Result<BackingChange, Error> {
+        if self.pending.is_some() {
+            return Err(Error::BackingPending);
+        }
+        let mask = self.range_mask(first_page, page_count)?;
+        if self.committed_pages & mask != mask {
+            return Err(Error::BackingUnavailable);
+        }
+        // Validate every descriptor before changing any queue state. This is
+        // intentionally a whole-range preflight, including later pages.
+        for index in first_page..first_page + page_count {
+            let page = &self.pages[index];
+            if page.kind == SMALL {
+                self.check_page(index)?;
+                if page.has_remote() {
+                    return Err(Error::NotEmpty);
+                }
+                if !page.empty() {
+                    return Err(Error::NotEmpty);
+                }
+                let bit = 1u64 << index;
+                if self.free_pages & bit == 0
+                    || self.empty_retained[page.class] & bit == 0
+                    || self.available[page.class] & bit != 0
+                    || self.full[page.class] & bit != 0
+                {
+                    return Err(Error::Corrupt);
+                }
+            } else if page.kind == UNUSED {
+                if !page.releasable_empty() || self.free_pages & (1u64 << index) == 0 {
+                    return Err(Error::Corrupt);
+                }
+            } else {
+                // A large head or tail occupies at least one selected page.
+                return Err(Error::NotEmpty);
+            }
+        }
+        let change = self.make_change(first_page, page_count, BackingAction::Decommit)?;
+        // Keep commitment and descriptor/list data intact until finish, while
+        // making the range unavailable to every allocator route.
+        for index in first_page..first_page + page_count {
+            self.detach(index);
+        }
+        self.pending = Some(change);
+        Ok(change)
+    }
+
     /// # Safety
-    /// `ptr` must address a live block from this heap, or the call is a
-    /// no-op. After a successful free the pointer is invalid.
-    pub unsafe fn dealloc(&mut self, ptr: NonNull<u8>) {
-        let hdr = match header_of(ptr.as_ptr()) {
-            Some(h) => h,
-            None => return,
-        };
-        if (*hdr).magic != MAGIC_LIVE {
+    /// The caller must have applied the exact external MM terminal result for
+    /// this change and must pass the exact value returned by preparation.
+    pub unsafe fn finish_backing_change(&mut self, change: BackingChange) -> Result<(), Error> {
+        self.exact_pending(change)?;
+        let mask = self.range_mask(change.first_page, change.page_count)?;
+        match change.action {
+            BackingAction::Commit => {
+                self.committed_pages |= mask;
+                self.free_pages |= mask;
+            }
+            BackingAction::Decommit => {
+                for index in change.first_page..change.first_page + change.page_count {
+                    self.pages[index].clear_preserve_generation();
+                }
+                self.committed_pages &= !mask;
+                self.free_pages &= !mask;
+            }
+        }
+        self.pending = None;
+        Ok(())
+    }
+
+    /// # Safety
+    /// The caller must have observed the exact external MM terminal result for
+    /// this change and must pass the exact value returned by preparation.
+    pub unsafe fn abort_backing_change(&mut self, change: BackingChange) -> Result<(), Error> {
+        self.exact_pending(change)?;
+        let mask = self.range_mask(change.first_page, change.page_count)?;
+        self.pending = None;
+        if change.action == BackingAction::Decommit {
+            // The descriptors were preserved, so reclassifying them restores
+            // the exact reusable queues without touching the arena payload.
+            for index in change.first_page..change.first_page + change.page_count {
+                if self.pages[index].kind == UNUSED {
+                    self.free_pages |= 1u64 << index;
+                } else {
+                    self.refresh(index);
+                }
+            }
+        } else {
+            self.committed_pages &= !mask;
+            self.free_pages &= !mask;
+        }
+        Ok(())
+    }
+
+    /// Prepare the first contiguous uncommitted run that could complete an
+    /// allocation of `size`. The caller may finish it and retry allocation.
+    pub fn prepare_allocation_commit(&mut self, size: usize) -> Result<BackingChange, Error> {
+        if self.pending.is_some() {
+            return Err(Error::BackingPending);
+        }
+        if size == 0 {
+            return Err(Error::InvalidSize);
+        }
+        let count = size.checked_add(PAGE - 1).ok_or(Error::InvalidSize)? / PAGE;
+        if count == 0 || count > self.pages.len() {
+            return Err(Error::Exhausted);
+        }
+        let all = Self::page_mask(self.pages.len());
+        let uncommitted = all & !self.committed_pages;
+        let candidates = self.free_pages | uncommitted;
+        let mut start = 0;
+        while start + count <= self.pages.len() {
+            let span_mask = Self::page_mask(count) << start;
+            if candidates & span_mask == span_mask {
+                let mut run = start;
+                while run < start + count && self.committed_pages & (1u64 << run) != 0 {
+                    run += 1;
+                }
+                if run < start + count {
+                    let run_start = run;
+                    while run < start + count && self.committed_pages & (1u64 << run) == 0 {
+                        run += 1;
+                    }
+                    return self.prepare_commit(run_start, run - run_start);
+                }
+            }
+            start += 1;
+        }
+        Err(Error::BackingUnavailable)
+    }
+    /// # Safety
+    /// `base..base+len` must be exclusively owned, committed writable storage for
+    /// this heap's lifetime. Both `pages` and the Heap itself must live outside
+    /// that range. Construction performs no mapping/commitment or allocation.
+    /// When rebuilding a heap at the same address, `seed` must be fresh for that
+    /// incarnation: a previous backing selector must never identify the new heap.
+    pub unsafe fn new(
+        base: *mut u8,
+        len: usize,
+        pages: &'a mut [Page],
+        owner: Owner,
+        seed: u64,
+    ) -> Result<Self, Error> {
+        Self::new_with_commitment(base, len, pages, owner, seed, true)
+    }
+    /// # Safety
+    /// The address range must be exclusively reserved for this heap's lifetime,
+    /// with the same independent control storage and fresh seed as [`Heap::new`].
+    /// The arena pages start uncommitted and must be externally committed before
+    /// `finish_backing_change` exposes them to this allocator.
+    pub unsafe fn new_reserved(
+        base: *mut u8,
+        len: usize,
+        pages: &'a mut [Page],
+        owner: Owner,
+        seed: u64,
+    ) -> Result<Self, Error> {
+        Self::new_with_commitment(base, len, pages, owner, seed, false)
+    }
+    unsafe fn new_with_commitment(
+        base: *mut u8,
+        len: usize,
+        pages: &'a mut [Page],
+        owner: Owner,
+        seed: u64,
+        committed: bool,
+    ) -> Result<Self, Error> {
+        if owner.thread == 0 || owner.epoch == 0 || seed == 0 {
+            return Err(Error::InvalidOwner);
+        }
+        let base = NonNull::new(base).ok_or(Error::InvalidArena)?;
+        let start = base.as_ptr() as usize;
+        let end = start.checked_add(len).ok_or(Error::InvalidArena)?;
+        let control = pages.as_ptr() as usize;
+        let control_end = control
+            .checked_add(core::mem::size_of_val(pages))
+            .ok_or(Error::InvalidArena)?;
+        if start % PAGE != 0
+            || len % PAGE != 0
+            || pages.is_empty()
+            || pages.len() > MAX_PAGES
+            || len / PAGE != pages.len()
+            || (start < control_end && control < end)
+        {
+            return Err(Error::InvalidArena);
+        }
+        for p in pages.iter_mut() {
+            *p = Page::EMPTY;
+        }
+        let page_mask = Self::page_mask(pages.len());
+        let committed_pages = if committed { page_mask } else { 0 };
+        let free_pages = committed_pages;
+        Ok(Self {
+            base,
+            pages,
+            owner,
+            seed,
+            available: [0; CLASSES],
+            full: [0; CLASSES],
+            empty_retained: [0; CLASSES],
+            free_pages,
+            full_cursor: [0; CLASSES],
+            stats: Stats::default(),
+            committed_pages,
+            pending: None,
+            backing_epoch: 0,
+        })
+    }
+    pub fn stats(&self) -> Stats {
+        self.stats
+    }
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+    /// Retained/unassigned whole pages; not an MM commitment statistic.
+    pub fn remaining(&self) -> usize {
+        self.free_pages.count_ones() as usize * PAGE
+    }
+    /// Locally confirmed backing, not a system quota ledger. Unknown Commit can
+    /// already be charged at MM; unknown Decommit retains this prior observation.
+    pub fn committed_bytes(&self) -> usize {
+        self.committed_pages.count_ones() as usize * PAGE
+    }
+    pub fn pending_change(&self) -> Option<BackingChange> {
+        self.pending
+    }
+    pub fn can_release(&self) -> bool {
+        self.pending.is_none()
+            && self.committed_pages == 0
+            && self.free_pages == 0
+            && self.available.iter().all(|&mask| mask == 0)
+            && self.full.iter().all(|&mask| mask == 0)
+            && self.empty_retained.iter().all(|&mask| mask == 0)
+            && self.stats.live_blocks == 0
+            && self.stats.requested_bytes == 0
+            && self.stats.allocated_bytes == 0
+            && self.pages.iter().all(|p| p.releasable_empty())
+    }
+    pub fn alloc(&mut self, size: usize) -> Result<NonNull<u8>, Error> {
+        if size == 0 {
+            return Err(Error::InvalidSize);
+        }
+        let (offset, capacity) =
+            if let Some(class) = SIZE_CLASSES.iter().position(|&n| n as usize >= size) {
+                let index = self.select_small(class)?;
+                self.check_page(index)?;
+                self.collect_remote(index)?;
+                let base = unsafe { self.base.as_ptr().add(index * PAGE) };
+                let slot = unsafe { self.pages[index].allocate(base, size)? };
+                self.refresh(index);
+                (index * PAGE + slot, SIZE_CLASSES[class] as usize)
+            } else {
+                self.allocate_large(size)?
+            };
+        self.stats.requested_bytes += size;
+        self.stats.allocated_bytes += capacity;
+        self.stats.live_blocks += 1;
+        self.stats.peak_requested_bytes = self
+            .stats
+            .peak_requested_bytes
+            .max(self.stats.requested_bytes);
+        self.stats.peak_allocated_bytes = self
+            .stats
+            .peak_allocated_bytes
+            .max(self.stats.allocated_bytes);
+        Ok(unsafe { NonNull::new_unchecked(self.base.as_ptr().add(offset)) })
+    }
+    /// # Safety
+    /// For a live allocation, own it exclusively and stop using it after success.
+    /// Foreign/interior and duplicate frees return an error. Raw pointers cannot
+    /// identify stale ABA after the same address is reused.
+    pub unsafe fn dealloc(&mut self, pointer: NonNull<u8>) -> Result<(), Error> {
+        self.dealloc_from(pointer, self.owner)
+    }
+    /// Serial H2 routing seam: another owner only publishes to the atomic remote
+    /// list. The owner updates queues/accounting when it collects that list.
+    /// # Safety
+    /// Same as `dealloc`; `caller` must be the runtime's actual identity. This
+    /// method does not permit concurrent access to the Heap or descriptors.
+    pub unsafe fn dealloc_from(
+        &mut self,
+        pointer: NonNull<u8>,
+        caller: Owner,
+    ) -> Result<(), Error> {
+        if caller.thread == 0
+            || caller.epoch == 0
+            || (caller.thread == self.owner.thread && caller != self.owner)
+        {
+            return Err(Error::InvalidOwner);
+        }
+        let offset = (pointer.as_ptr() as usize)
+            .checked_sub(self.base.as_ptr() as usize)
+            .ok_or(Error::InvalidPointer)?;
+        if offset >= self.pages.len() * PAGE {
+            return Err(Error::InvalidPointer);
+        }
+        let index = offset / PAGE;
+        self.access_page(index)?;
+        self.check_page(index)?;
+        if self.pages[index].kind == LARGE {
+            if offset % PAGE != 0 {
+                return Err(Error::InvalidPointer);
+            }
+            if caller != self.owner {
+                return Err(Error::InvalidOwner);
+            }
+            return self.free_large(index);
+        }
+        if self.pages[index].kind != SMALL {
+            return Err(Error::InvalidPointer);
+        }
+        let slot = self.pages[index].live_slot(offset % PAGE)?;
+        let base = self.base.as_ptr().add(index * PAGE);
+        if caller != self.owner {
+            return self.pages[index].free_remote(base, slot);
+        }
+        let requested = self.pages[index].free_local(base, slot)?;
+        self.subtract(requested, SIZE_CLASSES[self.pages[index].class] as usize);
+        self.refresh(index);
+        Ok(())
+    }
+    /// Bounded owner maintenance: at most 32 remote entries from one exact page.
+    pub fn collect_remote(&mut self, index: usize) -> Result<usize, Error> {
+        self.access_page(index)?;
+        self.check_page(index)?;
+        if self.pages[index].kind != SMALL {
+            return Err(Error::InvalidPointer);
+        }
+        let base = unsafe { self.base.as_ptr().add(index * PAGE) };
+        let mut count = 0;
+        for _ in 0..page::CADENCE {
+            let Some(requested) = (unsafe { self.pages[index].collect_one(base)? }) else {
+                break;
+            };
+            self.subtract(requested, SIZE_CLASSES[self.pages[index].class] as usize);
+            count += 1;
+        }
+        self.refresh(index);
+        Ok(count)
+    }
+    fn subtract(&mut self, requested: usize, capacity: usize) {
+        self.stats.requested_bytes -= requested;
+        self.stats.allocated_bytes -= capacity;
+        self.stats.live_blocks -= 1;
+    }
+    fn cookie(&self, index: usize) -> u64 {
+        let p = &self.pages[index];
+        (self.seed
+            ^ p.generation.wrapping_mul(0x9e3779b97f4a7c15)
+            ^ (index as u64).rotate_left(29)
+            ^ (p.kind as u64).rotate_left(3)
+            ^ (p.class as u64).rotate_left(19)
+            ^ (p.span as u64).rotate_left(37)
+            ^ (p.large_requested as u64).rotate_left(5)
+            ^ self.owner.thread.rotate_left(11)
+            ^ self.owner.epoch.rotate_left(43))
+            | 1
+    }
+    fn check_page(&self, index: usize) -> Result<(), Error> {
+        let p = self.pages.get(index).ok_or(Error::InvalidPointer)?;
+        if p.kind == UNUSED {
+            return Err(Error::InvalidPointer);
+        }
+        if p.owner != self.owner
+            || p.generation == 0
+            || p.cookie != self.cookie(index)
+            || (p.kind == SMALL && p.class >= CLASSES)
+        {
+            return Err(Error::Corrupt);
+        }
+        Ok(())
+    }
+    fn detach(&mut self, index: usize) {
+        let bit = !(1u64 << index);
+        if self.pages[index].kind == SMALL && self.pages[index].class < CLASSES {
+            let class = self.pages[index].class;
+            self.available[class] &= bit;
+            self.full[class] &= bit;
+            self.empty_retained[class] &= bit;
+        }
+        self.free_pages &= bit;
+    }
+    fn assign(&mut self, index: usize, kind: u8, class: usize) -> Result<(), Error> {
+        self.access_page(index)?;
+        let generation = self.prepare_reuse(index)?;
+        self.detach(index);
+        let p = &mut self.pages[index];
+        p.clear();
+        p.kind = kind;
+        p.class = class;
+        p.owner = self.owner;
+        p.generation = generation;
+        self.pages[index].cookie = self.cookie(index);
+        Ok(())
+    }
+    fn prepare_reuse(&self, index: usize) -> Result<u64, Error> {
+        self.access_page(index)?;
+        let p = &self.pages[index];
+        if p.kind == SMALL {
+            self.check_page(index)?;
+        } else if p.kind != UNUSED {
+            return Err(Error::Corrupt);
+        }
+        if !p.empty() || p.span != 0 || p.large_requested != 0 {
+            return Err(Error::Corrupt);
+        }
+        p.generation
+            .checked_add(1)
+            .ok_or(Error::GenerationExhausted)
+    }
+    fn refresh(&mut self, index: usize) {
+        if !self.is_committed(index) || self.is_quarantined(index) {
+            self.detach(index);
             return;
         }
-        (*hdr).magic = MAGIC_FREE;
-        let block = hdr as *mut u8;
-        let is_large = (*hdr).class == CLASS_LARGE;
-        if is_large {
-            write_next(block, self.large);
-            self.large = block;
-            self.coalesce_large();
+        let class = self.pages[index].class;
+        if class >= CLASSES {
+            self.detach(index);
+            return;
+        }
+        self.detach(index);
+        let bit = 1u64 << index;
+        if self.pages[index].used == 0 && !self.pages[index].has_remote() {
+            self.empty_retained[class] |= bit;
+            self.free_pages |= bit;
+        } else if self.pages[index].available() {
+            self.available[class] |= bit;
         } else {
-            let idx = (*hdr).class as usize;
-            if idx >= N_CLASSES {
-                return;
-            }
-            write_next(block, self.free[idx]);
-            self.free[idx] = block;
-        }
-        if let Some(pg) = self.page_of(block) {
-            if !self.split_mode() || !is_large {
-                self.page_live[pg] = self.page_live[pg].saturating_sub(1);
-                if self.page_live[pg] == 0 {
-                    self.recycle_page(pg);
-                }
-            }
+            self.full[class] |= bit;
         }
     }
-
-    fn alloc_class(&mut self, idx: usize) -> Option<NonNull<u8>> {
-        let head = self.free[idx];
-        if !head.is_null() {
-            // SAFETY: head is a header we previously freed into this list.
-            unsafe {
-                self.free[idx] = read_next(head);
-                (*header_ptr(head)).magic = MAGIC_LIVE;
-                if let Some(pg) = self.page_of(head) {
-                    self.page_live[pg] = self.page_live[pg].saturating_add(1);
-                }
-                return payload_of(head);
-            }
+    fn select_small(&mut self, class: usize) -> Result<usize, Error> {
+        if self.available[class] != 0 {
+            return Ok(self.available[class].trailing_zeros() as usize);
         }
-        let payload = SIZE_CLASSES[idx] as usize;
-        let block = self.carve(HEADER_SIZE + payload)?;
-        if let Some(pg) = self.page_of(block) {
-            self.page_live[pg] = self.page_live[pg].saturating_add(1);
-        }
-        unsafe {
-            write_header(block, payload as u32, idx as u8, MAGIC_LIVE);
-            payload_of(block)
-        }
-    }
-
-    fn alloc_large(&mut self, payload: usize) -> Option<NonNull<u8>> {
-        // First-fit on the large free list. No split (MEM-7 coalesces on free).
-        let mut prev: *mut u8 = core::ptr::null_mut();
-        let mut cur = self.large;
-        while !cur.is_null() {
-            unsafe {
-                let hdr = header_ptr(cur);
-                let next = read_next(cur);
-                if (*hdr).size as usize >= payload {
-                    if prev.is_null() {
-                        self.large = next;
-                    } else {
-                        write_next(prev, next);
-                    }
-                    (*hdr).magic = MAGIC_LIVE;
-                    if !self.split_mode() {
-                        if let Some(pg) = self.page_of(cur) {
-                            self.page_live[pg] = self.page_live[pg].saturating_add(1);
-                        }
-                    }
-                    return payload_of(cur);
-                }
-                prev = cur;
-                cur = next;
-            }
-        }
-        let block = if self.split_mode() {
-            self.carve_large(HEADER_SIZE + payload)?
-        } else {
-            self.carve(HEADER_SIZE + payload)?
-        };
-        if !self.split_mode() {
-            if let Some(pg) = self.page_of(block) {
-                self.page_live[pg] = self.page_live[pg].saturating_add(1);
-            }
-        }
-        unsafe {
-            write_header(block, payload as u32, CLASS_LARGE, MAGIC_LIVE);
-            payload_of(block)
-        }
-    }
-
-    /// Merge address-adjacent large free blocks (MEM-7).
-    /// `A.end == B.start` → A absorbs B's header + payload.
-    fn coalesce_large(&mut self) {
-        loop {
-            let mut merged = false;
-            let mut cur = self.large;
-            while !cur.is_null() {
-                let cur_size = unsafe { (*header_ptr(cur)).size as usize };
-                let cur_end = (cur as usize).wrapping_add(HEADER_SIZE + cur_size);
-                let mut other = self.large;
-                while !other.is_null() {
-                    if other != cur && other as usize == cur_end {
-                        let other_size = unsafe { (*header_ptr(other)).size as usize };
-                        self.unlink_large(other);
-                        unsafe {
-                            (*header_ptr(cur)).size = (cur_size + HEADER_SIZE + other_size) as u32;
-                        }
-                        merged = true;
-                        break;
-                    }
-                    other = unsafe { read_next(other) };
-                }
-                if merged {
-                    break;
-                }
-                cur = unsafe { read_next(cur) };
-            }
-            if !merged {
+        // At most two full candidates, rotated fairly. Concurrent frontend and
+        // owner-exit scheduling are H5, not inferred from these serial queues.
+        for _ in 0..2 {
+            let mask = self.full[class];
+            if mask == 0 {
                 break;
             }
-        }
-    }
-
-    fn unlink_large(&mut self, target: *mut u8) {
-        let mut prev: *mut u8 = core::ptr::null_mut();
-        let mut cur = self.large;
-        while !cur.is_null() {
-            let next = unsafe { read_next(cur) };
-            if cur == target {
-                if prev.is_null() {
-                    self.large = next;
-                } else {
-                    unsafe { write_next(prev, next) };
-                }
-                return;
-            }
-            prev = cur;
-            cur = next;
-        }
-    }
-
-    fn carve(&mut self, need: usize) -> Option<*mut u8> {
-        let need = align_up(need, ALIGN);
-        if !self.split_mode() {
-            return self.bump_unified(need);
-        }
-        if let Some(pg) = self.try_current(need) {
-            return Some(pg);
-        }
-        let i = self.take_page()?;
-        self.current = i;
-        self.try_current(need)
-    }
-
-    fn bump_unified(&mut self, need: usize) -> Option<*mut u8> {
-        if self.virgin == 0 {
-            self.virgin = 1;
-            self.current = 0;
-        }
-        let start = align_up(self.bump, ALIGN);
-        let end = start.checked_add(need)?;
-        if end > self.cap {
-            return None;
-        }
-        self.bump = end;
-        self.page_bump[0] = end.min(u16::MAX as usize) as u16;
-        // SAFETY: start..end sits inside the caller arena.
-        Some(unsafe { self.base.add(start) })
-    }
-
-    fn try_current(&mut self, need: usize) -> Option<*mut u8> {
-        let i = self.current;
-        if i >= self.n_pages {
-            return None;
-        }
-        let start = align_up(self.page_bump[i] as usize, ALIGN);
-        let end = start.checked_add(need)?;
-        if end > self.page_sz {
-            return None;
-        }
-        self.page_bump[i] = end as u16;
-        // SAFETY: page i was carved from the arena.
-        Some(unsafe { self.base.add(i * self.page_sz + start) })
-    }
-
-    fn take_page(&mut self) -> Option<usize> {
-        if self.page_free != 0 {
-            let i = self.page_free.trailing_zeros() as usize;
-            if i < self.n_pages {
-                self.page_free &= !(1 << i);
-                self.page_bump[i] = 0;
-                return Some(i);
+            let after = mask & (u64::MAX << self.full_cursor[class]);
+            let index = (if after != 0 { after } else { mask }).trailing_zeros() as usize;
+            self.full_cursor[class] = (index + 1) % MAX_PAGES;
+            self.collect_remote(index)?;
+            if self.available[class] != 0 {
+                return Ok(self.available[class].trailing_zeros() as usize);
             }
         }
-        let next = self.virgin + 1;
-        if next > self.n_pages {
-            return None;
-        }
-        if next
-            .saturating_mul(self.page_sz)
-            .saturating_add(self.large_used)
-            > self.cap
-        {
-            return None;
-        }
-        let i = self.virgin;
-        self.virgin = next;
-        self.page_bump[i] = 0;
-        Some(i)
-    }
-
-    fn carve_large(&mut self, need: usize) -> Option<*mut u8> {
-        let need = align_up(need, ALIGN);
-        let used = self.large_used.checked_add(need)?;
-        let class_hi = self.virgin.saturating_mul(self.page_sz);
-        if used.saturating_add(class_hi) > self.cap {
-            return None;
-        }
-        self.large_used = used;
-        // SAFETY: high-end span [cap-used, cap-used+need) is inside the arena.
-        Some(unsafe { self.base.add(self.cap - used) })
-    }
-
-    fn page_of(&self, p: *mut u8) -> Option<usize> {
-        let off = (p as usize).wrapping_sub(self.base as usize);
-        if off >= self.cap || self.page_sz == 0 {
-            return None;
-        }
-        let i = off / self.page_sz;
-        if i < self.n_pages {
-            Some(i)
+        let same_class = self.empty_retained[class];
+        let mask = if same_class != 0 {
+            same_class
         } else {
-            None
+            self.free_pages
+        };
+        if mask == 0 {
+            return Err(Error::Exhausted);
         }
+        let index = mask.trailing_zeros() as usize;
+        self.assign(index, SMALL, class)?;
+        Ok(index)
     }
-
-    fn recycle_page(&mut self, i: usize) {
-        if i >= self.n_pages {
-            return;
+    fn allocate_large(&mut self, size: usize) -> Result<(usize, usize), Error> {
+        let count = size.checked_add(PAGE - 1).ok_or(Error::InvalidSize)? / PAGE;
+        if count == 0 || count > self.pages.len() {
+            return Err(Error::Exhausted);
         }
-        let start = unsafe { self.base.add(i * self.page_sz) };
-        let end = unsafe { start.add(self.page_sz.min(self.cap - i * self.page_sz)) };
-        for c in 0..N_CLASSES {
-            self.free[c] = unlink_range(self.free[c], start, end);
+        let mut starts = self.free_pages;
+        for shift in 1..count {
+            starts &= self.free_pages >> shift;
         }
-        self.large = unlink_range(self.large, start, end);
-        self.page_bump[i] = 0;
-        if !self.split_mode() {
-            self.bump = 0;
+        if starts == 0 {
+            return Err(Error::Exhausted);
         }
-        self.page_free |= 1 << i;
-        if self.current == i {
-            self.current = usize::MAX;
+        let index = starts.trailing_zeros() as usize;
+        for i in index..index + count {
+            self.prepare_reuse(i)?;
         }
+        for i in index..index + count {
+            self.assign(i, if i == index { LARGE } else { TAIL }, 0)?;
+            self.pages[i].span = if i == index { count } else { index + 1 };
+            self.pages[i].cookie = self.cookie(i);
+        }
+        self.pages[index].large_requested = size;
+        self.pages[index].cookie = self.cookie(index);
+        Ok((index * PAGE, count * PAGE))
     }
-}
-
-fn unlink_range(head: *mut u8, start: *mut u8, end: *mut u8) -> *mut u8 {
-    let mut new_head: *mut u8 = core::ptr::null_mut();
-    let mut tail: *mut u8 = core::ptr::null_mut();
-    let mut cur = head;
-    while !cur.is_null() {
-        let next = unsafe { read_next(cur) };
-        let keep = (cur as usize) < (start as usize) || (cur as usize) >= (end as usize);
-        if keep {
-            unsafe { write_next(cur, core::ptr::null_mut()) };
-            if new_head.is_null() {
-                new_head = cur;
-            } else {
-                unsafe { write_next(tail, cur) };
+    fn free_large(&mut self, index: usize) -> Result<(), Error> {
+        let count = self.pages[index].span;
+        let end = index
+            .checked_add(count)
+            .filter(|&end| end <= self.pages.len())
+            .ok_or(Error::Corrupt)?;
+        if count == 0
+            || self.pages[index].large_requested == 0
+            || self.pages[index].large_requested > count * PAGE
+        {
+            return Err(Error::Corrupt);
+        }
+        for i in index + 1..end {
+            self.check_page(i)?;
+            if self.pages[i].kind != TAIL || self.pages[i].span != index + 1 {
+                return Err(Error::Corrupt);
             }
-            tail = cur;
         }
-        cur = next;
+        self.subtract(self.pages[index].large_requested, count * PAGE);
+        for i in index..end {
+            self.pages[i].clear_preserve_generation();
+            self.free_pages |= 1u64 << i;
+        }
+        Ok(())
     }
-    new_head
-}
 
-fn class_for(size: usize) -> Option<usize> {
-    SIZE_CLASSES.iter().position(|&c| (c as usize) >= size)
-}
-
-fn align_up(v: usize, align: usize) -> usize {
-    v.checked_add(align - 1)
-        .map(|x| x & !(align - 1))
-        .unwrap_or(usize::MAX)
-}
-
-fn header_ptr(block: *mut u8) -> *mut Header {
-    block as *mut Header
-}
-
-unsafe fn header_of(user: *mut u8) -> Option<*mut Header> {
-    if user.is_null() {
-        return None;
+    fn is_committed(&self, index: usize) -> bool {
+        index < self.pages.len() && self.committed_pages & (1u64 << index) != 0
     }
-    Some(user.sub(HEADER_SIZE) as *mut Header)
+
+    fn access_page(&self, index: usize) -> Result<(), Error> {
+        if index >= self.pages.len() {
+            return Err(Error::InvalidPointer);
+        }
+        if self.is_quarantined(index) {
+            return Err(Error::BackingPending);
+        }
+        if !self.is_committed(index) {
+            return Err(Error::BackingUnavailable);
+        }
+        Ok(())
+    }
 }
 
-unsafe fn payload_of(block: *mut u8) -> Option<NonNull<u8>> {
-    NonNull::new(block.add(HEADER_SIZE))
-}
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::vec::Vec;
 
-unsafe fn write_header(block: *mut u8, size: u32, class: u8, magic: u8) {
-    let h = header_ptr(block);
-    (*h).size = size;
-    (*h).class = class;
-    (*h).magic = magic;
-    (*h).pad = 0;
-}
+    fn with_heap(count: usize, run: impl FnOnce(&mut Heap<'_>)) {
+        let mut storage = std::vec![0u8; (count + 1) * PAGE];
+        let offset = (PAGE - storage.as_ptr() as usize % PAGE) % PAGE;
+        let base = unsafe { storage.as_mut_ptr().add(offset) };
+        let mut control: Vec<_> = (0..count).map(|_| Page::EMPTY).collect();
+        let owner = Owner {
+            thread: 9,
+            epoch: 17,
+        };
+        let mut heap =
+            unsafe { Heap::new(base, count * PAGE, &mut control, owner, 0x9123) }.unwrap();
+        run(&mut heap);
+    }
 
-unsafe fn read_next(block: *mut u8) -> *mut u8 {
-    core::ptr::read_unaligned(block.add(HEADER_SIZE) as *const *mut u8)
-}
+    #[test]
+    fn full_remote_empty_and_retyped_queues_preserve_owner_generation() {
+        with_heap(1, |heap| {
+            let blocks: Vec<_> = (0..PAGE / 1024)
+                .map(|_| heap.alloc(1024).unwrap())
+                .collect();
+            let class = SIZE_CLASSES.iter().position(|&n| n == 1024).unwrap();
+            let generation = heap.pages[0].generation;
+            let cookie = heap.pages[0].cookie;
+            assert_eq!(heap.full[class], 1);
+            assert_eq!(heap.available[class], 0);
+            let other = Owner {
+                thread: 10,
+                epoch: 1,
+            };
+            for &p in &blocks {
+                unsafe { heap.dealloc_from(p, other) }.unwrap();
+            }
+            assert_eq!(
+                heap.full[class], 1,
+                "publisher does not manipulate owner queues"
+            );
+            assert_eq!(heap.pages[0].owner, heap.owner);
+            assert_eq!(heap.collect_remote(0), Ok(32));
+            assert_eq!(heap.available[class], 1);
+            assert_eq!(heap.remaining(), 0);
+            assert_eq!(heap.collect_remote(0), Ok(32));
+            assert_eq!(heap.empty_retained[class], 1);
+            assert_eq!(heap.remaining(), PAGE);
+            let live = heap.alloc(256).unwrap();
+            assert_eq!(heap.pages[0].generation, generation + 1);
+            assert_ne!(heap.pages[0].cookie, cookie);
+            assert_eq!(heap.empty_retained[class], 0);
+            assert_eq!(
+                unsafe { heap.dealloc(*blocks.last().unwrap()) },
+                Err(Error::InvalidPointer)
+            );
+            unsafe { heap.dealloc(live) }.unwrap();
+        });
+    }
 
-unsafe fn write_next(block: *mut u8, next: *mut u8) {
-    core::ptr::write_unaligned(block.add(HEADER_SIZE) as *mut *mut u8, next);
-}
+    #[test]
+    fn descriptor_identity_corruption_fails_before_alloc_or_free_effects() {
+        with_heap(1, |heap| {
+            let p = heap.alloc(32).unwrap();
+            let stats = heap.stats();
+            let class = heap.pages[0].class;
+            heap.pages[0].class += 1;
+            assert_eq!(heap.alloc(32), Err(Error::Corrupt));
+            assert_eq!(unsafe { heap.dealloc(p) }, Err(Error::Corrupt));
+            assert_eq!(heap.stats(), stats);
+            heap.pages[0].class = class;
+            heap.pages[0].owner.epoch += 1;
+            assert_eq!(unsafe { heap.dealloc(p) }, Err(Error::Corrupt));
+            heap.pages[0].owner = heap.owner;
+            heap.pages[0].cookie ^= 2;
+            assert_eq!(unsafe { heap.dealloc(p) }, Err(Error::Corrupt));
+            heap.pages[0].cookie ^= 2;
+            unsafe { heap.dealloc(p) }.unwrap();
+        });
+    }
 
-#[repr(C)]
-struct Header {
-    size: u32,
-    class: u8,
-    magic: u8,
-    pad: u16,
-}
+    #[test]
+    fn large_generation_overflow_and_tail_corruption_are_atomic() {
+        with_heap(2, |heap| {
+            heap.pages[1].generation = u64::MAX;
+            assert_eq!(heap.alloc(PAGE + 1), Err(Error::GenerationExhausted));
+            assert_eq!(heap.free_pages, 3);
+            assert_eq!(heap.pages[0].kind, UNUSED);
+            assert_eq!(heap.pages[0].generation, 0);
+            heap.pages[1].generation = 0;
+            let p = heap.alloc(PAGE + 1).unwrap();
+            let stats = heap.stats();
+            heap.pages[1].span += 1;
+            assert_eq!(unsafe { heap.dealloc(p) }, Err(Error::Corrupt));
+            assert_eq!(heap.stats(), stats);
+            assert_eq!(heap.free_pages, 0);
+            assert_eq!(heap.pages[0].kind, LARGE);
+            heap.pages[1].span -= 1;
+            unsafe { heap.dealloc(p) }.unwrap();
+            assert_eq!(heap.remaining(), 2 * PAGE);
+        });
+    }
 
-const _: () = {
-    assert!(core::mem::size_of::<Header>() <= HEADER_SIZE);
-};
+    #[test]
+    fn large_reuse_validates_every_retained_page_before_any_change() {
+        with_heap(2, |heap| {
+            let a = heap.alloc(256).unwrap();
+            let b = heap.alloc(512).unwrap();
+            unsafe { heap.dealloc(a) }.unwrap();
+            unsafe { heap.dealloc(b) }.unwrap();
+            let generation = heap.pages[0].generation;
+            let cookie = heap.pages[0].cookie;
+            heap.pages[1].cookie ^= 2;
+            assert_eq!(heap.alloc(PAGE + 1), Err(Error::Corrupt));
+            assert_eq!(heap.free_pages, 3);
+            assert_eq!(heap.pages[0].kind, SMALL);
+            assert_eq!(heap.pages[0].generation, generation);
+            assert_eq!(heap.pages[0].cookie, cookie);
+            assert_eq!(heap.stats().live_blocks, 0);
+        });
+    }
+}

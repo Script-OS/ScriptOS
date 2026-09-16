@@ -37,8 +37,9 @@ fn acquire_with(
     };
     let endpoint = identity_initial_handles()[IDENTITY_MEMORY_CLIENT_SLOT as usize];
     for attempt in 0..C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS {
-        let start = TrapCall::mm_system_memory_invoke_start(endpoint, request, end)
-            .map_err(KernelCallError::Kernel)?;
+        let start =
+            TrapCall::mm_system_memory_invoke_start(endpoint, request, RawHandle::INVALID, end)
+                .map_err(KernelCallError::Kernel)?;
         let invocation = execute(start)
             .and_then(InvocationStartResult::from_call_success)?
             .invocation();

@@ -16,16 +16,19 @@ use shared::{
     build_provenance::{BuildProvenanceView, BUILD_PROVENANCE_BYTES},
     kernel_abi::{ExecutionClass, TrapAbiClass, KERNEL_ABI_REVISION},
     system_boot::{
-        audit_ready_contract_digest, block_driver_ready_contract_digest, mm_ready_contract_digest,
-        pm_ready_contract_digest, raw_store_ready_contract_digest,
+        audit_ready_contract_digest, block_driver_ready_contract_digest,
+        c4_block_driver_ready_contract_digest, c4_entropy_ready_contract_digest,
+        c4_mm_ready_contract_digest, c4_raw_store_ready_contract_digest,
+        c4_rng_driver_ready_contract_digest, entropy_ready_contract_digest,
+        mm_ready_contract_digest, pm_ready_contract_digest, raw_store_ready_contract_digest,
         rng_driver_ready_contract_digest, AUDIT_ENTRY_CONTRACT_ID, BLOCK_DRIVER_DMA_PAGE_COUNT,
         BLOCK_DRIVER_ENTRY_CONTRACT_ID, BLOCK_DRIVER_INITIAL_HANDLE_COUNT, C3_AUDIT_ROOT_INDEX,
         C3_BLOCK_DRIVER_ROOT_INDEX, C3_ENTROPY_ROOT_INDEX, C3_MM_ROOT_INDEX,
         C3_RAW_STORE_ROOT_INDEX, C3_RNG_DRIVER_ROOT_INDEX, C3_ROOT_ROLE_IDS, C3_SYSTEM_ROOT_COUNT,
-        ENTROPY_GRANT_POLICY_REVISION, MM_ENTRY_CONTRACT_ID, PM_BOOT_CLOCK_SLOT,
-        PM_ENTRY_CONTRACT_ID, RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, RAW_STORE_ENTRY_CONTRACT_ID,
-        RAW_STORE_INITIAL_HANDLE_COUNT, RNG_DRIVER_DMA_PAGE_COUNT, RNG_DRIVER_ENTRY_CONTRACT_ID,
-        RNG_DRIVER_INITIAL_HANDLE_COUNT,
+        C4_PM_INITIAL_HANDLE_COUNT, ENTROPY_GRANT_POLICY_REVISION, MM_ENTRY_CONTRACT_ID,
+        PM_BOOT_CLOCK_SLOT, PM_ENTRY_CONTRACT_ID, RAW_STORE_BLOCK_BUFFER_PAGE_COUNT,
+        RAW_STORE_ENTRY_CONTRACT_ID, RAW_STORE_INITIAL_HANDLE_COUNT, RNG_DRIVER_DMA_PAGE_COUNT,
+        RNG_DRIVER_ENTRY_CONTRACT_ID, RNG_DRIVER_INITIAL_HANDLE_COUNT,
     },
 };
 
@@ -267,6 +270,74 @@ pub fn build_pm_root_artifact(
     build_c3_system_root_artifact(elf, policy, provenance, C3SystemRootKind::Pm)
 }
 
+/// Construction input only. Live [`build_pm_root_artifact`] stays on grant revision 2
+/// and eight slots. Ten child permits and the relocated clock use
+/// [`qemu_virt_m1_c3::C4_PM_GRANT_POLICY_REVISION`]. Ready digest stays v1. 5.6
+/// generation replaces the live producer atomically. This is not a C3/C4 runtime probe.
+pub fn build_c4_pm_root_artifact(
+    elf: &[u8],
+    policy: C3SystemRootBuildPolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
+    validate_c3_system_root_policy(policy)?;
+    let kind = C3SystemRootKind::Pm;
+    let ready_contract_digest = kind.ready_contract_digest();
+    if ready_contract_digest == [0; 32] {
+        return Err(C3SystemRootBuildError::InvalidMachineProfile);
+    }
+    let package = build_system_root_package_artifact(
+        elf,
+        SystemRootPackagePolicy {
+            root_image_bytes_object: policy.root_image_bytes_object,
+            stack_bytes: policy.stack_bytes,
+            entry_contract: kind.entry_contract(),
+            ready_contract_digest,
+            driver_dma_page_count: None,
+            raw_store_bulk_buffer_page_count: None,
+            raw_store_staging_page_count: 0,
+            audit_spool: false,
+        },
+        provenance,
+    )?;
+    let root_role_id = C3_ROOT_ROLE_IDS[kind.root_index() as usize];
+    let execution_context = crate::boot_root::encode_execution_context(BootExecutionContextPlan {
+        root_role_id,
+        system_workspace_id: policy.system_workspace_id,
+        workspace_generation: policy.workspace_generation,
+        identity_policy_revision: policy.identity_policy_revision,
+        charge_policy_revision: policy.charge_policy_revision,
+        package_revision_digest: package.package_revision_digest,
+    })?;
+    let initial_handle_plan = encode_initial_handle_plan(
+        qemu_virt_m1_c3::C4_PM_GRANT_POLICY_REVISION,
+        &qemu_virt_m1_c3::C4_PM_INITIAL_HANDLE_INTENTS,
+    )?;
+    let digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &initial_handle_plan);
+    let machine_handles = qemu_virt_m1_c3::c4_pm_initial_handle_policies(digest)
+        .ok_or(C3SystemRootBuildError::InvalidMachineProfile)?
+        .to_vec();
+    let artifact = C3SystemRootArtifact {
+        package_revision_digest: package.package_revision_digest,
+        plan: package.plan,
+        image: package.image,
+        execution_context,
+        initial_handle_plan,
+        build_provenance_attestation: package.build_provenance_attestation,
+        root_role_id,
+        direct_dependency_mask: kind.direct_dependency_mask(),
+        pm_genesis: kind.pm_genesis(),
+        memory_handoff_recipient: kind.memory_handoff_recipient(),
+        ready_contract_digest,
+        launch_timeout_ticks: qemu_virt_m1_c3::SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS,
+        entry_contract: kind.entry_contract(),
+        machine_handles,
+        driver_dma_windows: Vec::new(),
+        bulk_buffer_windows: Vec::new(),
+    };
+    artifact.c4_pm_machine_boot_root_profile()?;
+    Ok(artifact)
+}
+
 /// Build the canonical SYSTEM MM root artifact (root index 1, directly after PM).
 pub fn build_mm_root_artifact(
     elf: &[u8],
@@ -274,6 +345,27 @@ pub fn build_mm_root_artifact(
     provenance: SystemRootBuildProvenance<'_>,
 ) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
     build_c3_system_root_artifact(elf, policy, provenance, C3SystemRootKind::Mm)
+}
+
+/// Construction input only. Live [`build_mm_root_artifact`] stays on the seven-root v5
+/// Ready digest. C4 hashes the eleven-root MM client roster as Ready v6. Handle table
+/// and grant revision stay live MM. 5.6 generation replaces the live producer atomically.
+/// This is not a C3/C4 runtime probe.
+pub fn build_c4_mm_root_artifact(
+    elf: &[u8],
+    policy: C3SystemRootBuildPolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
+    let artifact = assemble_c3_system_root_artifact(
+        elf,
+        policy,
+        provenance,
+        C3SystemRootKind::Mm,
+        c4_mm_ready_contract_digest(),
+        true,
+    )?;
+    artifact.c4_mm_machine_boot_root_profile()?;
+    Ok(artifact)
 }
 
 /// Build the canonical startup Audit collector root artifact (root index 2).
@@ -294,6 +386,23 @@ pub fn build_block_driver_root_artifact(
     build_c3_system_root_artifact(elf, policy, provenance, C3SystemRootKind::BlockDriver)
 }
 
+pub fn build_c4_block_driver_root_artifact(
+    elf: &[u8],
+    policy: C3SystemRootBuildPolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
+    let artifact = assemble_c3_system_root_artifact(
+        elf,
+        policy,
+        provenance,
+        C3SystemRootKind::BlockDriver,
+        c4_block_driver_ready_contract_digest(),
+        true,
+    )?;
+    artifact.c4_block_driver_machine_boot_root_profile()?;
+    Ok(artifact)
+}
+
 /// Build the canonical VirtIO RNG-driver SYSTEM root artifact (root index 4).
 pub fn build_rng_driver_root_artifact(
     elf: &[u8],
@@ -301,6 +410,23 @@ pub fn build_rng_driver_root_artifact(
     provenance: SystemRootBuildProvenance<'_>,
 ) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
     build_c3_system_root_artifact(elf, policy, provenance, C3SystemRootKind::RngDriver)
+}
+
+pub fn build_c4_rng_driver_root_artifact(
+    elf: &[u8],
+    policy: C3SystemRootBuildPolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
+    let artifact = assemble_c3_system_root_artifact(
+        elf,
+        policy,
+        provenance,
+        C3SystemRootKind::RngDriver,
+        c4_rng_driver_ready_contract_digest(),
+        true,
+    )?;
+    artifact.c4_rng_driver_machine_boot_root_profile()?;
+    Ok(artifact)
 }
 
 /// Build the canonical persistent raw-store SYSTEM root artifact (root index 5).
@@ -312,14 +438,65 @@ pub fn build_raw_store_root_artifact(
     build_c3_system_root_artifact(elf, policy, provenance, C3SystemRootKind::RawStore)
 }
 
+/// Construction input only. Live [`build_raw_store_root_artifact`] stays on the empty-table
+/// v4 Ready digest. C4 hashes four exclusive domains and 256 staging pages as Ready v5.
+/// Handle table and grant revision stay live raw. 5.6 generation replaces the live
+/// producer atomically. This is not a C3/C4 runtime probe.
+pub fn build_c4_raw_store_root_artifact(
+    elf: &[u8],
+    policy: C3SystemRootBuildPolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
+    let artifact = assemble_c3_system_root_artifact(
+        elf,
+        policy,
+        provenance,
+        C3SystemRootKind::RawStore,
+        c4_raw_store_ready_contract_digest(),
+        true,
+    )?;
+    artifact.c4_raw_store_machine_boot_root_profile()?;
+    Ok(artifact)
+}
+
 fn build_c3_system_root_artifact(
     elf: &[u8],
     policy: C3SystemRootBuildPolicy,
     provenance: SystemRootBuildProvenance<'_>,
     kind: C3SystemRootKind,
 ) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
+    let artifact = assemble_c3_system_root_artifact(
+        elf,
+        policy,
+        provenance,
+        kind,
+        kind.ready_contract_digest(),
+        false,
+    )?;
+    artifact.machine_boot_root_profile()?;
+    Ok(artifact)
+}
+
+fn assemble_c3_system_root_artifact(
+    elf: &[u8],
+    policy: C3SystemRootBuildPolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+    kind: C3SystemRootKind,
+    ready_contract_digest: [u8; 32],
+    c4: bool,
+) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
+    if c4
+        && !matches!(
+            kind,
+            C3SystemRootKind::Mm
+                | C3SystemRootKind::BlockDriver
+                | C3SystemRootKind::RngDriver
+                | C3SystemRootKind::RawStore
+        )
+    {
+        return Err(C3SystemRootBuildError::InvalidMachineProfile);
+    }
     validate_c3_system_root_policy(policy)?;
-    let ready_contract_digest = kind.ready_contract_digest();
     if ready_contract_digest == [0; 32] {
         return Err(C3SystemRootBuildError::InvalidMachineProfile);
     }
@@ -332,6 +509,11 @@ fn build_c3_system_root_artifact(
             ready_contract_digest,
             driver_dma_page_count: kind.driver_dma_page_count(),
             raw_store_bulk_buffer_page_count: kind.raw_store_bulk_page_count(),
+            raw_store_staging_page_count: if c4 && matches!(kind, C3SystemRootKind::RawStore) {
+                shared::system_boot::C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT
+            } else {
+                0
+            },
             audit_spool: kind.audit_spool(),
         },
         provenance,
@@ -360,12 +542,24 @@ fn build_c3_system_root_artifact(
         }
         C3SystemRootKind::Mm => {
             let bytes = encode_initial_handle_plan(
-                qemu_virt_m1_c3::MM_GRANT_POLICY_REVISION,
-                &qemu_virt_m1_c3::MM_INITIAL_HANDLE_INTENTS,
+                if c4 {
+                    qemu_virt_m1_c3::C4_MM_GRANT_POLICY_REVISION
+                } else {
+                    qemu_virt_m1_c3::MM_GRANT_POLICY_REVISION
+                },
+                if c4 {
+                    &qemu_virt_m1_c3::C4_MM_INITIAL_HANDLE_INTENTS
+                } else {
+                    &qemu_virt_m1_c3::MM_INITIAL_HANDLE_INTENTS
+                },
             )?;
             let digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &bytes);
-            let handles = qemu_virt_m1_c3::mm_initial_handle_policies(digest)
-                .ok_or(C3SystemRootBuildError::InvalidMachineProfile)?;
+            let handles = if c4 {
+                qemu_virt_m1_c3::c4_mm_initial_handle_policies(digest)
+            } else {
+                qemu_virt_m1_c3::mm_initial_handle_policies(digest)
+            }
+            .ok_or(C3SystemRootBuildError::InvalidMachineProfile)?;
             (bytes, handles.to_vec())
         }
         C3SystemRootKind::Audit => {
@@ -381,7 +575,11 @@ fn build_c3_system_root_artifact(
         C3SystemRootKind::BlockDriver => {
             let bytes = encode_initial_handle_plan(
                 qemu_virt_m1_c3::BLOCK_DRIVER_GRANT_POLICY_REVISION,
-                &qemu_virt_m1_c3::BLOCK_DRIVER_INITIAL_HANDLE_INTENTS,
+                if c4 {
+                    &qemu_virt_m1_c3::C4_BLOCK_DRIVER_INITIAL_HANDLE_INTENTS
+                } else {
+                    &qemu_virt_m1_c3::BLOCK_DRIVER_INITIAL_HANDLE_INTENTS
+                },
             )?;
             let digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &bytes);
             let handles = qemu_virt_m1_c3::block_driver_initial_handle_policies(digest)
@@ -391,7 +589,11 @@ fn build_c3_system_root_artifact(
         C3SystemRootKind::RngDriver => {
             let bytes = encode_initial_handle_plan(
                 qemu_virt_m1_c3::RNG_DRIVER_GRANT_POLICY_REVISION,
-                &qemu_virt_m1_c3::RNG_DRIVER_INITIAL_HANDLE_INTENTS,
+                if c4 {
+                    &qemu_virt_m1_c3::C4_RNG_DRIVER_INITIAL_HANDLE_INTENTS
+                } else {
+                    &qemu_virt_m1_c3::RNG_DRIVER_INITIAL_HANDLE_INTENTS
+                },
             )?;
             let digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &bytes);
             let handles = qemu_virt_m1_c3::rng_driver_initial_handle_policies(digest)
@@ -401,7 +603,11 @@ fn build_c3_system_root_artifact(
         C3SystemRootKind::RawStore => {
             let bytes = encode_initial_handle_plan(
                 qemu_virt_m1_c3::RAW_STORE_GRANT_POLICY_REVISION,
-                &qemu_virt_m1_c3::RAW_STORE_INITIAL_HANDLE_INTENTS,
+                if c4 {
+                    &qemu_virt_m1_c3::C4_RAW_STORE_INITIAL_HANDLE_INTENTS
+                } else {
+                    &qemu_virt_m1_c3::RAW_STORE_INITIAL_HANDLE_INTENTS
+                },
             )?;
             let digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &bytes);
             let handles = qemu_virt_m1_c3::raw_store_initial_handle_policies(digest)
@@ -459,7 +665,6 @@ fn build_c3_system_root_artifact(
         driver_dma_windows,
         bulk_buffer_windows,
     };
-    artifact.machine_boot_root_profile()?;
     Ok(artifact)
 }
 
@@ -565,6 +770,78 @@ impl C3SystemRootArtifact {
             }
             _ => return Err(C3SystemRootBuildError::InvalidMachineProfile),
         };
+        self.machine_boot_root_profile_for(kind, kind.ready_contract_digest(), false)
+    }
+
+    /// Construction input only. Live [`Self::machine_boot_root_profile`] still requires
+    /// the seven-root v5 Ready digest, so a C4 MM artifact cannot enter exact-seven
+    /// assembly by accident.
+    pub fn c4_mm_machine_boot_root_profile(
+        &self,
+    ) -> Result<MachineBootRootProfile<'_>, C3SystemRootBuildError> {
+        if self.root_role_id != C3_ROOT_ROLE_IDS[C3_MM_ROOT_INDEX as usize] {
+            return Err(C3SystemRootBuildError::InvalidMachineProfile);
+        }
+        self.machine_boot_root_profile_for(
+            C3SystemRootKind::Mm,
+            c4_mm_ready_contract_digest(),
+            true,
+        )
+    }
+
+    /// Construction input only. Live [`Self::machine_boot_root_profile`] still requires
+    /// the empty-table v4 Ready digest, so a C4 raw artifact cannot enter exact-seven
+    /// assembly by accident.
+    pub fn c4_raw_store_machine_boot_root_profile(
+        &self,
+    ) -> Result<MachineBootRootProfile<'_>, C3SystemRootBuildError> {
+        if self.root_role_id != C3_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize] {
+            return Err(C3SystemRootBuildError::InvalidMachineProfile);
+        }
+        self.machine_boot_root_profile_for(
+            C3SystemRootKind::RawStore,
+            c4_raw_store_ready_contract_digest(),
+            true,
+        )
+    }
+
+    pub fn c4_block_driver_machine_boot_root_profile(
+        &self,
+    ) -> Result<MachineBootRootProfile<'_>, C3SystemRootBuildError> {
+        self.machine_boot_root_profile_for(
+            C3SystemRootKind::BlockDriver,
+            c4_block_driver_ready_contract_digest(),
+            true,
+        )
+    }
+
+    pub fn c4_rng_driver_machine_boot_root_profile(
+        &self,
+    ) -> Result<MachineBootRootProfile<'_>, C3SystemRootBuildError> {
+        self.machine_boot_root_profile_for(
+            C3SystemRootKind::RngDriver,
+            c4_rng_driver_ready_contract_digest(),
+            true,
+        )
+    }
+
+    fn machine_boot_root_profile_for(
+        &self,
+        kind: C3SystemRootKind,
+        expected_ready: [u8; 32],
+        c4: bool,
+    ) -> Result<MachineBootRootProfile<'_>, C3SystemRootBuildError> {
+        if c4
+            && !matches!(
+                kind,
+                C3SystemRootKind::Mm
+                    | C3SystemRootKind::BlockDriver
+                    | C3SystemRootKind::RngDriver
+                    | C3SystemRootKind::RawStore
+            )
+        {
+            return Err(C3SystemRootBuildError::InvalidMachineProfile);
+        }
         let plan = RootImagePlanView::parse(&self.plan)
             .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
         let context = BootExecutionContextPlan::parse(&self.execution_context)
@@ -586,7 +863,7 @@ impl C3SystemRootArtifact {
             || self.ready_contract_digest == [0; 32]
             || self.root_role_id != C3_ROOT_ROLE_IDS[kind.root_index() as usize]
             || self.entry_contract != kind.entry_contract()
-            || self.ready_contract_digest != kind.ready_contract_digest()
+            || self.ready_contract_digest != expected_ready
             || self.direct_dependency_mask != kind.direct_dependency_mask()
             || self.pm_genesis != kind.pm_genesis()
             || self.memory_handoff_recipient != kind.memory_handoff_recipient()
@@ -601,7 +878,12 @@ impl C3SystemRootArtifact {
                     C3SystemRootKind::RawStore => RAW_STORE_INITIAL_HANDLE_COUNT,
                 }
             || handles.header().entry_count as usize != self.machine_handles.len()
-            || handles.header().grant_policy_revision != kind.grant_policy_revision()
+            || handles.header().grant_policy_revision
+                != if c4 && matches!(kind, C3SystemRootKind::Mm) {
+                    qemu_virt_m1_c3::C4_MM_GRANT_POLICY_REVISION
+                } else {
+                    kind.grant_policy_revision()
+                }
             || plan.header().package_revision_digest != self.package_revision_digest
             || plan.header().kernel_abi_revision != KERNEL_ABI_REVISION
             || plan.header().trap_abi_class != TrapAbiClass::ScriptOsNative
@@ -617,18 +899,42 @@ impl C3SystemRootArtifact {
         let startup = plan
             .validate_image_bytes(plan.header().root_image_bytes_object, &self.image)
             .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
-        if startup.header().entry_contract != self.entry_contract {
+        if startup.header().entry_contract != self.entry_contract
+            || startup.require_absent_provisioning().is_err()
+        {
             return Err(C3SystemRootBuildError::InvalidPlan);
         }
         let expected_intents = match kind {
             C3SystemRootKind::Pm => &qemu_virt_m1_c3::PM_INITIAL_HANDLE_INTENTS[..],
-            C3SystemRootKind::Mm => &qemu_virt_m1_c3::MM_INITIAL_HANDLE_INTENTS[..],
+            C3SystemRootKind::Mm => {
+                if c4 {
+                    &qemu_virt_m1_c3::C4_MM_INITIAL_HANDLE_INTENTS[..]
+                } else {
+                    &qemu_virt_m1_c3::MM_INITIAL_HANDLE_INTENTS[..]
+                }
+            }
             C3SystemRootKind::Audit => &qemu_virt_m1_c3::AUDIT_INITIAL_HANDLE_INTENTS[..],
             C3SystemRootKind::BlockDriver => {
-                &qemu_virt_m1_c3::BLOCK_DRIVER_INITIAL_HANDLE_INTENTS[..]
+                if c4 {
+                    &qemu_virt_m1_c3::C4_BLOCK_DRIVER_INITIAL_HANDLE_INTENTS[..]
+                } else {
+                    &qemu_virt_m1_c3::BLOCK_DRIVER_INITIAL_HANDLE_INTENTS[..]
+                }
             }
-            C3SystemRootKind::RngDriver => &qemu_virt_m1_c3::RNG_DRIVER_INITIAL_HANDLE_INTENTS[..],
-            C3SystemRootKind::RawStore => &qemu_virt_m1_c3::RAW_STORE_INITIAL_HANDLE_INTENTS[..],
+            C3SystemRootKind::RngDriver => {
+                if c4 {
+                    &qemu_virt_m1_c3::C4_RNG_DRIVER_INITIAL_HANDLE_INTENTS[..]
+                } else {
+                    &qemu_virt_m1_c3::RNG_DRIVER_INITIAL_HANDLE_INTENTS[..]
+                }
+            }
+            C3SystemRootKind::RawStore => {
+                if c4 {
+                    &qemu_virt_m1_c3::C4_RAW_STORE_INITIAL_HANDLE_INTENTS[..]
+                } else {
+                    &qemu_virt_m1_c3::RAW_STORE_INITIAL_HANDLE_INTENTS[..]
+                }
+            }
         };
         if expected_intents.len() != handles.header().entry_count as usize {
             return Err(C3SystemRootBuildError::InvalidHandlePlan);
@@ -636,8 +942,15 @@ impl C3SystemRootArtifact {
         let expected_machine_handles = match kind {
             C3SystemRootKind::Pm => qemu_virt_m1_c3::pm_initial_handle_policies(handle_digest)
                 .map(|handles| handles.to_vec()),
-            C3SystemRootKind::Mm => qemu_virt_m1_c3::mm_initial_handle_policies(handle_digest)
-                .map(|handles| handles.to_vec()),
+            C3SystemRootKind::Mm => {
+                if c4 {
+                    qemu_virt_m1_c3::c4_mm_initial_handle_policies(handle_digest)
+                        .map(|handles| handles.to_vec())
+                } else {
+                    qemu_virt_m1_c3::mm_initial_handle_policies(handle_digest)
+                        .map(|handles| handles.to_vec())
+                }
+            }
             C3SystemRootKind::Audit => {
                 qemu_virt_m1_c3::audit_initial_handle_policies(handle_digest)
                     .map(|handles| handles.to_vec())
@@ -834,6 +1147,130 @@ impl C3SystemRootArtifact {
             bulk_buffer_windows: &self.bulk_buffer_windows,
         })
     }
+
+    /// Construction input only. Live [`Self::machine_boot_root_profile`] still requires
+    /// grant revision 2 and eight slots, so a C4 PM artifact cannot enter exact-seven
+    /// assembly by accident.
+    pub fn c4_pm_machine_boot_root_profile(
+        &self,
+    ) -> Result<MachineBootRootProfile<'_>, C3SystemRootBuildError> {
+        if self.root_role_id != C3_ROOT_ROLE_IDS[0]
+            || self.entry_contract != PM_ENTRY_CONTRACT_ID
+            || self.ready_contract_digest != pm_ready_contract_digest()
+            || self.direct_dependency_mask != 0
+            || !self.pm_genesis
+            || self.memory_handoff_recipient
+            || self.launch_timeout_ticks != qemu_virt_m1_c3::SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS
+            || self.machine_handles.len() != C4_PM_INITIAL_HANDLE_COUNT
+            || !self.driver_dma_windows.is_empty()
+            || !self.bulk_buffer_windows.is_empty()
+            || qemu_virt_m1_c3::SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS == 0
+        {
+            return Err(C3SystemRootBuildError::InvalidMachineProfile);
+        }
+        let plan = RootImagePlanView::parse(&self.plan)
+            .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
+        let context = BootExecutionContextPlan::parse(&self.execution_context)
+            .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
+        let handles = InitialHandlePlanView::parse(&self.initial_handle_plan)
+            .map_err(|_| C3SystemRootBuildError::InvalidHandlePlan)?;
+        let provenance = BuildProvenanceView::parse(&self.build_provenance_attestation)
+            .map_err(|_| C3SystemRootBuildError::InvalidProvenance)?;
+        let plan_digest = boot_object_digest(BootObjectKind::RootImagePlan, &self.plan);
+        let context_digest =
+            boot_object_digest(BootObjectKind::ExecutionContext, &self.execution_context);
+        let handle_digest =
+            boot_object_digest(BootObjectKind::InitialHandlePlan, &self.initial_handle_plan);
+        let image_digest = boot_object_digest(BootObjectKind::RootImageBytes, &self.image);
+        if [plan_digest, context_digest, handle_digest, image_digest]
+            .iter()
+            .any(|digest| *digest == [0; 32])
+            || self.package_revision_digest == [0; 32]
+            || self.ready_contract_digest == [0; 32]
+            || handles.header().entry_count as usize != C4_PM_INITIAL_HANDLE_COUNT
+            || handles.header().grant_policy_revision
+                != qemu_virt_m1_c3::C4_PM_GRANT_POLICY_REVISION
+            || plan.header().package_revision_digest != self.package_revision_digest
+            || plan.header().kernel_abi_revision != KERNEL_ABI_REVISION
+            || plan.header().trap_abi_class != TrapAbiClass::ScriptOsNative
+            || plan.header().startup_abi_revision != ROOT_STARTUP_ABI_REVISION
+            || plan.header().loader_policy_revision != ROOT_LOADER_POLICY_REVISION
+            || context.package_revision_digest != self.package_revision_digest
+            || provenance.payload().package_revision_digest != self.package_revision_digest
+        {
+            return Err(C3SystemRootBuildError::InvalidMachineProfile);
+        }
+        let startup = plan
+            .validate_image_bytes(plan.header().root_image_bytes_object, &self.image)
+            .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
+        if startup.header().entry_contract != self.entry_contract
+            || startup.require_absent_provisioning().is_err()
+        {
+            return Err(C3SystemRootBuildError::InvalidPlan);
+        }
+        let expected_intents = &qemu_virt_m1_c3::C4_PM_INITIAL_HANDLE_INTENTS[..];
+        if expected_intents.len() != handles.header().entry_count as usize {
+            return Err(C3SystemRootBuildError::InvalidHandlePlan);
+        }
+        let expected_machine_handles =
+            qemu_virt_m1_c3::c4_pm_initial_handle_policies(handle_digest)
+                .ok_or(C3SystemRootBuildError::InvalidMachineProfile)?
+                .to_vec();
+        if self.machine_handles != expected_machine_handles {
+            return Err(C3SystemRootBuildError::InvalidMachineProfile);
+        }
+        for (index, expected) in expected_intents.iter().enumerate() {
+            if handles
+                .intent(index)
+                .map_err(|_| C3SystemRootBuildError::InvalidHandlePlan)?
+                != *expected
+                || self.machine_handles[index].handle_index != index as u32
+                || self.machine_handles[index].initial_handle_plan_digest != handle_digest
+                || self.machine_handles[index].deadline_window_ticks == 0
+            {
+                return Err(C3SystemRootBuildError::InvalidMachineProfile);
+            }
+        }
+        if context.root_role_id != self.root_role_id
+            || context.system_workspace_id == 0
+            || context.workspace_generation == 0
+            || context.identity_policy_revision == 0
+            || context.charge_policy_revision == 0
+        {
+            return Err(C3SystemRootBuildError::InvalidPlan);
+        }
+        Ok(MachineBootRootProfile {
+            root_role_id: self.root_role_id,
+            direct_dependency_mask: self.direct_dependency_mask,
+            pm_genesis: self.pm_genesis,
+            memory_handoff_recipient: self.memory_handoff_recipient,
+            root_image_plan_digest: plan_digest,
+            execution_context_digest: context_digest,
+            initial_handle_plan_digest: handle_digest,
+            root_image_bytes_digest: image_digest,
+            package_revision_digest: self.package_revision_digest,
+            ready_contract_digest: self.ready_contract_digest,
+            entry_contract: self.entry_contract,
+            execution_class: ExecutionClass::NativeRv64Integer,
+            kernel_abi_revision: plan.header().kernel_abi_revision,
+            trap_abi_class: TrapAbiClass::ScriptOsNative,
+            startup_abi_revision: plan.header().startup_abi_revision,
+            loader_policy_revision: plan.header().loader_policy_revision,
+            system_workspace_id: context.system_workspace_id,
+            workspace_generation: context.workspace_generation,
+            identity_policy_revision: context.identity_policy_revision,
+            charge_policy_revision: context.charge_policy_revision,
+            grant_policy_revision: handles.header().grant_policy_revision,
+            initial_handle_count: self.machine_handles.len() as u32,
+            launch_timeout_ticks: self.launch_timeout_ticks,
+            layout_window_start: qemu_virt_m1_c3::C3_LAYOUT_WINDOW_START,
+            layout_window_end: qemu_virt_m1_c3::C3_LAYOUT_WINDOW_END,
+            max_stack_random_padding: qemu_virt_m1_c3::C3_MAX_STACK_RANDOM_PADDING,
+            initial_handles: &self.machine_handles,
+            driver_dma_windows: &self.driver_dma_windows,
+            bulk_buffer_windows: &self.bulk_buffer_windows,
+        })
+    }
 }
 
 /// Build the seventh (Entropy) root in the exact-seven C3 roster.
@@ -846,11 +1283,36 @@ pub fn build_entropy_root_artifact(
     policy: EntropyRootBuildPolicy,
     provenance: SystemRootBuildProvenance<'_>,
 ) -> Result<EntropyRootArtifact, EntropyRootBuildError> {
-    let initial_handle_plan = encode_initial_handle_plan(
-        ENTROPY_GRANT_POLICY_REVISION,
-        &qemu_virt_m1_c3::ENTROPY_INITIAL_HANDLE_INTENTS,
+    build_entropy_root_artifact_with_ready(elf, policy, provenance, entropy_ready_contract_digest())
+}
+
+/// Construct the C4 Entropy root with its explicit SystemMemory revision in package/provenance.
+pub fn build_c4_entropy_root_artifact(
+    elf: &[u8],
+    policy: EntropyRootBuildPolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+) -> Result<EntropyRootArtifact, EntropyRootBuildError> {
+    build_entropy_root_artifact_with_ready(
+        elf,
+        policy,
+        provenance,
+        c4_entropy_ready_contract_digest(),
     )
-    .map_err(EntropyRootBuildError::Encode)?;
+}
+
+fn build_entropy_root_artifact_with_ready(
+    elf: &[u8],
+    policy: EntropyRootBuildPolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+    ready_contract_digest: [u8; 32],
+) -> Result<EntropyRootArtifact, EntropyRootBuildError> {
+    let intents = if ready_contract_digest == c4_entropy_ready_contract_digest() {
+        &qemu_virt_m1_c3::C4_ENTROPY_INITIAL_HANDLE_INTENTS
+    } else {
+        &qemu_virt_m1_c3::ENTROPY_INITIAL_HANDLE_INTENTS
+    };
+    let initial_handle_plan = encode_initial_handle_plan(ENTROPY_GRANT_POLICY_REVISION, intents)
+        .map_err(EntropyRootBuildError::Encode)?;
     let digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &initial_handle_plan);
     let handles = qemu_virt_m1_c3::entropy_initial_handle_policies(digest)
         .ok_or(EntropyRootBuildError::InvalidMachineProfile)?;
@@ -859,11 +1321,12 @@ pub fn build_entropy_root_artifact(
     build_entropy_root_objects(
         elf,
         policy,
-        &qemu_virt_m1_c3::ENTROPY_INITIAL_HANDLE_INTENTS,
+        intents,
         handles,
         source_profile,
         qemu_virt_m1_c3::SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS,
         provenance,
+        ready_contract_digest,
     )
 }
 
@@ -1096,7 +1559,9 @@ mod tests {
             BLOCK_DRIVER_INITIAL_HANDLE_COUNT, BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT,
             BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT, C3_AUDIT_ROOT_INDEX, C3_BLOCK_DRIVER_ROOT_INDEX,
             C3_MM_ROOT_INDEX, C3_RAW_STORE_ROOT_INDEX, C3_RNG_DRIVER_ROOT_INDEX,
-            C3_SYSTEM_ROOT_COUNT, MM_SYSTEM_MEMORY_PROVIDER_RIGHTS, PM_BOOT_CLOCK_SLOT,
+            C3_SYSTEM_ROOT_COUNT, C4_PM_BOOT_CLOCK_SLOT, C4_PM_INITIAL_HANDLE_COUNT,
+            C4_SYSTEM_ROOT_COUNT, MM_MEMORY_CONTROL_SLOT, MM_PROCESS_SELF_SLOT,
+            MM_SYSTEM_MEMORY_ENDPOINT_SLOT, MM_SYSTEM_MEMORY_PROVIDER_RIGHTS, PM_BOOT_CLOCK_SLOT,
             PM_PROCESS_SELF_SLOT, RAW_STORE_BLOCK_ENDPOINT_SLOT, RAW_STORE_BLOCK_READ_PROFILE_KEY,
             RAW_STORE_BLOCK_WRITE_PROFILE_KEY, RAW_STORE_BOOT_CLOCK_SLOT,
             RAW_STORE_INITIAL_HANDLE_COUNT, RAW_STORE_MEMORY_ENDPOINT_SLOT,
@@ -2141,5 +2606,345 @@ mod tests {
 
         let mm_artifact = build_mm_initial_handle_artifact().unwrap();
         assert_ne!(artifact.object_digest, mm_artifact.object_digest);
+    }
+
+    #[test]
+    fn c4_pm_initial_handles_extend_ten_permits_without_replacing_live_plan() {
+        assert_eq!(
+            qemu_virt_m1_c3::C4_PM_INITIAL_HANDLE_INTENTS.len(),
+            C4_PM_INITIAL_HANDLE_COUNT
+        );
+        assert_eq!(
+            &qemu_virt_m1_c3::C4_PM_INITIAL_HANDLE_INTENTS[..PM_BOOT_CLOCK_SLOT as usize],
+            &qemu_virt_m1_c3::PM_INITIAL_HANDLE_INTENTS[..PM_BOOT_CLOCK_SLOT as usize]
+        );
+        for root_index in C3_SYSTEM_ROOT_COUNT..C4_SYSTEM_ROOT_COUNT {
+            let intent = qemu_virt_m1_c3::C4_PM_INITIAL_HANDLE_INTENTS[root_index as usize];
+            assert_eq!(intent.target_slot, root_index);
+            assert_eq!(intent.source_kind, BootHandleSourceKind::RootStartPermit);
+            assert_eq!(intent.source_root_index, root_index);
+            assert_eq!(intent.rights, 0);
+            assert_eq!(intent.interface_id, [0, 0]);
+        }
+        let clock = qemu_virt_m1_c3::C4_PM_INITIAL_HANDLE_INTENTS[C4_PM_BOOT_CLOCK_SLOT as usize];
+        assert_eq!(clock.target_slot, C4_PM_BOOT_CLOCK_SLOT);
+        assert_eq!(clock.source_kind, BootHandleSourceKind::BootMonotonicClock);
+        assert_eq!(clock.rights, shared::kernel_abi::CLOCK_RIGHT_READ_NOW);
+        assert_ne!(C4_PM_BOOT_CLOCK_SLOT, PM_BOOT_CLOCK_SLOT);
+
+        assert!(qemu_virt_m1_c3::c4_pm_initial_handle_policies([0; 32]).is_none());
+        let policies = qemu_virt_m1_c3::c4_pm_initial_handle_policies([1; 32]).unwrap();
+        assert_eq!(policies.len(), C4_PM_INITIAL_HANDLE_COUNT);
+        assert_eq!(
+            policies[C4_PM_BOOT_CLOCK_SLOT as usize].handle_index,
+            C4_PM_BOOT_CLOCK_SLOT
+        );
+        assert!(matches!(
+            policies[C4_PM_BOOT_CLOCK_SLOT as usize].publication,
+            MachineHandlePublicationProfile::MachineFacet(_)
+        ));
+
+        let live = build_pm_initial_handle_artifact().unwrap();
+        let live_plan = InitialHandlePlanView::parse(&live.bytes).unwrap();
+        assert_eq!(live_plan.header().entry_count, PM_BOOT_CLOCK_SLOT + 1);
+        assert_eq!(live.machine_handles.len(), PM_BOOT_CLOCK_SLOT as usize + 1);
+        assert_eq!(
+            live_plan.header().grant_policy_revision,
+            qemu_virt_m1_c3::PM_GRANT_POLICY_REVISION
+        );
+
+        assert_eq!(qemu_virt_m1_c3::C4_PM_GRANT_POLICY_REVISION, 3);
+        assert_ne!(
+            qemu_virt_m1_c3::C4_PM_GRANT_POLICY_REVISION,
+            qemu_virt_m1_c3::PM_GRANT_POLICY_REVISION
+        );
+        let c4_bytes = encode_initial_handle_plan(
+            qemu_virt_m1_c3::C4_PM_GRANT_POLICY_REVISION,
+            &qemu_virt_m1_c3::C4_PM_INITIAL_HANDLE_INTENTS,
+        )
+        .unwrap();
+        let c4_plan = InitialHandlePlanView::parse(&c4_bytes).unwrap();
+        assert_eq!(
+            c4_plan.header().entry_count,
+            C4_PM_INITIAL_HANDLE_COUNT as u32
+        );
+        assert_eq!(
+            c4_plan.header().grant_policy_revision,
+            qemu_virt_m1_c3::C4_PM_GRANT_POLICY_REVISION
+        );
+        for index in 0..C4_PM_INITIAL_HANDLE_COUNT {
+            assert_eq!(
+                c4_plan.intent(index).unwrap(),
+                qemu_virt_m1_c3::C4_PM_INITIAL_HANDLE_INTENTS[index]
+            );
+        }
+        let c4_digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &c4_bytes);
+        assert_ne!(c4_digest, live.object_digest);
+        let same_table_old_revision = encode_initial_handle_plan(
+            qemu_virt_m1_c3::PM_GRANT_POLICY_REVISION,
+            &qemu_virt_m1_c3::C4_PM_INITIAL_HANDLE_INTENTS,
+        )
+        .unwrap();
+        assert_ne!(
+            c4_digest,
+            boot_object_digest(BootObjectKind::InitialHandlePlan, &same_table_old_revision)
+        );
+        let c4_policies = qemu_virt_m1_c3::c4_pm_initial_handle_policies(c4_digest).unwrap();
+        assert_eq!(c4_policies.len(), C4_PM_INITIAL_HANDLE_COUNT);
+        assert_eq!(
+            c4_policies[C4_PM_BOOT_CLOCK_SLOT as usize].initial_handle_plan_digest,
+            c4_digest
+        );
+    }
+
+    #[test]
+    fn c4_pm_root_artifact_encodes_twelve_handles_without_replacing_live_pm() {
+        let signing_key = SigningKey::from_bytes(&[0x75; 32]);
+        let live =
+            build_pm_root_artifact(&fixture_elf(), root_policy(), root_provenance(&signing_key))
+                .unwrap();
+        let c4 =
+            build_c4_pm_root_artifact(&fixture_elf(), root_policy(), root_provenance(&signing_key))
+                .unwrap();
+
+        let live_profile = live.machine_boot_root_profile().unwrap();
+        assert_eq!(
+            live_profile.initial_handles.len(),
+            PM_BOOT_CLOCK_SLOT as usize + 1
+        );
+        assert_eq!(
+            live_profile.grant_policy_revision,
+            qemu_virt_m1_c3::PM_GRANT_POLICY_REVISION
+        );
+        assert!(c4.machine_boot_root_profile().is_err());
+        assert!(live.c4_pm_machine_boot_root_profile().is_err());
+
+        let c4_profile = c4.c4_pm_machine_boot_root_profile().unwrap();
+        assert_eq!(c4_profile.initial_handles.len(), C4_PM_INITIAL_HANDLE_COUNT);
+        assert_eq!(
+            c4_profile.grant_policy_revision,
+            qemu_virt_m1_c3::C4_PM_GRANT_POLICY_REVISION
+        );
+        assert_eq!(
+            c4_profile.initial_handle_count,
+            C4_PM_INITIAL_HANDLE_COUNT as u32
+        );
+        assert_eq!(
+            c4_profile.ready_contract_digest,
+            live_profile.ready_contract_digest
+        );
+        assert_eq!(c4.package_revision_digest(), live.package_revision_digest());
+        assert_ne!(
+            c4_profile.initial_handle_plan_digest,
+            live_profile.initial_handle_plan_digest
+        );
+        assert_eq!(
+            c4_profile.initial_handles[C4_PM_BOOT_CLOCK_SLOT as usize].handle_index,
+            C4_PM_BOOT_CLOCK_SLOT
+        );
+        assert!(c4_profile.pm_genesis);
+    }
+
+    #[test]
+    fn c4_mm_root_artifact_binds_v6_ready_without_replacing_live_mm() {
+        let signing_key = SigningKey::from_bytes(&[0x76; 32]);
+        let live =
+            build_mm_root_artifact(&fixture_elf(), root_policy(), root_provenance(&signing_key))
+                .unwrap();
+        let c4 =
+            build_c4_mm_root_artifact(&fixture_elf(), root_policy(), root_provenance(&signing_key))
+                .unwrap();
+
+        let live_profile = live.machine_boot_root_profile().unwrap();
+        assert_eq!(
+            live_profile.ready_contract_digest,
+            mm_ready_contract_digest()
+        );
+        assert_eq!(
+            live_profile.grant_policy_revision,
+            qemu_virt_m1_c3::MM_GRANT_POLICY_REVISION
+        );
+        assert_eq!(live_profile.initial_handles.len(), 5);
+        assert!(c4.machine_boot_root_profile().is_err());
+        assert!(live.c4_mm_machine_boot_root_profile().is_err());
+        assert!(c4.c4_pm_machine_boot_root_profile().is_err());
+
+        let c4_profile = c4.c4_mm_machine_boot_root_profile().unwrap();
+        assert_eq!(
+            c4_profile.ready_contract_digest,
+            c4_mm_ready_contract_digest()
+        );
+        assert_ne!(
+            c4_profile.ready_contract_digest,
+            live_profile.ready_contract_digest
+        );
+        assert_eq!(
+            c4_profile.grant_policy_revision,
+            qemu_virt_m1_c3::C4_MM_GRANT_POLICY_REVISION
+        );
+        assert_eq!(c4_profile.initial_handles.len(), 5);
+        assert_ne!(
+            c4_profile.initial_handle_plan_digest,
+            live_profile.initial_handle_plan_digest
+        );
+        assert_ne!(c4.package_revision_digest(), live.package_revision_digest());
+        assert!(c4_profile.memory_handoff_recipient);
+        assert!(!c4_profile.pm_genesis);
+    }
+
+    #[test]
+    fn mm_c3_and_c4_initial_facts_are_explicit_and_disjoint() {
+        let signing_key = SigningKey::from_bytes(&[0x78; 32]);
+        let live =
+            build_mm_root_artifact(&fixture_elf(), root_policy(), root_provenance(&signing_key))
+                .unwrap();
+        let c4 =
+            build_c4_mm_root_artifact(&fixture_elf(), root_policy(), root_provenance(&signing_key))
+                .unwrap();
+        let live_view = InitialHandlePlanView::parse(live.initial_handle_plan()).unwrap();
+        let c4_view = InitialHandlePlanView::parse(c4.initial_handle_plan()).unwrap();
+        let c3 = &qemu_virt_m1_c3::MM_INITIAL_HANDLE_INTENTS;
+        let c4 = &qemu_virt_m1_c3::C4_MM_INITIAL_HANDLE_INTENTS;
+        assert_eq!(qemu_virt_m1_c3::MM_GRANT_POLICY_REVISION, 4);
+        assert_eq!(qemu_virt_m1_c3::C4_MM_GRANT_POLICY_REVISION, 5);
+        assert_eq!(
+            live_view.header().grant_policy_revision,
+            qemu_virt_m1_c3::MM_GRANT_POLICY_REVISION
+        );
+        assert_eq!(
+            c4_view.header().grant_policy_revision,
+            qemu_virt_m1_c3::C4_MM_GRANT_POLICY_REVISION
+        );
+        let c3_self = live_view.intent(MM_PROCESS_SELF_SLOT as usize).unwrap();
+        let c4_self = c4_view.intent(MM_PROCESS_SELF_SLOT as usize).unwrap();
+        assert_eq!(c3_self, c3[MM_PROCESS_SELF_SLOT as usize]);
+        assert_eq!(c4_self, c4[MM_PROCESS_SELF_SLOT as usize]);
+        assert_eq!(
+            c3_self.operation_budget,
+            (shared::kernel_abi::C3_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS * 8) as u64
+        );
+        assert_eq!(
+            c4_self.operation_budget,
+            (shared::kernel_abi::C4_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS * 8) as u64
+        );
+        assert_eq!(
+            live_view
+                .intent(MM_MEMORY_CONTROL_SLOT as usize)
+                .unwrap()
+                .interface_id,
+            shared::kernel_abi::C3_MEMORY_CONTROL_INTERFACE_ID
+        );
+        assert_eq!(
+            c4_view
+                .intent(MM_MEMORY_CONTROL_SLOT as usize)
+                .unwrap()
+                .interface_id,
+            shared::kernel_abi::C4_MEMORY_CONTROL_INTERFACE_ID
+        );
+        assert_eq!(
+            live_view
+                .intent(MM_SYSTEM_MEMORY_ENDPOINT_SLOT as usize)
+                .unwrap()
+                .interface_revision,
+            shared::memory_service::C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION
+        );
+        assert_eq!(
+            c4_view
+                .intent(MM_SYSTEM_MEMORY_ENDPOINT_SLOT as usize)
+                .unwrap()
+                .interface_revision,
+            shared::memory_service::C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION
+        );
+        assert_eq!(
+            c4_view
+                .intent(MM_MEMORY_CONTROL_SLOT as usize)
+                .unwrap()
+                .operation_budget,
+            1 << 26
+        );
+        let c3_control = live_view.intent(MM_MEMORY_CONTROL_SLOT as usize).unwrap();
+        let c4_control = c4_view.intent(MM_MEMORY_CONTROL_SLOT as usize).unwrap();
+        assert_eq!(
+            (c3_control.interface_revision, c3_control.rights),
+            (3, 0x3f)
+        );
+        assert_eq!(
+            (c4_control.interface_revision, c4_control.rights),
+            (4, 0x7f)
+        );
+    }
+
+    #[test]
+    fn c4_raw_store_root_artifact_binds_v5_ready_and_exact_staging() {
+        let signing_key = SigningKey::from_bytes(&[0x77; 32]);
+        let elf = crate::root_elf::tests::raw_store_fixture_elf();
+        let live =
+            build_raw_store_root_artifact(&elf, root_policy(), root_provenance(&signing_key))
+                .unwrap();
+        let c4_elf = crate::root_elf::tests::c4_raw_store_fixture_elf();
+        let c4 =
+            build_c4_raw_store_root_artifact(&c4_elf, root_policy(), root_provenance(&signing_key))
+                .unwrap();
+        assert!(build_c4_raw_store_root_artifact(
+            &elf,
+            root_policy(),
+            root_provenance(&signing_key)
+        )
+        .is_err());
+        assert!(build_raw_store_root_artifact(
+            &c4_elf,
+            root_policy(),
+            root_provenance(&signing_key)
+        )
+        .is_err());
+
+        let live_profile = live.machine_boot_root_profile().unwrap();
+        assert_eq!(
+            live_profile.ready_contract_digest,
+            raw_store_ready_contract_digest()
+        );
+        assert_eq!(
+            live_profile.grant_policy_revision,
+            qemu_virt_m1_c3::RAW_STORE_GRANT_POLICY_REVISION
+        );
+        assert_eq!(live_profile.initial_handles.len(), 5);
+        assert_eq!(live_profile.bulk_buffer_windows.len(), 2);
+        assert!(c4.machine_boot_root_profile().is_err());
+        assert!(live.c4_raw_store_machine_boot_root_profile().is_err());
+        assert!(c4.c4_mm_machine_boot_root_profile().is_err());
+        assert!(c4.c4_pm_machine_boot_root_profile().is_err());
+
+        let c4_profile = c4.c4_raw_store_machine_boot_root_profile().unwrap();
+        let live_plan = InitialHandlePlanView::parse(live.initial_handle_plan()).unwrap();
+        let c4_plan = InitialHandlePlanView::parse(c4.initial_handle_plan()).unwrap();
+        assert_eq!(
+            c4_profile.ready_contract_digest,
+            c4_raw_store_ready_contract_digest()
+        );
+        assert_ne!(
+            c4_profile.ready_contract_digest,
+            live_profile.ready_contract_digest
+        );
+        assert_eq!(
+            c4_profile.grant_policy_revision,
+            live_profile.grant_policy_revision
+        );
+        assert_eq!(c4_profile.initial_handles.len(), 5);
+        for index in 0..RAW_STORE_INITIAL_HANDLE_COUNT {
+            let mut expected = live_plan.intent(index).unwrap();
+            if index == RAW_STORE_MEMORY_ENDPOINT_SLOT as usize {
+                expected.interface_revision =
+                    shared::memory_service::C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION;
+            }
+            assert_eq!(c4_plan.intent(index).unwrap(), expected);
+        }
+        assert_ne!(
+            c4_profile.initial_handle_plan_digest,
+            live_profile.initial_handle_plan_digest
+        );
+        assert_eq!(c4_profile.bulk_buffer_windows.len(), 2);
+        assert_ne!(c4.package_revision_digest(), live.package_revision_digest());
+        assert!(!c4_profile.pm_genesis);
+        assert!(!c4_profile.memory_handoff_recipient);
     }
 }

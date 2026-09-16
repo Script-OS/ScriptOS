@@ -3,8 +3,8 @@
 use shared::boot_policy::MachineBulkBufferMode;
 use shared::kernel_abi::*;
 use shared::memory_service::{
-    MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_INTERFACE_REVISION,
-    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW, MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION, C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
 };
 use shared::system_boot::*;
 
@@ -89,8 +89,8 @@ fn credential_ready_digest_matches_independent_canonical_preimage() {
         ),
         (
             MM_SYSTEM_MEMORY_INTERFACE_ID,
-            MM_SYSTEM_MEMORY_INTERFACE_REVISION,
-            MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+            C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+            C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
         ),
         (
             shared::identity_service::INTERFACE_ID,

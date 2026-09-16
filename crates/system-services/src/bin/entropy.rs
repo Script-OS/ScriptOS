@@ -52,7 +52,8 @@ use shared::{
     kernel_abi::{
         AbsoluteDeadline, BufferLocalWindowObservation, InvocationResultEnvelope,
         ProcessBootContextObservation, RawHandle, ReceivedInvocationEnvelope, WaitSpec,
-        ENDPOINT_REQUEST_AVAILABLE, INVOCATION_RESULT_ENVELOPE_MAX_BYTES, INVOCATION_TERMINAL,
+        BOOT_FAULT_REPLY_KEY_BYTES, ENDPOINT_REQUEST_AVAILABLE,
+        INVOCATION_RESULT_ENVELOPE_MAX_BYTES, INVOCATION_TERMINAL,
         RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
     },
     memory_service::{
@@ -63,15 +64,20 @@ use shared::{
         RandomEndpointRequest, RandomProfile, RandomQuality, RandomServiceProtocolError,
         RandomServiceReply, RandomState,
     },
+    startup_abi::StartupEnvironment,
     system_boot::{
         entropy_boot_clock_handle, entropy_failure_digest, entropy_memory_client_handle,
-        entropy_process_self_handle, entropy_random_provider_handle, entropy_ready_contract_digest,
-        entropy_source_client_handle, C3_ENTROPY_ROOT_INDEX, C3_ROOT_ROLE_IDS,
-        ENTROPY_ENTRY_CONTRACT_ID, ENTROPY_FIRST_SEED_ATTEMPT_TICKS,
-        ENTROPY_RANDOM_CALL_DEADLINE_TICKS, ENTROPY_SOURCE_BATCH_DEADLINE_TICKS,
-        ENTROPY_SOURCE_BULK_PROFILE_KEY,
+        entropy_process_self_handle, entropy_random_provider_handle, entropy_source_client_handle,
+        C3_ENTROPY_ROOT_INDEX, C3_ROOT_ROLE_IDS, ENTROPY_ENTRY_CONTRACT_ID,
+        ENTROPY_FIRST_SEED_ATTEMPT_TICKS, ENTROPY_RANDOM_CALL_DEADLINE_TICKS,
+        ENTROPY_SOURCE_BATCH_DEADLINE_TICKS, ENTROPY_SOURCE_BULK_PROFILE_KEY,
     },
 };
+
+#[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
+use shared::system_boot::c4_entropy_ready_contract_digest as entropy_ready_contract_digest;
+#[cfg(all(target_os = "scriptos", not(feature = "c4-memory-import")))]
+use shared::system_boot::entropy_ready_contract_digest;
 
 const PAGE_BYTES: usize = 4096;
 const _: [(); PAGE_BYTES - core::mem::size_of::<ProductionEntropyCore>()] =
@@ -95,6 +101,7 @@ enum EntropyFailureStage {
     Source = 7,
     Wait = 8,
     Random = 9,
+    BootFaultKey = 10,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,7 +230,13 @@ runtime_native::scriptos_native_entry!(entropy_main);
 
 #[cfg(target_os = "scriptos")]
 fn entropy_main(context: StartupContext<'static>) -> ! {
-    if context.data().header().entry_contract != ENTROPY_ENTRY_CONTRACT_ID {
+    let data = context.data();
+    let header = data.header();
+    if header.entry_contract != ENTROPY_ENTRY_CONTRACT_ID
+        || header.argv_count != 0
+        || header.environment != StartupEnvironment::NoEnvironment
+        || data.require_absent_provisioning().is_err()
+    {
         fail_before_ready(
             EntropyFailureStage::EntryContract,
             KernelStatus::AbiRevisionMismatch,
@@ -273,10 +286,7 @@ fn entropy_main(context: StartupContext<'static>) -> ! {
             EntropyFailureStage::SourceWindow,
             mm_provider_failure_status(status),
         ),
-        MmSystemMemoryReply::Reserved { .. }
-        | MmSystemMemoryReply::Released { .. }
-        | MmSystemMemoryReply::PinnedDmaWindow { .. }
-        | MmSystemMemoryReply::BulkBufferWindow { .. } => fail_before_ready(
+        _ => fail_before_ready(
             EntropyFailureStage::SourceWindow,
             KernelStatus::AbiRevisionMismatch,
         ),
@@ -311,6 +321,7 @@ fn entropy_main(context: StartupContext<'static>) -> ! {
         boot_context,
         source_buffer,
         source_lost: false,
+        fault_key_installed: false,
         random_sequence: 0,
         attempt: None,
         pending: None,
@@ -358,6 +369,7 @@ struct EntropyRuntime {
     boot_context: ProcessBootContextObservation,
     source_buffer: RawHandle,
     source_lost: bool,
+    fault_key_installed: bool,
     random_sequence: u64,
     attempt: Option<SeedAttempt>,
     pending: Option<SourcePending>,
@@ -391,6 +403,10 @@ impl EntropyRuntime {
                 continue;
             }
 
+            if !self.fault_key_installed && core.snapshot().state == State::CryptoReady {
+                self.install_boot_fault_key(core)
+                    .unwrap_or_else(|failure| fail_after_ready(failure));
+            }
             let state = core.snapshot().state;
             if !needs_source(state) || self.source_lost {
                 self.attempt = None;
@@ -466,6 +482,50 @@ impl EntropyRuntime {
                 successful_batches: 0,
             });
         }
+    }
+
+    /// The sealed Entropy stack is private SystemSecret storage. A successful Generate consumes
+    /// the original DRBG sequence even if the following trap fails; there is no retry after send.
+    #[inline(never)]
+    fn install_boot_fault_key(
+        &mut self,
+        core: &mut ProductionEntropyCore,
+    ) -> Result<(), RuntimeFailure> {
+        let instant =
+            now().map_err(|error| RuntimeFailure::boundary(EntropyFailureStage::Clock, error))?;
+        let mut key = [0u8; BOOT_FAULT_REPLY_KEY_BYTES];
+        let generated = core.generate_boot_fault_reply_key(clock_observation(instant), &mut key);
+        let result = match generated {
+            Ok(_) => TrapCall::boot_install_fault_reply_key(key.as_ptr() as u64)
+                .map_err(|status| RuntimeFailure::new(EntropyFailureStage::BootFaultKey, status))
+                .and_then(|call| {
+                    invoke(call)
+                        .and_then(KernelCallSuccess::expect_empty)
+                        .map_err(|error| {
+                            RuntimeFailure::boundary(EntropyFailureStage::BootFaultKey, error)
+                        })
+                })
+                .map(|()| {
+                    self.fault_key_installed = true;
+                }),
+            // No bytes were produced. The next loop observes the core's new state and uses
+            // the existing source recovery flow; this is not a repeated kernel deposit.
+            Err(CoreError::NotSeeded | CoreError::ReseedRequired | CoreError::InvalidClock) => {
+                Ok(())
+            }
+            Err(CoreError::CounterExhausted) => Err(RuntimeFailure::new(
+                EntropyFailureStage::BootFaultKey,
+                KernelStatus::ResourceExhausted,
+            )),
+            Err(_) => Err(RuntimeFailure::new(
+                EntropyFailureStage::BootFaultKey,
+                KernelStatus::WrongState,
+            )),
+        };
+        // SAFETY: this local buffer is exclusively owned and remains valid across the
+        // synchronous trap. Clear on success and every failure before the terminal path.
+        unsafe { volatile_zero(key.as_mut_ptr(), key.len()) };
+        result
     }
 
     fn start_source(
@@ -1210,9 +1270,13 @@ fn call_mm_once(
     request: MmSystemMemoryRequest,
     deadline: AbsoluteDeadline,
 ) -> Result<MmSystemMemoryReply, KernelCallError> {
-    let start =
-        TrapCall::mm_system_memory_invoke_start(entropy_memory_client_handle(), request, deadline)
-            .map_err(KernelCallError::Kernel)?;
+    let start = TrapCall::mm_system_memory_invoke_start(
+        entropy_memory_client_handle(),
+        request,
+        RawHandle::INVALID,
+        deadline,
+    )
+    .map_err(KernelCallError::Kernel)?;
     let invocation = invoke(start)
         .and_then(InvocationStartResult::from_call_success)?
         .invocation();

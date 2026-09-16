@@ -9,18 +9,21 @@ use crate::boot_memory_import::{
     BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS, BOOT_MEMORY_IMPORT_HEADER_WORDS,
     BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS, BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS,
     BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS, BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS,
-    BOOT_MEMORY_IMPORT_STREAM_REVISION,
+    C3_BOOT_MEMORY_IMPORT_STREAM_REVISION, C4_BOOT_MEMORY_IMPORT_STREAM_REVISION,
 };
 use crate::boot_policy::MachineBulkBufferMode;
 #[cfg(feature = "boot-handoff")]
 use crate::invocation_policy::BulkTerminalDisposition;
 #[cfg(feature = "boot-handoff")]
 use crate::memory_service::{
-    MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+    MmSystemMemoryOperations, C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+    C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID, C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+    C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID, MM_SYSTEM_MEMORY_INTERFACE_ID,
     MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
     MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
-    MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT,
-    MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT, MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS, MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS,
+    MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS, MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT,
+    MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS, MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
 };
 #[cfg(feature = "boot-handoff")]
 use crate::random_service::{
@@ -36,6 +39,7 @@ use crate::{
         ENDPOINT_RIGHT_RECEIVE, ENDPOINT_RIGHT_WAIT_RECEIVE, PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT,
         PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
     },
+    raw_store::RawStoreDomainId,
     startup_abi::EntryContractId,
 };
 
@@ -58,12 +62,13 @@ use crate::raw_store::{
 };
 #[cfg(feature = "boot-handoff")]
 use crate::raw_store_service::{
-    raw_store_boot_domain_bindings_are_canonical, RawStoreBootDomainBinding,
-    RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT, RAW_STORE_REF_OBSERVATION_BYTES,
-    RAW_STORE_SERVICE_INTERFACE_ID, RAW_STORE_SERVICE_INTERFACE_REVISION,
-    RAW_STORE_SERVICE_MAX_CHUNK_BYTES, RAW_STORE_SERVICE_MAX_OBJECT_BYTES,
-    RAW_STORE_SERVICE_OPERATIONS, RAW_STORE_SERVICE_OPERATION_SET_ID,
-    RAW_STORE_SERVICE_REPLY_SCHEMA_REVISION, RAW_STORE_SESSION_OBSERVATION_BYTES,
+    raw_store_boot_domain_bindings_are_canonical, raw_store_boot_operation_mask,
+    RawStoreBootDomainBinding, RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT,
+    RAW_STORE_REF_OBSERVATION_BYTES, RAW_STORE_SERVICE_INTERFACE_ID,
+    RAW_STORE_SERVICE_INTERFACE_REVISION, RAW_STORE_SERVICE_MAX_CHUNK_BYTES,
+    RAW_STORE_SERVICE_MAX_OBJECT_BYTES, RAW_STORE_SERVICE_OPERATIONS,
+    RAW_STORE_SERVICE_OPERATION_SET_ID, RAW_STORE_SERVICE_REPLY_SCHEMA_REVISION,
+    RAW_STORE_SESSION_OBSERVATION_BYTES,
 };
 #[cfg(feature = "boot-handoff")]
 use crate::{
@@ -79,6 +84,9 @@ use crate::{
 };
 
 pub const C3_SYSTEM_ROOT_COUNT: u32 = 7;
+/// Eleven-root roster length. Live generation, PM child permits and MM Ready stay at seven
+/// until the joint 5.6 profile; this constant only names the already-projected C4 count.
+pub const C4_SYSTEM_ROOT_COUNT: u32 = 11;
 pub const C3_PM_ROOT_INDEX: u32 = 0;
 pub const C3_MM_ROOT_INDEX: u32 = 1;
 pub const C3_AUDIT_ROOT_INDEX: u32 = 2;
@@ -89,19 +97,22 @@ pub const C3_ENTROPY_ROOT_INDEX: u32 = 6;
 
 /// Current generation's MM client contract, indexed by the same imported root index. Both the
 /// MM provider and the formal kernel adapter consume this table; neither keeps a role switch.
-/// Empty entries authorize no operation. C4 replaces the complete table with its joint roster.
+/// Empty entries authorize no operation. Live MM Ready uses this seven-root table.
+/// [`C4_MM_CLIENT_OPERATIONS`] is the joint roster construction input; 5.6 generation
+/// replaces this table atomically.
 #[cfg(feature = "boot-handoff")]
-pub const C3_MM_CLIENT_OPERATIONS: [&[crate::kernel_abi::OperationId];
-    C3_SYSTEM_ROOT_COUNT as usize] = {
-    let mut operations: [&[crate::kernel_abi::OperationId]; C3_SYSTEM_ROOT_COUNT as usize] =
-        [&[]; C3_SYSTEM_ROOT_COUNT as usize];
-    operations[C3_BLOCK_DRIVER_ROOT_INDEX as usize] = &[
+pub const C3_MM_CLIENT_OPERATIONS: [MmSystemMemoryOperations; C3_SYSTEM_ROOT_COUNT as usize] = {
+    let mut operations: [MmSystemMemoryOperations; C3_SYSTEM_ROOT_COUNT as usize] =
+        [MmSystemMemoryOperations::EMPTY; C3_SYSTEM_ROOT_COUNT as usize];
+    operations[C3_BLOCK_DRIVER_ROOT_INDEX as usize] = MmSystemMemoryOperations::new(&[
         MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
         MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
-    ];
+    ])
+    .unwrap();
     operations[C3_RNG_DRIVER_ROOT_INDEX as usize] = operations[C3_BLOCK_DRIVER_ROOT_INDEX as usize];
     operations[C3_RAW_STORE_ROOT_INDEX as usize] =
-        &[MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW];
+        MmSystemMemoryOperations::new(&[MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW])
+            .unwrap();
     operations[C3_ENTROPY_ROOT_INDEX as usize] = operations[C3_RAW_STORE_ROOT_INDEX as usize];
     operations
 };
@@ -171,11 +182,16 @@ pub const SCRIPTOS_NATIVE_RV64_SEMANTIC_PROFILE_ID: [u8; 32] =
 /// contains no ELF/profile digest or activation state. The running generation remains selected
 /// by the complete machine profile; compiling a new service does not admit a partial generation.
 pub const QEMU_VIRT_M1_ROOT_ROLE_IDS: [u64; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+const _: () = assert!(QEMU_VIRT_M1_ROOT_ROLE_IDS.len() == C4_SYSTEM_ROOT_COUNT as usize);
+const _: () = assert!(C3_SYSTEM_ROOT_COUNT < C4_SYSTEM_ROOT_COUNT);
 /// Initial Package journal capacity; a longer history is incomplete, never truncated.
 pub const PACKAGE_MAX_HISTORY_RECORDS: u64 = 64;
+pub const PACKAGE_ROOT_INDEX: usize = 7;
 pub const IDENTITY_ROOT_INDEX: usize = 8;
 pub const CREDENTIAL_ROOT_INDEX: usize = 9;
 pub const ASSEMBLER_ROOT_INDEX: usize = 10;
+const _: () = assert!(PACKAGE_ROOT_INDEX == C3_SYSTEM_ROOT_COUNT as usize);
+const _: () = assert!(ASSEMBLER_ROOT_INDEX + 1 == C4_SYSTEM_ROOT_COUNT as usize);
 
 /// Current seven-artifact projection of the same machine identity input.
 pub const C3_ROOT_ROLE_IDS: [u64; C3_SYSTEM_ROOT_COUNT as usize] = {
@@ -188,6 +204,280 @@ pub const C3_ROOT_ROLE_IDS: [u64; C3_SYSTEM_ROOT_COUNT as usize] = {
     roles
 };
 
+/// Joint eleven-root MM client roster: the live C3 prefix, four bulk-window clients, and
+/// Package's retained catalog heap and Assembler's temporary preparation heap. Construction
+/// input only. Live MM Ready still hashes
+/// [`C3_MM_CLIENT_OPERATIONS`]; [`c4_mm_ready_contract_digest`] hashes this table. 5.6
+/// generation replaces the live Ready atomically.
+#[cfg(feature = "boot-handoff")]
+pub const C4_MM_CLIENT_OPERATIONS: [MmSystemMemoryOperations; C4_SYSTEM_ROOT_COUNT as usize] = {
+    let mut operations: [MmSystemMemoryOperations; C4_SYSTEM_ROOT_COUNT as usize] =
+        [MmSystemMemoryOperations::EMPTY; C4_SYSTEM_ROOT_COUNT as usize];
+    let mut index = 0;
+    while index < C3_SYSTEM_ROOT_COUNT as usize {
+        operations[index] = C3_MM_CLIENT_OPERATIONS[index];
+        index += 1;
+    }
+    operations[PACKAGE_ROOT_INDEX] = operations[C3_RAW_STORE_ROOT_INDEX as usize];
+    operations[IDENTITY_ROOT_INDEX] = operations[PACKAGE_ROOT_INDEX];
+    operations[CREDENTIAL_ROOT_INDEX] = operations[PACKAGE_ROOT_INDEX];
+    operations[ASSEMBLER_ROOT_INDEX] = operations[PACKAGE_ROOT_INDEX];
+    // Assign after the other bulk-only roots: copying Package's full set would grant them an
+    // anonymous heap without an actual consumer or its independent admission proof.
+    operations[PACKAGE_ROOT_INDEX] = MmSystemMemoryOperations::new(&[
+        MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+        MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS,
+        MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS,
+        MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS,
+        MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS,
+    ])
+    .unwrap();
+    operations[ASSEMBLER_ROOT_INDEX] = operations[PACKAGE_ROOT_INDEX];
+    operations
+};
+
+/// Direct StartAfter bits for the four new roots. Construction input only; producers publish
+/// these masks into their offline profiles. Live C3 generation still expands the seven-root
+/// machine profile and does not consume this table.
+pub const PACKAGE_START_AFTER_MASK: u16 = 1u16 << C3_RAW_STORE_ROOT_INDEX;
+pub const IDENTITY_START_AFTER_MASK: u16 = 1u16 << C3_RAW_STORE_ROOT_INDEX;
+pub const CREDENTIAL_START_AFTER_MASK: u16 =
+    (1u16 << C3_ENTROPY_ROOT_INDEX) | (1u16 << IDENTITY_ROOT_INDEX);
+pub const ASSEMBLER_START_AFTER_MASK: u16 =
+    (1u16 << PACKAGE_ROOT_INDEX) | (1u16 << IDENTITY_ROOT_INDEX);
+
+/// Joint eleven-root StartAfter roster: live C3 prefix plus the four new-root masks.
+/// Construction input only. Production flattened edges still come from the unique profile.
+pub const C4_DIRECT_DEPENDENCY_MASKS: [u16; C4_SYSTEM_ROOT_COUNT as usize] = {
+    let mut masks = [0u16; C4_SYSTEM_ROOT_COUNT as usize];
+    masks[C3_MM_ROOT_INDEX as usize] = 1u16 << C3_PM_ROOT_INDEX;
+    masks[C3_AUDIT_ROOT_INDEX as usize] = 1u16 << C3_MM_ROOT_INDEX;
+    masks[C3_BLOCK_DRIVER_ROOT_INDEX as usize] = 1u16 << C3_AUDIT_ROOT_INDEX;
+    masks[C3_RNG_DRIVER_ROOT_INDEX as usize] = 1u16 << C3_AUDIT_ROOT_INDEX;
+    masks[C3_RAW_STORE_ROOT_INDEX as usize] = 1u16 << C3_BLOCK_DRIVER_ROOT_INDEX;
+    masks[C3_ENTROPY_ROOT_INDEX as usize] = 1u16 << C3_RNG_DRIVER_ROOT_INDEX;
+    masks[PACKAGE_ROOT_INDEX] = PACKAGE_START_AFTER_MASK;
+    masks[IDENTITY_ROOT_INDEX] = IDENTITY_START_AFTER_MASK;
+    masks[CREDENTIAL_ROOT_INDEX] = CREDENTIAL_START_AFTER_MASK;
+    masks[ASSEMBLER_ROOT_INDEX] = ASSEMBLER_START_AFTER_MASK;
+    masks
+};
+
+pub const C4_START_AFTER_EDGE_COUNT: usize = 12;
+const _: () = assert!(start_after_masks_are_canonical(&C4_DIRECT_DEPENDENCY_MASKS));
+const _: () =
+    assert!(start_after_edge_count(&C4_DIRECT_DEPENDENCY_MASKS) == C4_START_AFTER_EDGE_COUNT);
+
+/// Low-bit expansion of [`C4_DIRECT_DEPENDENCY_MASKS`]. Reconciliation value from the C4
+/// projection; 5.6 generation still derives edges from the unique profile, not this array.
+pub const C4_FLATTENED_START_AFTER: [u32; C4_START_AFTER_EDGE_COUNT] =
+    flatten_start_after(&C4_DIRECT_DEPENDENCY_MASKS);
+const _: () = {
+    let expected = [0u32, 1, 2, 2, 3, 4, 5, 5, 6, 8, 7, 8];
+    let mut index = 0;
+    while index < C4_START_AFTER_EDGE_COUNT {
+        if C4_FLATTENED_START_AFTER[index] != expected[index] {
+            panic!("C4 flattened StartAfter drifted from the C4 projection");
+        }
+        index += 1;
+    }
+};
+
+const fn start_after_masks_are_canonical(masks: &[u16]) -> bool {
+    let mut index = 0;
+    while index < masks.len() {
+        if index >= 16 {
+            return false;
+        }
+        let allowed = if index == 0 { 0 } else { (1u16 << index) - 1 };
+        if masks[index] & !allowed != 0 {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+const fn start_after_edge_count(masks: &[u16]) -> usize {
+    let mut count = 0;
+    let mut index = 0;
+    while index < masks.len() {
+        let mut bit = 0u32;
+        while bit < 16 {
+            if masks[index] & (1u16 << bit) != 0 {
+                count += 1;
+            }
+            bit += 1;
+        }
+        index += 1;
+    }
+    count
+}
+
+const fn flatten_start_after<const N: usize>(masks: &[u16]) -> [u32; N] {
+    let mut edges = [0u32; N];
+    let mut written = 0;
+    let mut index = 0;
+    while index < masks.len() {
+        let mut bit = 0u32;
+        while bit < 16 {
+            if masks[index] & (1u16 << bit) != 0 {
+                edges[written] = bit;
+                written += 1;
+            }
+            bit += 1;
+        }
+        index += 1;
+    }
+    if written != N {
+        panic!("flattened start-after length does not match the edge count");
+    }
+    edges
+}
+
+/// Four objects per root (plan/context/handles/image) plus the trailing kernel pair.
+/// Construction input only. 5.6 generation still assigns indices from the unique profile.
+pub const C4_OBJECTS_PER_ROOT: u32 = 4;
+pub const C4_ROOT_OBJECT_COUNT: u32 = C4_OBJECTS_PER_ROOT * C4_SYSTEM_ROOT_COUNT;
+pub const C4_KERNEL_PLAN_OBJECT_INDEX: u32 = C4_ROOT_OBJECT_COUNT;
+pub const C4_KERNEL_IMAGE_OBJECT_INDEX: u32 = C4_ROOT_OBJECT_COUNT + 1;
+pub const C4_TOTAL_OBJECT_COUNT: usize = (C4_KERNEL_IMAGE_OBJECT_INDEX + 1) as usize;
+pub const C4_ROOT_PLAN_OBJECT_INDICES: [u32; C4_SYSTEM_ROOT_COUNT as usize] =
+    c4_root_object_indices(0);
+pub const C4_ROOT_CONTEXT_OBJECT_INDICES: [u32; C4_SYSTEM_ROOT_COUNT as usize] =
+    c4_root_object_indices(1);
+pub const C4_ROOT_HANDLE_OBJECT_INDICES: [u32; C4_SYSTEM_ROOT_COUNT as usize] =
+    c4_root_object_indices(2);
+pub const C4_ROOT_IMAGE_OBJECT_INDICES: [u32; C4_SYSTEM_ROOT_COUNT as usize] =
+    c4_root_object_indices(3);
+
+const fn c4_root_object_indices(offset: u32) -> [u32; C4_SYSTEM_ROOT_COUNT as usize] {
+    let mut indices = [0u32; C4_SYSTEM_ROOT_COUNT as usize];
+    let mut index = 0;
+    while index < indices.len() {
+        indices[index] = C4_OBJECTS_PER_ROOT * index as u32 + offset;
+        index += 1;
+    }
+    indices
+}
+
+const fn c4_root_object_indices_match(
+    actual: &[u32; C4_SYSTEM_ROOT_COUNT as usize],
+    expected: [u32; C4_SYSTEM_ROOT_COUNT as usize],
+) -> bool {
+    let mut index = 0;
+    while index < actual.len() {
+        if actual[index] != expected[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+const _: () = {
+    assert!(C4_OBJECTS_PER_ROOT == 4);
+    assert!(C4_ROOT_OBJECT_COUNT == 44);
+    assert!(C4_KERNEL_PLAN_OBJECT_INDEX == 44);
+    assert!(C4_KERNEL_IMAGE_OBJECT_INDEX == 45);
+    assert!(C4_TOTAL_OBJECT_COUNT == 46);
+    assert!(C4_SYSTEM_ROOT_COUNT as usize <= crate::boot_bundle::MAX_BOOT_ROOTS);
+    assert!(C4_START_AFTER_EDGE_COUNT <= crate::boot_bundle::MAX_BOOT_DEPENDENCIES);
+    assert!(C4_TOTAL_OBJECT_COUNT <= crate::boot_bundle::MAX_BOOT_OBJECTS);
+    assert!(c4_root_object_indices_match(
+        &C4_ROOT_PLAN_OBJECT_INDICES,
+        [0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40]
+    ));
+    assert!(c4_root_object_indices_match(
+        &C4_ROOT_CONTEXT_OBJECT_INDICES,
+        [1, 5, 9, 13, 17, 21, 25, 29, 33, 37, 41]
+    ));
+    assert!(c4_root_object_indices_match(
+        &C4_ROOT_HANDLE_OBJECT_INDICES,
+        [2, 6, 10, 14, 18, 22, 26, 30, 34, 38, 42]
+    ));
+    assert!(c4_root_object_indices_match(
+        &C4_ROOT_IMAGE_OBJECT_INDICES,
+        [3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43]
+    ));
+};
+
+/// Exclusive raw-store domains for the four new roots, paired with roster index and
+/// role. This explicit binding is not a role-to-domain conversion. C3 Ready binds no
+/// client domains; the compiled C4 runtime selects [`C4_RAW_STORE_BOOT_DOMAIN_BINDINGS`]
+/// together with its operation subsets, staging capacity and matching Ready digest.
+pub const PACKAGE_RAW_STORE_DOMAIN: RawStoreDomainId = match RawStoreDomainId::new(1) {
+    Some(value) => value,
+    None => panic!("the Package raw-store domain must be representable"),
+};
+pub const IDENTITY_RAW_STORE_DOMAIN: RawStoreDomainId = match RawStoreDomainId::new(2) {
+    Some(value) => value,
+    None => panic!("the Identity raw-store domain must be representable"),
+};
+pub const CREDENTIAL_RAW_STORE_DOMAIN: RawStoreDomainId = match RawStoreDomainId::new(3) {
+    Some(value) => value,
+    None => panic!("the Credential raw-store domain must be representable"),
+};
+pub const ASSEMBLER_RAW_STORE_DOMAIN: RawStoreDomainId = match RawStoreDomainId::new(4) {
+    Some(value) => value,
+    None => panic!("the assembler raw-store domain must be representable"),
+};
+
+pub const C4_RAW_STORE_CLIENT_COUNT: usize = 4;
+pub const C4_RAW_STORE_CLIENT_ROOT_INDICES: [usize; C4_RAW_STORE_CLIENT_COUNT] = [
+    PACKAGE_ROOT_INDEX,
+    IDENTITY_ROOT_INDEX,
+    CREDENTIAL_ROOT_INDEX,
+    ASSEMBLER_ROOT_INDEX,
+];
+pub const C4_RAW_STORE_CLIENT_ROLE_IDS: [u64; C4_RAW_STORE_CLIENT_COUNT] = [
+    QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX],
+    QEMU_VIRT_M1_ROOT_ROLE_IDS[IDENTITY_ROOT_INDEX],
+    QEMU_VIRT_M1_ROOT_ROLE_IDS[CREDENTIAL_ROOT_INDEX],
+    QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX],
+];
+pub const C4_RAW_STORE_CLIENT_DOMAINS: [RawStoreDomainId; C4_RAW_STORE_CLIENT_COUNT] = [
+    PACKAGE_RAW_STORE_DOMAIN,
+    IDENTITY_RAW_STORE_DOMAIN,
+    CREDENTIAL_RAW_STORE_DOMAIN,
+    ASSEMBLER_RAW_STORE_DOMAIN,
+];
+const _: () = {
+    assert!(PACKAGE_RAW_STORE_DOMAIN.raw() == 1);
+    assert!(IDENTITY_RAW_STORE_DOMAIN.raw() == 2);
+    assert!(CREDENTIAL_RAW_STORE_DOMAIN.raw() == 3);
+    assert!(ASSEMBLER_RAW_STORE_DOMAIN.raw() == 4);
+    assert!(C4_RAW_STORE_CLIENT_COUNT == 4);
+    assert!(C4_RAW_STORE_CLIENT_COUNT == (C4_SYSTEM_ROOT_COUNT - C3_SYSTEM_ROOT_COUNT) as usize);
+    let expected_roles = [8u64, 9, 10, 11];
+    let mut index = 0;
+    while index < C4_RAW_STORE_CLIENT_COUNT {
+        if C4_RAW_STORE_CLIENT_ROOT_INDICES[index] != C3_SYSTEM_ROOT_COUNT as usize + index {
+            panic!("C4 raw-store clients must follow the four new-root roster order");
+        }
+        if C4_RAW_STORE_CLIENT_ROLE_IDS[index] != expected_roles[index] {
+            panic!("C4 raw-store client roles drifted from the C4 projection");
+        }
+        if C4_RAW_STORE_CLIENT_ROLE_IDS[index]
+            != QEMU_VIRT_M1_ROOT_ROLE_IDS[C4_RAW_STORE_CLIENT_ROOT_INDICES[index]]
+        {
+            panic!("C4 raw-store client roles must follow the paired root indices");
+        }
+        let mut prior = 0;
+        while prior < index {
+            if C4_RAW_STORE_CLIENT_DOMAINS[prior].raw() == C4_RAW_STORE_CLIENT_DOMAINS[index].raw()
+                || C4_RAW_STORE_CLIENT_ROOT_INDICES[prior]
+                    == C4_RAW_STORE_CLIENT_ROOT_INDICES[index]
+                || C4_RAW_STORE_CLIENT_ROLE_IDS[prior] == C4_RAW_STORE_CLIENT_ROLE_IDS[index]
+            {
+                panic!("C4 raw-store client pairings must be exclusive");
+            }
+            prior += 1;
+        }
+        index += 1;
+    }
+};
+
 #[cfg(feature = "boot-handoff")]
 pub const RAW_STORE_BOOT_DOMAIN_POLICY_REVISION: u32 = 2;
 /// C3 has no persistent-store clients. The first client domains enter atomically with the four
@@ -195,14 +485,48 @@ pub const RAW_STORE_BOOT_DOMAIN_POLICY_REVISION: u32 = 2;
 #[cfg(feature = "boot-handoff")]
 pub const C3_RAW_STORE_BOOT_DOMAIN_BINDINGS: [RawStoreBootDomainBinding; 0] = [];
 
-/// Exact provider-private ObjectPut staging shape for the current raw-store root package.
-/// C3 has no ObjectPut stream owner, so it also carries no provider-private staging pages. C4
-/// introduces both the four domains and their exact staging capacity in a new machine generation.
+/// Exact provider-private ObjectPut staging shape for the C3 raw-store root package.
+/// C3 has no ObjectPut stream owner, so it also carries no provider-private staging pages.
 #[cfg(feature = "boot-handoff")]
 pub const C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT: usize = 0;
 #[cfg(feature = "boot-handoff")]
 pub const C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT: u32 =
     (C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT)
+        as u32;
+
+/// Four exclusive domains and four staging slots are selected together by the compiled C4
+/// runtime and producer. Operations follow each root's business contract: Package, Identity
+/// and Credential use the three reads; assembler uses the decided domain-4 subset without
+/// ReleaseObject. `raw_store_ready_contract_digest` hashes the C3 tables independently;
+/// [`c4_raw_store_ready_contract_digest`] hashes this C4 policy.
+#[cfg(feature = "boot-handoff")]
+pub const C4_RAW_STORE_BOOT_DOMAIN_BINDINGS: [RawStoreBootDomainBinding; 4] = [
+    RawStoreBootDomainBinding {
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX],
+        domain: PACKAGE_RAW_STORE_DOMAIN,
+        operation_mask: raw_store_boot_operation_mask(&PACKAGE_RAW_READ_OPERATIONS).unwrap(),
+    },
+    RawStoreBootDomainBinding {
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[IDENTITY_ROOT_INDEX],
+        domain: IDENTITY_RAW_STORE_DOMAIN,
+        operation_mask: raw_store_boot_operation_mask(&IDENTITY_RAW_READ_OPERATIONS).unwrap(),
+    },
+    RawStoreBootDomainBinding {
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[CREDENTIAL_ROOT_INDEX],
+        domain: CREDENTIAL_RAW_STORE_DOMAIN,
+        operation_mask: raw_store_boot_operation_mask(&CREDENTIAL_RAW_READ_OPERATIONS).unwrap(),
+    },
+    RawStoreBootDomainBinding {
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX],
+        domain: ASSEMBLER_RAW_STORE_DOMAIN,
+        operation_mask: raw_store_boot_operation_mask(&ASSEMBLER_RAW_OPERATIONS).unwrap(),
+    },
+];
+#[cfg(feature = "boot-handoff")]
+pub const C4_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT: usize = C4_RAW_STORE_CLIENT_COUNT;
+#[cfg(feature = "boot-handoff")]
+pub const C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT: u32 =
+    (C4_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT)
         as u32;
 
 #[cfg(feature = "boot-handoff")]
@@ -213,6 +537,14 @@ const _: () = assert!(
         && C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT as usize
             == C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
                 * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT
+        && raw_store_boot_domain_bindings_are_canonical(&C4_RAW_STORE_BOOT_DOMAIN_BINDINGS)
+        && C4_RAW_STORE_BOOT_DOMAIN_BINDINGS.len() == C4_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
+        && C4_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
+            <= crate::raw_store_service::RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS
+        && C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT as usize
+            == C4_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
+                * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT
+        && C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT == 256
 );
 
 pub const PM_ENTRY_CONTRACT_ID: EntryContractId = match EntryContractId::new(*b"SOS.PM.BOOT.v1!!") {
@@ -473,8 +805,8 @@ pub fn credential_ready_contract_digest() -> [u8; 32] {
         ),
         (
             MM_SYSTEM_MEMORY_INTERFACE_ID,
-            MM_SYSTEM_MEMORY_INTERFACE_REVISION,
-            MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+            C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+            C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
         ),
         (
             crate::identity_service::INTERFACE_ID,
@@ -595,7 +927,7 @@ const fn identity_invocation_rule(
         HandleType::Buffer,
         InvocationTransferModeSet::BORROW,
         BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
-        0,
+        1,
         0,
     );
     // MM reserves the bulk pages before invocation; the call allocates no new resident page.
@@ -674,8 +1006,8 @@ pub fn identity_ready_contract_digest() -> [u8; 32] {
         ),
         (
             MM_SYSTEM_MEMORY_INTERFACE_ID,
-            MM_SYSTEM_MEMORY_INTERFACE_REVISION,
-            MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+            C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+            C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
         ),
     ] {
         h.update(&id[0].to_le_bytes());
@@ -733,10 +1065,529 @@ pub fn identity_ready_contract_digest() -> [u8; 32] {
     *h.finalize().as_bytes()
 }
 
+/// C4 Package Store recovery plus the sealed DescribeCatalog provider Endpoint.
+/// Native reads the StartupData Package selector, recovers the journal, binds the catalog
+/// object against independent revision Refs, then Ready and Serves.
+pub const PACKAGE_ENTRY_CONTRACT_ID: EntryContractId =
+    match EntryContractId::new(*b"SOS.PKG.BOOT.v1!") {
+        Some(value) => value,
+        None => panic!("the Package EntryContract identifier must be non-zero"),
+    };
+pub const PACKAGE_PROCESS_SELF_SLOT: u32 = 0;
+pub const PACKAGE_PROVIDER_SLOT: u32 = 1;
+pub const PACKAGE_CLOCK_SLOT: u32 = 2;
+pub const PACKAGE_RAW_CLIENT_SLOT: u32 = 3;
+pub const PACKAGE_MEMORY_CLIENT_SLOT: u32 = 4;
+pub const PACKAGE_INITIAL_HANDLE_COUNT: usize = 5;
+pub const PACKAGE_GRANT_POLICY_REVISION: u32 = 5;
+pub const PACKAGE_PROCESS_SELF_RIGHTS: u64 =
+    PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
+pub const PACKAGE_PROVIDER_RIGHTS: u64 = ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE;
+pub const PACKAGE_CLOCK_RIGHTS: u64 = crate::kernel_abi::CLOCK_RIGHT_READ_NOW;
+pub const PACKAGE_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
+pub const PACKAGE_QUEUE_UNITS: u32 = 1;
+pub const PACKAGE_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
+pub const PACKAGE_CALL_DEADLINE_TICKS: u64 = 1_000_000;
+pub const PACKAGE_CPU_TICKS: u64 = 500_000;
+pub const PACKAGE_IDLE_SLEEP_TICKS: u64 = 1_000_000;
+pub const PACKAGE_RAW_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
+pub const PACKAGE_RAW_READ_PAGE_COUNT: u32 = 1;
+pub const PACKAGE_RAW_READ_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(1) {
+    Some(value) => value,
+    None => panic!("the Package raw-read profile key must be non-zero"),
+};
+pub const PACKAGE_BULK_OPERATION_BUDGET: u64 = 1;
+pub const PACKAGE_RAW_READ_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
+pub const PACKAGE_RAW_READ_OPERATIONS: [crate::kernel_abi::OperationId; 3] = [
+    crate::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_SESSION,
+    crate::raw_store_service::RAW_STORE_OPERATION_READ_OBJECT_RANGE,
+    crate::raw_store_service::RAW_STORE_OPERATION_READ_REF,
+];
+pub const PACKAGE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Package Recovery ReadyContract v5\0";
+
+pub const fn package_initial_handles() -> [RawHandle; PACKAGE_INITIAL_HANDLE_COUNT] {
+    let kinds = [
+        HandleType::Process,
+        HandleType::Endpoint,
+        HandleType::Clock,
+        HandleType::Endpoint,
+        HandleType::Endpoint,
+    ];
+    let mut handles = [RawHandle::INVALID; PACKAGE_INITIAL_HANDLE_COUNT];
+    let mut index = 0;
+    while index < handles.len() {
+        handles[index] =
+            match RawHandle::new(index as u32, BOOT_INITIAL_HANDLE_GENERATION, kinds[index]) {
+                Some(handle) => handle,
+                None => panic!("the Package initial handles must be representable"),
+            };
+        index += 1;
+    }
+    handles
+}
+
+/// The single machine projection must consume this complete rule set; it still owns policy and
+/// trampoline IDs, exact Endpoint references and cross-root grants.
+pub const PACKAGE_INVOCATION_RULES: [crate::invocation_policy::InvocationPolicyRuleProfile; 2] = [
+    package_invocation_rule(
+        crate::package_catalog_service::DESCRIBE_CATALOG,
+        1,
+        crate::package_catalog_service::WINDOW_BYTES as u64,
+    ),
+    package_invocation_rule(
+        crate::package_catalog_service::READ_CATALOG_RANGE,
+        3,
+        crate::package_catalog_service::WINDOW_BYTES as u64,
+    ),
+];
+const fn package_invocation_rule(
+    operation: crate::kernel_abi::OperationId,
+    words: u8,
+    bytes: u64,
+) -> crate::invocation_policy::InvocationPolicyRuleProfile {
+    use crate::invocation_policy::*;
+    let mut attachments = InvocationPolicyRuleProfile::empty_attachments();
+    attachments[0] = InvocationAttachmentPolicyProfile::new(
+        HandleType::Buffer,
+        InvocationTransferModeSet::BORROW,
+        BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        1,
+        0,
+    );
+    // MM reserves the bulk pages before invocation; the call allocates no new resident page.
+    let budget = InvocationBudgetProfile::new(PACKAGE_CPU_TICKS, 0, bytes, 1);
+    InvocationPolicyRuleProfile {
+        operation,
+        mode: crate::kernel_abi::InvokeMode::Start,
+        call_kind: InvocationCallKind::Own,
+        minimum_inline_words: 0,
+        maximum_inline_words: 0,
+        minimum_descriptor_words: words,
+        maximum_descriptor_words: words,
+        attachment_count: 1,
+        attachments,
+        decision: InvocationPolicyDecisionProfile {
+            operation_units: 1,
+            maximum_call_ticks: PACKAGE_CALL_DEADLINE_TICKS,
+            reservation: budget,
+            per_origin_outstanding_limit: 1,
+            per_origin_budget_limit: budget,
+            maximum_delegation_depth: 0,
+            bulk_terminal_disposition: BulkTerminalDisposition::ReturnOnAnyTerminal,
+        },
+    }
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn package_ready_contract_digest() -> [u8; 32] {
+    use crate::invocation_policy::{
+        encode_invocation_policy_rule, invocation_policy_rules_are_canonical,
+    };
+    use crate::{package_catalog_service as catalog, raw_store_service as raw};
+    let mut h = blake3::Hasher::new();
+    h.update(PACKAGE_READY_CONTRACT_DOMAIN);
+    h.update(&PACKAGE_ENTRY_CONTRACT_ID.bytes());
+    h.update(&PACKAGE_GRANT_POLICY_REVISION.to_le_bytes());
+    for index in [PACKAGE_ROOT_INDEX, ASSEMBLER_ROOT_INDEX] {
+        h.update(&QEMU_VIRT_M1_ROOT_ROLE_IDS[index].to_le_bytes());
+    }
+    for handle in package_initial_handles() {
+        h.update(&handle.raw().to_le_bytes());
+    }
+    for value in [
+        PACKAGE_PROCESS_SELF_RIGHTS,
+        PACKAGE_PROVIDER_RIGHTS,
+        PACKAGE_CLOCK_RIGHTS,
+        PACKAGE_CLIENT_RIGHTS,
+        PACKAGE_CLIENT_RIGHTS,
+    ] {
+        h.update(&value.to_le_bytes());
+    }
+    for (id, revision, operations) in [
+        (
+            PROCESS_SELF_INTERFACE_ID,
+            PROCESS_SELF_INTERFACE_REVISION,
+            PROCESS_SELF_OPERATION_SET_ID,
+        ),
+        (
+            catalog::INTERFACE_ID,
+            catalog::INTERFACE_REVISION,
+            catalog::OPERATION_SET_ID,
+        ),
+        (
+            BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+            BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+            BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+        ),
+        (
+            raw::RAW_STORE_SERVICE_INTERFACE_ID,
+            raw::RAW_STORE_SERVICE_INTERFACE_REVISION,
+            raw::RAW_STORE_SERVICE_OPERATION_SET_ID,
+        ),
+        (
+            MM_SYSTEM_MEMORY_INTERFACE_ID,
+            C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+            C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+        ),
+    ] {
+        h.update(&id[0].to_le_bytes());
+        h.update(&id[1].to_le_bytes());
+        h.update(&revision.to_le_bytes());
+        h.update(&operations.to_le_bytes());
+    }
+    for op in [
+        PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+        PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
+        CLOCK_OPERATION_NOW,
+        MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+        MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS,
+        MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS,
+        MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS,
+        MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS,
+    ] {
+        h.update(&op.0.to_le_bytes());
+    }
+    h.update(&(PACKAGE_RAW_READ_OPERATIONS.len() as u32).to_le_bytes());
+    for op in PACKAGE_RAW_READ_OPERATIONS {
+        h.update(&op.0.to_le_bytes());
+    }
+    assert!(invocation_policy_rules_are_canonical(
+        &PACKAGE_INVOCATION_RULES
+    ));
+    h.update(&(PACKAGE_INVOCATION_RULES.len() as u32).to_le_bytes());
+    for rule in PACKAGE_INVOCATION_RULES {
+        h.update(&encode_invocation_policy_rule(rule).expect("canonical Package rule"));
+    }
+    h.update(&PACKAGE_QUEUE_UNITS.to_le_bytes());
+    h.update(&PACKAGE_RECEIVE_WINDOW_TICKS.to_le_bytes());
+    h.update(&PACKAGE_RAW_REQUEST_WINDOW_TICKS.to_le_bytes());
+    h.update(&PACKAGE_IDLE_SLEEP_TICKS.to_le_bytes());
+    h.update(&C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS.to_le_bytes());
+    h.update(&PACKAGE_MAX_HISTORY_RECORDS.to_le_bytes());
+    h.update(&(catalog::OBSERVATION_HEADER_BYTES as u64).to_le_bytes());
+    h.update(&(catalog::MAX_OBSERVATION_BYTES as u64).to_le_bytes());
+    h.update(&(crate::bootstrap_catalog::MAX_BYTES as u64).to_le_bytes());
+    h.update(&raw::RAW_STORE_SERVICE_REPLY_SCHEMA_REVISION.to_le_bytes());
+    h.update(&(raw::RAW_STORE_SESSION_OBSERVATION_BYTES as u64).to_le_bytes());
+    h.update(&(raw::RAW_STORE_REF_OBSERVATION_BYTES as u64).to_le_bytes());
+    h.update(&(crate::package_publication::BYTES as u64).to_le_bytes());
+    h.update(crate::package_publication::HEAD_REF_DOMAIN);
+    h.update(&PACKAGE_RAW_READ_PROFILE_KEY.raw().to_le_bytes());
+    h.update(&PACKAGE_RAW_CLIENT_SLOT.to_le_bytes());
+    h.update(&PACKAGE_RAW_READ_PAGE_COUNT.to_le_bytes());
+    h.update(&[
+        MachineBulkBufferMode::WriteTransferred as u8,
+        crate::MemorySecurityClass::Ordinary as u8,
+    ]);
+    h.update(&PACKAGE_BULK_OPERATION_BUDGET.to_le_bytes());
+    h.update(&PACKAGE_RAW_READ_DEADLINE_WINDOW_TICKS.to_le_bytes());
+    h.update(&(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE).to_le_bytes());
+    h.update(&[BulkTerminalDisposition::ReturnOnAnyTerminal as u8]);
+    *h.finalize().as_bytes()
+}
+
+/// C4 bootstrap assembler is a consumer root. It owns no provider Endpoint. Its sealed clients
+/// are Package DescribeCatalog/ReadCatalogRange, Identity DescribeRecovery, the domain-4 raw
+/// subset, and MM bulk acquisition. Persistence and Ready-after-prepare remain later wiring.
+/// Domain 4 operations must not ride Package or Identity slots.
+pub const ASSEMBLER_ENTRY_CONTRACT_ID: EntryContractId =
+    match EntryContractId::new(*b"SOS.ASM.BOOT.v1!") {
+        Some(value) => value,
+        None => panic!("the Assembler EntryContract identifier must be non-zero"),
+    };
+pub const ASSEMBLER_PROCESS_SELF_SLOT: u32 = 0;
+pub const ASSEMBLER_CLOCK_SLOT: u32 = 1;
+pub const ASSEMBLER_PACKAGE_CLIENT_SLOT: u32 = 2;
+pub const ASSEMBLER_IDENTITY_CLIENT_SLOT: u32 = 3;
+pub const ASSEMBLER_RAW_CLIENT_SLOT: u32 = 4;
+pub const ASSEMBLER_MEMORY_CLIENT_SLOT: u32 = 5;
+pub const ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 6;
+pub const ASSEMBLER_GRANT_POLICY_REVISION: u32 = 6;
+pub const ASSEMBLER_PROCESS_SELF_RIGHTS: u64 =
+    PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
+pub const ASSEMBLER_CLOCK_RIGHTS: u64 = crate::kernel_abi::CLOCK_RIGHT_READ_NOW;
+pub const ASSEMBLER_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
+pub const ASSEMBLER_CALL_DEADLINE_TICKS: u64 = 1_000_000;
+pub const ASSEMBLER_IDLE_SLEEP_TICKS: u64 = 1_000_000;
+pub const ASSEMBLER_RAW_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
+pub const ASSEMBLER_CATALOG_BULK_PAGE_COUNT: u32 = 2;
+pub const ASSEMBLER_IDENTITY_BULK_PAGE_COUNT: u32 = 1;
+pub const ASSEMBLER_RAW_READ_PAGE_COUNT: u32 = 1;
+pub const ASSEMBLER_BULK_OPERATION_BUDGET: u64 = 1;
+pub const ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
+pub const ASSEMBLER_RAW_READ_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
+pub const ASSEMBLER_CATALOG_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(1) {
+    Some(value) => value,
+    None => panic!("the Assembler catalog profile key must be non-zero"),
+};
+pub const ASSEMBLER_IDENTITY_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(2)
+{
+    Some(value) => value,
+    None => panic!("the Assembler Identity profile key must be non-zero"),
+};
+pub const ASSEMBLER_RAW_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(3) {
+    Some(value) => value,
+    None => panic!("the Assembler raw-read profile key must be non-zero"),
+};
+pub const ASSEMBLER_PACKAGE_OPERATIONS: [crate::kernel_abi::OperationId; 2] = [
+    crate::package_catalog_service::DESCRIBE_CATALOG,
+    crate::package_catalog_service::READ_CATALOG_RANGE,
+];
+pub const ASSEMBLER_IDENTITY_OPERATIONS: [crate::kernel_abi::OperationId; 1] =
+    [crate::identity_service::DESCRIBE_RECOVERY];
+/// Decided domain-4 subset. ReleaseObject is excluded.
+pub const ASSEMBLER_RAW_OPERATIONS: [crate::kernel_abi::OperationId; 9] = [
+    crate::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_SESSION,
+    crate::raw_store_service::RAW_STORE_OPERATION_READ_OBJECT_RANGE,
+    crate::raw_store_service::RAW_STORE_OPERATION_READ_REF,
+    crate::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_CAPACITY,
+    crate::raw_store_service::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
+    crate::raw_store_service::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK,
+    crate::raw_store_service::RAW_STORE_OPERATION_COMMIT_OBJECT_PUT,
+    crate::raw_store_service::RAW_STORE_OPERATION_ABORT_OBJECT_PUT,
+    crate::raw_store_service::RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
+];
+pub const ASSEMBLER_READY_CONTRACT_DOMAIN: &[u8] =
+    b"ScriptOS Assembler Bootstrap ReadyContract v6\0";
+
+pub const fn assembler_initial_handles() -> [RawHandle; ASSEMBLER_INITIAL_HANDLE_COUNT] {
+    let kinds = [
+        HandleType::Process,
+        HandleType::Clock,
+        HandleType::Endpoint,
+        HandleType::Endpoint,
+        HandleType::Endpoint,
+        HandleType::Endpoint,
+    ];
+    let mut handles = [RawHandle::INVALID; ASSEMBLER_INITIAL_HANDLE_COUNT];
+    let mut index = 0;
+    while index < handles.len() {
+        handles[index] =
+            match RawHandle::new(index as u32, BOOT_INITIAL_HANDLE_GENERATION, kinds[index]) {
+                Some(handle) => handle,
+                None => panic!("the Assembler initial handles must be representable"),
+            };
+        index += 1;
+    }
+    handles
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn assembler_ready_contract_digest() -> [u8; 32] {
+    use crate::{
+        identity_service as identity, package_catalog_service as catalog, raw_store_service as raw,
+    };
+    let mut h = blake3::Hasher::new();
+    h.update(ASSEMBLER_READY_CONTRACT_DOMAIN);
+    h.update(&ASSEMBLER_ENTRY_CONTRACT_ID.bytes());
+    h.update(&ASSEMBLER_GRANT_POLICY_REVISION.to_le_bytes());
+    for index in [
+        ASSEMBLER_ROOT_INDEX,
+        PACKAGE_ROOT_INDEX,
+        IDENTITY_ROOT_INDEX,
+    ] {
+        h.update(&QEMU_VIRT_M1_ROOT_ROLE_IDS[index].to_le_bytes());
+    }
+    for handle in assembler_initial_handles() {
+        h.update(&handle.raw().to_le_bytes());
+    }
+    for value in [
+        ASSEMBLER_PROCESS_SELF_RIGHTS,
+        ASSEMBLER_CLOCK_RIGHTS,
+        ASSEMBLER_CLIENT_RIGHTS,
+        ASSEMBLER_CLIENT_RIGHTS,
+        ASSEMBLER_CLIENT_RIGHTS,
+        ASSEMBLER_CLIENT_RIGHTS,
+    ] {
+        h.update(&value.to_le_bytes());
+    }
+    for (id, revision, operations) in [
+        (
+            PROCESS_SELF_INTERFACE_ID,
+            PROCESS_SELF_INTERFACE_REVISION,
+            PROCESS_SELF_OPERATION_SET_ID,
+        ),
+        (
+            BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+            BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+            BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+        ),
+        (
+            catalog::INTERFACE_ID,
+            catalog::INTERFACE_REVISION,
+            catalog::OPERATION_SET_ID,
+        ),
+        (
+            identity::INTERFACE_ID,
+            identity::INTERFACE_REVISION,
+            identity::OPERATION_SET_ID,
+        ),
+        (
+            raw::RAW_STORE_SERVICE_INTERFACE_ID,
+            raw::RAW_STORE_SERVICE_INTERFACE_REVISION,
+            raw::RAW_STORE_SERVICE_OPERATION_SET_ID,
+        ),
+        (
+            MM_SYSTEM_MEMORY_INTERFACE_ID,
+            C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+            C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+        ),
+    ] {
+        h.update(&id[0].to_le_bytes());
+        h.update(&id[1].to_le_bytes());
+        h.update(&revision.to_le_bytes());
+        h.update(&operations.to_le_bytes());
+    }
+    for op in [
+        PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+        PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
+        CLOCK_OPERATION_NOW,
+        MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+        MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS,
+        MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS,
+        MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS,
+        MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS,
+    ] {
+        h.update(&op.0.to_le_bytes());
+    }
+    for ops in [
+        ASSEMBLER_PACKAGE_OPERATIONS.as_slice(),
+        ASSEMBLER_IDENTITY_OPERATIONS.as_slice(),
+        ASSEMBLER_RAW_OPERATIONS.as_slice(),
+    ] {
+        h.update(&(ops.len() as u32).to_le_bytes());
+        for op in ops {
+            h.update(&op.0.to_le_bytes());
+        }
+    }
+    h.update(&0u32.to_le_bytes());
+    h.update(&ASSEMBLER_CALL_DEADLINE_TICKS.to_le_bytes());
+    h.update(&ASSEMBLER_IDLE_SLEEP_TICKS.to_le_bytes());
+    h.update(&ASSEMBLER_RAW_REQUEST_WINDOW_TICKS.to_le_bytes());
+    h.update(&C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS.to_le_bytes());
+    h.update(&(catalog::OBSERVATION_HEADER_BYTES as u64).to_le_bytes());
+    h.update(&(catalog::MAX_OBSERVATION_BYTES as u64).to_le_bytes());
+    h.update(&(crate::bootstrap_catalog::MAX_BYTES as u64).to_le_bytes());
+    h.update(&(identity::OBSERVATION_HEADER_BYTES as u64).to_le_bytes());
+    h.update(&raw::RAW_STORE_SERVICE_REPLY_SCHEMA_REVISION.to_le_bytes());
+    h.update(&(raw::RAW_STORE_SESSION_OBSERVATION_BYTES as u64).to_le_bytes());
+    h.update(&(raw::RAW_STORE_REF_OBSERVATION_BYTES as u64).to_le_bytes());
+    h.update(&(crate::bootstrap_preparation::HEADER_BYTES as u64).to_le_bytes());
+    h.update(&(crate::bootstrap_preparation::MAX_BYTES as u64).to_le_bytes());
+    h.update(crate::bootstrap_preparation::HEAD_REF_DOMAIN);
+    for (key, slot, pages, deadline) in [
+        (
+            ASSEMBLER_CATALOG_PROFILE_KEY,
+            ASSEMBLER_PACKAGE_CLIENT_SLOT,
+            ASSEMBLER_CATALOG_BULK_PAGE_COUNT,
+            ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS,
+        ),
+        (
+            ASSEMBLER_IDENTITY_PROFILE_KEY,
+            ASSEMBLER_IDENTITY_CLIENT_SLOT,
+            ASSEMBLER_IDENTITY_BULK_PAGE_COUNT,
+            ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS,
+        ),
+        (
+            ASSEMBLER_RAW_PROFILE_KEY,
+            ASSEMBLER_RAW_CLIENT_SLOT,
+            ASSEMBLER_RAW_READ_PAGE_COUNT,
+            ASSEMBLER_RAW_READ_DEADLINE_WINDOW_TICKS,
+        ),
+    ] {
+        h.update(&key.raw().to_le_bytes());
+        h.update(&slot.to_le_bytes());
+        h.update(&pages.to_le_bytes());
+        h.update(&[
+            MachineBulkBufferMode::WriteTransferred as u8,
+            crate::MemorySecurityClass::Ordinary as u8,
+        ]);
+        h.update(&ASSEMBLER_BULK_OPERATION_BUDGET.to_le_bytes());
+        h.update(&deadline.to_le_bytes());
+        h.update(&(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE).to_le_bytes());
+        h.update(&[BulkTerminalDisposition::ReturnOnAnyTerminal as u8]);
+    }
+    *h.finalize().as_bytes()
+}
+
+/// Catalog, Identity, and domain-4 raw owner pages recovered from the assembler ELF.
+/// Catalog is two Ordinary pages; Identity and raw remain one page each.
+/// Head recover/ObjectPut use these pages plus a caller-owned stack destination.
+#[cfg(feature = "boot-handoff")]
+pub fn assembler_storage_mapping_indices(
+    plan: crate::boot_root::RootImagePlanView<'_>,
+    catalog: u32,
+    identity: u32,
+    raw: u32,
+) -> Option<[u32; 3]> {
+    use crate::boot_root::{RootImageMappingKind, ROOT_PAGE_BYTES};
+    use crate::memory_security::MemorySecurityClass;
+    let header = plan.header();
+    let reserved = [
+        header.entry_mapping_index,
+        header.stack_mapping_index,
+        header.tls_mapping_index,
+        header.startup_mapping_index,
+        header.env_mapping_index,
+    ];
+    if catalog == identity
+        || catalog == raw
+        || identity == raw
+        || [catalog, identity, raw]
+            .iter()
+            .any(|index| *index >= header.mapping_count || reserved.contains(index))
+    {
+        return None;
+    }
+    let exact = |index: u32, pages: u32| {
+        let mapping = plan.mapping(index as usize).ok()?;
+        (mapping.kind == RootImageMappingKind::ZeroedPrivate
+            && mapping.security_class == MemorySecurityClass::Ordinary
+            && mapping.permissions.bits() == 0b11
+            && mapping.memory_bytes == u64::from(pages) * ROOT_PAGE_BYTES
+            && mapping.alignment >= ROOT_PAGE_BYTES
+            && mapping.source_offset == 0
+            && mapping.source_bytes == 0
+            && mapping.guard_low_bytes == 0
+            && mapping.guard_high_bytes == 0)
+            .then_some(())
+    };
+    exact(catalog, ASSEMBLER_CATALOG_BULK_PAGE_COUNT)?;
+    exact(identity, ASSEMBLER_IDENTITY_BULK_PAGE_COUNT)?;
+    exact(raw, ASSEMBLER_RAW_READ_PAGE_COUNT)?;
+    let stack = plan.mapping(header.stack_mapping_index as usize).ok()?;
+    if stack.kind != RootImageMappingKind::Stack
+        || stack.security_class != MemorySecurityClass::Ordinary
+    {
+        return None;
+    }
+    for index in 0..header.mapping_count {
+        if plan.mapping(index as usize).ok()?.security_class != MemorySecurityClass::Ordinary {
+            return None;
+        }
+    }
+    Some([catalog, identity, raw])
+}
+
 pub const PM_PROCESS_SELF_SLOT: u32 = 0;
 pub const PM_FIRST_CHILD_PERMIT_SLOT: u32 = 1;
 pub const PM_LAST_CHILD_PERMIT_SLOT: u32 = C3_SYSTEM_ROOT_COUNT - 1;
 pub const PM_BOOT_CLOCK_SLOT: u32 = C3_SYSTEM_ROOT_COUNT;
+/// C4 Native build and construction profile use ten permits and a relocated clock.
+/// The live exact-seven generation keeps the window above until the atomic 5.6 cutover.
+pub const C4_PM_LAST_CHILD_PERMIT_SLOT: u32 = C4_SYSTEM_ROOT_COUNT - 1;
+pub const C4_PM_BOOT_CLOCK_SLOT: u32 = C4_SYSTEM_ROOT_COUNT;
+pub const C4_PM_INITIAL_HANDLE_COUNT: usize = (C4_PM_BOOT_CLOCK_SLOT + 1) as usize;
+const _: () = {
+    assert!(C4_PM_LAST_CHILD_PERMIT_SLOT == 10);
+    assert!(C4_PM_BOOT_CLOCK_SLOT == 11);
+    assert!(C4_PM_INITIAL_HANDLE_COUNT == 12);
+    assert!(PM_LAST_CHILD_PERMIT_SLOT == 6);
+    assert!(PM_BOOT_CLOCK_SLOT == 7);
+    assert!(C4_PM_INITIAL_HANDLE_COUNT <= crate::boot_root::MAX_INITIAL_HANDLE_ENTRIES);
+    assert!(C4_PM_LAST_CHILD_PERMIT_SLOT == ASSEMBLER_ROOT_INDEX as u32);
+    assert!(C4_PM_BOOT_CLOCK_SLOT == C4_SYSTEM_ROOT_COUNT);
+};
 pub const BOOT_INITIAL_HANDLE_GENERATION: u32 = 1;
 
 pub const MM_PROCESS_SELF_SLOT: u32 = 0;
@@ -749,10 +1600,12 @@ pub const MM_SYSTEM_MEMORY_PROVIDER_RIGHTS: u64 =
 /// Finite provider polling window. This is an implementation profile, not a caller deadline or
 /// an Endpoint authority lifetime.
 pub const MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
-/// C2/C3 production leaf profile. This is a closed-world implementation ceiling, not a Native
-/// ABI promise; changing it changes the SYSTEM MM package and BootGeneration policy together.
+/// Boot registry storage follows the same physical arena profile as the kernel and HS ledger.
+/// Semantic pages and temporary import transport must fit together before materialization;
+/// this record ceiling alone is not an admission result or a Native ABI promise.
 #[cfg(feature = "boot-handoff")]
-pub const MM_BOOT_IMPORT_MAX_RESIDENT_PAGES: usize = 1024;
+pub const MM_BOOT_IMPORT_MAX_RESIDENT_PAGES: usize =
+    crate::boot_private_handoff::BOOT_PRIVATE_RESIDENT_PAGE_SLOTS;
 #[cfg(feature = "boot-handoff")]
 pub const MM_BOOT_IMPORT_MAX_OBJECTS: usize =
     crate::boot_bundle::MAX_BOOT_ROOTS * crate::boot_root::MAX_ROOT_IMAGE_MAPPINGS;
@@ -961,6 +1814,12 @@ pub const RAW_STORE_BLOCK_WRITE_PROFILE_KEY: BulkBufferProfileKey =
 pub const PM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator ReadyContract v1\0";
 pub const PM_FAILURE_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator Failure v1\0";
 pub const MM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry ReadyContract v5\0";
+/// Construction input only. Live MM Ready stays on [`MM_READY_CONTRACT_DOMAIN`]. Adding
+/// the eleven-root vocabulary and anonymous MemoryControl v4 changes the C4 contract to v7.
+/// 5.6 generation replaces v5 atomically; these named facts are not runtime version probing.
+pub const C4_MM_READY_CONTRACT_DOMAIN: &[u8] =
+    b"ScriptOS SYSTEM MM BootRegistry ReadyContract v7\0";
+const _: () = assert!(MM_READY_CONTRACT_DOMAIN.len() == C4_MM_READY_CONTRACT_DOMAIN.len());
 pub const MM_FAILURE_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry Failure v3\0";
 pub const BLOCK_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS VirtIO Block Driver ReadyContract v4\0";
@@ -970,6 +1829,13 @@ pub const RNG_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
 pub const RNG_DRIVER_FAILURE_DOMAIN: &[u8] = b"ScriptOS VirtIO RNG Driver Failure v1\0";
 pub const RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS Persistent RawStore ReadyContract v4\0";
+/// Construction input only. Live raw Ready stays on [`RAW_STORE_READY_CONTRACT_DOMAIN`].
+/// Four domains and four staging slots are a Ready semantic change, so C4 revises the
+/// contract to v5. 5.6 generation replaces v4 atomically. This is not a runtime probe.
+pub const C4_RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] =
+    b"ScriptOS Persistent RawStore ReadyContract v5\0";
+const _: () =
+    assert!(RAW_STORE_READY_CONTRACT_DOMAIN.len() == C4_RAW_STORE_READY_CONTRACT_DOMAIN.len());
 pub const RAW_STORE_FAILURE_DOMAIN: &[u8] = b"ScriptOS Persistent RawStore Failure v1\0";
 pub const fn pm_process_self_handle() -> RawHandle {
     match RawHandle::new(
@@ -1004,6 +1870,56 @@ pub const fn pm_boot_clock_handle() -> RawHandle {
         None => panic!("the canonical PM Clock handle must be representable"),
     }
 }
+
+/// Exact child permit for the C4 Native build and construction profile. The seven-root
+/// helper stays bounded independently until the atomic generation cutover.
+pub const fn c4_pm_child_start_permit(root_index: u32) -> Option<RawHandle> {
+    if root_index <= C3_PM_ROOT_INDEX || root_index >= C4_SYSTEM_ROOT_COUNT {
+        return None;
+    }
+    RawHandle::new(
+        PM_FIRST_CHILD_PERMIT_SLOT + root_index - 1,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::StartPermit,
+    )
+}
+
+/// Exact C4 Native/profile clock. The seven-root helper retains its own slot 7.
+pub const fn c4_pm_boot_clock_handle() -> RawHandle {
+    match RawHandle::new(
+        C4_PM_BOOT_CLOCK_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Clock,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical C4 PM Clock handle must be representable"),
+    }
+}
+
+const _: () = {
+    let mut root_index = 1u32;
+    while root_index < C3_SYSTEM_ROOT_COUNT {
+        match (
+            c4_pm_child_start_permit(root_index),
+            pm_child_start_permit(root_index),
+        ) {
+            (Some(left), Some(right)) if left.raw() == right.raw() => {}
+            _ => panic!("C4 PM child permits must preserve the live seven-root prefix"),
+        }
+        root_index += 1;
+    }
+    while root_index < C4_SYSTEM_ROOT_COUNT {
+        if c4_pm_child_start_permit(root_index).is_none()
+            || pm_child_start_permit(root_index).is_some()
+        {
+            panic!("C4 PM child permits must name the four new roots without live handles");
+        }
+        root_index += 1;
+    }
+    assert!(c4_pm_child_start_permit(0).is_none());
+    assert!(c4_pm_child_start_permit(C4_SYSTEM_ROOT_COUNT).is_none());
+    assert!(c4_pm_boot_clock_handle().raw() != pm_boot_clock_handle().raw());
+};
 
 pub const fn mm_process_self_handle() -> RawHandle {
     match RawHandle::new(
@@ -1269,6 +2185,22 @@ pub fn entropy_ready_contract_digest() -> [u8; 32] {
 }
 
 #[cfg(feature = "boot-handoff")]
+pub fn c4_entropy_ready_contract_digest() -> [u8; 32] {
+    entropy_ready_contract_digest_with_facts_and_memory(
+        MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+        C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS,
+        ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS,
+        ENTROPY_SOURCE_BUFFER_RIGHTS,
+        ENTROPY_RANDOM_BUFFER_RIGHTS,
+        BulkTerminalDisposition::ReturnOnAnyTerminal,
+        BulkTerminalDisposition::NoBulk,
+        BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+        C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    )
+}
+
+#[cfg(feature = "boot-handoff")]
 fn entropy_ready_contract_digest_with_facts(
     acquire_bulk_buffer_window: crate::kernel_abi::OperationId,
     bootstrap_max_request_attempts: u32,
@@ -1278,6 +2210,33 @@ fn entropy_ready_contract_digest_with_facts(
     source_fill_batch: BulkTerminalDisposition,
     random_describe_state: BulkTerminalDisposition,
     random_fill: BulkTerminalDisposition,
+) -> [u8; 32] {
+    entropy_ready_contract_digest_with_facts_and_memory(
+        acquire_bulk_buffer_window,
+        bootstrap_max_request_attempts,
+        source_buffer_deadline_window_ticks,
+        source_buffer_rights,
+        random_buffer_rights,
+        source_fill_batch,
+        random_describe_state,
+        random_fill,
+        C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    )
+}
+
+#[cfg(feature = "boot-handoff")]
+fn entropy_ready_contract_digest_with_facts_and_memory(
+    acquire_bulk_buffer_window: crate::kernel_abi::OperationId,
+    bootstrap_max_request_attempts: u32,
+    source_buffer_deadline_window_ticks: u64,
+    source_buffer_rights: u64,
+    random_buffer_rights: u64,
+    source_fill_batch: BulkTerminalDisposition,
+    random_describe_state: BulkTerminalDisposition,
+    random_fill: BulkTerminalDisposition,
+    mm_interface_revision: u32,
+    mm_operation_set_id: u64,
 ) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(ENTROPY_READY_CONTRACT_DOMAIN);
@@ -1331,7 +2290,7 @@ fn entropy_ready_contract_digest_with_facts(
     hasher.update(&CLOCK_RIGHT_READ_NOW.to_le_bytes());
     hasher.update(&crate::memory_service::MM_SYSTEM_MEMORY_INTERFACE_ID[0].to_le_bytes());
     hasher.update(&crate::memory_service::MM_SYSTEM_MEMORY_INTERFACE_ID[1].to_le_bytes());
-    hasher.update(&crate::memory_service::MM_SYSTEM_MEMORY_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&mm_interface_revision.to_le_bytes());
     hasher.update(&ENTROPY_GRANT_POLICY_REVISION.to_le_bytes());
     hasher.update(&ENTROPY_SOURCE_QUEUE_UNITS.to_le_bytes());
     hasher.update(&ENTROPY_RANDOM_QUEUE_UNITS.to_le_bytes());
@@ -1342,7 +2301,7 @@ fn entropy_ready_contract_digest_with_facts(
     hasher.update(&ENTROPY_FIRST_SEED_ATTEMPT_TICKS.to_le_bytes());
     hasher.update(&ENTROPY_SOURCE_BULK_PROFILE_KEY.raw().to_le_bytes());
     hasher.update(&ENTROPY_MEMORY_CLIENT_RIGHTS.to_le_bytes());
-    hasher.update(&MM_SYSTEM_MEMORY_OPERATION_SET_ID.to_le_bytes());
+    hasher.update(&mm_operation_set_id.to_le_bytes());
     hasher.update(&acquire_bulk_buffer_window.0.to_le_bytes());
     hasher.update(&[crate::random_service::RandomState::Unseeded as u8]);
     hasher.update(&[random_describe_state as u8]);
@@ -1451,20 +2410,63 @@ pub fn pm_failure_digest(stage: u32, status: u32) -> [u8; 32] {
 
 #[cfg(feature = "boot-handoff")]
 pub fn mm_ready_contract_digest() -> [u8; 32] {
-    mm_ready_contract_digest_with_operations(&C3_MM_CLIENT_OPERATIONS)
+    mm_ready_contract_digest_with_profile(
+        MM_READY_CONTRACT_DOMAIN,
+        &C3_ROOT_ROLE_IDS,
+        &C3_MM_CLIENT_OPERATIONS,
+        C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+        C3_BOOT_MEMORY_IMPORT_STREAM_REVISION,
+        false,
+    )
+}
+
+/// Construction input only. Live [`mm_ready_contract_digest`] stays on the seven-root v5 table.
+#[cfg(feature = "boot-handoff")]
+pub fn c4_mm_ready_contract_digest() -> [u8; 32] {
+    mm_ready_contract_digest_with_profile(
+        C4_MM_READY_CONTRACT_DOMAIN,
+        &QEMU_VIRT_M1_ROOT_ROLE_IDS,
+        &C4_MM_CLIENT_OPERATIONS,
+        C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+        C4_BOOT_MEMORY_IMPORT_STREAM_REVISION,
+        true,
+    )
+}
+
+#[cfg(all(test, feature = "boot-handoff"))]
+fn mm_ready_contract_digest_with_operations(
+    operations_by_root: &[MmSystemMemoryOperations],
+) -> [u8; 32] {
+    mm_ready_contract_digest_with_profile(
+        MM_READY_CONTRACT_DOMAIN,
+        &C3_ROOT_ROLE_IDS,
+        operations_by_root,
+        C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+        C3_BOOT_MEMORY_IMPORT_STREAM_REVISION,
+        false,
+    )
 }
 
 #[cfg(feature = "boot-handoff")]
-fn mm_ready_contract_digest_with_operations(
-    operations_by_root: &[&[crate::kernel_abi::OperationId]],
+fn mm_ready_contract_digest_with_profile(
+    domain: &[u8],
+    role_ids: &[u64],
+    operations_by_root: &[MmSystemMemoryOperations],
+    interface_revision: u32,
+    operation_set_id: u64,
+    stream_revision: u32,
+    include_c4_vocabulary: bool,
 ) -> [u8; 32] {
-    assert_eq!(operations_by_root.len(), C3_ROOT_ROLE_IDS.len());
+    assert_eq!(operations_by_root.len(), role_ids.len());
     assert!(operations_by_root.iter().all(|operations| {
-        crate::memory_service::mm_system_memory_operations_are_canonical(operations)
+        operations.fits_vocabulary(if include_c4_vocabulary { 8 } else { 4 })
     }));
     let mut hasher = blake3::Hasher::new();
-    hasher.update(MM_READY_CONTRACT_DOMAIN);
-    hasher.update(&BOOT_MEMORY_IMPORT_STREAM_REVISION.to_le_bytes());
+    hasher.update(domain);
+    hasher.update(&stream_revision.to_le_bytes());
     for handle in [
         mm_process_self_handle(),
         mm_boot_memory_handoff_handle(),
@@ -1476,8 +2478,8 @@ fn mm_ready_contract_digest_with_operations(
     }
     hasher.update(&MM_SYSTEM_MEMORY_INTERFACE_ID[0].to_le_bytes());
     hasher.update(&MM_SYSTEM_MEMORY_INTERFACE_ID[1].to_le_bytes());
-    hasher.update(&MM_SYSTEM_MEMORY_INTERFACE_REVISION.to_le_bytes());
-    hasher.update(&MM_SYSTEM_MEMORY_OPERATION_SET_ID.to_le_bytes());
+    hasher.update(&interface_revision.to_le_bytes());
+    hasher.update(&operation_set_id.to_le_bytes());
     hasher.update(
         &MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
             .0
@@ -1498,14 +2500,37 @@ fn mm_ready_contract_digest_with_operations(
             .0
             .to_le_bytes(),
     );
+    if include_c4_vocabulary {
+        use crate::kernel_abi::{
+            C4_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, C4_MEMORY_CONTROL_INTERFACE_ID,
+            C4_MEMORY_CONTROL_INTERFACE_REVISION, C4_MEMORY_CONTROL_KNOWN_RIGHTS,
+            C4_MEMORY_CONTROL_OPERATION_SET_ID, MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS,
+        };
+        for word in C4_MEMORY_CONTROL_INTERFACE_ID {
+            hasher.update(&word.to_le_bytes());
+        }
+        hasher.update(&C4_MEMORY_CONTROL_INTERFACE_REVISION.to_le_bytes());
+        hasher.update(&C4_MEMORY_CONTROL_OPERATION_SET_ID.to_le_bytes());
+        hasher.update(&C4_MEMORY_CONTROL_KNOWN_RIGHTS.to_le_bytes());
+        hasher.update(&(C4_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS as u32).to_le_bytes());
+        hasher.update(&MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS.0.to_le_bytes());
+        for operation in [
+            MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS,
+            MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS,
+            MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS,
+            MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS,
+        ] {
+            hasher.update(&operation.0.to_le_bytes());
+        }
+    }
     hasher.update(&MM_SYSTEM_MEMORY_PROVIDER_RIGHTS.to_le_bytes());
     hasher.update(&MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS.to_le_bytes());
     hasher.update(&(operations_by_root.len() as u64).to_le_bytes());
     for (root_index, operations) in operations_by_root.iter().enumerate() {
         hasher.update(&(root_index as u32).to_le_bytes());
-        hasher.update(&C3_ROOT_ROLE_IDS[root_index].to_le_bytes());
+        hasher.update(&role_ids[root_index].to_le_bytes());
         hasher.update(&(operations.len() as u64).to_le_bytes());
-        for operation in *operations {
+        for operation in operations.iter() {
             hasher.update(&operation.0.to_le_bytes());
         }
     }
@@ -1516,7 +2541,7 @@ fn mm_ready_contract_digest_with_operations(
 pub fn mm_failure_digest(stage: u32, status: u32) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(MM_FAILURE_DOMAIN);
-    hasher.update(&BOOT_MEMORY_IMPORT_STREAM_REVISION.to_le_bytes());
+    hasher.update(&crate::boot_memory_import::BOOT_MEMORY_IMPORT_STREAM_REVISION.to_le_bytes());
     hasher.update(&stage.to_le_bytes());
     hasher.update(&status.to_le_bytes());
     *hasher.finalize().as_bytes()
@@ -1524,6 +2549,25 @@ pub fn mm_failure_digest(stage: u32, status: u32) -> [u8; 32] {
 
 #[cfg(feature = "boot-handoff")]
 pub fn block_driver_ready_contract_digest() -> [u8; 32] {
+    block_driver_ready_contract_digest_with_memory(
+        C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    )
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn c4_block_driver_ready_contract_digest() -> [u8; 32] {
+    block_driver_ready_contract_digest_with_memory(
+        C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    )
+}
+
+#[cfg(feature = "boot-handoff")]
+fn block_driver_ready_contract_digest_with_memory(
+    mm_interface_revision: u32,
+    mm_operation_set_id: u64,
+) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(BLOCK_DRIVER_READY_CONTRACT_DOMAIN);
     for handle in [
@@ -1551,8 +2595,8 @@ pub fn block_driver_ready_contract_digest() -> [u8; 32] {
     hasher.update(&BLOCK_DRIVER_RECEIVE_WINDOW_TICKS.to_le_bytes());
     hasher.update(&MM_SYSTEM_MEMORY_INTERFACE_ID[0].to_le_bytes());
     hasher.update(&MM_SYSTEM_MEMORY_INTERFACE_ID[1].to_le_bytes());
-    hasher.update(&MM_SYSTEM_MEMORY_INTERFACE_REVISION.to_le_bytes());
-    hasher.update(&MM_SYSTEM_MEMORY_OPERATION_SET_ID.to_le_bytes());
+    hasher.update(&mm_interface_revision.to_le_bytes());
+    hasher.update(&mm_operation_set_id.to_le_bytes());
     hasher.update(&BLOCK_DRIVER_MEMORY_CLIENT_RIGHTS.to_le_bytes());
     hasher.update(&BLOCK_DRIVER_REQUEST_WINDOW_TICKS.to_le_bytes());
     hasher.update(&C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS.to_le_bytes());
@@ -1605,12 +2649,25 @@ pub fn block_driver_failure_digest(stage: u32, status: u32) -> [u8; 32] {
 pub fn rng_driver_ready_contract_digest() -> [u8; 32] {
     rng_driver_ready_contract_digest_with_source_operation_budget(
         ENTROPY_SOURCE_BULK_OPERATION_BUDGET,
+        C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    )
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn c4_rng_driver_ready_contract_digest() -> [u8; 32] {
+    rng_driver_ready_contract_digest_with_source_operation_budget(
+        ENTROPY_SOURCE_BULK_OPERATION_BUDGET,
+        C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
     )
 }
 
 #[cfg(feature = "boot-handoff")]
 fn rng_driver_ready_contract_digest_with_source_operation_budget(
     source_operation_budget: u64,
+    mm_interface_revision: u32,
+    mm_operation_set_id: u64,
 ) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(RNG_DRIVER_READY_CONTRACT_DOMAIN);
@@ -1634,8 +2691,8 @@ fn rng_driver_ready_contract_digest_with_source_operation_budget(
     hasher.update(&RNG_DRIVER_RECEIVE_WINDOW_TICKS.to_le_bytes());
     hasher.update(&MM_SYSTEM_MEMORY_INTERFACE_ID[0].to_le_bytes());
     hasher.update(&MM_SYSTEM_MEMORY_INTERFACE_ID[1].to_le_bytes());
-    hasher.update(&MM_SYSTEM_MEMORY_INTERFACE_REVISION.to_le_bytes());
-    hasher.update(&MM_SYSTEM_MEMORY_OPERATION_SET_ID.to_le_bytes());
+    hasher.update(&mm_interface_revision.to_le_bytes());
+    hasher.update(&mm_operation_set_id.to_le_bytes());
     hasher.update(&RNG_DRIVER_MEMORY_CLIENT_RIGHTS.to_le_bytes());
     hasher.update(&RNG_DRIVER_REQUEST_WINDOW_TICKS.to_le_bytes());
     hasher.update(&C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS.to_le_bytes());
@@ -1683,17 +2740,49 @@ fn hash_raw_store_boot_domain_policy(
     for binding in bindings {
         hasher.update(&binding.root_role_id.to_le_bytes());
         hasher.update(&binding.domain.raw().to_le_bytes());
-        hasher.update(&(binding.operations.len() as u64).to_le_bytes());
-        for operation in binding.operations {
-            hasher.update(&operation.0.to_le_bytes());
+        hasher.update(&u64::from(binding.operation_mask.count_ones()).to_le_bytes());
+        for operation in RAW_STORE_SERVICE_OPERATIONS {
+            if binding.allows_operation(operation) {
+                hasher.update(&operation.0.to_le_bytes());
+            }
         }
     }
 }
 
 #[cfg(feature = "boot-handoff")]
 pub fn raw_store_ready_contract_digest() -> [u8; 32] {
+    raw_store_ready_contract_digest_with(
+        RAW_STORE_READY_CONTRACT_DOMAIN,
+        &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS,
+        C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT,
+        C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    )
+}
+
+/// Ready contract selected by the compiled C4 runtime and its matching producer.
+/// [`raw_store_ready_contract_digest`] independently retains the C3 empty-domain contract.
+#[cfg(feature = "boot-handoff")]
+pub fn c4_raw_store_ready_contract_digest() -> [u8; 32] {
+    raw_store_ready_contract_digest_with(
+        C4_RAW_STORE_READY_CONTRACT_DOMAIN,
+        &C4_RAW_STORE_BOOT_DOMAIN_BINDINGS,
+        C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT,
+        C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    )
+}
+
+#[cfg(feature = "boot-handoff")]
+fn raw_store_ready_contract_digest_with(
+    domain: &[u8],
+    bindings: &[RawStoreBootDomainBinding],
+    staging_page_count: u32,
+    mm_interface_revision: u32,
+    mm_operation_set_id: u64,
+) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(RAW_STORE_READY_CONTRACT_DOMAIN);
+    hasher.update(domain);
     for handle in [
         raw_store_process_self_handle(),
         raw_store_service_endpoint_handle(),
@@ -1721,11 +2810,11 @@ pub fn raw_store_ready_contract_digest() -> [u8; 32] {
     for operation in RAW_STORE_SERVICE_OPERATIONS {
         hasher.update(&operation.0.to_le_bytes());
     }
-    hash_raw_store_boot_domain_policy(&mut hasher, &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS);
+    hash_raw_store_boot_domain_policy(&mut hasher, bindings);
     hasher.update(&RAW_STORE_SERVICE_MAX_OBJECT_BYTES.to_le_bytes());
     hasher.update(&RAW_STORE_SERVICE_MAX_CHUNK_BYTES.to_le_bytes());
     hasher.update(&(RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT as u64).to_le_bytes());
-    hasher.update(&C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT.to_le_bytes());
+    hasher.update(&staging_page_count.to_le_bytes());
     hasher.update(&RAW_STORE_SERVICE_PROVIDER_RIGHTS.to_le_bytes());
     hasher.update(&RAW_STORE_RECEIVE_WINDOW_TICKS.to_le_bytes());
     hasher.update(&BLOCK_SERVICE_INTERFACE_ID[0].to_le_bytes());
@@ -1743,8 +2832,8 @@ pub fn raw_store_ready_contract_digest() -> [u8; 32] {
     hasher.update(&RAW_STORE_BLOCK_CLIENT_RIGHTS.to_le_bytes());
     hasher.update(&MM_SYSTEM_MEMORY_INTERFACE_ID[0].to_le_bytes());
     hasher.update(&MM_SYSTEM_MEMORY_INTERFACE_ID[1].to_le_bytes());
-    hasher.update(&MM_SYSTEM_MEMORY_INTERFACE_REVISION.to_le_bytes());
-    hasher.update(&MM_SYSTEM_MEMORY_OPERATION_SET_ID.to_le_bytes());
+    hasher.update(&mm_interface_revision.to_le_bytes());
+    hasher.update(&mm_operation_set_id.to_le_bytes());
     hasher.update(
         &MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
             .0
@@ -1801,7 +2890,52 @@ pub fn raw_store_failure_digest(stage: u32, status: u32) -> [u8; 32] {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn named_c3_c4_ready_facts_are_independent_of_codec_features() {
+        let facts = [
+            ("c3-mm", mm_ready_contract_digest()),
+            ("c4-mm", c4_mm_ready_contract_digest()),
+            ("c3-block", block_driver_ready_contract_digest()),
+            ("c4-block", c4_block_driver_ready_contract_digest()),
+            ("c3-rng", rng_driver_ready_contract_digest()),
+            ("c4-rng", c4_rng_driver_ready_contract_digest()),
+            ("c3-entropy", entropy_ready_contract_digest()),
+            ("c4-entropy", c4_entropy_ready_contract_digest()),
+            ("c3-raw", raw_store_ready_contract_digest()),
+            ("c4-raw", c4_raw_store_ready_contract_digest()),
+            ("c4-package", package_ready_contract_digest()),
+            ("c4-identity", identity_ready_contract_digest()),
+            ("c4-credential", credential_ready_contract_digest()),
+            ("c4-assembler", assembler_ready_contract_digest()),
+        ];
+        for pair in facts[..10].chunks_exact(2) {
+            assert_ne!(pair[0].1, pair[1].1);
+        }
+        let mut hasher = blake3::Hasher::new();
+        for (name, digest) in facts {
+            assert_ne!(digest, [0; 32]);
+            hasher.update(name.as_bytes());
+            hasher.update(&digest);
+        }
+        let digest = *hasher.finalize().as_bytes();
+        // C4 MM roster and Package v5 / Assembler v6 bind both actual heap consumers.
+        // Same canonical fixture under default C3 and c4-memory-import feature unification.
+        // The C4 Package/Identity Borrow attachments carry one operation ceiling unit, so this
+        // pin moves with those Endpoint policies (see `package_invocation_rule`).
+        assert_eq!(
+            digest,
+            [
+                0x7f, 0xb2, 0x2e, 0x61, 0x7b, 0x70, 0xed, 0x51, 0xea, 0xa3, 0x6c, 0xc9, 0xd7, 0xc5,
+                0xb3, 0xa7, 0x28, 0x0a, 0x03, 0xcb, 0x19, 0xf7, 0x38, 0xd0, 0xff, 0xdd, 0xef, 0x86,
+                0x8b, 0xc7, 0x90, 0x7d,
+            ]
+        );
+        std::println!("NAMED_READY_FACTS={digest:02x?}");
+    }
 
     #[test]
     fn pm_initial_handles_are_dense_exact_and_fresh() {
@@ -1823,6 +2957,65 @@ mod tests {
         assert_eq!(clock.slot, C3_SYSTEM_ROOT_COUNT);
         assert_eq!(clock.generation, BOOT_INITIAL_HANDLE_GENERATION);
         assert_eq!(clock.kind, HandleType::Clock);
+    }
+
+    #[test]
+    fn c4_pm_child_permits_name_ten_slots_without_replacing_live_handles() {
+        assert_eq!(C4_PM_LAST_CHILD_PERMIT_SLOT, 10);
+        assert_eq!(C4_PM_BOOT_CLOCK_SLOT, 11);
+        assert_eq!(C4_PM_INITIAL_HANDLE_COUNT, 12);
+        assert_eq!(
+            C4_PM_LAST_CHILD_PERMIT_SLOT,
+            PM_FIRST_CHILD_PERMIT_SLOT + C4_SYSTEM_ROOT_COUNT - 2
+        );
+        assert_eq!(C4_PM_LAST_CHILD_PERMIT_SLOT, ASSEMBLER_ROOT_INDEX as u32);
+        assert!(C4_PM_INITIAL_HANDLE_COUNT <= crate::boot_root::MAX_INITIAL_HANDLE_ENTRIES);
+        // Live seven-root PM still rejects the four new-root indices and keeps clock at slot 7.
+        assert_eq!(PM_LAST_CHILD_PERMIT_SLOT, C3_SYSTEM_ROOT_COUNT - 1);
+        assert_eq!(PM_BOOT_CLOCK_SLOT, C3_SYSTEM_ROOT_COUNT);
+        for root_index in C3_SYSTEM_ROOT_COUNT..C4_SYSTEM_ROOT_COUNT {
+            assert_eq!(pm_child_start_permit(root_index), None);
+        }
+        assert_eq!(
+            pm_boot_clock_handle().decode().unwrap().slot,
+            PM_BOOT_CLOCK_SLOT
+        );
+        assert_ne!(C4_PM_BOOT_CLOCK_SLOT, PM_BOOT_CLOCK_SLOT);
+        assert_ne!(
+            C4_PM_INITIAL_HANDLE_COUNT,
+            (PM_BOOT_CLOCK_SLOT + 1) as usize
+        );
+    }
+
+    #[test]
+    fn c4_pm_child_permits_construct_ten_handles_without_replacing_live_handles() {
+        for root_index in 1..C3_SYSTEM_ROOT_COUNT {
+            assert_eq!(
+                c4_pm_child_start_permit(root_index),
+                pm_child_start_permit(root_index)
+            );
+        }
+        for root_index in C3_SYSTEM_ROOT_COUNT..C4_SYSTEM_ROOT_COUNT {
+            assert_eq!(pm_child_start_permit(root_index), None);
+            let permit = c4_pm_child_start_permit(root_index)
+                .unwrap()
+                .decode()
+                .unwrap();
+            assert_eq!(permit.slot, root_index);
+            assert_eq!(permit.generation, BOOT_INITIAL_HANDLE_GENERATION);
+            assert_eq!(permit.kind, HandleType::StartPermit);
+        }
+        assert_eq!(c4_pm_child_start_permit(0), None);
+        assert_eq!(c4_pm_child_start_permit(C4_SYSTEM_ROOT_COUNT), None);
+        let clock = c4_pm_boot_clock_handle().decode().unwrap();
+        assert_eq!(clock.slot, C4_PM_BOOT_CLOCK_SLOT);
+        assert_eq!(clock.generation, BOOT_INITIAL_HANDLE_GENERATION);
+        assert_eq!(clock.kind, HandleType::Clock);
+        assert_ne!(c4_pm_boot_clock_handle(), pm_boot_clock_handle());
+        assert_eq!(
+            pm_boot_clock_handle().decode().unwrap().slot,
+            PM_BOOT_CLOCK_SLOT
+        );
     }
 
     #[cfg(feature = "boot-handoff")]
@@ -1856,8 +3049,16 @@ mod tests {
         assert_ne!(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS, 0);
         assert_eq!(MM_BOOT_IMPORT_MAX_OBJECTS, 128);
         assert_eq!(MM_BOOT_IMPORT_MAX_BULK_WINDOWS, 128);
-        assert_eq!(MM_BOOT_IMPORT_MAX_WORDS, 37_448);
-        assert_eq!(MM_BOOT_IMPORT_MAX_BYTES, 299_584);
+        #[cfg(not(feature = "c4-memory-import"))]
+        assert_eq!(
+            (MM_BOOT_IMPORT_MAX_WORDS, MM_BOOT_IMPORT_MAX_BYTES),
+            (37_448, 299_584)
+        );
+        #[cfg(feature = "c4-memory-import")]
+        assert_eq!(
+            (MM_BOOT_IMPORT_MAX_WORDS, MM_BOOT_IMPORT_MAX_BYTES),
+            (65_158, 521_264)
+        );
         assert_eq!(MM_RUNTIME_LAYOUT_MAX_RESERVATIONS, 32);
         assert_eq!(MM_LAYOUT_REGIONS_PER_ROOT, 40);
     }
@@ -1945,6 +3146,7 @@ mod tests {
         assert_eq!(BLOCK_DRIVER_DEVICE_RIGHTS, DEVICE_KNOWN_RIGHTS);
     }
 
+    #[cfg(feature = "boot-handoff")]
     #[test]
     fn audit_initial_handles_and_spool_are_exact() {
         let handles = [
@@ -2000,6 +3202,8 @@ mod tests {
             digest,
             rng_driver_ready_contract_digest_with_source_operation_budget(
                 ENTROPY_SOURCE_BULK_OPERATION_BUDGET + 1,
+                C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+                C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
             )
         );
     }
@@ -2130,7 +3334,10 @@ mod tests {
             &[OperationId(4)],
             &[OperationId(4)],
         ];
-        assert_eq!(C3_MM_CLIENT_OPERATIONS, expected);
+        assert_eq!(
+            C3_MM_CLIENT_OPERATIONS,
+            expected.map(|ops| MmSystemMemoryOperations::new(ops).unwrap())
+        );
         assert_eq!(
             MM_READY_CONTRACT_DOMAIN,
             b"ScriptOS SYSTEM MM BootRegistry ReadyContract v5\0"
@@ -2138,6 +3345,7 @@ mod tests {
         for operations in expected {
             assert!(mm_system_memory_operations_are_canonical(operations));
         }
+        #[cfg(not(feature = "c4-memory-import"))]
         for operations in [
             &[OperationId(0)][..],
             &[OperationId(5)],
@@ -2149,12 +3357,297 @@ mod tests {
         let original = mm_ready_contract_digest();
         for index in [0, 3, 5] {
             let mut changed = C3_MM_CLIENT_OPERATIONS;
-            changed[index] = &[OperationId(2)];
+            changed[index] = MmSystemMemoryOperations::new(&[OperationId(2)]).unwrap();
             assert_ne!(original, mm_ready_contract_digest_with_operations(&changed));
         }
         let mut moved = C3_MM_CLIENT_OPERATIONS;
         moved.swap(3, 5);
         assert_ne!(original, mm_ready_contract_digest_with_operations(&moved));
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn c4_mm_client_operations_extend_the_c3_table_without_replacing_ready() {
+        use crate::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW;
+        assert_eq!(C4_MM_CLIENT_OPERATIONS.len(), C4_SYSTEM_ROOT_COUNT as usize);
+        assert_eq!(
+            &C4_MM_CLIENT_OPERATIONS[..C3_SYSTEM_ROOT_COUNT as usize],
+            &C3_MM_CLIENT_OPERATIONS[..]
+        );
+        for index in [IDENTITY_ROOT_INDEX, CREDENTIAL_ROOT_INDEX] {
+            assert_eq!(
+                C4_MM_CLIENT_OPERATIONS[index],
+                MmSystemMemoryOperations::new(&[
+                    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+                ])
+                .unwrap()
+            );
+        }
+        assert_eq!(
+            C4_MM_CLIENT_OPERATIONS[PACKAGE_ROOT_INDEX]
+                .iter()
+                .collect::<std::vec::Vec<_>>(),
+            [
+                crate::kernel_abi::OperationId(4),
+                crate::kernel_abi::OperationId(5),
+                crate::kernel_abi::OperationId(6),
+                crate::kernel_abi::OperationId(7),
+                crate::kernel_abi::OperationId(8)
+            ]
+        );
+        assert_eq!(
+            C4_MM_CLIENT_OPERATIONS[ASSEMBLER_ROOT_INDEX],
+            C4_MM_CLIENT_OPERATIONS[PACKAGE_ROOT_INDEX]
+        );
+        for operations in C4_MM_CLIENT_OPERATIONS {
+            // C4 construction is feature-independent; the selected C3 runtime still rejects it.
+            assert!(operations.fits_vocabulary(8));
+        }
+        // Live MM Ready remains the seven-root v5 table until the joint 5.6 generation.
+        assert_eq!(
+            mm_ready_contract_digest(),
+            mm_ready_contract_digest_with_operations(&C3_MM_CLIENT_OPERATIONS)
+        );
+        assert_ne!(C4_MM_CLIENT_OPERATIONS.len(), C3_MM_CLIENT_OPERATIONS.len());
+        assert_eq!(
+            C4_MM_READY_CONTRACT_DOMAIN,
+            b"ScriptOS SYSTEM MM BootRegistry ReadyContract v7\0"
+        );
+        let c4 = c4_mm_ready_contract_digest();
+        assert_ne!(c4, mm_ready_contract_digest());
+        assert_ne!(
+            c4,
+            mm_ready_contract_digest_with_profile(
+                MM_READY_CONTRACT_DOMAIN,
+                &QEMU_VIRT_M1_ROOT_ROLE_IDS,
+                &C4_MM_CLIENT_OPERATIONS,
+                C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+                C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+                C3_BOOT_MEMORY_IMPORT_STREAM_REVISION,
+                true,
+            )
+        );
+        assert_eq!(
+            c4,
+            mm_ready_contract_digest_with_profile(
+                C4_MM_READY_CONTRACT_DOMAIN,
+                &QEMU_VIRT_M1_ROOT_ROLE_IDS,
+                &C4_MM_CLIENT_OPERATIONS,
+                C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+                C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+                C4_BOOT_MEMORY_IMPORT_STREAM_REVISION,
+                true,
+            )
+        );
+    }
+
+    #[test]
+    fn c4_start_after_flattens_the_projected_twelve_edges_without_replacing_generation() {
+        assert_eq!(
+            C4_DIRECT_DEPENDENCY_MASKS[..C3_SYSTEM_ROOT_COUNT as usize],
+            [0, 1, 2, 4, 4, 8, 16]
+        );
+        assert_eq!(
+            C4_DIRECT_DEPENDENCY_MASKS[PACKAGE_ROOT_INDEX],
+            PACKAGE_START_AFTER_MASK
+        );
+        assert_eq!(
+            C4_DIRECT_DEPENDENCY_MASKS[IDENTITY_ROOT_INDEX],
+            IDENTITY_START_AFTER_MASK
+        );
+        assert_eq!(
+            C4_DIRECT_DEPENDENCY_MASKS[CREDENTIAL_ROOT_INDEX],
+            CREDENTIAL_START_AFTER_MASK
+        );
+        assert_eq!(
+            C4_DIRECT_DEPENDENCY_MASKS[ASSEMBLER_ROOT_INDEX],
+            ASSEMBLER_START_AFTER_MASK
+        );
+        assert_eq!(PACKAGE_START_AFTER_MASK, 1u16 << C3_RAW_STORE_ROOT_INDEX);
+        assert_eq!(IDENTITY_START_AFTER_MASK, PACKAGE_START_AFTER_MASK);
+        assert_eq!(
+            CREDENTIAL_START_AFTER_MASK,
+            (1u16 << C3_ENTROPY_ROOT_INDEX) | (1u16 << IDENTITY_ROOT_INDEX)
+        );
+        assert_eq!(
+            ASSEMBLER_START_AFTER_MASK,
+            (1u16 << PACKAGE_ROOT_INDEX) | (1u16 << IDENTITY_ROOT_INDEX)
+        );
+        assert_eq!(
+            C4_FLATTENED_START_AFTER,
+            [0, 1, 2, 2, 3, 4, 5, 5, 6, 8, 7, 8]
+        );
+        assert_eq!(&C4_FLATTENED_START_AFTER[..6], &[0, 1, 2, 2, 3, 4]);
+        assert!(start_after_masks_are_canonical(&C4_DIRECT_DEPENDENCY_MASKS));
+        let mut forward = C4_DIRECT_DEPENDENCY_MASKS;
+        forward[PACKAGE_ROOT_INDEX] |= 1u16 << ASSEMBLER_ROOT_INDEX;
+        assert!(!start_after_masks_are_canonical(&forward));
+        // Live seven-root generation still expands its own profile; this table is not a
+        // second kernel dependency authority.
+        assert_eq!(C4_START_AFTER_EDGE_COUNT, 12);
+        assert_ne!(
+            C4_FLATTENED_START_AFTER.len(),
+            C3_SYSTEM_ROOT_COUNT as usize - 1
+        );
+    }
+
+    #[test]
+    fn c4_object_layout_extends_the_four_object_rule_without_replacing_generation() {
+        assert_eq!(C4_OBJECTS_PER_ROOT, 4);
+        assert_eq!(C4_ROOT_OBJECT_COUNT, 44);
+        assert_eq!(C4_KERNEL_PLAN_OBJECT_INDEX, 44);
+        assert_eq!(C4_KERNEL_IMAGE_OBJECT_INDEX, 45);
+        assert_eq!(C4_TOTAL_OBJECT_COUNT, 46);
+        assert_eq!(
+            C4_ROOT_PLAN_OBJECT_INDICES,
+            [0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40]
+        );
+        assert_eq!(
+            C4_ROOT_CONTEXT_OBJECT_INDICES,
+            [1, 5, 9, 13, 17, 21, 25, 29, 33, 37, 41]
+        );
+        assert_eq!(
+            C4_ROOT_HANDLE_OBJECT_INDICES,
+            [2, 6, 10, 14, 18, 22, 26, 30, 34, 38, 42]
+        );
+        assert_eq!(
+            C4_ROOT_IMAGE_OBJECT_INDICES,
+            [3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43]
+        );
+        assert_eq!(
+            &C4_ROOT_PLAN_OBJECT_INDICES[..C3_SYSTEM_ROOT_COUNT as usize],
+            &[0, 4, 8, 12, 16, 20, 24]
+        );
+        assert_eq!(
+            &C4_ROOT_CONTEXT_OBJECT_INDICES[..C3_SYSTEM_ROOT_COUNT as usize],
+            &[1, 5, 9, 13, 17, 21, 25]
+        );
+        assert_eq!(
+            &C4_ROOT_HANDLE_OBJECT_INDICES[..C3_SYSTEM_ROOT_COUNT as usize],
+            &[2, 6, 10, 14, 18, 22, 26]
+        );
+        assert_eq!(
+            &C4_ROOT_IMAGE_OBJECT_INDICES[..C3_SYSTEM_ROOT_COUNT as usize],
+            &[3, 7, 11, 15, 19, 23, 27]
+        );
+        assert!(C4_TOTAL_OBJECT_COUNT <= crate::boot_bundle::MAX_BOOT_OBJECTS);
+        // Live seven-root assembler still uses its private 30-object layout.
+        assert_ne!(
+            C4_TOTAL_OBJECT_COUNT,
+            C3_SYSTEM_ROOT_COUNT as usize * C4_OBJECTS_PER_ROOT as usize + 2
+        );
+        assert_ne!(
+            C4_KERNEL_PLAN_OBJECT_INDEX,
+            C3_SYSTEM_ROOT_COUNT * C4_OBJECTS_PER_ROOT
+        );
+    }
+
+    #[test]
+    fn c4_raw_store_domains_name_four_exclusive_ids_without_replacing_ready() {
+        assert_eq!(PACKAGE_RAW_STORE_DOMAIN.raw(), 1);
+        assert_eq!(IDENTITY_RAW_STORE_DOMAIN.raw(), 2);
+        assert_eq!(CREDENTIAL_RAW_STORE_DOMAIN.raw(), 3);
+        assert_eq!(ASSEMBLER_RAW_STORE_DOMAIN.raw(), 4);
+        assert_eq!(
+            C4_RAW_STORE_CLIENT_DOMAINS,
+            [
+                PACKAGE_RAW_STORE_DOMAIN,
+                IDENTITY_RAW_STORE_DOMAIN,
+                CREDENTIAL_RAW_STORE_DOMAIN,
+                ASSEMBLER_RAW_STORE_DOMAIN,
+            ]
+        );
+        assert_eq!(
+            C4_RAW_STORE_CLIENT_COUNT,
+            (C4_SYSTEM_ROOT_COUNT - C3_SYSTEM_ROOT_COUNT) as usize
+        );
+        assert_eq!(
+            C4_RAW_STORE_CLIENT_ROOT_INDICES,
+            [
+                PACKAGE_ROOT_INDEX,
+                IDENTITY_ROOT_INDEX,
+                CREDENTIAL_ROOT_INDEX,
+                ASSEMBLER_ROOT_INDEX,
+            ]
+        );
+        assert_eq!(C4_RAW_STORE_CLIENT_ROLE_IDS, [8, 9, 10, 11]);
+        for (index, root_index) in C4_RAW_STORE_CLIENT_ROOT_INDICES.iter().enumerate() {
+            assert_eq!(*root_index, C3_SYSTEM_ROOT_COUNT as usize + index);
+            assert_eq!(
+                C4_RAW_STORE_CLIENT_ROLE_IDS[index],
+                QEMU_VIRT_M1_ROOT_ROLE_IDS[*root_index]
+            );
+        }
+        assert_eq!(QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX], 8);
+        assert_eq!(QEMU_VIRT_M1_ROOT_ROLE_IDS[IDENTITY_ROOT_INDEX], 9);
+        assert_eq!(QEMU_VIRT_M1_ROOT_ROLE_IDS[CREDENTIAL_ROOT_INDEX], 10);
+        assert_eq!(QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX], 11);
+        // Live seven-root Ready still binds no client domains.
+        #[cfg(feature = "boot-handoff")]
+        {
+            assert!(C3_RAW_STORE_BOOT_DOMAIN_BINDINGS.is_empty());
+            assert_eq!(C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT, 0);
+            assert_eq!(C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT, 0);
+            assert_eq!(C4_RAW_STORE_BOOT_DOMAIN_BINDINGS.len(), 4);
+            assert_eq!(C4_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT, 4);
+            assert_eq!(C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT, 256);
+            assert!(raw_store_boot_domain_bindings_are_canonical(
+                &C4_RAW_STORE_BOOT_DOMAIN_BINDINGS
+            ));
+            let expected_ops: [&[crate::kernel_abi::OperationId]; 4] = [
+                &PACKAGE_RAW_READ_OPERATIONS,
+                &IDENTITY_RAW_READ_OPERATIONS,
+                &CREDENTIAL_RAW_READ_OPERATIONS,
+                &ASSEMBLER_RAW_OPERATIONS,
+            ];
+            for (index, binding) in C4_RAW_STORE_BOOT_DOMAIN_BINDINGS.iter().enumerate() {
+                assert_eq!(binding.root_role_id, C4_RAW_STORE_CLIENT_ROLE_IDS[index]);
+                assert_eq!(binding.domain, C4_RAW_STORE_CLIENT_DOMAINS[index]);
+                assert_eq!(
+                    binding.operation_mask,
+                    raw_store_boot_operation_mask(expected_ops[index]).unwrap()
+                );
+                for operation in RAW_STORE_SERVICE_OPERATIONS {
+                    assert_eq!(
+                        binding.allows_operation(operation),
+                        expected_ops[index].contains(&operation)
+                    );
+                }
+            }
+            assert!(!ASSEMBLER_RAW_OPERATIONS
+                .contains(&crate::raw_store_service::RAW_STORE_OPERATION_RELEASE_OBJECT));
+            let mut live = blake3::Hasher::new();
+            hash_raw_store_boot_domain_policy(&mut live, &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS);
+            let mut next = blake3::Hasher::new();
+            hash_raw_store_boot_domain_policy(&mut next, &C4_RAW_STORE_BOOT_DOMAIN_BINDINGS);
+            assert_ne!(*live.finalize().as_bytes(), *next.finalize().as_bytes());
+            assert_eq!(
+                C4_RAW_STORE_READY_CONTRACT_DOMAIN,
+                b"ScriptOS Persistent RawStore ReadyContract v5\0"
+            );
+            let c4 = c4_raw_store_ready_contract_digest();
+            assert_ne!(c4, raw_store_ready_contract_digest());
+            assert_eq!(
+                raw_store_ready_contract_digest(),
+                raw_store_ready_contract_digest_with(
+                    RAW_STORE_READY_CONTRACT_DOMAIN,
+                    &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS,
+                    C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT,
+                    C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+                    C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+                )
+            );
+            assert_ne!(
+                c4,
+                raw_store_ready_contract_digest_with(
+                    RAW_STORE_READY_CONTRACT_DOMAIN,
+                    &C4_RAW_STORE_BOOT_DOMAIN_BINDINGS,
+                    C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT,
+                    C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+                    C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+                )
+            );
+        }
     }
 
     #[cfg(feature = "boot-handoff")]
@@ -2165,7 +3658,7 @@ mod tests {
         let binding = RawStoreBootDomainBinding {
             root_role_id: 91,
             domain: RawStoreDomainId::new(2).unwrap(),
-            operations: &IDENTITY_RAW_READ_OPERATIONS,
+            operation_mask: raw_store_boot_operation_mask(&IDENTITY_RAW_READ_OPERATIONS).unwrap(),
         };
         let digest = |bindings: &[RawStoreBootDomainBinding]| {
             let mut hasher = blake3::Hasher::new();
@@ -2194,17 +3687,40 @@ mod tests {
                 ..binding
             },
             RawStoreBootDomainBinding {
-                operations: &[OperationId(1), OperationId(2), OperationId(4)],
+                operation_mask: raw_store_boot_operation_mask(&[
+                    OperationId(1),
+                    OperationId(2),
+                    OperationId(4),
+                ])
+                .unwrap(),
                 ..binding
             },
             RawStoreBootDomainBinding {
-                operations: &RAW_STORE_SERVICE_OPERATIONS,
+                operation_mask: raw_store_boot_operation_mask(&RAW_STORE_SERVICE_OPERATIONS)
+                    .unwrap(),
                 ..binding
             },
         ] {
             assert_ne!(original, digest(&[changed]));
         }
         assert_ne!(original, digest(&[]));
+        // Independent C4 preimage keeps the original domain policy wire order across the
+        // pointer-free representation change: three read-only domains, then assembler 1..9.
+        let mut c4_expected = blake3::Hasher::new();
+        c4_expected.update(&2u32.to_le_bytes());
+        c4_expected.update(&4u64.to_le_bytes());
+        for (role, domain, count) in [(8u64, 1u64, 3u64), (9, 2, 3), (10, 3, 3), (11, 4, 9)] {
+            for value in [role, domain, count] {
+                c4_expected.update(&value.to_le_bytes());
+            }
+            for operation in 1..=count as u32 {
+                c4_expected.update(&operation.to_le_bytes());
+            }
+        }
+        assert_eq!(
+            digest(&C4_RAW_STORE_BOOT_DOMAIN_BINDINGS),
+            *c4_expected.finalize().as_bytes()
+        );
     }
 
     #[test]
@@ -2234,6 +3750,8 @@ mod tests {
             assert!(C3_RAW_STORE_BOOT_DOMAIN_BINDINGS.is_empty());
             assert_eq!(C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT, 0);
             assert_eq!(C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT, 0);
+            assert_eq!(C4_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT, 4);
+            assert_eq!(C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT, 256);
         }
         assert_eq!(RAW_STORE_BLOCK_READ_PROFILE_KEY.raw(), 1);
         assert_eq!(RAW_STORE_BLOCK_WRITE_PROFILE_KEY.raw(), 2);

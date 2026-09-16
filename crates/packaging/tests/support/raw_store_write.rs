@@ -36,15 +36,11 @@ fn render_events<P: RawStoreDurableGenerationPlan>(plan: &P) -> Vec<Event> {
         let authored = plan.render_write_set_page(ordinal, &mut page).unwrap();
         events.push(Event::Write(authored.offset(), Box::new(page)));
     }
-    events.push(Event::Write(
-        plan.transaction_offset(),
-        Box::new(*plan.transaction_page()),
-    ));
+    plan.render_transaction_page(&mut page).unwrap();
+    events.push(Event::Write(plan.transaction_offset(), Box::new(page)));
     events.push(Event::Flush);
-    events.push(Event::Write(
-        plan.inactive_anchor_offset(),
-        Box::new(*plan.inactive_anchor_page()),
-    ));
+    plan.render_inactive_anchor_page(&mut page).unwrap();
+    events.push(Event::Write(plan.inactive_anchor_offset(), Box::new(page)));
     events.push(Event::Flush);
     events
 }

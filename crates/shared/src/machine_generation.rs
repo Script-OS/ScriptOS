@@ -11,6 +11,7 @@ use crate::boot_kernel::KernelBootstrapPlacementWindow;
 use crate::boot_kernel::{KernelBootstrapPlacementProfile, KernelDeviceApertureProfile};
 use crate::boot_policy::BootServiceSetPolicyProfile;
 use crate::boot_slot::{TrustedBootKey, TrustedBootRoster, MAX_TRUSTED_BOOT_KEYS};
+use crate::bootstrap_catalog::CatalogBinding;
 use crate::build_provenance::{
     verify_build_provenance_attestation, BuildProvenanceError, TrustedProvenanceKey,
     VerifiedBuildProvenanceFact, MAX_TRUSTED_PROVENANCE_KEYS,
@@ -22,7 +23,7 @@ use crate::platform_resource::{
 const MIN_LOGICAL_BLOCK_BYTES: u32 = 512;
 const MAX_LOGICAL_BLOCK_BYTES: u32 = 4096;
 const BOOT_SLOT_BUNDLE_OFFSET: u64 = 4096;
-pub const BOOT_MACHINE_POLICY_DIGEST_DOMAIN: &[u8] = b"SOS.boot-machine-policy.v4\0";
+pub const BOOT_MACHINE_POLICY_DIGEST_DOMAIN: &[u8] = b"SOS.boot-machine-policy.v5\0";
 
 /// Exact logical-block interval owned by one machine-generation protected boot policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +77,7 @@ pub enum ProvenancePolicyError {
 }
 
 /// Checked provenance input owned by the same machine-generation manifest and
-/// included in its complete v4 digest. It is not independent runtime authority.
+/// included in its complete v5 digest. It is not independent runtime authority.
 #[derive(Clone, Copy, Debug)]
 pub struct ProvenanceTrustPolicy<'keys> {
     epoch: u64,
@@ -117,7 +118,7 @@ impl<'keys> ProvenanceTrustPolicy<'keys> {
         self.keys
     }
 
-    /// Component of the complete v4 machine preimage, not a stand-alone
+    /// Component of the complete v5 machine preimage, not a stand-alone
     /// wire record: LE epoch:u64, count:u32, reserved:u32=0, then key-id/public
     /// key pairs (64 bytes each) in strictly increasing key-id byte order.
     /// No attestation, private key or build observations are encoded.
@@ -170,6 +171,7 @@ pub struct MachineGenerationManifest<'keys, 'roots> {
     trusted_keys: &'keys [TrustedBootKey],
     provenance_policy: ProvenanceTrustPolicy<'keys>,
     boot_service_set_policy: BootServiceSetPolicyProfile<'roots>,
+    bootstrap_catalog: CatalogBinding,
 }
 
 impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
@@ -188,6 +190,7 @@ impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
         provenance_trust_policy_epoch: u64,
         provenance_keys: &'keys [TrustedProvenanceKey],
         boot_service_set_policy: BootServiceSetPolicyProfile<'roots>,
+        bootstrap_catalog: CatalogBinding,
     ) -> Option<Self> {
         if machine_policy_epoch == 0
             || !boot_resource.is_well_formed()
@@ -299,6 +302,7 @@ impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
             trusted_keys,
             provenance_policy,
             boot_service_set_policy,
+            bootstrap_catalog,
         })
     }
 
@@ -390,6 +394,10 @@ impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
         self.boot_service_set_policy
     }
 
+    pub const fn bootstrap_catalog_binding(self) -> CatalogBinding {
+        self.bootstrap_catalog
+    }
+
     pub fn policy_digest(self) -> [u8; 32] {
         canonical_machine_policy_digest(
             self.machine_policy_epoch,
@@ -403,6 +411,7 @@ impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
             self.trusted_keys,
             self.provenance_policy,
             self.boot_service_set_policy,
+            self.bootstrap_catalog,
         )
     }
 }
@@ -422,6 +431,7 @@ fn canonical_machine_policy_digest(
     trusted_keys: &[TrustedBootKey],
     provenance_policy: ProvenanceTrustPolicy<'_>,
     boot_service_set_policy: BootServiceSetPolicyProfile<'_>,
+    bootstrap_catalog: CatalogBinding,
 ) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(BOOT_MACHINE_POLICY_DIGEST_DOMAIN);
@@ -450,6 +460,7 @@ fn canonical_machine_policy_digest(
         .expect("private checked provenance input fits its bounded preimage");
     hasher.update(&provenance_bytes[..provenance_len]);
     hasher.update(&boot_service_set_policy.policy_digest());
+    hasher.update(&bootstrap_catalog.to_bytes());
     *hasher.finalize().as_bytes()
 }
 
@@ -622,6 +633,10 @@ mod tests {
         [TrustedProvenanceKey::from_public_key(signing_key.verifying_key().to_bytes()).unwrap()]
     }
 
+    fn catalog_binding() -> CatalogBinding {
+        CatalogBinding::new([0x31; 32], [0x32; 32], 146, [0x33; 32]).unwrap()
+    }
+
     fn manifest_with<'a>(
         keys: &'a [TrustedBootKey],
         provenance_trust_policy_epoch: u64,
@@ -643,6 +658,7 @@ mod tests {
             provenance_trust_policy_epoch,
             provenance_keys,
             boot_service_set_policy(),
+            catalog_binding(),
         )
     }
 
@@ -773,7 +789,7 @@ mod tests {
             preimage[cursor..end].copy_from_slice(bytes);
             cursor = end;
         };
-        push(b"SOS.boot-machine-policy.v4\0");
+        push(BOOT_MACHINE_POLICY_DIGEST_DOMAIN);
         push(&canonical.machine_policy_epoch().to_le_bytes());
         push(&canonical.block_resource_digest());
         push(&canonical.logical_block_bytes().to_le_bytes());
@@ -797,7 +813,7 @@ mod tests {
             push(&key.key_id());
             push(&key.public_key());
         }
-        // Independently assemble the v4 provenance component; this digest check must not
+        // Independently assemble the v5 provenance component; this digest check must not
         // merely hash bytes emitted by write_preimage_component above.
         let mut provenance_component = [0u8; 80];
         provenance_component[..8].copy_from_slice(&policy.epoch().to_le_bytes());
@@ -809,8 +825,55 @@ mod tests {
         }
         push(&provenance_component);
         push(&canonical.boot_service_set_policy().policy_digest());
+        push(&canonical.bootstrap_catalog_binding().to_bytes());
         let digest = blake3::hash(&preimage[..cursor]);
         assert_eq!(canonical.policy_digest(), *digest.as_bytes());
+    }
+
+    #[test]
+    fn policy_digest_binds_each_bootstrap_catalog_binding_component() {
+        let boot = keys();
+        let provenance_keys = provenance_keys();
+        let canonical = manifest(&boot, &provenance_keys);
+        assert_eq!(canonical.bootstrap_catalog_binding(), catalog_binding());
+        let changed_store = CatalogBinding::new([0x34; 32], [0x32; 32], 146, [0x33; 32]).unwrap();
+        let changed_object = CatalogBinding::new([0x31; 32], [0x35; 32], 146, [0x33; 32]).unwrap();
+        let changed_length = CatalogBinding::new([0x31; 32], [0x32; 32], 145, [0x33; 32]).unwrap();
+        let changed_commitment =
+            CatalogBinding::new([0x31; 32], [0x32; 32], 146, [0x36; 32]).unwrap();
+        for changed in [
+            changed_store,
+            changed_object,
+            changed_length,
+            changed_commitment,
+        ] {
+            let altered = MachineGenerationManifest {
+                bootstrap_catalog: changed,
+                ..canonical
+            };
+            assert_ne!(canonical.policy_digest(), altered.policy_digest());
+        }
+    }
+
+    #[test]
+    fn generic_manifest_keeps_catalog_encoding_checked_without_c4_shape() {
+        let boot = keys();
+        let provenance_keys = provenance_keys();
+        let canonical = manifest(&boot, &provenance_keys);
+        assert_eq!(canonical.boot_service_set_policy().roots().len(), 2);
+        assert!(canonical
+            .boot_service_set_policy()
+            .runtime_memory()
+            .is_none());
+        assert_eq!(canonical.validate(), Ok(()));
+
+        let encoded = canonical.bootstrap_catalog_binding().to_bytes();
+        assert_eq!(
+            encoded.len(),
+            crate::bootstrap_catalog::CATALOG_BINDING_BYTES
+        );
+        assert_eq!(CatalogBinding::from_bytes(&encoded), Ok(catalog_binding()));
+        assert!(CatalogBinding::from_bytes(&encoded[..encoded.len() - 1]).is_err());
     }
 
     #[test]
@@ -851,6 +914,7 @@ mod tests {
             1,
             &provenance_keys,
             boot_service_set_policy(),
+            catalog_binding(),
         )
         .unwrap();
         assert_ne!(canonical.policy_digest(), shifted.policy_digest());
@@ -878,6 +942,7 @@ mod tests {
             1,
             &provenance_keys,
             boot_service_set_policy(),
+            catalog_binding(),
         )
         .unwrap();
         assert_ne!(canonical.policy_digest(), shifted.policy_digest());
@@ -902,6 +967,7 @@ mod tests {
             1,
             &provenance_keys,
             boot_service_set_policy(),
+            catalog_binding(),
         )
         .is_none());
     }
@@ -931,6 +997,7 @@ mod tests {
             1,
             &provenance_keys,
             altered,
+            catalog_binding(),
         )
         .unwrap();
         assert_ne!(canonical.policy_digest(), shifted.policy_digest());
@@ -955,6 +1022,7 @@ mod tests {
             1,
             &provenance_keys,
             boot_service_set_policy(),
+            catalog_binding(),
         )
         .unwrap();
         assert_eq!(
@@ -983,6 +1051,7 @@ mod tests {
             1,
             &provenance_keys,
             boot_service_set_policy(),
+            catalog_binding(),
         )
         .is_none());
         let duplicate = [keys[0], keys[0]];
@@ -1000,6 +1069,7 @@ mod tests {
             1,
             &provenance_keys,
             boot_service_set_policy(),
+            catalog_binding(),
         )
         .is_none());
 
@@ -1021,6 +1091,7 @@ mod tests {
             1,
             &provenance_keys,
             boot_service_set_policy(),
+            catalog_binding(),
         )
         .is_none());
 
@@ -1045,6 +1116,7 @@ mod tests {
             1,
             &provenance_keys,
             boot_service_set_policy(),
+            catalog_binding(),
         )
         .is_none());
 

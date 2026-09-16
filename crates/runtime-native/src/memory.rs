@@ -1,0 +1,432 @@
+//! Serial Native anonymous-memory client. Storage is fixed and never uses the heap.
+//!
+//! The caller must serialize its entire MM request stream, including bootstrap requests.
+//! A timeout is an unknown MM outcome: reap/close the same Invocation, then replay the same
+//! request. A higher request may abandon terminal replay at MM and cannot resolve uncertainty.
+use crate::trap::{
+    BootMonotonicInstant, ControlBufferSnapshot, InvocationStartResult,
+    InvocationTakeResultDelivery, IpcWaitResult, KernelCallError, KernelCallSuccess, TrapCall,
+};
+use shared::kernel_abi::{
+    AbsoluteDeadline, HandleType, InvocationResultEnvelope, KernelStatus, RawHandle,
+    INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
+};
+use shared::memory_service::{
+    MmSystemMemoryProtocolError as ProtocolError, MmSystemMemoryProviderStatus as Status,
+    MmSystemMemoryReply as Reply, MmSystemMemoryRequest as Request, MmSystemMemoryRequestId,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Busy,
+    InvalidConfiguration,
+    InvalidRequest,
+    RequestExhausted,
+    Kernel(KernelCallError),
+    Protocol(ProtocolError),
+    /// No new request or allocator rollback is permitted after this observation.
+    UncertainProvider(Status),
+    Poisoned,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    Idle,
+    Pending,
+    Completed { request: Request, reply: Reply },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Clock,
+    Snapshot,
+    Start,
+    Wait,
+    Cancel,
+    Take,
+    Close,
+    Poisoned,
+}
+
+struct Pending {
+    request: Request,
+    phase: Phase,
+    deadline: AbsoluteDeadline,
+    descriptor: RawHandle,
+    invocation: RawHandle,
+    sequence: u64,
+    reaping: bool,
+    reply: Option<Reply>,
+    poison_after_close: bool,
+}
+
+/// One owner of the caller's MM request sequence and its outstanding Invocation/Buffer handles.
+/// Dropping this object does not cancel MM effects or close handles. Keep it in wired control
+/// storage until idle, or let the kernel's process teardown reclaim its owned resources.
+pub struct AnonymousMemory {
+    process_self: RawHandle,
+    clock: RawHandle,
+    endpoint: RawHandle,
+    attempt_ticks: u64,
+    reap_ticks: u64,
+    high_water: u64,
+    pending: Option<Pending>,
+}
+
+impl AnonymousMemory {
+    /// `last_request` includes all earlier MM bootstrap/bulk requests from this caller. No other
+    /// client may advance that stream while this object is in use. Handles must remain live and
+    /// refer to the caller's own ProcessSelf/Clock and the authorized C4 MM endpoint.
+    pub fn new(
+        process_self: RawHandle,
+        clock: RawHandle,
+        endpoint: RawHandle,
+        last_request: u64,
+        attempt_ticks: u64,
+        reap_ticks: u64,
+    ) -> Result<Self, Error> {
+        for (handle, kind) in [
+            (process_self, HandleType::Process),
+            (clock, HandleType::Clock),
+            (endpoint, HandleType::Endpoint),
+        ] {
+            if handle.decode().is_none_or(|parts| parts.kind != kind) {
+                return Err(Error::InvalidConfiguration);
+            }
+        }
+        if attempt_ticks == 0 || reap_ticks == 0 {
+            return Err(Error::InvalidConfiguration);
+        }
+        Ok(Self {
+            process_self,
+            clock,
+            endpoint,
+            attempt_ticks,
+            reap_ticks,
+            high_water: last_request,
+            pending: None,
+        })
+    }
+
+    pub fn next_request_id(&self) -> Result<MmSystemMemoryRequestId, Error> {
+        if self.pending.is_some() {
+            return Err(Error::Busy);
+        }
+        self.high_water
+            .checked_add(1)
+            .and_then(MmSystemMemoryRequestId::new)
+            .ok_or(Error::RequestExhausted)
+    }
+
+    pub fn pending_request(&self) -> Option<Request> {
+        self.pending.as_ref().map(|p| p.request)
+    }
+
+    pub fn begin(&mut self, request: Request) -> Result<(), Error> {
+        let next = self.next_request_id()?;
+        if request.request_id() != next
+            || !matches!(
+                request,
+                Request::ReserveAnonymous { .. }
+                    | Request::CommitAnonymous { .. }
+                    | Request::DecommitAnonymous { .. }
+                    | Request::ReleaseAnonymous { .. }
+            )
+        {
+            return Err(Error::InvalidRequest);
+        }
+        self.high_water = next.raw();
+        self.pending = Some(Pending {
+            request,
+            phase: Phase::Clock,
+            deadline: AbsoluteDeadline::new(0, 0),
+            descriptor: RawHandle::INVALID,
+            invocation: RawHandle::INVALID,
+            sequence: 0,
+            reaping: false,
+            reply: None,
+            poison_after_close: false,
+        });
+        Ok(())
+    }
+
+    /// Perform at most one kernel call. The caller schedules further progress explicitly;
+    /// neither OOM nor timeout starts a background worker or an unbounded retry loop.
+    #[cfg(target_os = "scriptos")]
+    pub fn poll(&mut self) -> Result<Progress, Error> {
+        self.poll_with(&mut crate::trap::invoke)
+    }
+
+    /// The callback executes the exact call synchronously, including copying snapshot bytes
+    /// and writing TakeResult bytes before returning. This test seam conveys no MM authority.
+    pub fn poll_with(
+        &mut self,
+        execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+    ) -> Result<Progress, Error> {
+        let Some(p) = self.pending.as_mut() else {
+            return Ok(Progress::Idle);
+        };
+        if p.phase == Phase::Poisoned {
+            // Explicitly abandon known observations without interpreting the MM outcome.
+            // Close does not cancel provider effects. The request stays frozen forever, so
+            // cleanup cannot release allocator quarantine or abandon replay with a higher ID.
+            let handle = if p.descriptor != RawHandle::INVALID {
+                &mut p.descriptor
+            } else {
+                &mut p.invocation
+            };
+            if *handle != RawHandle::INVALID {
+                let close = if handle
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::Buffer)
+                {
+                    TrapCall::close_control_buffer(*handle)
+                } else {
+                    TrapCall::close_invocation(*handle)
+                };
+                match execute(call(close)?).and_then(KernelCallSuccess::expect_empty) {
+                    Ok(())
+                    | Err(KernelCallError::Kernel(
+                        KernelStatus::InvalidHandle | KernelStatus::StaleHandle,
+                    )) => {
+                        *handle = RawHandle::INVALID;
+                    }
+                    Err(error) => return Err(Error::Kernel(error)),
+                }
+            }
+            return Err(Error::Poisoned);
+        }
+
+        // Once Start has returned, keep both owned handles until the snapshot close succeeds.
+        // Close errors retain this exact handle; no new snapshot/Invocation is allocated.
+        if p.descriptor != RawHandle::INVALID && p.phase != Phase::Start {
+            let result = execute(call(TrapCall::close_control_buffer(p.descriptor))?)
+                .and_then(KernelCallSuccess::expect_empty);
+            match result {
+                Ok(()) => p.descriptor = RawHandle::INVALID,
+                Err(error) => return Err(record_error(p, error)),
+            }
+            return Ok(Progress::Pending);
+        }
+
+        match p.phase {
+            Phase::Clock => {
+                let now = execute(call(TrapCall::clock_now(self.clock))?)
+                    .and_then(BootMonotonicInstant::from_call_success)
+                    .map_err(|e| record_error(p, e))?;
+                p.deadline = now
+                    .checked_add_ticks(if p.reaping {
+                        self.reap_ticks
+                    } else {
+                        self.attempt_ticks
+                    })
+                    .ok_or_else(|| {
+                        p.phase = Phase::Poisoned;
+                        Error::Kernel(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+                    })?;
+                p.phase = if p.invocation != RawHandle::INVALID {
+                    Phase::Wait
+                } else if p.request.descriptor_word_count() != 0 {
+                    Phase::Snapshot
+                } else {
+                    Phase::Start
+                };
+            }
+            Phase::Snapshot => {
+                let bytes = p
+                    .request
+                    .encode_buffer_descriptor()
+                    .ok_or(Error::InvalidRequest)?;
+                let result = execute(call(TrapCall::snapshot_control_buffer(
+                    self.process_self,
+                    bytes.as_ptr() as u64,
+                    bytes.len() as u64,
+                    p.deadline,
+                ))?)
+                .and_then(|raw| ControlBufferSnapshot::from_call_success(raw, bytes.len() as u64));
+                match result {
+                    Ok(snapshot) => {
+                        p.descriptor = snapshot.handle();
+                        p.phase = Phase::Start;
+                    }
+                    Err(error) => {
+                        p.phase = Phase::Clock;
+                        return Err(record_error(p, error));
+                    }
+                }
+            }
+            Phase::Start => {
+                let result = execute(call(TrapCall::mm_system_memory_invoke_start(
+                    self.endpoint,
+                    p.request,
+                    p.descriptor,
+                    p.deadline,
+                ))?)
+                .and_then(InvocationStartResult::from_call_success);
+                match result {
+                    Ok(start) => {
+                        p.invocation = start.invocation();
+                        p.phase = Phase::Wait;
+                    }
+                    Err(error) => {
+                        p.phase = Phase::Clock;
+                        return Err(record_error(p, error));
+                    }
+                }
+            }
+            Phase::Wait => {
+                let result = execute(call(TrapCall::wait_invocation_terminal(
+                    p.invocation,
+                    p.sequence,
+                    p.deadline,
+                ))?)
+                .and_then(IpcWaitResult::from_invocation_call_success);
+                match result {
+                    Ok(wait) => {
+                        p.sequence = wait.readiness_sequence();
+                        p.phase = Phase::Take;
+                    }
+                    Err(KernelCallError::Kernel(
+                        status
+                        @ (KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch),
+                    )) => {
+                        p.phase = if p.reaping {
+                            Phase::Clock
+                        } else {
+                            Phase::Cancel
+                        };
+                        return Err(Error::Kernel(KernelCallError::Kernel(status)));
+                    }
+                    Err(error) => return Err(record_error(p, error)),
+                }
+            }
+            Phase::Cancel => {
+                match execute(call(TrapCall::invocation_cancel(p.invocation))?)
+                    .and_then(KernelCallSuccess::expect_empty)
+                {
+                    Ok(())
+                    | Err(KernelCallError::Kernel(
+                        KernelStatus::AlreadyCompleted | KernelStatus::Cancelled,
+                    )) => {
+                        p.reaping = true;
+                        p.phase = Phase::Clock;
+                    }
+                    Err(error) => return Err(record_error(p, error)),
+                }
+            }
+            Phase::Take => {
+                let mut bytes = [0; INVOCATION_RESULT_ENVELOPE_MAX_BYTES];
+                let result = execute(call(TrapCall::invocation_take_result(
+                    p.invocation,
+                    bytes.as_mut_ptr() as u64,
+                    bytes.len() as u64,
+                ))?)
+                .and_then(InvocationTakeResultDelivery::from_call_success);
+                let delivered = match result {
+                    Ok(delivered) => delivered,
+                    Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) => {
+                        p.phase = Phase::Wait;
+                        return Ok(Progress::Pending);
+                    }
+                    Err(error) => return Err(record_error(p, error)),
+                };
+                // TakeResult is one-shot even if its bytes are malformed. Always close this
+                // Invocation before replaying an unknown outcome; never Take twice.
+                p.phase = Phase::Close;
+                let envelope =
+                    match InvocationResultEnvelope::decode(&bytes[..delivered.envelope_bytes()]) {
+                        Ok(envelope) => envelope,
+                        Err(_) => {
+                            p.poison_after_close = true;
+                            return Err(Error::Protocol(ProtocolError::NonCanonicalReply));
+                        }
+                    };
+                let reply = match Reply::decode(p.request.operation(), envelope) {
+                    Ok(reply) => reply,
+                    Err(error) => {
+                        p.poison_after_close = !matches!(error, ProtocolError::Transport(_));
+                        return Err(Error::Protocol(error));
+                    }
+                };
+                if !matches_reply(p.request, reply) {
+                    p.poison_after_close = true;
+                    return Err(Error::Protocol(ProtocolError::NonCanonicalReply));
+                }
+                match reply {
+                    Reply::Failed(Status::Pending) => {}
+                    // MM also uses Unavailable before its journal is active. It cannot prove
+                    // rollback of an earlier unknown request; retain/replay the same identity.
+                    Reply::Failed(Status::Unavailable) => {
+                        return Err(Error::UncertainProvider(Status::Unavailable));
+                    }
+                    // These can signal lost caller/generation or replay identity. They do not
+                    // prove that an earlier unknown operation rolled back.
+                    Reply::Failed(
+                        status
+                        @ (Status::StaleRequest | Status::WrongPhase | Status::NotAuthorized),
+                    ) => {
+                        p.poison_after_close = true;
+                        return Err(Error::UncertainProvider(status));
+                    }
+                    _ => p.reply = Some(reply),
+                }
+            }
+            Phase::Close => {
+                execute(call(TrapCall::close_invocation(p.invocation))?)
+                    .and_then(KernelCallSuccess::expect_empty)
+                    .map_err(|e| record_error(p, e))?;
+                p.invocation = RawHandle::INVALID;
+                if p.poison_after_close {
+                    p.phase = Phase::Poisoned;
+                    return Err(Error::Poisoned);
+                }
+                if let Some(reply) = p.reply {
+                    let request = p.request;
+                    self.pending = None;
+                    return Ok(Progress::Completed { request, reply });
+                }
+                // Only a closed terminal Invocation allows a new transport attempt. It uses
+                // the same request/descriptor identity, never a higher MM request ID.
+                p.phase = Phase::Clock;
+                p.sequence = 0;
+                p.reaping = false;
+            }
+            Phase::Poisoned => return Err(Error::Poisoned),
+        }
+        Ok(Progress::Pending)
+    }
+}
+
+fn call(result: Result<TrapCall, KernelStatus>) -> Result<TrapCall, Error> {
+    result.map_err(|status| Error::Kernel(KernelCallError::Kernel(status)))
+}
+
+fn record_error(p: &mut Pending, error: KernelCallError) -> Error {
+    if !matches!(error, KernelCallError::Kernel(_)) {
+        // A malformed syscall success/failure may have consumed or created a handle without
+        // a recoverable identity. Freeze rather than duplicate a side effect or guess a handle.
+        p.phase = Phase::Poisoned;
+    }
+    Error::Kernel(error)
+}
+
+fn matches_reply(request: Request, reply: Reply) -> bool {
+    match (request, reply) {
+        (_, Reply::Failed(_)) => true,
+        (Request::ReserveAnonymous { spec, .. }, Reply::Reserved { gva, .. }) => {
+            gva % (1u64 << spec.alignment_log2()) == 0 && gva.checked_add(spec.length()).is_some()
+        }
+        (Request::CommitAnonymous { reservation, .. }, Reply::Committed { reservation: got })
+        | (
+            Request::DecommitAnonymous { reservation, .. },
+            Reply::Decommitted { reservation: got },
+        )
+        | (Request::ReleaseAnonymous { reservation, .. }, Reply::Released { reservation: got }) => {
+            reservation == got
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

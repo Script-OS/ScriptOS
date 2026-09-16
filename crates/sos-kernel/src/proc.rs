@@ -157,7 +157,7 @@ pub enum ThreadState {
 pub enum ProcessAbi {
     /// 历史 0-12 POC syscall 面（迁移期窗口，C7 原子切换时删除）。
     LegacySyscall = 0,
-    /// Native ABI v5.1（`shared::kernel_abi` / docs/interfaces/kernel-abi/native-abi-v6.1.md revision 5）。
+    /// Current Native ABI（`shared::kernel_abi` / docs/interfaces/kernel-abi/native-abi-v10.0.md）。
     ScriptOsNative = 1,
 }
 
@@ -921,9 +921,10 @@ pub fn dispatch_current_memory_control(
         };
     }
     let control = unsafe { &*ProductionRuntimeAuthority::memory_control_ptr(runtime) };
+    let fault = unsafe { &*ProductionRuntimeAuthority::fault_ptr(runtime) };
     let objects = unsafe { &*ProductionRuntimeAuthority::objects_ptr(runtime) };
     let table = unsafe { &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles) };
-    control.dispatch_device_layout(ledger, lifecycle, fact, table, objects, request, now)
+    control.dispatch_device_layout(ledger, lifecycle, fact, table, objects, fault, request, now)
 }
 
 /// The only production-shaped `BootMemoryHandoff::ImportWindowDescribe` route. It observes the
@@ -1896,6 +1897,8 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
                         PublicationThreadFreezeState::Ready => ThreadState::Ready,
                         PublicationThreadFreezeState::Running => ThreadState::Running,
                         PublicationThreadFreezeState::Waiting => ThreadState::WaitingWaitCore,
+                        PublicationThreadFreezeState::FaultBlocked =>
+                            unreachable!("legacy publication cannot prepare a formal fault block"),
                         PublicationThreadFreezeState::Frozen => ThreadState::FrozenForProcessExit,
                     }
                 );

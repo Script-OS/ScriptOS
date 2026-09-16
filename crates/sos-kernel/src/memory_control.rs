@@ -62,7 +62,10 @@ use crate::{
     device::{MmDmaPinPlan, DEVICE_BIND_DMA},
     device_gateway::{DeviceGatewayTransport, DeviceGenerationOwnerSlot, DmaControlPageAccess},
     endpoint::{EndpointAuthority, ENDPOINT_INVOKE},
-    fault::{ResidentPageAuthority, ResidentPageSource, MAX_RESIDENT_DMA_PIN_PAGES},
+    fault::{
+        FaultDispatchAuthority, ResidentPageAuthority, ResidentPageSource,
+        MAX_RESIDENT_DMA_PIN_PAGES,
+    },
     lifecycle::{
         AddressSpaceId, BootGenerationId, ExecutionSubject, LifecycleEpoch, PageShareMode,
         PermitIssuer, ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId,
@@ -71,6 +74,16 @@ use crate::{
     },
     objects::ObjectAuthority,
 };
+
+#[cfg(feature = "c4-memory-import")]
+#[path = "memory_control_anonymous.rs"]
+mod anonymous;
+#[cfg(all(test, feature = "c4-memory-import"))]
+pub(crate) use anonymous::tests::{committed_fault_fixture, committed_fixture};
+#[cfg(feature = "c4-memory-import")]
+pub(crate) use anonymous::CommittedAnonymousPage;
+#[cfg(feature = "c4-memory-import")]
+use anonymous::{AnonymousImportBinding, AnonymousOperation, ANONYMOUS_OPERATION_CAPACITY};
 
 const MEMORY_CONTROL_SLOT: u32 = 0;
 const MEMORY_CONTROL_REVOCATION_AUTHORITY: u64 = 0x534f_534d_454d_4354;
@@ -452,6 +465,10 @@ pub struct MemoryControlAuthority {
     dma_profile_count: usize,
     bulk_profiles: [Option<MemoryControlBulkProfileBinding>; MAX_MEMORY_CONTROL_BULK_PROFILES],
     bulk_profile_count: usize,
+    #[cfg(feature = "c4-memory-import")]
+    anonymous_import: Option<AnonymousImportBinding>,
+    #[cfg(feature = "c4-memory-import")]
+    anonymous_operations: [Option<AnonymousOperation>; ANONYMOUS_OPERATION_CAPACITY],
 }
 
 impl MemoryControlAuthority {
@@ -468,6 +485,10 @@ impl MemoryControlAuthority {
             dma_profile_count: 0,
             bulk_profiles: [None; MAX_MEMORY_CONTROL_BULK_PROFILES],
             bulk_profile_count: 0,
+            #[cfg(feature = "c4-memory-import")]
+            anonymous_import: None,
+            #[cfg(feature = "c4-memory-import")]
+            anonymous_operations: [None; ANONYMOUS_OPERATION_CAPACITY],
         }
     }
 
@@ -487,6 +508,15 @@ impl MemoryControlAuthority {
             core::ptr::addr_of_mut!((*this).bulk_profiles)
                 .write([None; MAX_MEMORY_CONTROL_BULK_PROFILES]);
             core::ptr::addr_of_mut!((*this).bulk_profile_count).write(0);
+            #[cfg(feature = "c4-memory-import")]
+            {
+                core::ptr::addr_of_mut!((*this).anonymous_import).write(None);
+                let entries = core::ptr::addr_of_mut!((*this).anonymous_operations)
+                    .cast::<Option<AnonymousOperation>>();
+                for index in 0..ANONYMOUS_OPERATION_CAPACITY {
+                    entries.add(index).write(None);
+                }
+            }
         }
     }
 
@@ -1314,6 +1344,7 @@ impl MemoryControlAuthority {
         PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
         const VM_POOL: usize,
         const CALLER_HANDLES: usize,
+        const FAULT_VIEWS: usize,
     >(
         &self,
         ledger: &BootGenerationLedger,
@@ -1330,6 +1361,7 @@ impl MemoryControlAuthority {
         current_start: StartFact,
         caller_table: &HandleTable<CALLER_HANDLES>,
         objects: &O,
+        fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FAULT_VIEWS>,
         request: CapInvokeRequest,
         now: Deadline,
     ) -> TrapResultWords {
@@ -1338,6 +1370,7 @@ impl MemoryControlAuthority {
             current_start,
             caller_table,
             objects,
+            fault,
             request,
             now,
             |active| ledger.validate_active_memory_control(active),
@@ -2043,7 +2076,9 @@ impl MemoryControlAuthority {
                     status
                 }
             })?;
-        if let Err(status) = lifecycle.project_bulk_layout_reservation(&prepared_buffer, binding) {
+        if let Err(status) =
+            lifecycle.project_bulk_layout_reservation(fault, &prepared_buffer, binding)
+        {
             objects.abort_bulk_buffer(prepared_buffer);
             return Err(if status == KernelStatus::AlreadyCompleted {
                 KernelStatus::StalePermit
@@ -2083,6 +2118,7 @@ impl MemoryControlAuthority {
         PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
         const VM_POOL: usize,
         const CALLER_HANDLES: usize,
+        const FAULT_VIEWS: usize,
     >(
         &self,
         lifecycle: &mut StartCommitAuthority<
@@ -2098,6 +2134,7 @@ impl MemoryControlAuthority {
         current_start: StartFact,
         caller_table: &HandleTable<CALLER_HANDLES>,
         objects: &O,
+        fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FAULT_VIEWS>,
         request: CapInvokeRequest,
         now: Deadline,
         validate_active: V,
@@ -2159,6 +2196,7 @@ impl MemoryControlAuthority {
                 writable,
             } => {
                 lifecycle.project_device_layout_reservation(
+                    fault,
                     address_space_id(address_space)?,
                     reservation,
                     gva,
@@ -2209,6 +2247,7 @@ impl MemoryControlAuthority {
         PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
         const VM_POOL: usize,
         const CALLER_HANDLES: usize,
+        const FAULT_VIEWS: usize,
     >(
         &self,
         active_generation: BootGenerationId,
@@ -2225,6 +2264,7 @@ impl MemoryControlAuthority {
         current_start: StartFact,
         caller_table: &HandleTable<CALLER_HANDLES>,
         objects: &O,
+        fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FAULT_VIEWS>,
         request: CapInvokeRequest,
         now: Deadline,
     ) -> TrapResultWords {
@@ -2233,6 +2273,7 @@ impl MemoryControlAuthority {
             current_start,
             caller_table,
             objects,
+            fault,
             request,
             now,
             |active| {
@@ -2377,6 +2418,13 @@ impl MemoryControlAuthority {
     }
 
     pub(crate) fn commit_begin_revocation(&mut self, plan: PreparedMemoryControlRevocation) {
+        self.commit_begin_revocation_ref(&plan);
+    }
+
+    /// Formal D90 keeps the move-only plan in its original scratch until the outer composite
+    /// consumes that scratch. Borrowing the validated fields avoids a second aggregate copy on
+    /// the continuation stack; the exact Active comparison still precedes the only transition.
+    pub(crate) fn commit_begin_revocation_ref(&mut self, plan: &PreparedMemoryControlRevocation) {
         match self.slot {
             MemoryControlSlot::Active {
                 object_generation,
@@ -2471,6 +2519,10 @@ impl MemoryControlAuthority {
         expected: ActiveMemoryControlFact,
         termination: &TerminationFact,
     ) -> Result<(), KernelStatus> {
+        #[cfg(feature = "c4-memory-import")]
+        if !self.anonymous_exit_complete() {
+            return Err(KernelStatus::WouldBlock);
+        }
         if self.prepare_d90_revocation(expected, true)?.is_some() {
             return Err(KernelStatus::StalePermit);
         }
@@ -2624,6 +2676,11 @@ impl MemoryControlAuthority {
             current => current,
         };
         if discard_profiles {
+            #[cfg(feature = "c4-memory-import")]
+            {
+                self.anonymous_import = None;
+                assert!(self.anonymous_operations.iter().all(Option::is_none));
+            }
             self.dma_profiles.fill(None);
             self.dma_profile_count = 0;
             self.bulk_profiles.fill(None);
@@ -2677,6 +2734,11 @@ fn operation_contract(operation: OperationId) -> Result<(Rights, usize), KernelS
         MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW => (
             MEMORY_CONTROL_RIGHT_PUBLISH_BULK_BUFFER_WINDOW,
             MEMORY_CONTROL_PUBLISH_BULK_BUFFER_WINDOW_DESCRIPTOR_WORDS,
+        ),
+        #[cfg(feature = "c4-memory-import")]
+        shared::kernel_abi::MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS => (
+            shared::kernel_abi::MEMORY_CONTROL_RIGHT_TRANSACT_ANONYMOUS,
+            shared::memory_control_anonymous::MEMORY_CONTROL_ANONYMOUS_DESCRIPTOR_WORDS,
         ),
         _ => return Err(KernelStatus::UnsupportedOperation),
     };
@@ -3253,6 +3315,8 @@ mod tests {
         bulk_digest: [u8; 32],
     ) -> BootRootBlueprint {
         BootRootBlueprint {
+            #[cfg(feature = "c4-memory-import")]
+            memory_limits: crate::boot_generation::memory_limits_for_test(),
             root_index,
             role: RootRoleId::new(role).unwrap(),
             dependency_mask,
@@ -3754,7 +3818,7 @@ mod tests {
     }
 
     #[test]
-    fn dma_pin_plan_uses_sealed_policy_class_and_the_live_block_device() {
+    fn dma_pin_preserves_sealed_block_class_through_resident_prepare_and_resume() {
         use crate::device::{
             DeviceBinding, DeviceClass, DeviceLeaseId, DmaIsolation, PhysicalDeviceId,
             WorkspaceResourceIdentity, DEVICE_PAGE_SIZE,
@@ -3876,6 +3940,125 @@ mod tests {
             .unwrap(),
             "plan identity derives the profile key from sealed policy"
         );
+
+        // Continue through the actual resident boundary. A constructor-only test missed the
+        // old blanket Secret rejection below the already approved Block policy.
+        use crate::fault::{ResidentBackingReceipt, ResidentCapabilityKey};
+        use crate::lifecycle::PageShareMode;
+        let mut resident = ResidentPageAuthority::<3, 1>::new(ResidentCapabilityKey::for_test());
+        let mut pages = [crate::vm::ResolvedResidentPage::for_test(1); 3];
+        for (index, class) in [
+            MemorySecurityClass::SystemSecret,
+            MemorySecurityClass::SystemSecret,
+            MemorySecurityClass::Ordinary,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let receipt = ResidentBackingReceipt::from_hivebase(
+                start.context.workspace.workspace,
+                device.hivebase_workspace,
+                0x2000_0000 + index as u64 * DEVICE_PAGE_SIZE,
+                ResidentPageSource::OwnedInitialized,
+                100 + index as u64,
+            )
+            .unwrap();
+            let (page, _) = resident
+                .register_backing(
+                    receipt,
+                    MemoryObjectId::new(1, 1).unwrap(),
+                    if index == 0 { 0 } else { 1 },
+                    PageShareMode::Private,
+                    class,
+                    SecurityScopeId::new(1).unwrap(),
+                )
+                .unwrap();
+            pages[index] = page;
+        }
+        let pin = crate::device::DmaPinId::new(0, 1).unwrap();
+        assert_eq!(
+            resident.prepare_dma_pin(pin, accepted, &pages[..1]).err(),
+            Some(KernelStatus::InvalidDescriptor),
+        );
+        for wrong_pages in [
+            [pages[0], pages[2]],
+            [pages[1], pages[0]],
+            [pages[0], pages[0]],
+        ] {
+            assert_eq!(
+                resident.prepare_dma_pin(pin, accepted, &wrong_pages).err(),
+                Some(KernelStatus::OperationDenied),
+            );
+        }
+        let mut ordinary_binding = binding;
+        ordinary_binding.security_class = MemorySecurityClass::Ordinary;
+        let ordinary_plan = make_plan(
+            ordinary_binding,
+            device,
+            MemorySecurityClass::Ordinary,
+            2 * DEVICE_PAGE_SIZE,
+        )
+        .unwrap();
+        assert_eq!(
+            resident
+                .prepare_dma_pin(pin, ordinary_plan, &pages[..2])
+                .err(),
+            Some(KernelStatus::OperationDenied),
+        );
+        // Failed whole-set preflights must leave the first valid page available. Losing the
+        // local witness models an uncertain gateway return; recovery uses the same sealed plan.
+        drop(
+            resident
+                .prepare_dma_pin(pin, accepted, &pages[..2])
+                .unwrap(),
+        );
+        assert_eq!(
+            resident
+                .resume_prepared_dma_pin(pin, ordinary_plan, &pages[..2])
+                .err(),
+            Some(KernelStatus::OperationDenied),
+        );
+        assert_eq!(
+            resident
+                .resume_prepared_dma_pin(
+                    crate::device::DmaPinId::new(0, 2).unwrap(),
+                    accepted,
+                    &pages[..2],
+                )
+                .err(),
+            Some(KernelStatus::OperationDenied),
+        );
+        let resumed = resident
+            .resume_prepared_dma_pin(pin, accepted, &pages[..2])
+            .unwrap();
+        resident.abort_dma_pin(resumed);
+        let fresh = resident
+            .prepare_dma_pin(pin, accepted, &pages[..2])
+            .unwrap();
+        resident.commit_dma_pin(fresh);
+        assert_eq!(
+            resident.prepare_dma_pin(pin, accepted, &pages[..2]).err(),
+            Some(KernelStatus::OperationDenied),
+        );
+        assert_eq!(
+            resident
+                .resume_prepared_dma_pin(pin, accepted, &pages[..2])
+                .err(),
+            Some(KernelStatus::OperationDenied),
+        );
+        let page_ids = [pages[0].resident_id(), pages[1].resident_id()];
+        assert_eq!(
+            resident
+                .prepare_dma_unpin(crate::device::DmaPinId::new(0, 2).unwrap(), &page_ids,)
+                .err(),
+            Some(KernelStatus::OperationDenied),
+        );
+        let unpin = resident.prepare_dma_unpin(pin, &page_ids).unwrap();
+        resident.commit_dma_unpin(unpin);
+        let next = resident
+            .prepare_dma_pin(pin, accepted, &pages[..2])
+            .unwrap();
+        resident.abort_dma_pin(next);
     }
 
     #[test]
@@ -4667,6 +4850,7 @@ mod tests {
         let mut lifecycle = Life::new(NoopPublication::new());
         let mut objects = Objects::new();
         let target = start_live_target(&mut lifecycle, &mut objects);
+        let fault = crate::lifecycle::testutil::fault_for_live_layouts(&lifecycle);
         let (mut control, object, _) = prepared_authority();
         let mm_start = start_fact(17);
         let activation = control
@@ -4711,6 +4895,7 @@ mod tests {
                     mm_start,
                     &table,
                     &objects,
+                    &fault,
                     invoke_request(control_handle, observe_descriptor, observe.operation()),
                     Deadline::new(50, 3),
                 )
@@ -4724,6 +4909,7 @@ mod tests {
             mm_start,
             &table,
             &objects,
+            &fault,
             invoke_request(control_handle, project_descriptor, project.operation()),
             Deadline::new(50, 3),
         );
@@ -4746,6 +4932,7 @@ mod tests {
                     mm_start,
                     &table,
                     &objects,
+                    &fault,
                     invoke_request(
                         control_handle,
                         over_budget_descriptor,
@@ -4767,6 +4954,7 @@ mod tests {
             mm_start,
             &table,
             &objects,
+            &fault,
             invoke_request(control_handle, observe_descriptor, observe.operation()),
             Deadline::new(50, 3),
         );
@@ -4795,6 +4983,7 @@ mod tests {
                     mm_start,
                     &table,
                     &objects,
+                    &fault,
                     invoke_request(control_handle, cancel_descriptor, cancel.operation()),
                     Deadline::new(50, 3),
                 )
@@ -4807,6 +4996,7 @@ mod tests {
             mm_start,
             &table,
             &objects,
+            &fault,
             invoke_request(control_handle, observe_descriptor, observe.operation()),
             Deadline::new(50, 3),
         );
@@ -4834,6 +5024,7 @@ mod tests {
                     mm_start,
                     &table,
                     &objects,
+                    &fault,
                     invoke_request(
                         control_handle,
                         acknowledge_descriptor,
@@ -4850,6 +5041,7 @@ mod tests {
             mm_start,
             &table,
             &objects,
+            &fault,
             invoke_request(
                 control_handle,
                 acknowledge_descriptor,
@@ -4865,6 +5057,7 @@ mod tests {
         let mut lifecycle = Life::new(NoopPublication::new());
         let mut objects = Objects::new();
         let target = start_live_target(&mut lifecycle, &mut objects);
+        let fault = crate::lifecycle::testutil::fault_for_live_layouts(&lifecycle);
         let (mut control, object, _) = prepared_authority();
         let mm_start = start_fact(17);
         let activation = control
@@ -4903,6 +5096,7 @@ mod tests {
             mm_start,
             &table,
             &objects,
+            &fault,
             invoke_request(
                 control_handle,
                 descriptor,
@@ -4924,6 +5118,7 @@ mod tests {
             mm_start,
             &table,
             &objects,
+            &fault,
             invoke_request(
                 control_handle,
                 malformed_descriptor,
@@ -4958,6 +5153,7 @@ mod tests {
             mm_start,
             &table,
             &objects,
+            &fault,
             invoke_request(
                 control_handle,
                 bulk_descriptor,
@@ -4980,6 +5176,7 @@ mod tests {
             mm_start,
             &table,
             &objects,
+            &fault,
             invoke_request(
                 control_handle,
                 malformed_bulk_descriptor,
@@ -4998,6 +5195,7 @@ mod tests {
         let mut lifecycle = Life::new(NoopPublication::new());
         let mut objects = Objects::new();
         start_live_target(&mut lifecycle, &mut objects);
+        let fault = crate::lifecycle::testutil::fault_for_live_layouts(&lifecycle);
         let (mut control, object, _) = prepared_authority();
         let mm_start = start_fact(17);
         let mut table = HandleTable::<4>::new();
@@ -5025,6 +5223,7 @@ mod tests {
                     mm_start,
                     &table,
                     &objects,
+                    &fault,
                     request,
                     Deadline::new(50, 3),
                 )
@@ -5044,6 +5243,7 @@ mod tests {
                     mm_start,
                     &table,
                     &objects,
+                    &fault,
                     request,
                     Deadline::new(50, 3),
                 )
@@ -5061,6 +5261,7 @@ mod tests {
                     mm_start,
                     &table,
                     &objects,
+                    &fault,
                     expired,
                     Deadline::new(50, 3),
                 )
@@ -5092,6 +5293,7 @@ mod tests {
                     mm_start,
                     &observe_only,
                     &objects,
+                    &fault,
                     unauthorized_project,
                     Deadline::new(50, 3),
                 )

@@ -14,11 +14,32 @@
 | D130-D | receipt 不进入 Native ABI、普通 IPC、PM handle table 或可序列化 payload；constructor 只在内核 composite 内可见，并在铸造后立即由 lifecycle 消费。HiveBase 的逐页 `ScrubbedResidentReceipt` 仍是外部 exact-idempotent事实：响应不确定时以同一 `(ResidentPageId, backing operation)` 重试，错误 receipt 不推进 resident generation。kernel crash 不承诺在线恢复，无法证明 closure 时由 HiveBase 保留/quarantine backing | 省去一套 receipt delivery/ack 状态机；丢失 PM 回复只重读 CompletionRecord，不会重做 scrub 或让 PM 持有物理回收 capability |
 | D130-E | boot materializer 的 dense journal只可作为 expected-set 约束和 generation rollback 计数来源，不能继续拥有另一套 AddressSpace reclaim authority。已 StartCommit 的 BootRoot rollback与普通进程退出复用 D130 composite；纯 Building、尚未发生boot-root start attempt且尚无外部StartFailed/TerminationFact的Materializing abort仍走既有prepublication rollback，不产生CompletionRecord closure fact。只有同一个prepublication coordinator在全部typed producer/table/permit/WaitSource归一化以后，凭exact unpublished lease和DetachedAwaitingScrub恢复事实提交的StartFailed root，才能进入`UnpublishedRollback` final release；任意boot-start路径已经提交的`PmStartFailed/MmStartFailed`不能借该条件重新取得rollback authority。前者进入BootGeneration typed normalizer，后者由于PM已经Live而先走published D90；两者都要求final-release前的HandleTable quiescent与全部external typed closure。SystemSecret、Credential 或 Entropy 不得建立私有 teardown 状态机 | boot journal知道“期望装了什么”，VM/resident/lifecycle authority才知道“现在真实存在什么”。复用机械closure原语但分开Published与Unpublished typed plan，避免普通退出、root rollback和秘密服务退出形成多套相互漂移的回收协议，也不把尚未成为Process terminal事实的capacity abort伪装成Completion；同时阻止调用者把任意StartFailed当成重入materializer rollback的通行证 |
 | D130-F | `RetainedShared` 必须由同一个 kernel mutation gate 逐 owner 核验 exact lifecycle state、AddressSpace generation、当前 `KernelMappingView`、resident PTE、attachment 与 `MemorySecurityClass`。`ResidentAttachment.mapping_epoch` 只表示内核实际安装的 `KernelMappingView.epoch`，绝不表示 `MappingRecord.generation`；初始 sealed mapping 也必须先注册 kernel view、取得非零 epoch，再建立 attachment/PTE | sealed layout generation 不能证明后来仍在执行的 mapping view；若允许初始映射复用 layout generation、动态映射使用 view epoch，D130 会把同一字段按两种语义解释，stale/revoked view 便可能被误认成合法剩余 owner |
-| D130-G | 唯一production `FaultDispatchAuthority`从kernel aggregate初始化时就持有view/epoch registry，但fault-reply MAC key初始为`Unarmed`。BootWired初始view与exact Thread owner登记不依赖key，且其fault只能形成bootstrap invariant failure；只有受信approved boot entropy一次性装载nonzero key以后，ServicePager route、可派发Thread状态、dispatch和reply capability才可启用。key不能由bundle字段、退化布局seed、SYSTEM MM payload或测试常量派生，也不能re-arm | BootWired PM/MM/Entropy必须先于普通pager运行；若构造authority本身要求已有Entropy service，就形成启动环。反过来，无密钥继续派发会把one-shot reply降成可猜bearer。把两者作为同一owner的正交相位，既不增加第二个dispatcher，也不放宽认证边界 |
+| D130-G | 唯一production `FaultDispatchAuthority`从kernel aggregate初始化时就持有view/epoch registry，但fault-reply MAC key初始为`Unarmed`。BootWired初始view与exact Thread owner登记不依赖key，且其fault只能形成bootstrap invariant failure；exact Ready Entropy root首次CryptoReady后，从原DRBG以独立boot-fault-key domain生成32 bytes，通过Native ABI v7.1当前执行bootstrap deposit提交；内核重查原ledger/full StartFact与private SystemSecret resident range，拒绝重复装载并清除显式临时buffer。只有该approved boot entropy一次性装载nonzero key以后，ServicePager route、可派发Thread状态、dispatch和reply capability才可启用。key不能由bundle字段、退化布局seed、SYSTEM MM payload或测试常量派生，也不能re-arm | BootWired PM/MM/Entropy必须先于普通pager运行；若构造authority本身要求已有Entropy service，就形成启动环。反过来，无密钥继续派发会把one-shot reply降成可猜bearer。把两者作为同一owner的正交相位，既不增加第二个dispatcher，也不放宽认证边界 |
 | D130-H | initial view注册使用kernel-private线性事务：`Staged -> Unpublished -> Published`。Staged一次校验整个AddressSpace的canonical MappingId序列并分配不复用的nonzero epoch；只有持有exact move-only token的materializer能读取对应view用于resident/PTE prepare。全部页准备完成后先提交为Unpublished，再按view epoch发布attachment/PTE；StartCommit先做无副作用publish preflight，auxiliary gate再以不可失败、错配即kernel fail-stop的commit消费lease、发布route并绑定exact首Thread。Staged commit/abort与Unpublished rollback同样必须在消费唯一token/lease前完成全量重查，之后不返回可恢复错误。任一pre-StartCommit失败必须先撤PTE/attachment，再消费同一lease删除view；同一AddressSpace generation可以重试，但必须沿用更高epoch。已Published只能走D90；后续Thread只能在Published ServicePager下继承首发布时固定的exact process、LifecycleEpoch与FaultOrigin，不能形成第二条首发布旁路 | 立即把半成品view当Registered会给失败路径留下假运行态；等到PTE以后才分配epoch又迫使attachment伪造layout generation。三相事务给prepare、物化和StartCommit各一个明确线性点，并把回滚权限制在尚未发布的exact root；generation floor允许跳过从未进入fault owner的失败代际，同时区分可重试的prepublication abort与禁止同代复用的D90 release；线性权威消费不能依赖调用方在错误返回后凭空恢复已经move走的唯一令牌 |
 | D130-I | materializer只在页准备期持有Staged token；转成Unpublished以后，每个root的唯一lease立即按root index move进`BootGenerationLedger`。ledger以`RootViewsUnpublished`表示这组线性权威尚未进入resident receipt；rollback消费全部lease以后先进入关闭态`RootViewsRollbackPending`，只有materializer完成capacity/scrub/finalize tail并Retired才回到`InventoryBound`。该pending相位禁止resident commit、source release、freeze、PM handoff、lease重消费与重新物化，只能继续同一个cleanup tail。ledger只承担跨materializer退休的boot orchestration ownership，不能复制、查询或从digest重建view；PM、MM、post-MM root StartCommit与prepublication rollback都消费这里的同一种lease。lease移交后的prepublication rollback不再依赖materializer私有journal：它复用D130的全AddressSpace只读核对、PTE closure和resident detach机械原语，但仍属于`DraftBound|InitialLayoutSealed`事务，不得伪造`Published`、Process `Reclaiming`或D90 receipt。PTE/attachment撤下时，零引用页必须进入现有`DetachedAwaitingScrub`恢复真值并绑定稍后`StartFailed`使用的exact ExitOperation，不能因为VM已经变空而丢失scrub owner；随后同一lease交回fault owner，typed `StartFailed`提交同一termination identity。post-draft整代回滚必须在第一项mutation前，把detach实际leaf/unique-page计数、lease mapping计数与canonical materializer journal/blueprint对账；receipt使用对账后的实际数，不再直接相信旧counter。`ResidentAttachment.mapping_epoch`切换为view epoch的生产提交必须同时闭合三条StartCommit、全部prepublication rollback、D130 exact-view观察与最终fault-domain release；不按root或启动阶段保留旧语义旁路 | post-MM root启动时materializer已经退休，把lease留在materializer会丢失唯一发布/回滚权；分别为PM/MM/later-root保存又会制造多套boot journal。底层detach算法可以复用，但把未发布root强行送进Published/Reclaiming会凭空制造Thread/fault publication事实；反过来，只清PTE和attachment又会让待scrub页脱离空VM扫描。显式rollback-pending相位避免lease已消费却重新开放generation；实际对账避免清理机制事实与审计receipt各说各话。只改attachment而保留旧reclaim比较会直接破坏D90，只发布view而不接release则永久占住AddressSpace generation |
 | D130-J | dynamic view安装/撤销与D130 owner证明都只能在唯一runtime gate内使用短生命prepared事务。raw fault-only `install/revoke`不是正式接口：install从accepted `MappingRecord`机械投影、由同一个AddressSpace-local计数器分配nonzero epoch；revoke先证明无引用该exact `(MappingId, epoch)` 的pending fault、PTE或resident attachment。D130再以一个target+全部remaining owner的全有或全无mutation reservation阻止并发mapping/revoke/install；同一`(teardown key, reservation digest)`必须同时占住lifecycle AddressSpace、fault AddressSpace与candidate resident page三类本地mutation lane，逐owner核对lifecycle、fault current view、VM leaf和resident attachment后才形成`RetainedShared`。`Active`与`Reserved`都可以描述已安装页所在区间；`Reserved`不是逐页“尚未resident”的证明，只有具体页的三方事实全等才允许保留 | 只锁target会允许第三个AddressSpace在扫描后加入共享页；只锁lifecycle而不锁fault会允许publish/freeze/pager-death改变已签名相位；只改fault view会留下PTE/attachment；把`Reserved`一概拒绝又会错误否定按页物化后仍合法存在的页。短reservation关闭的是并发写窗口，不跨HiveBase scrub，也不复制全页长期journal |
 | D130-K | final release 在同一不可失败提交中铸造 kernel `CompletionRecord` 后，Process slot进入 `CompletionPendingAck`；资源已经关闭，但 allocator 必须跳过该槽。普通进程仅由持 exact `ProcessHandle + CoordinateReclaim` 的 PM 在先写入有界 DeathJournal 后提交 `AcknowledgeCompletion(ExitOperationId)`；BootRoot仅由已记录 exact termination/closure/completion 对的 BootGeneration coordinator确认。ack不携带完成bool、caller digest或raw PID；fresh/exact ack开放既定next generation，但不删除单槽 tombstone。下一generation实际占槽后，旧 exact read/ack仍只读返回同一结果；只有该槽下一份CompletionRecord覆盖tombstone后旧pair才stale，错误generation/exit始终零效果。kernel每槽只保存最新一份completion，不保存无界death log，DeathJournal满时通过不ack形成安全背压 | final release后立即复用会让丢失的Completion回复被下一代覆盖；占槽即删除又会让“ack已提交但回复丢失”在并发allocator抢先复用后变成不可判定的stale。保留一份最近完成直到下一完成，既给出跨复用的exact lost-reply，又不把用户态长期观察职责塞回kernel |
+
+BootRoot 在 Ready MM 后取得首次 ServicePager 时，初始 view 前缀仍保持 BootWired，
+不得经动态 revoke 删除，只有原 D90 whole-owner closure 能释放。激活复用原 fault
+owner，提交前重验初始 digest、当前完整 view set/next epoch 和唯一首 Thread；D130
+reservation 阻止激活。当前 pager route 已纳入原 current-view/release digest，故旧
+prepared mutation 或回收证明在 route 变化后失效；初始 seal/digest/attachment 不回写。
+此机制的生产调用仍以 exact Ready MM/BootServiceSet 授权和动态 mapping 联合事务为前提，
+不能用字段合法的 PagerBinding 或一般 Endpoint Invoke 权限代签。实现证据见临时§243。
+
+原 FaultWait 也保存延后接收所需的捕获 PC 与 delivered 事实。D130 reservation 阻止捕获、
+接收、reply 和内核主动取消修改该 owner；release 的原完整身份/view 摘要进一步绑定 Pending/Terminal
+记录的 fault generation、pager/mapping epoch、GVA、PC、access/kind 和 delivered。
+`D90FaultDomainRelease` 摘要硬切 v2；新的记录摘要是临时派生值，不增加常驻 journal。
+冻结后不能继续接收，旧 delivery prepare 不能跨过 release 或 FaultId 复用。实现见临时§244。
+
+首次 pager 激活的 Ready 组合也服从同一规则：原 ledger 保留的 MM Ready fact 只是历史
+观察，Unhealthy、MM 非 Live、control Revoking 或 Endpoint Closing 后均不能继续授权。
+提交重验当前两份完整 StartFact、能力和完整 Endpoint route，再进入原 fault 事务。
+目标可在 Ready 前使用动态内存，MM 自身不能自 pager；独立 PagerEpoch 不替代 Endpoint
+发布 epoch。真实 MM D90 后旧计划拒绝的验证见临时§245，回收仍不依赖 MM 恢复运行。
+
 
 ## Runtime资源预算补充（2026-09-08，用户裁决）
 
@@ -434,3 +455,19 @@ root plan、ledger/lifecycle TerminationFact 与原 window binding，不补造 S
 身份；同一 gate 完成全部 canonical roots 的 Completion 和双方 ack 后，消费原 registry 至
 Retired。不得把这些已发布/未发布 root 混合解释为整代 prepublication rollback，也不得用
 control/handoff 的空 phase 代替原 root/termination/rollback 身份证明。实现与证据见临时§55。
+
+
+### 匿名 view 预留的退出边界（review §247，2026-09-13）
+
+匿名 Reserve 在 HS Prepare 前持有原 runtime reservation 和原 view 数组中的 Prepared 槽。
+Prepared 占真实区间与容量，却不能作为公开 live/frozen/D130 page observation，也不能走
+普通 dynamic revoke。它参与原 current-view digest，初始 Wired 前缀保持不变。
+
+D90 可以冻结该目标；runtime reservation 继续阻止 whole-AS 提前释放。不确定的 HS 结果
+保留全部证据，明确 Abort 才在同一 gate 释放 Prepared view 与原 reservation，view epoch
+不回退。晚到的 Commit 保留原 AnonymousReserved/journal commitment 与 Prepared view，
+只观察已确认 commitment，不新发布 view 或唤醒线程。正式 op7 对 live 目标须先完成 Ready
+MM 授权的联合发布再返回成功。D130 reservation 会阻止新的保留观察和局部变更。
+
+H4 仍需把这两种匿名保留状态纳入原 commitment/backing/translation closure；当前不新增
+旁路回收表，也不把缺少 PTE 当作 commitment 已归还。此项没有完成 H4 或整代 D90。

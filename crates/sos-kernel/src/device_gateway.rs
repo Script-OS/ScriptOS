@@ -7304,7 +7304,9 @@ mod tests {
             length: shared::device_gateway::DEVICE_PAGE_BYTES,
             writable: true,
         };
+        let fault = lifecycle::testutil::fault_for_live_layouts(&life);
         life.project_device_layout_reservation(
+            &fault,
             request.address_space,
             request.layout_reservation,
             request.gva,
@@ -7376,7 +7378,9 @@ mod tests {
         let (mut life, mut objects, driver, device, lease) = live_device_fixture();
         let layout_reservation = shared::kernel_abi::VirtualLayoutReservationId::new(0, 1).unwrap();
         let address_space = life.start_fact(driver).unwrap().address_space;
+        let fault = lifecycle::testutil::fault_for_live_layouts(&life);
         life.project_device_layout_reservation(
+            &fault,
             address_space,
             layout_reservation,
             0x5000_0000,

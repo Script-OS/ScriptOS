@@ -1309,9 +1309,7 @@ impl<
         output: *mut PreparedInvokeStart<THREADS>,
     ) -> Result<(), KernelStatus> {
         *audit_failure = None;
-        if !STAGE_ATTACHMENTS
-            && (request.descriptor != RawHandle::INVALID || request.request.attachment_count != 0)
-        {
+        if !STAGE_ATTACHMENTS && request.request.attachment_count != 0 {
             return Err(KernelStatus::UnsupportedOperation);
         }
         validate_process(request.caller)?;
@@ -3372,7 +3370,7 @@ impl<
         if let Some(event) = audit_event {
             events[*terminal_count] = event;
         }
-        events[event_count - 1] = (endpoint.wait_source(), endpoint.final_readiness(), false);
+        events[event_count - 1] = endpoint.readiness_event(self.waits)?;
         unsafe {
             self.waits.preflight_publish_readiness_batch_into(
                 &events[..event_count],
@@ -6702,6 +6700,54 @@ mod tests {
             } else {
                 Err(KernelStatus::UnsupportedOperation)
             }
+        }
+    }
+
+    struct DescriptorOnlyPolicy {
+        word_count: u8,
+        words: [u64; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
+        requires_bulk: bool,
+    }
+
+    impl DescriptorOnlyPolicy {
+        fn new(words: &[u64], requires_bulk: bool) -> Self {
+            let mut expected = [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize];
+            expected[..words.len()].copy_from_slice(words);
+            Self {
+                word_count: words.len() as u8,
+                words: expected,
+                requires_bulk,
+            }
+        }
+    }
+
+    impl InterfacePolicyAccess for DescriptorOnlyPolicy {
+        fn authorize(
+            &self,
+            publication: EndpointPublication,
+            request: InvocationRequest,
+            attachments: &[TransferRequest],
+            mode: InvokeMode,
+            _call_kind: InvocationCallKind,
+        ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
+            if publication.operation_set_id != 7
+                || request.operation != OperationId(42)
+                || request.inline_count != 1
+                || request.descriptor_word_count != self.word_count
+                || request.descriptor_words[..self.word_count as usize]
+                    != self.words[..self.word_count as usize]
+                || request.attachment_count != 0
+                || !attachments.is_empty()
+                || !matches!(mode, InvokeMode::Start | InvokeMode::Send)
+            {
+                return Err(KernelStatus::UnsupportedOperation);
+            }
+            let mut authorization = policy_authorization();
+            if self.requires_bulk {
+                authorization.decision.bulk_terminal_disposition =
+                    BulkTerminalDisposition::ReturnOnAnyTerminal;
+            }
+            Ok(authorization)
         }
     }
 
@@ -10521,6 +10567,247 @@ mod tests {
     }
 
     #[test]
+    fn no_bulk_descriptor_snapshot_prepare_abort_commit_receive_reply_for_2_4_13_words() {
+        for (case, word_count) in [2usize, 4, 13].into_iter().enumerate() {
+            let mut endpoints = Endpoints::new();
+            let mut waits = Core::new();
+            let mut invocations = Invocations::with_audit_capacity_for_test(64, &mut waits);
+            let mut replies = Replies::new();
+            let mut caller_table = Table::new();
+            let mut provider_table = Table::new();
+            let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+            let caller = start_live(&mut life, 30 + case as u64 * 2);
+            let provider = start_live(&mut life, 31 + case as u64 * 2);
+            let (endpoint, caller_endpoint, provider_endpoint) = setup_endpoint(
+                &mut endpoints,
+                &mut waits,
+                &mut caller_table,
+                &mut provider_table,
+                provider,
+                &life,
+            );
+            let descriptor_object = object(HandleType::Buffer, 70);
+            let descriptor = caller_table
+                .issue(
+                    descriptor_object,
+                    grant(
+                        crate::capability::BUFFER_READ,
+                        Deadline::new(200, 1),
+                        RevocationStamp::new(50, 1),
+                    ),
+                )
+                .unwrap();
+            let mut words = [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize];
+            for (index, word) in words[..word_count].iter_mut().enumerate() {
+                *word = 0xD500_0000_0000_0000 | index as u64;
+            }
+            let mut objects = AttachmentObjects::new(descriptor_object, &words[..word_count], &[]);
+            let policy = DescriptorOnlyPolicy::new(&words[..word_count], false);
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+
+            let mut request = invoke_request(caller, caller_endpoint, 41);
+            request.descriptor = descriptor;
+            let prepared = {
+                let mut peer = InvocationPeerTable::Distinct(&mut provider_table);
+                ipc.prepare_invoke_start(
+                    &mut caller_table,
+                    &mut peer,
+                    &mut objects,
+                    &policy,
+                    &life,
+                    request,
+                    Deadline::new(1, 1),
+                )
+                .unwrap()
+            };
+            assert_eq!(
+                EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+                Ok(0)
+            );
+            {
+                let mut peer = InvocationPeerTable::Distinct(&mut provider_table);
+                ipc.abort_invoke_start(&mut caller_table, &mut peer, &mut objects, prepared);
+            }
+            assert_eq!(
+                EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+                Ok(0)
+            );
+
+            let mut request = invoke_request(caller, caller_endpoint, 42);
+            request.descriptor = descriptor;
+            let prepared = {
+                let mut peer = InvocationPeerTable::Distinct(&mut provider_table);
+                ipc.prepare_invoke_start(
+                    &mut caller_table,
+                    &mut peer,
+                    &mut objects,
+                    &policy,
+                    &life,
+                    request,
+                    Deadline::new(1, 1),
+                )
+                .unwrap()
+            };
+            let started = {
+                let mut peer = InvocationPeerTable::Distinct(&mut provider_table);
+                ipc.commit_prepared_invoke_start(&mut caller_table, &mut peer, prepared)
+            };
+            caller_table.close(descriptor, &mut objects).unwrap();
+            for byte in &mut objects.bytes[..objects.len] {
+                *byte ^= 0xFF;
+            }
+
+            let ReceiveResult::Delivered {
+                reply,
+                request,
+                attachment_count,
+                ..
+            } = ipc
+                .receive(
+                    &mut provider_table,
+                    &mut objects,
+                    provider_endpoint,
+                    provider,
+                    Deadline::new(2, 1),
+                    RevocationStamp::new(40, 41),
+                )
+                .unwrap()
+            else {
+                panic!("committed descriptor-only invocation must deliver")
+            };
+            assert_eq!(attachment_count, 0);
+            assert_eq!(request.descriptor_word_count, word_count as u8);
+            assert_eq!(request.descriptor_words[..word_count], words[..word_count]);
+
+            ipc.reply(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(3, 1),
+                    provider_status: 0,
+                    inline: [0; 2],
+                    descriptor: RawHandle::INVALID,
+                    attachment_count: 0,
+                },
+            )
+            .unwrap();
+            caller_table.close(started.invocation, &mut ipc).unwrap();
+        }
+    }
+
+    #[test]
+    fn no_bulk_descriptor_rejects_hidden_attachment_count_mismatch_and_bulk_policy() {
+        let mut endpoints = Endpoints::new();
+        let mut waits = Core::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies = Replies::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (endpoint, caller_endpoint, _) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let descriptor_object = object(HandleType::Buffer, 70);
+        let descriptor = caller_table
+            .issue(
+                descriptor_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(50, 1),
+                ),
+            )
+            .unwrap();
+        let mut objects = AttachmentObjects::new(
+            descriptor_object,
+            &[0xBEEF],
+            &[attachment(RawHandle::INVALID, TransferMode::Move)],
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let mut request = invoke_request(caller, caller_endpoint, 41);
+        request.descriptor = descriptor;
+        assert!(matches!(
+            ipc.prepare_invoke_start(
+                &mut caller_table,
+                &mut InvocationPeerTable::Distinct(&mut provider_table),
+                &mut objects,
+                &Policy,
+                &life,
+                request,
+                Deadline::new(1, 1),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        ));
+        assert_eq!(objects.reads.get(), 1);
+        assert_eq!(
+            EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+            Ok(0)
+        );
+
+        let mut endpoints = Endpoints::new();
+        let mut waits = Core::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies = Replies::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 40);
+        let provider = start_live(&mut life, 41);
+        let (endpoint, caller_endpoint, _) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let descriptor_object = object(HandleType::Buffer, 70);
+        let descriptor = caller_table
+            .issue(
+                descriptor_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(50, 1),
+                ),
+            )
+            .unwrap();
+        let mut objects = AttachmentObjects::new(descriptor_object, &[0xBEEF], &[]);
+        let policy = DescriptorOnlyPolicy::new(&[0xBEEF], true);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let mut request = invoke_request(caller, caller_endpoint, 41);
+        request.descriptor = descriptor;
+        assert!(matches!(
+            ipc.prepare_invoke_start(
+                &mut caller_table,
+                &mut InvocationPeerTable::Distinct(&mut provider_table),
+                &mut objects,
+                &policy,
+                &life,
+                request,
+                Deadline::new(1, 1),
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        ));
+        assert_eq!(objects.reads.get(), 1);
+        assert_eq!(
+            EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+            Ok(0)
+        );
+    }
+
+    #[test]
     fn no_bulk_reply_composite_abort_and_commit_preserve_ipc_visibility() {
         struct RejectPublishedViews;
 
@@ -12918,6 +13205,10 @@ mod tests {
         InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
             .expire_if_due(second_object, Deadline::new(10, 1))
             .unwrap();
+        // A second producer shares this Endpoint source. FIFO prefix cleanup must retain it.
+        ipc.waits
+            .publish_readiness(endpoint_source, ENDPOINT_REQUEST_AVAILABLE | 2)
+            .unwrap();
         let endpoint_before = ipc.wait_core().source_snapshot(endpoint_source).unwrap();
         let table_before = provider_table.snapshot_id();
 
@@ -12988,8 +13279,8 @@ mod tests {
         assert_ne!(reply, RawHandle::INVALID);
         assert_eq!(reply.decode().unwrap().kind, HandleType::Reply);
         assert_eq!(
-            ipc.wait_core().source_snapshot(endpoint_source).unwrap().0,
-            endpoint_before.0 + 1
+            ipc.wait_core().source_snapshot(endpoint_source),
+            Ok((endpoint_before.0 + 1, 2))
         );
         assert_eq!(
             EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),

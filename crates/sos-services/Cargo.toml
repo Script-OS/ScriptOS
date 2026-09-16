@@ -12,7 +12,7 @@ description = "SoS 系统服务栈（Task D1）：service-pm 进程管理服务 
 [dependencies]
 shared = { path = "../shared" }
 lore-store = { path = "../lore-store" }
-# MEM-2：size-class 堆（替换 bump 只进不退）。no_std、零传递依赖。
+# D122 H2：page-local core 与独立控制存储。no_std、零传递依赖。
 mem = { path = "../mem" }
 # FS-VFS / FS-FAT：FileSystem+Inode + fatfs guest（alloc+lfn，无 std）。
 fs = { path = "../fs", features = ["disk"] }
@@ -21,8 +21,6 @@ fs = { path = "../fs", features = ["disk"] }
 net = { path = "../net" }
 # FS-BLK：virtio-blk legacy 驱动（零 .bss；状态在 blk W 块）。
 virtio-blk = { path = "../virtio-blk" }
-# 无权威布局机制；SYSTEM MM 在本 crate 中保有 registry/entropy/policy 权威。
-layout-core = { path = "../layout-core" }
 
 [[bin]]
 name = "service-pm"

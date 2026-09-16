@@ -660,8 +660,13 @@ fn mm_script(
             };
             assert_eq!(
                 call,
-                TrapCall::mm_system_memory_invoke_start(cap.target, expected, cap.deadline)
-                    .unwrap()
+                TrapCall::mm_system_memory_invoke_start(
+                    cap.target,
+                    expected,
+                    RawHandle::INVALID,
+                    cap.deadline
+                )
+                .unwrap()
             );
             let previous = deadlines[id as usize - 1].get_or_insert(cap.deadline);
             assert_eq!(*previous, cap.deadline);

@@ -1,5 +1,32 @@
 //! Persistent ordinary resource ceilings, not reservations or actual usage.
 
+/// Independent ceilings in 4KiB pages. Zero denies that resource; no value means unlimited.
+/// This is a policy projection, never a commitment receipt or an actual-usage ledger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryPageLimits {
+    pub virtual_pages: u64,
+    pub preserve_pages: u64,
+    pub resident_pages: u64,
+}
+
+impl MemoryPageLimits {
+    /// Every ceiling must have a representable byte count at the resource boundary.
+    pub const fn is_well_formed(self) -> bool {
+        self.virtual_pages <= u64::MAX / 4096
+            && self.preserve_pages <= u64::MAX / 4096
+            && self.resident_pages <= u64::MAX / 4096
+    }
+
+    /// Child ceilings may overlap; their sum is not reserved by this check.
+    pub const fn fits_within(self, parent: Self) -> bool {
+        self.is_well_formed()
+            && parent.is_well_formed()
+            && self.virtual_pages <= parent.virtual_pages
+            && self.preserve_pages <= parent.preserve_pages
+            && self.resident_pages <= parent.resident_pages
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResourceLimits {
     /// Shared fixed CPU/I/O window duration, not an epoch or absolute deadline.
@@ -23,6 +50,15 @@ pub struct ResourceLimits {
 }
 
 impl ResourceLimits {
+    /// Project the existing ordinary ceilings without adding a second policy source.
+    pub const fn memory_page_limits(self) -> MemoryPageLimits {
+        MemoryPageLimits {
+            virtual_pages: self.virtual_pages,
+            preserve_pages: self.preserve_pages,
+            resident_pages: self.resident_pages,
+        }
+    }
+
     /// Zero stock/I/O ceilings are valid denials; runnable selections must also
     /// satisfy their known minimum demands at the assembly/activation boundary.
     pub const fn is_well_formed(self) -> bool {

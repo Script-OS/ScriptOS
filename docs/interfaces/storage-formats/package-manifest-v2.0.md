@@ -87,9 +87,9 @@ LinkGeneration或owner记录；包归属/计费沿既有包对象，正文仍只
 | 8 | 32 | 非零TargetSemanticProfileId |
 | 40 | 8 | required feature bits；由target validator解释，结构parser不宣称ISA可用 |
 | 48 | 16 | NativeAbiId；Native非零，WASM全零 |
-| 64 | 4 | KernelABIRevision；Native=6，WASM=0 |
+| 64 | 4 | KernelABIRevision；Native=7，WASM=0 |
 | 68 | 2 | TrapAbiClass；Native=1，WASM=0 |
-| 70 | 2 | StartupAbiRevision=1 |
+| 70 | 2 | StartupAbiRevision=2 |
 | 72 | 16 | EntryContractId；Entry role存在时非零，否则全零 |
 | 88 | 32 | 非零loader/runtime semantic profile requirement |
 | 120 | 32 | 非零ABI requirement digest（Native调用/布局或WIT等对应契约） |

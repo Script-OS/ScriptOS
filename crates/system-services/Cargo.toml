@@ -7,6 +7,10 @@ description = "ScriptOS Native SYSTEM service artifacts for the closed-world Boo
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("scriptos"))'] }
 
+[features]
+default = []
+c4-memory-import = ["shared/c4-memory-import", "runtime-native/c4-memory-import"]
+
 [dependencies]
 blake3 = { version = "1.5", default-features = false }
 entropy-core = { path = "../entropy-core" }
@@ -52,3 +56,11 @@ path = "src/bin/identity.rs"
 [[bin]]
 name = "scriptos-credential"
 path = "src/bin/credential.rs"
+
+[[bin]]
+name = "scriptos-package"
+path = "src/bin/package.rs"
+
+[[bin]]
+name = "scriptos-assembler"
+path = "src/bin/assembler.rs"

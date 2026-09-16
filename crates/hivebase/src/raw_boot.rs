@@ -109,7 +109,7 @@ fn publish_formal_generation(
         materialize_kernel_bootstrap(prepared)?
     };
     check_deadline(started)?;
-    let resident = prepare_resident_arena()?;
+    let resident = prepare_resident_arena(profile.workspace())?;
     let page = prepare_handoff_page()?;
     let source_backing = source
         .current_aperture_backing()
@@ -117,7 +117,7 @@ fn publish_formal_generation(
     let control_backing = page.mapping_backing()?;
     let kernel_handoff = prepare_kernel_handoff(kernel, source_backing, control_backing, resident)?;
     check_deadline(started)?;
-    BootPrivateHandoffOwner::publish_and_install(page, source, kernel_handoff)?;
+    BootPrivateHandoffOwner::publish_and_install(page, source, kernel_handoff, manifest)?;
     Ok(())
 }
 

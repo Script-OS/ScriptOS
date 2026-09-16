@@ -1862,6 +1862,26 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
         }
     }
 
+    /// Derive a source level while replacing only the bits owned by this producer. The caller
+    /// must keep the joint source gate through publication/preflight; the resulting ordinary
+    /// event token then binds the complete source snapshot and future wakes. No second sequence
+    /// or cached level is introduced. Whole-source terminal/destruction keeps its own semantics.
+    pub(crate) fn readiness_after_update(
+        &self,
+        source: WaitSourceId,
+        owned_mask: u32,
+        readiness: u32,
+    ) -> Result<u32, KernelStatus> {
+        if owned_mask == 0 || readiness & !owned_mask != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let (sequence, current) = self.source_snapshot(source)?;
+        if sequence == u64::MAX {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        Ok((current & !owned_mask) | readiness)
+    }
+
     /// Publish a provider-owned level only when its external sequence is exactly the next source
     /// sequence. `u64::MAX` stays reserved for the later terminal publication path.
     pub(crate) fn publish_readiness_exact(
@@ -3091,6 +3111,70 @@ mod tests {
             })
         );
         assert_eq!(core.registration_count(), 0);
+    }
+
+    #[test]
+    fn readiness_update_preserves_other_bits_and_exact_event_fences() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        core.publish_readiness(source, 2).unwrap();
+        assert_eq!(core.readiness_after_update(source, 1, 1), Ok(3));
+        assert_eq!(core.readiness_after_update(source, 1, 0), Ok(2));
+        assert_eq!(core.readiness_after_update(source, 2, 0), Ok(0));
+        assert_eq!(
+            core.readiness_after_update(source, 0, 0),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            core.readiness_after_update(source, 1, 2),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(core.source_snapshot(source), Ok((1, 2)));
+        // An uninterested waiter still observes a change in the shared source sequence.
+        let wait = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(source, 1, 77)],
+                Deadline::new(100, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            core.commit_wait(wait, Deadline::new(2, 1)),
+            Ok(WaitCommit::Waiting)
+        );
+        let level = core.readiness_after_update(source, 1, 1).unwrap();
+        let event = core
+            .preflight_publish_readiness_batch::<1>(&[(source, level, false)])
+            .unwrap();
+        assert_eq!(event.wakes().as_slice(), &[wait]);
+        core.publish_readiness(source, 2).unwrap();
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            core.commit_publish_readiness_batch(event);
+        }))
+        .is_err());
+        assert_eq!(core.source_snapshot(source), Ok((2, 2)));
+        let result = core.take_result(wait).unwrap();
+        assert_eq!(result.readiness_sequence, 2);
+        assert_eq!(result.readiness, 2);
+        let level = core.readiness_after_update(source, 1, 1).unwrap();
+        let event = core
+            .preflight_publish_readiness_batch::<1>(&[(source, level, false)])
+            .unwrap();
+        core.commit_publish_readiness_batch(event);
+        assert_eq!(core.source_snapshot(source), Ok((3, 3)));
+        assert_eq!(core.readiness_after_update(source, 2, 0), Ok(1));
+        core.publish_terminal_readiness(source, 2).unwrap();
+        assert_eq!(
+            core.readiness_after_update(source, 1, 1),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        core.destroy_source(source).unwrap();
+        let replacement = core.create_source().unwrap();
+        assert_ne!(source, replacement);
+        assert!(core.readiness_after_update(source, 1, 1).is_err());
+        assert_eq!(core.source_snapshot(replacement), Ok((0, 0)));
     }
 
     #[test]

@@ -1,13 +1,11 @@
 //! In-memory inode tree (Asterinas ramfs). Mount name is still `"tmpfs"`.
 //!
-//! 64 nodes + 8KiB `mem::Heap`. Not merged into the service 1MiB heap.
+//! 64 nodes + 8KiB fixed file-content area. Not merged into the service 1MiB heap.
 
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{RefCell, UnsafeCell};
-
-use mem::Heap;
 
 use crate::vfs::{FileOps, FileSystem, Inode, InodeRef, NodeKind, VfsError};
 
@@ -50,7 +48,6 @@ struct Arena([u8; ARENA]);
 struct Inner {
     nodes: [Node; NODES],
     arena: Arena,
-    heap: Option<Heap>,
     clock: u64,
 }
 
@@ -70,36 +67,35 @@ impl Inner {
         Self {
             nodes,
             arena: Arena([0; ARENA]),
-            heap: None,
             clock: 0,
         }
-    }
-
-    fn heap(&mut self) -> &mut Heap {
-        if self.heap.is_none() {
-            let base = self.arena.0.as_mut_ptr();
-            // SAFETY: arena is pinned inside Rc<RefCell<Inner>> after RamFs::new.
-            self.heap = Some(unsafe { Heap::new(base, ARENA) });
-        }
-        self.heap.as_mut().unwrap()
     }
 
     fn alloc(&mut self, size: u32) -> Option<u32> {
         if size == 0 {
             return Some(0);
         }
-        let p = self.heap().alloc(size as usize)?;
-        Some((p.as_ptr() as usize - self.arena.0.as_ptr() as usize) as u32)
-    }
-
-    fn free(&mut self, off: u32, len: u32) {
-        if len == 0 {
-            return;
+        let mut candidate = 0u32;
+        for _ in 0..=NODES {
+            let end = candidate.checked_add(size)?;
+            if end > ARENA as u32 {
+                return None;
+            }
+            let mut advanced = false;
+            for node in self.nodes.iter() {
+                if node.used && node.len > 0 {
+                    let node_end = node.off.checked_add(node.len)?;
+                    if node.off < end && candidate < node_end {
+                        candidate = candidate.max(node_end);
+                        advanced = true;
+                    }
+                }
+            }
+            if !advanced {
+                return Some(candidate);
+            }
         }
-        let p = unsafe { self.arena.0.as_mut_ptr().add(off as usize) };
-        if let Some(nn) = core::ptr::NonNull::new(p) {
-            unsafe { self.heap().dealloc(nn) };
-        }
+        None
     }
 }
 
@@ -150,13 +146,10 @@ impl RamFs {
         let mut out = alloc::vec![0u8; cap];
         let new_len = apply_write(&old, offset, data, &mut out).ok_or(RamWriteErr::InvalidArg)?;
         let new_off = g.alloc(new_len as u32).ok_or(RamWriteErr::ArenaFull)?;
-        let old_off = g.nodes[idx].off;
-        let old_len = g.nodes[idx].len;
         g.arena.0[new_off as usize..new_off as usize + new_len].copy_from_slice(&out[..new_len]);
         g.nodes[idx].off = new_off;
         g.nodes[idx].len = new_len as u32;
         g.nodes[idx].mtime = g.clock;
-        g.free(old_off, old_len);
         Ok(data.len())
     }
 }
@@ -357,9 +350,6 @@ impl Inode for RamInode {
             g.nodes[idx] = Node::EMPTY;
             return Ok(());
         }
-        let off = g.nodes[idx].off;
-        let len = g.nodes[idx].len;
-        g.free(off, len);
         g.nodes[idx] = Node::EMPTY;
         Ok(())
     }
@@ -441,5 +431,56 @@ mod tests {
             .unwrap();
         assert_eq!(&buf[..n], b"hello");
         assert_eq!(walk(&fs, "/note.txt").unwrap().mtime(), 42);
+    }
+
+    #[test]
+    fn unlink_reuses_hole_without_changing_neighbors() {
+        let fs = RamFs::new();
+        let root = fs.root_inode();
+        let left = root.create("left", NodeKind::File).unwrap();
+        let middle = root.create("middle", NodeKind::File).unwrap();
+        let right = root.create("right", NodeKind::File).unwrap();
+        left.write_at(0, b"left").unwrap();
+        middle.write_at(0, &[0x2a; 200]).unwrap();
+        right.write_at(0, b"right").unwrap();
+        root.unlink("middle").unwrap();
+        let replacement = root.create("replacement", NodeKind::File).unwrap();
+        replacement.write_at(0, &[0x3b; 100]).unwrap();
+        let mut bytes = [0; 8];
+        let n = left.read_at(0, &mut bytes).unwrap();
+        assert_eq!(&bytes[..n], b"left");
+        let n = right.read_at(0, &mut bytes).unwrap();
+        assert_eq!(&bytes[..n], b"right");
+    }
+
+    #[test]
+    fn failed_rewrite_keeps_old_bytes_len_and_mtime() {
+        let fs = RamFs::new();
+        let root = fs.root_inode();
+        let file = root.create("file", NodeKind::File).unwrap();
+        let other = root.create("other", NodeKind::File).unwrap();
+        fs.set_clock(7);
+        file.write_at(0, &[0x11; 4_000]).unwrap();
+        other.write_at(0, &[0x22; 4_000]).unwrap();
+        let before_mtime = file.mtime();
+        assert_eq!(file.size(), 4_000);
+        fs.set_clock(8);
+        assert_eq!(file.write_at(0, &[0x33; 5_000]), Err(VfsError::NoSpace));
+        assert_eq!(file.size(), 4_000);
+        assert_eq!(file.mtime(), before_mtime);
+        let mut bytes = vec![0; 4_000];
+        assert_eq!(file.read_at(0, &mut bytes).unwrap(), 4_000);
+        assert!(bytes.iter().all(|&byte| byte == 0x11));
+    }
+
+    #[test]
+    fn arena_full_boundary_allows_exact_capacity_and_rejects_one_more() {
+        let fs = RamFs::new();
+        let root = fs.root_inode();
+        let file = root.create("full", NodeKind::File).unwrap();
+        assert_eq!(file.write_at(0, &vec![0x44; ARENA]), Ok(ARENA));
+        assert_eq!(file.size(), ARENA as u64);
+        assert_eq!(file.write_at(0, &[0x55]), Err(VfsError::NoSpace));
+        assert_eq!(file.size(), ARENA as u64);
     }
 }

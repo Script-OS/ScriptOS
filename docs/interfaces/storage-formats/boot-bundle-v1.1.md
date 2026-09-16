@@ -313,7 +313,7 @@ builder 必须拒绝仍需运行期 text relocation、lazy binding 或依赖搜�
 Package Store/assembler 的完整 NativeLoadPlan。
 
 目标 closed-world root offline producer 固定输出
-`KernelABIRevision=5 + TrapAbiClass=ScriptOsNative + StartupAbiRevision=1 +
+`KernelABIRevision=7 + TrapAbiClass=ScriptOsNative + StartupAbiRevision=2 +
 RootLoaderPolicyRevision=1`。它与 kernel producer 共用同一 RV64 `ET_DYN`、zero-based、page-complete、
 无 import、W^X/page-alias 等结构校验器，但必须选择普通 root 的 `NoRelocations` admission policy；
 只有 formal kernel producer 可以选择上一节封闭定义的 kernel-only canonical self-relative policy。
@@ -424,7 +424,7 @@ ResidentPageAuthority逐页全等核对，绝不mint或改写resident authority�
 对象：首个 source_offset=0，后一个紧接前一个 end，最后 end 等于 object bytes。这样
 不能用未引用 tail、别名 source 或同一页多重解释隐藏输入。`entry/stack/tls` index/kind/
 权限/offset 必须匹配上述规则。`startup_mapping_index` 指向的 source range 必须由共享
-StartupData v1.1 decoder 回读，revision/total bytes/EntryContractId/NoEnvironment 全部合法；C3
+StartupData v2 decoder 回读，revision/total bytes/EntryContractId/NoEnvironment 全部合法；C3
 不接受 EnvironmentPresent root。结构合法只证明 EntryContractId nonzero；SoS semantic verifier必须先
 解析全部root的完整RootImagePlanView、InitialHandlePlanView、resolved Endpoint graph以及每root的DMA/
 non-DMA Endpoint bulk slices，然后在任何blueprint/source projection发布前，把这些authority-free views与

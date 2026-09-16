@@ -9,8 +9,14 @@
 ## 已定稿
 
 - [`Identity recovery interface v1`](identity-recovery-v1.0.md)：C4只读DescribeRecovery与
-  ResolveCreation，原Head/完整历史resolver、104..880-byte响应及当前来源边界；target
-  Entry/Ready与bulk接线尚未完成，用户写入/认证接口仍待后续协议。
+  ResolveCreation，原Head/完整历史resolver、104..880-byte响应及当前来源边界；assembler
+  客户端已按独立expected_store重绑DescribeRecovery，不调用ResolveCreation。assembler
+  五槽Entry与离线producer已固定Identity client槽；调用本接口仍待machine expected交付。用户写入/认证接口仍待后续协议。
+
+- [`Package catalog receipt interface v1`](package-catalog-v1.0.md)：C4只读DescribeCatalog
+  与有界ReadCatalogRange。Describe 返回机器 CatalogBinding 已核对的 commitment 与
+  forest revision Ref；Range 只复制已绑定 catalog 正文，不接受 raw object ID。
+  assembler 客户端按独立 CatalogBinding 重绑 receipt，Range 写入 caller-owned 目的地。
 
 - [`RandomInterface v1.1`](random-interface-v1.1.md)：SYSTEM Entropy Service的状态查询、
   non-idempotent RandomFill、HMAC_DRBG/health/reseed定量profile、Buffer custody、quota和VERIFY隔离。

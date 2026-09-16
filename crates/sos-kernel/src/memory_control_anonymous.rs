@@ -1,0 +1,1295 @@
+//! Anonymous transactions belong to the original Active MemoryControl owner. The journal
+//! retains request identity and recovery intent, never a second workspace quota or allocator.
+
+use super::*;
+use crate::{
+    boot_resident_gateway::WorkspaceMemoryExchangeFailure, fault::ResidentPageAuthority,
+    lifecycle::AnonymousVirtualLayoutReservation,
+};
+use shared::{
+    boot_memory_import::BootMemoryImportPolicy,
+    device_gateway::WorkspaceResourceIdentity,
+    memory_control_anonymous::{
+        MemoryControlAnonymousMethod, MemoryControlAnonymousObservation,
+        MemoryControlAnonymousRequest,
+    },
+    workspace_memory_gateway::{
+        MappingIdentity, MemoryMethod, MemoryObjectIdentity, MemoryOperationRequest,
+        MemoryOperationState, PageRange, WorkspaceMemoryAction, WorkspaceMemoryStatus,
+    },
+};
+
+pub(super) const ANONYMOUS_OPERATION_CAPACITY: usize = 128;
+
+/// Sealed namespace and its consumed identifier bounds. Parent/child limits remain in HS/MM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct AnonymousImportBinding {
+    machine_policy_epoch: u64,
+    workspace_id: u64,
+    workspace_generation: u32,
+    transfer_digest: [u8; 32],
+    next_object_slot: u64,
+    object_generation: u32,
+    next_mapping_id: u64,
+    last_operation_id: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AnonymousPhase {
+    PreparePending {
+        uncertain: bool,
+        abort: Option<KernelStatus>,
+    },
+    Prepared,
+    CommitPending,
+    AbortPending(KernelStatus),
+    Committed,
+    ReleasePending,
+    Released,
+    Aborted(KernelStatus),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct AnonymousOperation {
+    // Action is normalized to Prepare: subsequent actions cannot change any request fact.
+    request: MemoryControlAnonymousRequest,
+    projection: Option<AnonymousVirtualLayoutReservation>,
+    workspace: Option<WorkspaceResourceIdentity>,
+    phase: AnonymousPhase,
+    // Completed discard receipts for this original Preserve, never a rewritten request range.
+    discarded_pages: u64,
+    // Exact mapped attachments closed by this Decommit. Published only with HS Committed.
+    refunded_resident_pages: u32,
+    // Acknowledging Commit does not erase an operation which still owns pages or a layout.
+    // A later explicit Release starts a new result lifetime and clears this bit.
+    upstream_acknowledged: bool,
+}
+
+/// A short-lived projection of the original committed operation and its reserved page. The
+/// caller retains the sole runtime mutation gate through HS exchange and local publication;
+/// this value is not a persistable authorization or a Native-provided page selector.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CommittedAnonymousPage {
+    active: ActiveMemoryControlFact,
+    projection: AnonymousVirtualLayoutReservation,
+    request: MemoryOperationRequest,
+    page_index: u64,
+    page: crate::vm::ResidentPageId,
+}
+
+impl CommittedAnonymousPage {
+    pub(crate) fn active(&self) -> ActiveMemoryControlFact {
+        self.active
+    }
+    pub(crate) fn request(&self) -> MemoryOperationRequest {
+        self.request
+    }
+    pub(crate) fn page_index(&self) -> u64 {
+        self.page_index
+    }
+    pub(crate) fn page(&self) -> crate::vm::ResidentPageId {
+        self.page
+    }
+    pub(crate) fn mapping(&self) -> crate::lifecycle::MappingRecord {
+        self.projection.mapping()
+    }
+    pub(crate) fn start(&self) -> StartFact {
+        self.projection.start()
+    }
+    pub(crate) fn identity(&self) -> crate::fault::AnonymousResidentPageIdentity {
+        crate::fault::AnonymousResidentPageIdentity {
+            boot_generation: self.active.generation(),
+            operation_id: self.request.operation_id,
+            object: self.projection.mapping().binding.object,
+            page_index: self.page_index,
+        }
+    }
+}
+
+impl AnonymousOperation {
+    fn workspace_request(
+        self,
+        binding: AnonymousImportBinding,
+        generation: BootGenerationId,
+    ) -> Result<MemoryOperationRequest, KernelStatus> {
+        let canonical = self.request;
+        Ok(MemoryOperationRequest {
+            operation_id: canonical.operation_id,
+            machine_policy_epoch: binding.machine_policy_epoch,
+            boot_generation: generation.raw(),
+            logical_workspace_id: binding.workspace_id,
+            logical_workspace_generation: binding.workspace_generation,
+            workspace: self.workspace.ok_or(KernelStatus::StalePermit)?,
+            object: MemoryObjectIdentity {
+                slot: canonical.object.slot,
+                generation: canonical.object.generation,
+            },
+            mapping: MappingIdentity {
+                id: u64::from(canonical.mapping_id),
+                epoch: u64::from(canonical.mapping_epoch),
+            },
+            range: PageRange {
+                base_page: canonical.base_page,
+                page_count: canonical.page_count,
+            },
+            method: match canonical.method {
+                MemoryControlAnonymousMethod::Reserve => MemoryMethod::VirtualReserve {
+                    guard_low_pages: 1,
+                    guard_high_pages: 1,
+                },
+                MemoryControlAnonymousMethod::Preserve => MemoryMethod::PreserveCommit,
+                MemoryControlAnonymousMethod::Decommit => MemoryMethod::Decommit,
+            },
+        })
+    }
+}
+
+impl MemoryControlAuthority {
+    fn anonymous_range_locked(
+        &self,
+        projection: AnonymousVirtualLayoutReservation,
+        range: PageRange,
+    ) -> bool {
+        self.anonymous_operations.iter().flatten().any(|op| {
+            op.request.method == MemoryControlAnonymousMethod::Decommit
+                && op.projection == Some(projection)
+                && !matches!(
+                    op.phase,
+                    AnonymousPhase::Committed | AnonymousPhase::Aborted(_)
+                )
+                && op.request.base_page < range.base_page + range.page_count
+                && range.base_page < op.request.base_page + op.request.page_count
+        })
+    }
+
+    fn anonymous_preserve_source<const RP: usize, const RA: usize>(
+        &self,
+        resident: &ResidentPageAuthority<RP, RA>,
+        generation: BootGenerationId,
+        projection: AnonymousVirtualLayoutReservation,
+        page_index: u64,
+    ) -> Result<
+        (
+            usize,
+            crate::fault::AnonymousResidentPageIdentity,
+            crate::vm::ResidentPageId,
+        ),
+        KernelStatus,
+    > {
+        let (identity, page) = resident
+            .anonymous_page_owner(generation, projection.mapping().binding.object, page_index)?
+            .ok_or(KernelStatus::WrongState)?;
+        let mut sources = self
+            .anonymous_operations
+            .iter()
+            .enumerate()
+            .filter_map(|(i, op)| {
+                op.as_ref()
+                    .filter(|op| op.request.operation_id == identity.operation_id)
+                    .map(|op| (i, op))
+            });
+        let (index, op) = sources.next().ok_or(KernelStatus::OperationDenied)?;
+        if sources.next().is_some() {
+            return Err(KernelStatus::StalePermit);
+        }
+        if op.phase != AnonymousPhase::Committed
+            || op.request.method != MemoryControlAnonymousMethod::Preserve
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if op.projection != Some(projection)
+            || page_index < op.request.base_page
+            || page_index >= op.request.base_page + op.request.page_count
+            || op.discarded_pages >= op.request.page_count
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok((index, identity, page))
+    }
+
+    fn preflight_anonymous_source_receipts<const RP: usize, const RA: usize>(
+        &self,
+        resident: &ResidentPageAuthority<RP, RA>,
+        generation: BootGenerationId,
+        projection: AnonymousVirtualLayoutReservation,
+    ) -> Result<(), KernelStatus> {
+        for op in self.anonymous_operations.iter().flatten().filter(|op| {
+            op.request.method == MemoryControlAnonymousMethod::Preserve
+                && op.projection == Some(projection)
+                && matches!(
+                    op.phase,
+                    AnonymousPhase::Committed | AnonymousPhase::Released
+                )
+        }) {
+            let owned = resident.anonymous_source_page_count(
+                generation,
+                projection.mapping().binding.object,
+                op.request.operation_id,
+                op.request.base_page,
+                op.request.page_count,
+            )?;
+            if owned.checked_add(op.discarded_pages) != Some(op.request.page_count)
+                || (op.phase == AnonymousPhase::Released && owned != 0)
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        Ok(())
+    }
+
+    /// Called by the formal outer using the operation id from this authority's successful
+    /// observation. The HS journal, not the caller's descriptor, supplies the original layout.
+    pub(crate) fn committed_anonymous_layout_to_publish(
+        &self,
+        operation_id: u64,
+    ) -> Result<Option<AnonymousVirtualLayoutReservation>, KernelStatus> {
+        let op = self
+            .anonymous_operations
+            .iter()
+            .flatten()
+            .find(|op| op.request.operation_id == operation_id)
+            .ok_or(KernelStatus::StalePermit)?;
+        if op.phase != AnonymousPhase::Committed {
+            return Err(KernelStatus::WrongState);
+        }
+        if op.request.method == MemoryControlAnonymousMethod::Reserve {
+            Ok(Some(op.projection.ok_or(KernelStatus::StalePermit)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Resolve the touched page from the current MM control, live lifecycle and exact original
+    /// Preserve journal. No caller-selected operation, object, physical workspace or page id.
+    pub(crate) fn committed_anonymous_page<
+        const P: usize,
+        const T: usize,
+        const L: usize,
+        const H: usize,
+        const A: usize,
+        const U: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const VM: usize,
+        const RP: usize,
+        const RA: usize,
+    >(
+        &self,
+        lifecycle: &StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+        resident: &ResidentPageAuthority<RP, RA>,
+        generation: BootGenerationId,
+        target: StartFact,
+        page_gva: u64,
+        validate_active: impl FnOnce(ActiveMemoryControlFact) -> Result<(), KernelStatus>,
+    ) -> Result<CommittedAnonymousPage, KernelStatus> {
+        if page_gva % crate::vm::PAGE_SIZE != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let (object_generation, mm_start) = match self.slot {
+            MemoryControlSlot::Active {
+                object_generation,
+                start,
+                ..
+            } => (object_generation, start),
+            MemoryControlSlot::Revoking { .. } => return Err(KernelStatus::ProviderDead),
+            _ => return Err(KernelStatus::WrongState),
+        };
+        let object = ObjectRef::new(
+            HandleType::MemoryControl,
+            MEMORY_CONTROL_SLOT,
+            object_generation,
+        )
+        .ok_or(KernelStatus::StaleHandle)?;
+        let active = self.active_fact(object, mm_start)?;
+        if active.generation() != generation
+            || lifecycle.start_fact(mm_start.process)? != mm_start
+            || lifecycle.start_fact(target.process)? != target
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        validate_active(active)?;
+        let binding = self.anonymous_import.ok_or(KernelStatus::WrongState)?;
+        // The virtual reservation chooses the object; the original resident slot chooses its
+        // current source. An immutable historical Commit range cannot select a recommitted hole.
+        let mut selected = None;
+        for op in self.anonymous_operations.iter().flatten() {
+            if op.phase != AnonymousPhase::Committed
+                || op.request.method != MemoryControlAnonymousMethod::Reserve
+                || !op.projection.is_some_and(|p| p.start() == target)
+            {
+                continue;
+            }
+            let projection = op.projection.unwrap();
+            let Some(offset) = page_gva.checked_sub(projection.mapping().base) else {
+                continue;
+            };
+            if offset >= projection.mapping().size {
+                continue;
+            }
+            if selected.is_some() {
+                return Err(KernelStatus::StalePermit);
+            }
+            selected = Some((projection, offset / crate::vm::PAGE_SIZE));
+        }
+        let (projection, page_index) = selected.ok_or(KernelStatus::OperationDenied)?;
+        if self.anonymous_range_locked(
+            projection,
+            PageRange {
+                base_page: page_index,
+                page_count: 1,
+            },
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        let (index, identity, page) =
+            self.anonymous_preserve_source(resident, generation, projection, page_index)?;
+        let op = self.anonymous_operations[index].unwrap();
+        if op.projection != Some(projection)
+            || page_index < op.request.base_page
+            || page_index >= op.request.base_page + op.request.page_count
+            || lifecycle.committed_anonymous_layout(target, op.request)? != projection
+            || resident.anonymous_materialization_page(identity)? != page
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(CommittedAnonymousPage {
+            active,
+            projection,
+            request: op.workspace_request(binding, generation)?,
+            page_index,
+            page,
+        })
+    }
+
+    pub(super) fn anonymous_exit_complete(&self) -> bool {
+        self.anonymous_operations.iter().all(Option::is_none)
+    }
+
+    /// One recovery step from the original journal after whole-generation D90/IPC/Device
+    /// closure. No Native request or current MM capability can select an operation here.
+    pub(crate) fn progress_exited_anonymous<
+        const P: usize,
+        const T: usize,
+        const L: usize,
+        const H: usize,
+        const A: usize,
+        const U: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const VM: usize,
+        const FV: usize,
+        const RP: usize,
+        const RA: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+        fault: &mut FaultDispatchAuthority<T, A, FV>,
+        resident: &mut ResidentPageAuthority<RP, RA>,
+        generation: BootGenerationId,
+        mut exchange: impl FnMut(
+            WorkspaceMemoryAction,
+            MemoryOperationRequest,
+        )
+            -> Result<MemoryOperationState, WorkspaceMemoryExchangeFailure>,
+    ) -> Result<bool, KernelStatus> {
+        let is_terminal = |op: &AnonymousOperation| op.exit_complete();
+        if self.anonymous_exit_complete() {
+            return Ok(false);
+        }
+        let MemoryControlSlot::Revoking {
+            binding: control_binding,
+            ..
+        } = self.slot
+        else {
+            return Err(KernelStatus::WrongState);
+        };
+        if control_binding.generation != generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        let binding = self.anonymous_import.ok_or(KernelStatus::WrongState)?;
+        if self.anonymous_operations.iter().flatten().all(is_terminal) {
+            // Whole-generation closure also abandons all client replay lifetimes. Retire one
+            // terminal HS record before MemoryControl itself can become permanently Retired.
+            // Unknown ACK retains the original journal and keeps the outer D90 gate closed.
+            for op in self.anonymous_operations.iter().flatten() {
+                if let Some(projection) = op.projection {
+                    if !matches!(projection.start().context.subject,
+                        ExecutionSubject::BootRoot { generation: found, .. } if found == generation)
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    lifecycle.preflight_exited_anonymous_target(projection)?;
+                }
+            }
+            let index = self
+                .anonymous_operations
+                .iter()
+                .position(Option::is_some)
+                .unwrap();
+            self.retire_anonymous_record(resident, generation, binding, index, &mut exchange)?;
+            return Ok(true);
+        }
+        // Validate every retained target before selecting work. A live or torn owner cannot
+        // hide behind an earlier terminal operation. Preserve always precedes Virtual release.
+        let mut selected = None;
+        for (index, op) in self.anonymous_operations.iter().enumerate() {
+            let Some(op) = op.as_ref().filter(|op| !is_terminal(op)) else {
+                continue;
+            };
+            let projection = op.projection.ok_or(KernelStatus::StalePermit)?;
+            if !matches!(projection.start().context.subject,
+                ExecutionSubject::BootRoot { generation: found, .. } if found == generation)
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            lifecycle.preflight_exited_anonymous_layout(fault, projection)?;
+            // Resolve discard locks and closed ranges before releasing their original sources.
+            if selected.is_none_or(|old: usize| {
+                (self.anonymous_operations[old].unwrap().request.method as u8)
+                    < op.request.method as u8
+            }) {
+                selected = Some(index);
+            }
+        }
+        let index = selected.expect("nonterminal original operation was found");
+        let mut op = self.anonymous_operations[index].unwrap();
+        let projection = op.projection.ok_or(KernelStatus::StalePermit)?;
+        if !matches!(
+            op.phase,
+            AnonymousPhase::Committed | AnonymousPhase::ReleasePending
+        ) {
+            // Existing retry semantics recover possible Commit before closure; Prepare carries
+            // cancellation intent until its exact Abort. Unknown never refunds local capacity.
+            let request = MemoryControlAnonymousRequest {
+                action: WorkspaceMemoryAction::Abort,
+                ..op.request
+            };
+            let result = self.transact_anonymous(
+                lifecycle,
+                fault,
+                resident,
+                generation,
+                request,
+                op.workspace.ok_or(KernelStatus::StalePermit),
+                &mut exchange,
+            );
+            if result.is_err() && self.anonymous_operations[index] == Some(op) {
+                return result.map(|_| true);
+            }
+            return Ok(true);
+        }
+        let wire = op.workspace_request(binding, generation)?;
+        match op.request.method {
+            MemoryControlAnonymousMethod::Preserve => {
+                if op.phase == AnonymousPhase::Committed {
+                    lifecycle.close_exited_anonymous_preserve(
+                        fault,
+                        resident,
+                        projection,
+                        op.request,
+                        wire.workspace,
+                        op.discarded_pages,
+                    )?;
+                    op.upstream_acknowledged = false;
+                    op.phase = AnonymousPhase::ReleasePending;
+                    self.anonymous_operations[index] = Some(op);
+                }
+                lifecycle.preflight_closed_anonymous_preserve(
+                    fault,
+                    resident,
+                    projection,
+                    op.request,
+                    op.discarded_pages,
+                )?;
+            }
+            MemoryControlAnonymousMethod::Reserve => {
+                if self.anonymous_operations.iter().flatten().any(|other| {
+                    other.request.method == MemoryControlAnonymousMethod::Preserve
+                        && !is_terminal(other)
+                        && (other.request.object == op.request.object
+                            || other.request.mapping_id == op.request.mapping_id)
+                }) {
+                    return Err(KernelStatus::WouldBlock);
+                }
+                lifecycle
+                    .preflight_exited_anonymous_virtual_release(fault, resident, projection)?;
+                fault.commit_exited_anonymous_faults(projection.start(), projection.mapping());
+                if op.phase == AnonymousPhase::Committed {
+                    op.upstream_acknowledged = false;
+                }
+                op.phase = AnonymousPhase::ReleasePending;
+                self.anonymous_operations[index] = Some(op);
+            }
+            MemoryControlAnonymousMethod::Decommit => {
+                unreachable!("discard recovery precedes source release")
+            }
+        }
+        if exchange(WorkspaceMemoryAction::Release, wire) != Ok(MemoryOperationState::Released) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        match op.request.method {
+            MemoryControlAnonymousMethod::Preserve => {
+                lifecycle.finish_exited_anonymous_preserve(resident, projection, op.request)
+            }
+            MemoryControlAnonymousMethod::Reserve => {
+                lifecycle.finish_exited_anonymous_layout(fault, projection)
+            }
+            MemoryControlAnonymousMethod::Decommit => {
+                unreachable!("discard never sends source Release")
+            }
+        }
+        if op.request.method == MemoryControlAnonymousMethod::Preserve {
+            op.discarded_pages = op.request.page_count;
+        }
+        op.phase = AnonymousPhase::Released;
+        self.anonymous_operations[index] = Some(op);
+        Ok(true)
+    }
+
+    /// Called only after the original import projection has been sealed and before the MM
+    /// control handle leaves Minted. No runtime request can replace these facts.
+    pub(crate) fn stage_anonymous_import(
+        &mut self,
+        object: ObjectRef,
+        policy: BootMemoryImportPolicy,
+        transfer_digest: [u8; 32],
+        first_object_slot: u32,
+        object_generation: u32,
+        first_mapping_id: u64,
+    ) -> Result<(), KernelStatus> {
+        if !matches!(self.slot, MemoryControlSlot::Minted { object_generation, .. }
+            if matches_object(object, object_generation))
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        if !policy.is_well_formed()
+            || transfer_digest == [0; 32]
+            || object_generation == 0
+            || first_mapping_id == 0
+            || first_mapping_id >= 1 << 32
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let binding = AnonymousImportBinding {
+            machine_policy_epoch: policy.machine_policy_epoch,
+            workspace_id: policy.system_workspace_id,
+            workspace_generation: policy.workspace_generation,
+            transfer_digest,
+            next_object_slot: u64::from(first_object_slot),
+            object_generation,
+            next_mapping_id: first_mapping_id,
+            last_operation_id: 0,
+        };
+        match self.anonymous_import {
+            Some(old) if old != binding => Err(KernelStatus::StalePermit),
+            _ => {
+                self.anonymous_import = Some(binding);
+                Ok(())
+            }
+        }
+    }
+
+    /// The caller already has a terminal result. ACK retires replay storage only; it never
+    /// creates a Commit/Release result or changes resident, placement, or quota accounting.
+    fn acknowledge_anonymous<const RP: usize, const RA: usize>(
+        &mut self,
+        resident: &ResidentPageAuthority<RP, RA>,
+        generation: BootGenerationId,
+        binding: AnonymousImportBinding,
+        index: usize,
+        exchange: &mut impl FnMut(
+            WorkspaceMemoryAction,
+            MemoryOperationRequest,
+        )
+            -> Result<MemoryOperationState, WorkspaceMemoryExchangeFailure>,
+    ) -> Result<MemoryControlAnonymousObservation, KernelStatus> {
+        let op = self.anonymous_operations[index].ok_or(KernelStatus::StalePermit)?;
+        let epoch = op.projection.map_or(0, |p| p.start().lifecycle_epoch.raw());
+        match op.phase {
+            AnonymousPhase::Committed
+                if op.request.method != MemoryControlAnonymousMethod::Decommit =>
+            {
+                if let Some(projection) = op.projection {
+                    self.preflight_anonymous_source_receipts(resident, generation, projection)?;
+                } else {
+                    return Err(KernelStatus::StalePermit);
+                }
+                self.anonymous_operations[index]
+                    .as_mut()
+                    .unwrap()
+                    .upstream_acknowledged = true;
+                return Ok(acknowledged_observation(op.request.operation_id, epoch));
+            }
+            AnonymousPhase::Committed | AnonymousPhase::Aborted(_) | AnonymousPhase::Released => {}
+            _ => return Err(KernelStatus::WrongState),
+        }
+
+        // The MM may already have forgotten an acknowledged Preserve result. A completed
+        // Decommit must drain those now-unreferenced source records before its own last ACK.
+        // One source per attempt bounds recovery work, including when its ACK reply is lost.
+        if op.request.method == MemoryControlAnonymousMethod::Decommit
+            && op.phase == AnonymousPhase::Committed
+        {
+            if let Some(source) = self.anonymous_operations.iter().position(|entry| {
+                entry.is_some_and(|source| {
+                    source.request.method == MemoryControlAnonymousMethod::Preserve
+                        && source.phase == AnonymousPhase::Released
+                        && source.upstream_acknowledged
+                        && source.projection == op.projection
+                })
+            }) {
+                self.retire_anonymous_record(resident, generation, binding, source, exchange)?;
+                return Err(KernelStatus::WouldBlock);
+            }
+        }
+        self.retire_anonymous_record(resident, generation, binding, index, exchange)?;
+        Ok(acknowledged_observation(op.request.operation_id, epoch))
+    }
+
+    fn retire_anonymous_record<const RP: usize, const RA: usize>(
+        &mut self,
+        resident: &ResidentPageAuthority<RP, RA>,
+        generation: BootGenerationId,
+        binding: AnonymousImportBinding,
+        index: usize,
+        exchange: &mut impl FnMut(
+            WorkspaceMemoryAction,
+            MemoryOperationRequest,
+        )
+            -> Result<MemoryOperationState, WorkspaceMemoryExchangeFailure>,
+    ) -> Result<(), KernelStatus> {
+        let op = self.anonymous_operations[index].ok_or(KernelStatus::StalePermit)?;
+        if !op.exit_complete() {
+            return Err(KernelStatus::WrongState);
+        }
+        if let Some(projection) = op.projection {
+            if op.request.method == MemoryControlAnonymousMethod::Preserve {
+                if resident.anonymous_source_page_count(
+                    generation,
+                    projection.mapping().binding.object,
+                    op.request.operation_id,
+                    op.request.base_page,
+                    op.request.page_count,
+                )? != 0
+                    || (op.phase == AnonymousPhase::Released
+                        && op.discarded_pages != op.request.page_count)
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+            } else if op.request.method == MemoryControlAnonymousMethod::Reserve
+                && op.phase == AnonymousPhase::Released
+                && resident.has_anonymous_object(generation, projection.mapping().binding.object)
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        if op.workspace.is_some()
+            && exchange(
+                WorkspaceMemoryAction::Acknowledge,
+                op.workspace_request(binding, generation)?,
+            ) != Ok(MemoryOperationState::Acknowledged)
+        {
+            return Err(KernelStatus::WouldBlock);
+        }
+        self.anonymous_operations[index] = None;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn dispatch_anonymous<
+        O: ObjectAccess,
+        V: FnOnce(ActiveMemoryControlFact) -> Result<(), KernelStatus>,
+        E: FnMut(
+            WorkspaceMemoryAction,
+            MemoryOperationRequest,
+        ) -> Result<MemoryOperationState, WorkspaceMemoryExchangeFailure>,
+        const P: usize,
+        const T: usize,
+        const L: usize,
+        const H: usize,
+        const A: usize,
+        const U: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const VM: usize,
+        const CH: usize,
+        const FV: usize,
+        const RP: usize,
+        const RA: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+        current_start: StartFact,
+        caller_table: &HandleTable<CH>,
+        objects: &O,
+        fault: &mut FaultDispatchAuthority<T, A, FV>,
+        resident: &mut ResidentPageAuthority<RP, RA>,
+        request: CapInvokeRequest,
+        now: Deadline,
+        validate_active: V,
+        workspace: Result<WorkspaceResourceIdentity, KernelStatus>,
+        exchange: E,
+    ) -> TrapResultWords {
+        let result = (|| {
+            validate_request_shape(request, now)?;
+            if request.control.operation()
+                != shared::kernel_abi::MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS
+            {
+                return Err(KernelStatus::UnsupportedOperation);
+            }
+            let (right, words_len) = operation_contract(request.control.operation())?;
+            let capability =
+                *caller_table.resolve(request.target, HandleType::MemoryControl, right)?;
+            let revocation = self.current_revocation_for(capability.object)?;
+            let deadline = Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
+            capability
+                .grant
+                .permits(right, deadline, 0, revocation)
+                .map_err(map_grant_use_error)?;
+            let active = self.active_fact(capability.object, current_start)?;
+            validate_active(active)?;
+            let words =
+                read_descriptor_words(caller_table, objects, request.descriptor, words_len, now)?;
+            let decoded = MemoryControlAnonymousRequest::decode(&words[..words_len])?;
+            capability
+                .grant
+                .permits(right, deadline, decoded.page_count, revocation)
+                .map_err(map_grant_use_error)?;
+            self.transact_anonymous(
+                lifecycle,
+                fault,
+                resident,
+                active.generation,
+                decoded,
+                workspace,
+                exchange,
+            )?
+            .to_result_words()
+        })();
+        match result {
+            Ok(words) => TrapResultWords {
+                words: [KernelStatus::Success as u64, words[0], words[1], words[2]],
+            },
+            Err(status) => TrapResultWords {
+                words: [status as u64, 0, 0, 0],
+            },
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn transact_anonymous<
+        E: FnMut(
+            WorkspaceMemoryAction,
+            MemoryOperationRequest,
+        ) -> Result<MemoryOperationState, WorkspaceMemoryExchangeFailure>,
+        const P: usize,
+        const T: usize,
+        const L: usize,
+        const H: usize,
+        const A: usize,
+        const U: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const VM: usize,
+        const FV: usize,
+        const RP: usize,
+        const RA: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+        fault: &mut FaultDispatchAuthority<T, A, FV>,
+        resident: &mut ResidentPageAuthority<RP, RA>,
+        generation: BootGenerationId,
+        request: MemoryControlAnonymousRequest,
+        workspace: Result<WorkspaceResourceIdentity, KernelStatus>,
+        mut exchange: E,
+    ) -> Result<MemoryControlAnonymousObservation, KernelStatus> {
+        request.validate()?;
+        let binding = self.anonymous_import.ok_or(KernelStatus::WrongState)?;
+        if request.import_digest != binding.transfer_digest {
+            return Err(KernelStatus::StalePermit);
+        }
+        let canonical = MemoryControlAnonymousRequest {
+            action: WorkspaceMemoryAction::Prepare,
+            ..request
+        };
+        let index = if let Some(index) = self.anonymous_operations.iter().position(|entry| {
+            entry.is_some_and(|op| op.request.operation_id == request.operation_id)
+        }) {
+            if self.anonymous_operations[index].unwrap().request != canonical {
+                return Err(KernelStatus::StalePermit);
+            }
+            index
+        } else {
+            if request.action == WorkspaceMemoryAction::Acknowledge
+                && request.operation_id <= binding.last_operation_id
+            {
+                // Only a forgotten-id barrier. No terminal result, target or refund is inferred.
+                return Ok(acknowledged_observation(request.operation_id, 0));
+            }
+            if request.action != WorkspaceMemoryAction::Prepare {
+                return Err(KernelStatus::StalePermit);
+            }
+            if request.operation_id <= binding.last_operation_id {
+                return Err(KernelStatus::StalePermit);
+            }
+            // No later new Prepare may overtake a possibly absent earlier request at HS.
+            if self
+                .anonymous_operations
+                .iter()
+                .flatten()
+                .any(|op| matches!(op.phase, AnonymousPhase::PreparePending { .. }))
+            {
+                return Err(KernelStatus::WouldBlock);
+            }
+            if self
+                .anonymous_operations
+                .iter()
+                .flatten()
+                .any(|op| op.request.operation_id >= request.operation_id)
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let index = self
+                .anonymous_operations
+                .iter()
+                .position(Option::is_none)
+                .ok_or(KernelStatus::ResourceExhausted)?;
+            // Journal capacity precedes lifecycle placement and Preserve resident/VM reservations.
+            let prepared = (|| {
+                if request.method == MemoryControlAnonymousMethod::Reserve {
+                    if u64::from(request.object.slot) < binding.next_object_slot
+                        || request.object.generation != binding.object_generation
+                        || u64::from(request.mapping_id) < binding.next_mapping_id
+                        || self.anonymous_operations.iter().flatten().any(|op| {
+                            op.request.method == MemoryControlAnonymousMethod::Reserve
+                                && (op.request.object.slot >= request.object.slot
+                                    || op.request.mapping_id >= request.mapping_id)
+                        })
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                }
+                let physical = workspace?;
+                let start = lifecycle.start_fact(process_object(request.process)?)?;
+                if !matches!(start.context.subject, ExecutionSubject::BootRoot { generation: found, .. }
+                    if found == generation)
+                    || start.context.workspace.workspace.raw() != binding.workspace_id
+                    || start.context.workspace.generation != binding.workspace_generation
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                let projection = match request.method {
+                    MemoryControlAnonymousMethod::Reserve => {
+                        lifecycle.prepare_anonymous_layout(fault, start, request)?
+                    }
+                    MemoryControlAnonymousMethod::Preserve => {
+                        let projection = lifecycle.committed_anonymous_layout(start, request)?;
+                        if self.anonymous_range_locked(
+                            projection,
+                            PageRange {
+                                base_page: request.base_page,
+                                page_count: request.page_count,
+                            },
+                        ) {
+                            return Err(KernelStatus::OperationDenied);
+                        }
+                        let view = fault.retained_anonymous_view(start, projection.mapping())?;
+                        if view.state != crate::fault::MappingViewState::Reserved
+                            || fault.published_view_observation(
+                                start.address_space,
+                                projection.mapping().id,
+                            )? != view
+                        {
+                            return Err(KernelStatus::OperationDenied);
+                        }
+                        lifecycle.prepare_anonymous_preserve(resident, start, request)?
+                    }
+                    MemoryControlAnonymousMethod::Decommit => {
+                        let projection = lifecycle.committed_anonymous_layout(start, request)?;
+                        let range = PageRange {
+                            base_page: request.base_page,
+                            page_count: request.page_count,
+                        };
+                        if self.anonymous_range_locked(projection, range) {
+                            return Err(KernelStatus::OperationDenied);
+                        }
+                        fault.preflight_live_anonymous_range(
+                            start,
+                            projection.mapping(),
+                            range.base_page,
+                            range.page_count,
+                        )?;
+                        self.preflight_anonymous_source_receipts(resident, generation, projection)?;
+                        for page_index in range.base_page..range.base_page + range.page_count {
+                            let (source, _, _) = self.anonymous_preserve_source(
+                                resident, generation, projection, page_index,
+                            )?;
+                            if self.anonymous_operations[source].unwrap().workspace
+                                != Some(physical)
+                            {
+                                return Err(KernelStatus::StalePermit);
+                            }
+                        }
+                        projection
+                    }
+                };
+                Ok((physical, projection))
+            })();
+            self.anonymous_operations[index] = Some(match prepared {
+                Ok((workspace, projection)) => AnonymousOperation {
+                    request: canonical,
+                    discarded_pages: 0,
+                    refunded_resident_pages: 0,
+                    upstream_acknowledged: false,
+                    projection: Some(projection),
+                    workspace: Some(workspace),
+                    phase: AnonymousPhase::PreparePending {
+                        uncertain: false,
+                        abort: None,
+                    },
+                },
+                // Reserve's lifecycle/view preflight has no effects on error. In particular,
+                // Entropy may not have armed the fault key yet. Leave this operation absent so
+                // MM can retry the same Prepared request; no tombstone or high-water is spent.
+                Err(KernelStatus::WouldBlock)
+                    if request.method == MemoryControlAnonymousMethod::Reserve =>
+                {
+                    return Err(KernelStatus::WouldBlock);
+                }
+                Err(status) => AnonymousOperation {
+                    request: canonical,
+                    discarded_pages: 0,
+                    refunded_resident_pages: 0,
+                    upstream_acknowledged: false,
+                    projection: None,
+                    workspace: None,
+                    phase: AnonymousPhase::Aborted(status),
+                },
+            });
+            // Keep consumed bounds even after terminal records are acknowledged and removed.
+            // A local terminal rejection also consumes its original request identity.
+            let bounds = self.anonymous_import.as_mut().unwrap();
+            bounds.last_operation_id = request.operation_id;
+            if request.method == MemoryControlAnonymousMethod::Reserve {
+                bounds.next_object_slot = bounds
+                    .next_object_slot
+                    .max(u64::from(request.object.slot) + 1);
+                bounds.next_mapping_id = bounds
+                    .next_mapping_id
+                    .max(u64::from(request.mapping_id) + 1);
+            }
+            index
+        };
+        if request.action == WorkspaceMemoryAction::Acknowledge {
+            return self.acknowledge_anonymous(resident, generation, binding, index, &mut exchange);
+        }
+        let mut op = self.anonymous_operations[index].unwrap();
+        if request.action == WorkspaceMemoryAction::Release
+            || (op.request.method == MemoryControlAnonymousMethod::Reserve
+                && matches!(
+                    op.phase,
+                    AnonymousPhase::ReleasePending | AnonymousPhase::Released
+                ))
+        {
+            if op.phase == AnonymousPhase::Released {
+                return op.observation();
+            }
+            if !matches!(
+                op.phase,
+                AnonymousPhase::Committed | AnonymousPhase::ReleasePending
+            ) {
+                return Err(KernelStatus::WrongState);
+            }
+            let projection = op.projection.ok_or(KernelStatus::StalePermit)?;
+            if op.phase == AnonymousPhase::Committed {
+                let prepare = (|| {
+                    if self.anonymous_operations.iter().flatten().any(|other| {
+                        other.projection == Some(projection)
+                            && other.request.method != MemoryControlAnonymousMethod::Reserve
+                            && !other.exit_complete()
+                    }) {
+                        return Err(KernelStatus::OperationDenied);
+                    }
+                    lifecycle.begin_live_anonymous_virtual_release(fault, resident, projection)
+                })();
+                if let Err(rejection) = prepare {
+                    // This Release attempt definitively had no effects. The original Reserve
+                    // remains committed. MM retains this failed client request separately and
+                    // never mistakes it for an Abort of the original Virtual operation.
+                    return Ok(MemoryControlAnonymousObservation {
+                        operation_id: op.request.operation_id,
+                        lifecycle_epoch: projection.start().lifecycle_epoch.raw(),
+                        state: MemoryOperationState::Aborted,
+                        refunded_resident_pages: 0,
+                        rejection,
+                    });
+                }
+                op.upstream_acknowledged = false;
+                op.phase = AnonymousPhase::ReleasePending;
+                self.anonymous_operations[index] = Some(op);
+            }
+            // Once closing has started, later errors cannot be converted into an Abort or a
+            // local refund. D90 can take over this exact original ReleasePending operation.
+            lifecycle
+                .preflight_live_anonymous_virtual_release(fault, resident, projection)
+                .map_err(|_| KernelStatus::WouldBlock)?;
+            let wire = op.workspace_request(binding, generation)?;
+            if exchange(WorkspaceMemoryAction::Release, wire) != Ok(MemoryOperationState::Released)
+            {
+                return Err(KernelStatus::WouldBlock);
+            }
+            lifecycle.finish_live_anonymous_virtual_release(fault, projection);
+            op.phase = AnonymousPhase::Released;
+            self.anonymous_operations[index] = Some(op);
+            return op.observation();
+        }
+        match op.phase {
+            AnonymousPhase::Committed | AnonymousPhase::Aborted(_) => return op.observation(),
+            AnonymousPhase::ReleasePending | AnonymousPhase::Released => {
+                return Err(KernelStatus::ProcessExiting)
+            }
+            AnonymousPhase::Prepared => match request.action {
+                // ACK and Release were handled before ordinary transaction recovery.
+                WorkspaceMemoryAction::Acknowledge => return Err(KernelStatus::WrongState),
+                WorkspaceMemoryAction::Materialize | WorkspaceMemoryAction::Release => {
+                    return Err(KernelStatus::InvalidDescriptor)
+                }
+                WorkspaceMemoryAction::Observe | WorkspaceMemoryAction::Prepare => {
+                    return op.observation()
+                }
+                WorkspaceMemoryAction::Abort => {
+                    op.phase = AnonymousPhase::AbortPending(KernelStatus::OperationDenied)
+                }
+                WorkspaceMemoryAction::Commit => {
+                    let target = op.projection.unwrap().start();
+                    if lifecycle.start_fact(target.process) != Ok(target) {
+                        op.phase = AnonymousPhase::AbortPending(KernelStatus::ProcessExiting);
+                    } else if op.request.method == MemoryControlAnonymousMethod::Decommit {
+                        let projection = op.projection.unwrap();
+                        let closed = self
+                            .preflight_anonymous_source_receipts(resident, generation, projection)
+                            .and_then(|()| {
+                                lifecycle.close_live_anonymous_range(
+                                    fault,
+                                    resident,
+                                    projection,
+                                    PageRange {
+                                        base_page: op.request.base_page,
+                                        page_count: op.request.page_count,
+                                    },
+                                    op.workspace.ok_or(KernelStatus::StalePermit)?,
+                                    |resident, page_index| {
+                                        self.anonymous_preserve_source(
+                                            resident, generation, projection, page_index,
+                                        )
+                                        .map(|(_, identity, _)| identity)
+                                    },
+                                )
+                            });
+                        match closed {
+                            Ok(mapped) => {
+                                op.refunded_resident_pages = mapped;
+                                op.phase = AnonymousPhase::CommitPending;
+                                // Local closure is irreversible even if a later preflight fails.
+                                self.anonymous_operations[index] = Some(op);
+                            }
+                            Err(status) => op.phase = AnonymousPhase::AbortPending(status),
+                        }
+                    } else {
+                        op.phase = AnonymousPhase::CommitPending;
+                    }
+                }
+            },
+            AnonymousPhase::PreparePending { uncertain, abort } => {
+                if request.action == WorkspaceMemoryAction::Abort {
+                    op.phase = AnonymousPhase::PreparePending {
+                        uncertain,
+                        abort: abort.or(Some(KernelStatus::OperationDenied)),
+                    };
+                }
+            }
+            // Once a commit may have been sent, later Abort must recover that same commit.
+            AnonymousPhase::CommitPending | AnonymousPhase::AbortPending(_) => {}
+        }
+        let action = match op.phase {
+            AnonymousPhase::PreparePending { .. } => WorkspaceMemoryAction::Prepare,
+            AnonymousPhase::CommitPending => WorkspaceMemoryAction::Commit,
+            AnonymousPhase::AbortPending(_) => WorkspaceMemoryAction::Abort,
+            _ => unreachable!(),
+        };
+        let wire = op.workspace_request(binding, generation)?;
+
+        if canonical.method == MemoryControlAnonymousMethod::Reserve {
+            let projection = op.projection.ok_or(KernelStatus::StalePermit)?;
+            // Reserve/Abort/Commit retries retain the same original view. In particular D130
+            // cannot enter between a definitive HS response and the local abort/commit tail.
+            fault.retained_anonymous_view(projection.start(), projection.mapping())?;
+        }
+        if canonical.method == MemoryControlAnonymousMethod::Decommit {
+            let projection = op.projection.ok_or(KernelStatus::StalePermit)?;
+            fault.retained_anonymous_view(projection.start(), projection.mapping())?;
+            if op.phase == AnonymousPhase::CommitPending {
+                self.preflight_anonymous_source_receipts(resident, generation, projection)?;
+                lifecycle.preflight_closed_anonymous_range(
+                    resident,
+                    projection,
+                    wire.range,
+                    |page_index| {
+                        self.anonymous_preserve_source(resident, generation, projection, page_index)
+                            .map(|(_, identity, _)| identity)
+                    },
+                )?;
+            }
+        }
+
+        // Publish recovery intent before entering the gateway. An ambiguous reply keeps this
+        // exact transaction and projection; there is no rediscovery through a reused target.
+        let previous = op.phase;
+        if let AnonymousPhase::PreparePending { abort, .. } = op.phase {
+            op.phase = AnonymousPhase::PreparePending {
+                uncertain: true,
+                abort,
+            };
+        }
+        self.anonymous_operations[index] = Some(op);
+        let outcome = exchange(action, wire);
+        match (previous, outcome) {
+            (AnonymousPhase::PreparePending { abort, .. }, Ok(MemoryOperationState::Prepared)) => {
+                op.phase = abort
+                    .map(AnonymousPhase::AbortPending)
+                    .unwrap_or(AnonymousPhase::Prepared);
+            }
+            (AnonymousPhase::CommitPending, Ok(MemoryOperationState::Committed)) => {
+                if canonical.method == MemoryControlAnonymousMethod::Reserve {
+                    lifecycle.commit_anonymous_layout(op.projection.unwrap());
+                } else if canonical.method == MemoryControlAnonymousMethod::Decommit {
+                    let projection = op.projection.unwrap();
+                    for page_index in
+                        wire.range.base_page..wire.range.base_page + wire.range.page_count
+                    {
+                        let (source, identity, _) = self
+                            .anonymous_preserve_source(resident, generation, projection, page_index)
+                            .expect("closed range retains each original committed source");
+                        let source = self.anonymous_operations[source].as_mut().unwrap();
+                        source.discarded_pages += 1;
+                        resident.finish_anonymous_page_release(identity);
+                    }
+                    for source in self
+                        .anonymous_operations
+                        .iter_mut()
+                        .flatten()
+                        .filter(|source| {
+                            source.request.method == MemoryControlAnonymousMethod::Preserve
+                                && source.phase == AnonymousPhase::Committed
+                                && source.projection == Some(projection)
+                        })
+                    {
+                        if source.discarded_pages == source.request.page_count {
+                            source.phase = AnonymousPhase::Released;
+                        }
+                    }
+                }
+                op.phase = AnonymousPhase::Committed;
+            }
+            (AnonymousPhase::AbortPending(reason), Ok(MemoryOperationState::Aborted)) => {
+                if canonical.method == MemoryControlAnonymousMethod::Reserve {
+                    lifecycle.abort_anonymous_layout(fault, op.projection.unwrap());
+                } else if canonical.method == MemoryControlAnonymousMethod::Preserve {
+                    lifecycle.abort_anonymous_preserve(resident, op.projection.unwrap(), canonical);
+                }
+                op.phase = AnonymousPhase::Aborted(reason);
+            }
+            (
+                AnonymousPhase::PreparePending {
+                    uncertain: false, ..
+                },
+                Err(WorkspaceMemoryExchangeFailure::NotSent(status)),
+            ) => {
+                if canonical.method == MemoryControlAnonymousMethod::Reserve {
+                    lifecycle.abort_anonymous_layout(fault, op.projection.unwrap());
+                } else if canonical.method == MemoryControlAnonymousMethod::Preserve {
+                    lifecycle.abort_anonymous_preserve(resident, op.projection.unwrap(), canonical);
+                }
+                op.phase = AnonymousPhase::Aborted(status);
+                op.workspace = None; // Prepare was proven not to have reached HS.
+            }
+            (
+                AnonymousPhase::PreparePending { uncertain, .. },
+                Err(WorkspaceMemoryExchangeFailure::Rejected(status)),
+            ) if !uncertain || status == WorkspaceMemoryStatus::ResourceExhausted => {
+                // HS Prepare checks exact journal identity BEFORE capacity. ResourceExhausted
+                // therefore proves absence even after Unknown. Generic Stale does not: the
+                // gateway also uses it for a changed workspace binding. Persist the tombstone
+                // here so an operation proven absent can never be prepared again locally.
+                if canonical.method == MemoryControlAnonymousMethod::Reserve {
+                    lifecycle.abort_anonymous_layout(fault, op.projection.unwrap());
+                } else if canonical.method == MemoryControlAnonymousMethod::Preserve {
+                    lifecycle.abort_anonymous_preserve(resident, op.projection.unwrap(), canonical);
+                }
+                op.phase = AnonymousPhase::Aborted(rejection_status(status));
+                op.workspace = None; // Definitive HS rejection proves this id has no HS record.
+            }
+            _ => {
+                // This includes NotSent on a later attempt, malformed/unexpected successful
+                // states, and generic rejections after uncertainty. None authorizes a refund.
+                return Err(KernelStatus::WouldBlock);
+            }
+        }
+        self.anonymous_operations[index] = Some(op);
+        op.observation()
+    }
+}
+
+impl AnonymousOperation {
+    fn exit_complete(self) -> bool {
+        matches!(
+            self.phase,
+            AnonymousPhase::Aborted(_) | AnonymousPhase::Released
+        ) || (self.request.method == MemoryControlAnonymousMethod::Decommit
+            && self.phase == AnonymousPhase::Committed)
+    }
+
+    fn observation(self) -> Result<MemoryControlAnonymousObservation, KernelStatus> {
+        let (state, rejection) = match self.phase {
+            AnonymousPhase::Prepared => (MemoryOperationState::Prepared, KernelStatus::Success),
+            AnonymousPhase::Committed => (MemoryOperationState::Committed, KernelStatus::Success),
+            AnonymousPhase::Released => (MemoryOperationState::Released, KernelStatus::Success),
+            AnonymousPhase::Aborted(status) => (MemoryOperationState::Aborted, status),
+            _ => return Err(KernelStatus::WouldBlock),
+        };
+        Ok(MemoryControlAnonymousObservation {
+            operation_id: self.request.operation_id,
+            lifecycle_epoch: self
+                .projection
+                .map_or(0, |record| record.start().lifecycle_epoch.raw()),
+            state,
+            rejection,
+            refunded_resident_pages: self.refunded_resident_pages,
+        })
+    }
+}
+
+fn acknowledged_observation(
+    operation_id: u64,
+    lifecycle_epoch: u64,
+) -> MemoryControlAnonymousObservation {
+    MemoryControlAnonymousObservation {
+        operation_id,
+        lifecycle_epoch,
+        state: MemoryOperationState::Acknowledged,
+        refunded_resident_pages: 0,
+        rejection: KernelStatus::Success,
+    }
+}
+
+fn rejection_status(status: WorkspaceMemoryStatus) -> KernelStatus {
+    match status {
+        WorkspaceMemoryStatus::ResourceExhausted => KernelStatus::ResourceExhausted,
+        WorkspaceMemoryStatus::InvalidRequest => KernelStatus::InvalidDescriptor,
+        WorkspaceMemoryStatus::Stale => KernelStatus::StalePermit,
+        WorkspaceMemoryStatus::Conflict => KernelStatus::AlreadyCompleted,
+        WorkspaceMemoryStatus::WrongState => KernelStatus::WrongState,
+        _ => KernelStatus::ProviderDead,
+    }
+}
+
+#[cfg(test)]
+#[path = "memory_control_anonymous_tests.rs"]
+pub(crate) mod tests;

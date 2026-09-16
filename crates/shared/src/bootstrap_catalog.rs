@@ -10,11 +10,13 @@ pub const MAX_NAME_BYTES: usize = crate::assembly_data_grant::MAX_KEY_BYTES;
 pub const MAX_BYTES: usize =
     HEADER_BYTES + MAX_ACTIONS * ACTION_BYTES + crate::dependency_forest::MAX_BYTES;
 pub const COMMITMENT_DOMAIN: &[u8] = b"ScriptOS Bootstrap Package Catalog v1\0";
+pub const CATALOG_BINDING_BYTES: usize = 104;
 const MAGIC: &[u8; 8] = b"SOSBCAT1";
 const _: () = {
     assert!(MAX_NAME_BYTES + 8 == ACTION_BYTES);
     assert!(MAX_BYTES == 154_532);
     assert!(MAX_BYTES as u64 <= crate::raw_store::RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES);
+    assert!(CATALOG_BINDING_BYTES == 32 + 32 + 8 + 32);
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,8 +36,9 @@ pub enum Error {
 }
 
 /// Machine-supplied catalog expectation, not a capability or an authenticated source.
-/// This is a Rust build input, not a disk format or an ABI structure. Keep it independent
-/// of the observed store and bytes; deriving it from an untrusted read proves nothing.
+/// The 104-byte canonical encoding is the StartupData v2 Package/assembler provisioning
+/// payload prefix and the domain-4 preparation-record selector. Keep it independent of
+/// the observed store and bytes; deriving it from an untrusted read proves nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CatalogBinding {
     store_id: [u8; 32],
@@ -82,6 +85,32 @@ impl CatalogBinding {
 
     pub const fn commitment(&self) -> [u8; 32] {
         self.commitment
+    }
+
+    /// Canonical 104-byte selector. This is not a handle, UserId, or grant.
+    pub fn to_bytes(self) -> [u8; CATALOG_BINDING_BYTES] {
+        let mut bytes = [0u8; CATALOG_BINDING_BYTES];
+        bytes[..32].copy_from_slice(&self.store_id);
+        bytes[32..64].copy_from_slice(&self.object_id);
+        bytes[64..72].copy_from_slice(&self.byte_length.to_le_bytes());
+        bytes[72..104].copy_from_slice(&self.commitment);
+        bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
+        let bytes: &[u8; CATALOG_BINDING_BYTES] = bytes.try_into().map_err(|_| Error::Binding)?;
+        let mut store_id = [0u8; 32];
+        let mut object_id = [0u8; 32];
+        let mut commitment = [0u8; 32];
+        store_id.copy_from_slice(&bytes[..32]);
+        object_id.copy_from_slice(&bytes[32..64]);
+        commitment.copy_from_slice(&bytes[72..104]);
+        Self::new(
+            store_id,
+            object_id,
+            u64::from_le_bytes(bytes[64..72].try_into().map_err(|_| Error::Binding)?),
+            commitment,
+        )
     }
 
     /// Derive a build input before provisioning. This does not establish trusted origin.
@@ -306,6 +335,24 @@ mod tests {
         bytes.extend_from_slice(&[7; 32]);
         bytes.extend_from_slice(&[0; 4]); // zero content/service bindings
         bytes
+    }
+
+    #[test]
+    fn catalog_binding_round_trips_and_rejects_truncated_or_zero_fields() {
+        let binding = CatalogBinding::new([1; 32], [2; 32], HEADER_BYTES as u64, [3; 32]).unwrap();
+        let bytes = binding.to_bytes();
+        assert_eq!(bytes.len(), CATALOG_BINDING_BYTES);
+        assert_eq!(CatalogBinding::from_bytes(&bytes).unwrap(), binding);
+        assert_eq!(
+            CatalogBinding::from_bytes(&bytes[..103]).unwrap_err(),
+            Error::Binding
+        );
+        let mut zero_store = bytes;
+        zero_store[..32].fill(0);
+        assert_eq!(
+            CatalogBinding::from_bytes(&zero_store).unwrap_err(),
+            Error::Binding
+        );
     }
 
     #[test]

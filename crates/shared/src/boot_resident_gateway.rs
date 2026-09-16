@@ -1213,6 +1213,6 @@ mod tests {
             BootPrivateHandoffFunction::from_raw(1),
             Some(BootPrivateHandoffFunction::ResidentExchange)
         );
-        assert_eq!(BootPrivateHandoffFunction::from_raw(2), None);
+        assert_eq!(BootPrivateHandoffFunction::from_raw(3), None);
     }
 }

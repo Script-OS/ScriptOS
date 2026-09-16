@@ -5,16 +5,17 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use build_c3_common::{
-    build_exact_seven_root_artifacts, collect_arguments, read_file, reject_unknown,
-    take_nonzero_u64, take_path, take_u64, ExactSevenRootArguments, EXACT_SEVEN_ROOT_USAGE,
+    build_machine_root_artifacts, collect_arguments, read_file, reject_unknown, take_nonzero_u64,
+    take_path, take_u64, MachineRootArguments, MACHINE_ROOT_USAGE,
 };
-use packaging::c3_generation::{assemble_exact_seven_c3_boot_bundle, C3_KERNEL_IMAGE_OBJECT_INDEX};
+use packaging::c3_generation::assemble_c4_boot_bundle;
 use packaging::kernel_elf::{build_kernel_elf_artifact, KernelElfBuildPolicy};
-use packaging::raw_image::write_exact_seven_c3_raw_image;
+use packaging::raw_image::write_machine_raw_image;
+use shared::system_boot::C4_KERNEL_IMAGE_OBJECT_INDEX;
 
 #[derive(Debug)]
 struct Arguments {
-    roots: ExactSevenRootArguments,
+    roots: MachineRootArguments,
     kernel_elf: PathBuf,
     kernel_stack_bytes: u64,
     kernel_page_table_bytes: u64,
@@ -40,18 +41,20 @@ fn main() {
 }
 
 fn run(arguments: Arguments) -> Result<(), String> {
-    let roots = build_exact_seven_root_artifacts(&arguments.roots)?;
+    let roots = build_machine_root_artifacts(&arguments.roots)?;
     let kernel_elf = read_file(&arguments.kernel_elf, "formal kernel ELF")?;
     let kernel = build_kernel_elf_artifact(
         &kernel_elf,
         KernelElfBuildPolicy {
-            kernel_image_bytes_object: C3_KERNEL_IMAGE_OBJECT_INDEX,
+            kernel_image_bytes_object: C4_KERNEL_IMAGE_OBJECT_INDEX,
             stack_bytes: arguments.kernel_stack_bytes,
             page_table_bytes: arguments.kernel_page_table_bytes,
         },
     )
     .map_err(|error| format!("formal kernel artifact rejected: {error:?}"))?;
-    let assembly = assemble_exact_seven_c3_boot_bundle(
+    let manifest = packaging::qemu_virt_m1_c3::manifest();
+    let assembly = assemble_c4_boot_bundle(
+        manifest,
         &roots.pm,
         &roots.mm,
         &roots.audit,
@@ -59,22 +62,62 @@ fn run(arguments: Arguments) -> Result<(), String> {
         &roots.rng,
         &roots.raw_store,
         &roots.entropy,
+        &roots.package,
+        &roots.identity,
+        &roots.credential,
+        &roots.assembler,
+        manifest.bootstrap_catalog_binding(),
         &kernel,
         arguments.generation_sequence,
     )
-    .map_err(|error| format!("exact-seven C3 bundle rejected: {error:?}"))?;
-    write_exact_seven_c3_raw_image(
+    .map_err(|error| format!("eleven-root machine bundle rejected: {error:?}"))?;
+    write_machine_raw_image(
         &assembly,
         &arguments.boot_signing_key,
         &arguments.output,
         arguments.image_bytes,
+        include_bytes!("../../../../machines/qemu-virt-m1-catalog.bin"),
+        &bootstrap_packages(),
     )
     .map_err(|error| error.to_string())
 }
 
+// Exact ordinary test input selected by the checked QEMU machine catalog. These are complete
+// signed Native packages; the original provisioner rechecks their content and current policy.
+// They are host authoring inputs, never embedded in a SYSTEM executable or a fallback source.
+fn bootstrap_packages() -> [packaging::bootstrap_provision::Package<'static>; 2] {
+    macro_rules! content {
+        ($name:literal) => {
+            include_bytes!(concat!("../../tests/fixtures/native-content/", $name)).as_slice()
+        };
+    }
+    macro_rules! proof {
+        ($name:literal) => {
+            include_bytes!(concat!("../../tests/fixtures/native-provenance/", $name)).as_slice()
+        };
+    }
+    const PACKAGES: [packaging::bootstrap_provision::Package<'static>; 2] = [
+        packaging::bootstrap_provision::Package {
+            manifest: content!("consumer.manifest"),
+            objects: &[
+                content!("answer.contract"),
+                content!("consumer.elf"),
+                content!("consumer.entry-contract"),
+            ],
+            attestations: &[proof!("consumer.provenance")],
+        },
+        packaging::bootstrap_provision::Package {
+            manifest: content!("provider1.manifest"),
+            objects: &[content!("answer.contract"), content!("provider1.elf")],
+            attestations: &[proof!("provider1.provenance")],
+        },
+    ];
+    PACKAGES
+}
+
 fn parse_arguments(arguments: impl Iterator<Item = OsString>) -> Result<Arguments, String> {
     let mut arguments = collect_arguments(arguments)?;
-    let roots = ExactSevenRootArguments::take_from(&mut arguments)?;
+    let roots = MachineRootArguments::take_from(&mut arguments)?;
     let kernel_elf = take_path(&mut arguments, "--kernel-elf")?;
     let kernel_stack_bytes =
         take_u64(&mut arguments, "--kernel-stack-bytes", "kernel stack bytes")?;
@@ -106,7 +149,7 @@ fn parse_arguments(arguments: impl Iterator<Item = OsString>) -> Result<Argument
 
 fn usage() -> String {
     format!(
-        "usage: build-c3-raw-image {EXACT_SEVEN_ROOT_USAGE} \
+        "usage: build-c3-raw-image {MACHINE_ROOT_USAGE} \
 --kernel-elf PATH --kernel-stack-bytes BYTES --kernel-page-table-bytes BYTES \
 --generation-sequence N --boot-signing-key PKCS8.der --output PATH --image-bytes BYTES"
     )
@@ -138,7 +181,7 @@ mod tests {
                 "--output",
                 "scriptos.raw",
                 "--image-bytes",
-                "67108864",
+                "100663296",
             ]
             .into_iter()
             .map(OsString::from),
@@ -147,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_only_complete_exact_seven_raw_inputs() {
+    fn parses_only_complete_eleven_root_raw_inputs() {
         let arguments = parse_arguments(valid_arguments().into_iter()).unwrap();
         assert_eq!(arguments.roots.pm_elf, PathBuf::from("pm.elf"));
         assert_eq!(arguments.kernel_elf, PathBuf::from("formal-sos.elf"));
@@ -156,7 +199,7 @@ mod tests {
         assert_eq!(arguments.generation_sequence, 9);
         assert_eq!(arguments.boot_signing_key, PathBuf::from("boot-key.der"));
         assert_eq!(arguments.output, PathBuf::from("scriptos.raw"));
-        assert_eq!(arguments.image_bytes, 67_108_864);
+        assert_eq!(arguments.image_bytes, 100_663_296);
     }
 
     #[test]

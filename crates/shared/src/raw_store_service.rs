@@ -102,9 +102,53 @@ impl core::ops::Deref for RawStoreEncodedBufferDescriptor {
 pub struct RawStoreBootDomainBinding {
     pub root_role_id: u64,
     pub domain: RawStoreDomainId,
-    /// Provider-local machine policy, not a request field or an Invoke handle right. The exact
-    /// nonempty sorted subset of the interface's operations participates in the Ready contract.
-    pub operations: &'static [OperationId],
+    /// Provider-local machine policy, not a request field or an Invoke handle right. Bit N
+    /// represents OperationId(N + 1). The ten-operation set is stored without image pointers;
+    /// Ready still hashes its count and original ascending u32 IDs, never this representation.
+    pub operation_mask: u16,
+}
+
+impl RawStoreBootDomainBinding {
+    pub const fn allows_operation(self, operation: OperationId) -> bool {
+        operation.0 != 0
+            && operation.0 <= RAW_STORE_SERVICE_OPERATIONS.len() as u32
+            && self.operation_mask & (1u16 << (operation.0 - 1)) != 0
+    }
+}
+
+// This interface deliberately has ten dense IDs. Changing that vocabulary requires revisiting
+// both its wire contract and this finite provider policy, not silently truncating a bit shift.
+const _: () = {
+    assert!(!RAW_STORE_SERVICE_OPERATIONS.is_empty());
+    assert!(RAW_STORE_SERVICE_OPERATIONS.len() <= u16::BITS as usize);
+    let mut index = 0;
+    while index < RAW_STORE_SERVICE_OPERATIONS.len() {
+        assert!(RAW_STORE_SERVICE_OPERATIONS[index].0 == index as u32 + 1);
+        index += 1;
+    }
+};
+const RAW_STORE_KNOWN_OPERATION_MASK: u16 =
+    u16::MAX >> (u16::BITS - RAW_STORE_SERVICE_OPERATIONS.len() as u32);
+
+/// Compile the canonical nonempty operation list into pointer-free provider policy.
+/// Reject duplicates, reordering and unknown IDs instead of normalizing an ambiguous policy.
+pub const fn raw_store_boot_operation_mask(operations: &[OperationId]) -> Option<u16> {
+    if operations.is_empty() || operations.len() > RAW_STORE_SERVICE_OPERATIONS.len() {
+        return None;
+    }
+    let mut mask = 0;
+    let mut prior = 0;
+    let mut index = 0;
+    while index < operations.len() {
+        let operation = operations[index].0;
+        if operation <= prior || operation > RAW_STORE_SERVICE_OPERATIONS.len() as u32 {
+            return None;
+        }
+        mask |= 1u16 << (operation - 1);
+        prior = operation;
+        index += 1;
+    }
+    Some(mask)
 }
 
 pub const fn raw_store_boot_domain_bindings_are_canonical(
@@ -117,28 +161,10 @@ pub const fn raw_store_boot_domain_bindings_are_canonical(
     while index < bindings.len() {
         if bindings[index].root_role_id == 0
             || (index != 0 && bindings[index - 1].root_role_id >= bindings[index].root_role_id)
-            || bindings[index].operations.is_empty()
-            || bindings[index].operations.len() > RAW_STORE_SERVICE_OPERATIONS.len()
+            || bindings[index].operation_mask == 0
+            || bindings[index].operation_mask & !RAW_STORE_KNOWN_OPERATION_MASK != 0
         {
             return false;
-        }
-        let operations = bindings[index].operations;
-        let mut operation_index = 0;
-        while operation_index < operations.len() {
-            let operation = operations[operation_index].0;
-            if operation_index != 0 && operations[operation_index - 1].0 >= operation {
-                return false;
-            }
-            let mut known_index = 0;
-            while known_index < RAW_STORE_SERVICE_OPERATIONS.len()
-                && RAW_STORE_SERVICE_OPERATIONS[known_index].0 != operation
-            {
-                known_index += 1;
-            }
-            if known_index == RAW_STORE_SERVICE_OPERATIONS.len() {
-                return false;
-            }
-            operation_index += 1;
         }
         let mut prior = 0;
         while prior < index {
@@ -181,7 +207,7 @@ pub fn authorize_raw_store_boot_request(
         .iter()
         .find(|binding| {
             binding.root_role_id == caller.subject_role
-                && binding.operations.contains(&envelope.operation)
+                && binding.allows_operation(envelope.operation)
         })
         .map(|binding| binding.domain)
 }
@@ -323,7 +349,8 @@ impl RawStoreEndpointRequest {
                     handle: buffer,
                     rights: BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
                     deadline_ticks: deadline.ticks,
-                    operation_budget_ceiling: 0,
+                    // DescribeLocalWindow requires one operation unit before provider access.
+                    operation_budget_ceiling: 1,
                     deadline_epoch: deadline.clock_epoch,
                     transfer_mode: TransferMode::Borrow as u8,
                     delegation_depth: 0,
@@ -347,7 +374,8 @@ impl RawStoreEndpointRequest {
                     handle: buffer,
                     rights: BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
                     deadline_ticks: deadline.ticks,
-                    operation_budget_ceiling: 0,
+                    // DescribeLocalWindow requires one operation unit before provider access.
+                    operation_budget_ceiling: 1,
                     deadline_epoch: deadline.clock_epoch,
                     transfer_mode: TransferMode::Borrow as u8,
                     delegation_depth: 0,
@@ -367,7 +395,8 @@ impl RawStoreEndpointRequest {
                     handle: buffer,
                     rights: BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
                     deadline_ticks: deadline.ticks,
-                    operation_budget_ceiling: 0,
+                    // DescribeLocalWindow requires one operation unit before provider access.
+                    operation_budget_ceiling: 1,
                     deadline_epoch: deadline.clock_epoch,
                     transfer_mode: TransferMode::Borrow as u8,
                     delegation_depth: 0,
@@ -395,7 +424,8 @@ impl RawStoreEndpointRequest {
                     handle: buffer,
                     rights: BUFFER_RIGHT_READ,
                     deadline_ticks: deadline.ticks,
-                    operation_budget_ceiling: 0,
+                    // DescribeLocalWindow requires one operation unit before provider access.
+                    operation_budget_ceiling: 1,
                     deadline_epoch: deadline.clock_epoch,
                     transfer_mode: TransferMode::Borrow as u8,
                     delegation_depth: 0,
@@ -1666,6 +1696,15 @@ impl<const SLOTS: usize> RawStoreObjectPutStreamTable<SLOTS> {
         }
     }
 
+    /// Scrub a table retained in caller-owned storage when its sole runtime owner terminates.
+    /// No domain remains bound afterwards; subsequent operations fail closed.
+    pub fn scrub(&mut self) {
+        self.store_id.fill(0);
+        self.states.fill(None);
+        self.domains.fill(None);
+        self.next_ticket_epoch = 0;
+    }
+
     fn slot(&self, domain: RawStoreDomainId) -> Result<usize, RawStoreObjectPutStreamError> {
         self.domains
             .iter()
@@ -1697,10 +1736,7 @@ impl<const SLOTS: usize> RawStoreObjectPutStreamTable<SLOTS> {
 #[cfg(feature = "raw-store-format")]
 impl<const SLOTS: usize> Drop for RawStoreObjectPutStreamTable<SLOTS> {
     fn drop(&mut self) {
-        self.store_id.fill(0);
-        self.states.fill(None);
-        self.domains.fill(None);
-        self.next_ticket_epoch = 0;
+        self.scrub();
     }
 }
 
@@ -2677,12 +2713,14 @@ mod tests {
             RawStoreBootDomainBinding {
                 root_role_id: 6,
                 domain: RawStoreDomainId::new(7).unwrap(),
-                operations: &RAW_STORE_SERVICE_OPERATIONS,
+                operation_mask: raw_store_boot_operation_mask(&RAW_STORE_SERVICE_OPERATIONS)
+                    .unwrap(),
             },
             RawStoreBootDomainBinding {
                 root_role_id: 7,
                 domain: RawStoreDomainId::new(8).unwrap(),
-                operations: &RAW_STORE_SERVICE_OPERATIONS,
+                operation_mask: raw_store_boot_operation_mask(&RAW_STORE_SERVICE_OPERATIONS)
+                    .unwrap(),
             },
         ]
     }
@@ -2841,6 +2879,82 @@ mod tests {
                 disposition: RawStoreCommitDisposition::New,
             })
         );
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn object_put_stream_table_scrub_closes_domains_without_scrubbing_arena_payload() {
+        const SLOTS: usize = 2;
+        let bindings = stream_bindings();
+        let domain = bindings[0].domain;
+        let mut pages =
+            vec![[0xa5; RAW_STORE_PAGE_BYTES]; SLOTS * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT];
+        let mut arena = RawStoreObjectPutStagingArena::<SLOTS>::new(&mut pages).unwrap();
+        let mut table = RawStoreObjectPutStreamTable::<SLOTS>::new([0x51; 32], &bindings).unwrap();
+        let bytes = [1u8, 2, 3, 4];
+        let intent = RawStoreObjectPutIntent::new(
+            [0x51; 32],
+            domain,
+            7,
+            object_id(&bytes),
+            bytes.len() as u64,
+        )
+        .unwrap();
+        table
+            .begin_fresh(
+                RawStoreFreshObjectPutStream::for_test(intent, 10).unwrap(),
+                &mut arena,
+            )
+            .unwrap();
+        table.write_chunk(domain, 7, 0, &bytes, &mut arena).unwrap();
+        let prepared = match table
+            .prepare_commit(
+                intent,
+                RawStoreMutationAdmission::fresh_for_test(intent, 10).unwrap(),
+                10,
+                &mut arena,
+            )
+            .unwrap()
+        {
+            RawStoreObjectPutCommitAdmission::Fresh(prepared) => prepared,
+            RawStoreObjectPutCommitAdmission::Replay(_)
+            | RawStoreObjectPutCommitAdmission::Stale => {
+                panic!("fresh admission must retain the active stream")
+            }
+        };
+        drop(prepared);
+        assert_eq!(table.next_ticket_epoch, 1);
+        assert!(table.states[0].is_some());
+        assert_eq!(arena.slot_page(0, 0).unwrap()[..bytes.len()], bytes);
+
+        table.scrub();
+
+        assert_eq!(table.store_id, [0; 32]);
+        assert!(table.domains.iter().all(Option::is_none));
+        assert!(table.states.iter().all(Option::is_none));
+        assert_eq!(table.next_ticket_epoch, 0);
+        assert_eq!(
+            table.begin_fresh(
+                RawStoreFreshObjectPutStream::for_test(intent, 11).unwrap(),
+                &mut arena,
+            ),
+            Err(RawStoreObjectPutStreamError::IntentMismatch)
+        );
+        assert_eq!(
+            table.write_chunk(domain, 7, 0, &bytes, &mut arena),
+            Err(RawStoreObjectPutStreamError::DomainNotBound)
+        );
+
+        // The table only clears its metadata. Its caller-owned staging payload has a separate
+        // lifetime and is scrubbed explicitly by the arena owner.
+        assert_eq!(arena.slot_page(0, 0).unwrap()[..bytes.len()], bytes);
+        arena.scrub_slot(0).unwrap();
+        assert!(arena
+            .slot_pages(0, RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT)
+            .unwrap()
+            .iter()
+            .flatten()
+            .all(|byte| *byte == 0));
     }
 
     #[cfg(feature = "raw-store-format")]
@@ -3459,6 +3573,7 @@ mod tests {
                     assert_eq!(attachment.rights, rights);
                     assert_eq!(attachment.deadline_ticks, deadline.ticks);
                     assert_eq!(attachment.deadline_epoch, deadline.clock_epoch);
+                    assert_eq!(attachment.operation_budget_ceiling, 1);
                     assert_eq!(attachment.transfer_mode, TransferMode::Borrow as u8);
                 }
                 (None, None) => {}
@@ -3777,12 +3892,14 @@ mod tests {
             RawStoreBootDomainBinding {
                 root_role_id: 6,
                 domain: first,
-                operations: &RAW_STORE_SERVICE_OPERATIONS,
+                operation_mask: raw_store_boot_operation_mask(&RAW_STORE_SERVICE_OPERATIONS)
+                    .unwrap(),
             },
             RawStoreBootDomainBinding {
                 root_role_id: 7,
                 domain: second,
-                operations: &RAW_STORE_SERVICE_OPERATIONS,
+                operation_mask: raw_store_boot_operation_mask(&RAW_STORE_SERVICE_OPERATIONS)
+                    .unwrap(),
             },
         ];
         assert!(raw_store_boot_domain_bindings_are_canonical(&bindings));
@@ -3818,7 +3935,8 @@ mod tests {
             RawStoreBootDomainBinding {
                 root_role_id: 7,
                 domain: first,
-                operations: &RAW_STORE_SERVICE_OPERATIONS,
+                operation_mask: raw_store_boot_operation_mask(&RAW_STORE_SERVICE_OPERATIONS)
+                    .unwrap(),
             },
         ];
         assert!(!raw_store_boot_domain_bindings_are_canonical(

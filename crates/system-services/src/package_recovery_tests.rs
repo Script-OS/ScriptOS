@@ -76,6 +76,7 @@ fn recover(
 fn empty_history_does_not_require_an_empty_package_index() {
     let mut state = RecoveredJournal::new();
     assert_eq!(state.head(), Err(Error::NotRecovered));
+    assert_eq!(state.publication(REVISION), Err(Error::NotRecovered));
     assert_eq!(
         state
             .recover::<()>(
@@ -91,6 +92,8 @@ fn empty_history_does_not_require_an_empty_package_index() {
     );
     assert_eq!(state.head(), Ok(None));
     assert_eq!(state.lookup(CALLER, [1; 32]), Ok(None));
+    assert_eq!(state.publication(REVISION), Ok(None));
+    assert_eq!(state.publication([0; 32]), Err(Error::Input));
     assert_eq!(state.lookup(CALLER, [0; 32]), Err(Error::Input));
     assert_eq!(
         state.lookup(

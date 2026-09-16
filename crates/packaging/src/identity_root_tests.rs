@@ -48,7 +48,10 @@ fn identity_artifact_rechecks_four_object_digests_and_exact_machine_shape() {
     assert_eq!(profile.initial_handles.len(), IDENTITY_INITIAL_HANDLE_COUNT);
     assert_eq!(profile.bulk_buffer_windows.len(), 1);
     assert_eq!(profile.root_role_id, 9);
-    assert_eq!(profile.direct_dependency_mask, 1 << 5);
+    assert_eq!(
+        profile.direct_dependency_mask,
+        shared::system_boot::IDENTITY_START_AFTER_MASK
+    );
     assert_eq!(profile.entry_contract, IDENTITY_ENTRY_CONTRACT_ID);
     assert_eq!(
         profile.ready_contract_digest,
@@ -213,6 +216,10 @@ fn formal_identity_elf_is_checked_when_explicitly_supplied() {
     assert_eq!(
         profile.bulk_buffer_windows[0].owner_mapping_index,
         artifact.raw_mapping_index()
+    );
+    assert_eq!(
+        profile.bulk_buffer_windows[0].endpoint_client_slot,
+        shared::system_boot::IDENTITY_RAW_CLIENT_SLOT
     );
     println!("real Identity ELF: {} bytes; plan: {} bytes; image: {} bytes; raw mapping: {}; package: {:02x?}",
         elf.len(), artifact.plan().len(), artifact.image().len(), artifact.raw_mapping_index(), artifact.package_revision_digest());

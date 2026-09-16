@@ -22,6 +22,7 @@ const REINSTANTIATE: &[u8] = b"ScriptOS.EntropyReinstantiate.v1\0";
 const SEED: &[u8] = b"ScriptOS.EntropySeed.v1\0";
 const RESEED: &[u8] = b"ScriptOS.EntropyReseed.v1\0";
 const FILL: &[u8] = b"ScriptOS.RandomFill.v1\0";
+const BOOT_FAULT_REPLY_KEY: &[u8] = b"ScriptOS.BootFaultReplyKey.v1\0";
 const TEST: &[u8] = b"ScriptOS.DeterministicTest.v1";
 type HmacSha256 = Hmac<Sha256>;
 
@@ -818,27 +819,26 @@ impl ProductionEntropyCore {
         h.update(&[c.quality as u8]);
         h.finalize().into()
     }
-    pub fn generate(
+
+    fn boot_fault_reply_key_hash(&self, seq: u64) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(BOOT_FAULT_REPLY_KEY);
+        h.update(&self.boot_generation.to_le_bytes());
+        h.update(&self.root_role.to_le_bytes());
+        h.update(&self.entropy_epoch.to_le_bytes());
+        h.update(&seq.to_le_bytes());
+        h.finalize().into()
+    }
+
+    fn generate_with_domain<F>(
         &mut self,
-        c: &FillContext,
         now: ClockObservation,
         out: &mut [u8],
-    ) -> Result<GenerateReceipt, CoreError> {
-        if !c.valid() {
-            return Err(CoreError::InvalidIdentity);
-        }
-        if c.boot_generation != self.boot_generation || c.root_role != self.root_role {
-            return Err(CoreError::InvalidIdentity);
-        }
-        if out.is_empty() || out.len() > MAX_OUTPUT_BYTES {
-            return Err(CoreError::InvalidLength);
-        }
-        if self.exhausted {
-            return Err(CoreError::CounterExhausted);
-        }
-        if c.quality != Quality::Cryptographic {
-            return Err(CoreError::InvalidQuality);
-        }
+        make_additional_input: F,
+    ) -> Result<GenerateReceipt, CoreError>
+    where
+        F: FnOnce(&Self, u64) -> [u8; 32],
+    {
         if self.drbg.is_none() || self.state != State::CryptoReady {
             return Err(
                 if matches!(self.state, State::Unseeded | State::DegradedNoEntropy) {
@@ -890,11 +890,8 @@ impl ProductionEntropyCore {
         if seq == 0 {
             return Err(CoreError::CounterExhausted);
         }
-        let mut add = self.fill_hash(c, seq);
+        let mut add = make_additional_input(self, seq);
         {
-            // State and the preflight above establish that a DRBG is present;
-            // retain a typed fail-closed branch so an internal invariant
-            // violation cannot turn into a post-effect error.
             let drbg = match self.drbg.as_mut() {
                 Some(drbg) if drbg.reseed_counter != u64::MAX => drbg,
                 Some(_) | None => {
@@ -914,6 +911,43 @@ impl ProductionEntropyCore {
             output_sequence: seq,
             length: out.len() as u32,
         })
+    }
+
+    /// Dedicated bootstrap output from the same production DRBG and global output budget.
+    /// A lost deposit still consumes this sequence; the caller must erase its temporary bytes.
+    pub fn generate_boot_fault_reply_key(
+        &mut self,
+        now: ClockObservation,
+        out: &mut [u8; 32],
+    ) -> Result<GenerateReceipt, CoreError> {
+        if self.exhausted {
+            return Err(CoreError::CounterExhausted);
+        }
+        self.generate_with_domain(now, out, |core, seq| core.boot_fault_reply_key_hash(seq))
+    }
+
+    pub fn generate(
+        &mut self,
+        c: &FillContext,
+        now: ClockObservation,
+        out: &mut [u8],
+    ) -> Result<GenerateReceipt, CoreError> {
+        if !c.valid() {
+            return Err(CoreError::InvalidIdentity);
+        }
+        if c.boot_generation != self.boot_generation || c.root_role != self.root_role {
+            return Err(CoreError::InvalidIdentity);
+        }
+        if out.is_empty() || out.len() > MAX_OUTPUT_BYTES {
+            return Err(CoreError::InvalidLength);
+        }
+        if self.exhausted {
+            return Err(CoreError::CounterExhausted);
+        }
+        if c.quality != Quality::Cryptographic {
+            return Err(CoreError::InvalidQuality);
+        }
+        self.generate_with_domain(now, out, |core, seq| core.fill_hash(c, seq))
     }
 }
 impl Drop for ProductionEntropyCore {
@@ -1134,6 +1168,137 @@ mod tests {
             Ok(2)
         ));
         assert_ne!(x, y);
+    }
+
+    fn crypto_ready() -> ProductionEntropyCore {
+        let mut e = ProductionEntropyCore::production(1, 2, 1).unwrap_or_else(|_| unreachable!());
+        let a = batch(1);
+        let b = batch(99);
+        e.ingest_batch(ClockObservation { epoch: 1, ticks: 1 }, 1, 1, &a)
+            .unwrap_or_else(|_| unreachable!());
+        e.ingest_batch(ClockObservation { epoch: 1, ticks: 2 }, 1, 2, &b)
+            .unwrap_or_else(|_| unreachable!());
+        e
+    }
+
+    #[test]
+    fn boot_fault_key_uses_same_guards_without_touching_output_on_failure() {
+        let mut e = ProductionEntropyCore::production(1, 2, 1).unwrap_or_else(|_| unreachable!());
+        let mut output = [0xa5; 32];
+        assert!(
+            e.generate_boot_fault_reply_key(ClockObservation { epoch: 1, ticks: 1 }, &mut output)
+                == Err(CoreError::NotSeeded)
+        );
+        assert_eq!(output, [0xa5; 32]);
+
+        let mut e = crypto_ready();
+        let before = e.snapshot();
+        assert!(
+            e.generate_boot_fault_reply_key(ClockObservation { epoch: 0, ticks: 2 }, &mut output)
+                == Err(CoreError::ReseedRequired)
+        );
+        assert_eq!(output, [0xa5; 32]);
+        assert_eq!(e.snapshot().output_sequence, before.output_sequence);
+        assert!(
+            e.generate_boot_fault_reply_key(ClockObservation { epoch: 1, ticks: 2 }, &mut output)
+                == Err(CoreError::ReseedRequired)
+        );
+        assert_eq!(output, [0xa5; 32]);
+
+        let mut e = crypto_ready();
+        e.mark_provider_lost().unwrap_or_else(|_| unreachable!());
+        assert!(
+            e.generate_boot_fault_reply_key(ClockObservation { epoch: 1, ticks: 2 }, &mut output)
+                == Err(CoreError::ReseedRequired)
+        );
+        assert_eq!(output, [0xa5; 32]);
+    }
+
+    #[test]
+    fn boot_fault_key_is_domain_separated_but_shares_counters() {
+        let mut ordinary = crypto_ready();
+        let mut boot = crypto_ready();
+        let c = ctx(Quality::Cryptographic);
+        let mut ordinary_output = [0; 32];
+        let mut boot_output = [0; 32];
+        let ordinary_receipt = ordinary
+            .generate(
+                &c,
+                ClockObservation { epoch: 1, ticks: 2 },
+                &mut ordinary_output,
+            )
+            .unwrap_or_else(|_| unreachable!());
+        let boot_receipt = boot
+            .generate_boot_fault_reply_key(
+                ClockObservation { epoch: 1, ticks: 2 },
+                &mut boot_output,
+            )
+            .unwrap_or_else(|_| unreachable!());
+        assert_eq!(ordinary_receipt.output_sequence, 1);
+        assert_eq!(boot_receipt.output_sequence, 1);
+        assert_eq!(ordinary_receipt.entropy_epoch, boot_receipt.entropy_epoch);
+        assert_eq!(ordinary_receipt.length, 32);
+        assert_eq!(boot_receipt.length, 32);
+        assert_ne!(ordinary_output, boot_output);
+        assert!(ordinary.snapshot() == boot.snapshot());
+
+        let mut lost = crypto_ready();
+        let mut output = [0x3c; 32];
+        let before = lost.snapshot();
+        let _ = lost
+            .generate_boot_fault_reply_key(ClockObservation { epoch: 1, ticks: 2 }, &mut output);
+        assert_ne!(output, [0x3c; 32]);
+        assert_eq!(lost.snapshot().output_sequence, before.output_sequence + 1);
+        let first = output;
+        let receipt = lost
+            .generate(&c, ClockObservation { epoch: 1, ticks: 3 }, &mut output)
+            .unwrap_or_else(|_| unreachable!());
+        assert_eq!(receipt.output_sequence, 2);
+        assert_ne!(first, output);
+        assert_eq!(lost.generated_calls, 2);
+        assert_eq!(lost.generated_bytes, 64);
+    }
+
+    #[test]
+    fn boot_fault_key_respects_reseed_and_exhaustion_limits() {
+        let now = ClockObservation { epoch: 1, ticks: 2 };
+        for case in 0..7 {
+            let mut core = crypto_ready();
+            match case {
+                0 => core.generated_calls = MAX_GENERATE_CALLS,
+                1 => core.generated_bytes = MAX_GENERATED_BYTES - 31,
+                2 => core.output_sequence = u64::MAX,
+                3 => core.generated_calls = u64::MAX,
+                4 => core.exhausted = true,
+                5 => core.drbg.as_mut().unwrap().reseed_counter = u64::MAX,
+                _ => {
+                    core.mark_source_unavailable()
+                        .unwrap_or_else(|_| unreachable!());
+                }
+            }
+            if case == 6 {
+                core.state = State::DegradedNoEntropy;
+            }
+            let before = core.output_sequence;
+            let mut output = [0xA6; 32];
+            assert!(core
+                .generate_boot_fault_reply_key(now, &mut output)
+                .is_err());
+            assert_eq!(core.output_sequence, before);
+            assert_eq!(output, [0xA6; 32]);
+        }
+        let mut core = crypto_ready();
+        let mut output = [0xA6; 32];
+        assert!(
+            core.generate_boot_fault_reply_key(
+                ClockObservation {
+                    epoch: 1,
+                    ticks: 2 + MAX_AGE_TICKS
+                },
+                &mut output,
+            ) == Err(CoreError::ReseedRequired)
+        );
+        assert_eq!(output, [0xA6; 32]);
     }
     #[test]
     fn hostile_is_atomic() {

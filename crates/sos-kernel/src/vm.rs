@@ -79,11 +79,17 @@ pub const PRODUCTION_VM_POOL_PAGES: usize = 240;
 ///
 /// 这是 resident PTE 数量上限，不是页表覆盖范围上限。页表页与 leaf 数量没有
 /// `POOL_PAGES * 512` 的对应关系：只有带 R/W/X 的有效 PTE 才需要保存 exact
-/// [`ResidentPageId`]。当前 1024 项对应 4MiB resident working set；耗尽时在任何
+/// [`ResidentPageId`]，Device MMIO 和 prepare 中的 provider alias 也各占一项。
+/// 该索引独立于 HS 物理 arena，临时 import 页也计入峰值。耗尽时在任何
 /// leaf/PTE 发布前返回结构化错误。prepare 可以建立可逆的空页表路径，但必须由
-/// commit/abort 消耗。C3 接入正式 ResidentPage/commitment budget 时，必须由
-/// BootGeneration profile 联合核算并替换这一 M1 静态 ceiling。
+/// commit/abort 消耗。BootGeneration 仍须联合核算实际 boot、transport 和运行期
+/// alias/resident 峰值，物理 arena 大小本身不授予额外 leaf 或 commitment。
+#[cfg(not(feature = "c4-memory-import"))]
 pub const PRODUCTION_VM_LEAF_ATTACHMENTS: usize = 1024;
+/// C4 independently budgets PTE ownership, including device pages and transient aliases.
+/// The resident authority and boot materializer retain the smaller physical arena ceiling.
+#[cfg(feature = "c4-memory-import")]
+pub const PRODUCTION_VM_LEAF_ATTACHMENTS: usize = 4096;
 
 /// Sv39 canonical VA 判定：bits 63..39 必须全部等于 bit 38。
 pub const fn is_canonical_va(va: u64) -> bool {
@@ -242,9 +248,10 @@ impl AsidBinding {
 
 /// guest-physical backing 存在前对 exact page-table path 与 sparse leaf-ledger slot 的线性预留。
 /// 它不实现 Copy/Clone、不置 PTE `V`，必须在同一 outer mutation transaction 中绑定
-/// exact `ResolvedResidentPage` 或 abort。多个 boot mapping/root 逐页持有这些 token 时，
+/// exact `ResolvedResidentPage`、abort 或转存原 leaf ledger 的 retained phase。
+/// 多个 boot mapping/root 逐页持有这些 token 时，
 /// 后续 reservation 会自然看见前序真实 path/slot，不依赖 free-count snapshot。
-#[must_use = "a resident leaf reservation must be bound or aborted"]
+#[must_use = "a resident leaf reservation must be bound, aborted or retained by its owner"]
 pub(crate) struct PreparedLeafReservation {
     root: TableRef,
     va: u64,
@@ -507,7 +514,12 @@ impl LeafAttachment {
     const RESERVED_BIT: u32 = 1 << 31;
     /// PTE 仍 live，但 exact leaf 已被一个线性 unmap token 独占。
     const RETIRING_BIT: u32 = 1 << 30;
-    const STATE_MASK: u32 = Self::RESERVED_BIT | Self::RETIRING_BIT;
+    /// Reserved capacity owned across calls by the original anonymous transaction.
+    const RETAINED_BIT: u32 = 1 << 29;
+    /// A short install token currently owns the retained slot.
+    const RESUMED_BIT: u32 = 1 << 28;
+    const STATE_MASK: u32 =
+        Self::RESERVED_BIT | Self::RETIRING_BIT | Self::RETAINED_BIT | Self::RESUMED_BIT;
     const EMPTY_LOCATION: u32 = u32::MAX;
     const EMPTY: Self = Self {
         owner: LeafOwner::Empty,
@@ -532,6 +544,14 @@ impl LeafAttachment {
         !self.is_empty() && self.location & Self::RETIRING_BIT != 0
     }
 
+    const fn is_retained(self) -> bool {
+        !self.is_empty() && self.location & Self::RETAINED_BIT != 0
+    }
+
+    const fn is_resumed(self) -> bool {
+        !self.is_empty() && self.location & Self::RESUMED_BIT != 0
+    }
+
     const fn reserve(owner: LeafOwner, table: usize, slot: usize) -> Self {
         Self {
             owner,
@@ -540,7 +560,9 @@ impl LeafAttachment {
     }
 
     const fn publish(self) -> Self {
-        debug_assert!(self.is_reserved() && !self.is_retiring());
+        debug_assert!(
+            self.is_reserved() && !self.is_retiring() && (!self.is_retained() || self.is_resumed())
+        );
         Self {
             owner: self.owner,
             location: self.location & !Self::STATE_MASK,
@@ -848,8 +870,10 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         for index in 0..POOL_PAGES {
             pages.add(index).write([0; PT_ENTRIES]);
         }
-        core::ptr::addr_of_mut!((*out).leaf_attachments)
-            .write([LeafAttachment::EMPTY; LEAF_ATTACHMENTS]);
+        let attachments = core::ptr::addr_of_mut!((*out).leaf_attachments).cast::<LeafAttachment>();
+        for index in 0..LEAF_ATTACHMENTS {
+            attachments.add(index).write(LeafAttachment::EMPTY);
+        }
         let meta = core::ptr::addr_of_mut!((*out).meta).cast::<PoolPageMeta>();
         for index in 0..POOL_PAGES {
             meta.add(index).write(PoolPageMeta {
@@ -1355,6 +1379,151 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         })
     }
 
+    /// Persist the capacity in its original leaf ledger. No token is kept across an RPC,
+    /// no backing is accepted, and no user PTE becomes valid.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn retain_resident_leaf(&mut self, reservation: PreparedLeafReservation) {
+        let entry = self.leaf_attachments[reservation.attachment_index];
+        assert!(entry.is_reserved() && !entry.is_retained());
+        assert_eq!(entry.owner, LeafOwner::Resident(reservation.resident));
+        assert!(entry.matches(reservation.leaf_table, reservation.leaf_slot));
+        assert_eq!(self.pages[reservation.leaf_table][reservation.leaf_slot], 0);
+        self.leaf_attachments[reservation.attachment_index].location |=
+            LeafAttachment::RETAINED_BIT;
+    }
+
+    /// Resume exactly the retained path and slot, without allocation. A failed bind/install
+    /// restores this promise through the usual token abort; only explicit release refunds it.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn prepare_retained_resident_leaf(
+        &mut self,
+        root: TableRef,
+        va: u64,
+        resident: ResidentPageId,
+        perms: PagePerms,
+    ) -> Result<PreparedLeafReservation, VmError> {
+        if perms.write && perms.execute {
+            return Err(VmError::WxForbidden);
+        }
+        if perms.is_empty() || (perms.write && !perms.read) {
+            return Err(VmError::InvalidPerms);
+        }
+        let (leaf_table, leaf_slot, attachment_index) =
+            self.retained_resident_leaf(root, va, resident)?;
+        self.leaf_attachments[attachment_index].location |= LeafAttachment::RESUMED_BIT;
+        Ok(PreparedLeafReservation {
+            root,
+            va,
+            leaf_table,
+            leaf_slot,
+            resident,
+            perms,
+            attachment_index,
+        })
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn retained_resident_leaf(
+        &self,
+        root: TableRef,
+        va: u64,
+        resident: ResidentPageId,
+    ) -> Result<(usize, usize, usize), VmError> {
+        let path = self.locate_leaf_path(root, va)?;
+        if self.pages[path.leaf_table][path.l0] != 0 {
+            return Err(VmError::AlreadyMapped);
+        }
+        let (index, entry) = self
+            .leaf_attachment(path.leaf_table, path.l0)?
+            .ok_or(VmError::NotMapped)?;
+        if !entry.is_retained()
+            || entry.is_resumed()
+            || entry.owner != LeafOwner::Resident(resident)
+        {
+            return Err(VmError::LeafOwnerMismatch);
+        }
+        Ok((path.leaf_table, path.l0, index))
+    }
+
+    /// 返回整个 leaf ledger 是否仍引用该 resident。各生命周期 phase 均纳入，
+    /// 包括 retained/reserved/retiring；调用方据此确认 ReleasePending 已完全闭合。
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn has_resident_leaf(&self, resident: ResidentPageId) -> bool {
+        self.leaf_attachments.iter().copied().any(|attachment| {
+            !attachment.is_empty() && attachment.owner == LeafOwner::Resident(resident)
+        })
+    }
+
+    /// C4 anonymous fault terminal 的 effect-free leaf closure preflight。mapped
+    /// 分支复用 unmap 的完整只读校验；dormant 分支只接受 retained、未 resumed
+    /// 的 exact leaf。整个 ledger 必须只有这一项 resident，避免另一 root 或
+    /// retained alias 让一次 closure 错误地释放页 authority。
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn preflight_anonymous_leaf_release(
+        &self,
+        root: TableRef,
+        va: u64,
+        resident: ResidentPageId,
+        mapped: bool,
+    ) -> Result<(), VmError> {
+        if !resident.is_valid() {
+            return Err(VmError::InvalidResidentPage);
+        }
+        let (leaf_table, leaf_slot, attachment_index) = if mapped {
+            let (path, index) = self.validate_unmap_resident_4k(root, va, resident)?;
+            (path.leaf_table, path.l0, index)
+        } else {
+            self.retained_resident_leaf(root, va, resident)?
+        };
+
+        let mut count = 0usize;
+        let mut exact = false;
+        for (index, attachment) in self.leaf_attachments.iter().copied().enumerate() {
+            self.validate_leaf_attachment(attachment)?;
+            if attachment.owner != LeafOwner::Resident(resident) {
+                continue;
+            }
+            if mapped {
+                if attachment.is_reserved()
+                    || attachment.is_retiring()
+                    || attachment.is_retained()
+                    || attachment.is_resumed()
+                {
+                    return Err(VmError::Corrupt);
+                }
+            } else if !attachment.is_retained()
+                || attachment.is_resumed()
+                || !attachment.is_reserved()
+            {
+                return Err(VmError::Corrupt);
+            }
+            count = count.checked_add(1).ok_or(VmError::Corrupt)?;
+            if !attachment.matches(leaf_table, leaf_slot) {
+                return Err(VmError::Corrupt);
+            }
+            exact |= index == attachment_index;
+        }
+        if count != 1 || !exact {
+            return Err(VmError::Corrupt);
+        }
+        Ok(())
+    }
+
+    /// The caller has proved terminal abort/closure in the original operation journal.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn release_retained_resident_leaf(
+        &mut self,
+        root: TableRef,
+        va: u64,
+        resident: ResidentPageId,
+    ) -> Result<(), VmError> {
+        let (_, _, index) = self.retained_resident_leaf(root, va, resident)?;
+        self.leaf_attachments[index] = LeafAttachment::EMPTY;
+        self.prune_empty_path(root, va)
+            .expect("retained empty page-table path must remain well-formed");
+        Ok(())
+    }
+
     /// Backing gateway 已经产生 `ResolvedResidentPage` 后，把 reservation 绑定成最终
     /// PTE plan。失败时把原 token 一并返回，调用方仍可精确 abort，不能靠 drop 泄漏槽。
     pub(crate) fn bind_resolved_page(
@@ -1368,6 +1537,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         let reserved = self.leaf_attachments[reservation.attachment_index];
         if self.pages[reservation.leaf_table][reservation.leaf_slot] != 0
             || !reserved.is_reserved()
+            || (reserved.is_retained() && !reserved.is_resumed())
             || reserved.owner != LeafOwner::Resident(reservation.resident)
             || !reserved.matches(reservation.leaf_table, reservation.leaf_slot)
         {
@@ -1384,17 +1554,23 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         })
     }
 
-    /// 放弃 backing-independent leaf reservation。它只清 Reserved ledger，并裁剪只为
-    /// 该 token 建立、当前仍为空的中间表；没有 resident/PTE live fact 需要撤销。
+    /// 放弃 backing-independent leaf reservation。短预留归还原槽并裁剪空路径；从
+    /// retained phase 恢复的预留只归还独占权，保留原容量承诺。均没有 live PTE。
     pub(crate) fn abort_leaf_reservation(&mut self, reservation: PreparedLeafReservation) {
         assert_eq!(self.pages[reservation.leaf_table][reservation.leaf_slot], 0);
         let reserved = self.leaf_attachments[reservation.attachment_index];
         assert!(
             reserved.is_reserved()
+                && (!reserved.is_retained() || reserved.is_resumed())
                 && reserved.owner == LeafOwner::Resident(reservation.resident)
                 && reserved.matches(reservation.leaf_table, reservation.leaf_slot),
             "aborted resident leaf reservation must remain exact"
         );
+        if reserved.is_retained() {
+            self.leaf_attachments[reservation.attachment_index].location &=
+                !LeafAttachment::RESUMED_BIT;
+            return;
+        }
         self.leaf_attachments[reservation.attachment_index] = LeafAttachment::EMPTY;
         self.prune_empty_path(reservation.root, reservation.va)
             .expect("reserved empty page-table path must remain well-formed");
@@ -1527,6 +1703,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         let reserved = self.leaf_attachments[prepared.attachment_index];
         assert!(
             reserved.is_reserved()
+                && (!reserved.is_retained() || reserved.is_resumed())
                 && reserved.owner == LeafOwner::Resident(prepared.page.id)
                 && reserved.matches(prepared.leaf_table, prepared.leaf_slot),
             "prepared leaf attachment reservation must remain exact"
@@ -1543,17 +1720,23 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         }
     }
 
-    /// 放弃尚未发布的 VM plan。先释放 Reserved ledger，再裁剪只为该 plan
-    /// 建立且仍为空的中间表；若清除了 parent PTE，shootdown 先于页表页复用。
+    /// 放弃尚未发布的 VM plan。retained 容量回到休眠；短预留释放原槽与空路径。
+    /// 若清除了 parent PTE，shootdown 先于页表页复用。
     pub(crate) fn abort_prepared_map(&mut self, prepared: PreparedPageMap) {
         assert_eq!(self.pages[prepared.leaf_table][prepared.leaf_slot], 0);
         let reserved = self.leaf_attachments[prepared.attachment_index];
         assert!(
             reserved.is_reserved()
+                && (!reserved.is_retained() || reserved.is_resumed())
                 && reserved.owner == LeafOwner::Resident(prepared.page.id)
                 && reserved.matches(prepared.leaf_table, prepared.leaf_slot),
             "aborted leaf attachment reservation must remain exact"
         );
+        if reserved.is_retained() {
+            self.leaf_attachments[prepared.attachment_index].location &=
+                !LeafAttachment::RESUMED_BIT;
+            return;
+        }
         self.leaf_attachments[prepared.attachment_index] = LeafAttachment::EMPTY;
         self.prune_empty_path(prepared.root, prepared.va)
             .expect("prepared empty page-table path must remain well-formed");
@@ -1625,6 +1808,29 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         va: u64,
         expected: ResidentPageId,
     ) -> Result<PreparedPageUnmap, VmError> {
+        let (path, attachment_index) = self.validate_unmap_resident_4k(root, va, expected)?;
+        let pte = self.pages[path.leaf_table][path.l0];
+        let attachment = self.leaf_attachments[attachment_index];
+        self.leaf_attachments[attachment_index] = attachment.retire();
+        Ok(PreparedPageUnmap {
+            root,
+            va,
+            path,
+            resident: expected,
+            pte,
+            attachment_index,
+        })
+    }
+
+    /// `prepare_unmap_resident_4k` 的完整只读校验。C4 anonymous leaf closure
+    /// preflight 复用此处，不能通过 prepare/abort 模拟检查，因为那会改变
+    /// attachment 的 Retiring 状态。
+    fn validate_unmap_resident_4k(
+        &self,
+        root: TableRef,
+        va: u64,
+        expected: ResidentPageId,
+    ) -> Result<(LeafPath, usize), VmError> {
         if !expected.is_valid() {
             return Err(VmError::InvalidResidentPage);
         }
@@ -1642,15 +1848,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         if attachment.owner != LeafOwner::Resident(expected) {
             return Err(VmError::LeafOwnerMismatch);
         }
-        self.leaf_attachments[attachment_index] = attachment.retire();
-        Ok(PreparedPageUnmap {
-            root,
-            va,
-            path,
-            resident: expected,
-            pte,
-            attachment_index,
-        })
+        Ok((path, attachment_index))
     }
 
     /// 放弃尚未使 PTE 失效的撤销计划。exact PTE/owner/path 必须仍与
@@ -2532,6 +2730,10 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         if !attachment.owner.is_valid()
             || attachment.location == LeafAttachment::EMPTY_LOCATION
             || (attachment.is_reserved() && attachment.is_retiring())
+            || (attachment.is_resumed() && !attachment.is_retained())
+            || (attachment.is_retained()
+                && (!attachment.is_reserved()
+                    || !matches!(attachment.owner, LeafOwner::Resident(_))))
             || attachment.table() >= POOL_PAGES
             || attachment.slot() >= PT_ENTRIES
         {
@@ -2730,6 +2932,12 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
                 for l0 in 0..PT_ENTRIES {
                     let entry0 = self.pages[leaf_table][l0];
                     let live = leaf_pte_is_live(entry0)?;
+                    if !live {
+                        // The reverse ledger walk below rejects every reachable attachment
+                        // without a live PTE, including hidden reservations. Only live PTEs
+                        // need the forward lookup for a missing or duplicate attachment.
+                        continue;
+                    }
                     let attachment = self.leaf_attachment(leaf_table, l0)?;
                     match (live, attachment) {
                         (false, None) => continue,
@@ -2783,6 +2991,9 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     /// Return whether `target` is reachable from this exact Sv39 root and, when it is,
     /// whether it is reached at the L0-table level where leaf attachments are legal.
     /// The walk is structurally bounded by Sv39's fixed depth and needs no pool-sized journal.
+    /// Its sole caller, `count_and_hash_detachable_root_leaves`, verifies the supervisor
+    /// branch once before the complete read-only walk. No callback or mutation occurs between
+    /// that check and these membership queries; commit repeats the complete preflight.
     fn table_membership_in_root(
         &self,
         root_index: usize,
@@ -2791,7 +3002,6 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         if root_index >= POOL_PAGES || target >= POOL_PAGES {
             return Err(VmError::Corrupt);
         }
-        self.verify_root_supervisor_branch(root_index)?;
         if root_index == target {
             return Ok((true, false));
         }
@@ -3272,6 +3482,49 @@ mod tests {
             "a drifted old root may not reach the hardware edge"
         );
         assert_eq!(core.test_translation_closures(), closures);
+    }
+
+    #[test]
+    fn supervisor_branch_drift_blocks_detach_prepare_and_commit_before_mutation() {
+        let (mut arena, seal) = test_supervisor_branch();
+        let mut core = Core::new();
+        core.adopt_bootstrap_supervisor_branch(seal).unwrap();
+        let (root, _) = alloc_space(&mut core);
+        let ordinary = 2 * L2_SPAN;
+        core.map_4k(root, ordinary, RW).unwrap();
+        let before_pages = core.pages;
+        let before_attachments = core.leaf_attachments;
+        let closures = core.test_translation_closures();
+
+        arena.pages[2][0] ^= PTE_A;
+        assert!(matches!(
+            core.prepare_detach_resident_root(root),
+            Err(VmError::Corrupt)
+        ));
+        assert_eq!(core.pages, before_pages);
+        assert_eq!(core.test_translation_closures(), closures);
+
+        arena.pages[2][0] ^= PTE_A;
+        let prepared = core.prepare_detach_resident_root(root).unwrap();
+        arena.pages[2][0] ^= PTE_A;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            core.commit_prepared_detach_resident_root(prepared);
+        }));
+        assert!(result.is_err(), "commit must recheck the live branch");
+        assert_eq!(core.pages, before_pages);
+        for (actual, before) in core.leaf_attachments.iter().zip(before_attachments) {
+            assert_eq!(actual.owner, before.owner);
+            assert_eq!(actual.location, before.location);
+        }
+        assert_eq!(core.test_translation_closures(), closures);
+
+        arena.pages[2][0] ^= PTE_A;
+        assert_eq!(core.query_perms(root, ordinary), Ok(Some(RW)));
+        let prepared = core.prepare_detach_resident_root(root).unwrap();
+        assert_eq!(prepared.leaf_count(), 1);
+        core.commit_prepared_detach_resident_root(prepared);
+        assert_eq!(core.query_perms(root, ordinary), Ok(None));
+        assert_eq!(core.test_translation_closures(), closures + 1);
     }
 
     #[test]
@@ -3883,6 +4136,222 @@ mod tests {
         assert_eq!(core.free_leaf_attachments(), free_attachments);
     }
 
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn retained_leaf_survives_capacity_exhaustion_and_failed_materialization() {
+        let mut core = VmCore::<3, 2, 2>::new();
+        let (root, _) = alloc_space(&mut core);
+        let va = 0x4000_0000;
+        let page = ResolvedResidentPage::for_test(92);
+        let other = ResolvedResidentPage::for_test(93);
+        let leaf = core.reserve_resident_leaf(root, va, page.id, RW).unwrap();
+        core.retain_resident_leaf(leaf);
+        let sibling = core
+            .reserve_resident_leaf(root, va + PAGE_SIZE, other.id, RW)
+            .unwrap();
+        core.retain_resident_leaf(sibling);
+        assert_eq!((core.free_pages(), core.free_leaf_attachments()), (0, 0));
+        assert_eq!(core.query_perms(root, va), Ok(None));
+        assert_eq!(core.query_resident(root, va), Ok(None));
+        assert_eq!(core.free_root(root), Err(VmError::Corrupt));
+        assert_eq!(
+            core.reserve_resident_leaf(root, va, page.id, RW).err(),
+            Some(VmError::AlreadyMapped)
+        );
+        assert_eq!(
+            core.reserve_resident_leaf(root, va + 2 * PAGE_SIZE, page.id, RW)
+                .err(),
+            Some(VmError::AttachmentExhausted)
+        );
+        assert_eq!(
+            core.prepare_retained_resident_leaf(root, va, other.id, RW)
+                .err(),
+            Some(VmError::LeafOwnerMismatch)
+        );
+        assert_eq!(
+            core.release_retained_resident_leaf(root, va, other.id),
+            Err(VmError::LeafOwnerMismatch)
+        );
+        let resumed = core
+            .prepare_retained_resident_leaf(root, va, page.id, RW)
+            .unwrap();
+        assert_eq!(
+            core.prepare_retained_resident_leaf(root, va, page.id, RW)
+                .err(),
+            Some(VmError::LeafOwnerMismatch)
+        );
+        assert_eq!(
+            core.release_retained_resident_leaf(root, va, page.id),
+            Err(VmError::LeafOwnerMismatch)
+        );
+        let (error, resumed) = match core.bind_resolved_page(resumed, other) {
+            Err(failure) => failure,
+            Ok(_) => panic!("wrong backing consumed a retained promise"),
+        };
+        assert_eq!(error, VmError::InvalidResidentPage);
+        core.abort_leaf_reservation(resumed);
+        assert_eq!((core.free_pages(), core.free_leaf_attachments()), (0, 0));
+        let resumed = core
+            .prepare_retained_resident_leaf(root, va, page.id, RW)
+            .unwrap();
+        let prepared = core
+            .bind_resolved_page(resumed, page)
+            .unwrap_or_else(|_| panic!("exact bind"));
+        core.abort_prepared_map(prepared);
+        assert_eq!((core.free_pages(), core.free_leaf_attachments()), (0, 0));
+        let resumed = core
+            .prepare_retained_resident_leaf(root, va, page.id, RW)
+            .unwrap();
+        let prepared = core
+            .bind_resolved_page(resumed, page)
+            .unwrap_or_else(|_| panic!("exact bind"));
+        core.commit_prepared_map(prepared);
+        assert_eq!(core.query_user_resident(root, va), Ok(Some((RW, page.id))));
+        assert_eq!(
+            core.release_retained_resident_leaf(root, va, page.id),
+            Err(VmError::AlreadyMapped)
+        );
+        assert_eq!(core.unmap_4k(root, va), Ok(page.id));
+        // The dormant sibling pins the same page-table path after live-page removal.
+        assert_eq!((core.free_pages(), core.free_leaf_attachments()), (0, 1));
+        core.release_retained_resident_leaf(root, va + PAGE_SIZE, other.id)
+            .unwrap();
+        assert_eq!((core.free_pages(), core.free_leaf_attachments()), (2, 2));
+        core.free_root(root).unwrap();
+        let replacement = core.alloc_root().unwrap();
+        assert_ne!(root, replacement);
+        assert_eq!(
+            core.prepare_retained_resident_leaf(root, va, page.id, RW)
+                .err(),
+            Some(VmError::StaleTable)
+        );
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn anonymous_leaf_release_preflight_is_exact_and_effect_free() {
+        let mut core = VmCore::<4, 2, 2>::new();
+        let (root, _) = alloc_space(&mut core);
+        let va = 0x4000_0000;
+        let page = ResolvedResidentPage::for_test(0x5a0);
+        core.map_resident_4k(root, va, page, RW).unwrap();
+        let pages = core.pages;
+        let attachments = core
+            .leaf_attachments
+            .map(|attachment| (attachment.owner, attachment.location));
+        let free_pages = core.free_pages();
+        let free_attachments = core.free_leaf_attachments();
+        let closures = core.test_translation_closures();
+
+        assert_eq!(
+            core.preflight_anonymous_leaf_release(root, va, page.id, true),
+            Ok(())
+        );
+        assert!(core.has_resident_leaf(page.id));
+        assert_eq!(core.pages, pages);
+        assert_eq!(
+            core.leaf_attachments
+                .map(|attachment| (attachment.owner, attachment.location)),
+            attachments
+        );
+        assert_eq!(core.free_pages(), free_pages);
+        assert_eq!(core.free_leaf_attachments(), free_attachments);
+        assert_eq!(core.test_translation_closures(), closures);
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn anonymous_leaf_release_preflight_rejects_retained_alias() {
+        let mut core = VmCore::<6, 3, 3>::new();
+        let (root, _) = alloc_space(&mut core);
+        let (alias_root, _) = alloc_space(&mut core);
+        let va = 0x4000_0000;
+        let page = ResolvedResidentPage::for_test(0x5a1);
+        let first = core.reserve_resident_leaf(root, va, page.id, RW).unwrap();
+        core.retain_resident_leaf(first);
+        let alias = core
+            .reserve_resident_leaf(alias_root, va, page.id, RW)
+            .unwrap();
+        core.retain_resident_leaf(alias);
+        let same_root_alias = core
+            .reserve_resident_leaf(root, va + PAGE_SIZE, page.id, RW)
+            .unwrap();
+        core.retain_resident_leaf(same_root_alias);
+        assert!(core.has_resident_leaf(page.id));
+        let pages = core.pages;
+        let attachments = core
+            .leaf_attachments
+            .map(|attachment| (attachment.owner, attachment.location));
+
+        assert_eq!(
+            core.preflight_anonymous_leaf_release(root, va, page.id, false),
+            Err(VmError::Corrupt)
+        );
+        assert_eq!(core.pages, pages);
+        assert_eq!(
+            core.leaf_attachments
+                .map(|attachment| (attachment.owner, attachment.location)),
+            attachments
+        );
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn anonymous_leaf_release_preflight_rejects_wrong_owner_and_resumed_leaf() {
+        let mut core = VmCore::<4, 2, 2>::new();
+        let (root, _) = alloc_space(&mut core);
+        let va = 0x4000_0000;
+        let page = ResolvedResidentPage::for_test(0x5a2);
+        let wrong = ResolvedResidentPage::for_test(0x5a3);
+        let reservation = core.reserve_resident_leaf(root, va, page.id, RW).unwrap();
+        core.retain_resident_leaf(reservation);
+
+        assert_eq!(
+            core.preflight_anonymous_leaf_release(root, va, wrong.id, false),
+            Err(VmError::LeafOwnerMismatch)
+        );
+        let resumed = core
+            .prepare_retained_resident_leaf(root, va, page.id, RW)
+            .unwrap();
+        assert_eq!(
+            core.preflight_anonymous_leaf_release(root, va, page.id, false),
+            Err(VmError::LeafOwnerMismatch)
+        );
+        core.abort_leaf_reservation(resumed);
+        assert_eq!(
+            core.preflight_anonymous_leaf_release(root, va, page.id, false),
+            Ok(())
+        );
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn malformed_retained_phase_never_becomes_a_live_or_free_leaf() {
+        let mut core = Core::new();
+        let (root, _) = alloc_space(&mut core);
+        let va = 0x4000_0000;
+        let page = ResolvedResidentPage::for_test(92);
+        let leaf = core.reserve_resident_leaf(root, va, page.id, RW).unwrap();
+        let index = leaf.attachment_index;
+        core.retain_resident_leaf(leaf);
+        let original = core.leaf_attachments[index];
+        for location in [
+            original.location & !LeafAttachment::RESERVED_BIT,
+            (original.location & !LeafAttachment::RETAINED_BIT) | LeafAttachment::RESUMED_BIT,
+            original.location | LeafAttachment::RETIRING_BIT,
+        ] {
+            core.leaf_attachments[index].location = location;
+            assert_eq!(
+                core.release_retained_resident_leaf(root, va, page.id),
+                Err(VmError::Corrupt)
+            );
+            assert_eq!(core.free_root(root), Err(VmError::Corrupt));
+        }
+        core.leaf_attachments[index] = original;
+        core.release_retained_resident_leaf(root, va, page.id)
+            .unwrap();
+    }
+
     #[test]
     fn wrong_resident_bind_returns_the_linear_reservation_for_abort() {
         let mut core = Core::new();
@@ -3985,6 +4454,60 @@ mod tests {
             core.resolve_device_page(owner, core.page_pool_gpa_base)
                 .err(),
             Some(VmError::InvalidResidentPage)
+        );
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn c4_leaf_index_counts_devices_and_aliases_beyond_physical_resident_capacity() {
+        let mut core = Core::new();
+        let (root, _) = alloc_space(&mut core);
+        let resident_base = 0x4000_0000;
+        let device_base = 0x4100_0000;
+        let alias_base = 0x4120_0000;
+        let first_resident = ResolvedResidentPage::for_test(0);
+
+        for index in 0..2048usize {
+            let page = ResolvedResidentPage::for_test(index as u64);
+            core.map_resident_4k(root, resident_base + (index as u64) * PAGE_SIZE, page, RW)
+                .unwrap();
+        }
+        assert_eq!(
+            core.query_resident(root, resident_base),
+            Ok(Some(first_resident.resident_id()))
+        );
+
+        for index in 0..256usize {
+            let owner = DevicePteOwner::new(index as u32 + 1, 1, index as u64 + 1).unwrap();
+            let va = device_base + (index as u64) * PAGE_SIZE;
+            let prepared = core.prepare_map_device_4k(root, va, owner, true).unwrap();
+            let page = core
+                .resolve_device_page(owner, 0x2000_0000 + (index as u64) * PAGE_SIZE)
+                .unwrap();
+            core.commit_prepared_device_map(prepared, page);
+        }
+        let last_device = DevicePteOwner::new(256, 1, 256).unwrap();
+        assert_eq!(
+            core.query_device_owner(root, device_base + 255 * PAGE_SIZE),
+            Ok(Some(last_device))
+        );
+
+        for index in 0..11usize {
+            core.map_resident_4k(
+                root,
+                alias_base + (index as u64) * PAGE_SIZE,
+                first_resident,
+                RW,
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            core.query_resident(root, alias_base),
+            Ok(Some(first_resident.resident_id()))
+        );
+        assert_eq!(
+            core.free_leaf_attachments() as isize,
+            PRODUCTION_VM_LEAF_ATTACHMENTS as isize - 2315
         );
     }
 

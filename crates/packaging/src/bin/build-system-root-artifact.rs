@@ -66,6 +66,7 @@ fn run() -> Result<(), String> {
             raw_store_bulk_buffer_page_count: arguments
                 .system_root_contract
                 .raw_store_bulk_buffer_page_count(),
+            raw_store_staging_page_count: 0,
             audit_spool: false,
         },
         SystemRootBuildProvenance {

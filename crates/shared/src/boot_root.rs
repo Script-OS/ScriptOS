@@ -8,8 +8,14 @@ use crate::device_gateway::{DEVICE_INTERFACE_ID, DEVICE_INTERFACE_REVISION, DEVI
 use crate::kernel_abi::{
     ExecutionClass, TrapAbiClass, AUDIT_STREAM_INTERFACE_ID, AUDIT_STREAM_INTERFACE_REVISION,
     AUDIT_STREAM_KNOWN_RIGHTS, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
-    BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION, CLOCK_RIGHT_READ_NOW, MEMORY_CONTROL_INTERFACE_ID,
-    MEMORY_CONTROL_INTERFACE_REVISION, MEMORY_CONTROL_KNOWN_RIGHTS,
+    BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION, C3_MEMORY_CONTROL_INTERFACE_ID,
+    C3_MEMORY_CONTROL_INTERFACE_REVISION, C3_MEMORY_CONTROL_KNOWN_RIGHTS,
+    C4_MEMORY_CONTROL_INTERFACE_ID, C4_MEMORY_CONTROL_INTERFACE_REVISION,
+    C4_MEMORY_CONTROL_KNOWN_RIGHTS, CLOCK_RIGHT_READ_NOW,
+};
+#[cfg(test)]
+use crate::kernel_abi::{
+    MEMORY_CONTROL_INTERFACE_ID, MEMORY_CONTROL_INTERFACE_REVISION, MEMORY_CONTROL_KNOWN_RIGHTS,
 };
 use crate::memory_security::MemorySecurityClass;
 use crate::startup_abi::{
@@ -855,9 +861,7 @@ fn validate_handle_shape(intent: InitialHandleIntent) -> Result<(), BootRootPlan
         BootHandleSourceKind::MemoryControl => {
             if intent.resource_key != 0
                 || intent.source_root_index != NO_ROOT_INDEX
-                || intent.interface_revision != MEMORY_CONTROL_INTERFACE_REVISION
-                || intent.interface_id != MEMORY_CONTROL_INTERFACE_ID
-                || intent.rights != MEMORY_CONTROL_KNOWN_RIGHTS
+                || !memory_control_triplet_valid(intent)
                 || intent.operation_budget == 0
                 || intent.delegation_depth != 0
                 || intent.resource_units != 0
@@ -880,6 +884,15 @@ fn validate_handle_shape(intent: InitialHandleIntent) -> Result<(), BootRootPlan
         }
     }
     Ok(())
+}
+
+fn memory_control_triplet_valid(intent: InitialHandleIntent) -> bool {
+    (intent.interface_id == C3_MEMORY_CONTROL_INTERFACE_ID
+        && intent.interface_revision == C3_MEMORY_CONTROL_INTERFACE_REVISION
+        && intent.rights == C3_MEMORY_CONTROL_KNOWN_RIGHTS)
+        || (intent.interface_id == C4_MEMORY_CONTROL_INTERFACE_ID
+            && intent.interface_revision == C4_MEMORY_CONTROL_INTERFACE_REVISION
+            && intent.rights == C4_MEMORY_CONTROL_KNOWN_RIGHTS)
 }
 
 fn exact_slice(bytes: &[u8], offset: usize, length: usize) -> Result<&[u8], BootRootPlanError> {
@@ -1114,7 +1127,7 @@ mod tests {
         image[startup + 120] = 1;
         assert_eq!(
             plan.validate_image_bytes(3, &image).unwrap_err(),
-            BootRootPlanError::StartupData(StartupDataError::NonZeroReserved)
+            BootRootPlanError::StartupData(StartupDataError::InvalidProvisioning)
         );
 
         let mut image = valid_image_bytes();
@@ -1458,6 +1471,52 @@ mod tests {
         assert_eq!(
             view.intent(0).unwrap().source_kind,
             BootHandleSourceKind::MemoryControl
+        );
+        let mut c3 = control.clone();
+        put_u32(&mut c3, record + 20, C3_MEMORY_CONTROL_INTERFACE_REVISION);
+        put_u64(&mut c3, record + 24, C3_MEMORY_CONTROL_KNOWN_RIGHTS);
+        put_u64(&mut c3, record + 48, C3_MEMORY_CONTROL_INTERFACE_ID[0]);
+        put_u64(&mut c3, record + 56, C3_MEMORY_CONTROL_INTERFACE_ID[1]);
+        assert!(InitialHandlePlanView::parse(&c3).is_ok());
+        let mut mixed = control.clone();
+        put_u32(
+            &mut mixed,
+            record + 20,
+            C3_MEMORY_CONTROL_INTERFACE_REVISION,
+        );
+        put_u64(&mut mixed, record + 24, C4_MEMORY_CONTROL_KNOWN_RIGHTS);
+        assert_eq!(
+            InitialHandlePlanView::parse(&mixed).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
+        );
+        let mut mixed = control.clone();
+        put_u32(
+            &mut mixed,
+            record + 20,
+            C4_MEMORY_CONTROL_INTERFACE_REVISION,
+        );
+        put_u64(&mut mixed, record + 24, C3_MEMORY_CONTROL_KNOWN_RIGHTS);
+        assert_eq!(
+            InitialHandlePlanView::parse(&mixed).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
+        );
+        let mut bad_id = control.clone();
+        put_u64(&mut bad_id, record + 48, 1);
+        assert_eq!(
+            InitialHandlePlanView::parse(&bad_id).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
+        );
+        let mut crossed_id = control.clone();
+        let crossed = if cfg!(feature = "c4-memory-import") {
+            C3_MEMORY_CONTROL_INTERFACE_ID
+        } else {
+            C4_MEMORY_CONTROL_INTERFACE_ID
+        };
+        put_u64(&mut crossed_id, record + 48, crossed[0]);
+        put_u64(&mut crossed_id, record + 56, crossed[1]);
+        assert_eq!(
+            InitialHandlePlanView::parse(&crossed_id).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
         );
 
         let mut wrong_rights = control.clone();

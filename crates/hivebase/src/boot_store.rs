@@ -85,6 +85,16 @@ impl<'keys> BootMachinePolicy<'keys> {
     fn from_validated_manifest<'roots>(
         manifest: MachineGenerationManifest<'keys, 'roots>,
     ) -> Result<Self, BootStoreError> {
+        // The original workspace owner binds the complete runtime journal before Frozen.
+        // Reject a binary compiled without the matching import/journal contract.
+        if manifest
+            .boot_service_set_policy()
+            .runtime_memory()
+            .is_some()
+            && !cfg!(feature = "c4-memory-import")
+        {
+            return Err(BootStoreError::InvalidPolicy);
+        }
         let machine_policy_epoch = manifest.machine_policy_epoch();
         let block_resource_digest = manifest.block_resource_digest();
         let logical_block_bytes = manifest.logical_block_bytes();
@@ -2014,6 +2024,9 @@ mod tests {
             grant_policy_revision: 1,
             initial_handle_count: 0,
             launch_timeout_ticks: 1,
+            layout_window_start: 0x4000_0000,
+            layout_window_end: 0x8000_0000,
+            max_stack_random_padding: 0x100,
             initial_handles: &[],
             driver_dma_windows: &[],
             bulk_buffer_windows: &[],
@@ -2060,6 +2073,7 @@ mod tests {
             1,
             provenance_keys,
             profile,
+            shared::bootstrap_catalog::CatalogBinding::new([1; 32], [2; 32], 32, [3; 32]).unwrap(),
         )
         .unwrap();
         BootMachinePolicy::from_manifest(manifest).unwrap()
@@ -2130,7 +2144,11 @@ mod tests {
         candidate_attempts_started: u32,
     ) -> BootControlAuthority<'a> {
         let policy = policy(keys);
-        let resource = BootBlockResourceFact::for_test([3; 32], 512, 20_000);
+        let resource = BootBlockResourceFact::for_test(
+            canonical_platform_resource_digest(machine_resource()),
+            512,
+            20_000,
+        );
         let admitted = policy.admit_device(resource).unwrap();
         let first = control_state(policy, candidate_attempts_started)
             .encode()
@@ -2227,10 +2245,55 @@ mod tests {
             1,
             provenance_keys,
             profile,
+            shared::bootstrap_catalog::CatalogBinding::new([1; 32], [2; 32], 32, [3; 32]).unwrap(),
         )
         .unwrap();
         let reordered = BootMachinePolicy::from_manifest(reordered_manifest).unwrap();
         assert_ne!(machine_policy.policy_digest(), reordered.policy_digest());
+
+        let limits = shared::resource_policy::MemoryPageLimits {
+            virtual_pages: 1024,
+            preserve_pages: 512,
+            resident_pages: 256,
+        };
+        let children = roots.map(|root| shared::boot_policy::MachineBootRootMemoryPolicy {
+            root_role_id: root.root_role_id,
+            limits,
+        });
+        let memory = shared::boot_policy::BootServiceSetMemoryPolicyProfile {
+            workspace: limits,
+            reserves: shared::boot_policy::MachineMemoryReserves {
+                machine_pages: 512,
+                workspace_pages: 512,
+                pager_pages: 512,
+                reclaim_pages: 512,
+            },
+            roots: &children,
+        };
+        let future = MachineGenerationManifest::new(
+            7,
+            machine_resource(),
+            canonical_platform_resource_digest(machine_resource()),
+            512,
+            control,
+            slots,
+            kernel_profile(),
+            device_aperture(),
+            3,
+            &keys,
+            1,
+            provenance_keys,
+            BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &memory).unwrap(),
+            shared::bootstrap_catalog::CatalogBinding::new([1; 32], [2; 32], 32, [3; 32]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(future.validate(), Ok(()));
+        let result = BootMachinePolicy::from_manifest(future);
+        if cfg!(feature = "c4-memory-import") {
+            assert_eq!(result.unwrap().policy_digest(), future.policy_digest());
+        } else {
+            assert!(matches!(result, Err(BootStoreError::InvalidPolicy)));
+        }
     }
 
     #[test]
@@ -2263,7 +2326,11 @@ mod tests {
             boot_attempt: 13,
             trust_policy_epoch: 7,
             machine_policy_digest: machine_policy.policy_digest(),
-            resource: BootBlockResourceFact::for_test([3; 32], 512, 20_000),
+            resource: BootBlockResourceFact::for_test(
+                canonical_platform_resource_digest(machine_resource()),
+                512,
+                20_000,
+            ),
         };
         let first = payload_read_plan(machine_policy, selected, 0).unwrap();
         assert_eq!(first.logical_lba, 6144 + 8);
@@ -2387,6 +2454,7 @@ mod tests {
             1,
             provenance_keys,
             profile,
+            shared::bootstrap_catalog::CatalogBinding::new([1; 32], [2; 32], 32, [3; 32]).unwrap(),
         )
         .is_none());
         assert!(MachineGenerationManifest::new(
@@ -2403,6 +2471,7 @@ mod tests {
             1,
             provenance_keys,
             profile,
+            shared::bootstrap_catalog::CatalogBinding::new([1; 32], [2; 32], 32, [3; 32]).unwrap(),
         )
         .is_none());
         let overlapping_slot = [slots[0], BootBlockRange::new(6000, 4096).unwrap()];
@@ -2420,6 +2489,7 @@ mod tests {
             1,
             provenance_keys,
             profile,
+            shared::bootstrap_catalog::CatalogBinding::new([1; 32], [2; 32], 32, [3; 32]).unwrap(),
         )
         .is_none());
     }
@@ -2428,7 +2498,11 @@ mod tests {
     fn device_admission_is_exact_and_precedes_io() {
         let keys = keys();
         let policy = policy(&keys);
-        let exact = BootBlockResourceFact::for_test([3; 32], 512, 20_000);
+        let exact = BootBlockResourceFact::for_test(
+            canonical_platform_resource_digest(machine_resource()),
+            512,
+            20_000,
+        );
         let admitted = policy.admit_device(exact).unwrap();
         assert_eq!(admitted.resource(), exact);
 
@@ -2437,7 +2511,11 @@ mod tests {
             policy.admit_device(wrong).unwrap_err(),
             BootStoreError::WrongResource
         );
-        let short = BootBlockResourceFact::for_test([3; 32], 512, 9000);
+        let short = BootBlockResourceFact::for_test(
+            canonical_platform_resource_digest(machine_resource()),
+            512,
+            9000,
+        );
         assert_eq!(
             policy.admit_device(short).unwrap_err(),
             BootStoreError::DeviceRangeOverflow
@@ -2449,7 +2527,11 @@ mod tests {
         let keys = keys();
         let policy = policy(&keys);
         let admitted = policy
-            .admit_device(BootBlockResourceFact::for_test([3; 32], 512, 20_000))
+            .admit_device(BootBlockResourceFact::for_test(
+                canonical_platform_resource_digest(machine_resource()),
+                512,
+                20_000,
+            ))
             .unwrap();
         let first = control_state(policy, 0).encode().unwrap();
         let mut wrong_policy = control_state(policy, 0);
@@ -2472,7 +2554,11 @@ mod tests {
         let keys = keys();
         let policy = policy(&keys);
         let admitted = policy
-            .admit_device(BootBlockResourceFact::for_test([3; 32], 512, 20_000))
+            .admit_device(BootBlockResourceFact::for_test(
+                canonical_platform_resource_digest(machine_resource()),
+                512,
+                20_000,
+            ))
             .unwrap();
 
         let mut last_representable = control_state(policy, 0);
@@ -2630,8 +2716,14 @@ mod tests {
             committed.selected().identity(),
             committed.state().last_boot_attempt,
         );
-        let seal = BootSourceBufferSeal::from_test_quiesced_reader([3; 32], verified).unwrap();
-        let mut source = BootSourceLeaseAuthority::new([3; 32]).unwrap();
+        let seal = BootSourceBufferSeal::from_test_quiesced_reader(
+            canonical_platform_resource_digest(machine_resource()),
+            verified,
+        )
+        .unwrap();
+        let mut source =
+            BootSourceLeaseAuthority::new(canonical_platform_resource_digest(machine_resource()))
+                .unwrap();
         let lease = source.mint(committed, seal).unwrap();
         assert_eq!(lease.source_lease_epoch(), 13);
 
@@ -2650,9 +2742,14 @@ mod tests {
             BootStoreError::ConflictingSourceClosure
         );
 
-        let rollback_seal =
-            BootSourceBufferSeal::from_test_quiesced_reader([3; 32], verified).unwrap();
-        let mut rollback_source = BootSourceLeaseAuthority::new([3; 32]).unwrap();
+        let rollback_seal = BootSourceBufferSeal::from_test_quiesced_reader(
+            canonical_platform_resource_digest(machine_resource()),
+            verified,
+        )
+        .unwrap();
+        let mut rollback_source =
+            BootSourceLeaseAuthority::new(canonical_platform_resource_digest(machine_resource()))
+                .unwrap();
         rollback_source.mint(committed, rollback_seal).unwrap();
         let prepared_rollback = rollback_source.preflight_rolled_back(70, [7; 32]).unwrap();
         let expected_rollback = prepared_rollback.receipt();

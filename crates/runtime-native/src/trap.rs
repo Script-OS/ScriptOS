@@ -10,18 +10,19 @@ use shared::block_service::{
 };
 use shared::entropy_source::{EntropySourceProviderStatus, EntropySourceRequest};
 use shared::kernel_abi::{
-    decode_request, unpack_wait_observation, AbsoluteDeadline, CapInvokeControl, CapInvokeRequest,
-    CurrentExecutionRequest, DecodedKernelRequest, DeviceBlockNamespaceObservation,
-    DeviceDmaBindDescriptor, DeviceMmioMapDescriptor, InvocationResultEnvelope, InvokeMode,
-    KernelCall, KernelStatus, MmInitializationFailureStage, OperationId,
-    ProcessBootContextObservation, RawHandle, TrapRequestWords, WaitArguments, WaitControlRequest,
-    WaitControlWord, WaitOperation, AUDIT_STREAM_OPERATION_DRAIN, AUDIT_STREAM_READABLE,
-    AUDIT_STREAM_RECORD_BYTES, BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE,
-    BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW, CLOCK_OPERATION_NOW,
-    DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA,
+    decode_request, is_memory_control_operation, unpack_wait_observation, AbsoluteDeadline,
+    CapInvokeControl, CapInvokeRequest, CurrentExecutionRequest, DecodedKernelRequest,
+    DeviceBlockNamespaceObservation, DeviceDmaBindDescriptor, DeviceMmioMapDescriptor,
+    InvocationResultEnvelope, InvokeMode, KernelCall, KernelStatus, MmInitializationFailureStage,
+    OperationId, ProcessBootContextObservation, RawHandle, TrapRequestWords, WaitArguments,
+    WaitControlRequest, WaitControlWord, WaitOperation, AUDIT_STREAM_OPERATION_DRAIN,
+    AUDIT_STREAM_READABLE, AUDIT_STREAM_RECORD_BYTES,
+    BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE, BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW,
+    CLOCK_OPERATION_NOW, DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA,
     DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE, DEVICE_OPERATION_MAP_MMIO,
     DEVICE_OPERATION_UNMAP_MMIO, DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_MASK,
-    DEVICE_READY_TERMINAL, ENDPOINT_OPERATION_RECEIVE, ENDPOINT_REQUEST_AVAILABLE,
+    DEVICE_READY_TERMINAL, ENDPOINT_FAULT_AVAILABLE, ENDPOINT_OPERATION_FAULT_RECEIVE,
+    ENDPOINT_OPERATION_FAULT_REPLY, ENDPOINT_OPERATION_RECEIVE, ENDPOINT_REQUEST_AVAILABLE,
     INVOCATION_OPERATION_CANCEL, INVOCATION_OPERATION_TAKE_RESULT,
     INVOCATION_RESULT_ENVELOPE_HEADER_BYTES, INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
     INVOCATION_TERMINAL, MAX_WAIT_SPECS,
@@ -29,7 +30,8 @@ use shared::kernel_abi::{
     MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT, MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
     MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT,
     MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW,
-    MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW, META_OPERATION_CLOSE,
+    MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW,
+    MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS, META_OPERATION_CLOSE,
     PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
     PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES,
     RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES, REPLY_OPERATION_COMMIT, START_PERMIT_OPERATION_COMMIT,
@@ -254,6 +256,54 @@ impl TrapCall {
         })
     }
 
+    /// Receive one fixed 192-byte kernel fault envelope. The zero deadline and exact copyout
+    /// shape are intrinsic to this operation; the envelope carries the opaque one-shot reply.
+    pub fn endpoint_fault_receive(
+        endpoint: RawHandle,
+        local_va: u64,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(endpoint, shared::kernel_abi::HandleType::Endpoint)?;
+        let bytes = shared::fault_ipc::RECEIVED_FAULT_ENVELOPE_BYTES as u64;
+        if local_va == 0 || local_va.checked_add(bytes).is_none() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target: endpoint,
+            control: CapInvokeControl::new(
+                ENDPOINT_OPERATION_FAULT_RECEIVE,
+                InvokeMode::Receive,
+                2,
+                0,
+            )
+            .expect("Endpoint::FaultReceive fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [local_va, bytes],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Submit one fixed six-word fault reply through an immutable control Buffer snapshot.
+    pub fn endpoint_fault_reply(
+        endpoint: RawHandle,
+        descriptor: RawHandle,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(endpoint, shared::kernel_abi::HandleType::Endpoint)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target: endpoint,
+            control: CapInvokeControl::new(
+                ENDPOINT_OPERATION_FAULT_REPLY,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .expect("Endpoint::FaultReply fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor,
+        })
+    }
+
     fn endpoint_invoke(
         endpoint: RawHandle,
         operation: OperationId,
@@ -316,17 +366,23 @@ impl TrapCall {
     /// Start one canonical SYSTEM MM SystemMemory request. The returned Invocation remains the
     /// caller's exact completion object; this helper neither waits for it nor treats the request
     /// id or returned reservation as authority.
+    /// Commit/Decommit require the immutable control Buffer containing the request's canonical
+    /// descriptor bytes; every descriptor-free method forbids a Buffer here.
     pub fn mm_system_memory_invoke_start(
         endpoint: RawHandle,
         request: MmSystemMemoryRequest,
+        descriptor: RawHandle,
         deadline: AbsoluteDeadline,
     ) -> Result<Self, KernelStatus> {
+        if (request.descriptor_word_count() != 0) != (descriptor != RawHandle::INVALID) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         Self::endpoint_invoke_start(
             endpoint,
             request.operation(),
             2,
             request.inline_words(),
-            RawHandle::INVALID,
+            descriptor,
             0,
             deadline,
         )
@@ -782,6 +838,25 @@ impl TrapCall {
         })
     }
 
+    /// Construct the C4 anonymous MemoryControl transaction.  The shared operation roster is
+    /// checked before building a call so a C3 client reports UnsupportedOperation without
+    /// manufacturing an op7 trap frame.
+    pub fn memory_control_transact_anonymous(
+        target: RawHandle,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        if !is_memory_control_operation(MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS) {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        Self::memory_control_invoke(
+            target,
+            MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS,
+            descriptor,
+            deadline,
+        )
+    }
+
     /// Project one MM-selected device virtual range. `descriptor` must contain the exact
     /// five-word `MemoryControlDeviceLayoutRequest::Project` encoding.
     pub fn memory_control_project_device_layout(
@@ -1023,6 +1098,9 @@ impl TrapCall {
                     );
                 }
             }
+            CurrentExecutionRequest::BootInstallFaultReplyKey { source } => {
+                words[1] = source;
+            }
         }
         let words = TrapRequestWords { words };
         validate_round_trip(
@@ -1149,12 +1227,31 @@ impl TrapCall {
         if deadline.clock_epoch == 0 || !deadline.is_well_formed() {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        Self::wait_one(
+        Self::wait_endpoint_request_with_interests(
             target,
             ENDPOINT_REQUEST_AVAILABLE,
             expected_sequence,
             deadline,
         )
+    }
+
+    /// Wait on the MM endpoint's ordinary and fault readiness bitmap. Other endpoints may only
+    /// request the ordinary bit; the shared decoder still rejects every unrelated bit.
+    pub fn wait_endpoint_request_with_interests(
+        target: RawHandle,
+        interests: u32,
+        expected_sequence: u64,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Endpoint)?;
+        if interests == 0
+            || interests & !(ENDPOINT_REQUEST_AVAILABLE | ENDPOINT_FAULT_AVAILABLE) != 0
+            || deadline.clock_epoch == 0
+            || !deadline.is_well_formed()
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::wait_one(target, interests, expected_sequence, deadline)
     }
 
     /// Wait on the Device's single interrupt/terminal source. The returned sequence and level are
@@ -1222,6 +1319,13 @@ impl TrapCall {
             mm_stage: Some(stage),
             failure_digest,
         })
+    }
+
+    /// Request the kernel to synchronously read exactly 32 bytes from the current Ready Entropy
+    /// BootRoot's SystemSecret mapping and install the one-shot fault-reply key. `source` is a
+    /// current-process address, never a transferable object or key-bearing wire value.
+    pub fn boot_install_fault_reply_key(source: u64) -> Result<Self, KernelStatus> {
+        Self::current_execution(CurrentExecutionRequest::BootInstallFaultReplyKey { source })
     }
 
     pub const fn call(self) -> KernelCall {
@@ -1465,6 +1569,60 @@ impl EndpointReceiveDelivery {
 
     pub const fn envelope_bytes(self) -> usize {
         self.envelope_bytes
+    }
+}
+
+/// Fixed result of Endpoint::FaultReceive. The envelope itself contains the reply capability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultReceiveDelivery;
+
+impl FaultReceiveDelivery {
+    pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        if result.words
+            == [
+                shared::fault_ipc::RECEIVED_FAULT_ENVELOPE_BYTES as u64,
+                0,
+                0,
+            ]
+        {
+            Ok(Self)
+        } else {
+            Err(KernelCallError::NonCanonicalSuccess)
+        }
+    }
+}
+
+/// Exact result of Endpoint::FaultReply: outcome 1..4, failure detail only for outcome 3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultReplySuccess {
+    outcome: u32,
+    detail: u32,
+}
+
+impl FaultReplySuccess {
+    pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        let outcome = result.words[0];
+        let detail = result.words[1];
+        if outcome == 0
+            || outcome > 4
+            || result.words[2] != 0
+            || (outcome != 3 && detail != 0)
+            || (outcome == 3 && detail != 1 && detail != 2)
+        {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Ok(Self {
+            outcome: outcome as u32,
+            detail: detail as u32,
+        })
+    }
+
+    pub const fn outcome(self) -> u32 {
+        self.outcome
+    }
+
+    pub const fn detail(self) -> u32 {
+        self.detail
     }
 }
 
@@ -1722,7 +1880,19 @@ impl IpcWaitResult {
     }
 
     pub fn from_endpoint_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
-        Self::from_call_success_with_mask(result, ENDPOINT_REQUEST_AVAILABLE)
+        Self::from_endpoint_call_success_with_interests(result, ENDPOINT_REQUEST_AVAILABLE)
+    }
+
+    pub fn from_endpoint_call_success_with_interests(
+        result: KernelCallSuccess,
+        interests: u32,
+    ) -> Result<Self, KernelCallError> {
+        if interests == 0
+            || interests & !(ENDPOINT_REQUEST_AVAILABLE | ENDPOINT_FAULT_AVAILABLE) != 0
+        {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Self::from_call_success_with_mask(result, interests)
     }
 
     pub fn from_audit_stream_call_success(
@@ -1994,6 +2164,76 @@ mod tests {
             .is_ok()
         );
     }
+
+    #[test]
+    fn memory_control_anonymous_uses_selected_operation_roster_and_typed_boundaries() {
+        let target = RawHandle::new(11, 2, shared::kernel_abi::HandleType::MemoryControl).unwrap();
+        let descriptor = RawHandle::new(12, 3, shared::kernel_abi::HandleType::Buffer).unwrap();
+        let deadline = AbsoluteDeadline::new(100, 1);
+        let result = TrapCall::memory_control_transact_anonymous(target, descriptor, deadline);
+        if is_memory_control_operation(MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS) {
+            let call = result.unwrap();
+            assert_eq!(call.call(), KernelCall::CapInvoke);
+            assert_eq!(
+                decode_request(call.call() as u64, call.words()),
+                Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                    target,
+                    control: CapInvokeControl::new(
+                        MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS,
+                        InvokeMode::Blocking,
+                        0,
+                        0,
+                    )
+                    .unwrap(),
+                    deadline,
+                    inline_words: [0, 0],
+                    descriptor,
+                }))
+            );
+            // Independent a0..a6 image: exact handle tags/generations, op7 Blocking,
+            // finite deadline, no inline data and no attachments.
+            assert_eq!(
+                call.words().words,
+                [
+                    0x0014_0000_0200_000b,
+                    7,
+                    100,
+                    1,
+                    0,
+                    0,
+                    0x0006_0000_0300_000c
+                ]
+            );
+        } else {
+            assert_eq!(result, Err(KernelStatus::UnsupportedOperation));
+        }
+        if is_memory_control_operation(MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS) {
+            assert_eq!(
+                TrapCall::memory_control_transact_anonymous(
+                    RawHandle::new(11, 2, shared::kernel_abi::HandleType::Endpoint).unwrap(),
+                    descriptor,
+                    deadline,
+                ),
+                Err(KernelStatus::WrongHandleType)
+            );
+            assert_eq!(
+                TrapCall::memory_control_transact_anonymous(target, target, deadline),
+                Err(KernelStatus::WrongHandleType)
+            );
+            assert_eq!(
+                TrapCall::memory_control_transact_anonymous(target, RawHandle::INVALID, deadline),
+                Err(KernelStatus::InvalidHandle)
+            );
+            assert_eq!(
+                TrapCall::memory_control_transact_anonymous(
+                    target,
+                    descriptor,
+                    AbsoluteDeadline::new(100, 0),
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+    }
     #[test]
     fn wait_decoders_preserve_sequence_changes_with_cleared_readiness() {
         // Two endpoint dequeues can advance the source to sequence 4 with an empty queue.
@@ -2029,6 +2269,132 @@ mod tests {
                 Err(KernelCallError::NonCanonicalSuccess),
             );
         }
+    }
+
+    #[test]
+    fn fault_endpoint_calls_and_results_have_exact_shapes() {
+        let endpoint = RawHandle::new(12, 2, HandleType::Endpoint).unwrap();
+        let descriptor = RawHandle::new(13, 4, HandleType::Buffer).unwrap();
+        let receive = TrapCall::endpoint_fault_receive(endpoint, 0x9000).unwrap();
+        assert_eq!(
+            decode_request(receive.call() as u64, receive.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: endpoint,
+                control: CapInvokeControl::new(
+                    ENDPOINT_OPERATION_FAULT_RECEIVE,
+                    InvokeMode::Receive,
+                    2,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [0x9000, 192],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        assert_eq!(
+            TrapCall::endpoint_fault_receive(endpoint, u64::MAX - 191),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let reply = TrapCall::endpoint_fault_reply(endpoint, descriptor).unwrap();
+        assert_eq!(
+            decode_request(reply.call() as u64, reply.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: endpoint,
+                control: CapInvokeControl::new(
+                    ENDPOINT_OPERATION_FAULT_REPLY,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [0, 0],
+                descriptor,
+            }))
+        );
+        assert_eq!(
+            TrapCall::endpoint_fault_reply(endpoint, RawHandle::INVALID),
+            Err(KernelStatus::InvalidHandle)
+        );
+        assert_eq!(
+            FaultReceiveDelivery::from_call_success(KernelCallSuccess { words: [192, 0, 0] }),
+            Ok(FaultReceiveDelivery)
+        );
+        for words in [[191, 0, 0], [192, 1, 0], [192, 0, 1]] {
+            assert_eq!(
+                FaultReceiveDelivery::from_call_success(KernelCallSuccess { words }),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
+        }
+        for (outcome, detail) in [(1, 0), (2, 0), (3, 1), (3, 2), (4, 0)] {
+            assert_eq!(
+                FaultReplySuccess::from_call_success(KernelCallSuccess {
+                    words: [outcome, detail, 0],
+                })
+                .unwrap()
+                .outcome(),
+                outcome as u32
+            );
+        }
+        for words in [
+            [0, 0, 0],
+            [5, 0, 0],
+            [1, 1, 0],
+            [3, 0, 0],
+            [4, 1, 0],
+            [1, 0, 1],
+        ] {
+            assert_eq!(
+                FaultReplySuccess::from_call_success(KernelCallSuccess { words }),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
+        }
+    }
+
+    #[test]
+    fn endpoint_wait_accepts_the_full_mm_fault_bitmap() {
+        let endpoint = RawHandle::new(12, 2, HandleType::Endpoint).unwrap();
+        let interests = ENDPOINT_REQUEST_AVAILABLE | ENDPOINT_FAULT_AVAILABLE;
+        let call = TrapCall::wait_endpoint_request_with_interests(
+            endpoint,
+            interests,
+            7,
+            AbsoluteDeadline::new(400, 5),
+        )
+        .unwrap();
+        assert_eq!(
+            decode_request(call.call() as u64, call.words()),
+            Ok(DecodedKernelRequest::WaitControl(WaitControlRequest {
+                control: WaitControlWord::new(WaitOperation::WaitOne, 0).unwrap(),
+                deadline: AbsoluteDeadline::new(400, 5),
+                arguments: WaitArguments::One {
+                    target: endpoint,
+                    interests,
+                    expected: 7,
+                },
+            }))
+        );
+        assert_eq!(
+            IpcWaitResult::from_endpoint_call_success_with_interests(
+                KernelCallSuccess {
+                    words: [0, 8, u64::from(interests) << 32],
+                },
+                interests,
+            )
+            .unwrap()
+            .readiness_sequence(),
+            8
+        );
+        assert_eq!(
+            IpcWaitResult::from_endpoint_call_success_with_interests(
+                KernelCallSuccess {
+                    words: [0, 8, 1u64 << 40],
+                },
+                interests,
+            ),
+            Err(KernelCallError::NonCanonicalSuccess)
+        );
     }
 
     use shared::{
@@ -2384,9 +2750,13 @@ mod tests {
             request: MmSystemMemoryRequestId::new(21).unwrap(),
             spec: MmDeviceLayoutSpec::new(1, 12, true).unwrap(),
         };
-        let layout_call =
-            TrapCall::mm_system_memory_invoke_start(endpoint, layout_request, invoke_deadline)
-                .unwrap();
+        let layout_call = TrapCall::mm_system_memory_invoke_start(
+            endpoint,
+            layout_request,
+            RawHandle::INVALID,
+            invoke_deadline,
+        )
+        .unwrap();
         assert_eq!(
             decode_request(layout_call.call() as u64, layout_call.words()),
             Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
@@ -2400,6 +2770,15 @@ mod tests {
             }))
         );
         let client_buffer = RawHandle::new(18, 2, HandleType::Buffer).unwrap();
+        assert_eq!(
+            TrapCall::mm_system_memory_invoke_start(
+                endpoint,
+                layout_request,
+                client_buffer,
+                invoke_deadline
+            ),
+            Err(KernelStatus::InvalidDescriptor),
+        );
         let block_descriptor = RawHandle::new(19, 2, HandleType::Buffer).unwrap();
         let block_request = BlockEndpointRequest::read(9, 2, 4096, client_buffer).unwrap();
         let block_call = TrapCall::block_service_invoke_start(
@@ -3970,6 +4349,25 @@ mod tests {
                 },
             ),
             Err(KernelCallError::NonCanonicalSuccess)
+        );
+    }
+    #[test]
+    fn boot_fault_reply_key_trap_roundtrips_and_rejects_bad_source() {
+        let source = 0x8000u64;
+        let call = TrapCall::boot_install_fault_reply_key(source).unwrap();
+        assert_eq!(
+            decode_request(call.call() as u64, call.words()),
+            Ok(DecodedKernelRequest::CurrentExecution(
+                CurrentExecutionRequest::BootInstallFaultReplyKey { source }
+            ))
+        );
+        assert_eq!(
+            TrapCall::boot_install_fault_reply_key(0),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::boot_install_fault_reply_key(u64::MAX - 15),
+            Err(KernelStatus::InvalidDescriptor)
         );
     }
 }

@@ -30,6 +30,8 @@ use core::mem::MaybeUninit;
 use crate::buffer::{BulkBufferBinding, BulkTerminalAction};
 use crate::capability::ObjectRef;
 use crate::device::DmaPinId;
+#[cfg(feature = "c4-memory-import")]
+use crate::lifecycle::StartFact;
 use crate::lifecycle::{
     AddressSpaceId, BootGenerationId, BootImportWindowPageClosedFact, ExecutionSubject,
     ExitOperationId, InitialPagerMode, LifecycleEpoch, MappingId, MappingRecord, PackageInstanceId,
@@ -55,13 +57,14 @@ pub const MAX_RESIDENT_DMA_PIN_PAGES: usize = 16;
 /// Current closed-world production resident profile. These are kernel image/BSS ceilings, not
 /// Native ABI constants. The independent VM leaf arena still caps the total number of published
 /// PTE attachments at `PRODUCTION_VM_LEAF_ATTACHMENTS`.
-pub const PRODUCTION_RESIDENT_PAGES: usize = vm::PRODUCTION_VM_LEAF_ATTACHMENTS;
+pub const PRODUCTION_RESIDENT_PAGES: usize =
+    shared::boot_private_handoff::BOOT_PRIVATE_RESIDENT_PAGE_SLOTS;
 pub const PRODUCTION_RESIDENT_ATTACHMENTS_PER_PAGE: usize = MAX_BOOT_ROOTS;
 
 const D130_RESIDENT_RESERVATION_DOMAIN: &[u8] = b"ScriptOS D130 ResidentReservation v1\0";
 const D130_RESIDENT_DETACH_DOMAIN: &[u8] = b"ScriptOS D130 ResidentDetach v1\0";
 
-/// MM endpoint 发布的 ready epoch。0 = 未就绪（binding 不合法）。
+/// 独立的 pager 生命周期域。M1 首次 MM Ready 从 1 开始；不转换 control/Endpoint epoch。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PagerEpoch(u32);
 
@@ -98,8 +101,8 @@ pub struct FaultBudgetPolicy {
 pub struct PagerBinding {
     /// 绑定归属的 AddressSpace（与 seal 事实所在的 AS 必须一致）。
     pub address_space: AddressSpaceId,
-    /// exact SYSTEM MM endpoint（唯一 fault 派发目标；只允许内核 fault
-    /// origin Invoke，只有当前 pager holder 可消费一次性 reply）。
+    /// exact SYSTEM MM Endpoint。fault 接收来源只能由内核产生；同一对象的
+    /// 普通 SystemMemory Invocation 不因此获得 fault-origin 权限。
     pub endpoint: ObjectRef,
     /// pager 进程身份（role 由 BootServiceSet/assembler 锁定）。
     pub pager: ObjectRef,
@@ -115,7 +118,6 @@ pub struct PagerBinding {
 pub struct FaultCapabilityKey([u8; 32]);
 
 impl FaultCapabilityKey {
-    #[allow(dead_code)] // C3 boot entropy 接线后由 kernel boot state 调用。
     pub(crate) const fn from_boot_entropy(bytes: [u8; 32]) -> Option<Self> {
         let mut nonzero = 0u8;
         let mut index = 0;
@@ -173,12 +175,25 @@ pub enum FaultKind {
 }
 
 /// 视图生命周期：Active = 可安装/可物化；Reserved = 只预留区间（stack 增长带、
-/// heap 预留），fault 同样可派发（MM 决定 commit）。
+/// heap 预留），fault 同样可派发（MM 决定 commit）；Prepared 仅持有原槽，不能派发。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum MappingViewState {
     Active = 0,
     Reserved = 1,
+    /// Original arena capacity retained for an unresolved anonymous Reserve. It excludes other
+    /// placement but grants no fault dispatch, resident installation or public view observation.
+    Prepared = 2,
+    /// A live anonymous reservation has passed the whole-range empty preflight and is waiting for
+    /// the original HS Virtual release receipt. It remains in the original view slot so unknown
+    /// replies cannot reopen fault/install or let a later mapping reuse the range.
+    Closing = 3,
+}
+
+impl MappingViewState {
+    const fn is_published(self) -> bool {
+        matches!(self, Self::Active | Self::Reserved)
+    }
 }
 
 #[repr(u8)]
@@ -234,6 +249,9 @@ pub struct KernelMappingView {
     pub epoch: u32,
     pub base: u64,
     pub size: u64,
+    /// MappingRecord 的永久 guard 也占用区间，但不参与 fault 命中或 PTE 安装。
+    pub guard_low_size: u64,
+    pub guard_high_size: u64,
     pub object: MemoryObjectId,
     /// 该 view 从 MemoryObject 的第几页开始；GVA 页偏移不能
     /// 直接冒充 object 页下标。
@@ -263,6 +281,8 @@ impl KernelMappingView {
             epoch: 0,
             base: record.base,
             size: record.size,
+            guard_low_size: record.guard_low_size,
+            guard_high_size: record.guard_high_size,
             object: record.binding.object,
             object_page_base: record.binding.object_page_base,
             kind: record.binding.kind,
@@ -289,6 +309,8 @@ impl KernelMappingView {
             && self.mapping == record.id
             && self.base == record.base
             && self.size == record.size
+            && self.guard_low_size == record.guard_low_size
+            && self.guard_high_size == record.guard_high_size
             && self.object == record.binding.object
             && self.object_page_base == record.binding.object_page_base
             && self.kind == record.binding.kind
@@ -304,6 +326,26 @@ impl KernelMappingView {
             && self.security_class == record.binding.security_class
             && self.workspace == record.binding.workspace
             && self.charge_owner == record.charge_owner
+    }
+
+    /// Checked occupied range including permanent guards. The data range alone remains the
+    /// dispatch/install range; this projection supplies only mechanical exclusion facts.
+    pub(crate) fn occupied_range(self) -> Result<(u64, u64), KernelStatus> {
+        vm::validate_page_range(self.base, self.size).map_err(map_range_error)?;
+        if self.guard_low_size % PAGE_SIZE != 0 || self.guard_high_size % PAGE_SIZE != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let start = self
+            .base
+            .checked_sub(self.guard_low_size)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let size = self
+            .size
+            .checked_add(self.guard_low_size)
+            .and_then(|size| size.checked_add(self.guard_high_size))
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        vm::validate_page_range(start, size).map_err(map_range_error)?;
+        Ok((start, start + size))
     }
 }
 
@@ -323,6 +365,8 @@ pub enum MemoryViolationReason {
     },
     /// 内核态自身的 fault 永远不能伪装成用户 fault 派发给 MM。
     SupervisorFault,
+    /// The authenticated pager rejected this validly dispatched fault by policy.
+    PagerRejected,
 }
 
 /// 内核派发前的结构化拒绝（不排队、不产生 IPC、不占用 FaultWait 槽）。
@@ -338,6 +382,8 @@ pub enum FaultRejectReason {
     BudgetExhausted,
     /// AS 已 freeze 提交：不再接受新 fault。
     SpaceFrozen,
+    /// 原 D130 mutation reservation 正在核对该 owner；捕获暂不改变 FaultWait。
+    SpaceReserved,
     /// pager 死亡后 binding 失效：fail-closed 拒绝新 fault。
     PagerDead,
     /// ServicePager 尚未由一次性 boot entropy key arm。
@@ -347,8 +393,8 @@ pub enum FaultRejectReason {
 /// fault 派发的决定：派发（thread 进入 FaultBlocked）或内核结构化终局。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DispatchDecision {
-    /// 已派发：FaultWait 槽被占用，可信 FaultContext 交予 MM。
-    Dispatched(FaultContext),
+    /// 已捕获并占住原 FaultWait；MM 尚未接收，也尚未取得 reply capability。
+    Captured(FaultId),
     /// 内核直接 MemoryViolation（既决事实；C3 决定 D90 处置）。
     Violation(MemoryViolationReason),
     /// BootWired fault：bootstrap invariant 破坏，不产生 reply capability。
@@ -379,16 +425,38 @@ impl core::fmt::Debug for FaultReplyHandle {
 }
 
 impl FaultReplyHandle {
+    pub(crate) fn to_wire(self) -> shared::fault_ipc::FaultReplyCapability {
+        let mut bytes = [0; 24];
+        bytes[..4].copy_from_slice(&self.slot.to_le_bytes());
+        bytes[4..8].copy_from_slice(&self.generation.to_le_bytes());
+        bytes[8..].copy_from_slice(&self.authenticator);
+        shared::fault_ipc::FaultReplyCapability::from_bytes(bytes)
+            .expect("kernel fault generation is non-zero")
+    }
+
+    /// Decode only; authorization still requires the original authority and exact current pager.
+    pub(crate) fn from_wire(wire: shared::fault_ipc::FaultReplyCapability) -> Self {
+        let id = wire.fault_identity();
+        let mut authenticator = [0; 16];
+        authenticator.copy_from_slice(&wire.as_bytes()[8..]);
+        Self {
+            slot: id.slot,
+            generation: id.generation,
+            authenticator,
+        }
+    }
+
     fn from_fault(
         key: FaultCapabilityKey,
         fault: FaultId,
         pager: ObjectRef,
         address_space: AddressSpaceId,
+        pager_epoch: PagerEpoch,
     ) -> Self {
         Self {
             slot: fault.slot,
             generation: fault.generation,
-            authenticator: fault_reply_authenticator(key, fault, pager, address_space),
+            authenticator: fault_reply_authenticator(key, fault, pager, address_space, pager_epoch),
         }
     }
 }
@@ -429,6 +497,73 @@ pub struct FaultContext {
     pub origin: FaultOrigin,
     pub charge_owner: ChargeOwner,
     pub reply: FaultReplyHandle,
+}
+
+impl FaultContext {
+    pub(crate) fn to_wire(self) -> Result<shared::fault_ipc::ReceivedFaultEnvelope, KernelStatus> {
+        use shared::fault_ipc::{FaultIdentity, FaultOwner, ReceivedFaultEnvelope};
+        fn owner(
+            subject: ExecutionSubject,
+            workspace: WorkspaceId,
+            package: PackageInstanceId,
+        ) -> FaultOwner {
+            use shared::kernel_abi::ReceivedSubjectKind;
+            let (subject_kind, subject_id, subject_generation) = match subject {
+                ExecutionSubject::User(user) => (ReceivedSubjectKind::User, user.raw(), 0),
+                ExecutionSubject::BootRoot { generation, role } => {
+                    (ReceivedSubjectKind::BootRoot, role.raw(), generation.raw())
+                }
+            };
+            FaultOwner {
+                subject_kind,
+                subject_id,
+                subject_generation,
+                workspace: workspace.raw(),
+                package_instance: package.raw(),
+            }
+        }
+        let envelope = ReceivedFaultEnvelope {
+            fault: FaultIdentity {
+                slot: self.fault.slot,
+                generation: self.fault.generation,
+            },
+            process: FaultIdentity {
+                slot: self.process.slot,
+                generation: self.process.generation,
+            },
+            lifecycle_epoch: self.lifecycle_epoch.raw(),
+            thread: FaultIdentity {
+                slot: self.thread.slot,
+                generation: self.thread.generation,
+            },
+            address_space: FaultIdentity {
+                slot: self.address_space.slot,
+                generation: self.address_space.generation,
+            },
+            pager_epoch: self.pager_epoch.raw(),
+            mapping_epoch: self.mapping_epoch,
+            mapping_id: self.mapping.raw(),
+            page_gva: self.fault_page_gva,
+            instruction_pc: self.instruction_pc,
+            access: shared::fault_ipc::FaultAccess::from_raw(self.access as u8)
+                .expect("fixed fault access"),
+            kind: shared::fault_ipc::MemoryFaultKind::from_raw(self.kind as u8)
+                .expect("fixed fault kind"),
+            origin: owner(
+                self.origin.subject,
+                self.origin.workspace,
+                self.origin.package_instance,
+            ),
+            charge_owner: owner(
+                self.charge_owner.subject,
+                self.charge_owner.workspace,
+                self.charge_owner.package_instance,
+            ),
+            reply: self.reply.to_wire(),
+        };
+        envelope.validate()?;
+        Ok(envelope)
+    }
 }
 
 /// MM 的 Fail 结果分类（§2.19.7）。
@@ -552,6 +687,29 @@ fn hash_resident_detach_fact<const ATTACHMENTS: usize>(
     hasher.update(&fact.page().generation_for_authority().to_le_bytes());
     hasher.update(&fact.resolved().gpa_for_authority().to_le_bytes());
     hasher.update(&fact.backing_operation().to_le_bytes());
+    hasher.update(&fact.hivebase_workspace().packed().to_le_bytes());
+    match fact.origin() {
+        ResidentBackingOrigin::Boot(identity) => {
+            hasher.update(&[0]);
+            hasher.update(&identity.generation.raw().to_le_bytes());
+            hasher.update(&identity.source_lease_epoch.to_le_bytes());
+            hasher.update(&identity.root_index.to_le_bytes());
+            hasher.update(&identity.mapping_index.to_le_bytes());
+            hasher.update(&identity.page_index.to_le_bytes());
+        }
+        #[cfg(feature = "c4-memory-import")]
+        ResidentBackingOrigin::Anonymous {
+            generation,
+            lease_epoch,
+        } => {
+            hasher.update(&[1]);
+            hasher.update(&generation.raw().to_le_bytes());
+            hasher.update(&lease_epoch.to_le_bytes());
+        }
+        ResidentBackingOrigin::Gateway => {
+            hasher.update(&[2]);
+        }
+    }
     hasher.update(&fact.content_operation().to_le_bytes());
     hasher.update(&fact.content_digest());
     hasher.update(&fact.seal_epoch().to_le_bytes());
@@ -691,6 +849,36 @@ pub(crate) struct BootResidentPageIdentity {
     root_index: u32,
     mapping_index: u32,
     page_index: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResidentBackingOrigin {
+    Boot(BootResidentPageIdentity),
+    #[cfg(feature = "c4-memory-import")]
+    Anonymous {
+        generation: BootGenerationId,
+        lease_epoch: u64,
+    },
+    Gateway,
+}
+
+impl ResidentBackingOrigin {
+    const fn supports_legacy_scrub(self) -> bool {
+        match self {
+            #[cfg(feature = "c4-memory-import")]
+            Self::Anonymous { .. } => false,
+            _ => true,
+        }
+    }
+
+    const fn boot_identity(self) -> Option<BootResidentPageIdentity> {
+        match self {
+            Self::Boot(identity) => Some(identity),
+            #[cfg(feature = "c4-memory-import")]
+            Self::Anonymous { .. } => None,
+            Self::Gateway => None,
+        }
+    }
 }
 
 /// boot import transport 的专用 resident identity。它与 semantic
@@ -1187,6 +1375,7 @@ pub(crate) struct ResidentBulkRevokedFact {
     resolved: vm::ResolvedResidentPage,
     backing_operation: u64,
     hivebase_workspace: WorkspaceResourceIdentity,
+    origin: ResidentBackingOrigin,
     claims: ResidentPageClaims,
     owner_attachment: ResidentAttachment,
     provider_attachment: ResidentAttachment,
@@ -1256,6 +1445,8 @@ impl ResidentBulkRevokedFact {
 /// DMA has its own typed prepared/live states, but every transition checks this lane as well.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResidentLocalMutation {
+    #[cfg(feature = "c4-memory-import")]
+    AnonymousRelease,
     Idle,
     InstallPrepared,
     D130 {
@@ -1324,7 +1515,7 @@ pub(crate) struct ResidentDetachFact<const ATTACHMENTS: usize> {
     resolved: vm::ResolvedResidentPage,
     backing_operation: u64,
     hivebase_workspace: WorkspaceResourceIdentity,
-    boot_identity: Option<BootResidentPageIdentity>,
+    origin: ResidentBackingOrigin,
     content_operation: u64,
     content_digest: [u8; 32],
     seal_epoch: u64,
@@ -1357,7 +1548,11 @@ impl<const ATTACHMENTS: usize> ResidentDetachFact<ATTACHMENTS> {
     }
 
     pub(crate) const fn boot_identity(self) -> Option<BootResidentPageIdentity> {
-        self.boot_identity
+        self.origin.boot_identity()
+    }
+
+    const fn origin(self) -> ResidentBackingOrigin {
+        self.origin
     }
 
     pub(crate) const fn content_operation(self) -> u64 {
@@ -1444,6 +1639,14 @@ enum ResidentPageSlot<const ATTACHMENTS: usize> {
     Vacant {
         next_generation: u32,
     },
+    /// Exact anonymous promise; the original MemoryControl journal retains its target/range.
+    /// No backing, install handle, DMA/share custody or live attachment exists yet.
+    #[cfg(feature = "c4-memory-import")]
+    AnonymousReserved {
+        generation: u32,
+        identity: AnonymousResidentPageIdentity,
+        closing: bool,
+    },
     /// BootGeneration joint capacity 已占住 exact identity；尚未接收 guest-physical backing。
     Reserved {
         generation: u32,
@@ -1502,7 +1705,7 @@ enum ResidentPageSlot<const ATTACHMENTS: usize> {
         resolved: vm::ResolvedResidentPage,
         backing_operation: u64,
         hivebase_workspace: WorkspaceResourceIdentity,
-        boot_identity: Option<BootResidentPageIdentity>,
+        origin: ResidentBackingOrigin,
         content_operation: u64,
         content_digest: [u8; 32],
         seal_epoch: u64,
@@ -1533,6 +1736,634 @@ impl<const ATTACHMENTS: usize> ResidentPageSlot<ATTACHMENTS> {
     const fn vacant() -> Self {
         Self::Vacant { next_generation: 1 }
     }
+}
+
+/// Internal key into the sole MemoryControl transaction. The generation and object prevent
+/// a later MM generation or object reuse from inheriting a dormant page's capacity.
+#[cfg(feature = "c4-memory-import")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AnonymousResidentPageIdentity {
+    pub(crate) boot_generation: BootGenerationId,
+    pub(crate) operation_id: u64,
+    pub(crate) object: MemoryObjectId,
+    pub(crate) page_index: u64,
+}
+
+#[cfg(feature = "c4-memory-import")]
+impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, ATTACHMENTS> {
+    pub(crate) fn reserve_anonymous_page(
+        &mut self,
+        identity: AnonymousResidentPageIdentity,
+    ) -> Result<vm::ResidentPageId, KernelStatus> {
+        if identity.operation_id == 0 || identity.object.generation == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        // Private first-touch must be able to attach its sole owner without a later allocation.
+        if ATTACHMENTS == 0 {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        match self.anonymous_page_owner(
+            identity.boot_generation,
+            identity.object,
+            identity.page_index,
+        )? {
+            Some((found, _)) if found == identity => return Err(KernelStatus::AlreadyCompleted),
+            Some(_) => return Err(KernelStatus::OperationDenied),
+            None => {}
+        }
+        let index = self
+            .pages
+            .iter()
+            .position(|slot| matches!(slot, ResidentPageSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let ResidentPageSlot::Vacant { next_generation } = self.pages[index] else {
+            unreachable!()
+        };
+        let page = vm::ResidentPageId::new(index as u32, next_generation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        self.pages[index] = ResidentPageSlot::AnonymousReserved {
+            generation: next_generation,
+            identity,
+            closing: false,
+        };
+        Ok(page)
+    }
+
+    pub(crate) fn anonymous_reserved_page(
+        &self,
+        identity: AnonymousResidentPageIdentity,
+    ) -> Result<vm::ResidentPageId, KernelStatus> {
+        self.pages
+            .iter()
+            .enumerate()
+            .find_map(|(index, slot)| match slot {
+                ResidentPageSlot::AnonymousReserved {
+                    generation,
+                    identity: found,
+                    closing: false,
+                } if *found == identity => vm::ResidentPageId::new(index as u32, *generation),
+                _ => None,
+            })
+            .ok_or(KernelStatus::StaleHandle)
+    }
+
+    /// Resolve the unique resident slot currently owning one anonymous object page. The
+    /// operation id is recovered from the retained source identity/custody, while the query
+    /// deliberately omits it so a later operation cannot select a page by matching only its
+    /// immutable range. Closing Reserved pages and terminal Detached/BulkRevoked custody remain
+    /// owners until the original refund/recycle receipt is consumed.
+    pub(crate) fn anonymous_page_owner(
+        &self,
+        generation: BootGenerationId,
+        object: MemoryObjectId,
+        page_index: u64,
+    ) -> Result<Option<(AnonymousResidentPageIdentity, vm::ResidentPageId)>, KernelStatus> {
+        let mut owner = None;
+        for (index, slot) in self.pages.iter().enumerate() {
+            let candidate = match slot {
+                ResidentPageSlot::AnonymousReserved {
+                    generation: page_generation,
+                    identity,
+                    ..
+                } if identity.boot_generation == generation
+                    && identity.object == object
+                    && identity.page_index == page_index =>
+                {
+                    let page = vm::ResidentPageId::new(index as u32, *page_generation)
+                        .ok_or(KernelStatus::OperationDenied)?;
+                    Some((*identity, page))
+                }
+                ResidentPageSlot::Live {
+                    generation: page_generation,
+                    origin:
+                        ResidentBackingOrigin::Anonymous {
+                            generation: found_generation,
+                            ..
+                        },
+                    backing_operation,
+                    claims,
+                    ..
+                } if *found_generation == generation
+                    && claims.object == object
+                    && claims.object_page_index == page_index =>
+                {
+                    let page = vm::ResidentPageId::new(index as u32, *page_generation)
+                        .ok_or(KernelStatus::OperationDenied)?;
+                    Some((
+                        AnonymousResidentPageIdentity {
+                            boot_generation: generation,
+                            operation_id: *backing_operation,
+                            object,
+                            page_index,
+                        },
+                        page,
+                    ))
+                }
+                ResidentPageSlot::Detached { fact }
+                    if matches!(
+                        fact.origin,
+                        ResidentBackingOrigin::Anonymous {
+                            generation: found_generation,
+                            ..
+                        } if found_generation == generation
+                    ) && fact.claims.object == object
+                        && fact.claims.object_page_index == page_index =>
+                {
+                    Some((
+                        AnonymousResidentPageIdentity {
+                            boot_generation: generation,
+                            operation_id: fact.backing_operation,
+                            object,
+                            page_index,
+                        },
+                        fact.page,
+                    ))
+                }
+                ResidentPageSlot::BulkRevoked { fact }
+                    if matches!(
+                        fact.origin,
+                        ResidentBackingOrigin::Anonymous {
+                            generation: found_generation,
+                            ..
+                        } if found_generation == generation
+                    ) && fact.claims.object == object
+                        && fact.claims.object_page_index == page_index =>
+                {
+                    Some((
+                        AnonymousResidentPageIdentity {
+                            boot_generation: generation,
+                            operation_id: fact.backing_operation,
+                            object,
+                            page_index,
+                        },
+                        fact.page,
+                    ))
+                }
+                _ => None,
+            };
+            let Some((identity, page)) = candidate else {
+                continue;
+            };
+            if page.slot_for_authority() as usize != index
+                || page.generation_for_authority() == 0
+                || identity.operation_id == 0
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+            if owner.replace((identity, page)).is_some() {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        Ok(owner)
+    }
+
+    /// Count the selected source pages still owned by one immutable anonymous operation. The
+    /// bounded resident slots, including terminal custody, are the only source of truth; every
+    /// selected slot is rechecked through the unique page-owner lookup before it is counted.
+    pub(crate) fn anonymous_source_page_count(
+        &self,
+        generation: BootGenerationId,
+        object: MemoryObjectId,
+        operation_id: u64,
+        base_page: u64,
+        page_count: u64,
+    ) -> Result<u64, KernelStatus> {
+        if object.generation == 0 || operation_id == 0 || page_count == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let range_end = base_page
+            .checked_add(page_count)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let mut count = 0u64;
+        for (index, slot) in self.pages.iter().enumerate() {
+            let candidate = match slot {
+                ResidentPageSlot::AnonymousReserved { identity, .. }
+                    if identity.boot_generation == generation
+                        && identity.operation_id == operation_id
+                        && identity.object == object =>
+                {
+                    Some((*identity, index))
+                }
+                ResidentPageSlot::Live {
+                    generation: _,
+                    origin:
+                        ResidentBackingOrigin::Anonymous {
+                            generation: found_generation,
+                            ..
+                        },
+                    backing_operation,
+                    claims,
+                    ..
+                } if *found_generation == generation
+                    && *backing_operation == operation_id
+                    && claims.object == object =>
+                {
+                    Some((
+                        AnonymousResidentPageIdentity {
+                            boot_generation: generation,
+                            operation_id,
+                            object,
+                            page_index: claims.object_page_index,
+                        },
+                        index,
+                    ))
+                }
+                ResidentPageSlot::Detached { fact }
+                    if matches!(
+                        fact.origin,
+                        ResidentBackingOrigin::Anonymous {
+                            generation: found_generation,
+                            ..
+                        } if found_generation == generation
+                    ) && fact.backing_operation == operation_id
+                        && fact.claims.object == object =>
+                {
+                    Some((
+                        AnonymousResidentPageIdentity {
+                            boot_generation: generation,
+                            operation_id,
+                            object,
+                            page_index: fact.claims.object_page_index,
+                        },
+                        index,
+                    ))
+                }
+                ResidentPageSlot::BulkRevoked { fact }
+                    if matches!(
+                        fact.origin,
+                        ResidentBackingOrigin::Anonymous {
+                            generation: found_generation,
+                            ..
+                        } if found_generation == generation
+                    ) && fact.backing_operation == operation_id
+                        && fact.claims.object == object =>
+                {
+                    Some((
+                        AnonymousResidentPageIdentity {
+                            boot_generation: generation,
+                            operation_id,
+                            object,
+                            page_index: fact.claims.object_page_index,
+                        },
+                        index,
+                    ))
+                }
+                _ => None,
+            };
+            let Some((identity, index)) = candidate else {
+                continue;
+            };
+            if identity.page_index < base_page || identity.page_index >= range_end {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let Some((found, page)) =
+                self.anonymous_page_owner(generation, object, identity.page_index)?
+            else {
+                return Err(KernelStatus::StaleHandle);
+            };
+            if found != identity || page.slot_for_authority() as usize != index {
+                return Err(KernelStatus::OperationDenied);
+            }
+            count = count
+                .checked_add(1)
+                .ok_or(KernelStatus::ResourceExhausted)?;
+        }
+        Ok(count)
+    }
+
+    /// Includes Live replay and detached custody so an old promise cannot allocate a new id.
+    pub(crate) fn anonymous_page(
+        &self,
+        identity: AnonymousResidentPageIdentity,
+    ) -> Result<vm::ResidentPageId, KernelStatus> {
+        self.pages
+            .iter()
+            .enumerate()
+            .find_map(|(index, slot)| match slot {
+                ResidentPageSlot::AnonymousReserved {
+                    generation,
+                    identity: found,
+                    ..
+                } if *found == identity => vm::ResidentPageId::new(index as u32, *generation),
+                ResidentPageSlot::Live {
+                    generation,
+                    origin,
+                    backing_operation,
+                    claims,
+                    ..
+                } if anonymous_origin_matches(*origin, *backing_operation, *claims, identity) => {
+                    vm::ResidentPageId::new(index as u32, *generation)
+                }
+                ResidentPageSlot::Detached { fact }
+                    if anonymous_origin_matches(
+                        fact.origin,
+                        fact.backing_operation,
+                        fact.claims,
+                        identity,
+                    ) =>
+                {
+                    Some(fact.page)
+                }
+                ResidentPageSlot::BulkRevoked { fact }
+                    if anonymous_origin_matches(
+                        fact.origin,
+                        fact.backing_operation,
+                        fact.claims,
+                        identity,
+                    ) =>
+                {
+                    Some(fact.page)
+                }
+                _ => None,
+            })
+            .ok_or(KernelStatus::StaleHandle)
+    }
+
+    /// Preflight before any HS exchange: reclamation or another local mutation cannot revive
+    /// a commitment. The wider identity lookup above also retains terminal custody tombstones.
+    pub(crate) fn anonymous_materialization_page(
+        &self,
+        identity: AnonymousResidentPageIdentity,
+    ) -> Result<vm::ResidentPageId, KernelStatus> {
+        let page = self.anonymous_page(identity)?;
+        match self.pages[page.slot_for_authority() as usize] {
+            ResidentPageSlot::AnonymousReserved { closing: false, .. } => Ok(page),
+            ResidentPageSlot::Live {
+                mutation: ResidentLocalMutation::Idle,
+                bulk_custody: None,
+                dma_pin_prepared: None,
+                dma_pin: None,
+                ..
+            } => Ok(page),
+            _ => Err(KernelStatus::WouldBlock),
+        }
+    }
+
+    /// Consume HS's initialized backing into the original committed slot. The caller holds
+    /// the sole runtime gate from committed-page projection through this publication. No VM
+    /// mapping or install authorization is published here; an exact replay leaves Live intact.
+    pub(crate) fn bind_anonymous_backing(
+        &mut self,
+        receipt: crate::boot_resident_gateway::AnonymousResidentBackingReceipt,
+    ) -> Result<vm::ResolvedResidentPage, KernelStatus> {
+        let committed = receipt.committed();
+        let identity = committed.identity();
+        let page = committed.page();
+        let request = committed.request();
+        let mapping = committed.mapping();
+        let backing = receipt.backing();
+        let claims = ResidentPageClaims {
+            object: mapping.binding.object,
+            object_page_index: identity.page_index,
+            share: mapping.binding.share,
+            security_class: mapping.binding.security_class,
+            security_scope: mapping.binding.security_scope,
+            workspace: mapping.binding.workspace,
+            // HS zeroed this page before exposing it. A fault retry must never zero it again.
+            source: ResidentPageSource::OwnedInitialized,
+        };
+        let origin = ResidentBackingOrigin::Anonymous {
+            generation: identity.boot_generation,
+            lease_epoch: backing.lease_epoch,
+        };
+        let resolved = vm::ResolvedResidentPage::new(page, backing.guest_physical_address)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let index = page.slot_for_authority() as usize;
+        match self.pages.get(index) {
+            Some(ResidentPageSlot::AnonymousReserved {
+                generation,
+                identity: found,
+                closing: false,
+            }) if *generation == page.generation_for_authority() && *found == identity => {}
+            Some(ResidentPageSlot::Live {
+                generation,
+                origin: found,
+                backing_operation,
+                claims: existing,
+                resolved: old,
+                hivebase_workspace,
+                mutation,
+                bulk_custody,
+                ..
+            }) if *generation == page.generation_for_authority()
+                && *found == origin
+                && *backing_operation == request.operation_id
+                && *existing == claims
+                && *old == resolved
+                && *hivebase_workspace == request.workspace =>
+            {
+                if *mutation != ResidentLocalMutation::Idle || bulk_custody.is_some() {
+                    return Err(KernelStatus::WouldBlock);
+                }
+                return Ok(*old);
+            }
+            _ => return Err(KernelStatus::StaleHandle),
+        }
+        // Reclaim custody still owns its backing until a scrub receipt completes release.
+        if self.pages.iter().any(|slot| {
+            let old = match slot {
+                ResidentPageSlot::Materializing { resolved, .. }
+                | ResidentPageSlot::Live { resolved, .. }
+                | ResidentPageSlot::TransportMaterializing { resolved, .. }
+                | ResidentPageSlot::TransportLive { resolved, .. } => Some(*resolved),
+                ResidentPageSlot::Detached { fact } => Some(fact.resolved()),
+                ResidentPageSlot::BulkRevoked { fact } => Some(fact.resolved()),
+                // This old boot-only custody stores no resolved guest-physical address. Until it closes, do not
+                // admit runtime backing whose local uniqueness cannot be established.
+                ResidentPageSlot::TransportDetached { .. } => return true,
+                _ => None,
+            };
+            old.is_some_and(|old| old.gpa_for_authority() == backing.guest_physical_address)
+        }) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.pages[index] = ResidentPageSlot::Live {
+            generation: page.generation_for_authority(),
+            authorization_epoch: 1,
+            claims,
+            resolved,
+            backing_operation: request.operation_id,
+            hivebase_workspace: request.workspace,
+            origin,
+            content_operation: 0,
+            content_digest: [0; 32],
+            seal_epoch: 0,
+            mutation: ResidentLocalMutation::Idle,
+            dma_pin_prepared: None,
+            dma_pin: None,
+            bulk_custody: None,
+            private_owner: None,
+            attachments: [None; ATTACHMENTS],
+        };
+        Ok(resolved)
+    }
+
+    /// Effect-free half of exact original Preserve closure. A private page may have only its
+    /// original owner attachment; even a dormant leaf can already have initialized HS backing.
+    pub(crate) fn preflight_anonymous_page_release(
+        &self,
+        identity: AnonymousResidentPageIdentity,
+        workspace: WorkspaceResourceIdentity,
+        space: AddressSpaceId,
+        mapping: MappingRecord,
+        mapping_epoch: u32,
+    ) -> Result<(vm::ResidentPageId, Option<PreparedResidentRelease>), KernelStatus> {
+        let page = self.anonymous_materialization_page(identity)?;
+        match &self.pages[page.slot_for_authority() as usize] {
+            ResidentPageSlot::AnonymousReserved { closing: false, .. } => Ok((page, None)),
+            ResidentPageSlot::Live {
+                claims,
+                hivebase_workspace,
+                private_owner,
+                attachments,
+                ..
+            } => {
+                if *hivebase_workspace != workspace
+                    || claims.object != mapping.binding.object
+                    || claims.object_page_index != identity.page_index
+                    || claims.share != PageShareMode::Private
+                    || claims.share != mapping.binding.share
+                    || claims.security_class != mapping.binding.security_class
+                    || claims.security_scope != mapping.binding.security_scope
+                    || claims.workspace != mapping.binding.workspace
+                    || private_owner.is_some_and(|owner| owner != space)
+                {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                let expected = ResidentAttachment {
+                    address_space: space,
+                    mapping: mapping.id,
+                    mapping_epoch,
+                    gva: mapping.base + identity.page_index * vm::PAGE_SIZE,
+                    charge_owner: mapping.charge_owner,
+                };
+                let mut found = attachments.iter().flatten();
+                match (found.next(), found.next()) {
+                    (None, None) => Ok((page, None)),
+                    (Some(attachment), None)
+                        if *attachment == expected && *private_owner == Some(space) =>
+                    {
+                        Ok((page, Some(self.prepare_release(page, expected)?)))
+                    }
+                    _ => Err(KernelStatus::OperationDenied),
+                }
+            }
+            _ => Err(KernelStatus::WouldBlock),
+        }
+    }
+
+    /// VS leaf closure and shootdown precede this infallible tail. Keep backing and generation
+    /// in the original slot until HS confirms Release; all install/pin/recycle paths stay shut.
+    pub(crate) fn commit_anonymous_page_release(
+        &mut self,
+        identity: AnonymousResidentPageIdentity,
+        page: vm::ResidentPageId,
+        attachment: Option<PreparedResidentRelease>,
+    ) {
+        assert_eq!(self.anonymous_materialization_page(identity), Ok(page));
+        if let Some(prepared) = attachment {
+            self.commit_release(prepared);
+        }
+        match &mut self.pages[page.slot_for_authority() as usize] {
+            ResidentPageSlot::AnonymousReserved { closing, .. } => {
+                assert!(!*closing);
+                *closing = true;
+            }
+            ResidentPageSlot::Live {
+                mutation,
+                attachments,
+                ..
+            } => {
+                assert_eq!(*mutation, ResidentLocalMutation::Idle);
+                assert!(attachments.iter().all(Option::is_none));
+                *mutation = ResidentLocalMutation::AnonymousRelease;
+            }
+            _ => unreachable!("anonymous close retains the original resident slot"),
+        }
+    }
+
+    pub(crate) fn closed_anonymous_page(
+        &self,
+        identity: AnonymousResidentPageIdentity,
+    ) -> Result<vm::ResidentPageId, KernelStatus> {
+        let page = self.anonymous_page(identity)?;
+        match &self.pages[page.slot_for_authority() as usize] {
+            ResidentPageSlot::AnonymousReserved { closing: true, .. } => Ok(page),
+            ResidentPageSlot::Live {
+                mutation: ResidentLocalMutation::AnonymousRelease,
+                attachments,
+                dma_pin_prepared: None,
+                dma_pin: None,
+                bulk_custody: None,
+                ..
+            } if attachments.iter().all(Option::is_none) => Ok(page),
+            _ => Err(KernelStatus::WouldBlock),
+        }
+    }
+
+    pub(crate) fn has_anonymous_object(
+        &self,
+        generation: BootGenerationId,
+        object: MemoryObjectId,
+    ) -> bool {
+        self.pages.iter().any(|slot| match slot {
+            ResidentPageSlot::AnonymousReserved { identity, .. } =>
+                identity.boot_generation == generation && identity.object == object,
+            ResidentPageSlot::Live { origin: ResidentBackingOrigin::Anonymous { generation: found, .. }, claims, .. } =>
+                *found == generation && claims.object == object,
+            ResidentPageSlot::Detached { fact } =>
+                matches!(fact.origin, ResidentBackingOrigin::Anonymous { generation: found, .. } if found == generation)
+                    && fact.claims.object == object,
+            ResidentPageSlot::BulkRevoked { fact } =>
+                matches!(fact.origin, ResidentBackingOrigin::Anonymous { generation: found, .. } if found == generation)
+                    && fact.claims.object == object,
+            _ => false,
+        })
+    }
+
+    /// Only the original MemoryControl ReleasePending -> Released tail may refund this slot.
+    pub(crate) fn finish_anonymous_page_release(
+        &mut self,
+        identity: AnonymousResidentPageIdentity,
+    ) {
+        let page = self
+            .closed_anonymous_page(identity)
+            .expect("HS Released completes the exact closed anonymous resident");
+        self.pages[page.slot_for_authority() as usize] =
+            match page.generation_for_authority().checked_add(1) {
+                Some(next_generation) => ResidentPageSlot::Vacant { next_generation },
+                None => ResidentPageSlot::Retired,
+            };
+    }
+
+    /// Called after the original VM owner has released the exact dormant leaf. Unlike a
+    /// short boot token, this identity survived calls, so retirement advances its generation.
+    pub(crate) fn release_reserved_anonymous_page(
+        &mut self,
+        identity: AnonymousResidentPageIdentity,
+        page: vm::ResidentPageId,
+    ) {
+        assert_eq!(self.anonymous_reserved_page(identity), Ok(page));
+        self.pages[page.slot_for_authority() as usize] =
+            match page.generation_for_authority().checked_add(1) {
+                Some(next_generation) => ResidentPageSlot::Vacant { next_generation },
+                None => ResidentPageSlot::Retired,
+            };
+    }
+}
+
+#[cfg(feature = "c4-memory-import")]
+fn anonymous_origin_matches(
+    origin: ResidentBackingOrigin,
+    operation: u64,
+    claims: ResidentPageClaims,
+    identity: AnonymousResidentPageIdentity,
+) -> bool {
+    matches!(origin, ResidentBackingOrigin::Anonymous { generation, .. }
+        if generation == identity.boot_generation)
+        && operation == identity.operation_id
+        && claims.object == identity.object
+        && claims.object_page_index == identity.page_index
 }
 
 /// ResidentPage capacity 的 exact linear token。它只证明槽已经 Reserved；必须绑定 backing
@@ -2595,7 +3426,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 identity: existing, ..
             } => *existing == identity,
             ResidentPageSlot::Live {
-                boot_identity: Some(existing),
+                origin: ResidentBackingOrigin::Boot(existing),
                 ..
             } => *existing == identity,
             _ => false,
@@ -2849,7 +3680,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             resolved,
             backing_operation,
             hivebase_workspace,
-            boot_identity: Some(identity),
+            origin: ResidentBackingOrigin::Boot(identity),
             content_operation: prepared.content_operation,
             content_digest: prepared.content_digest,
             seal_epoch: prepared.seal_epoch,
@@ -3015,7 +3846,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             resolved,
             backing_operation: receipt.operation,
             hivebase_workspace: receipt.hivebase_workspace,
-            boot_identity: None,
+            origin: ResidentBackingOrigin::Gateway,
             content_operation: 0,
             content_digest: [0; 32],
             seal_epoch: 0,
@@ -3726,7 +4557,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             resolved,
             backing_operation,
             hivebase_workspace,
-            boot_identity,
+            origin,
             content_operation,
             content_digest,
             seal_epoch,
@@ -3785,7 +4616,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             resolved: *resolved,
             backing_operation: *backing_operation,
             hivebase_workspace: *hivebase_workspace,
-            boot_identity: *boot_identity,
+            origin: *origin,
             content_operation: *content_operation,
             content_digest: *content_digest,
             seal_epoch: *seal_epoch,
@@ -3867,7 +4698,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             resolved,
             backing_operation,
             hivebase_workspace,
-            boot_identity,
+            origin,
             content_operation,
             content_digest,
             seal_epoch,
@@ -3888,7 +4719,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             || *resolved != prepared.fact.resolved()
             || *backing_operation != prepared.fact.backing_operation()
             || *hivebase_workspace != prepared.fact.hivebase_workspace()
-            || *boot_identity != prepared.fact.boot_identity()
+            || *origin != prepared.fact.origin()
             || *content_operation != prepared.fact.content_operation()
             || *content_digest != prepared.fact.content_digest()
             || *seal_epoch != prepared.fact.seal_epoch()
@@ -3924,7 +4755,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             resolved: *resolved,
             backing_operation: *backing_operation,
             hivebase_workspace: *hivebase_workspace,
-            boot_identity: *boot_identity,
+            origin: *origin,
             content_operation: *content_operation,
             content_digest: *content_digest,
             seal_epoch: *seal_epoch,
@@ -3999,7 +4830,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             resolved,
             backing_operation,
             hivebase_workspace,
-            boot_identity,
+            origin,
             content_operation,
             content_digest,
             seal_epoch,
@@ -4017,7 +4848,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         assert_eq!(resolved, prepared.fact.resolved());
         assert_eq!(backing_operation, prepared.fact.backing_operation());
         assert_eq!(hivebase_workspace, prepared.fact.hivebase_workspace());
-        assert_eq!(boot_identity, prepared.fact.boot_identity());
+        assert_eq!(origin, prepared.fact.origin());
         assert_eq!(content_operation, prepared.fact.content_operation());
         assert_eq!(content_digest, prepared.fact.content_digest());
         assert_eq!(seal_epoch, prepared.fact.seal_epoch());
@@ -4078,7 +4909,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                     resolved,
                     backing_operation,
                     hivebase_workspace: prepared.fact.hivebase_workspace(),
-                    boot_identity: prepared.fact.boot_identity(),
+                    origin: prepared.fact.origin(),
                     content_operation: prepared.fact.content_operation(),
                     content_digest: prepared.fact.content_digest(),
                     seal_epoch: prepared.fact.seal_epoch(),
@@ -4530,7 +5361,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             resolved,
             backing_operation,
             hivebase_workspace,
-            boot_identity,
+            origin,
             content_operation,
             content_digest,
             seal_epoch,
@@ -4587,7 +5418,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             resolved: *resolved,
             backing_operation: *backing_operation,
             hivebase_workspace: *hivebase_workspace,
-            boot_identity: *boot_identity,
+            boot_identity: origin.boot_identity(),
             content_operation: *content_operation,
             content_digest: *content_digest,
             seal_epoch: *seal_epoch,
@@ -5232,6 +6063,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             resolved,
             backing_operation,
             hivebase_workspace,
+            origin,
         ) = match self.pages[prepared.page_slot] {
             ResidentPageSlot::Live {
                 generation,
@@ -5240,6 +6072,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 resolved,
                 backing_operation,
                 hivebase_workspace,
+                origin,
                 mutation,
                 bulk_custody,
                 attachments,
@@ -5268,6 +6101,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                     resolved,
                     backing_operation,
                     hivebase_workspace,
+                    origin,
                 )
             }
             _ => unreachable!("bulk terminal commit requires its exact live page"),
@@ -5321,6 +6155,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                     resolved,
                     backing_operation,
                     hivebase_workspace,
+                    origin,
                     claims,
                     owner_attachment: prepared.owner_attachment,
                     provider_attachment: prepared.provider_attachment,
@@ -5333,25 +6168,31 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         prepared.resolved
     }
 
-    /// SYSTEM MM 已固定 object window 后，resident authority 只按自己的 live
-    /// claims 解析 exact page set。调用者提供的 `resolved_pages` 必须来自受信
-    /// kernel path；即便如此，本方法仍逐页核对 identity/object index/scope/source，
-    /// 并在完整 preflight 后一次保留，失败不留下部分 pin。
-    #[allow(clippy::too_many_arguments)]
+    /// The sealed SYSTEM MM plan supplies policy identity and the exact object window. The
+    /// resident authority still resolves its own live page set and checks every object, scope,
+    /// source, mutation and custody fact before marking any page as prepared.
     pub(crate) fn prepare_dma_pin(
         &mut self,
         pin: DmaPinId,
-        object: MemoryObjectId,
-        first_object_page: u64,
-        workspace: WorkspaceId,
-        security_scope: SecurityScopeId,
-        expected_security_class: MemorySecurityClass,
-        expected_share: PageShareMode,
+        plan: crate::device::MmDmaPinPlan,
         resolved_pages: &[vm::ResolvedResidentPage],
     ) -> Result<PreparedResidentDmaPin, KernelStatus> {
+        let object = plan.object();
+        let first_object_page = plan.object_offset() / crate::device::DEVICE_PAGE_SIZE;
+        let workspace = plan.workspace();
+        let security_scope = plan.security_scope();
+        let expected_security_class = plan.security_class();
+        let expected_share = match plan.kind() {
+            crate::device::PinnedDmaKind::DriverPrivateBounce => PageShareMode::Private,
+            crate::device::PinnedDmaKind::TransferredBuffer => PageShareMode::WriteTransferred,
+        };
+        let expected_pages = usize::try_from(plan.length() / crate::device::DEVICE_PAGE_SIZE)
+            .map_err(|_| KernelStatus::InvalidDescriptor)?;
         if pin.generation == 0
             || object.generation == 0
             || security_scope.raw() == 0
+            || expected_pages == 0
+            || expected_pages != resolved_pages.len()
             || resolved_pages.is_empty()
             || resolved_pages.len() > MAX_RESIDENT_DMA_PIN_PAGES
         {
@@ -5397,7 +6238,6 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 || claims.security_scope != security_scope
                 || claims.security_class != expected_security_class
                 || claims.share != expected_share
-                || expected_security_class == MemorySecurityClass::SystemSecret
                 || claims.source != ResidentPageSource::OwnedInitialized
                 || *backing_operation == 0
                 || *mutation != ResidentLocalMutation::Idle
@@ -5437,25 +6277,31 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         })
     }
 
-    /// Reconstruct the move-only witness for an exact resident-page reservation that deliberately
-    /// survived an uncertain HiveBase outcome. This does not create a second reservation: every
-    /// page must still name the same pin in `dma_pin_prepared`, and all immutable MM claims and
-    /// backing facts are rechecked before the witness is returned.
-    #[allow(clippy::too_many_arguments)]
+    /// Reconstruct the move-only witness for an exact resident-page reservation that survived an
+    /// uncertain HiveBase outcome. This does not create a second reservation: every page must
+    /// still name the same pin, and all immutable MM claims and backing facts are rechecked.
     pub(crate) fn resume_prepared_dma_pin(
         &self,
         pin: DmaPinId,
-        object: MemoryObjectId,
-        first_object_page: u64,
-        workspace: WorkspaceId,
-        security_scope: SecurityScopeId,
-        expected_security_class: MemorySecurityClass,
-        expected_share: PageShareMode,
+        plan: crate::device::MmDmaPinPlan,
         resolved_pages: &[vm::ResolvedResidentPage],
     ) -> Result<PreparedResidentDmaPin, KernelStatus> {
+        let object = plan.object();
+        let first_object_page = plan.object_offset() / crate::device::DEVICE_PAGE_SIZE;
+        let workspace = plan.workspace();
+        let security_scope = plan.security_scope();
+        let expected_security_class = plan.security_class();
+        let expected_share = match plan.kind() {
+            crate::device::PinnedDmaKind::DriverPrivateBounce => PageShareMode::Private,
+            crate::device::PinnedDmaKind::TransferredBuffer => PageShareMode::WriteTransferred,
+        };
+        let expected_pages = usize::try_from(plan.length() / crate::device::DEVICE_PAGE_SIZE)
+            .map_err(|_| KernelStatus::InvalidDescriptor)?;
         if pin.generation == 0
             || object.generation == 0
             || security_scope.raw() == 0
+            || expected_pages == 0
+            || expected_pages != resolved_pages.len()
             || resolved_pages.is_empty()
             || resolved_pages.len() > MAX_RESIDENT_DMA_PIN_PAGES
         {
@@ -5498,7 +6344,6 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 || claims.security_scope != security_scope
                 || claims.security_class != expected_security_class
                 || claims.share != expected_share
-                || expected_security_class == MemorySecurityClass::SystemSecret
                 || claims.source != ResidentPageSource::OwnedInitialized
                 || *backing_operation == 0
                 || *mutation != ResidentLocalMutation::Idle
@@ -5659,6 +6504,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let Some(ResidentPageSlot::Live {
             generation,
             backing_operation,
+            origin,
             mutation,
             dma_pin_prepared,
             dma_pin,
@@ -5671,6 +6517,11 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         };
         if *generation != page.generation_for_authority() {
             return Err(KernelStatus::StaleHandle);
+        }
+        // Runtime anonymous release requires its original commitment and HS extent lease.
+        // The boot/generic page+operation scrub receipt cannot stand in for that H4 closure.
+        if !origin.supports_legacy_scrub() {
+            return Err(KernelStatus::OperationDenied);
         }
         if scrubbed.page != page || scrubbed.backing_operation != *backing_operation {
             return Err(KernelStatus::OperationDenied);
@@ -5703,6 +6554,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let Some(ResidentPageSlot::Detached { fact }) = self.pages.get(page_slot) else {
             return Err(KernelStatus::StaleHandle);
         };
+        if !fact.origin.supports_legacy_scrub() {
+            return Err(KernelStatus::OperationDenied);
+        }
         if fact.page() != page
             || fact.teardown_key() != teardown_key
             || fact.disposition() != ResidentDetachDispositionKind::RequiresScrub
@@ -5731,6 +6585,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let Some(ResidentPageSlot::BulkRevoked { fact }) = self.pages.get(page_slot) else {
             return Err(KernelStatus::StaleHandle);
         };
+        if !fact.origin.supports_legacy_scrub() {
+            return Err(KernelStatus::OperationDenied);
+        }
         if fact.page() != page
             || fact.buffer() != terminal.buffer()
             || fact.invocation() != terminal.invocation()
@@ -5756,6 +6613,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let Some(ResidentPageSlot::BulkRevoked { fact }) = self.pages.get(page_slot) else {
             return Err(KernelStatus::StaleHandle);
         };
+        if !fact.origin.supports_legacy_scrub() {
+            return Err(KernelStatus::OperationDenied);
+        }
         if fact.page() != page
             || fact.buffer() != terminal.buffer()
             || fact.invocation() != terminal.invocation()
@@ -5917,7 +6777,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 claims,
                 resolved,
                 backing_operation,
-                boot_identity: Some(identity),
+                origin: ResidentBackingOrigin::Boot(identity),
                 content_operation,
                 content_digest,
                 seal_epoch,
@@ -6473,6 +7333,8 @@ struct AddressSpaceFaultSlot<const VIEWS: usize> {
     /// Vacant 时是 last-forbidden generation floor；Staged+ 时是 exact generation。
     generation: u32,
     phase: AddressSpaceFaultPhase,
+    /// Initial mode until publication; the runtime route may later acquire its first pager.
+    /// The initial view digest/count remain immutable BootWired history in that transition.
     pager_mode: Option<InitialPagerMode>,
     owner: Option<ThreadKey>,
     owner_identity: Option<(ObjectRef, LifecycleEpoch, FaultOrigin)>,
@@ -6487,6 +7349,16 @@ struct AddressSpaceFaultSlot<const VIEWS: usize> {
 }
 
 impl<const VIEWS: usize> AddressSpaceFaultSlot<VIEWS> {
+    /// StartCommit admits every BootRoot with a BootWired initial layout. Its occupied initial
+    /// prefix is never removed by runtime mutations, so no second per-view policy table is needed.
+    fn is_boot_wired_view(&self, view: KernelMappingView) -> bool {
+        self.owner_identity.is_some_and(|(_, _, origin)| {
+            matches!(origin.subject, ExecutionSubject::BootRoot { .. })
+        }) && self.views[..self.initial_view_count as usize]
+            .iter()
+            .any(|entry| *entry == Some(view))
+    }
+
     const fn vacant() -> Self {
         Self::vacant_at(0, 1)
     }
@@ -6510,7 +7382,7 @@ impl<const VIEWS: usize> AddressSpaceFaultSlot<VIEWS> {
 
 /// 内核铸造的 thread → fault 上下文绑定（bind_thread 注册；C3 在
 /// StartCommit 发布 gate 内、从 lifecycle 权威的 kernel-stamped 事实构造）。
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct FaultThreadBinding {
     thread: ThreadKey,
     process: ObjectRef,
@@ -6520,24 +7392,25 @@ struct FaultThreadBinding {
     dispatchable: bool,
 }
 
-/// 一次 pending fault 的内核记录（dispatch 快照；身份与 epoch 全部来自
-/// 注册对象，不是调用方自报）。fault 事实（PC/access/kind）只进入派发给
-/// MM 的 FaultContext；内核 reply 校验只需要页/映射/epoch 快照。
-#[derive(Clone, Copy)]
+/// 原 FaultWait 同时是有界待投递区。保留捕获时的 PC/access/kind，接收失败不能丢掉
+/// trap 事实。ChargeOwner 从仍被 pending 引用保护的 exact mapping view 读取。
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct FaultRecord {
     binding: FaultThreadBinding,
     pager_epoch: PagerEpoch,
     mapping: MappingId,
     mapping_epoch: u32,
     fault_page_gva: u64,
+    instruction_pc: u64,
     access: AccessKind,
     kind: FaultKind,
+    delivered: bool,
 }
 
 /// 每 Thread 内嵌的 FaultWait 槽（固定数组；fault 路径零临时分配）。
 /// `generation` 是每槽单调 fault 代际：FaultId/FaultReplyHandle 由此产生，
 /// stale/replay 按代际结构化拒绝。
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum FaultWaitSlot {
     /// thread 未注册/已释放。两条代际独立单调：Thread generation 防 D90
     /// 后旧 ThreadKey 重绑，fault generation 防同一槽的一次性 reply 重放。
@@ -6575,6 +7448,8 @@ pub struct FaultDispatchAuthority<
     const VIEWS: usize,
 > {
     capability_key: FaultReplyKeyState,
+    /// 原 FaultWait 的轮转扫描起点；只在成功接收后推进，不分配第二个队列。
+    next_delivery_slot: usize,
     threads: [FaultWaitSlot; THREADS],
     address_spaces: [AddressSpaceFaultSlot<VIEWS>; ADDRESS_SPACES],
 }
@@ -6599,6 +7474,99 @@ pub(crate) struct PreparedDynamicViewInstall {
     identity: DynamicViewMutationIdentity,
     index: usize,
     view: KernelMappingView,
+}
+
+/// A mechanical, move-only plan under the original runtime mutation gate. The outer MM control
+/// composite must authenticate the exact Ready pager and policy before requesting this plan.
+#[must_use = "pager activation must be committed in the same outer transaction or dropped"]
+#[derive(PartialEq, Eq)]
+pub(crate) struct PreparedBootPagerActivation {
+    binding: PagerBinding,
+    process: ObjectRef,
+    lifecycle_epoch: LifecycleEpoch,
+    origin: FaultOrigin,
+    owner: ThreadKey,
+    current_view_count: u32,
+    current_view_digest: [u8; 32],
+    next_epoch: u32,
+}
+
+/// The original anonymous slot changes visibility together with the first pager activation.
+/// The outer Ready-MM composite authenticates binding; this token only fixes mechanical facts.
+#[must_use = "publish the reserved anonymous view under the same runtime gate or discard"]
+#[derive(PartialEq, Eq)]
+#[cfg(feature = "c4-memory-import")]
+pub(crate) struct PreparedAnonymousViewPublication {
+    start: StartFact,
+    record: MappingRecord,
+    binding: PagerBinding,
+    index: usize,
+    view: KernelMappingView,
+    activation: Option<PreparedBootPagerActivation>,
+}
+
+/// Read-only capture plan for the joint Running→FaultBlocked/Endpoint readiness transaction.
+/// All storage remains in the original Thread slot; discarding this plan has no effect.
+#[must_use = "fault capture must commit with scheduler/readiness or be discarded"]
+#[derive(PartialEq, Eq)]
+pub(crate) struct PreparedFaultCapture {
+    fault: FaultId,
+    previous: FaultWaitSlot,
+    record: FaultRecord,
+    view: KernelMappingView,
+    route: PagerBinding,
+    pending_before: u32,
+}
+
+impl PreparedFaultCapture {
+    pub(crate) fn fault(&self) -> FaultId {
+        self.fault
+    }
+    pub(crate) fn process(&self) -> ObjectRef {
+        self.record.binding.process
+    }
+    pub(crate) fn thread(&self) -> ThreadKey {
+        self.record.binding.thread
+    }
+    pub(crate) fn address_space(&self) -> AddressSpaceId {
+        self.record.binding.address_space
+    }
+    pub(crate) fn route(&self) -> PagerBinding {
+        self.route
+    }
+}
+
+/// A pager failure fixed while the target is live. D90 must freeze the original pending
+/// snapshot before this token consumes it; it never authorizes a runnable Thread transition.
+#[must_use = "commit only after the matching D90 freeze or discard without effects"]
+pub(crate) struct PreparedFaultTerminal {
+    context: FaultContext,
+    record: FaultRecord,
+    outcome: FaultReplyOutcome,
+}
+
+impl PreparedFaultTerminal {
+    pub(crate) fn context(&self) -> &FaultContext {
+        &self.context
+    }
+    pub(crate) fn outcome(&self) -> FaultReplyOutcome {
+        self.outcome
+    }
+}
+
+/// Exact receive preview for the original FaultWait. The outer typed Endpoint transaction must
+/// authenticate its current pager and prepare copyout/readiness before consuming this token.
+#[must_use = "fault delivery must commit with the typed receive or remain queued"]
+pub(crate) struct PreparedFaultDelivery {
+    endpoint: ObjectRef,
+    pager: ObjectRef,
+    context: FaultContext,
+}
+
+impl PreparedFaultDelivery {
+    pub(crate) const fn context(&self) -> &FaultContext {
+        &self.context
+    }
 }
 
 /// Runtime view revocation is exact to the observed mapping view and allocator state.  A pending
@@ -6845,6 +7813,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     pub const fn unarmed() -> Self {
         Self {
             capability_key: FaultReplyKeyState::Unarmed,
+            next_delivery_slot: 0,
             threads: [FaultWaitSlot::Idle {
                 next_thread_generation: 1,
                 next_fault_generation: 1,
@@ -6861,6 +7830,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         // SAFETY: every field and journal slot is written exactly once before publication.
         unsafe {
             core::ptr::addr_of_mut!((*this).capability_key).write(FaultReplyKeyState::Unarmed);
+            core::ptr::addr_of_mut!((*this).next_delivery_slot).write(0);
             let threads = core::ptr::addr_of_mut!((*this).threads).cast::<FaultWaitSlot>();
             for index in 0..THREADS {
                 threads.add(index).write(FaultWaitSlot::Idle {
@@ -6875,6 +7845,14 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                     .add(index)
                     .write(AddressSpaceFaultSlot::vacant());
             }
+        }
+    }
+
+    /// Reject a repeated bootstrap deposit before touching the caller's secret memory.
+    pub(crate) fn preflight_boot_key_install(&self) -> Result<(), KernelStatus> {
+        match self.capability_key {
+            FaultReplyKeyState::Unarmed => Ok(()),
+            FaultReplyKeyState::Armed(_) => Err(KernelStatus::AlreadyCompleted),
         }
     }
 
@@ -6972,6 +7950,9 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         let mut installed = [None; VIEWS];
         let mut next_epoch = slot.next_epoch;
         for (index, source) in views.iter().copied().enumerate() {
+            if !source.state.is_published() {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
             let mut view = validate_new_view(source, &installed)?;
             if index > 0 && views[index - 1].mapping.raw() >= view.mapping.raw() {
                 return Err(KernelStatus::InvalidDescriptor);
@@ -7087,7 +8068,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             .iter()
             .flatten()
             .copied()
-            .find(|view| view.mapping == mapping)
+            .find(|view| view.mapping == mapping && view.state.is_published())
             .ok_or(KernelStatus::InvalidHandle)
     }
 
@@ -7107,8 +8088,42 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             .iter()
             .flatten()
             .copied()
-            .find(|view| view.mapping == mapping)
+            .find(|view| view.mapping == mapping && view.state.is_published())
             .ok_or(KernelStatus::InvalidHandle)
+    }
+
+    /// Cross-authority placement check under the outer runtime gate. This reads the same
+    /// Published view set used by fault dispatch; it never creates a second layout registry.
+    pub(crate) fn validate_unoccupied_published_range(
+        &self,
+        space: AddressSpaceId,
+        process: ObjectRef,
+        mapping: MappingId,
+        range: (u64, u64),
+    ) -> Result<(), KernelStatus> {
+        let size = range
+            .1
+            .checked_sub(range.0)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        vm::validate_page_range(range.0, size).map_err(map_range_error)?;
+        let slot = locate_registered(&self.address_spaces, space)?;
+        if slot.d130_reservation.is_some() {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if slot.phase != AddressSpaceFaultPhase::Published
+            || slot
+                .owner_identity
+                .is_none_or(|(owner, _, _)| owner != process)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        for view in slot.views.iter().flatten() {
+            let occupied = view.occupied_range()?;
+            if view.mapping == mapping || (range.0 < occupied.1 && occupied.0 < range.1) {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        Ok(())
     }
 
     /// Read-only projection for D90 reclaim. Only the Frozen phase is observable through this
@@ -7126,7 +8141,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             .iter()
             .flatten()
             .copied()
-            .find(|view| view.mapping == mapping)
+            .find(|view| view.mapping == mapping && view.state.is_published())
             .ok_or(KernelStatus::InvalidHandle)
     }
 
@@ -7183,7 +8198,9 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             .iter()
             .flatten()
             .copied()
-            .find(|view| view.mapping == mapping && view.epoch == mapping_epoch)
+            .find(|view| {
+                view.mapping == mapping && view.epoch == mapping_epoch && view.state.is_published()
+            })
             .ok_or(KernelStatus::InvalidHandle)?;
         let end = view
             .base
@@ -7814,6 +8831,140 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         Ok(slot)
     }
 
+    /// Prepare the first runtime pager for an already-published BootWired root. This mechanism
+    /// validates the existing owner and views; it does not grant an arbitrary Endpoint authority.
+    /// The caller must derive `binding` from the original Ready MM/BootServiceSet composite.
+    pub(crate) fn preflight_boot_pager_activation(
+        &self,
+        binding: PagerBinding,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        origin: FaultOrigin,
+    ) -> Result<PreparedBootPagerActivation, KernelStatus> {
+        if !binding.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if self.armed_key().is_none() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let space = binding.address_space;
+        let slot = locate_registered(&self.address_spaces, space)?;
+        if slot.phase != AddressSpaceFaultPhase::Published {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if slot.d130_reservation.is_some() || slot.pending != 0 {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if slot.owner_identity != Some((process, lifecycle_epoch, origin)) {
+            return Err(KernelStatus::StaleHandle);
+        }
+        let ExecutionSubject::BootRoot { generation, role } = origin.subject else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        let initial_mode = InitialPagerMode::BootWired { generation, role };
+        match slot.pager_mode {
+            Some(InitialPagerMode::ServicePager(current)) if current == binding => {
+                return Err(KernelStatus::AlreadyCompleted);
+            }
+            Some(mode) if mode == initial_mode => {}
+            _ => return Err(KernelStatus::OperationDenied),
+        }
+        let owner = slot.owner.ok_or(KernelStatus::StaleHandle)?;
+        let count = slot.initial_view_count as usize;
+        if count == 0 || count > VIEWS || slot.views[..count].iter().any(Option::is_none) {
+            return Err(KernelStatus::StaleHandle);
+        }
+        if hash_initial_view_set(
+            space,
+            initial_mode,
+            &slot.views,
+            count,
+            &installed_epochs(&slot.views),
+        ) != slot.initial_view_digest
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        // BootWired publication binds exactly one initial Thread. The separate subsequent-
+        // Thread surface is closed until ServicePager, so there can be no pending/terminal peer.
+        let mut bound = 0;
+        for (index, thread) in self.threads.iter().enumerate() {
+            let observed = match thread {
+                FaultWaitSlot::Bound { binding, .. } => binding,
+                FaultWaitSlot::Pending { record, .. } | FaultWaitSlot::Terminal { record, .. }
+                    if record.binding.address_space == space
+                        || record.binding.process == process =>
+                {
+                    return Err(KernelStatus::WouldBlock);
+                }
+                _ => continue,
+            };
+            if observed.address_space != space && observed.process != process {
+                continue;
+            }
+            if observed.thread.slot as usize != index
+                || observed.thread != owner
+                || observed.process != process
+                || observed.lifecycle_epoch != lifecycle_epoch
+                || observed.address_space != space
+                || observed.origin != origin
+                || observed.dispatchable
+            {
+                return Err(KernelStatus::StaleHandle);
+            }
+            bound += 1;
+        }
+        if bound != 1 {
+            return Err(KernelStatus::StaleHandle);
+        }
+        let (current_view_count, current_view_digest) = current_view_set_identity(space, slot);
+        Ok(PreparedBootPagerActivation {
+            binding,
+            process,
+            lifecycle_epoch,
+            origin,
+            owner,
+            current_view_count,
+            current_view_digest,
+            next_epoch: slot.next_epoch,
+        })
+    }
+
+    pub(crate) fn validate_prepared_boot_pager_activation(
+        &self,
+        prepared: &PreparedBootPagerActivation,
+    ) -> Result<(), KernelStatus> {
+        let current = self.preflight_boot_pager_activation(
+            prepared.binding,
+            prepared.process,
+            prepared.lifecycle_epoch,
+            prepared.origin,
+        )?;
+        if current.owner != prepared.owner
+            || current.current_view_count != prepared.current_view_count
+            || current.current_view_digest != prepared.current_view_digest
+            || current.next_epoch != prepared.next_epoch
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(())
+    }
+
+    /// Only the live route and its existing Thread become dispatchable. Initial seal, initial
+    /// views, epochs, PTEs and attachments do not change. The joint dynamic mapping commit must
+    /// use the normal subsequent view epoch; the boot prefix remains Wired until D90.
+    pub(crate) fn commit_boot_pager_activation(&mut self, prepared: PreparedBootPagerActivation) {
+        assert!(self
+            .validate_prepared_boot_pager_activation(&prepared)
+            .is_ok());
+        self.address_spaces[prepared.binding.address_space.slot as usize].pager_mode =
+            Some(InitialPagerMode::ServicePager(prepared.binding));
+        let FaultWaitSlot::Bound { binding, .. } = &mut self.threads[prepared.owner.slot as usize]
+        else {
+            unreachable!("boot pager activation preserves the preflighted sole Thread")
+        };
+        binding.dispatchable = true;
+    }
+
     /// Effect-free runtime installation preflight.  MM supplies only the sealed record and the
     /// desired state; the kernel performs the mechanical projection and assigns the next AS-local
     /// epoch during the infallible commit.
@@ -7824,7 +8975,549 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         record: MappingRecord,
         state: MappingViewState,
     ) -> Result<PreparedDynamicViewInstall, KernelStatus> {
+        if !state.is_published() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         self.preflight_view_install::<false>(space, process, record, state)
+    }
+
+    /// Reserve actual view capacity before HS Prepare. The original lifecycle/journal owns the
+    /// matching transaction; this unpublished state cannot be requested by generic view install.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn preflight_anonymous_view_reservation(
+        &self,
+        start: StartFact,
+        record: MappingRecord,
+    ) -> Result<PreparedDynamicViewInstall, KernelStatus> {
+        let slot = locate_registered(&self.address_spaces, start.address_space)?;
+        let origin = FaultOrigin {
+            subject: start.context.subject,
+            workspace: start.context.workspace.workspace,
+            package_instance: start.context.package_instance,
+        };
+        if slot.owner_identity != Some((start.process, start.lifecycle_epoch, origin))
+            || record.population != crate::lifecycle::MappingPopulation::AnonymousReserved
+            || record.binding.kind != MappingObjectKind::Anonymous
+            || record.binding.share != PageShareMode::Private
+            || record.binding.workspace != origin.workspace
+            || record.content_sealed
+            || record.charge_owner
+                != (ChargeOwner {
+                    subject: origin.subject,
+                    workspace: origin.workspace,
+                    package_instance: origin.package_instance,
+                })
+            || !record.read
+            || !record.write
+            || record.execute
+            || record.guard_low_size != vm::PAGE_SIZE
+            || record.guard_high_size != vm::PAGE_SIZE
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let prepared = self.preflight_view_install::<true>(
+            start.address_space,
+            start.process,
+            record,
+            MappingViewState::Prepared,
+        )?;
+        // Ready(Unseeded) Entropy may still be obtaining its source. No view or HS resource
+        // has been reserved yet: the original MM request can wait and retry after one-shot arm.
+        // Invalid ownership/layout still rejects above, and publication/fault gates stay closed.
+        if self.armed_key().is_none() {
+            return Err(KernelStatus::WouldBlock);
+        }
+        Ok(prepared)
+    }
+
+    /// Read only the original transaction's exact retained slot. Frozen owners retain this
+    /// evidence for definitive Abort or H4; they do not acquire a public mapping observation.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn retained_anonymous_view(
+        &self,
+        start: StartFact,
+        record: MappingRecord,
+    ) -> Result<KernelMappingView, KernelStatus> {
+        let slot = locate_registered(&self.address_spaces, start.address_space)?;
+        if slot.d130_reservation.is_some() {
+            return Err(KernelStatus::WouldBlock);
+        }
+        let origin = FaultOrigin {
+            subject: start.context.subject,
+            workspace: start.context.workspace.workspace,
+            package_instance: start.context.package_instance,
+        };
+        if !matches!(
+            slot.phase,
+            AddressSpaceFaultPhase::Published
+                | AddressSpaceFaultPhase::Frozen
+                | AddressSpaceFaultPhase::PagerDead
+        ) || slot.owner_identity != Some((start.process, start.lifecycle_epoch, origin))
+            || record.population != crate::lifecycle::MappingPopulation::AnonymousReserved
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        let view = slot
+            .views
+            .iter()
+            .flatten()
+            .copied()
+            .find(|view| view.mapping == record.id)
+            .ok_or(KernelStatus::StaleHandle)?;
+        if !view.matches_record(record)
+            || slot.is_boot_wired_view(view)
+            || !matches!(
+                view.state,
+                MappingViewState::Prepared | MappingViewState::Reserved | MappingViewState::Closing
+            )
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(view)
+    }
+
+    /// Effect-free live whole-reservation release preflight. The caller must separately prove
+    /// that the VM and resident domains are empty; this gate proves the live fault view is exact
+    /// and that no pending fault can race the subsequent closing transition.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn preflight_live_anonymous_layout_release(
+        &self,
+        start: StartFact,
+        record: MappingRecord,
+    ) -> Result<KernelMappingView, KernelStatus> {
+        let slot = locate_registered(&self.address_spaces, start.address_space)?;
+        let origin = FaultOrigin {
+            subject: start.context.subject,
+            workspace: start.context.workspace.workspace,
+            package_instance: start.context.package_instance,
+        };
+        if slot.phase != AddressSpaceFaultPhase::Published
+            || slot.d130_reservation.is_some()
+            || slot.owner_identity != Some((start.process, start.lifecycle_epoch, origin))
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let view = self.retained_anonymous_view(start, record)?;
+        if !matches!(
+            view.state,
+            MappingViewState::Reserved | MappingViewState::Closing
+        ) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.preflight_anonymous_fault_waits(
+            start,
+            origin,
+            view.mapping,
+            view.epoch,
+            view.base,
+            view.base
+                .checked_add(view.size)
+                .ok_or(KernelStatus::InvalidDescriptor)?,
+            Some((
+                view.base,
+                view.base
+                    .checked_add(view.size)
+                    .ok_or(KernelStatus::InvalidDescriptor)?,
+            )),
+        )?;
+        Ok(view)
+    }
+
+    /// Linearize the live release intent in the original fault view slot. `Closing` is
+    /// idempotent for an unknown HS reply; no new view or epoch is allocated on retry.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn commit_live_anonymous_layout_release(
+        &mut self,
+        start: StartFact,
+        record: MappingRecord,
+    ) {
+        let view = self
+            .preflight_live_anonymous_layout_release(start, record)
+            .expect("live anonymous release commit follows exact preflight");
+        let slot = locate_registered(&self.address_spaces, start.address_space)
+            .expect("live anonymous release retains its fault slot");
+        let index = slot
+            .views
+            .iter()
+            .position(|entry| *entry == Some(view))
+            .expect("live anonymous release retains its exact view");
+        let slot = &mut self.address_spaces[start.address_space.slot as usize];
+        slot.views[index] = Some(KernelMappingView {
+            state: MappingViewState::Closing,
+            ..view
+        });
+    }
+
+    /// Remove a live view only after the original HS Virtual operation returned `Released`.
+    /// A stale or still published view is an invariant failure; it cannot authorize a retry.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn finish_live_anonymous_layout_release(
+        &mut self,
+        start: StartFact,
+        record: MappingRecord,
+    ) {
+        let view = self
+            .preflight_live_anonymous_layout_release(start, record)
+            .expect("HS Released requires the exact live closing view");
+        assert_eq!(view.state, MappingViewState::Closing);
+        let slot = &mut self.address_spaces[start.address_space.slot as usize];
+        let index = slot
+            .views
+            .iter()
+            .position(|entry| *entry == Some(view))
+            .expect("live anonymous release retains its exact view");
+        slot.views[index] = None;
+    }
+
+    /// Check the live anonymous fault wait set while retaining the original mapping evidence.
+    /// This is deliberately read-only: a range close may only proceed after this scan has
+    /// established that no pending record can race the requested pages.
+    #[cfg(feature = "c4-memory-import")]
+    fn preflight_anonymous_fault_waits(
+        &self,
+        start: StartFact,
+        origin: FaultOrigin,
+        mapping: MappingId,
+        view_epoch: u32,
+        view_base: u64,
+        view_end: u64,
+        blocked_range: Option<(u64, u64)>,
+    ) -> Result<(), KernelStatus> {
+        let slot = locate_registered(&self.address_spaces, start.address_space)?;
+        let mut pending = 0u32;
+        let mut blocked = false;
+        for thread in &self.threads {
+            match thread {
+                FaultWaitSlot::Pending { record: fault, .. }
+                    if fault.binding.address_space == start.address_space =>
+                {
+                    pending = pending
+                        .checked_add(1)
+                        .ok_or(KernelStatus::ResourceExhausted)?;
+                    if fault.binding.process != start.process
+                        || fault.binding.lifecycle_epoch != start.lifecycle_epoch
+                        || fault.binding.origin != origin
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    if fault.mapping == mapping {
+                        if fault.mapping_epoch != view_epoch
+                            || fault.fault_page_gva & (PAGE_SIZE - 1) != 0
+                            || fault.fault_page_gva < view_base
+                            || fault.fault_page_gva >= view_end
+                        {
+                            return Err(KernelStatus::StalePermit);
+                        }
+                        if blocked_range.is_some_and(|(range_base, range_end)| {
+                            fault.fault_page_gva >= range_base && fault.fault_page_gva < range_end
+                        }) {
+                            blocked = true;
+                        }
+                    }
+                }
+                FaultWaitSlot::Bound { binding, .. }
+                    if binding.address_space == start.address_space
+                        && (binding.process != start.process
+                            || binding.lifecycle_epoch != start.lifecycle_epoch
+                            || binding.origin != origin) =>
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                FaultWaitSlot::Terminal { record: fault, .. }
+                    if fault.binding.address_space == start.address_space
+                        && (fault.binding.process != start.process
+                            || fault.binding.lifecycle_epoch != start.lifecycle_epoch
+                            || fault.binding.origin != origin) =>
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                _ => {}
+            }
+        }
+        if pending != slot.pending {
+            return Err(KernelStatus::StalePermit);
+        }
+        if blocked {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
+    }
+
+    /// Live anonymous decommit gate. The caller owns the outer runtime mutation gate; this
+    /// method only returns the exact Reserved view after proving that no FaultWait record
+    /// references the requested object-page range.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn preflight_live_anonymous_range(
+        &self,
+        start: StartFact,
+        record: MappingRecord,
+        base_page: u64,
+        page_count: u64,
+    ) -> Result<KernelMappingView, KernelStatus> {
+        let slot = locate_registered(&self.address_spaces, start.address_space)?;
+        if slot.d130_reservation.is_some() {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if slot.phase != AddressSpaceFaultPhase::Published {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let view = self.retained_anonymous_view(start, record)?;
+        if view.state != MappingViewState::Reserved {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if page_count == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let view_end = view
+            .base
+            .checked_add(view.size)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let page_offset = base_page
+            .checked_sub(view.object_page_base)
+            .ok_or(KernelStatus::OperationDenied)?;
+        let range_base = view
+            .base
+            .checked_add(
+                page_offset
+                    .checked_mul(PAGE_SIZE)
+                    .ok_or(KernelStatus::InvalidDescriptor)?,
+            )
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let range_end = range_base
+            .checked_add(
+                page_count
+                    .checked_mul(PAGE_SIZE)
+                    .ok_or(KernelStatus::InvalidDescriptor)?,
+            )
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if range_base < view.base || range_end > view_end {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let origin = FaultOrigin {
+            subject: start.context.subject,
+            workspace: start.context.workspace.workspace,
+            package_instance: start.context.package_instance,
+        };
+        self.preflight_anonymous_fault_waits(
+            start,
+            origin,
+            view.mapping,
+            view.epoch,
+            view.base,
+            view_end,
+            Some((range_base, range_end)),
+        )?;
+        Ok(view)
+    }
+
+    /// Definitive Abort only. The outer transaction checks this retained owner before HS exchange;
+    /// no competing D130 mutation may enter its gate before the local release tail.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn abort_anonymous_view_reservation(
+        &mut self,
+        start: StartFact,
+        record: MappingRecord,
+    ) {
+        let view = self
+            .retained_anonymous_view(start, record)
+            .expect("anonymous Abort must retain its exact unpublished view");
+        assert_eq!(view.state, MappingViewState::Prepared);
+        let slot = &mut self.address_spaces[start.address_space.slot as usize];
+        let index = slot
+            .views
+            .iter()
+            .position(|entry| *entry == Some(view))
+            .expect("retained anonymous view occupies its original slot");
+        slot.views[index] = None;
+        // The consumed AS-local epoch is never refunded, even if HS never saw Prepare.
+    }
+
+    /// Frozen exit preflight for an exact anonymous reservation.  Pending faults are allowed
+    /// here: the paired commit cancels only those that reference this mapping.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn preflight_exited_anonymous_view(
+        &self,
+        start: StartFact,
+        record: MappingRecord,
+    ) -> Result<KernelMappingView, KernelStatus> {
+        let view = self.retained_anonymous_view(start, record)?;
+        let slot = locate_registered(&self.address_spaces, start.address_space)?;
+        if slot.phase != AddressSpaceFaultPhase::Frozen
+            || slot.d130_reservation.is_some()
+            || slot.owner_identity.is_none()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let origin = FaultOrigin {
+            subject: start.context.subject,
+            workspace: start.context.workspace.workspace,
+            package_instance: start.context.package_instance,
+        };
+        if slot.owner_identity != Some((start.process, start.lifecycle_epoch, origin))
+            || view.mapping != record.id
+            || !view.matches_record(record)
+            || !matches!(
+                view.state,
+                MappingViewState::Prepared | MappingViewState::Reserved | MappingViewState::Closing
+            )
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let view_end = view
+            .base
+            .checked_add(view.size)
+            .ok_or(KernelStatus::StalePermit)?;
+        self.preflight_anonymous_fault_waits(
+            start,
+            origin,
+            view.mapping,
+            view.epoch,
+            view.base,
+            view_end,
+            None,
+        )?;
+        Ok(view)
+    }
+
+    /// Cancel pending FaultWait records for this exact anonymous mapping after the outer D90
+    /// gate has frozen the address space.  It does not wake or unbind threads.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn commit_exited_anonymous_faults(
+        &mut self,
+        start: StartFact,
+        record: MappingRecord,
+    ) {
+        assert!(self.preflight_exited_anonymous_view(start, record).is_ok());
+        for index in 0..THREADS {
+            let Some((generation, fault)) = (match self.threads[index] {
+                FaultWaitSlot::Pending {
+                    generation,
+                    record: fault,
+                } if fault.binding.address_space == start.address_space
+                    && fault.binding.process == start.process
+                    && fault.binding.lifecycle_epoch == start.lifecycle_epoch
+                    && fault.mapping == record.id =>
+                {
+                    Some((generation, fault))
+                }
+                _ => None,
+            }) else {
+                continue;
+            };
+            assert_eq!(
+                fault.mapping_epoch,
+                self.retained_anonymous_view(start, record).unwrap().epoch
+            );
+            self.terminalize(index, generation, fault, FaultReplyOutcome::Cancelled);
+        }
+    }
+
+    /// Remove the exact anonymous view after its pending records have been cancelled.  The
+    /// consumed view epoch is never returned to the allocator.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn release_exited_anonymous_view(
+        &mut self,
+        start: StartFact,
+        record: MappingRecord,
+    ) {
+        let view = self
+            .preflight_exited_anonymous_view(start, record)
+            .expect("anonymous exit release requires exact frozen preflight");
+        assert!(!self.threads.iter().any(|thread| matches!(
+            thread,
+            FaultWaitSlot::Pending { record: fault, .. }
+                if fault.binding.address_space == start.address_space
+                    && fault.mapping == record.id
+        )));
+        let slot = &mut self.address_spaces[start.address_space.slot as usize];
+        let index = slot
+            .views
+            .iter()
+            .position(|entry| *entry == Some(view))
+            .expect("anonymous exit view remains in its original slot");
+        slot.views[index] = None;
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn preflight_anonymous_view_publication(
+        &self,
+        start: StartFact,
+        record: MappingRecord,
+        binding: PagerBinding,
+    ) -> Result<PreparedAnonymousViewPublication, KernelStatus> {
+        let view = self.retained_anonymous_view(start, record)?;
+        let slot = locate_registered(&self.address_spaces, start.address_space)?;
+        if slot.phase != AddressSpaceFaultPhase::Published
+            || binding.address_space != start.address_space
+            || !binding.is_well_formed()
+            || self.armed_key().is_none()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let activation = match slot.pager_mode {
+            Some(InitialPagerMode::ServicePager(current)) if current == binding => None,
+            Some(InitialPagerMode::BootWired { .. }) => {
+                Some(self.preflight_boot_pager_activation(
+                    binding,
+                    start.process,
+                    start.lifecycle_epoch,
+                    FaultOrigin {
+                        subject: start.context.subject,
+                        workspace: start.context.workspace.workspace,
+                        package_instance: start.context.package_instance,
+                    },
+                )?)
+            }
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        if view.state == MappingViewState::Closing {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if view.state == MappingViewState::Reserved {
+            return Err(if activation.is_none() {
+                KernelStatus::AlreadyCompleted
+            } else {
+                KernelStatus::StaleHandle
+            });
+        }
+        let index = slot
+            .views
+            .iter()
+            .position(|entry| *entry == Some(view))
+            .ok_or(KernelStatus::StaleHandle)?;
+        Ok(PreparedAnonymousViewPublication {
+            start,
+            record,
+            binding,
+            index,
+            view,
+            activation,
+        })
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn commit_anonymous_view_publication(
+        &mut self,
+        prepared: PreparedAnonymousViewPublication,
+    ) -> KernelMappingView {
+        assert!(
+            self.preflight_anonymous_view_publication(
+                prepared.start,
+                prepared.record,
+                prepared.binding,
+            )
+            .is_ok_and(|current| current == prepared)
+        );
+        if let Some(activation) = prepared.activation {
+            self.commit_boot_pager_activation(activation);
+        }
+        let view = KernelMappingView {
+            state: MappingViewState::Reserved,
+            ..prepared.view
+        };
+        self.address_spaces[prepared.start.address_space.slot as usize].views[prepared.index] =
+            Some(view);
+        view
     }
 
     /// MemoryControl installs only the latent provider view of a sealed bulk binding. BootWired
@@ -7844,7 +9537,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         self.preflight_view_install::<true>(space, process, record, MappingViewState::Active)
     }
 
-    fn preflight_view_install<const CUSTODY_LATENT: bool>(
+    fn preflight_view_install<const BOOT_WIRED: bool>(
         &self,
         space: AddressSpaceId,
         process: ObjectRef,
@@ -7858,7 +9551,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         let pager_mode = slot.pager_mode.ok_or(KernelStatus::OperationDenied)?;
         let allowed_mode = match pager_mode {
             InitialPagerMode::ServicePager(_) => self.armed_key().is_some(),
-            InitialPagerMode::BootWired { .. } => CUSTODY_LATENT,
+            InitialPagerMode::BootWired { .. } => BOOT_WIRED,
         };
         if slot.phase != AddressSpaceFaultPhase::Published || !allowed_mode {
             return Err(KernelStatus::OperationDenied);
@@ -7999,12 +9692,15 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         {
             return Err(KernelStatus::OperationDenied);
         }
-        if !view.matches_record(record) {
+        if !view.state.is_published() || !view.matches_record(record) {
             return Err(KernelStatus::StaleHandle);
         }
         let Some(index) = slot.views.iter().position(|item| *item == Some(view)) else {
             return Err(KernelStatus::InvalidHandle);
         };
+        if slot.is_boot_wired_view(view) {
+            return Err(KernelStatus::OperationDenied);
+        }
         if self.threads.iter().any(|thread| {
             matches!(
                 thread,
@@ -8052,10 +9748,12 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                 .is_none_or(|(owner, _, _)| owner != prepared.identity.process())
             || slot.next_epoch != prepared.identity.next_epoch()
             || prepared.identity.operation() != DynamicViewMutationOperation::Revoke
+            || !prepared.view.state.is_published()
             || prepared.view.mapping != prepared.identity.mapping()
             || prepared.view.epoch != prepared.identity.view_epoch()
             || hash_dynamic_view(prepared.view) != prepared.identity.view_digest()
             || slot.views.get(prepared.index) != Some(&Some(prepared.view))
+            || slot.is_boot_wired_view(prepared.view)
         {
             return Err(KernelStatus::StaleHandle);
         }
@@ -8156,6 +9854,8 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
 
         let mut actions = [None; THREADS];
         let mut pending_count = 0u32;
+        let mut fault_records = blake3::Hasher::new();
+        fault_records.update(b"ScriptOS/D90FaultRecords/v1\0");
         for (index, thread) in expected_threads.iter().copied().enumerate() {
             let (binding, kind) = match self.threads.get(thread.slot as usize) {
                 Some(FaultWaitSlot::Bound {
@@ -8201,6 +9901,26 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                 return Err(KernelStatus::StaleHandle);
             }
             actions[index] = Some(PreparedFaultThreadRelease { thread, kind });
+            match self.threads[thread.slot as usize] {
+                FaultWaitSlot::Pending { generation, record }
+                | FaultWaitSlot::Terminal {
+                    generation, record, ..
+                } => {
+                    fault_records.update(&thread.slot.to_le_bytes());
+                    fault_records.update(&thread.generation.to_le_bytes());
+                    fault_records.update(&generation.to_le_bytes());
+                    // Owner identity was checked above and is bound by the enclosing release.
+                    fault_records
+                        .update(&[record.binding.dispatchable as u8, record.delivered as u8]);
+                    fault_records.update(&record.pager_epoch.raw().to_le_bytes());
+                    fault_records.update(&record.mapping.raw().to_le_bytes());
+                    fault_records.update(&record.mapping_epoch.to_le_bytes());
+                    fault_records.update(&record.fault_page_gva.to_le_bytes());
+                    fault_records.update(&record.instruction_pc.to_le_bytes());
+                    fault_records.update(&[record.access as u8, record.kind as u8]);
+                }
+                _ => {}
+            }
         }
 
         for slot in &self.threads {
@@ -8252,6 +9972,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             space.initial_view_digest,
             current_view_count,
             current_view_digest,
+            *fault_records.finalize().as_bytes(),
             space.next_epoch,
         );
         Ok(FaultDomainSnapshot {
@@ -8823,9 +10544,33 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         kind: FaultKind,
         supervisor: bool,
     ) -> DispatchDecision {
+        match self.preflight_fault_capture(
+            thread,
+            fault_page_gva,
+            instruction_pc,
+            access,
+            kind,
+            supervisor,
+        ) {
+            Ok(prepared) => DispatchDecision::Captured(self.commit_fault_capture(prepared)),
+            Err(decision) => decision,
+        }
+    }
+
+    pub(crate) fn preflight_fault_capture(
+        &self,
+        thread: ThreadKey,
+        fault_page_gva: u64,
+        instruction_pc: u64,
+        access: AccessKind,
+        kind: FaultKind,
+        supervisor: bool,
+    ) -> Result<PreparedFaultCapture, DispatchDecision> {
         if supervisor {
             // 内核态 fault 永远不能伪装成用户 fault 派发给 MM。
-            return DispatchDecision::Violation(MemoryViolationReason::SupervisorFault);
+            return Err(DispatchDecision::Violation(
+                MemoryViolationReason::SupervisorFault,
+            ));
         }
         // —— 判定（全只读，无 mutation）——
         enum Ready {
@@ -8834,31 +10579,41 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         }
         let ready = match self.threads.get(thread.slot as usize) {
             None | Some(FaultWaitSlot::Idle { .. }) | Some(FaultWaitSlot::Retired { .. }) => {
-                return DispatchDecision::Rejected(FaultRejectReason::ThreadNotBound);
+                return Err(DispatchDecision::Rejected(
+                    FaultRejectReason::ThreadNotBound,
+                ));
             }
             Some(FaultWaitSlot::Bound {
                 binding,
                 next_fault_generation,
             }) => {
                 if binding.thread != thread {
-                    return DispatchDecision::Rejected(FaultRejectReason::ThreadNotBound);
+                    return Err(DispatchDecision::Rejected(
+                        FaultRejectReason::ThreadNotBound,
+                    ));
                 }
                 if !binding.dispatchable {
-                    return DispatchDecision::BootstrapInvariant;
+                    return Err(DispatchDecision::BootstrapInvariant);
                 }
                 Ready::Fresh(*binding, *next_fault_generation)
             }
             Some(FaultWaitSlot::Pending { record, .. }) => {
                 if record.binding.thread != thread {
-                    return DispatchDecision::Rejected(FaultRejectReason::ThreadNotBound);
+                    return Err(DispatchDecision::Rejected(
+                        FaultRejectReason::ThreadNotBound,
+                    ));
                 }
-                return DispatchDecision::Rejected(FaultRejectReason::ThreadFaultPending);
+                return Err(DispatchDecision::Rejected(
+                    FaultRejectReason::ThreadFaultPending,
+                ));
             }
             Some(FaultWaitSlot::Terminal {
                 generation, record, ..
             }) => {
                 if record.binding.thread != thread {
-                    return DispatchDecision::Rejected(FaultRejectReason::ThreadNotBound);
+                    return Err(DispatchDecision::Rejected(
+                        FaultRejectReason::ThreadNotBound,
+                    ));
                 }
                 Ready::Next(record.binding, *generation)
             }
@@ -8869,14 +10624,18 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                 let Some(next) = generation.checked_add(1) else {
                     // 代际空间耗尽：保持 exact Terminal 供 D90 释放，不能在
                     // live Thread 尚未 finalize 时把 binding 静默改成 Retired。
-                    return DispatchDecision::Rejected(FaultRejectReason::BudgetExhausted);
+                    return Err(DispatchDecision::Rejected(
+                        FaultRejectReason::BudgetExhausted,
+                    ));
                 };
                 (binding, next)
             }
         };
         if generation == u32::MAX {
             // 最后一个可用代际留给 slot 生命周期边界，不签发 fault。
-            return DispatchDecision::Rejected(FaultRejectReason::BudgetExhausted);
+            return Err(DispatchDecision::Rejected(
+                FaultRejectReason::BudgetExhausted,
+            ));
         }
         let space_slot = match self.address_spaces.get(binding.address_space.slot as usize) {
             Some(slot)
@@ -8890,30 +10649,38 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             {
                 slot
             }
-            _ => return DispatchDecision::Rejected(FaultRejectReason::SpaceNotBound),
+            _ => return Err(DispatchDecision::Rejected(FaultRejectReason::SpaceNotBound)),
         };
         if !matches!(
             space_slot.pager_mode,
             Some(InitialPagerMode::ServicePager(_))
         ) {
-            return DispatchDecision::BootstrapInvariant;
+            return Err(DispatchDecision::BootstrapInvariant);
         }
         if self.armed_key().is_none() {
-            return DispatchDecision::Rejected(FaultRejectReason::ReplyKeyUnarmed);
+            return Err(DispatchDecision::Rejected(
+                FaultRejectReason::ReplyKeyUnarmed,
+            ));
+        }
+        if space_slot.d130_reservation.is_some() {
+            return Err(DispatchDecision::Rejected(FaultRejectReason::SpaceReserved));
         }
         if space_slot.phase == AddressSpaceFaultPhase::Frozen {
-            return DispatchDecision::Rejected(FaultRejectReason::SpaceFrozen);
+            return Err(DispatchDecision::Rejected(FaultRejectReason::SpaceFrozen));
         }
         if space_slot.phase == AddressSpaceFaultPhase::PagerDead {
-            return DispatchDecision::Rejected(FaultRejectReason::PagerDead);
+            return Err(DispatchDecision::Rejected(FaultRejectReason::PagerDead));
         }
         // view 判定先于 budget：Violation 是既决事实，与资源状态无关--
         // 随机地址/超权限无论 budget 是否耗尽都得到同一类别（不泄漏
         // budget 状态，也不让资源耗尽改变进程违规的归因）。
         let view = match self.classify_fault(binding.address_space, fault_page_gva, access) {
             Ok(view) => view,
-            Err(reason) => return DispatchDecision::Violation(reason),
+            Err(reason) => return Err(DispatchDecision::Violation(reason)),
         };
+        if space_slot.is_boot_wired_view(view) {
+            return Err(DispatchDecision::BootstrapInvariant);
+        }
         let service_binding = match space_slot.pager_mode {
             Some(InitialPagerMode::ServicePager(binding)) => binding,
             _ => unreachable!("dispatch requires ServicePager mode"),
@@ -8923,7 +10690,9 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             || budget.per_address_space == 0
             || space_slot.pending >= budget.per_address_space
         {
-            return DispatchDecision::Rejected(FaultRejectReason::BudgetExhausted);
+            return Err(DispatchDecision::Rejected(
+                FaultRejectReason::BudgetExhausted,
+            ));
         }
         // —— 提交（同一 gate 内一次完成）——
         let fault = FaultId {
@@ -8936,39 +10705,378 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             mapping: view.mapping,
             mapping_epoch: view.epoch,
             fault_page_gva: fault_page_gva & !(PAGE_SIZE - 1),
+            instruction_pc,
             access,
             kind,
+            delivered: false,
         };
-        let pager_epoch = record.pager_epoch;
-        let reply_key = self.armed_key().expect("dispatch requires armed reply key");
-        let thread_slot = &mut self.threads[thread.slot as usize];
-        *thread_slot = FaultWaitSlot::Pending { generation, record };
-        let space_slot = &mut self.address_spaces[binding.address_space.slot as usize];
-        debug_assert!(space_slot.pending < u32::MAX);
-        space_slot.pending += 1;
-        DispatchDecision::Dispatched(FaultContext {
+        Ok(PreparedFaultCapture {
+            fault,
+            previous: self.threads[thread.slot as usize],
+            record,
+            view,
+            route: service_binding,
+            pending_before: space_slot.pending,
+        })
+    }
+
+    pub(crate) fn validate_prepared_fault_capture(
+        &self,
+        prepared: &PreparedFaultCapture,
+    ) -> Result<(), KernelStatus> {
+        let record = prepared.record;
+        let current = self
+            .preflight_fault_capture(
+                record.binding.thread,
+                record.fault_page_gva,
+                record.instruction_pc,
+                record.access,
+                record.kind,
+                false,
+            )
+            .map_err(|_| KernelStatus::StaleHandle)?;
+        if current != *prepared {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn commit_fault_capture(&mut self, prepared: PreparedFaultCapture) -> FaultId {
+        assert!(self.validate_prepared_fault_capture(&prepared).is_ok());
+        self.threads[prepared.fault.slot as usize] = FaultWaitSlot::Pending {
+            generation: prepared.fault.generation,
+            record: prepared.record,
+        };
+        self.address_spaces[prepared.record.binding.address_space.slot as usize].pending = prepared
+            .pending_before
+            .checked_add(1)
+            .expect("preflighted fault budget is bounded");
+        prepared.fault
+    }
+
+    /// Pull from the original per-Thread reserve, independently of ordinary Invocation/FIFO
+    /// capacity. No state, MAC or fault generation changes until the joint receive commits.
+    /// The outer caller must authenticate a live pager Endpoint from its sealed Ready binding.
+    pub(crate) fn preflight_next_fault_delivery(
+        &self,
+        endpoint: ObjectRef,
+        pager: ObjectRef,
+        pager_epoch: PagerEpoch,
+    ) -> Result<PreparedFaultDelivery, KernelStatus> {
+        if endpoint.kind != HandleType::Endpoint
+            || pager.kind != HandleType::Process
+            || endpoint.generation == 0
+            || pager.generation == 0
+            || pager_epoch.raw() == 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        // An empty endpoint is a wait condition even before the one-shot reply key is armed.
+        // A matching pending candidate still enters `fault_context`, whose key gate remains the
+        // authority check before any reply capability or delivery token is produced.
+        for offset in 0..THREADS {
+            let index = (self.next_delivery_slot + offset) % THREADS;
+            let FaultWaitSlot::Pending { generation, record } = self.threads[index] else {
+                continue;
+            };
+            if record.delivered {
+                continue;
+            }
+            let space = locate_registered(&self.address_spaces, record.binding.address_space)?;
+            let Some(InitialPagerMode::ServicePager(route)) = space.pager_mode else {
+                return Err(KernelStatus::StaleHandle);
+            };
+            if route.endpoint != endpoint
+                || route.pager != pager
+                || route.epoch != pager_epoch
+                || space.phase != AddressSpaceFaultPhase::Published
+                || space.d130_reservation.is_some()
+            {
+                continue;
+            }
+            let context = self.fault_context(
+                FaultId {
+                    slot: index as u32,
+                    generation,
+                },
+                endpoint,
+                pager,
+                pager_epoch,
+                false,
+            )?;
+            return Ok(PreparedFaultDelivery {
+                endpoint,
+                pager,
+                context,
+            });
+        }
+        Err(KernelStatus::WouldBlock)
+    }
+
+    fn fault_context(
+        &self,
+        fault: FaultId,
+        endpoint: ObjectRef,
+        pager: ObjectRef,
+        pager_epoch: PagerEpoch,
+        delivered: bool,
+    ) -> Result<FaultContext, KernelStatus> {
+        let key = self.armed_key().ok_or(KernelStatus::OperationDenied)?;
+        let Some(FaultWaitSlot::Pending { generation, record }) =
+            self.threads.get(fault.slot as usize)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != fault.generation
+            || record.binding.thread.slot != fault.slot
+            || record.delivered != delivered
+            || !record.binding.dispatchable
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        let binding = record.binding;
+        let space = locate_registered(&self.address_spaces, binding.address_space)?;
+        if space.d130_reservation.is_some() {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if space.phase != AddressSpaceFaultPhase::Published {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let Some(InitialPagerMode::ServicePager(route)) = space.pager_mode else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if route.endpoint != endpoint
+            || route.pager != pager
+            || route.epoch != pager_epoch
+            || record.pager_epoch != pager_epoch
+            || space.owner_identity
+                != Some((binding.process, binding.lifecycle_epoch, binding.origin))
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        let view =
+            locate_view(&space.views, record.fault_page_gva).ok_or(KernelStatus::StaleHandle)?;
+        if view.mapping != record.mapping
+            || view.epoch != record.mapping_epoch
+            || !view.max_perms.allows(record.access)
+            || space.is_boot_wired_view(view)
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(FaultContext {
             fault,
             process: binding.process,
             lifecycle_epoch: binding.lifecycle_epoch,
-            thread: ObjectRef::new(HandleType::Thread, thread.slot, thread.generation)
-                .expect("matched binding carries a non-zero thread generation"),
+            thread: ObjectRef::new(
+                HandleType::Thread,
+                binding.thread.slot,
+                binding.thread.generation,
+            )
+            .expect("matched binding carries a non-zero thread generation"),
             address_space: binding.address_space,
             pager_epoch,
-            mapping: view.mapping,
-            mapping_epoch: view.epoch,
+            mapping: record.mapping,
+            mapping_epoch: record.mapping_epoch,
             fault_page_gva: record.fault_page_gva,
-            instruction_pc,
+            instruction_pc: record.instruction_pc,
             access: record.access,
             kind: record.kind,
             origin: binding.origin,
             charge_owner: view.charge_owner,
             reply: FaultReplyHandle::from_fault(
-                reply_key,
+                key,
                 fault,
-                service_binding.pager,
+                pager,
                 binding.address_space,
+                pager_epoch,
             ),
         })
+    }
+
+    /// Readiness is derived from the original undelivered records, excluding the receive being
+    /// committed. Delivered-but-unreplied faults never keep the receive source readable.
+    pub(crate) fn fault_delivery_available(
+        &self,
+        endpoint: ObjectRef,
+        pager: ObjectRef,
+        epoch: PagerEpoch,
+        exclude: Option<FaultId>,
+    ) -> Result<bool, KernelStatus> {
+        for (index, slot) in self.threads.iter().enumerate() {
+            let FaultWaitSlot::Pending { generation, record } = slot else {
+                continue;
+            };
+            let fault = FaultId {
+                slot: index as u32,
+                generation: *generation,
+            };
+            if record.delivered || Some(fault) == exclude {
+                continue;
+            }
+            let space = locate_registered(&self.address_spaces, record.binding.address_space)?;
+            let Some(InitialPagerMode::ServicePager(route)) = space.pager_mode else {
+                continue;
+            };
+            if route.endpoint != endpoint
+                || route.pager != pager
+                || route.epoch != epoch
+                || space.phase != AddressSpaceFaultPhase::Published
+                || space.d130_reservation.is_some()
+            {
+                continue;
+            }
+            self.fault_context(fault, endpoint, pager, epoch, false)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Authenticate before resolving a target or making any HS request. Opaque wire bytes grant
+    /// nothing until MAC, current route, delivered state and view epoch all match here.
+    pub(crate) fn authenticated_reply_context(
+        &self,
+        caller: ObjectRef,
+        endpoint: ObjectRef,
+        handle: FaultReplyHandle,
+        expected_mapping_epoch: u32,
+    ) -> Result<FaultContext, KernelStatus> {
+        let key = self.armed_key().ok_or(KernelStatus::OperationDenied)?;
+        let (generation, record, terminal) = match self.threads.get(handle.slot as usize) {
+            Some(FaultWaitSlot::Pending { generation, record }) => (*generation, *record, false),
+            Some(FaultWaitSlot::Terminal {
+                generation, record, ..
+            }) => (*generation, *record, true),
+            _ => return Err(KernelStatus::StaleHandle),
+        };
+        let space = locate_registered(&self.address_spaces, record.binding.address_space)?;
+        let Some(InitialPagerMode::ServicePager(route)) = space.pager_mode else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if generation != handle.generation
+            || caller != route.pager
+            || endpoint != route.endpoint
+            || record.pager_epoch != route.epoch
+            || !fault_reply_authenticator_matches(
+                key,
+                handle,
+                caller,
+                record.binding.address_space,
+                record.pager_epoch,
+            )
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if expected_mapping_epoch != record.mapping_epoch {
+            return Err(KernelStatus::StaleHandle);
+        }
+        if terminal {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        self.fault_context(
+            FaultId {
+                slot: handle.slot,
+                generation,
+            },
+            endpoint,
+            caller,
+            route.epoch,
+            true,
+        )
+    }
+
+    pub(crate) fn preflight_fault_terminal(
+        &self,
+        caller: ObjectRef,
+        endpoint: ObjectRef,
+        request: shared::fault_ipc::FaultReplyRequest,
+    ) -> Result<PreparedFaultTerminal, KernelStatus> {
+        use shared::fault_ipc::{FaultReplyAction, FaultReplyFailure};
+        let context = self.authenticated_reply_context(
+            caller,
+            endpoint,
+            FaultReplyHandle::from_wire(request.reply),
+            request.expected_mapping_epoch,
+        )?;
+        let outcome = match request.action {
+            FaultReplyAction::InstallAnonymous => return Err(KernelStatus::InvalidDescriptor),
+            FaultReplyAction::Reject => {
+                FaultReplyOutcome::Rejected(MemoryViolationReason::PagerRejected)
+            }
+            FaultReplyAction::Fail(FaultReplyFailure::BackingUnavailable) => {
+                FaultReplyOutcome::Failed(FaultFailReason::BackingUnavailable)
+            }
+            FaultReplyAction::Fail(FaultReplyFailure::IntegrityViolation) => {
+                FaultReplyOutcome::Failed(FaultFailReason::IntegrityViolation)
+            }
+            FaultReplyAction::Cancel => FaultReplyOutcome::Cancelled,
+        };
+        let FaultWaitSlot::Pending { record, .. } = self.threads[context.fault.slot as usize]
+        else {
+            unreachable!()
+        };
+        Ok(PreparedFaultTerminal {
+            context,
+            record,
+            outcome,
+        })
+    }
+
+    pub(crate) fn commit_fault_terminal_after_freeze(&mut self, prepared: PreparedFaultTerminal) {
+        let context = prepared.context;
+        let space = locate_registered(&self.address_spaces, context.address_space)
+            .expect("D90 retained the exact fault address space");
+        assert_eq!(space.phase, AddressSpaceFaultPhase::Frozen);
+        assert!(space.d130_reservation.is_none());
+        assert_eq!(
+            space.owner_identity,
+            Some((context.process, context.lifecycle_epoch, context.origin))
+        );
+        assert!(
+            self.threads[context.fault.slot as usize]
+                == FaultWaitSlot::Pending {
+                    generation: context.fault.generation,
+                    record: prepared.record,
+                }
+        );
+        self.terminalize(
+            context.fault.slot as usize,
+            context.fault.generation,
+            prepared.record,
+            prepared.outcome,
+        );
+    }
+
+    pub(crate) fn validate_prepared_fault_delivery(
+        &self,
+        prepared: &PreparedFaultDelivery,
+    ) -> Result<(), KernelStatus> {
+        let current = self.fault_context(
+            prepared.context.fault,
+            prepared.endpoint,
+            prepared.pager,
+            prepared.context.pager_epoch,
+            false,
+        )?;
+        if current != prepared.context {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(())
+    }
+
+    /// Only consume after every outer copyout/Endpoint/readiness check has succeeded. Pending
+    /// budget and the captured identity remain unchanged; only the once-only delivery bit moves.
+    pub(crate) fn commit_fault_delivery(
+        &mut self,
+        prepared: PreparedFaultDelivery,
+    ) -> FaultContext {
+        assert!(self.validate_prepared_fault_delivery(&prepared).is_ok());
+        let index = prepared.context.fault.slot as usize;
+        let FaultWaitSlot::Pending { record, .. } = &mut self.threads[index] else {
+            unreachable!("fault delivery requires its exact pending slot")
+        };
+        record.delivered = true;
+        self.next_delivery_slot = (index + 1) % THREADS;
+        prepared.context
     }
 
     /// 一次性 fault 回复（C3 把 MM 的 typed 结果送回；唯一 terminal 线性化
@@ -9010,12 +11118,19 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                 handle,
                 binding.pager,
                 record.binding.address_space,
+                record.pager_epoch,
             )
         {
             return Err(KernelStatus::OperationDenied);
         }
+        if record.pager_epoch != binding.epoch {
+            return Err(KernelStatus::OperationDenied);
+        }
         if already_terminal {
             return Err(KernelStatus::AlreadyCompleted);
+        }
+        if !record.delivered {
+            return Err(KernelStatus::OperationDenied);
         }
         // binding/AS 当前事实重查（dispatch 快照 vs 内核现状）。
         let space_slot = match self
@@ -9038,6 +11153,9 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         if space_slot.phase == AddressSpaceFaultPhase::PagerDead {
             // pager 死亡后 binding 失效：FaultWait 保留，reply 结构化失败。
             return Err(KernelStatus::ProviderDead);
+        }
+        if space_slot.d130_reservation.is_some() {
+            return Err(KernelStatus::WouldBlock);
         }
         let (outcome, prepared_install) = match result {
             // MM 的 Cancel 与内核终态合意：冻结与否都消费 one-shot。
@@ -9179,6 +11297,10 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             }
             Some(_) => return Err(KernelStatus::StaleHandle),
         };
+        let space = locate_registered(&self.address_spaces, record.binding.address_space)?;
+        if space.d130_reservation.is_some() {
+            return Err(KernelStatus::WouldBlock);
+        }
         self.terminalize(
             handle.slot as usize,
             generation,
@@ -9317,9 +11439,10 @@ fn fault_reply_authenticator(
     fault: FaultId,
     pager: ObjectRef,
     address_space: AddressSpaceId,
+    pager_epoch: PagerEpoch,
 ) -> [u8; 16] {
     let mut hasher = blake3::Hasher::new_keyed(&key.0);
-    hasher.update(b"ScriptOS/FaultReplyCapability/v1\0");
+    hasher.update(b"ScriptOS/FaultReplyCapability/v2\0");
     hasher.update(&fault.slot.to_le_bytes());
     hasher.update(&fault.generation.to_le_bytes());
     hasher.update(&(pager.kind as u16).to_le_bytes());
@@ -9327,6 +11450,7 @@ fn fault_reply_authenticator(
     hasher.update(&pager.generation.to_le_bytes());
     hasher.update(&address_space.slot.to_le_bytes());
     hasher.update(&address_space.generation.to_le_bytes());
+    hasher.update(&pager_epoch.raw().to_le_bytes());
     let digest = hasher.finalize();
     let mut authenticator = [0u8; 16];
     authenticator.copy_from_slice(&digest.as_bytes()[..16]);
@@ -9338,6 +11462,7 @@ fn fault_reply_authenticator_matches(
     handle: FaultReplyHandle,
     pager: ObjectRef,
     address_space: AddressSpaceId,
+    pager_epoch: PagerEpoch,
 ) -> bool {
     let expected = fault_reply_authenticator(
         key,
@@ -9347,6 +11472,7 @@ fn fault_reply_authenticator_matches(
         },
         pager,
         address_space,
+        pager_epoch,
     );
     constant_time_eq::constant_time_eq_16(&expected, &handle.authenticator)
 }
@@ -9597,6 +11723,9 @@ fn hash_fault_reply_outcome(hasher: &mut blake3::Hasher, outcome: FaultReplyOutc
         FaultReplyOutcome::Rejected(MemoryViolationReason::SupervisorFault) => {
             hasher.update(&[1, 3]);
         }
+        FaultReplyOutcome::Rejected(MemoryViolationReason::PagerRejected) => {
+            hasher.update(&[1, 4]);
+        }
         FaultReplyOutcome::Failed(FaultFailReason::BackingUnavailable) => {
             hasher.update(&[2, 0]);
         }
@@ -9624,10 +11753,11 @@ fn fault_domain_release_digest<const THREADS: usize>(
     initial_view_digest: [u8; 32],
     current_view_count: u32,
     current_view_digest: [u8; 32],
+    fault_records_digest: [u8; 32],
     next_epoch: u32,
 ) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS/D90FaultDomainRelease/v1\0");
+    hasher.update(b"ScriptOS/D90FaultDomainRelease/v2\0");
     hasher.update(&(process.kind as u16).to_le_bytes());
     hasher.update(&process.slot.to_le_bytes());
     hasher.update(&process.generation.to_le_bytes());
@@ -9656,6 +11786,7 @@ fn fault_domain_release_digest<const THREADS: usize>(
     hasher.update(&initial_view_digest);
     hasher.update(&current_view_count.to_le_bytes());
     hasher.update(&current_view_digest);
+    hasher.update(&fault_records_digest);
     hasher.update(&next_epoch.to_le_bytes());
     for action in actions[..thread_count as usize].iter().flatten() {
         hasher.update(&action.thread.slot.to_le_bytes());
@@ -9725,11 +11856,13 @@ fn unpublished_fault_rollback_closure_digest(
 
 fn hash_dynamic_view(view: KernelMappingView) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS/DynamicView/v1\0");
+    hasher.update(b"ScriptOS/DynamicView/v2\0");
     hasher.update(&view.mapping.raw().to_le_bytes());
     hasher.update(&view.epoch.to_le_bytes());
     hasher.update(&view.base.to_le_bytes());
     hasher.update(&view.size.to_le_bytes());
+    hasher.update(&view.guard_low_size.to_le_bytes());
+    hasher.update(&view.guard_high_size.to_le_bytes());
     hasher.update(&view.object.slot.to_le_bytes());
     hasher.update(&view.object.generation.to_le_bytes());
     hasher.update(&view.object_page_base.to_le_bytes());
@@ -9785,7 +11918,7 @@ fn initial_view_set_hasher(
     count: u32,
 ) -> blake3::Hasher {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS/InitialAddressSpaceViewSet/v1\0");
+    hasher.update(b"ScriptOS/InitialAddressSpaceViewSet/v2\0");
     hasher.update(&space.slot.to_le_bytes());
     hasher.update(&space.generation.to_le_bytes());
     match mode {
@@ -9816,6 +11949,8 @@ fn hash_initial_view_entry(hasher: &mut blake3::Hasher, view: KernelMappingView)
     hasher.update(&view.mapping.raw().to_le_bytes());
     hasher.update(&view.base.to_le_bytes());
     hasher.update(&view.size.to_le_bytes());
+    hasher.update(&view.guard_low_size.to_le_bytes());
+    hasher.update(&view.guard_high_size.to_le_bytes());
     hasher.update(&view.object.slot.to_le_bytes());
     hasher.update(&view.object.generation.to_le_bytes());
     hasher.update(&view.object_page_base.to_le_bytes());
@@ -9863,12 +11998,12 @@ fn locate_registered_mut<const VIEWS: usize, const ADDRESS_SPACES: usize>(
 
 /// 视图良构校验（不含 epoch——内核分配）：range canonical/4KiB 对齐/无溢出、
 /// 权限非空、W+X 永禁、X 只来自 sealed executable、share/kind 一致性、id 与
-/// 区间不重复。
+/// 区间（含永久guard）不重复。guard本身仍不成为fault可派发区间。
 fn validate_new_view<const VIEWS: usize>(
     view: KernelMappingView,
     existing: &[Option<KernelMappingView>; VIEWS],
 ) -> Result<KernelMappingView, KernelStatus> {
-    vm::validate_page_range(view.base, view.size).map_err(map_range_error)?;
+    let occupied = view.occupied_range()?;
     if view.epoch != 0 {
         // epoch 是内核分配的 AS-local 事实，安装输入必须为 0（不可自选）。
         return Err(KernelStatus::InvalidDescriptor);
@@ -9919,13 +12054,12 @@ fn validate_new_view<const VIEWS: usize>(
     {
         return Err(KernelStatus::InvalidDescriptor);
     }
-    let end = view.base + view.size; // validate_page_range 已证明无溢出
     for item in existing.iter().flatten() {
         if item.mapping == view.mapping {
             return Err(KernelStatus::OperationDenied);
         }
-        let item_end = item.base + item.size;
-        if view.base < item_end && item.base < end {
+        let item_range = item.occupied_range()?;
+        if occupied.0 < item_range.1 && item_range.0 < occupied.1 {
             return Err(KernelStatus::OperationDenied);
         }
     }
@@ -9941,9 +12075,11 @@ fn locate_view<const VIEWS: usize>(
     views: &[Option<KernelMappingView>; VIEWS],
     page: u64,
 ) -> Option<KernelMappingView> {
-    views.iter().flatten().copied().find(|view| {
-        page >= view.base && page < view.base + view.size // 安装期已校验无溢出
-    })
+    views
+        .iter()
+        .flatten()
+        .copied()
+        .find(|view| view.state.is_published() && page >= view.base && page < view.base + view.size)
 }
 
 /// InstallPage 的纯描述校验（§2.19.7）：exact fault page 绑定、
@@ -10043,6 +12179,56 @@ mod tests {
 
     const CODE_BASE: u64 = 0x0000_4000_0000;
 
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn anonymous_capacity_cannot_mint_install_handles_or_reuse_exhausted_generation() {
+        let mut resident = ResidentPageAuthority::<1, 1>::new(ResidentCapabilityKey::for_test());
+        let identity = AnonymousResidentPageIdentity {
+            boot_generation: BootGenerationId::new(7).unwrap(),
+            operation_id: 8,
+            object: MemoryObjectId::new(70, 8).unwrap(),
+            page_index: 0,
+        };
+        resident.pages[0] = ResidentPageSlot::Vacant {
+            next_generation: u32::MAX,
+        };
+        let page = resident.reserve_anonymous_page(identity).unwrap();
+        assert_eq!(
+            resident.reserve_anonymous_page(identity),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert!(resident.authorize_install(page).is_err());
+        for wrong in [
+            AnonymousResidentPageIdentity {
+                boot_generation: BootGenerationId::new(8).unwrap(),
+                ..identity
+            },
+            AnonymousResidentPageIdentity {
+                operation_id: 9,
+                ..identity
+            },
+            AnonymousResidentPageIdentity {
+                object: MemoryObjectId::new(70, 9).unwrap(),
+                ..identity
+            },
+            AnonymousResidentPageIdentity {
+                page_index: 1,
+                ..identity
+            },
+        ] {
+            assert_eq!(
+                resident.anonymous_reserved_page(wrong),
+                Err(KernelStatus::StaleHandle)
+            );
+        }
+        resident.release_reserved_anonymous_page(identity, page);
+        assert!(matches!(resident.pages[0], ResidentPageSlot::Retired));
+        assert_eq!(
+            resident.reserve_anonymous_page(identity),
+            Err(KernelStatus::ResourceExhausted)
+        );
+    }
+
     #[test]
     fn resident_integrity_domain_is_boot_bound_and_in_place_arena_starts_vacant() {
         let generation = BootGenerationId::new(7).unwrap();
@@ -10124,6 +12310,8 @@ mod tests {
             epoch: 0,
             base: CODE_BASE,
             size: CODE_SIZE,
+            guard_low_size: 0,
+            guard_high_size: 0,
             object: MemoryObjectId {
                 slot: 7,
                 generation: 1,
@@ -10151,6 +12339,8 @@ mod tests {
             epoch: 0,
             base: STACK_BASE,
             size: STACK_SIZE,
+            guard_low_size: 0,
+            guard_high_size: 0,
             object: MemoryObjectId {
                 slot: 8,
                 generation: 1,
@@ -10194,6 +12384,31 @@ mod tests {
         authority
     }
 
+    fn ordinary_dma_plan(
+        object: MemoryObjectId,
+        object_page_base: u64,
+        workspace: WorkspaceId,
+        security_scope: SecurityScopeId,
+        length: u64,
+    ) -> crate::device::MmDmaPinPlan {
+        crate::device::MmDmaPinPlan::for_test(
+            BootGenerationId::new(1).unwrap(),
+            1,
+            shared::kernel_abi::DmaWindowProfileKey::new(1).unwrap(),
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            object,
+            process_ref(),
+            workspace,
+            security_scope,
+            MemorySecurityClass::Ordinary,
+            object_page_base * crate::device::DEVICE_PAGE_SIZE,
+            length,
+            crate::device::PinnedDmaKind::DriverPrivateBounce,
+            crate::device::DmaDirection::Bidirectional,
+        )
+        .unwrap()
+    }
+
     fn record_from_view(view: KernelMappingView) -> MappingRecord {
         MappingRecord {
             id: view.mapping,
@@ -10216,8 +12431,8 @@ mod tests {
             size: view.size,
             population: crate::lifecycle::MappingPopulation::FullyMapped,
             alignment: 0,
-            guard_low_size: 0,
-            guard_high_size: 0,
+            guard_low_size: view.guard_low_size,
+            guard_high_size: view.guard_high_size,
         }
     }
 
@@ -10244,6 +12459,344 @@ mod tests {
             authority.preflight_dynamic_view_revoke(space_id(), process_ref(), record, view)?;
         authority.commit_dynamic_view_revoke(prepared);
         Ok(())
+    }
+
+    fn boot_pager_fixture() -> (FaultAuthority, FaultOrigin) {
+        let mut authority = FaultAuthority::unarmed();
+        let origin = FaultOrigin {
+            subject: ExecutionSubject::BootRoot {
+                generation: BootGenerationId::new(9).unwrap(),
+                role: RootRoleId::new(10).unwrap(),
+            },
+            ..origin()
+        };
+        let ExecutionSubject::BootRoot { generation, role } = origin.subject else {
+            unreachable!()
+        };
+        let mode = InitialPagerMode::BootWired { generation, role };
+        let mut code = code_view();
+        code.charge_owner.subject = origin.subject;
+        let mut stack = stack_view();
+        stack.charge_owner.subject = origin.subject;
+        let token = authority
+            .prepare_initial_views(space_id(), mode, &[code, stack])
+            .unwrap();
+        let lease = authority.commit_initial_views(token);
+        let ready = authority
+            .preflight_publish_initial_views(&lease, thread_key(), process_ref(), epoch(), origin)
+            .unwrap();
+        authority.commit_publish_initial_views(lease, ready);
+        (authority, origin)
+    }
+
+    #[test]
+    fn boot_pager_activation_preserves_initial_wired_views_and_enables_only_dynamic_faults() {
+        let (mut authority, root_origin) = boot_pager_fixture();
+        assert!(matches!(
+            authority.preflight_boot_pager_activation(
+                binding(),
+                process_ref(),
+                epoch(),
+                root_origin,
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        authority.arm(FaultCapabilityKey::for_test()).unwrap();
+        let initial = authority.address_spaces[0];
+        let prepared = authority
+            .preflight_boot_pager_activation(binding(), process_ref(), epoch(), root_origin)
+            .unwrap();
+        assert_eq!(authority.address_spaces[0].pager_mode, initial.pager_mode);
+        authority.commit_boot_pager_activation(prepared);
+        let current = authority.address_spaces[0];
+        assert_eq!(current.initial_view_digest, initial.initial_view_digest);
+        assert_eq!(current.initial_view_count, initial.initial_view_count);
+        assert_eq!(current.views, initial.views);
+        assert_eq!(current.next_epoch, initial.next_epoch);
+        assert_ne!(
+            current_view_set_identity(space_id(), &current),
+            current_view_set_identity(space_id(), &initial)
+        );
+        assert!(matches!(
+            authority.preflight_boot_pager_activation(
+                binding(),
+                process_ref(),
+                epoch(),
+                root_origin,
+            ),
+            Err(KernelStatus::AlreadyCompleted)
+        ));
+        let mut different = binding();
+        different.epoch = PagerEpoch::new(2).unwrap();
+        assert!(matches!(
+            authority.preflight_boot_pager_activation(
+                different,
+                process_ref(),
+                epoch(),
+                root_origin,
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        for address in [CODE_BASE, STACK_BASE] {
+            assert_eq!(
+                authority.dispatch_fault(
+                    thread_key(),
+                    address,
+                    CODE_BASE,
+                    AccessKind::Read,
+                    FaultKind::NotPresent,
+                    false
+                ),
+                DispatchDecision::BootstrapInvariant
+            );
+        }
+        assert_eq!(authority.address_space_pending(space_id()), Ok(0));
+        for view in initial.views.iter().flatten().copied() {
+            assert_eq!(
+                dynamic_revoke(&mut authority, view),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+        let mut dynamic = secret_bulk_view();
+        dynamic.charge_owner.subject = root_origin.subject;
+        dynamic.guard_low_size = PAGE;
+        dynamic.guard_high_size = PAGE;
+        dynamic.state = MappingViewState::Reserved;
+        let installed = dynamic_install(&mut authority, dynamic).unwrap();
+        assert_eq!(installed.epoch, initial.next_epoch);
+        let DispatchDecision::Captured(fault) = authority.dispatch_fault(
+            thread_key(),
+            installed.base,
+            CODE_BASE,
+            AccessKind::Write,
+            FaultKind::NotPresent,
+            false,
+        ) else {
+            panic!("the new dynamic mapping must dispatch through the original FaultWait")
+        };
+        let context = receive_captured_fault(&mut authority, fault);
+        assert_eq!(context.mapping, installed.mapping);
+        assert_eq!(context.mapping_epoch, installed.epoch);
+        assert_eq!(context.origin, root_origin);
+        assert_eq!(context.pager_epoch, binding().epoch);
+        assert_eq!(authority.address_space_pending(space_id()), Ok(1));
+        authority.freeze_address_space(space_id()).unwrap();
+        let release = authority
+            .prepare_fault_domain_release(
+                process_ref(),
+                epoch(),
+                space_id(),
+                root_origin,
+                &[thread_key()],
+            )
+            .unwrap();
+        authority.address_spaces[0].pager_mode = Some(InitialPagerMode::ServicePager(different));
+        assert!(authority
+            .validate_prepared_fault_domain_release(&release)
+            .is_err());
+        authority.address_spaces[0].pager_mode = Some(InitialPagerMode::ServicePager(binding()));
+        assert!(authority
+            .validate_prepared_fault_domain_release(&release)
+            .is_ok());
+        authority.commit_fault_domain_release(release);
+        assert_eq!(
+            authority.address_spaces[0].phase,
+            AddressSpaceFaultPhase::Vacant
+        );
+        assert!(authority.address_spaces[0].pager_mode.is_none());
+    }
+
+    #[test]
+    fn boot_pager_activation_rechecks_identity_initial_prefix_and_freeze_before_effects() {
+        let (mut authority, root_origin) = boot_pager_fixture();
+        authority.arm(FaultCapabilityKey::for_test()).unwrap();
+        let mut wrong_origin = root_origin;
+        wrong_origin.package_instance = PackageInstanceId::new(31).unwrap();
+        for (process, lifecycle, observed) in [
+            (
+                ObjectRef::new(HandleType::Process, 1, 9).unwrap(),
+                epoch(),
+                root_origin,
+            ),
+            (
+                process_ref(),
+                LifecycleEpoch::new(epoch().raw() + 1).unwrap(),
+                root_origin,
+            ),
+            (process_ref(), epoch(), wrong_origin),
+            (process_ref(), epoch(), origin()),
+        ] {
+            assert!(authority
+                .preflight_boot_pager_activation(binding(), process, lifecycle, observed)
+                .is_err());
+        }
+        let prepared = authority
+            .preflight_boot_pager_activation(binding(), process_ref(), epoch(), root_origin)
+            .unwrap();
+        let original = authority.address_spaces[0].views[0];
+        authority.address_spaces[0].views[0].as_mut().unwrap().epoch += 10;
+        assert!(authority
+            .validate_prepared_boot_pager_activation(&prepared)
+            .is_err());
+        authority.address_spaces[0].views[0] = original;
+        assert!(authority
+            .validate_prepared_boot_pager_activation(&prepared)
+            .is_ok());
+        let original_thread = authority.threads[thread_key().slot as usize];
+        authority.threads[thread_key().slot as usize] = FaultWaitSlot::Idle {
+            next_thread_generation: thread_key().generation + 1,
+            next_fault_generation: 1,
+        };
+        assert!(authority
+            .validate_prepared_boot_pager_activation(&prepared)
+            .is_err());
+        // Moving an otherwise exact Bound record to another physical slot is not an owner.
+        let alternate = (thread_key().slot as usize + 1) % authority.threads.len();
+        let spare = authority.threads[alternate];
+        authority.threads[alternate] = original_thread;
+        assert!(authority
+            .validate_prepared_boot_pager_activation(&prepared)
+            .is_err());
+        authority.threads[alternate] = spare;
+        authority.threads[thread_key().slot as usize] = original_thread;
+        let key = teardown_key(space_id());
+        authority.commit_d130_owner_reservation(
+            space_id(),
+            process_ref(),
+            epoch(),
+            AddressSpaceFaultPhase::Published,
+            key,
+            [0x45; 32],
+        );
+        let reservation = authority.finish_d130_reservation(key, [0x45; 32], 1);
+        assert!(matches!(
+            authority.validate_prepared_boot_pager_activation(&prepared),
+            Err(KernelStatus::WouldBlock)
+        ));
+        authority.release_d130_fault_reservation(reservation);
+        assert!(authority
+            .validate_prepared_boot_pager_activation(&prepared)
+            .is_ok());
+        authority.freeze_address_space(space_id()).unwrap();
+        assert!(authority
+            .validate_prepared_boot_pager_activation(&prepared)
+            .is_err());
+        assert!(matches!(
+            authority.address_spaces[0].pager_mode,
+            Some(InitialPagerMode::BootWired { .. })
+        ));
+    }
+
+    #[test]
+    fn boot_pager_activation_invalidates_competing_latent_view_prepares() {
+        let (mut authority, root_origin) = boot_pager_fixture();
+        authority.arm(FaultCapabilityKey::for_test()).unwrap();
+        let prepared = authority
+            .preflight_boot_pager_activation(binding(), process_ref(), epoch(), root_origin)
+            .unwrap();
+        let mut latent = record_from_view(secret_bulk_view());
+        latent.population = crate::lifecycle::MappingPopulation::CustodyLatent;
+        latent.charge_owner.subject = root_origin.subject;
+        let competing = authority
+            .preflight_custody_latent_view_install(space_id(), process_ref(), latent)
+            .unwrap();
+        authority.commit_dynamic_view_install(competing);
+        assert!(authority
+            .validate_prepared_boot_pager_activation(&prepared)
+            .is_err());
+        let next = authority
+            .preflight_boot_pager_activation(binding(), process_ref(), epoch(), root_origin)
+            .unwrap();
+        let mut second = latent;
+        second.id = MappingId::new(211).unwrap();
+        second.base += PAGE * 4;
+        let competing = authority
+            .preflight_custody_latent_view_install(space_id(), process_ref(), second)
+            .unwrap();
+        authority.commit_boot_pager_activation(next);
+        assert!(authority
+            .validate_prepared_dynamic_view_install(&competing)
+            .is_err());
+    }
+
+    /// C4 bulk publish installs a provider-side custody latent view on an AS that may already
+    /// carry its full boot-wired prefix.  raw-store arrives with `MAX_ROOT_IMAGE_MAPPINGS`
+    /// boot mappings, and a ceiling equal to that prefix rejected the first Package/Identity
+    /// publish with `ResourceExhausted`; the production ceiling must leave room for the C4
+    /// client windows on top of the prefix.
+    #[test]
+    fn custody_latent_install_admits_boot_wired_prefix_and_exhausts_at_layout_ceiling() {
+        type C4Authority = FaultDispatchAuthority<4, 2, { crate::lifecycle::MAX_LAYOUT_MAPPINGS }>;
+        const BOOT_PREFIX: usize = shared::boot_root::MAX_ROOT_IMAGE_MAPPINGS;
+        let ceiling = crate::lifecycle::MAX_LAYOUT_MAPPINGS;
+        // An AS must keep its boot-wired prefix and still accept runtime custody views.
+        assert!(ceiling > BOOT_PREFIX);
+
+        let mut authority = C4Authority::unarmed();
+        let origin = FaultOrigin {
+            subject: ExecutionSubject::BootRoot {
+                generation: BootGenerationId::new(9).unwrap(),
+                role: RootRoleId::new(10).unwrap(),
+            },
+            ..origin()
+        };
+        let ExecutionSubject::BootRoot { generation, role } = origin.subject else {
+            unreachable!()
+        };
+        let mut boot_views = [code_view(); BOOT_PREFIX];
+        for (index, view) in boot_views.iter_mut().enumerate() {
+            view.mapping = MappingId::new(100 + index as u64).unwrap();
+            view.base = CODE_BASE + index as u64 * CODE_SIZE;
+            view.object.slot = 7 + index as u32;
+            view.charge_owner.subject = origin.subject;
+        }
+        let token = authority
+            .prepare_initial_views(
+                space_id(),
+                InitialPagerMode::BootWired { generation, role },
+                &boot_views,
+            )
+            .unwrap();
+        let lease = authority.commit_initial_views(token);
+        let ready = authority
+            .preflight_publish_initial_views(&lease, thread_key(), process_ref(), epoch(), origin)
+            .unwrap();
+        authority.commit_publish_initial_views(lease, ready);
+        assert_eq!(
+            authority.address_spaces[0].initial_view_count as usize,
+            BOOT_PREFIX
+        );
+
+        let mut latent = record_from_view(secret_bulk_view());
+        latent.population = crate::lifecycle::MappingPopulation::CustodyLatent;
+        latent.charge_owner.subject = origin.subject;
+        // The ninth view: above the boot-wired prefix, and this install is the C4 regression.
+        let prepared = authority
+            .preflight_custody_latent_view_install(space_id(), process_ref(), latent)
+            .unwrap();
+        authority.commit_dynamic_view_install(prepared);
+
+        for index in 0..(ceiling - BOOT_PREFIX - 1) {
+            let mut filler = latent;
+            filler.id = MappingId::new(211 + index as u64).unwrap();
+            filler.base += PAGE * 4 * (index as u64 + 1);
+            let prepared = authority
+                .preflight_custody_latent_view_install(space_id(), process_ref(), filler)
+                .unwrap();
+            authority.commit_dynamic_view_install(prepared);
+        }
+        let slot = authority.address_spaces[0];
+        assert!(slot.views[..BOOT_PREFIX].iter().all(Option::is_some));
+        assert_eq!(slot.views.iter().flatten().count(), ceiling);
+
+        // The ceiling still means exhaustion: no vacant slot rejects a new custody latent view.
+        let mut overflow = latent;
+        overflow.id = MappingId::new(300).unwrap();
+        overflow.base = 0x0000_7000_0000 + PAGE * 0x100;
+        assert!(matches!(
+            authority.preflight_custody_latent_view_install(space_id(), process_ref(), overflow),
+            Err(KernelStatus::ResourceExhausted)
+        ));
     }
 
     #[test]
@@ -11398,6 +13951,175 @@ mod tests {
             authority.classify_fault(space_id(), record.base, AccessKind::Execute),
             Ok(expected)
         );
+    }
+
+    #[test]
+    fn dynamic_view_cannot_consume_either_guard_of_an_existing_mapping() {
+        let mut record = record_from_view(code_view());
+        record.guard_low_size = PAGE;
+        record.guard_high_size = PAGE;
+        let guarded = KernelMappingView::from_initial_record(record, MappingViewState::Active);
+        for base in [record.base - PAGE, record.base + record.size] {
+            let mut authority = FaultAuthority::armed_for_test();
+            authority
+                .install_initial_fixture(space_id(), binding(), &[guarded])
+                .unwrap();
+            let before = current_view_set_identity(space_id(), &authority.address_spaces[0]);
+            let epoch = authority.address_spaces[0].next_epoch;
+            let mut candidate = record_from_view(stack_view());
+            candidate.binding.kind = MappingObjectKind::Anonymous;
+            candidate.base = base;
+            candidate.size = PAGE;
+            assert!(matches!(
+                authority.preflight_dynamic_view_install(
+                    space_id(),
+                    process_ref(),
+                    candidate,
+                    MappingViewState::Reserved,
+                ),
+                Err(KernelStatus::OperationDenied)
+            ));
+            assert_eq!(
+                current_view_set_identity(space_id(), &authority.address_spaces[0]),
+                before
+            );
+            assert_eq!(authority.address_spaces[0].next_epoch, epoch);
+            assert_eq!(
+                authority.classify_fault(space_id(), base, AccessKind::Read),
+                Err(MemoryViolationReason::AddressNotInView)
+            );
+        }
+    }
+
+    #[test]
+    fn dynamic_view_rejects_its_own_guard_over_existing_data_or_guard() {
+        let mut existing = record_from_view(code_view());
+        existing.guard_high_size = PAGE;
+        let guarded = KernelMappingView::from_initial_record(existing, MappingViewState::Active);
+        for base in [
+            existing.base + existing.size,
+            existing.base + existing.size + PAGE,
+        ] {
+            let mut authority = FaultAuthority::armed_for_test();
+            authority
+                .install_initial_fixture(space_id(), binding(), &[guarded])
+                .unwrap();
+            let mut candidate = record_from_view(stack_view());
+            candidate.binding.kind = MappingObjectKind::Anonymous;
+            candidate.base = base;
+            candidate.size = PAGE;
+            candidate.guard_low_size = PAGE;
+            assert!(matches!(
+                authority.preflight_dynamic_view_install(
+                    space_id(),
+                    process_ref(),
+                    candidate,
+                    MappingViewState::Reserved,
+                ),
+                Err(KernelStatus::OperationDenied)
+            ));
+        }
+    }
+
+    #[test]
+    fn guarded_view_rejects_unaligned_overflow_and_noncanonical_guard_ranges() {
+        let cases = [
+            (CODE_BASE, 1, 0),
+            (CODE_BASE, 0, 1),
+            (0, PAGE, 0),
+            ((1u64 << 38) - PAGE, 0, PAGE),
+            (0xffff_ffc0_0000_0000, PAGE, 0),
+            (u64::MAX - 2 * PAGE + 1, 0, 2 * PAGE),
+        ];
+        for (base, low, high) in cases {
+            let mut record = record_from_view(code_view());
+            record.base = base;
+            record.size = PAGE;
+            record.guard_low_size = low;
+            record.guard_high_size = high;
+            let view = KernelMappingView::from_initial_record(record, MappingViewState::Active);
+            assert_eq!(
+                validate_new_view(view, &[None]),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+    }
+
+    #[test]
+    fn guarded_view_binds_both_sides_to_record_and_initial_and_dynamic_digests() {
+        let mut record = record_from_view(code_view());
+        record.guard_low_size = PAGE;
+        record.guard_high_size = 2 * PAGE;
+        let mut view = KernelMappingView::from_initial_record(record, MappingViewState::Active);
+        view.epoch = 7;
+        assert!(view.matches_record(record));
+        assert_eq!(
+            view.occupied_range(),
+            Ok((record.base - PAGE, record.base + record.size + 2 * PAGE))
+        );
+        let initial_digest = |view| {
+            hash_initial_view_set(
+                space_id(),
+                InitialPagerMode::ServicePager(binding()),
+                &[Some(view)],
+                1,
+                &[7],
+            )
+        };
+        let mut low_drift = view;
+        low_drift.guard_low_size += PAGE;
+        let mut high_drift = view;
+        high_drift.guard_high_size += PAGE;
+        for drift in [low_drift, high_drift] {
+            assert!(!drift.matches_record(record));
+            assert_ne!(hash_dynamic_view(drift), hash_dynamic_view(view));
+            assert_ne!(initial_digest(drift), initial_digest(view));
+        }
+    }
+
+    #[test]
+    fn runtime_reserved_guard_remains_excluded_and_exact_adjacent_ranges_are_allowed() {
+        let mut authority = registered();
+        let mut reserved = code_view();
+        reserved.mapping = MappingId::new(300).unwrap();
+        reserved.base = 0x0000_6000_0000;
+        reserved.size = PAGE;
+        reserved.guard_low_size = PAGE;
+        reserved.guard_high_size = PAGE;
+        reserved.state = MappingViewState::Reserved;
+        let published = dynamic_install(&mut authority, reserved).unwrap();
+        for guard in [reserved.base - PAGE, reserved.base + PAGE] {
+            assert_eq!(
+                authority.classify_fault(space_id(), guard, AccessKind::Read),
+                Err(MemoryViolationReason::AddressNotInView)
+            );
+            let mut intruder = reserved;
+            intruder.mapping = MappingId::new(301).unwrap();
+            intruder.base = guard;
+            intruder.guard_low_size = 0;
+            intruder.guard_high_size = 0;
+            assert_eq!(
+                dynamic_install(&mut authority, intruder),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+        let mut adjacent = reserved;
+        adjacent.mapping = MappingId::new(302).unwrap();
+        adjacent.base += 3 * PAGE;
+        let adjacent = dynamic_install(&mut authority, adjacent).unwrap();
+        assert_eq!(
+            adjacent.occupied_range().unwrap().0,
+            published.occupied_range().unwrap().1
+        );
+        assert_eq!(
+            authority.classify_fault(space_id(), published.base, AccessKind::Read),
+            Ok(published)
+        );
+        dynamic_revoke(&mut authority, published).unwrap();
+        let replaced = dynamic_install(&mut authority, reserved).unwrap();
+        assert!(replaced.epoch > published.epoch);
+        assert_eq!(replaced.guard_low_size, PAGE);
+        assert_eq!(replaced.guard_high_size, PAGE);
     }
 
     #[test]
@@ -12557,12 +15279,13 @@ mod tests {
                         slot: 0,
                         generation: 1,
                     },
-                    owner_record.binding.object,
-                    owner_record.binding.object_page_base,
-                    owner_record.binding.workspace,
-                    owner_record.binding.security_scope,
-                    owner_record.binding.security_class,
-                    owner_record.binding.share,
+                    ordinary_dma_plan(
+                        owner_record.binding.object,
+                        owner_record.binding.object_page_base,
+                        owner_record.binding.workspace,
+                        owner_record.binding.security_scope,
+                        crate::device::DEVICE_PAGE_SIZE,
+                    ),
                     &[resolved],
                 ),
                 Err(KernelStatus::OperationDenied)
@@ -13138,12 +15861,13 @@ mod tests {
                     slot: 0,
                     generation: 1,
                 },
-                stack_view().object,
-                stack_view().object_page_base,
-                stack_view().workspace,
-                stack_view().security_scope,
-                stack_view().security_class,
-                stack_view().share,
+                ordinary_dma_plan(
+                    stack_view().object,
+                    stack_view().object_page_base,
+                    stack_view().workspace,
+                    stack_view().security_scope,
+                    crate::device::DEVICE_PAGE_SIZE,
+                ),
                 &[resolved],
             ),
             Err(KernelStatus::StaleHandle)
@@ -14240,7 +16964,7 @@ mod tests {
                     resolved,
                     backing_operation,
                     hivebase_workspace,
-                    boot_identity,
+                    origin,
                     content_operation,
                     content_digest,
                     seal_epoch,
@@ -14257,7 +16981,7 @@ mod tests {
                     resolved,
                     backing_operation,
                     hivebase_workspace,
-                    boot_identity,
+                    origin,
                     content_operation,
                     content_digest,
                     seal_epoch,
@@ -14326,7 +17050,7 @@ mod tests {
                     resolved,
                     backing_operation,
                     hivebase_workspace,
-                    boot_identity,
+                    origin,
                     content_operation,
                     content_digest,
                     seal_epoch,
@@ -14343,7 +17067,7 @@ mod tests {
                     resolved,
                     backing_operation,
                     hivebase_workspace,
-                    boot_identity,
+                    origin,
                     content_operation,
                     content_digest,
                     seal_epoch,
@@ -14422,12 +17146,13 @@ mod tests {
         let prepared_pin = dma_pages
             .prepare_dma_pin(
                 pin,
-                owner_record.binding.object,
-                owner_record.binding.object_page_base,
-                owner_record.binding.workspace,
-                owner_record.binding.security_scope,
-                owner_record.binding.security_class,
-                owner_record.binding.share,
+                ordinary_dma_plan(
+                    owner_record.binding.object,
+                    owner_record.binding.object_page_base,
+                    owner_record.binding.workspace,
+                    owner_record.binding.security_scope,
+                    crate::device::DEVICE_PAGE_SIZE,
+                ),
                 &[dma_resolved],
             )
             .unwrap();
@@ -14439,12 +17164,13 @@ mod tests {
         let prepared_pin = dma_pages
             .prepare_dma_pin(
                 pin,
-                owner_record.binding.object,
-                owner_record.binding.object_page_base,
-                owner_record.binding.workspace,
-                owner_record.binding.security_scope,
-                owner_record.binding.security_class,
-                owner_record.binding.share,
+                ordinary_dma_plan(
+                    owner_record.binding.object,
+                    owner_record.binding.object_page_base,
+                    owner_record.binding.workspace,
+                    owner_record.binding.security_scope,
+                    crate::device::DEVICE_PAGE_SIZE,
+                ),
                 &[dma_resolved],
             )
             .unwrap();
@@ -14533,12 +17259,13 @@ mod tests {
             pages
                 .prepare_dma_pin(
                     pin,
-                    owner_record.binding.object,
-                    owner_record.binding.object_page_base,
-                    owner_record.binding.workspace,
-                    owner_record.binding.security_scope,
-                    owner_record.binding.security_class,
-                    owner_record.binding.share,
+                    ordinary_dma_plan(
+                        owner_record.binding.object,
+                        owner_record.binding.object_page_base,
+                        owner_record.binding.workspace,
+                        owner_record.binding.security_scope,
+                        crate::device::DEVICE_PAGE_SIZE,
+                    ),
                     &[resolved],
                 )
                 .err(),
@@ -14588,7 +17315,7 @@ mod tests {
                 resolved,
                 backing_operation: 85,
                 hivebase_workspace: WorkspaceResourceIdentity::new(1, 1).unwrap(),
-                boot_identity: None,
+                origin: ResidentBackingOrigin::Gateway,
                 content_operation: 0,
                 content_digest: [0; 32],
                 seal_epoch: 0,
@@ -14700,6 +17427,359 @@ mod tests {
         assert!(!pages.is_detached(page));
     }
 
+    fn capture_for_pull(authority: &mut FaultAuthority, thread: ThreadKey, pc: u64) -> FaultId {
+        match authority.dispatch_fault(
+            thread,
+            CODE_BASE + PAGE + 3,
+            pc,
+            AccessKind::Execute,
+            FaultKind::NotPresent,
+            false,
+        ) {
+            DispatchDecision::Captured(fault) => fault,
+            other => panic!("expected retained fault, got {other:?}"),
+        }
+    }
+
+    fn receive_captured_fault(authority: &mut FaultAuthority, fault: FaultId) -> FaultContext {
+        let route = binding();
+        let prepared = authority
+            .preflight_next_fault_delivery(route.endpoint, route.pager, route.epoch)
+            .unwrap();
+        assert_eq!(prepared.context().fault, fault);
+        authority.commit_fault_delivery(prepared)
+    }
+
+    #[test]
+    fn fault_pull_retains_trap_until_receive_commit_and_delivers_once() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let fault = capture_for_pull(&mut authority, thread_key(), 0x1234_5678);
+        let route = binding();
+        let first = authority
+            .preflight_next_fault_delivery(route.endpoint, route.pager, route.epoch)
+            .unwrap();
+        let context = *first.context();
+        assert_eq!(context.fault, fault);
+        assert_eq!(context.instruction_pc, 0x1234_5678);
+        assert_eq!(context.fault_page_gva, CODE_BASE + PAGE);
+        assert_eq!(context.charge_owner, charge_owner());
+        assert_eq!(authority.address_space_pending(space_id()), Ok(1));
+        // Even a kernel-local preview is not a completed Receive and cannot authorize Reply.
+        assert_eq!(
+            authority.reply_fault(context.reply, FaultReplyResult::Cancel),
+            Err(KernelStatus::OperationDenied)
+        );
+        drop(first); // Failed outer copyout/readiness leaves the same original pending record.
+        let retry = authority
+            .preflight_next_fault_delivery(route.endpoint, route.pager, route.epoch)
+            .unwrap();
+        let competing = authority
+            .preflight_next_fault_delivery(route.endpoint, route.pager, route.epoch)
+            .unwrap();
+        assert_eq!(*retry.context(), context);
+        assert_eq!(authority.commit_fault_delivery(retry), context);
+        assert!(authority
+            .validate_prepared_fault_delivery(&competing)
+            .is_err());
+        assert!(matches!(
+            authority.preflight_next_fault_delivery(route.endpoint, route.pager, route.epoch),
+            Err(KernelStatus::WouldBlock)
+        ));
+        assert_eq!(authority.address_space_pending(space_id()), Ok(1));
+        assert_eq!(
+            authority.reply_fault(context.reply, FaultReplyResult::Cancel),
+            Ok(FaultReplyOutcome::Cancelled)
+        );
+        assert_eq!(authority.address_space_pending(space_id()), Ok(0));
+        let next = capture_for_pull(&mut authority, thread_key(), 0x8765_4321);
+        assert!(next.generation > fault.generation);
+        assert!(authority
+            .validate_prepared_fault_delivery(&competing)
+            .is_err());
+        let received = receive_captured_fault(&mut authority, next);
+        assert_eq!(received.instruction_pc, 0x8765_4321);
+    }
+
+    #[test]
+    fn fault_receive_unarmed_empty_queue_is_would_block() {
+        let mut authority = registered();
+        authority.capability_key = FaultReplyKeyState::Unarmed;
+        let route = binding();
+
+        assert!(matches!(
+            authority.preflight_next_fault_delivery(route.endpoint, route.pager, route.epoch),
+            Err(KernelStatus::WouldBlock)
+        ));
+    }
+
+    #[test]
+    fn fault_receive_unarmed_invalid_selectors_are_rejected_before_queue_scan() {
+        let mut authority = registered();
+        authority.capability_key = FaultReplyKeyState::Unarmed;
+        let route = binding();
+
+        assert!(matches!(
+            authority.preflight_next_fault_delivery(route.pager, route.pager, route.epoch),
+            Err(KernelStatus::InvalidDescriptor)
+        ));
+        assert!(matches!(
+            authority.preflight_next_fault_delivery(route.endpoint, route.endpoint, route.epoch),
+            Err(KernelStatus::InvalidDescriptor)
+        ));
+    }
+
+    #[test]
+    fn fault_receive_unarmed_pending_candidate_stays_queued_and_is_denied_by_context() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let fault = capture_for_pull(&mut authority, thread_key(), 0xfeed);
+        authority.capability_key = FaultReplyKeyState::Unarmed;
+        let route = binding();
+
+        assert!(matches!(
+            authority.preflight_next_fault_delivery(route.endpoint, route.pager, route.epoch),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert_eq!(authority.address_space_pending(space_id()), Ok(1));
+        assert!(matches!(
+            authority.threads[fault.slot as usize],
+            FaultWaitSlot::Pending { record, .. } if !record.delivered
+        ));
+    }
+
+    #[test]
+    fn fault_pull_rotation_survives_a_low_slot_refault_without_extra_envelopes() {
+        let mut authority = registered();
+        let low = thread_key();
+        let high = ThreadKey {
+            slot: low.slot + 1,
+            generation: low.generation,
+        };
+        bind(&mut authority, low);
+        bind(&mut authority, high);
+        let first = capture_for_pull(&mut authority, low, 0x1110);
+        let second = capture_for_pull(&mut authority, high, 0x2220);
+        assert_eq!(authority.address_space_pending(space_id()), Ok(2));
+        let first_context = receive_captured_fault(&mut authority, first);
+        authority
+            .reply_fault(first_context.reply, FaultReplyResult::Cancel)
+            .unwrap();
+        let third = capture_for_pull(&mut authority, low, 0x3330);
+        // Starting from slot zero on every pull would starve the already-captured high slot.
+        let second_context = receive_captured_fault(&mut authority, second);
+        assert_eq!(second_context.instruction_pc, 0x2220);
+        let third_context = receive_captured_fault(&mut authority, third);
+        assert_eq!(third_context.instruction_pc, 0x3330);
+        assert_eq!(authority.address_space_pending(space_id()), Ok(2));
+    }
+
+    #[test]
+    fn fault_pull_rechecks_route_reservation_freeze_and_pager_death() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let fault = capture_for_pull(&mut authority, thread_key(), 0x1234);
+        let route = binding();
+        for (endpoint, pager, epoch) in [
+            (
+                ObjectRef::new(
+                    HandleType::Endpoint,
+                    route.endpoint.slot + 1,
+                    route.endpoint.generation,
+                )
+                .unwrap(),
+                route.pager,
+                route.epoch,
+            ),
+            (
+                route.endpoint,
+                ObjectRef::new(
+                    HandleType::Process,
+                    route.pager.slot,
+                    route.pager.generation + 1,
+                )
+                .unwrap(),
+                route.epoch,
+            ),
+            (route.endpoint, route.pager, PagerEpoch::new(2).unwrap()),
+        ] {
+            assert!(matches!(
+                authority.preflight_next_fault_delivery(endpoint, pager, epoch),
+                Err(KernelStatus::WouldBlock)
+            ));
+        }
+        let prepared = authority
+            .preflight_next_fault_delivery(route.endpoint, route.pager, route.epoch)
+            .unwrap();
+        let key = teardown_key(space_id());
+        authority.commit_d130_owner_reservation(
+            space_id(),
+            process_ref(),
+            epoch(),
+            AddressSpaceFaultPhase::Published,
+            key,
+            [0x45; 32],
+        );
+        let reservation = authority.finish_d130_reservation(key, [0x45; 32], 1);
+        assert!(matches!(
+            authority.validate_prepared_fault_delivery(&prepared),
+            Err(KernelStatus::WouldBlock)
+        ));
+        assert!(matches!(
+            authority.preflight_next_fault_delivery(route.endpoint, route.pager, route.epoch),
+            Err(KernelStatus::WouldBlock)
+        ));
+        authority.release_d130_fault_reservation(reservation);
+        assert!(authority
+            .validate_prepared_fault_delivery(&prepared)
+            .is_ok());
+        authority.freeze_address_space(space_id()).unwrap();
+        assert!(authority
+            .validate_prepared_fault_delivery(&prepared)
+            .is_err());
+        assert!(matches!(
+            authority.preflight_next_fault_delivery(route.endpoint, route.pager, route.epoch),
+            Err(KernelStatus::WouldBlock)
+        ));
+        assert_eq!(authority.address_space_pending(space_id()), Ok(1));
+
+        let mut dead = registered();
+        bind(&mut dead, thread_key());
+        assert_eq!(capture_for_pull(&mut dead, thread_key(), 0x1234), fault);
+        let prepared = dead
+            .preflight_next_fault_delivery(route.endpoint, route.pager, route.epoch)
+            .unwrap();
+        dead.pager_died(space_id()).unwrap();
+        assert!(dead.validate_prepared_fault_delivery(&prepared).is_err());
+        assert_eq!(dead.address_space_pending(space_id()), Ok(1));
+    }
+
+    #[test]
+    fn fault_reply_binds_capture_epoch_and_respects_d130_reservation() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let fault = capture_for_pull(&mut authority, thread_key(), 0x1234);
+        let context = receive_captured_fault(&mut authority, fault);
+        let route = binding();
+        let mut changed = route;
+        changed.epoch = PagerEpoch::new(2).unwrap();
+        authority.address_spaces[space_id().slot as usize].pager_mode =
+            Some(InitialPagerMode::ServicePager(changed));
+        assert_eq!(
+            authority.reply_fault(context.reply, FaultReplyResult::Cancel),
+            Err(KernelStatus::OperationDenied)
+        );
+        let FaultWaitSlot::Pending { record, .. } = &mut authority.threads[fault.slot as usize]
+        else {
+            unreachable!()
+        };
+        record.pager_epoch = changed.epoch;
+        // Matching the mutable route and record still cannot authenticate an old-epoch MAC.
+        assert_eq!(
+            authority.reply_fault(context.reply, FaultReplyResult::Cancel),
+            Err(KernelStatus::OperationDenied)
+        );
+        let FaultWaitSlot::Pending { record, .. } = &mut authority.threads[fault.slot as usize]
+        else {
+            unreachable!()
+        };
+        record.pager_epoch = route.epoch;
+        authority.address_spaces[space_id().slot as usize].pager_mode =
+            Some(InitialPagerMode::ServicePager(route));
+        let key = teardown_key(space_id());
+        authority.commit_d130_owner_reservation(
+            space_id(),
+            process_ref(),
+            epoch(),
+            AddressSpaceFaultPhase::Published,
+            key,
+            [0x45; 32],
+        );
+        let reservation = authority.finish_d130_reservation(key, [0x45; 32], 1);
+        assert_eq!(
+            authority.reply_fault(context.reply, FaultReplyResult::Cancel),
+            Err(KernelStatus::WouldBlock)
+        );
+        assert_eq!(
+            authority.reclaim_fault(context.reply),
+            Err(KernelStatus::WouldBlock)
+        );
+        authority.release_d130_fault_reservation(reservation);
+        authority
+            .reply_fault(context.reply, FaultReplyResult::Cancel)
+            .unwrap();
+        authority.commit_d130_owner_reservation(
+            space_id(),
+            process_ref(),
+            epoch(),
+            AddressSpaceFaultPhase::Published,
+            key,
+            [0x45; 32],
+        );
+        let reservation = authority.finish_d130_reservation(key, [0x45; 32], 1);
+        assert_eq!(
+            authority.dispatch_fault(
+                thread_key(),
+                CODE_BASE,
+                0x5678,
+                AccessKind::Execute,
+                FaultKind::NotPresent,
+                false
+            ),
+            DispatchDecision::Rejected(FaultRejectReason::SpaceReserved)
+        );
+        assert_eq!(authority.address_space_pending(space_id()), Ok(0));
+        authority.release_d130_fault_reservation(reservation);
+    }
+
+    #[test]
+    fn fault_release_proof_binds_retained_capture_and_delivery_facts() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let fault = capture_for_pull(&mut authority, thread_key(), 0x1234);
+        authority.freeze_address_space(space_id()).unwrap();
+        let release = authority
+            .prepare_fault_domain_release(
+                process_ref(),
+                epoch(),
+                space_id(),
+                origin(),
+                &[thread_key(), ThreadKey::new(3, 1).unwrap()],
+            )
+            .unwrap();
+        let original = authority.threads[fault.slot as usize];
+        for variant in 0..7 {
+            let FaultWaitSlot::Pending { record, .. } = &mut authority.threads[fault.slot as usize]
+            else {
+                unreachable!()
+            };
+            match variant {
+                0 => record.instruction_pc += 4,
+                1 => record.fault_page_gva += PAGE,
+                2 => record.pager_epoch = PagerEpoch::new(2).unwrap(),
+                3 => record.mapping_epoch += 1,
+                4 => record.access = AccessKind::Read,
+                5 => record.kind = FaultKind::Permission,
+                _ => record.delivered = true,
+            }
+            assert!(
+                authority
+                    .validate_prepared_fault_domain_release(&release)
+                    .is_err(),
+                "variant {variant}"
+            );
+            authority.threads[fault.slot as usize] = original;
+            assert!(authority
+                .validate_prepared_fault_domain_release(&release)
+                .is_ok());
+        }
+        authority.commit_fault_domain_release(release);
+        assert_eq!(
+            authority.address_spaces[space_id().slot as usize].phase,
+            AddressSpaceFaultPhase::Vacant
+        );
+    }
+
     fn dispatched_code(authority: &mut FaultAuthority, thread: ThreadKey) -> FaultContext {
         match authority.dispatch_fault(
             thread,
@@ -14709,7 +17789,7 @@ mod tests {
             FaultKind::NotPresent,
             false,
         ) {
-            DispatchDecision::Dispatched(context) => context,
+            DispatchDecision::Captured(fault) => receive_captured_fault(authority, fault),
             other => panic!("expected dispatch, got {other:?}"),
         }
     }
@@ -14723,7 +17803,7 @@ mod tests {
             FaultKind::NotPresent,
             false,
         ) {
-            DispatchDecision::Dispatched(context) => context,
+            DispatchDecision::Captured(fault) => receive_captured_fault(authority, fault),
             other => panic!("expected dispatched stack fault, got {other:?}"),
         }
     }
@@ -14763,6 +17843,7 @@ mod tests {
                 context.fault,
                 binding().pager,
                 space_id(),
+                binding().epoch,
             )
         );
         // FaultWait 占用 + AS budget 对账。
@@ -14893,9 +17974,10 @@ mod tests {
             FaultKind::NotPresent,
             false,
         );
-        let DispatchDecision::Dispatched(context) = decision else {
+        let DispatchDecision::Captured(fault) = decision else {
             panic!("reserved view fault must dispatch, got {decision:?}");
         };
+        let context = receive_captured_fault(&mut authority, fault);
         assert_eq!(context.mapping, MappingId::new(200).unwrap());
         assert_eq!(context.mapping_epoch, 1);
     }
@@ -14919,7 +18001,7 @@ mod tests {
             FaultKind::NotPresent,
             false,
         ) {
-            DispatchDecision::Dispatched(context) => context,
+            DispatchDecision::Captured(fault) => receive_captured_fault(&mut authority, fault),
             other => panic!("second fault must dispatch, got {other:?}"),
         };
         // 第三个超限：结构化拒绝，不排队。
@@ -15446,7 +18528,9 @@ mod tests {
     #[test]
     fn mm_stack_growth_plan_and_kernel_zero_install_form_one_host_closed_loop() {
         use layout_core::{LayoutGenerator, RegionKind, VirtualLayoutRegistry};
-        use sos_services::mm_core::{AnonymousFaultPlan, CommitmentLedger, ThreadStackReservation};
+        use scriptos_system_services::mm_core::{
+            AnonymousFaultPlan, CommitmentLedger, ThreadStackReservation,
+        };
 
         // Exact-fit window forces the service-side reservation to match the kernel
         // view while still exercising both permanent guard pages.
@@ -15493,7 +18577,7 @@ mod tests {
             FaultKind::NotPresent,
             false,
         ) {
-            DispatchDecision::Dispatched(context) => context,
+            DispatchDecision::Captured(fault) => receive_captured_fault(&mut authority, fault),
             other => panic!("expected dispatched growth fault, got {other:?}"),
         };
         let install = FaultReplyResult::Install(InstallPage {
@@ -15551,7 +18635,7 @@ mod tests {
             FaultKind::NotPresent,
             false,
         ) {
-            DispatchDecision::Dispatched(context) => context,
+            DispatchDecision::Captured(fault) => receive_captured_fault(&mut authority, fault),
             other => panic!("expected dispatch, got {other:?}"),
         };
         let mut executable = install_stack(0);
@@ -15837,4 +18921,107 @@ mod tests {
             Err(KernelStatus::OperationDenied)
         );
     }
+    #[test]
+    fn resident_backing_origin_preserves_boot_projection_without_growing() {
+        assert!(
+            core::mem::size_of::<ResidentBackingOrigin>()
+                <= core::mem::size_of::<Option<BootResidentPageIdentity>>()
+        );
+        let identity =
+            BootResidentPageIdentity::new(BootGenerationId::new(1).unwrap(), 2, 3, 4, 5).unwrap();
+        assert_eq!(
+            ResidentBackingOrigin::Boot(identity).boot_identity(),
+            Some(identity)
+        );
+        assert_eq!(ResidentBackingOrigin::Gateway.boot_identity(), None);
+        #[cfg(feature = "c4-memory-import")]
+        {
+            let origin = ResidentBackingOrigin::Anonymous {
+                generation: BootGenerationId::new(7).unwrap(),
+                lease_epoch: 9,
+            };
+            assert_eq!(origin.boot_identity(), None);
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn d130_detach_revalidation_rejects_anonymous_origin_drift() {
+        let mut pages: ResidentPageAuthority<1, 2> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let view = stack_view();
+        let receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_9000_0000,
+            ResidentPageSource::OwnedInitialized,
+            87,
+        )
+        .unwrap();
+        let (resolved, _) = pages
+            .register_backing(
+                receipt,
+                view.object,
+                view.object_page_base,
+                view.share,
+                view.security_class,
+                view.security_scope,
+            )
+            .unwrap();
+        let record = mapping_record(
+            view,
+            760,
+            20,
+            STACK_BASE,
+            PAGE,
+            view.max_perms,
+            crate::lifecycle::MappingPopulation::FullyMapped,
+        );
+        let prepared_install = pages
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                record,
+                test_initial_install_view(record, MappingViewState::Active),
+                record.base,
+            )
+            .unwrap();
+        pages.commit_fault_install(prepared_install);
+        let (prepared, _) = pages
+            .prepare_address_space_detach(resolved.resident_id(), teardown_key(space_id()))
+            .unwrap();
+        let base = prepared.fact;
+        for origin in [
+            ResidentBackingOrigin::Anonymous {
+                generation: BootGenerationId::new(1).unwrap(),
+                lease_epoch: 1,
+            },
+            ResidentBackingOrigin::Anonymous {
+                generation: BootGenerationId::new(2).unwrap(),
+                lease_epoch: 1,
+            },
+            ResidentBackingOrigin::Anonymous {
+                generation: BootGenerationId::new(1).unwrap(),
+                lease_epoch: 2,
+            },
+        ] {
+            let drifted = PreparedResidentDetach {
+                page_slot: prepared.page_slot,
+                fact: ResidentDetachFact { origin, ..base },
+            };
+            assert_eq!(
+                pages.validate_prepared_address_space_detach(&drifted),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+        assert!(!pages.is_detached(base.page()));
+    }
 }
+
+#[cfg(all(test, feature = "c4-memory-import"))]
+#[path = "fault_anonymous_tests.rs"]
+mod anonymous_tests;
+
+#[cfg(test)]
+#[path = "fault_ipc_tests.rs"]
+mod fault_ipc_tests;

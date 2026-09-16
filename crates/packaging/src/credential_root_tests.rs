@@ -50,7 +50,10 @@ fn credential_objects_bind_the_five_slot_consumer_and_both_classified_windows() 
     let artifact = build(policy(), &SigningKey::from_bytes(&[0x85; 32]));
     let profile = artifact.machine_boot_root_profile().unwrap();
     assert_eq!(profile.root_role_id, 10);
-    assert_eq!(profile.direct_dependency_mask, (1 << 6) | (1 << 8));
+    assert_eq!(
+        profile.direct_dependency_mask,
+        shared::system_boot::CREDENTIAL_START_AFTER_MASK
+    );
     assert!(!profile.pm_genesis && !profile.memory_handoff_recipient);
     assert!(profile.driver_dma_windows.is_empty());
     assert_eq!(profile.entry_contract, CREDENTIAL_ENTRY_CONTRACT_ID);
@@ -383,7 +386,10 @@ fn formal_credential_elf_builds_the_complete_original_root_artifact() {
     .unwrap();
     let profile = artifact.machine_boot_root_profile().unwrap();
     assert_eq!(profile.bulk_buffer_windows.len(), 2);
-    assert_eq!(profile.direct_dependency_mask, (1 << 6) | (1 << 8));
+    assert_eq!(
+        profile.direct_dependency_mask,
+        shared::system_boot::CREDENTIAL_START_AFTER_MASK
+    );
     let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
     for (position, class) in [
         MemorySecurityClass::SystemSecret,
@@ -400,6 +406,14 @@ fn formal_credential_elf_builds_the_complete_original_root_artifact() {
         assert_eq!(mapping.security_class, class);
         assert_eq!(mapping.source_bytes, 0);
     }
+    assert_eq!(
+        profile.bulk_buffer_windows[0].endpoint_client_slot,
+        shared::system_boot::CREDENTIAL_RAW_CLIENT_SLOT
+    );
+    assert_eq!(
+        profile.bulk_buffer_windows[1].endpoint_client_slot,
+        shared::system_boot::CREDENTIAL_IDENTITY_CLIENT_SLOT
+    );
     // This signs synthetic build provenance around real ELF bytes; the generation's trusted
     // builder roster and actual compiler environment remain the joint producer's responsibility.
     println!("real Credential ELF: {} bytes; plan: {} bytes; image: {} bytes; mappings: {:?}; package: {:02x?}",

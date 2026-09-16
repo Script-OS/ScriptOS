@@ -230,7 +230,6 @@ version = "0.1.0"
 dependencies = [
  "fatfs",
  "lore-store",
- "mem",
 ]
 
 [[package]]
@@ -364,6 +363,7 @@ dependencies = [
 name = "runtime-native"
 version = "0.1.0"
 dependencies = [
+ "mem",
  "shared",
 ]
 
@@ -459,9 +459,9 @@ dependencies = [
  "constant_time_eq",
  "layout-core",
  "packaging",
+ "scriptos-system-services",
  "security",
  "shared",
- "sos-services",
 ]
 
 [[package]]
@@ -469,7 +469,6 @@ name = "sos-services"
 version = "0.1.0"
 dependencies = [
  "fs",
- "layout-core",
  "lore-store",
  "mem",
  "net",

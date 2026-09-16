@@ -1,8 +1,8 @@
-//! Host-only exact-seven C3 BootBundle assembler.
+//! Host-only canonical BootBundle assembly through one encoder and semantic verifier.
 //!
-//! This module accepts the already validated seven root artifacts and one validated formal-kernel
-//! artifact, obtains the only checked machine manifest internally, then assembles the canonical
-//! C3 BootBundle shape.
+//! The live seven-root entry takes the unique checked machine manifest internally. The eleven-root
+//! construction entry revalidates complete C4 artifacts against independent provisioning before
+//! using the same object layout. It cannot cross the live raw publisher's machine-digest gate.
 //! It does not sign a slot, publish a generation or accept caller-selected object layout. It
 //! retains only the private provenance signing-role facts needed to prevent boot-key reuse.
 
@@ -26,22 +26,21 @@ use crate::{
 };
 
 const C3_ROOT_COUNT: usize = shared::system_boot::C3_SYSTEM_ROOT_COUNT as usize;
-const C3_OBJECTS_PER_ROOT: u32 = 4;
-const C3_KERNEL_PLAN_OBJECT_INDEX: u32 = 28;
-pub const C3_KERNEL_IMAGE_OBJECT_INDEX: u32 = 29;
-const C3_TOTAL_OBJECT_COUNT: usize = 30;
+const OBJECTS_PER_ROOT: u32 = 4;
+const C3_KERNEL_PLAN_OBJECT_INDEX: u32 = OBJECTS_PER_ROOT * C3_ROOT_COUNT as u32;
+pub const C3_KERNEL_IMAGE_OBJECT_INDEX: u32 = C3_KERNEL_PLAN_OBJECT_INDEX + 1;
 
-/// Host-only assembled C3 BootBundle plus exact read-only facts derived from it.
+/// Host-only assembled BootBundle plus exact read-only facts derived from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct C3BootBundleAssembly {
+pub struct BootBundleAssembly {
     bytes: Vec<u8>,
     generation_sequence: u64,
     machine_policy_digest: [u8; 32],
     bundle_digest: [u8; 32],
-    provenance_signing_key_ids: [[u8; 32]; C3_ROOT_COUNT],
+    provenance_signing_key_ids: Vec<[u8; 32]>,
 }
 
-impl C3BootBundleAssembly {
+impl BootBundleAssembly {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -64,7 +63,8 @@ impl C3BootBundleAssembly {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum C3BootBundleAssemblyError {
+pub enum BootBundleAssemblyError {
+    C4Profile(crate::c4_profile::C4ProfileError),
     InvalidArtifact {
         root_index: usize,
     },
@@ -87,13 +87,13 @@ pub enum C3BootBundleAssemblyError {
     Decode(BootBundleError),
 }
 
-impl From<BootBundleEncodeError> for C3BootBundleAssemblyError {
+impl From<BootBundleEncodeError> for BootBundleAssemblyError {
     fn from(error: BootBundleEncodeError) -> Self {
         Self::Encode(error)
     }
 }
 
-impl From<BootBundleError> for C3BootBundleAssemblyError {
+impl From<BootBundleError> for BootBundleAssemblyError {
     fn from(error: BootBundleError) -> Self {
         Self::Decode(error)
     }
@@ -114,34 +114,34 @@ pub fn assemble_exact_seven_c3_boot_bundle(
     entropy: &EntropyRootArtifact,
     kernel: &KernelElfArtifact,
     generation_sequence: u64,
-) -> Result<C3BootBundleAssembly, C3BootBundleAssemblyError> {
+) -> Result<BootBundleAssembly, BootBundleAssemblyError> {
     let manifest = crate::qemu_virt_m1_c3::manifest();
     manifest
         .validate()
-        .map_err(C3BootBundleAssemblyError::InvalidManifest)?;
+        .map_err(BootBundleAssemblyError::InvalidManifest)?;
 
     let profiles = [
         pm.machine_boot_root_profile()
-            .map_err(|_| C3BootBundleAssemblyError::InvalidArtifact { root_index: 0 })?,
+            .map_err(|_| BootBundleAssemblyError::InvalidArtifact { root_index: 0 })?,
         mm.machine_boot_root_profile()
-            .map_err(|_| C3BootBundleAssemblyError::InvalidArtifact { root_index: 1 })?,
+            .map_err(|_| BootBundleAssemblyError::InvalidArtifact { root_index: 1 })?,
         audit
             .machine_boot_root_profile()
-            .map_err(|_| C3BootBundleAssemblyError::InvalidArtifact { root_index: 2 })?,
+            .map_err(|_| BootBundleAssemblyError::InvalidArtifact { root_index: 2 })?,
         block
             .machine_boot_root_profile()
-            .map_err(|_| C3BootBundleAssemblyError::InvalidArtifact { root_index: 3 })?,
+            .map_err(|_| BootBundleAssemblyError::InvalidArtifact { root_index: 3 })?,
         rng.machine_boot_root_profile()
-            .map_err(|_| C3BootBundleAssemblyError::InvalidArtifact { root_index: 4 })?,
+            .map_err(|_| BootBundleAssemblyError::InvalidArtifact { root_index: 4 })?,
         raw_store
             .machine_boot_root_profile()
-            .map_err(|_| C3BootBundleAssemblyError::InvalidArtifact { root_index: 5 })?,
+            .map_err(|_| BootBundleAssemblyError::InvalidArtifact { root_index: 5 })?,
         entropy
             .machine_boot_root_profile()
-            .map_err(|_| C3BootBundleAssemblyError::InvalidArtifact { root_index: 6 })?,
+            .map_err(|_| BootBundleAssemblyError::InvalidArtifact { root_index: 6 })?,
     ];
     let derived_profile = BootServiceSetPolicyProfile::new(&profiles)
-        .ok_or(C3BootBundleAssemblyError::InvalidArtifactProfile)?;
+        .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)?;
     compare_manifest_profile(manifest.boot_service_set_policy(), derived_profile)?;
     let provenance_policy = manifest.provenance_policy();
     let provenance_signing_key_ids = provenance_signing_key_ids(
@@ -171,26 +171,25 @@ pub fn assemble_exact_seven_c3_boot_bundle(
     for (root_index, (&plan_bytes, &image_bytes)) in plans.iter().zip(images.iter()).enumerate() {
         let expected_image_object = root_image_object_index(root_index as u32);
         let plan = RootImagePlanView::parse(plan_bytes)
-            .map_err(|error| C3BootBundleAssemblyError::InvalidRootPlan { root_index, error })?;
+            .map_err(|error| BootBundleAssemblyError::InvalidRootPlan { root_index, error })?;
         plan.validate_image_bytes(expected_image_object, image_bytes)
-            .map_err(|error| C3BootBundleAssemblyError::InvalidRootPlan { root_index, error })?;
+            .map_err(|error| BootBundleAssemblyError::InvalidRootPlan { root_index, error })?;
     }
 
     let kernel_plan = KernelBootstrapPlanView::parse(kernel.plan())
-        .map_err(C3BootBundleAssemblyError::InvalidKernelPlan)?;
+        .map_err(BootBundleAssemblyError::InvalidKernelPlan)?;
     kernel_plan
         .validate_image_object(C3_KERNEL_IMAGE_OBJECT_INDEX, kernel.image().len() as u64)
-        .map_err(C3BootBundleAssemblyError::InvalidKernelPlan)?;
+        .map_err(BootBundleAssemblyError::InvalidKernelPlan)?;
     if kernel_plan.header().kernel_image_bytes_object != C3_KERNEL_IMAGE_OBJECT_INDEX {
-        return Err(C3BootBundleAssemblyError::InvalidBundleSemantics(
+        return Err(BootBundleAssemblyError::InvalidBundleSemantics(
             "kernel image object index is not the canonical C3 slot",
         ));
     }
 
     let spec = build_bundle_spec(
         &profiles,
-        [pm, mm, audit, block, rng, raw_store],
-        entropy,
+        &seven_root_objects([pm, mm, audit, block, rng, raw_store], entropy),
         kernel,
         generation_sequence,
     );
@@ -198,18 +197,142 @@ pub fn assemble_exact_seven_c3_boot_bundle(
     verify_bundle_semantics(
         &bytes,
         &profiles,
-        [pm, mm, audit, block, rng, raw_store],
-        entropy,
+        &seven_root_objects([pm, mm, audit, block, rng, raw_store], entropy),
         kernel,
         generation_sequence,
     )?;
 
-    Ok(C3BootBundleAssembly {
+    Ok(BootBundleAssembly {
         bundle_digest: boot_bundle_digest(&bytes),
         bytes,
         generation_sequence,
         machine_policy_digest: manifest.policy_digest(),
-        provenance_signing_key_ids,
+        provenance_signing_key_ids: provenance_signing_key_ids.to_vec(),
+    })
+}
+
+/// Construct the complete eleven-root bundle through the existing object encoder/verifier.
+///
+/// The independent manifest and CatalogBinding precede artifact production. This joins every
+/// original profile and attestation to them, then retains the verified signing roles in the same
+/// opaque assembly used by publication. The current seven-root publisher rejects its different
+/// construction digest. Kernel embedded-policy, physical admission and target cutover are still
+/// separate gates; this function does not sign or publish the resulting bytes.
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_c4_boot_bundle(
+    manifest: shared::machine_generation::MachineGenerationManifest<'_, '_>,
+    pm: &C3SystemRootArtifact,
+    mm: &C3SystemRootArtifact,
+    audit: &C3SystemRootArtifact,
+    block: &C3SystemRootArtifact,
+    rng: &C3SystemRootArtifact,
+    raw_store: &C3SystemRootArtifact,
+    entropy: &EntropyRootArtifact,
+    package: &crate::package_root::PackageRootArtifact,
+    identity: &crate::identity_root::IdentityRootArtifact,
+    credential: &crate::credential_root::CredentialRootArtifact,
+    assembler: &crate::assembler_root::AssemblerRootArtifact,
+    catalog: shared::bootstrap_catalog::CatalogBinding,
+    kernel: &KernelElfArtifact,
+    generation_sequence: u64,
+) -> Result<BootBundleAssembly, BootBundleAssemblyError> {
+    let (machine_policy_digest, provenance_signing_key_ids) =
+        crate::c4_profile::validate_c4_generation_inputs(
+            manifest, pm, mm, audit, block, rng, raw_store, entropy, package, identity, credential,
+            assembler, catalog,
+        )
+        .map_err(BootBundleAssemblyError::C4Profile)?;
+    let profiles: &[MachineBootRootProfile<'_>;
+         shared::system_boot::C4_SYSTEM_ROOT_COUNT as usize] = manifest
+        .boot_service_set_policy()
+        .roots()
+        .try_into()
+        .expect("the complete C4 gate validated the exact root count");
+    KernelBootstrapPlanView::parse(kernel.plan())
+        .and_then(|plan| {
+            plan.validate_image_object(
+                shared::system_boot::C4_KERNEL_IMAGE_OBJECT_INDEX,
+                kernel.image().len() as u64,
+            )
+        })
+        .map_err(BootBundleAssemblyError::InvalidKernelPlan)?;
+    let objects = [
+        [
+            pm.plan(),
+            pm.execution_context(),
+            pm.initial_handle_plan(),
+            pm.image(),
+        ],
+        [
+            mm.plan(),
+            mm.execution_context(),
+            mm.initial_handle_plan(),
+            mm.image(),
+        ],
+        [
+            audit.plan(),
+            audit.execution_context(),
+            audit.initial_handle_plan(),
+            audit.image(),
+        ],
+        [
+            block.plan(),
+            block.execution_context(),
+            block.initial_handle_plan(),
+            block.image(),
+        ],
+        [
+            rng.plan(),
+            rng.execution_context(),
+            rng.initial_handle_plan(),
+            rng.image(),
+        ],
+        [
+            raw_store.plan(),
+            raw_store.execution_context(),
+            raw_store.initial_handle_plan(),
+            raw_store.image(),
+        ],
+        [
+            entropy.plan(),
+            entropy.execution_context(),
+            entropy.initial_handle_plan(),
+            entropy.image(),
+        ],
+        [
+            package.plan(),
+            package.execution_context(),
+            package.initial_handle_plan(),
+            package.image(),
+        ],
+        [
+            identity.plan(),
+            identity.execution_context(),
+            identity.initial_handle_plan(),
+            identity.image(),
+        ],
+        [
+            credential.plan(),
+            credential.execution_context(),
+            credential.initial_handle_plan(),
+            credential.image(),
+        ],
+        [
+            assembler.plan(),
+            assembler.execution_context(),
+            assembler.initial_handle_plan(),
+            assembler.image(),
+        ],
+    ];
+    let spec = build_bundle_spec(profiles, &objects, kernel, generation_sequence);
+    let bytes = encode_boot_bundle(&spec)?;
+    verify_bundle_semantics(&bytes, profiles, &objects, kernel, generation_sequence)?;
+    Ok(BootBundleAssembly {
+        bundle_digest: boot_bundle_digest(&bytes),
+        bytes,
+        generation_sequence,
+        machine_policy_digest,
+        provenance_signing_key_ids: provenance_signing_key_ids.to_vec(),
     })
 }
 
@@ -217,7 +340,7 @@ fn provenance_signing_key_ids(
     system_roots: [&C3SystemRootArtifact; 6],
     entropy: &EntropyRootArtifact,
     policy: shared::machine_generation::ProvenanceTrustPolicy<'_>,
-) -> Result<[[u8; 32]; C3_ROOT_COUNT], C3BootBundleAssemblyError> {
+) -> Result<[[u8; 32]; C3_ROOT_COUNT], BootBundleAssemblyError> {
     let attestations = [
         system_roots[0].build_provenance_attestation().as_slice(),
         system_roots[1].build_provenance_attestation().as_slice(),
@@ -242,7 +365,7 @@ fn provenance_signing_key_ids(
     {
         key_ids[root_index] = policy
             .verify(attestation, expected_revision)
-            .map_err(|error| C3BootBundleAssemblyError::InvalidProvenance { root_index, error })?
+            .map_err(|error| BootBundleAssemblyError::InvalidProvenance { root_index, error })?
             .signing_key_id();
     }
     Ok(key_ids)
@@ -251,17 +374,17 @@ fn provenance_signing_key_ids(
 fn compare_manifest_profile(
     manifest_profile: BootServiceSetPolicyProfile<'_>,
     derived_profile: BootServiceSetPolicyProfile<'_>,
-) -> Result<(), C3BootBundleAssemblyError> {
+) -> Result<(), BootBundleAssemblyError> {
     let manifest_roots = manifest_profile.roots();
     let derived_roots = derived_profile.roots();
     if manifest_roots.len() != C3_ROOT_COUNT || derived_roots.len() != C3_ROOT_COUNT {
-        return Err(C3BootBundleAssemblyError::InvalidBundleSemantics(
+        return Err(BootBundleAssemblyError::InvalidBundleSemantics(
             "C3 exact-seven profile must contain exactly seven roots",
         ));
     }
     for root_index in 0..C3_ROOT_COUNT {
         if !root_profiles_equal(manifest_roots[root_index], derived_roots[root_index]) {
-            return Err(C3BootBundleAssemblyError::ManifestProfileMismatch { root_index });
+            return Err(BootBundleAssemblyError::ManifestProfileMismatch { root_index });
         }
     }
     if manifest_profile.pm_root_index() != derived_profile.pm_root_index()
@@ -269,45 +392,90 @@ fn compare_manifest_profile(
             != derived_profile.memory_handoff_root_index()
         || manifest_profile.policy_digest() != derived_profile.policy_digest()
     {
-        return Err(C3BootBundleAssemblyError::InvalidBundleSemantics(
+        return Err(BootBundleAssemblyError::InvalidBundleSemantics(
             "manifest profile digest does not match derived exact-seven profile",
         ));
     }
     Ok(())
 }
 
-fn build_bundle_spec(
-    profiles: &[MachineBootRootProfile<'_>; C3_ROOT_COUNT],
-    system_roots: [&C3SystemRootArtifact; 6],
-    entropy: &EntropyRootArtifact,
+fn seven_root_objects<'a>(
+    system_roots: [&'a C3SystemRootArtifact; 6],
+    entropy: &'a EntropyRootArtifact,
+) -> [[&'a [u8]; 4]; C3_ROOT_COUNT] {
+    [
+        [
+            system_roots[0].plan(),
+            system_roots[0].execution_context(),
+            system_roots[0].initial_handle_plan(),
+            system_roots[0].image(),
+        ],
+        [
+            system_roots[1].plan(),
+            system_roots[1].execution_context(),
+            system_roots[1].initial_handle_plan(),
+            system_roots[1].image(),
+        ],
+        [
+            system_roots[2].plan(),
+            system_roots[2].execution_context(),
+            system_roots[2].initial_handle_plan(),
+            system_roots[2].image(),
+        ],
+        [
+            system_roots[3].plan(),
+            system_roots[3].execution_context(),
+            system_roots[3].initial_handle_plan(),
+            system_roots[3].image(),
+        ],
+        [
+            system_roots[4].plan(),
+            system_roots[4].execution_context(),
+            system_roots[4].initial_handle_plan(),
+            system_roots[4].image(),
+        ],
+        [
+            system_roots[5].plan(),
+            system_roots[5].execution_context(),
+            system_roots[5].initial_handle_plan(),
+            system_roots[5].image(),
+        ],
+        [
+            entropy.plan(),
+            entropy.execution_context(),
+            entropy.initial_handle_plan(),
+            entropy.image(),
+        ],
+    ]
+}
+
+fn build_bundle_spec<const N: usize>(
+    profiles: &[MachineBootRootProfile<'_>; N],
+    objects: &[[&[u8]; 4]; N],
     kernel: &KernelElfArtifact,
     generation_sequence: u64,
 ) -> BootBundleSpec {
-    let mut roots = Vec::with_capacity(C3_ROOT_COUNT);
-    let mut objects = Vec::with_capacity(C3_TOTAL_OBJECT_COUNT);
+    let mut roots = Vec::with_capacity(N);
+    let mut bundle_objects = Vec::with_capacity(N * OBJECTS_PER_ROOT as usize + 2);
 
     for (root_index, profile) in profiles.iter().copied().enumerate() {
         let root_index_u32 = root_index as u32;
-        let (plan, context, handles, image) = if root_index < system_roots.len() {
-            let artifact = system_roots[root_index];
-            (
-                artifact.plan(),
-                artifact.execution_context(),
-                artifact.initial_handle_plan(),
-                artifact.image(),
-            )
-        } else {
-            (
-                entropy.plan(),
-                entropy.execution_context(),
-                entropy.initial_handle_plan(),
-                entropy.image(),
-            )
-        };
-        objects.push(object(BootObjectKind::RootImagePlan, plan));
-        objects.push(object(BootObjectKind::ExecutionContext, context));
-        objects.push(object(BootObjectKind::InitialHandlePlan, handles));
-        objects.push(object(BootObjectKind::RootImageBytes, image));
+        bundle_objects.push(object(
+            BootObjectKind::RootImagePlan,
+            objects[root_index][0],
+        ));
+        bundle_objects.push(object(
+            BootObjectKind::ExecutionContext,
+            objects[root_index][1],
+        ));
+        bundle_objects.push(object(
+            BootObjectKind::InitialHandlePlan,
+            objects[root_index][2],
+        ));
+        bundle_objects.push(object(
+            BootObjectKind::RootImageBytes,
+            objects[root_index][3],
+        ));
         roots.push(BootBundleRoot {
             root_role_id: profile.root_role_id,
             pm_genesis: profile.pm_genesis,
@@ -319,37 +487,39 @@ fn build_bundle_spec(
         });
     }
 
-    objects.push(object(BootObjectKind::KernelBootstrapPlan, kernel.plan()));
-    objects.push(object(BootObjectKind::KernelImageBytes, kernel.image()));
+    bundle_objects.push(object(BootObjectKind::KernelBootstrapPlan, kernel.plan()));
+    bundle_objects.push(object(BootObjectKind::KernelImageBytes, kernel.image()));
 
     BootBundleSpec {
         generation_sequence,
         roots,
-        objects,
+        objects: bundle_objects,
     }
 }
 
-fn verify_bundle_semantics(
+fn verify_bundle_semantics<const N: usize>(
     bytes: &[u8],
-    profiles: &[MachineBootRootProfile<'_>; C3_ROOT_COUNT],
-    system_roots: [&C3SystemRootArtifact; 6],
-    entropy: &EntropyRootArtifact,
+    profiles: &[MachineBootRootProfile<'_>; N],
+    objects: &[[&[u8]; 4]; N],
     kernel: &KernelElfArtifact,
     generation_sequence: u64,
-) -> Result<(), C3BootBundleAssemblyError> {
+) -> Result<(), BootBundleAssemblyError> {
     let view = BootBundleView::parse(bytes)?;
     let header = view.header();
+    let dependency_count: usize = profiles
+        .iter()
+        .map(|profile| profile.direct_dependency_mask.count_ones() as usize)
+        .sum();
     if header.generation_sequence != generation_sequence
-        || header.root_count as usize != C3_ROOT_COUNT
-        || header.dependency_count != 6
-        || header.object_count as usize != C3_TOTAL_OBJECT_COUNT
+        || header.root_count as usize != N
+        || header.dependency_count as usize != dependency_count
+        || header.object_count as usize != N * OBJECTS_PER_ROOT as usize + 2
     {
-        return Err(C3BootBundleAssemblyError::InvalidBundleSemantics(
-            "bundle header does not match exact-seven C3 shape",
+        return Err(BootBundleAssemblyError::InvalidBundleSemantics(
+            "bundle header does not match canonical root/object shape",
         ));
     }
 
-    let mut expected_flat_dependencies = [0u32; 6];
     let mut dependency_cursor = 0usize;
     for (root_index, profile) in profiles.iter().copied().enumerate() {
         let root = view.root(root_index)?;
@@ -365,45 +535,28 @@ fn verify_bundle_semantics(
             || root.first_dependency as usize != dependency_cursor
             || root.dependency_count as usize != expected_dependencies.len()
         {
-            return Err(C3BootBundleAssemblyError::InvalidBundleSemantics(
-                "root record does not match canonical exact-seven layout",
+            return Err(BootBundleAssemblyError::InvalidBundleSemantics(
+                "root record does not match canonical layout",
             ));
         }
         for dependency in expected_dependencies {
-            expected_flat_dependencies[dependency_cursor] = dependency;
             if view.dependency(dependency_cursor)? != dependency {
-                return Err(C3BootBundleAssemblyError::InvalidBundleSemantics(
+                return Err(BootBundleAssemblyError::InvalidBundleSemantics(
                     "dependency table does not match canonical low-bit expansion",
                 ));
             }
             dependency_cursor += 1;
         }
     }
-    if dependency_cursor != expected_flat_dependencies.len() {
-        return Err(C3BootBundleAssemblyError::InvalidBundleSemantics(
-            "dependency table length is not the canonical exact-seven length",
+    if dependency_cursor != dependency_count {
+        return Err(BootBundleAssemblyError::InvalidBundleSemantics(
+            "dependency table length is not the canonical length",
         ));
     }
 
-    for root_index in 0..C3_ROOT_COUNT {
+    for root_index in 0..N {
         let root_index_u32 = root_index as u32;
-        let (plan_bytes, context_bytes, handle_bytes, image_bytes) =
-            if root_index < system_roots.len() {
-                let artifact = system_roots[root_index];
-                (
-                    artifact.plan(),
-                    artifact.execution_context(),
-                    artifact.initial_handle_plan(),
-                    artifact.image(),
-                )
-            } else {
-                (
-                    entropy.plan(),
-                    entropy.execution_context(),
-                    entropy.initial_handle_plan(),
-                    entropy.image(),
-                )
-            };
+        let [plan_bytes, context_bytes, handle_bytes, image_bytes] = objects[root_index];
         verify_object(
             view,
             root_plan_object_index(root_index_u32),
@@ -429,39 +582,61 @@ fn verify_bundle_semantics(
             image_bytes,
         )?;
 
+        let profile = profiles[root_index];
+        for (offset, digest) in [
+            profile.root_image_plan_digest,
+            profile.execution_context_digest,
+            profile.initial_handle_plan_digest,
+            profile.root_image_bytes_digest,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if view
+                .object(root_index * OBJECTS_PER_ROOT as usize + offset)?
+                .digest
+                != digest
+            {
+                return Err(BootBundleAssemblyError::InvalidBundleSemantics(
+                    "object digest does not match the independently validated root profile",
+                ));
+            }
+        }
+
         let plan = RootImagePlanView::parse(
             view.object_bytes(root_plan_object_index(root_index_u32) as usize)?,
         )
-        .map_err(|error| C3BootBundleAssemblyError::InvalidRootPlan { root_index, error })?;
+        .map_err(|error| BootBundleAssemblyError::InvalidRootPlan { root_index, error })?;
         plan.validate_image_bytes(
             root_image_object_index(root_index_u32),
             view.object_bytes(root_image_object_index(root_index_u32) as usize)?,
         )
-        .map_err(|error| C3BootBundleAssemblyError::InvalidRootPlan { root_index, error })?;
+        .map_err(|error| BootBundleAssemblyError::InvalidRootPlan { root_index, error })?;
     }
 
+    let kernel_plan_index = kernel_plan_object_index(N);
+    let kernel_image_index = kernel_image_object_index(N);
     verify_object(
         view,
-        C3_KERNEL_PLAN_OBJECT_INDEX,
+        kernel_plan_index,
         BootObjectKind::KernelBootstrapPlan,
         kernel.plan(),
     )?;
     verify_object(
         view,
-        C3_KERNEL_IMAGE_OBJECT_INDEX,
+        kernel_image_index,
         BootObjectKind::KernelImageBytes,
         kernel.image(),
     )?;
     let kernel_plan =
-        KernelBootstrapPlanView::parse(view.object_bytes(C3_KERNEL_PLAN_OBJECT_INDEX as usize)?)
-            .map_err(C3BootBundleAssemblyError::InvalidKernelPlan)?;
+        KernelBootstrapPlanView::parse(view.object_bytes(kernel_plan_index as usize)?)
+            .map_err(BootBundleAssemblyError::InvalidKernelPlan)?;
     kernel_plan
         .validate_image_object(
-            C3_KERNEL_IMAGE_OBJECT_INDEX,
-            view.object_bytes(C3_KERNEL_IMAGE_OBJECT_INDEX as usize)?
-                .len() as u64,
+            kernel_image_index,
+            view.object_bytes(kernel_image_index as usize)?.len() as u64,
         )
-        .map_err(C3BootBundleAssemblyError::InvalidKernelPlan)?;
+        .map_err(BootBundleAssemblyError::InvalidKernelPlan)?;
 
     Ok(())
 }
@@ -471,7 +646,7 @@ fn verify_object(
     object_index: u32,
     expected_kind: BootObjectKind,
     expected_bytes: &[u8],
-) -> Result<(), C3BootBundleAssemblyError> {
+) -> Result<(), BootBundleAssemblyError> {
     let record = view.object(object_index as usize)?;
     let bytes = view.object_bytes(object_index as usize)?;
     if record.kind != expected_kind
@@ -479,7 +654,7 @@ fn verify_object(
         || record.bytes != expected_bytes.len() as u64
         || record.digest != boot_object_digest(expected_kind, expected_bytes)
     {
-        return Err(C3BootBundleAssemblyError::InvalidBundleSemantics(
+        return Err(BootBundleAssemblyError::InvalidBundleSemantics(
             "object table does not match expected artifact bytes",
         ));
     }
@@ -506,7 +681,7 @@ fn dependency_indices(mask: u16) -> Vec<u32> {
 }
 
 const fn root_plan_object_index(root_index: u32) -> u32 {
-    C3_OBJECTS_PER_ROOT * root_index
+    OBJECTS_PER_ROOT * root_index
 }
 
 const fn root_execution_context_object_index(root_index: u32) -> u32 {
@@ -521,7 +696,15 @@ const fn root_image_object_index(root_index: u32) -> u32 {
     root_plan_object_index(root_index) + 3
 }
 
-fn root_profiles_equal(
+const fn kernel_plan_object_index(root_count: usize) -> u32 {
+    OBJECTS_PER_ROOT * root_count as u32
+}
+
+const fn kernel_image_object_index(root_count: usize) -> u32 {
+    kernel_plan_object_index(root_count) + 1
+}
+
+pub(crate) fn root_profiles_equal(
     left: MachineBootRootProfile<'_>,
     right: MachineBootRootProfile<'_>,
 ) -> bool {
@@ -557,7 +740,7 @@ fn root_profiles_equal(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -574,7 +757,7 @@ mod tests {
         },
         kernel_elf::{build_kernel_elf_artifact, KernelElfBuildPolicy},
         qemu_virt_m1_c3,
-        raw_image::{write_exact_seven_c3_raw_image, RawImageBuildError},
+        raw_image::{write_machine_raw_image, RawImageBuildError},
         root_elf::tests::{
             audit_fixture_elf, driver_fixture_elf, entropy_fixture_elf, fixture_elf,
             raw_store_fixture_elf,
@@ -698,7 +881,7 @@ mod tests {
         (pm, mm, audit, block, rng, raw, entropy, kernel)
     }
 
-    fn fixture_assembly() -> C3BootBundleAssembly {
+    fn fixture_assembly() -> BootBundleAssembly {
         let (pm, mm, audit, block, rng, raw, entropy, kernel) = build_exact_inputs();
         let profiles = [
             pm.machine_boot_root_profile().unwrap(),
@@ -709,23 +892,10 @@ mod tests {
             raw.machine_boot_root_profile().unwrap(),
             entropy.machine_boot_root_profile().unwrap(),
         ];
-        let bytes = encode_boot_bundle(&build_bundle_spec(
-            &profiles,
-            [&pm, &mm, &audit, &block, &rng, &raw],
-            &entropy,
-            &kernel,
-            9,
-        ))
-        .unwrap();
-        verify_bundle_semantics(
-            &bytes,
-            &profiles,
-            [&pm, &mm, &audit, &block, &rng, &raw],
-            &entropy,
-            &kernel,
-            9,
-        )
-        .unwrap();
+        let objects = seven_root_objects([&pm, &mm, &audit, &block, &rng, &raw], &entropy);
+        let bytes =
+            encode_boot_bundle(&build_bundle_spec(&profiles, &objects, &kernel, 9)).unwrap();
+        verify_bundle_semantics(&bytes, &profiles, &objects, &kernel, 9).unwrap();
         let provenance_signing_key_ids = provenance_signing_key_ids(
             [&pm, &mm, &audit, &block, &rng, &raw],
             &entropy,
@@ -733,38 +903,43 @@ mod tests {
         )
         .unwrap();
         let manifest = qemu_virt_m1_c3::manifest();
-        C3BootBundleAssembly {
+        BootBundleAssembly {
             bundle_digest: boot_bundle_digest(&bytes),
             bytes,
             generation_sequence: 9,
             machine_policy_digest: manifest.policy_digest(),
-            provenance_signing_key_ids,
+            provenance_signing_key_ids: provenance_signing_key_ids.to_vec(),
         }
     }
 
     #[test]
-    fn checked_machine_profile_is_the_only_exact_seven_manifest_input() {
+    fn checked_machine_profile_is_the_only_eleven_root_manifest_input() {
         let manifest = qemu_virt_m1_c3::manifest();
         let profile = manifest.boot_service_set_policy();
         let roots = profile.roots();
-        assert_eq!(roots.len(), C3_ROOT_COUNT);
+        assert_eq!(
+            roots.len(),
+            shared::system_boot::C4_SYSTEM_ROOT_COUNT as usize
+        );
         assert_eq!(profile.pm_root_index(), 0);
         assert_eq!(profile.memory_handoff_root_index(), 1);
         assert_eq!(
-            roots
-                .iter()
-                .map(|root| root.root_role_id)
-                .collect::<Vec<_>>(),
-            shared::system_boot::C3_ROOT_ROLE_IDS
+            roots.iter().map(|r| r.root_role_id).collect::<Vec<_>>(),
+            shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS
         );
         assert_eq!(
             roots
                 .iter()
-                .map(|root| root.direct_dependency_mask)
+                .map(|r| r.direct_dependency_mask)
                 .collect::<Vec<_>>(),
-            [0, 1, 2, 4, 4, 8, 16]
+            shared::system_boot::C4_DIRECT_DEPENDENCY_MASKS
         );
-        compare_manifest_profile(profile, profile).unwrap();
+        let memory = profile.runtime_memory().unwrap();
+        assert_eq!(memory, &qemu_virt_m1_c3::SYSTEM_MEMORY_POLICY);
+        assert_eq!(
+            manifest.bootstrap_catalog_binding(),
+            qemu_virt_m1_c3::bootstrap_catalog_binding()
+        );
     }
 
     #[test]
@@ -789,7 +964,7 @@ mod tests {
                 &entropy,
                 policy,
             ),
-            Err(C3BootBundleAssemblyError::InvalidProvenance {
+            Err(BootBundleAssemblyError::InvalidProvenance {
                 root_index: 0,
                 error: shared::build_provenance::BuildProvenanceError::UnknownSigningKey
             })
@@ -808,7 +983,7 @@ mod tests {
                 &entropy,
                 policy,
             ),
-            Err(C3BootBundleAssemblyError::InvalidProvenance {
+            Err(BootBundleAssemblyError::InvalidProvenance {
                 root_index: 0,
                 error: shared::build_provenance::BuildProvenanceError::TrustPolicyEpochMismatch
             })
@@ -867,23 +1042,10 @@ mod tests {
             raw.machine_boot_root_profile().unwrap(),
             entropy.machine_boot_root_profile().unwrap(),
         ];
-        let spec = build_bundle_spec(
-            &profiles,
-            [&pm, &mm, &audit, &block, &rng, &raw],
-            &entropy,
-            &kernel,
-            9,
-        );
+        let objects = seven_root_objects([&pm, &mm, &audit, &block, &rng, &raw], &entropy);
+        let spec = build_bundle_spec(&profiles, &objects, &kernel, 9);
         let bytes = encode_boot_bundle(&spec).unwrap();
-        verify_bundle_semantics(
-            &bytes,
-            &profiles,
-            [&pm, &mm, &audit, &block, &rng, &raw],
-            &entropy,
-            &kernel,
-            9,
-        )
-        .unwrap();
+        verify_bundle_semantics(&bytes, &profiles, &objects, &kernel, 9).unwrap();
 
         let view = BootBundleView::parse(&bytes).unwrap();
         assert_eq!(view.header().root_count, 7);
@@ -896,6 +1058,33 @@ mod tests {
     }
 
     #[test]
+    fn semantic_verifier_rejects_reencoded_context_substitution() {
+        let (pm, mm, audit, block, rng, raw, entropy, kernel) = build_exact_inputs();
+        let profiles = [
+            pm.machine_boot_root_profile().unwrap(),
+            mm.machine_boot_root_profile().unwrap(),
+            audit.machine_boot_root_profile().unwrap(),
+            block.machine_boot_root_profile().unwrap(),
+            rng.machine_boot_root_profile().unwrap(),
+            raw.machine_boot_root_profile().unwrap(),
+            entropy.machine_boot_root_profile().unwrap(),
+        ];
+        let mut objects = seven_root_objects([&pm, &mm, &audit, &block, &rng, &raw], &entropy);
+        // Re-encoding makes bytes, object kind and object hash agree with each other. The
+        // independent root profile must still catch an accidental cross-root substitution.
+        assert_ne!(objects[6][1], objects[5][1]);
+        objects[6][1] = objects[5][1];
+        let bytes =
+            encode_boot_bundle(&build_bundle_spec(&profiles, &objects, &kernel, 9)).unwrap();
+        assert!(matches!(
+            verify_bundle_semantics(&bytes, &profiles, &objects, &kernel, 9),
+            Err(BootBundleAssemblyError::InvalidBundleSemantics(
+                "object digest does not match the independently validated root profile"
+            ))
+        ));
+    }
+
+    #[test]
     fn checked_manifest_rejects_nonmatching_fixture_artifacts() {
         let (pm, mm, audit, block, rng, raw, entropy, kernel) = build_exact_inputs();
 
@@ -903,7 +1092,9 @@ mod tests {
             assemble_exact_seven_c3_boot_bundle(
                 &pm, &mm, &audit, &block, &rng, &raw, &entropy, &kernel, 9,
             ),
-            Err(C3BootBundleAssemblyError::ManifestProfileMismatch { root_index: 0 })
+            Err(BootBundleAssemblyError::InvalidBundleSemantics(
+                "C3 exact-seven profile must contain exactly seven roots"
+            ))
         ));
     }
 
@@ -950,12 +1141,86 @@ mod tests {
         for (index, key_path) in aliases.iter().enumerate() {
             let output = directory.path.join(format!("collision-{index}.raw"));
             assert!(matches!(
-                write_exact_seven_c3_raw_image(&assembly, key_path, &output, 64 * 1024 * 1024,),
+                write_machine_raw_image(
+                    &assembly,
+                    key_path,
+                    &output,
+                    96 * 1024 * 1024,
+                    include_bytes!("../../../machines/qemu-virt-m1-catalog.bin"),
+                    &catalog_packages(),
+                ),
                 Err(RawImageBuildError::SigningRoleCollision)
             ));
             assert!(!output.exists());
             assert!(!temporary_path(&output).exists());
         }
+    }
+
+    #[test]
+    fn catalog_rejection_precedes_key_io_and_normal_staging_is_always_removed() {
+        let assembly = fixture_assembly();
+        let directory = TestDirectory::new();
+        let missing_key = directory.path.join("missing.der");
+        let output = directory.path.join("machine.raw");
+        assert!(matches!(
+            write_machine_raw_image(&assembly, &missing_key, &output, 1u64 << 50, &[], &[],),
+            Err(RawImageBuildError::MachineImageSizeMismatch)
+        ));
+        assert_eq!(fs::read_dir(&directory.path).unwrap().count(), 0);
+        let catalog = include_bytes!("../../../machines/qemu-virt-m1-catalog.bin");
+        let mut wrong = *catalog;
+        wrong[wrong.len() - 1] ^= 1;
+        for (bytes, packages, provision_error) in [
+            (wrong.as_slice(), catalog_packages().as_slice(), true),
+            (catalog.as_slice(), &[][..], true),
+            (catalog.as_slice(), catalog_packages().as_slice(), false),
+        ] {
+            let error = write_machine_raw_image(
+                &assembly,
+                &missing_key,
+                &output,
+                96 * 1024 * 1024,
+                bytes,
+                packages,
+            )
+            .unwrap_err();
+            if provision_error {
+                assert!(matches!(error, RawImageBuildError::BootstrapProvision(_)));
+            } else {
+                assert!(matches!(error, RawImageBuildError::Io(_)));
+            }
+            assert_eq!(fs::read_dir(&directory.path).unwrap().count(), 0);
+        }
+    }
+
+    pub(crate) fn catalog_packages() -> [crate::bootstrap_provision::Package<'static>; 2] {
+        macro_rules! content {
+            ($n:literal) => {
+                include_bytes!(concat!("../tests/fixtures/native-content/", $n)).as_slice()
+            };
+        }
+        macro_rules! proof {
+            ($n:literal) => {
+                include_bytes!(concat!("../tests/fixtures/native-provenance/", $n)).as_slice()
+            };
+        }
+        const PACKAGES: [crate::bootstrap_provision::Package<'static>; 2] = [
+            crate::bootstrap_provision::Package {
+                manifest: content!("consumer.manifest"),
+                objects: &[
+                    content!("answer.contract"),
+                    content!("consumer.elf"),
+                    content!("consumer.entry-contract"),
+                ],
+                attestations: &[proof!("consumer.provenance")],
+            },
+            crate::bootstrap_provision::Package {
+                manifest: content!("provider1.manifest"),
+                objects: &[content!("answer.contract"), content!("provider1.elf")],
+                attestations: &[proof!("provider1.provenance")],
+            },
+        ];
+        PACKAGES
     }
 
     fn pkcs8_der(seed: [u8; 32]) -> [u8; 48] {

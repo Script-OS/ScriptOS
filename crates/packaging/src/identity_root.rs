@@ -15,8 +15,8 @@ use shared::{
     memory_security::MemorySecurityClass,
     startup_abi::{EntryContractId, StartupEnvironment},
     system_boot::{
-        identity_ready_contract_digest, C3_RAW_STORE_ROOT_INDEX, IDENTITY_ENTRY_CONTRACT_ID,
-        IDENTITY_GRANT_POLICY_REVISION, IDENTITY_INITIAL_HANDLE_COUNT, IDENTITY_ROOT_INDEX,
+        identity_ready_contract_digest, IDENTITY_ENTRY_CONTRACT_ID, IDENTITY_GRANT_POLICY_REVISION,
+        IDENTITY_INITIAL_HANDLE_COUNT, IDENTITY_ROOT_INDEX, IDENTITY_START_AFTER_MASK,
         QEMU_VIRT_M1_ROOT_ROLE_IDS,
     },
 };
@@ -179,7 +179,7 @@ impl IdentityRootArtifact {
         identity_ready_contract_digest()
     }
     pub fn start_after_mask(&self) -> u16 {
-        1u16 << C3_RAW_STORE_ROOT_INDEX
+        IDENTITY_START_AFTER_MASK
     }
     pub fn raw_mapping_index(&self) -> u32 {
         self.raw_mapping_index
@@ -207,6 +207,7 @@ impl IdentityRootArtifact {
         if startup.header().entry_contract != IDENTITY_ENTRY_CONTRACT_ID
             || startup.header().argv_count != 0
             || startup.header().environment != StartupEnvironment::NoEnvironment
+            || startup.require_absent_provisioning().is_err()
         {
             return Err(IdentityRootBuildError::InvalidPlan);
         }

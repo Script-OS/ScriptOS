@@ -7,6 +7,7 @@ description = "HiveBase-H（HS 底座，Task B1）：guest 基础设施与崩溃
 [features]
 default = []
 formal-boot = []
+c4-memory-import = ["shared/c4-memory-import"]
 
 [dependencies]
 # rustsbi 官方 SBI 调用库（与 boot 同一版本/特性；HS 转发 console 与 shutdown 用）

@@ -265,7 +265,13 @@ fn acquire(
             DecodedKernelRequest::CapInvoke(cap) if cap.target == initial[4] => {
                 assert_eq!(
                     call,
-                    TrapCall::mm_system_memory_invoke_start(initial[4], request, end).unwrap()
+                    TrapCall::mm_system_memory_invoke_start(
+                        initial[4],
+                        request,
+                        RawHandle::INVALID,
+                        end
+                    )
+                    .unwrap()
                 );
                 events.push("start");
                 Ok(KernelCallSuccess {

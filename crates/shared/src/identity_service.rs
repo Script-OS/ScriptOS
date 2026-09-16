@@ -151,7 +151,8 @@ impl Request {
                 handle: self.buffer,
                 rights: BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
                 deadline_ticks: deadline.ticks,
-                operation_budget_ceiling: 0,
+                // DescribeLocalWindow requires one operation unit before provider access.
+                operation_budget_ceiling: 1,
                 deadline_epoch: deadline.clock_epoch,
                 transfer_mode: TransferMode::Borrow as u8,
                 delegation_depth: 0,

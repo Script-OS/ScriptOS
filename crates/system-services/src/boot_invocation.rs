@@ -98,6 +98,18 @@ pub(crate) fn raw_call(
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<RawStoreServiceReply, RawCallError> {
     let end = deadline(clock, ticks, execute).map_err(RawCallError::Kernel)?;
+    if request.descriptor_word_count() == 0 && request.attachment_count() == 0 {
+        if !request.is_canonical() {
+            return Err(RawCallError::Body);
+        }
+        let start =
+            TrapCall::raw_store_service_invoke_start(endpoint, request, RawHandle::INVALID, end)
+                .map_err(KernelCallError::Kernel)
+                .and_then(&mut *execute)
+                .and_then(|result| RawStoreInvocation::from_call_success(request, result))
+                .map_err(RawCallError::Kernel)?;
+        return finish_raw(start, Ok(()), end, clock, ticks, execute);
+    }
     let descriptor = request
         .encode_buffer_descriptor(end)
         .ok_or(RawCallError::Body)?;
@@ -127,6 +139,17 @@ pub(crate) fn raw_call(
         (Err(error), Ok(())) => return Err(RawCallError::Kernel(error)),
         (Err(_), Err(_)) => return Err(RawCallError::Kernel(KernelCallError::NonCanonicalSuccess)),
     };
+    finish_raw(invocation, snapshot_close, end, clock, ticks, execute)
+}
+
+fn finish_raw(
+    invocation: RawStoreInvocation,
+    snapshot_close: Result<(), KernelCallError>,
+    end: AbsoluteDeadline,
+    clock: RawHandle,
+    ticks: u64,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<RawStoreServiceReply, RawCallError> {
     // Even descriptor-close failure after Start must reap this invocation before failing.
     let result = take_terminal(invocation.invocation(), end, clock, ticks, execute);
     let close = invocation

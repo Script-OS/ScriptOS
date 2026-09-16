@@ -1,0 +1,469 @@
+//! Native Package bootstrap: MM owner window, journal recovery, catalog object bind, and
+//! DescribeCatalog/ReadCatalogRange Receive. Entry reads the StartupData Package selector, then
+//! verifies the catalog object against independent revision Refs and every winner record's
+//! storage mappings before Ready.
+
+#[cfg(test)]
+#[path = "package_runtime_tests.rs"]
+mod tests;
+
+use crate::boot_invocation;
+use crate::package_catalog::{self, CallerPolicy, VerifiedCatalog};
+use crate::package_raw::{self, ReadError};
+use crate::package_recovery::Error;
+use crate::package_recovery::RecoveredJournal;
+use runtime_native::trap::{
+    BufferLocalWindowObservation, EndpointReceiveDelivery, InvocationStartResult, KernelCallError,
+    KernelCallSuccess, TrapCall,
+};
+use shared::bootstrap_catalog::CatalogBinding;
+use shared::kernel_abi::{
+    KernelStatus, RawHandle, ReceivedInvocationEnvelope, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE,
+    RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
+};
+use shared::memory_service::{
+    MmSystemMemoryProtocolError, MmSystemMemoryProviderStatus, MmSystemMemoryReply,
+    MmSystemMemoryRequest, MmSystemMemoryRequestId,
+};
+use shared::package_catalog_service::{self as service, Status};
+use shared::package_record;
+use shared::raw_store_service::RawStoreSessionObservation;
+use shared::startup_abi::{
+    PackageBootProvisioning, StartupDataView, StartupEnvironment,
+    STARTUP_PROVENANCE_TRUST_HEADER_BYTES, STARTUP_PROVENANCE_TRUST_KEY_BYTES,
+};
+use shared::system_boot::*;
+
+pub use crate::package_raw::{CatalogBindError, WinnerRecordError};
+
+#[cfg(target_os = "scriptos")]
+pub fn acquire_raw_window(expected_gva: u64) -> Result<RawHandle, KernelCallError> {
+    acquire_with(expected_gva, &mut runtime_native::trap::invoke)
+}
+
+fn acquire_with(
+    expected_gva: u64,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<RawHandle, KernelCallError> {
+    let handles = package_initial_handles();
+    let end = boot_invocation::deadline(
+        handles[PACKAGE_CLOCK_SLOT as usize],
+        PACKAGE_CALL_DEADLINE_TICKS,
+        execute,
+    )?;
+    let request = MmSystemMemoryRequest::AcquireBulkBufferWindow {
+        request: MmSystemMemoryRequestId::new(1).unwrap(),
+        profile_key: PACKAGE_RAW_READ_PROFILE_KEY,
+    };
+    let endpoint = handles[PACKAGE_MEMORY_CLIENT_SLOT as usize];
+    for attempt in 0..C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS {
+        let start =
+            TrapCall::mm_system_memory_invoke_start(endpoint, request, RawHandle::INVALID, end)
+                .map_err(KernelCallError::Kernel)?;
+        let invocation = execute(start)
+            .and_then(InvocationStartResult::from_call_success)?
+            .invocation();
+        let result = boot_invocation::take_terminal(
+            invocation,
+            end,
+            handles[PACKAGE_CLOCK_SLOT as usize],
+            PACKAGE_CALL_DEADLINE_TICKS,
+            execute,
+        );
+        let close = TrapCall::close_invocation(invocation)
+            .map_err(KernelCallError::Kernel)
+            .and_then(&mut *execute)
+            .and_then(KernelCallSuccess::expect_empty);
+        if close.is_err() {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        let reply =
+            MmSystemMemoryReply::decode(request.operation(), result?).map_err(
+                |error| match error {
+                    MmSystemMemoryProtocolError::Transport(status)
+                    | MmSystemMemoryProtocolError::Delivery(status) => {
+                        KernelCallError::Kernel(status)
+                    }
+                    _ => KernelCallError::NonCanonicalSuccess,
+                },
+            )?;
+        match reply {
+            MmSystemMemoryReply::BulkBufferWindow {
+                buffer,
+                gva,
+                length,
+            } if expected_gva != 0
+                && gva == expected_gva
+                && length == u64::from(PACKAGE_RAW_READ_PAGE_COUNT) * 4096 =>
+            {
+                return Ok(buffer)
+            }
+            MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Pending)
+                if attempt + 1 < C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS =>
+            {
+                execute(TrapCall::yield_now()).and_then(KernelCallSuccess::expect_empty)?;
+            }
+            MmSystemMemoryReply::Failed(status) => {
+                return Err(KernelCallError::Kernel(match status {
+                    MmSystemMemoryProviderStatus::NotAuthorized => KernelStatus::OperationDenied,
+                    MmSystemMemoryProviderStatus::Pending
+                    | MmSystemMemoryProviderStatus::CapacityExceeded => {
+                        KernelStatus::ResourceExhausted
+                    }
+                    _ => KernelStatus::WrongState,
+                }))
+            }
+            _ => return Err(KernelCallError::NonCanonicalSuccess),
+        }
+    }
+    Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+}
+
+/// # Safety
+/// Entry must have checked the four sealed initial handles, own role and exclusive Package
+/// domain. `owner_page` is the exact live one-page Ordinary MM owner mapping for `buffer`.
+#[cfg(target_os = "scriptos")]
+pub unsafe fn recover(
+    history: &mut RecoveredJournal,
+    buffer: RawHandle,
+    owner_page: *const u8,
+) -> Result<RawStoreSessionObservation, Error<ReadError>> {
+    unsafe {
+        recover_with(
+            history,
+            buffer,
+            owner_page,
+            PACKAGE_RAW_REQUEST_WINDOW_TICKS,
+            &mut runtime_native::trap::invoke,
+        )
+    }
+}
+
+pub(crate) unsafe fn recover_with(
+    history: &mut RecoveredJournal,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    request_ticks: u64,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<RawStoreSessionObservation, Error<ReadError>> {
+    let handles = package_initial_handles();
+    unsafe {
+        package_raw::recover_with(
+            history,
+            handles[PACKAGE_PROCESS_SELF_SLOT as usize],
+            handles[PACKAGE_CLOCK_SLOT as usize],
+            handles[PACKAGE_RAW_CLIENT_SLOT as usize],
+            buffer,
+            owner_page,
+            request_ticks,
+            execute,
+        )
+    }
+}
+
+/// # Safety
+/// Same sealed handles and exclusive one-page owner mapping as [`recover`]. `destination` is
+/// caller-owned; this does not allocate or retain a mapping across invocations.
+#[cfg(target_os = "scriptos")]
+pub unsafe fn read_catalog(
+    expected: CatalogBinding,
+    observed_store: [u8; 32],
+    buffer: RawHandle,
+    owner_page: *const u8,
+    destination: &mut [u8],
+) -> Result<usize, Error<ReadError>> {
+    unsafe {
+        read_catalog_with(
+            expected,
+            observed_store,
+            buffer,
+            owner_page,
+            PACKAGE_RAW_REQUEST_WINDOW_TICKS,
+            destination,
+            &mut runtime_native::trap::invoke,
+        )
+    }
+}
+
+pub(crate) unsafe fn read_catalog_with(
+    expected: CatalogBinding,
+    observed_store: [u8; 32],
+    buffer: RawHandle,
+    owner_page: *const u8,
+    request_ticks: u64,
+    destination: &mut [u8],
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<usize, Error<ReadError>> {
+    let handles = package_initial_handles();
+    unsafe {
+        package_raw::read_catalog_with(
+            expected,
+            observed_store,
+            handles[PACKAGE_PROCESS_SELF_SLOT as usize],
+            handles[PACKAGE_CLOCK_SLOT as usize],
+            handles[PACKAGE_RAW_CLIENT_SLOT as usize],
+            buffer,
+            owner_page,
+            request_ticks,
+            destination,
+            execute,
+        )
+    }
+}
+
+/// Copy the machine catalog through the one-page owner window, observe each forest revision Ref,
+/// and bind a `VerifiedCatalog`. Journal terminals are not a publication condition. A missing Ref
+/// is Unpublished; a raw source failure is not absence.
+///
+/// # Safety
+/// Same sealed handles and exclusive one-page owner mapping as [`recover`]. `destination` is
+/// caller-owned BSS/scratch and must outlive the returned catalog.
+#[cfg(target_os = "scriptos")]
+pub unsafe fn bind_published_catalog<'a>(
+    expected: CatalogBinding,
+    observed_store: [u8; 32],
+    buffer: RawHandle,
+    owner_page: *const u8,
+    destination: &'a mut [u8],
+) -> Result<VerifiedCatalog<'a>, CatalogBindError> {
+    let handles = package_initial_handles();
+    unsafe {
+        package_raw::bind_published_catalog_with(
+            expected,
+            observed_store,
+            handles[PACKAGE_PROCESS_SELF_SLOT as usize],
+            handles[PACKAGE_CLOCK_SLOT as usize],
+            handles[PACKAGE_RAW_CLIENT_SLOT as usize],
+            buffer,
+            owner_page,
+            PACKAGE_RAW_REQUEST_WINDOW_TICKS,
+            destination,
+            &mut runtime_native::trap::invoke,
+        )
+    }
+}
+
+/// Write the sealed selector's provenance-trust preimage component: epoch `u64` LE, key count
+/// `u32` LE, reserved `u32` zero, then the roster bytes. The selector already validated epoch,
+/// count, key order and non-zero keys, so only the output capacity can fail. This is the
+/// independent current-trust input; it is never derived from a stored record.
+pub fn write_provenance_trust_preimage(
+    selector: PackageBootProvisioning<'_>,
+    output: &mut [u8],
+) -> Option<usize> {
+    let roster = selector.trust_roster();
+    let length = STARTUP_PROVENANCE_TRUST_HEADER_BYTES + roster.len();
+    let bytes = output.get_mut(..length)?;
+    bytes.fill(0);
+    bytes[..8].copy_from_slice(&selector.trust_policy_epoch().to_le_bytes());
+    let count = roster.len() / STARTUP_PROVENANCE_TRUST_KEY_BYTES;
+    bytes[8..12].copy_from_slice(&(count as u32).to_le_bytes());
+    bytes[STARTUP_PROVENANCE_TRUST_HEADER_BYTES..].copy_from_slice(roster);
+    Some(length)
+}
+
+/// Recheck every bound catalog winner record against the sealed selector policy snapshot, its
+/// bound node revision and its own object/provenance storage mappings. This runs after
+/// [`bind_published_catalog`] and before Ready; Ed25519 attestations and the native profile/ELF
+/// remain separate. A missing, mismatched or storage-damaged winner record fails the boot
+/// instead of passing an unverified catalog.
+///
+/// # Safety
+/// Same sealed handles, exclusive one-page owner mapping and caller-owned scratch contract as
+/// [`bind_published_catalog`]; `destination` must cover
+/// [`shared::package_record::MAX_BYTES`], `mapping_scratch` at least
+/// [`shared::package_object_storage::MAX_READ_BYTES`], and both must outlive the call only.
+#[cfg(target_os = "scriptos")]
+pub unsafe fn verify_winner_records(
+    selector: PackageBootProvisioning<'_>,
+    verified: &VerifiedCatalog<'_>,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    destination: &mut [u8],
+    mapping_scratch: &mut [u8],
+) -> Result<(), WinnerRecordError> {
+    unsafe {
+        verify_winner_records_with(
+            selector,
+            verified,
+            buffer,
+            owner_page,
+            PACKAGE_RAW_REQUEST_WINDOW_TICKS,
+            destination,
+            mapping_scratch,
+            &mut runtime_native::trap::invoke,
+        )
+    }
+}
+
+pub(crate) unsafe fn verify_winner_records_with(
+    selector: PackageBootProvisioning<'_>,
+    verified: &VerifiedCatalog<'_>,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    request_ticks: u64,
+    destination: &mut [u8],
+    mapping_scratch: &mut [u8],
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), WinnerRecordError> {
+    let mut policy_preimage = [0u8; package_record::POLICY_MAX_BYTES];
+    let Some(length) = write_provenance_trust_preimage(selector, &mut policy_preimage) else {
+        // Unreachable: the typed selector already bounded the roster to the preimage capacity.
+        return Err(WinnerRecordError::Read(Error::Input));
+    };
+    let handles = package_initial_handles();
+    unsafe {
+        package_raw::verify_winner_records_with(
+            &policy_preimage[..length],
+            verified,
+            handles[PACKAGE_PROCESS_SELF_SLOT as usize],
+            handles[PACKAGE_CLOCK_SLOT as usize],
+            handles[PACKAGE_RAW_CLIENT_SLOT as usize],
+            buffer,
+            owner_page,
+            request_ticks,
+            destination,
+            mapping_scratch,
+            execute,
+        )
+    }
+}
+
+/// Entry gate: BootRoot identity then the Package typed selector. Presence of bytes is not
+/// authority; the wrong kind or an absent region fails closed.
+pub fn boot_selector(
+    data: StartupDataView<'_>,
+) -> Result<PackageBootProvisioning<'_>, KernelStatus> {
+    if data.header().entry_contract != PACKAGE_ENTRY_CONTRACT_ID
+        || data.header().argv_count != 0
+        || data.header().environment != StartupEnvironment::NoEnvironment
+    {
+        return Err(KernelStatus::AbiRevisionMismatch);
+    }
+    data.package_boot_provisioning()
+        .map_err(|_| KernelStatus::AbiRevisionMismatch)
+}
+
+/// Receive through Package's sealed provider. Native binds the catalog before Ready, so the
+/// live path passes `Some`; `None` remains Unavailable for host scripts that have not bound.
+#[cfg(target_os = "scriptos")]
+pub fn receive_and_serve(
+    policy: CallerPolicy,
+    catalog: Option<(CatalogBinding, &VerifiedCatalog<'_>)>,
+) -> Result<(), KernelCallError> {
+    receive_with(policy, catalog, &mut runtime_native::trap::invoke)
+}
+
+fn receive_with(
+    policy: CallerPolicy,
+    catalog: Option<(CatalogBinding, &VerifiedCatalog<'_>)>,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), KernelCallError> {
+    let handles = package_initial_handles();
+    let end = boot_invocation::deadline(
+        handles[PACKAGE_CLOCK_SLOT as usize],
+        PACKAGE_RECEIVE_WINDOW_TICKS,
+        execute,
+    )?;
+    let mut bytes = [0; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES];
+    let receive = TrapCall::endpoint_receive(
+        handles[PACKAGE_PROVIDER_SLOT as usize],
+        bytes.as_mut_ptr() as u64,
+        bytes.len() as u64,
+        end,
+    )
+    .map_err(KernelCallError::Kernel)?;
+    let delivery = match execute(receive).and_then(EndpointReceiveDelivery::from_call_success) {
+        Ok(delivery) => delivery,
+        Err(KernelCallError::Kernel(
+            KernelStatus::WouldBlock
+            | KernelStatus::DeadlineExceeded
+            | KernelStatus::ClockEpochMismatch,
+        )) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let reply = delivery
+        .reply()
+        .ok_or(KernelCallError::NonCanonicalSuccess)?;
+    let envelope = ReceivedInvocationEnvelope::decode(&bytes[..delivery.envelope_bytes()])
+        .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
+    // Caller authorization precedes catalog lookup and any Buffer operation or dereference.
+    let request = match policy.authorize(envelope) {
+        Ok(request) => request,
+        Err(package_catalog::Error::NotAuthorized) => {
+            return commit(reply, Status::NotAuthorized, [0, 0], execute)
+        }
+        Err(package_catalog::Error::Protocol(_)) => {
+            return commit(reply, Status::InvalidRequest, [0, 0], execute)
+        }
+        Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
+    };
+    let mut output = [0; service::WINDOW_BYTES];
+    let result = package_catalog::reply_to_received_request(policy, envelope, catalog, &mut output)
+        .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
+    if result.status() == Status::Success {
+        let describe = TrapCall::buffer_describe_local_window(request.buffer(), envelope.deadline)
+            .map_err(KernelCallError::Kernel)?;
+        let window =
+            match execute(describe).and_then(BufferLocalWindowObservation::from_call_success) {
+                Ok(window) => window.get(),
+                Err(KernelCallError::Kernel(KernelStatus::OperationDenied)) => {
+                    return commit(reply, Status::NotAuthorized, [0, 0], execute)
+                }
+                Err(KernelCallError::Kernel(
+                    KernelStatus::StaleHandle
+                    | KernelStatus::DeadlineExceeded
+                    | KernelStatus::Cancelled
+                    | KernelStatus::StalePermit
+                    | KernelStatus::AlreadyCompleted
+                    | KernelStatus::ClockEpochMismatch
+                    | KernelStatus::WrongState,
+                )) => return commit(reply, Status::InvalidRequest, [0, 0], execute),
+                Err(error) => return Err(error),
+            };
+        if window.access() != BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE
+            || request
+                .buffer_offset()
+                .checked_add(request.window_bytes())
+                .is_none_or(|end| end > window.length())
+        {
+            return commit(reply, Status::InvalidRequest, [0, 0], execute);
+        }
+        let length = request.success_copy_bytes(result) as usize;
+        if length == 0 || length > output.len() || length as u64 > request.window_bytes() {
+            return commit(reply, Status::InvalidRequest, [0, 0], execute);
+        }
+        // SAFETY: the sealed bulk policy and successful Describe establish the live writable
+        // mapping; canonical result length fits the request window checked above. Encoding
+        // happened in local storage before Describe. The sole thread performs no intervening
+        // trap, and both checked window endpoints are representable.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                output.as_ptr(),
+                (window.gva() + request.buffer_offset()) as *mut u8,
+                length,
+            );
+        }
+    }
+    commit(reply, result.status(), result.inline_words(), execute)
+}
+
+fn commit(
+    reply: RawHandle,
+    status: Status,
+    words: [u64; 2],
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), KernelCallError> {
+    let call = TrapCall::reply_commit(reply, status as u32, words, RawHandle::INVALID, 0)
+        .map_err(KernelCallError::Kernel)?;
+    match execute(call).and_then(KernelCallSuccess::expect_empty) {
+        Ok(())
+        | Err(KernelCallError::Kernel(
+            KernelStatus::DeadlineExceeded
+            | KernelStatus::Cancelled
+            | KernelStatus::StaleHandle
+            | KernelStatus::AlreadyCompleted,
+        )) => Ok(()),
+        Err(error) => Err(error),
+    }
+}

@@ -1,7 +1,7 @@
 # Machine provenance：独立签名角色，同一generation输入
 
-> 2026-09-09，tasks 4.3。唯一manifest已绑定完整v4摘要，host发布逐root验签。
-> 决策与验证见临时§96–97；历史C3 v3工件保留为证据，新generation整体重建。
+> 2026-09-13，临时§268：唯一manifest已切v5、epoch 6、必选CatalogBinding和十一根完整profile。
+> host发布重验全部十一份provenance；原§96–97的C3工件仅保留为历史证据。
 
 ## 这次解决的问题
 
@@ -34,21 +34,24 @@ boot key ID仍是D125既有opaque名字；不能因为两种ID的来源不同，
 
 ## 完整machine digest的联合硬切换
 
-当前唯一算法为`SOS.boot-machine-policy.v4\0`，不支持v3/v4运行时探测或回退。保留既有完整
-资源/range/kernel窗口/aperture/attempt字段顺序及boot roster；在boot roster之后、
-BootServiceSet policy digest之前加入上述完整provenance分量。boot表的既有顺序也作为
-machine事实保留，不在本次修改其opaque ID规则。每一项key与epoch都直接进入同一个
-canonical算法，不能只在host侧另算一个未被target消费的“完整digest”。
+当前唯一算法为`SOS.boot-machine-policy.v5\0`，不探测或回退v3/v4。保留原资源、
+range、kernel窗口、aperture、attempt及boot roster字段顺序；随后是完整provenance分量、
+BootServiceSet policy digest，末尾是独立CatalogBinding的104-byte canonical编码。
+CatalogBinding是同一manifest的必选字段，不另设C4摘要算法或可选兼容分支。C4 generation
+入口还要求完整十一根拓扑和带显式额度/保底的BootServiceSet v7；通用manifest类型本身
+仍可用于其它有界root数量的机制测试，不把QEMU拓扑硬编码进共享摘要。
 
-provenance字段已成为同一manifest构造器/validate/policy_digest的必需输入；完整摘要测试
-独立拼接全部字段，证明epoch/roster改变摘要，并保留分量边界测试。host与target直接使用
-同一共享算法。当前测试machine epoch从4升为5，独立provenance epoch为1，roster显式
-采用既有formal测试builder公钥；私钥沿原测试构建流程提供，不进入machine source。
+完整摘要回归独立拼接preimage，并逐项改变catalog的store、object、length和commitment；
+host与target直接使用同一算法。当前test machine epoch为7，独立provenance epoch保持1。
+信任表显式包含原ordinary测试包builder和SYS测试builder的两个公钥，按key ID严格排序。
+Package StartupData必须持有同一完整表和epoch，不能只保留恰好签过某份工件的key。
+旧boot测试私钥不可用，本代另建外部Ed25519测试签名输入并只将公钥/opaque ID编入manifest；
+它与两个provenance角色公钥均分离。私钥不进入源码或验证证据。
 
 需要联合核对的实际入口：
 
 - `machines/qemu-virt-m1-c3.rs`是当前唯一typed来源，root profile来自旁边的
-  `qemu-virt-m1-c3-exact-seven-profile.rs`；下一个generation沿同一来源链更新。
+  `qemu-virt-m1-profile.rs`；catalog bytes保存在`qemu-virt-m1-catalog.bin`，selector在根工件生成前固定。
 - `packaging/src/lib.rs`、`boot/src/bin/formal-c3.rs`、`sos-kernel/src/bin/formal-c3.rs`
   都直接引用这份machine source，不各自新增roster。
 - `shared/src/machine_generation.rs`固定唯一模型与算法；HiveBase的boot_store/raw_boot/
@@ -56,9 +59,9 @@ provenance字段已成为同一manifest构造器/validate/policy_digest的必需
 - `packaging/src/bin/build_c3_common/mod.rs`和`boot/verify-formal-abi.sh`必须生成/核对同一
   输入与签名产物，不能只更新raw image builder。
 
-只有全部消费者、root attestation检查及正式签名工件对账同时迁移才算接线完成。C3历史
-工件可保留为证据，不据此引入第二套长期manifest或兼容dispatcher；也不因完成4.3就提前
-启动Package/Identity/Credential/assembler新root，exact十一根仍受4.5联合设计门约束。
+§268已完成全部消费者、十一份attestation与正式签名工件的同源切换，并通过原QEMU
+入口门。C3历史工件只作证据，不形成第二套长期manifest或运行期dispatcher。十一根Ready、
+实际持久恢复及无用户准备出口继续由tasks 5.7/5.8的独立观察验收。
 
 ## producer与admission消费
 
@@ -77,9 +80,10 @@ root artifacts/attestations，再将root内容profile与两类roster组成唯一
 和attestation不能反向进入其内嵌的machine profile。
 
 BootBundle每root仍只有plan/context/handle/image四类对象，不承载detached attestation。
-因此当前target核对的是boot签名认证的v4 policy和exact内容profile；逐root provenance验签
+因此当前target核对的是boot签名认证的v5 policy和exact内容profile；逐root provenance验签
 发生在host发布门，不能声称target重复验证了并未收到的签名。未来ordinary admission仍须
 取得完整self与attestation再消费所选machine policy，本轮无用户admission运行证据。
 
-本轮正式工件与运行回归的具体结果统一记入临时§97。4.2完整装配identity及4.4持久发布
-仍是独立开放门，4.3闭合不授权提前启动新root。
+当前正式工件与入口验证结果记入临时§268。唯一raw publisher在原私有AtomicNewFile中
+准备并验证31MiB normal store，再与受保护槽原子发布为96MiB完整盘。原离线Open回读和
+QEMU入口通过均不等于服务端RecoverOpen或用户admission；C4仍只准备默认normal输入。

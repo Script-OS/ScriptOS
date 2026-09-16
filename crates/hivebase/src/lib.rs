@@ -56,6 +56,7 @@ mod system;
 #[cfg(not(feature = "formal-boot"))]
 mod trap;
 mod workspace;
+mod workspace_memory;
 
 #[cfg(all(target_arch = "riscv64", feature = "formal-boot"))]
 pub use formal_start::start_formal_with_dtb;
@@ -213,6 +214,9 @@ pub fn start_with_dtb(dtb: usize) -> ! {
     halt();
 }
 
+// DTB discovery carries large temporary arrays. End their stack lifetime before FrameLedger
+// initialization; inlining this into the shared caller retains both frames at once (HS 128KiB).
+#[inline(never)]
 pub(crate) fn discover_and_adopt_platform(dtb: usize) -> &'static platform::PlatformInventory {
     let inventory = match platform::discover_from_ptr(dtb) {
         Ok(inventory) => inventory,

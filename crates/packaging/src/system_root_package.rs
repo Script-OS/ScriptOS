@@ -63,6 +63,8 @@ pub struct SystemRootPackagePolicy {
     pub driver_dma_page_count: Option<u32>,
     /// Deployment-time admission requirement for the raw-store read/write bulk mappings.
     pub raw_store_bulk_buffer_page_count: Option<u32>,
+    /// Exact staging capacity bound by the selected RawStore Ready contract.
+    pub raw_store_staging_page_count: u32,
     pub audit_spool: bool,
 }
 
@@ -104,6 +106,31 @@ pub fn build_system_root_package_artifact(
     policy: SystemRootPackagePolicy,
     provenance: SystemRootBuildProvenance<'_>,
 ) -> Result<SystemRootPackageArtifact, SystemRootPackageBuildError> {
+    if policy.entry_contract == shared::system_boot::RAW_STORE_ENTRY_CONTRACT_ID {
+        if policy.audit_spool {
+            return Err(SystemRootPackageBuildError::Root(
+                RootElfBuildError::InvalidPolicy,
+            ));
+        }
+        let expected_staging = if policy.ready_contract_digest
+            == shared::system_boot::raw_store_ready_contract_digest()
+        {
+            0
+        } else if policy.ready_contract_digest
+            == shared::system_boot::c4_raw_store_ready_contract_digest()
+        {
+            shared::system_boot::C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT
+        } else {
+            return Err(SystemRootPackageBuildError::InvalidReadyContract);
+        };
+        if policy.raw_store_staging_page_count != expected_staging {
+            return Err(SystemRootPackageBuildError::InvalidReadyContract);
+        }
+    } else if policy.raw_store_staging_page_count != 0 {
+        return Err(SystemRootPackageBuildError::Root(
+            RootElfBuildError::InvalidPolicy,
+        ));
+    }
     let package_revision_digest = system_root_package_revision_digest(
         elf,
         policy.entry_contract,
@@ -136,6 +163,7 @@ pub fn build_system_root_package_artifact(
                 entry_contract: policy.entry_contract,
                 driver_dma_page_count: policy.driver_dma_page_count,
                 raw_store_bulk_buffer_page_count: policy.raw_store_bulk_buffer_page_count,
+                raw_store_staging_page_count: policy.raw_store_staging_page_count,
             },
         )?
     };
@@ -147,7 +175,9 @@ pub fn build_system_root_package_artifact(
         entropy_mapping_indices: _,
         audit_spool_mapping_index,
         identity_raw_mapping_index: _,
+        package_raw_mapping_index: _,
         credential_mapping_indices: _,
+        assembler_mapping_indices: _,
     } = artifact;
     let build_provenance_attestation =
         build_provenance_attestation(package_revision_digest, provenance)?;
@@ -318,6 +348,7 @@ mod tests {
             ready_contract_digest: [0x52; 32],
             driver_dma_page_count: None,
             raw_store_bulk_buffer_page_count: None,
+            raw_store_staging_page_count: 0,
             audit_spool: false,
         }
     }
@@ -344,6 +375,94 @@ mod tests {
     }
 
     #[test]
+    fn raw_store_ready_and_staging_capacity_must_agree_before_signing() {
+        let signing = SigningKey::from_bytes(&[0x53; 32]);
+        let mut raw = policy();
+        raw.entry_contract = shared::system_boot::RAW_STORE_ENTRY_CONTRACT_ID;
+        raw.raw_store_bulk_buffer_page_count = Some(1);
+        for (ready, capacity, elf) in [
+            (
+                shared::system_boot::raw_store_ready_contract_digest(),
+                0,
+                crate::root_elf::tests::raw_store_fixture_elf(),
+            ),
+            (
+                shared::system_boot::c4_raw_store_ready_contract_digest(),
+                256,
+                crate::root_elf::tests::c4_raw_store_fixture_elf(),
+            ),
+        ] {
+            raw.ready_contract_digest = ready;
+            raw.raw_store_staging_page_count = capacity;
+            build_system_root_package_artifact(&elf, raw, provenance(&signing, b"test")).unwrap();
+            raw.raw_store_staging_page_count = 256 - capacity;
+            assert_eq!(
+                build_system_root_package_artifact(&elf, raw, provenance(&signing, b"test"))
+                    .unwrap_err(),
+                SystemRootPackageBuildError::InvalidReadyContract
+            );
+        }
+        // A valid C3 ELF and zero-capacity policy must never acquire a C4 Ready attestation.
+        raw.ready_contract_digest = shared::system_boot::c4_raw_store_ready_contract_digest();
+        raw.raw_store_staging_page_count = 0;
+        assert_eq!(
+            build_system_root_package_artifact(
+                &crate::root_elf::tests::raw_store_fixture_elf(),
+                raw,
+                provenance(&signing, b"test")
+            )
+            .unwrap_err(),
+            SystemRootPackageBuildError::InvalidReadyContract
+        );
+        // Selecting another producer mode must not bypass the exact RawStore ELF checks.
+        for (ready, capacity) in [
+            (shared::system_boot::raw_store_ready_contract_digest(), 0),
+            (
+                shared::system_boot::c4_raw_store_ready_contract_digest(),
+                256,
+            ),
+        ] {
+            let disguised_audit = SystemRootPackagePolicy {
+                ready_contract_digest: ready,
+                raw_store_staging_page_count: capacity,
+                raw_store_bulk_buffer_page_count: None,
+                audit_spool: true,
+                ..raw
+            };
+            assert_eq!(
+                build_system_root_package_artifact(
+                    &crate::root_elf::tests::audit_fixture_elf(),
+                    disguised_audit,
+                    provenance(&signing, b"test")
+                )
+                .unwrap_err(),
+                SystemRootPackageBuildError::Root(RootElfBuildError::InvalidPolicy)
+            );
+        }
+        raw.ready_contract_digest = [0x52; 32];
+        assert_eq!(
+            build_system_root_package_artifact(
+                &crate::root_elf::tests::raw_store_fixture_elf(),
+                raw,
+                provenance(&signing, b"test")
+            )
+            .unwrap_err(),
+            SystemRootPackageBuildError::InvalidReadyContract
+        );
+        let mut other = policy();
+        other.raw_store_staging_page_count = 256;
+        assert_eq!(
+            build_system_root_package_artifact(
+                &fixture_elf(),
+                other,
+                provenance(&signing, b"test")
+            )
+            .unwrap_err(),
+            SystemRootPackageBuildError::Root(RootElfBuildError::InvalidPolicy)
+        );
+    }
+
+    #[test]
     fn package_identity_is_written_into_the_derived_root_plan() {
         let signing = SigningKey::from_bytes(&[0x53; 32]);
         let artifact = build_system_root_package_artifact(
@@ -361,8 +480,9 @@ mod tests {
         assert_eq!(
             artifact.package_revision_digest,
             [
-                237, 113, 143, 222, 28, 149, 63, 175, 222, 8, 127, 248, 235, 28, 196, 139, 20, 21,
-                166, 60, 164, 14, 97, 94, 41, 133, 43, 137, 78, 172, 110, 48,
+                // ABI10 is part of the canonical package identity, including for this synthetic ELF.
+                123, 219, 67, 25, 134, 84, 160, 19, 193, 179, 95, 16, 8, 0, 125, 237, 240, 11, 219,
+                154, 197, 42, 89, 139, 249, 196, 242, 107, 214, 55, 118, 126,
             ]
         );
         let view = shared::build_provenance::BuildProvenanceView::parse(

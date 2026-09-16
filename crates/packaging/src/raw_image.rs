@@ -18,7 +18,7 @@ use shared::build_provenance::provenance_signing_key_id;
 use shared::machine_generation::{MachineBootRange, MachineGenerationManifest};
 
 use crate::atomic_file::{AtomicNewFile, AtomicPublishError};
-use crate::c3_generation::C3BootBundleAssembly;
+use crate::c3_generation::BootBundleAssembly;
 
 const INITIAL_RECORD_GENERATION: u64 = 1;
 const INITIAL_PHYSICAL_SLOT_GENERATION: u64 = 1;
@@ -29,12 +29,14 @@ pub enum RawImageBuildError {
     InvalidManifest,
     MachinePolicyMismatch,
     InvalidBundle,
+    BootstrapProvision(crate::bootstrap_provision::Error),
     BundleTooLarge,
     InvalidSigningKey,
     SigningRoleCollision,
     SigningKeyNotTrusted,
     ImageTooSmall,
     ImageSizeMisaligned,
+    MachineImageSizeMismatch,
     OutputAlreadyExists,
     PublishIndeterminate {
         publish_error: io::Error,
@@ -51,6 +53,7 @@ impl fmt::Display for RawImageBuildError {
             Self::MachinePolicyMismatch => {
                 formatter.write_str("assembled bundle belongs to another machine policy")
             }
+            Self::BootstrapProvision(error) => write!(formatter, "bootstrap catalog provisioning rejected: {error:?}"),
             Self::InvalidBundle => formatter.write_str("boot bundle is not canonical"),
             Self::BundleTooLarge => formatter.write_str("boot bundle exceeds the protected slot"),
             Self::InvalidSigningKey => {
@@ -65,6 +68,7 @@ impl fmt::Display for RawImageBuildError {
             Self::ImageTooSmall => {
                 formatter.write_str("raw image does not contain every protected range")
             }
+            Self::MachineImageSizeMismatch => formatter.write_str("raw image size differs from the finite machine provisioning input"),
             Self::ImageSizeMisaligned => {
                 formatter.write_str("raw image size is not logical-block aligned")
             }
@@ -93,19 +97,24 @@ impl From<io::Error> for RawImageBuildError {
     }
 }
 
-/// Sign one already verified exact-seven C3 assembly and publish a new raw image atomically.
+/// Sign the verified machine assembly and atomically publish its protected and provisioned data regions.
 ///
 /// The opaque assembly is the only accepted bundle input. This function rebinds it to the unique
 /// no-argument machine manifest before reading the boot signing key or creating a temporary file.
-pub fn write_exact_seven_c3_raw_image(
-    assembly: &C3BootBundleAssembly,
+pub fn write_machine_raw_image(
+    assembly: &BootBundleAssembly,
     boot_signing_key_path: &Path,
     output_path: &Path,
     image_bytes: u64,
+    catalog: &[u8],
+    packages: &[crate::bootstrap_provision::Package<'_>],
 ) -> Result<(), RawImageBuildError> {
     let manifest = crate::qemu_virt_m1_c3::manifest();
     if assembly.machine_policy_digest() != manifest.policy_digest() {
         return Err(RawImageBuildError::MachinePolicyMismatch);
+    }
+    if image_bytes != crate::qemu_virt_m1_c3::RAW_IMAGE_BYTES {
+        return Err(RawImageBuildError::MachineImageSizeMismatch);
     }
     write_validated_bundle(
         Some(assembly),
@@ -116,12 +125,13 @@ pub fn write_exact_seven_c3_raw_image(
         boot_signing_key_path,
         output_path,
         image_bytes,
+        Some((catalog, packages)),
     )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn write_validated_bundle(
-    exact_assembly: Option<&C3BootBundleAssembly>,
+    exact_assembly: Option<&BootBundleAssembly>,
     manifest: MachineGenerationManifest<'_, '_>,
     bundle: &[u8],
     generation_sequence: u64,
@@ -129,6 +139,7 @@ fn write_validated_bundle(
     boot_signing_key_path: &Path,
     output_path: &Path,
     image_bytes: u64,
+    bootstrap: Option<(&[u8], &[crate::bootstrap_provision::Package<'_>])>,
 ) -> Result<(), RawImageBuildError> {
     manifest
         .validate()
@@ -153,6 +164,35 @@ fn write_validated_bundle(
     {
         return Err(RawImageBuildError::BundleTooLarge);
     }
+
+    let mut normal = bootstrap
+        .map(|(catalog, packages)| {
+            let normal_start = manifest
+                .normal_block_namespace_start_lba()
+                .checked_mul(u64::from(manifest.logical_block_bytes()))
+                .ok_or(RawImageBuildError::AddressOverflow)?;
+            let normal_bytes = image_bytes
+                .checked_sub(normal_start)
+                .ok_or(RawImageBuildError::ImageTooSmall)?;
+            // Reuse the original private atomic file. This staging file is never published; Drop
+            // removes it on every path, including boot-key rejection and final publication failure.
+            let mut normal_name = output_path.as_os_str().to_os_string();
+            normal_name.push(".normal");
+            crate::bootstrap_provision::prepare_image(
+                crate::raw_store_image::RawStoreImageBuildSpec {
+                    output_path: Path::new(&normal_name),
+                    capacity_blocks: normal_bytes / u64::from(manifest.logical_block_bytes()),
+                    logical_block_bytes: manifest.logical_block_bytes(),
+                    store_id: manifest.bootstrap_catalog_binding().store_id(),
+                },
+                catalog,
+                manifest.bootstrap_catalog_binding(),
+                packages,
+                manifest.provenance_policy(),
+            )
+            .map_err(RawImageBuildError::BootstrapProvision)
+        })
+        .transpose()?;
 
     let signing_der = fs::read(boot_signing_key_path)?;
     let signing = SigningKey::from_pkcs8_der(&signing_der)
@@ -229,6 +269,24 @@ fn write_validated_bundle(
             .ok_or(RawImageBuildError::AddressOverflow)?,
         bundle,
     )?;
+    if let Some(ref mut normal) = normal {
+        let normal = normal.file_mut();
+        let start = manifest
+            .normal_block_namespace_start_lba()
+            .checked_mul(u64::from(manifest.logical_block_bytes()))
+            .ok_or(RawImageBuildError::AddressOverflow)?;
+        let expected = image_bytes
+            .checked_sub(start)
+            .ok_or(RawImageBuildError::ImageTooSmall)?;
+        if normal.metadata()?.len() != expected {
+            return Err(RawImageBuildError::ImageTooSmall);
+        }
+        normal.seek(SeekFrom::Start(0))?;
+        output.file_mut().seek(SeekFrom::Start(start))?;
+        if io::copy(normal, output.file_mut())? != expected {
+            return Err(RawImageBuildError::ImageTooSmall);
+        }
+    }
     output.publish().map_err(map_publish_error)
 }
 
@@ -387,13 +445,13 @@ mod tests {
     #[test]
     fn image_geometry_is_exact_and_block_aligned() {
         let manifest = crate::qemu_virt_m1_c3::manifest();
-        assert!(validate_image_geometry(manifest, 64 * 1024 * 1024).is_ok());
+        assert!(validate_image_geometry(manifest, 96 * 1024 * 1024).is_ok());
         assert!(matches!(
             validate_image_geometry(manifest, 32 * 1024 * 1024),
             Err(RawImageBuildError::ImageTooSmall)
         ));
         assert!(matches!(
-            validate_image_geometry(manifest, 64 * 1024 * 1024 + 1),
+            validate_image_geometry(manifest, 96 * 1024 * 1024 + 1),
             Err(RawImageBuildError::ImageSizeMisaligned)
         ));
     }
@@ -426,10 +484,29 @@ mod tests {
             provenance_policy.epoch(),
             provenance_policy.keys(),
             canonical.boot_service_set_policy(),
+            canonical.bootstrap_catalog_binding(),
         )
         .unwrap();
         manifest.validate().unwrap();
-        let image_bytes = 64 * 1024 * 1024;
+        let image_bytes = 96 * 1024 * 1024;
+        let catalog = include_bytes!("../../../machines/qemu-virt-m1-catalog.bin");
+        let packages = crate::c3_generation::tests::catalog_packages();
+        let normal_start =
+            manifest.normal_block_namespace_start_lba() * u64::from(manifest.logical_block_bytes());
+        let normal_bytes = image_bytes - normal_start;
+        let mut expected_normal = crate::bootstrap_provision::prepare_image(
+            crate::raw_store_image::RawStoreImageBuildSpec {
+                output_path: &directory.path.join("expected-normal"),
+                capacity_blocks: normal_bytes / 512,
+                logical_block_bytes: 512,
+                store_id: manifest.bootstrap_catalog_binding().store_id(),
+            },
+            catalog,
+            manifest.bootstrap_catalog_binding(),
+            &packages,
+            manifest.provenance_policy(),
+        )
+        .unwrap();
         write_validated_bundle(
             None,
             manifest,
@@ -439,6 +516,7 @@ mod tests {
             &key_path,
             &output_path,
             image_bytes,
+            Some((catalog, &packages)),
         )
         .unwrap();
         assert_eq!(fs::metadata(&output_path).unwrap().len(), image_bytes);
@@ -481,6 +559,23 @@ mod tests {
         );
         assert!(inactive_control.iter().all(|byte| *byte == 0));
         assert!(inactive_slot.iter().all(|byte| *byte == 0));
+        // Compare every byte in the suffix with an independently prepared original store.
+        // Control/B ranges above must remain untouched by the nonzero catalog/record seed.
+        image.seek(SeekFrom::Start(normal_start)).unwrap();
+        expected_normal.file_mut().seek(SeekFrom::Start(0)).unwrap();
+        let mut actual = [0u8; 65536];
+        let mut expected = [0u8; 65536];
+        let mut remaining = normal_bytes;
+        while remaining != 0 {
+            let count = remaining.min(actual.len() as u64) as usize;
+            image.read_exact(&mut actual[..count]).unwrap();
+            expected_normal
+                .file_mut()
+                .read_exact(&mut expected[..count])
+                .unwrap();
+            assert_eq!(&actual[..count], &expected[..count]);
+            remaining -= count as u64;
+        }
 
         assert!(matches!(
             write_validated_bundle(
@@ -492,6 +587,7 @@ mod tests {
                 &key_path,
                 &output_path,
                 image_bytes,
+                None,
             ),
             Err(RawImageBuildError::OutputAlreadyExists)
         ));
@@ -516,7 +612,8 @@ mod tests {
                 digest,
                 &missing_key,
                 &output_path,
-                64 * 1024 * 1024 + 1,
+                96 * 1024 * 1024 + 1,
+                None,
             ),
             Err(RawImageBuildError::ImageSizeMisaligned)
         ));
@@ -531,7 +628,8 @@ mod tests {
                 [0; 32],
                 &missing_key,
                 &output_path,
-                64 * 1024 * 1024,
+                96 * 1024 * 1024,
+                None,
             ),
             Err(RawImageBuildError::InvalidBundle)
         ));
@@ -547,7 +645,8 @@ mod tests {
                 digest,
                 &untrusted_key,
                 &output_path,
-                64 * 1024 * 1024,
+                96 * 1024 * 1024,
+                None,
             ),
             Err(RawImageBuildError::SigningKeyNotTrusted)
         ));

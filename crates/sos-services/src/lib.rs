@@ -90,10 +90,6 @@ pub fn clean() -> bool {
     false
 }
 
-/// MM-2/PAGER-2 anonymous slice：commitment、匿名零页与双 guard/逐页增长
-/// stack 服务模型（host 可测，不接生产 trap/IPC）。无权威 placement 算法来自
-/// `layout-core`，本模块不兼容重导出。
-pub mod mm_core;
 pub mod wasm;
 
 /// service-pm 请求/回复协议（Task D1 约定；P1 汇编客户端互指）。
@@ -1711,57 +1707,66 @@ pub mod console {
     }
 }
 
-/// 服务进程通用堆（Task E2b bump → **MEM-2 size-class 回收**）。
+/// Legacy store/vfs 的固定容量 bootstrap allocator backend。
 ///
-/// store / vfs 声明 `#[global_allocator]`（lore-store 的 Repo/Vec/String
-/// 走 alloc）。其它 bin **不得**声明（它们不分配，声明只会把堆
-/// 塞进各自 .bss）。
-///
-/// **MEM-2（2026-08-18）**：分配器从「只进不退 bump」换成 [`mem::Heap`]。
-/// **MEM-3（2026-08-18）**：`HEAP_SIZE` 1.75MiB → **1MiB**（撤销 N3 泄漏
-/// 扩容；活对象峰值按 E2b 原论证 = 物化 256KiB + 元数据）。
-/// **MEM-9（2026-08-18）**：+1×64KiB 页（M8-5 第 33 槽）。
-/// **MEM-10（2026-08-18）**：再 +1 页（M8-6 第 35 槽同样顶满；18 页）。
-///
-/// 语义与界限：单 hart 顺序执行、无锁；内容寻址对象仍在 MM 区块不进堆；
-/// `layout.align() > 16` 或耗尽 → null（alloc 失败）。tmpfs 8KiB first-fit
-/// 不走本堆（ENOSPC 契约独立）。
+/// H2 使用 `mem` 的 page-local core：64KiB 对齐 arena、独立控制存储，
+/// `layout.align() > 16` 或容量耗尽返回 null。这里只提供串行 bootstrap
+/// 身份和固定 seed，不代表正式 Native Thread identity、熵或 D122 MM backing。
+/// 正式 Package consumer 仍须通过原 MM reserve/commit/decommit/release 门。
 pub mod bump {
     use core::alloc::{GlobalAlloc, Layout};
     use core::cell::UnsafeCell;
     use core::ptr::{self, NonNull};
 
-    use mem::Heap;
+    use mem::{Heap, Owner, Page, PAGE};
 
-    /// 堆区大小（**MEM-10：1MiB + 128KiB = 18 页**）。
-    /// **槽位账（行级）**：store 槽 0x86200000..0x86400000（2MiB）——
-    /// 镜像 + 堆 1152KiB + 栈 64KB ≤ 2MiB；vfs 镜像块同款 2MiB RWX。
-    /// .bss 为 NOBITS 不进平铺文件。
+    /// 可用 payload arena 容量：原 1MiB + 128KiB，另有对齐余量和独立 metadata。
     pub const HEAP_SIZE: usize = 0x12_0000; // 1 MiB + 128 KiB
 
+    // Derive the aligned window explicitly: some host linkers cap BSS alignment.
     #[repr(align(16))]
-    struct Arena([u8; HEAP_SIZE]);
+    struct Arena([u8; HEAP_SIZE + PAGE - 1]);
 
     struct ArenaCell(UnsafeCell<Arena>);
     /// SAFETY：非 pub、单 hart 顺序执行（VU 进程无并发路径）。
     unsafe impl Sync for ArenaCell {}
 
-    struct HeapCell(UnsafeCell<Option<Heap>>);
+    struct HeapCell(UnsafeCell<Option<Heap<'static>>>);
     /// SAFETY：同 ArenaCell。
     unsafe impl Sync for HeapCell {}
 
-    static ARENA: ArenaCell = ArenaCell(UnsafeCell::new(Arena([0; HEAP_SIZE])));
+    // Independent bootstrap control storage; never allocated from ARENA.
+    const HEAP_PAGES: usize = HEAP_SIZE / PAGE;
+    struct ControlCell(UnsafeCell<[Page; HEAP_PAGES]>);
+    /// SAFETY: this legacy bootstrap backend has one serial owner.
+    unsafe impl Sync for ControlCell {}
+    static CONTROL: ControlCell = ControlCell(UnsafeCell::new([const { Page::EMPTY }; HEAP_PAGES]));
+
+    static ARENA: ArenaCell = ArenaCell(UnsafeCell::new(Arena([0; HEAP_SIZE + PAGE - 1])));
     static HEAP: HeapCell = HeapCell(UnsafeCell::new(None));
 
-    fn heap() -> &'static mut Heap {
+    fn heap() -> Option<&'static mut Heap<'static>> {
         // SAFETY：单 hart；本函数是 alloc/dealloc 的唯一入口。
         unsafe {
             let slot = &mut *HEAP.0.get();
             if slot.is_none() {
-                let base = (*ARENA.0.get()).0.as_mut_ptr();
-                *slot = Some(Heap::new(base, HEAP_SIZE));
+                let storage = (*ARENA.0.get()).0.as_mut_ptr();
+                let padding = (PAGE - storage as usize % PAGE) % PAGE;
+                let base = storage.add(padding);
+                // Local bootstrap identities, not kernel Thread/capability facts.
+                *slot = Heap::new(
+                    base,
+                    HEAP_SIZE,
+                    &mut *CONTROL.0.get(),
+                    Owner {
+                        thread: 1,
+                        epoch: 1,
+                    },
+                    1,
+                )
+                .ok();
             }
-            slot.as_mut().unwrap()
+            slot.as_mut()
         }
     }
 
@@ -1788,7 +1793,7 @@ pub mod bump {
                 return ptr::null_mut();
             }
             heap()
-                .alloc(layout.size())
+                .and_then(|h| h.alloc(layout.size()).ok())
                 .map(|p| p.as_ptr())
                 .unwrap_or(ptr::null_mut())
         }
@@ -1798,7 +1803,9 @@ pub mod bump {
                 return;
             }
             if let Some(p) = NonNull::new(ptr) {
-                heap().dealloc(p);
+                if let Some(heap) = heap() {
+                    let _ = heap.dealloc(p);
+                }
             }
         }
     }
@@ -2043,15 +2050,15 @@ mod bump_recycle_tests {
             assert_eq!(p1 as usize % 16, 0);
             a.dealloc(p1, small);
             let p2 = a.alloc(small);
-            assert_eq!(p1, p2, "class free list must reuse");
+            assert_eq!(p1, p2, "empty retained page must be reusable");
             a.dealloc(p2, small);
 
-            let large = Layout::from_size_align(2048, 8).unwrap();
+            let large = Layout::from_size_align(mem::PAGE + 1, 8).unwrap();
             let q1 = a.alloc(large);
             assert!(!q1.is_null());
             a.dealloc(q1, large);
             let q2 = a.alloc(large);
-            assert_eq!(q1, q2, "large first-fit must reuse");
+            assert_eq!(q1, q2, "released large range must be reusable");
             a.dealloc(q2, large);
         }
     }

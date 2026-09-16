@@ -33,6 +33,10 @@ use scriptos_system_services::{
     kernel_call_failure_status, retry_bootstrap_request, validate_rng_completion,
     RngBootstrapFailureStage,
 };
+#[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
+use shared::system_boot::c4_rng_driver_ready_contract_digest as rng_driver_ready_contract_digest;
+#[cfg(all(target_os = "scriptos", not(feature = "c4-memory-import")))]
+use shared::system_boot::rng_driver_ready_contract_digest;
 #[cfg(target_os = "scriptos")]
 use shared::{
     device_gateway::DmaDirection,
@@ -51,14 +55,14 @@ use shared::{
         MmDeviceLayoutSpec, MmSystemMemoryProtocolError, MmSystemMemoryProviderStatus,
         MmSystemMemoryReply, MmSystemMemoryRequest, MmSystemMemoryRequestId,
     },
+    startup_abi::StartupEnvironment,
     system_boot::{
         rng_driver_boot_clock_handle, rng_driver_device_handle, rng_driver_failure_digest,
         rng_driver_memory_endpoint_handle, rng_driver_process_self_handle,
-        rng_driver_ready_contract_digest, rng_driver_source_endpoint_handle, C3_ENTROPY_ROOT_INDEX,
-        C3_ROOT_ROLE_IDS, RNG_DRIVER_DMA_PAGE_COUNT, RNG_DRIVER_DMA_PROFILE_KEY,
-        RNG_DRIVER_ENTRY_CONTRACT_ID, RNG_DRIVER_FORBIDDEN_FEATURES, RNG_DRIVER_QUEUE_SIZE,
-        RNG_DRIVER_RECEIVE_WINDOW_TICKS, RNG_DRIVER_REQUEST_WINDOW_TICKS,
-        RNG_DRIVER_REQUIRED_FEATURES,
+        rng_driver_source_endpoint_handle, C3_ENTROPY_ROOT_INDEX, C3_ROOT_ROLE_IDS,
+        RNG_DRIVER_DMA_PAGE_COUNT, RNG_DRIVER_DMA_PROFILE_KEY, RNG_DRIVER_ENTRY_CONTRACT_ID,
+        RNG_DRIVER_FORBIDDEN_FEATURES, RNG_DRIVER_QUEUE_SIZE, RNG_DRIVER_RECEIVE_WINDOW_TICKS,
+        RNG_DRIVER_REQUEST_WINDOW_TICKS, RNG_DRIVER_REQUIRED_FEATURES,
     },
 };
 #[cfg(target_os = "scriptos")]
@@ -124,7 +128,13 @@ runtime_native::scriptos_native_entry!(rng_main);
 
 #[cfg(target_os = "scriptos")]
 fn rng_main(context: StartupContext<'static>) -> ! {
-    if context.data().header().entry_contract != RNG_DRIVER_ENTRY_CONTRACT_ID {
+    let data = context.data();
+    let header = data.header();
+    if header.entry_contract != RNG_DRIVER_ENTRY_CONTRACT_ID
+        || header.argv_count != 0
+        || header.environment != StartupEnvironment::NoEnvironment
+        || data.require_absent_provisioning().is_err()
+    {
         fail_before_ready(
             RngBootstrapFailureStage::EntryContract,
             KernelStatus::AbiRevisionMismatch,
@@ -154,9 +164,7 @@ fn rng_main(context: StartupContext<'static>) -> ! {
                 RngBootstrapFailureStage::MmioLayout,
                 mm_provider_failure_status(status),
             ),
-            MmSystemMemoryReply::Released { .. }
-            | MmSystemMemoryReply::PinnedDmaWindow { .. }
-            | MmSystemMemoryReply::BulkBufferWindow { .. } => fail_before_ready(
+            _ => fail_before_ready(
                 RngBootstrapFailureStage::MmioLayout,
                 KernelStatus::AbiRevisionMismatch,
             ),
@@ -199,9 +207,7 @@ fn rng_main(context: StartupContext<'static>) -> ! {
                 RngBootstrapFailureStage::DmaWindow,
                 mm_provider_failure_status(status),
             ),
-            MmSystemMemoryReply::Reserved { .. }
-            | MmSystemMemoryReply::Released { .. }
-            | MmSystemMemoryReply::BulkBufferWindow { .. } => fail_before_ready(
+            _ => fail_before_ready(
                 RngBootstrapFailureStage::DmaWindow,
                 KernelStatus::AbiRevisionMismatch,
             ),
@@ -645,6 +651,7 @@ fn call_mm_once(
     let start = TrapCall::mm_system_memory_invoke_start(
         rng_driver_memory_endpoint_handle(),
         request,
+        RawHandle::INVALID,
         deadline,
     )
     .map_err(KernelCallError::Kernel)?;

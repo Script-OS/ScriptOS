@@ -27,10 +27,10 @@ mod native {
     unsafe impl<T> Sync for Local<T> {}
 
     static HISTORY: Local<RecoveredHistory> = Local(UnsafeCell::new(RecoveredHistory::new()));
-    #[repr(C, align(4096))]
-    struct RawPage([u8; 4096]);
-    #[link_section = ".scriptos.identity.read"]
-    static RAW_PAGE: Local<RawPage> = Local(UnsafeCell::new(RawPage([0; 4096])));
+
+    extern "C" {
+        static __scriptos_identity_read_buffer_start: u8;
+    }
 
     #[derive(Clone, Copy)]
     #[repr(u32)]
@@ -47,10 +47,12 @@ mod native {
     runtime_native::scriptos_native_entry!(identity_main);
 
     fn identity_main(context: StartupContext<'static>) -> ! {
-        let header = context.data().header();
+        let data = context.data();
+        let header = data.header();
         if header.entry_contract != IDENTITY_ENTRY_CONTRACT_ID
             || header.argv_count != 0
             || header.environment != StartupEnvironment::NoEnvironment
+            || data.require_absent_provisioning().is_err()
         {
             fail(Stage::Entry, KernelStatus::AbiRevisionMismatch, false);
         }
@@ -79,13 +81,14 @@ mod native {
             QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX],
         )
         .unwrap_or_else(|_| fail(Stage::Context, KernelStatus::AbiRevisionMismatch, false));
-        let owner = RAW_PAGE.0.get() as *const u8;
+        let owner = raw_page_ptr();
         let buffer = identity_runtime::acquire_raw_window(owner as u64)
             .unwrap_or_else(|error| fail(Stage::Memory, kernel_call_failure_status(error), false));
         // SAFETY: StartCommit established this exact Entry/initial-table contract; the live
-        // ProcessSelf role was checked above. MM's sealed profile returned precisely RAW_PAGE,
-        // one Ordinary RW WriteTransferred page. The signed raw Endpoint policy returns it on
-        // every terminal; the sole thread owns both storage regions without any page alias.
+        // ProcessSelf role was checked above. MM's sealed profile returned precisely the
+        // linker-owned raw page, one Ordinary RW WriteTransferred page. The signed raw
+        // Endpoint policy returns it on every terminal; the sole thread owns both storage
+        // regions without any page alias.
         let history = unsafe { &mut *HISTORY.0.get() };
         if let Err(error) = unsafe { identity_raw::recover(history, buffer, owner) } {
             let status = match error {
@@ -130,6 +133,21 @@ mod native {
                 fail(Stage::Receive, kernel_call_failure_status(error), true)
             });
         }
+    }
+
+    fn raw_page_ptr() -> *const u8 {
+        let address: u64;
+        // SAFETY: `lla` materializes the PC-relative address of the linker-defined raw page
+        // without introducing a writable GOT or a relative data relocation.
+        unsafe {
+            core::arch::asm!(
+                "lla {address}, {symbol}",
+                address = out(reg) address,
+                symbol = sym __scriptos_identity_read_buffer_start,
+                options(nostack, nomem)
+            );
+        }
+        address as *const u8
     }
 
     fn now() -> Result<BootMonotonicInstant, KernelCallError> {

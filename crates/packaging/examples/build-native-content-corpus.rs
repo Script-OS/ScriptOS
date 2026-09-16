@@ -92,9 +92,9 @@ fn note(
         target_profile: shared::native_profile::RV64_TARGET,
         required_features: 0,
         native_abi: shared::native_profile::NATIVE_ABI,
-        kernel_abi: 6,
+        kernel_abi: shared::kernel_abi::KERNEL_ABI_REVISION,
         trap_abi: 1,
-        startup_abi: 1,
+        startup_abi: shared::startup_abi::STARTUP_ABI_REVISION,
         entry_contract: if roles & ROLE_ENTRY != 0 {
             [0x77; 16]
         } else {
@@ -348,7 +348,7 @@ fn main() {
     let argument = b"native-content";
     let mut startup = vec![0u8; 136 + argument.len()];
     startup[..8].copy_from_slice(b"SOSSTRT1");
-    for (offset, value) in [(8, 1u16), (10, 128), (24, 8)] {
+    for (offset, value) in [(8, shared::startup_abi::STARTUP_ABI_REVISION), (10, 128), (24, 8)] {
         startup[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
     }
     let bytes = startup.len() as u32;

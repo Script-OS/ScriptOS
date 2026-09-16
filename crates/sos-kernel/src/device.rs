@@ -967,6 +967,34 @@ impl MmDmaPinPlan {
     pub(crate) const fn boot_generation(self) -> BootGenerationId {
         self.boot_generation
     }
+
+    pub(crate) const fn object(self) -> MemoryObjectId {
+        self.object
+    }
+
+    pub(crate) const fn object_offset(self) -> u64 {
+        self.object_offset
+    }
+
+    pub(crate) const fn length(self) -> u64 {
+        self.length
+    }
+
+    pub(crate) const fn workspace(self) -> WorkspaceId {
+        self.workspace
+    }
+
+    pub(crate) const fn security_scope(self) -> SecurityScopeId {
+        self.security_scope
+    }
+
+    pub(crate) const fn security_class(self) -> MemorySecurityClass {
+        self.security_class
+    }
+
+    pub(crate) const fn kind(self) -> PinnedDmaKind {
+        self.kind
+    }
 }
 
 /// authenticated HS gateway 对 exact resident backing set 的提交事实。digest
@@ -1338,10 +1366,6 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        let expected_share = match plan.kind {
-            PinnedDmaKind::DriverPrivateBounce => crate::lifecycle::PageShareMode::Private,
-            PinnedDmaKind::TransferredBuffer => crate::lifecycle::PageShareMode::WriteTransferred,
-        };
         for state in &self.slots {
             let DmaPinSlot::Prepared { record, .. } = state else {
                 continue;
@@ -1350,16 +1374,7 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
                 continue;
             }
             let pin = record.receipt.pin;
-            let prepared = resident.resume_prepared_dma_pin(
-                pin,
-                plan.object,
-                plan.object_offset / DEVICE_PAGE_SIZE,
-                plan.workspace,
-                plan.security_scope,
-                plan.security_class,
-                expected_share,
-                resolved_pages,
-            )?;
+            let prepared = resident.resume_prepared_dma_pin(pin, plan, resolved_pages)?;
             let (hivebase_workspace, page_set_digest, pages) =
                 dma_pin_backing_facts(pin, plan, &prepared);
             if hivebase_workspace != plan.hivebase_workspace
@@ -1389,17 +1404,7 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
             _ => unreachable!("selected DMA pin slot must be vacant"),
         };
         let pin = DmaPinId::new(slot as u32, generation).ok_or(KernelStatus::ResourceExhausted)?;
-        let first_object_page = plan.object_offset / DEVICE_PAGE_SIZE;
-        let prepared = resident.prepare_dma_pin(
-            pin,
-            plan.object,
-            first_object_page,
-            plan.workspace,
-            plan.security_scope,
-            plan.security_class,
-            expected_share,
-            resolved_pages,
-        )?;
+        let prepared = resident.prepare_dma_pin(pin, plan, resolved_pages)?;
         let (hivebase_workspace, page_set_digest, pages) =
             dma_pin_backing_facts(pin, plan, &prepared);
         if hivebase_workspace != plan.hivebase_workspace {

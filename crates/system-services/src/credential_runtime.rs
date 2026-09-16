@@ -84,6 +84,7 @@ fn acquire_one(
         let start = TrapCall::mm_system_memory_invoke_start(
             credential_initial_handles()[CREDENTIAL_MEMORY_CLIENT_SLOT as usize],
             request,
+            RawHandle::INVALID,
             end,
         )
         .map_err(KernelCallError::Kernel)

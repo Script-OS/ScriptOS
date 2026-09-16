@@ -1,15 +1,15 @@
-//! ScriptOS Native kernel ABI revision 6 的线级契约。
+//! ScriptOS Native kernel ABI revision 10 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v6.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v9.1.md`。
 
 use core::mem::{align_of, size_of};
 
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 6;
+pub const KERNEL_ABI_REVISION: u32 = 10;
 
 /// Native ELF manifest 中声明的 trap ABI class。
 #[repr(u16)]
@@ -300,7 +300,7 @@ pub const META_OPERATION_RESTRICT: OperationId = OperationId(0xffff_ff01);
 pub const META_OPERATION_DUPLICATE: OperationId = OperationId(0xffff_ff02);
 
 /// LaunchAuthority / StartPermit are kernel-intrinsic interfaces. Their operation numbers are
-/// part of Native ABI revision 6 and therefore live in the shared wire schema rather than in a
+/// part of Native ABI revision 10 and therefore live in the shared wire schema rather than in a
 /// kernel implementation module.
 pub const LAUNCH_AUTHORITY_OPERATION_START_PREPARE: OperationId = OperationId(1);
 pub const START_PERMIT_OPERATION_STAGE_HANDLES: OperationId = OperationId(1);
@@ -314,15 +314,36 @@ pub const BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE: OperationId = Op
 /// D127 MemoryControl v3. This root-pinned authority is distinct from the one-shot
 /// BootMemoryHandoff. It owns both device virtual-layout projection and the trusted publication
 /// of machine-approved pinned DMA and ordinary bulk Buffer windows.
-pub const MEMORY_CONTROL_INTERFACE_ID: [u64; 2] = [0x534f_534d_454d_4354, 0x0000_0000_0000_0003];
-pub const MEMORY_CONTROL_INTERFACE_REVISION: u32 = 3;
-pub const MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0003;
+pub const C3_MEMORY_CONTROL_INTERFACE_ID: [u64; 2] = [0x534f_534d_454d_4354, 3];
+pub const C3_MEMORY_CONTROL_INTERFACE_REVISION: u32 = 3;
+pub const C3_MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0003;
+pub const C3_MEMORY_CONTROL_KNOWN_RIGHTS: u64 = 0x3f;
+pub const C3_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS: usize = 6;
+pub const C4_MEMORY_CONTROL_INTERFACE_ID: [u64; 2] = [0x534f_534d_454d_4354, 4];
+pub const C4_MEMORY_CONTROL_INTERFACE_REVISION: u32 = 4;
+pub const C4_MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0004;
+pub const C4_MEMORY_CONTROL_KNOWN_RIGHTS: u64 = 0x7f;
+pub const C4_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS: usize = 15;
+#[cfg(feature = "c4-memory-import")]
+pub const MEMORY_CONTROL_INTERFACE_ID: [u64; 2] = C4_MEMORY_CONTROL_INTERFACE_ID;
+#[cfg(not(feature = "c4-memory-import"))]
+pub const MEMORY_CONTROL_INTERFACE_ID: [u64; 2] = C3_MEMORY_CONTROL_INTERFACE_ID;
+#[cfg(feature = "c4-memory-import")]
+pub const MEMORY_CONTROL_INTERFACE_REVISION: u32 = C4_MEMORY_CONTROL_INTERFACE_REVISION;
+#[cfg(not(feature = "c4-memory-import"))]
+pub const MEMORY_CONTROL_INTERFACE_REVISION: u32 = C3_MEMORY_CONTROL_INTERFACE_REVISION;
+#[cfg(feature = "c4-memory-import")]
+pub const MEMORY_CONTROL_OPERATION_SET_ID: u64 = C4_MEMORY_CONTROL_OPERATION_SET_ID;
+#[cfg(not(feature = "c4-memory-import"))]
+pub const MEMORY_CONTROL_OPERATION_SET_ID: u64 = C3_MEMORY_CONTROL_OPERATION_SET_ID;
 pub const MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT: OperationId = OperationId(1);
 pub const MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT: OperationId = OperationId(2);
 pub const MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT: OperationId = OperationId(3);
 pub const MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE: OperationId = OperationId(4);
 pub const MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW: OperationId = OperationId(5);
 pub const MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW: OperationId = OperationId(6);
+pub const MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS: OperationId = OperationId(7);
+pub const MEMORY_CONTROL_RIGHT_TRANSACT_ANONYMOUS: u64 = 1 << 6;
 pub const MEMORY_CONTROL_RIGHT_PROJECT_DEVICE_LAYOUT: u64 = 1 << 0;
 pub const MEMORY_CONTROL_RIGHT_CANCEL_DEVICE_LAYOUT: u64 = 1 << 1;
 pub const MEMORY_CONTROL_RIGHT_OBSERVE_DEVICE_LAYOUT: u64 = 1 << 2;
@@ -334,19 +355,28 @@ pub const MEMORY_CONTROL_KNOWN_RIGHTS: u64 = MEMORY_CONTROL_RIGHT_PROJECT_DEVICE
     | MEMORY_CONTROL_RIGHT_OBSERVE_DEVICE_LAYOUT
     | MEMORY_CONTROL_RIGHT_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE
     | MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW
-    | MEMORY_CONTROL_RIGHT_PUBLISH_BULK_BUFFER_WINDOW;
+    | MEMORY_CONTROL_RIGHT_PUBLISH_BULK_BUFFER_WINDOW
+    | if cfg!(feature = "c4-memory-import") {
+        MEMORY_CONTROL_RIGHT_TRANSACT_ANONYMOUS
+    } else {
+        0
+    };
 pub const MEMORY_CONTROL_PROJECT_DESCRIPTOR_WORDS: usize = 5;
 pub const MEMORY_CONTROL_RESERVATION_DESCRIPTOR_WORDS: usize = 2;
 pub const MEMORY_CONTROL_PUBLISH_PINNED_DMA_WINDOW_DESCRIPTOR_WORDS: usize = 4;
 pub const MEMORY_CONTROL_PUBLISH_BULK_BUFFER_WINDOW_DESCRIPTOR_WORDS: usize = 6;
-pub const MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS: usize =
-    MEMORY_CONTROL_PUBLISH_BULK_BUFFER_WINDOW_DESCRIPTOR_WORDS;
+#[cfg(feature = "c4-memory-import")]
+pub const MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS: usize = C4_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS;
+#[cfg(not(feature = "c4-memory-import"))]
+pub const MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS: usize = C3_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS;
 pub const MEMORY_CONTROL_DEVICE_LAYOUT_FLAG_WRITABLE: u64 = 1 << 0;
 pub const MEMORY_CONTROL_PAGE_BYTES: u64 = 4096;
 
 pub const fn is_memory_control_operation(operation: OperationId) -> bool {
     operation.0 >= MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT.0
-        && operation.0 <= MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW.0
+        && (operation.0 <= MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW.0
+            || (cfg!(feature = "c4-memory-import")
+                && operation.0 == MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS.0))
 }
 
 /// BootMonotonic Clock v1 is a normal typed Clock interface, not a new authority handle.
@@ -746,7 +776,7 @@ impl MemoryControlDeviceLayoutRequest {
         }
     }
 
-    pub const fn to_words(self) -> [u64; MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS] {
+    pub const fn to_words(self) -> [u64; C3_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS] {
         match self {
             Self::Project {
                 address_space,
@@ -1442,9 +1472,9 @@ impl AbsoluteDeadline {
 
 /// 每次调用允许直接放在 `a4..a5` 的小参数数量。
 pub const MAX_INLINE_WORDS: u8 = 2;
-/// revision 6 的每次调用 attachment 上限。
+/// revision 10 的每次调用 attachment 上限。
 pub const MAX_HANDLE_ATTACHMENTS: u8 = 8;
-/// revision 6 invocation descriptor 中的额外 `u64` 参数上限。
+/// revision 10 invocation descriptor 中的额外 `u64` 参数上限。
 pub const MAX_DESCRIPTOR_WORDS: u16 = 16;
 /// canonical header + 16 words + 8 attachments 的最大精确窗口。
 pub const MAX_INVOCATION_DESCRIPTOR_BYTES: u32 = 32 + 16 * 8 + 8 * 40;
@@ -1453,6 +1483,10 @@ pub const INVOCATION_DESCRIPTOR_DELEGATED: u16 = 1 << 0;
 /// Endpoint Receive is a transport operation rather than a provider operation. Operation zero is
 /// reserved for its one canonical request shape.
 pub const ENDPOINT_OPERATION_RECEIVE: OperationId = OperationId(0);
+/// Endpoint fault receive is a kernel intrinsic, not a provider operation.
+pub const ENDPOINT_OPERATION_FAULT_RECEIVE: OperationId = OperationId(0xffff_ff10);
+/// Endpoint fault reply is a kernel intrinsic, not a provider operation.
+pub const ENDPOINT_OPERATION_FAULT_REPLY: OperationId = OperationId(0xffff_ff11);
 /// Invocation and Reply are kernel-intrinsic IPC interfaces. Their operation numbers are selected
 /// by the target handle type and never enter a provider operation set.
 pub const INVOCATION_OPERATION_CANCEL: OperationId = OperationId(1);
@@ -1460,6 +1494,8 @@ pub const INVOCATION_OPERATION_TAKE_RESULT: OperationId = OperationId(2);
 pub const REPLY_OPERATION_COMMIT: OperationId = OperationId(1);
 /// Exact readiness masks exposed by Endpoint/Invocation wait facets in interface revision 1.
 pub const ENDPOINT_REQUEST_AVAILABLE: u32 = 1 << 0;
+/// A pending, not-yet-delivered fault is available on the canonical MM Endpoint.
+pub const ENDPOINT_FAULT_AVAILABLE: u32 = 1 << 1;
 pub const INVOCATION_TERMINAL: u32 = 1 << 0;
 /// Revision of the kernel-minted request envelope copied into the current provider AddressSpace.
 pub const RECEIVED_INVOCATION_ENVELOPE_REVISION: u32 = 2;
@@ -1479,7 +1515,7 @@ pub const INVOCATION_RESULT_ENVELOPE_HEADER_BYTES: usize = 48;
 /// Header plus the maximum delivered caller-local handle array.
 pub const INVOCATION_RESULT_ENVELOPE_MAX_BYTES: usize =
     INVOCATION_RESULT_ENVELOPE_HEADER_BYTES + MAX_HANDLE_ATTACHMENTS as usize * 8;
-/// revision 6 的单次 wait-many 目标上限。
+/// revision 10 的单次 wait-many 目标上限。
 pub const MAX_WAIT_SPECS: u8 = 16;
 
 /// `StartPermit` 的内在 wait facet：exact StartAfter 依赖已全部 Ready，
@@ -1493,7 +1529,7 @@ pub const START_PERMIT_READY_MASK: u32 =
 /// `cap_invoke.a1` 的位级控制字。
 ///
 /// 低到高依次为 operation:32、mode:8、inline_count:8、attachment_count:8、
-/// flags:8。revision 6 的 flags 必须为 0。
+/// flags:8。revision 10 的 flags 必须为 0。
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CapInvokeControl(u64);
@@ -1581,7 +1617,7 @@ impl WaitOperation {
 
 /// `wait_control.a0` 的位级控制字。
 ///
-/// operation:8、spec_count:8、flags:16、reserved:32；revision 6 中 flags 与
+/// operation:8、spec_count:8、flags:16、reserved:32；revision 10 中 flags 与
 /// reserved 都必须为 0。
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1646,6 +1682,7 @@ pub enum CurrentExecutionOperation {
     ProcessExitDeclare = 2,
     BootRootReady = 3,
     BootRootReadyFailed = 4,
+    BootInstallFaultReplyKey = 5,
 }
 
 impl CurrentExecutionOperation {
@@ -1656,10 +1693,14 @@ impl CurrentExecutionOperation {
             2 => Some(Self::ProcessExitDeclare),
             3 => Some(Self::BootRootReady),
             4 => Some(Self::BootRootReadyFailed),
+            5 => Some(Self::BootInstallFaultReplyKey),
             _ => None,
         }
     }
 }
+
+/// Exact SystemSecret source size consumed by the one-shot fault reply-key install.
+pub const BOOT_FAULT_REPLY_KEY_BYTES: usize = 32;
 
 /// SYSTEM MM 首次 Ready 前可恢复初始化报告的 ABI 固定 stage。该值只描述最近一次
 /// initialization attempt，不是 terminal lifecycle state 或 cleanup authority。
@@ -1812,7 +1853,7 @@ pub struct GrantRestriction {
     pub operation_budget_ceiling: u64,
     pub deadline_epoch: u32,
     pub delegation_depth: u8,
-    /// revision 6 必须全部为 0。
+    /// revision 10 必须全部为 0。
     pub reserved: [u8; 3],
 }
 
@@ -1894,7 +1935,7 @@ impl GrantRestriction {
 pub struct InvocationDescriptorHeader {
     pub abi_revision: u32,
     pub header_bytes: u16,
-    /// revision 6 只允许 [`INVOCATION_DESCRIPTOR_DELEGATED`]。
+    /// revision 10 只允许 [`INVOCATION_DESCRIPTOR_DELEGATED`]。
     pub flags: u16,
     pub word_count: u16,
     pub attachment_count: u16,
@@ -2644,7 +2685,7 @@ impl InvocationResultEnvelope {
 pub struct WaitSpec {
     pub target: RawHandle,
     pub interests: u32,
-    /// revision 6 必须为 0。
+    /// revision 10 必须为 0。
     pub flags: u32,
     pub expected: u64,
     pub user_key: u64,
@@ -2822,6 +2863,13 @@ pub enum CurrentExecutionRequest {
         mm_stage: Option<MmInitializationFailureStage>,
         failure_digest: [u8; 32],
     },
+    /// Install the fault reply MAC key from the current Ready Entropy BootRoot's local
+    /// SystemSecret mapping. `source` is a synchronous current-process address, never a
+    /// transferable object or forwarding authority; the kernel validates ownership and reads
+    /// exactly [`BOOT_FAULT_REPLY_KEY_BYTES`] bytes.
+    BootInstallFaultReplyKey {
+        source: u64,
+    },
 }
 
 impl CurrentExecutionRequest {
@@ -2832,6 +2880,9 @@ impl CurrentExecutionRequest {
             Self::ProcessExitDeclare { .. } => CurrentExecutionOperation::ProcessExitDeclare,
             Self::BootRootReady { .. } => CurrentExecutionOperation::BootRootReady,
             Self::BootRootReadyFailed { .. } => CurrentExecutionOperation::BootRootReadyFailed,
+            Self::BootInstallFaultReplyKey { .. } => {
+                CurrentExecutionOperation::BootInstallFaultReplyKey
+            }
         }
     }
 }
@@ -2933,6 +2984,27 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
     // already an authenticated part of this register image and must not be ignored.
     let has_finite_deadline = deadline.clock_epoch != 0;
     match (target_parts.kind, control.operation()) {
+        (HandleType::Endpoint, ENDPOINT_OPERATION_FAULT_RECEIVE)
+            if control.mode() != InvokeMode::Receive
+                || control.inline_count() != 2
+                || control.attachment_count() != 0
+                || deadline != AbsoluteDeadline::new(0, 0)
+                || words[4] == 0
+                || words[5] != 192
+                || words[4].checked_add(words[5]).is_none()
+                || descriptor != RawHandle::INVALID =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::Endpoint, ENDPOINT_OPERATION_FAULT_REPLY)
+            if control.mode() != InvokeMode::Blocking
+                || control.inline_count() != 0
+                || control.attachment_count() != 0
+                || deadline != AbsoluteDeadline::new(0, 0)
+                || descriptor == RawHandle::INVALID =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         (HandleType::Endpoint, ENDPOINT_OPERATION_RECEIVE)
             if control.mode() == InvokeMode::Receive
                 && (control.inline_count() != 2
@@ -2953,7 +3025,12 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
         }
         (HandleType::Endpoint, _)
             if control.mode() == InvokeMode::Receive
-                && control.operation() != ENDPOINT_OPERATION_RECEIVE =>
+                && !matches!(
+                    control.operation(),
+                    ENDPOINT_OPERATION_RECEIVE
+                        | ENDPOINT_OPERATION_FAULT_RECEIVE
+                        | ENDPOINT_OPERATION_FAULT_REPLY
+                ) =>
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -3237,6 +3314,17 @@ fn decode_current_execution(words: [u64; 7]) -> Result<DecodedKernelRequest, Ker
                 failure_digest: digest,
             }
         }
+        CurrentExecutionOperation::BootInstallFaultReplyKey => {
+            if words[1] == 0
+                || words[1]
+                    .checked_add(BOOT_FAULT_REPLY_KEY_BYTES as u64)
+                    .is_none()
+                || words[2..] != [0; 5]
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            CurrentExecutionRequest::BootInstallFaultReplyKey { source: words[1] }
+        }
     };
     Ok(DecodedKernelRequest::CurrentExecution(request))
 }
@@ -3501,8 +3589,22 @@ mod tests {
 
     #[test]
     fn memory_control_v3_window_descriptors_contain_only_exact_selectors() {
-        assert_eq!(MEMORY_CONTROL_INTERFACE_REVISION, 3);
-        assert_eq!(MEMORY_CONTROL_KNOWN_RIGHTS, 0x3f);
+        assert_eq!(
+            MEMORY_CONTROL_INTERFACE_REVISION,
+            if cfg!(feature = "c4-memory-import") {
+                4
+            } else {
+                3
+            }
+        );
+        assert_eq!(
+            MEMORY_CONTROL_KNOWN_RIGHTS,
+            if cfg!(feature = "c4-memory-import") {
+                0x7f
+            } else {
+                0x3f
+            }
+        );
         assert!(is_memory_control_operation(
             MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW
         ));
@@ -4632,6 +4734,73 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_fault_receive_requires_zero_deadline_and_exact_envelope_copyout() {
+        let endpoint = RawHandle::new(7, 3, HandleType::Endpoint).unwrap();
+        let control =
+            CapInvokeControl::new(ENDPOINT_OPERATION_FAULT_RECEIVE, InvokeMode::Receive, 2, 0)
+                .unwrap();
+        let canonical = TrapRequestWords {
+            words: [endpoint.raw(), control.raw(), 0, 0, 0x4000, 192, 0],
+        };
+        assert!(matches!(
+            decode_request(KernelCall::CapInvoke as u64, canonical),
+            Ok(DecodedKernelRequest::CapInvoke(_))
+        ));
+        let invalidations: [fn(&mut [u64; 7]); 5] = [
+            |words: &mut [u64; 7]| words[2] = 1,
+            |words: &mut [u64; 7]| words[4] = 0,
+            |words: &mut [u64; 7]| words[5] = 191,
+            |words: &mut [u64; 7]| words[4] = u64::MAX,
+            |words: &mut [u64; 7]| {
+                words[6] = RawHandle::new(4, 9, HandleType::Buffer).unwrap().raw()
+            },
+        ];
+        for invalidation in invalidations {
+            let mut invalid = canonical;
+            invalidation(&mut invalid.words);
+            assert_eq!(
+                decode_request(KernelCall::CapInvoke as u64, invalid),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+    }
+
+    #[test]
+    fn endpoint_fault_reply_requires_blocking_zero_deadline_and_buffer_snapshot() {
+        let endpoint = RawHandle::new(7, 3, HandleType::Endpoint).unwrap();
+        let descriptor = RawHandle::new(4, 9, HandleType::Buffer).unwrap();
+        let control =
+            CapInvokeControl::new(ENDPOINT_OPERATION_FAULT_REPLY, InvokeMode::Blocking, 0, 0)
+                .unwrap();
+        let canonical = TrapRequestWords {
+            words: [endpoint.raw(), control.raw(), 0, 0, 0, 0, descriptor.raw()],
+        };
+        assert!(matches!(
+            decode_request(KernelCall::CapInvoke as u64, canonical),
+            Ok(DecodedKernelRequest::CapInvoke(_))
+        ));
+        let invalidations: [fn(&mut [u64; 7]); 4] = [
+            |words: &mut [u64; 7]| words[2] = 1,
+            |words: &mut [u64; 7]| words[4] = 1,
+            |words: &mut [u64; 7]| {
+                words[1] =
+                    CapInvokeControl::new(ENDPOINT_OPERATION_FAULT_REPLY, InvokeMode::Receive, 0, 0)
+                        .unwrap()
+                        .raw()
+            },
+            |words: &mut [u64; 7]| words[6] = 0,
+        ];
+        for invalidation in invalidations {
+            let mut invalid = canonical;
+            invalidation(&mut invalid.words);
+            assert_eq!(
+                decode_request(KernelCall::CapInvoke as u64, invalid),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+    }
+
+    #[test]
     fn native_ipc_intrinsics_have_one_canonical_wire_shape() {
         let endpoint = RawHandle::new(1, 3, HandleType::Endpoint).unwrap();
         let invocation = RawHandle::new(2, 5, HandleType::Invocation).unwrap();
@@ -4919,5 +5088,53 @@ mod tests {
             InvocationResultEnvelope::decode(&malformed[..len]),
             Err(KernelStatus::InvalidDescriptor)
         );
+    }
+
+    #[test]
+    fn memory_control_c3_c4_facts_are_fixed_and_operation_seven_is_feature_bound() {
+        assert_eq!(C3_MEMORY_CONTROL_INTERFACE_REVISION, 3);
+        assert_eq!(C3_MEMORY_CONTROL_INTERFACE_ID, [0x534f_534d_454d_4354, 3]);
+        assert_eq!(C3_MEMORY_CONTROL_OPERATION_SET_ID, 0x534f_534d_4354_0003);
+        assert_eq!(C3_MEMORY_CONTROL_KNOWN_RIGHTS, 0x3f);
+        assert_eq!(C3_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, 6);
+        assert_eq!(C4_MEMORY_CONTROL_INTERFACE_REVISION, 4);
+        assert_eq!(C4_MEMORY_CONTROL_INTERFACE_ID, [0x534f_534d_454d_4354, 4]);
+        assert_eq!(C4_MEMORY_CONTROL_OPERATION_SET_ID, 0x534f_534d_4354_0004);
+        assert_eq!(C4_MEMORY_CONTROL_KNOWN_RIGHTS, 0x7f);
+        assert_eq!(C4_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, 15);
+        assert_eq!(
+            is_memory_control_operation(OperationId(7)),
+            cfg!(feature = "c4-memory-import")
+        );
+    }
+    #[test]
+    fn boot_fault_reply_key_current_execution_has_exact_shape() {
+        let source = 0x4000u64;
+        let call = decode_request(
+            KernelCall::CurrentExecution as u64,
+            TrapRequestWords {
+                words: [5, source, 0, 0, 0, 0, 0],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            call,
+            DecodedKernelRequest::CurrentExecution(
+                CurrentExecutionRequest::BootInstallFaultReplyKey { source }
+            )
+        );
+        for words in [
+            [5, 0, 0, 0, 0, 0, 0],
+            [5, u64::MAX - 15, 0, 0, 0, 0, 0],
+            [5, source, 1, 0, 0, 0, 0],
+        ] {
+            assert_eq!(
+                decode_request(
+                    KernelCall::CurrentExecution as u64,
+                    TrapRequestWords { words }
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
     }
 }

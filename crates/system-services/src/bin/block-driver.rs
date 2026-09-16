@@ -36,6 +36,10 @@ use scriptos_system_services::{
     },
     kernel_call_failure_status, retry_bootstrap_request, BlockBootstrapFailureStage,
 };
+#[cfg(all(target_os = "scriptos", not(feature = "c4-memory-import")))]
+use shared::system_boot::block_driver_ready_contract_digest;
+#[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
+use shared::system_boot::c4_block_driver_ready_contract_digest as block_driver_ready_contract_digest;
 #[cfg(target_os = "scriptos")]
 use shared::{
     block_service::{BlockEndpointRequest, BlockNamespaceReply, BlockServiceProviderStatus},
@@ -51,12 +55,13 @@ use shared::{
         MmDeviceLayoutSpec, MmSystemMemoryProtocolError, MmSystemMemoryProviderStatus,
         MmSystemMemoryReply, MmSystemMemoryRequest, MmSystemMemoryRequestId,
     },
+    startup_abi::StartupEnvironment,
     system_boot::{
         block_driver_boot_clock_handle, block_driver_device_handle, block_driver_failure_digest,
         block_driver_memory_endpoint_handle, block_driver_process_self_handle,
-        block_driver_ready_contract_digest, block_driver_service_endpoint_handle,
-        BLOCK_DRIVER_DMA_PROFILE_KEY, BLOCK_DRIVER_ENTRY_CONTRACT_ID,
-        BLOCK_DRIVER_FORBIDDEN_FEATURES, BLOCK_DRIVER_MAX_TRANSFER_BYTES, BLOCK_DRIVER_QUEUE_SIZE,
+        block_driver_service_endpoint_handle, BLOCK_DRIVER_DMA_PROFILE_KEY,
+        BLOCK_DRIVER_ENTRY_CONTRACT_ID, BLOCK_DRIVER_FORBIDDEN_FEATURES,
+        BLOCK_DRIVER_MAX_TRANSFER_BYTES, BLOCK_DRIVER_QUEUE_SIZE,
         BLOCK_DRIVER_RECEIVE_WINDOW_TICKS, BLOCK_DRIVER_REQUEST_WINDOW_TICKS,
         BLOCK_DRIVER_REQUIRED_FEATURES, C3_RAW_STORE_ROOT_INDEX, C3_ROOT_ROLE_IDS,
     },
@@ -128,7 +133,13 @@ runtime_native::scriptos_native_entry!(block_main);
 
 #[cfg(target_os = "scriptos")]
 fn block_main(context: StartupContext<'static>) -> ! {
-    if context.data().header().entry_contract != BLOCK_DRIVER_ENTRY_CONTRACT_ID {
+    let data = context.data();
+    let header = data.header();
+    if header.entry_contract != BLOCK_DRIVER_ENTRY_CONTRACT_ID
+        || header.argv_count != 0
+        || header.environment != StartupEnvironment::NoEnvironment
+        || data.require_absent_provisioning().is_err()
+    {
         fail_before_ready(
             BlockBootstrapFailureStage::EntryContract,
             KernelStatus::AbiRevisionMismatch,
@@ -158,9 +169,7 @@ fn block_main(context: StartupContext<'static>) -> ! {
                 BlockBootstrapFailureStage::MmioLayout,
                 mm_provider_failure_status(status),
             ),
-            MmSystemMemoryReply::Released { .. }
-            | MmSystemMemoryReply::PinnedDmaWindow { .. }
-            | MmSystemMemoryReply::BulkBufferWindow { .. } => fail_before_ready(
+            _ => fail_before_ready(
                 BlockBootstrapFailureStage::MmioLayout,
                 KernelStatus::AbiRevisionMismatch,
             ),
@@ -203,9 +212,7 @@ fn block_main(context: StartupContext<'static>) -> ! {
                 BlockBootstrapFailureStage::DmaWindow,
                 mm_provider_failure_status(status),
             ),
-            MmSystemMemoryReply::Reserved { .. }
-            | MmSystemMemoryReply::Released { .. }
-            | MmSystemMemoryReply::BulkBufferWindow { .. } => fail_before_ready(
+            _ => fail_before_ready(
                 BlockBootstrapFailureStage::DmaWindow,
                 KernelStatus::AbiRevisionMismatch,
             ),
@@ -764,6 +771,7 @@ fn call_mm_once(
     let start = TrapCall::mm_system_memory_invoke_start(
         block_driver_memory_endpoint_handle(),
         request,
+        RawHandle::INVALID,
         deadline,
     )
     .map_err(KernelCallError::Kernel)?;

@@ -4,7 +4,20 @@
 //! compact owned records into the final MM container without heap allocation, retaining a slice or
 //! constructing the maximum registry on the bootstrap stack.
 
+// Cargo feature unification must not select a wire revision without its local admission path.
+const _: () = assert!(
+    shared::boot_memory_import::BOOT_MEMORY_IMPORT_STREAM_REVISION
+        == if cfg!(feature = "c4-memory-import") {
+            6
+        } else {
+            5
+        },
+    "select c4-memory-import on the consumer crate, not only on shared"
+);
+
 use layout_core::{LayoutError, LayoutGenerator, PlacedRegion, RegionKind, VirtualLayoutRegistry};
+#[cfg(feature = "c4-memory-import")]
+use shared::resource_policy::MemoryPageLimits;
 use shared::{
     boot_memory_import::{
         BootMemoryImportBulkWindowRecord, BootMemoryImportIdentity, BootMemoryImportObjectRecord,
@@ -12,15 +25,19 @@ use shared::{
         BootMemoryImportStreamView,
     },
     kernel_abi::{
-        BulkBufferProfileKey, HandleType, OperationId, RawHandle, ReceivedCallerIdentity,
+        BulkBufferProfileKey, HandleType, RawHandle, ReceivedCallerIdentity,
         ReceivedInvocationEnvelope, ReceivedIssuerKind, ReceivedSubjectKind,
         VirtualLayoutReservationId,
     },
-    memory_service::{
-        mm_system_memory_operations_are_canonical, MmDeviceLayoutSpec, MmSystemMemoryRequestId,
-    },
+    memory_service::{MmDeviceLayoutSpec, MmSystemMemoryOperations, MmSystemMemoryRequestId},
     system_boot::{MM_LAYOUT_REGIONS_PER_ROOT, MM_RUNTIME_LAYOUT_MAX_RESERVATIONS},
 };
+
+#[cfg(feature = "c4-memory-import")]
+#[path = "mm_registry_anonymous.rs"]
+mod anonymous;
+#[cfg(feature = "c4-memory-import")]
+pub use anonymous::{MmAnonymousMemoryObject, MmAnonymousOperation, MmAnonymousOperationState};
 
 /// M1 SYSTEM MM policy: each independently mapped device window keeps one unmapped page on both
 /// sides. Drivers cannot weaken this policy through the request payload.
@@ -76,6 +93,7 @@ pub struct MmSystemMemoryRequester {
     boot_generation: u64,
     root_role: u64,
     workspace: u64,
+    workspace_generation: u32,
     package_instance: u64,
 }
 
@@ -133,6 +151,10 @@ impl MmSystemMemoryRequester {
         self.workspace
     }
 
+    pub const fn workspace_generation(self) -> u32 {
+        self.workspace_generation
+    }
+
     pub const fn package_instance(self) -> u64 {
         self.package_instance
     }
@@ -148,6 +170,8 @@ pub enum MmRuntimeLayoutReserveDecision {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MmRuntimeLayoutPurpose {
     Device(MmDeviceLayoutSpec),
+    #[cfg(feature = "c4-memory-import")]
+    Anonymous(MmAnonymousMemoryObject),
     BulkBuffer {
         target: MmBulkBufferWindowTarget,
         buffer: Option<RawHandle>,
@@ -217,6 +241,8 @@ impl MmRuntimeLayoutReservation {
         match self.purpose {
             MmRuntimeLayoutPurpose::Device(spec) => Some(spec),
             MmRuntimeLayoutPurpose::BulkBuffer { .. } => None,
+            #[cfg(feature = "c4-memory-import")]
+            MmRuntimeLayoutPurpose::Anonymous(_) => None,
         }
     }
 
@@ -224,6 +250,8 @@ impl MmRuntimeLayoutReservation {
         match self.purpose {
             MmRuntimeLayoutPurpose::Device(spec) => Some(spec.writable()),
             MmRuntimeLayoutPurpose::BulkBuffer { .. } => None,
+            #[cfg(feature = "c4-memory-import")]
+            MmRuntimeLayoutPurpose::Anonymous(_) => None,
         }
     }
 
@@ -231,6 +259,8 @@ impl MmRuntimeLayoutReservation {
         match self.purpose {
             MmRuntimeLayoutPurpose::BulkBuffer { target, .. } => Some(target),
             MmRuntimeLayoutPurpose::Device(_) => None,
+            #[cfg(feature = "c4-memory-import")]
+            MmRuntimeLayoutPurpose::Anonymous(_) => None,
         }
     }
 
@@ -238,6 +268,8 @@ impl MmRuntimeLayoutReservation {
         match self.purpose {
             MmRuntimeLayoutPurpose::BulkBuffer { buffer, .. } => buffer,
             MmRuntimeLayoutPurpose::Device(_) => None,
+            #[cfg(feature = "c4-memory-import")]
+            MmRuntimeLayoutPurpose::Anonymous(_) => None,
         }
     }
 
@@ -312,6 +344,10 @@ pub struct MmAddressSpaceLayout {
     request_high_water: u64,
     retryable_abort: Option<MmRuntimeLayoutReservation>,
     regions: VirtualLayoutRegistry<MM_LAYOUT_REGIONS_PER_ROOT>,
+    #[cfg(feature = "c4-memory-import")]
+    memory_usage: MemoryPageLimits,
+    #[cfg(feature = "c4-memory-import")]
+    lifecycle_epoch: Option<u64>,
 }
 
 impl MmAddressSpaceLayout {
@@ -327,6 +363,14 @@ impl MmAddressSpaceLayout {
             request_high_water: 0,
             retryable_abort: None,
             regions: VirtualLayoutRegistry::new(),
+            #[cfg(feature = "c4-memory-import")]
+            memory_usage: MemoryPageLimits {
+                virtual_pages: 0,
+                preserve_pages: 0,
+                resident_pages: 0,
+            },
+            #[cfg(feature = "c4-memory-import")]
+            lifecycle_epoch: None,
         }
     }
 
@@ -397,6 +441,13 @@ pub struct MmBootRegistry<const ROOTS: usize, const OBJECTS: usize, const PAGES:
     runtime_layouts: [MmRuntimeLayoutSlot; MM_RUNTIME_LAYOUT_MAX_RESERVATIONS],
     last_runtime_releases: [Option<MmRuntimeLayoutReservation>; MM_RUNTIME_LAYOUT_MAX_RESERVATIONS],
     next_layout_operation: u64,
+    #[cfg(feature = "c4-memory-import")]
+    anonymous_operations:
+        [Option<MmAnonymousOperation>; anonymous::MM_ANONYMOUS_OPERATION_CAPACITY],
+    #[cfg(feature = "c4-memory-import")]
+    next_memory_object_slot: u32,
+    #[cfg(feature = "c4-memory-import")]
+    next_mapping_id: u64,
 }
 
 impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
@@ -414,6 +465,12 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             runtime_layouts: [MmRuntimeLayoutSlot::fresh(); MM_RUNTIME_LAYOUT_MAX_RESERVATIONS],
             last_runtime_releases: [None; MM_RUNTIME_LAYOUT_MAX_RESERVATIONS],
             next_layout_operation: 1,
+            #[cfg(feature = "c4-memory-import")]
+            anonymous_operations: [None; anonymous::MM_ANONYMOUS_OPERATION_CAPACITY],
+            #[cfg(feature = "c4-memory-import")]
+            next_memory_object_slot: 0,
+            #[cfg(feature = "c4-memory-import")]
+            next_mapping_id: 0,
         }
     }
 
@@ -441,6 +498,9 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         {
             return Err(MmBootRegistryError::CapacityExceeded);
         }
+
+        #[cfg(feature = "c4-memory-import")]
+        let memory_usage = validate_import_memory_usage(&view)?;
 
         for index in 0..root_count {
             view.root_record(index)
@@ -520,7 +580,16 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
                         .expect("preflight fixed the exact layout registry");
                 }
             }
+            #[cfg(feature = "c4-memory-import")]
+            {
+                layout.memory_usage = memory_usage[root_index];
+            }
             *slot = Some(layout);
+        }
+        #[cfg(feature = "c4-memory-import")]
+        {
+            self.next_memory_object_slot = header.next_object_slot;
+            self.next_mapping_id = header.next_mapping_id;
         }
         self.header = Some(header);
         self.phase = MmBootRegistryPhase::Candidate;
@@ -584,7 +653,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
     pub fn authorize_system_memory_request(
         &self,
         envelope: ReceivedInvocationEnvelope,
-        operations_by_root: &[&[OperationId]],
+        operations_by_root: &[MmSystemMemoryOperations],
     ) -> Result<(), MmRuntimeLayoutError> {
         if self.phase != MmBootRegistryPhase::Active {
             return Err(MmRuntimeLayoutError::NotActive);
@@ -602,7 +671,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         if operations_by_root.len() != header.root_count as usize
             || operations_by_root
                 .iter()
-                .any(|operations| !mm_system_memory_operations_are_canonical(operations))
+                .any(|operations| !operations.is_supported())
         {
             return Err(MmRuntimeLayoutError::WrongPhase);
         }
@@ -784,6 +853,8 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         }) {
             return Err(MmRuntimeLayoutError::WrongPhase);
         }
+        #[cfg(feature = "c4-memory-import")]
+        self.require_no_pending_anonymous(requester)?;
         if self.next_layout_operation == 0 {
             return Err(MmRuntimeLayoutError::CapacityExceeded);
         }
@@ -814,6 +885,8 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             MmRuntimeLayoutSlot::Vacant { next_generation } => next_generation,
             _ => unreachable!("the selected runtime layout slot must be vacant"),
         };
+        #[cfg(feature = "c4-memory-import")]
+        let memory_usage = self.preflight_runtime_virtual_charge(layout_index, spec.length())?;
         let layout = self.layouts[layout_index]
             .as_mut()
             .expect("the located AddressSpace layout must exist");
@@ -859,6 +932,10 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         layout.requester = Some(requester);
         layout.request_high_water = request.raw();
         layout.retryable_abort = None;
+        #[cfg(feature = "c4-memory-import")]
+        {
+            layout.memory_usage = memory_usage;
+        }
         self.runtime_layouts[slot_index] = MmRuntimeLayoutSlot::Projecting(record);
         Ok(MmRuntimeLayoutReserveDecision::Project(
             PreparedMmRuntimeLayoutProjection { record },
@@ -936,6 +1013,8 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         if self.next_layout_operation == 0 {
             return Err(MmRuntimeLayoutError::CapacityExceeded);
         }
+        #[cfg(feature = "c4-memory-import")]
+        self.require_no_pending_anonymous(requester)?;
         let target = self.bulk_buffer_window_target(caller, profile_key)?;
         if target.requester != requester {
             return Err(MmRuntimeLayoutError::UnauthorizedCaller);
@@ -975,6 +1054,9 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         if provider_layout_index == owner_layout_index {
             return Err(MmRuntimeLayoutError::WrongPhase);
         }
+        #[cfg(feature = "c4-memory-import")]
+        let memory_usage =
+            self.preflight_runtime_virtual_charge(owner_layout_index, target.length())?;
         let (mut rng, entropy_binding_digest) = degraded_bulk_layout_rng(
             header,
             requester,
@@ -1032,6 +1114,10 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         owner_layout.requester = Some(requester);
         owner_layout.request_high_water = request.raw();
         owner_layout.retryable_abort = None;
+        #[cfg(feature = "c4-memory-import")]
+        {
+            owner_layout.memory_usage = memory_usage;
+        }
         self.runtime_layouts[slot_index] = MmRuntimeLayoutSlot::Projecting(record);
         Ok(MmRuntimeLayoutReserveDecision::Project(
             PreparedMmRuntimeLayoutProjection { record },
@@ -1097,6 +1183,11 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
 
     /// Abort only after the MemoryControl call definitively failed before projection mutation.
     pub fn abort_runtime_layout_projection(&mut self, prepared: PreparedMmRuntimeLayoutProjection) {
+        #[cfg(feature = "c4-memory-import")]
+        assert!(!matches!(
+            prepared.record.purpose,
+            MmRuntimeLayoutPurpose::Anonymous(_)
+        ));
         let slot = prepared.record.id.slot() as usize;
         match self.runtime_layouts[slot] {
             MmRuntimeLayoutSlot::Projecting(record) if record == prepared.record => {}
@@ -1113,6 +1204,11 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         assert_eq!(layout.request_high_water, prepared.record.request.raw());
         layout.request_high_water = prepared.record.previous_request_high_water;
         layout.retryable_abort = Some(prepared.record);
+        #[cfg(feature = "c4-memory-import")]
+        {
+            layout.memory_usage.virtual_pages -=
+                prepared.record.region.size() / layout_core::PAGE_SIZE + 2;
+        }
         self.runtime_layouts[slot] = MmRuntimeLayoutSlot::Vacant {
             next_generation: prepared.record.id.generation(),
         };
@@ -1214,6 +1310,17 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         ));
         assert!(prepared.record.device_spec().is_some());
         self.release_runtime_region(prepared.record);
+        #[cfg(feature = "c4-memory-import")]
+        {
+            let layout = self
+                .layouts
+                .iter_mut()
+                .flatten()
+                .find(|layout| layout.address_space == prepared.record.request_address_space)
+                .expect("the released request retains its charge owner's layout");
+            layout.memory_usage.virtual_pages -=
+                prepared.record.region.size() / layout_core::PAGE_SIZE + 2;
+        }
         self.last_runtime_releases[slot] = Some(prepared.record);
         self.runtime_layouts[slot] = if prepared.record.id.generation() == u32::MAX {
             MmRuntimeLayoutSlot::Retired
@@ -1360,6 +1467,13 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             return Err(MmRuntimeLayoutError::UnauthorizedCaller);
         }
 
+        #[cfg(feature = "c4-memory-import")]
+        if caller.workspace_id != header.memory_policy.system_workspace_id
+            || caller.workspace_generation != header.memory_policy.workspace_generation
+        {
+            return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+        }
+
         let mut matched_root = None;
         for (index, root) in self
             .roots
@@ -1407,6 +1521,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             boot_generation: header.generation,
             root_role: root.role,
             workspace: caller.workspace_id,
+            workspace_generation: caller.workspace_generation,
             package_instance: caller.package_instance_id,
         };
         let layout = self
@@ -1598,7 +1713,82 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize> Default
     }
 }
 
-pub type C3MmBootRegistry = MmBootRegistry<
+#[cfg(feature = "c4-memory-import")]
+fn validate_import_memory_usage(
+    view: &BootMemoryImportStreamView<'_>,
+) -> Result<[MemoryPageLimits; shared::boot_bundle::MAX_BOOT_ROOTS], MmBootRegistryError> {
+    let header = view.header();
+    let mut workspace = MemoryPageLimits {
+        virtual_pages: 0,
+        preserve_pages: 0,
+        resident_pages: 0,
+    };
+    let mut per_root = [workspace; shared::boot_bundle::MAX_BOOT_ROOTS];
+    for index in 0..header.object_count as usize {
+        let object = view
+            .object_record(index)
+            .ok_or(MmBootRegistryError::InvalidRecord)?;
+        let root = &mut per_root[object.root_index as usize];
+        let bytes = object
+            .size
+            .checked_add(object.guard_low_size)
+            .and_then(|value| value.checked_add(object.guard_high_size))
+            .ok_or(MmBootRegistryError::CapacityExceeded)?;
+        root.virtual_pages = root
+            .virtual_pages
+            .checked_add(bytes / layout_core::PAGE_SIZE)
+            .ok_or(MmBootRegistryError::CapacityExceeded)?;
+        // The selected import schema has Private Anonymous/Stack kinds 0/1 and populations
+        // FullyMapped=0, DownwardStack=1. Sealed image residency is not a Preserve promise.
+        if object.kind <= 1 {
+            let committed = if object.population == 0 {
+                object.size
+            } else {
+                object.committed_size
+            };
+            root.preserve_pages = root
+                .preserve_pages
+                .checked_add(committed / layout_core::PAGE_SIZE)
+                .ok_or(MmBootRegistryError::CapacityExceeded)?;
+        }
+    }
+    for index in 0..header.resident_page_count as usize {
+        let page = view
+            .page_record(index)
+            .ok_or(MmBootRegistryError::InvalidRecord)?;
+        let root = &mut per_root[page.root_index as usize];
+        root.resident_pages = root
+            .resident_pages
+            .checked_add(1)
+            .ok_or(MmBootRegistryError::CapacityExceeded)?;
+    }
+    for (index, usage) in per_root.iter().enumerate().take(header.root_count as usize) {
+        let root = view
+            .root_record(index)
+            .ok_or(MmBootRegistryError::InvalidRecord)?;
+        if !usage.fits_within(root.memory_limits) {
+            return Err(MmBootRegistryError::CapacityExceeded);
+        }
+        workspace.virtual_pages = workspace
+            .virtual_pages
+            .checked_add(usage.virtual_pages)
+            .ok_or(MmBootRegistryError::CapacityExceeded)?;
+        workspace.preserve_pages = workspace
+            .preserve_pages
+            .checked_add(usage.preserve_pages)
+            .ok_or(MmBootRegistryError::CapacityExceeded)?;
+        workspace.resident_pages = workspace
+            .resident_pages
+            .checked_add(usage.resident_pages)
+            .ok_or(MmBootRegistryError::CapacityExceeded)?;
+    }
+    if !workspace.fits_within(header.memory_policy.workspace_limits) {
+        return Err(MmBootRegistryError::CapacityExceeded);
+    }
+    Ok(per_root)
+}
+
+pub type SystemMmBootRegistry = MmBootRegistry<
     { shared::boot_bundle::MAX_BOOT_ROOTS },
     { shared::system_boot::MM_BOOT_IMPORT_MAX_OBJECTS },
     { shared::system_boot::MM_BOOT_IMPORT_MAX_RESIDENT_PAGES },
@@ -1609,8 +1799,11 @@ mod tests {
     extern crate std;
 
     use core::mem::size_of;
+    use shared::kernel_abi::OperationId;
 
     use layout_core::PAGE_SIZE;
+    #[cfg(feature = "c4-memory-import")]
+    use shared::boot_memory_import::BootMemoryImportPolicy;
     use shared::{
         boot_memory_import::{
             compute_transfer_digest, expected_stream_words, BootMemoryImportIdentity,
@@ -1630,7 +1823,7 @@ mod tests {
     const PAGE_TAG: u64 = 3;
     const BULK_TAG: u64 = 4;
 
-    fn driver_caller() -> ReceivedCallerIdentity {
+    pub(super) fn driver_caller() -> ReceivedCallerIdentity {
         ReceivedCallerIdentity {
             process_slot: 8,
             process_generation: 1,
@@ -1727,7 +1920,20 @@ mod tests {
         );
         assert_eq!(no_root_capacity.phase(), MmBootRegistryPhase::Vacant);
         assert_eq!(no_root_capacity.header(), None);
-        assert!(size_of::<C3MmBootRegistry>() < MM_BOOT_IMPORT_MAX_BYTES);
+        let registry_bytes = size_of::<SystemMmBootRegistry>();
+        #[cfg(not(feature = "c4-memory-import"))]
+        assert!(registry_bytes < MM_BOOT_IMPORT_MAX_BYTES);
+        #[cfg(feature = "c4-memory-import")]
+        {
+            // Runtime request tombstones are new owned state, not a copy of the import stream.
+            let journal_bytes = size_of::<
+                [Option<MmAnonymousOperation>; anonymous::MM_ANONYMOUS_OPERATION_CAPACITY],
+            >();
+            assert!(registry_bytes - journal_bytes < MM_BOOT_IMPORT_MAX_BYTES);
+            std::println!(
+                "C4 MM registry: {registry_bytes} bytes, anonymous journal: {journal_bytes} bytes"
+            );
+        }
     }
 
     #[test]
@@ -2191,7 +2397,68 @@ mod tests {
         );
     }
 
-    fn fixture() -> std::vec::Vec<u64> {
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn c4_stage_rejects_child_or_workspace_exhaustion_without_publishing_records() {
+        let root_start = BOOT_MEMORY_IMPORT_HEADER_WORDS + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS;
+        let root_words =
+            BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS;
+        for dimension in 0..3 {
+            let mut child_words = fixture();
+            child_words[root_start + 16 + dimension] = 0;
+            let digest = compute_transfer_digest(&child_words);
+            put_digest(&mut child_words, 18, digest);
+            let mut registry = MmBootRegistry::<2, 2, 2>::new();
+            assert_eq!(
+                registry.stage(BootMemoryImportStreamView::parse(&child_words).unwrap()),
+                Err(MmBootRegistryError::CapacityExceeded)
+            );
+            assert_eq!(registry.phase(), MmBootRegistryPhase::Vacant);
+            assert_eq!(registry.header(), None);
+            assert!(
+                registry.root(0).is_none()
+                    && registry.object(0).is_none()
+                    && registry.page(0).is_none()
+            );
+
+            let mut workspace_words = bulk_fixture();
+            // Each root's one page fits its own ceiling; two actual pages exceed the parent.
+            workspace_words[31 + dimension] = 1;
+            for root_index in 0..2 {
+                workspace_words[root_start + root_index * root_words + 16 + dimension] = 1;
+            }
+            let digest = compute_transfer_digest(&workspace_words);
+            put_digest(&mut workspace_words, 18, digest);
+            assert_eq!(
+                registry.stage(BootMemoryImportStreamView::parse(&workspace_words).unwrap()),
+                Err(MmBootRegistryError::CapacityExceeded)
+            );
+            assert_eq!(registry.phase(), MmBootRegistryPhase::Vacant);
+            assert_eq!(registry.header(), None);
+            assert!(
+                registry.root(0).is_none()
+                    && registry.object(0).is_none()
+                    && registry.page(0).is_none()
+            );
+
+            let valid = bulk_fixture();
+            let view = BootMemoryImportStreamView::parse(&valid).unwrap();
+            registry.stage(view).unwrap();
+            assert_eq!(
+                registry.header().unwrap().memory_policy,
+                view.header().memory_policy
+            );
+            for index in 0..2 {
+                assert_eq!(
+                    registry.root(index).unwrap().memory_limits,
+                    view.root_record(index).unwrap().memory_limits
+                );
+            }
+            assert_eq!(registry.phase(), MmBootRegistryPhase::Candidate);
+        }
+    }
+
+    pub(super) fn fixture() -> std::vec::Vec<u64> {
         let logical_words = expected_stream_words(1, 1, 1, 0).unwrap();
         let mut words = std::vec![0u64; logical_words];
         words[0] = BOOT_MEMORY_IMPORT_STREAM_MAGIC;
@@ -2206,6 +2473,26 @@ mod tests {
         words[12] = 2;
         words[13] = 2;
         put_digest(&mut words, 14, [0x22; 32]);
+        #[cfg(feature = "c4-memory-import")]
+        BootMemoryImportPolicy {
+            machine_policy_epoch: 1,
+            system_workspace_id: 3,
+            workspace_generation: 1,
+            boot_service_set_policy_digest: [0x23; 32],
+            workspace_limits: shared::resource_policy::MemoryPageLimits {
+                virtual_pages: 262_140,
+                preserve_pages: 262_140,
+                resident_pages: 262_140,
+            },
+            reserves: shared::boot_policy::MachineMemoryReserves {
+                machine_pages: 1,
+                workspace_pages: 1,
+                pager_pages: 1,
+                reclaim_pages: 1,
+            },
+        }
+        .encode(&mut words[24..38])
+        .unwrap();
 
         let root_start = BOOT_MEMORY_IMPORT_HEADER_WORDS;
         put_record_header(
@@ -2228,6 +2515,12 @@ mod tests {
         root[10] = 1;
         root[11] = pack(0, 1);
         put_digest(root, 12, [0x62; 32]);
+        #[cfg(feature = "c4-memory-import")]
+        {
+            root[16] = 262_140;
+            root[17] = 262_140;
+            root[18] = 262_140;
+        }
 
         let object_start = root_start
             + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
@@ -2292,7 +2585,7 @@ mod tests {
         words
     }
 
-    fn bulk_fixture() -> std::vec::Vec<u64> {
+    pub(super) fn bulk_fixture() -> std::vec::Vec<u64> {
         let baseline = fixture();
         let baseline_view = BootMemoryImportStreamView::parse(&baseline).unwrap();
         let mut root_template = [0u64; BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS];
@@ -2316,6 +2609,26 @@ mod tests {
         words[12] = 3;
         words[13] = 3;
         put_digest(&mut words, 14, [0x22; 32]);
+        #[cfg(feature = "c4-memory-import")]
+        BootMemoryImportPolicy {
+            machine_policy_epoch: 1,
+            system_workspace_id: 3,
+            workspace_generation: 1,
+            boot_service_set_policy_digest: [0x23; 32],
+            workspace_limits: shared::resource_policy::MemoryPageLimits {
+                virtual_pages: 262_140,
+                preserve_pages: 262_140,
+                resident_pages: 262_140,
+            },
+            reserves: shared::boot_policy::MachineMemoryReserves {
+                machine_pages: 1,
+                workspace_pages: 1,
+                pager_pages: 1,
+                reclaim_pages: 1,
+            },
+        }
+        .encode(&mut words[24..38])
+        .unwrap();
 
         let root_words =
             BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS;
@@ -2341,6 +2654,12 @@ mod tests {
                 root[10] = 2;
                 root[11] = pack(1, 1);
                 put_digest(root, 12, [0x64; 32]);
+                #[cfg(feature = "c4-memory-import")]
+                {
+                    root[16] = 4;
+                    root[17] = 4;
+                    root[18] = 4;
+                }
             }
         }
 
@@ -2499,7 +2818,7 @@ mod tests {
         let caller = driver_caller();
         let acquire_bulk =
             shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW;
-        let allowed = [&[acquire_bulk][..]];
+        let allowed = [MmSystemMemoryOperations::new(&[acquire_bulk]).unwrap()];
 
         assert_eq!(
             registry.authorize_system_memory_request(mm_envelope(caller, acquire_bulk), &allowed),
@@ -2522,7 +2841,10 @@ mod tests {
 
         let reserve = shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT;
         assert_eq!(
-            registry.authorize_system_memory_request(mm_envelope(caller, reserve), &[&[reserve]]),
+            registry.authorize_system_memory_request(
+                mm_envelope(caller, reserve),
+                &[MmSystemMemoryOperations::new(&[reserve]).unwrap()]
+            ),
             Ok(())
         );
         let prepared = projection(
@@ -2543,7 +2865,7 @@ mod tests {
         registry.mark_ready().unwrap();
         let caller = driver_caller();
         let operation = shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT;
-        let allowed = [&[operation][..]];
+        let allowed = [MmSystemMemoryOperations::new(&[operation]).unwrap()];
 
         let first = projection(
             registry
@@ -2563,6 +2885,10 @@ mod tests {
             },
             ReceivedCallerIdentity {
                 workspace_id: 4,
+                ..caller
+            },
+            ReceivedCallerIdentity {
+                workspace_generation: 2,
                 ..caller
             },
             ReceivedCallerIdentity {
@@ -2603,7 +2929,7 @@ mod tests {
     fn system_memory_gate_validates_phase_envelope_and_per_root_policy_shape() {
         let caller = driver_caller();
         let operation = shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT;
-        let allowed = [&[operation][..]];
+        let allowed = [MmSystemMemoryOperations::new(&[operation]).unwrap()];
         let envelope = mm_envelope(caller, operation);
         let registry = MmBootRegistry::<1, 1, 1>::new();
         assert_eq!(
@@ -2640,7 +2966,7 @@ mod tests {
             Err(MmRuntimeLayoutError::UnauthorizedCaller)
         );
         assert_eq!(
-            registry.authorize_system_memory_request(envelope, &[&[]]),
+            registry.authorize_system_memory_request(envelope, &[MmSystemMemoryOperations::EMPTY]),
             Err(MmRuntimeLayoutError::UnauthorizedCaller)
         );
         assert_eq!(
@@ -2648,20 +2974,18 @@ mod tests {
             Err(MmRuntimeLayoutError::WrongPhase)
         );
         assert_eq!(
-            registry.authorize_system_memory_request(envelope, &[&[][..], &[][..]]),
+            registry
+                .authorize_system_memory_request(envelope, &[MmSystemMemoryOperations::EMPTY; 2]),
             Err(MmRuntimeLayoutError::WrongPhase)
         );
+        // Noncanonical order and unknown operations cannot enter an owned roster value.
+        assert!(MmSystemMemoryOperations::new(&[OperationId(2), operation]).is_none());
+        assert!(MmSystemMemoryOperations::new(&[OperationId(99)]).is_none());
+        #[cfg(not(feature = "c4-memory-import"))]
         assert_eq!(
             registry.authorize_system_memory_request(
                 envelope,
-                &[&[shared::kernel_abi::OperationId(2), operation][..]]
-            ),
-            Err(MmRuntimeLayoutError::WrongPhase)
-        );
-        assert_eq!(
-            registry.authorize_system_memory_request(
-                envelope,
-                &[&[shared::kernel_abi::OperationId(99)][..]]
+                &[MmSystemMemoryOperations::new(&[OperationId(5)]).unwrap()]
             ),
             Err(MmRuntimeLayoutError::WrongPhase)
         );

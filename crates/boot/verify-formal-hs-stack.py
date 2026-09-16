@@ -94,6 +94,10 @@ def assembly_contract(symbols, instructions):
             if op in ("jal", "c.j", "beq", "bne", "blt", "bge", "bltu", "bgeu", "c.beqz", "c.bnez"):
                 operands[-1] = target(int(operands[-1], 16), name)
                 args = ",".join(operands)
+            if op == "c.j":
+                # Linker relaxation may compress an unconditional jump. Both encodings write
+                # x0, preserve sp/ra and must still resolve to the exact audited target.
+                op, args = "jal", f"zero,{args}"
             lines.append(f"{op} {args}".rstrip())
             i += 1
     return "\n".join(lines) + "\n"

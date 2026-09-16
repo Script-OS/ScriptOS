@@ -3,6 +3,7 @@
 //! This crate never grants runtime authority. Its machine-generation side validates the exact
 //! typed input also compiled into a formal boot artifact, then emits protected raw-image bytes.
 
+pub mod assembler_root;
 mod atomic_file;
 pub mod boot_bundle;
 pub mod boot_root;
@@ -11,6 +12,7 @@ pub mod bootstrap_provision;
 pub mod c3_generation;
 pub mod c3_profile;
 pub mod c3_system_boot;
+pub mod c4_profile;
 pub mod credential_root;
 pub mod dependency_bindings;
 mod elf_page_template;
@@ -30,6 +32,7 @@ mod native_selection;
 mod native_selection_import;
 pub mod native_service_bindings;
 pub mod package_publication;
+pub mod package_root;
 // Artifact builders and Native consumers use the same complete byte-verification implementation.
 pub use package_native_core::{
     native_dynamic, native_elf, native_load, native_profile, package_record,
@@ -60,7 +63,7 @@ mod tests {
         assert_eq!(manifest.trusted_keys().len(), 1);
         assert_eq!(manifest.control_pages(), qemu_virt_m1_c3::CONTROL_PAGES);
         assert_eq!(manifest.slots(), qemu_virt_m1_c3::BOOT_SLOTS);
-        assert_eq!(manifest.normal_block_namespace_start_lba(), 67_584);
+        assert_eq!(manifest.normal_block_namespace_start_lba(), 133_120);
         assert_eq!(
             qemu_virt_m1_c3::kernel_bootstrap_policy(),
             (

@@ -45,7 +45,7 @@ const OBJECTS: [&[u8]; 3] = [
 const PROOF: &[u8] = include_bytes!("fixtures/native-provenance/consumer.provenance");
 
 fn domain() -> RawStoreDomainId {
-    RawStoreDomainId::new(1).unwrap()
+    shared::system_boot::PACKAGE_RAW_STORE_DOMAIN
 }
 fn raw_id(bytes: &[u8]) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
@@ -93,6 +93,7 @@ fn machine<'a>(
         epoch,
         keys,
         base.boot_service_set_policy(),
+        packaging::qemu_virt_m1_c3::bootstrap_catalog_binding(),
     )
     .unwrap()
 }

@@ -73,6 +73,21 @@ class ElfContractTests(unittest.TestCase):
     def test_canonical_elf_matches_exact_contract(self):
         self.assertEqual(self.baseline, self.expected)
 
+    def test_unconditional_jump_relaxation_preserves_exact_target_and_link_register(self):
+        instructions = dict(self.instructions)
+        pc = self.function_pcs("_formal_bootstrap_trap")[-1]
+        op, operands = instructions[pc]
+        self.assertIn(op, ("jal", "c.j"))
+        target = operands.split(",")[-1]
+        for equivalent in [("c.j", target), ("jal", f"zero,{target}")]:
+            instructions[pc] = equivalent
+            self.assertEqual(HELPER.assembly_contract(self.symbols, instructions), self.expected)
+        instructions[pc] = ("jal", f"ra,{target}")
+        self.assert_mutation_rejected(instructions)
+        wrong_target = format(self.symbols["_formal_bootstrap_trap"][0], "#x")
+        instructions[pc] = ("c.j", wrong_target)
+        self.assert_mutation_rejected(instructions)
+
     def test_saved_handoff_sp_offset_is_rejected(self):
         instructions = dict(self.instructions)
         pc = next(

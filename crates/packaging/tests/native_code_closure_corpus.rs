@@ -18,7 +18,7 @@ use packaging::native_deployment_bindings::{
 };
 use packaging::native_elf::NativeElfDeclarations;
 use packaging::native_load::NativeLoadRecipe;
-use packaging::native_load_plan::{NativeLoadPlan, NativeLoadPlanProjection};
+use packaging::native_load_plan::NativeLoadPlan;
 use packaging::state_bindings::{self, StateBindings};
 use shared::build_provenance::{provenance_signing_key_id, TrustedProvenanceKey};
 use shared::entry_contract::Purpose;
@@ -252,25 +252,6 @@ fn with_checked_plan(
     )
     .unwrap();
     let plan = NativeLoadPlan::check(&deployment, owner, 0).unwrap();
-    let projection = plan.projection();
-    let parsed = NativeLoadPlanProjection::parse(&projection).unwrap();
-    parsed.check(&plan).unwrap();
-    assert_eq!(
-        parsed.source_assembly_content(),
-        plan.source_assembly_content()
-    );
-    assert_eq!(parsed.target(), plan.target());
-    assert_eq!(parsed.related_selection(), plan.related_selection());
-    assert_eq!(parsed.namespace(), namespace.namespace_projection());
-    assert_eq!(
-        parsed.code(),
-        capabilities.instances()[0]
-            .initial()
-            .services()
-            .code()
-            .code_projection()
-    );
-    assert_eq!(parsed.member_count(), plan.members().len());
     run(&plan, &deployment);
 }
 

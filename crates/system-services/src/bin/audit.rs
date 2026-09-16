@@ -14,6 +14,7 @@ use runtime_native::{
 #[cfg(target_os = "scriptos")]
 use shared::{
     kernel_abi::{AbsoluteDeadline, KernelStatus},
+    startup_abi::StartupEnvironment,
     system_boot::{
         audit_boot_clock_handle, audit_failure_digest, audit_ready_contract_digest,
         audit_stream_handle, AUDIT_ENTRY_CONTRACT_ID, AUDIT_SPOOL_BYTES, AUDIT_SPOOL_RECORD_BYTES,
@@ -30,7 +31,13 @@ runtime_native::scriptos_native_entry!(audit_main);
 
 #[cfg(target_os = "scriptos")]
 fn audit_main(context: StartupContext<'static>) -> ! {
-    if context.data().header().entry_contract != AUDIT_ENTRY_CONTRACT_ID {
+    let data = context.data();
+    let header = data.header();
+    if header.entry_contract != AUDIT_ENTRY_CONTRACT_ID
+        || header.argv_count != 0
+        || header.environment != StartupEnvironment::NoEnvironment
+        || data.require_absent_provisioning().is_err()
+    {
         fail_before_ready(1, KernelStatus::AbiRevisionMismatch);
     }
     let ready = TrapCall::boot_root_ready(audit_ready_contract_digest())

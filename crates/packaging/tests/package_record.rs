@@ -46,6 +46,7 @@ fn machine<'a>(
         epoch,
         keys,
         base.boot_service_set_policy(),
+        packaging::qemu_virt_m1_c3::bootstrap_catalog_binding(),
     )
     .unwrap()
 }
@@ -451,7 +452,8 @@ fn current_record_check_keeps_old_snapshot_but_requires_current_trust_and_bytes(
     let bytes = make_record(MANIFEST, &objects, &[PROOF], old_policy, &mut storage);
 
     let extra_signing = SigningKey::from_bytes(&[42; 32]);
-    let current_keys = [fixture_key(), key(extra_signing.verifying_key().to_bytes())];
+    let mut current_keys = [fixture_key(), key(extra_signing.verifying_key().to_bytes())];
+    current_keys.sort_by_key(|key| key.key_id());
     let current_machine = machine(1, &current_keys);
     let current_policy = current_machine.provenance_policy();
     assert_eq!(

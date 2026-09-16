@@ -578,7 +578,20 @@ impl<const N: usize, const QUEUE: usize> EndpointArena<N, QUEUE> {
         {
             return Err(KernelStatus::OperationDenied);
         }
-        if interests == 0 || interests & !ENDPOINT_REQUEST_AVAILABLE != 0 {
+        let fault_mask = match live.state {
+            EndpointState::Published { publication, .. }
+                if publication.interface_id
+                    == shared::memory_service::MM_SYSTEM_MEMORY_INTERFACE_ID
+                    && publication.interface_revision
+                        == shared::memory_service::MM_SYSTEM_MEMORY_INTERFACE_REVISION
+                    && publication.operation_set_id
+                        == shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_SET_ID =>
+            {
+                shared::kernel_abi::ENDPOINT_FAULT_AVAILABLE
+            }
+            _ => 0,
+        };
+        if interests == 0 || interests & !(ENDPOINT_REQUEST_AVAILABLE | fault_mask) != 0 {
             return Err(KernelStatus::InvalidDescriptor);
         }
         Ok(live.wait_source)
@@ -676,8 +689,22 @@ impl<const PREFIX: usize> PreparedEndpointReceive<PREFIX> {
         self.count
     }
 
-    pub(crate) const fn final_readiness(&self) -> u32 {
-        self.final_readiness
+    /// Project the FIFO-owned bit into the current source level immediately before the outer
+    /// WaitCore preview. A prefix may have been narrowed since its original queue snapshot;
+    /// neither that narrowing nor dequeue may consume another producer's readiness.
+    pub(crate) fn readiness_event<const T: usize, const S: usize, const R: usize>(
+        &self,
+        waits: &WaitCore<T, S, R>,
+    ) -> Result<(WaitSourceId, u32, bool), KernelStatus> {
+        Ok((
+            self.wait_source,
+            waits.readiness_after_update(
+                self.wait_source,
+                ENDPOINT_REQUEST_AVAILABLE,
+                self.final_readiness,
+            )?,
+            false,
+        ))
     }
 
     pub(crate) fn entries(&self) -> &[Option<ObjectRef>] {
@@ -1395,9 +1422,14 @@ impl<
         if live.queue_len == live.queue_capacity {
             return Err(KernelStatus::ResourceExhausted);
         }
+        let readiness = self.waits.readiness_after_update(
+            live.wait_source,
+            ENDPOINT_REQUEST_AVAILABLE,
+            ENDPOINT_REQUEST_AVAILABLE,
+        )?;
         unsafe {
             self.waits.preflight_publish_readiness_batch_into::<1>(
-                &[(live.wait_source, ENDPOINT_REQUEST_AVAILABLE, false)],
+                &[(live.wait_source, readiness, false)],
                 core::ptr::addr_of_mut!((*output).readiness),
             )?;
             core::ptr::addr_of_mut!((*output).endpoint).write(endpoint);
@@ -1464,11 +1496,15 @@ impl<
         let expected = self.preflight_receive(endpoint, provider, endpoint_epoch)?;
         let live = *self.locate_published(endpoint)?;
         let next_len = live.queue_len - 1;
-        let readiness = if next_len == 0 {
-            0
-        } else {
-            ENDPOINT_REQUEST_AVAILABLE
-        };
+        let readiness = self.waits.readiness_after_update(
+            live.wait_source,
+            ENDPOINT_REQUEST_AVAILABLE,
+            if next_len == 0 {
+                0
+            } else {
+                ENDPOINT_REQUEST_AVAILABLE
+            },
+        )?;
         let wakes = self.waits.publish_readiness(live.wait_source, readiness)?;
         let mut received = live;
         let invocation = received.queue[received.queue_head]
@@ -2170,6 +2206,62 @@ mod tests {
         assert_eq!(received.invocation, invocation);
         assert_eq!(authority.queue_len(endpoint), Ok(0));
         assert_eq!(authority.waits.take_result(wait).unwrap().user_key, 77);
+    }
+
+    #[test]
+    fn fifo_changes_preserve_other_source_readiness_through_narrowed_receive() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
+        authority
+            .publish_fixture(endpoint, provider, publication())
+            .unwrap();
+        let source = authority.locate_published(endpoint).unwrap().wait_source;
+        // A second internal producer owns this bit. No public fault operation is admitted yet.
+        authority.waits.publish_readiness(source, 2).unwrap();
+        let first = object(HandleType::Invocation, 8);
+        let second = object(HandleType::Invocation, 9);
+        authority.enqueue_bound_invocation(endpoint, first).unwrap();
+        authority
+            .enqueue_bound_invocation(endpoint, second)
+            .unwrap();
+        assert_eq!(authority.waits.source_snapshot(source), Ok((3, 3)));
+        let mut prefix = authority
+            .preflight_receive_prefix::<2>(endpoint, provider, 1)
+            .unwrap();
+        prefix.select_count_in_place(1).unwrap();
+        let event = prefix.readiness_event(authority.waits).unwrap();
+        assert_eq!(event, (source, 3, false));
+        let preview = authority
+            .waits
+            .preflight_publish_readiness_batch::<1>(&[event])
+            .unwrap();
+        authority.waits.commit_publish_readiness_batch(preview);
+        authority.commit_receive_prefix_after_readiness(prefix);
+        assert_eq!(authority.queue_len(endpoint), Ok(1));
+        assert_eq!(authority.waits.source_snapshot(source), Ok((4, 3)));
+        assert_eq!(
+            authority.receive(endpoint, provider, 1).unwrap().invocation,
+            second
+        );
+        assert_eq!(authority.waits.source_snapshot(source), Ok((5, 2)));
+        authority.enqueue_bound_invocation(endpoint, first).unwrap();
+        let prefix = authority
+            .preflight_receive_prefix::<2>(endpoint, provider, 1)
+            .unwrap();
+        // Derive the full level at wait preflight, not at the earlier queue snapshot.
+        authority.waits.publish_readiness(source, 1).unwrap();
+        let event = prefix.readiness_event(authority.waits).unwrap();
+        assert_eq!(event, (source, 0, false));
+        let preview = authority
+            .waits
+            .preflight_publish_readiness_batch::<1>(&[event])
+            .unwrap();
+        authority.waits.commit_publish_readiness_batch(preview);
+        authority.commit_receive_prefix_after_readiness(prefix);
+        assert_eq!(authority.waits.source_snapshot(source), Ok((8, 0)));
     }
 
     #[test]

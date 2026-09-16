@@ -5,8 +5,6 @@ edition = "2021"
 description = "ScriptOS filesystem crate (Asterinas-shaped): vfs/ + fs_impls/"
 
 [dependencies]
-# FS-RAM：8KiB 内容走 mem::Heap（不并进服务 1MiB 堆）。
-mem = { path = "../mem" }
 # FS-LORE：virtual_ino 转发。lore-store 不依赖本 crate。
 lore-store = { path = "../lore-store" }
 # FS-FAT：optional。guest 用 `disk`（alloc+lfn，无 std/unicode/chrono/log_level）。

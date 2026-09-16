@@ -57,13 +57,11 @@ fn write_plan(file: &mut File, plan: &impl RawStoreDurableGenerationPlan) -> Res
         let authored = plan.render_write_set_page(i, &mut page)?;
         write_at(file, authored.offset(), &page)?;
     }
-    write_at(file, plan.transaction_offset(), plan.transaction_page())?;
+    plan.render_transaction_page(&mut page)?;
+    write_at(file, plan.transaction_offset(), &page)?;
     file.sync_all()?;
-    write_at(
-        file,
-        plan.inactive_anchor_offset(),
-        plan.inactive_anchor_page(),
-    )?;
+    plan.render_inactive_anchor_page(&mut page)?;
+    write_at(file, plan.inactive_anchor_offset(), &page)?;
     file.sync_all()?;
     Ok(())
 }

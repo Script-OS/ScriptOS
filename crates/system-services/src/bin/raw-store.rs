@@ -1,4 +1,4 @@
-//! C3 persistent raw-store root artifact boundary.
+//! Persistent raw-store root for the selected compiled boot contract.
 //!
 //! This target artifact proves the exact Native entry contract, acquires the two owner-local block
 //! buffers from SYSTEM MM, then drives anchor, reserved-prefix, allocation, transaction,
@@ -60,10 +60,11 @@ use shared::{
         RawStoreMutationTerminal, RawStoreObjectAuthoringPage, RawStoreObjectClosure,
         RawStoreObjectHeaderView, RawStoreObjectLookupVerifier, RawStoreObjectMergeVerifier,
         RawStoreObjectPutBeginAdmission, RawStoreObjectPutClaimMatch, RawStoreObjectPutIntent,
-        RawStoreObjectPutObjectMatch, RawStoreObjectRangeVerifier, RawStoreObjectRecordVerifier,
-        RawStoreObjectReferenceClosure, RawStoreObjectReferenceVerifier,
-        RawStoreObjectReleaseClaimMatch, RawStoreObjectReleaseIntent, RawStorePhysicalPageLedger,
-        RawStorePhysicalWriteSetVerifier, RawStoreReceiptAuthoringPage, RawStoreReceiptCowPath,
+        RawStoreObjectPutNewRefCowLayout, RawStoreObjectPutObjectMatch,
+        RawStoreObjectRangeVerifier, RawStoreObjectRecordVerifier, RawStoreObjectReferenceClosure,
+        RawStoreObjectReferenceVerifier, RawStoreObjectReleaseClaimMatch,
+        RawStoreObjectReleaseIntent, RawStorePhysicalPageLedger, RawStorePhysicalWriteSetVerifier,
+        RawStoreReceiptAuthoringPage, RawStoreReceiptCowLayout, RawStoreReceiptCowPath,
         RawStoreRefAuthoringPage, RawStoreRefCasIntent, RawStoreRefCasMatch, RawStoreRefCowShape,
         RawStoreRefLeftBoundaryFact, RawStoreRefLookupVerifier, RawStoreReservedPrefixVerifier,
         RawStoreRootPair, RawStoreSegmentPageLedger, RawStoreSelectedTransaction,
@@ -83,17 +84,31 @@ use shared::{
         RawStoreRefObservation, RawStoreServiceReply, RawStoreSessionObservation,
         RAW_STORE_SERVICE_MAX_CHUNK_BYTES, RAW_STORE_SERVICE_OPERATIONS,
     },
+    startup_abi::StartupEnvironment,
     system_boot::{
         raw_store_block_endpoint_handle, raw_store_boot_clock_handle, raw_store_failure_digest,
         raw_store_memory_endpoint_handle, raw_store_process_self_handle,
-        raw_store_service_endpoint_handle, C3_RAW_STORE_BOOT_DOMAIN_BINDINGS,
-        C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT, C3_RAW_STORE_ROOT_INDEX, C3_ROOT_ROLE_IDS,
+        raw_store_service_endpoint_handle, C3_RAW_STORE_ROOT_INDEX, C3_ROOT_ROLE_IDS,
         RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, RAW_STORE_BLOCK_READ_PROFILE_KEY,
         RAW_STORE_BLOCK_WRITE_PROFILE_KEY, RAW_STORE_ENTRY_CONTRACT_ID,
         RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES,
         RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES, RAW_STORE_MOUNT_MAX_SEGMENT_COUNT,
         RAW_STORE_RECEIVE_WINDOW_TICKS, RAW_STORE_REQUEST_WINDOW_TICKS,
     },
+};
+
+#[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
+use shared::system_boot::{
+    c4_raw_store_ready_contract_digest as runtime_ready_contract_digest,
+    C4_RAW_STORE_BOOT_DOMAIN_BINDINGS as RUNTIME_DOMAIN_BINDINGS,
+    C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT,
+    C4_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT as RUNTIME_STAGING_SLOTS,
+};
+#[cfg(all(target_os = "scriptos", not(feature = "c4-memory-import")))]
+use shared::system_boot::{
+    raw_store_ready_contract_digest as runtime_ready_contract_digest,
+    C3_RAW_STORE_BOOT_DOMAIN_BINDINGS as RUNTIME_DOMAIN_BINDINGS,
+    C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT as RUNTIME_STAGING_SLOTS,
 };
 
 #[cfg(target_os = "scriptos")]
@@ -128,7 +143,7 @@ unsafe impl<T> Sync for SingleThreadState<T> {}
 
 /// Owner-private metadata and path scratch reserved for the durable ObjectPut commit.
 ///
-/// This is ordinary BSS, not a provider mapping or a disk structure.  The three paths must be
+/// This is zero-file-byte Secret scratch, not a client Buffer or a disk structure. The paths must be
 /// simultaneously live while a commit prepares Receipt, Object and claim trees; allocation
 /// authoring remains in the existing mount scratch and is deliberately not duplicated here.
 #[cfg(target_os = "scriptos")]
@@ -181,7 +196,8 @@ impl RawStoreMutationScratch {
 /// context, both block data-plane buffers and the exact staging/table pair. There is no state in
 /// which Receive can observe only a subset of these facts. Dropping this value scrubs the segment
 /// ledger, stream metadata, transfer scratch, mutation scratch and staging bytes through their
-/// existing owners.
+/// existing owners. Fatal ProcessExit does not unwind Rust: its frozen Secret mappings remain
+/// subject to the kernel's original D90/D130 detach, scrub and reclaim ordering.
 #[cfg(target_os = "scriptos")]
 struct RawStoreServiceOwner<'ledger, 'staging, 'transfer, 'mutation> {
     boot_context: ProcessBootContextObservation,
@@ -189,8 +205,8 @@ struct RawStoreServiceOwner<'ledger, 'staging, 'transfer, 'mutation> {
     read_buffer: RawHandle,
     write_buffer: RawHandle,
     mounted: Option<RawStoreAdmittedGeneration<'ledger>>,
-    staging: RawStoreObjectPutStagingArena<'staging, C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>,
-    streams: RawStoreObjectPutStreamTable<C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>,
+    staging: RawStoreObjectPutStagingArena<'staging, RUNTIME_STAGING_SLOTS>,
+    streams: &'mutation mut RawStoreObjectPutStreamTable<RUNTIME_STAGING_SLOTS>,
     transfer_scratch: &'transfer mut [u8; TRANSFER_SCRATCH_BYTES],
     mutation_scratch: &'mutation mut RawStoreMutationScratch,
 }
@@ -208,6 +224,9 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         staging_pages: &'staging mut [[u8; PAGE_BYTES]],
         transfer_scratch: &'transfer mut [u8; TRANSFER_SCRATCH_BYTES],
         mutation_scratch: &'mutation mut RawStoreMutationScratch,
+        stream_storage: &'mutation mut MaybeUninit<
+            RawStoreObjectPutStreamTable<RUNTIME_STAGING_SLOTS>,
+        >,
     ) -> Result<Self, RawStoreObjectPutStreamError> {
         mutation_scratch.scrub();
         let read = read_buffer
@@ -226,15 +245,12 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         {
             return Err(RawStoreObjectPutStreamError::InvalidPolicy);
         }
-        let staging =
-            RawStoreObjectPutStagingArena::<C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>::new(
-                staging_pages,
-            )?;
-        let streams =
-            RawStoreObjectPutStreamTable::<C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>::new(
-                mounted.physical_closure().store_id(),
-                &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS,
-            )?;
+        let staging = RawStoreObjectPutStagingArena::<RUNTIME_STAGING_SLOTS>::new(staging_pages)?;
+        let streams = RawStoreObjectPutStreamTable::<RUNTIME_STAGING_SLOTS>::new(
+            mounted.physical_closure().store_id(),
+            &RUNTIME_DOMAIN_BINDINGS,
+        )?;
+        let streams = stream_storage.write(streams);
         Ok(Self {
             boot_context,
             geometry,
@@ -259,7 +275,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             envelope,
             self.boot_context.boot_generation(),
             self.boot_context.system_workspace(),
-            &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS,
+            &RUNTIME_DOMAIN_BINDINGS,
         )
     }
 
@@ -1772,33 +1788,26 @@ fn lookup_current_ref_exact(
 impl<'ledger, 'staging, 'transfer, 'mutation>
     RawStoreServiceOwner<'ledger, 'staging, 'transfer, 'mutation>
 {
-    /// Atomically publish the completed owner and enter its sole serialized request loop. No
-    /// fallible initialization is permitted after the Ready edge.
-    fn publish_ready_and_serve(self) -> ! {
-        let mut owner = Some(self);
-        let ready =
-            match TrapCall::boot_root_ready(shared::system_boot::raw_store_ready_contract_digest())
-            {
-                Ok(ready) => ready,
-                Err(status) => {
-                    drop(owner);
-                    fail_before_ready(RawStoreBootstrapFailureStage::Ready, status)
-                }
-            };
-        match invoke(ready).and_then(KernelCallSuccess::expect_empty) {
-            Ok(()) => match owner.take() {
-                Some(owner) => owner.serve(),
-                None => fail_after_ready(),
-            },
-            Err(error) => {
-                let status = kernel_call_failure_status(error);
-                drop(owner);
-                fail_before_ready(RawStoreBootstrapFailureStage::Ready, status)
-            }
+    /// Publish the completed owner and enter its sole serialized request loop. This returns only
+    /// on Ready failure, dropping the owner in place before the entry declares bootstrap failure.
+    /// No fallible initialization is permitted after the Ready edge.
+    fn publish_ready_and_serve(mut self) -> KernelStatus {
+        if let Err(status) = self.publish_ready() {
+            return status;
         }
+        self.serve()
     }
 
-    fn serve(mut self) -> ! {
+    // Ready hashing and invocation temporaries end before the serialized service loop.
+    #[inline(never)]
+    fn publish_ready(&self) -> Result<(), KernelStatus> {
+        let ready = TrapCall::boot_root_ready(runtime_ready_contract_digest())?;
+        invoke(ready)
+            .and_then(KernelCallSuccess::expect_empty)
+            .map_err(kernel_call_failure_status)
+    }
+
+    fn serve(&mut self) -> ! {
         let mut expected_sequence = 0;
         loop {
             let wait_deadline = service_deadline(RAW_STORE_RECEIVE_WINDOW_TICKS)
@@ -2123,6 +2132,7 @@ fn verify_existing_object_record(
 #[cfg(target_os = "scriptos")]
 impl Drop for RawStoreServiceOwner<'_, '_, '_, '_> {
     fn drop(&mut self) {
+        self.streams.scrub();
         self.transfer_scratch.fill(0);
         self.mutation_scratch.scrub();
     }
@@ -2151,88 +2161,28 @@ fn commit_new_object_put<
     object_pages: &'object_pages mut [RawStoreObjectAuthoringPage],
     ref_pages: &'ref_pages mut [RawStoreRefAuthoringPage],
 ) -> RawStoreCommitOutcome<(RawStoreObjectPutCommitTicket, RawStoreCommitDisposition)> {
-    let shape = match receipt_path.plan_terminal(RawStoreMutationTerminal::ObjectPutNew) {
-        Ok(shape) => shape,
-        Err(_) => {
-            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
-            drop(authorized);
-            return RawStoreCommitOutcome::Fatal;
-        }
-    };
     let Some(mounted) = mounted_slot.as_ref() else {
         allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
         drop(authorized);
         return RawStoreCommitOutcome::Fatal;
     };
-    let receipt = match mounted.layout_receipt_cow(shape, receipt_pages) {
-        Ok(v) => v,
-        Err(RawStoreFormatError::InvalidAllocationCursor) => {
+    let (receipt, reference) = match prepare_new_object_put_layouts(
+        mounted,
+        receipt_path,
+        authorized,
+        receipt_pages,
+        object_pages,
+        ref_pages,
+    ) {
+        Ok(layouts) => layouts,
+        Err(RawStorePreIoVerificationError::Provider(status)) => {
             allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
-            drop(authorized);
             return RawStoreCommitOutcome::Provider {
-                status: RawStoreProviderStatus::ResourceExhausted,
+                status,
                 context: (ticket, RawStoreCommitDisposition::New),
             };
         }
-        Err(_) => {
-            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
-            drop(authorized);
-            return RawStoreCommitOutcome::Fatal;
-        }
-    };
-    let record = match mounted.layout_object_put_new_record(&receipt, authorized) {
-        Ok(v) => v,
-        Err(RawStoreFormatError::InvalidAllocationCursor) => {
-            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
-            return RawStoreCommitOutcome::Provider {
-                status: RawStoreProviderStatus::ResourceExhausted,
-                context: (ticket, RawStoreCommitDisposition::New),
-            };
-        }
-        Err(_) => {
-            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
-            return RawStoreCommitOutcome::Fatal;
-        }
-    };
-    let object_shape = match record.plan_object_cow_shape() {
-        Ok(v) => v,
-        Err(_) => {
-            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
-            return RawStoreCommitOutcome::Fatal;
-        }
-    };
-    let object =
-        match mounted.layout_object_put_new_object_cow(&receipt, object_shape, object_pages) {
-            Ok(v) => v,
-            Err(RawStoreFormatError::InvalidAllocationCursor) => {
-                allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
-                return RawStoreCommitOutcome::Provider {
-                    status: RawStoreProviderStatus::ResourceExhausted,
-                    context: (ticket, RawStoreCommitDisposition::New),
-                };
-            }
-            Err(_) => {
-                allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
-                return RawStoreCommitOutcome::Fatal;
-            }
-        };
-    let ref_shape = match object.plan_ref_cow_shape() {
-        Ok(v) => v,
-        Err(_) => {
-            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
-            return RawStoreCommitOutcome::Fatal;
-        }
-    };
-    let reference = match mounted.layout_object_put_new_ref_cow(&receipt, ref_shape, ref_pages) {
-        Ok(v) => v,
-        Err(RawStoreFormatError::InvalidAllocationCursor) => {
-            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
-            return RawStoreCommitOutcome::Provider {
-                status: RawStoreProviderStatus::ResourceExhausted,
-                context: (ticket, RawStoreCommitDisposition::New),
-            };
-        }
-        Err(_) => {
+        Err(RawStorePreIoVerificationError::Integrity) => {
             allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
             return RawStoreCommitOutcome::Fatal;
         }
@@ -2272,10 +2222,110 @@ fn commit_new_object_put<
         deadline,
         mounted_slot,
         |plan| plan.recover_before_device_effect(),
-        |plan| plan.promote_after_durable(),
+        |plan, page| plan.promote_after_durable(page),
     );
     allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
     outcome
+}
+
+#[cfg(target_os = "scriptos")]
+// Release intermediate COW layouts before consuming the admitted owner into a durable plan.
+#[inline(never)]
+fn prepare_new_object_put_layouts<
+    'ledger,
+    'pages,
+    'object_path,
+    'claim_path,
+    'receipt,
+    'object_pages,
+    'ref_pages,
+>(
+    mounted: &RawStoreAdmittedGeneration<'ledger>,
+    receipt_path: RawStoreReceiptCowPath<'receipt>,
+    authorized: RawStoreAuthorizedObjectPutNew<'pages, 'object_path, 'claim_path>,
+    receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
+    object_pages: &'object_pages mut [RawStoreObjectAuthoringPage],
+    ref_pages: &'ref_pages mut [RawStoreRefAuthoringPage],
+) -> Result<
+    (
+        RawStoreReceiptCowLayout<'receipt, 'receipt>,
+        RawStoreObjectPutNewRefCowLayout<
+            'pages,
+            'object_path,
+            'claim_path,
+            'object_pages,
+            'ref_pages,
+        >,
+    ),
+    RawStorePreIoVerificationError,
+> {
+    let shape = match receipt_path.plan_terminal(RawStoreMutationTerminal::ObjectPutNew) {
+        Ok(shape) => shape,
+        Err(_) => {
+            drop(authorized);
+            return Err(RawStorePreIoVerificationError::Integrity);
+        }
+    };
+    let receipt = match mounted.layout_receipt_cow(shape, receipt_pages) {
+        Ok(v) => v,
+        Err(RawStoreFormatError::InvalidAllocationCursor) => {
+            drop(authorized);
+            return Err(RawStorePreIoVerificationError::Provider(
+                RawStoreProviderStatus::ResourceExhausted,
+            ));
+        }
+        Err(_) => {
+            drop(authorized);
+            return Err(RawStorePreIoVerificationError::Integrity);
+        }
+    };
+    let record = match mounted.layout_object_put_new_record(&receipt, authorized) {
+        Ok(v) => v,
+        Err(RawStoreFormatError::InvalidAllocationCursor) => {
+            return Err(RawStorePreIoVerificationError::Provider(
+                RawStoreProviderStatus::ResourceExhausted,
+            ));
+        }
+        Err(_) => {
+            return Err(RawStorePreIoVerificationError::Integrity);
+        }
+    };
+    let object_shape = match record.plan_object_cow_shape() {
+        Ok(v) => v,
+        Err(_) => {
+            return Err(RawStorePreIoVerificationError::Integrity);
+        }
+    };
+    let object =
+        match mounted.layout_object_put_new_object_cow(&receipt, object_shape, object_pages) {
+            Ok(v) => v,
+            Err(RawStoreFormatError::InvalidAllocationCursor) => {
+                return Err(RawStorePreIoVerificationError::Provider(
+                    RawStoreProviderStatus::ResourceExhausted,
+                ));
+            }
+            Err(_) => {
+                return Err(RawStorePreIoVerificationError::Integrity);
+            }
+        };
+    let ref_shape = match object.plan_ref_cow_shape() {
+        Ok(v) => v,
+        Err(_) => {
+            return Err(RawStorePreIoVerificationError::Integrity);
+        }
+    };
+    let reference = match mounted.layout_object_put_new_ref_cow(&receipt, ref_shape, ref_pages) {
+        Ok(v) => v,
+        Err(RawStoreFormatError::InvalidAllocationCursor) => {
+            return Err(RawStorePreIoVerificationError::Provider(
+                RawStoreProviderStatus::ResourceExhausted,
+            ));
+        }
+        Err(_) => {
+            return Err(RawStorePreIoVerificationError::Integrity);
+        }
+    };
+    Ok((receipt, reference))
 }
 
 #[cfg(target_os = "scriptos")]
@@ -2358,7 +2408,7 @@ fn commit_existing_claim_fields<'ledger, 'pages, 'path, 'receipt>(
         deadline,
         mounted_slot,
         |plan| plan.recover_before_device_effect(),
-        |plan| plan.promote_after_durable(),
+        |plan, page| plan.promote_after_durable(page),
     );
     allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
     outcome
@@ -2378,7 +2428,10 @@ fn commit_runtime_generation_plan<'ledger, P, C, R, M>(
 where
     P: RawStoreDurableGenerationPlan,
     R: FnOnce(P) -> RawStoreAdmittedGeneration<'ledger>,
-    M: FnOnce(P) -> Result<RawStoreAdmittedGeneration<'ledger>, RawStoreFormatError>,
+    M: FnOnce(
+        P,
+        &mut [u8; RAW_STORE_PAGE_BYTES],
+    ) -> Result<RawStoreAdmittedGeneration<'ledger>, RawStoreFormatError>,
 {
     match commit_generation_plan(
         geometry,
@@ -2401,7 +2454,9 @@ where
             return RawStoreCommitOutcome::Fatal;
         }
     }
-    let mounted = match promote(plan) {
+    // SAFETY: both Flushes and all Write invocation cleanup succeeded. The sole owner can now
+    // reuse its returned mapping as scratch; promotion reconstructs bytes from the plan itself.
+    let mounted = match promote(plan, unsafe { &mut *BLOCK_WRITE_BUFFER.0.get() }) {
         Ok(v) => v,
         Err(_) => return RawStoreCommitOutcome::Fatal,
     };
@@ -2490,7 +2545,7 @@ fn commit_terminal_failure<'ledger, 'path, 'receipt, 'allocation>(
         deadline,
         mounted_slot,
         |plan| plan.recover_before_device_effect(),
-        |plan| plan.promote_after_durable(),
+        |plan, page| plan.promote_after_durable(page),
     );
     allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
     outcome
@@ -2598,7 +2653,7 @@ fn commit_ref_mutation<'ledger, 'path, 'receipt, 'ref_pages, C>(
         deadline,
         mounted_slot,
         |plan| plan.recover_before_device_effect(),
-        |plan| plan.promote_after_durable(),
+        |plan, page| plan.promote_after_durable(page),
     );
     allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
     outcome
@@ -2696,6 +2751,24 @@ static ALLOCATION_AUTHORING: SingleThreadState<
 static MUTATION_SCRATCH: SingleThreadState<MaybeUninit<RawStoreMutationScratch>> =
     SingleThreadState(UnsafeCell::new(MaybeUninit::uninit()));
 
+// Same sole service owner, with its bounded metadata stored in the existing Secret region.
+// MaybeUninit is written once by successful owner construction; owner Drop scrubs the table.
+#[cfg(target_os = "scriptos")]
+#[link_section = ".scriptos.raw_store.scratch"]
+static STREAM_STORAGE: SingleThreadState<
+    MaybeUninit<RawStoreObjectPutStreamTable<RUNTIME_STAGING_SLOTS>>,
+> = SingleThreadState(UnsafeCell::new(MaybeUninit::uninit()));
+
+// Provider-private, wired payload storage. It shares the existing Secret scratch PT_LOAD but
+// has exact linker bounds so the producer can verify the compiled C4 256-page contract.
+#[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
+#[link_section = ".scriptos.raw_store.staging"]
+static OBJECT_PUT_STAGING: SingleThreadState<
+    [[u8; PAGE_BYTES]; C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT as usize],
+> = SingleThreadState(UnsafeCell::new(
+    [[0; PAGE_BYTES]; C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT as usize],
+));
+
 #[cfg(target_os = "scriptos")]
 const _: () = assert!(
     core::mem::size_of::<RawStoreSegmentPageLedger>() == RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES
@@ -2706,7 +2779,23 @@ runtime_native::scriptos_native_entry!(raw_store_main);
 
 #[cfg(target_os = "scriptos")]
 fn raw_store_main(context: StartupContext<'static>) -> ! {
-    if context.data().header().entry_contract != RAW_STORE_ENTRY_CONTRACT_ID {
+    let status = initialize_raw_store(context).publish_ready_and_serve();
+    fail_before_ready(RawStoreBootstrapFailureStage::Ready, status)
+}
+
+#[cfg(target_os = "scriptos")]
+// Mount/boot-session temporaries end before the long-lived request loop begins.
+#[inline(never)]
+fn initialize_raw_store(
+    context: StartupContext<'static>,
+) -> RawStoreServiceOwner<'static, 'static, 'static, 'static> {
+    let data = context.data();
+    let header = data.header();
+    if header.entry_contract != RAW_STORE_ENTRY_CONTRACT_ID
+        || header.argv_count != 0
+        || header.environment != StartupEnvironment::NoEnvironment
+        || data.require_absent_provisioning().is_err()
+    {
         fail_before_ready(
             RawStoreBootstrapFailureStage::EntryContract,
             KernelStatus::AbiRevisionMismatch,
@@ -2769,9 +2858,12 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
 
     let admitted = verify_mount(geometry, read_buffer);
     let mounted = commit_boot_session(geometry, write_buffer, admitted);
-    // C3 deliberately authorizes no raw-store client domain, so no ObjectPut stream or staging
-    // mapping exists in this generation. C4 supplies both together in its own root package.
-    let mut staging_pages: [[u8; PAGE_BYTES]; 0] = [];
+    #[cfg(not(feature = "c4-memory-import"))]
+    let staging_pages: &'static mut [[u8; PAGE_BYTES]] = &mut [];
+    // SAFETY: the declared Secret range belongs only to this root; the arena retains its only
+    // mutable borrow and scrubs it on construction and Drop. No client receives this mapping.
+    #[cfg(feature = "c4-memory-import")]
+    let staging_pages: &mut [[u8; PAGE_BYTES]] = unsafe { &mut *OBJECT_PUT_STAGING.0.get() };
     // SAFETY: this Secret scratch is private to the same sole root thread. The service owner keeps
     // the only mutable reference and scrubs it before releasing the owner.
     let transfer_scratch = unsafe { &mut *TRANSFER_SCRATCH.0.get() };
@@ -2788,9 +2880,11 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
         read_buffer,
         write_buffer,
         mounted,
-        &mut staging_pages,
+        staging_pages,
         transfer_scratch,
         mutation_scratch,
+        // SAFETY: entry runs once, and the service retains the sole initialized table borrow.
+        unsafe { &mut *STREAM_STORAGE.0.get() },
     )
     .unwrap_or_else(|_| {
         fail_before_ready(
@@ -2798,7 +2892,7 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
             KernelStatus::InvalidDescriptor,
         )
     });
-    owner.publish_ready_and_serve()
+    owner
 }
 
 #[cfg(target_os = "scriptos")]
@@ -3006,12 +3100,14 @@ fn commit_boot_session(
             KernelStatus::InvalidDescriptor,
         )
     });
-    plan.promote_after_durable().unwrap_or_else(|_| {
-        fail_before_ready(
-            RawStoreBootstrapFailureStage::OwnerPromotion,
-            KernelStatus::InvalidDescriptor,
-        )
-    })
+    // SAFETY: the second Flush is complete and no Block invocation retains the owner buffer.
+    plan.promote_after_durable(unsafe { &mut *BLOCK_WRITE_BUFFER.0.get() })
+        .unwrap_or_else(|_| {
+            fail_before_ready(
+                RawStoreBootstrapFailureStage::OwnerPromotion,
+                KernelStatus::InvalidDescriptor,
+            )
+        })
 }
 
 #[cfg(target_os = "scriptos")]
@@ -3063,6 +3159,8 @@ enum RawStoreCommitOutcome<C> {
 }
 
 #[cfg(target_os = "scriptos")]
+// Rendering and device I/O finish before promotion reconstructs and verifies the closure.
+#[inline(never)]
 fn commit_generation_plan(
     geometry: RawStoreGeometry,
     write_buffer: RawHandle,
@@ -3105,7 +3203,18 @@ fn commit_generation_plan(
 
     // SAFETY: no write invocation is live; the transaction bytes remain unchanged until the
     // terminal collection and Close return the original WriteTransferred owner mapping.
-    unsafe { (&mut *BLOCK_WRITE_BUFFER.0.get()).copy_from_slice(plan.transaction_page()) };
+    if plan
+        .render_transaction_page(unsafe { &mut *BLOCK_WRITE_BUFFER.0.get() })
+        .is_err()
+    {
+        match mode {
+            CommitGenerationMode::Bootstrap => fail_before_ready(
+                RawStoreBootstrapFailureStage::SessionPlan,
+                KernelStatus::InvalidDescriptor,
+            ),
+            CommitGenerationMode::Runtime { .. } => return Err(RawStoreGenerationError::Fatal),
+        }
+    }
     match mode {
         CommitGenerationMode::Bootstrap => write_owner_buffer_page(
             geometry,
@@ -3130,7 +3239,18 @@ fn commit_generation_plan(
 
     // SAFETY: the first Flush is terminal and successful. Only now may the sole root thread stage
     // the exact inactive anchor in the owner mapping.
-    unsafe { (&mut *BLOCK_WRITE_BUFFER.0.get()).copy_from_slice(plan.inactive_anchor_page()) };
+    if plan
+        .render_inactive_anchor_page(unsafe { &mut *BLOCK_WRITE_BUFFER.0.get() })
+        .is_err()
+    {
+        match mode {
+            CommitGenerationMode::Bootstrap => fail_before_ready(
+                RawStoreBootstrapFailureStage::SessionPlan,
+                KernelStatus::InvalidDescriptor,
+            ),
+            CommitGenerationMode::Runtime { .. } => return Err(RawStoreGenerationError::Fatal),
+        }
+    }
     match mode {
         CommitGenerationMode::Bootstrap => write_owner_buffer_page(
             geometry,
@@ -4237,12 +4357,7 @@ fn acquire_bulk_buffer(
         MmSystemMemoryReply::Failed(status) => {
             fail_before_ready(stage, mm_provider_failure_status(status))
         }
-        MmSystemMemoryReply::Reserved { .. }
-        | MmSystemMemoryReply::Released { .. }
-        | MmSystemMemoryReply::PinnedDmaWindow { .. }
-        | MmSystemMemoryReply::BulkBufferWindow { .. } => {
-            fail_before_ready(stage, KernelStatus::AbiRevisionMismatch)
-        }
+        _ => fail_before_ready(stage, KernelStatus::AbiRevisionMismatch),
     }
 }
 
@@ -4283,6 +4398,7 @@ fn call_mm_once(
     let start = TrapCall::mm_system_memory_invoke_start(
         raw_store_memory_endpoint_handle(),
         request,
+        RawHandle::INVALID,
         deadline,
     )
     .map_err(KernelCallError::Kernel)?;

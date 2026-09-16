@@ -1,4 +1,4 @@
-//! Host-only producer for the exact typed C3 BootServiceSet profile source.
+//! Host-only producer for typed BootServiceSet profile source.
 //!
 //! The emitted source is an immutable, authority-free Rust projection of already validated
 //! artifacts. It contains no bundle bytes, provenance, key material, parser or fallback root.
@@ -7,7 +7,8 @@ use std::fmt::Write;
 
 use shared::{
     boot_policy::{
-        BootServiceSetPolicyProfile, MachineBootRootProfile, MachineHandlePublicationProfile,
+        BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile, MachineBootRootProfile,
+        MachineHandlePublicationProfile,
     },
     boot_root::RootImagePlanView,
     device_gateway::{DeviceClass, DmaDirection, DmaIsolation, PinnedDmaKind},
@@ -83,8 +84,9 @@ pub fn emit_exact_seven_profile_source<'a>(
     }
 
     validate_exact_seven(&profiles)?;
-    BootServiceSetPolicyProfile::new(&profiles).ok_or(C3ProfileSourceError::InvalidProfile)?;
-    emit_source(&profiles)
+    let profile =
+        BootServiceSetPolicyProfile::new(&profiles).ok_or(C3ProfileSourceError::InvalidProfile)?;
+    emit_boot_service_set_profile_source(profile)
 }
 
 fn validate_exact_seven(
@@ -113,17 +115,25 @@ fn validate_exact_seven(
     Ok(())
 }
 
-fn emit_source(profiles: &[MachineBootRootProfile<'_>; 7]) -> Result<String, C3ProfileSourceError> {
+/// Emit deterministic Rust source from one already validated BootServiceSet profile.
+///
+/// The input already owns the canonical root and optional runtime-memory checks. This only
+/// serializes those facts; it does not verify provenance or grant publication authority.
+pub fn emit_boot_service_set_profile_source(
+    profile: BootServiceSetPolicyProfile<'_>,
+) -> Result<String, C3ProfileSourceError> {
+    let roots = profile.roots();
+
     let mut source = String::new();
-    source.push_str("// Generated from seven validated C3 root artifacts; do not edit.\n");
+    source.push_str("// Generated from validated root artifacts; do not edit.\n");
     source.push('\n');
 
-    for (root_index, profile) in profiles.iter().copied().enumerate() {
+    for (root_index, profile) in roots.iter().copied().enumerate() {
         for (handle_index, handle) in profile.initial_handles.iter().copied().enumerate() {
             if let MachineHandlePublicationProfile::Endpoint(endpoint) = handle.publication {
                 writeln!(
                     source,
-                    "static C3_ROOT_{root_index}_HANDLE_{handle_index}_RULES: [shared::invocation_policy::InvocationPolicyRuleProfile; {}] = [",
+                    "static ROOT_{root_index}_HANDLE_{handle_index}_RULES: [shared::invocation_policy::InvocationPolicyRuleProfile; {}] = [",
                     endpoint.rules.len()
                 )
                 .unwrap();
@@ -133,12 +143,12 @@ fn emit_source(profiles: &[MachineBootRootProfile<'_>; 7]) -> Result<String, C3P
                 source.push_str("];\n");
                 writeln!(
                     source,
-                    "static C3_ROOT_{root_index}_HANDLE_{handle_index}_ENDPOINT: shared::boot_policy::MachineEndpointPolicyProfile = shared::boot_policy::MachineEndpointPolicyProfile {{"
+                    "static ROOT_{root_index}_HANDLE_{handle_index}_ENDPOINT: shared::boot_policy::MachineEndpointPolicyProfile = shared::boot_policy::MachineEndpointPolicyProfile {{"
                 )
                 .unwrap();
                 writeln!(
                     source,
-                    "    operation_set_id: {}, invocation_policy_id: {}, trampoline_id: {}, rules: &C3_ROOT_{root_index}_HANDLE_{handle_index}_RULES,"
+                    "    operation_set_id: {}, invocation_policy_id: {}, trampoline_id: {}, rules: &ROOT_{root_index}_HANDLE_{handle_index}_RULES,"
                     , endpoint.operation_set_id, endpoint.invocation_policy_id, endpoint.trampoline_id
                 )
                 .unwrap();
@@ -147,25 +157,38 @@ fn emit_source(profiles: &[MachineBootRootProfile<'_>; 7]) -> Result<String, C3P
         }
     }
 
-    for (root_index, profile) in profiles.iter().copied().enumerate() {
+    for (root_index, profile) in roots.iter().copied().enumerate() {
         emit_handles(&mut source, root_index, profile)?;
         emit_dma_windows(&mut source, root_index, profile)?;
         emit_bulk_windows(&mut source, root_index, profile)?;
     }
 
-    source.push_str(
-        "static C3_ROOTS: [shared::boot_policy::MachineBootRootProfile<'static>; 7] = [\n",
-    );
-    for (root_index, profile) in profiles.iter().copied().enumerate() {
+    writeln!(
+        source,
+        "static ROOTS: [shared::boot_policy::MachineBootRootProfile<'static>; {}] = [",
+        roots.len()
+    )
+    .unwrap();
+    for (root_index, profile) in roots.iter().copied().enumerate() {
         emit_root(&mut source, root_index, profile)?;
     }
     source.push_str("];\n\n");
-    source.push_str(
-        "pub fn profile() -> shared::boot_policy::BootServiceSetPolicyProfile<'static> {\n",
-    );
-    source.push_str(
-        "    match shared::boot_policy::BootServiceSetPolicyProfile::new(&C3_ROOTS) {\n        Some(profile) => profile,\n        None => panic!(\"generated exact-seven C3 profile is structurally valid\"),\n    }\n}\n",
-    );
+    if let Some(memory) = profile.runtime_memory() {
+        emit_memory_policy(&mut source, memory);
+        source.push_str(
+            "pub fn profile() -> shared::boot_policy::BootServiceSetPolicyProfile<'static> {\n",
+        );
+        source.push_str(
+            "    match shared::boot_policy::BootServiceSetPolicyProfile::new_with_runtime_memory(&ROOTS, &MEMORY_POLICY) {\n        Some(profile) => profile,\n        None => panic!(\"generated root profile is structurally valid\"),\n    }\n}\n",
+        );
+    } else {
+        source.push_str(
+            "pub fn profile() -> shared::boot_policy::BootServiceSetPolicyProfile<'static> {\n",
+        );
+        source.push_str(
+            "    match shared::boot_policy::BootServiceSetPolicyProfile::new(&ROOTS) {\n        Some(profile) => profile,\n        None => panic!(\"generated root profile is structurally valid\"),\n    }\n}\n",
+        );
+    }
     Ok(source)
 }
 
@@ -176,7 +199,7 @@ fn emit_handles(
 ) -> Result<(), C3ProfileSourceError> {
     writeln!(
         source,
-        "static C3_ROOT_{root_index}_HANDLES: [shared::boot_policy::MachineInitialHandlePolicy; {}] = [",
+        "static ROOT_{root_index}_HANDLES: [shared::boot_policy::MachineInitialHandlePolicy; {}] = [",
         profile.initial_handles.len()
     )
     .unwrap();
@@ -208,7 +231,7 @@ fn endpoint_publication(
             "shared::boot_policy::MachineHandlePublicationProfile::None".to_owned()
         }
         MachineHandlePublicationProfile::Endpoint(_) => format!(
-            "shared::boot_policy::MachineHandlePublicationProfile::Endpoint(&C3_ROOT_{root_index}_HANDLE_{handle_index}_ENDPOINT)"
+            "shared::boot_policy::MachineHandlePublicationProfile::Endpoint(&ROOT_{root_index}_HANDLE_{handle_index}_ENDPOINT)"
         ),
         MachineHandlePublicationProfile::MachineFacet(facet) => format!(
             "shared::boot_policy::MachineHandlePublicationProfile::MachineFacet(shared::boot_policy::MachineFacetPolicyProfile {{ operation_set_id: {}, facet_policy_id: {} }})",
@@ -236,7 +259,7 @@ fn emit_dma_windows(
 ) -> Result<(), C3ProfileSourceError> {
     writeln!(
         source,
-        "static C3_ROOT_{root_index}_DMA: [shared::boot_policy::MachineDriverDmaWindowProfile; {}] = [",
+        "static ROOT_{root_index}_DMA: [shared::boot_policy::MachineDriverDmaWindowProfile; {}] = [",
         profile.driver_dma_windows.len()
     )
     .unwrap();
@@ -265,7 +288,7 @@ fn emit_bulk_windows(
 ) -> Result<(), C3ProfileSourceError> {
     writeln!(
         source,
-        "static C3_ROOT_{root_index}_BULK: [shared::boot_policy::MachineBulkBufferWindowProfile; {}] = [",
+        "static ROOT_{root_index}_BULK: [shared::boot_policy::MachineBulkBufferWindowProfile; {}] = [",
         profile.bulk_buffer_windows.len()
     )
     .unwrap();
@@ -346,11 +369,44 @@ fn emit_root(
     .unwrap();
     writeln!(
         source,
-        "        initial_handles: &C3_ROOT_{root_index}_HANDLES, driver_dma_windows: &C3_ROOT_{root_index}_DMA, bulk_buffer_windows: &C3_ROOT_{root_index}_BULK,"
+        "        initial_handles: &ROOT_{root_index}_HANDLES, driver_dma_windows: &ROOT_{root_index}_DMA, bulk_buffer_windows: &ROOT_{root_index}_BULK,"
     )
     .unwrap();
     source.push_str("    },\n");
     Ok(())
+}
+
+fn emit_memory_policy(source: &mut String, memory: &BootServiceSetMemoryPolicyProfile<'_>) {
+    writeln!(
+        source,
+        "static MEMORY_ROOTS: [shared::boot_policy::MachineBootRootMemoryPolicy; {}] = [",
+        memory.roots.len()
+    )
+    .unwrap();
+    for root in memory.roots.iter().copied() {
+        writeln!(
+            source,
+            "    shared::boot_policy::MachineBootRootMemoryPolicy {{ root_role_id: {}, limits: shared::resource_policy::MemoryPageLimits {{ virtual_pages: {}, preserve_pages: {}, resident_pages: {} }} }},",
+            root.root_role_id,
+            root.limits.virtual_pages,
+            root.limits.preserve_pages,
+            root.limits.resident_pages
+        )
+        .unwrap();
+    }
+    source.push_str("];\n\n");
+    writeln!(
+        source,
+        "static MEMORY_POLICY: shared::boot_policy::BootServiceSetMemoryPolicyProfile<'static> = shared::boot_policy::BootServiceSetMemoryPolicyProfile {{ workspace: shared::resource_policy::MemoryPageLimits {{ virtual_pages: {}, preserve_pages: {}, resident_pages: {} }}, reserves: shared::boot_policy::MachineMemoryReserves {{ machine_pages: {}, workspace_pages: {}, pager_pages: {}, reclaim_pages: {} }}, roots: &MEMORY_ROOTS }};\n\n",
+        memory.workspace.virtual_pages,
+        memory.workspace.preserve_pages,
+        memory.workspace.resident_pages,
+        memory.reserves.machine_pages,
+        memory.reserves.workspace_pages,
+        memory.reserves.pager_pages,
+        memory.reserves.reclaim_pages
+    )
+    .unwrap();
 }
 
 fn emit_rule(
@@ -704,11 +760,11 @@ mod tests {
         let first = emit(&artifacts).unwrap();
         assert_eq!(first, emit(&artifacts).unwrap());
         assert!(first.contains("MachineBootRootProfile<'static>; 7"));
-        assert!(first.contains("C3_ROOT_0_HANDLES"));
-        assert!(first.contains("C3_ROOT_2_HANDLES"));
-        assert!(first.contains("C3_ROOT_3_DMA"));
-        assert!(first.contains("C3_ROOT_5_BULK"));
-        assert!(first.contains("C3_ROOT_6_HANDLES"));
+        assert!(first.contains("ROOT_0_HANDLES"));
+        assert!(first.contains("ROOT_2_HANDLES"));
+        assert!(first.contains("ROOT_3_DMA"));
+        assert!(first.contains("ROOT_5_BULK"));
+        assert!(first.contains("ROOT_6_HANDLES"));
         assert!(!first.contains("BootBundle"));
         assert!(!first.contains("provenance"));
         assert!(!first.contains("PrivateKey"));
@@ -794,6 +850,15 @@ mod tests {
                 &artifacts.entropy,
             ),
             Err(C3ProfileSourceError::InvalidProfile)
+        );
+    }
+
+    #[test]
+    fn checked_machine_source_is_exact_emitter_output() {
+        let profile = crate::qemu_virt_m1_c3::manifest().boot_service_set_policy();
+        assert_eq!(
+            emit_boot_service_set_profile_source(profile).unwrap(),
+            include_str!("../../../machines/qemu-virt-m1-profile.rs")
         );
     }
 

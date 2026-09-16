@@ -2,7 +2,7 @@
 //! StartStageHandles → StartCommit → Process Live + Thread Ready → D90
 //! freeze/reclaim/finalize` 的 host-testable 提交点。
 //!
-//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v6.1.md` §4.3；本模块
+//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v10.0.md` §4.3；本模块
 //! 只实现其状态机，不重写 wire。StartPrepare 原子完成 AddressSpace
 //! `sealed-unbound -> DraftBound`、分配 Draft Process/Thread、seal StartPermit
 //! 并安装 a1=ProcessHandle / a2=StartPermit 到 caller table；StartCommit 拆成
@@ -96,6 +96,17 @@ use shared::kernel_abi::{
     START_PERMIT_OPERATION_STAGE_HANDLES as OP_START_STAGE_HANDLES,
 };
 use shared::memory_security::MemorySecurityClass;
+#[cfg(feature = "c4-memory-import")]
+#[path = "lifecycle_anonymous.rs"]
+mod anonymous;
+#[cfg(all(test, feature = "c4-memory-import"))]
+pub(crate) use anonymous::tests::{
+    freeze as anonymous_test_freeze, live as anonymous_test_live,
+    publish as anonymous_test_publish, request as anonymous_test_request,
+    vm_capacity as anonymous_test_vm_capacity,
+};
+#[cfg(feature = "c4-memory-import")]
+pub(crate) use anonymous::AnonymousVirtualLayoutReservation;
 use shared::startup_abi::{
     STARTUP_ABI_REVISION, STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAX_BYTES,
 };
@@ -1761,7 +1772,11 @@ impl ThreadSlot {
 }
 
 /// C1 的 sealed AddressSpace 布局固定上限（实现参数，不属于 Native ABI）。
-pub const MAX_LAYOUT_MAPPINGS: usize = 8;
+/// 该 ceiling 必须容纳 boot-wired 前缀（≤ `shared::boot_root::MAX_ROOT_IMAGE_MAPPINGS`）
+/// 加上 C4 bulk publish 在 provider AS 上安装的 custody latent view：raw-store 的
+/// 8 条 boot mapping 加 C4 客户窗口（package 1、identity 1、credential 2、
+/// assembler 3）= 15，16 留一格余量。
+pub const MAX_LAYOUT_MAPPINGS: usize = 16;
 
 /// 一个 kernel authority 同时跟踪的 post-start SYSTEM MM runtime layout
 /// reservations。Device MMIO 与普通 MM-backed Buffer 必须共享这一 slot/generation
@@ -1855,6 +1870,10 @@ pub enum MappingPopulation {
     /// provider 区间已经被 runtime layout ledger 保留，但只有 exact Endpoint
     /// Invocation custody 才能临时安装 PTE。它不能进入 InitialLayoutSeal。
     CustodyLatent,
+    /// Runtime private anonymous address reservation. Preserve and resident admission are
+    /// separate facts; this population never proves that any PTE is present.
+    #[cfg(feature = "c4-memory-import")]
+    AnonymousReserved,
 }
 
 /// 单个布局 mapping record。MM-1 起记录在 Building 期驱动真实 4KiB PTE
@@ -2234,6 +2253,7 @@ pub enum PublicationThreadFreezeState {
     Ready,
     Running,
     Waiting,
+    FaultBlocked,
     Frozen,
 }
 
@@ -4320,6 +4340,8 @@ impl BulkVirtualLayoutReservation {
 enum RuntimeVirtualLayoutReservation {
     Device(DeviceVirtualLayoutReservation),
     Bulk(BulkVirtualLayoutReservation),
+    #[cfg(feature = "c4-memory-import")]
+    Anonymous(AnonymousVirtualLayoutReservation),
 }
 
 impl RuntimeVirtualLayoutReservation {
@@ -4327,6 +4349,8 @@ impl RuntimeVirtualLayoutReservation {
         match self {
             Self::Device(record) => record.id,
             Self::Bulk(record) => record.id,
+            #[cfg(feature = "c4-memory-import")]
+            Self::Anonymous(record) => record.id,
         }
     }
 
@@ -4334,6 +4358,8 @@ impl RuntimeVirtualLayoutReservation {
         match self {
             Self::Device(record) => record.space,
             Self::Bulk(record) => record.provider_space,
+            #[cfg(feature = "c4-memory-import")]
+            Self::Anonymous(record) => record.start.address_space,
         }
     }
 
@@ -4341,6 +4367,8 @@ impl RuntimeVirtualLayoutReservation {
         match self {
             Self::Device(record) => record.gva,
             Self::Bulk(record) => record.provider_mapping.base,
+            #[cfg(feature = "c4-memory-import")]
+            Self::Anonymous(record) => record.mapping.base,
         }
     }
 
@@ -4348,6 +4376,8 @@ impl RuntimeVirtualLayoutReservation {
         match self {
             Self::Device(record) => record.length,
             Self::Bulk(record) => record.provider_mapping.size,
+            #[cfg(feature = "c4-memory-import")]
+            Self::Anonymous(record) => record.mapping.size,
         }
     }
 
@@ -4355,7 +4385,29 @@ impl RuntimeVirtualLayoutReservation {
         match self {
             Self::Device(record) => record.space == space,
             Self::Bulk(record) => record.owner_space == space || record.provider_space == space,
+            #[cfg(feature = "c4-memory-import")]
+            Self::Anonymous(record) => record.start.address_space == space,
         }
+    }
+
+    fn mapping_id(self) -> MappingId {
+        #[cfg(feature = "c4-memory-import")]
+        if let Self::Anonymous(record) = self {
+            return record.mapping.id;
+        }
+        MappingId::from_runtime_layout(self.id())
+    }
+
+    fn occupied_range(self) -> (u64, u64) {
+        #[cfg(feature = "c4-memory-import")]
+        if let Self::Anonymous(record) = self {
+            // Both guards and the checked end were validated before the record was published.
+            return (
+                record.mapping.base - record.mapping.guard_low_size,
+                record.mapping.base + record.mapping.size + record.mapping.guard_high_size,
+            );
+        }
+        (self.gva(), self.gva() + self.length())
     }
 }
 
@@ -4397,6 +4449,12 @@ enum RuntimeAddressMappingSlot {
     },
     /// SYSTEM MM 已完成 placement，kernel 只保存 exact generation projection。
     DeviceReserved(DeviceVirtualLayoutReservation),
+    /// Occupies guards and data range before the first HS Prepare can be sent.
+    #[cfg(feature = "c4-memory-import")]
+    AnonymousPrepared(AnonymousVirtualLayoutReservation),
+    /// HS virtual reservation is committed. Still carries no resident or PTE authority.
+    #[cfg(feature = "c4-memory-import")]
+    AnonymousReserved(AnonymousVirtualLayoutReservation),
     /// VS 页表路径与 leaf owner 槽已预留，但 PTE V 位尚未发布。
     Prepared(DeviceAddressMapping),
     /// HiveBase aperture 与 VS PTE 均已提交。
@@ -4429,6 +4487,10 @@ impl RuntimeAddressMappingSlot {
         match self {
             Self::DeviceReserved(reservation) => {
                 Some(RuntimeVirtualLayoutReservation::Device(reservation))
+            }
+            #[cfg(feature = "c4-memory-import")]
+            Self::AnonymousPrepared(record) | Self::AnonymousReserved(record) => {
+                Some(RuntimeVirtualLayoutReservation::Anonymous(record))
             }
             Self::Prepared(record) | Self::DeviceLive(record) | Self::DeviceClosing(record) => {
                 Some(RuntimeVirtualLayoutReservation::Device(record.reservation))
@@ -8584,7 +8646,96 @@ impl<
         prepared: &PreparedDynamicViewInstall,
     ) -> Result<PreparedAddressSpaceViewMutation, KernelStatus> {
         fault.validate_prepared_dynamic_view_install(prepared)?;
+        let view = prepared.view();
+        self.validate_runtime_mapping_range(
+            prepared.identity().address_space(),
+            view.mapping,
+            view.occupied_range()?,
+        )?;
         self.prepare_address_space_view_mutation(prepared.identity())
+    }
+
+    /// Common lifecycle half of runtime placement. Fault views are checked by the caller in
+    /// the same gate; here the sealed window, initial guards, retained runtime reservations
+    /// and actual PTEs must all agree that the complete occupied range is available.
+    fn validate_runtime_mapping_range(
+        &self,
+        space: AddressSpaceId,
+        mapping: MappingId,
+        range: (u64, u64),
+    ) -> Result<ObjectRef, KernelStatus> {
+        self.validate_runtime_mapping_range_except(space, mapping, range, None)
+    }
+
+    /// Publication may consume its exact original occupancy reservation; every other reservation
+    /// still excludes the range. The complete record, rather than only a reusable slot, is fixed.
+    fn validate_runtime_mapping_range_except(
+        &self,
+        space: AddressSpaceId,
+        mapping: MappingId,
+        range: (u64, u64),
+        except: Option<RuntimeVirtualLayoutReservation>,
+    ) -> Result<ObjectRef, KernelStatus> {
+        let size = range
+            .1
+            .checked_sub(range.0)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        vm::validate_page_range(range.0, size).map_err(vm_status)?;
+        let slot = self.locate_address_space(space)?;
+        if !matches!(
+            self.address_space_mutations[slot],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        let (process, root, layout) = match &self.address_spaces[slot] {
+            AddressSpaceSlot::Live {
+                process,
+                root,
+                layout,
+                ..
+            } => (*process, *root, layout),
+            AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        if range.0 < layout.seal.layout_window_start || range.1 > layout.seal.layout_window_end {
+            return Err(KernelStatus::OperationDenied);
+        }
+        for record in layout.mappings.iter().flatten() {
+            let guards = guard_ranges(record)?;
+            let occupied = (
+                guards.0.map_or(record.base, |guard| guard.0),
+                guards.1.map_or(record.base + record.size, |guard| guard.1),
+            );
+            if mapping == record.id || range_overlaps(range, occupied) {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        for existing in self
+            .runtime_mappings
+            .iter()
+            .filter_map(|slot| slot.reservation())
+            .filter(|existing| existing.space() == space)
+            .filter(|existing| Some(*existing) != except)
+        {
+            let occupied = existing.occupied_range();
+            if mapping == existing.mapping_id() || range_overlaps(range, occupied) {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        // Bound work by the allocated page-table tree, not by the reserved virtual span.
+        // This also validates leaf ownership and the sealed supervisor branch via VmCore.
+        let mut occupied = false;
+        self.vm
+            .for_each_4k_leaf(root, &mut |gva, _| {
+                occupied |= gva >= range.0 && gva < range.1;
+                Ok(())
+            })
+            .map_err(vm_status)?;
+        if occupied {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(process)
     }
 
     /// Fault-authenticated revoke reservation, with the same stale-prepare check as install.
@@ -9074,8 +9225,13 @@ impl<
     /// 将 SYSTEM MM 已选择的 provider MappingRecord 投影进唯一 runtime layout
     /// ledger，并绑定一个尚不可见的 exact Buffer generation。此处不发布 PTE；
     /// 成功后 caller 对 Buffer slot 的 commit 不再包含可失败步骤。
-    pub(crate) fn project_bulk_layout_reservation(
+    pub(crate) fn project_bulk_layout_reservation<
+        const FAULT_THREADS: usize,
+        const FAULT_ADDRESS_SPACES: usize,
+        const FAULT_VIEWS: usize,
+    >(
         &mut self,
+        fault: &FaultDispatchAuthority<FAULT_THREADS, FAULT_ADDRESS_SPACES, FAULT_VIEWS>,
         prepared_buffer: &PreparedBulkBufferPublication,
         binding: BulkBufferBinding,
     ) -> Result<BulkVirtualLayoutReservation, KernelStatus> {
@@ -9137,16 +9293,6 @@ impl<
             AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
             _ => return Err(KernelStatus::OperationDenied),
         };
-        let (provider_root, provider_layout) = match self.address_spaces[provider_slot] {
-            AddressSpaceSlot::Live {
-                root,
-                layout,
-                process,
-                ..
-            } if process == binding.provider() => (root, layout),
-            AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
-            _ => return Err(KernelStatus::OperationDenied),
-        };
         if !owner_layout
             .mappings
             .iter()
@@ -9157,52 +9303,23 @@ impl<
         self.verify_record_pages(owner_root, &binding.owner_mapping())?;
 
         let provider_mapping = binding.provider_mapping();
-        let provider_end = provider_mapping
-            .base
-            .checked_add(provider_mapping.size)
-            .ok_or(KernelStatus::InvalidDescriptor)?;
-        if provider_mapping.base < provider_layout.seal.layout_window_start
-            || provider_end > provider_layout.seal.layout_window_end
-        {
+        let provider_range =
+            KernelMappingView::from_initial_record(provider_mapping, MappingViewState::Active)
+                .occupied_range()?;
+        let provider = self.validate_runtime_mapping_range(
+            binding.provider_space(),
+            provider_mapping.id,
+            provider_range,
+        )?;
+        if provider != binding.provider() {
             return Err(KernelStatus::OperationDenied);
         }
-        let provider_range = (provider_mapping.base, provider_end);
-        for initial in provider_layout.mappings.iter().flatten() {
-            if initial.id == provider_mapping.id {
-                return Err(KernelStatus::OperationDenied);
-            }
-            let guards = guard_ranges(initial)?;
-            let occupied = (
-                guards.0.map_or(initial.base, |guard| guard.0),
-                guards
-                    .1
-                    .map_or(initial.base + initial.size, |guard| guard.1),
-            );
-            if range_overlaps(provider_range, occupied) {
-                return Err(KernelStatus::OperationDenied);
-            }
-        }
-        for existing in self
-            .runtime_mappings
-            .iter()
-            .filter_map(|slot| slot.reservation())
-            .filter(|existing| existing.space() == binding.provider_space())
-        {
-            let existing_range = (existing.gva(), existing.gva() + existing.length());
-            if range_overlaps(provider_range, existing_range) {
-                return Err(KernelStatus::OperationDenied);
-            }
-        }
-        for gva in (provider_mapping.base..provider_end).step_by(vm::PAGE_SIZE as usize) {
-            if self
-                .vm
-                .query_perms(provider_root, gva)
-                .map_err(vm_status)?
-                .is_some()
-            {
-                return Err(KernelStatus::OperationDenied);
-            }
-        }
+        fault.validate_unoccupied_published_range(
+            binding.provider_space(),
+            provider,
+            provider_mapping.id,
+            provider_range,
+        )?;
         self.runtime_mappings[projection_slot] = RuntimeAddressMappingSlot::BulkReserved(record);
         Ok(record)
     }
@@ -12299,8 +12416,13 @@ impl<
     /// 受信 SYSTEM MM adapter 把 `VirtualLayoutRegistry` 已完成 placement 的 exact
     /// device reservation 投影进 kernel。该入口不选择地址、不铸造 id，也不发布 PTE；普通
     /// Device CapInvoke 只能引用已经存在的投影。
-    pub(crate) fn project_device_layout_reservation(
+    pub(crate) fn project_device_layout_reservation<
+        const FAULT_THREADS: usize,
+        const FAULT_ADDRESS_SPACES: usize,
+        const FAULT_VIEWS: usize,
+    >(
         &mut self,
+        fault: &FaultDispatchAuthority<FAULT_THREADS, FAULT_ADDRESS_SPACES, FAULT_VIEWS>,
         space: AddressSpaceId,
         reservation: VirtualLayoutReservationId,
         gva: u64,
@@ -12336,57 +12458,10 @@ impl<
             _ => return Err(KernelStatus::AlreadyCompleted),
         }
 
-        let space_slot = self.locate_address_space(space)?;
-        if !matches!(
-            self.address_space_mutations[space_slot],
-            AddressSpaceMutationSlot::Idle
-        ) {
-            return Err(KernelStatus::WouldBlock);
-        }
-        let layout = match self.address_spaces[space_slot] {
-            AddressSpaceSlot::Live { layout, .. } => layout,
-            AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
-            AddressSpaceSlot::Building { .. }
-            | AddressSpaceSlot::InitialLayoutSealed { .. }
-            | AddressSpaceSlot::DraftBound { .. }
-            | AddressSpaceSlot::DetachPrepared { .. }
-            | AddressSpaceSlot::DetachedAwaitingScrub { .. }
-            | AddressSpaceSlot::TerminalRollback { .. } => {
-                return Err(KernelStatus::OperationDenied);
-            }
-            AddressSpaceSlot::Vacant { .. }
-            | AddressSpaceSlot::Reclaimed { .. }
-            | AddressSpaceSlot::Retired => unreachable!("located AddressSpace must be occupied"),
-        };
-        let range = (
-            gva,
-            gva.checked_add(length)
-                .ok_or(KernelStatus::InvalidDescriptor)?,
-        );
-        if range.0 < layout.seal.layout_window_start || range.1 > layout.seal.layout_window_end {
-            return Err(KernelStatus::OperationDenied);
-        }
-        for record in layout.mappings.iter().flatten() {
-            let guards = guard_ranges(record)?;
-            let mapping_range = (
-                guards.0.map_or(record.base, |guard| guard.0),
-                guards.1.map_or(record.base + record.size, |guard| guard.1),
-            );
-            if range_overlaps(range, mapping_range) {
-                return Err(KernelStatus::OperationDenied);
-            }
-        }
-        for existing in self
-            .runtime_mappings
-            .iter()
-            .filter_map(|slot| slot.reservation())
-            .filter(|existing| existing.space() == space)
-        {
-            let existing_range = (existing.gva(), existing.gva() + existing.length());
-            if range_overlaps(range, existing_range) {
-                return Err(KernelStatus::OperationDenied);
-            }
-        }
+        let range = (gva, gva + length); // validate_page_range checked the sum above.
+        let mapping = MappingId::from_runtime_layout(reservation);
+        let process = self.validate_runtime_mapping_range(space, mapping, range)?;
+        fault.validate_unoccupied_published_range(space, process, mapping, range)?;
         self.runtime_mappings[projection_slot] =
             RuntimeAddressMappingSlot::DeviceReserved(reservation_record);
         Ok(())
@@ -12710,6 +12785,11 @@ impl<
     ) -> Result<(), KernelStatus> {
         let (state, reservation) = self.exact_runtime_layout(id)?;
         self.preflight_exited_runtime_layout(generation, reservation)?;
+        #[cfg(feature = "c4-memory-import")]
+        if matches!(reservation, RuntimeVirtualLayoutReservation::Anonymous(_)) {
+            // H4 must close the exact HS virtual/preserve journal before freeing this slot.
+            return Err(KernelStatus::WouldBlock);
+        }
         self.preflight_empty_runtime_layout(reservation, resident)?;
         match state {
             RuntimeAddressMappingSlot::DeviceReserved(_) => {}
@@ -12745,6 +12825,10 @@ impl<
                 bulk.provider_space,
                 bulk.buffer,
                 id,
+            ),
+            #[cfg(feature = "c4-memory-import")]
+            RuntimeVirtualLayoutReservation::Anonymous(_) => unreachable!(
+                "anonymous reservations require their own HS commitment closure before D90"
             ),
         }
         .expect("same-gate terminal projection must acknowledge the exact original reservation");
@@ -16108,6 +16192,36 @@ impl<
         })
     }
 
+    /// Classify the current leaf without assigning pager policy to the kernel.
+    pub(crate) fn current_memory_fault_kind(
+        &self,
+        start: StartFact,
+        page_gva: u64,
+    ) -> Result<crate::fault::FaultKind, KernelStatus> {
+        if self.start_fact(start.process)? != start {
+            return Err(KernelStatus::StalePermit);
+        }
+        let slot = self.locate_address_space(start.address_space)?;
+        let AddressSpaceSlot::Live { root, process, .. } = self.address_spaces[slot] else {
+            return Err(KernelStatus::ProcessExiting);
+        };
+        if process != start.process {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(
+            if self
+                .vm
+                .query_perms(root, page_gva)
+                .map_err(vm_status)?
+                .is_none()
+            {
+                crate::fault::FaultKind::NotPresent
+            } else {
+                crate::fault::FaultKind::Permission
+            },
+        )
+    }
+
     /// 为当前 Running Thread 的 bounded local range 取得一次性 uaccess 证明。
     ///
     /// identity 不作为参数传入：唯一来源是 production publication 的 current
@@ -16140,6 +16254,20 @@ impl<
             bytes,
             CurrentUserAccess::Read,
             Some(MemorySecurityClass::Ordinary),
+        )
+    }
+
+    /// Fixed-size bootstrap secret input. The generation/root check must precede this method;
+    /// this proof covers the current private RW/NX resident pages until the synchronous copy.
+    pub(crate) fn prepare_current_boot_fault_key(
+        &self,
+        local_va: u64,
+    ) -> Result<CurrentUserRangePermit<'_>, KernelStatus> {
+        self.prepare_bounded_current_user_range(
+            local_va,
+            shared::kernel_abi::BOOT_FAULT_REPLY_KEY_BYTES,
+            CurrentUserAccess::Read,
+            Some(MemorySecurityClass::SystemSecret),
         )
     }
 
@@ -16252,6 +16380,13 @@ impl<
             }
             if required_security_class
                 .is_some_and(|security_class| record.binding.security_class != security_class)
+            {
+                return Err(KernelStatus::InvalidUserBuffer);
+            }
+            if required_security_class == Some(MemorySecurityClass::SystemSecret)
+                && (record.binding.share != PageShareMode::Private
+                    || !record.write
+                    || record.execute)
             {
                 return Err(KernelStatus::InvalidUserBuffer);
             }
@@ -17560,6 +17695,7 @@ impl<
                 (
                     PublicationThreadFreezeState::Ready
                     | PublicationThreadFreezeState::Running
+                    | PublicationThreadFreezeState::FaultBlocked
                     | PublicationThreadFreezeState::Frozen,
                     None,
                     None,
@@ -20195,7 +20331,7 @@ impl<
     /// 计算 InitialGrantDigest（审计 only）：domain-separated BLAKE3-256。
     /// 按目标 slot 升序遍历 staging；失败与 staged-grant 重查同源。
     ///
-    /// canonical 字节格式（native-abi-v6.1.md §4.3，与文档逐字节一致）：
+    /// canonical 字节格式（native-abi-v10.0.md §4.3，与文档逐字节一致）：
     /// 域分离串 `"ScriptOS InitialGrantDigest v1\0"`，随后每条 staged grant
     /// （目标 slot 升序）依次编码：target slot(u64 LE)、target slot
     /// generation(u32 LE)、object slot(u32 LE)、object type(u16 LE)、object
@@ -23127,6 +23263,8 @@ fn initial_mapped_range(record: &MappingRecord) -> Result<(u64, u64), KernelStat
             Ok((end - committed_size, end))
         }
         MappingPopulation::CustodyLatent => Err(KernelStatus::InvalidDescriptor),
+        #[cfg(feature = "c4-memory-import")]
+        MappingPopulation::AnonymousReserved => Err(KernelStatus::InvalidDescriptor),
     }
 }
 
@@ -23446,6 +23584,11 @@ fn layout_mapping_digest(mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS]
             }
             MappingPopulation::CustodyLatent => {
                 hasher.update(&[2]);
+                hasher.update(&0u64.to_le_bytes());
+            }
+            #[cfg(feature = "c4-memory-import")]
+            MappingPopulation::AnonymousReserved => {
+                hasher.update(&[3]);
                 hasher.update(&0u64.to_le_bytes());
             }
         }
@@ -24684,6 +24827,11 @@ pub fn dispatch_formal_current_execution<
 ) -> FormalExecutionResult {
     match request {
         CurrentExecutionRequest::Yield => FormalExecutionResult::Yield,
+        // Bootstrap secret admission requires the original generation and fault owners; this
+        // generic lifecycle route cannot substitute for the formal current-root composite.
+        CurrentExecutionRequest::BootInstallFaultReplyKey { .. } => {
+            FormalExecutionResult::Failed(KernelStatus::UnsupportedOperation)
+        }
         CurrentExecutionRequest::ThreadExit { status }
         | CurrentExecutionRequest::ProcessExitDeclare { status, .. } => {
             match life.declare_exit_with_waits(
@@ -25443,6 +25591,82 @@ pub(crate) mod testutil {
             mappings,
             boot_import_window_open: false,
         }
+    }
+
+    /// Publish the actual Live fixture layouts and StartFacts through the normal fault gates.
+    /// Standalone lifecycle tests use this when they previously omitted the peer authority.
+    pub fn fault_for_live_layouts<
+        const P: usize,
+        const T: usize,
+        const Q: usize,
+        const H: usize,
+        const AS: usize,
+        const A: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const VM: usize,
+    >(
+        lifecycle: &StartCommitAuthority<P, T, Q, H, AS, A, PUB, VM>,
+    ) -> FaultDispatchAuthority<T, AS, MAX_LAYOUT_MAPPINGS> {
+        publish_live_layouts_into_fault(lifecycle, FaultDispatchAuthority::armed_for_test())
+    }
+
+    /// Keep the original key state when exercising BootWired startup before Entropy arm.
+    pub fn publish_live_layouts_into_fault<
+        const P: usize,
+        const T: usize,
+        const Q: usize,
+        const H: usize,
+        const AS: usize,
+        const A: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const VM: usize,
+    >(
+        lifecycle: &StartCommitAuthority<P, T, Q, H, AS, A, PUB, VM>,
+        mut fault: FaultDispatchAuthority<T, AS, MAX_LAYOUT_MAPPINGS>,
+    ) -> FaultDispatchAuthority<T, AS, MAX_LAYOUT_MAPPINGS> {
+        for (index, slot) in lifecycle.address_spaces.iter().enumerate() {
+            let AddressSpaceSlot::Live {
+                generation,
+                process,
+                layout,
+                ..
+            } = slot
+            else {
+                continue;
+            };
+            let space = AddressSpaceId::new(index as u32, *generation).unwrap();
+            let fact = lifecycle.start_fact(*process).unwrap();
+            assert_eq!(fact.address_space, space);
+            let first = layout.mappings.iter().flatten().next().copied().unwrap();
+            let mut views =
+                [KernelMappingView::from_initial_record(first, MappingViewState::Active);
+                    MAX_LAYOUT_MAPPINGS];
+            let mut count = 0;
+            for record in layout.mappings.iter().flatten().copied() {
+                views[count] =
+                    KernelMappingView::from_initial_record(record, MappingViewState::Active);
+                count += 1;
+            }
+            let token = fault
+                .prepare_initial_views(space, layout.seal.pager, &views[..count])
+                .unwrap();
+            let lease = fault.commit_initial_views(token);
+            let publish = fault
+                .preflight_publish_initial_views(
+                    &lease,
+                    ThreadKey::new(fact.thread.slot, fact.thread.generation).unwrap(),
+                    fact.process,
+                    fact.lifecycle_epoch,
+                    crate::fault::FaultOrigin {
+                        subject: fact.context.subject,
+                        workspace: fact.context.workspace.workspace,
+                        package_instance: fact.context.package_instance,
+                    },
+                )
+                .unwrap();
+            fault.commit_publish_initial_views(lease, publish);
+        }
+        fault
     }
 
     /// BootServiceSet root fixture：无虚构 pager，完整 stack 与其它 mapping
@@ -30908,6 +31132,7 @@ mod tests {
         let device_reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
         let device_gva = 0x0000_5000_0000;
         auth.project_device_layout_reservation(
+            &fault,
             remaining.address_space,
             device_reservation,
             device_gva,
@@ -31066,6 +31291,7 @@ mod tests {
         let mut auth = Auth::new(NoopPublication::new());
         let (process, _, _, _) = live(&mut auth);
         let space = auth.start_fact(process).unwrap().address_space;
+        let fault = testutil::fault_for_live_layouts(&auth);
         let root = match auth.address_spaces[space.slot as usize] {
             AddressSpaceSlot::Live { root, .. } => root,
             _ => panic!("fixture process must own a Live AddressSpace"),
@@ -31090,6 +31316,7 @@ mod tests {
         };
         assert_eq!(
             auth.project_device_layout_reservation(
+                &fault,
                 space,
                 reservation,
                 initial_base,
@@ -31101,6 +31328,7 @@ mod tests {
         );
         assert_eq!(
             auth.project_device_layout_reservation(
+                &fault,
                 space,
                 reservation,
                 0x0000_3000_0000,
@@ -31111,6 +31339,7 @@ mod tests {
         );
         assert_eq!(
             auth.project_device_layout_reservation(
+                &fault,
                 space,
                 VirtualLayoutReservationId::new(1, 1).unwrap(),
                 gva,
@@ -31122,6 +31351,7 @@ mod tests {
         );
         let unused = VirtualLayoutReservationId::new(1, 1).unwrap();
         auth.project_device_layout_reservation(
+            &fault,
             space,
             unused,
             gva + 32 * vm::PAGE_SIZE,
@@ -31166,6 +31396,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             auth.project_device_layout_reservation(
+                &fault,
                 space,
                 unused,
                 gva + 32 * vm::PAGE_SIZE,
@@ -31176,6 +31407,7 @@ mod tests {
         );
         let unused_next = VirtualLayoutReservationId::new(1, 2).unwrap();
         auth.project_device_layout_reservation(
+            &fault,
             space,
             unused_next,
             gva + 32 * vm::PAGE_SIZE,
@@ -31187,7 +31419,7 @@ mod tests {
             .unwrap();
         auth.acknowledge_device_layout_release(space, unused_next)
             .unwrap();
-        auth.project_device_layout_reservation(space, reservation, gva, length, true)
+        auth.project_device_layout_reservation(&fault, space, reservation, gva, length, true)
             .unwrap();
 
         // Prepared 只占页表路径/owner ledger，硬件尚不可见；abort 精确归还
@@ -32150,6 +32382,7 @@ mod tests {
         let device_reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
         let device_gva = 0x0000_5000_0000;
         auth.project_device_layout_reservation(
+            &fault,
             space,
             device_reservation,
             device_gva,
@@ -32285,6 +32518,7 @@ mod tests {
         let (provider, _, _, _) = live(&mut auth);
         let owner_space = auth.start_fact(owner).unwrap().address_space;
         let provider_space = auth.start_fact(provider).unwrap().address_space;
+        let mut fault = testutil::fault_for_live_layouts(&auth);
         let owner_layout = match auth.address_spaces[owner_space.slot as usize] {
             AddressSpaceSlot::Live { layout, .. } => layout,
             _ => unreachable!(),
@@ -32350,9 +32584,64 @@ mod tests {
         .unwrap();
         let mut buffers = crate::buffer::BufferArena::<2, 64>::new();
         let prepared_buffer = buffers.reserve_bulk(reservation).unwrap();
-        let projected = auth
-            .project_bulk_layout_reservation(&prepared_buffer, binding)
+        // An ordinary reservation must exclude a later bulk projection even without PTEs.
+        let mut ordinary = provider_mapping;
+        ordinary.id = MappingId::new(0x902).unwrap();
+        ordinary.population = MappingPopulation::FullyMapped;
+        let prepared = fault
+            .preflight_dynamic_view_install(
+                provider_space,
+                provider,
+                ordinary,
+                MappingViewState::Reserved,
+            )
             .unwrap();
+        let lease = auth
+            .prepare_dynamic_view_install_mutation(&fault, &prepared)
+            .unwrap();
+        let installed = auth.commit_dynamic_view_install(lease, &mut fault, prepared);
+        assert_eq!(
+            auth.project_bulk_layout_reservation(&fault, &prepared_buffer, binding)
+                .err(),
+            Some(KernelStatus::OperationDenied)
+        );
+        assert!(matches!(
+            auth.runtime_mappings[reservation.slot() as usize],
+            RuntimeAddressMappingSlot::Vacant {
+                next_generation: 1,
+                ..
+            }
+        ));
+        let revoke = fault
+            .preflight_dynamic_view_revoke(provider_space, provider, ordinary, installed)
+            .unwrap();
+        let lease = auth
+            .prepare_dynamic_view_revoke_mutation(&fault, &revoke)
+            .unwrap();
+        let resident = ResidentPageAuthority::<8, 8>::new(ResidentCapabilityKey::for_test());
+        auth.commit_dynamic_view_revoke(lease, &mut fault, revoke, &resident)
+            .unwrap();
+        let projected = auth
+            .project_bulk_layout_reservation(&fault, &prepared_buffer, binding)
+            .unwrap();
+        // The reverse order checks the durable lifecycle reservation, not just fault views.
+        let prepared = fault
+            .preflight_dynamic_view_install(
+                provider_space,
+                provider,
+                ordinary,
+                MappingViewState::Reserved,
+            )
+            .unwrap();
+        assert_eq!(
+            auth.prepare_dynamic_view_install_mutation(&fault, &prepared)
+                .err(),
+            Some(KernelStatus::OperationDenied)
+        );
+        assert!(matches!(
+            auth.address_space_mutations[provider_space.slot as usize],
+            AddressSpaceMutationSlot::Idle
+        ));
         assert_eq!(projected.buffer(), prepared_buffer.object());
         assert_eq!(projected.owner_space(), owner_space);
         assert_eq!(projected.owner_mapping(), owner_mapping);
@@ -32378,6 +32667,7 @@ mod tests {
         // reservation, and another runtime slot cannot overlap its provider range.
         assert_eq!(
             auth.project_device_layout_reservation(
+                &fault,
                 provider_space,
                 reservation,
                 provider_mapping.base,
@@ -32388,6 +32678,7 @@ mod tests {
         );
         assert_eq!(
             auth.project_device_layout_reservation(
+                &fault,
                 provider_space,
                 VirtualLayoutReservationId::new(1, 1).unwrap(),
                 provider_mapping.base,
@@ -32400,6 +32691,272 @@ mod tests {
         let buffer = buffers.commit_bulk(prepared_buffer, binding);
         assert_eq!(buffer, projected.buffer());
         assert_eq!(buffers.reference_count(buffer), Ok(1));
+    }
+
+    fn anonymous_runtime_record(base: u64) -> MappingRecord {
+        let mut record = testutil::fixture_layout(launch(), assembly()).mappings[2].unwrap();
+        record.id = MappingId::new(0x990).unwrap();
+        record.base = base;
+        record.size = vm::PAGE_SIZE;
+        record.guard_low_size = 0;
+        record.guard_high_size = 0;
+        record
+    }
+
+    #[test]
+    fn dynamic_placement_checks_window_and_initial_guards_before_reserving() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let (process, _, _, _) = live(&mut auth);
+        let space = auth.start_fact(process).unwrap().address_space;
+        let layout = match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::Live { layout, .. } => layout,
+            _ => unreachable!(),
+        };
+        // Deliberately omit the stack from this fault fixture to test lifecycle's own seal.
+        let InitialPagerMode::ServicePager(binding) = layout.seal.pager else {
+            unreachable!()
+        };
+        let mut fault = FaultDispatchAuthority::<4, 2, 8>::armed_for_test();
+        fault
+            .install_initial_fixture(
+                space,
+                binding,
+                &[KernelMappingView::from_initial_record(
+                    layout.mappings[0].unwrap(),
+                    MappingViewState::Active,
+                )],
+            )
+            .unwrap();
+        let stack = layout
+            .mappings
+            .iter()
+            .flatten()
+            .find(|r| r.binding.kind == MappingObjectKind::Stack)
+            .unwrap();
+        let page = vm::PAGE_SIZE;
+        for (base, low, high) in [
+            (layout.seal.layout_window_start - page, 0, 0),
+            (layout.seal.layout_window_end, 0, 0),
+            (layout.seal.layout_window_start, page, 0),
+            (layout.seal.layout_window_end - page, 0, page),
+            (stack.base - page, 0, 0),
+            (stack.base + stack.size, 0, 0),
+        ] {
+            let mut record = anonymous_runtime_record(base);
+            record.guard_low_size = low;
+            record.guard_high_size = high;
+            let prepared = fault
+                .preflight_dynamic_view_install(space, process, record, MappingViewState::Reserved)
+                .unwrap();
+            let free = auth.vm.free_pages();
+            assert_eq!(
+                auth.prepare_dynamic_view_install_mutation(&fault, &prepared)
+                    .err(),
+                Some(KernelStatus::OperationDenied)
+            );
+            assert!(matches!(
+                auth.address_space_mutations[space.slot as usize],
+                AddressSpaceMutationSlot::Idle
+            ));
+            assert_eq!(auth.vm.free_pages(), free);
+            fault
+                .validate_prepared_dynamic_view_install(&prepared)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn dynamic_placement_excludes_device_until_release_acknowledges_the_range() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let (process, _, _, _) = live(&mut auth);
+        let space = auth.start_fact(process).unwrap().address_space;
+        let mut fault = testutil::fault_for_live_layouts(&auth);
+        let base = 0x5000_0000;
+        let reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
+        auth.project_device_layout_reservation(
+            &fault,
+            space,
+            reservation,
+            base,
+            vm::PAGE_SIZE,
+            true,
+        )
+        .unwrap();
+        for released in [false, true] {
+            if released {
+                auth.release_unconsumed_device_layout_reservation(space, reservation)
+                    .unwrap();
+            }
+            for guard_only in [false, true] {
+                let mut record = anonymous_runtime_record(base);
+                if guard_only {
+                    record.base -= vm::PAGE_SIZE;
+                    record.guard_high_size = vm::PAGE_SIZE;
+                }
+                let prepared = fault
+                    .preflight_dynamic_view_install(
+                        space,
+                        process,
+                        record,
+                        MappingViewState::Reserved,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    auth.prepare_dynamic_view_install_mutation(&fault, &prepared)
+                        .err(),
+                    Some(KernelStatus::OperationDenied)
+                );
+                fault
+                    .validate_prepared_dynamic_view_install(&prepared)
+                    .unwrap();
+                assert!(matches!(
+                    auth.address_space_mutations[space.slot as usize],
+                    AddressSpaceMutationSlot::Idle
+                ));
+            }
+        }
+        auth.acknowledge_device_layout_release(space, reservation)
+            .unwrap();
+        let prepared = fault
+            .preflight_dynamic_view_install(
+                space,
+                process,
+                anonymous_runtime_record(base),
+                MappingViewState::Reserved,
+            )
+            .unwrap();
+        let lease = auth
+            .prepare_dynamic_view_install_mutation(&fault, &prepared)
+            .unwrap();
+        auth.commit_dynamic_view_install(lease, &mut fault, prepared);
+    }
+
+    #[test]
+    fn device_placement_excludes_dynamic_data_and_both_guards() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let (process, _, _, _) = live(&mut auth);
+        let space = auth.start_fact(process).unwrap().address_space;
+        let mut fault = testutil::fault_for_live_layouts(&auth);
+        let mut record = anonymous_runtime_record(0x5000_0000);
+        record.guard_low_size = vm::PAGE_SIZE;
+        record.guard_high_size = vm::PAGE_SIZE;
+        let prepared = fault
+            .preflight_dynamic_view_install(space, process, record, MappingViewState::Reserved)
+            .unwrap();
+        let lease = auth
+            .prepare_dynamic_view_install_mutation(&fault, &prepared)
+            .unwrap();
+        let view = auth.commit_dynamic_view_install(lease, &mut fault, prepared);
+        let reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
+        for gva in [
+            record.base - vm::PAGE_SIZE,
+            record.base,
+            record.base + record.size,
+        ] {
+            assert_eq!(
+                auth.project_device_layout_reservation(
+                    &fault,
+                    space,
+                    reservation,
+                    gva,
+                    vm::PAGE_SIZE,
+                    true
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert!(matches!(
+                auth.runtime_mappings[0],
+                RuntimeAddressMappingSlot::Vacant {
+                    next_generation: 1,
+                    ..
+                }
+            ));
+            assert_eq!(fault.published_view_observation(space, record.id), Ok(view));
+        }
+        auth.project_device_layout_reservation(
+            &fault,
+            space,
+            reservation,
+            record.base + record.size + record.guard_high_size,
+            vm::PAGE_SIZE,
+            true,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn runtime_placement_checks_every_data_and_guard_pte_without_side_effects() {
+        std::println!(
+            "runtime storage: c4={} slot={} slots={} boot_adapter={} control={}",
+            cfg!(feature = "c4-memory-import"),
+            core::mem::size_of::<RuntimeAddressMappingSlot>(),
+            core::mem::size_of::<[RuntimeAddressMappingSlot; PRODUCTION_RUNTIME_LAYOUT_RESERVATIONS]>(
+            ),
+            core::mem::size_of::<crate::boot_resident_gateway::ProductionBootResidentGateway>(),
+            core::mem::size_of::<crate::memory_control::MemoryControlAuthority>()
+        );
+        for offset in [-1i64, 0, 1] {
+            let mut auth = Auth::new(NoopPublication::new());
+            let (process, _, _, _) = live(&mut auth);
+            let space = auth.start_fact(process).unwrap().address_space;
+            let root = match auth.address_spaces[space.slot as usize] {
+                AddressSpaceSlot::Live { root, .. } => root,
+                _ => unreachable!(),
+            };
+            let fault = testutil::fault_for_live_layouts(&auth);
+            let mut record = anonymous_runtime_record(0x5000_0000);
+            record.guard_low_size = vm::PAGE_SIZE;
+            record.guard_high_size = vm::PAGE_SIZE;
+            let occupied = (record.base as i64 + offset * vm::PAGE_SIZE as i64) as u64;
+            let perms = vm::PagePerms {
+                read: true,
+                write: true,
+                execute: false,
+            };
+            auth.vm.map_4k(root, occupied, perms).unwrap();
+            let free = auth.vm.free_pages();
+            let prepared = fault
+                .preflight_dynamic_view_install(space, process, record, MappingViewState::Reserved)
+                .unwrap();
+            assert_eq!(
+                auth.prepare_dynamic_view_install_mutation(&fault, &prepared)
+                    .err(),
+                Some(KernelStatus::OperationDenied)
+            );
+            let reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
+            assert_eq!(
+                auth.project_device_layout_reservation(
+                    &fault,
+                    space,
+                    reservation,
+                    record.base - vm::PAGE_SIZE,
+                    3 * vm::PAGE_SIZE,
+                    true
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(auth.vm.query_perms(root, occupied), Ok(Some(perms)));
+            assert_eq!(auth.vm.free_pages(), free);
+            fault
+                .validate_prepared_dynamic_view_install(&prepared)
+                .unwrap();
+            assert!(matches!(
+                auth.address_space_mutations[space.slot as usize],
+                AddressSpaceMutationSlot::Idle
+            ));
+            assert!(matches!(
+                auth.runtime_mappings[0],
+                RuntimeAddressMappingSlot::Vacant {
+                    next_generation: 1,
+                    ..
+                }
+            ));
+            auth.vm.unmap_4k(root, occupied).unwrap();
+            let lease = auth
+                .prepare_dynamic_view_install_mutation(&fault, &prepared)
+                .unwrap();
+            auth.release_address_space_view_mutation(lease);
+        }
     }
 
     #[test]
@@ -32718,7 +33275,8 @@ mod tests {
         .unwrap();
         let mut objects = crate::objects::ObjectAuthority::<2, 64>::new();
         let invisible = objects.reserve_bulk_buffer(reservation).unwrap();
-        auth.project_bulk_layout_reservation(&invisible, binding)
+        let fault = testutil::fault_for_live_layouts(&auth);
+        auth.project_bulk_layout_reservation(&fault, &invisible, binding)
             .unwrap();
         let buffer = objects.commit_bulk_buffer(invisible, binding);
         let invocation = object(HandleType::Invocation, 9, 4);
@@ -33371,7 +33929,8 @@ mod tests {
                 .unwrap();
                 let mut objects = crate::objects::ObjectAuthority::<2, 64>::new();
                 let invisible = objects.reserve_bulk_buffer(reservation).unwrap();
-                auth.project_bulk_layout_reservation(&invisible, binding)
+                let fault = testutil::fault_for_live_layouts(&auth);
+                auth.project_bulk_layout_reservation(&fault, &invisible, binding)
                     .unwrap();
                 let buffer = objects.commit_bulk_buffer(invisible, binding);
                 let invocation = object(HandleType::Invocation, 9, 4);
@@ -33868,6 +34427,7 @@ mod tests {
             provider_mapping,
             reservation,
         } = published_bulk_revoke_fixture_with_backing_base(91);
+        let fault = testutil::fault_for_live_layouts(&auth);
         let owner_root = match auth.address_spaces[owner_space.slot as usize] {
             AddressSpaceSlot::Live { root, .. } => root,
             _ => unreachable!("owner fixture must be live"),
@@ -34087,6 +34647,7 @@ mod tests {
                 .unwrap();
         assert!(matches!(
             auth.project_device_layout_reservation(
+                &fault,
                 provider_space,
                 next_reservation,
                 provider_mapping.base,
@@ -34122,6 +34683,7 @@ mod tests {
         }
         assert_eq!(
             auth.project_device_layout_reservation(
+                &fault,
                 provider_space,
                 next_reservation,
                 provider_mapping.base,
@@ -35087,7 +35649,7 @@ mod tests {
 
     #[test]
     fn digest_is_deterministic_and_domain_separated() {
-        // 独立重算 canonical 编码（native-abi-v6.1.md §4.3 文档格式），验证
+        // 独立重算 canonical 编码（native-abi-v10.0.md §4.3 文档格式），验证
         // StartFact digest = golden：target slot(u64) + target slot
         // generation(u32) + object slot(u32) + type(u16) + object
         // generation(u32) + rights/deadline/budget/delegation/revocation/mode。
@@ -35635,6 +36197,72 @@ mod tests {
                 .unwrap(),
         );
         (auth, fact)
+    }
+
+    #[test]
+    fn boot_fault_key_source_requires_private_system_secret_current_pages() {
+        let layout = testutil::mutate_layout(
+            &testutil::fixture_layout(launch(), assembly()),
+            |mappings| {
+                mappings
+                    .iter_mut()
+                    .flatten()
+                    .find(|record| record.id == MappingId::new(testutil::FIXTURE_TLS).unwrap())
+                    .unwrap()
+                    .binding
+                    .security_class = MemorySecurityClass::SystemSecret;
+            },
+        );
+        let (mut auth, fact) = current_fake_auth_with_layout(layout);
+        let tls = *layout_record(&layout, testutil::FIXTURE_TLS).unwrap();
+        let ordinary = *layout_record(&layout, testutil::FIXTURE_ENTRY).unwrap();
+        let permit = auth.prepare_current_boot_fault_key(tls.base).unwrap();
+        assert_eq!(permit.process(), fact.process);
+        assert_eq!(permit.thread(), fact.thread);
+        assert_eq!(
+            permit.bytes(),
+            shared::kernel_abi::BOOT_FAULT_REPLY_KEY_BYTES
+        );
+        assert_eq!(permit.access(), CurrentUserAccess::Read);
+        assert_eq!(
+            auth.prepare_current_boot_fault_key(ordinary.base).err(),
+            Some(KernelStatus::InvalidUserBuffer)
+        );
+        for source in [0, u64::MAX - 15, 0x0000_0040_0000_0000] {
+            assert_eq!(
+                auth.prepare_current_boot_fault_key(source).err(),
+                Some(KernelStatus::InvalidDescriptor)
+            );
+        }
+        assert_eq!(
+            auth.prepare_current_boot_fault_key(tls.base + tls.size - 16)
+                .err(),
+            Some(KernelStatus::InvalidUserBuffer)
+        );
+        for share in [PageShareMode::ReadBorrowed, PageShareMode::WriteTransferred] {
+            match &mut auth.address_spaces[fact.address_space.slot as usize] {
+                AddressSpaceSlot::Live { layout, .. } => {
+                    layout
+                        .mappings
+                        .iter_mut()
+                        .flatten()
+                        .find(|record| record.id == tls.id)
+                        .unwrap()
+                        .binding
+                        .share = share;
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                auth.prepare_current_boot_fault_key(tls.base).err(),
+                Some(KernelStatus::InvalidUserBuffer)
+            );
+        }
+        auth.publication.current_execution = None;
+        assert_eq!(
+            auth.prepare_current_boot_fault_key(tls.base).err(),
+            Some(KernelStatus::OperationDenied)
+        );
     }
 
     #[test]
@@ -37115,6 +37743,89 @@ mod tests {
             [KernelStatus::OperationDenied as u64, 0, 0, 0]
         );
         assert_eq!(objects.clock_reads.get(), 1);
+    }
+
+    #[test]
+    fn formal_clock_now_accepts_relocated_pm_clock_only_through_exact_table() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let mut start_table: HandleTable<8> = HandleTable::new();
+        let mut objects = FormalObjects::new();
+        let now = Deadline::new(50, 3);
+        let (_, caller, permit) = prepared(&mut auth, &mut start_table);
+        let plan = auth
+            .start_commit_preflight(&mut start_table, permit, &mut objects, now)
+            .unwrap();
+        let fact = auth.commit_start(&mut start_table, plan);
+        // The formal route receives the already-published PM table, independently of the
+        // coordinator table used to start this process. Reproduce the twelve-slot layout.
+        let mut table: HandleTable<12> = HandleTable::new();
+        table.issue(caller, grant(Rights::NONE, 0)).unwrap();
+        for index in 1..=10 {
+            let handle = table
+                .issue(
+                    object(HandleType::StartPermit, index, 1),
+                    grant(Rights::NONE, 0),
+                )
+                .unwrap();
+            assert_eq!(handle.decode().unwrap().slot, index);
+        }
+        let clock = object(HandleType::Clock, 17, 1);
+        objects.set_clock(clock, caller, fact.lifecycle_epoch);
+        let handle = table
+            .issue(clock, grant(Rights::from_bits(CLOCK_RIGHT_READ_NOW), 0))
+            .unwrap();
+        assert_eq!(handle, shared::system_boot::c4_pm_boot_clock_handle());
+        let canonical = CapInvokeRequest {
+            target: handle,
+            control: CapInvokeControl::new(CLOCK_OPERATION_NOW, InvokeMode::Blocking, 0, 0)
+                .unwrap(),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        };
+        let snapshot = table.snapshot_id();
+        assert_eq!(
+            super::dispatch_formal_clock_now(&auth, caller, &table, &objects, canonical, now).words,
+            [KernelStatus::Success as u64, 50, 3, 0]
+        );
+        assert_eq!(objects.clock_reads.get(), 1);
+        // The old slot contains a child permit. A Clock-shaped raw value cannot retag it,
+        // and an otherwise correct slot cannot manufacture a new handle generation.
+        for target in [
+            shared::system_boot::pm_boot_clock_handle(),
+            RawHandle::new(11, 2, HandleType::Clock).unwrap(),
+            shared::system_boot::c4_pm_child_start_permit(7).unwrap(),
+        ] {
+            let result = super::dispatch_formal_clock_now(
+                &auth,
+                caller,
+                &table,
+                &objects,
+                CapInvokeRequest {
+                    target,
+                    ..canonical
+                },
+                now,
+            );
+            assert_ne!(result.words[0], KernelStatus::Success as u64);
+            assert_eq!(&result.words[1..], &[0, 0, 0]);
+        }
+        objects.set_clock(
+            clock,
+            object(HandleType::Process, 99, 1),
+            fact.lifecycle_epoch,
+        );
+        assert_eq!(
+            super::dispatch_formal_clock_now(&auth, caller, &table, &objects, canonical, now).words,
+            [KernelStatus::OperationDenied as u64, 0, 0, 0]
+        );
+        objects.set_clock(clock, caller, LifecycleEpoch(fact.lifecycle_epoch.0 + 1));
+        assert_eq!(
+            super::dispatch_formal_clock_now(&auth, caller, &table, &objects, canonical, now).words,
+            [KernelStatus::StalePermit as u64, 0, 0, 0]
+        );
+        assert_eq!(objects.clock_reads.get(), 1);
+        assert_eq!(table.snapshot_id(), snapshot);
     }
 
     #[test]

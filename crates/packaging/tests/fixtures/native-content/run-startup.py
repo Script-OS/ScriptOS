@@ -40,6 +40,17 @@ def startup_variant(canonical, kind):
         data[payload] = ord("!") if data[payload] != ord("!") else ord("?")
     elif kind == "bad-entry-contract":
         data[40] ^= 0x80
+    elif kind == "old-startup-revision":
+        data[8:10] = (1).to_bytes(2, "little")
+    elif kind == "boot-provisioning":
+        # Canonical assembler selector bytes are still forbidden at an ordinary entry.
+        offset = len(data)
+        binding = bytes([1]) * 32 + bytes([2]) * 32 + (146).to_bytes(8, "little") + bytes([3]) * 32
+        data.extend(binding)
+        data[16:20] = len(data).to_bytes(4, "little")
+        data[120:124] = (2).to_bytes(4, "little")
+        data[124:126] = offset.to_bytes(2, "little")
+        data[126:128] = len(binding).to_bytes(2, "little")
     else:
         raise ValueError(f"unknown startup variant: {kind}")
     return bytes(data)
@@ -308,19 +319,24 @@ def main():
         raise SystemExit(f"missing materialized input(s): {', '.join(missing)}")
     entry = int((out_dir / "consumer.entry").read_text().strip(), 16)
     canonical = (out_dir / "startup.bin").read_bytes()
+    revision = int.from_bytes(canonical[8:10], "little")
+    if revision != 2:
+        raise SystemExit("expected rebuilt Startup ABI revision 2 input")
     cases = [
-        ("provider1", 1, "canonical", 1, False, True, False, True),
-        ("provider2", 2, "canonical", 1, False, True, False, True),
-        ("bad-revision", 1, "canonical", 2, True, False, False, True),
-        ("bad-startup-reserved", 1, "bad-startup-reserved", 1, True, False, False, True),
-        ("bad-argv", 1, "bad-argv", 1, True, False, False, True),
-        ("bad-entry-contract", 1, "bad-entry-contract", 1, True, False, False, True),
-        ("provider1-return", 1, "canonical", 1, True, True, True, True),
-        ("provider2-return", 2, "canonical", 1, True, True, True, True),
-        ("self-bad-ecall", 1, "canonical", 1, False, True, False, False, "bad_ecall"),
-        ("self-correct-ecall-bad-input", 1, "bad-startup-reserved", 1, False, False,
+        ("provider1", 1, "canonical", revision, False, True, False, True),
+        ("provider2", 2, "canonical", revision, False, True, False, True),
+        ("bad-revision", 1, "canonical", 1, True, False, False, True),
+        ("old-startup-revision", 1, "old-startup-revision", revision, True, False, False, True),
+        ("boot-provisioning", 1, "boot-provisioning", revision, True, False, False, True),
+        ("bad-startup-reserved", 1, "bad-startup-reserved", revision, True, False, False, True),
+        ("bad-argv", 1, "bad-argv", revision, True, False, False, True),
+        ("bad-entry-contract", 1, "bad-entry-contract", revision, True, False, False, True),
+        ("provider1-return", 1, "canonical", revision, True, True, True, True),
+        ("provider2-return", 2, "canonical", revision, True, True, True, True),
+        ("self-bad-ecall", 1, "canonical", revision, False, True, False, False, "bad_ecall"),
+        ("self-correct-ecall-bad-input", 1, "bad-startup-reserved", revision, False, False,
          False, False, "correct_ecall"),
-        ("self-illegal-return-config", 1, "canonical", 1, True, True, True, False,
+        ("self-illegal-return-config", 1, "canonical", revision, True, True, True, False,
          "illegal"),
     ]
     for (name, provider, variant, startup_revision, expect_illegal, allow_ecall,

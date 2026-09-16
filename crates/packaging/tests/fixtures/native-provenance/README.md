@@ -8,8 +8,7 @@ files exactly. The second build has different command/cwd and environment
 records (including the Cargo output directory), so its attestation digest differs without changing PackageRevision.
 
 The test provenance key was generated separately from boot signing. Only its
-32-byte public key is committed. The private PKCS#8 DER key remains in an ignored
-local target directory with mode 0600. Tests explicitly select builder.pub as a
+32-byte public key is committed. The private PKCS#8 DER key is a disposable local rebuild input and is never committed. Tests explicitly select builder.pub as a
 test roster; this file is not a production trust policy or a key selected by the
 attestation. Rebuild through the adjacent native-content README with an external
 test provenance key. A new key, path or toolchain legitimately changes provenance.
@@ -55,23 +54,23 @@ Rust test are synthetic boundary probes, separate from these actual-build record
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |
-| builder.pub | 32 | `19834fca04c1cc59689234fd5c458d4a45c0a27acae278169ce627a272a36caa` |
-| builder.record | 136 | `180aa5ce170878d45b50a803b3710965330304fbe10d95cb35838cde0874c066` |
-| cargo.record | 761 | `1d79bf49c1c55db17e3e2558393b1cbc0408dcb145d55c68c9cd50ddb99f0372` |
-| codegen.record | 4360 | `dd7ecf628efae051b93ebb8cb45e21a85503c623a87812d18aaaf39a3b11ea26` |
+| builder.pub | 32 | `52ee5225c1a3be7bd84636aec491363395ff720a3cdc0be32fa4bccd5be53360` |
+| builder.record | 136 | `f0c0d897a4013f4c1f63763dbc3adece76742742c65dcbfd579b4b12943f64b9` |
+| cargo.record | 803 | `72aff3cbfe9f9186497dcfdb7da331c25e72337944894a223a4a6f284b0610be` |
+| codegen.record | 4906 | `8f9160e81be554ec74e924a2f900783a7636023905c438a55f6570b622432ae5` |
 | compiler.record | 1327 | `733348186783416558ee069721211dc101b4bcc186ee6505a6590a7225ab1d64` |
-| consumer-no-sections.provenance | 512 | `c6f57ba1486951ec88c1e16bc2906819cca4cd6a5203bbf87db6e37221809374` |
-| consumer.provenance | 512 | `99f40e3dbefe903235e74a34915913890a12e4270c014b1a6b7b125f6c4e40ff` |
-| environment.record | 249 | `658a107a901a78dae9556c3fe6250876345f32fcca737dc79b67270616fb0490` |
+| consumer-no-sections.provenance | 512 | `461267f8fe2c3ac558bcf3c68dccb9ee631aeef1ebac6b7bf5b86def84bb069c` |
+| consumer.provenance | 512 | `7fd3ac54fd4d21b4153830b55236aaa48e4b2370289dfe3d538148febb101310` |
+| environment.record | 291 | `f503904289b340a66092feb18e3489219ab9e1cc3faae1dde7ff3cc9ea8c4c17` |
 | linker-script.record | 167 | `08fda1f5bd493b23df718400003f9ca6ba0f491eb938fc2eaa1a112399865893` |
-| provider1-no-sections.provenance | 512 | `2c5a36799aea0eaa329346aa2cb9f34819421d64e4f5eb6b05dfbcbd976824d5` |
-| provider1.provenance | 512 | `5d1f996275affbb1d9873c9303a4c6b9f16ddfbec96fb5e49ca758e3160551f8` |
-| provider2-no-sections.provenance | 512 | `cbe48815f39f0b99eb6d745c76891597f467a3ddd650d06d26de4da6aacefe74` |
-| provider2.provenance | 512 | `418622b58c26e386e2cf54b5a4f5af3fa2145c7f350e808272f23180bfff2b99` |
-| second-cargo.record | 761 | `1f9afb0044071dc69e12518d3ad494e11e979e55f0893d9fb204d85e1e532e03` |
-| second-codegen.record | 4360 | `dc6da9474b2706c40f3c2ee75534c526d87d633fd929211d34b918bf797e664f` |
-| second-consumer.provenance | 512 | `2ec6aa07cedbafa970a56f06b6ec51050d9fd7c8c8b4442069468cc2ed9aebdb` |
-| second-environment.record | 249 | `c51c27bdb246fddebadad94e8760e0cd32b06a50b7aa9dd5e5bd29e51988ea16` |
-| source-content.record | 45294 | `04e9b140b9cc2d65447a0400c91ada62b253c1bd0bef7813194dce644d523d95` |
-| source-revision.record | 1722 | `734c631df652dfa97a95475d8597b348483bfcd9f3e03e8d71b72601b6de9007` |
+| provider1-no-sections.provenance | 512 | `89035047c01d277db5b4576bf40fd06e673954d1b1302aa50556b6f59bf3bb4b` |
+| provider1.provenance | 512 | `babeebac81b349dc7e2ae7d65f004ffea7472d954036b391f34aedbb1a53321d` |
+| provider2-no-sections.provenance | 512 | `4c225600de44ef7ed94d7d7d8ba377812dede47853d211aa016b823264ecfe9c` |
+| provider2.provenance | 512 | `b6c17f58111d891dfe6fde35908b4c47be7a723e72cca79beebd34aca435f6c3` |
+| second-cargo.record | 803 | `89d947754400f3ce038ddc7fffdafeb82ec756f9777721aa944f520e3bd33311` |
+| second-codegen.record | 4906 | `23e0a9a485a27b86e97928c8948535eead132db35e8295be3f5990d50a84c8dd` |
+| second-consumer.provenance | 512 | `4a4bf16742fb53419e59abbfea58d66cc397b464680a89650cd6842bfa446d7b` |
+| second-environment.record | 291 | `9be619a419fcd31b19538b9da75fa19241dfedd77facbf812ac1a2c40f0cece5` |
+| source-content.record | 49223 | `03ded500d2cc10b4a31b0d1f0d0808d780eac5e2ba585e804f76c75e9a3c3567` |
+| source-revision.record | 1722 | `ed85984d9017f6cb109d7e98e866787fd555e44e9ab73f632fc4d5b4154da533` |
 | target-spec.record | 912 | `566dd3a2610bad81f67883fc3d8700ec634ccdff8a42e0d1260319c36fef14a3` |

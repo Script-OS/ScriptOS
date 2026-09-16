@@ -2,17 +2,17 @@
 //! See native-semantic-profile-v1.0.md. IDs name fixed contracts, not build tools.
 
 pub use crate::system_boot::SCRIPTOS_NATIVE_RV64_SEMANTIC_PROFILE_ID as RV64_TARGET;
-pub const NATIVE_ABI: [u8; 16] = *b"SOS.RV64.ABI.v1\0";
+pub const NATIVE_ABI: [u8; 16] = *b"SOS.RV64.ABI.v2\0";
 pub const EAGER_PIC_NO_TLS: [u8; 32] = *b"SOS.Native.EagerPic.NoTls.v1\0\0\0\0";
 pub const CLOSURE_CACHE: [u8; 32] = *b"SOS.Native.ClosureCache.v1\0\0\0\0\0\0";
 
 /// Platform ABI requirements only. Each content/interface contract still supplies
 /// its complete function/data/ownership/error/concurrency semantics separately.
-pub const ABI_REQUIREMENT: &[u8] = b"ScriptOS Native ABI Requirement v1\n\
-native-abi=SOS.RV64.ABI.v1\n\
+pub const ABI_REQUIREMENT: &[u8] = b"ScriptOS Native ABI Requirement v3\n\
+native-abi=SOS.RV64.ABI.v2\n\
 calling-convention=RISC-V LP64 integer; stack-alignment=16\n\
 data-layout=little-endian; int=32; long=64; pointer=64\n\
-kernel-abi=6; trap-class=1; startup-abi=1\n\
+kernel-abi=10; trap-class=1; startup-abi=2\n\
 entry=sealed StartupData in a0/a1/a2; PC-relative gp; no CRT stack arguments\n\
 cross-package=versioned C-compatible content contracts; no Rust ABI or unwinding\n\
 services=exact InterfaceId/revision/full-contract requirements; no ambient authority\n";
@@ -20,7 +20,7 @@ services=exact InterfaceId/revision/full-contract requirements; no ambient autho
 #[cfg(feature = "package-format")]
 pub fn abi_requirement_digest() -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
-    hash.update(b"ScriptOS Native ABI Requirement v1\0");
+    hash.update(b"ScriptOS Native ABI Requirement v3\0");
     hash.update(&(ABI_REQUIREMENT.len() as u64).to_le_bytes());
     hash.update(ABI_REQUIREMENT);
     *hash.finalize().as_bytes()
@@ -78,9 +78,9 @@ mod tests {
             target_profile: RV64_TARGET,
             required_features: 0,
             native_abi: NATIVE_ABI,
-            kernel_abi: 6,
+            kernel_abi: crate::kernel_abi::KERNEL_ABI_REVISION,
             trap_abi: 1,
-            startup_abi: 1,
+            startup_abi: crate::startup_abi::STARTUP_ABI_REVISION,
             entry_contract: [7; 16],
             loader_profile: EAGER_PIC_NO_TLS,
             abi_requirement: abi_requirement_digest(),
@@ -89,6 +89,12 @@ mod tests {
             service_requirements_digest: [2; 32],
         };
         assert_eq!(check(&note), Ok(()));
+        let mut old = note;
+        old.startup_abi = 1;
+        assert_eq!(check(&old), Err(Error::Declaration));
+        old = note;
+        old.native_abi = *b"SOS.RV64.ABI.v1\0";
+        assert_eq!(check(&old), Err(Error::NativeAbi));
         let mut another = note;
         another.entry_contract = [8; 16];
         assert_eq!(check(&another), Ok(()));

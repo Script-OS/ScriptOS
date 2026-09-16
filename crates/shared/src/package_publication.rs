@@ -6,6 +6,7 @@
 use crate::package_record::{HEADER_BYTES as RECORD_HEADER_BYTES, MAX_BYTES as RECORD_MAX_BYTES};
 
 pub const BYTES: usize = 256;
+pub const HEAD_REF_DOMAIN: &[u8] = b"ScriptOS Package Publication Journal Head v1\0";
 
 const MAGIC: [u8; 8] = *b"SOSPPJ01";
 const REVISION: u16 = 1;
@@ -29,7 +30,7 @@ impl Phase {
         !matches!(self, Self::Prepare)
     }
 
-    fn byte(self) -> u8 {
+    pub const fn byte(self) -> u8 {
         match self {
             Self::Prepare => 1,
             Self::Published => 2,
@@ -38,7 +39,7 @@ impl Phase {
         }
     }
 
-    fn parse(byte: u8) -> Result<Self, Error> {
+    pub fn parse(byte: u8) -> Result<Self, Error> {
         match byte {
             1 => Ok(Self::Prepare),
             2 => Ok(Self::Published),
@@ -275,7 +276,7 @@ fn raw_id(bytes: &[u8]) -> [u8; 32] {
 
 #[cfg(feature = "package-format")]
 pub fn journal_head_key() -> [u8; 32] {
-    *blake3::hash(b"ScriptOS Package Publication Journal Head v1\0").as_bytes()
+    *blake3::hash(HEAD_REF_DOMAIN).as_bytes()
 }
 
 #[cfg(feature = "package-format")]

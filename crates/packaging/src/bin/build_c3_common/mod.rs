@@ -5,17 +5,30 @@ use std::path::{Path, PathBuf};
 
 use ed25519_dalek::pkcs8::DecodePrivateKey;
 use ed25519_dalek::SigningKey;
+use packaging::assembler_root::{
+    build_assembler_root_artifact, AssemblerRootArtifact, AssemblerRootBuildPolicy,
+};
 use packaging::c3_system_boot::{
-    build_audit_root_artifact, build_block_driver_root_artifact, build_entropy_root_artifact,
-    build_mm_root_artifact, build_pm_root_artifact, build_raw_store_root_artifact,
-    build_rng_driver_root_artifact, C3SystemRootArtifact, C3SystemRootBuildPolicy,
+    build_audit_root_artifact, build_c4_block_driver_root_artifact, build_c4_entropy_root_artifact,
+    build_c4_mm_root_artifact, build_c4_pm_root_artifact, build_c4_raw_store_root_artifact,
+    build_c4_rng_driver_root_artifact, C3SystemRootArtifact, C3SystemRootBuildPolicy,
+};
+use packaging::credential_root::{
+    build_credential_root_artifact, CredentialRootArtifact, CredentialRootBuildPolicy,
 };
 use packaging::entropy_root::{EntropyRootArtifact, EntropyRootBuildPolicy};
+use packaging::identity_root::{
+    build_identity_root_artifact, IdentityRootArtifact, IdentityRootBuildPolicy,
+};
+use packaging::package_root::{
+    build_package_root_artifact, PackageRootArtifact, PackageRootBuildPolicy,
+};
 use packaging::system_root_package::{NativeBuildContract, SystemRootBuildProvenance};
 
-pub(crate) const EXACT_SEVEN_ROOT_USAGE: &str =
+pub(crate) const MACHINE_ROOT_USAGE: &str =
     "--pm-elf PATH --mm-elf PATH --audit-elf PATH --block-elf PATH \
 --rng-elf PATH --raw-store-elf PATH --entropy-elf PATH --stack-bytes BYTES \
+--package-elf PATH --identity-elf PATH --credential-elf PATH --assembler-elf PATH \
 --system-workspace-id ID --workspace-generation N --identity-policy-revision N \
 --charge-policy-revision N --compiler-contract TEXT --target-spec PATH --cargo-contract TEXT \
 --ordinary-codegen-contract TEXT --ordinary-linker-script PATH \
@@ -23,6 +36,10 @@ pub(crate) const EXACT_SEVEN_ROOT_USAGE: &str =
 --driver-codegen-contract TEXT --driver-linker-script PATH \
 --raw-codegen-contract TEXT --raw-linker-script PATH \
 --entropy-codegen-contract TEXT --entropy-linker-script PATH \
+--package-codegen-contract TEXT --package-linker-script PATH \
+--identity-codegen-contract TEXT --identity-linker-script PATH \
+--credential-codegen-contract TEXT --credential-linker-script PATH \
+--assembler-codegen-contract TEXT --assembler-linker-script PATH \
 --source-revision-digest HEX32 --source-content-digest HEX32 \
 --build-environment-digest HEX32 --builder-identity HEX32 \
 --provenance-signing-key PKCS8.der";
@@ -35,11 +52,15 @@ const BLOCK_ROOT_INDEX: u32 = 3;
 const RNG_ROOT_INDEX: u32 = 4;
 const RAW_STORE_ROOT_INDEX: u32 = 5;
 const ENTROPY_ROOT_INDEX: u32 = 6;
+const PACKAGE_ROOT_INDEX: u32 = 7;
+const IDENTITY_ROOT_INDEX: u32 = 8;
+const CREDENTIAL_ROOT_INDEX: u32 = 9;
+const ASSEMBLER_ROOT_INDEX: u32 = 10;
 
 pub(crate) type ArgumentMap = BTreeMap<String, OsString>;
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ExactSevenRootArguments {
+pub(crate) struct MachineRootArguments {
     pub(crate) pm_elf: PathBuf,
     pub(crate) mm_elf: PathBuf,
     pub(crate) audit_elf: PathBuf,
@@ -47,6 +68,10 @@ pub(crate) struct ExactSevenRootArguments {
     pub(crate) rng_elf: PathBuf,
     pub(crate) raw_store_elf: PathBuf,
     pub(crate) entropy_elf: PathBuf,
+    pub(crate) package_elf: PathBuf,
+    pub(crate) identity_elf: PathBuf,
+    pub(crate) credential_elf: PathBuf,
+    pub(crate) assembler_elf: PathBuf,
     pub(crate) stack_bytes: u64,
     pub(crate) system_workspace_id: u64,
     pub(crate) workspace_generation: u32,
@@ -60,6 +85,10 @@ pub(crate) struct ExactSevenRootArguments {
     driver_build: BuildClassArguments,
     raw_build: BuildClassArguments,
     entropy_build: BuildClassArguments,
+    package_build: BuildClassArguments,
+    identity_build: BuildClassArguments,
+    credential_build: BuildClassArguments,
+    assembler_build: BuildClassArguments,
     source_revision_digest: [u8; 32],
     source_content_digest: [u8; 32],
     build_environment_digest: [u8; 32],
@@ -73,7 +102,7 @@ struct BuildClassArguments {
     linker_script: PathBuf,
 }
 
-pub(crate) struct ExactSevenRootArtifacts {
+pub(crate) struct MachineRootArtifacts {
     pub(crate) pm: C3SystemRootArtifact,
     pub(crate) mm: C3SystemRootArtifact,
     pub(crate) audit: C3SystemRootArtifact,
@@ -81,9 +110,13 @@ pub(crate) struct ExactSevenRootArtifacts {
     pub(crate) rng: C3SystemRootArtifact,
     pub(crate) raw_store: C3SystemRootArtifact,
     pub(crate) entropy: EntropyRootArtifact,
+    pub(crate) package: PackageRootArtifact,
+    pub(crate) identity: IdentityRootArtifact,
+    pub(crate) credential: CredentialRootArtifact,
+    pub(crate) assembler: AssemblerRootArtifact,
 }
 
-impl ExactSevenRootArguments {
+impl MachineRootArguments {
     pub(crate) fn take_from(arguments: &mut ArgumentMap) -> Result<Self, String> {
         Ok(Self {
             pm_elf: take_path(arguments, "--pm-elf")?,
@@ -93,6 +126,10 @@ impl ExactSevenRootArguments {
             rng_elf: take_path(arguments, "--rng-elf")?,
             raw_store_elf: take_path(arguments, "--raw-store-elf")?,
             entropy_elf: take_path(arguments, "--entropy-elf")?,
+            package_elf: take_path(arguments, "--package-elf")?,
+            identity_elf: take_path(arguments, "--identity-elf")?,
+            credential_elf: take_path(arguments, "--credential-elf")?,
+            assembler_elf: take_path(arguments, "--assembler-elf")?,
             stack_bytes: take_u64(arguments, "--stack-bytes", "stack bytes")?,
             system_workspace_id: take_nonzero_u64(
                 arguments,
@@ -161,6 +198,38 @@ impl ExactSevenRootArguments {
                 )?,
                 linker_script: take_path(arguments, "--entropy-linker-script")?,
             },
+            package_build: BuildClassArguments {
+                codegen_contract: take_nonempty_text(
+                    arguments,
+                    "--package-codegen-contract",
+                    "package codegen contract",
+                )?,
+                linker_script: take_path(arguments, "--package-linker-script")?,
+            },
+            identity_build: BuildClassArguments {
+                codegen_contract: take_nonempty_text(
+                    arguments,
+                    "--identity-codegen-contract",
+                    "identity codegen contract",
+                )?,
+                linker_script: take_path(arguments, "--identity-linker-script")?,
+            },
+            credential_build: BuildClassArguments {
+                codegen_contract: take_nonempty_text(
+                    arguments,
+                    "--credential-codegen-contract",
+                    "credential codegen contract",
+                )?,
+                linker_script: take_path(arguments, "--credential-linker-script")?,
+            },
+            assembler_build: BuildClassArguments {
+                codegen_contract: take_nonempty_text(
+                    arguments,
+                    "--assembler-codegen-contract",
+                    "assembler codegen contract",
+                )?,
+                linker_script: take_path(arguments, "--assembler-linker-script")?,
+            },
             source_revision_digest: take_digest(
                 arguments,
                 "--source-revision-digest",
@@ -203,6 +272,50 @@ impl ExactSevenRootArguments {
         }
     }
 
+    fn package_policy(&self) -> PackageRootBuildPolicy {
+        PackageRootBuildPolicy {
+            root_image_bytes_object: root_image_object_index(PACKAGE_ROOT_INDEX),
+            stack_bytes: self.stack_bytes,
+            system_workspace_id: self.system_workspace_id,
+            workspace_generation: self.workspace_generation,
+            identity_policy_revision: self.identity_policy_revision,
+            charge_policy_revision: self.charge_policy_revision,
+        }
+    }
+
+    fn identity_policy(&self) -> IdentityRootBuildPolicy {
+        IdentityRootBuildPolicy {
+            root_image_bytes_object: root_image_object_index(IDENTITY_ROOT_INDEX),
+            stack_bytes: self.stack_bytes,
+            system_workspace_id: self.system_workspace_id,
+            workspace_generation: self.workspace_generation,
+            identity_policy_revision: self.identity_policy_revision,
+            charge_policy_revision: self.charge_policy_revision,
+        }
+    }
+
+    fn credential_policy(&self) -> CredentialRootBuildPolicy {
+        CredentialRootBuildPolicy {
+            root_image_bytes_object: root_image_object_index(CREDENTIAL_ROOT_INDEX),
+            stack_bytes: self.stack_bytes,
+            system_workspace_id: self.system_workspace_id,
+            workspace_generation: self.workspace_generation,
+            identity_policy_revision: self.identity_policy_revision,
+            charge_policy_revision: self.charge_policy_revision,
+        }
+    }
+
+    fn assembler_policy(&self) -> AssemblerRootBuildPolicy {
+        AssemblerRootBuildPolicy {
+            root_image_bytes_object: root_image_object_index(ASSEMBLER_ROOT_INDEX),
+            stack_bytes: self.stack_bytes,
+            system_workspace_id: self.system_workspace_id,
+            workspace_generation: self.workspace_generation,
+            identity_policy_revision: self.identity_policy_revision,
+            charge_policy_revision: self.charge_policy_revision,
+        }
+    }
+
     fn provenance<'a>(
         &'a self,
         signing_key: &'a SigningKey,
@@ -222,17 +335,15 @@ impl ExactSevenRootArguments {
             },
             build_environment_digest: self.build_environment_digest,
             builder_identity: self.builder_identity,
-            trust_policy_epoch: packaging::qemu_virt_m1_c3::manifest()
-                .provenance_policy()
-                .epoch(),
+            trust_policy_epoch: packaging::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
             signing_key,
         }
     }
 }
 
-pub(crate) fn build_exact_seven_root_artifacts(
-    arguments: &ExactSevenRootArguments,
-) -> Result<ExactSevenRootArtifacts, String> {
+pub(crate) fn build_machine_root_artifacts(
+    arguments: &MachineRootArguments,
+) -> Result<MachineRootArtifacts, String> {
     let pm_elf = read_file(&arguments.pm_elf, "PM ELF")?;
     let mm_elf = read_file(&arguments.mm_elf, "MM ELF")?;
     let audit_elf = read_file(&arguments.audit_elf, "Audit ELF")?;
@@ -240,6 +351,10 @@ pub(crate) fn build_exact_seven_root_artifacts(
     let rng_elf = read_file(&arguments.rng_elf, "RNG-driver ELF")?;
     let raw_store_elf = read_file(&arguments.raw_store_elf, "raw-store ELF")?;
     let entropy_elf = read_file(&arguments.entropy_elf, "entropy ELF")?;
+    let package_elf = read_file(&arguments.package_elf, "package ELF")?;
+    let identity_elf = read_file(&arguments.identity_elf, "identity ELF")?;
+    let credential_elf = read_file(&arguments.credential_elf, "credential ELF")?;
+    let assembler_elf = read_file(&arguments.assembler_elf, "assembler ELF")?;
 
     let target_spec = read_file(&arguments.target_spec, "Native target spec")?;
     let ordinary_linker_script = read_file(
@@ -257,19 +372,33 @@ pub(crate) fn build_exact_seven_root_artifacts(
         &arguments.entropy_build.linker_script,
         "entropy linker script",
     )?;
+    let package_linker_script = read_file(
+        &arguments.package_build.linker_script,
+        "package linker script",
+    )?;
+    let identity_linker_script = read_file(
+        &arguments.identity_build.linker_script,
+        "identity linker script",
+    )?;
+    let credential_linker_script = read_file(
+        &arguments.credential_build.linker_script,
+        "credential linker script",
+    )?;
+    let assembler_linker_script = read_file(
+        &arguments.assembler_build.linker_script,
+        "assembler linker script",
+    )?;
     let signing_key_der = read_file(&arguments.provenance_signing_key, "provenance signing key")?;
     let signing_key = SigningKey::from_pkcs8_der(&signing_key_der)
         .map_err(|_| "provenance signing key is not canonical Ed25519 PKCS#8 DER".to_owned())?;
-    let provenance_policy = packaging::qemu_virt_m1_c3::manifest().provenance_policy();
-    if !provenance_policy
-        .keys()
+    if !packaging::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS
         .iter()
         .any(|key| key.public_key() == signing_key.verifying_key().to_bytes())
     {
         return Err("provenance signing key is not in the compiled machine roster".to_owned());
     }
 
-    let pm = build_pm_root_artifact(
+    let pm = build_c4_pm_root_artifact(
         &pm_elf,
         arguments.root_policy(PM_ROOT_INDEX),
         arguments.provenance(
@@ -280,7 +409,7 @@ pub(crate) fn build_exact_seven_root_artifacts(
         ),
     )
     .map_err(|error| format!("PM root artifact rejected: {error:?}"))?;
-    let mm = build_mm_root_artifact(
+    let mm = build_c4_mm_root_artifact(
         &mm_elf,
         arguments.root_policy(MM_ROOT_INDEX),
         arguments.provenance(
@@ -302,7 +431,7 @@ pub(crate) fn build_exact_seven_root_artifacts(
         ),
     )
     .map_err(|error| format!("Audit root artifact rejected: {error:?}"))?;
-    let block = build_block_driver_root_artifact(
+    let block = build_c4_block_driver_root_artifact(
         &block_elf,
         arguments.root_policy(BLOCK_ROOT_INDEX),
         arguments.provenance(
@@ -313,7 +442,7 @@ pub(crate) fn build_exact_seven_root_artifacts(
         ),
     )
     .map_err(|error| format!("block-driver root artifact rejected: {error:?}"))?;
-    let rng = build_rng_driver_root_artifact(
+    let rng = build_c4_rng_driver_root_artifact(
         &rng_elf,
         arguments.root_policy(RNG_ROOT_INDEX),
         arguments.provenance(
@@ -324,7 +453,7 @@ pub(crate) fn build_exact_seven_root_artifacts(
         ),
     )
     .map_err(|error| format!("RNG-driver root artifact rejected: {error:?}"))?;
-    let raw_store = build_raw_store_root_artifact(
+    let raw_store = build_c4_raw_store_root_artifact(
         &raw_store_elf,
         arguments.root_policy(RAW_STORE_ROOT_INDEX),
         arguments.provenance(
@@ -335,7 +464,7 @@ pub(crate) fn build_exact_seven_root_artifacts(
         ),
     )
     .map_err(|error| format!("raw-store root artifact rejected: {error:?}"))?;
-    let entropy = build_entropy_root_artifact(
+    let entropy = build_c4_entropy_root_artifact(
         &entropy_elf,
         arguments.entropy_policy(),
         arguments.provenance(
@@ -347,7 +476,56 @@ pub(crate) fn build_exact_seven_root_artifacts(
     )
     .map_err(|error| format!("entropy root artifact rejected: {error:?}"))?;
 
-    Ok(ExactSevenRootArtifacts {
+    let catalog = packaging::qemu_virt_m1_c3::bootstrap_catalog_binding();
+    let package = build_package_root_artifact(
+        &package_elf,
+        arguments.package_policy(),
+        arguments.provenance(
+            &signing_key,
+            &target_spec,
+            &arguments.package_build.codegen_contract,
+            &package_linker_script,
+        ),
+        catalog,
+        &packaging::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+    )
+    .map_err(|error| format!("package root artifact rejected: {error:?}"))?;
+    let identity = build_identity_root_artifact(
+        &identity_elf,
+        arguments.identity_policy(),
+        arguments.provenance(
+            &signing_key,
+            &target_spec,
+            &arguments.identity_build.codegen_contract,
+            &identity_linker_script,
+        ),
+    )
+    .map_err(|error| format!("identity root artifact rejected: {error:?}"))?;
+    let credential = build_credential_root_artifact(
+        &credential_elf,
+        arguments.credential_policy(),
+        arguments.provenance(
+            &signing_key,
+            &target_spec,
+            &arguments.credential_build.codegen_contract,
+            &credential_linker_script,
+        ),
+    )
+    .map_err(|error| format!("credential root artifact rejected: {error:?}"))?;
+    let assembler = build_assembler_root_artifact(
+        &assembler_elf,
+        arguments.assembler_policy(),
+        arguments.provenance(
+            &signing_key,
+            &target_spec,
+            &arguments.assembler_build.codegen_contract,
+            &assembler_linker_script,
+        ),
+        catalog,
+    )
+    .map_err(|error| format!("assembler root artifact rejected: {error:?}"))?;
+
+    Ok(MachineRootArtifacts {
         pm,
         mm,
         audit,
@@ -355,6 +533,10 @@ pub(crate) fn build_exact_seven_root_artifacts(
         rng,
         raw_store,
         entropy,
+        package,
+        identity,
+        credential,
+        assembler,
     })
 }
 
@@ -510,6 +692,14 @@ pub(crate) fn valid_test_arguments() -> Vec<OsString> {
         "raw-store.elf",
         "--entropy-elf",
         "entropy.elf",
+        "--package-elf",
+        "package.elf",
+        "--identity-elf",
+        "identity.elf",
+        "--credential-elf",
+        "credential.elf",
+        "--assembler-elf",
+        "assembler.elf",
         "--stack-bytes",
         "65536",
         "--system-workspace-id",
@@ -546,6 +736,22 @@ pub(crate) fn valid_test_arguments() -> Vec<OsString> {
         "entropy codegen exact",
         "--entropy-linker-script",
         "entropy.ld",
+        "--package-codegen-contract",
+        "package codegen exact",
+        "--package-linker-script",
+        "package.ld",
+        "--identity-codegen-contract",
+        "identity codegen exact",
+        "--identity-linker-script",
+        "identity.ld",
+        "--credential-codegen-contract",
+        "credential codegen exact",
+        "--credential-linker-script",
+        "credential.ld",
+        "--assembler-codegen-contract",
+        "assembler codegen exact",
+        "--assembler-linker-script",
+        "assembler.ld",
         "--source-revision-digest",
         "1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         "--source-content-digest",

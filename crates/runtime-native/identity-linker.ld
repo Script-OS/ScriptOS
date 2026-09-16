@@ -1,9 +1,7 @@
 /* ScriptOS Native RV64 Identity root image.
  *
  * The identity image owns one zero-file-byte RW+NX page for raw identity
- * reads.  The input section is retained so the owner-local page remains a
- * stable linker contract; ordinary .data/.bss remain available for
- * RecoveredHistory and related runtime state.
+ * reads. Ordinary .data/.bss remain available for RecoveredHistory.
  */
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
@@ -57,7 +55,7 @@ SECTIONS
     . = ALIGN(4K);
     .scriptos.identity.read (NOLOAD) : ALIGN(4K) {
         __scriptos_identity_read_buffer_start = ABSOLUTE(.);
-        KEEP(*(.scriptos.identity.read))
+        . += 4K;
         . = ALIGN(4K);
         __scriptos_identity_read_buffer_end = ABSOLUTE(.);
     } :raw_read

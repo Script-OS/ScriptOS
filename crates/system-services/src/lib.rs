@@ -7,7 +7,20 @@
 #![no_std]
 
 #[cfg(any(target_os = "scriptos", test))]
+pub mod assembler_catalog;
+#[cfg(any(target_os = "scriptos", test))]
+pub mod assembler_identity;
+pub mod assembler_preparation;
+#[cfg(any(target_os = "scriptos", test))]
+pub mod assembler_prepare;
+#[cfg(any(target_os = "scriptos", test))]
+pub mod assembler_raw;
+#[cfg(any(target_os = "scriptos", test))]
+pub mod assembler_runtime;
+#[cfg(any(target_os = "scriptos", test))]
 mod boot_invocation;
+#[cfg(all(feature = "c4-memory-import", any(target_os = "scriptos", test)))]
+pub mod bootstrap_heap;
 pub mod credential_recovery;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod credential_runtime;
@@ -17,10 +30,15 @@ pub mod identity_raw;
 pub mod identity_recovery;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod identity_runtime;
+/// MM-2/PAGER-2 anonymous slice: commitment, anonymous zero pages and stack growth.
+pub mod mm_core;
 pub mod mm_registry;
+pub mod package_catalog;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod package_raw;
 pub mod package_recovery;
+#[cfg(any(target_os = "scriptos", test))]
+pub mod package_runtime;
 
 use mm_registry::{MmBootRegistryError, MmRuntimeLayoutError};
 use runtime_native::trap::KernelCallError;

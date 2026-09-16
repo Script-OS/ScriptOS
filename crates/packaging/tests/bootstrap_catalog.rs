@@ -434,15 +434,40 @@ fn provisioned_catalog_and_full_records_survive_actual_file_recovery() {
         1,
         &keys,
         base.boot_service_set_policy(),
+        packaging::qemu_virt_m1_c3::bootstrap_catalog_binding(),
     )
     .unwrap();
     let policy = machine.provenance_policy();
+    let revoked_keys: Vec<_> = base
+        .provenance_policy()
+        .keys()
+        .iter()
+        .copied()
+        .filter(|key| key.key_id() != trusted().key_id())
+        .collect();
+    let revoked = shared::machine_generation::MachineGenerationManifest::new(
+        base.machine_policy_epoch(),
+        base.boot_resource(),
+        base.block_resource_digest(),
+        base.logical_block_bytes(),
+        base.control_pages(),
+        base.slots(),
+        base.kernel_bootstrap_profile(),
+        base.kernel_device_aperture(),
+        base.candidate_attempt_ceiling(),
+        base.trusted_keys(),
+        1,
+        &revoked_keys,
+        base.boot_service_set_policy(),
+        binding,
+    )
+    .unwrap();
     assert!(build_image(
         spec(),
         &catalog_bytes,
         binding,
         &packages,
-        base.provenance_policy()
+        revoked.provenance_policy()
     )
     .is_err());
     assert!(!path.exists());
@@ -634,7 +659,7 @@ fn provisioned_catalog_and_full_records_survive_actual_file_recovery() {
                 let object = walked.object_entry(i).unwrap();
                 let mut claim = RawStoreRefLookupVerifier::new(
                     ref_tree,
-                    RawStoreDomainId::new(1).unwrap().claim_tree_domain_raw(),
+                    shared::system_boot::PACKAGE_RAW_STORE_DOMAIN.claim_tree_domain_raw(),
                     object.object_id(),
                     capacity,
                 )
@@ -742,13 +767,15 @@ fn provisioned_catalog_and_full_records_survive_actual_file_recovery() {
                 file.seek(SeekFrom::Start(authored.offset())).unwrap();
                 file.write_all(&page).unwrap();
             }
+            plan.render_transaction_page(&mut page).unwrap();
             file.seek(SeekFrom::Start(plan.transaction_offset()))
                 .unwrap();
-            file.write_all(plan.transaction_page()).unwrap();
+            file.write_all(&page).unwrap();
             file.sync_all().unwrap();
+            plan.render_inactive_anchor_page(&mut page).unwrap();
             file.seek(SeekFrom::Start(plan.inactive_anchor_offset()))
                 .unwrap();
-            file.write_all(plan.inactive_anchor_page()).unwrap();
+            file.write_all(&page).unwrap();
             file.sync_all().unwrap();
         }
     }

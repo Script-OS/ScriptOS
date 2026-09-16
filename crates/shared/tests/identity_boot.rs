@@ -7,8 +7,8 @@ use shared::invocation_policy::{
 };
 use shared::kernel_abi::*;
 use shared::memory_service::{
-    MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_INTERFACE_REVISION,
-    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW, MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION, C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
 };
 use shared::system_boot::*;
 
@@ -124,7 +124,7 @@ fn identity_invocation_rules_round_trip_the_exact_canonical_profiles() {
             rule.attachments[0].maximum_rights,
             BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE
         );
-        assert_eq!(rule.attachments[0].maximum_operation_budget, 0);
+        assert_eq!(rule.attachments[0].maximum_operation_budget, 1);
         assert_eq!(rule.attachments[0].maximum_delegation_depth, 0);
         assert!(rule.attachments[1..]
             .iter()
@@ -201,8 +201,8 @@ fn identity_ready_digest_matches_an_independent_complete_preimage() {
         ),
         (
             MM_SYSTEM_MEMORY_INTERFACE_ID,
-            MM_SYSTEM_MEMORY_INTERFACE_REVISION,
-            MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+            C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+            C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
         ),
     ] {
         u64le(&mut h, id[0]);

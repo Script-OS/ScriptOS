@@ -2,12 +2,25 @@
 extern crate std;
 
 use super::*;
+use crate::package_catalog;
+use shared::bootstrap_catalog::{Catalog, CatalogBinding};
+use shared::build_provenance::{BuildProvenanceError, BuildProvenanceView, BUILD_PROVENANCE_BYTES};
 use shared::kernel_abi::*;
+use shared::package_manifest::{self, PackageManifest};
+use shared::package_object_storage::{
+    self, encode_index_page, ObjectVerifier, RootDescriptor, FRAGMENT_BYTES, IDS_PER_INDEX,
+    INDEX_BYTES, MAX_READ_BYTES,
+};
 use shared::package_publication as journal;
+use shared::package_record::{self, PackageRecord, RecordInput};
 use shared::raw_store::{
     RAW_STORE_MINIMUM_CAPACITY_BYTES, RAW_STORE_PAGE_BYTES, RAW_STORE_SEGMENT_BYTES,
 };
-use std::{collections::VecDeque, vec, vec::Vec};
+use shared::raw_store_service::RawStoreServiceProtocolError;
+use shared::startup_abi::{
+    STARTUP_PROVENANCE_TRUST_HEADER_BYTES, STARTUP_PROVENANCE_TRUST_KEY_BYTES,
+};
+use std::{collections::BTreeMap, collections::VecDeque, vec, vec::Vec};
 
 const STORE: [u8; 32] = [0x55; 32];
 const REVISION: [u8; 32] = [0x22; 32];
@@ -595,4 +608,1610 @@ fn timeout_reaps_same_invocation_and_terminal_failures_never_read_owner() {
         assert_eq!(fake.events.last(), Some(&Close));
         assert_eq!(state.head(), Err(Error::NotRecovered));
     }
+}
+
+fn catalog_object() -> (CatalogBinding, Vec<u8>) {
+    let bytes = package_catalog::tests::catalog_bytes();
+    let catalog = Catalog::parse(&bytes).unwrap();
+    (CatalogBinding::for_catalog(STORE, &catalog).unwrap(), bytes)
+}
+
+fn catalog_chunk(expected: CatalogBinding, offset: u64, body: &[u8]) -> Response {
+    response(
+        Request::ReadObjectRange {
+            object_id: words(expected.object_id()),
+            object_offset: offset,
+            requested_bytes: body.len() as u64,
+            buffer_offset: 0,
+            buffer: BUFFER,
+        },
+        Status::Success,
+        [expected.byte_length(), body.len() as u64],
+        body.to_vec(),
+    )
+}
+
+fn read_catalog(
+    expected: CatalogBinding,
+    observed_store: [u8; 32],
+    destination: &mut [u8],
+    owner: *const u8,
+    fake: &mut Fake,
+) -> Result<usize, Error<ReadError>> {
+    unsafe {
+        read_catalog_with(
+            expected,
+            observed_store,
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            BUFFER,
+            owner,
+            12345,
+            destination,
+            &mut |call| fake.run(call),
+        )
+    }
+}
+
+#[test]
+fn catalog_binding_mismatch_or_short_destination_stops_before_any_call() {
+    let (expected, bytes) = catalog_object();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut dest = vec![0xa5; bytes.len()];
+    let mut fake = Fake::new(owner, vec![catalog_chunk(expected, 0, &bytes)]);
+    assert_eq!(
+        read_catalog(expected, [0x66; 32], &mut dest, owner, &mut fake),
+        Err(Error::Input)
+    );
+    assert!(fake.events.is_empty());
+    assert!(dest.iter().all(|byte| *byte == 0xa5));
+    let mut short = vec![0xa5; bytes.len() - 1];
+    let mut fake = Fake::new(owner, vec![catalog_chunk(expected, 0, &bytes)]);
+    assert_eq!(
+        read_catalog(expected, STORE, &mut short, owner, &mut fake),
+        Err(Error::Input)
+    );
+    assert!(fake.events.is_empty());
+    let mut dest = vec![0xa5; bytes.len()];
+    let mut fake = Fake::new(owner, vec![catalog_chunk(expected, 0, &bytes)]);
+    assert_eq!(
+        read_catalog(expected, STORE, &mut dest, core::ptr::null(), &mut fake),
+        Err(Error::Source(ReadError::Body))
+    );
+    assert!(fake.events.is_empty());
+}
+
+#[test]
+fn catalog_object_is_copied_through_the_one_page_window_and_hashed() {
+    let (expected, bytes) = catalog_object();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut dest = vec![0xa5; bytes.len() + 8];
+    let mut fake = Fake::new(owner, vec![catalog_chunk(expected, 0, &bytes)]);
+    assert_eq!(
+        read_catalog(expected, STORE, &mut dest, owner, &mut fake),
+        Ok(bytes.len())
+    );
+    assert_eq!(&dest[..bytes.len()], bytes);
+    assert!(dest[bytes.len()..].iter().all(|byte| *byte == 0xa5));
+    assert_eq!(fake.events.len(), 7);
+    let verified = package_catalog::verify_published_catalog(
+        expected,
+        STORE,
+        &dest[..bytes.len()],
+        package_catalog::tests::observed_published_ref,
+    )
+    .unwrap();
+    assert_eq!(verified.commitment(), expected.commitment());
+}
+
+#[test]
+fn catalog_object_spans_the_one_page_window() {
+    let mut payload = vec![0; RAW_STORE_PAGE_BYTES + 904];
+    for (index, byte) in payload.iter_mut().enumerate() {
+        *byte = index as u8;
+    }
+    let expected =
+        CatalogBinding::new(STORE, raw_id(&payload), payload.len() as u64, [3; 32]).unwrap();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut dest = vec![0xa5; payload.len()];
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            catalog_chunk(expected, 0, &payload[..RAW_STORE_PAGE_BYTES]),
+            catalog_chunk(
+                expected,
+                RAW_STORE_PAGE_BYTES as u64,
+                &payload[RAW_STORE_PAGE_BYTES..],
+            ),
+        ],
+    );
+    assert_eq!(
+        read_catalog(expected, STORE, &mut dest, owner, &mut fake),
+        Ok(payload.len())
+    );
+    assert_eq!(dest, payload);
+    assert_eq!(fake.events.len(), 14);
+}
+
+#[test]
+fn catalog_length_hash_and_missing_object_never_become_absence() {
+    let (expected, bytes) = catalog_object();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut dest = vec![0xa5; bytes.len()];
+    let mut wrong_total = catalog_chunk(expected, 0, &bytes);
+    wrong_total.envelope.inline_words = [bytes.len() as u64 + 1, bytes.len() as u64];
+    let mut fake = Fake::new(owner, vec![wrong_total]);
+    assert_eq!(
+        read_catalog(expected, STORE, &mut dest, owner, &mut fake),
+        Err(Error::Source(ReadError::Body))
+    );
+    let mut zero_copy = catalog_chunk(expected, 0, &bytes);
+    zero_copy.envelope.inline_words = [bytes.len() as u64, 0];
+    zero_copy.body.clear();
+    let mut dest = vec![0xa5; bytes.len()];
+    let mut fake = Fake::new(owner, vec![zero_copy]);
+    assert_eq!(
+        read_catalog(expected, STORE, &mut dest, owner, &mut fake),
+        Err(Error::Source(ReadError::Protocol(
+            RawStoreServiceProtocolError::NonCanonicalReply
+        )))
+    );
+    assert!(dest.iter().all(|byte| *byte == 0xa5));
+    let mut corrupt = bytes.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    let mut dest = vec![0xa5; bytes.len()];
+    let mut fake = Fake::new(owner, vec![catalog_chunk(expected, 0, &corrupt)]);
+    assert_eq!(
+        read_catalog(expected, STORE, &mut dest, owner, &mut fake),
+        Err(Error::Identity)
+    );
+    let mut fake = Fake::new(
+        owner,
+        vec![response(
+            Request::ReadObjectRange {
+                object_id: words(expected.object_id()),
+                object_offset: 0,
+                requested_bytes: bytes.len() as u64,
+                buffer_offset: 0,
+                buffer: BUFFER,
+            },
+            Status::NotFound,
+            [0, 0],
+            vec![],
+        )],
+    );
+    let mut dest = vec![0xa5; bytes.len()];
+    assert_eq!(
+        read_catalog(expected, STORE, &mut dest, owner, &mut fake),
+        Err(Error::Source(ReadError::Provider(Status::NotFound)))
+    );
+    assert!(dest.iter().all(|byte| *byte == 0xa5));
+}
+
+fn published_revision_ref() -> Response {
+    ref_response(journal::revision_ref_key([7; 32]), [0x33; 32], 100)
+}
+
+fn bind_catalog<'a>(
+    expected: CatalogBinding,
+    destination: &'a mut [u8],
+    owner: *const u8,
+    fake: &mut Fake,
+) -> Result<crate::package_catalog::VerifiedCatalog<'a>, CatalogBindError> {
+    unsafe {
+        bind_published_catalog_with(
+            expected,
+            STORE,
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            BUFFER,
+            owner,
+            12345,
+            destination,
+            &mut |call| fake.run(call),
+        )
+    }
+}
+
+#[test]
+fn empty_journal_catalog_binds_from_independent_revision_refs() {
+    let (expected, bytes) = catalog_object();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut dest = vec![0xa5; bytes.len()];
+    let mut fake = Fake::new(
+        owner,
+        vec![catalog_chunk(expected, 0, &bytes), published_revision_ref()],
+    );
+    let verified = bind_catalog(expected, &mut dest, owner, &mut fake).unwrap();
+    assert_eq!(verified.commitment(), expected.commitment());
+    assert_eq!(
+        verified.catalog().forest().node(0).unwrap().revision(),
+        [7; 32]
+    );
+    assert_eq!(fake.events.len(), 14);
+}
+
+#[test]
+fn missing_revision_ref_is_unpublished_not_a_source_failure() {
+    let (expected, bytes) = catalog_object();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut dest = vec![0xa5; bytes.len()];
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            catalog_chunk(expected, 0, &bytes),
+            response(
+                Request::ReadRef {
+                    ref_key: words(journal::revision_ref_key([7; 32])),
+                    buffer_offset: 0,
+                    buffer: BUFFER,
+                },
+                Status::NotFound,
+                [0, 0],
+                vec![],
+            ),
+        ],
+    );
+    assert!(matches!(
+        bind_catalog(expected, &mut dest, owner, &mut fake),
+        Err(CatalogBindError::Verify(
+            crate::package_catalog::Error::Unpublished
+        ))
+    ));
+}
+
+#[test]
+fn revision_ref_source_failure_is_not_unpublished() {
+    let (expected, bytes) = catalog_object();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut dest = vec![0xa5; bytes.len()];
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            catalog_chunk(expected, 0, &bytes),
+            response(
+                Request::ReadRef {
+                    ref_key: words(journal::revision_ref_key([7; 32])),
+                    buffer_offset: 0,
+                    buffer: BUFFER,
+                },
+                Status::Unavailable,
+                [0, 0],
+                vec![],
+            ),
+        ],
+    );
+    assert!(matches!(
+        bind_catalog(expected, &mut dest, owner, &mut fake),
+        Err(CatalogBindError::Read(Error::Source(ReadError::Provider(
+            Status::Unavailable
+        ))))
+    ));
+}
+
+/// Immutable raw-object corpus for the mapping-walk scripts: the bytes stored under each raw
+/// object ID plus the canonical index-page encoder. Not a fake durable publication adapter.
+#[derive(Default, Clone)]
+struct Storage(BTreeMap<[u8; 32], Vec<u8>>);
+
+impl Storage {
+    fn insert(&mut self, bytes: &[u8]) -> [u8; 32] {
+        let id = raw_id(bytes);
+        self.0.insert(id, bytes.to_vec());
+        id
+    }
+    /// Store `bytes` as FRAGMENT_BYTES chunks plus their index pages and return the mapping that
+    /// names them, exactly as the packaging joint storage tests do.
+    fn map(&mut self, bytes: &[u8]) -> RootDescriptor {
+        let fragments: Vec<_> = bytes
+            .chunks(FRAGMENT_BYTES as usize)
+            .map(|chunk| self.insert(chunk))
+            .collect();
+        let mut next = [0; 32];
+        for (ordinal, ids) in fragments.chunks(IDS_PER_INDEX).enumerate().rev() {
+            let mut page = [0; INDEX_BYTES];
+            encode_index_page((ordinal * IDS_PER_INDEX) as u64, next, ids, &mut page).unwrap();
+            next = self.insert(&page);
+        }
+        RootDescriptor::new(
+            bytes.len() as u64,
+            package_manifest::object_hash(bytes),
+            next,
+        )
+        .unwrap()
+    }
+}
+
+const CONSUMER_MANIFEST: &[u8] =
+    include_bytes!("../../packaging/tests/fixtures/native-content/consumer.manifest");
+const CONSUMER_ELF: &[u8] =
+    include_bytes!("../../packaging/tests/fixtures/native-content/consumer.elf");
+const ANSWER_CONTRACT: &[u8] =
+    include_bytes!("../../packaging/tests/fixtures/native-content/answer.contract");
+const CONSUMER_ENTRY: &[u8] =
+    include_bytes!("../../packaging/tests/fixtures/native-content/consumer.entry-contract");
+/// One real 512-byte SOSPROV1 attestation for the consumer manifest. Its payload revision is that
+/// manifest's own revision digest, and its payload epoch is the fixture's own policy epoch, so
+/// the mapping walk parses it instead of an opaque pattern.
+const CONSUMER_PROVENANCE: &[u8] =
+    include_bytes!("../../packaging/tests/fixtures/native-provenance/consumer.provenance");
+
+/// The real native-content corpus in manifest order. Its manifest object hashes are
+/// `package_manifest::object_hash` of these exact payloads, so the storage mappings are honest
+/// rather than a repeated-byte pattern that no stored byte could ever match.
+fn native_content_objects(manifest: &PackageManifest<'_>) -> Vec<&'static [u8]> {
+    if manifest.counts()[2] == 0 {
+        vec![ANSWER_CONTRACT, CONSUMER_ELF]
+    } else {
+        vec![ANSWER_CONTRACT, CONSUMER_ELF, CONSUMER_ENTRY]
+    }
+}
+
+/// Encode one honest winner record: the real consumer manifest, real index/fragment mappings and
+/// the given provenance blob, which must be `attestation_count` concatenated 512-byte slots.
+/// Negative tests pass a mutated or unparseable blob; the mapping still names exactly those
+/// stored bytes, so only the new structural checks may refuse the record.
+fn native_record_with(
+    policy: &[u8],
+    provenance: &[u8],
+    attestation_count: u32,
+) -> (Vec<u8>, Storage) {
+    assert_eq!(
+        provenance.len(),
+        BUILD_PROVENANCE_BYTES * attestation_count as usize
+    );
+    let manifest = PackageManifest::parse(CONSUMER_MANIFEST).unwrap();
+    let mut storage = Storage::default();
+    let maps: Vec<_> = native_content_objects(&manifest)
+        .iter()
+        .map(|bytes| storage.map(bytes))
+        .collect();
+    let evidence = storage.map(provenance);
+    let input = RecordInput {
+        manifest: CONSUMER_MANIFEST,
+        objects: &maps,
+        policy_component: policy,
+        attestation_count,
+        provenance: evidence,
+    };
+    let mut output = vec![0; package_record::MAX_BYTES];
+    let length = package_record::encode(&input, &mut output).unwrap();
+    output.truncate(length);
+    (output, storage)
+}
+
+/// The happy path stores the checked consumer fixture, never a zero or opaque blob.
+fn native_record(policy: &[u8], attestation_count: u32) -> (Vec<u8>, Storage) {
+    assert_eq!(attestation_count, 1);
+    native_record_with(policy, CONSUMER_PROVENANCE, attestation_count)
+}
+
+/// Script one whole record whose provenance blob is `provenance`, bind its one-node catalog and
+/// run the current-trust check. The blob is mapped honestly to exactly those stored bytes, so
+/// only the structural attestation checks can refuse it. Returns the check's result, whether
+/// every scripted raw reply was consumed, and the mapping scratch after the walk.
+fn check_native_provenance(
+    policy: &[u8],
+    provenance: &[u8],
+    attestation_count: u32,
+) -> (Result<(), WinnerRecordError>, bool, Vec<u8>) {
+    let (record, storage) = native_record_with(policy, provenance, attestation_count);
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut catalog_dest = vec![0xa5; 4096];
+    let mut fake = Fake::new(owner, vec![]);
+    let (verified, _) = bind_native_winner(&record, &storage, &mut catalog_dest, owner, &mut fake);
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    let result = verify_records(
+        policy,
+        &verified,
+        &mut destination,
+        &mut scratch,
+        owner,
+        &mut fake,
+    );
+    let drained = fake.responses.is_empty();
+    (result, drained, scratch)
+}
+
+/// A second valid SOSPROV1 slot that is bytewise greater than the fixture. Only
+/// `build_environment_digest` (offset 280) changes and stays non-zero, so `parse` still accepts
+/// it and the full 512-byte lexical comparison is decided by that byte.
+fn greater_attestation() -> Vec<u8> {
+    let mut second = CONSUMER_PROVENANCE.to_vec();
+    second[280] ^= 1;
+    assert!(second.as_slice() > CONSUMER_PROVENANCE);
+    let view = BuildProvenanceView::parse(&second).unwrap();
+    assert_ne!(view.payload().build_environment_digest, [0; 32]);
+    second
+}
+
+/// Script the exact raw replies one mapping walk needs, starting from `mapping`. The production
+/// fill loop copies 4KiB at a time into the caller's scratch, so every verifier request is
+/// assembled from `ceil(request.bytes / RAW_STORE_PAGE_BYTES)` ReadObjectRange replies, never
+/// one 64KiB trap; the Fake asserts each request exactly, so an oversized trap cannot pass.
+/// `done` is false when the stored corpus cannot satisfy or advance the verifier, which is
+/// exactly where the production walk stops.
+fn mapping_responses(
+    mapping: RootDescriptor,
+    expected_length: u64,
+    expected_hash: [u8; 32],
+    storage: &Storage,
+) -> (Vec<Response>, bool) {
+    let mut responses = Vec::new();
+    let Ok(mut verifier) = ObjectVerifier::new(&mapping, expected_length, expected_hash) else {
+        // A length/hash claim mismatch fails in memory before any raw read.
+        return (responses, true);
+    };
+    loop {
+        let Some(request) = verifier.next_read().unwrap() else {
+            return (responses, verifier.finish().is_ok());
+        };
+        let Some(object) = storage.0.get(&request.object_id) else {
+            // The store cannot serve this ID: the next raw call is NotFound, never absence of
+            // the mapping claim. Production fails there too, so the script ends here.
+            responses.push(response(
+                Request::ReadObjectRange {
+                    object_id: words(request.object_id),
+                    object_offset: request.offset,
+                    requested_bytes: core::cmp::min(RAW_STORE_PAGE_BYTES, request.bytes) as u64,
+                    buffer_offset: 0,
+                    buffer: BUFFER,
+                },
+                Status::NotFound,
+                [0, 0],
+                vec![],
+            ));
+            return (responses, false);
+        };
+        let start = request.offset as usize;
+        let bytes = object
+            .get(start..start + request.bytes)
+            .expect("stored object covers its mapping range");
+        for (window, chunk) in bytes.chunks(RAW_STORE_PAGE_BYTES).enumerate() {
+            responses.push(response(
+                Request::ReadObjectRange {
+                    object_id: words(request.object_id),
+                    object_offset: request.offset + (window * RAW_STORE_PAGE_BYTES) as u64,
+                    requested_bytes: chunk.len() as u64,
+                    buffer_offset: 0,
+                    buffer: BUFFER,
+                },
+                Status::Success,
+                [object.len() as u64, chunk.len() as u64],
+                chunk.to_vec(),
+            ));
+        }
+        if verifier.accept_read(object.len() as u64, bytes).is_err() {
+            return (responses, false);
+        }
+    }
+}
+
+/// Script one whole record mapping walk: every manifest object in order, then the provenance
+/// blob. The script stops where the production walk stops.
+fn record_mapping_responses(record: &PackageRecord<'_>, storage: &Storage) -> Vec<Response> {
+    let manifest = record.manifest();
+    let mut responses = Vec::new();
+    for index in 0..manifest.counts()[0] {
+        let object = manifest.object(index).unwrap();
+        let (mut windows, done) = mapping_responses(
+            record.object_mapping(index).unwrap(),
+            object.byte_length,
+            object.hash,
+            storage,
+        );
+        responses.append(&mut windows);
+        if !done {
+            return responses;
+        }
+    }
+    let provenance = record.provenance_mapping();
+    let (mut windows, _) = mapping_responses(
+        provenance,
+        provenance.byte_length(),
+        provenance.object_hash(),
+        storage,
+    );
+    responses.append(&mut windows);
+    responses
+}
+
+/// Script one honest winner record, bind its one-node catalog and leave the complete
+/// record-read plus mapping-walk script queued. Returns the bound catalog and the number of
+/// read replies the current-trust check is expected to consume.
+fn bind_native_winner<'a>(
+    record: &[u8],
+    storage: &Storage,
+    catalog_destination: &'a mut [u8],
+    owner: *const u8,
+    fake: &mut Fake,
+) -> (package_catalog::VerifiedCatalog<'a>, usize) {
+    let parsed = PackageRecord::parse(record).unwrap();
+    let revision = parsed.manifest().revision_digest();
+    let record_id = raw_id(record);
+    let catalog = catalog_with_revision(revision);
+    assert!(catalog_destination.len() >= catalog.len());
+    let mut script = object_chunks(record_id, record);
+    let record_replies = script.len();
+    let mapping_script = record_mapping_responses(&parsed, storage);
+    let replies = record_replies + mapping_script.len();
+    script.extend(mapping_script);
+    fake.responses = script.into();
+    let verified = bind_winner_catalog(
+        revision,
+        record_id,
+        &catalog,
+        catalog_destination,
+        owner,
+        fake,
+    );
+    assert_eq!(verified.publications().len(), 1);
+    assert_eq!(verified.publications()[0].revision, revision);
+    assert_eq!(verified.publications()[0].winner_record_id, record_id);
+    (verified, replies)
+}
+
+// The winner record is encoded from the shared wire fixture plus dummy storage mappings: these
+// tests fail on the record read, revision or policy, so their mappings are never walked.
+const MANIFEST: &[u8] = include_bytes!("../../shared/tests/fixtures/package-manifest-v2.bin");
+const RECORD_OBJECTS: [(u64, u8); 5] =
+    [(17, 0x11), (1081, 0x22), (9, 0x33), (192, 0x55), (15, 0x44)];
+const SELECTOR_EPOCH: u64 = 7;
+const SELECTOR_KEY_ID: [u8; 32] = [0x11; 32];
+const SELECTOR_PUBLIC_KEY: [u8; 32] = [0x22; 32];
+
+/// The sealed selector's provenance-trust preimage, hand-built independently of any record.
+fn selector_policy_preimage() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.resize(
+        STARTUP_PROVENANCE_TRUST_HEADER_BYTES + STARTUP_PROVENANCE_TRUST_KEY_BYTES,
+        0,
+    );
+    bytes[..8].copy_from_slice(&SELECTOR_EPOCH.to_le_bytes());
+    bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
+    bytes[16..48].copy_from_slice(&SELECTOR_KEY_ID);
+    bytes[48..].copy_from_slice(&SELECTOR_PUBLIC_KEY);
+    bytes
+}
+
+/// The fixture's own policy epoch, read through the same parser the mapping walk uses. The
+/// fixture is never mutated to match a test epoch.
+fn fixture_epoch() -> u64 {
+    BuildProvenanceView::parse(CONSUMER_PROVENANCE)
+        .unwrap()
+        .payload()
+        .trust_policy_epoch
+}
+
+/// The fixture's own signing key ID, read through the same parser the mapping walk uses. The
+/// fixture is never mutated to match a test key.
+fn fixture_signing_key_id() -> [u8; 32] {
+    BuildProvenanceView::parse(CONSUMER_PROVENANCE)
+        .unwrap()
+        .signing_key_id()
+}
+
+/// The independent selector preimage for tests whose record stores the real fixture: the mapping
+/// walk compares each parsed payload epoch and key ID against this slot, so both come from the
+/// fixture itself. The rest of row 0 stays a non-zero dummy public key, which the record's own
+/// policy snapshot covers but the no-signature check never interprets.
+fn fixture_policy_preimage() -> Vec<u8> {
+    let mut bytes = selector_policy_preimage();
+    bytes[..8].copy_from_slice(&fixture_epoch().to_le_bytes());
+    bytes[16..48].copy_from_slice(&fixture_signing_key_id());
+    bytes
+}
+
+/// The same preimage with the fixture key ID in the *second* roster row, after a lexicographically
+/// smaller non-zero key ID: membership scans every row instead of trusting row 0 alone.
+fn two_row_fixture_policy_preimage() -> Vec<u8> {
+    let fixture = fixture_signing_key_id();
+    let smaller = [0x01; 32];
+    assert!(smaller < fixture);
+    let mut bytes = fixture_policy_preimage();
+    bytes.resize(
+        STARTUP_PROVENANCE_TRUST_HEADER_BYTES + 2 * STARTUP_PROVENANCE_TRUST_KEY_BYTES,
+        0,
+    );
+    bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
+    bytes[16..48].copy_from_slice(&smaller);
+    bytes[48..80].copy_from_slice(&SELECTOR_PUBLIC_KEY);
+    bytes[80..112].copy_from_slice(&fixture);
+    bytes[112..144].copy_from_slice(&SELECTOR_PUBLIC_KEY);
+    bytes
+}
+
+fn record_manifest_revision() -> [u8; 32] {
+    PackageManifest::parse(MANIFEST).unwrap().revision_digest()
+}
+
+fn record_bytes(policy: &[u8]) -> Vec<u8> {
+    let manifest = PackageManifest::parse(MANIFEST).unwrap();
+    assert_eq!(manifest.counts()[0], RECORD_OBJECTS.len());
+    let objects: Vec<_> = RECORD_OBJECTS
+        .iter()
+        .map(|(length, hash)| RootDescriptor::new(*length, [*hash; 32], [0xab; 32]).unwrap())
+        .collect();
+    // Only the length implied by attestation_count is checked here; the mapping is not read.
+    let provenance =
+        RootDescriptor::new(BUILD_PROVENANCE_BYTES as u64, [0xcd; 32], [0xef; 32]).unwrap();
+    let input = RecordInput {
+        manifest: MANIFEST,
+        objects: &objects,
+        policy_component: policy,
+        attestation_count: 1,
+        provenance,
+    };
+    let mut output = vec![0; package_record::MAX_BYTES];
+    let length = package_record::encode(&input, &mut output).unwrap();
+    output.truncate(length);
+    output
+}
+
+/// One-action/one-node catalog naming `revision` as the forest winner revision.
+fn catalog_with_revision(revision: [u8; 32]) -> Vec<u8> {
+    let mut forest = Vec::new();
+    forest.extend_from_slice(&1u16.to_le_bytes());
+    forest.extend_from_slice(&0u16.to_le_bytes());
+    forest.extend_from_slice(&1u16.to_le_bytes());
+    forest.extend_from_slice(&revision);
+    forest.extend_from_slice(&[0; 4]);
+    let mut output = vec![0; 256];
+    let length = shared::bootstrap_catalog::encode(
+        &[shared::bootstrap_catalog::Action {
+            name: "run",
+            entry: 0,
+            executable: 0,
+        }],
+        &forest,
+        &mut output,
+    )
+    .unwrap();
+    output.truncate(length);
+    output
+}
+
+/// Script the raw replies for one complete object. The reader probes a full first page because
+/// the catalog node carries no record length.
+fn object_chunks(object_id: [u8; 32], object: &[u8]) -> Vec<Response> {
+    let mut responses = Vec::new();
+    let mut offset = 0;
+    while offset < object.len() {
+        let requested = if offset == 0 {
+            RAW_STORE_PAGE_BYTES
+        } else {
+            core::cmp::min(RAW_STORE_PAGE_BYTES, object.len() - offset)
+        };
+        let copied = core::cmp::min(requested, object.len() - offset);
+        responses.push(response(
+            Request::ReadObjectRange {
+                object_id: words(object_id),
+                object_offset: offset as u64,
+                requested_bytes: requested as u64,
+                buffer_offset: 0,
+                buffer: BUFFER,
+            },
+            Status::Success,
+            [object.len() as u64, copied as u64],
+            object[offset..offset + copied].to_vec(),
+        ));
+        offset += copied;
+    }
+    responses
+}
+
+fn read_object(
+    object_id: [u8; 32],
+    destination: &mut [u8],
+    owner: *const u8,
+    fake: &mut Fake,
+) -> Result<usize, Error<ReadError>> {
+    unsafe {
+        read_object_with(
+            object_id,
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            BUFFER,
+            owner,
+            12345,
+            destination,
+            &mut |call| fake.run(call),
+        )
+    }
+}
+
+fn verify_records(
+    policy: &[u8],
+    verified: &package_catalog::VerifiedCatalog<'_>,
+    destination: &mut [u8],
+    scratch: &mut [u8],
+    owner: *const u8,
+    fake: &mut Fake,
+) -> Result<(), WinnerRecordError> {
+    unsafe {
+        verify_winner_records_with(
+            policy,
+            verified,
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            BUFFER,
+            owner,
+            12345,
+            destination,
+            scratch,
+            &mut |call| fake.run(call),
+        )
+    }
+}
+
+/// Bind a one-node catalog whose winner Ref names `record_id`, leaving the record script queued.
+fn bind_winner_catalog<'a>(
+    revision: [u8; 32],
+    record_id: [u8; 32],
+    catalog_bytes: &[u8],
+    destination: &'a mut [u8],
+    owner: *const u8,
+    fake: &mut Fake,
+) -> package_catalog::VerifiedCatalog<'a> {
+    let expected =
+        CatalogBinding::for_catalog(STORE, &Catalog::parse(catalog_bytes).unwrap()).unwrap();
+    let mut script = vec![
+        catalog_chunk(expected, 0, catalog_bytes),
+        ref_response(journal::revision_ref_key(revision), record_id, 100),
+    ];
+    script.extend(fake.responses.drain(..));
+    fake.responses = script.into();
+    let verified = bind_catalog(expected, destination, owner, fake).unwrap();
+    assert_eq!(verified.publications().len(), 1);
+    verified
+}
+
+#[test]
+fn winner_records_match_the_bound_revision_policy_and_own_storage_mappings() {
+    let manifest = PackageManifest::parse(CONSUMER_MANIFEST).unwrap();
+    // The record stores the real fixture, so the independent selector preimage carries the
+    // fixture's own epoch: the mapping walk parses and compares every payload epoch.
+    let policy = fixture_policy_preimage();
+    // The independent roster now carries the fixture's own key ID, so membership succeeds and
+    // only the payload revision/epoch comparisons can refuse this blob.
+    assert!(policy[STARTUP_PROVENANCE_TRUST_HEADER_BYTES..]
+        .chunks_exact(STARTUP_PROVENANCE_TRUST_KEY_BYTES)
+        .any(|row| row[..32] == fixture_signing_key_id()));
+    let (record, storage) = native_record(&policy, 1);
+    let parsed = PackageRecord::parse(&record).unwrap();
+    assert_eq!(
+        parsed.manifest().revision_digest(),
+        manifest.revision_digest()
+    );
+    assert_eq!(
+        BuildProvenanceView::parse(CONSUMER_PROVENANCE)
+            .unwrap()
+            .payload()
+            .package_revision_digest,
+        parsed.manifest().revision_digest()
+    );
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut catalog_dest = vec![0xa5; 4096];
+    let mut fake = Fake::new(owner, vec![]);
+    // The real corpus objects are each smaller than FRAGMENT_BYTES, so the script is one
+    // INDEX_BYTES page per object and per provenance blob, plus ceil(bytes / 4KiB) window copies
+    // per fragment. Any one-shot 64KiB request would not match a scripted reply.
+    let object_count = manifest.counts()[0];
+    let expected_windows = object_count
+        + 1
+        + (0..object_count)
+            .map(|index| {
+                (manifest.object(index).unwrap().byte_length as usize)
+                    .div_ceil(RAW_STORE_PAGE_BYTES)
+            })
+            .sum::<usize>()
+        + BUILD_PROVENANCE_BYTES.div_ceil(RAW_STORE_PAGE_BYTES);
+    assert_eq!(
+        record_mapping_responses(&parsed, &storage).len(),
+        expected_windows
+    );
+    assert!(expected_windows > object_count + 1);
+    let (verified, replies) =
+        bind_native_winner(&record, &storage, &mut catalog_dest, owner, &mut fake);
+    assert_eq!(replies, 1 + expected_windows);
+    let bind_events = fake.events.len();
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    assert_eq!(
+        verify_records(
+            &policy,
+            &verified,
+            &mut destination,
+            &mut scratch,
+            owner,
+            &mut fake
+        ),
+        Ok(())
+    );
+    assert!(fake.responses.is_empty());
+    // Every raw call of the record read and the mapping walk completed: Clock, Snapshot, Start,
+    // SnapshotClose, Wait, Take, Close.
+    assert_eq!(fake.events.len() - bind_events, 7 * replies);
+    assert_eq!(&destination[..record.len()], &record[..]);
+    assert!(destination[record.len()..].iter().all(|byte| *byte == 0xa5));
+    // The walk ends on the 512-byte provenance fragment, so that prefix of the scratch was
+    // overwritten last with the parsed fixture itself, and nothing ever wrote past the largest
+    // single request: no object was ever loaded whole into the heap.
+    let largest_request = (0..object_count)
+        .map(|index| manifest.object(index).unwrap().byte_length as usize)
+        .chain([INDEX_BYTES, BUILD_PROVENANCE_BYTES])
+        .max()
+        .unwrap();
+    assert_eq!(&scratch[..BUILD_PROVENANCE_BYTES], CONSUMER_PROVENANCE);
+    assert!(scratch[largest_request..].iter().all(|byte| *byte == 0xa5));
+}
+
+#[test]
+fn a_missing_index_page_or_fragment_is_a_source_failure_never_absence() {
+    let policy = fixture_policy_preimage();
+    let (record, storage) = native_record(&policy, 1);
+    let parsed = PackageRecord::parse(&record).unwrap();
+    for missing in [
+        parsed.object_mapping(0).unwrap().first_index(),
+        raw_id(CONSUMER_ELF),
+    ] {
+        let mut damaged = storage.clone();
+        assert!(damaged.0.remove(&missing).is_some());
+        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut catalog_dest = vec![0xa5; 4096];
+        let mut fake = Fake::new(owner, vec![]);
+        let (verified, _) =
+            bind_native_winner(&record, &damaged, &mut catalog_dest, owner, &mut fake);
+        let mut destination = vec![0xa5; package_record::MAX_BYTES];
+        let mut scratch = vec![0xa5; MAX_READ_BYTES];
+        assert_eq!(
+            verify_records(
+                &policy,
+                &verified,
+                &mut destination,
+                &mut scratch,
+                owner,
+                &mut fake
+            ),
+            Err(WinnerRecordError::Read(Error::Source(ReadError::Provider(
+                Status::NotFound
+            ))))
+        );
+        // The record itself was read and parsed: the failure is storage, not absence.
+        assert_eq!(&destination[..record.len()], &record[..]);
+    }
+}
+
+#[test]
+fn stored_fragment_bytes_that_do_not_hash_to_their_raw_id_are_refused() {
+    let policy = fixture_policy_preimage();
+    let (record, mut storage) = native_record(&policy, 1);
+    // The honest index page still names the ELF fragment, but the store now serves different
+    // bytes under that exact raw ID.
+    storage.0.get_mut(&raw_id(CONSUMER_ELF)).unwrap()[0] ^= 1;
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut catalog_dest = vec![0xa5; 4096];
+    let mut fake = Fake::new(owner, vec![]);
+    let (verified, _) = bind_native_winner(&record, &storage, &mut catalog_dest, owner, &mut fake);
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    assert_eq!(
+        verify_records(
+            &policy,
+            &verified,
+            &mut destination,
+            &mut scratch,
+            owner,
+            &mut fake
+        ),
+        Err(WinnerRecordError::Storage(
+            package_object_storage::Error::Identity
+        ))
+    );
+}
+
+#[test]
+fn a_record_mapping_that_disagrees_with_its_manifest_is_refused_before_any_read() {
+    let policy = fixture_policy_preimage();
+    let (record, _) = native_record(&policy, 1);
+    let mut damaged = record.clone();
+    // One object-mapping hash byte no longer equals the manifest's own object claim.
+    let mapping_hash = package_record::HEADER_BYTES + CONSUMER_MANIFEST.len() + 96 + 24;
+    damaged[mapping_hash] ^= 1;
+    let damaged_id = raw_id(&damaged);
+    let revision = PackageManifest::parse(CONSUMER_MANIFEST)
+        .unwrap()
+        .revision_digest();
+    let catalog = catalog_with_revision(revision);
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut catalog_dest = vec![0xa5; 4096];
+    // Only the record read is scripted: a mapping read would be an unscripted raw request.
+    let mut fake = Fake::new(owner, object_chunks(damaged_id, &damaged));
+    let verified = bind_winner_catalog(
+        revision,
+        damaged_id,
+        &catalog,
+        &mut catalog_dest,
+        owner,
+        &mut fake,
+    );
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    assert_eq!(
+        verify_records(
+            &policy,
+            &verified,
+            &mut destination,
+            &mut scratch,
+            owner,
+            &mut fake
+        ),
+        Err(WinnerRecordError::Record(package_record::Error::Mapping))
+    );
+    assert!(fake.responses.is_empty());
+    assert!(scratch.iter().all(|byte| *byte == 0xa5));
+}
+
+#[test]
+fn a_provenance_mapping_that_does_not_match_the_attestation_count_is_refused() {
+    let policy = fixture_policy_preimage();
+    let (record, _) = native_record(&policy, 1);
+    let mut damaged = record.clone();
+    // The shared record codec already requires byte_length == attestation_count * 512, so this
+    // shape is refused by the parser before any mapping is streamed; the explicit recheck in
+    // verify_winner_records_with stays as defense in depth for a future codec change.
+    let length_offset = damaged.len() - 96 + 16;
+    damaged[length_offset..length_offset + 8]
+        .copy_from_slice(&(BUILD_PROVENANCE_BYTES as u64 - 1).to_le_bytes());
+    let damaged_id = raw_id(&damaged);
+    let revision = PackageManifest::parse(CONSUMER_MANIFEST)
+        .unwrap()
+        .revision_digest();
+    let catalog = catalog_with_revision(revision);
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut catalog_dest = vec![0xa5; 4096];
+    let mut fake = Fake::new(owner, object_chunks(damaged_id, &damaged));
+    let verified = bind_winner_catalog(
+        revision,
+        damaged_id,
+        &catalog,
+        &mut catalog_dest,
+        owner,
+        &mut fake,
+    );
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    assert_eq!(
+        verify_records(
+            &policy,
+            &verified,
+            &mut destination,
+            &mut scratch,
+            owner,
+            &mut fake
+        ),
+        Err(WinnerRecordError::Record(package_record::Error::Mapping))
+    );
+    assert!(fake.responses.is_empty());
+    assert!(scratch.iter().all(|byte| *byte == 0xa5));
+}
+
+#[test]
+fn unparseable_provenance_bytes_that_hash_to_their_mapping_are_refused() {
+    let zero = [0u8; BUILD_PROVENANCE_BYTES];
+    let policy = fixture_policy_preimage();
+    let (result, drained, scratch) = check_native_provenance(&policy, &zero, 1);
+    // The all-zero blob is stored under its own honest object ID, so the mapping walk accepts it;
+    // only parsing the slot as SOSPROV1 refuses the record.
+    assert_eq!(
+        result,
+        Err(WinnerRecordError::Provenance(
+            BuildProvenanceError::InvalidMagic
+        ))
+    );
+    // The refusal happened on the last mapping window: the whole record and blob were streamed.
+    assert!(drained);
+    assert_eq!(&scratch[..BUILD_PROVENANCE_BYTES], &zero[..]);
+}
+
+#[test]
+fn a_provenance_payload_for_another_revision_is_refused() {
+    let revision = PackageManifest::parse(CONSUMER_MANIFEST)
+        .unwrap()
+        .revision_digest();
+    let mut forged = CONSUMER_PROVENANCE.to_vec();
+    // Offset 24 is the payload's package revision; the digest stays non-zero and parse succeeds.
+    forged[24..56].copy_from_slice(&[0x5a; 32]);
+    assert_ne!([0x5a; 32], revision);
+    assert_eq!(
+        BuildProvenanceView::parse(&forged)
+            .unwrap()
+            .payload()
+            .package_revision_digest,
+        [0x5a; 32]
+    );
+    let policy = fixture_policy_preimage();
+    let (result, drained, _) = check_native_provenance(&policy, &forged, 1);
+    assert_eq!(result, Err(WinnerRecordError::Revision));
+    assert!(drained);
+}
+
+#[test]
+fn a_provenance_payload_from_another_policy_epoch_is_refused() {
+    let epoch = fixture_epoch();
+    let mut forged = CONSUMER_PROVENANCE.to_vec();
+    // Offset 16 is the payload's trust policy epoch; offset 8..16 (version/size/algorithm/flags)
+    // and the reserved bytes stay exactly as the fixture has them.
+    forged[16..24].copy_from_slice(&(epoch + 1).to_le_bytes());
+    assert_eq!(
+        BuildProvenanceView::parse(&forged)
+            .unwrap()
+            .payload()
+            .trust_policy_epoch,
+        epoch + 1
+    );
+    // The independent selector preimage keeps the fixture's own epoch.
+    let policy = fixture_policy_preimage();
+    let (result, drained, _) = check_native_provenance(&policy, &forged, 1);
+    assert_eq!(
+        result,
+        Err(WinnerRecordError::Provenance(
+            BuildProvenanceError::TrustPolicyEpochMismatch
+        ))
+    );
+    assert!(drained);
+}
+
+/// A well-formed attestation for the bound revision and epoch is still refused when its signing
+/// key ID is absent from the independent selector roster: the selector's own bytes decide
+/// membership, so a record cannot promote its key to current trust.
+#[test]
+fn a_provenance_key_id_absent_from_the_selector_roster_is_refused() {
+    let fixture = fixture_signing_key_id();
+    assert_ne!(SELECTOR_KEY_ID, fixture);
+    let mut policy = fixture_policy_preimage();
+    // The fixture epoch stays, so revision and epoch both match and only the roster denies the
+    // slot; the record stores this exact preimage as its policy snapshot.
+    policy[16..48].copy_from_slice(&SELECTOR_KEY_ID);
+    let (result, drained, scratch) = check_native_provenance(&policy, CONSUMER_PROVENANCE, 1);
+    assert_eq!(
+        result,
+        Err(WinnerRecordError::Provenance(
+            BuildProvenanceError::UnknownSigningKey
+        ))
+    );
+    // Refused on the last provenance window, after parse, revision and epoch all succeeded and
+    // the whole record plus blob were streamed.
+    assert!(drained);
+    assert_eq!(&scratch[..BUILD_PROVENANCE_BYTES], CONSUMER_PROVENANCE);
+}
+
+/// The fixture key ID sits in the second roster row, after a lexicographically smaller key, so
+/// membership scans every row instead of trusting row 0.
+#[test]
+fn a_fixture_key_id_in_a_later_roster_row_is_still_trusted() {
+    let policy = two_row_fixture_policy_preimage();
+    let (result, drained, _) = check_native_provenance(&policy, CONSUMER_PROVENANCE, 1);
+    assert_eq!(result, Ok(()));
+    assert!(drained);
+}
+
+#[test]
+fn provenance_slots_must_be_strictly_increasing_in_full_lexical_order() {
+    let second = greater_attestation();
+    let ordered: Vec<u8> = [CONSUMER_PROVENANCE, second.as_slice()].concat();
+    let reversed: Vec<u8> = [second.as_slice(), CONSUMER_PROVENANCE].concat();
+    let duplicate: Vec<u8> = [CONSUMER_PROVENANCE, CONSUMER_PROVENANCE].concat();
+    let policy = fixture_policy_preimage();
+    let (result, drained, scratch) = check_native_provenance(&policy, &ordered, 2);
+    assert_eq!(result, Ok(()));
+    assert!(drained);
+    // The last 1024-byte window holds both parsed slots; the second slot is the greater one.
+    assert_eq!(&scratch[..ordered.len()], &ordered[..]);
+    for descending in [reversed, duplicate] {
+        let (result, drained, _) = check_native_provenance(&policy, &descending, 2);
+        assert_eq!(result, Err(WinnerRecordError::AttestationOrder));
+        assert!(drained);
+    }
+}
+
+#[test]
+fn a_provenance_fragment_as_wide_as_an_index_page_is_still_parsed() {
+    // Eight slots make a 4096-byte blob: one fragment whose single read request carries exactly
+    // INDEX_BYTES bytes and object_bytes. The walk recognises fragment-ID pages by position, so
+    // this window is parsed instead of being skipped as if it were a page.
+    let mut blob = Vec::with_capacity(8 * BUILD_PROVENANCE_BYTES);
+    for ordinal in 1..=8u8 {
+        let mut slot = CONSUMER_PROVENANCE.to_vec();
+        // Offset 280 is inside build_environment_digest, which stays non-zero, and every slot
+        // differs from every other exactly there, so the order is strict and increasing.
+        slot[280] = ordinal;
+        BuildProvenanceView::parse(&slot).unwrap();
+        blob.extend_from_slice(&slot);
+    }
+    assert_eq!(blob.len(), INDEX_BYTES);
+    let policy = fixture_policy_preimage();
+    let (result, drained, scratch) = check_native_provenance(&policy, &blob, 8);
+    assert_eq!(result, Ok(()));
+    assert!(drained);
+    assert_eq!(&scratch[..INDEX_BYTES], &blob[..]);
+}
+
+#[test]
+fn a_mapping_that_disagrees_with_its_caller_is_refused_before_any_read() {
+    let mut storage = Storage::default();
+    let mapping = storage.map(ANSWER_CONTRACT);
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    let mut idle = Fake::new(core::ptr::null_mut(), vec![]);
+    for (length, hash) in [
+        (mapping.byte_length() + 1, mapping.object_hash()),
+        (mapping.byte_length(), [0x5a; 32]),
+    ] {
+        let mut call = |call: TrapCall| unsafe { idle.run(call) };
+        // SAFETY: the owner window is never reached: ObjectVerifier::new rejects the length or
+        // hash claim in memory, so the null page is never dereferenced.
+        let result = unsafe {
+            check_mapping_with(
+                &mapping,
+                length,
+                hash,
+                &mut scratch,
+                PROCESS,
+                CLOCK,
+                ENDPOINT,
+                BUFFER,
+                core::ptr::null(),
+                12345,
+                &mut call,
+                &mut |_, _| Ok(()),
+            )
+        };
+        assert_eq!(
+            result,
+            Err(WinnerRecordError::Storage(
+                package_object_storage::Error::Identity
+            ))
+        );
+    }
+    assert!(idle.events.is_empty());
+    assert!(scratch.iter().all(|byte| *byte == 0xa5));
+}
+
+#[test]
+fn window_replies_that_disagree_with_the_mapping_are_refused() {
+    let mut storage = Storage::default();
+    let mapping = storage.map(ANSWER_CONTRACT);
+    let script = || {
+        mapping_responses(
+            mapping,
+            mapping.byte_length(),
+            mapping.object_hash(),
+            &storage,
+        )
+        .0
+    };
+    for (total, copied, expected) in [
+        // A canonical reply that redefines the object length is refused before accept_read: the
+        // store may not change how long the record's mapping claims its object is.
+        (
+            RAW_STORE_PAGE_BYTES as u64 - 1,
+            RAW_STORE_PAGE_BYTES as u64 - 1,
+            WinnerRecordError::Read(Error::Source(ReadError::Body)),
+        ),
+        // A short window copy is already non-canonical at the raw reply codec (the reply must
+        // carry exactly the bytes the request implies), so the walk never sees a partial window.
+        (
+            RAW_STORE_PAGE_BYTES as u64,
+            RAW_STORE_PAGE_BYTES as u64 - 1,
+            WinnerRecordError::Read(Error::Source(ReadError::Protocol(
+                RawStoreServiceProtocolError::NonCanonicalReply,
+            ))),
+        ),
+    ] {
+        let mut damaged = script();
+        damaged[0].envelope.inline_words = [total, copied];
+        damaged[0].body.truncate(copied as usize);
+        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut fake = Fake::new(owner, damaged);
+        let mut scratch = vec![0xa5; MAX_READ_BYTES];
+        let result = unsafe {
+            check_mapping_with(
+                &mapping,
+                mapping.byte_length(),
+                mapping.object_hash(),
+                &mut scratch,
+                PROCESS,
+                CLOCK,
+                ENDPOINT,
+                BUFFER,
+                owner,
+                12345,
+                &mut |call| fake.run(call),
+                &mut |_, _| Ok(()),
+            )
+        };
+        assert_eq!(result, Err(expected));
+    }
+}
+
+#[test]
+fn mapping_windows_assemble_a_multi_fragment_object_through_one_owner_page() {
+    let mut payload = vec![0; FRAGMENT_BYTES as usize + MAX_READ_BYTES + 37];
+    for (index, byte) in payload.iter_mut().enumerate() {
+        *byte = (index * 31) as u8;
+    }
+    let mut storage = Storage::default();
+    let mapping = storage.map(&payload);
+    let (script, done) = mapping_responses(
+        mapping,
+        mapping.byte_length(),
+        mapping.object_hash(),
+        &storage,
+    );
+    assert!(done);
+    // One index page for the two fragments, then 4KiB window copies: a full fragment (64
+    // windows), the 64KiB request boundary and the 37-byte remainder.
+    let windows = |bytes: usize| bytes.div_ceil(RAW_STORE_PAGE_BYTES);
+    assert_eq!(
+        script.len(),
+        1 + windows(FRAGMENT_BYTES as usize)
+            + windows(MAX_READ_BYTES)
+            + windows(payload.len() - FRAGMENT_BYTES as usize - MAX_READ_BYTES)
+    );
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(owner, script);
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    let result = unsafe {
+        check_mapping_with(
+            &mapping,
+            mapping.byte_length(),
+            mapping.object_hash(),
+            &mut scratch,
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            BUFFER,
+            owner,
+            12345,
+            &mut |call| fake.run(call),
+            &mut |_, _| Ok(()),
+        )
+    };
+    assert_eq!(result, Ok(()));
+    assert!(fake.responses.is_empty());
+    // The last 37-byte request leaves its tail at the front of the scratch, and no window ever
+    // wrote past MAX_READ_BYTES: the same 64KiB buffer was reused instead of accumulating the
+    // object in the heap.
+    assert_eq!(scratch[..37], payload[payload.len() - 37..]);
+    assert!(scratch[MAX_READ_BYTES..].iter().all(|byte| *byte == 0xa5));
+}
+
+#[test]
+fn a_drifted_policy_snapshot_is_not_current_trust() {
+    let revision = record_manifest_revision();
+    let policy = selector_policy_preimage();
+    let mut drifted = policy.clone();
+    drifted[48] ^= 1; // one public-key byte inside the stored policy snapshot
+    let record = record_bytes(&drifted);
+    let record_id = raw_id(&record);
+    let catalog = catalog_with_revision(revision);
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut catalog_dest = vec![0xa5; catalog.len()];
+    let mut fake = Fake::new(owner, object_chunks(record_id, &record));
+    let verified = bind_winner_catalog(
+        revision,
+        record_id,
+        &catalog,
+        &mut catalog_dest,
+        owner,
+        &mut fake,
+    );
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    assert_eq!(
+        verify_records(
+            &policy,
+            &verified,
+            &mut destination,
+            &mut scratch,
+            owner,
+            &mut fake
+        ),
+        Err(WinnerRecordError::PolicySnapshot)
+    );
+    assert!(scratch.iter().all(|byte| *byte == 0xa5));
+}
+
+#[test]
+fn a_record_for_a_different_revision_is_refused() {
+    let policy = selector_policy_preimage();
+    let record = record_bytes(&policy);
+    let record_id = raw_id(&record);
+    let revision = [0x77; 32];
+    assert_ne!(revision, record_manifest_revision());
+    let catalog = catalog_with_revision(revision);
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut catalog_dest = vec![0xa5; catalog.len()];
+    let mut fake = Fake::new(owner, object_chunks(record_id, &record));
+    let verified = bind_winner_catalog(
+        revision,
+        record_id,
+        &catalog,
+        &mut catalog_dest,
+        owner,
+        &mut fake,
+    );
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    assert_eq!(
+        verify_records(
+            &policy,
+            &verified,
+            &mut destination,
+            &mut scratch,
+            owner,
+            &mut fake
+        ),
+        Err(WinnerRecordError::Revision)
+    );
+    assert!(scratch.iter().all(|byte| *byte == 0xa5));
+}
+
+#[test]
+fn a_missing_winner_record_is_a_source_failure_not_an_empty_catalog() {
+    let revision = record_manifest_revision();
+    let policy = selector_policy_preimage();
+    let record = record_bytes(&policy);
+    let record_id = raw_id(&record);
+    let catalog = catalog_with_revision(revision);
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut catalog_dest = vec![0xa5; catalog.len()];
+    let mut fake = Fake::new(
+        owner,
+        vec![response(
+            Request::ReadObjectRange {
+                object_id: words(record_id),
+                object_offset: 0,
+                requested_bytes: RAW_STORE_PAGE_BYTES as u64,
+                buffer_offset: 0,
+                buffer: BUFFER,
+            },
+            Status::NotFound,
+            [0, 0],
+            vec![],
+        )],
+    );
+    let verified = bind_winner_catalog(
+        revision,
+        record_id,
+        &catalog,
+        &mut catalog_dest,
+        owner,
+        &mut fake,
+    );
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    assert_eq!(
+        verify_records(
+            &policy,
+            &verified,
+            &mut destination,
+            &mut scratch,
+            owner,
+            &mut fake
+        ),
+        Err(WinnerRecordError::Read(Error::Source(ReadError::Provider(
+            Status::NotFound
+        ))))
+    );
+    assert!(scratch.iter().all(|byte| *byte == 0xa5));
+}
+
+#[test]
+fn a_winner_object_that_does_not_hash_to_its_node_id_is_refused() {
+    let revision = record_manifest_revision();
+    let policy = selector_policy_preimage();
+    let record = record_bytes(&policy);
+    let record_id = raw_id(&record);
+    let other_id = [0x99; 32];
+    assert_ne!(other_id, record_id);
+    let catalog = catalog_with_revision(revision);
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut catalog_dest = vec![0xa5; catalog.len()];
+    let mut fake = Fake::new(owner, object_chunks(other_id, &record));
+    let verified = bind_winner_catalog(
+        revision,
+        other_id,
+        &catalog,
+        &mut catalog_dest,
+        owner,
+        &mut fake,
+    );
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    assert_eq!(
+        verify_records(
+            &policy,
+            &verified,
+            &mut destination,
+            &mut scratch,
+            owner,
+            &mut fake
+        ),
+        Err(WinnerRecordError::Read(Error::Identity))
+    );
+    assert!(scratch.iter().all(|byte| *byte == 0xa5));
+}
+
+#[test]
+fn winner_record_length_bounds_and_scratch_are_checked_before_copying() {
+    let revision = record_manifest_revision();
+    let policy = selector_policy_preimage();
+    let record = record_bytes(&policy);
+    let record_id = raw_id(&record);
+    let catalog = catalog_with_revision(revision);
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut catalog_dest = vec![0xa5; catalog.len()];
+    let mut fake = Fake::new(owner, vec![]);
+    let verified = bind_winner_catalog(
+        revision,
+        record_id,
+        &catalog,
+        &mut catalog_dest,
+        owner,
+        &mut fake,
+    );
+
+    // A destination that cannot hold the largest record fails before any raw call.
+    let mut short = vec![0xa5; package_record::MAX_BYTES - 1];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    let mut idle = Fake::new(owner, vec![]);
+    assert_eq!(
+        verify_records(
+            &policy,
+            &verified,
+            &mut short,
+            &mut scratch,
+            owner,
+            &mut idle
+        ),
+        Err(WinnerRecordError::Read(Error::Input))
+    );
+    assert!(idle.events.is_empty());
+    assert!(short.iter().all(|byte| *byte == 0xa5));
+
+    // A mapping scratch one byte short of MAX_READ_BYTES fails before any raw call too.
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut short_scratch = vec![0xa5; MAX_READ_BYTES - 1];
+    let mut idle = Fake::new(owner, vec![]);
+    assert_eq!(
+        verify_records(
+            &policy,
+            &verified,
+            &mut destination,
+            &mut short_scratch,
+            owner,
+            &mut idle
+        ),
+        Err(WinnerRecordError::Read(Error::Input))
+    );
+    assert!(idle.events.is_empty());
+    assert!(short_scratch.iter().all(|byte| *byte == 0xa5));
+    assert!(destination.iter().all(|byte| *byte == 0xa5));
+
+    // Zero total and a total beyond the record ceiling are body failures; a copy larger than the
+    // request never even decodes as a canonical raw reply.
+    for (total, copied, expected) in [
+        (
+            0,
+            0,
+            WinnerRecordError::Read(Error::Source(ReadError::Body)),
+        ),
+        (
+            package_record::MAX_BYTES as u64 + 1,
+            RAW_STORE_PAGE_BYTES as u64,
+            WinnerRecordError::Read(Error::Source(ReadError::Body)),
+        ),
+        (
+            record.len() as u64,
+            RAW_STORE_PAGE_BYTES as u64 + 1,
+            WinnerRecordError::Read(Error::Source(ReadError::Protocol(
+                RawStoreServiceProtocolError::NonCanonicalReply,
+            ))),
+        ),
+    ] {
+        let mut script = object_chunks(record_id, &record);
+        script[0].envelope.inline_words = [total, copied];
+        let mut fake = Fake::new(owner, script);
+        let mut destination = vec![0xa5; package_record::MAX_BYTES];
+        let mut scratch = vec![0xa5; MAX_READ_BYTES];
+        assert_eq!(
+            verify_records(
+                &policy,
+                &verified,
+                &mut destination,
+                &mut scratch,
+                owner,
+                &mut fake
+            ),
+            Err(expected)
+        );
+        assert!(destination.iter().all(|byte| *byte == 0xa5));
+        assert!(scratch.iter().all(|byte| *byte == 0xa5));
+    }
+
+    // An absent or unaligned owner window stops before any raw call.
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    let mut idle = Fake::new(owner, vec![]);
+    assert_eq!(
+        verify_records(
+            &policy,
+            &verified,
+            &mut destination,
+            &mut scratch,
+            1 as *const u8,
+            &mut idle
+        ),
+        Err(WinnerRecordError::Read(Error::Source(ReadError::Body)))
+    );
+    assert!(idle.events.is_empty());
+    assert!(destination.iter().all(|byte| *byte == 0xa5));
+    assert!(scratch.iter().all(|byte| *byte == 0xa5));
+}
+
+#[test]
+fn winner_object_bytes_span_the_one_page_window() {
+    let mut payload = vec![0; RAW_STORE_PAGE_BYTES + 904];
+    for (index, byte) in payload.iter_mut().enumerate() {
+        *byte = index as u8;
+    }
+    let object_id = raw_id(&payload);
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut fake = Fake::new(owner, object_chunks(object_id, &payload));
+    assert_eq!(
+        read_object(object_id, &mut destination, owner, &mut fake),
+        Ok(payload.len())
+    );
+    assert_eq!(&destination[..payload.len()], &payload[..]);
+    assert!(destination[payload.len()..]
+        .iter()
+        .all(|byte| *byte == 0xa5));
+    assert!(fake.responses.is_empty());
+
+    // Identity covers the whole object, not just the first page. The scratch keeps the copied
+    // bytes, so only the Ok result may be treated as a verified record.
+    let mut fake = Fake::new(owner, object_chunks([0x5a; 32], &payload));
+    let mut wrong = vec![0xa5; package_record::MAX_BYTES];
+    assert_eq!(
+        read_object([0x5a; 32], &mut wrong, owner, &mut fake),
+        Err(Error::Identity)
+    );
 }

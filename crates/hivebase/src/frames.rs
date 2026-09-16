@@ -5,6 +5,7 @@
 //! allocator remains an adapter over a subset of this ledger until C7.
 
 use core::cell::UnsafeCell;
+use shared::device_gateway::WorkspaceResourceIdentity;
 
 use crate::alloc::{REGION_ALLOC_BASE, REGION_ALLOC_END};
 use crate::console::{putdec, puthex, putstr};
@@ -14,8 +15,8 @@ use crate::context::{
 };
 use crate::frame_ledger::{
     BootFrameLease, BootFrameLeasePurpose, FrameLedger, Interval, LedgerError, Reservation,
-    MAX_RAM_INTERVALS, MAX_RESERVATIONS, RES_FIRMWARE_DTB, RES_LEGACY_BOOT_DOMAIN,
-    RES_LEGACY_HIGH_GUARD, RES_LEGACY_IMAGE,
+    WorkspaceFrameLease, MAX_RAM_INTERVALS, MAX_RESERVATIONS, RES_FIRMWARE_DTB,
+    RES_LEGACY_BOOT_DOMAIN, RES_LEGACY_HIGH_GUARD, RES_LEGACY_IMAGE,
 };
 use crate::platform::{PlatformInventory, RangeKind};
 
@@ -67,6 +68,23 @@ unsafe impl Sync for Pool {}
 
 static POOL: Pool = Pool(UnsafeCell::new(FrameLedger::empty()));
 
+/// Install real host-owned memory for serialized physical-owner tests.
+///
+/// # Safety
+/// The caller must exclude all other ledger users, retain every supplied byte until all owners
+/// are closed, and never use an old lease after replacing the test ledger.
+#[cfg(test)]
+pub(crate) unsafe fn install_test_ledger(ram: &[Interval]) {
+    *POOL.0.get() = if ram.is_empty() {
+        FrameLedger::empty()
+    } else {
+        FrameLedger::build(ram, &[]).expect("valid test RAM")
+    };
+}
+
+// The validated ledger and RAM/reservation arrays are temporary initialization storage. Keep
+// their frame out of the caller so it cannot overlap platform discovery or later boot admission.
+#[inline(never)]
 pub fn init(inventory: &PlatformInventory) -> Result<(), LedgerError> {
     let mut ram = [Interval::EMPTY; MAX_RAM_INTERVALS];
     let mut ram_count = 0usize;
@@ -160,6 +178,15 @@ pub fn stats() -> (usize, usize, usize) {
     (stats.frames, stats.reserved + stats.allocated, stats.free)
 }
 
+/// Borrow the sole physical ledger for one serialized formal-owner transaction. The closure
+/// cannot retain this borrow; it must not reenter another frame allocator wrapper.
+#[cfg(target_arch = "riscv64")]
+pub(crate) fn with_workspace_ledger<R>(operation: impl FnOnce(&mut FrameLedger) -> R) -> R {
+    assert_eq!(crate::context::this_hart(), crate::mp::init_hart_id());
+    // SAFETY: the formal composite owner and all physical allocation are decision-hart serialized.
+    operation(unsafe { &mut *POOL.0.get() })
+}
+
 pub fn alloc_frame() -> Option<usize> {
     alloc_frame_at_or_above(0)
 }
@@ -204,6 +231,35 @@ pub(crate) fn owns_boot_extent(lease: &BootFrameLease) -> bool {
 pub(crate) fn quarantine_boot_extent(lease: &BootFrameLease) -> bool {
     // SAFETY: boot reservation and legacy allocation decisions are serialized on the init hart.
     unsafe { &mut *POOL.0.get() }.quarantine_boot_extent(lease)
+}
+
+/// Claim exact backing for the resource workspace selected by the enclosing machine authority.
+pub(crate) fn claim_workspace_extent(
+    frame_count: usize,
+    workspace: WorkspaceResourceIdentity,
+) -> Option<WorkspaceFrameLease> {
+    // SAFETY: the decision hart serializes boot and workspace physical allocation.
+    unsafe { &mut *POOL.0.get() }.claim_workspace_extent(frame_count, workspace)
+}
+
+pub(crate) fn owns_workspace_extent(lease: &WorkspaceFrameLease) -> bool {
+    // SAFETY: the decision hart is the sole ledger writer.
+    unsafe { &*POOL.0.get() }.owns_workspace_extent(lease)
+}
+
+/// The owner must close every mapping/reference and scrub before returning the exact lease.
+pub(crate) fn release_workspace_extent(
+    lease: WorkspaceFrameLease,
+) -> Result<(), WorkspaceFrameLease> {
+    // SAFETY: release and the preceding closure are serialized on the decision hart.
+    unsafe { &mut *POOL.0.get() }.release_workspace_extent(lease)
+}
+
+pub(crate) fn quarantine_workspace_extent(
+    lease: WorkspaceFrameLease,
+) -> Result<(), WorkspaceFrameLease> {
+    // SAFETY: the decision hart serializes this permanent capacity retention.
+    unsafe { &mut *POOL.0.get() }.quarantine_workspace_extent(lease)
 }
 
 pub fn prove_roundtrip_at_or_above(minimum: usize) -> Option<usize> {

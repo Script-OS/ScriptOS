@@ -1,11 +1,16 @@
-# ScriptOS Native kernel ABI v6.1
+# ScriptOS Native kernel ABI v8.1
 
-> 本轮 C3 AuditStream 硬切采用 `KernelABIRevision=6`：新增 type tag 33 的 Drain/Wait，
-> 初始 handle storage 同步升级 InitialHandlePlan v4。ReceivedInvocationEnvelope v2、
-> InvocationAuditRecord v1.1、既有 descriptor 480-byte 上限和 StartupData 字节格式保持各自版本。
-> 版本命名遵循 [`../versioning.md`](../versioning.md)；v6.1 属于 major family 6。
+> 状态：historical superseded；当前规范为 [`native-abi-v9.1.md`](native-abi-v9.1.md)。
+> 本文件仅保留 ABI8 的历史 wire 与证据语境，不构成当前兼容路径。
 
-D109 在 v5 完成 WorkspaceGeneration 与 received Endpoint identity 的无兼容切换，v6 继承
+
+> 本轮 D130-G 启动密钥装载硬切采用 `KernelABIRevision=8`，新增
+> `CurrentExecution::BootInstallFaultReplyKey`。既有操作编码保持，旧 revision 6 在
+> Native requirement、装配与 StartCommit 前拒绝；无协商回退。ProcessSelf、
+> RandomInterface 与 StartupData 保持各自独立版本。版本命名遵循
+> [`../versioning.md`](../versioning.md)，v8.1 属于 major family 8。
+
+D109 在 v5 完成 WorkspaceGeneration 与 received Endpoint identity 的无兼容切换，v8 继承
 这些语义。当前唯一可执行 wire 定义为 `crates/shared/src/kernel_abi.rs`，本文件固定对应寄存器、
 保留位和失败行为；规格与实现发生冲突时须共同修正。
 
@@ -14,15 +19,15 @@ D109 在 v5 完成 WorkspaceGeneration 与 received Endpoint identity 的无兼�
 
 ## 1. 版本和适用范围
 
-| 字段 | v6 值 | 含义 |
+| 字段 | v8 值 | 含义 |
 |---|---:|---|
-| `KernelABIRevision` | `6` | NativeLoadPlan、StartCommit 和启动描述必须 exact match |
+| `KernelABIRevision` | `8` | NativeLoadPlan、StartCommit 和启动描述必须 exact match |
 | `TrapAbiClass` | `1` | `ScriptOsNative`；当前不启用 foreign/Linux route |
 | XLEN | 64 | RV64；所有寄存器槽按无符号 64 bit 解释 |
 | byte order | little-endian | descriptor 和 attachment 的整数编码 |
 
 revision 不是 capability negotiation。应用不能靠探测未知 syscall 选择旧路径，也
-不能请求“至少 revision 6”。assembler 先根据 ELF requirement 生成
+不能请求“至少 revision 8”。assembler 先根据 ELF requirement 生成
 NativeLoadPlan，内核在 StartCommit 再核对 exact revision；不匹配时进程没有任何
 用户态执行机会。
 
@@ -33,13 +38,13 @@ reserved bit/field 必须为零，reserved/unknown enum tag、call、operation�
 字段纳入 canonical digest/审计事实并补齐正反向测试；不能只在旧 decoder 中把某个保留值改成
 可接受。预留区间不承诺未来一定使用，也不形成对当前二进制的后向兼容义务。
 
-v6 只定义三种 `KernelCall`：
+v8 只定义三种 `KernelCall`：
 
 | `a7` | 名称 | 所有者 |
 |---:|---|---|
 | `0` | `cap_invoke` | typed handle dispatch、attachment 和 invocation commit |
 | `1` | `wait_control` | 唯一 wait core、AtomicWait/AtomicWake |
-| `2` | `current_execution` | Yield、ThreadExit、ProcessExitDeclare、BootRootReady、BootRootReadyFailed |
+| `2` | `current_execution` | Yield、ThreadExit、ProcessExitDeclare、BootRootReady、BootRootReadyFailed、BootInstallFaultReplyKey |
 
 其他值必须无副作用返回 `UnknownKernelCall`。未知 call、未知 operation、错型
 handle 是普通结构化失败，不是杀进程理由。
@@ -60,10 +65,10 @@ VU 用 `ecall` 进入 VS kernel：
 - trap entry 在把完整用户可见状态保存到当前 Thread 的 kernel-owned trap frame
   以前，不得借用其中任何寄存器。内核栈和 trap frame 都不放在用户栈。
 - 返回前强制形成 VU `sstatus`：清除 supervisor privilege、SUM、MXR、内核
-  interrupt 和未保存 extension state 的可注入位。v6 的确切 mask 与 frame
+  interrupt 和未保存 extension state 的可注入位。v8 的确切 mask 与 frame
   布局由下一节固定。
 - NativeLoadPlan 未声明 FPU/vector execution class 时，相应指令 fault；声明后必须
-  按 Thread 所有权保存/恢复。v6 不允许“能执行但跨线程不保存”的中间状态。
+  按 Thread 所有权保存/恢复。v8 不允许“能执行但跨线程不保存”的中间状态。
 
 ### 2.1 RV64 integer trap frame 与 domain 切换
 
@@ -144,7 +149,7 @@ supervisor L2 branch，使trap code、formal runtime private data、`CURRENT_CTX
 缺失或漂移时零修改拒绝。否则“`sscratch`里有frame指针”仍然只是一个不可解引用的数值，不能算trap
 入口已经建立。
 
-v6 当前唯一可运行的 execution class 是 `NativeRv64Integer`。每次返回都执行：
+v8 当前唯一可运行的 execution class 是 `NativeRv74Integer`。每次返回都执行：
 
 ```text
 sstatus &= !0x000c_6702  # clear SIE|SPP|VS[1:0]|FS[1:0]|SUM|MXR
@@ -180,7 +185,7 @@ formal 专用 fixup 或按“root 是 BootWired”跳过 fault containment。
 pager 状态。permit、SUM、marker 和 fault fixup 都只存活于同一次不可阻塞的 leaf copy；
 handler 不派发 pager、不调度、不重试，也不把用户地址写入 Thread/Invocation journal。
 
-可能挂起的 provider invocation 与 wait 必须提供 BootMonotonic 上的有限绝对 deadline。v6 没有“永不超时”
+可能挂起的 provider invocation 与 wait 必须提供 BootMonotonic 上的有限绝对 deadline。v8 没有“永不超时”
 sentinel；`u64::MAX` 只是普通 tick 值，若超出调用者或平台可表达范围必须拒绝。
 deadline 由 `ticks:u64 + clock_epoch:u32 + reserved:u32` 表示，reserved 必须为零。
 相对 timeout、wall clock、错误 ClockEpoch 或比既有 grant/invocation ceiling 更晚的
@@ -208,7 +213,7 @@ deadline 都不能被静默修正。不会挂起的 kernel-intrinsic operation �
 - handle 值只能出现在 ABI 指定的 target/result/attachment 槽。provider payload
   中碰巧相同的整数永远不被解释为 handle。
 
-v6 类型标签为：Endpoint 1、Reply 2、Invocation 3、Process 4、Thread 5、
+v8 类型标签为：Endpoint 1、Reply 2、Invocation 3、Process 4、Thread 5、
 Buffer 6、SharedRegion 7、Clock 8、StartPermit 9、HiveBaseGateway 10、
 ByteSource 11、ByteSink 12、Namespace 13、Directory 14、File 15、
 AddressSpace 16、LaunchAuthority 17、EnvView 18、Device 19、MemoryControl 20。21–31 保留给
@@ -467,7 +472,7 @@ StartFact返回sealed BootRoot tuple且不发布对象。BootGeneration尚未Act
 | 32..39 | `InvokeMode` | Blocking=0、Start=1、Send=2、Receive=3 |
 | 40..47 | inline count | 0..2 |
 | 48..55 | attachment count | 0..8 |
-| 56..63 | flags | v6 必须为 0 |
+| 56..63 | flags | v8 必须为 0 |
 
 target、control、deadline、两个 inline word 足以覆盖 common fast path。任何超出
 inline 的 scalar word 或任何 handle attachment 都使用 `a6:BufferHandle`，不传裸
@@ -500,12 +505,12 @@ u32 context_handle_low
 u32 context_handle_high
 ```
 
-`flags` revision 6 只定义 bit 0 `DELEGATED`，其余位必须为 0。普通 OwnCall 要求
+`flags` revision 8 只定义 bit 0 `DELEGATED`，其余位必须为 0。普通 OwnCall 要求
 `flags=0` 且两个 context words 都为 0；`DELEGATED=1` 时两者按 little-endian 组合成一个
 非零 local `ReplyHandle`，它必须具有 `REPLY_DELEGATE` 并绑定当前 provider 的 live、已
 Receive、未 terminal parent Invocation。这个 handle 只授权派生 CallContext，不计入
 attachment_count、不转移给 child，也不替代 endpoint target；同一 Reply object 的任何
-duplicate alias 也不能同时出现在 attachment 中。revision 6 只允许
+duplicate alias 也不能同时出现在 attachment 中。revision 8 只允许
 InvokeStart 使用 `DELEGATED`；同步runtime组合复用该Start建立的同一Invocation，
 Send/Receive/meta operation 一律拒绝。
 
@@ -515,14 +520,14 @@ Reply interface revision 1 的 rights 固定为 bit 0 `REPLY_USE`、bit 1
 `REPLY_USE`，此后同一个 Reply object 仍可回复但不能派生 child；Duplicate 不重置 object-level
 consumed 状态，也不能扩大被移除的 right。
 
-revision 6 只接受唯一的紧凑布局，不接受等价但不同的 offset：
+revision 8 只接受唯一的紧凑布局，不接受等价但不同的 offset：
 
 - `word_count == 0` 时 `words_offset = 0`，否则 `words_offset = 32`；
 - `attachment_count == 0` 时 `attachments_offset = 0`，否则
   `attachments_offset = 32 + word_count * 8`；
 - `total_bytes = 32 + word_count * 8 + attachment_count * 40`，且
   BufferHandle 的授权窗口长度必须恰好等于 `total_bytes`；
-- 因而 revision 6 的 descriptor 最大为 `32 + 16*8 + 8*40 = 480`
+- 因而 revision 8 的 descriptor 最大为 `32 + 16*8 + 8*40 = 480`
   bytes。更大的数据必须作为 operation schema 声明的 typed BufferHandle 传递，不能
   扩大控制 descriptor。
 
@@ -591,7 +596,7 @@ BorrowScope 终点。
 也不会把尚未出队的附件提前暴露给 provider。任何阶段都不得出现“消息没有正式发布
 但 source Move 已丢失”或“附件可见但可信 CallerContext 尚未交付”的半状态。
 
-result attachment 复用同一 32-byte header/40-byte attachment record，但 revision 6
+result attachment 复用同一 32-byte header/40-byte attachment record，但 revision 8
 的 result descriptor 必须 `word_count=0`，且只允许 `Move | Delegate | DelegateExact`；`Borrow` 没有
 跨 Reply 存续的可信 BorrowScope，必须拒绝。Reply 在 terminal 以前为 caller 预留全部
 不可见 slots：若 `Success` 赢得唯一 terminal，才发布 reservation 并永久消费 Move；
@@ -611,7 +616,7 @@ Cancel invocation；caller 若在 Reply 前已无观察 handle，成功 result M
 
 Endpoint 的 `OperationId=0` 永久属于 transport `Receive`；provider operation 必须在
 `1..=0xffff_feff` 内，并由 handle 绑定的 exact `(InterfaceId, InterfaceRevision,
-OperationSetId)` 解释。v6 普通调用只开放两种 trap shape：
+OperationSetId)` 解释。v8 普通调用只开放两种 trap shape；另有 §6.2 的两个 fault intrinsic：
 
 | mode | deadline | inline | descriptor | success |
 |---|---|---|---|---|
@@ -625,7 +630,7 @@ attachment count 必须与 header 相等。Start 成功只表示 Invocation 与 
 caller identity、exact HandleTable snapshot、grant 与 operation policy，不能从 payload
 补用户、workspace、package 或 Process identity。
 
-v6 不提供 Endpoint `Blocking` trap。完整同步调用由 runtime 组合
+v8 不提供 Endpoint `Blocking` trap。完整同步调用由 runtime 组合
 `Start -> wait(Invocation terminal) -> TakeResult`；这三步共享同一 Invocation、终局、审计和
 attachment transaction。request operation deadline限定执行，观察grant限定Wait/Cancel/TakeResult
 的使用期限。内核可以在将来优化为 direct handoff，但在有一个
@@ -757,7 +762,7 @@ Invocation 与 Reply 是 kernel-intrinsic IPC interface，不进入 provider ope
 Cancel 是一次立即 terminal 尝试：它没有独立 deadline，不关闭 InvocationHandle，也不消费
 TakeResult right。若 Reply/deadline/provider death 已先赢得 terminal，返回结构化
 `AlreadyCompleted`；取消成功后的不可变 `Cancelled` terminal fact 仍由 TakeResult 读取。
-Endpoint v1 的 WaitOne mask 只定义bit0 `RequestAvailable`，Invocation v1只定义bit0
+Endpoint v1 的 WaitOne mask 定义 bit0 `RequestAvailable` 与 bit1 `FaultAvailable`，Invocation v1只定义bit0
 `Terminal`；未知bit必须在registration前拒绝。成功wait只返回readiness sequence/level，不能替代
 随后Receive/TakeResult的authority recheck，wait timeout/cancel也不取消Invocation。
 
@@ -777,7 +782,7 @@ Invocation wait facet，不能让 TakeResult 在 trap 内保存用户 VA 后休�
 reservation。duplicate InvocationHandle 不能再次领取。
 
 Reply.Commit 使用 Invocation 已密封的 deadline参加唯一 terminal 竞争，因此不接受第二个调用
-deadline。为了保留无附件回复的寄存器 fast path，v6 明确把该 operation 的 `a2.low32` 解释为
+deadline。为了保留无附件回复的寄存器 fast path，v8 明确把该 operation 的 `a2.low32` 解释为
 `provider_status:u32`，要求 `a2.high32=0`、`a3=0`，并保留 `a4/a5` 为两个完整 u64 inline
 result。result attachment count 为零时 descriptor 必须 INVALID；非零时 descriptor 必须
 存在、`word_count=0` 且只含 exact count 个 `Move|Delegate|DelegateExact` attachment。该重解释只属于
@@ -813,7 +818,7 @@ count 必须非零、delivered count 必须为零。尾部 handle 必须可解�
 handle 只是本次提交已经发布到当前 caller HandleTable 的观察；保存或重放 bytes 不能恢复
 Invocation consume right、重新安装 slot 或绕过 generation/revocation。
 
-### 4.3 LaunchAuthority / StartPermit：StartCommit schema（v6，D113）
+### 4.3 LaunchAuthority / StartPermit：StartCommit schema（v8，D113）
 
 StartCommit 是 assembler 启动普通进程的唯一入口。它原子发布 Process 内部的
 immutable ExecutionContext 与目标 HandleTable、AddressSpace 和初始 Thread；启动
@@ -873,7 +878,7 @@ wire 不接受调用者自报；assembler authority 只能产生 User，BootServ
 参与编码，record 先按 `MappingId` 严格升序：
 
 ```text
-domain                         "ScriptOS LayoutMappingSet v6\0"
+domain                         "ScriptOS LayoutMappingSet v7\0"
 record_count                   u32 LE
 per record:
   mapping_id                   u64 LE
@@ -903,11 +908,11 @@ per record:
 
 MemoryObject/page range、kind/share、security scope、workspace 与 `ChargeOwner` 因而
 不能在 seal 后由 faulting process、handle transfer 或 D90 路径重报。后续增加新的
-MappingRecord 授权字段时必须推进此 domain 版本；不得在 v6 下静默改变字节解释。
+MappingRecord 授权字段时必须推进此 domain 版本；不得在 v7 下静默改变字节解释。
 计费授权本身仍由 MM/HiveBase typed charge plan 决定，digest 只固定最终选择，不赋予
 assembler 任意选择别人额度的权限。
 
-> **当前硬切事实（2026-08-30）**：上述v6是唯一实现格式。class紧随`share_mode:u8`，是
+> **当前硬切事实（2026-08-30）**：上述v7是唯一实现格式。class紧随`share_mode:u8`，是
 > MappingObjectBinding保存并向MappingRecord视图投影的单一权威字段，不是caller可重复提交的标签。
 > `Ordinary=0`、`SystemSecret=1`之外全部拒绝；没有Default、缺失值或unknown→Ordinary回退。
 > 旧v5 digest只保留于Git历史，target runtime不接受。
@@ -1222,6 +1227,45 @@ MMIO；Device Map仍需独立DeviceHandle、driver binding与HiveBase aperture�
 [`memory-service.md`](../../architecture/system-services/memory-service.md) 与
 [`device-and-resource.md`](../../architecture/system-services/device-and-resource.md)。
 
+#### C4 MemoryControl v4：匿名事务
+
+C4 使用固定 InterfaceId `[0x534f_534d_454d_4354,4]`、revision `4`、
+OperationSetId `0x534f_534d_4354_0004`、known rights `0x7f`。operation 1–6 的
+描述符不变，新增 `TransactAnonymous=7/right bit6`。固定 C3 工件仍绑定完整 v3 元组；
+wire parser 可读两种完整 intent，machine admission 按本代签名契约选择，拒绝交叉元组。
+C4 MM initial grant revision 为 5，ProcessSelf snapshot ceiling 为 120 bytes，
+MemoryControl 单次 page-count ceiling 为 `2^26`；这不是另一份内存 quota。
+C4 MM Ready v7 绑定这些固定 ABI facts，匿名 SystemMemory client subset 仍未授予。
+
+op7 沿用 Blocking、零 inline/attachment、有限 deadline 和 immutable Buffer 的机制，
+描述符恰好为 15 个 little-endian u64：
+
+```text
+0       nonzero operation_id（MM 原 journal 单调编号）
+1..3    Process identity、AddressSpace identity、VirtualLayoutReservationId
+4       object slot low32 / generation high32
+5       ordinary mapping_id low32；high32 必须零
+6       mapping_epoch low32；action bits32..39；method bits40..47；高16位零
+7..10   GVA、length bytes、base_page、page_count
+11..14  完整 sealed import transfer digest [32 bytes]
+```
+
+action 为 Prepare=1、Commit=2、Abort=3、Observe=4；method 为 Reserve=1、Preserve=2。
+Reserve 要求 base_page=0 且 page_count=length/4096；Preserve 要求非空子范围包含于
+原 length。数据区与两侧各 4KiB guard 必须完整落入 Sv39 用户窗口。所有动作的
+operation units 均为 page_count。descriptor 不携带 physical workspace、security scope、
+class、ChargeOwner 或 lifecycle epoch；这些事实从原 boot/gateway/lifecycle owner 派生。
+
+成功的 `a1..a3` 为 operation_id、原目标 lifecycle_epoch、state low32/rejection high32。
+state 为 Prepared=1、Committed=2、Aborted=3。前两者要求非零 epoch 和 Success rejection；
+Aborted 必须有非 Success rejection，本地预检未产生 projection 时 epoch 为零。此处
+Success 表示得到合法 journal 观察，只有 Committed 才表示该事务已提交；尚未安装匿名 PTE。
+Unknown 返回 WouldBlock，保留完整请求、占位和原提交意图。改变 action 之外任一字段均不能
+复用同一 operation_id；终态不重新发送。首次确定未发送、明确拒绝，或 HS Prepare 的特定
+容量拒绝证明原记录不存在时，内核先关闭重发再释放未提交占位；普通 Stale 不是该证明。
+目标退出前尚未决定 Commit 的事务转向原 Abort；Commit 可能已发送后必须恢复同一 Commit，
+退出不能改写它。H4 关闭证明、resident/fault 和 Native heap consumer 仍未由本操作提供。
+
 **StartFact 的 InitialLayoutSealDigest canonical 字节格式**（当前实现阶段）：
 
 ```text
@@ -1341,7 +1385,7 @@ D90后续阶段，不能因 generation已记 RootLost就报告资源回收成功
 result attachment 必须以 `OperationDenied` 拒绝 StartPermit；仅 lifecycle-owned
 InitialHandle transaction 可以执行终态前的线性 Move。
 
-### 4.4 EntryContract v1.1 与 StartupData v1.1
+### 4.4 EntryContract v1.1 与 StartupData v2
 
 首次 VU entry 使用唯一寄存器契约；它不是普通函数调用，也没有旧 CRT 分支：
 
@@ -1352,7 +1396,7 @@ InitialHandle transaction 可以执行终态前的线性 Move。
 | `tp` | TLS thread pointer；无 TLS 为 0 |
 | `a0` | StartupData 起始 VA |
 | `a1` | StartupData exact canonical byte length |
-| `a2` | low 32 = Startup ABI revision 1；high 32 = 0 |
+| `a2` | low 32 = Startup ABI revision 2；high 32 = 0 |
 | `a3..a7`、`ra`、其余 GPR | 0 |
 
 `_start` 必须使用 PC-relative 序列自行建立 `gp`，系统不注入 linker global pointer。
@@ -1360,15 +1404,16 @@ StartupData 在首次 entry 前必须完整 resident、RO+NX、content-sealed，
 InitialLayoutSeal v5 绑定 exact mapping/range/revision；EnvBlock 是另一块 RO+NX sealed
 mapping。任何保留寄存器获得语义都必须提升 Startup ABI revision，不能用旧二进制探测。
 
-StartupData v1.1 是 little-endian、4KiB-aligned mapping 中的 canonical byte sequence；总长度
-`128..=65536` bytes。header 后紧接 `argv_count` 个 8-byte `(offset:u32,length:u32)` record，
-随后是无间隙 argv payload 和可选 action-display payload。最多 256 个 argv，每项最多
-4096 bytes；argv 和 display 必须是无 NUL 的 UTF-8。所有 offset 相对 StartupData 起点：
+StartupData v2 是 little-endian、4KiB-aligned mapping 中的 canonical byte sequence；总长度
+`128..=65536` bytes。不保留 revision 1 decoder。header 后紧接 `argv_count` 个 8-byte
+`(offset:u32,length:u32)` record，随后是无间隙 argv payload、可选 action-display payload，
+以及可选 typed BootRoot provisioning 尾区。最多 256 个 argv，每项最多 4096 bytes；argv
+和 display 必须是无 NUL 的 UTF-8。所有 offset 相对 StartupData 起点：
 
-| offset | bytes | field | v1 rule |
+| offset | bytes | field | v2 rule |
 |---:|---:|---|---|
 | 0 | 8 | magic | ASCII `SOSSTRT1` |
-| 8 | 2 | revision | `1` |
+| 8 | 2 | revision | `2` |
 | 10 | 2 | header_bytes | `128` |
 | 12 | 4 | flags | exact-one：bit0 `NoEnvironment` 或 bit1 `EnvironmentPresent` |
 | 16 | 4 | total_bytes | 等于 `a1` 和 exact byte sequence length |
@@ -1386,10 +1431,22 @@ StartupData v1.1 是 little-endian、4KiB-aligned mapping 中的 canonical byte 
 | 72 | 8 | env_revision | NoEnvironment 时 0；否则 nonzero |
 | 80 | 32 | env_view_digest | NoEnvironment 时全 0；否则 nonzero |
 | 112 | 4 | action_display_offset | 无 display 时 0；否则恰等于 argv payload end |
-| 116 | 4 | action_display_bytes | 0 或延伸到 total_bytes 的 exact UTF-8 tail |
-| 120 | 8 | reserved | 全 0 |
+| 116 | 4 | action_display_bytes | 0 或延伸到 provisioning 起点（缺席时为 total_bytes）的 exact UTF-8 |
+| 120 | 4 | provisioning_kind | `0` 缺席；`1` Package；`2` assembler；其它拒绝 |
+| 124 | 2 | provisioning_offset | 缺席时 0；否则恰等于 argv/display 终点且 `>= 128` |
+| 126 | 2 | provisioning_bytes | 缺席时 0；否则延伸到 total_bytes 的 typed 尾区长度 |
 
-保留位、padding、未知 flag 和 payload gap 一律拒绝。`NoEnvironment` 要求所有 env 字段为
+缺席 provisioning 要求 kind/offset/length 全 0，且 argv/display 终点等于 total_bytes。
+Package 尾区 = 104-byte CatalogBinding ‖ provenance-trust preimage（LE epoch:u64、
+count:u32、reserved:u32=0，随后 1..=8 组严格递增的 key-id/public-key，每组 64 bytes）。
+assembler 尾区 = 104-byte CatalogBinding；Identity 所需 `expected_store` 取
+`binding.store_id`，不另设第二个 store 字段。generic parser 只检查字节与长度公式，
+不能由“有此字段”推导 BootRoot 权威。Package/assembler Entry 在核对自身
+EntryContractId 后再取 typed view；其它 root 必须明确缺席。C4 SYSTEM root 仍要求
+`argv_count=0` 与 `NoEnvironment`。selector 不得编入 ELF，也不得混入
+PackageRevision、Ready digest 或 execution context。
+
+保留位、padding、未知 flag、未知 kind 和 payload gap 一律拒绝。`NoEnvironment` 要求所有 env 字段为
 零；`EnvironmentPresent` 要求它们全部良构，且 semantic producer 在 seal 前核对引用与
 exact EnvBlock mapping。StartCommit 不解析任意用户地址：它只重验已经由 semantic gate、
 sealed image content 和 InitialLayoutSeal 共同固定的 mapping/range/revision/PTE 事实。
@@ -1458,7 +1515,7 @@ SyncEpoch + MappingEpoch`，校验对齐、width、mapping right 和对象同步
 u64、user_key u64。BufferHandle 至少覆盖 `count * 32` bytes，kernel 只读取这个
 有界前缀。count=0 表示 sleep-until deadline，不创建另一个 timer/sleep 对象。
 
-`StartPermit` 的 v6 interest mask 只有 bit0 `CommitEligible` 和 bit1 `Terminal`。前者表示
+`StartPermit` 的 v8 interest mask 只有 bit0 `CommitEligible` 和 bit1 `Terminal`。前者表示
 BootGeneration ledger 中该 root 的 exact direct StartAfter mask 已全部 Ready；后者表示
 permit 已 Commit/Abort，或 generation 已 Unhealthy。其它 bit 必须在任何 registration
 之前返回 `InvalidDescriptor`。StartPermit 保持 rights=0：它是不可分割、不可委托的
@@ -1494,6 +1551,7 @@ cancel、revoke、provider death 和 readiness 以同一 WaitId terminal CAS 竞
 | ProcessExitDeclare | 2 | `a1=application status u32`，`a2=requested reason u32`，其余 0 |
 | BootRootReady | 3 | `a1..a4=ready_contract_digest[0..32]` 按四个 little-endian u64 传输，`a5..a6=0` |
 | BootRootReadyFailed | 4 | 普通root：`a1.low32=application status u32`,`a1.high32=0`；首次Ready前exact MM：`a1.low32=KernelStatus u32`,`a1.high32=MmInitializationFailureStage u32`；`a2..a5=failure_digest[0..32]`按四个little-endian u64传输，`a6=0` |
+| BootInstallFaultReplyKey | 5 | `a1=source`，当前进程的 32-byte SystemSecret 输入地址；`a2..a6=0` |
 
 除上述MM-specialized failure report外，status/reason的高32必须为0。Ready/ReadyFailed digest必须
 非零；MM failure digest必须域分离绑定exact stage/status与有界detail digest，不能用opaque digest代替
@@ -1552,9 +1610,126 @@ system cause 由内核当前路径盖章，不能通过 `a2` 伪造。若退出�
 Process 保持 Frozen/ExitPending 并升级 workspace generation unhealthy，绝不能
 返回用户态继续运行或只回收一半资源。
 
+### 6.1 一次性 FaultReply 密钥装载
+
+`BootInstallFaultReplyKey` 仅允许当前 Active BootGeneration 已 Ready 的 exact SYSTEM
+Entropy root。内核从当前 Running Thread、Live StartFact、原 root receipt/started/ready journal
+重查 generation、role、process、thread、AddressSpace、lifecycle epoch、launch、layout、context
+与 start sequence。payload 不携带这些身份，也没有 target、length、quality 或随机字节。
+
+`source` 非零、`source + 32` 不溢出，整个 Sv39 canonical range 必须命中当前私有
+SystemSecret RW/NX resident mapping；跨页逐页核对。它是本次 trap 内同步读取的本地地址，
+不创建 Buffer、handle、pin 或可转移 authority。内核在第一次 user read 前拒绝非 Entropy、
+pre-Ready、stale、Unhealthy 和已 Armed 请求。uaccess fault 返回 `InvalidUserBuffer`，不触发 pager。
+
+成功返回 `Success,0,0,0` 并将原 FaultDispatchAuthority 一次性从 Unarmed 推进 Armed；
+全零输入返回 `InvalidDescriptor` 且保持 Unarmed；重复装载返回 `AlreadyCompleted`，不读 source。
+服务和内核在返回/失败前清除各自的显式临时密钥缓冲区。服务只在同一生产 DRBG 的 CryptoReady
+状态生成专用 domain 输出，提交失败后终止而不自动重试；没有新输出时的 reseed 继续原恢复流。
+该操作不提供通用随机接口，BootRootReady 本身不证明 CryptoReady。细节见 D130-G 与
+[`time-and-entropy.md`](../../architecture/kernel/time-and-entropy.md)。
+
+### 6.2 ABI8 SYSTEM MM fault IPC
+
+ABI8 将 page fault 的接收与回复固定为 SYSTEM MM 的 canonical Endpoint intrinsic。数值
+`FaultReceive = 0xffff_ff10`、`FaultReply = 0xffff_ff11` 属于 Endpoint 的内在操作，不能
+进入 provider operation namespace；只有当前 canonical Ready MM、并且 route/epoch 已由内核
+绑定的 provider capability 才能使用。对应共享 codec 是
+`crates/shared/src/fault_ipc.rs`；它只解析有界事实与 typed request，不把 opaque reply
+capability 解释成普通 `ReplyHandle` 或独立授权。
+
+两种调用均以 canonical MM Endpoint 为 `target`，attachment_count=0，deadline=(0,0)。
+FaultReceive 使用 `Receive` mode、inline_count=2、inline=[local_va,192]、descriptor=INVALID；
+FaultReply 使用 `Blocking` mode、inline_count=0、inline=[0,0]，descriptor 为 current-MM
+持有的不可变 Control Buffer，必须有 Read 权限且精确长 48 bytes。
+
+FaultReceive 的 copyout 是固定 **192 bytes** 的 `ReceivedFaultEnvelope`。其中 reply
+capability 是固定 **24 bytes** 的 opaque MAC 表示，必须原样交付并由内核根据 live fault
+槽、generation、route 和 epoch 重新验证。接收时先把 envelope body 写入当前 MM 的精确
+copyout window，最后才发布 envelope revision；任何 copyout 或 revision 失败都不得把 fault
+记录标记为 delivered，也不得消费 pending FaultWait。成功返回固定为
+`[status=0, bytes=192, 0, 0]`。
+
+Envelope 各整数均为 little-endian，布局如下；身份对均为 slot:u32 + generation:u32，
+generation 非零，不能当作 RawHandle 使用。
+
+| offset | bytes | 内容 |
+| ---: | ---: | --- |
+| 0 | 4 | revision=1 |
+| 4 | 4 | total_bytes=192 |
+| 8 | 1 | access：Execute=0、Read=1、Write=2 |
+| 9 | 1 | kind：NotPresent=0、CowWrite=1、Permission=2、Tracking=3 |
+| 10 | 6 | 必须为零 |
+| 16 | 8 | FaultId 身份对 |
+| 24 | 8 | Process 身份对 |
+| 32 | 8 | LifecycleEpoch，非零 |
+| 40 | 8 | Thread 身份对 |
+| 48 | 8 | AddressSpace 身份对 |
+| 56 | 4 | PagerEpoch，非零 |
+| 60 | 4 | kernel view MappingEpoch，非零 |
+| 64 | 8 | MappingId，非零 |
+| 72 | 8 | FaultPageGva，4KiB 对齐且小于 2^38 |
+| 80 | 8 | 原 InstructionPc，允许 0，不推进到下一条指令 |
+| 88 | 40 | Origin owner |
+| 128 | 40 | ChargeOwner |
+| 168 | 24 | opaque FaultReply capability |
+
+40-byte owner 的 offset 0 是 subject_kind:u32（User=0、BootRoot=1），offset 4..8
+必须为零；offset 8、16、24、32 分别为 subject_id、subject_generation、workspace、
+package_instance:u64。id/workspace/package 非零；User generation=0，BootRoot generation
+非零。reply 的前 8 bytes 是同一 FaultId 身份对，后 16 bytes 是不透明 MAC。
+
+FaultReply 从不可变的 current-MM Buffer snapshot 读取固定 **48 bytes** 的
+`FaultReplyRequest`（六个 `u64` words）。descriptor 只包含 opaque reply capability、
+expected mapping epoch 和 action；MM 不从 descriptor 选择 operation、resident 或 GPA，
+kernel 只接受与当前 fault 记录完全匹配的 generation/epoch/page authorization。Reply
+成功返回固定为 `[status=0, outcome, detail, 0]`：`outcome=1` 表示
+`InstallAnonymous`、`2` 表示 `Reject`、`3` 表示 `Fail`、`4` 表示 `Cancel`；只有
+`Fail` 使用 `detail=1`（BackingUnavailable）或 `2`（IntegrityViolation），其它 outcome
+的 `detail` 必须为 0。除此之外不增加 success-ack numeric variant；重复 terminal 请求
+仍返回 `AlreadyCompleted`，不得再次安装、唤醒或记账。
+
+六个 descriptor words 的布局固定为：word0 低 32 位 revision=1、高 32 位 action
+（InstallAnonymous=1、Reject=2、Fail=3、Cancel=4）；word1..3 为原 24-byte capability；
+word4 低 32 位为非零 expected kernel view epoch、高 32 位为上述 detail；word5 必须为零。
+MM layout generation 与 kernel view epoch 独立，不能把两者进行数值比较或转换。
+
+Fault readiness 使用 Endpoint readiness 的第二个语义位：ordinary request available
+保留 FIFO 位（`1 << 0`），fault available 使用 fault 位（`1 << 1`）。两者互不覆盖；
+fault 位只能从尚未 delivered 且可交付的 live fault 记录派生，并与同一 WaitCore gate
+一起预检、发布和唤醒。不能用普通 Invocation readiness、独立 WaitId 或 scheduler fault
+queue 代替该来源。
+
+Reply action 的 wire 语义固定如下：
+
+- `InstallAnonymous`：MM registry 必须证明 exact committed Preserve；kernel 依据原
+  journal 消费 Resident/VM 留位，联合提交 PTE、attachment、fence、FaultWait terminal
+  与 Thread Ready，成功后 faulting PC 才能重执行。
+- `Reject`：以 generation-aware 当前 fault terminal 记录拒绝原因，保持资源归属和 D90
+  回收语义，不重新投递同一 fault。
+- `Fail`：记录有界 backing/integrity failure 并推进 fault terminal；不得伪造安装成功、
+  退款或进入无界重试。
+- `Cancel`：由当前绑定 authority 在 D90 freeze 后消费该 fault，推进 cancelled terminal；
+  不恢复原 PC，不把 Cancelled 记为 Installed。
+
+终态路径按 fault target 的 root 身份分流。ordinary target 的 terminal reply 必须先完成
+对应 D90 freeze/commit；该 root loss 会把 BootGeneration 标记为 `Unhealthy`，之后只允许
+SYSTEM MM 的 terminal-only route 完成当前 fault reply，ordinary target 不得恢复到用户态。
+PM target 提交 `PmTerminalOnly` 整代屏障，先冻结 PM 并终结其 fault，再把当前 MM 的
+AddressSpace 切换到原 kernel idle；MM 的原 Thread 记录保留供整代 D90 冻结。该路径不再
+返回任何用户态，也不以单个 fault 的成功 ack 代替整代屏障。
+MM target 不能通过此 fault reply 路径自我处理；MM 只保留既有 terminal-only route。
+
+C3、C4 MM 均等待两个 readiness 位并消费 fault。C3 的 fault 决策固定为 Reject；只有
+C4 的 exact committed anonymous Preserve 可选择 InstallAnonymous。此运输通道不开放
+新的匿名 client grant。
+
+未定义的 action、descriptor tail、revision 或 reserved bits 必须 fail closed。intrinsic
+只提供上述收发与线性化语义，不替代匿名 client 准入、完整回收或整代资源门。
+
 ## 7. KernelStatus
 
-v6 的稳定值如下：
+v8 的稳定值如下：
 
 | value | status | boundary |
 |---:|---|---|

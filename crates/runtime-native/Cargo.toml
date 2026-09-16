@@ -9,6 +9,10 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("scripto
 
 [dependencies]
 shared = { path = "../shared" }
+mem = { path = "../mem", optional = true }
+
+[features]
+c4-memory-import = ["shared/c4-memory-import", "dep:mem"]
 
 [[bin]]
 name = "scriptos-native-contract-probe"

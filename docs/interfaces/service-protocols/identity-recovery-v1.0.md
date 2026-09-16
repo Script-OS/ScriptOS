@@ -4,8 +4,17 @@
 `ResolveCreation`，不创建用户、激活membership、认证凭据或签发admission。
 语义沿[Identity/Credential](../../architecture/system-services/identity-and-credentials.md)，
 持久事实沿[唯一创建Head](../storage-formats/identity-creation-journal-v1.0.md)。
-shared持有wire和内容关联检查，system-services持有只读resolver核心；target Entry/Ready、
-initial grants与bulk adapter仍在OpenSpec 5.1/5.4/5.6接线，尚无本接口的运行证据。
+shared持有wire和内容关联检查，system-services持有只读resolver核心。assembler
+DescribeRecovery 客户端已用独立 expected_store 重绑成功 header，不调用
+ResolveCreation。assembler 六槽 consumer Entry 已固定 Identity client 槽，
+Native 从 StartupData v2 assembler selector 取得独立 expected_store，获取三个 Ordinary
+窗口（catalog 两页、Identity/raw 各一页），先调用本接口，再恢复 Head、重新核对当前
+Package receipt/catalog 并持久化准备输入，成功后才 Ready。assembler 离线 producer
+已用真实 Native ELF 绑定该 client 槽与 Identity
+owner 页。domain 4 raw 是独立 client 槽，不借用本接口。Identity Native raw
+页与 Package 相同：linker NOLOAD FileSiz=0 / MemSiz=4KiB。
+machine selector 已交付；完整 Ready 前置门、domain 4 故障闭环与十一根运行仍在
+OpenSpec 5.3/5.5/5.6 接线。
 
 ## 调用与来源
 

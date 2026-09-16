@@ -19,11 +19,12 @@ use shared::{
     kernel_abi::{ExecutionClass, TrapAbiClass, KERNEL_ABI_REVISION},
     memory_security::MemorySecurityClass,
     system_boot::{
-        entropy_ready_contract_digest, C3_ENTROPY_ROOT_INDEX, C3_RNG_DRIVER_ROOT_INDEX,
-        C3_ROOT_ROLE_IDS, ENTROPY_ENTRY_CONTRACT_ID, ENTROPY_GRANT_POLICY_REVISION,
-        ENTROPY_INITIAL_HANDLE_COUNT, ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS,
-        ENTROPY_SOURCE_BULK_OPERATION_BUDGET, ENTROPY_SOURCE_BULK_PAGE_COUNT,
-        ENTROPY_SOURCE_BULK_PROFILE_KEY, ENTROPY_SOURCE_CLIENT_SLOT,
+        c4_entropy_ready_contract_digest, entropy_ready_contract_digest, C3_ENTROPY_ROOT_INDEX,
+        C3_RNG_DRIVER_ROOT_INDEX, C3_ROOT_ROLE_IDS, ENTROPY_ENTRY_CONTRACT_ID,
+        ENTROPY_GRANT_POLICY_REVISION, ENTROPY_INITIAL_HANDLE_COUNT,
+        ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS, ENTROPY_SOURCE_BULK_OPERATION_BUDGET,
+        ENTROPY_SOURCE_BULK_PAGE_COUNT, ENTROPY_SOURCE_BULK_PROFILE_KEY,
+        ENTROPY_SOURCE_CLIENT_SLOT,
     },
 };
 
@@ -109,6 +110,7 @@ pub(crate) fn build_entropy_root_objects(
     source_bulk_profile: MachineBulkBufferWindowProfile,
     machine_launch_timeout_ticks: u64,
     provenance: SystemRootBuildProvenance<'_>,
+    ready_contract_digest: [u8; 32],
 ) -> Result<EntropyRootArtifact, EntropyRootBuildError> {
     validate_policy(policy)?;
     if machine_launch_timeout_ticks == 0 {
@@ -131,7 +133,6 @@ pub(crate) fn build_entropy_root_objects(
         return Err(EntropyRootBuildError::InvalidMachineProfile);
     }
 
-    let ready_contract_digest = entropy_ready_contract_digest();
     if ready_contract_digest == [0; 32] {
         return Err(EntropyRootBuildError::InvalidReadyContract);
     }
@@ -195,7 +196,7 @@ pub(crate) fn build_entropy_root_objects(
         source_bulk_profile: source_profile,
         entropy_mapping_indices,
     };
-    artifact.machine_boot_root_profile()?;
+    artifact.machine_boot_root_profile_with_expected(ready_contract_digest)?;
     Ok(artifact)
 }
 
@@ -245,6 +246,19 @@ impl EntropyRootArtifact {
     pub fn machine_boot_root_profile(
         &self,
     ) -> Result<MachineBootRootProfile<'_>, EntropyRootBuildError> {
+        self.machine_boot_root_profile_with_expected(entropy_ready_contract_digest())
+    }
+
+    pub fn c4_machine_boot_root_profile(
+        &self,
+    ) -> Result<MachineBootRootProfile<'_>, EntropyRootBuildError> {
+        self.machine_boot_root_profile_with_expected(c4_entropy_ready_contract_digest())
+    }
+
+    fn machine_boot_root_profile_with_expected(
+        &self,
+        expected_ready: [u8; 32],
+    ) -> Result<MachineBootRootProfile<'_>, EntropyRootBuildError> {
         let plan =
             RootImagePlanView::parse(&self.plan).map_err(|_| EntropyRootBuildError::InvalidPlan)?;
         let context = BootExecutionContextPlan::parse(&self.execution_context)
@@ -267,6 +281,11 @@ impl EntropyRootArtifact {
         let expected_handles =
             qemu_virt_m1_c3::entropy_initial_handle_policies(initial_handle_plan_digest)
                 .ok_or(EntropyRootBuildError::InvalidMachineProfile)?;
+        let expected_intents = if expected_ready == c4_entropy_ready_contract_digest() {
+            &qemu_virt_m1_c3::C4_ENTROPY_INITIAL_HANDLE_INTENTS
+        } else {
+            &qemu_virt_m1_c3::ENTROPY_INITIAL_HANDLE_INTENTS
+        };
         let expected_source =
             qemu_virt_m1_c3::entropy_source_bulk_profile(self.entropy_mapping_indices[1])
                 .ok_or(EntropyRootBuildError::InvalidMachineProfile)?;
@@ -278,7 +297,7 @@ impl EntropyRootArtifact {
             || context.identity_policy_revision == 0
             || context.charge_policy_revision == 0
             || provenance.payload().package_revision_digest != self.package_revision_digest
-            || self.ready_contract_digest != entropy_ready_contract_digest()
+            || self.ready_contract_digest != expected_ready
             || handles.header().grant_policy_revision != ENTROPY_GRANT_POLICY_REVISION
             || handles.header().entry_count as usize != ENTROPY_INITIAL_HANDLE_COUNT
             || self.machine_handles != expected_handles
@@ -310,7 +329,7 @@ impl EntropyRootArtifact {
             if handles
                 .intent(index)
                 .map_err(|_| EntropyRootBuildError::InvalidHandlePlan)?
-                != qemu_virt_m1_c3::ENTROPY_INITIAL_HANDLE_INTENTS[index]
+                != expected_intents[index]
             {
                 return Err(EntropyRootBuildError::InvalidHandlePlan);
             }
@@ -318,7 +337,9 @@ impl EntropyRootArtifact {
         let startup = plan
             .validate_image_bytes(plan.header().root_image_bytes_object, &self.image)
             .map_err(|_| EntropyRootBuildError::InvalidPlan)?;
-        if startup.header().entry_contract != ENTROPY_ENTRY_CONTRACT_ID {
+        if startup.header().entry_contract != ENTROPY_ENTRY_CONTRACT_ID
+            || startup.require_absent_provisioning().is_err()
+        {
             return Err(EntropyRootBuildError::InvalidPlan);
         }
         Ok(MachineBootRootProfile {

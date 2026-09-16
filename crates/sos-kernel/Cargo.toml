@@ -7,6 +7,7 @@ description = "SoS 极简微内核（VS 模式 guest，Task C1）：IPC/调度/�
 [features]
 default = []
 formal-c3 = ["shared/machine-generation"]
+c4-memory-import = ["shared/c4-memory-import", "scriptos-system-services/c4-memory-import"]
 
 # C1 零外部依赖：SBI 调用（console/TIME/SRST）经 ecall 内联汇编发出，
 # 由 hivebase（HS）转发到 M 态 rustsbi；0 行自研 SBI。
@@ -26,8 +27,8 @@ constant_time_eq = { version = "0.4", default-features = false }
 layout-core = { path = "../layout-core" }
 
 [dev-dependencies]
-# C2-C：fault 闭环仍消费 sos-services 的 anonymous/stack 服务模型。
-sos-services = { path = "../sos-services" }
+# C2-C：fault 闭环消费 system-services 的 anonymous/stack 服务模型。
+scriptos-system-services = { path = "../system-services" }
 packaging = { path = "../packaging" }
 
 [[bin]]

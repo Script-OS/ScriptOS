@@ -820,10 +820,13 @@ mod tests {
     use security::{Deadline, GrantBounds, GrantCeiling, GrantUseError, RevocationStamp};
     use shared::{
         block_service::BlockEndpointRequest,
+        identity_service::{Query as IdentityQuery, Request as IdentityRequest},
         kernel_abi::{
             AbsoluteDeadline, HandleAttachment, InvocationDescriptorHeader, RawHandle,
             MAX_DESCRIPTOR_WORDS, MAX_INLINE_WORDS,
         },
+        package_catalog_service::Request as PackageRequest,
+        raw_store_service::RawStoreEndpointRequest,
     };
 
     fn generation() -> BootGenerationId {
@@ -1324,6 +1327,173 @@ mod tests {
                 ..transfer
             };
             assert!(!attachment_policy.admits(excessive));
+        }
+    }
+
+    /// Read the one positional attachment back through the header offsets, so a wider descriptor
+    /// cannot silently shift which bytes the budget assertions below examine.
+    fn encoded_attachment(descriptor: &[u8]) -> HandleAttachment {
+        let header = InvocationDescriptorHeader::from_le_bytes(
+            descriptor[..InvocationDescriptorHeader::BYTE_LEN]
+                .try_into()
+                .unwrap(),
+        );
+        assert!(header.has_valid_fixed_fields());
+        assert_eq!(header.attachment_count, 1);
+        let offset = header.attachments_offset as usize;
+        HandleAttachment::from_le_bytes(
+            descriptor[offset..offset + HandleAttachment::BYTE_LEN]
+                .try_into()
+                .unwrap(),
+        )
+    }
+
+    /// One provider-side Borrow attachment must sit exactly on its Endpoint policy ceiling and
+    /// inside the parent MM grant: the live wire ceiling is admitted and then satisfies
+    /// DescribeLocalWindow's `permits(BUFFER_READ, now, 1, ..)`, an old 0 ceiling is admitted but
+    /// then fails with `BudgetExceeded`, and 2 is not a policy shape at all. `restrict` must copy
+    /// the requested ceiling into the minted Borrow grant, not widen it.
+    fn assert_borrow_ceiling(
+        rules: &[InvocationPolicyRuleProfile],
+        operation: OperationId,
+        wire: HandleAttachment,
+    ) {
+        let now = Deadline::new(20, 7);
+        let revocation = RevocationStamp::new(5, 11);
+        let parent = GrantCeiling::new(
+            GrantBounds::new(BUFFER_READ_WRITE, Deadline::new(50, 7), 1, 1),
+            revocation,
+        );
+        let transfer = TransferRequest::from_wire(wire).unwrap();
+        let profile = rules
+            .iter()
+            .copied()
+            .find(|profile| profile.operation == operation)
+            .unwrap();
+        let attachment_policy = InvocationAttachmentPolicy::from_profile(profile.attachments[0]);
+        assert!(attachment_policy.admits(transfer));
+
+        let restricted = parent.restrict(transfer.requested).unwrap();
+        assert_eq!(restricted.permits(BUFFER_READ, now, 1, revocation), Ok(()));
+
+        let old_wire = TransferRequest {
+            requested: GrantBounds::new(
+                transfer.requested.rights,
+                transfer.requested.deadline,
+                0,
+                transfer.requested.delegation_depth,
+            ),
+            ..transfer
+        };
+        assert_eq!(
+            parent
+                .restrict(old_wire.requested)
+                .unwrap()
+                .permits(BUFFER_READ, now, 1, revocation),
+            Err(GrantUseError::BudgetExceeded)
+        );
+
+        let excessive = TransferRequest {
+            requested: GrantBounds::new(
+                transfer.requested.rights,
+                transfer.requested.deadline,
+                2,
+                transfer.requested.delegation_depth,
+            ),
+            ..transfer
+        };
+        assert!(!attachment_policy.admits(excessive));
+    }
+
+    #[test]
+    fn qemu_raw_store_descriptor_budget_matches_policy_and_source_grant() {
+        let rules = &packaging::qemu_virt_m1_c3::RAW_STORE_SERVICE_INVOCATION_RULES;
+        let buffer = RawHandle::new(9, 3, HandleType::Buffer).unwrap();
+        let deadline = AbsoluteDeadline::new(40, 7);
+
+        for request in [
+            RawStoreEndpointRequest::DescribeSession {
+                buffer_offset: 4096,
+                buffer,
+            },
+            RawStoreEndpointRequest::ReadObjectRange {
+                object_id: [1, 2, 3, 4],
+                object_offset: 0,
+                requested_bytes: 512,
+                buffer_offset: 4096,
+                buffer,
+            },
+            RawStoreEndpointRequest::ReadRef {
+                ref_key: [5, 6, 7, 8],
+                buffer_offset: 4096,
+                buffer,
+            },
+            RawStoreEndpointRequest::WriteObjectChunk {
+                operation_id: 7,
+                object_offset: 0,
+                chunk_bytes: 512,
+                buffer_offset: 4096,
+                buffer,
+            },
+        ] {
+            let encoded = request.encode_buffer_descriptor(deadline).unwrap();
+            assert_borrow_ceiling(rules, request.operation(), encoded_attachment(&encoded));
+        }
+    }
+
+    #[test]
+    fn qemu_package_descriptor_budget_matches_policy_and_source_grant() {
+        let rules = &shared::system_boot::PACKAGE_INVOCATION_RULES;
+        let buffer = RawHandle::new(9, 3, HandleType::Buffer).unwrap();
+        let deadline = AbsoluteDeadline::new(40, 7);
+
+        for request in [
+            PackageRequest::DescribeCatalog {
+                buffer_offset: 4096,
+                buffer,
+            },
+            PackageRequest::ReadCatalogRange {
+                catalog_offset: 0,
+                requested_bytes: 512,
+                buffer_offset: 4096,
+                buffer,
+            },
+        ] {
+            let mut output = [0; shared::package_catalog_service::MAX_DESCRIPTOR_BYTES];
+            let total = request.encode_descriptor(deadline, &mut output).unwrap();
+            assert_borrow_ceiling(
+                rules,
+                request.operation(),
+                encoded_attachment(&output[..total]),
+            );
+        }
+    }
+
+    #[test]
+    fn qemu_identity_descriptor_budget_matches_policy_and_source_grant() {
+        let rules = &shared::system_boot::IDENTITY_INVOCATION_RULES;
+        let buffer = RawHandle::new(9, 3, HandleType::Buffer).unwrap();
+        let deadline = AbsoluteDeadline::new(40, 7);
+
+        for request in [
+            IdentityRequest {
+                query: IdentityQuery::DescribeRecovery,
+                buffer_offset: 4096,
+                buffer,
+            },
+            IdentityRequest {
+                query: IdentityQuery::ResolveCreation { event: [1; 32] },
+                buffer_offset: 4096,
+                buffer,
+            },
+        ] {
+            let mut output = [0; shared::identity_service::MAX_DESCRIPTOR_BYTES];
+            let total = request.encode_descriptor(deadline, &mut output).unwrap();
+            assert_borrow_ceiling(
+                rules,
+                request.operation(),
+                encoded_attachment(&output[..total]),
+            );
         }
     }
 }

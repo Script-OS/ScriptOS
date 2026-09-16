@@ -14,9 +14,9 @@ use shared::{
     kernel_abi::{ExecutionClass, TrapAbiClass, KERNEL_ABI_REVISION},
     startup_abi::{EntryContractId, StartupEnvironment},
     system_boot::{
-        credential_ready_contract_digest, C3_ENTROPY_ROOT_INDEX, CREDENTIAL_ENTRY_CONTRACT_ID,
+        credential_ready_contract_digest, CREDENTIAL_ENTRY_CONTRACT_ID,
         CREDENTIAL_GRANT_POLICY_REVISION, CREDENTIAL_INITIAL_HANDLE_COUNT, CREDENTIAL_ROOT_INDEX,
-        IDENTITY_ROOT_INDEX, QEMU_VIRT_M1_ROOT_ROLE_IDS,
+        CREDENTIAL_START_AFTER_MASK, QEMU_VIRT_M1_ROOT_ROLE_IDS,
     },
 };
 
@@ -180,7 +180,7 @@ impl CredentialRootArtifact {
         credential_ready_contract_digest()
     }
     pub fn start_after_mask(&self) -> u16 {
-        (1u16 << C3_ENTROPY_ROOT_INDEX) | (1u16 << IDENTITY_ROOT_INDEX)
+        CREDENTIAL_START_AFTER_MASK
     }
     /// Exact state, raw-read and Identity-response indices recovered from the ELF.
     pub fn mapping_indices(&self) -> [u32; 3] {
@@ -209,6 +209,7 @@ impl CredentialRootArtifact {
         if startup.header().entry_contract != CREDENTIAL_ENTRY_CONTRACT_ID
             || startup.header().argv_count != 0
             || startup.header().environment != StartupEnvironment::NoEnvironment
+            || startup.require_absent_provisioning().is_err()
         {
             return Err(CredentialRootBuildError::InvalidPlan);
         }

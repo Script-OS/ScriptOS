@@ -7,6 +7,20 @@
 //! their cross-root graph must pass machine policy here, then capacity/materialization and
 //! lifecycle consumers must still complete before generation binding.
 
+// Cargo feature unification must not select a wire revision without its local admission path.
+const _: () = assert!(
+    shared::boot_memory_import::BOOT_MEMORY_IMPORT_STREAM_REVISION
+        == if cfg!(feature = "c4-memory-import") {
+            6
+        } else {
+            5
+        },
+    "select c4-memory-import on the consumer crate, not only on shared"
+);
+
+#[cfg(feature = "c4-memory-import")]
+use shared::{boot_memory_import::BootMemoryImportPolicy, resource_policy::MemoryPageLimits};
+
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use shared::boot_bundle::{
@@ -202,6 +216,10 @@ pub struct AuthenticatedBootBundle<'a> {
 #[derive(Debug)]
 pub struct SemanticallyVerifiedBootBundle<'a> {
     authenticated: AuthenticatedBootBundle<'a>,
+    #[cfg(feature = "c4-memory-import")]
+    memory_policy: BootMemoryImportPolicy,
+    #[cfg(feature = "c4-memory-import")]
+    memory_limits: [MemoryPageLimits; MAX_BOOT_ROOTS],
     layout_window_starts: [u64; MAX_BOOT_ROOTS],
     layout_window_ends: [u64; MAX_BOOT_ROOTS],
     max_stack_random_paddings: [u64; MAX_BOOT_ROOTS],
@@ -243,6 +261,8 @@ impl<'a> SemanticallyVerifiedBootBundle<'a> {
 /// the identity of the signed input; this snapshot only makes bounded preflight possible.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BootGenerationBlueprint {
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) memory_policy: BootMemoryImportPolicy,
     pub bundle_digest: [u8; 32],
     pub kernel_binding_digest: [u8; 32],
     pub kernel_plan_object_index: u32,
@@ -602,6 +622,32 @@ impl BootGenerationBlueprint {
     }
 }
 
+#[cfg(all(test, feature = "c4-memory-import"))]
+pub(crate) const fn memory_limits_for_test() -> MemoryPageLimits {
+    MemoryPageLimits {
+        virtual_pages: 1024,
+        preserve_pages: 512,
+        resident_pages: 256,
+    }
+}
+
+#[cfg(all(test, feature = "c4-memory-import"))]
+pub(crate) const fn memory_policy_for_test() -> BootMemoryImportPolicy {
+    BootMemoryImportPolicy {
+        machine_policy_epoch: 3,
+        system_workspace_id: 7,
+        workspace_generation: 1,
+        boot_service_set_policy_digest: [0x95; 32],
+        workspace_limits: memory_limits_for_test(),
+        reserves: shared::boot_policy::MachineMemoryReserves {
+            machine_pages: 16,
+            workspace_pages: 8,
+            pager_pages: 4,
+            reclaim_pages: 4,
+        },
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn boot_generation_blueprint_for_test(
     bundle_digest: [u8; 32],
@@ -612,6 +658,8 @@ pub(crate) fn boot_generation_blueprint_for_test(
     roots: [Option<BootRootBlueprint>; MAX_BOOT_ROOTS],
 ) -> BootGenerationBlueprint {
     BootGenerationBlueprint {
+        #[cfg(feature = "c4-memory-import")]
+        memory_policy: memory_policy_for_test(),
         bundle_digest,
         kernel_binding_digest: [0x11; 32],
         kernel_plan_object_index: 1,
@@ -632,6 +680,8 @@ pub(crate) fn boot_generation_blueprint_for_test(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BootRootBlueprint {
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) memory_limits: MemoryPageLimits,
     pub root_index: u32,
     pub role: RootRoleId,
     /// Direct StartAfter edges. Bit N names root-table index N; transitive readiness is enforced by
@@ -729,6 +779,21 @@ impl BootGenerationRequirements {
 /// rights, or HiveBase gateway facets. A production implementation must accept all three signed
 /// requirement classes before semantic verification can succeed.
 pub trait BootRootPolicy {
+    /// Facts from the same sealed machine profile; omission rejects C4 admission.
+    #[cfg(feature = "c4-memory-import")]
+    fn runtime_memory_policy(&self) -> Option<BootMemoryImportPolicy> {
+        None
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn runtime_memory_limits(
+        &self,
+        _root_index: u32,
+        _root_role_id: u64,
+    ) -> Option<MemoryPageLimits> {
+        None
+    }
+
     fn allows_root_set(&self, bundle: BootBundleView<'_>) -> bool;
 
     fn allows_image_plan(
@@ -840,7 +905,12 @@ impl<'profile> ManifestBootRootPolicy<'profile> {
         trust_policy_epoch: u64,
         profile: BootServiceSetPolicyProfile<'profile>,
     ) -> Option<Self> {
-        if trust_policy_epoch == 0 {
+        // The selected import contract must carry every policy fact. No revision probing.
+        #[cfg(not(feature = "c4-memory-import"))]
+        let wrong_revision = profile.runtime_memory().is_some();
+        #[cfg(feature = "c4-memory-import")]
+        let wrong_revision = profile.runtime_memory().is_none();
+        if trust_policy_epoch == 0 || wrong_revision {
             None
         } else {
             Some(Self {
@@ -879,6 +949,34 @@ impl<'profile> ManifestBootRootPolicy<'profile> {
 }
 
 impl BootRootPolicy for ManifestBootRootPolicy<'_> {
+    #[cfg(feature = "c4-memory-import")]
+    fn runtime_memory_policy(&self) -> Option<BootMemoryImportPolicy> {
+        let root = self.profile.root(0)?;
+        let memory = self.profile.runtime_memory()?;
+        Some(BootMemoryImportPolicy {
+            machine_policy_epoch: self.trust_policy_epoch,
+            system_workspace_id: root.system_workspace_id,
+            workspace_generation: root.workspace_generation,
+            boot_service_set_policy_digest: self.profile.policy_digest(),
+            workspace_limits: memory.workspace,
+            reserves: memory.reserves,
+        })
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn runtime_memory_limits(
+        &self,
+        root_index: u32,
+        root_role_id: u64,
+    ) -> Option<MemoryPageLimits> {
+        let root = self
+            .profile
+            .runtime_memory()?
+            .roots
+            .get(root_index as usize)?;
+        (root.root_role_id == root_role_id).then_some(root.limits)
+    }
+
     fn allows_root_set(&self, bundle: BootBundleView<'_>) -> bool {
         if bundle.header().root_count as usize != self.profile.roots().len() {
             return false;
@@ -1220,6 +1318,14 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
         return Err(BootGenerationVerificationError::RootSetPolicyDenied);
     }
     verify_kernel_bootstrap_plan(view)?;
+    #[cfg(feature = "c4-memory-import")]
+    let memory_policy = policy
+        .runtime_memory_policy()
+        .filter(|memory| {
+            memory.is_well_formed()
+                && memory.machine_policy_epoch == authenticated.receipt().trust_policy_epoch()
+        })
+        .ok_or(BootGenerationVerificationError::RootSetPolicyDenied)?;
     let mut root_permits = [false; MAX_BOOT_ROOTS];
     let mut memory_handoff_root = None;
     let mut memory_control_root = None;
@@ -1228,6 +1334,17 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
     // slot remains unpublished on error; none of these authority-free fields owns a resource.
     unsafe {
         core::ptr::addr_of_mut!((*ptr).authenticated).write(authenticated);
+        #[cfg(feature = "c4-memory-import")]
+        {
+            core::ptr::addr_of_mut!((*ptr).memory_policy).write(memory_policy);
+            core::ptr::addr_of_mut!((*ptr).memory_limits).write(
+                [MemoryPageLimits {
+                    virtual_pages: 0,
+                    preserve_pages: 0,
+                    resident_pages: 0,
+                }; MAX_BOOT_ROOTS],
+            );
+        }
         core::ptr::addr_of_mut!((*ptr).layout_window_starts).write([0u64; MAX_BOOT_ROOTS]);
         core::ptr::addr_of_mut!((*ptr).layout_window_ends).write([0u64; MAX_BOOT_ROOTS]);
         core::ptr::addr_of_mut!((*ptr).max_stack_random_paddings).write([0u64; MAX_BOOT_ROOTS]);
@@ -1359,6 +1476,16 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
         let root_bulk_windows = policy.bulk_buffer_windows(root_index as u32, root.root_role_id);
 
         let context = parse_execution_context(view, root_index)?;
+        #[cfg(feature = "c4-memory-import")]
+        if context.system_workspace_id != memory_policy.system_workspace_id
+            || context.workspace_generation != memory_policy.workspace_generation
+        {
+            return Err(
+                BootGenerationVerificationError::ExecutionContextPolicyDenied {
+                    root_index: root_index as u32,
+                },
+            );
+        }
         if context.root_role_id != root.root_role_id {
             return Err(BootGenerationVerificationError::RootRoleMismatch {
                 root_index: root_index as u32,
@@ -1405,6 +1532,22 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
             .ok_or(BootGenerationVerificationError::LayoutPolicyDenied {
                 root_index: root_index as u32,
             })?;
+        #[cfg(feature = "c4-memory-import")]
+        {
+            let limits = policy
+                .runtime_memory_limits(root_index as u32, root.root_role_id)
+                .filter(|limits| {
+                    limits.is_well_formed()
+                        && limits.fits_within(memory_policy.workspace_limits)
+                        && layout_window_end
+                            .checked_sub(layout_window_start)
+                            .is_some_and(|bytes| limits.virtual_pages <= bytes / ROOT_PAGE_BYTES)
+                })
+                .ok_or(BootGenerationVerificationError::LayoutPolicyDenied {
+                    root_index: root_index as u32,
+                })?;
+            result.memory_limits[root_index] = limits;
+        }
         result.layout_window_starts[root_index] = layout_window_start;
         result.layout_window_ends[root_index] = layout_window_end;
         result.max_stack_random_paddings[root_index] = max_stack_random_padding;
@@ -2281,6 +2424,12 @@ fn derive_boot_generation_blueprint(
     };
     let mut pm_root_index = None;
     let mut mm_root_index = None;
+    #[cfg(feature = "c4-memory-import")]
+    let mut workspace_usage = MemoryPageLimits {
+        virtual_pages: 0,
+        preserve_pages: 0,
+        resident_pages: 0,
+    };
 
     for root_index in 0..header.root_count as usize {
         let root = view.root(root_index)?;
@@ -2307,6 +2456,8 @@ fn derive_boot_generation_blueprint(
                 .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
         }
 
+        #[cfg(feature = "c4-memory-import")]
+        let mut virtual_pages = 0u64;
         let mut immutable_image_pages = 0u64;
         let mut private_image_pages = 0u64;
         let mut zeroed_private_pages = 0u64;
@@ -2318,6 +2469,18 @@ fn derive_boot_generation_blueprint(
                 }
             })?;
             let pages = mapping.memory_bytes / ROOT_PAGE_BYTES;
+            #[cfg(feature = "c4-memory-import")]
+            {
+                checked_add_u64(&mut virtual_pages, pages)?;
+                checked_add_u64(
+                    &mut virtual_pages,
+                    mapping.guard_low_bytes / ROOT_PAGE_BYTES,
+                )?;
+                checked_add_u64(
+                    &mut virtual_pages,
+                    mapping.guard_high_bytes / ROOT_PAGE_BYTES,
+                )?;
+            }
             let counter = match mapping.kind {
                 RootImageMappingKind::SealedImage => &mut immutable_image_pages,
                 RootImageMappingKind::PrivateImage => &mut private_image_pages,
@@ -2328,6 +2491,30 @@ fn derive_boot_generation_blueprint(
             *counter = counter
                 .checked_add(pages)
                 .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
+        }
+
+        #[cfg(feature = "c4-memory-import")]
+        {
+            let preserve_pages = private_image_pages
+                .checked_add(zeroed_private_pages)
+                .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
+            let resident_pages = preserve_pages
+                .checked_add(immutable_image_pages)
+                .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
+            let usage = MemoryPageLimits {
+                virtual_pages,
+                preserve_pages,
+                resident_pages,
+            };
+            if !usage.fits_within(semantic.memory_limits[root_index]) {
+                return Err(BootGenerationVerificationError::BlueprintCapacityExceeded);
+            }
+            checked_add_u64(&mut workspace_usage.virtual_pages, virtual_pages)?;
+            checked_add_u64(&mut workspace_usage.preserve_pages, preserve_pages)?;
+            checked_add_u64(&mut workspace_usage.resident_pages, resident_pages)?;
+            if !workspace_usage.fits_within(semantic.memory_policy.workspace_limits) {
+                return Err(BootGenerationVerificationError::BlueprintCapacityExceeded);
+            }
         }
 
         let mut endpoint_objects = 0u32;
@@ -2375,6 +2562,8 @@ fn derive_boot_generation_blueprint(
         let context_object = view.object(root.execution_context_object as usize)?;
         let handle_object = view.object(root.initial_handle_plan_object as usize)?;
         roots[root_index] = Some(BootRootBlueprint {
+            #[cfg(feature = "c4-memory-import")]
+            memory_limits: semantic.memory_limits[root_index],
             root_index: root_index as u32,
             role: RootRoleId::new(root.root_role_id)
                 .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?,
@@ -2412,6 +2601,8 @@ fn derive_boot_generation_blueprint(
     requirements.memory_objects = requirements.mapping_records;
 
     Ok(BootGenerationBlueprint {
+        #[cfg(feature = "c4-memory-import")]
+        memory_policy: semantic.memory_policy,
         bundle_digest: receipt.bundle_digest(),
         kernel_binding_digest,
         kernel_plan_object_index: kernel_plan_object_index as u32,
@@ -3764,6 +3955,10 @@ mod tests {
 
     #[derive(Clone, Copy)]
     struct TestBootRootPolicy {
+        #[cfg(feature = "c4-memory-import")]
+        memory_policy: Option<BootMemoryImportPolicy>,
+        #[cfg(feature = "c4-memory-import")]
+        memory_limits: Option<MemoryPageLimits>,
         root_set: bool,
         image: bool,
         context: bool,
@@ -3776,6 +3971,22 @@ mod tests {
     }
 
     impl BootRootPolicy for TestBootRootPolicy {
+        #[cfg(feature = "c4-memory-import")]
+        fn runtime_memory_policy(&self) -> Option<BootMemoryImportPolicy> {
+            self.memory_policy
+        }
+
+        #[cfg(feature = "c4-memory-import")]
+        fn runtime_memory_limits(
+            &self,
+            root_index: u32,
+            root_role_id: u64,
+        ) -> Option<MemoryPageLimits> {
+            (root_index < 2 && root_role_id == 0x10 + u64::from(root_index))
+                .then_some(self.memory_limits)
+                .flatten()
+        }
+
         fn allows_root_set(&self, bundle: BootBundleView<'_>) -> bool {
             self.root_set && bundle.header().root_count == 2
         }
@@ -3900,9 +4111,25 @@ mod tests {
     struct ThreeRootPolicy {
         driver_dma_windows: &'static [MachineDriverDmaWindowProfile],
         bulk_buffer_windows: &'static [MachineBulkBufferWindowProfile],
+        mm_endpoint: &'static MachineEndpointPolicyProfile,
     }
 
     impl BootRootPolicy for ThreeRootPolicy {
+        #[cfg(feature = "c4-memory-import")]
+        fn runtime_memory_policy(&self) -> Option<BootMemoryImportPolicy> {
+            Some(memory_policy_for_test())
+        }
+
+        #[cfg(feature = "c4-memory-import")]
+        fn runtime_memory_limits(
+            &self,
+            root_index: u32,
+            root_role_id: u64,
+        ) -> Option<MemoryPageLimits> {
+            (root_index < 3 && root_role_id == 0x10 + u64::from(root_index))
+                .then_some(memory_limits_for_test())
+        }
+
         fn allows_root_set(&self, bundle: BootBundleView<'_>) -> bool {
             bundle.header().root_count == 3
         }
@@ -3967,7 +4194,7 @@ mod tests {
             if request.root_index == 1
                 && request.intent.source_kind == BootHandleSourceKind::EndpointProvider
             {
-                Some(&packaging::qemu_virt_m1_c3::MM_SYSTEM_MEMORY_ENDPOINT_POLICY)
+                Some(self.mm_endpoint)
             } else {
                 ALLOW_ROOTS.endpoint_profile(request)
             }
@@ -4122,17 +4349,24 @@ mod tests {
     const THREE_ROOT_POLICY: ThreeRootPolicy = ThreeRootPolicy {
         driver_dma_windows: NO_DRIVER_DMA_WINDOWS,
         bulk_buffer_windows: NO_BULK_BUFFER_WINDOWS,
+        mm_endpoint: &packaging::qemu_virt_m1_c3::MM_SYSTEM_MEMORY_ENDPOINT_POLICY,
     };
     const THREE_ROOT_DMA_POLICY: ThreeRootPolicy = ThreeRootPolicy {
         driver_dma_windows: &TEST_DRIVER_DMA_WINDOWS,
         bulk_buffer_windows: NO_BULK_BUFFER_WINDOWS,
+        mm_endpoint: &packaging::qemu_virt_m1_c3::MM_SYSTEM_MEMORY_ENDPOINT_POLICY,
     };
     const THREE_ROOT_BULK_POLICY: ThreeRootPolicy = ThreeRootPolicy {
         driver_dma_windows: NO_DRIVER_DMA_WINDOWS,
         bulk_buffer_windows: &TEST_BULK_BUFFER_WINDOWS,
+        mm_endpoint: &packaging::qemu_virt_m1_c3::MM_SYSTEM_MEMORY_ENDPOINT_POLICY,
     };
 
     const ALLOW_ROOTS: TestBootRootPolicy = TestBootRootPolicy {
+        #[cfg(feature = "c4-memory-import")]
+        memory_policy: Some(memory_policy_for_test()),
+        #[cfg(feature = "c4-memory-import")]
+        memory_limits: Some(memory_limits_for_test()),
         root_set: true,
         image: true,
         context: true,
@@ -4219,6 +4453,126 @@ mod tests {
     fn blueprint_root_accessor_borrows_the_generation_blueprint() {
         let _: fn(&BootGenerationBlueprint, usize) -> Option<BootRootBlueprint> =
             BootGenerationBlueprint::root;
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn c4_memory_policy_is_required_and_bound_to_machine_epoch_and_workspace() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let original = memory_policy_for_test();
+        for memory in [
+            None,
+            Some(BootMemoryImportPolicy {
+                machine_policy_epoch: 4,
+                ..original
+            }),
+            Some(BootMemoryImportPolicy {
+                system_workspace_id: 8,
+                ..original
+            }),
+            Some(BootMemoryImportPolicy {
+                workspace_generation: 2,
+                ..original
+            }),
+        ] {
+            let policy = TestBootRootPolicy {
+                memory_policy: memory,
+                ..ALLOW_ROOTS
+            };
+            assert!(verify_boot_root_plans(authenticated, &policy).is_err());
+        }
+        let policy = TestBootRootPolicy {
+            memory_limits: None,
+            ..ALLOW_ROOTS
+        };
+        assert!(verify_boot_root_plans(authenticated, &policy).is_err());
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn c4_initial_memory_demand_must_fit_each_root_and_actual_workspace_sum() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let root = source.root(0).unwrap();
+        let plan = root.image_plan;
+        let mut usage = MemoryPageLimits {
+            virtual_pages: 0,
+            preserve_pages: 0,
+            resident_pages: 0,
+        };
+        for index in 0..plan.header().mapping_count as usize {
+            let mapping = plan.mapping(index).unwrap();
+            usage.virtual_pages +=
+                (mapping.memory_bytes + mapping.guard_low_bytes + mapping.guard_high_bytes)
+                    / ROOT_PAGE_BYTES;
+            usage.resident_pages += mapping.memory_bytes / ROOT_PAGE_BYTES;
+            if mapping.kind != RootImageMappingKind::SealedImage {
+                usage.preserve_pages += mapping.memory_bytes / ROOT_PAGE_BYTES;
+            }
+        }
+        assert!(usage.virtual_pages > usage.resident_pages); // Permanent stack guards are charged.
+        for limits in [
+            MemoryPageLimits {
+                virtual_pages: usage.virtual_pages - 1,
+                ..memory_limits_for_test()
+            },
+            MemoryPageLimits {
+                preserve_pages: usage.preserve_pages - 1,
+                ..memory_limits_for_test()
+            },
+            MemoryPageLimits {
+                resident_pages: usage.resident_pages - 1,
+                ..memory_limits_for_test()
+            },
+        ] {
+            let policy = TestBootRootPolicy {
+                memory_limits: Some(limits),
+                ..ALLOW_ROOTS
+            };
+            let semantic = verify_boot_root_plans(authenticated, &policy).unwrap();
+            assert_eq!(
+                prepare_boot_generation_materialization(semantic, source_lease(&bytes))
+                    .unwrap_err(),
+                BootGenerationVerificationError::BlueprintCapacityExceeded
+            );
+        }
+        // Both child ceilings individually fit. Only actual combined admission exceeds the parent.
+        let policy = TestBootRootPolicy {
+            memory_policy: Some(BootMemoryImportPolicy {
+                workspace_limits: usage,
+                ..memory_policy_for_test()
+            }),
+            memory_limits: Some(usage),
+            ..ALLOW_ROOTS
+        };
+        let semantic = verify_boot_root_plans(authenticated, &policy).unwrap();
+        assert_eq!(
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap_err(),
+            BootGenerationVerificationError::BlueprintCapacityExceeded
+        );
+        // Overlapping ceilings are legal when the initial actual demand fits.
+        let policy = TestBootRootPolicy {
+            memory_policy: Some(BootMemoryImportPolicy {
+                workspace_limits: MemoryPageLimits {
+                    virtual_pages: usage.virtual_pages * 2,
+                    preserve_pages: usage.preserve_pages * 2,
+                    resident_pages: usage.resident_pages * 2,
+                },
+                ..memory_policy_for_test()
+            }),
+            memory_limits: Some(MemoryPageLimits {
+                virtual_pages: usage.virtual_pages * 2,
+                preserve_pages: usage.preserve_pages * 2,
+                resident_pages: usage.resident_pages * 2,
+            }),
+            ..ALLOW_ROOTS
+        };
+        let semantic = verify_boot_root_plans(authenticated, &policy).unwrap();
+        prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
     }
 
     #[test]
@@ -4360,7 +4714,51 @@ mod tests {
             },
         ];
         let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
+        #[cfg(not(feature = "c4-memory-import"))]
         let policy = ManifestBootRootPolicy::new(3, profile).unwrap();
+        #[cfg(feature = "c4-memory-import")]
+        assert!(ManifestBootRootPolicy::new(3, profile).is_none());
+        let limits = shared::resource_policy::MemoryPageLimits {
+            virtual_pages: 1024,
+            preserve_pages: 512,
+            resident_pages: 256,
+        };
+        let root_memory = roots.map(|root| shared::boot_policy::MachineBootRootMemoryPolicy {
+            root_role_id: root.root_role_id,
+            limits,
+        });
+        let memory = shared::boot_policy::BootServiceSetMemoryPolicyProfile {
+            workspace: limits,
+            reserves: shared::boot_policy::MachineMemoryReserves {
+                machine_pages: 512,
+                workspace_pages: 512,
+                pager_pages: 512,
+                reclaim_pages: 512,
+            },
+            roots: &root_memory,
+        };
+        let future = BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &memory).unwrap();
+        #[cfg(not(feature = "c4-memory-import"))]
+        assert!(ManifestBootRootPolicy::new(3, future).is_none());
+        #[cfg(feature = "c4-memory-import")]
+        let policy = ManifestBootRootPolicy::new(3, future).unwrap();
+        #[cfg(feature = "c4-memory-import")]
+        {
+            let imported = policy.runtime_memory_policy().unwrap();
+            assert_eq!(imported.machine_policy_epoch, 3);
+            assert_eq!(
+                (imported.system_workspace_id, imported.workspace_generation),
+                (7, 1)
+            );
+            assert_eq!(
+                imported.boot_service_set_policy_digest,
+                future.policy_digest()
+            );
+            assert_eq!(imported.workspace_limits, memory.workspace);
+            assert_eq!(imported.reserves, memory.reserves);
+            assert_eq!(policy.runtime_memory_limits(1, 0x11), Some(limits));
+            assert_eq!(policy.runtime_memory_limits(1, 0x10), None);
+        }
         assert_eq!(
             policy.layout_window(1, 0x11),
             Some((0x0000_4000_0000, 0x0000_8000_0000, 0x100))
@@ -4369,11 +4767,19 @@ mod tests {
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         assert!(verify_boot_root_plans(authenticated, &policy).is_ok());
 
+        let make_profile = |roots| {
+            #[cfg(not(feature = "c4-memory-import"))]
+            {
+                BootServiceSetPolicyProfile::new(roots).unwrap()
+            }
+            #[cfg(feature = "c4-memory-import")]
+            {
+                BootServiceSetPolicyProfile::new_with_runtime_memory(roots, &memory).unwrap()
+            }
+        };
         let mut wrong_roots = roots;
         wrong_roots[1].root_image_bytes_digest[0] ^= 1;
-        let wrong =
-            ManifestBootRootPolicy::new(3, BootServiceSetPolicyProfile::new(&wrong_roots).unwrap())
-                .unwrap();
+        let wrong = ManifestBootRootPolicy::new(3, make_profile(&wrong_roots)).unwrap();
         assert_eq!(
             verify_boot_root_plans(authenticated, &wrong).unwrap_err(),
             BootGenerationVerificationError::RootSetPolicyDenied
@@ -4383,11 +4789,8 @@ mod tests {
         wrong_root0_handles[2].publication = MachineHandlePublicationProfile::None;
         let mut wrong_handle_roots = roots;
         wrong_handle_roots[0].initial_handles = &wrong_root0_handles;
-        let wrong_handle_policy = ManifestBootRootPolicy::new(
-            3,
-            BootServiceSetPolicyProfile::new(&wrong_handle_roots).unwrap(),
-        )
-        .unwrap();
+        let wrong_handle_policy =
+            ManifestBootRootPolicy::new(3, make_profile(&wrong_handle_roots)).unwrap();
         assert_eq!(
             verify_boot_root_plans(authenticated, &wrong_handle_policy).unwrap_err(),
             BootGenerationVerificationError::HandlePlanPolicyDenied { root_index: 0 }
@@ -4397,11 +4800,8 @@ mod tests {
         wrong_clock_handles[4].publication = machine;
         let mut wrong_clock_roots = roots;
         wrong_clock_roots[0].initial_handles = &wrong_clock_handles;
-        let wrong_clock_policy = ManifestBootRootPolicy::new(
-            3,
-            BootServiceSetPolicyProfile::new(&wrong_clock_roots).unwrap(),
-        )
-        .unwrap();
+        let wrong_clock_policy =
+            ManifestBootRootPolicy::new(3, make_profile(&wrong_clock_roots)).unwrap();
         assert_eq!(
             verify_boot_root_plans(authenticated, &wrong_clock_policy).unwrap_err(),
             BootGenerationVerificationError::MachineFacetProfilePolicyDenied {
@@ -4546,7 +4946,28 @@ mod tests {
                 bulk_buffer_windows: &[],
             },
         ];
-        let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
+        #[cfg(feature = "c4-memory-import")]
+        let memory_roots = roots.map(|root| shared::boot_policy::MachineBootRootMemoryPolicy {
+            root_role_id: root.root_role_id,
+            limits: memory_limits_for_test(),
+        });
+        #[cfg(feature = "c4-memory-import")]
+        let memory = shared::boot_policy::BootServiceSetMemoryPolicyProfile {
+            workspace: memory_limits_for_test(),
+            reserves: memory_policy_for_test().reserves,
+            roots: &memory_roots,
+        };
+        let make_profile = |roots| {
+            #[cfg(not(feature = "c4-memory-import"))]
+            {
+                BootServiceSetPolicyProfile::new(roots).unwrap()
+            }
+            #[cfg(feature = "c4-memory-import")]
+            {
+                BootServiceSetPolicyProfile::new_with_runtime_memory(roots, &memory).unwrap()
+            }
+        };
+        let profile = make_profile(&roots);
         let policy = ManifestBootRootPolicy::new(7, profile).unwrap();
         assert!(policy.allows_handle_plan(2, 3, plan));
         let approved = policy
@@ -4568,9 +4989,7 @@ mod tests {
         wrong_handles[0].publication = MachineHandlePublicationProfile::None;
         let mut wrong_roots = roots;
         wrong_roots[2].initial_handles = &wrong_handles;
-        let wrong =
-            ManifestBootRootPolicy::new(7, BootServiceSetPolicyProfile::new(&wrong_roots).unwrap())
-                .unwrap();
+        let wrong = ManifestBootRootPolicy::new(7, make_profile(&wrong_roots)).unwrap();
         assert!(!wrong.allows_handle_plan(2, 3, plan));
     }
 
@@ -4624,6 +5043,7 @@ mod tests {
         let wrong_size_policy = ThreeRootPolicy {
             driver_dma_windows: &WRONG_SIZE_DRIVER_DMA_WINDOWS,
             bulk_buffer_windows: NO_BULK_BUFFER_WINDOWS,
+            ..THREE_ROOT_POLICY
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &wrong_size_policy).unwrap_err(),
@@ -5966,6 +6386,7 @@ mod tests {
             memory_handoff: false,
             launch_timeout_ticks: Some(100),
             initial_handle_deadline_window_ticks: Some(250),
+            ..ALLOW_ROOTS
         };
         let valid = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&valid, receipt(&valid)).unwrap();
@@ -6158,6 +6579,10 @@ mod tests {
     type SmallMaterializerAuth = StartCommitAuthority<1, 1, 1, 8, 2, 1, NoopPublication<1, 8>, 34>;
     type MaterializerPages = ResidentPageAuthority<16, 1>;
     type ThreeRootMaterializerPages = ResidentPageAuthority<24, 1>;
+    /// BootMaterializer 的 fault 参数固定为 production 布局 ceiling，因此这些 fixture
+    /// 必须跟随 `MAX_LAYOUT_MAPPINGS`，而不是曾经的 raw 镜像尺寸 8。
+    type TestFaultAuthority<const THREADS: usize, const ADDRESS_SPACES: usize> =
+        FaultDispatchAuthority<THREADS, ADDRESS_SPACES, { crate::lifecycle::MAX_LAYOUT_MAPPINGS }>;
 
     struct FixtureBootMonotonic {
         calls: usize,
@@ -6962,7 +7387,7 @@ mod tests {
     fn advance_fixture_to_install_prepared(
         materializer: &mut BootRootMaterializer<6, 14, 2>,
         transaction: &BootGenerationMaterialization<'_, '_>,
-        fault: &mut FaultDispatchAuthority<2, 2, 8>,
+        fault: &mut TestFaultAuthority<2, 2>,
         lifecycle: &mut MaterializerAuth,
         resident: &mut MaterializerPages,
         gateway: &mut FixtureBootResidentGateway,
@@ -6991,7 +7416,7 @@ mod tests {
     fn advance_fixture_to_launch_drafts(
         materializer: &mut BootRootMaterializer<6, 14, 2>,
         transaction: &mut BootGenerationMaterialization<'_, '_>,
-        fault: &mut FaultDispatchAuthority<2, 2, 8>,
+        fault: &mut TestFaultAuthority<2, 2>,
         lifecycle: &mut MaterializerAuth,
         resident: &mut MaterializerPages,
         gateway: &mut FixtureBootResidentGateway,
@@ -7042,7 +7467,7 @@ mod tests {
     fn advance_three_root_fixture_to_launch_drafts(
         materializer: &mut BootRootMaterializer<9, 21, 3>,
         transaction: &mut BootGenerationMaterialization<'_, '_>,
-        fault: &mut FaultDispatchAuthority<3, 3, 8>,
+        fault: &mut TestFaultAuthority<3, 3>,
         lifecycle: &mut ThreeRootMaterializerAuth,
         resident: &mut ThreeRootMaterializerPages,
         gateway: &mut FixtureBootResidentGateway,
@@ -7138,7 +7563,7 @@ mod tests {
         let mut lifecycle = Box::new(MaterializerAuth::new(NoopPublication::<2, 8>::new()));
         let mut resident = Box::new(MaterializerPages::new(ResidentCapabilityKey::for_test()));
         let mut gateway = Box::new(FixtureBootResidentGateway::new());
-        let mut fault = Box::new(FaultDispatchAuthority::<2, 2, 8>::armed_for_test());
+        let mut fault = Box::new(TestFaultAuthority::<2, 2>::armed_for_test());
         advance_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -7251,7 +7676,7 @@ mod tests {
         ledger: &mut BootGenerationLedger,
         bytes: &[u8],
         lifecycle: &mut MaterializerAuth,
-        fault: &mut FaultDispatchAuthority<2, 2, 8>,
+        fault: &mut TestFaultAuthority<2, 2>,
         resident: &mut MaterializerPages,
     ) -> [u32; 2] {
         let mut audit_invocations = InvocationArena::<4>::new();
@@ -7358,7 +7783,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         advance_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -7488,7 +7913,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         advance_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -7745,6 +8170,30 @@ mod tests {
         );
         assert_eq!(stream.object_payload(5).unwrap().len(), 52);
         assert_eq!(stream.page_payload(13).unwrap().len(), 24);
+        #[cfg(feature = "c4-memory-import")]
+        {
+            let mut registry =
+                scriptos_system_services::mm_registry::MmBootRegistry::<2, 6, 14>::new();
+            registry.stage(stream).unwrap();
+            assert_eq!(
+                registry.header().unwrap().memory_policy,
+                memory_policy_for_test()
+            );
+            for index in 0..2 {
+                assert_eq!(
+                    registry.root(index).unwrap().memory_limits,
+                    memory_limits_for_test()
+                );
+            }
+            assert_eq!(
+                registry.header().unwrap().registry_digest,
+                stream.header().registry_digest
+            );
+            assert_eq!(
+                registry.phase(),
+                scriptos_system_services::mm_registry::MmBootRegistryPhase::Candidate
+            );
+        }
 
         let mut no_exit_objects = ObjectAuthority::<0, 0>::new();
         assert_eq!(
@@ -8014,7 +8463,7 @@ mod tests {
             materializer.rollback_published_pages(
                 None,
                 &mut lifecycle,
-                &mut FaultDispatchAuthority::<2, 2, 8>::unarmed(),
+                &mut TestFaultAuthority::<2, 2>::unarmed(),
                 &mut gateway,
                 &mut empty_objects,
                 &mut empty_waits,
@@ -8057,7 +8506,7 @@ mod tests {
         let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<3, 3>::armed_for_test();
         advance_three_root_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -8319,7 +8768,7 @@ mod tests {
         let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<3, 3>::armed_for_test();
         advance_three_root_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -9183,7 +9632,7 @@ mod tests {
         let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<3, 3>::armed_for_test();
         advance_three_root_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -9458,7 +9907,7 @@ mod tests {
         let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<3, 3>::armed_for_test();
         advance_three_root_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -9602,7 +10051,7 @@ mod tests {
         let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<3, 3>::armed_for_test();
         advance_three_root_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -9860,7 +10309,7 @@ mod tests {
             fault.address_space_fault_phase(pm_exit.value().address_space.unwrap()),
             Ok(AddressSpaceFaultPhase::Frozen)
         );
-        let mut split_fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
+        let mut split_fault = TestFaultAuthority::<3, 3>::armed_for_test();
         assert_eq!(
             terminate_boot_pm(
                 &mut ledger,
@@ -9929,7 +10378,7 @@ mod tests {
         let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<3, 3>::armed_for_test();
         advance_three_root_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -10154,7 +10603,7 @@ mod tests {
         let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<3, 3>::armed_for_test();
         advance_three_root_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -10513,7 +10962,7 @@ mod tests {
         let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<3, 3>::armed_for_test();
         advance_three_root_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -11222,7 +11671,7 @@ mod tests {
         let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<3, 3>::armed_for_test();
         advance_three_root_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -11517,7 +11966,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         advance_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -12046,7 +12495,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         advance_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -12292,7 +12741,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         let (root0, root1) = advance_fixture_to_install_prepared(
             &mut materializer,
             &transaction,
@@ -12390,7 +12839,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         let (root0, root1) = advance_fixture_to_install_prepared(
             &mut materializer,
             &transaction,
@@ -12482,7 +12931,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         advance_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -12573,7 +13022,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         advance_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -12911,7 +13360,7 @@ mod tests {
                 let mut resident =
                     Box::new(MaterializerPages::new(ResidentCapabilityKey::for_test()));
                 let mut gateway = Box::new(FixtureBootResidentGateway::new());
-                let mut fault = Box::new(FaultDispatchAuthority::<2, 2, 8>::armed_for_test());
+                let mut fault = Box::new(TestFaultAuthority::<2, 2>::armed_for_test());
                 advance_fixture_to_launch_drafts(
                     &mut materializer,
                     &mut transaction,
@@ -13093,7 +13542,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         advance_fixture_to_launch_drafts(
             &mut materializer,
             &mut transaction,
@@ -13218,7 +13667,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
             &mut materializer,
             &transaction,
@@ -13347,7 +13796,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
             &mut materializer,
             &transaction,
@@ -13443,7 +13892,7 @@ mod tests {
         let mut resident: ResidentPageAuthority<13, 1> =
             ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
 
         let root0_space = lifecycle.address_space_begin().unwrap();
         let root0_layout = root_layout(
@@ -13522,7 +13971,7 @@ mod tests {
         let mut lifecycle = SmallMaterializerAuth::new(NoopPublication::<1, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
-        let mut fault = FaultDispatchAuthority::<1, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<1, 2>::armed_for_test();
 
         let root0_space = lifecycle.address_space_begin().unwrap();
         let root1_space = lifecycle.address_space_begin().unwrap();
@@ -13590,7 +14039,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_duplicate_gpa();
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
             &mut materializer,
             &transaction,
@@ -13641,7 +14090,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_scrub_failure(3);
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
             &mut materializer,
             &transaction,
@@ -13711,7 +14160,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_scrub_failure(3);
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         let mut objects = ObjectAuthority::<0, 0>::new();
         let mut waits = WaitCore::<2, 0, 0>::new();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
@@ -13863,7 +14312,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_scrub_failure(3);
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         let mut objects = ObjectAuthority::<0, 0>::new();
         let mut waits = WaitCore::<2, 0, 0>::new();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
@@ -15800,6 +16249,7 @@ mod tests {
             memory_handoff: true,
             launch_timeout_ticks: Some(100),
             initial_handle_deadline_window_ticks: Some(250),
+            ..ALLOW_ROOTS
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &denied_root_set).unwrap_err(),
@@ -15816,6 +16266,7 @@ mod tests {
             memory_handoff: true,
             launch_timeout_ticks: Some(100),
             initial_handle_deadline_window_ticks: Some(250),
+            ..ALLOW_ROOTS
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &denied_image).unwrap_err(),
@@ -15832,6 +16283,7 @@ mod tests {
             memory_handoff: true,
             launch_timeout_ticks: Some(100),
             initial_handle_deadline_window_ticks: Some(250),
+            ..ALLOW_ROOTS
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &denied_context).unwrap_err(),
@@ -15848,6 +16300,7 @@ mod tests {
             memory_handoff: true,
             launch_timeout_ticks: Some(100),
             initial_handle_deadline_window_ticks: Some(250),
+            ..ALLOW_ROOTS
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &denied_handle).unwrap_err(),
@@ -15864,6 +16317,7 @@ mod tests {
             memory_handoff: true,
             launch_timeout_ticks: None,
             initial_handle_deadline_window_ticks: Some(250),
+            ..ALLOW_ROOTS
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &missing_timeout).unwrap_err(),
@@ -16541,7 +16995,7 @@ mod tests {
             unpublished.commit_production_residents_with_sources(
                 &mut transaction,
                 &mut resident,
-                &mut FaultDispatchAuthority::<2, 2, 8>::armed_for_test(),
+                &mut TestFaultAuthority::<2, 2>::armed_for_test(),
                 lifecycle.as_mut(),
                 &mut endpoints,
                 &mut publication_permits,
@@ -16577,7 +17031,7 @@ mod tests {
             )
             .unwrap();
         let mut lifecycle = heap_lifecycle();
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         let mut endpoint_arena = EndpointArena::<1, 4>::new();
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
@@ -16756,7 +17210,7 @@ mod tests {
             )
             .unwrap();
         let mut lifecycle = heap_lifecycle();
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         let mut endpoint_arena = EndpointArena::<1, 4>::new();
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
@@ -16896,7 +17350,7 @@ mod tests {
             .commit_production_residents_with_sources(
                 &mut transaction,
                 &mut resident,
-                &mut FaultDispatchAuthority::<2, 2, 8>::armed_for_test(),
+                &mut TestFaultAuthority::<2, 2>::armed_for_test(),
                 lifecycle.as_mut(),
                 &mut endpoints,
                 &mut publication_permits,
@@ -16923,7 +17377,7 @@ mod tests {
         ledger: Box<BootGenerationLedger>,
         boot: Box<ProductionBootGenerationState>,
         resident: Box<ProductionResidentPageState>,
-        fault: Box<FaultDispatchAuthority<2, 2, 8>>,
+        fault: Box<TestFaultAuthority<2, 2>>,
         lifecycle: Box<MaterializerAuth>,
         endpoint_arena: EndpointArena<1, 4>,
         endpoint_waits: WaitCore<2, 2, 0>,
@@ -16939,7 +17393,7 @@ mod tests {
         let mut ledger = heap_ledger();
         let mut boot = ProductionBootGenerationState::heap_new();
         let mut resident = ProductionResidentPageState::heap_new();
-        let mut fault = Box::new(FaultDispatchAuthority::<2, 2, 8>::armed_for_test());
+        let mut fault = Box::new(TestFaultAuthority::<2, 2>::armed_for_test());
         let mut transaction = boot
             .begin_production_generation_and_bind(
                 &mut ledger,
@@ -17001,7 +17455,7 @@ mod tests {
         ledger: Box<BootGenerationLedger>,
         boot: Box<ProductionBootGenerationState>,
         resident: Box<ProductionResidentPageState>,
-        fault: Box<FaultDispatchAuthority<3, 3, 8>>,
+        fault: Box<TestFaultAuthority<3, 3>>,
         lifecycle: Box<ThreeRootMaterializerAuth>,
         endpoint_arena: EndpointArena<3, 4>,
         endpoint_waits: WaitCore<3, 12, 4>,
@@ -17087,7 +17541,7 @@ mod tests {
         let mut ledger = heap_ledger();
         let mut boot = ProductionBootGenerationState::heap_new();
         let mut resident = ProductionResidentPageState::heap_new();
-        let mut fault = Box::new(FaultDispatchAuthority::<3, 3, 8>::armed_for_test());
+        let mut fault = Box::new(TestFaultAuthority::<3, 3>::armed_for_test());
         let mut transaction = boot
             .begin_production_generation_and_bind(
                 &mut ledger,
@@ -17149,6 +17603,688 @@ mod tests {
         }
     }
 
+    // Real materialization/StartCommit/MM import fixture, including the MM provider. The older
+    // two-root fixture has only a PM client in MM and cannot establish a pager publication.
+    fn ready_pager_boot(
+        mm_ready: bool,
+    ) -> (
+        FrozenProductionThreeRootBoot,
+        StartFact,
+        StartFact,
+        Option<StartFact>,
+    ) {
+        let policy = ThreeRootPolicy {
+            mm_endpoint: if cfg!(feature = "c4-memory-import") {
+                &packaging::qemu_virt_m1_c3::C4_MM_SYSTEM_MEMORY_ENDPOINT_POLICY
+            } else {
+                &packaging::qemu_virt_m1_c3::MM_SYSTEM_MEMORY_ENDPOINT_POLICY
+            },
+            ..THREE_ROOT_POLICY
+        };
+        let mut f = freeze_production_three_root_boot_with_source(
+            semantic_three_root_bundle_with_options(false, true, false, false),
+            &policy,
+            false,
+        );
+        let pm = f.boot.initial_handle_object(0, 0).unwrap();
+        let mm_permit = f.boot.initial_handle_object(0, 1).unwrap();
+        let target_permit = f.boot.initial_handle_object(0, 2).unwrap();
+        let mm = f.boot.initial_handle_object(1, 0).unwrap();
+        let mut endpoints = EndpointAuthority::new(&mut f.endpoint_arena, &mut f.endpoint_waits);
+        f.boot
+            .start_production_pm(
+                &mut f.ledger,
+                f.lifecycle.as_mut(),
+                &mut endpoints,
+                &mut f.publication_permits,
+                &mut f.memory_control,
+                f.objects.devices_mut(),
+                &mut f.fault,
+                &mut f.resident,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let ready = publish_production_boot_root_ready(
+            &mut f.ledger,
+            f.lifecycle.as_ref(),
+            endpoints.wait_core_mut(),
+            pm,
+            [0xA6; 32],
+        )
+        .unwrap();
+        assert!(ready.wakes().as_slice().is_empty());
+        let pm_start = f.lifecycle.start_fact(pm).unwrap();
+        let mm_start = *f
+            .boot
+            .start_production_mm(
+                &mut f.ledger,
+                f.lifecycle.as_mut(),
+                &mut endpoints,
+                &mut f.publication_permits,
+                &mut f.memory_control,
+                f.objects.devices_mut(),
+                &mut f.fault,
+                &mut f.resident,
+                mm_permit,
+                Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<3>(),
+            )
+            .unwrap()
+            .value();
+        let target_start = if mm_ready {
+            let mut output = MaybeUninit::uninit();
+            assert_eq!(
+                f.boot
+                    .commit_production_mm_ready_with_gateway_outcome(
+                        &mut f.ledger,
+                        f.lifecycle.as_mut(),
+                        &mut f.resident,
+                        &mut f.memory_control,
+                        endpoints.wait_core_mut(),
+                        &mut FixtureBootResidentGateway::new(),
+                        mm,
+                        [0x73; 32],
+                        &mut output,
+                    )
+                    .unwrap(),
+                BootMaterializerCommitOutcome::Committed
+            );
+            let mut device_owner = DeviceGenerationOwnerSlot::vacant();
+            device_owner
+                .arm(
+                    f.ledger.generation().unwrap(),
+                    f.ledger.issue_device_gateway_operations().unwrap(),
+                    DeviceGatewaySession::new(FixtureNoopDeviceGateway),
+                    SharedDmaControlPage(Rc::new(RefCell::new([0u8; DMA_CONTROL_PAGE_BYTES]))),
+                )
+                .unwrap();
+            let start = *f
+                .boot
+                .start_production_post_mm_root(
+                    &mut f.ledger,
+                    f.lifecycle.as_mut(),
+                    &mut endpoints,
+                    &mut f.publication_permits,
+                    &mut InvocationArena::<4>::new(),
+                    f.objects.devices_mut(),
+                    &mut f.fault,
+                    &mut f.resident,
+                    &mut device_owner,
+                    pm,
+                    target_permit,
+                    Deadline::new(1_001, 9),
+                    &mut new_boot_start_scratch::<3>(),
+                )
+                .unwrap()
+                .value();
+            assert_eq!(f.ledger.health().unwrap().ready_mask, 0b011);
+            Some(start)
+        } else {
+            None
+        };
+        drop(endpoints);
+        (f, pm_start, mm_start, target_start)
+    }
+
+    #[test]
+    fn pager_ready_requires_committed_mm_and_exact_non_mm_target() {
+        use crate::boot_runtime::preflight_ready_boot_pager_activation as prepare;
+        let (f, pm, mm, _) = ready_pager_boot(false);
+        let mut f = ManuallyDrop::new(f);
+        let f = &mut *f;
+        let endpoints = EndpointAuthority::new(&mut f.endpoint_arena, &mut f.endpoint_waits);
+        assert!(prepare(
+            &f.ledger,
+            f.lifecycle.as_ref(),
+            &f.memory_control,
+            &endpoints,
+            &f.fault,
+            pm,
+            Deadline::new(1_002, 9)
+        )
+        .is_err());
+        assert_eq!(f.memory_control.phase(), MemoryControlPhase::Prepared);
+        assert_eq!(f.lifecycle.start_fact(mm.process).unwrap(), mm);
+        assert_eq!(f.fault.address_space_pending(pm.address_space), Ok(0));
+
+        let (f, _, mm, target) = ready_pager_boot(true);
+        let mut f = ManuallyDrop::new(f);
+        let f = &mut *f;
+        let target = target.unwrap();
+        let endpoints = EndpointAuthority::new(&mut f.endpoint_arena, &mut f.endpoint_waits);
+        assert!(matches!(
+            prepare(
+                &f.ledger,
+                f.lifecycle.as_ref(),
+                &f.memory_control,
+                &endpoints,
+                &f.fault,
+                mm,
+                Deadline::new(1_002, 9)
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        let mut wrong = target;
+        wrong.start_commit_sequence += 1;
+        assert!(prepare(
+            &f.ledger,
+            f.lifecycle.as_ref(),
+            &f.memory_control,
+            &endpoints,
+            &f.fault,
+            wrong,
+            Deadline::new(1_002, 9)
+        )
+        .is_err());
+        assert!(prepare(
+            &f.ledger,
+            f.lifecycle.as_ref(),
+            &f.memory_control,
+            &endpoints,
+            &f.fault,
+            target,
+            Deadline::new(1_002, 10)
+        )
+        .is_err());
+        assert!(prepare(
+            &f.ledger,
+            f.lifecycle.as_ref(),
+            &f.memory_control,
+            &endpoints,
+            &f.fault,
+            target,
+            Deadline::new(u64::MAX, 9)
+        )
+        .is_err());
+        assert!(prepare(
+            &f.ledger,
+            f.lifecycle.as_ref(),
+            &f.memory_control,
+            &endpoints,
+            &f.fault,
+            target,
+            Deadline::new(1_002, 9)
+        )
+        .is_ok());
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn anonymous_commit_publishes_with_ready_mm_then_captures_exact_fault() {
+        use crate::boot_runtime::publish_ready_anonymous_layout;
+        use crate::fault::{
+            AccessKind, DispatchDecision, FaultKind, MappingViewState, MemoryViolationReason,
+        };
+        let (f, _, mm, target) = ready_pager_boot(true);
+        let mut f = ManuallyDrop::new(f);
+        let f = &mut *f;
+        let target = target.unwrap();
+        let request = crate::lifecycle::anonymous_test_request(target);
+        let record = f
+            .lifecycle
+            .prepare_anonymous_layout(&mut f.fault, target, request)
+            .unwrap();
+        let held = f
+            .fault
+            .retained_anonymous_view(target, record.mapping())
+            .unwrap();
+        assert_eq!(held.state, MappingViewState::Prepared);
+        assert_eq!(
+            f.fault
+                .classify_fault(target.address_space, request.gva, AccessKind::Write),
+            Err(MemoryViolationReason::AddressNotInView)
+        );
+        // This fixture models the exact HS Committed boundary; real op7 calls this same local
+        // publication from the original Committed MemoryControl journal before returning.
+        f.lifecycle.commit_anonymous_layout(record);
+        let endpoints = EndpointAuthority::new(&mut f.endpoint_arena, &mut f.endpoint_waits);
+        assert!(publish_ready_anonymous_layout(
+            &f.ledger,
+            f.lifecycle.as_ref(),
+            &f.memory_control,
+            &endpoints,
+            &mut f.fault,
+            record,
+            Deadline::new(u64::MAX, 9)
+        )
+        .is_err());
+        assert_eq!(
+            f.fault
+                .retained_anonymous_view(target, record.mapping())
+                .unwrap(),
+            held
+        );
+        let now = Deadline::new(1_002, 9);
+        publish_ready_anonymous_layout(
+            &f.ledger,
+            f.lifecycle.as_ref(),
+            &f.memory_control,
+            &endpoints,
+            &mut f.fault,
+            record,
+            now,
+        )
+        .unwrap();
+        let view = f
+            .fault
+            .published_view_observation(target.address_space, record.mapping().id)
+            .unwrap();
+        assert_eq!(view.state, MappingViewState::Reserved);
+        assert_eq!(view.epoch, held.epoch);
+        assert_eq!(f.lifecycle.start_fact(target.process), Ok(target));
+        publish_ready_anonymous_layout(
+            &f.ledger,
+            f.lifecycle.as_ref(),
+            &f.memory_control,
+            &endpoints,
+            &mut f.fault,
+            record,
+            now,
+        )
+        .unwrap();
+        let thread = ThreadKey::new(target.thread.slot, target.thread.generation).unwrap();
+        let DispatchDecision::Captured(id) = f.fault.dispatch_fault(
+            thread,
+            request.gva,
+            0x4000,
+            AccessKind::Write,
+            FaultKind::NotPresent,
+            false,
+        ) else {
+            panic!("published anonymous view must capture")
+        };
+        let endpoint = f
+            .lifecycle
+            .handles(mm.process)
+            .unwrap()
+            .resolve(
+                shared::system_boot::mm_system_memory_endpoint_handle(),
+                HandleType::Endpoint,
+                Rights::from_bits(shared::kernel_abi::ENDPOINT_RIGHT_RECEIVE),
+            )
+            .unwrap()
+            .object;
+        let delivery = f
+            .fault
+            .preflight_next_fault_delivery(
+                endpoint,
+                mm.process,
+                crate::fault::PagerEpoch::new(1).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(delivery.context().fault, id);
+        assert_eq!(delivery.context().mapping, record.mapping().id);
+        assert_eq!(delivery.context().mapping_epoch, held.epoch);
+        assert_ne!(
+            held.epoch,
+            record.mapping().generation,
+            "kernel view epoch is independent of the sealed MM layout generation"
+        );
+        assert_eq!(
+            delivery.context().charge_owner,
+            record.mapping().charge_owner
+        );
+        assert_eq!(delivery.context().process, target.process);
+        assert_eq!(f.fault.address_space_pending(target.address_space), Ok(1));
+        assert_eq!(endpoints.queue_len(endpoint), Ok(0));
+        // A later reservation reuses the same authenticated pager even while another view has
+        // an undelivered fault; only the first BootWired activation requires an empty backlog.
+        let second_request = shared::memory_control_anonymous::MemoryControlAnonymousRequest {
+            reservation: shared::kernel_abi::VirtualLayoutReservationId::new(1, 1).unwrap(),
+            object: shared::boot_memory_import::BootMemoryImportIdentity {
+                slot: request.object.slot + 1,
+                ..request.object
+            },
+            mapping_id: request.mapping_id + 1,
+            gva: request.gva + 8 * crate::vm::PAGE_SIZE,
+            ..request
+        };
+        let second = f
+            .lifecycle
+            .prepare_anonymous_layout(&mut f.fault, target, second_request)
+            .unwrap();
+        f.lifecycle.commit_anonymous_layout(second);
+        publish_ready_anonymous_layout(
+            &f.ledger,
+            f.lifecycle.as_ref(),
+            &f.memory_control,
+            &endpoints,
+            &mut f.fault,
+            second,
+            now,
+        )
+        .unwrap();
+        assert_eq!(
+            f.fault
+                .published_view_observation(target.address_space, second.mapping().id)
+                .unwrap()
+                .state,
+            MappingViewState::Reserved
+        );
+        assert_eq!(
+            f.fault
+                .preflight_next_fault_delivery(
+                    endpoint,
+                    mm.process,
+                    crate::fault::PagerEpoch::new(1).unwrap()
+                )
+                .unwrap()
+                .context(),
+            delivery.context()
+        );
+        assert_eq!(f.fault.address_space_pending(target.address_space), Ok(1));
+    }
+
+    #[test]
+    fn pager_ready_activates_pre_ready_root_once_without_touching_ordinary_ipc() {
+        use crate::boot_runtime::{
+            commit_ready_boot_pager_activation as commit,
+            preflight_ready_boot_pager_activation as prepare,
+        };
+        let (f, _, mm, target) = ready_pager_boot(true);
+        let mut f = ManuallyDrop::new(f);
+        let f = &mut *f;
+        let target = target.unwrap();
+        let endpoints = EndpointAuthority::new(&mut f.endpoint_arena, &mut f.endpoint_waits);
+        let endpoint = f
+            .lifecycle
+            .handles(mm.process)
+            .unwrap()
+            .resolve(
+                shared::system_boot::mm_system_memory_endpoint_handle(),
+                HandleType::Endpoint,
+                Rights::from_bits(shared::kernel_abi::ENDPOINT_RIGHT_RECEIVE),
+            )
+            .unwrap()
+            .object;
+        let route = endpoints.route(endpoint).unwrap();
+        let table = f.lifecycle.handles(mm.process).unwrap().snapshot_id();
+        let health = f.ledger.health();
+        let binding = crate::fault::PagerBinding {
+            address_space: target.address_space,
+            endpoint,
+            pager: mm.process,
+            epoch: crate::fault::PagerEpoch::new(1).unwrap(),
+            budget: crate::fault::FaultBudgetPolicy {
+                per_thread: 1,
+                per_address_space: 3,
+            },
+        };
+        let now = Deadline::new(1_002, 9);
+        let expired = prepare(
+            &f.ledger,
+            f.lifecycle.as_ref(),
+            &f.memory_control,
+            &endpoints,
+            &f.fault,
+            target,
+            now,
+        )
+        .unwrap();
+        assert!(commit(
+            &f.ledger,
+            f.lifecycle.as_ref(),
+            &f.memory_control,
+            &endpoints,
+            &mut f.fault,
+            expired,
+            Deadline::new(u64::MAX, 9)
+        )
+        .is_err());
+        let first = prepare(
+            &f.ledger,
+            f.lifecycle.as_ref(),
+            &f.memory_control,
+            &endpoints,
+            &f.fault,
+            target,
+            now,
+        )
+        .unwrap();
+        let second = prepare(
+            &f.ledger,
+            f.lifecycle.as_ref(),
+            &f.memory_control,
+            &endpoints,
+            &f.fault,
+            target,
+            now,
+        )
+        .unwrap();
+        assert_eq!(
+            commit(
+                &f.ledger,
+                f.lifecycle.as_ref(),
+                &f.memory_control,
+                &endpoints,
+                &mut f.fault,
+                first,
+                now
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            commit(
+                &f.ledger,
+                f.lifecycle.as_ref(),
+                &f.memory_control,
+                &endpoints,
+                &mut f.fault,
+                second,
+                now
+            ),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert!(matches!(
+            f.fault.preflight_boot_pager_activation(
+                binding,
+                target.process,
+                target.lifecycle_epoch,
+                crate::fault::FaultOrigin {
+                    subject: target.context.subject,
+                    workspace: target.context.workspace.workspace,
+                    package_instance: target.context.package_instance,
+                }
+            ),
+            Err(KernelStatus::AlreadyCompleted)
+        ));
+        assert_eq!(endpoints.route(endpoint), Ok(route));
+        assert_eq!(endpoints.queue_len(endpoint), Ok(0));
+        assert_eq!(f.fault.address_space_pending(target.address_space), Ok(0));
+        assert_eq!(f.lifecycle.start_fact(target.process), Ok(target));
+        assert_eq!(
+            f.lifecycle.handles(mm.process).unwrap().snapshot_id(),
+            table
+        );
+        assert_eq!(f.ledger.health(), health);
+    }
+
+    #[test]
+    fn pager_ready_rechecks_current_capability_and_authority_before_commit() {
+        use crate::boot_runtime::{
+            commit_ready_boot_pager_activation as commit,
+            preflight_ready_boot_pager_activation as prepare,
+        };
+        for change in 0..5 {
+            let (f, _, mm, target) = ready_pager_boot(true);
+            let mut f = ManuallyDrop::new(f);
+            let f = &mut *f;
+            let target = target.unwrap();
+            let now = Deadline::new(1_002, 9);
+            let mut endpoints =
+                EndpointAuthority::new(&mut f.endpoint_arena, &mut f.endpoint_waits);
+            let handle = shared::system_boot::mm_system_memory_endpoint_handle();
+            let capability = *f
+                .lifecycle
+                .handles(mm.process)
+                .unwrap()
+                .resolve(handle, HandleType::Endpoint, Rights::from_bits(0))
+                .unwrap();
+            let plan = prepare(
+                &f.ledger,
+                f.lifecycle.as_ref(),
+                &f.memory_control,
+                &endpoints,
+                &f.fault,
+                target,
+                now,
+            )
+            .unwrap();
+            match change {
+                0 => {
+                    // Still-valid narrowed capability: only full prepared equality catches drift.
+                    let mut bounds = capability.grant.bounds;
+                    bounds.operation_budget_ceiling = 0;
+                    f.lifecycle
+                        .live_handles(mm.process)
+                        .unwrap()
+                        .restrict(handle, bounds)
+                        .unwrap();
+                    assert!(prepare(
+                        &f.ledger,
+                        f.lifecycle.as_ref(),
+                        &f.memory_control,
+                        &endpoints,
+                        &f.fault,
+                        target,
+                        now
+                    )
+                    .is_ok());
+                }
+                1 => {
+                    f.lifecycle
+                        .live_handles(mm.process)
+                        .unwrap()
+                        .close(handle, &mut endpoints)
+                        .unwrap();
+                }
+                2 => {
+                    let active = f.ledger.active_mm_pager_owner(target).unwrap();
+                    let revoke = f
+                        .memory_control
+                        .preflight_revoke(active.object(), mm)
+                        .unwrap();
+                    f.memory_control.commit_begin_revocation(revoke);
+                }
+                3 => {
+                    let death = endpoints
+                        .provider_died(capability.object, mm.process)
+                        .unwrap();
+                    assert!(death.invocations().is_empty());
+                    assert!(death.wakes.as_slice().is_empty());
+                }
+                4 => {
+                    f.fault.freeze_address_space(target.address_space).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            assert!(
+                commit(
+                    &f.ledger,
+                    f.lifecycle.as_ref(),
+                    &f.memory_control,
+                    &endpoints,
+                    &mut f.fault,
+                    plan,
+                    now
+                )
+                .is_err(),
+                "change {change}"
+            );
+            assert_eq!(f.fault.address_space_pending(target.address_space), Ok(0));
+            assert_eq!(f.lifecycle.start_fact(target.process), Ok(target));
+            if change == 0 {
+                let retry = prepare(
+                    &f.ledger,
+                    f.lifecycle.as_ref(),
+                    &f.memory_control,
+                    &endpoints,
+                    &f.fault,
+                    target,
+                    now,
+                )
+                .unwrap();
+                assert_eq!(
+                    commit(
+                        &f.ledger,
+                        f.lifecycle.as_ref(),
+                        &f.memory_control,
+                        &endpoints,
+                        &mut f.fault,
+                        retry,
+                        now
+                    ),
+                    Ok(())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pager_ready_rejects_historical_mm_ready_after_real_d90() {
+        use crate::boot_runtime::{
+            commit_ready_boot_pager_activation as commit,
+            preflight_ready_boot_pager_activation as prepare,
+        };
+        let (f, _, mm, target) = ready_pager_boot(true);
+        let mut f = ManuallyDrop::new(f);
+        let f = &mut *f;
+        let target = target.unwrap();
+        let now = Deadline::new(1_002, 9);
+        let mut endpoints = EndpointAuthority::new(&mut f.endpoint_arena, &mut f.endpoint_waits);
+        let active = f.ledger.active_mm_pager_owner(target).unwrap();
+        endpoints
+            .wait_core_mut()
+            .bind_thread(ThreadKey::new(mm.thread.slot, mm.thread.generation).unwrap())
+            .unwrap();
+        let plan = prepare(
+            &f.ledger,
+            f.lifecycle.as_ref(),
+            &f.memory_control,
+            &endpoints,
+            &f.fault,
+            target,
+            now,
+        )
+        .unwrap();
+        let terminated = terminate_boot_mm(
+            &mut f.ledger,
+            f.lifecycle.as_mut(),
+            &mut f.memory_control,
+            f.boot.handoff_authority(),
+            &mut endpoints,
+            &mut f.fault,
+            mm.process,
+            ExitOperationId::new(0x245).unwrap(),
+            TerminationCause::Fault,
+            TerminationActor::Kernel,
+            0,
+        )
+        .unwrap();
+        assert_eq!(terminated.value().process, mm.process);
+        assert_eq!(f.ledger.phase(), BootGenerationPhase::Unhealthy);
+        assert_eq!(f.memory_control.phase(), MemoryControlPhase::Revoking);
+        assert_eq!(f.ledger.retained_mm_memory_control_fact(), Ok(active));
+        assert!(f.ledger.active_mm_pager_owner(target).is_err());
+        assert!(f.lifecycle.start_fact(mm.process).is_err());
+        assert_eq!(f.lifecycle.start_fact(target.process), Ok(target));
+        assert!(commit(
+            &f.ledger,
+            f.lifecycle.as_ref(),
+            &f.memory_control,
+            &endpoints,
+            &mut f.fault,
+            plan,
+            now
+        )
+        .is_err());
+        assert_eq!(
+            f.fault.address_space_fault_phase(target.address_space),
+            Ok(AddressSpaceFaultPhase::Published)
+        );
+        assert_eq!(f.fault.address_space_pending(target.address_space), Ok(0));
+    }
+
     #[test]
     fn production_pm_start_before_frozen_is_rejected() {
         let mut audit_invocations = crate::invocation::InvocationArena::<4>::new();
@@ -17157,7 +18293,7 @@ mod tests {
         let mut ledger = heap_ledger();
         let mut boot = ProductionBootGenerationState::heap_new();
         let mut resident = ProductionResidentPageState::heap_new();
-        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
         let mut transaction = boot
             .begin_production_generation_and_bind(
                 &mut ledger,
@@ -19150,7 +20286,7 @@ mod tests {
             fault.published_view_observation(provider_space, provider_mapping_id),
             Err(KernelStatus::InvalidHandle)
         );
-        let mut missing_views = FaultDispatchAuthority::<3, 3, 8>::unarmed();
+        let mut missing_views = TestFaultAuthority::<3, 3>::unarmed();
         let missing = memory_control.publish_bulk_buffer_window(
             &ledger,
             lifecycle.as_mut(),
@@ -19462,6 +20598,7 @@ mod tests {
             project_production_mm_device_layout(
                 &ledger,
                 lifecycle.as_mut(),
+                &fault,
                 &memory_control,
                 driver_process,
                 driver_as,
@@ -19537,6 +20674,7 @@ mod tests {
         project_production_mm_device_layout(
             &ledger,
             lifecycle.as_mut(),
+            &fault,
             &memory_control,
             mm_process,
             driver_as,

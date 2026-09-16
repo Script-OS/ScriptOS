@@ -5,10 +5,10 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 
 use build_c3_common::{
-    build_exact_seven_root_artifacts, collect_arguments, reject_unknown, ExactSevenRootArguments,
-    EXACT_SEVEN_ROOT_USAGE,
+    build_machine_root_artifacts, collect_arguments, reject_unknown, MachineRootArguments,
+    MACHINE_ROOT_USAGE,
 };
-use packaging::c3_profile::emit_exact_seven_profile_source;
+use packaging::c3_profile::emit_boot_service_set_profile_source;
 
 fn main() {
     let arguments = match parse_arguments(env::args_os().skip(1)) {
@@ -25,9 +25,9 @@ fn main() {
     }
 }
 
-fn run(arguments: ExactSevenRootArguments) -> Result<(), String> {
-    let roots = build_exact_seven_root_artifacts(&arguments)?;
-    let source = emit_exact_seven_profile_source(
+fn run(arguments: MachineRootArguments) -> Result<(), String> {
+    let roots = build_machine_root_artifacts(&arguments)?;
+    let profiles = packaging::c4_profile::c4_root_profiles(
         &roots.pm,
         &roots.mm,
         &roots.audit,
@@ -35,8 +35,20 @@ fn run(arguments: ExactSevenRootArguments) -> Result<(), String> {
         &roots.rng,
         &roots.raw_store,
         &roots.entropy,
+        &roots.package,
+        &roots.identity,
+        &roots.credential,
+        &roots.assembler,
+        packaging::qemu_virt_m1_c3::bootstrap_catalog_binding(),
     )
-    .map_err(|error| format!("exact-seven profile projection rejected: {error:?}"))?;
+    .map_err(|error| format!("eleven-root projection rejected: {error:?}"))?;
+    let profile = packaging::c4_profile::c4_boot_service_set_policy(
+        &profiles,
+        &packaging::qemu_virt_m1_c3::SYSTEM_MEMORY_POLICY,
+    )
+    .map_err(|error| format!("machine memory projection rejected: {error:?}"))?;
+    let source = emit_boot_service_set_profile_source(profile)
+        .map_err(|error| format!("machine profile source rejected: {error:?}"))?;
     io::stdout()
         .write_all(source.as_bytes())
         .and_then(|()| io::stdout().flush())
@@ -45,15 +57,15 @@ fn run(arguments: ExactSevenRootArguments) -> Result<(), String> {
 
 fn parse_arguments(
     arguments: impl Iterator<Item = OsString>,
-) -> Result<ExactSevenRootArguments, String> {
+) -> Result<MachineRootArguments, String> {
     let mut arguments = collect_arguments(arguments)?;
-    let roots = ExactSevenRootArguments::take_from(&mut arguments)?;
+    let roots = MachineRootArguments::take_from(&mut arguments)?;
     reject_unknown(&arguments)?;
     Ok(roots)
 }
 
 fn usage() -> String {
-    format!("usage: build-c3-profile-source {EXACT_SEVEN_ROOT_USAGE}")
+    format!("usage: build-c3-profile-source {MACHINE_ROOT_USAGE}")
 }
 
 #[cfg(test)]
@@ -75,7 +87,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_exact_seven_closed_world_inputs() {
+    fn parses_eleven_root_closed_world_inputs() {
         let arguments = parse_arguments(valid_arguments().into_iter()).unwrap();
         assert_eq!(arguments.pm_elf, PathBuf::from("pm.elf"));
         assert_eq!(arguments.audit_elf, PathBuf::from("audit.elf"));

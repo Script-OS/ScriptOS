@@ -136,6 +136,16 @@ pub fn build_seeded_raw_store_image(
     objects: &[&[u8]],
     references: &[RawStoreSeedRef],
 ) -> Result<(), RawStoreImageBuildError> {
+    let output = prepare_seeded_raw_store_image(spec, domain, objects, references)?;
+    output.publish().map_err(map_publish_error)
+}
+
+pub(crate) fn prepare_seeded_raw_store_image(
+    spec: RawStoreImageBuildSpec<'_>,
+    domain: shared::raw_store::RawStoreDomainId,
+    objects: &[&[u8]],
+    references: &[RawStoreSeedRef],
+) -> Result<AtomicNewFile, RawStoreImageBuildError> {
     let geometry = RawStoreGeometry::from_blocks(spec.capacity_blocks, spec.logical_block_bytes)?;
     if spec.store_id == [0; 32] {
         return Err(RawStoreImageBuildError::InvalidStoreId);
@@ -172,7 +182,7 @@ pub fn build_seeded_raw_store_image(
         objects,
         references,
     )?;
-    output.publish().map_err(map_publish_error)
+    Ok(output)
 }
 
 fn map_atomic_file_error(error: io::Error) -> RawStoreImageBuildError {
@@ -183,7 +193,7 @@ fn map_atomic_file_error(error: io::Error) -> RawStoreImageBuildError {
     }
 }
 
-fn map_publish_error(error: AtomicPublishError) -> RawStoreImageBuildError {
+pub(crate) fn map_publish_error(error: AtomicPublishError) -> RawStoreImageBuildError {
     match error {
         AtomicPublishError::Io(error) => map_atomic_file_error(error),
         AtomicPublishError::OutputAlreadyExists => RawStoreImageBuildError::OutputAlreadyExists,
@@ -553,8 +563,10 @@ fn verify_formatter_file(
             RawStoreFormatError::InvalidSession,
         ));
     }
+    let mut transaction_page = [0u8; RAW_STORE_PAGE_BYTES];
+    plan.render_transaction_page(&mut transaction_page)?;
     let transaction = RawStoreTransactionPageView::parse(
-        plan.transaction_page(),
+        &transaction_page,
         plan.proposed_anchor().committed_capacity_bytes,
     )?;
     let mut write_set = RawStoreWriteSetVerifier::new(transaction);
@@ -584,12 +596,14 @@ fn verify_formatter_file(
         authored_tree.consume(page)?;
     }
     authored_tree.finish()?;
-    let proposed_selection = select_newest_anchor(&anchor_a, plan.inactive_anchor_page(), geometry)
+    let mut inactive_anchor_page = [0u8; RAW_STORE_PAGE_BYTES];
+    plan.render_inactive_anchor_page(&mut inactive_anchor_page)?;
+    let proposed_selection = select_newest_anchor(&anchor_a, &inactive_anchor_page, geometry)
         .map_err(RawStoreImageBuildError::InvalidAnchorSelection)?;
     let selected = bind_selected_raw_store_transaction(
         proposed_selection,
-        plan.inactive_anchor_page(),
-        plan.transaction_page(),
+        &inactive_anchor_page,
+        &transaction_page,
     )?;
     let selected_anchor = selected.anchor();
     let transaction = selected.transaction();
@@ -600,7 +614,7 @@ fn verify_formatter_file(
     // This host verifier does not claim device durability or Ready. It consumes the pure plan only
     // to exercise the same linear owner promotion over both single- and multi-leaf formatter
     // fixtures, then drops the authority-free result.
-    let promoted = plan.promote_after_durable()?;
+    let promoted = plan.promote_after_durable(&mut page)?;
     let promoted_closure = promoted.physical_closure();
     if promoted.anchor() != selected_anchor
         || promoted_closure.anchor_generation() != selected_anchor.anchor_generation

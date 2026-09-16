@@ -1,7 +1,8 @@
 /* ScriptOS Native RV64 persistent raw-store image.
  *
  * The dedicated zero-file-byte RW+NX PT_LOADs are two exact one-page owner-local block buffers.
- * C3 authorizes no raw-store client domain and therefore carries no ObjectPut staging arena.
+ * The existing Secret scratch load ends with the compiled ObjectPut staging range.
+ * Its exact bounds are empty in C3 and 256 pages in C4; the producer checks that contract.
  */
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
@@ -81,6 +82,10 @@ SECTIONS
         __scriptos_raw_store_scratch_start = ABSOLUTE(.);
         KEEP(*(.scriptos.raw_store.scratch))
         . = ALIGN(4K);
+        __scriptos_raw_store_staging_start = ABSOLUTE(.);
+        KEEP(*(.scriptos.raw_store.staging))
+        . = ALIGN(4K);
+        __scriptos_raw_store_staging_end = ABSOLUTE(.);
         __scriptos_raw_store_scratch_end = ABSOLUTE(.);
     } :raw_scratch
 

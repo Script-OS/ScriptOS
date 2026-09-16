@@ -57,6 +57,8 @@ rng_device='virtio-rng-device,bus=virtio-mmio-bus.1'
 
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/scriptos-formal-c3-qemu.XXXXXX")
 LOG="$TMP_DIR/qemu.log"
+OBSERVATION="$TMP_DIR/observation.log"
+RUN_IMAGE="$TMP_DIR/formal-c3.raw"
 QEMU_PID=
 RESULT=1
 cleanup() {
@@ -81,12 +83,21 @@ on_signal() {
 trap cleanup EXIT
 trap on_signal INT TERM
 
+# RecoverOpen writes to the raw store during boot. Each observation owns a private copy so
+# the authenticated builder input stays reproducible across successful and failed runs.
+cp "$SCRIPTOS_C3_RAW_IMAGE" "$RUN_IMAGE"
+: > "$LOG"
+
+# The shared FrameLedger still reserves 106 legacy extents until C7. At 256 MiB only
+# 22 remain: the measured eleven-root construction exhausts them during kernel copying.
+# 512 MiB admits that same inventory plus source, resident arena and protected floors.
+# This harness retains its stage-only assertion; RAM size does not enable new roots.
 "$QEMU" \
-    -M virt -cpu rv64 -m 256M -smp 1 -nographic \
+    -M virt -cpu rv64 -m 512M -smp 1 -nographic \
     -bios "$FIRMWARE" \
     -kernel "$BOOT_ELF" \
     -global virtio-mmio.force-legacy=false \
-    -drive "if=none,file=$SCRIPTOS_C3_RAW_IMAGE,format=raw,id=c3raw" \
+    -drive "if=none,file=$RUN_IMAGE,format=raw,id=c3raw" \
     -device "$block_device" \
     -device "$rng_device" \
     >"$LOG" 2>&1 &
@@ -94,16 +105,23 @@ QEMU_PID=$!
 
 deadline=$(( $(date +%s) + TIMEOUT_SECONDS ))
 while :; do
-    if grep -Fq "$POSITIVE_ANCHOR" "$LOG"; then
+    exited=0
+    if ! kill -0 "$QEMU_PID" 2>/dev/null; then
+        exited=1
+    fi
+    # Both verdicts must inspect the same captured bytes. Checking the live log twice can
+    # miss a failure written between the negative check and the positive anchor check.
+    cp "$LOG" "$OBSERVATION"
+    if grep -Eq "$FAILURE_PATTERN" "$OBSERVATION"; then
+        echo "formal C3 QEMU failed during the stage-only observation" >&2
+        exit 1
+    fi
+    if grep -Fq "$POSITIVE_ANCHOR" "$OBSERVATION"; then
         RESULT=0
         echo "formal C3 QEMU stage-only/pass: authenticated source + private owner installed"
         exit 0
     fi
-    if grep -Eq "$FAILURE_PATTERN" "$LOG"; then
-        echo "formal C3 QEMU failed before the stage-only anchor" >&2
-        exit 1
-    fi
-    if ! kill -0 "$QEMU_PID" 2>/dev/null; then
+    if [ "$exited" -eq 1 ]; then
         echo "formal C3 QEMU exited before the stage-only anchor" >&2
         exit 1
     fi

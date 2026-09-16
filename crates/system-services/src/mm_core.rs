@@ -2,8 +2,10 @@
 //! per-Thread stack 纯模型
 //!（`docs/architecture/system-services/memory-service.md` §2.19.1–2.19.4）。
 //!
-//! C2：host 可测机制，**不接生产 trap/IPC**。正式 MM 服务以后以 typed handle
-//! 消费本模型；内核只保留由 MM 安装并带 epoch 的派生 `KernelMappingView`。
+//! 由正式 SYSTEM 服务 crate 持有的 host 可测机制，**尚未接入生产 trap/IPC**。
+//! Native MM 后续必须以 kernel-sealed caller 与 exact object/mapping 重查接入；
+//! 本地计数、resident_binding 和 token 不提供 capability 或 backing receipt。
+//! 内核只保留由 MM 安装并带 epoch 的派生 `KernelMappingView`。
 //!
 //! 不变量（可证伪，全部有测试）：
 //! 1. 承诺无匿名 overcommit：Preserve commitment 与 resident/cache
@@ -641,46 +643,58 @@ impl<const N: usize> AnonymousMemoryObject<N> {
         Ok((index, pending))
     }
 
+    /// 只在成功时消费 prepare token；验证失败时交还同一 token，调用者仍可
+    /// 重试或在 kernel install 尚未提交的前提下 abort，不得丢弃 pending 账。
     pub fn commit_materialization(
         &mut self,
         prepared: PreparedAnonymousPage,
         resident_binding: u64,
-    ) -> Result<(), AnonymousFaultError> {
+    ) -> Result<(), (AnonymousFaultError, PreparedAnonymousPage)> {
         if resident_binding == 0 {
-            return Err(AnonymousFaultError::InvalidResidentBinding);
+            return Err((AnonymousFaultError::InvalidResidentBinding, prepared));
         }
-        let (index, _) = self.pending_for(&prepared)?;
+        let (index, _) = match self.pending_for(&prepared) {
+            Ok(pending) => pending,
+            Err(error) => return Err((error, prepared)),
+        };
         let page = self.pages[index]
             .as_mut()
             .expect("pending token fixed present anonymous page");
         if page.commitment.state() != CommitmentState::Resident || page.resident_binding.is_some() {
-            return Err(AnonymousFaultError::CommitmentInvariantBroken);
+            return Err((AnonymousFaultError::CommitmentInvariantBroken, prepared));
         }
         page.resident_binding = Some(resident_binding);
         page.pending = None;
         Ok(())
     }
 
+    /// 失败不消费 token，也不改变 object/ledger；不能把 foreign ledger 或
+    /// stale object 的拒绝变成原 authority 永远无法完成的 pending operation。
     pub fn abort_materialization(
         &mut self,
         prepared: PreparedAnonymousPage,
         ledger: &mut CommitmentLedger,
-    ) -> Result<(), AnonymousFaultError> {
-        let (index, pending) = self.pending_for(&prepared)?;
+    ) -> Result<(), (AnonymousFaultError, PreparedAnonymousPage)> {
+        let (index, pending) = match self.pending_for(&prepared) {
+            Ok(pending) => pending,
+            Err(error) => return Err((error, prepared)),
+        };
         let page = self.pages[index]
             .as_mut()
             .expect("pending token fixed present anonymous page");
         if page.resident_binding.is_some() {
-            return Err(AnonymousFaultError::CommitmentInvariantBroken);
+            return Err((AnonymousFaultError::CommitmentInvariantBroken, prepared));
         }
         let result = match pending.prior {
             CommitmentState::PreserveCommitted => ledger.demote(&mut page.commitment),
             CommitmentState::VirtualReserved => ledger.rollback_new_preserve(&mut page.commitment),
             CommitmentState::Resident | CommitmentState::ReloadableResident => {
-                return Err(AnonymousFaultError::CommitmentInvariantBroken);
+                return Err((AnonymousFaultError::CommitmentInvariantBroken, prepared));
             }
         };
-        result.map_err(|_| AnonymousFaultError::CommitmentInvariantBroken)?;
+        if result.is_err() {
+            return Err((AnonymousFaultError::CommitmentInvariantBroken, prepared));
+        }
         page.pending = None;
         Ok(())
     }
@@ -841,21 +855,20 @@ impl<const N: usize> ThreadStackReservation<N> {
         &mut self,
         prepared: PreparedAnonymousPage,
         resident_binding: u64,
-    ) -> Result<(), StackFaultError> {
+    ) -> Result<(), (StackFaultError, PreparedAnonymousPage)> {
         let operation = prepared.operation_id();
         let growth = self.pending_growth == Some(operation);
         let next_frontier = if growth {
-            Some(
-                self.committed_frontier
-                    .checked_sub(PAGE_SIZE)
-                    .ok_or(StackFaultError::CommitmentInvariantBroken)?,
-            )
+            let Some(frontier) = self.committed_frontier.checked_sub(PAGE_SIZE) else {
+                return Err((StackFaultError::CommitmentInvariantBroken, prepared));
+            };
+            Some(frontier)
         } else {
             None
         };
         self.object
             .commit_materialization(prepared, resident_binding)
-            .map_err(map_stack_anonymous_error)?;
+            .map_err(|(error, prepared)| (map_stack_anonymous_error(error), prepared))?;
         if let Some(next_frontier) = next_frontier {
             self.committed_frontier = next_frontier;
             self.pending_growth = None;
@@ -867,12 +880,12 @@ impl<const N: usize> ThreadStackReservation<N> {
         &mut self,
         prepared: PreparedAnonymousPage,
         ledger: &mut CommitmentLedger,
-    ) -> Result<(), StackFaultError> {
+    ) -> Result<(), (StackFaultError, PreparedAnonymousPage)> {
         let operation = prepared.operation_id();
         let growth = self.pending_growth == Some(operation);
         self.object
             .abort_materialization(prepared, ledger)
-            .map_err(map_stack_anonymous_error)?;
+            .map_err(|(error, prepared)| (map_stack_anonymous_error(error), prepared))?;
         if growth {
             self.pending_growth = None;
         }
@@ -1094,6 +1107,124 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rejected_materialization_returns_the_exact_token_for_retry() {
+        let mut ledger = CommitmentLedger::new(PAGE_SIZE, PAGE_SIZE).unwrap();
+        let mut object = AnonymousMemoryObject::<1>::new_committed(1, &mut ledger).unwrap();
+        let AnonymousFaultPlan::Prepared(prepared) = object.prepare_fault(0, &mut ledger).unwrap()
+        else {
+            panic!("expected a fresh anonymous operation");
+        };
+        let identity = (
+            prepared.object_id(),
+            prepared.object_generation(),
+            prepared.page_index(),
+            prepared.operation_id(),
+        );
+        let before = ledger.snapshot();
+        let (error, prepared) = object.commit_materialization(prepared, 0).unwrap_err();
+        assert_eq!(error, AnonymousFaultError::InvalidResidentBinding);
+        assert_eq!(
+            (
+                prepared.object_id(),
+                prepared.object_generation(),
+                prepared.page_index(),
+                prepared.operation_id()
+            ),
+            identity
+        );
+        assert_eq!(ledger, before);
+        assert_eq!(
+            object.prepare_fault(0, &mut ledger),
+            Ok(AnonymousFaultPlan::Coalesced {
+                operation_id: identity.3
+            })
+        );
+        object.commit_materialization(prepared, 0x77).unwrap();
+        assert_eq!(
+            object.prepare_fault(0, &mut ledger),
+            Ok(AnonymousFaultPlan::Existing {
+                resident_binding: 0x77
+            })
+        );
+    }
+
+    #[test]
+    fn wrong_object_or_ledger_cannot_strand_a_prepared_page() {
+        let mut ledger = CommitmentLedger::new(2 * PAGE_SIZE, 2 * PAGE_SIZE).unwrap();
+        let mut owner = AnonymousMemoryObject::<1>::new_committed(1, &mut ledger).unwrap();
+        let mut other = AnonymousMemoryObject::<1>::new_committed(1, &mut ledger).unwrap();
+        let before_prepare = ledger.snapshot();
+        let AnonymousFaultPlan::Prepared(prepared) = owner.prepare_fault(0, &mut ledger).unwrap()
+        else {
+            panic!("expected a fresh anonymous operation");
+        };
+        let operation = prepared.operation_id();
+        let prepared_ledger = ledger.snapshot();
+        let (error, prepared) = other.commit_materialization(prepared, 0x88).unwrap_err();
+        assert_eq!(error, AnonymousFaultError::StaleOperation);
+        let (error, prepared) = other
+            .abort_materialization(prepared, &mut ledger)
+            .unwrap_err();
+        assert_eq!(error, AnonymousFaultError::StaleOperation);
+        let mut foreign = CommitmentLedger::new(2 * PAGE_SIZE, 2 * PAGE_SIZE).unwrap();
+        let foreign_before = foreign.snapshot();
+        let (error, prepared) = owner
+            .abort_materialization(prepared, &mut foreign)
+            .unwrap_err();
+        assert_eq!(error, AnonymousFaultError::CommitmentInvariantBroken);
+        assert_eq!(prepared.operation_id(), operation);
+        assert_eq!(ledger, prepared_ledger);
+        assert_eq!(foreign, foreign_before);
+        assert_eq!(
+            other.page_state(0),
+            Some(CommitmentState::PreserveCommitted)
+        );
+        assert_eq!(
+            owner.prepare_fault(0, &mut ledger),
+            Ok(AnonymousFaultPlan::Coalesced {
+                operation_id: operation
+            })
+        );
+        owner.abort_materialization(prepared, &mut ledger).unwrap();
+        assert_eq!(ledger, before_prepare);
+        assert_eq!(
+            owner.page_state(0),
+            Some(CommitmentState::PreserveCommitted)
+        );
+    }
+
+    #[test]
+    fn range_commit_rejects_a_bad_tail_without_changing_the_prefix_or_ledger() {
+        let mut ledger = CommitmentLedger::new(3 * PAGE_SIZE, 3 * PAGE_SIZE).unwrap();
+        let mut object = AnonymousMemoryObject::<4>::new_reserved(4, &mut ledger).unwrap();
+        object.commit_range(2, 1, &mut ledger).unwrap();
+        let before = ledger.snapshot();
+        assert_eq!(
+            object.commit_range(0, 3, &mut ledger),
+            Err(AnonymousFaultError::CommitmentInvariantBroken)
+        );
+        assert_eq!(ledger, before);
+        for page in [0, 1, 3] {
+            assert_eq!(
+                object.page_state(page),
+                Some(CommitmentState::VirtualReserved)
+            );
+        }
+        assert_eq!(
+            object.page_state(2),
+            Some(CommitmentState::PreserveCommitted)
+        );
+        object.commit_range(0, 2, &mut ledger).unwrap();
+        let at_capacity = ledger.snapshot();
+        assert_eq!(
+            object.commit_range(3, 1, &mut ledger),
+            Err(AnonymousFaultError::CommitmentUnavailable)
+        );
+        assert_eq!(ledger, at_capacity);
+        assert_eq!(object.page_state(3), Some(CommitmentState::VirtualReserved));
+    }
+
     fn test_stack_region() -> PlacedRegion {
         let mut registry = VirtualLayoutRegistry::<2>::new();
         registry
@@ -1108,6 +1239,53 @@ mod tests {
                 &mut LayoutGenerator::deterministic(0x51ac).rng(),
             )
             .unwrap()
+    }
+
+    #[test]
+    fn rejected_stack_growth_can_abort_then_retry_without_moving_frontier() {
+        let region = test_stack_region();
+        let mut ledger = CommitmentLedger::new(4 * PAGE_SIZE, 4 * PAGE_SIZE).unwrap();
+        let mut stack = ThreadStackReservation::<4>::new(region, 1, &mut ledger).unwrap();
+        let initial = ledger.snapshot();
+        let frontier = stack.committed_frontier();
+        let fault_page = frontier - PAGE_SIZE;
+        let AnonymousFaultPlan::Prepared(prepared) =
+            stack.prepare_fault(fault_page, &mut ledger).unwrap()
+        else {
+            panic!("expected stack growth");
+        };
+        let operation = prepared.operation_id();
+        let pending = ledger.snapshot();
+        let (error, prepared) = stack.commit_materialization(prepared, 0).unwrap_err();
+        assert_eq!(error, StackFaultError::InvalidResidentBinding);
+        let mut foreign = CommitmentLedger::new(4 * PAGE_SIZE, 4 * PAGE_SIZE).unwrap();
+        let foreign_before = foreign.snapshot();
+        let (error, prepared) = stack
+            .abort_materialization(prepared, &mut foreign)
+            .unwrap_err();
+        assert_eq!(error, StackFaultError::CommitmentInvariantBroken);
+        assert_eq!(foreign, foreign_before);
+        assert_eq!(ledger, pending);
+        assert_eq!(stack.committed_frontier(), frontier);
+        assert_eq!(
+            stack.prepare_fault(fault_page, &mut ledger),
+            Ok(AnonymousFaultPlan::Coalesced {
+                operation_id: operation
+            })
+        );
+        stack.abort_materialization(prepared, &mut ledger).unwrap();
+        assert_eq!(ledger, initial);
+        assert_eq!(stack.committed_frontier(), frontier);
+        let AnonymousFaultPlan::Prepared(prepared) =
+            stack.prepare_fault(fault_page, &mut ledger).unwrap()
+        else {
+            panic!("expected a fresh retry after abort");
+        };
+        assert!(prepared.operation_id() > operation);
+        stack.commit_materialization(prepared, 0x99).unwrap();
+        assert_eq!(stack.committed_frontier(), fault_page);
+        assert_eq!(ledger.committed_bytes(), 2 * PAGE_SIZE);
+        assert_eq!(ledger.resident_bytes(), PAGE_SIZE);
     }
 
     #[test]

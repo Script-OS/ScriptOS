@@ -1,0 +1,1173 @@
+//! Anonymous projections in the original lifecycle runtime-mapping slots. The MemoryControl
+//! composite owns the HS operation journal; these records own address occupancy and target facts.
+
+use super::*;
+use crate::fault::{
+    AnonymousResidentPageIdentity, FaultContext, FaultInstallCommit, FaultInstallRequest,
+    FaultReplyOutcome, FaultReplyResult, InstallPage, MappingViewPerms, PageMaterialization,
+    PreparedResidentInstall, ResidentPageAuthority, ResidentPageHandle,
+};
+use crate::memory_control::CommittedAnonymousPage;
+use shared::memory_control_anonymous::{
+    MemoryControlAnonymousMethod, MemoryControlAnonymousRequest,
+};
+
+/// The anonymous Preserve reply bridge is intentionally only a short-lived adapter around the
+/// existing resident and VM gates. It owns no registry, backing or scheduler state.
+struct AnonymousFaultInstallCommit<
+    'vm,
+    'resident,
+    'terminal,
+    F,
+    const VM_POOL: usize,
+    const PAGES: usize,
+    const ATTACHMENTS: usize,
+> {
+    vm: &'vm mut vm::VmCore<VM_POOL>,
+    resident: &'resident mut ResidentPageAuthority<PAGES, ATTACHMENTS>,
+    terminal: &'terminal mut F,
+    thread: ObjectRef,
+    address_space: AddressSpaceId,
+    mapping: MappingId,
+    mapping_epoch: u32,
+    fault_page_gva: u64,
+    object_page_index: u64,
+    view: KernelMappingView,
+    view_root: vm::TableRef,
+    expected_resident: ResidentPageHandle,
+    resolved: vm::ResolvedResidentPage,
+}
+
+struct PreparedAnonymousFaultInstall {
+    resident: PreparedResidentInstall,
+    vm: vm::PreparedPageMap,
+}
+
+impl<
+        F: FnMut(ObjectRef, FaultReplyOutcome),
+        const VM_POOL: usize,
+        const PAGES: usize,
+        const ATTACHMENTS: usize,
+    > FaultInstallCommit
+    for AnonymousFaultInstallCommit<'_, '_, '_, F, VM_POOL, PAGES, ATTACHMENTS>
+{
+    type Prepared = PreparedAnonymousFaultInstall;
+
+    fn prepare_install(
+        &mut self,
+        request: FaultInstallRequest,
+    ) -> Result<Self::Prepared, KernelStatus> {
+        let expected_perms = MappingViewPerms {
+            read: true,
+            write: true,
+            execute: false,
+        };
+        if request.thread != self.thread
+            || request.address_space != self.address_space
+            || request.mapping != self.mapping
+            || request.mapping_epoch != self.mapping_epoch
+            || request.fault_page_gva != self.fault_page_gva
+            || request.object_page_index != self.object_page_index
+            || request.final_permissions != expected_perms
+            || request.materialization != PageMaterialization::ExistingResident
+            || request.resident != self.expected_resident
+            || request.expected_object != self.view.object
+            || request.expected_object_kind != MappingObjectKind::Anonymous
+            || request.expected_share != self.view.share
+            || request.expected_security_class != self.view.security_class
+            || request.expected_security_scope != self.view.security_scope
+            || request.expected_workspace != self.view.workspace
+            || request.charge_owner != self.view.charge_owner
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let prepared_resident = self.resident.prepare_fault_install(&request)?;
+        if prepared_resident.requires_zero() || prepared_resident.resolved() != self.resolved {
+            self.resident.abort_fault_install(prepared_resident);
+            return Err(KernelStatus::OperationDenied);
+        }
+        let perms = vm::PagePerms {
+            read: true,
+            write: true,
+            execute: false,
+        };
+        let leaf = match self.vm.prepare_retained_resident_leaf(
+            self.view_root,
+            self.fault_page_gva,
+            prepared_resident.resolved().resident_id(),
+            perms,
+        ) {
+            Ok(leaf) => leaf,
+            Err(error) => {
+                self.resident.abort_fault_install(prepared_resident);
+                return Err(vm_status(error));
+            }
+        };
+        let vm = match self.vm.bind_resolved_page(leaf, self.resolved) {
+            Ok(vm) => vm,
+            Err((error, leaf)) => {
+                self.vm.abort_leaf_reservation(leaf);
+                self.resident.abort_fault_install(prepared_resident);
+                return Err(vm_status(error));
+            }
+        };
+        Ok(PreparedAnonymousFaultInstall {
+            resident: prepared_resident,
+            vm,
+        })
+    }
+
+    fn commit_install(&mut self, prepared: Self::Prepared) {
+        let expected = prepared.resident.resolved();
+        let resolved = self.resident.commit_fault_install(prepared.resident);
+        assert_eq!(resolved, expected);
+        self.vm.commit_prepared_map(prepared.vm);
+    }
+
+    fn publish_terminal(&mut self, thread: ObjectRef, outcome: FaultReplyOutcome) {
+        assert_eq!(thread, self.thread);
+        assert_eq!(outcome, FaultReplyOutcome::Installed);
+        (self.terminal)(thread, outcome);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AnonymousVirtualLayoutReservation {
+    pub(super) id: VirtualLayoutReservationId,
+    pub(super) start: StartFact,
+    pub(super) mapping: MappingRecord,
+}
+
+impl AnonymousVirtualLayoutReservation {
+    pub(crate) const fn start(self) -> StartFact {
+        self.start
+    }
+
+    pub(crate) const fn mapping(self) -> MappingRecord {
+        self.mapping
+    }
+
+    fn matches(self, request: MemoryControlAnonymousRequest) -> bool {
+        self.id == request.reservation
+            && self.start.process.slot == request.process.slot()
+            && self.start.process.generation == request.process.generation()
+            && self.start.address_space.slot == request.address_space.slot()
+            && self.start.address_space.generation == request.address_space.generation()
+            && self.mapping.binding.object.slot == request.object.slot
+            && self.mapping.binding.object.generation == request.object.generation
+            && self.mapping.id.raw() == u64::from(request.mapping_id)
+            && self.mapping.generation == request.mapping_epoch
+            && self.mapping.base == request.gva
+            && self.mapping.size == request.length
+    }
+
+    fn page_identity(self, operation_id: u64, page_index: u64) -> AnonymousResidentPageIdentity {
+        let ExecutionSubject::BootRoot { generation, .. } = self.start.context.subject else {
+            unreachable!("anonymous projection derives from a sealed BootRoot")
+        };
+        AnonymousResidentPageIdentity {
+            boot_generation: generation,
+            operation_id,
+            object: self.mapping.binding.object,
+            page_index,
+        }
+    }
+}
+
+impl<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+    >
+    StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >
+{
+    /// Re-read the exact live target and its sealed initial root layout. The immutable MM
+    /// descriptor selects only ordinary ids and a placement; it cannot choose scope or class.
+    fn derive_anonymous_mapping(
+        &self,
+        start: StartFact,
+        request: MemoryControlAnonymousRequest,
+    ) -> Result<MappingRecord, KernelStatus> {
+        request.validate()?;
+        if self.start_fact(start.process)? != start
+            || start.context.process != start.process
+            || start.process.slot != request.process.slot()
+            || start.process.generation != request.process.generation()
+            || start.address_space.slot != request.address_space.slot()
+            || start.address_space.generation != request.address_space.generation()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ExecutionSubject::BootRoot { generation, role } = start.context.subject else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if start.issuer != (PermitIssuer::BootServiceSet { generation }) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let slot = self.locate_address_space(start.address_space)?;
+        let layout = match &self.address_spaces[slot] {
+            AddressSpaceSlot::Live {
+                process, layout, ..
+            } if *process == start.process => layout,
+            AddressSpaceSlot::Frozen { .. } | AddressSpaceSlot::TerminalRollback { .. } => {
+                return Err(KernelStatus::ProcessExiting);
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if layout.seal.pager != (InitialPagerMode::BootWired { generation, role })
+            || initial_layout_seal_digest(&layout.seal) != start.initial_layout_seal_digest
+            || layout.seal.layout_generation != request.mapping_epoch
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let owner = ChargeOwner {
+            subject: start.context.subject,
+            workspace: start.context.workspace.workspace,
+            package_instance: start.context.package_instance,
+        };
+        let mut scope = None;
+        let mut class = MemorySecurityClass::Ordinary;
+        for initial in layout.mappings.iter().flatten().filter(|record| {
+            matches!(
+                record.binding.kind,
+                MappingObjectKind::Anonymous | MappingObjectKind::Stack
+            )
+        }) {
+            if initial.binding.share != PageShareMode::Private
+                || initial.binding.workspace != owner.workspace
+                || initial.charge_owner != owner
+                || scope.is_some_and(|found| found != initial.binding.security_scope)
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            scope = Some(initial.binding.security_scope);
+            if initial.binding.security_class == MemorySecurityClass::SystemSecret {
+                class = MemorySecurityClass::SystemSecret;
+            }
+        }
+        let mapping = MappingRecord {
+            id: MappingId::new(u64::from(request.mapping_id))
+                .ok_or(KernelStatus::InvalidDescriptor)?,
+            generation: request.mapping_epoch,
+            binding: MappingObjectBinding {
+                object: MemoryObjectId::new(request.object.slot, request.object.generation)
+                    .ok_or(KernelStatus::InvalidDescriptor)?,
+                object_page_base: 0,
+                kind: MappingObjectKind::Anonymous,
+                share: PageShareMode::Private,
+                security_scope: scope.ok_or(KernelStatus::StalePermit)?,
+                workspace: owner.workspace,
+                security_class: class,
+            },
+            charge_owner: owner,
+            read: true,
+            write: true,
+            execute: false,
+            content_sealed: false,
+            base: request.gva,
+            size: request.length,
+            population: MappingPopulation::AnonymousReserved,
+            alignment: vm::PAGE_SIZE,
+            guard_low_size: vm::PAGE_SIZE,
+            guard_high_size: vm::PAGE_SIZE,
+        };
+        validate_mapping_object_binding(&mapping)?;
+        guard_ranges(&mapping)?;
+        Ok(mapping)
+    }
+
+    /// Before HS Prepare, reserve the same slot/generation used by device and bulk layouts.
+    /// Exact repeats are effect-free. No PTE, view, resident or commitment is published here.
+    pub(crate) fn prepare_anonymous_layout<const FAULT_VIEWS: usize>(
+        &mut self,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FAULT_VIEWS>,
+        start: StartFact,
+        request: MemoryControlAnonymousRequest,
+    ) -> Result<AnonymousVirtualLayoutReservation, KernelStatus> {
+        if request.method != MemoryControlAnonymousMethod::Reserve {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mapping = self.derive_anonymous_mapping(start, request)?;
+        let record = AnonymousVirtualLayoutReservation {
+            id: request.reservation,
+            start,
+            mapping,
+        };
+        let slot = request.reservation.slot() as usize;
+        match self.runtime_mappings.get(slot).copied() {
+            Some(RuntimeAddressMappingSlot::Vacant {
+                next_generation, ..
+            }) if next_generation == request.reservation.generation() => {}
+            Some(
+                RuntimeAddressMappingSlot::AnonymousPrepared(found)
+                | RuntimeAddressMappingSlot::AnonymousReserved(found),
+            ) if found == record => {
+                fault.retained_anonymous_view(start, mapping)?;
+                return Ok(record);
+            }
+            Some(RuntimeAddressMappingSlot::Vacant { .. }) => {
+                return Err(KernelStatus::StaleHandle)
+            }
+            Some(RuntimeAddressMappingSlot::Retired(_)) => {
+                return Err(KernelStatus::ResourceExhausted)
+            }
+            Some(_) => return Err(KernelStatus::AlreadyCompleted),
+            None => return Err(KernelStatus::InvalidDescriptor),
+        }
+        let range = RuntimeVirtualLayoutReservation::Anonymous(record).occupied_range();
+        let process =
+            self.validate_runtime_mapping_range(start.address_space, mapping.id, range)?;
+        if process != start.process {
+            return Err(KernelStatus::StalePermit);
+        }
+        let view = fault.preflight_anonymous_view_reservation(start, mapping)?;
+        // Both original arenas were checked before this first effect. View capacity, range and
+        // epoch stay owned across HS retries; no free-count promise can be stolen by another view.
+        fault.commit_dynamic_view_install(view);
+        self.runtime_mappings[slot] = RuntimeAddressMappingSlot::AnonymousPrepared(record);
+        Ok(record)
+    }
+
+    /// Preserve/Decommit address an already committed virtual reservation of the current target.
+    /// Exact page ownership belongs to the resident slots and original MemoryControl journal.
+    pub(crate) fn committed_anonymous_layout(
+        &self,
+        start: StartFact,
+        request: MemoryControlAnonymousRequest,
+    ) -> Result<AnonymousVirtualLayoutReservation, KernelStatus> {
+        if !matches!(
+            request.method,
+            MemoryControlAnonymousMethod::Preserve | MemoryControlAnonymousMethod::Decommit
+        ) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mapping = self.derive_anonymous_mapping(start, request)?;
+        match self
+            .runtime_mappings
+            .get(request.reservation.slot() as usize)
+            .copied()
+        {
+            Some(RuntimeAddressMappingSlot::AnonymousReserved(found))
+                if found.start == start && found.matches(request) && found.mapping == mapping =>
+            {
+                Ok(found)
+            }
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    /// Reserve actual metadata before HS sees Prepare. The original resident/VM arenas hold
+    /// capacity across retries; a free-count snapshot cannot establish this promise.
+    pub(crate) fn prepare_anonymous_preserve<const PAGES: usize, const ATTACHMENTS: usize>(
+        &mut self,
+        resident: &mut ResidentPageAuthority<PAGES, ATTACHMENTS>,
+        start: StartFact,
+        request: MemoryControlAnonymousRequest,
+    ) -> Result<AnonymousVirtualLayoutReservation, KernelStatus> {
+        if request.method != MemoryControlAnonymousMethod::Preserve {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let record = self.committed_anonymous_layout(start, request)?;
+        if request.page_count > PAGES as u64 {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        let root = self.anonymous_retained_root(record)?;
+        for offset in 0..request.page_count {
+            let page_index = request.base_page + offset;
+            let identity = record.page_identity(request.operation_id, page_index);
+            let result = (|| {
+                let page = resident.reserve_anonymous_page(identity)?;
+                match self.vm.reserve_resident_leaf(
+                    root,
+                    record.mapping.base + page_index * vm::PAGE_SIZE,
+                    page,
+                    vm::PagePerms {
+                        read: true,
+                        write: true,
+                        execute: false,
+                    },
+                ) {
+                    Ok(leaf) => self.vm.retain_resident_leaf(leaf),
+                    Err(error) => {
+                        resident.release_reserved_anonymous_page(identity, page);
+                        return Err(vm_status(error));
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(error) = result {
+                self.release_anonymous_preserve_pages(resident, record, request, offset);
+                return Err(error);
+            }
+        }
+        Ok(record)
+    }
+
+    /// Recovery may run after target freeze. The original layout keeps its exact root alive;
+    /// no current-process lookup, fresh placement or page allocation is permitted here.
+    fn anonymous_retained_root(
+        &self,
+        record: AnonymousVirtualLayoutReservation,
+    ) -> Result<vm::TableRef, KernelStatus> {
+        if !matches!(self.runtime_mappings.get(record.id.slot() as usize),
+            Some(RuntimeAddressMappingSlot::AnonymousReserved(found)) if *found == record)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let slot = self.locate_address_space(record.start.address_space)?;
+        match self.address_spaces[slot] {
+            AddressSpaceSlot::Live { root, process, .. }
+            | AddressSpaceSlot::Frozen { root, process, .. }
+            | AddressSpaceSlot::TerminalRollback { root, process, .. }
+                if process == record.start.process =>
+            {
+                Ok(root)
+            }
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    /// Live discard closes only the requested pages under the caller's sole runtime gate.
+    /// The original journal supplies each source identity; no plan or range owner is persisted here.
+    pub(crate) fn close_live_anonymous_range<const FV: usize, const RP: usize, const RA: usize>(
+        &mut self,
+        fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FV>,
+        resident: &mut ResidentPageAuthority<RP, RA>,
+        record: AnonymousVirtualLayoutReservation,
+        range: shared::workspace_memory_gateway::PageRange,
+        workspace: shared::device_gateway::WorkspaceResourceIdentity,
+        source: impl Fn(
+            &ResidentPageAuthority<RP, RA>,
+            u64,
+        ) -> Result<AnonymousResidentPageIdentity, KernelStatus>,
+    ) -> Result<u32, KernelStatus> {
+        if self.start_fact(record.start.process)? != record.start {
+            return Err(KernelStatus::StalePermit);
+        }
+        let space = self.locate_address_space(record.start.address_space)?;
+        if !matches!(
+            self.address_space_mutations[space],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        let root = self.anonymous_retained_root(record)?;
+        let view = fault.preflight_live_anonymous_range(
+            record.start,
+            record.mapping,
+            range.base_page,
+            range.page_count,
+        )?;
+        let mut mapped = 0u32;
+        for page_index in range.base_page..range.base_page + range.page_count {
+            let identity = source(resident, page_index)?;
+            let (page, attachment) = resident.preflight_anonymous_page_release(
+                identity,
+                workspace,
+                record.start.address_space,
+                record.mapping,
+                view.epoch,
+            )?;
+            self.vm
+                .preflight_anonymous_leaf_release(
+                    root,
+                    record.mapping.base + page_index * vm::PAGE_SIZE,
+                    page,
+                    attachment.is_some(),
+                )
+                .map_err(vm_status)?;
+            if attachment.is_some() {
+                mapped = mapped
+                    .checked_add(1)
+                    .ok_or(KernelStatus::ResourceExhausted)?;
+            }
+        }
+        // No fault cancellation is needed or permitted: this exact range has no pending fault.
+        // All fallible work precedes the first unmap, including pages in later extents.
+        for page_index in range.base_page..range.base_page + range.page_count {
+            let identity = source(resident, page_index)
+                .expect("complete live range preflight retained the source");
+            let (page, attachment) = resident
+                .preflight_anonymous_page_release(
+                    identity,
+                    workspace,
+                    record.start.address_space,
+                    record.mapping,
+                    view.epoch,
+                )
+                .expect("complete live range preflight retained the resident");
+            let gva = record.mapping.base + page_index * vm::PAGE_SIZE;
+            if attachment.is_some() {
+                let unmap = self
+                    .vm
+                    .prepare_unmap_resident_4k(root, gva, page)
+                    .expect("complete live range preflight retained the mapped leaf");
+                assert_eq!(self.vm.commit_prepared_unmap(unmap), page);
+            } else {
+                self.vm
+                    .release_retained_resident_leaf(root, gva, page)
+                    .expect("complete live range preflight retained the dormant leaf");
+            }
+            resident.commit_anonymous_page_release(identity, page, attachment);
+        }
+        Ok(mapped)
+    }
+
+    /// Whole-reservation Release is admitted only after every anonymous page has already been
+    /// decommitted. This proof is effect-free: it checks the live owner, empty PTE range and
+    /// resident/attachment absence, but never walks the range to release pages implicitly.
+    pub(crate) fn preflight_live_anonymous_virtual_release<
+        const FV: usize,
+        const RP: usize,
+        const RA: usize,
+    >(
+        &self,
+        fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FV>,
+        resident: &ResidentPageAuthority<RP, RA>,
+        record: AnonymousVirtualLayoutReservation,
+    ) -> Result<(), KernelStatus> {
+        if self.start_fact(record.start.process)? != record.start {
+            return Err(KernelStatus::StalePermit);
+        }
+        let space_slot = self.locate_address_space(record.start.address_space)?;
+        let root = match self.address_spaces[space_slot] {
+            AddressSpaceSlot::Live {
+                generation,
+                process,
+                root,
+                ..
+            } if generation == record.start.address_space.generation
+                && process == record.start.process =>
+            {
+                root
+            }
+            AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        if !matches!(
+            self.address_space_mutations[space_slot],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if !matches!(
+            self.runtime_mappings.get(record.id.slot() as usize),
+            Some(RuntimeAddressMappingSlot::AnonymousReserved(found)) if *found == record
+        ) {
+            return Err(KernelStatus::StalePermit);
+        }
+        fault.preflight_live_anonymous_layout_release(record.start, record.mapping)?;
+        let occupied = RuntimeVirtualLayoutReservation::Anonymous(record).occupied_range();
+        let occupied_size = occupied
+            .1
+            .checked_sub(occupied.0)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        vm::validate_page_range(occupied.0, occupied_size).map_err(vm_status)?;
+        // Scan only the allocated page-table tree. A large sparse reservation therefore costs
+        // O(real leaf/table pages), never O(reservation page count); guards are included in the
+        // occupied range so a malformed guard mapping also blocks Release.
+        let mut mapped = false;
+        self.vm
+            .for_each_4k_leaf(root, &mut |gva, _| {
+                if gva >= occupied.0 && gva < occupied.1 {
+                    mapped = true;
+                }
+                Ok(())
+            })
+            .map_err(vm_status)?;
+        if mapped
+            || resident.has_attachment_in_range(record.start.address_space, occupied.0, occupied.1)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let ExecutionSubject::BootRoot { generation, .. } = record.start.context.subject else {
+            return Err(KernelStatus::StalePermit);
+        };
+        if resident.has_anonymous_object(generation, record.mapping.binding.object) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
+    }
+
+    /// Mark the exact live view Closing before sending HS Release. The original runtime slot and
+    /// all range guards remain occupied while HS outcome is unknown, blocking new fault/install.
+    pub(crate) fn begin_live_anonymous_virtual_release<
+        const FV: usize,
+        const RP: usize,
+        const RA: usize,
+    >(
+        &mut self,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FV>,
+        resident: &ResidentPageAuthority<RP, RA>,
+        record: AnonymousVirtualLayoutReservation,
+    ) -> Result<(), KernelStatus> {
+        self.preflight_live_anonymous_virtual_release(fault, resident, record)?;
+        fault.commit_live_anonymous_layout_release(record.start, record.mapping);
+        Ok(())
+    }
+
+    fn retire_anonymous_layout_release(&mut self, record: AnonymousVirtualLayoutReservation) {
+        let slot = record.id.slot() as usize;
+        let retired = RuntimeVirtualLayoutReservation::Anonymous(record);
+        self.runtime_mappings[slot] = match record.id.generation().checked_add(1) {
+            Some(next_generation) => RuntimeAddressMappingSlot::Vacant {
+                next_generation,
+                last_release: Some(retired),
+            },
+            None => RuntimeAddressMappingSlot::Retired(retired),
+        };
+    }
+
+    /// Consume exact HS Released for a live empty reservation. The view is removed and the
+    /// original slot generation advances only at this terminal point.
+    pub(crate) fn finish_live_anonymous_virtual_release<const FV: usize>(
+        &mut self,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FV>,
+        record: AnonymousVirtualLayoutReservation,
+    ) {
+        assert!(matches!(
+            self.runtime_mappings.get(record.id.slot() as usize),
+            Some(RuntimeAddressMappingSlot::AnonymousReserved(found)) if *found == record
+        ));
+        fault.finish_live_anonymous_layout_release(record.start, record.mapping);
+        self.retire_anonymous_layout_release(record);
+    }
+
+    /// Commit retries may run after target exit. A newly captured fault remains blocked by the
+    /// original journal; it does not invalidate already completed PTE/TLB/attachment closure.
+    pub(crate) fn preflight_closed_anonymous_range<const RP: usize, const RA: usize>(
+        &self,
+        resident: &ResidentPageAuthority<RP, RA>,
+        record: AnonymousVirtualLayoutReservation,
+        range: shared::workspace_memory_gateway::PageRange,
+        source: impl Fn(u64) -> Result<AnonymousResidentPageIdentity, KernelStatus>,
+    ) -> Result<(), KernelStatus> {
+        if range.page_count == 0
+            || range
+                .base_page
+                .checked_add(range.page_count)
+                .is_none_or(|end| end > record.mapping.size / vm::PAGE_SIZE)
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let root = self.anonymous_retained_root(record)?;
+        for page_index in range.base_page..range.base_page + range.page_count {
+            let page = resident.closed_anonymous_page(source(page_index)?)?;
+            if self.vm.has_resident_leaf(page)
+                || self
+                    .vm
+                    .query_perms(root, record.mapping.base + page_index * vm::PAGE_SIZE)
+                    .map_err(vm_status)?
+                    .is_some()
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        Ok(())
+    }
+
+    /// Terminal journal retirement still authenticates the frozen target after its view and
+    /// runtime slot have already been removed by exact Release.
+    pub(crate) fn preflight_exited_anonymous_target(
+        &self,
+        record: AnonymousVirtualLayoutReservation,
+    ) -> Result<(), KernelStatus> {
+        let ExecutionSubject::BootRoot { generation, .. } = record.start.context.subject else {
+            return Err(KernelStatus::StalePermit);
+        };
+        if self.frozen_generation_layout_owner(generation, record.start.address_space)?
+            != record.start.process
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let termination = self.termination_fact(record.start.process)?;
+        if termination.lifecycle_epoch != record.start.lifecycle_epoch
+            || termination.context != Some(record.start.context)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    /// D90 closure keeps the original StartFact and placement, even after MM has revoked.
+    pub(crate) fn preflight_exited_anonymous_layout<const FV: usize>(
+        &self,
+        fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FV>,
+        record: AnonymousVirtualLayoutReservation,
+    ) -> Result<KernelMappingView, KernelStatus> {
+        self.preflight_exited_anonymous_target(record)?;
+        if !matches!(self.runtime_mappings.get(record.id.slot() as usize),
+                Some(RuntimeAddressMappingSlot::AnonymousPrepared(found)
+                    | RuntimeAddressMappingSlot::AnonymousReserved(found)) if *found == record)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        fault.preflight_exited_anonymous_view(record.start, record.mapping)
+    }
+
+    /// Complete-range preflight precedes the first fault/PTE effect. The caller owns the sole
+    /// runtime mutation gate, and the frozen owner cannot resume between this scan and commit.
+    pub(crate) fn close_exited_anonymous_preserve<
+        const FV: usize,
+        const RP: usize,
+        const RA: usize,
+    >(
+        &mut self,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FV>,
+        resident: &mut ResidentPageAuthority<RP, RA>,
+        record: AnonymousVirtualLayoutReservation,
+        request: MemoryControlAnonymousRequest,
+        workspace: shared::device_gateway::WorkspaceResourceIdentity,
+        discarded_pages: u64,
+    ) -> Result<(), KernelStatus> {
+        request.validate()?;
+        if !record.matches(request) || request.method != MemoryControlAnonymousMethod::Preserve {
+            return Err(KernelStatus::StalePermit);
+        }
+        let view = self.preflight_exited_anonymous_layout(fault, record)?;
+        let root = self.anonymous_retained_root(record)?;
+        let identity = record.page_identity(request.operation_id, request.base_page);
+        let owned = resident.anonymous_source_page_count(
+            identity.boot_generation,
+            identity.object,
+            request.operation_id,
+            request.base_page,
+            request.page_count,
+        )?;
+        if owned.checked_add(discarded_pages) != Some(request.page_count) {
+            return Err(KernelStatus::StalePermit);
+        }
+        for page_index in request.base_page..request.base_page + request.page_count {
+            let identity = record.page_identity(request.operation_id, page_index);
+            if !resident
+                .anonymous_page_owner(identity.boot_generation, identity.object, page_index)?
+                .is_some_and(|(owner, _)| owner == identity)
+            {
+                continue;
+            }
+            let (page, attachment) = resident.preflight_anonymous_page_release(
+                identity,
+                workspace,
+                record.start.address_space,
+                record.mapping,
+                view.epoch,
+            )?;
+            self.vm
+                .preflight_anonymous_leaf_release(
+                    root,
+                    record.mapping.base + page_index * vm::PAGE_SIZE,
+                    page,
+                    attachment.is_some(),
+                )
+                .map_err(vm_status)?;
+        }
+        fault.commit_exited_anonymous_faults(record.start, record.mapping);
+        for page_index in request.base_page..request.base_page + request.page_count {
+            let identity = record.page_identity(request.operation_id, page_index);
+            if !resident
+                .anonymous_page_owner(identity.boot_generation, identity.object, page_index)
+                .expect("whole source preflight retained each owner")
+                .is_some_and(|(owner, _)| owner == identity)
+            {
+                continue;
+            }
+            let (page, attachment) = resident
+                .preflight_anonymous_page_release(
+                    identity,
+                    workspace,
+                    record.start.address_space,
+                    record.mapping,
+                    view.epoch,
+                )
+                .expect("complete-range preflight fixed each anonymous resident");
+            let gva = record.mapping.base + page_index * vm::PAGE_SIZE;
+            if attachment.is_some() {
+                let unmap = self
+                    .vm
+                    .prepare_unmap_resident_4k(root, gva, page)
+                    .expect("complete-range preflight fixed the exact mapped leaf");
+                assert_eq!(self.vm.commit_prepared_unmap(unmap), page);
+            } else {
+                self.vm
+                    .release_retained_resident_leaf(root, gva, page)
+                    .expect("complete-range preflight fixed the exact dormant leaf");
+            }
+            resident.commit_anonymous_page_release(identity, page, attachment);
+        }
+        Ok(())
+    }
+
+    /// Unknown HS replies keep closed resident identities and the original placement. A retry
+    /// cannot allocate, remap, refund, or borrow a generic boot scrub receipt.
+    pub(crate) fn preflight_closed_anonymous_preserve<
+        const FV: usize,
+        const RP: usize,
+        const RA: usize,
+    >(
+        &self,
+        fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FV>,
+        resident: &ResidentPageAuthority<RP, RA>,
+        record: AnonymousVirtualLayoutReservation,
+        request: MemoryControlAnonymousRequest,
+        discarded_pages: u64,
+    ) -> Result<(), KernelStatus> {
+        request.validate()?;
+        if !record.matches(request) || request.method != MemoryControlAnonymousMethod::Preserve {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.preflight_exited_anonymous_layout(fault, record)?;
+        let root = self.anonymous_retained_root(record)?;
+        let identity = record.page_identity(request.operation_id, request.base_page);
+        let owned = resident.anonymous_source_page_count(
+            identity.boot_generation,
+            identity.object,
+            request.operation_id,
+            request.base_page,
+            request.page_count,
+        )?;
+        if owned.checked_add(discarded_pages) != Some(request.page_count) {
+            return Err(KernelStatus::StalePermit);
+        }
+        for page_index in request.base_page..request.base_page + request.page_count {
+            let identity = record.page_identity(request.operation_id, page_index);
+            if !resident
+                .anonymous_page_owner(identity.boot_generation, identity.object, page_index)?
+                .is_some_and(|(owner, _)| owner == identity)
+            {
+                continue;
+            }
+            let page = resident.closed_anonymous_page(identity)?;
+            if self.vm.has_resident_leaf(page)
+                || self
+                    .vm
+                    .query_perms(root, record.mapping.base + page_index * vm::PAGE_SIZE)
+                    .map_err(vm_status)?
+                    .is_some()
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish_exited_anonymous_preserve<const RP: usize, const RA: usize>(
+        &mut self,
+        resident: &mut ResidentPageAuthority<RP, RA>,
+        record: AnonymousVirtualLayoutReservation,
+        request: MemoryControlAnonymousRequest,
+    ) {
+        assert!(
+            record.matches(request) && request.method == MemoryControlAnonymousMethod::Preserve
+        );
+        for page_index in request.base_page..request.base_page + request.page_count {
+            let identity = record.page_identity(request.operation_id, page_index);
+            if resident
+                .anonymous_page_owner(identity.boot_generation, identity.object, page_index)
+                .expect("closed source preflight retained each owner")
+                .is_some_and(|(owner, _)| owner == identity)
+            {
+                resident.finish_anonymous_page_release(identity);
+            }
+        }
+    }
+
+    pub(crate) fn preflight_exited_anonymous_virtual_release<
+        const FV: usize,
+        const RP: usize,
+        const RA: usize,
+    >(
+        &self,
+        fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FV>,
+        resident: &ResidentPageAuthority<RP, RA>,
+        record: AnonymousVirtualLayoutReservation,
+    ) -> Result<(), KernelStatus> {
+        self.preflight_exited_anonymous_layout(fault, record)?;
+        // Check the resident owner as well as the operation journal: a mismatched or orphan
+        // dormant promise must not disappear behind an empty-PTE observation.
+        let ExecutionSubject::BootRoot { generation, .. } = record.start.context.subject else {
+            return Err(KernelStatus::StalePermit);
+        };
+        if resident.has_anonymous_object(generation, record.mapping.binding.object) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.preflight_empty_runtime_layout(
+            RuntimeVirtualLayoutReservation::Anonymous(record),
+            resident,
+        )
+    }
+
+    pub(crate) fn finish_exited_anonymous_layout<const FV: usize>(
+        &mut self,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FV>,
+        record: AnonymousVirtualLayoutReservation,
+    ) {
+        assert!(self
+            .preflight_exited_anonymous_layout(fault, record)
+            .is_ok());
+        fault.release_exited_anonymous_view(record.start, record.mapping);
+        self.retire_anonymous_layout_release(record);
+    }
+
+    /// Called only after HS terminal Abort or a proven-absent Prepare. An uncertain exchange
+    /// retains both owners' capacity, even when the target has exited.
+    pub(crate) fn abort_anonymous_preserve<const PAGES: usize, const ATTACHMENTS: usize>(
+        &mut self,
+        resident: &mut ResidentPageAuthority<PAGES, ATTACHMENTS>,
+        record: AnonymousVirtualLayoutReservation,
+        request: MemoryControlAnonymousRequest,
+    ) {
+        assert!(
+            record.matches(request) && request.method == MemoryControlAnonymousMethod::Preserve
+        );
+        self.release_anonymous_preserve_pages(resident, record, request, request.page_count);
+    }
+
+    fn release_anonymous_preserve_pages<const PAGES: usize, const ATTACHMENTS: usize>(
+        &mut self,
+        resident: &mut ResidentPageAuthority<PAGES, ATTACHMENTS>,
+        record: AnonymousVirtualLayoutReservation,
+        request: MemoryControlAnonymousRequest,
+        count: u64,
+    ) {
+        let root = self
+            .anonymous_retained_root(record)
+            .expect("original anonymous projection must retain its exact root");
+        for offset in (0..count).rev() {
+            let page_index = request.base_page + offset;
+            let identity = record.page_identity(request.operation_id, page_index);
+            let page = resident
+                .anonymous_reserved_page(identity)
+                .expect("original anonymous operation must retain its exact resident capacity");
+            self.vm
+                .release_retained_resident_leaf(
+                    root,
+                    record.mapping.base + page_index * vm::PAGE_SIZE,
+                    page,
+                )
+                .expect("anonymous abort must own a dormant leaf without backing or PTE");
+            resident.release_reserved_anonymous_page(identity, page);
+        }
+    }
+
+    /// Called only by the original MemoryControl journal after an exact terminal HS commit.
+    /// The retained projection prevents AS reuse even if the target exited during recovery.
+    pub(crate) fn commit_anonymous_layout(&mut self, record: AnonymousVirtualLayoutReservation) {
+        let slot = record.id.slot() as usize;
+        assert!(matches!(self.runtime_mappings[slot],
+            RuntimeAddressMappingSlot::AnonymousPrepared(found)
+                | RuntimeAddressMappingSlot::AnonymousReserved(found) if found == record));
+        self.runtime_mappings[slot] = RuntimeAddressMappingSlot::AnonymousReserved(record);
+    }
+
+    /// A successful HS Commit does not itself publish a fault view. The formal Ready-MM outer
+    /// must finish this gate before exposing a live reservation to its caller. A frozen target
+    /// retains the committed resource and its Prepared view solely for H4; it cannot resume.
+    pub(crate) fn preflight_anonymous_layout_publication<const FV: usize>(
+        &self,
+        fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FV>,
+        record: AnonymousVirtualLayoutReservation,
+    ) -> Result<bool, KernelStatus> {
+        let root = self.anonymous_retained_root(record)?;
+        let view = fault.retained_anonymous_view(record.start, record.mapping)?;
+        let slot = self.locate_address_space(record.start.address_space)?;
+        if !matches!(
+            self.address_space_mutations[slot],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if matches!(
+            self.address_spaces[slot],
+            AddressSpaceSlot::Frozen { .. } | AddressSpaceSlot::TerminalRollback { .. }
+        ) {
+            return Ok(false);
+        }
+        if self.start_fact(record.start.process)? != record.start {
+            return Err(KernelStatus::StalePermit);
+        }
+        if view.state == MappingViewState::Reserved {
+            // Exact published replay remains successful after Preserve/fault installs its PTEs.
+            return Ok(true);
+        }
+        let reservation = RuntimeVirtualLayoutReservation::Anonymous(record);
+        let process = self.validate_runtime_mapping_range_except(
+            record.start.address_space,
+            record.mapping.id,
+            reservation.occupied_range(),
+            Some(reservation),
+        )?;
+        if process != record.start.process || self.anonymous_retained_root(record)? != root {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(true)
+    }
+
+    /// Consume one authenticated MM Install reply for an already committed anonymous page.
+    /// The caller supplies the pager identity and a terminal callback whose FaultBlocked/D90
+    /// checks have already been performed. This bridge only admits ExistingResident RW/NX
+    /// installs and reuses the original retained leaf and resident slot.
+    pub(crate) fn reply_anonymous_fault_install<
+        const FV: usize,
+        const PAGES: usize,
+        const ATTACHMENTS: usize,
+        F: FnMut(ObjectRef, FaultReplyOutcome),
+    >(
+        &mut self,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FV>,
+        resident: &mut ResidentPageAuthority<PAGES, ATTACHMENTS>,
+        caller: ObjectRef,
+        start: StartFact,
+        context: FaultContext,
+        committed: &CommittedAnonymousPage,
+        resolved: vm::ResolvedResidentPage,
+        mut publish_terminal: F,
+    ) -> Result<FaultReplyOutcome, KernelStatus> {
+        if self.start_fact(start.process)? != start
+            || committed.start() != start
+            || context.process != start.process
+            || context.thread != start.thread
+            || context.lifecycle_epoch != start.lifecycle_epoch
+            || context.address_space != start.address_space
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mapping = committed.mapping();
+        if mapping.population != MappingPopulation::AnonymousReserved
+            || mapping.binding.kind != MappingObjectKind::Anonymous
+            || mapping.binding.share != PageShareMode::Private
+            || !mapping.read
+            || !mapping.write
+            || mapping.execute
+            || mapping.content_sealed
+            || resolved.resident_id() != committed.page()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let mut retained_slot = None;
+        for slot in self.runtime_mappings.iter().copied() {
+            if let RuntimeAddressMappingSlot::AnonymousReserved(found) = slot {
+                if found.start == start && found.mapping == mapping {
+                    if retained_slot.is_some() {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    retained_slot = Some(found);
+                }
+            }
+        }
+        let retained = retained_slot.ok_or(KernelStatus::StalePermit)?;
+        let space_slot = self.locate_address_space(start.address_space)?;
+        let root = match self.address_spaces[space_slot] {
+            AddressSpaceSlot::Live { process, root, .. } if process == start.process => root,
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if !matches!(
+            self.address_space_mutations[space_slot],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        let view = fault.retained_anonymous_view(start, mapping)?;
+        if view.state != MappingViewState::Reserved
+            || view.mapping != context.mapping
+            || view.epoch != context.mapping_epoch
+            || context.fault_page_gva < view.base
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let offset = context
+            .fault_page_gva
+            .checked_sub(view.base)
+            .ok_or(KernelStatus::StalePermit)?;
+        if offset % vm::PAGE_SIZE != 0
+            || offset >= view.size
+            || offset / vm::PAGE_SIZE != committed.page_index()
+            || context.mapping != mapping.id
+            || context.charge_owner != view.charge_owner
+            || context.origin
+                != (FaultOrigin {
+                    subject: start.context.subject,
+                    workspace: start.context.workspace.workspace,
+                    package_instance: start.context.package_instance,
+                })
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        if retained.start != start || retained.mapping != mapping {
+            return Err(KernelStatus::StalePermit);
+        }
+        let reply = resident.authorize_install(committed.page())?;
+        let mut adapter = AnonymousFaultInstallCommit {
+            vm: &mut self.vm,
+            resident,
+            terminal: &mut publish_terminal,
+            thread: context.thread,
+            address_space: context.address_space,
+            mapping: context.mapping,
+            mapping_epoch: context.mapping_epoch,
+            fault_page_gva: context.fault_page_gva,
+            object_page_index: view
+                .object_page_base
+                .checked_add(committed.page_index())
+                .ok_or(KernelStatus::InvalidDescriptor)?,
+            view,
+            view_root: root,
+            expected_resident: reply,
+            resolved,
+        };
+        fault.reply_fault_authorized(
+            caller,
+            context.reply,
+            FaultReplyResult::Install(InstallPage {
+                object_page_index: adapter.object_page_index,
+                final_permissions: MappingViewPerms {
+                    read: true,
+                    write: true,
+                    execute: false,
+                },
+                expected_mapping_epoch: context.mapping_epoch,
+                materialization: PageMaterialization::ExistingResident,
+                resident: reply,
+            }),
+            &mut adapter,
+        )
+    }
+
+    /// No PTE was installed. Release placement only after the journal proves terminal abort
+    /// (or proves this operation was never sent). The journal retains the exact abort tombstone.
+    pub(crate) fn abort_anonymous_layout<const FV: usize>(
+        &mut self,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FV>,
+        record: AnonymousVirtualLayoutReservation,
+    ) {
+        let slot = record.id.slot() as usize;
+        assert!(matches!(self.runtime_mappings[slot],
+            RuntimeAddressMappingSlot::AnonymousPrepared(found) if found == record));
+        fault.abort_anonymous_view_reservation(record.start, record.mapping);
+        let retired = RuntimeVirtualLayoutReservation::Anonymous(record);
+        self.runtime_mappings[slot] = match record.id.generation().checked_add(1) {
+            Some(next_generation) => RuntimeAddressMappingSlot::Vacant {
+                next_generation,
+                last_release: Some(retired),
+            },
+            None => RuntimeAddressMappingSlot::Retired(retired),
+        };
+    }
+}
+
+#[cfg(test)]
+#[path = "lifecycle_anonymous_tests.rs"]
+pub(crate) mod tests;

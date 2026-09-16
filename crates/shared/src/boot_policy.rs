@@ -13,6 +13,7 @@ use crate::{
     },
     invocation_policy::{invocation_policy_rules_are_canonical, InvocationPolicyRuleProfile},
     kernel_abi::{BulkBufferProfileKey, DmaWindowProfileKey, ExecutionClass, TrapAbiClass},
+    resource_policy::MemoryPageLimits,
     startup_abi::EntryContractId,
 };
 
@@ -21,6 +22,10 @@ use crate::invocation_policy::encode_invocation_policy_rule;
 
 #[cfg(feature = "boot-handoff")]
 pub const BOOT_SERVICE_SET_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootServiceSetPolicy v6\0";
+
+#[cfg(feature = "boot-handoff")]
+pub const BOOT_SERVICE_SET_MEMORY_POLICY_DIGEST_DOMAIN: &[u8] =
+    b"ScriptOS BootServiceSetPolicy v7\0";
 
 /// Lower canonical Sv39 user half.  A root's policy window may be any non-empty page-aligned
 /// subrange in this half; the machine profile, rather than this ABI crate, chooses the subrange.
@@ -340,12 +345,74 @@ impl MachineBootRootProfile<'_> {
     }
 }
 
+/// Protected reliable-capacity floors, expressed in 4KiB pages. These are disjoint budget
+/// classes, not caller-selectable pools. The resource owner must account for actual backing,
+/// metadata and extent rounding before admission; these values alone prove no free capacity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineMemoryReserves {
+    pub machine_pages: u64,
+    pub workspace_pages: u64,
+    pub pager_pages: u64,
+    pub reclaim_pages: u64,
+}
+
+impl MachineMemoryReserves {
+    pub const fn total_pages(self) -> Option<u64> {
+        let Some(total) = self.machine_pages.checked_add(self.workspace_pages) else {
+            return None;
+        };
+        let Some(total) = total.checked_add(self.pager_pages) else {
+            return None;
+        };
+        let Some(total) = total.checked_add(self.reclaim_pages) else {
+            return None;
+        };
+        if total > u64::MAX / ROOT_LAYOUT_PAGE_BYTES {
+            return None;
+        }
+        Some(total)
+    }
+}
+
+/// Logical child ceilings for the matching existing BootRoot identity, not a synthetic user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineBootRootMemoryPolicy {
+    pub root_role_id: u64,
+    pub limits: MemoryPageLimits,
+}
+
+/// Memory component of the same BootServiceSet policy. Root entries must exactly follow its
+/// canonical root order, including explicit zero ceilings for roots without runtime demand.
+/// The workspace identity/generation come from that set, never a second caller-supplied name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootServiceSetMemoryPolicyProfile<'profile> {
+    pub workspace: MemoryPageLimits,
+    pub reserves: MachineMemoryReserves,
+    pub roots: &'profile [MachineBootRootMemoryPolicy],
+}
+
+impl BootServiceSetMemoryPolicyProfile<'_> {
+    fn matches_roots(self, roots: &[MachineBootRootProfile<'_>]) -> bool {
+        self.workspace.is_well_formed()
+            && self.reserves.total_pages().is_some()
+            && self.roots.len() == roots.len()
+            && self.roots.iter().zip(roots).all(|(memory, root)| {
+                memory.root_role_id == root.root_role_id
+                    && memory.limits.fits_within(self.workspace)
+                    && memory.limits.virtual_pages
+                        <= (root.layout_window_end - root.layout_window_start)
+                            / ROOT_LAYOUT_PAGE_BYTES
+            })
+    }
+}
+
 /// Validated canonical root order and exact machine-policy allowlist for one generation.
 #[derive(Clone, Copy, Debug)]
 pub struct BootServiceSetPolicyProfile<'profile> {
     roots: &'profile [MachineBootRootProfile<'profile>],
     pm_root_index: u32,
     memory_handoff_root_index: u32,
+    runtime_memory: Option<&'profile BootServiceSetMemoryPolicyProfile<'profile>>,
 }
 
 impl<'profile> BootServiceSetPolicyProfile<'profile> {
@@ -396,7 +463,28 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
             roots,
             pm_root_index,
             memory_handoff_root_index,
+            runtime_memory: None,
         })
+    }
+
+    /// Explicit runtime-memory policy revision. Frozen C3 uses `new` and retains its v6 digest;
+    /// C4 construction must supply this component before computing its machine policy digest.
+    pub fn new_with_runtime_memory(
+        roots: &'profile [MachineBootRootProfile<'profile>],
+        memory: &'profile BootServiceSetMemoryPolicyProfile<'profile>,
+    ) -> Option<Self> {
+        let mut profile = Self::new(roots)?;
+        if !memory.matches_roots(roots) {
+            return None;
+        }
+        profile.runtime_memory = Some(memory);
+        Some(profile)
+    }
+
+    pub const fn runtime_memory(
+        self,
+    ) -> Option<&'profile BootServiceSetMemoryPolicyProfile<'profile>> {
+        self.runtime_memory
     }
 
     pub const fn roots(self) -> &'profile [MachineBootRootProfile<'profile>] {
@@ -418,7 +506,11 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
     #[cfg(feature = "boot-handoff")]
     pub fn policy_digest(self) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(BOOT_SERVICE_SET_POLICY_DIGEST_DOMAIN);
+        hasher.update(if self.runtime_memory.is_some() {
+            BOOT_SERVICE_SET_MEMORY_POLICY_DIGEST_DOMAIN
+        } else {
+            BOOT_SERVICE_SET_POLICY_DIGEST_DOMAIN
+        });
         hasher.update(&(self.roots.len() as u32).to_le_bytes());
         for (root_index, root) in self.roots.iter().copied().enumerate() {
             hasher.update(&(root_index as u32).to_le_bytes());
@@ -505,8 +597,28 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
                 hasher.update(&profile.buffer_deadline_window_ticks.to_le_bytes());
             }
         }
+        if let Some(memory) = self.runtime_memory {
+            hash_memory_limits(&mut hasher, memory.workspace);
+            hasher.update(&memory.reserves.machine_pages.to_le_bytes());
+            hasher.update(&memory.reserves.workspace_pages.to_le_bytes());
+            hasher.update(&memory.reserves.pager_pages.to_le_bytes());
+            hasher.update(&memory.reserves.reclaim_pages.to_le_bytes());
+            // Count/order are already fixed by the root table above. The explicit role closes
+            // accidental positional rebinding when the construction source changes its roster.
+            for root in memory.roots {
+                hasher.update(&root.root_role_id.to_le_bytes());
+                hash_memory_limits(&mut hasher, root.limits);
+            }
+        }
         *hasher.finalize().as_bytes()
     }
+}
+
+#[cfg(feature = "boot-handoff")]
+fn hash_memory_limits(hasher: &mut blake3::Hasher, limits: MemoryPageLimits) {
+    hasher.update(&limits.virtual_pages.to_le_bytes());
+    hasher.update(&limits.preserve_pages.to_le_bytes());
+    hasher.update(&limits.resident_pages.to_le_bytes());
 }
 
 const fn layout_window_is_well_formed(start: u64, end: u64, max_stack_random_padding: u64) -> bool {
@@ -729,6 +841,201 @@ mod tests {
         let mut changed_generation = roots;
         changed_generation[1].workspace_generation += 1;
         assert!(BootServiceSetPolicyProfile::new(&changed_generation).is_none());
+    }
+
+    const MEMORY_LIMITS: MemoryPageLimits = MemoryPageLimits {
+        virtual_pages: 1024,
+        preserve_pages: 512,
+        resident_pages: 256,
+    };
+    const ROOT_MEMORY: [MachineBootRootMemoryPolicy; 2] = [
+        MachineBootRootMemoryPolicy {
+            root_role_id: 1,
+            limits: MEMORY_LIMITS,
+        },
+        MachineBootRootMemoryPolicy {
+            root_role_id: 2,
+            limits: MEMORY_LIMITS,
+        },
+    ];
+    const MEMORY_POLICY: BootServiceSetMemoryPolicyProfile<'static> =
+        BootServiceSetMemoryPolicyProfile {
+            workspace: MEMORY_LIMITS,
+            reserves: MachineMemoryReserves {
+                machine_pages: 512,
+                workspace_pages: 512,
+                pager_pages: 128,
+                reclaim_pages: 64,
+            },
+            roots: &ROOT_MEMORY,
+        };
+
+    #[test]
+    fn memory_policy_requires_exact_roots_and_finite_independent_ceilings() {
+        let roots = [root(1, 0, true, false), root(2, 1, false, true)];
+        // Each child may reach the parent ceiling; this does not reserve their sum.
+        let set =
+            BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &MEMORY_POLICY).unwrap();
+        assert_eq!(set.runtime_memory(), Some(&MEMORY_POLICY));
+        assert!(BootServiceSetPolicyProfile::new(&roots)
+            .unwrap()
+            .runtime_memory()
+            .is_none());
+
+        for count in [0, 1] {
+            let policy = BootServiceSetMemoryPolicyProfile {
+                roots: &ROOT_MEMORY[..count],
+                ..MEMORY_POLICY
+            };
+            assert!(
+                BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &policy).is_none()
+            );
+        }
+        let mut wrong_roles = ROOT_MEMORY;
+        wrong_roles.swap(0, 1);
+        let policy = BootServiceSetMemoryPolicyProfile {
+            roots: &wrong_roles,
+            ..MEMORY_POLICY
+        };
+        assert!(BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &policy).is_none());
+
+        for dimension in 0..3 {
+            for value in [u64::MAX / 4096 + 1, u64::MAX] {
+                let mut policy = MEMORY_POLICY;
+                match dimension {
+                    0 => policy.workspace.virtual_pages = value,
+                    1 => policy.workspace.preserve_pages = value,
+                    _ => policy.workspace.resident_pages = value,
+                }
+                assert!(
+                    BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &policy).is_none()
+                );
+            }
+            let mut children = ROOT_MEMORY;
+            match dimension {
+                0 => children[1].limits.virtual_pages += 1,
+                1 => children[1].limits.preserve_pages += 1,
+                _ => children[1].limits.resident_pages += 1,
+            }
+            let policy = BootServiceSetMemoryPolicyProfile {
+                roots: &children,
+                ..MEMORY_POLICY
+            };
+            assert!(
+                BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &policy).is_none()
+            );
+        }
+        let mut narrow = roots;
+        narrow[1].layout_window_end = narrow[1].layout_window_start + 4096;
+        assert!(
+            BootServiceSetPolicyProfile::new_with_runtime_memory(&narrow, &MEMORY_POLICY).is_none()
+        );
+
+        let mut children = ROOT_MEMORY;
+        children[1].limits.preserve_pages = 0; // Reloadable residency does not need Preserve.
+        children[0].limits = MemoryPageLimits {
+            virtual_pages: 0,
+            preserve_pages: 0,
+            resident_pages: 0,
+        };
+        let policy = BootServiceSetMemoryPolicyProfile {
+            roots: &children,
+            ..MEMORY_POLICY
+        };
+        assert!(BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &policy).is_some());
+    }
+
+    #[test]
+    fn memory_reserves_reject_sum_and_byte_overflow() {
+        let roots = [root(1, 0, true, false), root(2, 1, false, true)];
+        assert_eq!(MEMORY_POLICY.reserves.total_pages(), Some(1216));
+        for dimension in 0..4 {
+            for value in [u64::MAX / 4096, u64::MAX] {
+                let mut policy = MEMORY_POLICY;
+                match dimension {
+                    0 => policy.reserves.machine_pages = value,
+                    1 => policy.reserves.workspace_pages = value,
+                    2 => policy.reserves.pager_pages = value,
+                    _ => policy.reserves.reclaim_pages = value,
+                }
+                assert!(
+                    BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &policy).is_none()
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn memory_policy_digest_binds_every_ceiling_reserve_and_charge_identity() {
+        let roots = [root(1, 0, true, false), root(2, 1, false, true)];
+        let live = BootServiceSetPolicyProfile::new(&roots)
+            .unwrap()
+            .policy_digest();
+        let digest = BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &MEMORY_POLICY)
+            .unwrap()
+            .policy_digest();
+        assert_ne!(digest, live);
+        for dimension in 0..7 {
+            let mut policy = MEMORY_POLICY;
+            match dimension {
+                0 => policy.workspace.virtual_pages += 1,
+                1 => policy.workspace.preserve_pages += 1,
+                2 => policy.workspace.resident_pages += 1,
+                3 => policy.reserves.machine_pages += 1,
+                4 => policy.reserves.workspace_pages += 1,
+                5 => policy.reserves.pager_pages += 1,
+                _ => policy.reserves.reclaim_pages += 1,
+            }
+            assert_ne!(
+                digest,
+                BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &policy)
+                    .unwrap()
+                    .policy_digest()
+            );
+        }
+        for index in 0..ROOT_MEMORY.len() {
+            for dimension in 0..3 {
+                let mut children = ROOT_MEMORY;
+                match dimension {
+                    0 => children[index].limits.virtual_pages -= 1,
+                    1 => children[index].limits.preserve_pages -= 1,
+                    _ => children[index].limits.resident_pages -= 1,
+                }
+                let policy = BootServiceSetMemoryPolicyProfile {
+                    roots: &children,
+                    ..MEMORY_POLICY
+                };
+                assert_ne!(
+                    digest,
+                    BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &policy)
+                        .unwrap()
+                        .policy_digest()
+                );
+            }
+        }
+        for dimension in 0..3 {
+            let mut changed = roots;
+            for root in &mut changed {
+                match dimension {
+                    0 => root.system_workspace_id += 1,
+                    1 => root.workspace_generation += 1,
+                    _ => root.charge_policy_revision += 1,
+                }
+            }
+            assert_ne!(
+                digest,
+                BootServiceSetPolicyProfile::new_with_runtime_memory(&changed, &MEMORY_POLICY)
+                    .unwrap()
+                    .policy_digest()
+            );
+        }
+        assert_eq!(
+            live,
+            BootServiceSetPolicyProfile::new(&roots)
+                .unwrap()
+                .policy_digest()
+        );
     }
 
     #[test]

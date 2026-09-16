@@ -68,9 +68,10 @@ use crate::{
         DeviceGenerationOwnerSlot, DmaControlPageAccess, ProductionDeviceGatewayTransport,
         ProductionDmaControlPage,
     },
-    endpoint::{EndpointAuthority, PublicationPermitArena},
+    endpoint::{EndpointAuthority, EndpointRoute, PublicationPermitArena},
     fault::{
-        FaultDispatchAuthority, ProductionResidentPageAuthority, ResidentCapabilityKey,
+        FaultBudgetPolicy, FaultDispatchAuthority, FaultOrigin, PagerBinding, PagerEpoch,
+        PreparedBootPagerActivation, ProductionResidentPageAuthority, ResidentCapabilityKey,
         ResidentPageAuthority,
     },
     invocation::InvocationArena,
@@ -79,7 +80,7 @@ use crate::{
         ProcessPublicationAccess, ResidentPageLifecycle, ResidentReleaseSite, StartCommitAuthority,
         StartFact, TerminationActor, TerminationCause, TerminationFact,
     },
-    memory_control::{MemoryControlAuthority, MemoryControlPhase},
+    memory_control::{ActiveMemoryControlFact, MemoryControlAuthority, MemoryControlPhase},
     objects::ObjectAuthority,
     production_runtime::{
         ProductionFaultAuthority, ProductionLifeAuthority, PRODUCTION_DEVICES,
@@ -256,6 +257,105 @@ pub struct ProductionBootGenerationState {
 }
 
 impl ProductionBootGenerationState {
+    /// Runtime workspace identity comes from the original authenticated semantic backing
+    /// replies. It cannot be established by an MM descriptor or inferred from a logical id.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn workspace_memory_identity(
+        &self,
+        ledger: &BootGenerationLedger,
+    ) -> Result<shared::device_gateway::WorkspaceResourceIdentity, KernelStatus> {
+        let generation = ledger.active_runtime_generation()?;
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        // SAFETY: initialized publishes this exact generation's adapter. The shared borrow
+        // under the runtime gate cannot overlap boot mutation or mailbox exchange.
+        unsafe { self.resident_gateway.assume_init_ref() }.workspace_memory_identity(generation)
+    }
+
+    /// Borrow the original mailbox adapter for an Active-generation promise transaction. The
+    /// caller still owns the current MemoryControl/target checks and the exact operation journal;
+    /// a wire state is never a lifecycle, mapping or writable-publication receipt.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn exchange_workspace_memory(
+        &mut self,
+        ledger: &BootGenerationLedger,
+        action: shared::workspace_memory_gateway::WorkspaceMemoryAction,
+        request: shared::workspace_memory_gateway::MemoryOperationRequest,
+    ) -> Result<
+        shared::workspace_memory_gateway::MemoryOperationState,
+        crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure,
+    > {
+        use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::NotSent;
+        let generation = ledger.active_runtime_generation().map_err(NotSent)?;
+        if !self.initialized {
+            return Err(NotSent(KernelStatus::WrongState));
+        }
+        if request.boot_generation != generation.raw() {
+            return Err(NotSent(KernelStatus::StalePermit));
+        }
+        // SAFETY: initialized publishes the original adapter, borrowed under the caller's sole
+        // runtime gate. No other resident cleanup or private mailbox exchange overlaps this call.
+        unsafe { self.resident_gateway.assume_init_mut() }
+            .exchange_workspace_memory(action, request)
+    }
+
+    /// Generation-exit recovery uses the same private mailbox after every started root has
+    /// retained D90. The original Revoking MemoryControl journal supplies the operation.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn exchange_exited_workspace_memory(
+        &mut self,
+        ledger: &BootGenerationLedger,
+        action: shared::workspace_memory_gateway::WorkspaceMemoryAction,
+        request: shared::workspace_memory_gateway::MemoryOperationRequest,
+    ) -> Result<
+        shared::workspace_memory_gateway::MemoryOperationState,
+        crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure,
+    > {
+        use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::NotSent;
+        use shared::workspace_memory_gateway::WorkspaceMemoryAction;
+        let _ = ledger.terminated_generation_roots().map_err(NotSent)?;
+        let generation = ledger
+            .generation()
+            .ok_or(NotSent(KernelStatus::WrongState))?;
+        if !self.initialized || action == WorkspaceMemoryAction::Materialize {
+            return Err(NotSent(KernelStatus::WrongState));
+        }
+        if request.boot_generation != generation.raw() {
+            return Err(NotSent(KernelStatus::StalePermit));
+        }
+        // SAFETY: initialized retains this generation's sole adapter; the idle runtime gate
+        // excludes every other mailbox exchange and backing mutation throughout recovery.
+        unsafe { self.resident_gateway.assume_init_mut() }
+            .exchange_workspace_memory(action, request)
+    }
+
+    /// Use the same adapter and exact current MMReady binding for runtime materialization.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn materialize_anonymous_page(
+        &mut self,
+        ledger: &BootGenerationLedger,
+        committed: crate::memory_control::CommittedAnonymousPage,
+    ) -> Result<
+        crate::boot_resident_gateway::AnonymousResidentBackingReceipt,
+        crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure,
+    > {
+        use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::NotSent;
+        let generation = ledger.active_runtime_generation().map_err(NotSent)?;
+        ledger
+            .validate_active_memory_control(committed.active())
+            .map_err(NotSent)?;
+        if !self.initialized {
+            return Err(NotSent(KernelStatus::WrongState));
+        }
+        if committed.request().boot_generation != generation.raw() {
+            return Err(NotSent(KernelStatus::StalePermit));
+        }
+        // SAFETY: initialized publishes this adapter; the caller keeps the sole runtime gate
+        // from the original live lifecycle/control projection through resident publication.
+        unsafe { self.resident_gateway.assume_init_mut() }.materialize_anonymous_page(committed)
+    }
+
     pub const fn new() -> Self {
         Self {
             materializer: MaybeUninit::uninit(),
@@ -2482,6 +2582,271 @@ pub(crate) fn close_production_inventory_rollback(
     }
 }
 
+/// Temporary joint proof; no new pager registry or persistent Ready owner. In particular the
+/// Endpoint publication epoch is retained independently of the first generation-local PagerEpoch.
+#[must_use = "commit pager activation in the joint mapping tail or discard the entire plan"]
+pub(crate) struct PreparedReadyBootPagerActivation {
+    authority: ReadyBootPagerBinding,
+    fault: PreparedBootPagerActivation,
+}
+
+/// One temporary observation of the existing Ready/control/Endpoint authorities. Shared by first
+/// activation and anonymous publication; no persistent pager policy or duplicate authorization.
+#[derive(PartialEq, Eq)]
+pub(crate) struct ReadyBootPagerBinding {
+    active: ActiveMemoryControlFact,
+    target: StartFact,
+    control_capability: crate::capability::Capability,
+    endpoint_capability: crate::capability::Capability,
+    route: EndpointRoute,
+    binding: PagerBinding,
+}
+
+impl ReadyBootPagerBinding {
+    pub(crate) fn binding(&self) -> PagerBinding {
+        self.binding
+    }
+}
+
+/// Authenticate the original MM Ready, current full lifecycle facts and published provider.
+/// No Native selector, ordinary invocation or MemoryControlEpoch can choose the fault route.
+pub(crate) fn authorize_ready_boot_pager_binding<
+    const P: usize,
+    const T: usize,
+    const L: usize,
+    const H: usize,
+    const A: usize,
+    const U: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+    const VM: usize,
+    const E: usize,
+    const Q: usize,
+    const WT: usize,
+    const WS: usize,
+    const WR: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+    control: &MemoryControlAuthority,
+    endpoints: &EndpointAuthority<'_, E, Q, WT, WS, WR>,
+    target: StartFact,
+    now: Deadline,
+) -> Result<ReadyBootPagerBinding, KernelStatus> {
+    use shared::kernel_abi::{ENDPOINT_RIGHT_RECEIVE, ENDPOINT_RIGHT_WAIT_RECEIVE};
+    use shared::memory_service::{
+        MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    };
+    let active = ledger.active_mm_pager_owner(target)?;
+    let mm_start = active.start();
+    if lifecycle.start_fact(mm_start.process)? != mm_start
+        || lifecycle.start_fact(target.process)? != target
+        || control.active_fact(active.object(), mm_start)? != active
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let table = lifecycle.process_handle_table(mm_start.process)?;
+    let (_, control_capability) = table
+        .unique_occupied_handle_for_object(active.object())?
+        .ok_or(KernelStatus::OperationDenied)?;
+    // This is a kernel Ready observation, not a MemoryControl operation. No operation right or
+    // caller-supplied budget is consumed, but the original owned observation must still be live.
+    if control_capability.is_borrowed() {
+        return Err(KernelStatus::OperationDenied);
+    }
+    control_capability
+        .grant
+        .permits(
+            Rights::from_bits(0),
+            now,
+            0,
+            control.current_revocation(active.object())?,
+        )
+        .map_err(map_grant_use_error)?;
+    let receive = Rights::from_bits(ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE);
+    let handle = shared::system_boot::mm_system_memory_endpoint_handle();
+    let endpoint_capability = *table.resolve(handle, HandleType::Endpoint, receive)?;
+    if endpoint_capability.is_borrowed()
+        || table.unique_occupied_handle_for_object(endpoint_capability.object)?
+            != Some((handle, endpoint_capability))
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
+    endpoint_capability
+        .grant
+        .permits(
+            receive,
+            now,
+            0,
+            endpoints.current_revocation(endpoint_capability.object)?,
+        )
+        .map_err(map_grant_use_error)?;
+    let route = endpoints.route(endpoint_capability.object)?;
+    if route.provider != mm_start.process
+        || route.publication.package_instance_id != [mm_start.context.package_instance.raw(), 0]
+        || route.publication.workspace_id != [mm_start.context.workspace.workspace.raw(), 0]
+        || route.publication.interface_id != MM_SYSTEM_MEMORY_INTERFACE_ID
+        || route.publication.interface_revision != MM_SYSTEM_MEMORY_INTERFACE_REVISION
+        || route.publication.operation_set_id != MM_SYSTEM_MEMORY_OPERATION_SET_ID
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    // Published Endpoint already owns the BootServiceSet policy seal. Faults use a kernel-only
+    // receive source in that Endpoint; no ordinary Invocation policy grants a fault-origin right.
+    let binding = PagerBinding {
+        address_space: target.address_space,
+        endpoint: endpoint_capability.object,
+        pager: mm_start.process,
+        epoch: PagerEpoch::new(1).ok_or(KernelStatus::InvalidDescriptor)?,
+        budget: FaultBudgetPolicy {
+            per_thread: 1,
+            // Original globally reserved Thread slots bound all AS backlogs together. This is
+            // a ceiling, not a promise of T additional records per AS or ordinary FIFO capacity.
+            per_address_space: u32::try_from(T).map_err(|_| KernelStatus::ResourceExhausted)?,
+        },
+    };
+    Ok(ReadyBootPagerBinding {
+        active,
+        target,
+        control_capability,
+        endpoint_capability,
+        route,
+        binding,
+    })
+}
+
+pub(crate) fn preflight_ready_boot_pager_activation<
+    const P: usize,
+    const T: usize,
+    const L: usize,
+    const H: usize,
+    const A: usize,
+    const U: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+    const VM: usize,
+    const E: usize,
+    const Q: usize,
+    const WT: usize,
+    const WS: usize,
+    const WR: usize,
+    const FV: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+    control: &MemoryControlAuthority,
+    endpoints: &EndpointAuthority<'_, E, Q, WT, WS, WR>,
+    fault: &FaultDispatchAuthority<T, A, FV>,
+    target: StartFact,
+    now: Deadline,
+) -> Result<PreparedReadyBootPagerActivation, KernelStatus> {
+    let authority =
+        authorize_ready_boot_pager_binding(ledger, lifecycle, control, endpoints, target, now)?;
+    let fault = fault.preflight_boot_pager_activation(
+        authority.binding,
+        target.process,
+        target.lifecycle_epoch,
+        FaultOrigin {
+            subject: target.context.subject,
+            workspace: target.context.workspace.workspace,
+            package_instance: target.context.package_instance,
+        },
+    )?;
+    Ok(PreparedReadyBootPagerActivation { authority, fault })
+}
+
+/// Finish a successful original HS Reserve before the formal caller can observe live success.
+/// The runtime gate covers every authority read and both mechanical commits; no user payload
+/// selects the pager. Frozen owners only retain the commitment and never publish new views.
+#[cfg(feature = "c4-memory-import")]
+pub(crate) fn publish_ready_anonymous_layout<
+    const P: usize,
+    const T: usize,
+    const L: usize,
+    const H: usize,
+    const A: usize,
+    const U: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+    const VM: usize,
+    const E: usize,
+    const Q: usize,
+    const WT: usize,
+    const WS: usize,
+    const WR: usize,
+    const FV: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+    control: &MemoryControlAuthority,
+    endpoints: &EndpointAuthority<'_, E, Q, WT, WS, WR>,
+    fault: &mut FaultDispatchAuthority<T, A, FV>,
+    reservation: crate::lifecycle::AnonymousVirtualLayoutReservation,
+    now: Deadline,
+) -> Result<(), KernelStatus> {
+    if !lifecycle.preflight_anonymous_layout_publication(fault, reservation)? {
+        return Ok(());
+    }
+    let target = reservation.start();
+    let authority =
+        authorize_ready_boot_pager_binding(ledger, lifecycle, control, endpoints, target, now)?;
+    match fault.preflight_anonymous_view_publication(
+        target,
+        reservation.mapping(),
+        authority.binding,
+    ) {
+        Ok(prepared) => {
+            fault.commit_anonymous_view_publication(prepared);
+            Ok(())
+        }
+        Err(KernelStatus::AlreadyCompleted) => Ok(()),
+        Err(status) => Err(status),
+    }
+}
+
+/// Re-read every original authority before the first effect. A stale plan is rejected without
+/// changing the route, Wired prefix, FaultWait, Endpoint queue or MM control. The caller must
+/// finish the remaining mapping/VM preflights before this tail and keep the same runtime gate
+/// through their infallible commits; no public operation exposes a standalone activation.
+pub(crate) fn commit_ready_boot_pager_activation<
+    const P: usize,
+    const T: usize,
+    const L: usize,
+    const H: usize,
+    const A: usize,
+    const U: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+    const VM: usize,
+    const E: usize,
+    const Q: usize,
+    const WT: usize,
+    const WS: usize,
+    const WR: usize,
+    const FV: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+    control: &MemoryControlAuthority,
+    endpoints: &EndpointAuthority<'_, E, Q, WT, WS, WR>,
+    fault: &mut FaultDispatchAuthority<T, A, FV>,
+    prepared: PreparedReadyBootPagerActivation,
+    now: Deadline,
+) -> Result<(), KernelStatus> {
+    let current = preflight_ready_boot_pager_activation(
+        ledger,
+        lifecycle,
+        control,
+        endpoints,
+        fault,
+        prepared.authority.target,
+        now,
+    )?;
+    if current.authority != prepared.authority || current.fault != prepared.fault {
+        return Err(KernelStatus::StalePermit);
+    }
+    fault.validate_prepared_boot_pager_activation(&prepared.fault)?;
+    fault.commit_boot_pager_activation(prepared.fault);
+    Ok(())
+}
+
 /// Production-shaped ordinary BootRoot Ready joint gate. SYSTEM MM is excluded by the ledger: its Ready bit
 /// belongs to the later memory-handoff ownership transfer.
 pub(crate) fn publish_production_boot_root_ready<
@@ -2606,6 +2971,7 @@ pub(crate) fn project_production_mm_device_layout<
     const AUTHORITIES: usize,
     PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
     const VM_POOL: usize,
+    const FAULT_VIEWS: usize,
 >(
     ledger: &BootGenerationLedger,
     lifecycle: &mut StartCommitAuthority<
@@ -2618,6 +2984,7 @@ pub(crate) fn project_production_mm_device_layout<
         PUB,
         VM_POOL,
     >,
+    fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FAULT_VIEWS>,
     memory_control: &MemoryControlAuthority,
     mm_process: ObjectRef,
     target_address_space: AddressSpaceId,
@@ -2634,6 +3001,7 @@ pub(crate) fn project_production_mm_device_layout<
         return Err(KernelStatus::OperationDenied);
     }
     lifecycle.project_device_layout_reservation(
+        fault,
         target_address_space,
         reservation,
         gva,

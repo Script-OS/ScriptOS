@@ -1068,6 +1068,8 @@ mod tests {
 
     fn valid_blueprint() -> BootRootBlueprint {
         BootRootBlueprint {
+            #[cfg(feature = "c4-memory-import")]
+            memory_limits: crate::boot_generation::memory_limits_for_test(),
             root_index: 0,
             role: RootRoleId::new(9).unwrap(),
             dependency_mask: 0,

@@ -25,7 +25,11 @@ FORMAL_BLOCK_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-bloc
 FORMAL_RNG_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-rng"
 FORMAL_ENTROPY_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-entropy"
 FORMAL_RAW_STORE_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-raw-store"
-FORMAL_CHECKED_C3_PROFILE_SOURCE=machines/qemu-virt-m1-c3-exact-seven-profile.rs
+FORMAL_PACKAGE_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-package"
+FORMAL_IDENTITY_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-identity"
+FORMAL_CREDENTIAL_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-credential"
+FORMAL_ASSEMBLER_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-assembler"
+FORMAL_CHECKED_C3_PROFILE_SOURCE=machines/qemu-virt-m1-profile.rs
 FORMAL_ROOT_STACK_BYTES=65536
 FORMAL_SYSTEM_WORKSPACE_ID=1
 FORMAL_SYSTEM_WORKSPACE_GENERATION=1
@@ -34,32 +38,57 @@ FORMAL_CHARGE_POLICY_REVISION=1
 FORMAL_KERNEL_STACK_BYTES=65536
 FORMAL_KERNEL_PAGE_TABLE_BYTES=262144
 FORMAL_GENERATION_SEQUENCE=1
-FORMAL_RAW_IMAGE_BYTES=67108864
+FORMAL_RAW_IMAGE_BYTES=100663296
 FORMAL_SOURCE_REVISION_DIGEST=1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 FORMAL_SOURCE_CONTENT_DIGEST=2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 FORMAL_BUILD_ENVIRONMENT_DIGEST=3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 FORMAL_BUILDER_IDENTITY=4123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 FORMAL_NATIVE_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
+    -Z emit-stack-sizes=y -C jump-tables=no \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
     -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
     -C link-arg=-Tcrates/runtime-native/linker.ld"
 FORMAL_DRIVER_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
+    -Z emit-stack-sizes=y -C jump-tables=no \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
     -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
     -C link-arg=-Tcrates/runtime-native/driver-linker.ld"
 FORMAL_RAW_STORE_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
+    -Z emit-stack-sizes=y -C jump-tables=no \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
     -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
     -C link-arg=-Tcrates/runtime-native/raw-store-linker.ld"
 FORMAL_ENTROPY_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
+    -Z emit-stack-sizes=y -C jump-tables=no \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
     -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
     -C link-arg=-Tcrates/runtime-native/entropy-linker.ld"
 FORMAL_AUDIT_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
+    -Z emit-stack-sizes=y -C jump-tables=no \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
     -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
     -C link-arg=-Tcrates/runtime-native/audit-linker.ld"
-FORMAL_NATIVE_CARGO_CONTRACT="-Z json-target-spec; -Z build-std=core,compiler_builtins; -Z build-std-features=compiler-builtins-mem"
+FORMAL_PACKAGE_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
+    -Z emit-stack-sizes=y -C jump-tables=no \
+    -C link-arg=-pie -C link-arg=--no-dynamic-linker \
+    -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
+    -C link-arg=-Tcrates/runtime-native/package-linker.ld"
+FORMAL_IDENTITY_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
+    -Z emit-stack-sizes=y -C jump-tables=no \
+    -C link-arg=-pie -C link-arg=--no-dynamic-linker \
+    -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
+    -C link-arg=-Tcrates/runtime-native/identity-linker.ld"
+FORMAL_CREDENTIAL_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
+    -Z emit-stack-sizes=y -C jump-tables=no \
+    -C link-arg=-pie -C link-arg=--no-dynamic-linker \
+    -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
+    -C link-arg=-Tcrates/runtime-native/credential-linker.ld"
+FORMAL_ASSEMBLER_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
+    -Z emit-stack-sizes=y -C jump-tables=no \
+    -C link-arg=-pie -C link-arg=--no-dynamic-linker \
+    -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
+    -C link-arg=-Tcrates/runtime-native/assembler-linker.ld"
+FORMAL_NATIVE_CARGO_CONTRACT="-Z json-target-spec; -Z build-std=core,compiler_builtins; -Z build-std-features=compiler-builtins-mem; --release --target targets/scriptos-rv64.json --features c4-memory-import"
 
 if ! command -v rustup >/dev/null 2>&1; then
     echo "formal ABI verification requires rustup" >&2
@@ -171,10 +200,16 @@ cd "$REPO_ROOT"
 
 # Homebrew cargo + rustup target sysroot 会产生误导性的 missing core；cargo/rustc
 # 必须来自同一 toolchain。
-env RUSTC="$RUSTC_BIN" "$CARGO_BIN" test \
+env RUSTC="$RUSTC_BIN" RUST_MIN_STACK=67108864 "$CARGO_BIN" test \
     -p shared -p security -p layout-core -p entropy-core -p packaging -p runtime-native \
     -p scriptos-system-services -p sos-kernel --lib --release
+# Host fixtures of the selected eleven-root runtime must exercise the same local feature gates.
+# This host test-thread stack does not change any target stack or its ELF proof budget.
+env RUSTC="$RUSTC_BIN" RUST_MIN_STACK=67108864 "$CARGO_BIN" test \
+    -p mem -p runtime-native -p shared -p scriptos-system-services -p sos-kernel --lib --release \
+    --features runtime-native/c4-memory-import,shared/c4-memory-import,scriptos-system-services/c4-memory-import,sos-kernel/formal-c3,sos-kernel/c4-memory-import
 env RUSTC="$RUSTC_BIN" "$CARGO_BIN" check -p packaging --bins --release
+python3 "$SCRIPT_DIR/test-formal-c3-qemu.py"
 
 # `layout-core` 与 `entropy-core` 都是 authority-free、no_std 纯机制；
 # 必须连同当前 SYSTEM MM consumer 独立证明可在正式 RV64 目标构建，不能只因
@@ -215,8 +250,8 @@ env \
     -p runtime-native --release --target "$FORMAL_NATIVE_TARGET" \
     --bin scriptos-native-contract-probe
 
-# The seven C3 SYSTEM roots use the same target/runtime contract as ordinary Native VU code. They
-# are built first so the checked exact-seven machine profile can be regenerated before formal boot.
+# The PM and MM SYSTEM roots use the same target/runtime contract as ordinary Native VU code. All
+# SYSTEM service builds below enable the C4 memory-import contract before profile generation.
 env \
     RUSTC="$FORMAL_RUSTC_BIN" \
     RUSTFLAGS="$FORMAL_NATIVE_CODEGEN_CONTRACT" \
@@ -225,6 +260,7 @@ env \
     -Z build-std=core,compiler_builtins \
     -Z build-std-features=compiler-builtins-mem \
     -p scriptos-system-services --release --target "$FORMAL_NATIVE_TARGET" \
+    --features c4-memory-import \
     --bin scriptos-pm --bin scriptos-mm
 
 # Audit owns one exact writable spool PT_LOAD. Its linker contract is an authenticated input to
@@ -237,6 +273,7 @@ env \
     -Z build-std=core,compiler_builtins \
     -Z build-std-features=compiler-builtins-mem \
     -p scriptos-system-services --release --target "$FORMAL_NATIVE_TARGET" \
+    --features c4-memory-import \
     --bin scriptos-audit
 
 # Device drivers use the same Native target but a stricter linker contract: the dedicated DMA
@@ -249,10 +286,11 @@ env \
     -Z build-std=core,compiler_builtins \
     -Z build-std-features=compiler-builtins-mem \
     -p scriptos-system-services --release --target "$FORMAL_NATIVE_TARGET" \
+    --features c4-memory-import \
     --bin scriptos-block --bin scriptos-rng
 
-# C3 Raw Store is mount-only: its two exact owner-local 4KiB block buffers are separate
-# zero-file-byte RW PT_LOADs. It carries no client domain and no ObjectPut staging segment.
+# C4 Raw Store keeps two exact owner-local 4KiB block buffers and a scratch PT_LOAD whose
+# trailing 256 pages are the zero-file-byte ObjectPut staging segment.
 env \
     RUSTC="$FORMAL_RUSTC_BIN" \
     RUSTFLAGS="$FORMAL_RAW_STORE_CODEGEN_CONTRACT" \
@@ -261,9 +299,10 @@ env \
     -Z build-std=core,compiler_builtins \
     -Z build-std-features=compiler-builtins-mem \
     -p scriptos-system-services --release --target "$FORMAL_NATIVE_TARGET" \
+    --features c4-memory-import \
     --bin scriptos-raw-store
 
-# Entropy is the seventh exact-seven SYSTEM root and has three exact writable pages as producer-visible
+# Entropy is one of the eleven SYSTEM roots and has three exact writable pages as producer-visible
 # ELF input. Generation reachability still depends on the later formal/raw closure in this gate.
 env \
     RUSTC="$FORMAL_RUSTC_BIN" \
@@ -273,7 +312,29 @@ env \
     -Z build-std=core,compiler_builtins \
     -Z build-std-features=compiler-builtins-mem \
     -p scriptos-system-services --release --target "$FORMAL_NATIVE_TARGET" \
+    --features c4-memory-import \
     --bin scriptos-entropy
+
+for formal_service_spec in \
+    "package:$FORMAL_PACKAGE_CODEGEN_CONTRACT:scriptos-package" \
+    "identity:$FORMAL_IDENTITY_CODEGEN_CONTRACT:scriptos-identity" \
+    "credential:$FORMAL_CREDENTIAL_CODEGEN_CONTRACT:scriptos-credential" \
+    "assembler:$FORMAL_ASSEMBLER_CODEGEN_CONTRACT:scriptos-assembler"
+do
+    formal_service_args=${formal_service_spec#*:}
+    formal_service_codegen=${formal_service_args%:*}
+    formal_service_bin=${formal_service_args##*:}
+    env \
+        RUSTC="$FORMAL_RUSTC_BIN" \
+        RUSTFLAGS="$formal_service_codegen" \
+        "$FORMAL_CARGO_BIN" build \
+        -Z json-target-spec \
+        -Z build-std=core,compiler_builtins \
+        -Z build-std-features=compiler-builtins-mem \
+        -p scriptos-system-services --release --target "$FORMAL_NATIVE_TARGET" \
+        --features c4-memory-import \
+        --bin "$formal_service_bin"
+done
 
 if [ ! -f "$FORMAL_NATIVE_PROBE_ELF" ]; then
     echo "formal Native contract probe ELF missing after build: $FORMAL_NATIVE_PROBE_ELF" >&2
@@ -307,6 +368,22 @@ if [ ! -f "$FORMAL_RAW_STORE_ELF" ]; then
     echo "formal raw-store SYSTEM root ELF missing after build: $FORMAL_RAW_STORE_ELF" >&2
     exit 1
 fi
+if [ ! -f "$FORMAL_PACKAGE_ELF" ]; then
+    echo "formal package SYSTEM root ELF missing after build: $FORMAL_PACKAGE_ELF" >&2
+    exit 1
+fi
+if [ ! -f "$FORMAL_IDENTITY_ELF" ]; then
+    echo "formal identity SYSTEM root ELF missing after build: $FORMAL_IDENTITY_ELF" >&2
+    exit 1
+fi
+if [ ! -f "$FORMAL_CREDENTIAL_ELF" ]; then
+    echo "formal credential SYSTEM root ELF missing after build: $FORMAL_CREDENTIAL_ELF" >&2
+    exit 1
+fi
+if [ ! -f "$FORMAL_ASSEMBLER_ELF" ]; then
+    echo "formal assembler SYSTEM root ELF missing after build: $FORMAL_ASSEMBLER_ELF" >&2
+    exit 1
+fi
 
 cleanup_formal_artifacts() {
     case "${FORMAL_ARTIFACT_DIR:-}" in
@@ -331,10 +408,10 @@ trap 'trap - EXIT HUP INT TERM; cleanup_formal_artifacts; exit 143' TERM
 FORMAL_PROVENANCE_KEY="$FORMAL_ARTIFACT_DIR/formal-provenance-test-key.der"
 printf '\060\056\002\001\000\060\005\006\003\053\145\160\004\042\004\040\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123' > "$FORMAL_PROVENANCE_KEY"
 
-# D125's checked machine profile is generated from these exact seven root ELFs. Byte equality is the
-# linearization gate: formal boot and SoS builds may begin only after the fixed machine source has
-# proved that it describes this build's artifacts and canonical policy inputs exactly.
-FORMAL_GENERATED_C3_PROFILE_SOURCE="$FORMAL_ARTIFACT_DIR/qemu-virt-m1-c3-exact-seven-profile.rs"
+# D125's checked machine profile is generated from these exact eleven root ELFs. Byte equality is
+# the linearization gate: formal boot and SoS builds may begin only after the fixed machine source
+# has proved that it describes this build's artifacts and canonical policy inputs exactly.
+FORMAL_GENERATED_C3_PROFILE_SOURCE="$FORMAL_ARTIFACT_DIR/qemu-virt-m1-profile.rs"
 env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --bin build-c3-profile-source -- \
     --pm-elf "$FORMAL_PM_ELF" \
@@ -344,6 +421,10 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --rng-elf "$FORMAL_RNG_ELF" \
     --raw-store-elf "$FORMAL_RAW_STORE_ELF" \
     --entropy-elf "$FORMAL_ENTROPY_ELF" \
+    --package-elf "$FORMAL_PACKAGE_ELF" \
+    --identity-elf "$FORMAL_IDENTITY_ELF" \
+    --credential-elf "$FORMAL_CREDENTIAL_ELF" \
+    --assembler-elf "$FORMAL_ASSEMBLER_ELF" \
     --stack-bytes "$FORMAL_ROOT_STACK_BYTES" \
     --system-workspace-id "$FORMAL_SYSTEM_WORKSPACE_ID" \
     --workspace-generation "$FORMAL_SYSTEM_WORKSPACE_GENERATION" \
@@ -362,6 +443,14 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --raw-linker-script crates/runtime-native/raw-store-linker.ld \
     --entropy-codegen-contract "$FORMAL_ENTROPY_CODEGEN_CONTRACT" \
     --entropy-linker-script crates/runtime-native/entropy-linker.ld \
+    --package-codegen-contract "$FORMAL_PACKAGE_CODEGEN_CONTRACT" \
+    --package-linker-script crates/runtime-native/package-linker.ld \
+    --identity-codegen-contract "$FORMAL_IDENTITY_CODEGEN_CONTRACT" \
+    --identity-linker-script crates/runtime-native/identity-linker.ld \
+    --credential-codegen-contract "$FORMAL_CREDENTIAL_CODEGEN_CONTRACT" \
+    --credential-linker-script crates/runtime-native/credential-linker.ld \
+    --assembler-codegen-contract "$FORMAL_ASSEMBLER_CODEGEN_CONTRACT" \
+    --assembler-linker-script crates/runtime-native/assembler-linker.ld \
     --source-revision-digest "$FORMAL_SOURCE_REVISION_DIGEST" \
     --source-content-digest "$FORMAL_SOURCE_CONTENT_DIGEST" \
     --build-environment-digest "$FORMAL_BUILD_ENVIRONMENT_DIGEST" \
@@ -369,7 +458,7 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --provenance-signing-key "$FORMAL_PROVENANCE_KEY" \
     > "$FORMAL_GENERATED_C3_PROFILE_SOURCE"
 if ! cmp -s "$FORMAL_GENERATED_C3_PROFILE_SOURCE" "$FORMAL_CHECKED_C3_PROFILE_SOURCE"; then
-    echo "generated exact-seven C3 profile does not match $FORMAL_CHECKED_C3_PROFILE_SOURCE" >&2
+    echo "generated eleven-root C4 profile does not match $FORMAL_CHECKED_C3_PROFILE_SOURCE" >&2
     exit 1
 fi
 
@@ -379,7 +468,7 @@ env \
         -Z emit-stack-sizes -C jump-tables=no -C llvm-args=--enable-machine-outliner=never" \
     "$FORMAL_CARGO_BIN" build -Z build-std=core,compiler_builtins \
     -Z build-std-features=compiler-builtins-mem \
-    -p boot --release --target "$TARGET" --features formal-c3 --bin boot-formal-c3
+    -p boot --release --target "$TARGET" --features formal-c3,c4-memory-import --bin boot-formal-c3
 
 # The formal SoS is a distinct zero-based ET_DYN built with a PIC core/sysroot. Falling back to
 # the precompiled none-elf core would reintroduce R_RISCV_64 and is therefore forbidden.
@@ -396,7 +485,7 @@ env \
     -Z build-std=core,compiler_builtins \
     -Z build-std-features=compiler-builtins-mem \
     -p sos-kernel --release --target "$FORMAL_NATIVE_TARGET" \
-    --features formal-c3 --bin sos-kernel-formal-c3
+    --features formal-c3,c4-memory-import --bin sos-kernel-formal-c3
 
 if [ ! -f "$FORMAL_BOOT_ELF" ]; then
     echo "formal C3 boot ELF missing after build: $FORMAL_BOOT_ELF" >&2
@@ -656,9 +745,11 @@ FORMAL_IPC_TOKEN_LIMIT_BYTES=$((0x$(formal_absolute_offset_anchor FORMAL_IPC_LIV
 FORMAL_NON_IPC_RESERVE_BYTES=$((0x$(formal_absolute_offset_anchor FORMAL_NON_IPC_STACK_RESERVE_BYTES_ANCHOR)))
 FORMAL_TERMINAL_PHASE_A_BYTES=$((0x$(formal_absolute_offset_anchor FORMAL_TERMINAL_PHASE_A_LIVE_TOKEN_BYTES_ANCHOR)))
 FORMAL_TERMINAL_PHASE_B_BYTES=$((0x$(formal_absolute_offset_anchor FORMAL_TERMINAL_PHASE_B_LIVE_TOKEN_BYTES_ANCHOR)))
-if [ "$FORMAL_RUNTIME_STACK_BYTES" -ne 262144 ] \
-    || [ "$FORMAL_IPC_TOKEN_LIMIT_BYTES" -ne 245760 ] \
-    || [ "$FORMAL_NON_IPC_RESERVE_BYTES" -ne 16384 ] \
+case "$FORMAL_RUNTIME_STACK_BYTES:$FORMAL_IPC_TOKEN_LIMIT_BYTES" in
+    524288:507904) ;;
+    *) echo "formal runtime stack/token profile ELF anchors are invalid" >&2; exit 1 ;;
+esac
+if [ "$FORMAL_NON_IPC_RESERVE_BYTES" -ne 16384 ] \
     || [ "$FORMAL_TERMINAL_PHASE_A_BYTES" -gt "$FORMAL_IPC_TOKEN_LIMIT_BYTES" ] \
     || [ "$FORMAL_TERMINAL_PHASE_B_BYTES" -gt "$FORMAL_IPC_TOKEN_LIMIT_BYTES" ] \
     || [ $((FORMAL_IPC_TOKEN_LIMIT_BYTES + FORMAL_NON_IPC_RESERVE_BYTES)) -gt "$FORMAL_RUNTIME_STACK_BYTES" ]
@@ -1078,6 +1169,11 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         formal_handle_active_endpoint_wait \
         formal_handle_pm_active_child_wait \
         formal_handle_pm_bootstrap_audit_wait \
+        formal_handle_mm_capability \
+        formal_handle_memory_fault \
+        formal_handle_mm_fault_capability \
+        formal_handle_fault_terminal \
+        formal_handle_pager_pm_terminal \
         formal_handle_ordinary_capability \
         formal_handle_ordinary_invoke_start \
         formal_handle_ordinary_invocation_cancel \
@@ -1086,6 +1182,7 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         formal_handle_ordinary_snapshot_control_buffer \
         formal_handle_ordinary_clock_now \
         formal_handle_ordinary_describe_boot_context \
+        formal_handle_boot_fault_key_install \
         formal_handle_ordinary_device_request \
         formal_handle_ordinary_buffer_describe_local_window \
         formal_handle_ordinary_buffer_close \
@@ -2346,6 +2443,118 @@ verify_native_vu_elf() {
     printf '%s\n' "$native_nm" | rg -q '^0000000000000000 [tT] _start$'
 }
 
+# Every production Native root gets the same conservative call-graph proof as the resident
+# admission evidence. The Python fragment only extracts facts from this ELF; the repository's
+# formal AWK graph/depth verifiers remain authoritative for unknown indirect transfers, cycles,
+# and reachable frame depth.
+verify_native_call_depth() {
+    formal_native_depth_elf=$1
+    formal_native_depth_label=$2
+    formal_native_depth_slug=$3
+    formal_native_depth_symbols="$FORMAL_ARTIFACT_DIR/native-$formal_native_depth_slug-symbols.txt"
+    formal_native_depth_sizes="$FORMAL_ARTIFACT_DIR/native-$formal_native_depth_slug-stack-sizes.txt"
+    formal_native_depth_objdump="$FORMAL_ARTIFACT_DIR/native-$formal_native_depth_slug.objdump"
+    formal_native_depth_functions="$FORMAL_ARTIFACT_DIR/native-$formal_native_depth_slug-functions.in"
+    formal_native_depth_graph="$FORMAL_ARTIFACT_DIR/native-$formal_native_depth_slug-call-depth.in"
+    formal_native_depth_report="$FORMAL_ARTIFACT_DIR/native-$formal_native_depth_slug-call-depth.out"
+    "$READELF_BIN" -sW "$formal_native_depth_elf" > "$formal_native_depth_symbols"
+    "$READELF_BIN" --stack-sizes "$formal_native_depth_elf" > "$formal_native_depth_sizes"
+    "$OBJDUMP_BIN" -d -z --no-show-raw-insn --no-print-imm-hex -M no-aliases \
+        "$formal_native_depth_elf" > "$formal_native_depth_objdump"
+    if ! python3 - "$formal_native_depth_label" "$formal_native_depth_symbols" \
+        "$formal_native_depth_sizes" "$formal_native_depth_objdump" \
+        "$formal_native_depth_functions" "$formal_native_depth_graph" \
+        "$FORMAL_ROOT_STACK_BYTES" "$FORMAL_BLAKE3_MAX_ACTIVE_FRAMES" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+label, symbols_path, sizes_path, objdump_path, functions_path, graph_path, limit, recursion_bound = sys.argv[1:]
+limit = int(limit)
+recursion_bound = int(recursion_bound)
+symbols = Path(symbols_path).read_text()
+sizes = Path(sizes_path).read_text()
+objdump = Path(objdump_path).read_text()
+
+def fail(message):
+    print(f"{label}: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+functions = []
+for line in symbols.splitlines():
+    words = line.split()
+    if len(words) >= 8 and words[3] == "FUNC" and words[-1]:
+        functions.append((words[-1], words[1], words[2]))
+if not any(name == "_start" for name, _, _ in functions):
+    fail("ELF symbol table has no FUNC _start range")
+
+start_match = re.search(
+    r"(?m)^[0-9a-fA-F]+ <_start>:\n(.*?)(?=^[0-9a-fA-F]+ <|\Z)",
+    objdump,
+    re.S,
+)
+if start_match is None:
+    fail("disassembly has no _start body")
+start_body = start_match.group(1)
+if re.search(r"\bsp\b", start_body):
+    fail("_start references sp before entering Native Rust")
+start_instructions = [
+    line for line in start_body.splitlines()
+    if re.match(r"^\s*[0-9a-fA-F]+:", line)
+]
+if not start_instructions or "__scriptos_native_rust_entry" not in start_instructions[-1]:
+    fail("_start does not tail-enter __scriptos_native_rust_entry")
+if not re.search(r"\b(?:jal|jalr)\s+zero,", start_instructions[-1]):
+    fail("_start entry transfer is not an unlinked tail transfer")
+
+stack_records = []
+for line in sizes.splitlines():
+    words = line.split(None, 1)
+    if len(words) != 2 or not words[0].isdigit():
+        continue
+    for name in words[1].split(","):
+        name = name.strip()
+        if name and name != "_start":
+            stack_records.append((name, int(words[0])))
+if not stack_records:
+    fail("ELF has no stack-size records")
+
+recursive = [
+    name for name, _ in stack_records
+    if "6blake321compress_subtree_wide" in name and "10SerialJoin" in name
+]
+if len(set(recursive)) > 1:
+    fail("ELF has more than one SerialJoin BLAKE3 recursion symbol")
+if recursive and recursion_bound != 17:
+    fail("formal BLAKE3 recursion bound is not the 64MiB/17-frame bound")
+
+Path(functions_path).write_text(
+    "".join(f"FUNC\t{name}\t{address}\t{size}\n" for name, address, size in functions)
+)
+graph = [f"LIMIT\t{limit}", "SIZE\t_start\t0", "ROOT\t_start"]
+graph.extend(f"SIZE\t{name}\t{size}" for name, size in stack_records)
+if recursive:
+    graph.append(f"RECURSION_BOUND\t{recursive[0]}\t{recursion_bound}")
+graph.extend(f"FUNC\t{name}\t{address}\t{size}" for name, address, size in functions)
+Path(graph_path).write_text("\n".join(graph) + "\n")
+PY
+    then
+        echo "$formal_native_depth_label Native stack fact extraction failed" >&2
+        exit 1
+    fi
+    awk -f "$SCRIPT_DIR/formal-call-graph.awk" \
+        "$formal_native_depth_functions" "$formal_native_depth_objdump" \
+        >> "$formal_native_depth_graph"
+    if ! awk -f "$SCRIPT_DIR/formal-call-depth.awk" "$formal_native_depth_graph" \
+        > "$formal_native_depth_report"
+    then
+        echo "$formal_native_depth_label Native call-depth proof failed:" >&2
+        cat "$formal_native_depth_report" >&2
+        exit 1
+    fi
+    cat "$formal_native_depth_report"
+}
+
 entropy_shape_counts() {
     awk '
         BEGIN {
@@ -2377,6 +2586,7 @@ raw_store_shape_counts() {
             writable_count = 0;
             exact_buffer_count = 0;
             zeroed_writable_count = 0;
+            large_zeroed_writable_count = 0;
         }
         $1 == "LOAD" {
             load_count += 1;
@@ -2396,11 +2606,15 @@ raw_store_shape_counts() {
             }
             if ($5 == "0x000000" && flags == "RW") {
                 zeroed_writable_count += 1;
+                if ($6 != "0x001000") {
+                    large_zeroed_writable_count += 1;
+                }
             }
         }
         END {
-            printf "%u %u %u %u %u %u\n", load_count, execute_count, readonly_count,
-                writable_count, exact_buffer_count, zeroed_writable_count;
+            printf "%u %u %u %u %u %u %u\n", load_count, execute_count, readonly_count,
+                writable_count, exact_buffer_count, zeroed_writable_count,
+                large_zeroed_writable_count;
         }
     '
 }
@@ -2413,6 +2627,40 @@ verify_native_vu_elf "$FORMAL_BLOCK_ELF" "formal block SYSTEM root"
 verify_native_vu_elf "$FORMAL_RNG_ELF" "formal rng SYSTEM root"
 verify_native_vu_elf "$FORMAL_ENTROPY_ELF" "formal entropy SYSTEM root"
 verify_native_vu_elf "$FORMAL_RAW_STORE_ELF" "formal raw-store SYSTEM root"
+verify_native_vu_elf "$FORMAL_PACKAGE_ELF" "formal package SYSTEM root"
+verify_native_vu_elf "$FORMAL_IDENTITY_ELF" "formal identity SYSTEM root"
+verify_native_vu_elf "$FORMAL_CREDENTIAL_ELF" "formal credential SYSTEM root"
+verify_native_vu_elf "$FORMAL_ASSEMBLER_ELF" "formal assembler SYSTEM root"
+for formal_root_shape in \
+    "$FORMAL_PACKAGE_ELF:__scriptos_package_read_buffer_start" \
+    "$FORMAL_IDENTITY_ELF:__scriptos_identity_read_buffer_start" \
+    "$FORMAL_CREDENTIAL_ELF:__scriptos_credential_state_start" \
+    "$FORMAL_CREDENTIAL_ELF:__scriptos_credential_raw_read_start" \
+    "$FORMAL_CREDENTIAL_ELF:__scriptos_credential_identity_read_start" \
+    "$FORMAL_ASSEMBLER_ELF:__scriptos_assembler_catalog_read_start" \
+    "$FORMAL_ASSEMBLER_ELF:__scriptos_assembler_identity_read_start" \
+    "$FORMAL_ASSEMBLER_ELF:__scriptos_assembler_raw_read_start"
+do
+    formal_root_shape_elf=${formal_root_shape%%:*}
+    formal_root_shape_symbol=${formal_root_shape##*:}
+    if ! "$NM_BIN" -a "$formal_root_shape_elf" | rg -q \
+        " [aA] $formal_root_shape_symbol\$"
+    then
+        echo "formal SYSTEM root is missing its linker shape symbol: $formal_root_shape_symbol" >&2
+        exit 1
+    fi
+done
+verify_native_call_depth "$FORMAL_PM_ELF" "formal PM SYSTEM root" pm
+verify_native_call_depth "$FORMAL_MM_ELF" "formal MM SYSTEM root" mm
+verify_native_call_depth "$FORMAL_AUDIT_ELF" "formal Audit SYSTEM root" audit
+verify_native_call_depth "$FORMAL_BLOCK_ELF" "formal block SYSTEM root" block
+verify_native_call_depth "$FORMAL_RNG_ELF" "formal rng SYSTEM root" rng
+verify_native_call_depth "$FORMAL_ENTROPY_ELF" "formal entropy SYSTEM root" entropy
+verify_native_call_depth "$FORMAL_RAW_STORE_ELF" "formal raw-store SYSTEM root" raw-store
+verify_native_call_depth "$FORMAL_PACKAGE_ELF" "formal package SYSTEM root" package
+verify_native_call_depth "$FORMAL_IDENTITY_ELF" "formal identity SYSTEM root" identity
+verify_native_call_depth "$FORMAL_CREDENTIAL_ELF" "formal credential SYSTEM root" credential
+verify_native_call_depth "$FORMAL_ASSEMBLER_ELF" "formal assembler SYSTEM root" assembler
 if ! rg -n 'boot_root_ready\(entropy_ready_contract_digest\(\)\)' \
     crates/system-services/src/bin/entropy.rs >/dev/null
 then
@@ -2434,19 +2682,64 @@ do
         exit 1
     fi
 done
+FORMAL_RAW_STORE_NM=$("$NM_BIN" -a "$FORMAL_RAW_STORE_ELF")
 for raw_store_marker in \
     __scriptos_raw_store_read_buffer_start \
-    __scriptos_raw_store_write_buffer_start
+    __scriptos_raw_store_read_buffer_end \
+    __scriptos_raw_store_write_buffer_start \
+    __scriptos_raw_store_write_buffer_end \
+    __scriptos_raw_store_scratch_start \
+    __scriptos_raw_store_scratch_end \
+    __scriptos_raw_store_staging_start \
+    __scriptos_raw_store_staging_end
 do
-    if ! "$NM_BIN" -a "$FORMAL_RAW_STORE_ELF" | rg -q " [aA] $raw_store_marker\$"; then
+    if ! printf '%s\n' "$FORMAL_RAW_STORE_NM" | rg -q " [aA] $raw_store_marker\$"; then
         echo "formal raw-store SYSTEM root is missing $raw_store_marker" >&2
         exit 1
     fi
 done
-if "$NM_BIN" -a "$FORMAL_RAW_STORE_ELF" | rg -q \
-    ' [aA] __scriptos_raw_store_staging_(start|end)$'
+raw_store_absolute_symbol_value() {
+    raw_store_symbol=$1
+    printf '%s\n' "$FORMAL_RAW_STORE_NM" | awk -v symbol="$raw_store_symbol" '
+        $2 == "A" && $3 == symbol {
+            count += 1;
+            value = $1;
+        }
+        END {
+            if (count != 1) {
+                exit 1;
+            }
+            print value;
+        }
+    '
+}
+FORMAL_RAW_STORE_READ_START_HEX=$(raw_store_absolute_symbol_value __scriptos_raw_store_read_buffer_start)
+FORMAL_RAW_STORE_READ_END_HEX=$(raw_store_absolute_symbol_value __scriptos_raw_store_read_buffer_end)
+FORMAL_RAW_STORE_WRITE_START_HEX=$(raw_store_absolute_symbol_value __scriptos_raw_store_write_buffer_start)
+FORMAL_RAW_STORE_WRITE_END_HEX=$(raw_store_absolute_symbol_value __scriptos_raw_store_write_buffer_end)
+FORMAL_RAW_STORE_SCRATCH_START_HEX=$(raw_store_absolute_symbol_value __scriptos_raw_store_scratch_start)
+FORMAL_RAW_STORE_SCRATCH_END_HEX=$(raw_store_absolute_symbol_value __scriptos_raw_store_scratch_end)
+FORMAL_RAW_STORE_STAGING_START_HEX=$(raw_store_absolute_symbol_value __scriptos_raw_store_staging_start)
+FORMAL_RAW_STORE_STAGING_END_HEX=$(raw_store_absolute_symbol_value __scriptos_raw_store_staging_end)
+FORMAL_RAW_STORE_READ_START=$((0x$FORMAL_RAW_STORE_READ_START_HEX))
+FORMAL_RAW_STORE_READ_END=$((0x$FORMAL_RAW_STORE_READ_END_HEX))
+FORMAL_RAW_STORE_WRITE_START=$((0x$FORMAL_RAW_STORE_WRITE_START_HEX))
+FORMAL_RAW_STORE_WRITE_END=$((0x$FORMAL_RAW_STORE_WRITE_END_HEX))
+FORMAL_RAW_STORE_SCRATCH_START=$((0x$FORMAL_RAW_STORE_SCRATCH_START_HEX))
+FORMAL_RAW_STORE_SCRATCH_END=$((0x$FORMAL_RAW_STORE_SCRATCH_END_HEX))
+FORMAL_RAW_STORE_STAGING_START=$((0x$FORMAL_RAW_STORE_STAGING_START_HEX))
+FORMAL_RAW_STORE_STAGING_END=$((0x$FORMAL_RAW_STORE_STAGING_END_HEX))
+if [ "$FORMAL_RAW_STORE_READ_END" -ne "$((FORMAL_RAW_STORE_READ_START + 0x1000))" ] \
+    || [ "$FORMAL_RAW_STORE_WRITE_END" -ne "$((FORMAL_RAW_STORE_WRITE_START + 0x1000))" ] \
+    || [ "$FORMAL_RAW_STORE_READ_START" -ge "$FORMAL_RAW_STORE_READ_END" ] \
+    || [ "$FORMAL_RAW_STORE_READ_END" -gt "$FORMAL_RAW_STORE_WRITE_START" ] \
+    || [ "$FORMAL_RAW_STORE_WRITE_END" -gt "$FORMAL_RAW_STORE_SCRATCH_START" ] \
+    || [ "$FORMAL_RAW_STORE_SCRATCH_END" -le "$((FORMAL_RAW_STORE_SCRATCH_START + 0x1000))" ] \
+    || [ "$FORMAL_RAW_STORE_STAGING_START" -ne "$((FORMAL_RAW_STORE_STAGING_END - 0x100000))" ] \
+    || [ "$FORMAL_RAW_STORE_STAGING_END" -ne "$FORMAL_RAW_STORE_SCRATCH_END" ] \
+    || [ "$FORMAL_RAW_STORE_STAGING_START" -lt "$((FORMAL_RAW_STORE_SCRATCH_START + 0x1000))" ]
 then
-    echo "formal C3 raw-store SYSTEM root retains an ObjectPut staging marker" >&2
+    echo "formal C4 raw-store absolute buffer/scratch/staging bounds are not canonical" >&2
     exit 1
 fi
 FORMAL_ENTROPY_NM=$("$NM_BIN" -a "$FORMAL_ENTROPY_ELF")
@@ -2503,18 +2796,20 @@ FORMAL_RAW_STORE_READONLY_COUNT=$3
 FORMAL_RAW_STORE_WRITABLE_COUNT=$4
 FORMAL_RAW_STORE_BUFFER_COUNT=$5
 FORMAL_RAW_STORE_ZEROED_WRITABLE_COUNT=$6
-if [ "$FORMAL_RAW_STORE_LOAD_COUNT" -ne 5 ] \
+FORMAL_RAW_STORE_LARGE_ZEROED_WRITABLE_COUNT=$7
+if [ "$FORMAL_RAW_STORE_LOAD_COUNT" -ne 6 ] \
     || [ "$FORMAL_RAW_STORE_EXECUTE_COUNT" -ne 1 ] \
     || [ "$FORMAL_RAW_STORE_READONLY_COUNT" -ne 1 ] \
-    || [ "$FORMAL_RAW_STORE_WRITABLE_COUNT" -ne 3 ]
+    || [ "$FORMAL_RAW_STORE_WRITABLE_COUNT" -ne 4 ]
 then
-    echo "formal C3 raw-store SYSTEM root must have exact text/rodata/data plus two buffer PT_LOADs" >&2
+    echo "formal C4 raw-store SYSTEM root must have exact text/rodata/data/read/write/scratch PT_LOADs" >&2
     exit 1
 fi
 if [ "$FORMAL_RAW_STORE_BUFFER_COUNT" -ne 2 ] \
-    || [ "$FORMAL_RAW_STORE_ZEROED_WRITABLE_COUNT" -ne 2 ]
+    || [ "$FORMAL_RAW_STORE_ZEROED_WRITABLE_COUNT" -ne 3 ] \
+    || [ "$FORMAL_RAW_STORE_LARGE_ZEROED_WRITABLE_COUNT" -ne 1 ]
 then
-    echo "formal C3 raw-store SYSTEM root must have only its two zero-file-byte 4KiB RW PT_LOAD buffers" >&2
+    echo "formal C4 raw-store SYSTEM root must have two exact buffers and one scratch PT_LOAD with trailing staging" >&2
     exit 1
 fi
 set -- $(cat <<'EOF' | raw_store_shape_counts
@@ -2523,10 +2818,11 @@ set -- $(cat <<'EOF' | raw_store_shape_counts
   LOAD           0x007000 0x0000000000006000 0x0000000000006000 0x000010 0x001000 RW  0x1000
   LOAD           0x008000 0x0000000000007000 0x0000000000007000 0x000000 0x001000 RW  0x1000
   LOAD           0x008000 0x0000000000008000 0x0000000000008000 0x000000 0x001000 RW  0x1000
+  LOAD           0x008000 0x0000000000009000 0x0000000000009000 0x000000 0x002000 RW  0x1000
 EOF
 )
-[ "$1" -eq 5 ] && [ "$2" -eq 1 ] && [ "$3" -eq 1 ] \
-    && [ "$4" -eq 3 ] && [ "$5" -eq 2 ] && [ "$6" -eq 2 ] || {
+[ "$1" -eq 6 ] && [ "$2" -eq 1 ] && [ "$3" -eq 1 ] \
+    && [ "$4" -eq 4 ] && [ "$5" -eq 2 ] && [ "$6" -eq 3 ] && [ "$7" -eq 1 ] || {
     echo "raw-store shape counter self-check failed on canonical sample" >&2
     exit 1
 }
@@ -2536,34 +2832,36 @@ set -- $(cat <<'EOF' | raw_store_shape_counts
   LOAD           0x007000 0x0000000000006000 0x0000000000006000 0x000010 0x001000 RW  0x1000
   LOAD           0x008000 0x0000000000007000 0x0000000000007000 0x000000 0x001000 RW  0x1000
   LOAD           0x008000 0x0000000000008000 0x0000000000008000 0x000000 0x001000 RW  0x1000
-  LOAD           0x008000 0x0000000000009000 0x0000000000009000 0x000000 0x001000 RW  0x1000
+  LOAD           0x008000 0x0000000000009000 0x0000000000009000 0x000000 0x002000 RW  0x1000
+  LOAD           0x008000 0x000000000000b000 0x000000000000b000 0x000000 0x001000 RW  0x1000
 EOF
 )
-[ "$1" -eq 6 ] && [ "$2" -eq 1 ] && [ "$3" -eq 1 ] \
-    && [ "$4" -eq 4 ] && [ "$5" -eq 3 ] && [ "$6" -eq 3 ] || {
-    echo "raw-store shape counter self-check failed on legacy-staging sample" >&2
+[ "$1" -eq 7 ] && [ "$2" -eq 1 ] && [ "$3" -eq 1 ] \
+    && [ "$4" -eq 5 ] && [ "$5" -eq 3 ] && [ "$6" -eq 4 ] && [ "$7" -eq 1 ] || {
+    echo "raw-store shape counter self-check failed on extra-mapping sample" >&2
     exit 1
 }
 set -- $(cat <<'EOF' | raw_store_shape_counts
   LOAD           0x001000 0x0000000000000000 0x0000000000000000 0x0049a2 0x0049a2 R E 0x1000
   LOAD           0x006000 0x0000000000005000 0x0000000000005000 0x00038c 0x00038c R   0x1000
   LOAD           0x007000 0x0000000000006000 0x0000000000006000 0x000000 0x100000 RW  0x1000
-  LOAD           0x007000 0x0000000000106000 0x0000000000106000 0x000000 0x001000 RW  0x1000
-  LOAD           0x007000 0x0000000000107000 0x0000000000107000 0x000000 0x001000 RW  0x1000
+  LOAD           0x008000 0x0000000000106000 0x0000000000106000 0x000000 0x001000 RW  0x1000
+  LOAD           0x008000 0x0000000000107000 0x0000000000107000 0x000000 0x001000 RW  0x1000
+  LOAD           0x008000 0x0000000000108000 0x0000000000108000 0x000000 0x002000 RW  0x1000
 EOF
 )
-[ "$1" -eq 5 ] && [ "$2" -eq 1 ] && [ "$3" -eq 1 ] \
-    && [ "$4" -eq 3 ] && [ "$5" -eq 2 ] && [ "$6" -eq 3 ] || {
+[ "$1" -eq 6 ] && [ "$2" -eq 1 ] && [ "$3" -eq 1 ] \
+    && [ "$4" -eq 4 ] && [ "$5" -eq 2 ] && [ "$6" -eq 4 ] && [ "$7" -eq 2 ] || {
     echo "raw-store shape counter self-check failed on hidden-staging sample" >&2
     exit 1
 }
-if "$NM_BIN" -a "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" "$FORMAL_AUDIT_ELF" "$FORMAL_BLOCK_ELF" "$FORMAL_RNG_ELF" "$FORMAL_ENTROPY_ELF" "$FORMAL_RAW_STORE_ELF" | rg -q \
+if "$NM_BIN" -a "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" "$FORMAL_AUDIT_ELF" "$FORMAL_BLOCK_ELF" "$FORMAL_RNG_ELF" "$FORMAL_ENTROPY_ELF" "$FORMAL_RAW_STORE_ELF" "$FORMAL_PACKAGE_ELF" "$FORMAL_IDENTITY_ELF" "$FORMAL_CREDENTIAL_ELF" "$FORMAL_ASSEMBLER_ELF" | rg -q \
     'sos_services|service_pm|pid_message|scenario|run_rotation|read_boot_mode|GuestContext'
 then
     echo "formal SYSTEM root retains a frozen legacy runtime symbol" >&2
     exit 1
 fi
-if strings "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" "$FORMAL_AUDIT_ELF" "$FORMAL_BLOCK_ELF" "$FORMAL_RNG_ELF" "$FORMAL_ENTROPY_ELF" "$FORMAL_RAW_STORE_ELF" | rg -q \
+if strings "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" "$FORMAL_AUDIT_ELF" "$FORMAL_BLOCK_ELF" "$FORMAL_RNG_ELF" "$FORMAL_ENTROPY_ELF" "$FORMAL_RAW_STORE_ELF" "$FORMAL_PACKAGE_ELF" "$FORMAL_IDENTITY_ELF" "$FORMAL_CREDENTIAL_ELF" "$FORMAL_ASSEMBLER_ELF" | rg -q \
     'VERIFY|run_rotation|read_boot_mode|guest A|guest B|workspace A|workspace B'
 then
     echo "formal SYSTEM root retains a frozen legacy runtime string" >&2
@@ -2598,7 +2896,7 @@ expect_absolute_symbol() {
     fi
 }
 
-expect_absolute_symbol 0000000000000006 SOS_KERNEL_ABI_REVISION
+expect_absolute_symbol 000000000000000a SOS_KERNEL_ABI_REVISION
 expect_absolute_symbol 0000000000000001 SOS_NATIVE_TRAP_ABI
 expect_absolute_symbol 0000000000000000 SOS_CALL_CAP_INVOKE
 expect_absolute_symbol 0000000000000001 SOS_CALL_WAIT_CONTROL
@@ -2678,6 +2976,10 @@ rustfmt --edition 2021 --check \
     crates/system-services/src/bin/rng-driver.rs \
     crates/system-services/src/bin/entropy.rs \
     crates/system-services/src/bin/raw-store.rs \
+    crates/system-services/src/bin/identity.rs \
+    crates/system-services/src/bin/credential.rs \
+    crates/system-services/src/bin/package.rs \
+    crates/system-services/src/bin/assembler.rs \
     crates/virtio-mmio-core/src/lib.rs \
     crates/virtio-block-core/src/lib.rs
 ./crates/boot/check-architecture-debt.sh
@@ -2685,8 +2987,8 @@ git diff --check
 echo "formal ABI host/cross/ELF/debt enforced gates passed"
 
 # The checked profile source above is generated output and is verified by exact byte comparison,
-# not rewritten by rustfmt. The final raw-image process rebuilds all seven roots plus kernel objects
-# 24/25 from the same canonical inputs and performs the second artifact/profile reconciliation.
+# not rewritten by rustfmt. The final raw-image process rebuilds all eleven roots plus kernel objects
+# 44/45 from the same canonical inputs and performs the second artifact/profile reconciliation.
 if [ -z "${SCRIPTOS_C3_BOOT_SIGNING_KEY:-}" ]; then
     echo "formal C3 raw-image verification requires SCRIPTOS_C3_BOOT_SIGNING_KEY=PKCS8.der" >&2
     exit 2
@@ -2714,6 +3016,10 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --rng-elf "$FORMAL_RNG_ELF" \
     --raw-store-elf "$FORMAL_RAW_STORE_ELF" \
     --entropy-elf "$FORMAL_ENTROPY_ELF" \
+    --package-elf "$FORMAL_PACKAGE_ELF" \
+    --identity-elf "$FORMAL_IDENTITY_ELF" \
+    --credential-elf "$FORMAL_CREDENTIAL_ELF" \
+    --assembler-elf "$FORMAL_ASSEMBLER_ELF" \
     --stack-bytes "$FORMAL_ROOT_STACK_BYTES" \
     --system-workspace-id "$FORMAL_SYSTEM_WORKSPACE_ID" \
     --workspace-generation "$FORMAL_SYSTEM_WORKSPACE_GENERATION" \
@@ -2732,6 +3038,14 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --raw-linker-script crates/runtime-native/raw-store-linker.ld \
     --entropy-codegen-contract "$FORMAL_ENTROPY_CODEGEN_CONTRACT" \
     --entropy-linker-script crates/runtime-native/entropy-linker.ld \
+    --package-codegen-contract "$FORMAL_PACKAGE_CODEGEN_CONTRACT" \
+    --package-linker-script crates/runtime-native/package-linker.ld \
+    --identity-codegen-contract "$FORMAL_IDENTITY_CODEGEN_CONTRACT" \
+    --identity-linker-script crates/runtime-native/identity-linker.ld \
+    --credential-codegen-contract "$FORMAL_CREDENTIAL_CODEGEN_CONTRACT" \
+    --credential-linker-script crates/runtime-native/credential-linker.ld \
+    --assembler-codegen-contract "$FORMAL_ASSEMBLER_CODEGEN_CONTRACT" \
+    --assembler-linker-script crates/runtime-native/assembler-linker.ld \
     --source-revision-digest "$FORMAL_SOURCE_REVISION_DIGEST" \
     --source-content-digest "$FORMAL_SOURCE_CONTENT_DIGEST" \
     --build-environment-digest "$FORMAL_BUILD_ENVIRONMENT_DIGEST" \
@@ -2756,8 +3070,8 @@ fi
 
 # The signed producer and the runtime verifier must agree on this exact machine generation.
 # This fixture authenticates the completed image before applying the kernel's root semantics.
-env RUSTC="$RUSTC_BIN" SCRIPTOS_FORMAL_C3_RAW_IMAGE="$FORMAL_RAW_IMAGE" \
-    "$CARGO_BIN" test -p sos-kernel --lib --release --features formal-c3 \
+env RUSTC="$RUSTC_BIN" RUST_MIN_STACK=67108864 SCRIPTOS_FORMAL_C3_RAW_IMAGE="$FORMAL_RAW_IMAGE" \
+    "$CARGO_BIN" test -p sos-kernel --lib --release --features formal-c3,c4-memory-import \
     formal_signed_raw_image_passes_kernel_root_semantics
 
 echo "formal ABI host/cross/ELF/debt and signed raw-image gates passed"

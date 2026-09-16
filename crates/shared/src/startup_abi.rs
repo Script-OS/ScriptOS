@@ -1,10 +1,14 @@
-//! ScriptOS EntryContract StartupData v1.1 authority-free wire decoder.
+//! ScriptOS EntryContract StartupData v2 authority-free wire decoder.
 //!
-//! StartupData carries bounded application input and a reference to an optional immutable
-//! EnvBlock. It never grants identity, handles, namespace access, or any other authority.
+//! StartupData carries bounded application input, an optional immutable EnvBlock reference,
+//! and an optional typed BootRoot provisioning region. It never grants identity, handles,
+//! namespace access, or any other authority. Magic stays `SOSSTRT1`; the revision field is 2.
+
+use crate::bootstrap_catalog::{CatalogBinding, CATALOG_BINDING_BYTES};
+use crate::build_provenance::MAX_TRUSTED_PROVENANCE_KEYS;
 
 pub const STARTUP_DATA_MAGIC: [u8; 8] = *b"SOSSTRT1";
-pub const STARTUP_ABI_REVISION: u16 = 1;
+pub const STARTUP_ABI_REVISION: u16 = 2;
 pub const STARTUP_DATA_HEADER_BYTES: usize = 128;
 pub const STARTUP_ARG_RECORD_BYTES: usize = 8;
 pub const STARTUP_DATA_MAX_BYTES: usize = 64 * 1024;
@@ -12,6 +16,27 @@ pub const STARTUP_ARG_MAX_COUNT: usize = 256;
 pub const STARTUP_ARG_MAX_BYTES: usize = 4096;
 pub const ENV_BLOCK_MAX_BYTES: u32 = 256 * 1024;
 pub const STARTUP_MAPPING_ALIGNMENT: u64 = 4096;
+pub const STARTUP_PROVISIONING_KIND_ABSENT: u32 = 0;
+pub const STARTUP_PROVISIONING_KIND_PACKAGE: u32 = 1;
+pub const STARTUP_PROVISIONING_KIND_ASSEMBLER: u32 = 2;
+pub const STARTUP_PROVENANCE_TRUST_HEADER_BYTES: usize = 16;
+pub const STARTUP_PROVENANCE_TRUST_KEY_BYTES: usize = 64;
+
+const _: () = {
+    assert!(
+        CATALOG_BINDING_BYTES
+            + STARTUP_PROVENANCE_TRUST_HEADER_BYTES
+            + STARTUP_PROVENANCE_TRUST_KEY_BYTES
+            <= STARTUP_DATA_MAX_BYTES
+    );
+    assert!(
+        CATALOG_BINDING_BYTES
+            + STARTUP_PROVENANCE_TRUST_HEADER_BYTES
+            + MAX_TRUSTED_PROVENANCE_KEYS * STARTUP_PROVENANCE_TRUST_KEY_BYTES
+            + STARTUP_DATA_HEADER_BYTES
+            <= STARTUP_DATA_MAX_BYTES
+    );
+};
 
 pub const STARTUP_DATA_FLAG_NO_ENVIRONMENT: u32 = 1 << 0;
 pub const STARTUP_DATA_FLAG_ENVIRONMENT_PRESENT: u32 = 1 << 1;
@@ -30,6 +55,7 @@ pub enum StartupDataError {
     InvalidArgument,
     InvalidActionDisplay,
     InvalidEnvironment,
+    InvalidProvisioning,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +101,51 @@ pub struct StartupDataHeader {
     pub environment: StartupEnvironment,
     pub action_display_offset: u32,
     pub action_display_bytes: u32,
+    pub provisioning_kind: u32,
+    pub provisioning_offset: u16,
+    pub provisioning_bytes: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartupProvisioningRegion<'a> {
+    pub kind: u32,
+    pub bytes: &'a [u8],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackageBootProvisioning<'a> {
+    binding: CatalogBinding,
+    trust_policy_epoch: u64,
+    trust_roster: &'a [u8],
+}
+
+impl<'a> PackageBootProvisioning<'a> {
+    pub const fn binding(self) -> CatalogBinding {
+        self.binding
+    }
+
+    pub const fn trust_policy_epoch(self) -> u64 {
+        self.trust_policy_epoch
+    }
+
+    pub const fn trust_roster(self) -> &'a [u8] {
+        self.trust_roster
+    }
+
+    pub const fn key_count(self) -> usize {
+        self.trust_roster.len() / STARTUP_PROVENANCE_TRUST_KEY_BYTES
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssemblerBootProvisioning {
+    binding: CatalogBinding,
+}
+
+impl AssemblerBootProvisioning {
+    pub const fn binding(self) -> CatalogBinding {
+        self.binding
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -100,10 +171,7 @@ impl<'a> StartupDataView<'a> {
         {
             return Err(StartupDataError::InvalidHeader);
         }
-        if read_u16(bytes, 26)? != 0
-            || read_u16(bytes, 70)? != 0
-            || !all_zero(exact_slice(bytes, 120, 8)?)
-        {
+        if read_u16(bytes, 26)? != 0 || read_u16(bytes, 70)? != 0 {
             return Err(StartupDataError::NonZeroReserved);
         }
 
@@ -212,15 +280,16 @@ impl<'a> StartupDataView<'a> {
 
         let action_display_offset = read_u32(bytes, 112)? as usize;
         let action_display_bytes = read_u32(bytes, 116)? as usize;
-        if action_display_bytes == 0 {
-            if action_display_offset != 0 || payload_end != total_bytes {
+        let content_end = if action_display_bytes == 0 {
+            if action_display_offset != 0 {
                 return Err(StartupDataError::InvalidActionDisplay);
             }
+            payload_end
         } else {
             let action_end = action_display_offset
                 .checked_add(action_display_bytes)
                 .ok_or(StartupDataError::InvalidActionDisplay)?;
-            if action_display_offset != payload_end || action_end != total_bytes {
+            if action_display_offset != payload_end || action_end > total_bytes {
                 return Err(StartupDataError::InvalidActionDisplay);
             }
             validate_text(exact_slice(
@@ -229,6 +298,33 @@ impl<'a> StartupDataView<'a> {
                 action_display_bytes,
             )?)
             .map_err(|_| StartupDataError::InvalidActionDisplay)?;
+            action_end
+        };
+
+        let provisioning_kind = read_u32(bytes, 120)?;
+        let provisioning_offset = read_u16(bytes, 124)? as usize;
+        let provisioning_bytes = read_u16(bytes, 126)? as usize;
+        match provisioning_kind {
+            STARTUP_PROVISIONING_KIND_ABSENT => {
+                if provisioning_offset != 0 || provisioning_bytes != 0 || content_end != total_bytes
+                {
+                    return Err(StartupDataError::InvalidProvisioning);
+                }
+            }
+            STARTUP_PROVISIONING_KIND_PACKAGE | STARTUP_PROVISIONING_KIND_ASSEMBLER => {
+                let provisioning_end = provisioning_offset
+                    .checked_add(provisioning_bytes)
+                    .ok_or(StartupDataError::InvalidProvisioning)?;
+                if provisioning_offset != content_end
+                    || provisioning_offset < STARTUP_DATA_HEADER_BYTES
+                    || provisioning_end != total_bytes
+                    || provisioning_bytes == 0
+                    || !provisioning_len_is_canonical(provisioning_kind, provisioning_bytes)
+                {
+                    return Err(StartupDataError::InvalidProvisioning);
+                }
+            }
+            _ => return Err(StartupDataError::InvalidProvisioning),
         }
 
         Ok(Self {
@@ -243,6 +339,9 @@ impl<'a> StartupDataView<'a> {
                 environment,
                 action_display_offset: action_display_offset as u32,
                 action_display_bytes: action_display_bytes as u32,
+                provisioning_kind,
+                provisioning_offset: provisioning_offset as u16,
+                provisioning_bytes: provisioning_bytes as u16,
             },
         })
     }
@@ -274,6 +373,137 @@ impl<'a> StartupDataView<'a> {
         .map(Some)
         .map_err(|_| StartupDataError::InvalidActionDisplay)
     }
+
+    /// Generic region view. Presence of bytes is not BootRoot authority.
+    pub fn provisioning_region(
+        self,
+    ) -> Result<Option<StartupProvisioningRegion<'a>>, StartupDataError> {
+        if self.header.provisioning_kind == STARTUP_PROVISIONING_KIND_ABSENT {
+            return Ok(None);
+        }
+        Ok(Some(StartupProvisioningRegion {
+            kind: self.header.provisioning_kind,
+            bytes: exact_slice(
+                self.bytes,
+                self.header.provisioning_offset as usize,
+                self.header.provisioning_bytes as usize,
+            )?,
+        }))
+    }
+
+    pub fn require_absent_provisioning(self) -> Result<(), StartupDataError> {
+        if self.header.provisioning_kind != STARTUP_PROVISIONING_KIND_ABSENT {
+            return Err(StartupDataError::InvalidProvisioning);
+        }
+        Ok(())
+    }
+
+    pub fn package_boot_provisioning(
+        self,
+    ) -> Result<PackageBootProvisioning<'a>, StartupDataError> {
+        let region = self
+            .provisioning_region()?
+            .ok_or(StartupDataError::InvalidProvisioning)?;
+        if region.kind != STARTUP_PROVISIONING_KIND_PACKAGE {
+            return Err(StartupDataError::InvalidProvisioning);
+        }
+        let binding = CatalogBinding::from_bytes(
+            region
+                .bytes
+                .get(..CATALOG_BINDING_BYTES)
+                .ok_or(StartupDataError::InvalidProvisioning)?,
+        )
+        .map_err(|_| StartupDataError::InvalidProvisioning)?;
+        let policy = region
+            .bytes
+            .get(CATALOG_BINDING_BYTES..)
+            .ok_or(StartupDataError::InvalidProvisioning)?;
+        let (trust_policy_epoch, trust_roster) = parse_provenance_trust_preimage(policy)?;
+        Ok(PackageBootProvisioning {
+            binding,
+            trust_policy_epoch,
+            trust_roster,
+        })
+    }
+
+    pub fn assembler_boot_provisioning(
+        self,
+    ) -> Result<AssemblerBootProvisioning, StartupDataError> {
+        let region = self
+            .provisioning_region()?
+            .ok_or(StartupDataError::InvalidProvisioning)?;
+        if region.kind != STARTUP_PROVISIONING_KIND_ASSEMBLER {
+            return Err(StartupDataError::InvalidProvisioning);
+        }
+        Ok(AssemblerBootProvisioning {
+            binding: CatalogBinding::from_bytes(region.bytes)
+                .map_err(|_| StartupDataError::InvalidProvisioning)?,
+        })
+    }
+}
+
+fn provisioning_len_is_canonical(kind: u32, len: usize) -> bool {
+    match kind {
+        STARTUP_PROVISIONING_KIND_ASSEMBLER => len == CATALOG_BINDING_BYTES,
+        STARTUP_PROVISIONING_KIND_PACKAGE => {
+            if len < CATALOG_BINDING_BYTES + STARTUP_PROVENANCE_TRUST_HEADER_BYTES {
+                return false;
+            }
+            let roster = len - CATALOG_BINDING_BYTES - STARTUP_PROVENANCE_TRUST_HEADER_BYTES;
+            roster % STARTUP_PROVENANCE_TRUST_KEY_BYTES == 0 && {
+                let count = roster / STARTUP_PROVENANCE_TRUST_KEY_BYTES;
+                count >= 1 && count <= MAX_TRUSTED_PROVENANCE_KEYS
+            }
+        }
+        _ => false,
+    }
+}
+
+fn parse_provenance_trust_preimage(bytes: &[u8]) -> Result<(u64, &[u8]), StartupDataError> {
+    if bytes.len() < STARTUP_PROVENANCE_TRUST_HEADER_BYTES {
+        return Err(StartupDataError::InvalidProvisioning);
+    }
+    let epoch = u64::from_le_bytes(
+        bytes[..8]
+            .try_into()
+            .map_err(|_| StartupDataError::InvalidProvisioning)?,
+    );
+    let count = u32::from_le_bytes(
+        bytes[8..12]
+            .try_into()
+            .map_err(|_| StartupDataError::InvalidProvisioning)?,
+    ) as usize;
+    let reserved = u32::from_le_bytes(
+        bytes[12..16]
+            .try_into()
+            .map_err(|_| StartupDataError::InvalidProvisioning)?,
+    );
+    let roster = bytes
+        .get(STARTUP_PROVENANCE_TRUST_HEADER_BYTES..)
+        .ok_or(StartupDataError::InvalidProvisioning)?;
+    if epoch == 0
+        || reserved != 0
+        || count == 0
+        || count > MAX_TRUSTED_PROVENANCE_KEYS
+        || roster.len() != count * STARTUP_PROVENANCE_TRUST_KEY_BYTES
+    {
+        return Err(StartupDataError::InvalidProvisioning);
+    }
+    let mut previous: Option<&[u8]> = None;
+    for index in 0..count {
+        let row = &roster[index * STARTUP_PROVENANCE_TRUST_KEY_BYTES
+            ..(index + 1) * STARTUP_PROVENANCE_TRUST_KEY_BYTES];
+        let key_id = &row[..32];
+        let public_key = &row[32..];
+        if all_zero(key_id) || all_zero(public_key) {
+            return Err(StartupDataError::InvalidProvisioning);
+        }
+        if previous.is_some_and(|prior| key_id <= prior) {
+            return Err(StartupDataError::InvalidProvisioning);
+        }
+        previous = Some(key_id);
+    }
+    Ok((epoch, roster))
 }
 
 fn validate_text(bytes: &[u8]) -> Result<(), ()> {
@@ -368,6 +598,21 @@ mod tests {
         assert_eq!(view.header().entry_contract.bytes(), [0xA5; 16]);
         assert_eq!(view.header().environment, StartupEnvironment::NoEnvironment);
         assert_eq!(view.action_display().unwrap(), None);
+        assert_eq!(
+            view.header().provisioning_kind,
+            STARTUP_PROVISIONING_KIND_ABSENT
+        );
+        assert_eq!(view.provisioning_region().unwrap(), None);
+        view.require_absent_provisioning().unwrap();
+        assert_eq!(
+            StartupDataView::parse(&{
+                let mut v1 = bytes.clone();
+                put_u16(&mut v1, 8, 1);
+                v1
+            })
+            .unwrap_err(),
+            StartupDataError::UnsupportedRevision(1)
+        );
     }
 
     #[test]
@@ -415,10 +660,17 @@ mod tests {
     #[test]
     fn reserved_ambiguous_and_environment_fields_fail_closed() {
         let mut reserved = valid_no_environment();
-        reserved[120] = 1;
+        reserved[26] = 1;
         assert_eq!(
             StartupDataView::parse(&reserved).unwrap_err(),
             StartupDataError::NonZeroReserved
+        );
+
+        let mut kind_without_region = valid_no_environment();
+        kind_without_region[120] = 1;
+        assert_eq!(
+            StartupDataView::parse(&kind_without_region).unwrap_err(),
+            StartupDataError::InvalidProvisioning
         );
 
         let mut both_flags = valid_no_environment();
@@ -437,6 +689,107 @@ mod tests {
         assert_eq!(
             StartupDataView::parse(&hidden_env).unwrap_err(),
             StartupDataError::InvalidEnvironment
+        );
+    }
+
+    fn binding() -> CatalogBinding {
+        CatalogBinding::new([1; 32], [2; 32], 146, [3; 32]).unwrap()
+    }
+
+    fn provenance_preimage() -> std::vec::Vec<u8> {
+        let mut bytes =
+            vec![0u8; STARTUP_PROVENANCE_TRUST_HEADER_BYTES + STARTUP_PROVENANCE_TRUST_KEY_BYTES];
+        bytes[..8].copy_from_slice(&7u64.to_le_bytes());
+        bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
+        bytes[16..48].fill(0x11);
+        bytes[48..80].fill(0x22);
+        bytes
+    }
+
+    fn with_provisioning(kind: u32, payload: &[u8]) -> std::vec::Vec<u8> {
+        let mut bytes = valid_no_environment();
+        let total = STARTUP_DATA_HEADER_BYTES + payload.len();
+        bytes.resize(total, 0);
+        put_u32(&mut bytes, 16, total as u32);
+        put_u32(&mut bytes, 120, kind);
+        put_u16(&mut bytes, 124, STARTUP_DATA_HEADER_BYTES as u16);
+        put_u16(&mut bytes, 126, payload.len() as u16);
+        bytes[STARTUP_DATA_HEADER_BYTES..].copy_from_slice(payload);
+        bytes
+    }
+
+    #[test]
+    fn package_and_assembler_provisioning_round_trip_and_reject_cross_kind() {
+        let binding = binding();
+        let mut package_payload = binding.to_bytes().to_vec();
+        package_payload.extend_from_slice(&provenance_preimage());
+        let package = with_provisioning(STARTUP_PROVISIONING_KIND_PACKAGE, &package_payload);
+        let view = StartupDataView::parse(&package).unwrap();
+        let provisioned = view.package_boot_provisioning().unwrap();
+        assert_eq!(provisioned.binding(), binding);
+        assert_eq!(provisioned.trust_policy_epoch(), 7);
+        assert_eq!(provisioned.key_count(), 1);
+        assert_eq!(
+            view.assembler_boot_provisioning().unwrap_err(),
+            StartupDataError::InvalidProvisioning
+        );
+        assert_eq!(
+            view.require_absent_provisioning().unwrap_err(),
+            StartupDataError::InvalidProvisioning
+        );
+
+        let assembler = with_provisioning(STARTUP_PROVISIONING_KIND_ASSEMBLER, &binding.to_bytes());
+        let view = StartupDataView::parse(&assembler).unwrap();
+        assert_eq!(
+            view.assembler_boot_provisioning().unwrap().binding(),
+            binding
+        );
+        assert_eq!(
+            view.package_boot_provisioning().unwrap_err(),
+            StartupDataError::InvalidProvisioning
+        );
+        assert_eq!(
+            StartupDataView::parse(&with_provisioning(3, &binding.to_bytes())).unwrap_err(),
+            StartupDataError::InvalidProvisioning
+        );
+    }
+
+    #[test]
+    fn truncated_policy_zero_epoch_and_gap_fail_closed() {
+        let binding = binding();
+        let mut short = binding.to_bytes().to_vec();
+        short.extend_from_slice(&provenance_preimage()[..15]);
+        assert_eq!(
+            StartupDataView::parse(&with_provisioning(
+                STARTUP_PROVISIONING_KIND_PACKAGE,
+                &short
+            ))
+            .unwrap_err(),
+            StartupDataError::InvalidProvisioning
+        );
+
+        let mut zero_epoch = binding.to_bytes().to_vec();
+        let mut policy = provenance_preimage();
+        policy[..8].fill(0);
+        zero_epoch.extend_from_slice(&policy);
+        let bytes = with_provisioning(STARTUP_PROVISIONING_KIND_PACKAGE, &zero_epoch);
+        let view = StartupDataView::parse(&bytes).unwrap();
+        assert_eq!(
+            view.package_boot_provisioning().unwrap_err(),
+            StartupDataError::InvalidProvisioning
+        );
+
+        let mut gap = with_provisioning(STARTUP_PROVISIONING_KIND_ASSEMBLER, &binding.to_bytes());
+        put_u16(&mut gap, 124, (STARTUP_DATA_HEADER_BYTES + 1) as u16);
+        put_u32(
+            &mut gap,
+            16,
+            (STARTUP_DATA_HEADER_BYTES + 1 + CATALOG_BINDING_BYTES) as u32,
+        );
+        gap.push(0);
+        assert_eq!(
+            StartupDataView::parse(&gap).unwrap_err(),
+            StartupDataError::InvalidProvisioning
         );
     }
 }

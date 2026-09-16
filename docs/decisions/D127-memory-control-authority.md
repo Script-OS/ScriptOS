@@ -218,3 +218,86 @@ Boot initial-handle source kind 属于独立 storage schema，也必须提升其
 5. production trap 只在上述 owner 全部存在后开放 v1 operations，再接 SYSTEM MM client；
 6. 删除 crate-private ambient adapter；C3 运行证据必须覆盖 Ready 前拒绝、错误 caller/epoch、重放、
    Map/Unmap丢回复reconcile、MM death 与 D90 gate。
+
+### 2026-09-13：匿名内存准入的记账分工
+
+用户已确认[运行期内存准入设计](../../openspec/changes/poc-to-target-cutover/runtime-memory-admission-design.md)：HiveBase 独占 workspace 额度与可靠容量实际账，SYSTEM MM 独占逻辑子额度账。kernel 继续机械重验 exact Active MemoryControl、目标 lifecycle、PTE/fault/attachments；method OperationId 不作为幂等请求号。新增匿名操作必须明确修订接口并接入原 generation owner，不能从 boot handoff 或设备预留入口取得运行期授权。未知提交结果保留原 journal，只在明确 terminal abort 后恢复尚未提交的额度。
+
+
+### 2026-09-13：C4 v4 journal 与确定拒绝
+
+原 MemoryControl 增加固定 128 项 anonymous operation journal。Minted 时从 sealed import
+绑定 policy/workspace identity、完整 transfer digest 和 ordinary object/mapping 高水位；
+Active 后不能换绑。新请求先取得 journal 容量，再预留原 lifecycle 槽。终态保留至本代
+关闭，未提交的 Prepare 结果未知时禁止后来的新 Prepare 越过，避免 HS 高水位使旧请求
+永久 stale。父额度仍只在 HS，kernel journal 不复制额度或页分配状态。
+
+退款依据分两类：确认的原 HS Abort；或者证明 Prepare 没有建立记录，并由原 kernel
+journal 永久关闭该 operation 的重发。首次 NotSent 只证明首次没有发送，后续 NotSent
+不能覆盖 Unknown。HS Prepare 先查 exact operation，才检查 journal/quota/物理容量，
+所以该动作的 ResourceExhausted 可证明原记录不存在；generic Stale 同时编码绑定漂移，
+不能当作不存在。这个顺序已有 HS 原模块的满 journal 反例保护。
+
+Commit 意图在进入 gateway 前固定。目标退出后，已经可能发送的 Commit 继续按原
+StartFact/physical workspace 收敛；迟到的成功只完成 PTE-free 占位。若尚未发送 Commit，
+退出使原 Prepared 转入 Abort。MM 自身进入 Revoking 后保留全部 operation 记录，H4
+必须在原 generation teardown 中关闭它们，不能用关表或重建 MM 代替。
+
+固定 C3 v3 与固定 C4 v4 工件契约由各自 producer/validator 选择，C4 MM Ready 推进为 v7。
+内核正式 op7 已接线；MM service 事务适配、fault/resident、H4 和 Native heap 仍是后续闭环。
+
+### 2026-09-13：MM 服务恢复与请求期限
+
+MM 服务从原 admission journal 派生不可变 op7 descriptor，收到 Prepared 后先验证
+本地原 slot/epoch，再发送 Commit。只有关联正确的 kernel terminal 能改变子账终态；
+Aborted 的拒绝原因持久保留，重试不换答案。最早 pending operation 未收敛时，后续
+operation 不得进入 kernel，包含旧请求因 snapshot 失败尚未被 kernel 记录的情形。
+
+RPC deadline 界定本次交付与调用尝试，不撤销已受理的资源操作。原 MM Endpoint 等待
+循环用自身 grant 下的新有限 deadline 有界恢复同一 operation，不依赖客户端再次请求。
+不确定结果继续保留费用；目标退出不覆盖 kernel 中已经可能发送的 Commit 意图。
+当前只接通 Reserve/Preserve admission，尚未开放匿名client授权、fault/resident和H4。
+
+### 2026-09-13：Preserve 元数据随原事务保留
+
+原 op7 在 HS Prepare 前占住原 resident identity/首次 attachment 与 VM path/leaf 槽。
+容量不足先在本地拒绝并回滚本次前缀；跨调用保留的状态在原 owner 内，MemoryControl
+journal 继续独占请求、目标与恢复意图。VM 不发布 PTE，也不向服务返回物理地址。
+Unknown 不能退款；确认原 Abort 或证明 Prepare absent 才归还元数据。恢复已可能发送
+的 Commit 时，即使 target 已退出也保持原容量，直到后续 H4/整代终结真正关闭。
+实际 resident 额度、HS 物化和 fault 接线仍属于 H3 后续条件，不能将保留容量记作 Resident。
+
+### 2026-09-13：resident 额度的兑现上界
+
+HS/MM 各自在原 Prepare 中检查实际 Resident 加未物化 runtime Preserve 的上界；HS
+覆盖 workspace，MM 限于 exact requester 子账。由原 journal 派生，不增加计数器或
+把预留标作 Resident。exact replay先返回，Prepared/Committed继续保留，terminal
+Abort才排除。runtime物化接线必须按原事实去掉已经成为Resident的部分，避免双算。
+
+运行期物化补充（2026-09-13，review §240）：原HS extent记录中的4KiB resident位图是
+物化事实来源，原私有G-stage owner只消费其只读投影核对实际PTE。首次暴露whole2MiB
+前整段清零，后续新页单页清零，exact replay保留内容；HFENCE后才记实际Resident与
+返回GPA/lease epoch。Prepare时保留的原extent索引同时是既有private_mid中的GPA槽，
+不新增地址权威；父resident headroom排除这些已物化位，避免双计费。私有gateway v2
+的Materialize不进入Native op7；kernel原resident/VM与MM子账、fault和H4仍是开放门。
+
+
+原页身份消费补充（2026-09-13，review §241）：kernel 从原 Active Control、当前完整
+StartFact 与 Committed Preserve journal 解析触碰页，再由原 adapter 校验 HS 单页回复。
+同一 runtime gate 内只消费已经保留的 ResidentPageId，不在成功回复后分配新槽。Live
+重试要求原 GPA/lease/claims/operation/workspace 不变，既有授权 epoch、内容和 attachment
+保持；source 为 HS 已清零的 OwnedInitialized，不伪造 boot seal。来源随 Live/Detached/
+BulkRevoked 保留，D130 摘要绑定来源与 physical workspace。旧泛用 scrub receipt 不能
+回收 Anonymous，仍需 H4 原 commitment/lease closure。此方法尚未接 formal fault；
+VM retained leaf、ServicePager/动态 view、MM 子 Resident 与匿名授权出口继续留待联合闭合。
+
+### 2026-09-13：live Decommit 与确切结算
+
+Native ABI9 在同一 op7 增加 Decommit method，新 OperationId 固定 exact 页范围。原 journal
+承载范围锁和 CommitPending；整段 live PTE/TLB/fault/install/attachment 预检、关闭后才请求
+HS Commit。关闭前出现 Pending fault 就明确 Abort；关闭后未知结果必须恢复原 Commit。
+原 Preserve 保存已完成 discard 计数，当前页来源仍由原 resident 槽唯一定位，原 key 不改写。
+D90 先恢复 Decommit，再释放剩余 source，最后 Virtual。MM 只按 kernel 已关闭的 mapped
+attachment 数一次退还 resident；HS 已物化但未安装的页不属于这个子账计数。详细状态与
+证据见 OpenSpec review §253；有界终态 ACK、whole-reservation live Release、Native heap 和
+真实跨层执行仍未完成，anonymous client grants 与 HS 十一根整代 guard 保持关闭。

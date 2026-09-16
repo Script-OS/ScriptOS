@@ -16,7 +16,7 @@
 //!   snapshot/rollback 同源）。对象只经 **store 既有 IPC 命令**
 //! （commit/checkout/branch/branch-tip/history + 共享块数据面）存取——
 //! 后端单一所有者 = store，本进程不触碰 store 的后端区块。
-//! - `/tmp` = tmpfs：.bss 内有界 inode 树（64 节点 + 8KiB `mem::Heap`，
+//! - `/tmp` = tmpfs：.bss 内有界 inode 树（64 节点 + 8KiB 文件内容区，
 //!   结构化 ENOSPC）；**内存语义——不参与快照/回滚**（snapshot/rollback 只作用于
 //!   lorefs 根挂载，D51）。
 //! - `/disk` = FAT32（virtio-blk disk_id=1；FS-FAT-W 可写）。

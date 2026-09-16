@@ -204,7 +204,7 @@ fn descriptor_wire_shape_and_output_atomicity_are_strict() {
     assert_eq!(attachment.transfer_mode, TransferMode::Borrow as u8);
     assert_eq!(attachment.deadline_ticks, 99);
     assert_eq!(attachment.deadline_epoch, 7);
-    assert_eq!(attachment.operation_budget_ceiling, 0);
+    assert_eq!(attachment.operation_budget_ceiling, 1);
     assert_eq!(attachment.delegation_depth, 0);
     assert_eq!(attachment.reserved, 0);
     assert_eq!(output[len..], [0xa5; 256 - 112]);

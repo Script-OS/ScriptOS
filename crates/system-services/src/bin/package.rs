@@ -1,0 +1,301 @@
+//! C4 Package Store recovery root. Entry reads the StartupData Package selector, recovers the
+//! journal, binds the catalog object against independent revision Refs, stream-verifies each
+//! winner record's storage mappings, then Ready and DescribeCatalog Receive. Bind failure is
+//! ReadyFailed, not Unavailable after Ready.
+
+#![cfg_attr(target_os = "scriptos", no_std)]
+#![cfg_attr(target_os = "scriptos", no_main)]
+
+#[cfg(all(target_os = "scriptos", not(feature = "c4-memory-import")))]
+compile_error!("Package requires the C4 Native heap and MM interface");
+
+#[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
+mod native {
+    use core::cell::UnsafeCell;
+    use core::mem::MaybeUninit;
+    use runtime_native::{
+        heap::{NativeHeap, Owner, Page, PAGE},
+        memory::AnonymousMemory,
+        trap::{
+            invoke, process_boot_context_from_call_success, BootMonotonicInstant, IpcWaitResult,
+            KernelCallError, KernelCallSuccess, TrapCall,
+        },
+        StartupContext,
+    };
+    use scriptos_system_services::{
+        bootstrap_heap, kernel_call_failure_status,
+        package_catalog::CallerPolicy,
+        package_raw::ReadError,
+        package_recovery::{Error as RecoveryError, RecoveredJournal},
+        package_runtime::{self, CatalogBindError, WinnerRecordError},
+    };
+    use shared::{
+        bootstrap_catalog::MAX_BYTES as CATALOG_MAX_BYTES, kernel_abi::KernelStatus,
+        package_object_storage::MAX_READ_BYTES, package_record::MAX_BYTES as RECORD_MAX_BYTES,
+        system_boot::*,
+    };
+
+    #[repr(transparent)]
+    struct Local<T>(UnsafeCell<T>);
+    unsafe impl<T> Sync for Local<T> {}
+
+    static HISTORY: Local<RecoveredJournal> = Local(UnsafeCell::new(RecoveredJournal::new()));
+    /// The bound catalog, one maximum-size winner record and one `MAX_READ_BYTES` mapping
+    /// scratch are live together during the current-trust check, so the arena reserves each
+    /// independently rounded allocation, not a byte-sum that would undercount the pages.
+    const HEAP_PAGES: usize = CATALOG_MAX_BYTES.div_ceil(PAGE)
+        + RECORD_MAX_BYTES.div_ceil(PAGE)
+        + MAX_READ_BYTES.div_ceil(PAGE);
+    static HEAP_PAGES_STORAGE: Local<[Page; HEAP_PAGES]> =
+        Local(UnsafeCell::new([const { Page::EMPTY }; HEAP_PAGES]));
+    static HEAP: Local<MaybeUninit<NativeHeap<'static>>> =
+        Local(UnsafeCell::new(MaybeUninit::uninit()));
+
+    extern "C" {
+        static __scriptos_package_read_buffer_start: u8;
+    }
+
+    #[derive(Clone, Copy)]
+    #[repr(u32)]
+    enum Stage {
+        Entry = 1,
+        Clock = 2,
+        Context = 3,
+        Memory = 4,
+        Recovery = 5,
+        Catalog = 6,
+        Ready = 7,
+        Receive = 8,
+        Heap = 9,
+    }
+
+    runtime_native::scriptos_native_entry!(package_main);
+
+    fn package_main(context: StartupContext<'static>) -> ! {
+        let selector = package_runtime::boot_selector(context.data())
+            .unwrap_or_else(|status| fail(Stage::Entry, status, false));
+        let expected = selector.binding();
+        let handles = package_initial_handles();
+        let deadline = now()
+            .and_then(|instant| {
+                instant
+                    .checked_add_ticks(PACKAGE_CALL_DEADLINE_TICKS)
+                    .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+            })
+            .unwrap_or_else(|error| fail(Stage::Clock, kernel_call_failure_status(error), false));
+        let own = invoke(
+            TrapCall::process_describe_boot_context(
+                handles[PACKAGE_PROCESS_SELF_SLOT as usize],
+                deadline,
+            )
+            .unwrap_or_else(|status| fail(Stage::Context, status, false)),
+        )
+        .and_then(process_boot_context_from_call_success)
+        .unwrap_or_else(|error| fail(Stage::Context, kernel_call_failure_status(error), false));
+        if own.root_role() != QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX] {
+            fail(Stage::Context, KernelStatus::OperationDenied, false);
+        }
+        let policy = CallerPolicy::new(own, QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX])
+            .unwrap_or_else(|_| fail(Stage::Context, KernelStatus::AbiRevisionMismatch, false));
+        let owner = raw_page_ptr();
+        let buffer = package_runtime::acquire_raw_window(owner as u64)
+            .unwrap_or_else(|error| fail(Stage::Memory, kernel_call_failure_status(error), false));
+        // The sole initial runtime Thread constructs one process-lifetime heap. These are
+        // runtime-local owner/incarnation discriminators, not a kernel Thread ID or an entropy
+        // claim. Approved unpredictable cookie seeding is the separate H6 hardening gate.
+        let client = AnonymousMemory::new(
+            handles[PACKAGE_PROCESS_SELF_SLOT as usize],
+            handles[PACKAGE_CLOCK_SLOT as usize],
+            handles[PACKAGE_MEMORY_CLIENT_SLOT as usize],
+            1, // acquire_raw_window consumed the caller's first MM request and closed it.
+            PACKAGE_CALL_DEADLINE_TICKS,
+            PACKAGE_CALL_DEADLINE_TICKS,
+        )
+        .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::InvalidDescriptor, false));
+        // SAFETY: Entry runs once on the sealed sole Thread. Image BSS and the initial stack
+        // are wired Ordinary storage, disjoint from any newly reserved MM payload. HEAP owns
+        // all subsequent Package MM requests and survives until kernel D90 bulk closure.
+        let heap = unsafe {
+            // Reserve the whole arena: the catalog stays live for the service lifetime while the
+            // winner-record scratch is allocated and released inside the same heap.
+            let pages = &mut *HEAP_PAGES_STORAGE.0.get();
+            let heap = NativeHeap::new(
+                client,
+                pages,
+                Owner {
+                    thread: 1,
+                    epoch: own.boot_generation(),
+                },
+                own.boot_generation(),
+            )
+            .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::InvalidDescriptor, false));
+            (&mut *HEAP.0.get()).write(heap)
+        };
+        let catalog_pointer = unsafe {
+            bootstrap_heap::allocate_zeroed_with(heap, expected.byte_length() as usize, &mut invoke)
+        }
+        .unwrap_or_else(|error| fail(Stage::Heap, kernel_call_failure_status(error), false));
+        let history = unsafe { &mut *HISTORY.0.get() };
+        let session = match unsafe { package_runtime::recover(history, buffer, owner) } {
+            Ok(session) => session,
+            Err(error) => {
+                let status = match error {
+                    RecoveryError::Source(ReadError::Kernel(error)) => {
+                        kernel_call_failure_status(error)
+                    }
+                    _ => KernelStatus::WrongState,
+                };
+                fail(Stage::Recovery, status, false);
+            }
+        };
+        // SAFETY: exact MM Commit completed before allocation and the helper initialized the
+        // exact byte range. The catalog is retained for the service lifetime; no decommit/free
+        // occurs while VerifiedCatalog borrows it. Failure terminates through D90, never reuse.
+        let catalog_bytes = unsafe {
+            core::slice::from_raw_parts_mut(
+                catalog_pointer.as_ptr(),
+                expected.byte_length() as usize,
+            )
+        };
+        let verified = match unsafe {
+            package_runtime::bind_published_catalog(
+                expected,
+                session.store_id(),
+                buffer,
+                owner,
+                catalog_bytes,
+            )
+        } {
+            Ok(verified) => verified,
+            Err(error) => {
+                let status = match error {
+                    CatalogBindError::Read(RecoveryError::Source(ReadError::Kernel(error))) => {
+                        kernel_call_failure_status(error)
+                    }
+                    _ => KernelStatus::WrongState,
+                };
+                fail(Stage::Catalog, status, false);
+            }
+        };
+        // The winner record is copied into scratch sized for the largest possible record: the
+        // catalog node carries only the winner ID, so the length is discovered from the first
+        // reply. The catalog allocation is retained for the service lifetime; both scratches
+        // are released once the record check has streamed what it needs.
+        let record_pointer =
+            unsafe { bootstrap_heap::allocate_zeroed_with(heap, RECORD_MAX_BYTES, &mut invoke) }
+                .unwrap_or_else(|error| {
+                    fail(Stage::Catalog, kernel_call_failure_status(error), false)
+                });
+        let mapping_pointer =
+            unsafe { bootstrap_heap::allocate_zeroed_with(heap, MAX_READ_BYTES, &mut invoke) }
+                .unwrap_or_else(|error| {
+                    fail(Stage::Catalog, kernel_call_failure_status(error), false)
+                });
+        // SAFETY: the helper initialized exactly these ranges on the live heap and no other
+        // owner holds them; both borrows end before the deallocations below.
+        let (record_bytes, mapping_bytes) = unsafe {
+            (
+                core::slice::from_raw_parts_mut(record_pointer.as_ptr(), RECORD_MAX_BYTES),
+                core::slice::from_raw_parts_mut(mapping_pointer.as_ptr(), MAX_READ_BYTES),
+            )
+        };
+        if let Err(error) = unsafe {
+            package_runtime::verify_winner_records(
+                selector,
+                &verified,
+                buffer,
+                owner,
+                record_bytes,
+                mapping_bytes,
+            )
+        } {
+            let status = match error {
+                WinnerRecordError::Read(RecoveryError::Source(ReadError::Kernel(error))) => {
+                    kernel_call_failure_status(error)
+                }
+                _ => KernelStatus::WrongState,
+            };
+            fail(Stage::Catalog, status, false);
+        }
+        // SAFETY: the check ended both borrows; the catalog allocation stays live until D90.
+        if unsafe { heap.dealloc(mapping_pointer) }.is_err()
+            || unsafe { heap.dealloc(record_pointer) }.is_err()
+        {
+            fail(Stage::Catalog, KernelStatus::WrongState, false);
+        }
+        let ready = TrapCall::boot_root_ready(package_ready_contract_digest())
+            .unwrap_or_else(|status| fail(Stage::Ready, status, false));
+        invoke(ready)
+            .and_then(KernelCallSuccess::expect_empty)
+            .unwrap_or_else(|error| fail(Stage::Ready, kernel_call_failure_status(error), false));
+        let mut sequence = 0;
+        loop {
+            let end = now()
+                .and_then(|instant| {
+                    instant
+                        .checked_add_ticks(PACKAGE_RECEIVE_WINDOW_TICKS)
+                        .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+                })
+                .unwrap_or_else(|error| {
+                    fail(Stage::Receive, kernel_call_failure_status(error), true)
+                });
+            let wait = TrapCall::wait_endpoint_request(
+                handles[PACKAGE_PROVIDER_SLOT as usize],
+                sequence,
+                end,
+            )
+            .unwrap_or_else(|status| fail(Stage::Receive, status, true));
+            match invoke(wait).and_then(IpcWaitResult::from_endpoint_call_success) {
+                Ok(observation) => sequence = observation.readiness_sequence(),
+                Err(KernelCallError::Kernel(
+                    KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+                )) => continue,
+                Err(error) => fail(Stage::Receive, kernel_call_failure_status(error), true),
+            }
+            package_runtime::receive_and_serve(policy, Some((expected, &verified))).unwrap_or_else(
+                |error| fail(Stage::Receive, kernel_call_failure_status(error), true),
+            );
+        }
+    }
+
+    fn raw_page_ptr() -> *const u8 {
+        let address: u64;
+        unsafe {
+            core::arch::asm!(
+                "lla {address}, {symbol}",
+                address = out(reg) address,
+                symbol = sym __scriptos_package_read_buffer_start,
+                options(nostack, nomem)
+            );
+        }
+        address as *const u8
+    }
+
+    fn now() -> Result<BootMonotonicInstant, KernelCallError> {
+        let call = TrapCall::clock_now(package_initial_handles()[PACKAGE_CLOCK_SLOT as usize])
+            .map_err(KernelCallError::Kernel)?;
+        invoke(call).and_then(BootMonotonicInstant::from_call_success)
+    }
+
+    fn fail(stage: Stage, status: KernelStatus, ready: bool) -> ! {
+        if ready {
+            let _ = invoke(TrapCall::process_exit_declare(status as u32, stage as u32));
+        } else {
+            let mut hash = blake3::Hasher::new();
+            hash.update(b"ScriptOS Package Failure v1\0");
+            hash.update(&(stage as u32).to_le_bytes());
+            hash.update(&(status as u32).to_le_bytes());
+            if let Ok(call) =
+                TrapCall::boot_root_ready_failed(status as u32, *hash.finalize().as_bytes())
+            {
+                let _ = invoke(call);
+            }
+        }
+        runtime_native::entry_contract_failure()
+    }
+}
+
+#[cfg(not(target_os = "scriptos"))]
+fn main() {
+    panic!("scriptos-package requires the ScriptOS Native target");
+}

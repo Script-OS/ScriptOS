@@ -55,7 +55,10 @@ use crate::{
 };
 use shared::kernel_abi::KERNEL_ABI_REVISION;
 
+#[cfg(not(feature = "c4-memory-import"))]
 const ROOT_INPUT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootInput v6\0";
+#[cfg(feature = "c4-memory-import")]
+const ROOT_INPUT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootInput v7\0";
 const RESIDENT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootResidentRootSet v3\0";
 const PM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPmHandoff v1\0";
 const MM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmHandoffCommit v3\0";
@@ -1903,6 +1906,36 @@ impl BootGenerationLedger {
         Ok(())
     }
 
+    /// The first M1 pager is the exact MM whose Ready transaction activated MemoryControl.
+    /// A target may still be pre-Ready (Package needs its heap to finish verification), but
+    /// must already have a complete current StartFact. The single-threaded MM cannot page itself.
+    /// This observation must be joined with the live lifecycle, capabilities and Endpoint.
+    pub(crate) fn active_mm_pager_owner(
+        &self,
+        target: StartFact,
+    ) -> Result<ActiveMemoryControlFact, KernelStatus> {
+        let generation = self.active_runtime_generation()?;
+        self.preflight_published_health()?;
+        let active = self
+            .mm_memory_control_fact
+            .ok_or(KernelStatus::WrongState)?;
+        self.validate_active_memory_control(active)?;
+        let mm_index =
+            self.validate_started_root_runtime_facts_inner(&active.start(), generation, false)?;
+        let target_index =
+            self.validate_started_root_runtime_facts_inner(&target, generation, false)?;
+        let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
+        if mm_index != blueprint.mm_root_index as usize
+            || active.root_index() != blueprint.mm_root_index
+            || self.ready_mask & (1u16 << mm_index) == 0
+            || target_index == mm_index
+            || target.address_space == active.start().address_space
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(active)
+    }
+
     /// Re-resolve one started-but-not-Ready BootRoot from the Active generation. This is a
     /// provenance view for pre-Ready runtime composites, not launch authority: the caller must
     /// still validate the live lifecycle, mapping, resident and resource facts owned by their
@@ -1924,6 +1957,52 @@ impl BootGenerationLedger {
     ) -> Result<(BootRootBlueprint, BootRootMaterializationReceipt), KernelStatus> {
         let generation = self.active_runtime_generation()?;
         self.started_root_runtime_facts_inner(start, generation, false)
+    }
+
+    /// D130-G bootstrap deposit, authenticated by the original generation/root journal.
+    /// Ready proves service admission, not random quality: the sealed Entropy implementation
+    /// generates this purpose-specific output only from its approved CryptoReady DRBG.
+    /// The caller holds the current-execution mutation gate and supplies a synchronous uaccess
+    /// copy from that same StartFact's private SystemSecret mapping. No key bytes are returned.
+    pub(crate) fn install_boot_fault_reply_key<
+        const THREADS: usize,
+        const ADDRESS_SPACES: usize,
+        const VIEWS: usize,
+    >(
+        &self,
+        start: StartFact,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, VIEWS>,
+        read: impl FnOnce(
+            &mut [u8; shared::kernel_abi::BOOT_FAULT_REPLY_KEY_BYTES],
+        ) -> Result<(), KernelStatus>,
+    ) -> Result<(), KernelStatus> {
+        use shared::system_boot::{C3_ENTROPY_ROOT_INDEX, C3_ROOT_ROLE_IDS};
+        let generation = self.active_runtime_generation()?;
+        let index = self.validate_started_root_runtime_facts_inner(&start, generation, false)?;
+        if index != C3_ENTROPY_ROOT_INDEX as usize
+            || start.context.subject
+                != (ExecutionSubject::BootRoot {
+                    generation,
+                    role: RootRoleId::new(C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize])
+                        .ok_or(KernelStatus::OperationDenied)?,
+                })
+            || self.ready_mask & (1u16 << index) == 0
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        fault.preflight_boot_key_install()?;
+        let mut bytes = [0u8; shared::kernel_abi::BOOT_FAULT_REPLY_KEY_BYTES];
+        let result = read(&mut bytes).and_then(|()| {
+            fault.arm(
+                crate::fault::FaultCapabilityKey::from_boot_entropy(bytes)
+                    .ok_or(KernelStatus::InvalidDescriptor)?,
+            )
+        });
+        // Also erase partially copied input on uaccess failure, before reporting the status.
+        for byte in &mut bytes {
+            unsafe { core::ptr::write_volatile(byte, 0) };
+        }
+        result
     }
 
     /// Effect-free full published-health admission for one interrupt-disabled idle activation.
@@ -8524,6 +8603,12 @@ pub(crate) fn boot_root_input_digest(root: BootRootBlueprint) -> [u8; 32] {
     hasher.update(&root.driver_dma_window_policy_digest());
     hasher.update(&root.bulk_buffer_window_count().to_le_bytes());
     hasher.update(&root.bulk_buffer_window_policy_digest());
+    #[cfg(feature = "c4-memory-import")]
+    {
+        hasher.update(&root.memory_limits.virtual_pages.to_le_bytes());
+        hasher.update(&root.memory_limits.preserve_pages.to_le_bytes());
+        hasher.update(&root.memory_limits.resident_pages.to_le_bytes());
+    }
     *hasher.finalize().as_bytes()
 }
 
@@ -8951,6 +9036,8 @@ mod runtime_gate_tests {
     ) -> crate::boot_generation::BootRootBlueprint {
         let mapping_count = layout.mappings.iter().flatten().count() as u32;
         crate::boot_generation::BootRootBlueprint {
+            #[cfg(feature = "c4-memory-import")]
+            memory_limits: crate::boot_generation::memory_limits_for_test(),
             root_index,
             role,
             dependency_mask,
@@ -9225,6 +9312,227 @@ mod runtime_gate_tests {
             abi_revision: KERNEL_ABI_REVISION,
             start_commit_sequence: 40 + root_index as u64,
         }
+    }
+
+    fn entropy_key_fixture() -> (BootGenerationLedger, StartFact) {
+        use shared::system_boot::{C3_ENTROPY_ROOT_INDEX, C3_ROOT_ROLE_IDS};
+
+        let (mut ledger, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        ledger.policy_generation = ledger.generation;
+        let generation = ledger.generation.unwrap();
+        let index = C3_ENTROPY_ROOT_INDEX as usize;
+        let role = RootRoleId::new(C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize]).unwrap();
+        let launch = crate::lifecycle::LaunchOperationId::new(990).unwrap();
+        let mut layout = testutil::fixture_boot_layout(launch, boot_assembly());
+        layout.seal.pager = InitialPagerMode::BootWired { generation, role };
+        let root_blueprint = boot_root_blueprint(index as u32, role, 0, layout, 0);
+        let process = ObjectRef::new(HandleType::Process, 60, 1).unwrap();
+        let thread = ObjectRef::new(HandleType::Thread, 60, 1).unwrap();
+        let authority = ObjectRef::new(HandleType::LaunchAuthority, 60, 1).unwrap();
+        let permit = ObjectRef::new(HandleType::StartPermit, 60, 1).unwrap();
+        let address_space = AddressSpaceId::new(60, 1).unwrap();
+        let context = BoundExecutionContext {
+            subject: ExecutionSubject::BootRoot { generation, role },
+            workspace: WorkspaceGeneration {
+                workspace: WorkspaceId::new(20).unwrap(),
+                generation: 1,
+            },
+            package_instance: PackageInstanceId::new(60).unwrap(),
+            process,
+        };
+        let receipt = BootRootMaterializationReceipt::from_materializer(
+            generation,
+            [0xA5; 32],
+            1,
+            index as u32,
+            role,
+            boot_root_input_digest(root_blueprint),
+            process,
+            thread,
+            address_space,
+            authority,
+            launch,
+            permit,
+            context,
+            LifecycleEpoch::new(60).unwrap(),
+            [0xD5; 32],
+            HandleTable::<4>::new().snapshot_id(),
+            1,
+            1,
+            [0xE5; 32],
+        )
+        .unwrap();
+        let old_blueprint = ledger.blueprint.unwrap();
+        let mut roots = [None; MAX_BOOT_ROOTS];
+        for root_index in 0..3 {
+            roots[root_index] = old_blueprint.root(root_index);
+        }
+        roots[index] = Some(root_blueprint);
+        ledger.blueprint = Some(boot_generation_blueprint_for_test(
+            old_blueprint.bundle_digest,
+            (index + 1) as u32,
+            old_blueprint.pm_root_index,
+            old_blueprint.mm_root_index,
+            old_blueprint.requirements,
+            roots,
+        ));
+        ledger.roots[index] = Some(receipt);
+        ledger.started_mask |= 1u16 << index;
+        ledger.ready_mask |= 1u16 << index;
+        ledger.start_sequences[index] = 40 + index as u64;
+        ledger.start_lifecycle_epochs[index] = Some(receipt.prepared_lifecycle_epoch());
+        {
+            let start = fixture_started_root_fact(&ledger, index);
+            (ledger, start)
+        }
+    }
+
+    fn assert_key_install_rejected(
+        mut ledger: BootGenerationLedger,
+        mut start: StartFact,
+        mutate: impl FnOnce(&mut BootGenerationLedger, &mut StartFact),
+    ) {
+        let mut fault = BootFault::unarmed();
+        let mut callbacks = 0;
+        mutate(&mut ledger, &mut start);
+        assert!(ledger
+            .install_boot_fault_reply_key(start, &mut fault, |output| {
+                callbacks += 1;
+                output.copy_from_slice(&[0xA7; 32]);
+                Ok(())
+            })
+            .is_err());
+        assert_eq!(callbacks, 0, "rejected admission must not read the key");
+    }
+
+    #[test]
+    fn install_boot_fault_reply_key_is_one_shot_and_requires_canonical_entropy_root() {
+        let (ledger, start) = entropy_key_fixture();
+        let mut fault = BootFault::unarmed();
+        let mut callbacks = 0;
+        assert_eq!(
+            ledger.install_boot_fault_reply_key(start, &mut fault, |output| {
+                callbacks += 1;
+                output.copy_from_slice(&[0xA7; 32]);
+                Ok(())
+            }),
+            Ok(())
+        );
+        assert_eq!(callbacks, 1);
+        assert_eq!(
+            ledger.install_boot_fault_reply_key(start, &mut fault, |_| {
+                callbacks += 1;
+                Ok(())
+            }),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert_eq!(callbacks, 1, "re-arm is rejected before uaccess");
+
+        let (mut ledger, _) = entropy_key_fixture();
+        ledger.ready_mask |= 1 << 1;
+        let ordinary = fixture_started_root_fact(&ledger, 1);
+        assert!(ledger.active_started_root_runtime_facts(ordinary).is_ok());
+        assert_key_install_rejected(ledger, ordinary, |_, _| {});
+
+        let (ledger, start) = entropy_key_fixture();
+        assert_key_install_rejected(ledger, start, |ledger, _| {
+            ledger.ready_mask &= !(1u16 << 6);
+        });
+        let (ledger, start) = entropy_key_fixture();
+        assert_key_install_rejected(ledger, start, |ledger, start| {
+            start.context.subject = ExecutionSubject::BootRoot {
+                generation: ledger.generation.unwrap(),
+                role: RootRoleId::new(1).unwrap(),
+            };
+        });
+        let (ledger, start) = entropy_key_fixture();
+        assert_key_install_rejected(ledger, start, |_, start| {
+            let old_generation = BootGenerationId::new(90).unwrap();
+            let role = match start.context.subject {
+                ExecutionSubject::BootRoot { role, .. } => role,
+                ExecutionSubject::User(_) => unreachable!(),
+            };
+            start.context.subject = ExecutionSubject::BootRoot {
+                generation: old_generation,
+                role,
+            };
+            start.issuer = PermitIssuer::BootServiceSet {
+                generation: old_generation,
+            };
+        });
+        let (ledger, mut start) = entropy_key_fixture();
+        start.process = ObjectRef::new(HandleType::Process, 11, 1).unwrap();
+        assert_key_install_rejected(ledger, start, |_, _| {});
+        let (ledger, start) = entropy_key_fixture();
+        assert_key_install_rejected(ledger, start, |_, start| {
+            start.thread = ObjectRef::new(HandleType::Thread, 61, 1).unwrap();
+        });
+        let (ledger, start) = entropy_key_fixture();
+        assert_key_install_rejected(ledger, start, |_, start| {
+            start.address_space = AddressSpaceId::new(61, 1).unwrap();
+        });
+        let (ledger, start) = entropy_key_fixture();
+        assert_key_install_rejected(ledger, start, |_, start| {
+            start.launch = crate::lifecycle::LaunchOperationId::new(991).unwrap();
+        });
+        let (ledger, start) = entropy_key_fixture();
+        assert_key_install_rejected(ledger, start, |_, start| {
+            start.lifecycle_epoch = LifecycleEpoch::new(61).unwrap();
+        });
+        let (ledger, start) = entropy_key_fixture();
+        assert_key_install_rejected(ledger, start, |_, start| {
+            start.context.package_instance = PackageInstanceId::new(61).unwrap();
+        });
+        let (ledger, start) = entropy_key_fixture();
+        assert_key_install_rejected(ledger, start, |_, start| {
+            start.start_commit_sequence += 1;
+        });
+        let (ledger, start) = entropy_key_fixture();
+        assert_key_install_rejected(ledger, start, |ledger, _| {
+            ledger.phase = BootGenerationPhase::Unhealthy;
+        });
+        let (mut ledger, start) = entropy_key_fixture();
+        ledger.root_termination_facts[6] = Some(TerminationFact {
+            process: start.process,
+            exit: ExitOperationId::new(900).unwrap(),
+            cause: TerminationCause::Fault,
+            actor: TerminationActor::Kernel,
+            status: 1,
+            lifecycle_epoch: start.lifecycle_epoch,
+            address_space: Some(start.address_space),
+            context: Some(start.context),
+            attachment_count: 0,
+            attachments: [None; crate::capability::MAX_HANDLES_PER_PROCESS],
+        });
+        assert_key_install_rejected(ledger, start, |_, _| {});
+    }
+
+    #[test]
+    fn install_boot_fault_reply_key_rejects_bad_reads_without_poisoning_retry() {
+        let (ledger, start) = entropy_key_fixture();
+        let mut fault = BootFault::unarmed();
+        assert_eq!(
+            ledger.install_boot_fault_reply_key(start, &mut fault, |_| Ok(())),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut partial = false;
+        assert_eq!(
+            ledger.install_boot_fault_reply_key(start, &mut fault, |output| {
+                output[0] = 0xA7;
+                partial = true;
+                Err(KernelStatus::InvalidDescriptor)
+            }),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert!(partial);
+        assert_eq!(
+            ledger.install_boot_fault_reply_key(start, &mut fault, |output| {
+                output.copy_from_slice(&[0xA7; 32]);
+                Ok(())
+            }),
+            Ok(())
+        );
     }
 
     fn post_pm_barrier_selection_fixture() -> BootGenerationLedger {

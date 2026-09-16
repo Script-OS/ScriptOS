@@ -15,11 +15,13 @@ use shared::{
         ROOT_IMAGE_MAPPING_BYTES, ROOT_IMAGE_PLAN_HEADER_BYTES, ROOT_IMAGE_PLAN_MAGIC,
         ROOT_IMAGE_PLAN_VERSION,
     },
+    bootstrap_catalog::CatalogBinding,
     kernel_abi::{ExecutionClass, TrapAbiClass},
     memory_security::MemorySecurityClass,
     startup_abi::{
         EntryContractId, StartupDataView, STARTUP_ABI_REVISION, STARTUP_ARG_RECORD_BYTES,
         STARTUP_DATA_FLAG_NO_ENVIRONMENT, STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAGIC,
+        STARTUP_PROVISIONING_KIND_ASSEMBLER, STARTUP_PROVISIONING_KIND_PACKAGE,
     },
 };
 
@@ -68,19 +70,71 @@ pub enum BootRootEncodeError {
 }
 
 /// Encode the only StartupData shape accepted by the headless C3 BootServiceSet roots.
+/// Revision 2 with an explicit absent provisioning region; argv_count remains 0.
 pub fn encode_no_environment_startup_data(
     entry_contract: EntryContractId,
 ) -> Result<Vec<u8>, BootRootEncodeError> {
-    let mut bytes = vec![0u8; STARTUP_DATA_HEADER_BYTES];
+    encode_no_environment_startup_data_with_provisioning(entry_contract, 0, &[])
+}
+
+/// Package BootRoot selector: CatalogBinding followed by the provenance-trust preimage.
+pub fn encode_package_boot_provisioning_startup_data(
+    entry_contract: EntryContractId,
+    binding: CatalogBinding,
+    provenance_trust_preimage: &[u8],
+) -> Result<Vec<u8>, BootRootEncodeError> {
+    let mut payload = binding.to_bytes().to_vec();
+    payload.extend_from_slice(provenance_trust_preimage);
+    encode_no_environment_startup_data_with_provisioning(
+        entry_contract,
+        STARTUP_PROVISIONING_KIND_PACKAGE,
+        &payload,
+    )
+}
+
+/// Assembler BootRoot selector: CatalogBinding only. expected_store is binding.store_id.
+pub fn encode_assembler_boot_provisioning_startup_data(
+    entry_contract: EntryContractId,
+    binding: CatalogBinding,
+) -> Result<Vec<u8>, BootRootEncodeError> {
+    encode_no_environment_startup_data_with_provisioning(
+        entry_contract,
+        STARTUP_PROVISIONING_KIND_ASSEMBLER,
+        &binding.to_bytes(),
+    )
+}
+
+fn encode_no_environment_startup_data_with_provisioning(
+    entry_contract: EntryContractId,
+    provisioning_kind: u32,
+    payload: &[u8],
+) -> Result<Vec<u8>, BootRootEncodeError> {
+    let total_bytes = STARTUP_DATA_HEADER_BYTES
+        .checked_add(payload.len())
+        .ok_or(BootRootEncodeError::SizeOverflow)?;
+    let mut bytes = vec![0u8; total_bytes];
     bytes[0..8].copy_from_slice(&STARTUP_DATA_MAGIC);
     put_u16(&mut bytes, 8, STARTUP_ABI_REVISION);
     put_u16(&mut bytes, 10, STARTUP_DATA_HEADER_BYTES as u16);
     put_u32(&mut bytes, 12, STARTUP_DATA_FLAG_NO_ENVIRONMENT);
-    put_u32(&mut bytes, 16, STARTUP_DATA_HEADER_BYTES as u32);
+    put_u32(&mut bytes, 16, total_bytes as u32);
     put_u16(&mut bytes, 24, STARTUP_ARG_RECORD_BYTES as u16);
     put_u32(&mut bytes, 28, STARTUP_DATA_HEADER_BYTES as u32);
     put_u32(&mut bytes, 32, STARTUP_DATA_HEADER_BYTES as u32);
     bytes[40..56].copy_from_slice(&entry_contract.bytes());
+    if provisioning_kind == 0 {
+        if !payload.is_empty() {
+            return Err(BootRootEncodeError::Decode(
+                BootRootPlanError::InvalidStartupData,
+            ));
+        }
+    } else {
+        let length = u16::try_from(payload.len()).map_err(|_| BootRootEncodeError::SizeOverflow)?;
+        put_u32(&mut bytes, 120, provisioning_kind);
+        put_u16(&mut bytes, 124, STARTUP_DATA_HEADER_BYTES as u16);
+        put_u16(&mut bytes, 126, length);
+        bytes[STARTUP_DATA_HEADER_BYTES..].copy_from_slice(payload);
+    }
     StartupDataView::parse(&bytes)
         .map_err(|_| BootRootEncodeError::Decode(BootRootPlanError::InvalidStartupData))?;
     Ok(bytes)
@@ -381,6 +435,62 @@ mod tests {
             Err(BootRootEncodeError::Decode(
                 BootRootPlanError::InvalidHandleOrder
             ))
+        );
+    }
+
+    fn test_entry() -> EntryContractId {
+        EntryContractId::new(*b"SOS.PKG.BOOT.v1!").unwrap()
+    }
+
+    fn test_binding() -> CatalogBinding {
+        CatalogBinding::new([1; 32], [2; 32], 146, [3; 32]).unwrap()
+    }
+
+    fn test_policy_preimage() -> Vec<u8> {
+        let mut bytes = vec![0u8; 16 + 64];
+        bytes[..8].copy_from_slice(&7u64.to_le_bytes());
+        bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
+        bytes[16..48].fill(0x11);
+        bytes[48..80].fill(0x22);
+        bytes
+    }
+
+    #[test]
+    fn c3_startup_data_is_revision_two_with_absent_provisioning() {
+        let bytes = encode_no_environment_startup_data(test_entry()).unwrap();
+        let view = StartupDataView::parse(&bytes).unwrap();
+        assert_eq!(view.header().argv_count, 0);
+        view.require_absent_provisioning().unwrap();
+        assert_eq!(
+            encode_package_boot_provisioning_startup_data(test_entry(), test_binding(), &[])
+                .unwrap_err(),
+            BootRootEncodeError::Decode(BootRootPlanError::InvalidStartupData)
+        );
+    }
+
+    #[test]
+    fn package_and_assembler_startup_data_carry_typed_selectors() {
+        let binding = test_binding();
+        let package = encode_package_boot_provisioning_startup_data(
+            test_entry(),
+            binding,
+            &test_policy_preimage(),
+        )
+        .unwrap();
+        let view = StartupDataView::parse(&package).unwrap();
+        let provisioned = view.package_boot_provisioning().unwrap();
+        assert_eq!(provisioned.binding(), binding);
+        assert_eq!(provisioned.trust_policy_epoch(), 7);
+
+        let assembler =
+            encode_assembler_boot_provisioning_startup_data(test_entry(), binding).unwrap();
+        assert_eq!(
+            StartupDataView::parse(&assembler)
+                .unwrap()
+                .assembler_boot_provisioning()
+                .unwrap()
+                .binding(),
+            binding
         );
     }
 }

@@ -11,7 +11,7 @@ C3已冻结的root输入和身份算法不变；目标ISA契约相同不使缺�
 | --- | --- |
 | target_profile | 复用`system_boot::SCRIPTOS_NATIVE_RV64_SEMANTIC_PROFILE_ID`，即32 bytes的`SOS.Native.RV64IMAC.lp64.v1`加零填充；不是原始target JSON或compiler身份 |
 | required_features | 0；当前profile没有分配额外feature bit，任何非零值拒绝 |
-| NativeAbiId | 16 bytes的`SOS.RV64.ABI.v1`加末尾NUL |
+| NativeAbiId | 16 bytes的`SOS.RV64.ABI.v2`加末尾NUL；StartupData v2 hard cut，不接受 v1 |
 | loader_profile | 32 bytes的`SOS.Native.EagerPic.NoTls.v1`加零填充 |
 | abi_requirement | 下述完整平台ABI requirement正文的带域、长度BLAKE3摘要 |
 | derived_policy | 32 bytes的`SOS.Native.ClosureCache.v1`加零填充 |
@@ -33,7 +33,10 @@ Native ABI使用LP64寄存器传参与返回规则，int为32 bit，long和point
 16-byte alignment。gp/tp遵循平台保留规则；首次entry按Startup ABI由入口自身建立gp，
 当前NoTls loader下tp为0。`a0/a1/a2`传sealed StartupData的VA/exact length/revision，
 其余初始寄存器按Native ABI §4.4置零；没有Linux initial stack/auxv、CRT fallback或探测分支。
-KernelABIRevision=6、TrapAbiClass=1、StartupAbiRevision=1仍按共享codec精确检查。
+KernelABIRevision=7、TrapAbiClass=1、StartupAbiRevision=2按共享codec精确检查。
+StartupData v2改变入口语义，因此NativeAbiId及ABI requirement正文/摘要域同步升至v2；
+本次 Kernel ABI v7.1 硬切使 ABI requirement 正文/摘要域推进 v3，NativeAbiId v2 的 LP64/StartupData 语义不变。
+RV64目标、EagerPic.NoTls装载规则和ClosureCache语义没有改变，继续使用各自v1标识。
 接受的退出请求不返回；panic、错误Startup及退出意外返回可使用现有非法指令终止路径。
 
 跨包边界使用明确版本化的C-compatible content ABI；Rust内部布局/调用约定只用于同一ELF
@@ -44,7 +47,7 @@ InterfaceId/revision/完整契约requirements，实际handles由启动与运行�
 `ABI_REQUIREMENT`正文唯一来源为shared常量的UTF-8 bytes，包括末尾LF；摘要为：
 
 ```text
-BLAKE3("ScriptOS Native ABI Requirement v1\0"
+BLAKE3("ScriptOS Native ABI Requirement v3\0"
        || u64LE(ABI_REQUIREMENT.len()) || ABI_REQUIREMENT)
 ```
 

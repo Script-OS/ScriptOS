@@ -1,0 +1,499 @@
+extern crate std;
+use super::*;
+use shared::kernel_abi::*;
+use shared::memory_service::{MmAnonymousPageRange, MmAnonymousReservationSpec};
+use std::{collections::VecDeque, vec::Vec};
+
+pub(crate) fn handle(kind: HandleType) -> RawHandle {
+    RawHandle::new(kind as u32, 1, kind).unwrap()
+}
+pub(crate) fn client() -> AnonymousMemory {
+    AnonymousMemory::new(
+        handle(HandleType::Process),
+        handle(HandleType::Clock),
+        handle(HandleType::Endpoint),
+        1,
+        100,
+        10,
+    )
+    .unwrap()
+}
+pub(crate) fn reservation() -> VirtualLayoutReservationId {
+    VirtualLayoutReservationId::new(2, 3).unwrap()
+}
+fn reserve() -> Request {
+    Request::ReserveAnonymous {
+        request: MmSystemMemoryRequestId::new(2).unwrap(),
+        spec: MmAnonymousReservationSpec::new(32, 16).unwrap(),
+    }
+}
+fn commit() -> Request {
+    Request::CommitAnonymous {
+        request: MmSystemMemoryRequestId::new(2).unwrap(),
+        reservation: reservation(),
+        range: MmAnonymousPageRange::new(16, 16).unwrap(),
+    }
+}
+
+/// Decodes real TrapCalls, synchronously copies descriptor/result buffers, and tracks handle
+/// ownership. Failures can be injected at each irreversible boundary without an allocator.
+pub(crate) struct FakeMm {
+    pub gva: u64,
+    pub starts: Vec<Request>,
+    pub snapshot_count: usize,
+    pub invocation_closes: usize,
+    pub descriptor_closes: usize,
+    pub cancellations: usize,
+    pub calls: usize,
+    pub timeouts: usize,
+    pub reap_timeouts: usize,
+    pub take_would_block: usize,
+    pub descriptor_close_failures: usize,
+    pub invocation_close_failures: usize,
+    pub start_failures: usize,
+    pub wrong_reservation: bool,
+    pub malformed_start: bool,
+    pub malformed_reply: bool,
+    pub malformed_wait: bool,
+    pub malformed_take: bool,
+    pub malformed_close: bool,
+    pub responses: VecDeque<Result<Status, KernelStatus>>,
+    pub waits: Vec<(u64, AbsoluteDeadline)>,
+    descriptor: Option<[u8; 48]>,
+    live: Option<Request>,
+    taken: bool,
+    cancelled: bool,
+}
+
+impl FakeMm {
+    pub fn new(gva: u64) -> Self {
+        Self {
+            gva,
+            starts: Vec::new(),
+            snapshot_count: 0,
+            invocation_closes: 0,
+            descriptor_closes: 0,
+            cancellations: 0,
+            calls: 0,
+            timeouts: 0,
+            reap_timeouts: 0,
+            take_would_block: 0,
+            descriptor_close_failures: 0,
+            invocation_close_failures: 0,
+            start_failures: 0,
+            wrong_reservation: false,
+            malformed_start: false,
+            malformed_reply: false,
+            malformed_wait: false,
+            malformed_take: false,
+            malformed_close: false,
+            responses: VecDeque::new(),
+            waits: Vec::new(),
+            descriptor: None,
+            live: None,
+            taken: false,
+            cancelled: false,
+        }
+    }
+    pub fn execute(&mut self, call: TrapCall) -> Result<KernelCallSuccess, KernelCallError> {
+        self.calls += 1;
+        let ok = |words| Ok(KernelCallSuccess { words });
+        let fail = |status| Err(KernelCallError::Kernel(status));
+        match decode_request(call.call() as u64, call.words()).unwrap() {
+            DecodedKernelRequest::WaitControl(wait) => {
+                let WaitArguments::One {
+                    target, expected, ..
+                } = wait.arguments
+                else {
+                    panic!("one wait")
+                };
+                assert_eq!(target, handle(HandleType::Invocation));
+                assert!(self.live.is_some());
+                self.waits.push((expected, wait.deadline));
+                if !self.cancelled && self.timeouts != 0 {
+                    self.timeouts -= 1;
+                    return fail(KernelStatus::DeadlineExceeded);
+                }
+                if self.cancelled && self.reap_timeouts != 0 {
+                    self.reap_timeouts -= 1;
+                    return fail(KernelStatus::ClockEpochMismatch);
+                }
+                // A sequence change with cleared readiness is legal and must be rechecked.
+                ok([u64::from(self.malformed_wait), 17, 0])
+            }
+            DecodedKernelRequest::CapInvoke(call) => {
+                let operation = call.control.operation();
+                match call.target.decode().unwrap().kind {
+                    HandleType::Clock => {
+                        assert_eq!(operation, CLOCK_OPERATION_NOW);
+                        ok([1000, 1, 0])
+                    }
+                    HandleType::Process => {
+                        assert_eq!(operation, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER);
+                        assert!(self.descriptor.is_none());
+                        assert_eq!(call.inline_words[1], 48);
+                        let bytes = unsafe {
+                            core::slice::from_raw_parts(call.inline_words[0] as *const u8, 48)
+                        };
+                        self.descriptor = Some(bytes.try_into().unwrap());
+                        self.snapshot_count += 1;
+                        ok([handle(HandleType::Buffer).raw(), 48, 0])
+                    }
+                    HandleType::Endpoint => {
+                        assert!(
+                            self.live.is_none(),
+                            "must reap and close old Invocation before retry"
+                        );
+                        let id = MmSystemMemoryRequestId::new(call.inline_words[0]).unwrap();
+                        let reservation =
+                            VirtualLayoutReservationId::from_raw(call.inline_words[1]);
+                        let request = match operation.0 {
+                            5 => Request::ReserveAnonymous {
+                                request: id,
+                                spec: MmAnonymousReservationSpec::from_word(call.inline_words[1])
+                                    .unwrap(),
+                            },
+                            6 | 7 => {
+                                assert_eq!(call.descriptor, handle(HandleType::Buffer));
+                                let bytes = self.descriptor.unwrap();
+                                let range = MmAnonymousPageRange::new(
+                                    u64::from_le_bytes(bytes[32..40].try_into().unwrap()),
+                                    u64::from_le_bytes(bytes[40..48].try_into().unwrap()),
+                                )
+                                .unwrap();
+                                if operation.0 == 6 {
+                                    Request::CommitAnonymous {
+                                        request: id,
+                                        reservation: reservation.unwrap(),
+                                        range,
+                                    }
+                                } else {
+                                    Request::DecommitAnonymous {
+                                        request: id,
+                                        reservation: reservation.unwrap(),
+                                        range,
+                                    }
+                                }
+                            }
+                            8 => Request::ReleaseAnonymous {
+                                request: id,
+                                reservation: reservation.unwrap(),
+                            },
+                            _ => panic!("unexpected MM operation"),
+                        };
+                        if let Some(bytes) = request.encode_buffer_descriptor() {
+                            assert_eq!(self.descriptor, Some(bytes));
+                        } else {
+                            assert_eq!(call.descriptor, RawHandle::INVALID)
+                        }
+                        self.starts.push(request);
+                        if self.start_failures != 0 {
+                            self.start_failures -= 1;
+                            return fail(KernelStatus::DeadlineExceeded);
+                        }
+                        self.live = Some(request);
+                        self.taken = false;
+                        self.cancelled = false;
+                        ok([
+                            handle(HandleType::Invocation).raw(),
+                            u64::from(self.malformed_start),
+                            0,
+                        ])
+                    }
+                    HandleType::Buffer => {
+                        assert_eq!(operation, META_OPERATION_CLOSE);
+                        assert!(self.descriptor.is_some());
+                        if self.descriptor_close_failures != 0 {
+                            self.descriptor_close_failures -= 1;
+                            return fail(KernelStatus::AuditUnavailable);
+                        }
+                        self.descriptor = None;
+                        self.descriptor_closes += 1;
+                        ok([0; 3])
+                    }
+                    HandleType::Invocation if operation == INVOCATION_OPERATION_CANCEL => {
+                        assert!(self.live.is_some());
+                        self.cancellations += 1;
+                        self.cancelled = true;
+                        ok([0; 3])
+                    }
+                    HandleType::Invocation if operation == META_OPERATION_CLOSE => {
+                        if self.live.is_none() {
+                            assert!(self.malformed_close);
+                            return fail(KernelStatus::StaleHandle);
+                        }
+                        assert!(
+                            self.taken || self.malformed_wait,
+                            "only fatal ABI failure abandons an untaken observation"
+                        );
+                        if self.invocation_close_failures != 0 {
+                            self.invocation_close_failures -= 1;
+                            return fail(KernelStatus::AuditUnavailable);
+                        }
+                        self.live = None;
+                        self.invocation_closes += 1;
+                        ok([u64::from(self.malformed_close), 0, 0])
+                    }
+                    HandleType::Invocation => {
+                        assert_eq!(operation, INVOCATION_OPERATION_TAKE_RESULT);
+                        let request = self.live.unwrap();
+                        assert!(!self.taken, "TakeResult is one-shot");
+                        if self.take_would_block != 0 {
+                            self.take_would_block -= 1;
+                            return fail(KernelStatus::WouldBlock);
+                        }
+                        self.taken = true;
+                        let mut envelope = InvocationResultEnvelope {
+                            transport_status: KernelStatus::Success,
+                            provider_status: Status::Success as u32,
+                            delivery_status: KernelStatus::Success,
+                            result_attachment_count: 0,
+                            delivered_attachment_count: 0,
+                            inline_words: [0; 2],
+                            attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+                        };
+                        match self.responses.pop_front().unwrap_or(Ok(Status::Success)) {
+                            Ok(Status::Success) => {
+                                let got = if self.wrong_reservation {
+                                    VirtualLayoutReservationId::new(3, 3).unwrap().raw()
+                                } else {
+                                    reservation().raw()
+                                };
+                                envelope.inline_words = [
+                                    got,
+                                    if matches!(request, Request::ReserveAnonymous { .. }) {
+                                        self.gva
+                                    } else {
+                                        0
+                                    },
+                                ];
+                            }
+                            Ok(status) => envelope.provider_status = status as u32,
+                            Err(status) => envelope.transport_status = status,
+                        }
+                        let output = unsafe {
+                            core::slice::from_raw_parts_mut(
+                                call.inline_words[0] as *mut u8,
+                                call.inline_words[1] as usize,
+                            )
+                        };
+                        let bytes = envelope.encode(output).unwrap();
+                        if self.malformed_reply {
+                            output[0] ^= 0xff
+                        }
+                        ok([bytes as u64, u64::from(self.malformed_take), 0])
+                    }
+                    _ => panic!("unexpected syscall"),
+                }
+            }
+            _ => panic!("unexpected syscall"),
+        }
+    }
+}
+
+fn drive(client: &mut AnonymousMemory, mm: &mut FakeMm) -> Progress {
+    for _ in 0..100 {
+        let before = mm.calls;
+        let progress = client.poll_with(&mut |call| mm.execute(call));
+        assert!(mm.calls <= before + 1);
+        if let Ok(done @ Progress::Completed { .. }) = progress {
+            return done;
+        }
+        assert!(!matches!(progress, Err(Error::Poisoned)), "{progress:?}");
+    }
+    panic!("no bounded completion")
+}
+
+#[test]
+fn timeout_reaps_exact_invocation_then_replays_same_id_and_descriptor() {
+    let mut c = client();
+    let request = commit();
+    c.begin(request).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.timeouts = 1;
+    mm.reap_timeouts = 1;
+    mm.take_would_block = 1;
+    mm.responses.push_back(Err(KernelStatus::Cancelled));
+    assert!(matches!(
+        drive(&mut c, &mut mm),
+        Progress::Completed {
+            reply: Reply::Committed { .. },
+            ..
+        }
+    ));
+    assert_eq!(mm.starts, [request, request]);
+    assert_eq!(mm.cancellations, 1);
+    assert_eq!(mm.invocation_closes, 2);
+    assert_eq!(mm.descriptor_closes, 2);
+    assert_eq!(mm.waits[0].1.ticks, 1100);
+    assert_eq!(mm.waits[1].1.ticks, 1010);
+    assert!(mm.waits.iter().any(|(sequence, _)| *sequence == 17));
+    assert_eq!(c.next_request_id().unwrap().raw(), 3);
+}
+
+#[test]
+fn descriptor_and_invocation_close_failures_never_lose_owned_handles_or_reply() {
+    let mut c = client();
+    c.begin(commit()).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.descriptor_close_failures = 3;
+    mm.invocation_close_failures = 3;
+    let _ = drive(&mut c, &mut mm);
+    assert_eq!(mm.starts.len(), 1);
+    assert_eq!(mm.snapshot_count, 1);
+    assert_eq!(mm.descriptor_closes, 1);
+    assert_eq!(mm.invocation_closes, 1);
+}
+
+#[test]
+fn failed_start_closes_snapshot_before_creating_another_attempt() {
+    let mut c = client();
+    c.begin(commit()).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.start_failures = 2;
+    let _ = drive(&mut c, &mut mm);
+    assert_eq!(mm.starts, [commit(); 3]);
+    assert_eq!(mm.snapshot_count, 3);
+    assert_eq!(mm.descriptor_closes, 3);
+    assert_eq!(mm.invocation_closes, 1);
+}
+
+#[test]
+fn provider_pending_unavailable_and_transport_error_do_not_advance_request() {
+    let mut c = client();
+    c.begin(reserve()).unwrap();
+    assert_eq!(c.begin(commit()), Err(Error::Busy));
+    let mut mm = FakeMm::new(0x10000);
+    mm.responses.extend([
+        Ok(Status::Pending),
+        Ok(Status::Unavailable),
+        Err(KernelStatus::AuditUnavailable),
+    ]);
+    let _ = drive(&mut c, &mut mm);
+    assert_eq!(mm.starts, [reserve(); 4]);
+    assert_eq!(mm.invocation_closes, 4);
+}
+
+#[test]
+fn malformed_start_freezes_unknown_handle_identity_without_retry() {
+    let mut c = client();
+    c.begin(commit()).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.malformed_start = true;
+    for _ in 0..5 {
+        let _ = c.poll_with(&mut |call| mm.execute(call));
+    }
+    assert_eq!(c.poll_with(&mut |_| panic!("frozen")), Err(Error::Poisoned));
+    assert_eq!(c.pending_request(), Some(commit()));
+    assert_eq!(mm.starts.len(), 1);
+    assert_eq!(c.next_request_id(), Err(Error::Busy));
+}
+
+#[test]
+fn wrong_reservation_malformed_reply_and_stale_request_close_then_freeze() {
+    for variant in 0..4 {
+        let mut c = client();
+        c.begin(commit()).unwrap();
+        let mut mm = FakeMm::new(0x10000);
+        match variant {
+            0 => mm.wrong_reservation = true,
+            1 => mm.malformed_reply = true,
+            2 => mm.responses.push_back(Ok(Status::StaleRequest)),
+            _ => mm.responses.push_back(Ok(Status::WrongPhase)),
+        }
+        for _ in 0..10 {
+            let _ = c.poll_with(&mut |call| mm.execute(call));
+        }
+        assert_eq!(c.poll_with(&mut |_| panic!("frozen")), Err(Error::Poisoned));
+        assert_eq!(mm.invocation_closes, 1);
+        assert_eq!(mm.starts.len(), 1);
+        assert_eq!(c.pending_request(), Some(commit()));
+    }
+}
+
+#[test]
+fn reserved_reply_requires_requested_alignment_and_checked_extent() {
+    let mut c = client();
+    c.begin(reserve()).unwrap();
+    let mut mm = FakeMm::new(0x11000);
+    for _ in 0..10 {
+        let _ = c.poll_with(&mut |call| mm.execute(call));
+    }
+    assert_eq!(c.next_request_id(), Err(Error::Busy));
+    assert_eq!(mm.invocation_closes, 1);
+    assert_eq!(mm.starts.len(), 1);
+}
+
+#[test]
+fn request_exhaustion_does_not_wrap_and_finite_budgets_are_required() {
+    let mut c = client();
+    c.high_water = u64::MAX;
+    assert_eq!(c.next_request_id(), Err(Error::RequestExhausted));
+    assert!(AnonymousMemory::new(
+        handle(HandleType::Process),
+        handle(HandleType::Clock),
+        handle(HandleType::Endpoint),
+        0,
+        0,
+        10
+    )
+    .is_err());
+    let mut c = client();
+    assert_eq!(
+        c.begin(Request::ReserveAnonymous {
+            request: MmSystemMemoryRequestId::new(1).unwrap(),
+            spec: MmAnonymousReservationSpec::new(16, 16).unwrap()
+        }),
+        Err(Error::InvalidRequest)
+    );
+    assert_eq!(c.next_request_id().unwrap().raw(), 2);
+}
+
+#[test]
+fn malformed_syscall_success_abandons_known_handles_without_accepting_mm_result() {
+    for variant in 0..3 {
+        let mut c = client();
+        c.begin(commit()).unwrap();
+        let mut mm = FakeMm::new(0x10000);
+        match variant {
+            0 => mm.malformed_wait = true,
+            1 => mm.malformed_take = true,
+            _ => mm.malformed_close = true,
+        }
+        for _ in 0..15 {
+            assert!(!matches!(
+                c.poll_with(&mut |call| mm.execute(call)),
+                Ok(Progress::Completed { .. })
+            ));
+        }
+        assert_eq!(
+            c.poll_with(&mut |_| panic!("all known handles drained")),
+            Err(Error::Poisoned)
+        );
+        assert_eq!(c.pending_request(), Some(commit()));
+        assert_eq!(mm.invocation_closes, 1);
+        assert_eq!(mm.descriptor_closes, 1);
+        assert_eq!(mm.starts.len(), 1);
+    }
+}
+
+#[test]
+fn deadline_overflow_is_terminal_local_failure_not_an_unbounded_clock_loop() {
+    let mut c = client();
+    c.attempt_ticks = u64::MAX;
+    c.begin(reserve()).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Err(Error::Kernel(KernelCallError::Kernel(
+            KernelStatus::ResourceExhausted
+        )))
+    );
+    assert_eq!(
+        c.poll_with(&mut |_| panic!("do not spin on overflowing deadline")),
+        Err(Error::Poisoned)
+    );
+    assert_eq!(c.next_request_id(), Err(Error::Busy));
+    assert!(mm.starts.is_empty());
+    assert_eq!(mm.calls, 1);
+}

@@ -51,6 +51,7 @@ fn machine_with_provenance<'a>(
         epoch,
         keys,
         base.boot_service_set_policy(),
+        packaging::qemu_virt_m1_c3::bootstrap_catalog_binding(),
     )
     .unwrap()
 }

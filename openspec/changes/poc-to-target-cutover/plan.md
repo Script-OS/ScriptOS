@@ -75,7 +75,7 @@
 C3最后出口证据为临时§76和`a501ebb`。4.1–4.5已关闭PKG-1原设计门并联合投影，当前执行
 [tasks §5](tasks.md#5-c4-十一根无用户准备当前-apply-窗口)与[十一根实施设计](c4-implementation-design.md)。
 本窗口只推进PKG-1、IDENTITY-1、ASM-1、NATIVE-1的C4子集：四个真实SYSTEM root、原raw四domain、
-包/catalog验证及无用户装配输入准备。四个新root尚未实现，不能以设计门完成宣称Ready。
+包/catalog验证及无用户装配输入准备。四个新root已有独立工件，完整Ready前置门与联合运行尚未闭合，不能以设计门完成宣称Ready。
 其它长期任务保留原checkpoint及待完成项，不另开机制扩展。
 
 **范围闸门（2026-09-09，临时§137）**：允许分别构建并验证四新root工件；只有四domain/staging、
@@ -87,14 +87,397 @@ C4 Audit沿D131保持有界收集及终止预留，C5持久checkpoint/self-accou
 C3历史证据冻结，新generation按原签名/formal/raw门完整对账，不保留运行期兼容模式。
 Thread/idle 256KiB、runtime 240KiB+entry 16KiB、bootstrap 64KiB、HS 128KiB保持；容量按实际需求增加。
 
-当前实现增量见临时§165：block接口v2沿原WriteTransferred/RW，raw物理页/暂存/栈分类Secret，
-boot/MM→block窄门和Credential→raw Secret、Credential→Identity Ordinary两窗口已接入。
-Credential Ready仍为v2，原摘要已绑定两类窗口。四domain/staging继续5.2；服务ELF调用图的
-间接跳转和实际各root栈分配继续5.6。局部工件不替代十一根整代启动。
-临时§166补齐Package前置的no_std完整验证核心，host原六模块整体迁移，共用原算法；
-独立Native构建不代表Package服务已运行，实际heap/MM、raw/journal和catalog接线继续5.3/5.6。
+当前阻塞见临时§279（2026-09-15）：§273 的 Package StartCommit 死门已按用户裁决处理。本切片把
+`SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS` 从 30s 放宽到 120s（`120 * BOOT_MONOTONIC_TICKS_PER_SECOND`
+= 1_200_000_000 ticks@10MHz），并把 `MACHINE_POLICY_EPOCH` 6→7；十一根 checked profile source 经
+官方 `build-c3-profile-source` 重新生成后按字节安装，签名 raw 与 stage-only QEMU 同步到新策略。
+C4 首次 runtime 仍必须走 `last_transaction_offset != 0` 的完整 verify/commit（RecoverOpen 是
+本切必需项），不能退回 C3 空盘 formatter。窗口仍只在共同 seal 取样一次，StartCommit 不刷新；
+没有新增超时机制，也没有 per-root 刷新。120s 是 §273 建议的 4× 步进；若十一根 Ready 仍死在
+该 ceiling，180s 是已授权的后续 fallback，本切不预先放宽。Package 7 页 heap 未改尺寸（峰值
+2015/2048，+2 mapping 页仍低于 2048），只把该事实记入文档。5.7 仍不勾选：stage-only QEMU 通过
+不等于十一根 Ready；boot-auth 与 ELF/native_profile current-trust 继续推迟。5.6–5.8 保持开放。
+
+当前实现增量见临时§216–218（2026-09-12）：Startup ABI v2 的 Native requirement、
+真实 ordinary/closure corpus 与 Entry 拒绝门已同步；assembler 消费本代 Package receipt，
+逐节点核 exact revision 后持久化，返回栈帧在 Ready 前释放。§218 继续绑定恢复时的 exact
+Head 到复用/ObjectPut/CAS，并修复未知写效果后仍 Abort 的问题。149 项服务测试、3 项
+原 raw 持久测试（36 个中断观察）与更新后的真实 RV64 ELF/producer 通过。
+§215 的 11 根/12 StartAfter 独立 profile 保留，live exact-seven 与 `manifest()` 仍为 7 根 v4。
+Package 完整内容/current trust（5.3）、独立 trust preimage 和实际资源/完整调用深度（5.6）、
+四 domain/staging 的真实运行及 D90 故障恢复（5.8）继续；这些门闭合前不签十一根 generation。
+
+§219 按 5.3 的真实 `no_std + alloc` 消费依赖推进原 D122/MEM-HEAP-1 H1：修复 caller-arena
+原型的 range-first 释放、页游标回绕与跨 64KiB unified span 记账，补齐 metadata/list 对抗
+和 requested/allocated/延迟/碎片基线。27 项 mem 测试、47 项现有消费者测试及 RV64 no_std
+检查通过。§220 已在同一 crate 替换为 H2 class-exclusive page/三list/out-of-band core，
+并适配两个原消费者；26项mem、50项消费者测试及RV64 core构建通过。此依赖属于本窗口
+NATIVE-1，下一步接 H3/H4 的 MM 慢路径与回收；caller arena不接替Package正式heap，
+多Thread并发/owner退出与完整hardening继续H5/H6。
+
+§221 核对H3前置链：Native MM当前只处理device layout与已声明bulk/DMA window，
+匿名commitment尚未进入MemoryControl/production runtime。已有MM-2/PAGER-2核心已从
+冻结的sos-services原子迁入scriptos-system-services，kernel host闭环同步迁移，无兼容
+重导出。物化commit/abort验证失败现在交还原线性token，保留重试/回滚能力；14项MM
+核心与三crate共1124项host回归通过。该迁移不提供runtime backing receipt或MM请求
+入口；H3/H4、Package正式heap与完整验证仍未闭合。
+
+§222 继续核对匿名预留将复用的kernel view路径，修复MappingRecord到KernelMappingView
+丢失永久guard的问题：两侧guard进入机械投影、exact record比较与view/set v2内部摘要，
+Active/Reserved view按完整占用范围排斥，guard仍不派发fault。旧实现两项定向回归失败，
+修复后kernel944项通过；真实ScriptOS target的formal kernel ELF与其汇编边界检查通过。
+同一ELF的45个runtime roots及bootstrap调用图门通过，runtime最深231376、bootstrap
+60816 bytes，原栈预算不变。整代资源/QEMU证明尚未完成，不沿用冻结C3运行证据代签
+当前ELF；H3实际接线继续。
+
+§223 闭合上述kernel动态预留的跨层准入：ordinary view、device与bulk投影共同检查
+sealed LayoutWindow、initial mapping/guard、未ack的runtime reservation和全范围PTE空洞，
+并读取同一Published fault view集合。实际MemoryControl device入口已传入生产fault owner，
+bulk保留原latent-view preflight及原子发布。948项kernel测试、真实formal ELF与汇编/调用图门
+通过，runtime231376、bootstrap60816 bytes不变。真实匿名MM Endpoint、commitment/backing
+和H4释放事务仍未完成；本轮没有新增authority或heap handle。
+
+§224 给同一HiveBase FrameLedger补齐workspace物理租约机制：复用资源workspace身份，
+exact完整extent与单调epoch，release/quarantine失败交还原lease，和boot/legacy占用互斥。
+18项原模块host测试通过；FrameRecord仍56 bytes，账本仅增加8 bytes。实际HS ELF发现并
+修复初始化临时栈重叠，原`frames::init`固定函数边界后最深123024 bytes，128KiB及汇编
+门、8项证明器回归通过。该内部lease未接运行期gateway，不等同于Preserve receipt；
+MM请求、资源journal、quota、G-stage/ResidentPage与H4闭合仍待继续。
+
+§225 将现有4MiB boot resident arena接到该workspace lease：身份来自核验后的machine
+profile，原reservation保存物理owner，aperture发布前及SourceLive/SourceClosed均重验
+workspace一致。boot journal epoch与物理lease epoch分离；释放/隔离失败保留原lease，
+完整branch撤销和fence后才能最终scrub/release。27项限定host源模块测试通过，其中
+真实4MiB CPU内存及原FrameLedger覆盖非fixture reservation生命周期。独立实际HS ELF
+最深122880 bytes，原128KiB/汇编门及8项证明器回归通过。运行期匿名授权、quota/
+Preserve commitment与H3/H4仍未完成，不把既有arena的接线当运行期获取入口。
+
+§226（2026-09-13）复核H3额度来源：ordinary `ResourceLimits`及父子ceiling语义已批准，
+但SYSTEM root的运行期拨款事实、MM子额度与HiveBase workspace/可靠容量账的联合提交
+此前尚未落定。[运行期准入方案](runtime-memory-admission-design.md)现已于2026-09-13
+获用户确认，按machine policy/import → HiveBase真实journal → MM/kernel请求 → Native consumer推进。
+独立修复resident word读取的上界加法溢出：原实现回归panic，修复后27项限定host测试
+及实际HS ELF门通过，最深122880 bytes，8项证明器回归通过。H3/H4和tasks 5.3仍开放。
+
+§227（2026-09-13）用户已批准运行期记账分工。C4的原BootServiceSet现可显式携带
+workspace/root页额度及四类reserve，v7摘要完整绑定，C4入口拒绝缺组件或非十一根roster。
+旧HS/kernel consumer在真实import/owner尚未接通前明确拒绝新组件。shared320、packaging111
+（7项需独立服务ELF的既有测试ignored）、kernel948及HS policy1项通过；实际HS/VS ELF和
+汇编/调用图门通过（HS122896、runtime231376、bootstrap60832 bytes），栈预算不变。
+真实machine定量输入/import、workspace容量/额度journal、MM匿名请求和Native consumer仍
+继续H3，未新增待确认设计问题，不以构建policy或拒绝门勾选5.3/H3/H4。
 
 ### 2.1 当前执行快照（2026-09-07，C3 调用图证明切片）
+
+**2026-09-16 当前切片（第二次 Unavailable 跳过 reset，临时§325）**：`c4-epoch7-120s-describe-budget-hs-unav/` tag first。`0x1dc2` / `0x1e44` **0**。第二次仍 `0x1e64` Unavailable。`ensure_operational` 过了。下一步：execute 内层 describe invoke `0x1d78` 的 `a0`（0=Ok/window vs KernelStatus）。不抬常数。**5.7 不勾选**。
+
+**2026-09-16 当前切片（RNG 两次 commit：Success 然后 Unavailable，临时§324）**：`c4-epoch7-120s-describe-budget-hs-rng/` tag first。`0x2d7a` **2 命中**：29.097 s Success epoch/seq 1/1（`0x21ca`）；29.261 s Unavailable（`0x1e64`）。`0x1e64` 是 describe/window 失败与 `reset_transport` 后 Unavailable 的共享 jal。仍 Heap/14。下一步：第二次 Unavailable 有没有走过 `reset_device` `0x1dc2`。不抬常数。**5.7 不勾选**。
+
+**2026-09-16 当前切片（一次 ingest，不是 CryptoReady，临时§323）**：`c4-epoch7-120s-describe-budget-hs-ing/` tag first。`0xf3e` reap 一次（28.873 s）然后 `0xbfa4` ingest 一次（28.884 s）。第一批只是 pair_start → DegradedNoEntropy。§322 两次 start vs 这一次 reap：第二次 fill 没被 reap。仍 Heap/14。下一步：RNG `entropy_source_reply_commit`（`0x2d7a`）几次。不抬常数。**5.7 不勾选**。
+
+**2026-09-16 当前切片（两次 start_source invoke 都是 Ok/Pending，临时§322）**：`c4-epoch7-120s-describe-budget-hs-src/` tag first。`0x2edc` 两次 `[sp+0x188]` tag **0**（Ok），Invocation gen 1/2。`0x196a` 仍 0。仍 Heap/14。下一步：`ingest_batch` `0xbfa4` 有没有吃到字节。不抬常数。**5.7 不勾选**。
+
+**2026-09-16 当前切片（Entropy 启了 source fill、从未 install，临时§321）**：`c4-epoch7-120s-describe-budget-hs-ent/` tag second。`0x3ca4` **2 命中**（28.487 / 28.636 s）；`0x196a` **0**。仍 Heap/14。下一步：两次 `start_source` 的 invoke 回什么（`0x2edc` Result tag）。不抬常数。**5.7 不勾选**。
+
+**2026-09-16 当前切片（Entropy 从未 `fault.arm`，临时§320）**：`c4-epoch7-120s-describe-budget-hs-arm/` tag first。`0x9176a` 与 `0xba9e8` **0 命中**（含非 ASID-7）。Entropy Ready 28.3 s 已 late-arm。仍 Heap/14。Ready ≠ CryptoReady。下一步：Entropy Native 在 Heap/14 前有没有进 `install_boot_fault_key`（`0x196a`）或 `entropy_source_invoke_start`（`0x3ca4`）。不抬常数。**5.7 不勾选**。
+
+**2026-09-16 当前切片（WouldBlock 生产者是 `armed_key().is_none()`，临时§319）**：`c4-epoch7-120s-describe-budget-hs-key/` tag first。第一次 ASID-2 命中 **`0xba144`**（`a0=0`），3 ms 后才是 `0xfa758`。Entropy Ready 早已发生；Ready ≠ key armed。仍 Heap/14。下一步：Entropy 在 Heap/14 前有没有走进 `fault.arm` / `dispatch_formal_boot_fault_key_install`（ASID 7）。不抬常数。**5.7 不勾选**。
+
+**2026-09-16 当前切片（kernel WouldBlock 是 Reserve preflight `0xfa758`，临时§318）**：`c4-epoch7-120s-describe-budget-hs-kwb/` tag second。第一次 ASID-2 命中 **`0xfa758`**（`prepared()` 回 WouldBlock、Reserve 不落墓碑），`s8=10`。`0x10297e` 与 `0xfa648` **0 命中**。仍 Heap/14 `42b2349a…`。MM probe 0。下一步：`prepared()` 里谁回了 10——源码指向 `preflight_anonymous_view_reservation` 的 `armed_key().is_none()`（ELF `0xba144`）。不抬常数。**5.7 不勾选**。
+
+**2026-09-16 当前切片（MM Prepare 回 WouldBlock，临时§317）**：`c4-epoch7-120s-describe-budget-hs-mm/` tag first。内联 `0x19de`：Prepare 交换 **WouldBlock=10** → `0x1934` Failed(Pending)。排序扫描 0 命中。`ra=0x1900` 钉 Prepare 不是 Commit。kernel-only 仍 Heap/14。下一步：kernel `transact_anonymous` 第一次 WouldBlock 是哪条臂（`observation()` PreparePending vs 已有 PreparePending vs preflight），**不要**武装 422 次 MM probe。不抬常数。**5.7 不勾选**。
+
+**2026-09-16 当前切片（第一次 Take 是 Failed(Pending)，s5==0，临时§316）**：`c4-epoch7-120s-describe-budget-hs-heap/` tag first。第一次 ReserveAnonymous Take **Failed(Pending)**（OperationId 5）。`0x8b6` 上 `s5==0`，64 步耗尽。**但**观察器在 `s5!=0` 时也停了 63 次，Take 不是无税。kernel-only 轻量仍 Heap/14，所以 64 步不够是生产事实。下一步：MM 侧第一次 Prepare/Commit 为何 Pending（不要再停 64 次循环），不抬常数。**5.7 不勾选**。
+
+**2026-09-16 当前切片（kernel-only 仍是 Package Heap/14，临时§315）**：`c4-epoch7-120s-describe-budget-hs-light/` tag first。无 user BP。七根 Ready 后 Package Heap/14 `42b2349a…`，无 raw-store `[2,22,32]`。Occupied kernel-only 是 Heap/15，因为 describe 7 先杀死 raw-store。ceiling=1 让 describe Ok，Package 走到 `HEAP_PROGRESS_LIMIT=64`。下一步：命名生产路径上 64 步为何耗尽（先看第一次 ReserveAnonymous Take），不抬常数。**5.7 不勾选**。
+
+**2026-09-16 当前切片（ceiling=1 describe 是 Ok，临时§314）**：HS 进 kernel。raw-store text `0x800ec000`（非 Occupied `0x87759000`）。tag second-corrected：ASID 6 三次 describe `0x800f2950` 均为 **Ok**（a0=0，窗 `e7804069…` 与 ELF 一致，长度 `0x1000`），`fail_after_ready` 0 命中。七根 Ready 后 Package Heap/14 `42b2349a…`。下一步：kernel-only 轻量 GDB（不武装 describe），看生产死亡是否仍是 Heap/14。**5.7 不勾选**。
+
+**2026-09-16 当前切片（HS+kernel 已对 ceiling=1 profile 重建，临时§313）**：新 raw `86316410…`；HS `85de9e05…`；kernel `ff5a2dbb…`；plan digest `cd3677f7…` ≠ Occupied `4692e5f1…`。SOSBCTL1+32 仍 `8f40bb91…`（与 `b8ec02cf…` 同）。frozen/layout16/Occupied/`b8ec02cf…` 未覆盖。Ready 仍 `0xe4a54`，helper 仍 `0x15f264`，HS entry 仍 `0x80200534`。下一步：轻量 GDB，UART 须进 kernel，describe `0x6950` 不得是不容忍的 7。**5.7 不勾选**。
+
+**2026-09-16 当前切片（HS 拒新 raw：machine-policy digest，临时§312）**：轻量 GDB tag first，UART `FAILED at protected-store`，未进 kernel，describe `0x6950` 0 命中。SOSBCTL1+32：新 raw `8f40bb91…`，frozen/layout16/Occupied 均为 `902458b9…`。HS `29a1094e…` 与 Occupied kernel 仍编进旧 profile。下一步：按官方 recipe 重建 HS + Occupied-helper kernel（现 profile），再新路径签名 raw；不覆盖 frozen/layout16/Occupied/`b8ec02cf…`。**5.7 不勾选**。
+
+**2026-09-16 当前切片（ceiling=1 新路径签名 raw，临时§311）**：官方十一根 Native ELF + `build-c3-profile-source` + `build-c3-raw-image`。新 raw `target/review-2026-09-16/c4-epoch7-120s-describe-budget-raw/formal-c3.raw` `b8ec02cf…`。kernel 仍 Occupied `1b2d4691…`，plan digest 仍 `4692e5f1…`。profile `a023a92a…` 与 Occupied `4bc62fff…` 不同；raw-store/Package/Identity Buffer Borrow `maximum_operation_budget` 八处 0→1。frozen `3dc4260c…` / layout16 `de464f53…` / Occupied `33dcaaf7…` 未覆盖。guest 未跑。下一步：轻量 GDB，describe `0x6950` 不得是不容忍的 7。**5.7 不勾选**。
+
+**2026-09-16 当前切片（host Borrow ceiling 0→1 已落地，临时§310）**：raw-store / Package / Identity encode+policy 按 block 先例改为 1。kernel `descriptor_budget` 4/4：1 能 describe，0→BudgetExceeded，2 过不了 policy。ready-fact pin 随 Package/Identity 规则改为 `7fb22e61…`（live 打印一致）。Occupied kernel / helper / 窗 / 签名镜像未动。guest 仍是旧 Native ELF（ceiling 0）。下一步：官方重建十一根 Native ELF + profile source + **新路径**签名 raw（kernel 仍 Occupied `1b2d4691…`），不覆盖 frozen `3dc4260c…` / layout16 `de464f53…` / Occupied `33dcaaf7…`。**5.7 不勾选**。
+
+**2026-09-15 当前切片（describe 7 是 grant BudgetExceeded，临时§309）**：源码唯一，不跑 GDB。`route_buffer_describe_local_window` 在 `describe_local_bulk_buffer` **之前** `permits(BUFFER_READ, now, 1, …)`。`raw_store_service` Borrow 附件 `operation_budget_ceiling: 0`，`restrict` 把 minted grant 收成 0，`1 > 0` → **BudgetExceeded** → 7。窗口 `provider != binding.provider()` **走不到**。resolve 要 BUFFER_READ，附件 rights 含 READ，不是 RightsDenied。税路径 deadline 先返回 8（§303）。先例：2026-09-08 block encode+policy ceiling=1。下一步须授权：raw-store（及同一缺口的 Package/Identity）wire+policy 0→1，重建 profile/ELF/签名 raw。不改 Occupied helper，不加长窗。**5.7 不勾选**。
+
+**2026-09-15 当前切片（生产死亡是 describe OperationDenied=7，临时§308）**：`c4-epoch7-120s-occupied-borrow-describe-fail/` tag **second**。describe Result `0x6950`：**Kernel(OperationDenied=7)**，不容忍。`fail_after_ready` ra = text+`0x69c2`（describe）。然后 `[2,22,32]` + Package Heap/15 `cd84b16c…`。guest bytes 与 ELF 一致。tag first 是税（0 命中、Heap/14）。Occupied helper / reply 17 **不在生产死路上**。下一步：为何 `DescribeLocalWindow` 回 7（grant RightsDenied/BudgetExceeded/Revoked 或 `describe_local_bulk_buffer`）。不加长窗。**5.7 不勾选**。
+
+**2026-09-15 当前切片（生产路径到不了 reply_commit，临时§307）**：`c4-epoch7-120s-occupied-borrow-prod-commit/` tag **first**。raw-store Ready 后只武装 `0x12320`（ASID 6）。**0 命中**。仍是 `[2,22,32]` + Package Heap/15 `cd84b16c…`。Occupied helper 不在这条死路上。ELF 候选：`describe_runtime_buffer` `0x6950` 不容忍 OperationDenied=7 → `0x69ba` `fail_after_ready`。下一步：Ready 后武装 describe Result `0x6950` + `fail_after_ready` `0x3e4a`，读 status 和 ra。**5.7 不勾选**。
+
+**2026-09-15 当前切片（轻量 Occupied 生产死亡仍是 Heap/15，临时§306）**：`c4-epoch7-120s-occupied-borrow-light-death/` tag **first**。只武装 kernel Ready / ReadyFailed / ProcessExit-continue / gate / idle。七根 Ready 后 1.4s：raw-store ASID 6 **`[2,22,32]`**（`fail_after_ready`），然后 Package Heap/**15** ProcessExiting `cd84b16c…`，再 PM `[2,16,6]`。这是 §293/§294 形状，不是 §303 的 Heap/14。§303 第一次 reply **DE=8** 是 serve 观察器税；Occupied helper **未在无用户态 BP 的路径上改变死亡**。下一步：raw-store Ready 之后只武装第一次 `reply_commit`（ASID 6），读生产路径的 commit 状态（17 vs 7 vs 其它）。不加长窗。**5.7 不勾选**。
+
+**2026-09-15 当前切片（Reserve 信封是 Reserved，不是 Pending，临时§305）**：`c4-epoch7-120s-occupied-borrow-mm-pending/` tag **second**。Package 第一次 ReserveAnonymous id 2 Take：**transport=0 / provider Success / `Reserved { reservation=0x100000007, gva=0x88ce0000 }`**。MM Pending 五站在该 constructor 之后才武装，**0 命中**。随后 CommitAnonymous id 3 开工；Identity Recovery/WrongState `0ff59993…` 收代。tag first 同样是 Reserved（解码器用错 OperationId）。未授权 tag **third**：同一 Take 是 **Failed(Pending)**，constructor 重放 id 2 一次，MM 五站仍 0 命中（武装晚于第一次 progress），仍是 Identity `0ff59993…` 收代。§304 的 13× Reserve Pending 是 package-heap 64 个 invoke 停点烧掉 0.1s 窗。下一步：轻量 ReadyFailed-only。**5.7 不勾选**。
+
+**2026-09-15 当前切片（Package Heap/14 是 `HEAP_PROGRESS_LIMIT` 耗尽，临时§304）**：`c4-epoch7-120s-occupied-borrow-package-heap/` tag **second**。`allocate_zeroed_with` **arm 3**：PC `0x1030`、`s5==0`。`fail(9,14,0)`，digest `42b2349a…`。13× ReserveAnonymous id 2。信封当时没读。§305 用信封推翻「生产路径一直 Pending」。冻结/layout16/Occupied 未动。**5.7 不勾选**。
+
+**2026-09-15 当前切片（第一次 reply 不再是 17，是 DE=8，临时§303）**：Occupied raw `33dcaaf7…` GDB serve `c4-epoch7-120s-occupied-borrow-serve/` tag **second**。第一次 `raw_store_reply_commit` **DE=8**（容忍），无 `[2,22,32]`。Package Heap/14 `42b2349a…` 由 §304 钉成 arm 3。冻结 `3dc4260c…` / layout16 `de464f53…` 未动。**5.7 不勾选**。
+
+**2026-09-15 当前切片（Occupied kernel 已打进新 raw，UART-only 不能判别 17，临时§302）**：新 ELF `1b2d4691…`（2436392 B）打进新路径 raw `target/review-2026-09-15/c4-epoch7-120s-occupied-borrow-raw/formal-c3.raw` `33dcaaf7…`，plan digest `4692e5f1…` ≠ layout16 `08f8e58b…` ≠ frozen `ca02c475…`。冻结 `3dc4260c…` / layout16 `de464f53…` 未覆盖。UART-only 私拷 `e3623e8f…`：C4 名字空间与死亡盘 `ad01b019…` 相同。§303 用 GDB 钉死第一次 reply 是 8 不是 17。**5.7 不勾选**。
+
+**2026-09-15 当前切片（Occupied Borrow helper 已落地，临时§301）**：`preflight_borrowed_request_attachment` 现在也认 `Occupied { object, Borrowed(scope) }`；Reserved 臂 fail-closed 不变；仍不看 deadline/revocation。host `borrowed_request_attachment_survives_delivery` 与 `delegate_consumes_depth_and_borrow` 独立复跑通过。未改 `prepare_reply`、raw-store 容忍集、`PACKAGE_CALL_DEADLINE`。§302 已把 helper 打进新 raw。**5.7 不勾选**。
+
+**2026-09-15 当前切片（Reply 17 是 Receive 之后仍按 Reserved 查 Borrow，临时§300）**：C4 reply `is_pending` 块复用了 Receive **前**的 `preflight_borrowed_request_attachment`（只认 `Slot::Reserved { published: true, Borrow }`）。`commit_bounded_receive` 对 bulk 已 `commit_request_attachment_delivery`：Reserved→**Occupied**。guest Receive Ok 208B 之后槽已是 Occupied，helper 空选 → **17**。不是 grant 过期（该函数不看 deadline）。host `prepare_reply` 过期是 **DeadlineExceeded**（trap Ok，raw-store 吃 8）。即使 describe 不 DE，reply 仍会 17。加长 `PACKAGE_CALL_DEADLINE`、raw-store 容忍 17 都不对。拟修：helper 在 post-delivery 也认 `Occupied { Borrowed(scope), object }`。§301 已落地 helper。**5.7 不勾选**。
+
+**2026-09-15 当前切片（17 来自 `preflight_borrowed_request_attachment` `0x9b046`，临时§299）**：`c4-epoch7-120s-layout16-preflight-stale-line/` tag **second** 确认（first 同形，epilogue `ra=0x47bda04a`=`kernel_base+0x9b04a`）。describe DE → `bulk_buffer_for_invocation` `0x9aff2`（Ok(Some)，源码 Err 只有 2/7）→ **`capability::preflight_borrowed_request_attachment` `0x9b046`** → epilogue `0x9a4ce` **s5=17** → handler `0xea86a` s4=17 → user-mode commit 17 → `[2,22,32]` → Package Heap/15 `cd84b16c…`。`0x9b19a` / `0x9b066` / `0x9af64` **0** 次。盘 `ad01b019…`。冻结 `3dc4260c…` 未动。host 过期 reply 是 DE。§299 当时把 17 说成 grant 过期，§300 更正。不改 production、不加长窗、不容忍 17。**5.7 不勾选**。
+
+**2026-09-15 当前切片（StalePermit 来自 preflight 臂 `0xea86a` / s4=17，临时§298）**：`c4-epoch7-120s-layout16-reply-arm-live/` tag **second**（first 是 Identity Recovery 分叉）。describe DE @68.803 → 插入四臂（user SATP **未**读 kernel VA）→ **唯一**命中 `preflight_formal_active_provider_reply_into: Err` @`0xea86a` / `0x47c2986a` @68.810，**s4=17**，guest `9720ffff`=ELF，satp raw-store `0x8000600000047ce8`，window=true；bulk / `!current_is_exact` / revalidate / wake-batch **0** 次。user-mode commit StalePermit @68.811（`error_tag_word=0x1100000000`）→ `[2,22,32]` → Package Heap/15 `cd84b16c…`。盘 `ad01b019…`。冻结 `3dc4260c…` 未动。host `ipc_core` 过期 reply 是 **DeadlineExceeded**；guest formal preflight 回了 **17**。不改 production、不容忍 17、不加长调用窗。下一步：preflight **里面**哪条 `return StalePermit`。**5.7 不勾选**。
+
+**2026-09-15 当前切片（describe DE 之后才装四臂：second Aborted，其余 Identity Recovery，临时§297）**：`c4-epoch7-120s-layout16-reply-after-describe/` 五次。`second` 打到 §294 形状的 describe **DE=8**（raw-store satp `0x8000600000047ce8` @67.341s），`kernel_base=0x47b3f000`（Ready `0x47c23a54`−`0xe4a54`）正确，但在 **user SATP** 上 `memory()` kernel VA → `MemoryError`，观察器误当成字节不匹配并 abort，**未插入** kernel 臂、未见 commit。first/third/fourth/fifth 是 Identity ReadyFailed **Recovery / WrongState=22** digest `0ff599933d50049b0f46d85994ecf56c79a87900c9cf1eb2b5a632cf72b42751` = `BLAKE3("ScriptOS Identity Failure v1\\0"‖u32le 5‖u32le 22)`；`identity.rs` 的 `_` 臂：`recover()` 不是 `Source(Kernel(_))`（Body / Provider / Protocol / History / ObjectBinding）。UART-only / §293 仍是 Package Heap/15，Identity 未启动——这条是调试器下更常见的分叉，不是无 GDB 的 5.7 死因。冻结 `3dc4260c…` / 签名 `de464f53…` 未覆盖。不改 production。下一步：同一延迟装臂，**禁止**在 describe 停点读 kernel VA。**5.7 不勾选**。
+
+**2026-09-15 当前切片（reply StalePermit 四臂：本切未复现 commit，临时§296）**：`formal_handle_provider_capability_reply` 四条互斥 Err 臂已在 ELF 上钉死（preflight `0xea86a`/s4、bulk `0xea894`/s8、`!current_is_exact` 硬编码 `li a0,0x11` @`0xea9b6`、revalidate `0xea9f6`/s0）。guest 11 次 **0** 次 `describe`、**0** 次 user-mode `reply_commit`、**0** 次 raw-store ASID 6、**0** 次 status 17。先装 kernel 臂会停到别的 root 的 preflight **DE=8**（ASID 2/4/5），调试税把 §294 形状打没。不改 production。下一步：只在 user-mode describe DE **之后**才装这四臂。**5.7 不勾选**。
+
+**2026-09-15 当前切片（DescribeSession 信封 deadline 在 Receive 时仍剩 3.6ms，临时§295）**：tag **third** 读 `RECEIVE_BYTES`（revision 2）：operation **DescribeSession=1**，envelope deadline epoch 1 / `698,459,720`，receive-path `clock_now` epoch 1 / `698,423,590`，**already_expired=false**（+36,130 ticks = +3.613 ms）。随后仍是 describe **DeadlineExceeded** → reply_commit **StalePermit** → `[2,22,32]`。窗口是在 Receive 之后的 provider 路径里耗尽的，不是进门前已过期。wait 自身 0.1s 窗在返回 Ok 时已过 1.78s guest ticks（内核按 readiness 唤醒、未按 wait deadline 截断）。不改 production、不加长 `PACKAGE_CALL_DEADLINE`。**5.7 不勾选**。
+
+**2026-09-15 当前切片（raw-store 第一次请求：describe DE → reply_commit StalePermit，临时§294）**：layout16 新 raw `de464f53…` 上钉死 `fail_after_ready`。不是 wait/receive 循环。**第一次** Receive 之后：`describe_runtime_buffer` 返回 `DeadlineExceeded=8`（该点容忍，映射 `Cancelled`），紧接着 `raw_store_reply_commit` 返回 **`StalePermit=17`**（不容忍：只吃 8/9/3/18）→ `fail_after_ready` → `[2,22,32]`。deciding tag **third**；first 同 StalePermit 但观察器在 ProcessExit 崩了；second 在 describe 冷路径以 `OperationDenied` 死（未装 describe 臂）。Package Heap/15 仍是连带。未改 production。下一步：Receive 当时 envelope.deadline 对 now。**5.7 不勾选**。
+
+**2026-09-15 当前切片（layout16 新签名 raw 的 guest：Memory/14 消失，Package Heap/15，临时§293）**：新 raw `de464f53…`（SOSKERN1 digest `08f8e58b…`=layout16 ELF）上轻量观察，guest Ready/gate 字节与 ELF 一致。七根 Ready `pm, mm, audit, block, rng, entropy, raw-store`（text 身份与冻结 light 相同）。**Package Memory/14 `c1f88bf2…` 不再出现**。新失败：Package ReadyFailed **Heap / ProcessExiting=15** digest `cd84b16c…`；其前 raw-store `ProcessExitDeclare [2,22,32]`=`fail_after_ready`（WrongState / RuntimeState），其后 PM `[2,16,6]` 然后 `generation-terminal-idle`。Identity/Credential/assembler 未 Ready 也未 ReadyFailed。CryptoReady 仍 0 次 fault-key reply。盘终态 `ad01b019…`（RecoveredOpen）与无 GDB UART-only **逐字节相同**，不同于旧 kernel 的 `8dfde2df…`；冻结 `3dc4260c…` 未动。120s 不是约束（ceiling ~150s，剩 ~62s）。**5.7 不勾选**。
+
+**2026-09-15 当前切片（layout16 kernel 必须进新签名 raw，临时§292）**：§290/§291 把 `MAX_LAYOUT_MAPPINGS` 8→16 并只重建了 host ELF `6bf2d158…`，仍用签名 raw `3dc4260c…` 做 guest。该前提不成立：QEMU `-kernel` 是 HS `boot-formal-c3`，SoS kernel 是 bundle object 45（`SOSKERN1` / `C4_KERNEL_IMAGE_OBJECT_INDEX`）。现盘 `kernel_revision_digest=ca02c475…`，新 ELF 的 `KernelElfPageTemplate` digest 是 `08f8e58b…`；Ready/gate 窗口在 raw 与 guest RX 里出现 0 次。layout16 的 first/second/UART-only 因此**不是**新 kernel 证据（second/UART-only 的 `8dfde2df…` 只证明旧 kernel 仍 RecoverOpen）。本切**撤回**“不重建签名 raw”的隔离约束，改成：用同一套十一根 Native ELF / HS / firmware / Native profile / epoch 7 / 120s / 同一 boot signing key，把 `6bf2d158…` 打进**新路径**的签名 raw，**不覆盖** `target/c4-epoch7-120s/formal-c3.raw`。不重生成 `qemu-virt-m1-profile.rs`（Native 根 profile 不含 kernel 映像尺寸）。guest 观察必须先核 raw 内 kernel 窗口与 digest，再下轻量断点。**5.7 不勾选**。
+
+**2026-09-15 当前切片（提高 `MAX_LAYOUT_MAPPINGS` 8→16，临时§290）**：§288/§289 已证明 Package/Identity 的 14 出自 raw-store 8/8 boot-wired 表。C4 协议已要求对该 AS 再装 custody latent view；该常数是实现参数。本切按方案 1 把 `MAX_LAYOUT_MAPPINGS` 8→16（`lifecycle.rs`），保持 `MAX_ROOT_IMAGE_MAPPINGS=8`、不改协议/镜像/签名输入。host：`custody_latent_install_admits_boot_wired_prefix_and_exhausts_at_layout_ceiling` 独立复跑通过；`boot_generation` 测试夹具跟随生产 ceiling。guest 仍须重建 `sos-kernel-formal-c3`。**5.7 不勾选**。
+
+**2026-09-15 当前切片（Identity Memory/6 钉到 acquire_raw_window 的 NonCanonical 臂，临时§289）**：§288 已点名失败槽是 raw-store。本切**不再跑 QEMU、不改 production**，用 §287 run-2 的两次 MM `Failed(CapacityExceeded)` 与 Identity 源码对照。Package 的 14 是 canonical Failed→`ResourceExhausted`；Identity 的 6 不是这条。第二次 Failed（95.758s）在 Package ReadyFailed（95.825s）之前，观察器误标 package，但 Package 不对 CapacityExceeded 重试，故是 Identity 的 acquire。Identity ReadyFailed 6 在 95.875s，即 Package 14 **之后**。6 = `NonCanonicalSuccess`：要么 `close.is_err()` 吞掉已提交的 Failed 信封，要么 `take_terminal`/`decode` 形不合。超时是 8。不实施修复。**5.7 不勾选**。
+
+**2026-09-15 当前切片（失败槽点名 raw-store，静态对照 load plan，临时§288）**：§287 已读出失败槽 `0x4b961ba0` 的八条 view（size `0x62000/0x1000/0x65000/0x1000/0x1000/0x12a000/0x1000/0x10000`，`+0x408=5`）以及另外两槽 `+0x408=3/4`，但未点名 root。本切**不再跑 QEMU、不改 production**。对照当前签名输入 `scriptos-raw-store` 的六条 `PT_LOAD` 页对齐 MemSiz 与 rec0–5 **逐项相同**，guest 基址首尾相接；block/rng 的 LOAD0 同样对上另外两槽 rec0。`C3_*_ROOT_INDEX` 3/4/5 与 `+0x408` 一致。失败是 raw-store 的 boot-wired 8/8 表已满，Package/Identity 还要对它装第 9 条 custody latent view（`validate_new_view` 先于空槽搜索通过，故不是既有区间别名）。`MAX_LAYOUT_MAPPINGS=MAX_ROOT_IMAGE_MAPPINGS=8`。本切不实施修复，取舍见 decision-review §288。**5.7 不勾选**。
+
+**2026-09-15 当前切片（读失败槽自己那八个 view 记录，并按 `$s9` 分组：§286 的“一个数组被填满”被实测收回，临时§287）**：§286 已把两次失败 bulk publish 钉到 `preflight_view_install::<true>` 的 **views-full** 那条（无空槽，`MAX_LAYOUT_MAPPINGS = 8`），但它只把 `$s9` 读成**一个数**，据此写下“同一次 run 内该数组随 publish 1→5 被填满”。本切**不改任何 production 代码**，在§286 观察器上**不新增任何断点**（两arm、四个§285 Result检查点、publish入口/返回、Ready/ReadyFailed、fault-key install、deadline gate、fatal、MM `reply_commit` 全留；§284 两个占用断点仍丢弃），只在**既有**两个 arm 停点多读：`$s9` 处八个 view 记录**逐个 16 个 u64**（每条一次 `read_memory` 读满 0x80 字节再切片）、槽头 u32（`+0x408/0x40c/0x410/0x4f8/0x4fc/0x500/0x504/0x508/0x50c`，一次 0x108 字节 span 读）、`$s9` 相对 publish-1 的差与以 0x510 计的槽数、`satp_ppn_low16`；全部是停在扫描内的 `memory()` 读（`trap/restore=false`、`debugger_wrote_guest_memory_or_registers=false`），armed 偏移集与§286**逐位相同**（21 个），`selfcheck-view-slots.py` 按**当前** kernel 重定位两处 arm，自检 **101** 项 0 失败。**brief 的字段假设实测失败并照实记录**：假设的 mapping=word1/epoch=word2低u32/base=word3/size=word4 中，word1 与 word3 恒为 `1`、word4 是跟随 word2 的小整数（按此假设失败槽每个 view 的 base 会是 `1`）——观察器把假设与**16 个原始字并排**落盘，故无需重跑即可修正；原始字支持的读法是 word0=判别值、word5=`MappingId`、word6=`base`、word7=`size`，word2 不命名，`+0x508`=`next_epoch`（由 `lw s7, 0x508(s9)` 钉住）、`+0x500` 等于该槽初始区间 id 的记录数（6/6/8，且槽 `0x4b961180` 加装 runtime view 后仍为 6 而 occupied 由 6→7）。证据目录 `target/review-2026-09-15/c4-epoch7-120s-view-slots/`（新目录，未动§286 及更早证据），pristine `3dc4260c…` 私有 COPY 两次运行后逐字节不变、未改窗口/epoch/profile/签名 raw、未重跑 180s、未 commit，跑前 16 项输入哈希全匹配。**结果**（`observations-view-slots-second.json`，gdb exit 0、71 次暂停；第 1 次运行未复现 raw-store 先 ReadyFailed/8/`b8bf5a1e…`@88.797s、六根 Ready、只有 3 次 publish，按 run tag 保留）：七根 `pm, mm, audit, block, rng, entropy, raw-store`（raw-store Ready 93.679s）；package `Memory`/14/`c1f88bf2…`(95.812s)、identity `Memory`/6/`1a00f7aa…`(95.863s)；5 次 publish 中第 4、5 次 `a1=14`，对照同§285（`from_mm_authority` tag=1、`preflight_view` tag=2/status=14、`reserve_bulk`/`project_bulk` `not_reached`）。**三个 `$s9`**（`view-slot-reading-second.json`，按 `$s9` 分组、绝不按 tag 顺序）：`0x4b961180`（publish-1/3）、`0x4b961690`（publish-2）、`0x4b961ba0`（publish-4/5），相邻差 `0x510` 与 `2×0x510`，即**三个连续 `AddressSpaceFaultSlot`**；每次停点 `satp_ppn_low16=47145`（MM 在执行 publish op，`satp` 分不出目标 AS）。**失败槽 `0x4b961ba0` 8/8 全 occupied**：`0x1b`/`0xa2ea6000`/`0x62000`、`0x1c`/`0xa2f08000`/`0x1000`、`0x1d`/`0xa2f09000`/`0x65000`、`0x1e`/`0xa2f6e000`/`0x1000`、`0x1f`/`0xa2f6f000`/`0x1000`、`0x20`/`0xa2f70000`/`0x12a000`、`0x21`/`0xb219c000`/`0x1000`、`0x22`/`0x870d1000`/`0x10000`（**4 条恰为 4096 字节**），槽头 `+0x500=8`、`+0x508(next_epoch)=9`、`+0x408=5`；三槽记录 id 连续小值 `0xf..0x14`/`0x15..0x1a`/`0x1b..0x22`，而**本 run 自己**成功的第 3 次 publish 装进槽 `0x4b961180` rec6 的那条 view 是 `0x100000002`（base `0xb5fa9000`/size `0x1000`）——故失败槽那八条都装于本 run publish-4 到达**之前**（publish-1..3 没扫过该 base），其 `+0x500=8` 即整张表，live 的 `is_boot_wired_view`＋“occupied initial prefix is never removed by runtime mutations” 解释了为何 runtime 安装在此必失败；epoch arm 仍**不是**原因（`s7=9`，分支未取），同一 publish 的 `views_full` 与 `epoch_exhausted` 八条记录**逐字相同**（对照），`views_full` 停点 `ra=base+0xa68f4`、epoch 停点 `ra=base+0xba066`，即 dump 是扫描内 `memory()` 读而非 `jalr` 入口。**三个 `$s9` 只答到“三个不同 AS”**：各 base 的 view 集不同，唯一可见每槽判别值是 `+0x408=3/4/5`；profile 两处 bulk window 声明 `owner_mapping_index: 3` 与 `4` 是该字的**候选**读法而非结论。120s 仍**不是**约束（epoch 7、ceiling 144.963755s、8 次 gate 样本最后剩 **50.367s**、无 deadline rejected）；`RecoverOpen` 盘态哈希 `8dfde2df…` 与§281–§286 及控制逐字节相同（anchor B=`RecoveredOpen`/gen 20/session 2/unclean 1、4 个 4KiB 脏页），raw-store Ready(93.754s) 快照哈希即终态哈希；CryptoReady 仍未观察且**不声称**（fault-key install 停点 1 次、`user_pc` 未解析到任何 root、reply 0 次）。残余：identity 的 6 仍未解释；三槽所属 root 未定；word2 未命名、`+0x500` 读法由初始区间 id 计数支撑而非符号；180s 未使用；5.3/5.8/5.9 未动；**不提**任何 production 修复——两个上限**照引不改**：`MAX_LAYOUT_MAPPINGS: usize = 8`（`crates/sos-kernel/src/lifecycle.rs:1775`）与 `MAX_ROOT_IMAGE_MAPPINGS: usize = 8`（`crates/shared/src/boot_root.rs:29`），尤其**不**提提高二者；**不**声称 pool-full。**5.7 不勾选**。
+
+**2026-09-15 当前切片（epoch-7/120s 签名输入上实测 `preflight_view_install` 的两条 `ResourceExhausted` 分支，临时§286）**：§285 已把两次失败 bulk publish 钉到
+`FaultDispatchAuthority::preflight_custody_latent_view_install` 返回 14（`+0x1006a0` 处 tag=2/status=14，`reserve_bulk`/`project_bulk` 记 `not_reached`），但该函数只做记录形状检查
+就委托 `preflight_view_install::<true>`，后者体内**恰有两条** `ResourceExhausted`（`if slot.next_epoch == u32::MAX`、`let Some(index) = slot.views.iter().position(|item| item.is_none()) else`），
+是哪一条在§285 时未测。本切**不改任何 production 代码**，在§285 观察器（四个 Result 检查点保留为对照）上加**两个**硬件断点，直接停在两条分支**自己的指令**上：
+`+0xa684e`（`lw s7, 0x508(s9)`＋`li a1, -1` 之后的 `beq s7, a1, 0xa68e0`；断点停在指令**执行前**，`taken` 由所读 `s7==a1` 推得）与 `+0xa6a08`
+（八个 `0x80` 步长 `ld …, N(s9)` 槽位扫描(0x0…0x380)全非空后才到的 `li a1, 0xe`，其前 `bne a1, a0, 0xa6a08` 即跳向它的分支）。两处都在唯一的 `<true>` 单态符号
+`…preflight_view_installKb1_EB8_`(0xa6762, size 0x2b2) 内，偏移跑前由 `selfcheck-view-arm.py` 按**当前** kernel `llvm-objdump` 重新定位，自检 **96** 项全通过 0 失败
+（含八条槽位 `ld` 逐条给出、唯一跳向 armed 地址的 `bne`、armed 前 8 字节内无 `jalr`、扫描起点 0xa68f4 即 `jalr memcpy`(0xa68f0) 的返回地址、live 源码两条分支与 `validate_new_view` 体内 0 条
+`ResourceExhausted`、`MAX_LAYOUT_MAPPINGS: usize = 8` 与 `views: [Option<KernelMappingView>; VIEWS]`）。§284 的两个占用断点本切**丢弃**
+（`occupancy_control_breakpoints_kept=false`、`publish_availability_armed=[]`，其读数§284/§285 已在本 kernel 上记过）；其余同§285：硬件断点 only、
+`debugger_wrote_guest_memory_or_registers=false`、未在 `formal_trap_entry`/`formal_restore_leaf` 与 StartCommit 代价阶段下断点、pristine `3dc4260c…` 的私有 COPY 且运行后逐字节不变、
+未改窗口/epoch/profile/签名 raw、未重跑 180s 控制、未 commit，跑前 16 项输入哈希全部匹配。证据目录 `target/review-2026-09-15/c4-epoch7-120s-view-arm/`（新目录，未动§285 及更早证据）。
+**结果**：第 1 次运行未复现（raw-store 自己先 ReadyFailed `ReservedPrefixRead`/14、盘停 `e1d3f5e5…`，按 run tag 保留）；第 2 次复现七根 Ready、package/identity 两个 digest 与 PM 声明，
+5 次 publish 中第 4、5 次 op 返回 `a1=14`，对照读数仍为 `from_mm_authority` Ok、**`preflight_view` tag=2/status=14**、`reserve_bulk`/`project_bulk` 未到达；**两次失败都命中 `views_full`**
+（八个槽位字无一是空判别值 2，`vacant_slots_at_stop=[]`），epoch 分支虽也停到但 `s7=9`（`next_epoch=9`≠`u32::MAX`，分支**未**取），其停点 `ra=0x4b73f066`=`base+0xba066`（custody 包装的返回地址，
+证明停的是 publish op 那次调用），`views_full` 停点 `ra=0x4b72b8f4`=`base+0xa68f4`（扫描内 `memcpy` 返回地址，**不是** `jalr` 入口）——即 14 出自 **`slot.views` 无空槽**那条
+（`MAX_LAYOUT_MAPPINGS = 8`，`crates/sos-kernel/src/lifecycle.rs`），`next_epoch` 耗尽**不是**原因；本切**不提**提高 `MAX_LAYOUT_MAPPINGS` 等任何 production 修复。
+120s 仍不是约束（epoch 7、ceiling 143.355814s、8 次 gate 样本最后剩 **52.642s**、无 `LaunchAuthority deadline rejected`）；CryptoReady 仍未观察（fault-key install 停点 **0** 次，不声称）；
+持久盘终态 `8dfde2df…` 与§281–§285 及控制逐字节相同（anchor B `RecoveredOpen`/gen 20/session 2/unclean 1）。**残余**：identity 的 6 仍未解释、180s 未使用、5.3/5.8/5.9 未动；
+**5.7 不勾选**（Ready 仍七根、package/identity/credential/assembler 四根从未 Ready、无 CryptoReady、无空库读取、无唯一 normal 准备输入、无 assembler 消费 catalog 证据）。
+证据见 decision-review §286 与 tasks 5.7 临时§286。
+
+**2026-09-15 当前切片（epoch-7/120s 签名输入上实测四次调用中哪一次返回 14，临时§285）**：§284 只把失败的两次 bulk publish 收窄到"两个占用闸门**之后**"
+（`reserve_bulk_buffer`/`project_bulk_layout_reservation` 或更后），说不出是哪次调用返回的 14。本切不改任何 production 代码，只在§284 观察器上加**四个**硬件断点，停在
+两个闸门之后那四次调用的 **Result 检查指令**上（不是 `jalr` 入口）：`+0x10064a`（`jalr BulkBufferBinding::from_mm_authority`(0x10063c) 后的 `beq s1,s4`，tag 2=Err）、
+`+0x1006a0`（`jalr FaultDispatchAuthority::preflight_custody_latent_view_install`(0x100694) 后同形）、`+0x1006ea`（`jalr BufferArena::reserve_bulk`(0x1006de) 后的 `beqz s1`，
+tag 0=Err）、`+0x1007ac`（`jalr StartCommitAuthority::project_bulk_layout_reservation`(0x1007a2) 后的 `bne a0,a1=2`，tag 2=Err）。四处偏移跑前由
+`selfcheck-later-gate.py` 按**当前** kernel `llvm-objdump` 重新定位（kernel 仍 `c52e75f4…`），四处都在 `publish_bulk_buffer_window`(0xff9da, size 0x1308) 符号内，
+自检 **79** 项全通过 0 失败；§284 的两个占用断点**保留为对照**。证据目录 `target/review-2026-09-15/c4-epoch7-120s-later-gate/`，硬件断点 only、
+`debugger_wrote_guest_memory_or_registers=false`、pristine 运行后仍 `3dc4260c…`、不碰窗口/epoch/profile/签名 raw、不重跑 180s 控制，第 3 次运行 gdb exit 0、**75** 次暂停。
+**结果**：5 次 publish，前 3 次四个 site 全命中且全为 Ok；**第 4、5 次（op 返回均 `a1=14`）**：`from_mm_authority` tag=1(Ok)，**`preflight_view` tag=2(Err)、status=14=`ResourceExhausted`**，
+而 `reserve_bulk`/`project_bulk` **从未到达**（记为 `sites_not_reached`，不记作 Ok），代码在 `+0x1006a0` 即跳 `common_err`(0xffb12)——即两次失败是
+`FaultDispatchAuthority::preflight_custody_latent_view_install` 返回 14，"Buffer 池无空槽"与本流程的 14 **无关**。该函数委托的 `preflight_view_install` 在 live 源码里恰有两条
+`ResourceExhausted`（`slot.next_epoch == u32::MAX`、无空 `views` 槽），**本切不再声称是哪一条**。读数独立性：每次停点 `pc` 即 armed 地址、`ra` 是那次 `jalr` 的返回地址，
+寄存器值与该 Result 隐藏返回槽 4 个字逐位相符（`tag_matches_slot`/`status_matches_slot_u32` 均 true），即 status 读在 Result 检查指令而非 `jalr` 入口。复现§282/§283/§284：
+七根 Ready、MM 先 8 次 `Success`（2 次无 attachment＋6 次 window 形）后**恰好两次** `Failed(CapacityExceeded)`、两个 digest 仍 `c1f88bf2…`(package,98.054s)/`1a00f7aa…`(identity,98.102s)、
+PM 仍声明 `[2,16,6,…]`(98.144s)；占用对照读数 23/25、22/24、20/23、19/22、19/22（后两对比§284 差一格，因本 run MM 多提交一次带 attachment 的 window 回复；仍非 0、`bltu` 不溢出）。
+120s 仍不是约束（最后剩 47.276s，无拒绝）；CryptoReady 仍未观察到；持久盘终态 `8dfde2df…` 与§281–§284 及控制逐字节相同。**残余**：本切第 1、2 次运行未复现（raw-store 自己先
+ReadyFailed stage 8 `ReservedPrefixRead`/14，盘停在 `e1d3f5e5…`），与§283 第 1 次同一分叉，按 run tag 保留证据、按事实记录、不归为 guest 内禀；identity 的 6 仍未解释。
+证据见 `target/review-2026-09-15/c4-epoch7-120s-later-gate/`、decision-review §285 与 tasks 5.7 临时§285；**5.7 不勾选**（Ready 仍七根、无 CryptoReady、四根仍未 Ready，
+无空库读取、无唯一 normal 准备输入、无 assembler 消费 catalog 证据）。
+
+**2026-09-15 当前切片（epoch-7/120s 签名输入上实测 kernel publish op 的两个占用闸门，临时§284）**：§283 由 kernel op 的**返回**
+（`a1=14`）论证"本流程唯一返回 14 的闸门是 `objects.buffer_available()==0`"——这是**过头论断**：该闸门之后，
+`now.ticks.checked_add(profile.buffer_deadline_window_ticks).ok_or(ResourceExhausted)` 的溢出、`reserve_bulk_buffer` 与
+`project_bulk_layout_reservation` 同样可返回 14。本切不改任何 production 代码，只在§283 观察器上加**两个**硬件断点**实测**
+这两个闸门：kernel `publish_bulk_buffer_window`(0xff9da, size 0x1308) 内的 `+0x10054e`（`jalr HandleTable::available`(0x10054a)
+之后的 `beqz a0`）与 `+0x10055c`（`jalr BufferArena<28,480>::available`(0x100558) 之后的 `li s0, 0xe`，其下一条 `beqz a0`
+(0x10055e) 即 `ResourceExhausted`=14；`HandleTableFull`=13 是上面那条）。两处偏移由 `selfcheck-buffer-avail.py` 按**当前**
+kernel `llvm-objdump` 重新定位（均在 `publish_bulk_buffer_window` 符号内；运行时 `ra==pc` 逐条为真，证明停的是 `jalr` **之后**
+那条），并钉住其后的 `lui/add/ld s6,-0x3f0(a0)/ld s7,0xb8(sp)/add/bltu`——观察器在第二个停点**读取** `[sp+0x1c10]` 与
+`[sp+0xb8]` 这两个源操作数，不额外下第三个断点；`BufferArena::available` 数 `BufferSlot::Vacant`、两个守卫**紧邻**、
+`PRODUCTION_BUFFERS=14*2=28` 均由 live 源码解析比对（自检 69 项全通过）。仍硬件断点 only、`debugger_wrote_guest_memory_or_registers=false`、
+pristine 仍 `3dc4260c…`、不碰窗口/epoch/profile/签名 raw、不重跑 180s 控制，全程 **57** 次暂停。§282/§283 复现：七根 Ready
+（raw-store 89.971s）、两个 digest 仍 `c1f88bf2…`(package)/`1a00f7aa…`(identity)、MM 仍先 7 次 `Success` 后**恰好两次**
+`Failed(CapacityExceeded)`、PM 仍声明 `[2,16,6,…]`(92.002s)。**实测占用数**（5 次 publish 两处都停到）：publish-1 23/25
+（占用 3/28）→成功；publish-2 22/24；publish-3 21/22（占用 6）；**publish-4 20/21** 与 **publish-5 20/21**（占用 7/28）→
+这两条 op 仍返回 `a1=14`。即失败那两次 **`buffer_available` 不是 0**（`beqz` 未选 14 那条）、`handle_available` 也不是 0、
+`add/bltu` 操作数不溢出（`buffer_deadline_window_ticks`=9223372036854775807=i64::MAX，与 profile 同值），故 14 只能出自
+**这两个闸门之后**（`reserve_bulk_buffer`/`project_bulk_layout_reservation` 或更后）：§283 的"唯一闸门"论断被**实测否证**，
+本切**不**声称 pool-full、只报数（28 槽中 21 空、7 占用，与 MM 已发布的 7 个 Buffer 自洽），不提 production 修复。120s 仍不是约束
+（`ceiling`=142.691s，最后剩 51.850s，无拒绝）；CryptoReady 仍未观察到；持久盘终态 `8dfde2df…` 与§281/§282/§283/控制逐字节相同。
+证据见 `target/review-2026-09-15/c4-epoch7-120s-buffer-avail/`、decision-review §284 与 tasks 5.7 临时§284；**5.7 不勾选**
+（Ready 仍七根、无 CryptoReady、四根仍未 Ready，无空库读取、无唯一 normal 准备输入、无 assembler 消费 catalog 证据）。
+
+**2026-09-15 当前切片（epoch-7/120s 签名输入的 MM bulk-window 回复只读 guest 观测，临时§283）**：§282 证明 package/identity 在
+`Stage::Memory`（各根 `acquire_raw_window` → MM `AcquireBulkBufferWindow`）ReadyFailed，但说不出是 MM 哪条分支；本切不改任何
+production 代码，只在§282 轻量观察器上加**两个**观测点：kernel `publish_bulk_buffer_window`(0xff9da，按当前 kernel `llvm-nm` 重新定位)
+与 MM Native `TrapCall::reply_commit`(`mm_text_base+0x130fe`，`mm_text_base` 由本 run 在 MM 自己 Ready 回复处解出后才 arm)。**刻意不 arm**
+`formal_handle_ordinary_invoke_start`/`_close`（对每个 ordinary IPC 都停，即§280 的 4909 次 trap 停税）。仍硬件断点 only、
+`debugger_wrote_guest_memory_or_registers=false`、pristine 仍 `3dc4260c…`、不碰窗口/epoch/profile/签名 raw、不重跑 180s 控制。参数映射按
+反汇编读：`reply_commit` 返回 `Result<TrapCall,KernelStatus>` 为间接返回，a0 是隐藏返回槽，故 a1=reply 句柄、a2=provider status、
+a3=指向 `[u64;2]` inline words 的指针（window 回复即 `[gva,length]`）、a4=descriptor、a5=attachment 数；自检 60 项把该形状与
+`commit_system_memory_reply` 区间（末端 0x104de、区间内确有 1 处 `jalr→reply_commit`）逐条钉住。结果：`ready_order` 仍**七根**、两个
+ReadyFailed digest 仍为 `c1f88bf2…`(package)/`1a00f7aa…`(identity)、PM 仍声明 `[2,16,6,…]`；raw-store Ready 后**恰好两次**
+`Failed(CapacityExceeded)`（provider status 5，gva=length=0），每次前 5–10ms 都有一次 kernel op 6 入口，且该 op 的返回在第 3 次运行里读到
+**`a1=14`=`KernelStatus::ResourceExhausted`**（成功那 3 次为指针形 `0x4c0a5c78`）。源码侧该 inner 路径对本流程唯一返回 14 的闸门是
+`objects.buffer_available()==0`（相邻闸门是 `HandleTableFull`），而 MM 把 `ResourceExhausted|HandleTableFull` 映射为 `CapacityExceeded`，与观测
+一致：故障钉在**kernel Buffer 对象池无空槽**（`PRODUCTION_BUFFERS=14×2=28`，`available()` 数 `BufferSlot::Vacant`），此时可观测 window
+Buffer 只有 5 个，其余槽归属本切**不判定**、不提修复。identity 报的 6 **不是**该 provider status（`Failed(5)` 只会映射成 14），出自其自身
+invocation 路径。120s 仍不是约束（`ceiling`=141.869s，最后剩 56.433s，无拒绝）；持久盘终态 `8dfde2df…` 与§281/§282/控制逐字节相同。
+证据见 `target/review-2026-09-15/c4-epoch7-120s-mm-window/`、decision-review §283 与 tasks 5.7 临时§283；**5.7 不勾选**（Ready 仍七根、无
+CryptoReady、四根仍未 Ready，无空库读取、无唯一 normal 准备输入、无 assembler 消费 catalog 证据）。
+
+**2026-09-15 当前切片（epoch-7/120s 签名输入的 ReadyFailed 只读 guest 观测，临时§282）**：本切是§281 的
+直接续作，不改 production kernel/services、不改窗口/epoch/profile/签名 raw 字节、不重跑 180s no-GDB 控制。§281
+止于 PM 的 `ProcessExitDeclare(ProviderDead, PermitTerminal)`，从未说明**失败的那一根**做了什么；而 Package 的
+`fail(..., ready=false)` 走的是 `BootRootReadyFailed` 而非 `ProcessExitDeclare`，其 stage **只在**32 字节 failure
+digest 里、不在任何寄存器，所以本切在§281 同一轻量观察器上加三个 handler：`formal_handle_ready_failed`(0xe24e2，
+按 route 分派的总入口)、`formal_handle_ordinary_ready_failed`(0xeea8e)、`formal_handle_pm_ready_failed`(0xeede4)。
+仍**不**在 `formal_trap_entry`/`formal_restore_leaf` 或 StartCommit 代价阶段下断点（自检 48 项全通过，运行中
+`trap_breakpoint_installed=false`/`restore_breakpoint_installed=false`），硬件断点 only、`debugger_wrote_guest_memory_or_registers=false`、
+私有 raw COPY、pristine 仍 `3dc4260c…`、全程 **28** 次暂停。线格式按源码读：a0=4、a7=2、a1.low32=status、
+a1.high32=mm_stage（本切恒为 0）、a2..a5=digest、a6=0。GDB 自带 CPython 无 `blake3`、host 无 `b3sum`（均已实测），
+故观察器内置纯 Python BLAKE3，并用 workspace 同一 `Cargo.lock` 版本的 blake3 1.8.6 离线编译独立 oracle 逐条校验
+（215 条向量含块/块组/树边界、11 domain、16192 项解码表校验和、690 项 declared-stage 往返、589 项未声明 stage
+拒绝，失败 0）。结果 `ready_order` 仍为**七根** `pm, mm, audit, block, rng, entropy, raw-store`，随后捕获两次
+`BootRootReadyFailed`：**package** stage 4 `Memory` / status 14 `ResourceExhausted`（81.575s）、**identity** stage 4
+`Memory` / status 6 `AbiRevisionMismatch`（81.621s），两个 digest 均独立重算一致且在全表各自唯一命中；`Stage::Memory`
+是各根的 `acquire_raw_window` → MM `AcquireBulkBufferWindow`，**不是** Catalog，故本切未触及 5.3 current-trust 余项、
+未加 boot-auth。81.659s PM 声明 `[2,16,6,…]` = ProviderDead(16)/PermitTerminal(6)，与§281 同一终态但提前。120s
+窗口再次不是约束（`ceiling`=141.732s，最后样本剩 61.180s，无 `LaunchAuthority deadline rejected`，未放宽到
+180s）；CryptoReady 仍未观察到。持久盘 COPY `8dfde2df…` 与§281 及 no-GDB 控制**逐字节相同**，anchor B 仍为
+RecoveredOpen/gen 20/session 2/unclean 1。证据见 `target/review-2026-09-15/c4-epoch7-120s-ready-failed/`、
+decision-review §282 与 tasks 5.7 临时§282；**5.7 不勾选**（Ready 仍七根、无 CryptoReady、四根从未 Ready，
+故无空库读取、无唯一 normal 准备输入、无 assembler 消费 catalog 证据）。
+
+**2026-09-15 当前切片（epoch-7/120s 签名输入的轻量只读 guest 观测，临时§281）**：本切不改 production
+kernel/services、不改窗口/epoch/profile/签名 raw 字节、不重跑已完成的 180s no-GDB 控制，只对同一 epoch-7/120s
+签名输入再跑一次**轻量**只读硬件断点观察（仅硬件断点、`debugger_wrote_guest_memory_or_registers=false`、跑在 raw
+的私有 COPY 上，pristine 仍 `3dc4260c…`）。轻量的定义是**不**在 `formal_trap_entry`/`formal_restore_leaf` 下断点
+（§280 的 4909+4909 次停顿正是 entropy 那次短 deadline 被放大的来源），也不在 StartCommit 代价阶段下断点：只在 HS
+入口（一次）、Ready handler、deadline gate（运行中实测 `6376e500`）、两个 process-exit handler、boot fault-key
+install 与既有 fatal 符号处下断点，全程仅 **24 次**暂停。断点集在运行前由 `selfcheck-light.py` 用当前 kernel 的
+`llvm-nm` 逐条核对符号、用 live `machines/qemu-virt-m1-profile.rs` 核对十一处 digest/entry contract，并断言无
+armed offset 落在 trap/restore 代码区间或 StartCommit 代价阶段（41 项检查全部通过）。Ready 身份分两段取证：Ready
+handler 处从保存的 trap frame 读请求摘要（a0=3、a7=2、a5/a6=0，a1–a4 拼出 32 字节 digest，直接指名声称根），
+用户态返回 PC（`sepc+4`）的一次性断点处（satp 已切回用户表）用 128 字节前缀加整段 text SHA256 核身份并读
+`$a0..$a3` 回复——因为 kernel 跑在自己的虚拟基址（0x4b685000），handler 上下文读不到用户 text、用户上下文读不到
+kernel frame。结果 `ready_order` = `pm, mm, audit, block, rng, entropy, raw-store`（**七根**，§280 为六根），每根
+均有精确 text 身份、profile digest 与 `[0,0,0,0]` 回复，且各根 satp 的 ASID 为 `0xb827 + root_role_id`（pm …b828、raw-store(role 6) …b82d、entropy(role 7) …b82e）；CryptoReady **未观察到**
+（`install_boot_fault_reply_key` 断点未命中）。**120s 窗口不是本次约束**：8 次 gate 样本 `ceiling`=150.935s、
+`now` 最高 89.308s（剩余 61.627s），全程无 `LaunchAuthority deadline rejected`，未放宽到 180s。终止来自 PM：
+90.507s `ProcessExitDeclare` args `[2,16,6,…]`，即 status `KernelStatus::ProviderDead`(16)、stage
+`PmBootstrapFailureStage::PermitTerminal`(6)，出现在 entropy 与 raw-store Ready 之后（等剩余四根 permit 时判 peer
+死亡），说明仅 24 次停顿下真实终态是 PM 的 permit 终局而非调试器税。持久盘运行后为 `8dfde2df…`，与原
+no-GDB 控制**逐字节相同**：4 个 4KiB 脏页，anchor A 仍 Open/gen 19/session 1，anchor B 为
+`RecoveredOpen`/gen 20/session 2/unclean 1/tx 1548288，且 raw-store Ready 时刻的盘中快照即为终态哈希，即 runtime
+RecoverOpen 已落盘。证据见 `target/review-2026-09-15/c4-epoch7-120s-light/`、decision-review §281 与 tasks 5.7
+临时§281；**5.7 不勾选**（十一根仅七根 Ready、无 CryptoReady、package/identity/credential/assembler 从未 Ready，
+故无空库读取、无唯一 normal 准备输入、无 assembler 消费 catalog 证据；未声明普通用户执行）。
+
+**2026-09-15 当前切片（epoch-7/120s 签名输入的只读 guest 观测，临时§280）**：本切不改 production
+kernel/services、不改窗口与 epoch、不改签名 raw 字节，只对§279 的 epoch-7/120s 签名输入跑一次只读硬件断点
+观察（观察器仅下硬件断点，不写 guest 内存/寄存器；运行在 raw 的私有 COPY 上，pristine 仍为 `3dc4260c…`）。
+跑前逐字节核 raw/kernel/HS/firmware/profile 与十一根 ELF 身份；Ready 摘要改从**当前**
+`machines/qemu-virt-m1-profile.rs` 的 `static ROOTS` 按 pm→assembler 顺序读十一处 `ready_contract_digest`，
+并用同数组十一处 `entry_contract` 字节串绑定顺序，不用§268 旧 `generation-evidence.json`；根身份用 128 字节
+前缀加整段 text SHA256 唯一匹配，不用重叠 layout 窗口。deadline gate 在当前 kernel 里以 `llvm-nm` 重新定位
+`23recheck_authority_scopeB8_`=0x6e776、断点 +0x5a=0x6e7d0，运行中实测该 4 字节为 `6376e500`（`bgeu a0,a4`，
+scope.deadline vs now），与本切预期一致，故 gate 已插桩。观测结果：first VU=pm；六根 Ready
+（`pm, mm, audit, block, rng, entropy`），每根均有精确 text 身份、Ready handler 命中与同帧 Success `[0,0,0,0]`；
+`raw-store` 已进 VU 并跑约 60 次 ecall，但从未发出 BootRootReady 请求；CryptoReady 未观察到。**120s 窗口本次不是
+约束**：epoch 7，`ceiling`=153.568s，六次 gate 样本 `now` 最高 59.445s，最后一次剩余 94.123s，全程无
+`LaunchAuthority deadline rejected`；未放宽到 180s。终止来自 entropy：`ProcessExitDeclare` args `[2,8,8,0,0,0,0,2]`
+即 status `DeadlineExceeded`(8)、stage `EntropyFailureStage::Wait`(8)，此前两次 entropy Wait 返回 `[8,0,0,0]`。
+持久盘上 C4 normal namespace 与 pristine **逐字节相同**（仍 Open/session 1/unclean 0/anchor 19/last_transaction
+`RefCompareExchange`），即首次 runtime RecoverOpen 未落盘；整镜像只有 offset 0x2000 一个 4K 页变化（138 字节，
+含 magic `SOSCMT1!`），运行后镜像哈希 `e1d3f5e5…` 与§279 stage-only QEMU 运行后同路径哈希一致，说明该写入是
+可复现的启动期提交记录而非 RecoverOpen 证据。离线完整 readback 在 `src/main.rs:302: assembler preparation head ref`
+panic，Package/Identity/Credential/assembler 四根从未进入 VU，故 Package catalog 消费与“唯一 normal 准备输入”
+都无法取得。限制：guest 单调时钟随 host 墙钟推进，观察器约 1.1 万次停顿全部计入 guest 自身 deadline，entropy
+那次短 deadline 的 `DeadlineExceeded` 本轮无法区分 guest 侧压力与观察器开销，故不据此改代码、不放宽窗口。
+证据见 `target/review-2026-09-15/c4-epoch7-120s-guest/`、decision-review §280 与 tasks 5.7 临时§280；
+**5.7 不勾选**（十一根中仅六根 Ready、无 CryptoReady、无落盘 RecoverOpen、无 catalog 消费、无 assembler 准备输入）。
+
+**2026-09-15 当前切片（120s共同启动窗口与 machine epoch 7，临时§279）**：按用户裁决把
+`SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS` 从 30s 改为 120s（`120 * BOOT_MONOTONIC_TICKS_PER_SECOND`
+= 1_200_000_000 ticks@10MHz，即 C3 10s→30s 的同一 4× 步进），并把 `MACHINE_POLICY_EPOCH` 6→7，
+因为 `launch_timeout_ticks` 是签名 BootRoot profile 与 machine-policy 摘要的字段。十一根 checked
+profile source 由官方 `build-c3-profile-source`（`verify-formal-abi.sh` 的同一 CLI、同一十一根 ELF 与
+contract/linker 输入）重新生成后按生成结果安装（140402 bytes，11 处 `launch_timeout_ticks: 1200000000`，
+无残留 300000000），不手改 profile，也不改 `BOOT_MONOTONIC_TICKS_PER_SECOND`。窗口仍只在共同 seal
+取样一次，StartCommit 与逐根准入都不刷新；C4 首次 runtime 仍走 `last_transaction_offset != 0` 的完整
+RecoverOpen，本切不新增超时机制、不批量化 I/O、不改 Package heap。签名 raw 复用既有 epoch6-boot 测试
+私钥（文件名历史遗留，未新建密钥、未改 `TEST_PUBLIC_KEY`/`TEST_KEY_ID`），100663296 bytes SHA256
+`3dc4260c…`；kernel ELF 2432056 bytes SHA256 `c52e75f4…`；官方 host tier-2 3370 passed、
+`c3_system_boot` 19 passed、kernel 原签名镜像夹具与 stage-only QEMU 原 anchor 通过。完整
+`verify-formal-abi.sh` 本次在其 legacy `sos-kernel`(riscv64gc-unknown-none-elf) 构建处以既有 E0061
+中断（`memory_control.rs` 八参数 vs `proc.rs:926` 七参数，脏基线既有故障，与本切无关，未改 `proc.rs`），
+故 profile/raw 由同一官方 CLI 按脚本原参数产出。安装后的 profile 相较 2026-09-13 旧文件还更新了十一根
+ELF 派生摘要（`root_image_plan_digest`/`execution_context_digest`/`root_image_bytes_digest`/
+`package_revision_digest`）：新签名镜像内嵌今日 root 字节，不等于§271/§273 那份输入；Ready 摘要、grant、
+handle plan 与 memory policy 未变，provenance epoch 仍为 1、roster 未动。Package 7 页 heap 未改尺寸；
+boot-auth 与 ELF/`native_profile` current-trust 继续推迟。证据见 decision-review §279 与 tasks 5.7
+临时§279；5.7 不勾选，180s 仅在 120s 仍缺十一根 Ready 时作为已授权 fallback。
+
+**2026-09-15 当前切片（Native Package provenance 名册归属检查，临时§278）**：在§277 的 parse/revision/epoch 之上，
+`AttestationWalk` 现在把 selector preimage 头 16 字节之后的 roster 当作
+`STARTUP_PROVENANCE_TRUST_KEY_BYTES`（64，来自 `shared::startup_abi`）整行、逐行比较每个 slot 的
+`view.signing_key_id()` 与 `row[..32]`：不在名册内的 well-formed attestation 在 Ready 前以
+`Provenance(BuildProvenanceError::UnknownSigningKey)` fail-stop，绝不当 Success。比较只用原始行字节，
+不对 public key 求哈希、不调用 `provenance_signing_key_id`、不启用 boot-auth、不做 Ed25519。preimage 短于
+16 字节、空 roster 或长度非 64 整倍在 mapping walk 之前按既有 `Read(Input)` 拒绝；parse → revision → epoch
+→ 名册归属 → 512 字节字典序的顺序保持，字典序判定与 slot 的 key 无关。happy path fixture
+（`consumer.provenance`，epoch 仍为 1）的 `signing_key_id()` 进入 roster row 0（public key 半段仍是既有非零
+dummy），并新增未知 key 反例与"fixture key 在第 2 行"的正例。heap 仍 7 页、launch window、machine epoch、
+Ready 摘要、grants 与 signed raw 均未改。证据与边界见 tasks 5.3 临时§278 与 decision-review §278，5.3 仍未勾选。
+
+**2026-09-15 当前切片（Native Package provenance 无签名结构检查，临时§277）**：provenance blob 在§276
+的 mapping 流式校验之上继续被实际解析：对每个 fragment 窗口按 512 字节调用
+`shared::build_provenance::BuildProvenanceView::parse`（不启用 boot-auth），要求全部 slot 严格按完整
+512 字节字典序递增，且每个 payload 的 `package_revision_digest == node.revision`、
+`trust_policy_epoch == u64::from_le_bytes(selector preimage[0..8])`（两个期望值分别来自已绑定 node 与
+selector，绝不取自 record）；签名只需 parse 所需的非零，不验签、不做 native_profile/ELF。索引页按
+`ObjectVerifier` 的请求位置识别，从不当作 attestation。不可解析（含全零 blob）、乱序/重复、revision
+或 epoch 不符都在 Ready 前 fail-stop（新增 `Provenance(BuildProvenanceError)` 与 `AttestationOrder`），
+happy path 改用真实 `consumer.provenance` fixture。解析复用既有 64KiB mapping scratch，无新增 heap 页
+（仍 7 页）；Ed25519、boot-auth、launch window、machine epoch、Ready 摘要与 signed raw 均未改。证据与
+边界见 tasks 5.3 临时§277 与 decision-review §277，5.3 仍未勾选。
+
+**2026-09-15 当前切片（Native Package winner record storage mappings，临时§276）**：Package 在
+parse、revision 与 selector policy 三项通过后，继续用
+`shared::package_object_storage::ObjectVerifier` 流式校验被选中 record 自身的 storage mapping：
+每个 manifest 对象按 `manifest.object(index)` + `record.object_mapping(index)`，provenance 按
+`provenance_mapping()`（长度必须为 `attestation_count * 512`，期望哈希只来自 mapping 声明），
+缺 index/fragment、长度不符与哈希不符都是 source/storage 失败，不当 Unpublished、不当 Success；
+mapping 声明与该层期望不一致在 `ObjectVerifier::new` 阶段即以 Identity 拒绝且不读字节。
+索引页 4096 字节、fragment 最大 64KiB，故每次请求由原一页 owner 窗口的 4KiB 拷贝循环装配进
+caller-owned 64KiB scratch（首回复 total 必须等于 object_bytes），从不整块读入对象。heap 改为
+独立取整的 3+3+1 = 7 页 `div_ceil(PAGE)` 求和（旧字节和会少算），成功后先释放 mapping scratch
+再释放 record、catalog 保留到 D90。attestation 验签、native_profile/ELF、boot-auth 与 launch
+window/machine epoch/Ready 摘要/signed raw 均未改；证据与边界见 tasks 5.3 临时§276 与
+decision-review §276，5.3 仍未勾选。
+
+**2026-09-15 当前切片（Native Package winner record current trust，临时§275）**：Package 在
+bind catalog 之后、Ready 之前逐个读取 forest winner record：长度只由首个 ReadObjectRange 回复
+的 total 给出（0 < total ≤ `package_record::MAX_BYTES`），逐页经原一页 owner 窗口拷入 scratch 并
+按 raw ObjectId 验收，再用 `shared::package_record::PackageRecord` 解析并核对
+`manifest.revision_digest() == node.revision` 与 `policy_component()` == typed selector 独立重建
+的 provenance-trust preimage（epoch/count/reserved/roster）。缺对象、短拷贝、坏哈希与两处不匹配
+都在 Ready 前 fail-stop。heap 预留 `(CATALOG_MAX_BYTES + RECORD_MAX_BYTES).div_ceil(PAGE)`=5 页，
+record scratch 用后释放、catalog 保留到 D90。attestation/native_profile/ELF/存储映射与
+boot-auth 仍延后；launch window、machine epoch、Ready 摘要与 5.1–5.4 其余门均未改。证据与边界见
+tasks 5.3 临时§275 与 decision-review §275；5.3 仍未勾选。
+
+**2026-09-15 当前切片（Native 七根 Entry 反例，临时§274）**：PM/MM/Audit/block/rng/raw-store/
+Entropy 的 Native Entry 与 Identity/Credential 统一门：本根 EntryContract、argv 0、
+NoEnvironment、明确缺席 BootRoot provisioning 四项任一不满足即以 `AbiRevisionMismatch` 在各自
+原有 Entry 出口失败，先于 Clock/Ready/import trap，不解析 provisioning 内容。producer
+`c3_system_boot` 的 `require_absent_provisioning` 保持；launch window、machine epoch、Ready
+摘要、Package/assembler selector 与 5.3 current-trust 均未改。证据与边界见 tasks 5.1 临时
+§274 与 decision-review §274；5.1 仍未勾选。
 
 **2026-09-09 当前出口**：C3 **EXIT REACHED**，tasks 2.1–2.8已完成。§76核对全部原出口并
 补齐真实block首段/中点/末页与越界Read：合法4KiB逐字copyback，越界InvalidRequest且Buffer
@@ -312,8 +695,9 @@ claim/证明回读、文件RecoverOpen后重验闭合；输入非法/容量不�
 Open，首runtime必须RecoverOpen，Close仍由后续真实协议完成。5.1继续selector与四root契约。
 以下带日期补充保留历史过程，不覆盖本段当前结论。
 
-**2026-09-08栈预算裁决**：用户明确允许扩大内核栈、减少单帧优化。当前实施采用256KiB
-Thread/idle stack、240KiB runtime call-depth/live-token预算和16KiB入口余量；D126 bootstrap
+**2026-09-08栈预算裁决，2026-09-13更新**：用户明确允许扩大内核栈、减少单帧优化。
+C3采用256KiB Thread/idle stack与240KiB runtime call-depth/live-token预算；§264按真实
+resident/VM反馈把C4实际分配扩为512KiB、预算496KiB。两档入口余量均16KiB，D126 bootstrap
 64KiB与HS128KiB分别保持。下文旧32KiB/24KiB数字属于历史工件证据，不能继续作为新增拆分或
 scratch的要求。预算与PM接缝记录见[临时决策§30–31](decision-review-2026-09-08.md#30-用户裁决扩大内核栈停止围绕旧单帧阈值做优化)。
 新预算已通过 formal26 的 ELF/backing/signed raw 门与 v17 QEMU 回归；容量放宽不代签2.4资源闭包。
@@ -2838,7 +3222,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `BootMaterializerRollback v1`不编码ExecutionContext，本切片不改；后续SystemSecret必须在这些已升级
   domain之上再次换版，不能在同一版本加入class。
   v4/envelope-v1 decoder、target和所有正式Native root
-  package identity已在同一切片删除/重生，没有保留双轨。`native-abi-v6.1.md`现已记录
+  package identity已在同一切片删除/重生，没有保留双轨。`native-abi-v7.1.md`现已记录
   仓库唯一wire，旧文档路径和全部现行引用也已原子刷新。
 - **Progress（2026-08-29，Native ABI v5 identity/wire hard-cut gate完成）**：
   `KERNEL_ABI_REVISION=5`、`ReceivedInvocationEnvelope v2`与192/400-byte边界已进入shared decoder、
@@ -3935,7 +4319,136 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 ### MM-2 MemoryObject、MappingRecord 与 commitment
 
+- **原 fault owner 首次 pager 激活机制（2026-09-13，临时§243）**：启动 view 的原数组
+  前缀永久 Wired，首次 route 激活不改初始 seal/digest/epoch；原动态 revoke 和 dispatch
+  同时保护该前缀。move-only prepare 重查完整 owner、唯一首 Thread、当前 view set/epoch
+  与 D130 reservation，旧 mutation/release token 随 route 变化失效。三项回归与四类运行时
+  变异已覆盖机制；当前无 production caller，exact MM Ready/BootServiceSet、fault 专用
+  typed IPC/reserve、动态 mapping 联合提交仍须接通，不开放匿名 grants，不勾选5.3/H3/H4。
+
+- **FaultReply 密钥前置（2026-09-13，临时§242）**：原 Ready Entropy 通过 ABI7
+  CurrentExecution op5，把同一 CryptoReady DRBG 的专用输出一次性装入原 fault owner。
+  当前完整身份、私有 SystemSecret RW/NX resident range 与读取前重放门均由原 authority
+  核验；显式密钥暂存区擦除。四类受控变异失败，实际 Native/47-root kernel 栈与调用链
+  证据保留。七根 profile 按实际 ABI7 ELF 整体重建，是离线 checkpoint；未运行正式
+  key trap 或十一根 generation。动态 view/ServicePager、VM leaf 与 fault 联合交易继续。
+
+- **原kernel页身份消费（2026-09-13，临时§241）**：原Committed Preserve/当前完整
+  StartFact/MMReady解析页，原HS adapter校验完整回复后绑定同一ResidentPageId；不找
+  新Vacant，不重清内容或重置Live状态。来源随D130/bulk记录保留并绑定摘要，旧scrub
+  无权回收Anonymous。正式fault尚未调用；VM叶/ServicePager/动态view、MM子Resident、
+  H4/heap及十一根联合验收继续，匿名grants与整代guard保持，MM-2仍ACTIVE。
+- **HS实际物化（2026-09-13，临时§240）**：原extent记录增加512位resident事实；原
+  gateway v2从完整Committed Preserve接单页selector，首次whole2MiB清零→原G-stage
+  RW/NX叶→HFENCE→resident计费，重试不清内容。原Frozen trap按journal逐叶重验整个
+  private tail；64个未来GPA槽在原Prepare元数据中保留。HS headroom排除已物化位，
+  Native op7拒绝Materialize。真实原表/原物理ledger回归、双运行负例和正式HS/kernel
+  栈门见§240；kernel ResidentPageId/VM消费、MM子resident、fault/Pager与H4继续，
+  anonymous grants与整代C4 guard保持关闭，本项仍ACTIVE。
 - **Status**：`ACTIVE`
+- **Current evidence（2026-09-12，临时§221）**：下述anonymous/stack核心现由
+  `scriptos-system-services::mm_core`持有；冻结的legacy module与layout-core依赖已删除，
+  kernel跨cratehost测试消费同一新位置，不增加kernel的production服务依赖。物化
+  commit/abort失败交还原token，4项新增失败/回滚/原子range测试通过。Native MM
+  Endpoint、exact caller/object/mapping registry、HiveBase commitment/reclaim与journal
+  仍未接入；本地u64 identity/resident binding不能作为生产locator或receipt。
+- **Guard projection evidence（2026-09-12，临时§222）**：kernel派生view保留两侧
+  永久guard；initial/current/dynamic identity含guard，reserved view排斥完整占用范围，
+  fault只命中data。5项边界/身份/动态重用回归、kernel944项与独立formal ELF构建、
+  汇编边界和完整kernel调用图门通过（runtime231376、bootstrap60816 bytes），
+  不据此宣称匿名MemoryControl、backing或H3/H4已经可用。
+- **Runtime placement evidence（2026-09-12，临时§223）**：ordinary dynamic view与
+  device/bulk投影按同一lifecycle range检查核对LayoutWindow、initial guard、未ack
+  reservation及全范围PTE空洞；两个projection必须读取实际FaultAuthority的Published
+  owner/view集合。双向排斥与失败无副作用已验证，948项kernel回归、formal ELF及
+  汇编/调用图门通过。MM自有device/bulk外围guard仍在原registry，不另建kernel策略账。
+- **Workspace backing primitive（2026-09-12，临时§224）**：唯一HiveBase FrameLedger
+  增加workspace exact物理lease；原typed boot与legacy分配共账，失败不消耗frame/epoch，
+  完整release/quarantine失败返回同一线性token，stale epoch与隔离frame拒绝释放。18项
+  host原模块测试、独立实际HS ELF与128KiB调用图/汇编门通过（123024 bytes）。物理lease
+  仍由未来资源事务持有；运行期gateway、OperationId journal、quota/Preserve receipt、
+  G-stage/page backing与closure证明未接通，不作为H3成功commit或真实运行证据。
+- **Resident owner接线（2026-09-12，临时§225）**：原4MiB boot resident reservation
+  已持有一个覆盖两frame的workspace lease，取自核验后的machine profile。private
+  aperture在prepare/commit和source关闭后的访问均重验tables与resident workspace；
+  原boot epoch和物理lease epoch独立，关闭先验owner再scrub，失败保留原token。
+  27项限定host源模块测试及实际HS ELF的128KiB调用图/汇编门通过（122880 bytes）。
+  这是已有arena的生产owner接线，未开放Ready后acquire，也未实现runtime quota/
+  commitment/journal；MM请求及H4闭合仍按原依赖推进。
+- **Runtime admission设计边界（2026-09-13，临时§226）**：已确认existing
+  `ResourceLimits`只是ordinary持久ceiling，不能代签实际容量；SYSTEM额度也不能取自
+  legacy region_size或IPC operation budget。2026-09-13用户已确认
+  [runtime-memory-admission-design.md](runtime-memory-admission-design.md)：HiveBase
+  保存workspace额度与可靠容量账，MM保存逻辑子额度，SYSTEM拨款进入原machine-sealed
+  root policy。实现已获授权；新runtime成功路径仍须按同一跨层journal接通并验证。
+- **Runtime admission policy输入（2026-09-13，临时§227）**：记账分工已获用户确认。
+  同一BootServiceSet的workspace/root三类页ceiling与四reserve进入v7摘要，C4外层拒绝
+  缺组件/错roster；现有HS与kernel consumer拒绝尚不能import的新组件。shared320、
+  packaging111（7 ignored）、kernel948、HS policy1及实际HS/VS ELF门通过，原栈预算不变。
+  这是构建输入与运行拒绝边界，真实boot import、machine测量、两层journal、匿名接口和
+  Native heap尚未接通，H3/H4继续开放；具体编码/数量沿既有授权实现。
+- **Runtime admission import（2026-09-13，临时§228）**：同一 machine policy 经
+  C4 编译 profile 的 SOSMMI6 到原 MM registry，完整 policy/root ceiling 绑定原
+  registry/Ready 摘要；初始实际用量在对象创建前及 stage 前检查。默认 C3 保持 v5，
+  HS 拒绝门保留。C4 联合 host tests 与 RV64 MM 实工件通过，但真实十一根 generation、
+  machine 预算、HS workspace receipt/runtime journal 和匿名 heap 仍未闭合。
+- **HS runtime parent（2026-09-13，临时§229）**：原 workspace owner 独占存储
+  内接入 bounded 父额度/Preserve journal，以真实 FrameLedger lease 提前担保容量，
+  同一 object 的4KiB请求复用2MiB extent。四类 reserve 不可被 ordinary 借用；Frozen
+  对账包含原 boot semantic 和独立 temporary transport，后者沿原关闭事务精确退款。
+  59项限定host测试和实际C3 HS原栈/汇编门通过（123024 bytes）。C4 HS guard仍保留，
+  新匿名ABI/联合提交、PTE/fault、Native heap/H4与完整十一根资源门继续，不能由此宣告Ready。
+- **MM runtime child（2026-09-13，临时§230）**：C4 SystemMemory revision2与explicit
+  页范围descriptor已固定；C3/C4命名Ready与相应artifact/provenance不受feature偶然影响。
+  原layout owner保留anonymous对象、128项终局journal与实际root子用量，含旧device/bulk
+  virtual费用。完整workspace generation与请求高水位堵住漂移/重放，Unknown不退账。
+  C4全部服务target check、实际MM ELF和相关host测试通过；匿名client仍不授予，kernel/HS
+  联合提交、父runtime费用、PTE/fault、H4、Native heap与十一根联合门继续。
+- **Private memory bridge（2026-09-13，临时§231）**：C4-only SBH1 function2使用原U=0
+  控制页、原HS workspace journal/FrameLedger；默认C3及HS本地feature门均拒绝。共享
+  请求替代HS重复类型，kernel原adapter核对完整回复，Unknown/error不代签Abort。
+  默认/C4 shared与kernel、限定HS62项、真实两代HS原128KiB门与9项证明器回归通过；
+  C4 kernel实际构建通过。Active MemoryControl匿名路由、联合operation journal/首次拒绝
+  终局与关闭重发、PTE/fault及H4/Native heap继续；不以private wire代签Native成功。
+- **Anonymous lifecycle projection（2026-09-13，临时§232）**：复用原32个runtime槽保存
+  完整target StartFact与private匿名MappingRecord，双侧guard进入同一占用检查；按实际
+  页表遍历检查空闲，64GiB预留不分配页表。class/scope/ChargeOwner从sealed root派生，
+  物理workspace只从原HS semantic backing固定。退出后保留原槽直到确认abort或H4关闭；
+  当前没有匿名PTE/fault view。15-word codec不扩v3 grant，Active MemoryControl journal、
+  明确revision路由、完整import/highwater绑定与父子联合事务继续。
+- **C4 terminal artifact repair（2026-09-13，临时§233）**：原MM原位D90借用scratch的
+  control plan，移除既有C4 ELF中的416-byte搬移；不改变撤销校验和存储。实际两代kernel
+  均通过原汇编、fixture、45-root与bootstrap栈门，runtime231376、bootstrap60832/61104
+  bytes，原预算不变；这些可达路径证明不外推尚未接线的匿名慢路径。
+- **Active anonymous transaction（2026-09-13，临时§234–235）**：原MemoryControl128项
+  journal与C4 v4/op7已接formal MM路由，绑定sealed import/highwater、完整target与原
+  physical workspace。Unknown保留意图，确认absent先关闭重发；退出不能撤回可能已发送
+  的Commit。C4 MM grant5/Ready7独立于固定C3；不新增父额度/PTE。8项实际kernel反例、
+  两feature的shared/kernel/packaging与HS原模块41项通过。补入遗漏MM入口后实际两代
+  46-root栈/汇编门通过，原预算不变。MM服务bridge、client grants、fault/resident/H4、
+  Native heap与C4其他根显式SystemMemory profile仍须继续。
+
+- **MM Native admission / artifact repair（2026-09-13，临时§236–237）**：原MM journal
+  通过独立snapshot接op7，确认终态才提交/退款，原拒绝原因稳定重放；最早pending优先，
+  原Endpoint有限等待循环有界恢复同一operation。RPC超时不撤销已受理资源承诺，不另建
+  worker/queue。跨调用者越过未送达旧请求的负例已复现并阻断。独立改原client roster为
+  无指针值，移除既有Native MM的8/16个relocation，原装载门、实际producer和Ready
+  goldens通过；Native栈19888/20288 bytes，64KiB预算内。共享表改变后实际两代kernel
+  重跑原46-root/汇编门通过。匿名client、fault/resident、H4/heap和C4整代仍开放。
+
+- **Anonymous metadata admission（2026-09-13，临时§238）**：原 op7 在 HS Prepare 前
+  逐页占住原 resident identity/首次 attachment 和 VM path/leaf，失败精确回滚本次前缀。
+  retained/resumed 使用原 leaf 的空余状态位，短 token 与 arena 容量不扩；bind/install
+  abort 恢复原保留，PTE 仍无效。Unknown 和可能提交后的 target exit 保留元数据，确认
+  原 Abort/absent 才归还并推进 resident generation。实际 resident headroom、HS runtime
+  物化/G-stage、fault view/Pager/trap/install 与 H4 仍须接通，匿名 grants 不开放。
+
+- **Resident headroom（2026-09-13，临时§239）**：HS/MM在各自原journal派生实际Resident
+  加未物化Preserve的同时触碰上界，先于新事务/物理publication检查；不增加账或把预留
+  记为Resident。exact replay不二次占用，Abort才排除，boot Preserve不双算。6项新反例
+  与双层实际负例、service163/188和HS44项通过；真实两代HS/Native MM通过原装载/栈门，
+  预算不扩。下一步原extent实际物化/G-stage及fault/H4，仍不开放匿名client授权。
+
 - **Progress（2026-08-24）**：SYSTEM MM host-pure slice 已区分
   VirtualReserved、PreserveCommitted、Resident 与 ReloadableResident，并把
   preserve/resident ceiling 分账；Region 绑定 exact ledger generation，跨账本
@@ -3983,17 +4496,38 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 ### MEM-HEAP-1 mimalloc-inspired first-class Native runtime heap
 
-- **Status**：`TODO`（只有 caller-arena 迁移原型；不属于当前 C3 ActiveBatch，在 NATIVE-1 的正式 heap consumer 开窗时推进）。
+- **Status**：`ACTIVE`（C4 tasks 5.3 的 NATIVE-1 完整验证 consumer 已触发 D122 heap 依赖；H1 基线与 H2 串行 page-local core 已实施，H3–H6 未闭合）。
 - **Architecture**：`docs/architecture/system-services/memory-service.md` §2.19.4
   “Native runtime heap 与 mimalloc page-local sharding”；mimalloc 只作为 block allocator
   算法参考，不成为 SYSTEM MM、kernel page authority 或 HiveBase physical authority。
-- **Current evidence limit**：`crates/mem` 目前是 single-hart、全 heap per-class free list、
-  in-band 16-byte header、caller-owned fixed arena；64KiB page 可混合 class，large path 为
-  unsplit first-fit。它没有 per-Thread frontend、page-local three-list、remote free、
-  out-of-band descriptor、MM backing/decommit、security profile 或 D90 bulk closure。
+- **Current evidence limit**：`crates/mem` H2已替换global-list/in-band原型：64KiB
+  class-exclusive page、allocation/local/atomic-remote三list、独立descriptor与bitmap、
+  OwnerEpoch/generation/cookie、有界class队列、独立large range。当前是单owner串行core，
+  remote publication/collection也是串行证据；没有并发frontend/owner退出、实际MM
+  backing/decommit、完整security profile或D90 bulk closure。constructor仍只用于
+  host/bootstrap committed arena，不得成为Package正式heap的替代。
+- **H1 evidence（2026-09-12，临时§219）**：先做 checked arena range，再沿原 carved block
+  边界定位，拒绝普通 interior/foreign、坏 header、未分配/回收地址；free-list 访问先核
+  exact free block，coalesce/recycle 前核完整链且有循环上限。64KiB 游标改用 u32，
+  unified span 覆盖整个小 arena，large 高端保持16-byte alignment。保留16-byte header
+  并记录 requested/actual payload current/peak；27项安全/计量/固定seed trace、47项现有
+  消费者回归和RV64 no_std检查通过。基线仍有可写header权威和遍历成本，不能冒充H2
+  metadata isolation、有界热路径或完整stale ABA保护；实测数值及命令见§219。
+- **H2 evidence（2026-09-12，临时§220）**：26项core/API/损坏/固定workload测试、
+  18+32项现有消费者测试通过；RV64 no_std core最大单帧144 bytes，不代签完整调用链。
+  同一32页命令序列的large阈值从1KiB调为32KiB后，OOM45→0、内部浪费最大瞬时比例
+  95.86%→27.08%；4页arena仍频繁耗尽。每页control为9304 bytes、Heap control为832
+  bytes，须计入H3/5.6真实commitment与资源门。ramfs仍8KiB，用原inode区间管理内容；
+  legacy service保持18页可用容量，独立CONTROL和alignment padding不代表Native MM。
 - **Depends on**：H1/H2 的纯 allocator core 可独立推进；H3 起依赖 MM-2/PAGER-2 的
   production MemoryObject、commitment、resident/scrub gateway；multi-hart ownership 依赖
   LIFE-1 与 scheduler；2MiB extent 回收依赖 HiveBase workspace ledger。
+- **H3 prerequisite evidence（2026-09-12，临时§221）**：现有四态/anonymous/stack
+  核心已迁入正式SYSTEM服务crate，失败不再消费无法恢复的prepare token；host 14项
+  MM核心、三crate1124项回归及RV64 no_std library check通过。实际MM Endpoint只有
+  device/bulk/DMA operations，不能将它们当匿名reserve/commit。后续继续既定MM-2/
+  PAGER-2的exact registry与运行期backing/commitment事务，再接H3四类慢路径；不新增
+  public HeapHandle，不复用boot-only gateway绕过runtime权限，也不提前签发Package Ready。
 - **M1 boundary（D111/D122）**：必须交付 D122 要求的 Native runtime heap，不能以旧 caller-arena
   原型替代。按 H1/H2 → H3/H4 → H6 的真实单 Thread consumer 闭合布局、MM slow path、回收与
   hardening；H2 的三 list、out-of-band descriptor 与 OwnerEpoch 结构要求不因 M1 单 Thread 而删除。
@@ -4015,6 +4549,82 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   slow-path IPC 使用 fixed-size inline/stack/pre-reserved control storage，证明 OOM/fault 时不会
   递归 malloc。commit 成功前不暴露可写 allocation；MM bootstrap arena 必须由
   BootGeneration 预先 Wired。
+- **H4 HS evidence（2026-09-13，临时§249）**：原 workspace journal/extent 与 private
+  aperture 接通 exact committed operation Release，覆盖已物化/未物化、shared extent、
+  最后resident先撤G-stage但保留其它Prepared mask、全extent scrub后归还原lease、Released
+  tombstone与额度返还。私有gateway v3，Native ABI8仍拒绝Release/Released。49项HS与
+  72项组合owner测试、6项受控变异、实际HS/VS/MM ELF门通过；未接kernel关闭proof/sender、
+  任意decommit range分解与终态ACK，不构成H4/5.3或十一根完成，匿名grants继续关闭。
+- **H4 kernel D90 evidence（2026-09-13，临时§250）**：全代退出在原匿名journal恢复
+  未决Prepare/Commit，再执行整范围VS/fault/resident关闭→HS Release→原resident退款→
+  Virtual最后关闭。原resident closing状态和ReleasePending保留未知结果，无第二份账或
+  release registry。正式sender接原mailbox，最终MemoryControl retire受终态门约束。
+  尚不支持live decommit、MM五账/有界ACK；真实VS→HS/all-hart执行仍缺，H4不勾选。
+- **H4 HS range evidence（2026-09-13，临时§251）**：原extent以页owner取代占用mask，
+  private v4 Decommit使用新OperationId与任意exact range，可跨原Committed sources。
+  Prepare只锁范围，Commit全范围预检后清零/返还；旧source Release跳过recommit洞，
+  discard重放不碰新owner。原journal静态增加28KiB、容量/栈预算不扩；57/81项host测试、
+  6项变异及实际HS/VS/MM资源门通过。Native ABI8不公开Decommit；live kernel/MM事务、
+  五账/有界ACK与真实all-hart执行继续，H4/heap/5.3不勾选。
+- **H4 kernel current-owner evidence（2026-09-13，临时§252）**：fault从唯一Virtual与原
+  resident页槽反查当前source，再核验唯一Committed Preserve，历史range不再覆盖重承诺洞。
+  closing/custody保留归属，重复/损坏槽及跨operation重占拒绝；无新增持久owner或容量。
+  1032/973项kernel测试、5项行为变异和两模式kernel/HS原资源门通过。未开放live Decommit；
+  原MM fault内层重试与pending恢复、resident结算、D90缺页证明和有界ACK继续，H4不勾选。
+- **H4 live Decommit（2026-09-13，临时§253）**：ABI9 op7 接通原范围事务，整段预检后
+  关闭 PTE/TLB/attachment，先保存 CommitPending 再发送 HS；未知保留源归属，明确完成才
+  退款。原 source 计数证明 D90 的洞，退出先恢复 Decommit 后释放剩余 source/Virtual。
+  MM 不再用历史范围判断页归属，按 mapped refund 一次结算，fault 内层推进原 journal，
+  满额未知回执受固定期限约束。原 Native/profile/corpus 同步硬切，无新增账本/容量。
+  证据见 review §253；whole-reservation Release、有界 ACK、heap 与真实跨层运行继续，
+  匿名 grants 与 HS 整代 guard 保持关闭，H4/5.3/十一根不勾选。
+- **H4 terminal ACK / empty Release（2026-09-13，临时§254）**：Native ABI10、HS v5 与
+  C4 SystemMemory revision3 接入同一原 journal。ACK 不退款，未知结果保留；跨 ACK 的
+  operation/object/mapping 高水位防止复活。空 Virtual 以实际页表池界限预检后 Closing，
+  exact Released 才退布局和 guards；失败 Release 保留 fault 路由。D90 终态 ACK 是
+  MemoryControl 退休前置，live source 不因上游 reply 退休而消失。后续依次接 allocator
+  empty/drain、Native heap 与真实跨层证据；H4/5.3/十一根继续开放。
+- **H3/H4 Native backing（2026-09-13，临时§255）**：原Heap增加本地commitment bitmap、
+  单pending与exact epoch，empty范围隔离后才发Decommit；未知不重用，exact结果才恢复/丢弃。
+  NativeHeap经固定控制区客户端接Reserve/按需Commit/Decommit/Release；request接续bootstrap
+  high water，same-ID重放和owned handle收尾先于结果交付。真实MM host组合260轮及8项变异
+  通过，RV64编译探针5872/65536、C4 MM20544/65536。实际Package consumer、wired预算、
+  匿名grant/正式路由与真实跨层运行继续，H3/H4/5.3/十一根不勾选。
+- **Package Native heap（2026-09-13，临时§256）**：真实入口以独立CatalogBinding长度
+  选择1..3个原控制页，接续MM request1后Reserve/Commit，精确alloc并保留catalog到进程终止。
+  C4只给Package匿名操作，Ready v5/grant5、机器range规则及kernel标量路径接通；修复其
+  client revision和Clock/ProcessSelf路由。真实Package43792/65536、MM20544/65536，
+  LOAD减少27页；原bootstrap阶段固定inline边界后C4/C3为61024/60800，预算不变。
+  四项行为mutation与真实ELF producer检查通过；完整十一根、wired准入及跨层运行继续。
+- **C4普通服务endpoint闭包（2026-09-13，临时§257）**：七条服务关系的23项操作接入
+  原Start/Receive/Reply/Wait及bulk事务，WriteObjectChunk保持READ，标量descriptor仍NoBulk。
+  修复原NoBulk prepare拒绝所有descriptor的阻断，连同§256 MM范围参数一并恢复；实际
+  2/4/13-word IPC快照往返和失败回滚通过。已终态Reply不再要求已归还的Borrow。
+  C4七处遗漏的MM client revision修正，全11根17条client/7个provider逐项对账通过；
+  C3冻结construction不变。完整wired准入、NATIVE-STACK-1与真实十一根/跨层运行仍待闭合。
+- **Assembler 临时heap（2026-09-13，临时§258）**：实际Entry以三页控制区接续MM
+  high-water3，分配完整154660-byte恢复上限；业务成功后dealloc/Decommit/Release确切
+  完成才Ready。Package循环提取为SYSTEM无状态helper，未知保留、拒绝不推进。
+  Assembler grant/Ready6绑定op4..8；真实调用深度184528→32096/65536，LOAD23→35页，
+  wired控制29040bytes须纳入5.6。RawStore旧栈超限与fault-key启动就绪另项处理，
+  H3/H4、5.3、5.6、真实十一根及跨层运行仍不勾选。
+- **Native heap启动门债务（§258审计）**：Entropy Ready不是CryptoReady/key Armed。
+  Package仅依赖RawStore；原unarmed首次Reserve在fault view预检成为Aborted/NotAuthorized，
+  Native保留pending并ReadyFailed。§259已接入原请求流的提交前等待；真实时序仍待5.7。
+  HS已提交后的其它本地publication失败保留原journal，但MM非暂态错误目前fail-stop；
+  随真实跨层故障矩阵单独处理，不和本批栈证明混算。
+- **首次heap就绪等待（2026-09-13，临时§259）**：原fault匿名view合法性预检后，
+  未Armed返回WouldBlock；MemoryControl Reserve在无副作用出口保留operation absent，
+  不创建Aborted或消费kernel/HS高水位。MM已有Prepared和本地配额继续持有，同ID Pending
+  重放到arm后再完整验证。129次等待、arm后原事务与退出拒绝、其它requester bulk
+  并行路径已有host证据；64-poll上限及所有fault认证门保留，无新增Ready事实/ABI。
+  真实Guest时序仍随5.7验证；提交后的其它publication失败单列继续。
+- **Native MM拒绝判定债务（§255审计）**：Unavailable共用于NotActive与exact Aborted；
+  client保守保留原request，不把该状态退款。若真实consumer需要继续推进，另项固定可判定
+  terminal契约并测试phase变化；不得以所有Failed都可rollback掩盖不确定性。
+- **H4 D90 扫描复杂度债务（§254审计）**：旧 empty-runtime-layout 退出预检仍按整个
+  预留 GVA 范围扫描。另项改为受实际 VM pool 约束的遍历并覆盖 guards/attachment，
+  保持 Frozen/D130 证明；不得与当前 ACK/Release 混为已修复。live Release 已使用有界遍历。
 - **H4 — cross-layer reclaim**：实现 `EmptyRetained -> DecommitPrepared ->
   ReservedUncommitted`，闭合 16 个 4KiB PTE、all-hart TLB、fault/install、resident attachment、
   scrub receipt 与 commitment；32 个 AllocationPage 全部安全释放后，HiveBase 才归还/合并
@@ -4039,6 +4649,173 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 ### PAGER-1 exact PagerBinding 与逐 fault IPC
 
 - **Status**：`ACTIVE`
+- **正式 fault 接线（2026-09-13，临时§248）**：ABI8 固定 192-byte receive 和原 MAC
+  capability 的 48-byte reply；原 FaultWait/Thread FaultBlocked/共享 readiness 联合
+  发布，C4 由原 MM committed range 与 MemoryControl journal 驱动 HS 物化和 retained
+  Resident/VM 安装，成功恢复原 PC。终态先 D90 freeze 后消费 fault，PM 走整代 idle
+  屏障。C3/C4 共用运输，C3 Reject；MM 安装与终态各自有固定期限。host/真实 ELF
+  证据见§248；尚无真实 VS fault 往返执行证明，H3/H4、heap、5.3 与十一根仍开放。
+- **独立资源债务 NATIVE-STACK-1（2026-09-13，临时§248）**：全量 Native `_start`
+  栈门发现 raw-store C3/C4 为 118448/118480 bytes，assembler C4 为 184528 bytes，
+  均超过原 65536。对上一轮 ABI7 ELF 的同算法检查得到相同值，属既有债务，不能混入
+  fault 切片或提高预算。后续分别审查 RawStore ref mutation 的大值传递和 Assembler
+  prepare_inputs 的 154752-byte 帧，沿原 owner 存储与 H3 heap 依赖闭合；须重建真实
+  ELF、验证完整调用链和资源占用后才能关闭，十一根资源门保持阻塞。
+- **NATIVE-STACK-1 RawStore闭合（2026-09-13，临时§260）**：四类generation plan仅保留
+  624-byte规范transaction头和原anchor；写入时在既有Block页重建，保持两次Flush及
+  sole admitted owner。promotion复用已归还页、receipt/ref校验顺序复用临时页；object
+  merge先预检后原journal就地复制。实际C3/C4完整Native深度65344/65376，原65536预算
+  与17层BLAKE3保守界不变，LOAD仍227页。加上§258的Assembler，本项已知栈超限关闭；
+  C4仅余160bytes形式余量，后续改动必须重跑原门。真实十一根/完整wired五账仍需联合验收。
+- **C4 RawStore实际入口闭合（2026-09-13，临时§261）**：修正C4工件声明四domain/
+  256页而Native仍为空表的缺口。domain操作表改无指针mask，Ready保持原升序ID preimage；
+  四slot payload进入原Secret scratch尾部，producer验证精确容量/尾部/Ready，并拒绝
+  generic Audit模式冒充RawStore。启动/COW布局/Ready失败原地Drop分开栈生命周期，
+  两Flush及sole owner边界不变。实际Native C3/C4为57808/65168≤65536，C4余368bytes；
+  §260零slot工件不能替代本证明。LOAD227/500页、完整单root plan292/565页，C4新增
+  256页staging+17页代码必须进入联合准入。fatal不Rust Drop，依原D90/D130 Secret回收；
+  真实十一根fatal时序/整代Ready尚未验证，5.6/H3/H4继续开放。
+- **C4 PM实际入口与根容量（2026-09-13，临时§262）**：Native编译期统一选择十child和
+  Clock11，kernel按Clock类型分流后仍走原publication表与machine-facet权限。LaunchAuthority
+  池补齐十一槽；旧七槽在整代prepublication预留第八根时失败，并非Package StartCommit。
+  真实入口host、完整roster预留/超额拒绝/代际复用及五项变异通过。PM完整Native深度11392，
+  单root plan72页；kernel 51 runtime根与bootstrap原栈门通过、整ELF常驻页数不增。
+  未切默认整代或HS guard，十一根联合wired/Audit/信任输入和guest运行继续，5.6不勾选。
+- **C4最终制品信任对账（2026-09-13，临时§263）**：保持roots→manifest构建方向，由
+  packaging在最终manifest形成后重验十一份完整profile、两份原StartupData与十一份
+  attestation；Package epoch和整表roster必须等于manifest唯一policy。shared纯digest不
+  代替此准入，不增加第二个trust构造器。四项新增测试/七项生产变异与packaging338通过；
+  全十一根真实ELF通过原Native门，实际producer联合fixture对账通过。LOAD1151页、
+  完整plan1866页/68 mappings，当前1024页在blueprint准入已不足，还需MM import传输页。
+  fixture额度/catalog/attestation不证明生产准入。下一项联合核对VM/resident、MM自身
+  ELF反馈、HS inventory、boot slots/Audit与signed memory policy，5.6与整代保护门保持。
+
+
+- **C4 resident与实际栈联合准入（2026-09-13，临时§264）**：原shared物理profile把C4
+  arena/MM registry/kernel resident统一为2048页，独立VM索引4096；页表池仍240。
+  真实MM registry增长40页后，十一根plan1906页，import109页，峰值2015/2048。
+  实际D130深度423984，C4 Thread/idle实际512KiB、预算496KiB；VM初始化直接写目标，
+  bootstrap恢复61024/65536，HS123040/131072，完整Native门保持。HS父账绑定保留
+  transport调整值，四类reserve仍真实claim；四项生产变异、完整host及实际ELF门通过。
+  kernel/HS自身wired成本已实测，不能并入8MiB user arena省略。fixture catalog/额度
+  不是signed整代准入；下一项完整catalog/memory policy、HS physical inventory、boot
+  slots/Audit与十一根guest继续，5.6及默认整代/HS guard保持。
+
+- **C4容量反证与真实catalog（2026-09-13，临时§265）**：撤回§264尾部提出的全局resident
+  ceiling约束；原Preserve在HS Prepare前已真实占住resident/VM容量，未知Decommit仅可
+  保守占用，新增disjoint请求不能晚于承诺才发现metadata耗尽。补原路径交错回归。
+  完整268-byte catalog经原raw存储回读，再与十一份实际SYS工件使用同一epoch/双公钥
+  policy验证。仍为fixture trust，峰值2015/2048不变。实际kernel image为26689536bytes，
+  46对象加slot prefix需28860352bytes，决定整代切换时A/B各32MiB、整盘96MiB，同步namespace。
+  Audit静态328页/2048条不代替真实累计workload。下一项统一含catalog的manifest摘要、
+  typed source、46对象assembly及HS/kernel消费，再做signed raw/physical/guest门；5.6不勾选。
+
+- **完整C4 typed source生成（2026-09-13，临时§266）**：同一host formatter序列化原validated
+  profile的完整root列表和runtime memory，不复制第二套嵌套规则输出器。七根checked source
+  的私有符号/文案机械更新并与emitter逐byte一致；实际十一根源码140394bytes经独立编译
+  执行，105509bytes完整typed投影及policy digest相同。非均匀额度回归、三项编译变异与
+  packaging340通过。下一项catalog进入唯一manifest/v5、46对象assembly、signed raw及
+  HS/kernel同源消费；原bootstrap已有machine摘要绑定，root policy不增加catalog owner，
+  handoff不扩ABI。32MiB双槽/96MiB整盘及physical/Audit/guest联合门继续，5.6不勾选。
+
+- **完整bundle与物理库存反证（2026-09-13，临时§267）**：同一assembler实际生成并回读
+  11根/12边/46对象，bundle28856256bytes；独立profile再约束每根四对象摘要，防止重编码
+  后互相自证。最后一根签名、context替换与dependency顺序反例以及packaging342通过。
+  QEMU原HS实测256MiB只有22 free extents，完整输入在第8个kernel resident extent失败；
+  正式harness改512MiB，实测150 free，仍只做原stage-only验收。原FrameLedger/HS父额度
+  在保留全部启动lease、候选四类floor与六个heap chunk承诺下仍有余量；floor最终选值、
+  唯一v5 manifest、签名raw及十一根guest继续。212MiB legacy reservations退出独立归C7，
+  不在本批释放；5.6不勾选。
+
+- **唯一v5与十一根签名盘（2026-09-13，临时§268）**：epoch6 manifest必选CatalogBinding，
+  删除外部C4摘要算法；同源十一根projection、双provenance roster、HS journal与SoS切换。
+  workspace4096/2048/2048、root各1024、四floor各512页；正式Native64KiB栈令初始为
+  1400 virtual/1099 Preserve/1378 resident，SOSMMI6为81页，boot峰值1459，六heap保守1474。
+  原物理账保留全部lease与floor后余110extent，六heap后余104。A/B各32MiB、整盘96MiB，
+  原AtomicNewFile同时交付已验证31MiB普通存储区；实际kernel回读与512MiB QEMU入口pass。
+  完整host/实际ELF栈门及三个有效变异通过，RawStore旧零staging工件由修正后的formal门拒绝。
+  旧测试boot私钥不可用，epoch6外部test signer只编入公钥；原工件保持。十一Ready、实际
+  catalog消费、RecoverOpen/重启、Audit累计及无用户准备仍由5.7/5.8独立验收，5.6不勾选。
+
+- **C4 cold guest repair (2026-09-14, interim §269)**: actual Native text identities prove
+  PM-first and PM/MM/Audit Ready, including the separate MM→PM wake. The original empty
+  FaultReceive returned OperationDenied before Entropy could arm the key, causing MM `unimp`
+  and PM PermitTerminal. Remove only the premature key check: empty is WouldBlock; matching
+  pending faults still require the key in fault_context. Three regressions, a rejected compiled
+  mutant, 1074 C4 / 982 default kernel tests, actual ELF gates and a newly signed image pass.
+  The corrected guest observes six pre-Entropy WouldBlock responses and MM remains alive.
+  Block then declares OperationDenied at DmaWindow stage 5; its exact rejection remains open.
+  RawStore/CryptoReady/eleven Ready/assembler/reboot and 5.6–5.8 are not complete.
+- **C4 protected DMA repair (2026-09-14, interim §270)**: original branch-level guest evidence
+  proves the resident blanket Secret gate rejected the already approved Block bounce plan.
+  Resident prepare/retry now receive the same sealed MmDmaPinPlan, preserving exact class,
+  geometry, page identity, mutation and custody checks. No new authority or policy exception.
+  The expanded protected resident regression, rejected old-gate mutant, 1074 C4 / 982 baseline
+  kernel tests, actual ELF gates and signed-image semantics pass. The corrected guest completes
+  PM/MM/Audit/Block/RNG Ready. PM next gets DeadlineExceeded on Entropy StartCommit; its precise
+  timing/authorization gate is the next investigation. RawStore StartCommit succeeded but no
+  RawStore/Entropy first VU instruction or RecoverOpen was observed; the normal suffix remains
+  pristine Open/session 1. Eleven Ready, CryptoReady, preparation, reboot and 5.6–5.8 remain open.
+- **C4 launch preflight cost (2026-09-14, interim §271)**: the actual deep authority branch
+  proves expiry of the signed launch window, after request deadline admission. The complete VM
+  detach operation now checks its supervisor branch once per read-only preflight and skips
+  whole-ledger forward lookups for empty PTEs; the mandatory reverse ledger validation remains.
+  Corruption and hidden-reservation mutants fail, 1075 C4 / 983 baseline tests pass, and actual
+  ELF/signed-image gates pass. Observed VM walks fall from roughly 7.7–9.0s to 0.4–1.6s.
+  The guest reaches seven Ready roots and proves first runtime RecoverOpen: persisted session 2,
+  unclean count 1, anchor 20, last transaction RecoverOpen. Package next fails the unchanged
+  launch deadline after RawStore Ready. CryptoReady, eleven Ready, assembler preparation and
+  same-disk restart remain unverified. Trace remaining dependency work before deciding launch
+  policy; broader admission/query/HS optimization stays separate. Tasks 5.6–5.8 remain open.
+- **Independent HS startup cost (interim §269)**: the original 1378 semantic-page calls hash
+  the full 28,860,352-byte bundle repeatedly (39,769,565,056 bytes total). Preserve the existing
+  sealed source authority if removing this repetition in a separate cut; no cache or second
+  owner, no skipped plan/image checks, and no performance change in the empty-queue repair.
+- **Sealed-source semantic pages (2026-09-15, interim §272)**: production Initialize no longer
+  re-hashes the Bound bundle. `BootResidentGatewaySource::from_bound_lease` takes the live lease
+  digest and exact byte count with the sealed aperture; `new` is test-only. `semantic_page_bytes`
+  still rejects digest-label mismatch and still authenticates RootImagePlan/RootImageBytes.
+  Frozen remains source-less and only Scrub/AbortAcquire. Host rustc harness: 10/10
+  `boot_resident_gateway` tests, including length mismatch, unbound digest, copy/zero, and
+  object-digest mismatch. Ordinary `cargo test -p hivebase` remains blocked by host `sbi-rt`.
+  Launch window, kernel, Native ELFs and signed raw are unchanged. Rebuilt HS
+  `boot-formal-c3` is 813120 bytes, SHA256
+  `f12d9052cd7dcc2be4ec21d0ac7e746cc07225b279d39a62f4cabe7bf6c678cb`; `_start` 123136/131072
+  and the existing 9 HS stack/assembly tests pass. The C4 guest is not rerun in this cut;
+  5.6–5.8 stay open.
+- **C4 launch-window root cause (2026-09-15, interim §273)**：frozen §271 live-scan only.
+  Seal is `seal_root_launch_drafts` just before first StartCommit (inferred 212.448 s).
+  Seal→RawStore StartCommit is 25.05 s of the 30 s window; RawStore RecoverOpen then 44.38 s
+  guest; Package snapshot 281.881 s rejects against ceiling 242.448 s. Entropy Ready is not
+  the sink. Remaining VM/abortability debt and §272 HS hashing cannot close this gap. Timeout
+  enlargement is a signed epoch decision; 5.6–5.8 stay open.
+
+- **匿名 view 准入与发布（2026-09-13，临时§247）**：Prepare 占原 view 数组的 Prepared
+  槽、区间与 epoch；正式 op7 在原 HS Committed journal 上完成 Ready MM 授权与 Reserved
+  联合发布，才返回 live 成功。Frozen 晚到 Commit 保留待 H4，不发布；Abort 不回退 epoch。
+  Preserve 须 exact published view，MM layout generation 与 fault view epoch 保持独立。
+  typed fault/FaultBlocked/PTE 安装与 H4/heap/十一根整代仍开放，匿名 grants 和 guard 不变。
+- **共享 readiness 位归属（2026-09-13，临时§246）**：已有 ordinary enqueue/direct
+  receive/bounded receive 只更新原 WaitSource 的 FIFO 位。prefix narrowing 只保留 FIFO
+  投影，完整聚合推迟到同一 gate 的 wait preflight；原 source snapshot/sequence/future
+  wake 证明继续约束提交，D90 仍销毁整个 source。没有新增常驻状态或 WaitEvent 类型。
+  WaitResult 返回完整位图且支持 sequence-only 唤醒，MM 双 interest/Native 解码须与
+  typed fault receive 一起接通。fault 位尚未实际发布，ABI7 与匿名 grants 保持，H3继续。
+- **Ready 授权组合（2026-09-13，临时§245）**：原 ledger 的 Active MM Ready 与当前
+  lifecycle、原 control capability、canonical MM provider capability 和 Published Endpoint
+  route 联合认证。提交前重新比较两份完整 StartFact、能力、route（独立发布 epoch/policy
+  seal）与 fault plan。MM 必须 Ready，target 可 pre-Ready；MM 自身不允许自 pager。
+  PagerEpoch 从本代 1 开始，fault reserve 使用原全局 Thread 槽，不增加 ordinary FIFO。
+  真实三根启动 fixture 与 MM D90 覆盖该组合；历史 Ready 不产生新的运行授权。当前
+  没有正式 fault caller，typed receive/wire、FaultBlocked/readiness、动态 mapping/VM
+  联合提交仍待接通，H3/H4、Native heap、5.3 和十一根整代继续开放。
+
+- **保留待接收事实（2026-09-13，临时§244）**：原 FaultWait 保存捕获 PC 与 delivered，
+  capture 只返回 FaultId；pager 从原槽轮转 pull，move-only receive commit 后才能回复。
+  失败预检不出队、不另建 Invocation、不再扣 pending；MAC v2 与 reply 同时绑定捕获
+  PagerEpoch。D130 release v2 固定完整捕获/接收事实，reservation 阻止相关 mutation。
+  当前仍是内核机制，正式 Ready/Endpoint、wire、FaultBlocked/readiness 与 VM/install 联合
+  提交继续接线，不能把 host pull 当作生产 IPC 或真实缺页闭合。
 - **Progress（2026-08-24）**：内核 host-testable `FaultDispatchAuthority` 已实现
   seal-bound exact PagerBinding、内核分配 mapping epoch、有界 per-Thread/AS
   FaultWait、可信 FaultContext 与 keyed one-shot FaultReply capability。随机地址、

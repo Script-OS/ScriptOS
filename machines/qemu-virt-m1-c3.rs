@@ -1,4 +1,4 @@
-//! Canonical C3 test machine generation for QEMU `virt`.
+//! Canonical eleven-root test machine generation for QEMU `virt`.
 //!
 //! This file is deliberately a typed Rust input rather than a disk/runtime configuration. The
 //! formal C3 artifact and the raw-image builder include this exact source. It contains only a
@@ -37,19 +37,22 @@ use shared::kernel_abi::{
     HandleType, InvokeMode, AUDIT_STREAM_INTERFACE_ID, AUDIT_STREAM_INTERFACE_REVISION,
     AUDIT_STREAM_KNOWN_RIGHTS, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
     BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION, BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
-    BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, CLOCK_RIGHT_READ_NOW,
-    MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, MEMORY_CONTROL_INTERFACE_ID,
-    MEMORY_CONTROL_INTERFACE_REVISION, MEMORY_CONTROL_KNOWN_RIGHTS, MEMORY_CONTROL_PAGE_BYTES,
+    BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, C3_MEMORY_CONTROL_INTERFACE_ID,
+    C3_MEMORY_CONTROL_INTERFACE_REVISION, C3_MEMORY_CONTROL_KNOWN_RIGHTS,
+    C4_MEMORY_CONTROL_INTERFACE_ID, C4_MEMORY_CONTROL_INTERFACE_REVISION,
+    C4_MEMORY_CONTROL_KNOWN_RIGHTS, CLOCK_RIGHT_READ_NOW, MEMORY_CONTROL_PAGE_BYTES,
     PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER, PROCESS_SELF_INTERFACE_ID,
     PROCESS_SELF_INTERFACE_REVISION,
 };
 use shared::machine_generation::{MachineBootRange, MachineGenerationManifest};
 use shared::memory_service::{
-    MM_DEVICE_LAYOUT_MAX_BYTES, MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+    C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION, C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION, C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    MM_DEVICE_LAYOUT_MAX_BYTES, MM_SYSTEM_MEMORY_INTERFACE_ID,
     MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
     MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
     MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT,
-    MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT, MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
 };
 use shared::platform_resource::{
     PlatformInterruptDigestInput, PlatformResourceDigestInput, PlatformResourceDigestKind,
@@ -73,7 +76,8 @@ use shared::system_boot::{
     BLOCK_DRIVER_MEMORY_CLIENT_RIGHTS, BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT,
     BLOCK_DRIVER_PROCESS_SELF_SLOT, BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT,
     BLOCK_DRIVER_SERVICE_PROVIDER_RIGHTS, C3_BLOCK_DRIVER_ROOT_INDEX, C3_ENTROPY_ROOT_INDEX,
-    C3_MM_ROOT_INDEX, C3_RAW_STORE_ROOT_INDEX, C3_RNG_DRIVER_ROOT_INDEX, ENTROPY_BOOT_CLOCK_SLOT,
+    C3_MM_ROOT_INDEX, C3_RAW_STORE_ROOT_INDEX, C3_RNG_DRIVER_ROOT_INDEX, C4_PM_BOOT_CLOCK_SLOT,
+    C4_PM_INITIAL_HANDLE_COUNT, C4_PM_LAST_CHILD_PERMIT_SLOT, ENTROPY_BOOT_CLOCK_SLOT,
     ENTROPY_INITIAL_HANDLE_COUNT, ENTROPY_MEMORY_CLIENT_RIGHTS, ENTROPY_MEMORY_CLIENT_SLOT,
     ENTROPY_PROCESS_SELF_RIGHTS, ENTROPY_PROCESS_SELF_SLOT, ENTROPY_RANDOM_BUFFER_RIGHTS,
     ENTROPY_RANDOM_CALL_DEADLINE_TICKS, ENTROPY_RANDOM_CPU_TICKS,
@@ -94,19 +98,24 @@ use shared::system_boot::{
     RNG_DRIVER_PROCESS_SELF_SLOT, RNG_DRIVER_SOURCE_ENDPOINT_SLOT,
     RNG_DRIVER_SOURCE_PROVIDER_RIGHTS,
 };
-use shared::{identity_service as identity, system_boot as boot};
+use shared::{
+    identity_service as identity, package_catalog_service as package_catalog, system_boot as boot,
+};
 
-mod exact_seven_profile {
-    include!("qemu-virt-m1-c3-exact-seven-profile.rs");
+mod generated_profile {
+    include!("qemu-virt-m1-profile.rs");
 }
 
-pub const MACHINE_POLICY_EPOCH: u64 = 5;
+pub const MACHINE_POLICY_EPOCH: u64 = 7;
 pub const LOGICAL_BLOCK_BYTES: u32 = 512;
+/// Finite host provisioning size: two 32 MiB slots, 1 MiB prefix, 31 MiB normal store.
+pub const RAW_IMAGE_BYTES: u64 = 96 * 1024 * 1024;
 pub const CANDIDATE_ATTEMPT_CEILING: u32 = 3;
-/// A finite thirty-second window from the common launch seal through all seven root admissions.
-/// This covers Frozen and the PM/MM startup handshake; individual StartCommit calls never
-/// refresh it. It is independent of MM's per-invocation execution budget.
-pub const SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS: u64 = 30 * BOOT_MONOTONIC_TICKS_PER_SECOND;
+/// A finite 120-second window from the common launch seal through all eleven root admissions
+/// (the same 4x step as C3's 10s to 30s). This covers Frozen and the PM/MM startup handshake;
+/// individual StartCommit calls never refresh it. It is independent of MM's per-invocation
+/// execution budget.
+pub const SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS: u64 = 120 * BOOT_MONOTONIC_TICKS_PER_SECOND;
 /// Per-root virtual-layout policy shared by every current C3 SYSTEM root.
 pub const C3_LAYOUT_WINDOW_START: u64 = 0x0000_8000_0000;
 pub const C3_LAYOUT_WINDOW_END: u64 = 0x0000_C000_0000;
@@ -121,12 +130,19 @@ pub const AUDIT_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
 pub const AUDIT_STREAM_OPERATION_BUDGET: u64 = 1;
 pub const MM_SYSTEM_MEMORY_RESOURCE_KEY: u64 = 0x534f_534d_5052_5201;
 pub const MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS: u32 = 4;
-pub const MM_PROCESS_SELF_OPERATION_BUDGET: u64 =
-    (MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS * core::mem::size_of::<u64>()) as u64;
+pub const MM_PROCESS_SELF_OPERATION_BUDGET: u64 = 6 * core::mem::size_of::<u64>() as u64;
 pub const MM_MEMORY_CONTROL_OPERATION_BUDGET: u64 =
     MM_DEVICE_LAYOUT_MAX_BYTES / MEMORY_CONTROL_PAGE_BYTES;
 pub const MM_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
+pub const C4_MM_GRANT_POLICY_REVISION: u32 = 5;
+pub const C4_MM_PROCESS_SELF_OPERATION_BUDGET: u64 = 120;
+pub const C4_MM_MEMORY_CONTROL_OPERATION_BUDGET: u64 = 1 << 26;
 pub const PM_GRANT_POLICY_REVISION: u32 = 2;
+/// Ten child permits and the relocated clock use the eleven-root grant-table revision.
+/// This is not a PM Ready domain bump:
+/// `pm_ready_contract_digest` still hashes only the v1 domain.
+pub const C4_PM_GRANT_POLICY_REVISION: u32 = 3;
+const _: () = assert!(C4_PM_GRANT_POLICY_REVISION != PM_GRANT_POLICY_REVISION);
 pub const PM_PROCESS_SELF_OPERATION_BUDGET: u64 = 1;
 pub const PM_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
 pub const MM_SYSTEM_MEMORY_PROVIDER_OPERATION_BUDGET: u64 = 1;
@@ -178,8 +194,7 @@ pub const RAW_STORE_SERVICE_INVOCATION_POLICY_ID: u64 = 0x534f_5352_4157_5001;
 pub const RAW_STORE_SERVICE_TRAMPOLINE_ID: u64 = 0x534f_5352_4157_5401;
 pub const BOOT_CLOCK_FACET_POLICY_ID: u64 = 0x534f_5343_4c4b_4601;
 
-/// C4 artifact inputs only. The complete active profile below remains seven roots until the
-/// joint cutover; these declarations do not add a root or a raw-domain/MM authorization entry.
+/// Eleven-root artifact inputs. The generated profile below binds their complete projection.
 pub const IDENTITY_SERVICE_RESOURCE_KEY: u64 = 0x534f_5349_4445_5201;
 pub const IDENTITY_INVOCATION_POLICY_ID: u64 = 0x534f_5349_4445_5001;
 pub const IDENTITY_TRAMPOLINE_ID: u64 = 0x534f_5349_4445_5401;
@@ -244,7 +259,7 @@ pub const IDENTITY_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
         source_kind: BootHandleSourceKind::EndpointClient,
         resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
         source_root_index: C3_MM_ROOT_INDEX,
-        interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        interface_revision: C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
         rights: boot::IDENTITY_CLIENT_RIGHTS,
         operation_budget: 1,
         delegation_depth: 0,
@@ -295,6 +310,122 @@ pub const fn identity_raw_bulk_profile(
     })
 }
 
+pub const PACKAGE_SERVICE_RESOURCE_KEY: u64 = 0x534f_5350_4b47_5201;
+pub const PACKAGE_INVOCATION_POLICY_ID: u64 = 0x534f_5350_4b47_5001;
+pub const PACKAGE_TRAMPOLINE_ID: u64 = 0x534f_5350_4b47_5401;
+pub static PACKAGE_ENDPOINT_POLICY: MachineEndpointPolicyProfile = MachineEndpointPolicyProfile {
+    operation_set_id: package_catalog::OPERATION_SET_ID,
+    invocation_policy_id: PACKAGE_INVOCATION_POLICY_ID,
+    trampoline_id: PACKAGE_TRAMPOLINE_ID,
+    rules: &boot::PACKAGE_INVOCATION_RULES,
+};
+
+pub const PACKAGE_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
+    boot::PACKAGE_INITIAL_HANDLE_COUNT] = [
+    InitialHandleIntent {
+        target_slot: boot::PACKAGE_PROCESS_SELF_SLOT,
+        source_kind: BootHandleSourceKind::ProcessSelf,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: PROCESS_SELF_INTERFACE_REVISION,
+        rights: boot::PACKAGE_PROCESS_SELF_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: PROCESS_SELF_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::PACKAGE_PROVIDER_SLOT,
+        source_kind: BootHandleSourceKind::EndpointProvider,
+        resource_key: PACKAGE_SERVICE_RESOURCE_KEY,
+        source_root_index: boot::PACKAGE_ROOT_INDEX as u32,
+        interface_revision: package_catalog::INTERFACE_REVISION,
+        rights: boot::PACKAGE_PROVIDER_RIGHTS,
+        operation_budget: boot::PACKAGE_QUEUE_UNITS as u64,
+        delegation_depth: 0,
+        resource_units: boot::PACKAGE_QUEUE_UNITS,
+        interface_id: package_catalog::INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::PACKAGE_CLOCK_SLOT,
+        source_kind: BootHandleSourceKind::BootMonotonicClock,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+        rights: boot::PACKAGE_CLOCK_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::PACKAGE_RAW_CLIENT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: RAW_STORE_SERVICE_RESOURCE_KEY,
+        source_root_index: C3_RAW_STORE_ROOT_INDEX,
+        interface_revision: RAW_STORE_SERVICE_INTERFACE_REVISION,
+        rights: boot::PACKAGE_CLIENT_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS,
+        interface_id: RAW_STORE_SERVICE_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::PACKAGE_MEMORY_CLIENT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
+        source_root_index: C3_MM_ROOT_INDEX,
+        interface_revision: C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        rights: boot::PACKAGE_CLIENT_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS,
+        interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
+    },
+];
+
+pub fn package_initial_handle_policies(
+    digest: [u8; 32],
+) -> Option<[MachineInitialHandlePolicy; boot::PACKAGE_INITIAL_HANDLE_COUNT]> {
+    if digest == [0; 32] {
+        return None;
+    }
+    let mut handles = [MachineInitialHandlePolicy {
+        initial_handle_plan_digest: digest,
+        handle_index: 0,
+        deadline_window_ticks: SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS,
+        publication: MachineHandlePublicationProfile::None,
+    }; boot::PACKAGE_INITIAL_HANDLE_COUNT];
+    for (index, handle) in handles.iter_mut().enumerate() {
+        handle.handle_index = index as u32;
+    }
+    handles[boot::PACKAGE_PROVIDER_SLOT as usize].publication =
+        MachineHandlePublicationProfile::Endpoint(&PACKAGE_ENDPOINT_POLICY);
+    handles[boot::PACKAGE_CLOCK_SLOT as usize].publication =
+        MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
+            operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+            facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
+        });
+    Some(handles)
+}
+
+pub const fn package_raw_bulk_profile(
+    owner_mapping_index: u32,
+) -> Option<MachineBulkBufferWindowProfile> {
+    if owner_mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32 {
+        return None;
+    }
+    Some(MachineBulkBufferWindowProfile {
+        profile_key: boot::PACKAGE_RAW_READ_PROFILE_KEY,
+        owner_mapping_index,
+        endpoint_client_slot: boot::PACKAGE_RAW_CLIENT_SLOT,
+        page_count: boot::PACKAGE_RAW_READ_PAGE_COUNT,
+        mode: MachineBulkBufferMode::WriteTransferred,
+        buffer_operation_budget: boot::PACKAGE_BULK_OPERATION_BUDGET,
+        buffer_deadline_window_ticks: boot::PACKAGE_RAW_READ_DEADLINE_WINDOW_TICKS,
+    })
+}
+
 pub const CREDENTIAL_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
     boot::CREDENTIAL_INITIAL_HANDLE_COUNT] = [
     InitialHandleIntent {
@@ -338,7 +469,7 @@ pub const CREDENTIAL_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
         source_kind: BootHandleSourceKind::EndpointClient,
         resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
         source_root_index: C3_MM_ROOT_INDEX,
-        interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        interface_revision: C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
         rights: boot::CREDENTIAL_CLIENT_RIGHTS,
         operation_budget: 1,
         delegation_depth: 0,
@@ -410,6 +541,150 @@ pub const fn credential_bulk_profiles(
             mode: MachineBulkBufferMode::WriteTransferred,
             buffer_operation_budget: boot::CREDENTIAL_BULK_OPERATION_BUDGET,
             buffer_deadline_window_ticks: boot::CREDENTIAL_BULK_DEADLINE_WINDOW_TICKS,
+        },
+    ])
+}
+
+pub const ASSEMBLER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
+    boot::ASSEMBLER_INITIAL_HANDLE_COUNT] = [
+    InitialHandleIntent {
+        target_slot: boot::ASSEMBLER_PROCESS_SELF_SLOT,
+        source_kind: BootHandleSourceKind::ProcessSelf,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: PROCESS_SELF_INTERFACE_REVISION,
+        rights: boot::ASSEMBLER_PROCESS_SELF_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: PROCESS_SELF_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::ASSEMBLER_CLOCK_SLOT,
+        source_kind: BootHandleSourceKind::BootMonotonicClock,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+        rights: boot::ASSEMBLER_CLOCK_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::ASSEMBLER_PACKAGE_CLIENT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: PACKAGE_SERVICE_RESOURCE_KEY,
+        source_root_index: boot::PACKAGE_ROOT_INDEX as u32,
+        interface_revision: package_catalog::INTERFACE_REVISION,
+        rights: boot::ASSEMBLER_CLIENT_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: boot::PACKAGE_QUEUE_UNITS,
+        interface_id: package_catalog::INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::ASSEMBLER_IDENTITY_CLIENT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: IDENTITY_SERVICE_RESOURCE_KEY,
+        source_root_index: boot::IDENTITY_ROOT_INDEX as u32,
+        interface_revision: identity::INTERFACE_REVISION,
+        rights: boot::ASSEMBLER_CLIENT_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: boot::IDENTITY_QUEUE_UNITS,
+        interface_id: identity::INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::ASSEMBLER_RAW_CLIENT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: RAW_STORE_SERVICE_RESOURCE_KEY,
+        source_root_index: C3_RAW_STORE_ROOT_INDEX,
+        interface_revision: RAW_STORE_SERVICE_INTERFACE_REVISION,
+        rights: boot::ASSEMBLER_CLIENT_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS,
+        interface_id: RAW_STORE_SERVICE_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: boot::ASSEMBLER_MEMORY_CLIENT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
+        source_root_index: C3_MM_ROOT_INDEX,
+        interface_revision: C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        rights: boot::ASSEMBLER_CLIENT_RIGHTS,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS,
+        interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
+    },
+];
+
+pub fn assembler_initial_handle_policies(
+    digest: [u8; 32],
+) -> Option<[MachineInitialHandlePolicy; boot::ASSEMBLER_INITIAL_HANDLE_COUNT]> {
+    if digest == [0; 32] {
+        return None;
+    }
+    let mut handles = [MachineInitialHandlePolicy {
+        initial_handle_plan_digest: digest,
+        handle_index: 0,
+        deadline_window_ticks: SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS,
+        publication: MachineHandlePublicationProfile::None,
+    }; boot::ASSEMBLER_INITIAL_HANDLE_COUNT];
+    for (index, handle) in handles.iter_mut().enumerate() {
+        handle.handle_index = index as u32;
+    }
+    handles[boot::ASSEMBLER_CLOCK_SLOT as usize].publication =
+        MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
+            operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+            facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
+        });
+    Some(handles)
+}
+
+pub const fn assembler_bulk_profiles(
+    catalog_mapping_index: u32,
+    identity_mapping_index: u32,
+    raw_mapping_index: u32,
+) -> Option<[MachineBulkBufferWindowProfile; 3]> {
+    if catalog_mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32
+        || identity_mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32
+        || raw_mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32
+        || catalog_mapping_index == identity_mapping_index
+        || catalog_mapping_index == raw_mapping_index
+        || identity_mapping_index == raw_mapping_index
+    {
+        return None;
+    }
+    Some([
+        MachineBulkBufferWindowProfile {
+            profile_key: boot::ASSEMBLER_CATALOG_PROFILE_KEY,
+            owner_mapping_index: catalog_mapping_index,
+            endpoint_client_slot: boot::ASSEMBLER_PACKAGE_CLIENT_SLOT,
+            page_count: boot::ASSEMBLER_CATALOG_BULK_PAGE_COUNT,
+            mode: MachineBulkBufferMode::WriteTransferred,
+            buffer_operation_budget: boot::ASSEMBLER_BULK_OPERATION_BUDGET,
+            buffer_deadline_window_ticks: boot::ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS,
+        },
+        MachineBulkBufferWindowProfile {
+            profile_key: boot::ASSEMBLER_IDENTITY_PROFILE_KEY,
+            owner_mapping_index: identity_mapping_index,
+            endpoint_client_slot: boot::ASSEMBLER_IDENTITY_CLIENT_SLOT,
+            page_count: boot::ASSEMBLER_IDENTITY_BULK_PAGE_COUNT,
+            mode: MachineBulkBufferMode::WriteTransferred,
+            buffer_operation_budget: boot::ASSEMBLER_BULK_OPERATION_BUDGET,
+            buffer_deadline_window_ticks: boot::ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS,
+        },
+        MachineBulkBufferWindowProfile {
+            profile_key: boot::ASSEMBLER_RAW_PROFILE_KEY,
+            owner_mapping_index: raw_mapping_index,
+            endpoint_client_slot: boot::ASSEMBLER_RAW_CLIENT_SLOT,
+            page_count: boot::ASSEMBLER_RAW_READ_PAGE_COUNT,
+            mode: MachineBulkBufferMode::WriteTransferred,
+            buffer_operation_budget: boot::ASSEMBLER_BULK_OPERATION_BUDGET,
+            buffer_deadline_window_ticks: boot::ASSEMBLER_RAW_READ_DEADLINE_WINDOW_TICKS,
         },
     ])
 }
@@ -487,7 +762,7 @@ pub const BLOCK_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
         source_kind: BootHandleSourceKind::EndpointClient,
         resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
         source_root_index: C3_MM_ROOT_INDEX,
-        interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        interface_revision: C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
         rights: BLOCK_DRIVER_MEMORY_CLIENT_RIGHTS,
         operation_budget: BLOCK_DRIVER_MEMORY_CLIENT_OPERATION_BUDGET,
         delegation_depth: 0,
@@ -495,6 +770,13 @@ pub const BLOCK_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
         interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
     },
 ];
+
+pub const C4_BLOCK_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = {
+    let mut intents = BLOCK_DRIVER_INITIAL_HANDLE_INTENTS;
+    intents[BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT as usize].interface_revision =
+        C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION;
+    intents
+};
 
 pub const RNG_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
     InitialHandleIntent {
@@ -550,7 +832,7 @@ pub const RNG_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
         source_kind: BootHandleSourceKind::EndpointClient,
         resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
         source_root_index: C3_MM_ROOT_INDEX,
-        interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        interface_revision: C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
         rights: RNG_DRIVER_MEMORY_CLIENT_RIGHTS,
         operation_budget: RNG_DRIVER_MEMORY_CLIENT_OPERATION_BUDGET,
         delegation_depth: 0,
@@ -558,6 +840,13 @@ pub const RNG_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
         interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
     },
 ];
+
+pub const C4_RNG_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = {
+    let mut intents = RNG_DRIVER_INITIAL_HANDLE_INTENTS;
+    intents[RNG_DRIVER_MEMORY_ENDPOINT_SLOT as usize].interface_revision =
+        C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION;
+    intents
+};
 
 pub const ENTROPY_SERVICE_RESOURCE_KEY: u64 = 0x534f_5352_414e_0001;
 pub const ENTROPY_RANDOM_INVOCATION_POLICY_ID: u64 = 0x534f_5352_414e_5001;
@@ -688,7 +977,7 @@ pub const ENTROPY_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; ENTROPY_INITIAL_
         source_kind: BootHandleSourceKind::EndpointClient,
         resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
         source_root_index: C3_MM_ROOT_INDEX,
-        interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        interface_revision: C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
         rights: ENTROPY_MEMORY_CLIENT_RIGHTS,
         operation_budget: 1,
         delegation_depth: 0,
@@ -696,6 +985,13 @@ pub const ENTROPY_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; ENTROPY_INITIAL_
         interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
     },
 ];
+
+pub const C4_ENTROPY_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; ENTROPY_INITIAL_HANDLE_COUNT] = {
+    let mut intents = ENTROPY_INITIAL_HANDLE_INTENTS;
+    intents[ENTROPY_MEMORY_CLIENT_SLOT as usize].interface_revision =
+        C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION;
+    intents
+};
 
 pub const AUDIT_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; AUDIT_INITIAL_HANDLE_COUNT] = [
     InitialHandleIntent {
@@ -859,7 +1155,7 @@ pub const RAW_STORE_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; RAW_STORE_INIT
         source_kind: BootHandleSourceKind::EndpointClient,
         resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
         source_root_index: C3_MM_ROOT_INDEX,
-        interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        interface_revision: C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
         rights: RAW_STORE_MEMORY_CLIENT_RIGHTS,
         operation_budget: RAW_STORE_MEMORY_CLIENT_OPERATION_BUDGET,
         delegation_depth: 0,
@@ -867,6 +1163,14 @@ pub const RAW_STORE_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; RAW_STORE_INIT
         interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
     },
 ];
+
+pub const C4_RAW_STORE_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
+    RAW_STORE_INITIAL_HANDLE_COUNT] = {
+    let mut intents = RAW_STORE_INITIAL_HANDLE_INTENTS;
+    intents[RAW_STORE_MEMORY_ENDPOINT_SLOT as usize].interface_revision =
+        C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION;
+    intents
+};
 
 pub const MM_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
     InitialHandleIntent {
@@ -898,12 +1202,12 @@ pub const MM_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
         source_kind: BootHandleSourceKind::MemoryControl,
         resource_key: 0,
         source_root_index: NO_ROOT_INDEX,
-        interface_revision: MEMORY_CONTROL_INTERFACE_REVISION,
-        rights: MEMORY_CONTROL_KNOWN_RIGHTS,
+        interface_revision: C3_MEMORY_CONTROL_INTERFACE_REVISION,
+        rights: C3_MEMORY_CONTROL_KNOWN_RIGHTS,
         operation_budget: MM_MEMORY_CONTROL_OPERATION_BUDGET,
         delegation_depth: 0,
         resource_units: 0,
-        interface_id: MEMORY_CONTROL_INTERFACE_ID,
+        interface_id: C3_MEMORY_CONTROL_INTERFACE_ID,
     },
     InitialHandleIntent {
         target_slot: MM_BOOT_CLOCK_SLOT,
@@ -922,7 +1226,72 @@ pub const MM_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
         source_kind: BootHandleSourceKind::EndpointProvider,
         resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
         source_root_index: C3_MM_ROOT_INDEX,
-        interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        interface_revision: C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        rights: shared::system_boot::MM_SYSTEM_MEMORY_PROVIDER_RIGHTS,
+        operation_budget: MM_SYSTEM_MEMORY_PROVIDER_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS,
+        interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
+    },
+];
+
+/// C4 MM's explicit grant table.  The live C3 table above remains byte-stable when the C4
+/// feature is unified into the workspace.
+pub const C4_MM_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
+    InitialHandleIntent {
+        target_slot: MM_PROCESS_SELF_SLOT,
+        source_kind: BootHandleSourceKind::ProcessSelf,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: PROCESS_SELF_INTERFACE_REVISION,
+        rights: PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+        operation_budget: C4_MM_PROCESS_SELF_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: PROCESS_SELF_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: MM_BOOT_MEMORY_HANDOFF_SLOT,
+        source_kind: BootHandleSourceKind::BootMemoryHandoff,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: 0,
+        rights: 0,
+        operation_budget: 0,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: [0, 0],
+    },
+    InitialHandleIntent {
+        target_slot: MM_MEMORY_CONTROL_SLOT,
+        source_kind: BootHandleSourceKind::MemoryControl,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: C4_MEMORY_CONTROL_INTERFACE_REVISION,
+        rights: C4_MEMORY_CONTROL_KNOWN_RIGHTS,
+        operation_budget: C4_MM_MEMORY_CONTROL_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: C4_MEMORY_CONTROL_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: MM_BOOT_CLOCK_SLOT,
+        source_kind: BootHandleSourceKind::BootMonotonicClock,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+        rights: CLOCK_RIGHT_READ_NOW,
+        operation_budget: MM_BOOT_CLOCK_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: MM_SYSTEM_MEMORY_ENDPOINT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointProvider,
+        resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
+        source_root_index: C3_MM_ROOT_INDEX,
+        interface_revision: C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
         rights: shared::system_boot::MM_SYSTEM_MEMORY_PROVIDER_RIGHTS,
         operation_budget: MM_SYSTEM_MEMORY_PROVIDER_OPERATION_BUDGET,
         delegation_depth: 0,
@@ -968,10 +1337,37 @@ pub static MM_SYSTEM_MEMORY_INVOCATION_RULES: [InvocationPolicyRuleProfile; 4] =
 
 pub static MM_SYSTEM_MEMORY_ENDPOINT_POLICY: MachineEndpointPolicyProfile =
     MachineEndpointPolicyProfile {
-        operation_set_id: MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+        operation_set_id: C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
         invocation_policy_id: MM_SYSTEM_MEMORY_INVOCATION_POLICY_ID,
         trampoline_id: MM_SYSTEM_MEMORY_TRAMPOLINE_ID,
         rules: &MM_SYSTEM_MEMORY_INVOCATION_RULES,
+    };
+
+pub static C4_MM_SYSTEM_MEMORY_INVOCATION_RULES: [InvocationPolicyRuleProfile; 8] = {
+    let mut commit =
+        mm_system_memory_rule(shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS);
+    commit.minimum_descriptor_words = 2;
+    commit.maximum_descriptor_words = 2;
+    let mut decommit = commit;
+    decommit.operation = shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS;
+    [
+        mm_system_memory_rule(MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT),
+        mm_system_memory_rule(MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT),
+        mm_system_memory_rule(MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW),
+        mm_system_memory_rule(MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW),
+        mm_system_memory_rule(shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS),
+        commit,
+        decommit,
+        mm_system_memory_rule(shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS),
+    ]
+};
+
+pub static C4_MM_SYSTEM_MEMORY_ENDPOINT_POLICY: MachineEndpointPolicyProfile =
+    MachineEndpointPolicyProfile {
+        operation_set_id: C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+        invocation_policy_id: MM_SYSTEM_MEMORY_INVOCATION_POLICY_ID,
+        trampoline_id: MM_SYSTEM_MEMORY_TRAMPOLINE_ID,
+        rules: &C4_MM_SYSTEM_MEMORY_INVOCATION_RULES,
     };
 
 const BLOCK_DRIVER_IO_BUDGET: InvocationBudgetProfile = InvocationBudgetProfile::new(
@@ -1132,7 +1528,7 @@ const fn raw_store_buffer_rule(
         HandleType::Buffer,
         InvocationTransferModeSet::BORROW,
         maximum_buffer_rights,
-        0,
+        1,
         0,
     );
     InvocationPolicyRuleProfile {
@@ -1424,6 +1820,18 @@ pub fn mm_initial_handle_policies(
     Some(handles)
 }
 
+pub fn c4_mm_initial_handle_policies(
+    initial_handle_plan_digest: [u8; 32],
+) -> Option<[MachineInitialHandlePolicy; 5]> {
+    if initial_handle_plan_digest == [0; 32] {
+        return None;
+    }
+    let mut handles = mm_initial_handle_policies(initial_handle_plan_digest)?;
+    handles[MM_SYSTEM_MEMORY_ENDPOINT_SLOT as usize].publication =
+        MachineHandlePublicationProfile::Endpoint(&C4_MM_SYSTEM_MEMORY_ENDPOINT_POLICY);
+    Some(handles)
+}
+
 pub const PM_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; PM_BOOT_CLOCK_SLOT as usize + 1] = {
     let mut intents = [InitialHandleIntent {
         target_slot: PM_PROCESS_SELF_SLOT,
@@ -1505,15 +1913,99 @@ pub fn pm_initial_handle_policies(
     Some(handles)
 }
 
+/// Construction input only. Live [`PM_INITIAL_HANDLE_INTENTS`] stays at seven roots;
+/// 5.6 generation replaces that table atomically with ten permits, a relocated clock,
+/// and [`C4_PM_GRANT_POLICY_REVISION`].
+pub const C4_PM_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; C4_PM_INITIAL_HANDLE_COUNT] = {
+    let mut intents = [InitialHandleIntent {
+        target_slot: PM_PROCESS_SELF_SLOT,
+        source_kind: BootHandleSourceKind::RootStartPermit,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: 0,
+        rights: 0,
+        operation_budget: 0,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: [0, 0],
+    }; C4_PM_INITIAL_HANDLE_COUNT];
+    intents[PM_PROCESS_SELF_SLOT as usize] = InitialHandleIntent {
+        target_slot: PM_PROCESS_SELF_SLOT,
+        source_kind: BootHandleSourceKind::ProcessSelf,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: PROCESS_SELF_INTERFACE_REVISION,
+        rights: PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+        operation_budget: PM_PROCESS_SELF_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: PROCESS_SELF_INTERFACE_ID,
+    };
+    let mut root = PM_FIRST_CHILD_PERMIT_SLOT;
+    while root <= C4_PM_LAST_CHILD_PERMIT_SLOT {
+        intents[root as usize] = InitialHandleIntent {
+            target_slot: root,
+            source_kind: BootHandleSourceKind::RootStartPermit,
+            resource_key: 0,
+            source_root_index: root,
+            interface_revision: 0,
+            rights: 0,
+            operation_budget: 0,
+            delegation_depth: 0,
+            resource_units: 0,
+            interface_id: [0, 0],
+        };
+        root += 1;
+    }
+    intents[C4_PM_BOOT_CLOCK_SLOT as usize] = InitialHandleIntent {
+        target_slot: C4_PM_BOOT_CLOCK_SLOT,
+        source_kind: BootHandleSourceKind::BootMonotonicClock,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+        rights: CLOCK_RIGHT_READ_NOW,
+        operation_budget: PM_BOOT_CLOCK_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    };
+    intents
+};
+
+pub fn c4_pm_initial_handle_policies(
+    initial_handle_plan_digest: [u8; 32],
+) -> Option<[MachineInitialHandlePolicy; C4_PM_INITIAL_HANDLE_COUNT]> {
+    if initial_handle_plan_digest == [0; 32] {
+        return None;
+    }
+    let mut handles = [MachineInitialHandlePolicy {
+        initial_handle_plan_digest,
+        handle_index: 0,
+        deadline_window_ticks: SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS,
+        publication: MachineHandlePublicationProfile::None,
+    }; C4_PM_INITIAL_HANDLE_COUNT];
+    let mut index = 0;
+    while index < handles.len() {
+        handles[index].handle_index = index as u32;
+        index += 1;
+    }
+    handles[C4_PM_BOOT_CLOCK_SLOT as usize].publication =
+        MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
+            operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+            facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
+        });
+    Some(handles)
+}
+
 pub const CONTROL_PAGES: [MachineBootRange; 2] = [
     MachineBootRange::new(8, 8).unwrap(),
     MachineBootRange::new(16, 8).unwrap(),
 ];
 
-// Each protected slot is 16 MiB. A/B here are durable boot slots, never workspace identities.
+// Each protected slot is 32 MiB. A/B here are durable boot slots, never workspace identities.
 pub const BOOT_SLOTS: [MachineBootRange; 2] = [
-    MachineBootRange::new(2_048, 32_768).unwrap(),
-    MachineBootRange::new(34_816, 32_768).unwrap(),
+    MachineBootRange::new(2_048, 65_536).unwrap(),
+    MachineBootRange::new(67_584, 65_536).unwrap(),
 ];
 
 pub const fn normal_block_namespace_start_lba() -> u64 {
@@ -1588,13 +2080,13 @@ pub fn boot_block_resource_digest() -> [u8; 32] {
 }
 
 pub const TEST_KEY_ID: [u8; 32] = [
-    0xf6, 0x02, 0x72, 0x08, 0x8b, 0x5a, 0x81, 0xdb, 0xea, 0xe8, 0x98, 0x20, 0x7f, 0x4f, 0xe5, 0x42,
-    0x01, 0x2b, 0xe7, 0xd5, 0xa1, 0x6a, 0x06, 0xac, 0xf8, 0x83, 0xa7, 0x71, 0x92, 0x68, 0x26, 0xf5,
+    0x61, 0xdc, 0xce, 0x97, 0x99, 0x2f, 0x10, 0x3c, 0xe7, 0xed, 0x60, 0x38, 0x4f, 0x5a, 0xd2, 0xc7,
+    0xa1, 0x90, 0x35, 0x18, 0xff, 0xb6, 0x86, 0x56, 0xc9, 0xf9, 0x42, 0x80, 0x1e, 0x96, 0x82, 0xe7,
 ];
 
 pub const TEST_PUBLIC_KEY: [u8; 32] = [
-    0xce, 0x63, 0x4f, 0x70, 0xe8, 0xaf, 0x55, 0xcf, 0x29, 0x11, 0x6c, 0xc9, 0x34, 0x2d, 0x43, 0x6f,
-    0x69, 0x28, 0xf2, 0x39, 0xaa, 0xae, 0x16, 0x57, 0x8b, 0x07, 0xa9, 0xed, 0x47, 0x06, 0x81, 0x38,
+    0xd7, 0x38, 0x3a, 0x2c, 0x6a, 0x5f, 0x94, 0x8c, 0x13, 0x7a, 0x38, 0xad, 0xfa, 0xbb, 0x9c, 0x20,
+    0x20, 0x52, 0x81, 0xd4, 0xa5, 0x0c, 0x9a, 0x44, 0x3f, 0x37, 0x16, 0x31, 0x82, 0x3b, 0x79, 0xab,
 ];
 
 pub static TRUSTED_KEYS: [TrustedBootKey; 1] = [TrustedBootKey::new(TEST_KEY_ID, TEST_PUBLIC_KEY)
@@ -1603,16 +2095,83 @@ pub static TRUSTED_KEYS: [TrustedBootKey; 1] = [TrustedBootKey::new(TEST_KEY_ID,
 // Explicit test-generation builder public key. Its private signing input stays
 // outside the manifest; it is independent of the protected-boot signing key.
 pub const PROVENANCE_TRUST_POLICY_EPOCH: u64 = 1;
-pub static TRUSTED_PROVENANCE_KEYS: [TrustedProvenanceKey; 1] =
-    [TrustedProvenanceKey::from_public_key([
+pub static TRUSTED_PROVENANCE_KEYS: [TrustedProvenanceKey; 2] = [
+    TrustedProvenanceKey::from_public_key([
+        0xa7, 0x60, 0xab, 0x4f, 0x38, 0x28, 0x29, 0xf8, 0xa8, 0xbf, 0x73, 0x83, 0xd6, 0xd8, 0x65,
+        0x49, 0x1e, 0x7d, 0x77, 0x2a, 0x17, 0x02, 0x4f, 0x8e, 0x6b, 0x9a, 0x91, 0xa5, 0x41, 0x27,
+        0xb4, 0x31,
+    ])
+    .expect("ordinary test package builder public key is nonzero"),
+    TrustedProvenanceKey::from_public_key([
         0xf8, 0x0c, 0xcc, 0xdc, 0xe4, 0xae, 0x1c, 0x07, 0xae, 0x20, 0x8a, 0x2a, 0xdf, 0x99, 0xa3,
         0x10, 0xae, 0x42, 0x07, 0xe0, 0x30, 0x6f, 0xa0, 0x23, 0x61, 0x10, 0xb0, 0x68, 0x27, 0xbb,
         0xb8, 0xd0,
     ])
-    .expect("the test-generation provenance public key is nonzero")];
+    .expect("the test-generation provenance public key is nonzero"),
+];
+
+/// Independent deployment limits. Actual backing and metadata admission remain mandatory.
+pub static ROOT_MEMORY_LIMITS: [shared::boot_policy::MachineBootRootMemoryPolicy; 11] = {
+    let mut roots = [shared::boot_policy::MachineBootRootMemoryPolicy {
+        root_role_id: 0,
+        limits: shared::resource_policy::MemoryPageLimits {
+            virtual_pages: 1024,
+            preserve_pages: 1024,
+            resident_pages: 1024,
+        },
+    }; 11];
+    let mut index = 0;
+    while index < roots.len() {
+        roots[index].root_role_id = shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[index];
+        index += 1;
+    }
+    roots
+};
+pub static SYSTEM_MEMORY_POLICY: shared::boot_policy::BootServiceSetMemoryPolicyProfile<'static> =
+    shared::boot_policy::BootServiceSetMemoryPolicyProfile {
+        workspace: shared::resource_policy::MemoryPageLimits {
+            virtual_pages: 4096,
+            preserve_pages: 2048,
+            resident_pages: 2048,
+        },
+        reserves: shared::boot_policy::MachineMemoryReserves {
+            machine_pages: 512,
+            workspace_pages: 512,
+            pager_pages: 512,
+            reclaim_pages: 512,
+        },
+        roots: &ROOT_MEMORY_LIMITS,
+    };
+
+/// Selected before root construction; never derived from observed Package StartupData or disk.
+/// The checked catalog contains the signed ordinary consumer/provider test closure for C4 stage.
+pub const fn bootstrap_catalog_binding() -> shared::bootstrap_catalog::CatalogBinding {
+    match shared::bootstrap_catalog::CatalogBinding::new(
+        [0x69; 32],
+        [
+            0x20, 0x57, 0x49, 0x60, 0x0d, 0x05, 0x9a, 0x77, 0xa5, 0x8b, 0x06, 0x56, 0x1f, 0xe2,
+            0x9c, 0x1f, 0xc8, 0x14, 0xeb, 0xdd, 0x99, 0x55, 0x29, 0x8c, 0xef, 0xf7, 0xf4, 0x2f,
+            0x30, 0xaa, 0x20, 0xfe,
+        ],
+        268,
+        [
+            0x83, 0x2d, 0xdc, 0x08, 0xcd, 0x8a, 0xb2, 0xbb, 0x3e, 0x56, 0x4e, 0xb0, 0x9c, 0xbb,
+            0x0a, 0x4a, 0x58, 0xfb, 0xfe, 0xea, 0xbc, 0xdb, 0x18, 0xf0, 0x4a, 0x4f, 0x75, 0x24,
+            0x24, 0x97, 0x67, 0xa1,
+        ],
+    ) {
+        Ok(binding) => binding,
+        Err(_) => panic!("invalid checked QEMU catalog input"),
+    }
+}
 
 /// Rebuild and validate the exact typed input before any protected I/O authority can exist.
 pub fn manifest() -> MachineGenerationManifest<'static, 'static> {
+    let profile = generated_profile::profile();
+    assert!(
+        profile.runtime_memory() == Some(&SYSTEM_MEMORY_POLICY),
+        "generated memory policy differs from the independent machine input"
+    );
     let manifest = MachineGenerationManifest::new(
         MACHINE_POLICY_EPOCH,
         BOOT_BLOCK_RESOURCE,
@@ -1626,7 +2185,8 @@ pub fn manifest() -> MachineGenerationManifest<'static, 'static> {
         &TRUSTED_KEYS,
         PROVENANCE_TRUST_POLICY_EPOCH,
         &TRUSTED_PROVENANCE_KEYS,
-        exact_seven_profile::profile(),
+        profile,
+        bootstrap_catalog_binding(),
     )
     .expect("the canonical C3 machine generation is structurally valid");
     manifest

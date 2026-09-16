@@ -221,6 +221,26 @@ impl RecoveredJournal {
         }
         Ok(None)
     }
+
+    /// Newest Published or Existing terminal for this exact revision. Prepare and NotPublished
+    /// are not publication. Contents, current trust and assembler admission stay separate.
+    pub fn publication(&self, package_revision: [u8; 32]) -> Result<Option<RecordInput>, Error> {
+        if !self.recovered {
+            return Err(Error::NotRecovered);
+        }
+        if package_revision == [0; 32] {
+            return Err(Error::Input);
+        }
+        for bytes in &self.records[..self.count] {
+            let input = JournalRecord::parse(bytes).map_err(Error::Journal)?.input();
+            if matches!(input.phase, Phase::Published | Phase::Existing)
+                && input.package_revision == package_revision
+            {
+                return Ok(Some(input));
+            }
+        }
+        Ok(None)
+    }
 }
 
 fn valid_ref(value: Option<([u8; 32], u64)>, anchor: u64) -> bool {

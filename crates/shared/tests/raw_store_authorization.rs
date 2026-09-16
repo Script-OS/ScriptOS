@@ -7,7 +7,7 @@ use shared::kernel_abi::{
 use shared::raw_store::RawStoreDomainId;
 use shared::raw_store_service::{
     authorize_raw_store_boot_request, raw_store_boot_domain_bindings_are_canonical,
-    RawStoreBootDomainBinding, RAW_STORE_OPERATION_ABORT_OBJECT_PUT,
+    raw_store_boot_operation_mask, RawStoreBootDomainBinding, RAW_STORE_OPERATION_ABORT_OBJECT_PUT,
     RAW_STORE_OPERATION_BEGIN_OBJECT_PUT, RAW_STORE_OPERATION_COMMIT_OBJECT_PUT,
     RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF, RAW_STORE_OPERATION_DESCRIBE_CAPACITY,
     RAW_STORE_OPERATION_DESCRIBE_SESSION, RAW_STORE_OPERATION_READ_OBJECT_RANGE,
@@ -74,12 +74,12 @@ fn bindings() -> [RawStoreBootDomainBinding; 2] {
         RawStoreBootDomainBinding {
             root_role_id: IDENTITY_ROLE,
             domain: domain(101),
-            operations: &IDENTITY_RAW_READ_OPERATIONS,
+            operation_mask: raw_store_boot_operation_mask(&IDENTITY_RAW_READ_OPERATIONS).unwrap(),
         },
         RawStoreBootDomainBinding {
             root_role_id: OTHER_ROLE,
             domain: domain(202),
-            operations: &RAW_STORE_SERVICE_OPERATIONS,
+            operation_mask: raw_store_boot_operation_mask(&RAW_STORE_SERVICE_OPERATIONS).unwrap(),
         },
     ]
 }
@@ -222,7 +222,7 @@ fn noncanonical_bindings_are_rejected_before_authorization() {
         core::array::from_fn(|index| RawStoreBootDomainBinding {
             root_role_id: index as u64 + 1,
             domain: domain(index as u64 + 1),
-            operations: &IDENTITY_RAW_READ_OPERATIONS,
+            operation_mask: raw_store_boot_operation_mask(&IDENTITY_RAW_READ_OPERATIONS).unwrap(),
         });
     assert!(raw_store_boot_domain_bindings_are_canonical(&maximum[..16]));
     assert!(!raw_store_boot_domain_bindings_are_canonical(&maximum));
@@ -238,28 +238,21 @@ fn noncanonical_bindings_are_rejected_before_authorization() {
         [valid[1], valid[0]],
         [
             RawStoreBootDomainBinding {
-                operations: &[],
+                operation_mask: 0,
                 ..valid[0]
             },
             valid[1],
         ],
         [
             RawStoreBootDomainBinding {
-                operations: &[OperationId(2), OperationId(1)],
+                operation_mask: 1 << 10,
                 ..valid[0]
             },
             valid[1],
         ],
         [
             RawStoreBootDomainBinding {
-                operations: &[OperationId(1), OperationId(1)],
-                ..valid[0]
-            },
-            valid[1],
-        ],
-        [
-            RawStoreBootDomainBinding {
-                operations: &[OperationId(99)],
+                operation_mask: (1 << 0) | (1 << 10),
                 ..valid[0]
             },
             valid[1],
@@ -292,6 +285,30 @@ fn noncanonical_bindings_are_rejected_before_authorization() {
             None
         );
     }
+}
+
+#[test]
+fn raw_store_operation_masks_reject_noncanonical_operation_lists() {
+    assert_eq!(raw_store_boot_operation_mask(&[]), None);
+    assert_eq!(
+        raw_store_boot_operation_mask(&[OperationId(2), OperationId(1)]),
+        None
+    );
+    assert_eq!(
+        raw_store_boot_operation_mask(&[OperationId(1), OperationId(1)]),
+        None
+    );
+    assert_eq!(raw_store_boot_operation_mask(&[OperationId(0)]), None);
+    assert_eq!(raw_store_boot_operation_mask(&[OperationId(11)]), None);
+    assert_eq!(raw_store_boot_operation_mask(&[OperationId(99)]), None);
+    assert_eq!(
+        raw_store_boot_operation_mask(&[OperationId(u32::MAX)]),
+        None
+    );
+    assert_eq!(
+        raw_store_boot_operation_mask(&RAW_STORE_SERVICE_OPERATIONS),
+        Some(0x03ff)
+    );
 }
 
 #[test]

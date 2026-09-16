@@ -14,6 +14,9 @@
 //! journal before atomically moving the D114 ledger to SourceReleasePending. Ready facts remain a
 //! later phase of this same journal rather than a parallel boot mapper or lifecycle path.
 
+#[cfg(feature = "c4-memory-import")]
+use shared::{boot_memory_import::BootMemoryImportPolicy, resource_policy::MemoryPageLimits};
+
 use core::mem::MaybeUninit;
 
 use shared::{
@@ -139,12 +142,16 @@ unsafe fn write_uninit<T, const N: usize>(destination: *mut [MaybeUninit<T>; N])
 }
 
 const OBJECT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootObjectSet v3\0";
+#[cfg(not(feature = "c4-memory-import"))]
 const OBJECT_REGISTRY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryObjectRegistry v3\0";
+#[cfg(feature = "c4-memory-import")]
+const OBJECT_REGISTRY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryObjectRegistry v4\0";
 const CAPACITY_RECEIPT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootCapacityJournal v4\0";
 const ROOT_MATERIALIZATION_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootMaterialization v4\0";
 const MATERIALIZER_ROLLBACK_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMaterializerRollback v2\0";
 pub(crate) const MAX_BOOT_MEMORY_OBJECTS: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS;
-pub(crate) const MAX_BOOT_RESIDENT_PAGES: usize = vm::PRODUCTION_VM_LEAF_ATTACHMENTS;
+pub(crate) const MAX_BOOT_RESIDENT_PAGES: usize =
+    shared::boot_private_handoff::BOOT_PRIVATE_RESIDENT_PAGE_SLOTS;
 pub(crate) const MAX_BOOT_INITIAL_HANDLES: usize = MAX_BOOT_ROOTS * MAX_INITIAL_HANDLE_ENTRIES;
 pub(crate) const MAX_BOOT_IMPORT_WINDOW_PAGES: usize =
     (MM_BOOT_IMPORT_MAX_BYTES + vm::PAGE_SIZE as usize - 1) / vm::PAGE_SIZE as usize;
@@ -782,6 +789,8 @@ struct BootPageLocation {
 /// SYSTEM MM 私有 staging 所见的 one-root immutable import fact。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BootMemoryImportRoot {
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) memory_limits: MemoryPageLimits,
     pub(crate) root_index: u32,
     pub(crate) role: RootRoleId,
     pub(crate) address_space: AddressSpaceId,
@@ -818,6 +827,8 @@ pub(crate) struct BootMemoryImportPage {
 /// Pre-seal canonical substrate 的短期 encoder view。它只在 materializer 写入 exact
 /// transport page 时借用既有 authority facts；不进入 MM ABI，也不能越过本次写调用存活。
 pub(crate) struct BootMemorySubstrateStream<'a> {
+    #[cfg(feature = "c4-memory-import")]
+    memory_policy: BootMemoryImportPolicy,
     generation: BootGenerationId,
     bundle_digest: [u8; 32],
     source_lease_epoch: u64,
@@ -2043,11 +2054,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         }
         let registry_digest = object_registry_digest(
             self.generation,
-            self.blueprint.bundle_digest,
+            &self.blueprint,
             &self.objects,
             &self.root_receipts,
             self.object_count,
-            self.blueprint.root_count,
             self.next_mapping_id,
             self.next_security_scope_id,
         );
@@ -2686,6 +2696,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         let (roots, registry, transfer_digest) = self.preflight_import_substrate()?;
         let root_count = self.blueprint.root_count as usize;
         let substrate = BootMemorySubstrateStream {
+            #[cfg(feature = "c4-memory-import")]
+            memory_policy: self.blueprint.memory_policy,
             generation: self.generation,
             bundle_digest: self.blueprint.bundle_digest,
             source_lease_epoch: self.source_lease_epoch,
@@ -3423,6 +3435,12 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         let registry = self
             .object_registry_receipt
             .ok_or(BootMaterializerError::WrongPhase)?;
+        #[cfg(feature = "c4-memory-import")]
+        let anonymous_transfer_digest = self
+            .import_window_projection
+            .as_ref()
+            .ok_or(BootMaterializerError::WrongPhase)?
+            .transfer_digest();
         let object = memory_control
             .mint(
                 self.generation,
@@ -3438,6 +3456,20 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 self.bulk_window_count,
             )
             .map_err(BootMaterializerError::AuthorityRejected)?;
+        #[cfg(feature = "c4-memory-import")]
+        {
+            if let Err(status) = memory_control.stage_anonymous_import(
+                object,
+                self.blueprint.memory_policy,
+                anonymous_transfer_digest,
+                registry.next_object_slot(),
+                registry.object_slot_generation_high_water(),
+                registry.next_mapping_id(),
+            ) {
+                memory_control.release(object);
+                return Err(BootMaterializerError::AuthorityRejected(status));
+            }
+        }
         let revocation = memory_control
             .current_revocation(object)
             .expect("fresh MemoryControl mint must expose its revocation stamp");
@@ -6259,11 +6291,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
 
         let recomputed_registry_digest = object_registry_digest(
             self.generation,
-            self.blueprint.bundle_digest,
+            &self.blueprint,
             &self.objects,
             &self.root_receipts,
             self.object_count,
-            self.blueprint.root_count,
             self.next_mapping_id,
             self.next_security_scope_id,
         );
@@ -6302,6 +6333,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 return Err(BootMaterializerError::WrongTransaction);
             }
             roots[root_index] = Some(BootMemoryImportRoot {
+                #[cfg(feature = "c4-memory-import")]
+                memory_limits: root.memory_limits,
                 root_index: root_index as u32,
                 role: root.role,
                 address_space,
@@ -6342,6 +6375,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         }
         let root_count = self.blueprint.root_count as usize;
         let substrate = BootMemorySubstrateStream {
+            #[cfg(feature = "c4-memory-import")]
+            memory_policy: self.blueprint.memory_policy,
             generation: self.generation,
             bundle_digest: self.blueprint.bundle_digest,
             source_lease_epoch: self.source_lease_epoch,
@@ -6416,11 +6451,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             .ok_or(BootMaterializerError::WrongPhase)?;
         let recomputed_registry_digest = object_registry_digest(
             self.generation,
-            self.blueprint.bundle_digest,
+            &self.blueprint,
             &self.objects,
             &self.root_receipts,
             self.object_count,
-            self.blueprint.root_count,
             self.next_mapping_id,
             self.next_security_scope_id,
         );
@@ -10643,6 +10677,11 @@ fn encode_boot_memory_import_header(
     output[13] = substrate.registry.next_security_scope_id();
     put_digest_words(output, 14, substrate.registry.registry_digest())?;
     put_digest_words(output, 18, substrate.transfer_digest)?;
+    #[cfg(feature = "c4-memory-import")]
+    substrate
+        .memory_policy
+        .encode(&mut output[24..])
+        .map_err(|_| BootMaterializerError::WrongTransaction)?;
     Ok(())
 }
 
@@ -10664,6 +10703,12 @@ fn encode_boot_memory_import_root(
     output[10] = root.security_scope.raw();
     output[11] = pack_u32(root.first_object_slot, root.object_count);
     put_digest_words(output, 12, root.object_set_digest)?;
+    #[cfg(feature = "c4-memory-import")]
+    output[16..19].copy_from_slice(&[
+        root.memory_limits.virtual_pages,
+        root.memory_limits.preserve_pages,
+        root.memory_limits.resident_pages,
+    ]);
     Ok(())
 }
 
@@ -10733,6 +10778,8 @@ fn encode_boot_memory_import_object(
             1
         }
         MappingPopulation::CustodyLatent => return Err(BootMaterializerError::InvalidLayout),
+        #[cfg(feature = "c4-memory-import")]
+        MappingPopulation::AnonymousReserved => return Err(BootMaterializerError::InvalidLayout),
     };
     output[38] = u64::from(mapping.read)
         | (u64::from(mapping.write) << 1)
@@ -10928,32 +10975,56 @@ fn prepared_object_set_digest(
 
 fn object_registry_digest<const OBJECTS: usize>(
     generation: BootGenerationId,
-    bundle_digest: [u8; 32],
+    blueprint: &BootGenerationBlueprint,
     objects: &[Option<BootMemoryObjectRecord>; OBJECTS],
     root_receipts: &[Option<BootRootObjectReceipt>; MAX_BOOT_ROOTS],
     object_count: usize,
-    root_count: u32,
     next_mapping_id: u64,
     next_security_scope_id: u64,
 ) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(OBJECT_REGISTRY_DIGEST_DOMAIN);
     hasher.update(&generation.raw().to_le_bytes());
-    hasher.update(&bundle_digest);
+    hasher.update(&blueprint.bundle_digest);
     hasher.update(&(object_count as u32).to_le_bytes());
-    hasher.update(&root_count.to_le_bytes());
+    hasher.update(&blueprint.root_count.to_le_bytes());
     hasher.update(&next_mapping_id.to_le_bytes());
     hasher.update(&next_security_scope_id.to_le_bytes());
     for record in objects.iter().take(object_count).flatten() {
         hash_record(&mut hasher, *record);
     }
-    for receipt in root_receipts.iter().take(root_count as usize).flatten() {
+    for receipt in root_receipts
+        .iter()
+        .take(blueprint.root_count as usize)
+        .flatten()
+    {
         hasher.update(&receipt.root_index.to_le_bytes());
         hasher.update(&receipt.role.raw().to_le_bytes());
         hasher.update(&receipt.security_scope.raw().to_le_bytes());
         hasher.update(&receipt.first_object_slot.to_le_bytes());
         hasher.update(&receipt.object_count.to_le_bytes());
         hasher.update(&receipt.object_set_digest);
+    }
+    #[cfg(feature = "c4-memory-import")]
+    {
+        // This blueprint was admitted before any object creation. Hash the exact wire policy
+        // and child limits into the same registry receipt consumed by the Ready transaction.
+        let mut policy_words = [0u64; 14];
+        blueprint
+            .memory_policy
+            .encode(&mut policy_words)
+            .expect("semantic admission validated the selected memory policy");
+        for word in policy_words {
+            hasher.update(&word.to_le_bytes());
+        }
+        for index in 0..blueprint.root_count as usize {
+            let root = blueprint
+                .root(index)
+                .expect("admitted complete root prefix");
+            hasher.update(&root.memory_limits.virtual_pages.to_le_bytes());
+            hasher.update(&root.memory_limits.preserve_pages.to_le_bytes());
+            hasher.update(&root.memory_limits.resident_pages.to_le_bytes());
+        }
     }
     *hasher.finalize().as_bytes()
 }
@@ -11042,6 +11113,10 @@ fn hash_mapping_record(hasher: &mut blake3::Hasher, record: MappingRecord) {
         }
         MappingPopulation::CustodyLatent => {
             hasher.update(&[2]);
+        }
+        #[cfg(feature = "c4-memory-import")]
+        MappingPopulation::AnonymousReserved => {
+            hasher.update(&[3]);
         }
     }
     hasher.update(&record.alignment.to_le_bytes());
@@ -11389,15 +11464,42 @@ mod resident_budget_tests {
 
     #[test]
     fn production_budget_counts_semantic_and_transport_pages_together() {
-        assert_eq!(validate_production_resident_budget(16, 128, 959, 0), Ok(65));
-        assert_eq!(
-            validate_production_resident_budget(16, 128, 960, 0),
-            Err(BootMaterializerError::CapacityExceeded)
-        );
-        assert_eq!(
-            validate_production_resident_budget(16, 128, 1024, 0),
-            Err(BootMaterializerError::CapacityExceeded)
-        );
+        #[cfg(not(feature = "c4-memory-import"))]
+        {
+            assert_eq!(validate_production_resident_budget(16, 128, 959, 0), Ok(65));
+            assert_eq!(
+                validate_production_resident_budget(16, 128, 960, 0),
+                Err(BootMaterializerError::CapacityExceeded)
+            );
+        }
+        #[cfg(feature = "c4-memory-import")]
+        {
+            assert_eq!(crate::fault::PRODUCTION_RESIDENT_PAGES, 2048);
+            assert!(vm::PRODUCTION_VM_LEAF_ATTACHMENTS > crate::fault::PRODUCTION_RESIDENT_PAGES);
+            assert_eq!(
+                validate_production_resident_budget(16, 128, 1931, 0),
+                Ok(117)
+            );
+            assert_eq!(
+                validate_production_resident_budget(16, 128, 1932, 0),
+                Err(BootMaterializerError::CapacityExceeded)
+            );
+            assert_eq!(
+                validate_production_resident_budget(16, 128, 1927, 128),
+                Ok(121)
+            );
+            assert_eq!(
+                validate_production_resident_budget(16, 128, 1928, 128),
+                Err(BootMaterializerError::CapacityExceeded)
+            );
+
+            // The semantic page cap fits by itself, but the import transport must share it.
+            assert!(2048 <= crate::fault::PRODUCTION_RESIDENT_PAGES);
+            assert_eq!(
+                validate_production_resident_budget(16, 128, 2048, 128),
+                Err(BootMaterializerError::CapacityExceeded)
+            );
+        }
     }
 
     #[test]

@@ -1,9 +1,11 @@
 //! HiveBase side of the formal boot resident gateway.
 //!
 //! This module is a bounded operation journal inside the existing boot-workspace composite owner.
-//! It owns no frame, G-stage root, source lease or policy. All byte effects are delegated to that
+//! The boot journal owns no frame, G-stage root, source lease or policy. Its byte effects are delegated to that
 //! owner's already-live private aperture, while this ledger supplies the exact generational state,
 //! idempotency and tombstones required by the `SBH1::ResidentExchange` wire.
+//! The same exclusive production storage also retains the H3 workspace quota/backing journal;
+//! that separate parent account holds its physical leases directly in the unique FrameLedger.
 
 #![allow(dead_code)]
 
@@ -11,7 +13,7 @@ use core::mem::MaybeUninit;
 #[cfg(target_arch = "riscv64")]
 use core::{cell::UnsafeCell, ptr::NonNull};
 
-use shared::boot_bundle::{boot_bundle_digest, boot_object_digest, BootBundleView, BootObjectKind};
+use shared::boot_bundle::{boot_object_digest, BootBundleView, BootObjectKind};
 use shared::boot_memory_import::{
     expected_stream_words, BootMemoryImportTransferHasher, BOOT_MEMORY_IMPORT_HEADER_WORDS,
     BOOT_MEMORY_IMPORT_STREAM_FLAGS, BOOT_MEMORY_IMPORT_STREAM_MAGIC,
@@ -118,6 +120,31 @@ pub(crate) struct BootResidentGatewaySource<'a> {
 }
 
 impl<'a> BootResidentGatewaySource<'a> {
+    /// Production constructor for the one sealed materialization source. The digest and the
+    /// exact byte count come from the same live Bound lease the caller has already matched
+    /// against its receipt, so the aperture bytes are bound to that lease instead of being
+    /// re-hashed here.
+    pub(crate) fn from_bound_lease(
+        bundle_digest: [u8; 32],
+        bundle_bytes: u64,
+        bytes: &'a [u8],
+    ) -> Option<Self> {
+        if digest_is_zero(&bundle_digest)
+            || bytes.is_empty()
+            || bytes.len() as u64 != bundle_bytes
+        {
+            None
+        } else {
+            Some(Self {
+                bundle_digest,
+                bytes,
+            })
+        }
+    }
+
+    /// Unbound fixture constructor: labels arbitrary bytes with an arbitrary non-zero digest so
+    /// digest/length disagreement stays expressible in tests.
+    #[cfg(test)]
     pub(crate) const fn new(bundle_digest: [u8; 32], bytes: &'a [u8]) -> Option<Self> {
         if digest_is_zero(&bundle_digest) || bytes.is_empty() {
             None
@@ -390,6 +417,85 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
             seal: SealOperationRecord::EMPTY,
             global_error: ErrorOperationRecord::EMPTY,
         }
+    }
+
+    fn validate_memory_admission(
+        &self,
+        binding: crate::workspace_memory::WorkspaceMemoryBinding,
+        mut usage: crate::workspace_memory::WorkspaceMemoryUsage,
+    ) -> Result<crate::workspace_memory::WorkspaceMemoryUsage, BootResidentGatewayFatal> {
+        let mut semantic_pages = 0u64;
+        for slot in &self.slots {
+            if slot.state == ResidentSlotState::BackingLive {
+                return Err(BootResidentGatewayFatal::LedgerInvariant);
+            }
+            if slot.state != ResidentSlotState::ContentLive {
+                continue;
+            }
+            match slot.identity {
+                ResidentSlotIdentity::Semantic { workspace, .. } => {
+                    if workspace != binding.logical_workspace_id
+                        || slot.acquire.resource_workspace
+                            != binding.physical_workspace.packed()
+                    {
+                        return Err(BootResidentGatewayFatal::LedgerInvariant);
+                    }
+                    semantic_pages += 1;
+                }
+                ResidentSlotIdentity::Transport { .. } => {}
+                ResidentSlotIdentity::Empty => {
+                    return Err(BootResidentGatewayFatal::LedgerInvariant)
+                }
+            }
+        }
+        if semantic_pages != usage.resident_pages {
+            return Err(BootResidentGatewayFatal::LedgerInvariant);
+        }
+        // The import stream deliberately does not describe its own temporary transport pages.
+        // Charge those exact live pages to the HS parent independently of semantic child records.
+        let transport = self.live_transport_pages();
+        usage.virtual_pages = usage
+            .virtual_pages
+            .checked_add(transport)
+            .ok_or(BootResidentGatewayFatal::LedgerInvariant)?;
+        usage.resident_pages = usage
+            .resident_pages
+            .checked_add(transport)
+            .ok_or(BootResidentGatewayFatal::LedgerInvariant)?;
+        if usage.virtual_pages > binding.limits.virtual_pages
+            || usage.resident_pages > binding.limits.resident_pages
+        {
+            return Err(BootResidentGatewayFatal::LedgerInvariant);
+        }
+        Ok(usage)
+    }
+
+    fn live_transport_pages(&self) -> u64 {
+        self.slots
+            .iter()
+            .filter(|slot| {
+                matches!(
+                    slot.state,
+                    ResidentSlotState::BackingLive | ResidentSlotState::ContentLive
+                ) && matches!(slot.identity, ResidentSlotIdentity::Transport { .. })
+            })
+            .count() as u64
+    }
+
+    /// Bind the parent from the same live semantic and transport records that were admitted.
+    /// Keeping validation and binding together prevents a caller from dropping transport usage
+    /// while the later exact scrub still refunds those pages.
+    fn bind_workspace_memory<const OPS: usize, const EXTENTS: usize>(
+        &self,
+        frames: &mut crate::frame_ledger::FrameLedger,
+        memory: &mut crate::workspace_memory::WorkspaceMemoryJournal<OPS, EXTENTS>,
+        binding: crate::workspace_memory::WorkspaceMemoryBinding,
+        usage: crate::workspace_memory::WorkspaceMemoryUsage,
+    ) -> Result<(), BootResidentGatewayFatal> {
+        let usage = self.validate_memory_admission(binding, usage)?;
+        memory
+            .bind(frames, binding, usage)
+            .map_err(|_| BootResidentGatewayFatal::LedgerInvariant)
     }
 
     fn init_in_place(out: &mut MaybeUninit<Self>) {
@@ -1154,8 +1260,10 @@ fn semantic_page_bytes(
     binding: BootResidentGatewayBinding,
     source: BootResidentGatewaySource<'_>,
 ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], ()> {
+    // The sealed source authority is the Bound receipt/lease digest carried by `binding`,
+    // already compared against `source` by the enclosing `exchange`. The bundle is not
+    // re-hashed here; object bytes stay individually authenticated below.
     if source.bundle_digest != binding.bundle_digest
-        || boot_bundle_digest(source.bytes) != binding.bundle_digest
         || request.object_generation == 0
         || request.object_page_index != u64::from(request.page_index)
     {
@@ -1341,10 +1449,21 @@ impl<const SLOTS: usize> DmaBackingPinBackend for BootResidentOperationLedger<SL
 pub(crate) type ProductionBootResidentOperationLedger =
     BootResidentOperationLedger<BOOT_PRIVATE_RESIDENT_PAGE_SLOTS>;
 
+// Bounded HS metadata capacities, independent of policy ceilings and physical free capacity.
+// They grant no memory and may reject admission before the machine has run out of frames.
+pub(crate) type ProductionWorkspaceMemoryJournal =
+    crate::workspace_memory::WorkspaceMemoryJournal<128, 64>;
+
+
 #[cfg(target_arch = "riscv64")]
 struct ProductionLedgerStorage {
     claimed: bool,
     ledger: MaybeUninit<ProductionBootResidentOperationLedger>,
+    memory: MaybeUninit<ProductionWorkspaceMemoryJournal>,
+    memory_admission: Option<(
+        crate::workspace_memory::WorkspaceMemoryBinding,
+        crate::workspace_memory::WorkspaceMemoryUsage,
+    )>,
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -1360,16 +1479,23 @@ static PRODUCTION_LEDGER: ProductionLedgerCell =
     ProductionLedgerCell(UnsafeCell::new(ProductionLedgerStorage {
         claimed: false,
         ledger: MaybeUninit::uninit(),
+        memory: MaybeUninit::uninit(),
+        memory_admission: None,
     }));
 
 #[cfg(target_arch = "riscv64")]
 pub(crate) struct ProductionBootResidentLedgerLease {
-    ledger: NonNull<ProductionBootResidentOperationLedger>,
+    storage: NonNull<ProductionLedgerStorage>,
 }
 
 #[cfg(target_arch = "riscv64")]
 impl ProductionBootResidentLedgerLease {
-    pub(crate) fn claim() -> Result<Self, BootResidentGatewayFatal> {
+    pub(crate) fn claim(
+        memory_admission: Option<(
+            crate::workspace_memory::WorkspaceMemoryBinding,
+            crate::workspace_memory::WorkspaceMemoryUsage,
+        )>,
+    ) -> Result<Self, BootResidentGatewayFatal> {
         if crate::context::this_hart() != crate::mp::init_hart_id() {
             return Err(BootResidentGatewayFatal::LedgerInvariant);
         }
@@ -1380,10 +1506,57 @@ impl ProductionBootResidentLedgerLease {
             return Err(BootResidentGatewayFatal::LedgerInvariant);
         }
         BootResidentOperationLedger::init_in_place(&mut storage.ledger);
+        ProductionWorkspaceMemoryJournal::init_in_place(&mut storage.memory);
+        storage.memory_admission = memory_admission;
         storage.claimed = true;
         Ok(Self {
-            ledger: NonNull::from(unsafe { storage.ledger.assume_init_mut() }),
+            storage: NonNull::from(storage),
         })
+    }
+
+    fn ledger_mut(&mut self) -> &mut ProductionBootResidentOperationLedger {
+        // SAFETY: this move-only lease exclusively owns the initialized static storage.
+        unsafe { self.storage.as_mut().ledger.assume_init_mut() }
+    }
+
+    fn ledger_ref(&self) -> &ProductionBootResidentOperationLedger {
+        // SAFETY: shared access through that same lease cannot race its exclusive access.
+        unsafe { self.storage.as_ref().ledger.assume_init_ref() }
+    }
+
+    /// The last fallible step before source-close/Frozen. C3 has no memory admission and keeps
+    /// the journal unbound. Initial root usage is backed by the existing arena, not new leases.
+    pub(crate) fn prepare_memory_frozen(
+        &mut self,
+        bound: crate::platform::InventoryBoundReceipt,
+    ) -> Result<(), BootResidentGatewayFatal> {
+        let admission = unsafe { self.storage.as_ref().memory_admission };
+        let Some((mut binding, usage)) = admission else {
+            return Ok(());
+        };
+        binding.boot_generation = bound.boot_generation();
+        // SAFETY: this lease exclusively owns both initialized fields; the physical ledger
+        // closure cannot escape or reenter the serialized owner.
+        let storage = unsafe { self.storage.as_mut() };
+        crate::frames::with_workspace_ledger(|ledger| {
+            unsafe { storage.ledger.assume_init_ref() }.bind_workspace_memory(
+                ledger,
+                unsafe { storage.memory.assume_init_mut() },
+                binding,
+                usage,
+            )
+        })
+    }
+
+    pub(crate) fn memory_mut(&mut self) -> &mut ProductionWorkspaceMemoryJournal {
+        // SAFETY: same initialized, exclusive composite-owner storage. The enclosing owner
+        // checks exact InventoryFrozen and trap provenance before runtime operation dispatch.
+        unsafe { self.storage.as_mut().memory.assume_init_mut() }
+    }
+
+    pub(crate) fn memory_ref(&self) -> &ProductionWorkspaceMemoryJournal {
+        // SAFETY: read-only projection from the same move-only initialized owner.
+        unsafe { self.storage.as_ref().memory.assume_init_ref() }
     }
 
     pub(crate) fn exchange<D: BootResidentDataPlane>(
@@ -1395,7 +1568,15 @@ impl ProductionBootResidentLedgerLease {
         data: &mut D,
     ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
         // SAFETY: the move-only lease is stored only in the decision-hart composite owner.
-        unsafe { self.ledger.as_mut() }.exchange(request, request_digest, binding, source, data)
+        let before = self.ledger_ref().live_transport_pages();
+        let response = self.ledger_mut().exchange(request, request_digest, binding, source, data)?;
+        let after = self.ledger_ref().live_transport_pages();
+        if after < before {
+            // A successful exact boot scrub/abort closed the original slot; replay leaves both
+            // counts unchanged. Account the refund before publishing the response to SoS.
+            self.memory_mut().release_boot_transport_pages(before - after);
+        }
+        Ok(response)
     }
 }
 
@@ -1408,27 +1589,27 @@ impl DmaBackingPinBackend for ProductionBootResidentLedgerLease {
         pages: &[DmaBackingPage],
     ) -> Result<(), DeviceAuthorityError> {
         // SAFETY: this move-only lease is held only by the decision-hart composite owner.
-        unsafe { self.ledger.as_mut() }.prepare_pin(pin, workspace, pages)
+        self.ledger_mut().prepare_pin(pin, workspace, pages)
     }
 
     fn commit_pin(&mut self, pin: DmaBackingPinId) {
         // SAFETY: same exclusive-lease proof as `prepare_pin`.
-        unsafe { self.ledger.as_mut() }.commit_pin(pin);
+        self.ledger_mut().commit_pin(pin);
     }
 
     fn abort_pin(&mut self, pin: DmaBackingPinId) {
         // SAFETY: same exclusive-lease proof as `prepare_pin`.
-        unsafe { self.ledger.as_mut() }.abort_pin(pin);
+        self.ledger_mut().abort_pin(pin);
     }
 
     fn preflight_unpin(&self, pin: DmaBackingPinId) -> Result<(), DeviceAuthorityError> {
         // SAFETY: immutable access through the same unique lease cannot race decision-hart use.
-        unsafe { self.ledger.as_ref() }.preflight_unpin(pin)
+        self.ledger_ref().preflight_unpin(pin)
     }
 
     fn commit_unpin(&mut self, pin: DmaBackingPinId) {
         // SAFETY: same exclusive-lease proof as `prepare_pin`.
-        unsafe { self.ledger.as_mut() }.commit_unpin(pin);
+        self.ledger_mut().commit_unpin(pin);
     }
 }
 
@@ -1439,9 +1620,9 @@ mod tests {
     use std::vec;
 
     use shared::boot_bundle::{
-        BootObjectKind, BOOT_BUNDLE_HEADER_BYTES, BOOT_BUNDLE_MAGIC, BOOT_BUNDLE_VERSION,
-        BOOT_OBJECT_ALIGNMENT, BOOT_OBJECT_RECORD_BYTES, BOOT_PAYLOAD_ALIGNMENT,
-        BOOT_ROOT_RECORD_BYTES, ROOT_FLAG_PM_GENESIS,
+        boot_bundle_digest, BootObjectKind, BOOT_BUNDLE_HEADER_BYTES, BOOT_BUNDLE_MAGIC,
+        BOOT_BUNDLE_VERSION, BOOT_OBJECT_ALIGNMENT, BOOT_OBJECT_RECORD_BYTES,
+        BOOT_PAYLOAD_ALIGNMENT, BOOT_ROOT_RECORD_BYTES, ROOT_FLAG_PM_GENESIS,
     };
     use shared::boot_memory_import::compute_transfer_digest;
     use shared::boot_root::{
@@ -2080,7 +2261,9 @@ mod tests {
             WorkspaceResourceIdentity::new(3, 5).unwrap(),
         )
         .unwrap();
-        let source = BootResidentGatewaySource::new(bundle_digest, &bundle).unwrap();
+        let source =
+            BootResidentGatewaySource::from_bound_lease(bundle_digest, bundle.len() as u64, &bundle)
+                .unwrap();
         let mut ledger = BootResidentOperationLedger::<2>::for_test();
         let mut data = FixtureDataPlane::<2>::new();
 
@@ -2138,6 +2321,147 @@ mod tests {
         assert_eq!(zero_response.status, ResidentGatewayStatus::Success);
         assert_eq!(zero_response.seal_epoch, 0);
         assert!(data.pages[1].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn unbound_source_digest_is_rejected_without_writing_resident_content() {
+        let (bundle, image_digest) = semantic_bundle();
+        let bundle_digest = boot_bundle_digest(&bundle);
+        let binding = BootResidentGatewayBinding::new(
+            7,
+            9,
+            bundle_digest,
+            WorkspaceResourceIdentity::new(3, 5).unwrap(),
+        )
+        .unwrap();
+        let mut unbound_digest = bundle_digest;
+        unbound_digest[0] ^= 0x01;
+        let bound = BootResidentGatewaySource::new(bundle_digest, &bundle).unwrap();
+        let unbound = BootResidentGatewaySource::new(unbound_digest, &bundle).unwrap();
+        let mut ledger = BootResidentOperationLedger::<1>::for_test();
+        let mut data = FixtureDataPlane::<1>::new();
+
+        let acquire = semantic(ResidentGatewayOperation::Acquire, 1);
+        assert_eq!(
+            response_parts(&run_with(&mut ledger, &mut data, acquire, binding, bound)).status,
+            ResidentGatewayStatus::Success
+        );
+        data.pages[0].fill(0x77);
+        let mut initialize = semantic(ResidentGatewayOperation::Initialize, 2);
+        initialize.target_operation = 1;
+        initialize.content_policy = ResidentGatewayContentPolicy::CopySealed;
+        initialize.source_bytes = ROOT_PAGE_BYTES as u32;
+        initialize.object_generation = 1;
+        initialize.source_digest = image_digest;
+        let response = response_parts(&run_with(
+            &mut ledger,
+            &mut data,
+            initialize,
+            binding,
+            unbound,
+        ));
+        assert_eq!(response.status, ResidentGatewayStatus::InvalidRequest);
+        assert_eq!(response.failure_reason, FAILURE_WRONG_BINDING);
+        assert!(data.pages[0].iter().all(|byte| *byte == 0x77));
+
+        // The same request from the bound source still materializes, so the rejection came
+        // from binding authority rather than from the requested page content.
+        initialize.operation_id = 3;
+        let response = response_parts(&run_with(
+            &mut ledger,
+            &mut data,
+            initialize,
+            binding,
+            bound,
+        ));
+        assert_eq!(response.status, ResidentGatewayStatus::Success);
+        let image = BootBundleView::parse(&bundle).unwrap();
+        assert_eq!(
+            &data.pages[0],
+            &image.object_bytes(3).unwrap()[..ROOT_PAGE_BYTES as usize]
+        );
+    }
+
+    #[test]
+    fn bound_lease_source_rejects_a_length_that_disagrees_with_the_aperture() {
+        let (bundle, _) = semantic_bundle();
+        let bundle_digest = boot_bundle_digest(&bundle);
+        let leased_bytes = bundle.len() as u64;
+        assert!(
+            BootResidentGatewaySource::from_bound_lease(bundle_digest, leased_bytes, &bundle)
+                .is_some()
+        );
+        // A truncated aperture under the live lease digest is not the leased bundle.
+        assert!(BootResidentGatewaySource::from_bound_lease(
+            bundle_digest,
+            leased_bytes,
+            &bundle[..bundle.len() - 1],
+        )
+        .is_none());
+        // The declared lease length is bound exactly, in both directions.
+        for declared in [leased_bytes - 1, leased_bytes + 1] {
+            assert!(
+                BootResidentGatewaySource::from_bound_lease(bundle_digest, declared, &bundle)
+                    .is_none()
+            );
+        }
+        // An empty aperture or a zero digest never becomes a source authority.
+        assert!(BootResidentGatewaySource::from_bound_lease(bundle_digest, 0, &[]).is_none());
+        assert!(
+            BootResidentGatewaySource::from_bound_lease([0; 32], leased_bytes, &bundle).is_none()
+        );
+    }
+
+    #[test]
+    fn semantic_initialize_rejects_object_digest_mismatch_inside_the_authenticated_bundle() {
+        // The bundle digest stays authentic, so only the per-object recomputation over the
+        // RootImagePlan/RootImageBytes bytes can reject these declarations.
+        for object_index in [0usize, 3] {
+            let (mut bundle, _) = semantic_bundle();
+            let objects_offset = u64::from_le_bytes(bundle[64..72].try_into().unwrap()) as usize;
+            bundle[objects_offset + object_index * BOOT_OBJECT_RECORD_BYTES + 24] ^= 0x01;
+            let bundle_digest = boot_bundle_digest(&bundle);
+            let binding = BootResidentGatewayBinding::new(
+                7,
+                9,
+                bundle_digest,
+                WorkspaceResourceIdentity::new(3, 5).unwrap(),
+            )
+            .unwrap();
+            let source = BootResidentGatewaySource::new(bundle_digest, &bundle).unwrap();
+            // The request carries the bundle's own RootImageBytes declaration, so the object
+            // bytes remain the only disagreement the ledger can observe.
+            let image_digest = BootBundleView::parse(&bundle)
+                .unwrap()
+                .object(3)
+                .unwrap()
+                .digest;
+            let mut ledger = BootResidentOperationLedger::<1>::for_test();
+            let mut data = FixtureDataPlane::<1>::new();
+
+            let acquire = semantic(ResidentGatewayOperation::Acquire, 1);
+            assert_eq!(
+                response_parts(&run_with(&mut ledger, &mut data, acquire, binding, source)).status,
+                ResidentGatewayStatus::Success
+            );
+            data.pages[0].fill(0x77);
+            let mut initialize = semantic(ResidentGatewayOperation::Initialize, 2);
+            initialize.target_operation = 1;
+            initialize.content_policy = ResidentGatewayContentPolicy::CopySealed;
+            initialize.source_bytes = ROOT_PAGE_BYTES as u32;
+            initialize.object_generation = 1;
+            initialize.source_digest = image_digest;
+            let response = response_parts(&run_with(
+                &mut ledger,
+                &mut data,
+                initialize,
+                binding,
+                source,
+            ));
+            assert_eq!(response.status, ResidentGatewayStatus::InvalidRequest);
+            assert_eq!(response.failure_reason, FAILURE_SOURCE_INVALID);
+            assert!(data.pages[0].iter().all(|byte| *byte == 0x77));
+        }
     }
 
     #[test]
@@ -2209,4 +2533,251 @@ mod tests {
         );
         assert!(data.pages[0].iter().all(|byte| *byte == 0));
     }
+
+    #[test]
+    fn workspace_memory_boot_projection_uses_protected_plans_and_actual_resident_facts() {
+        use crate::workspace_memory::*;
+        use shared::boot_policy::*;
+        use shared::resource_policy::MemoryPageLimits;
+        let (mut bytes, _) = semantic_bundle();
+        let old = BootBundleView::parse(&bytes).unwrap();
+        let header = old.header();
+        let plan_digest = old.object(0).unwrap().digest;
+        let objects = bytes[header.object_table_offset as usize
+            ..header.object_table_offset as usize
+                + header.object_count as usize * BOOT_OBJECT_RECORD_BYTES]
+            .to_vec();
+        let first = bytes
+            [BOOT_BUNDLE_HEADER_BYTES..BOOT_BUNDLE_HEADER_BYTES + BOOT_ROOT_RECORD_BYTES]
+            .to_vec();
+        let object_offset = BOOT_BUNDLE_HEADER_BYTES + 2 * BOOT_ROOT_RECORD_BYTES;
+        bytes[BOOT_BUNDLE_HEADER_BYTES + BOOT_ROOT_RECORD_BYTES..object_offset]
+            .copy_from_slice(&first);
+        put_u64(&mut bytes, BOOT_BUNDLE_HEADER_BYTES, 1);
+        put_u64(
+            &mut bytes,
+            BOOT_BUNDLE_HEADER_BYTES + BOOT_ROOT_RECORD_BYTES,
+            2,
+        );
+        put_u32(
+            &mut bytes,
+            BOOT_BUNDLE_HEADER_BYTES + BOOT_ROOT_RECORD_BYTES + 8,
+            0,
+        );
+        bytes[object_offset..object_offset + objects.len()].copy_from_slice(&objects);
+        put_u32(&mut bytes, 32, 2);
+        put_u64(&mut bytes, 56, object_offset as u64);
+        put_u64(&mut bytes, 64, object_offset as u64);
+        BootBundleView::parse(&bytes).unwrap();
+        let root = |id| MachineBootRootProfile {
+            root_role_id: id,
+            direct_dependency_mask: 0,
+            pm_genesis: id == 1,
+            memory_handoff_recipient: id == 2,
+            root_image_plan_digest: plan_digest,
+            execution_context_digest: [1; 32],
+            initial_handle_plan_digest: [2; 32],
+            root_image_bytes_digest: [3; 32],
+            package_revision_digest: [4; 32],
+            ready_contract_digest: [5; 32],
+            entry_contract: shared::startup_abi::EntryContractId::new([1; 16]).unwrap(),
+            execution_class: ExecutionClass::NativeRv64Integer,
+            kernel_abi_revision: 1,
+            trap_abi_class: TrapAbiClass::ScriptOsNative,
+            startup_abi_revision: 1,
+            loader_policy_revision: 1,
+            system_workspace_id: 7,
+            workspace_generation: 1,
+            identity_policy_revision: 1,
+            charge_policy_revision: 1,
+            grant_policy_revision: 1,
+            initial_handle_count: 0,
+            launch_timeout_ticks: 1,
+            layout_window_start: 0x4000_0000,
+            layout_window_end: 0x8000_0000,
+            max_stack_random_padding: 0x100,
+            initial_handles: &[],
+            driver_dma_windows: &[],
+            bulk_buffer_windows: &[],
+        };
+        let roots = [root(1), root(2)];
+        let limits = MemoryPageLimits {
+            virtual_pages: 18,
+            preserve_pages: 8,
+            resident_pages: 14,
+        };
+        let children = [
+            MachineBootRootMemoryPolicy {
+                root_role_id: 1,
+                limits,
+            },
+            MachineBootRootMemoryPolicy {
+                root_role_id: 2,
+                limits,
+            },
+        ];
+        let memory = BootServiceSetMemoryPolicyProfile {
+            workspace: limits,
+            reserves: MachineMemoryReserves {
+                machine_pages: 1,
+                workspace_pages: 2,
+                pager_pages: 3,
+                reclaim_pages: 4,
+            },
+            roots: &children,
+        };
+        let profile =
+            BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &memory).unwrap();
+        let physical = WorkspaceResourceIdentity::new(0, 1).unwrap();
+        let (binding, usage) = boot_memory_admission(11, profile, &bytes, physical)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            usage,
+            WorkspaceMemoryUsage {
+                virtual_pages: 18,
+                preserve_pages: 8,
+                resident_pages: 14
+            }
+        );
+        assert_eq!(binding.logical_workspace_id, 7);
+        assert_eq!(binding.physical_workspace, physical);
+        assert_eq!(binding.boot_generation, 0); // InventoryBound must supply this, never the source caller.
+        assert_eq!(
+            binding.boot_service_set_policy_digest,
+            profile.policy_digest()
+        );
+        assert_eq!(binding.reserves, memory.reserves);
+        assert_eq!(
+            boot_memory_admission(
+                11,
+                BootServiceSetPolicyProfile::new(&roots).unwrap(),
+                b"unused C3 input",
+                physical
+            ),
+            Ok(None)
+        );
+        let mut narrow_children = children;
+        narrow_children[0].limits.preserve_pages = 3;
+        let narrow = BootServiceSetMemoryPolicyProfile {
+            roots: &narrow_children,
+            ..memory
+        };
+        let narrow_profile =
+            BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &narrow).unwrap();
+        assert_eq!(
+            boot_memory_admission(11, narrow_profile, &bytes, physical),
+            Err(WorkspaceMemoryError::InvalidBinding)
+        );
+        let mut wrong_roots = roots;
+        wrong_roots[0].root_image_plan_digest = [9; 32];
+        let wrong = BootServiceSetPolicyProfile::new_with_runtime_memory(&wrong_roots, &memory)
+            .unwrap();
+        assert_eq!(
+            boot_memory_admission(11, wrong, &bytes, physical),
+            Err(WorkspaceMemoryError::InvalidBinding)
+        );
+        let mut ledger = BootResidentOperationLedger::<16>::for_test();
+        assert!(ledger.validate_memory_admission(binding, usage).is_err());
+        for (i, slot) in ledger.slots.iter_mut().take(14).enumerate() {
+            slot.state = ResidentSlotState::ContentLive;
+            slot.identity = ResidentSlotIdentity::Semantic {
+                workspace: 7,
+                root_index: (i / 7) as u32,
+                mapping_index: 0,
+                page_index: (i % 7) as u32,
+            };
+            slot.acquire.resource_workspace = physical.packed();
+        }
+        assert_eq!(
+            ledger.validate_memory_admission(binding, usage).unwrap(),
+            usage
+        );
+        ledger.slots[14].identity = ResidentSlotIdentity::Transport {
+            address_space_slot: 1,
+            address_space_generation: 1,
+            page_index: 0,
+            source_bytes: 8,
+            byte_offset: 0,
+            binding_digest: [8; 32],
+        };
+        ledger.slots[14].state = ResidentSlotState::ContentLive;
+        assert!(ledger.validate_memory_admission(binding, usage).is_err());
+        let roomy = WorkspaceMemoryBinding {
+            limits: MemoryPageLimits {
+                virtual_pages: 19,
+                resident_pages: 15,
+                ..binding.limits
+            },
+            ..binding
+        };
+        let adjusted = ledger.validate_memory_admission(roomy, usage).unwrap();
+        assert_eq!(
+            adjusted,
+            WorkspaceMemoryUsage {
+                virtual_pages: 19,
+                resident_pages: 15,
+                ..usage
+            }
+        );
+        let mut storage =
+            MaybeUninit::<crate::workspace_memory::WorkspaceMemoryJournal<2, 1>>::uninit();
+        let memory =
+            crate::workspace_memory::WorkspaceMemoryJournal::init_in_place(&mut storage);
+        let mut physical_ledger = crate::frame_ledger::FrameLedger::build(
+            &[crate::frame_ledger::Interval::from_start_bytes(
+                0x8000_0000,
+                8 * crate::frame_ledger::FRAME_BYTES,
+            )
+            .unwrap()],
+            &[],
+        )
+        .unwrap();
+        let free = physical_ledger.stats().free;
+        assert_eq!(
+            ledger.bind_workspace_memory(
+                &mut physical_ledger,
+                memory,
+                WorkspaceMemoryBinding {
+                    boot_generation: 13,
+                    ..binding
+                },
+                usage,
+            ),
+            Err(BootResidentGatewayFatal::LedgerInvariant)
+        );
+        assert_eq!(memory.usage(), WorkspaceMemoryUsage::default());
+        assert_eq!(physical_ledger.stats().free, free);
+        ledger
+            .bind_workspace_memory(
+                &mut physical_ledger,
+                memory,
+                WorkspaceMemoryBinding {
+                    boot_generation: 13,
+                    ..roomy
+                },
+                usage,
+            )
+            .unwrap();
+        assert_eq!(memory.usage(), adjusted);
+        let before = ledger.live_transport_pages();
+        ledger.slots[14].state = ResidentSlotState::Scrubbed;
+        let after = ledger.live_transport_pages();
+        memory.release_boot_transport_pages(before - after);
+        assert_eq!(memory.usage(), usage);
+        let replay_before = ledger.live_transport_pages();
+        memory.release_boot_transport_pages(replay_before - ledger.live_transport_pages());
+        assert_eq!(memory.usage(), usage);
+        assert_eq!(physical_ledger.stats().live_workspace_frames, 4); // Recovery leases retained.
+        ledger.slots[14].state = ResidentSlotState::BackingLive;
+        assert!(ledger.validate_memory_admission(roomy, usage).is_err());
+        ledger.slots[14].state = ResidentSlotState::Scrubbed;
+        ledger.slots[0].state = ResidentSlotState::BackingLive;
+        assert!(ledger.validate_memory_admission(binding, usage).is_err());
+        ledger.slots[0].state = ResidentSlotState::ContentLive;
+        ledger.slots[0].acquire.resource_workspace =
+            WorkspaceResourceIdentity::new(1, 1).unwrap().packed();
+        assert!(ledger.validate_memory_admission(binding, usage).is_err());
+    }
+
 }

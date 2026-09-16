@@ -1,0 +1,1008 @@
+//! Native assembler domain-4 reader scripts with test-only typed handles.
+extern crate std;
+
+use super::*;
+use shared::bootstrap_catalog::{Catalog, CatalogBinding};
+use shared::bootstrap_preparation::{self as preparation, PreparationRecord, HEADER_BYTES};
+use shared::kernel_abi::*;
+use shared::raw_store::{
+    RAW_STORE_MINIMUM_CAPACITY_BYTES, RAW_STORE_PAGE_BYTES, RAW_STORE_SEGMENT_BYTES,
+};
+use shared::raw_store_service::RawStoreCommitDisposition;
+use std::{collections::VecDeque, format, vec, vec::Vec};
+
+const STORE: [u8; 32] = [0x55; 32];
+const HEAD_SEQUENCE: u64 = 1000;
+const ANCHOR: u64 = 2000;
+
+fn buffer() -> RawHandle {
+    RawHandle::new(30, 1, HandleType::Buffer).unwrap()
+}
+fn snapshot() -> RawHandle {
+    RawHandle::new(20, 1, HandleType::Buffer).unwrap()
+}
+fn invocation() -> RawHandle {
+    RawHandle::new(21, 1, HandleType::Invocation).unwrap()
+}
+fn envelope(status: Status, inline_words: [u64; 2]) -> InvocationResultEnvelope {
+    InvocationResultEnvelope {
+        transport_status: KernelStatus::Success,
+        provider_status: status as u32,
+        delivery_status: KernelStatus::Success,
+        result_attachment_count: 0,
+        delivered_attachment_count: 0,
+        inline_words,
+        attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+    }
+}
+fn session() -> RawStoreSessionObservation {
+    RawStoreSessionObservation::new(
+        shared::raw_store::RawStoreSessionState::RecoveredOpen,
+        4096,
+        STORE,
+        RAW_STORE_MINIMUM_CAPACITY_BYTES + RAW_STORE_SEGMENT_BYTES,
+        RAW_STORE_MINIMUM_CAPACITY_BYTES,
+        RAW_STORE_PAGE_BYTES as u64,
+        ANCHOR,
+        2,
+        1,
+        1,
+        [1; 32],
+        [2; 32],
+        [3; 32],
+        [4; 32],
+        1,
+        1,
+    )
+    .unwrap()
+}
+fn response(request: Request, status: Status, words: [u64; 2], body: Vec<u8>) -> Response {
+    Response {
+        request,
+        envelope: envelope(status, words),
+        body,
+    }
+}
+fn session_response() -> Response {
+    response(
+        Request::DescribeSession {
+            buffer_offset: 0,
+            buffer: buffer(),
+        },
+        Status::Success,
+        [ANCHOR, RAW_STORE_SESSION_OBSERVATION_BYTES as u64],
+        session().to_le_bytes().to_vec(),
+    )
+}
+fn ref_response(key: [u8; 32], id: [u8; 32], sequence: u64) -> Response {
+    response(
+        Request::ReadRef {
+            ref_key: words(key),
+            buffer_offset: 0,
+            buffer: buffer(),
+        },
+        Status::Success,
+        [sequence, RAW_STORE_REF_OBSERVATION_BYTES as u64],
+        RawStoreRefObservation::new(id, sequence)
+            .unwrap()
+            .to_le_bytes()
+            .to_vec(),
+    )
+}
+fn object_chunk(id: [u8; 32], offset: u64, requested: u64, total: u64, body: &[u8]) -> Response {
+    response(
+        Request::ReadObjectRange {
+            object_id: words(id),
+            object_offset: offset,
+            requested_bytes: requested,
+            buffer_offset: 0,
+            buffer: buffer(),
+        },
+        Status::Success,
+        [total, body.len() as u64],
+        body.to_vec(),
+    )
+}
+
+fn golden_catalog() -> Vec<u8> {
+    let mut bytes = Vec::from(*b"SOSBCAT1");
+    bytes.extend_from_slice(&[1, 0, 32, 0, 1, 0, 0, 0]);
+    bytes.extend_from_slice(&42u32.to_le_bytes());
+    bytes.extend_from_slice(&146u32.to_le_bytes());
+    bytes.extend_from_slice(&[0; 8]);
+    bytes.extend_from_slice(&[0, 0, 0, 0, 3, 0, 0, 0]);
+    bytes.extend_from_slice(b"run");
+    bytes.extend_from_slice(&[0; 61]);
+    bytes.extend_from_slice(&[1, 0, 0, 0, 1, 0]);
+    bytes.extend_from_slice(&[7; 32]);
+    bytes.extend_from_slice(&[0; 4]);
+    bytes
+}
+
+fn encoded_record(store: [u8; 32], catalog: &[u8]) -> (CatalogBinding, Vec<u8>) {
+    let parsed = Catalog::parse(catalog).unwrap();
+    let binding = CatalogBinding::for_catalog(store, &parsed).unwrap();
+    let mut output = vec![0; HEADER_BYTES + catalog.len()];
+    let n = preparation::encode(binding, catalog, &mut output).unwrap();
+    output.truncate(n);
+    (binding, output)
+}
+
+fn small_record() -> (CatalogBinding, Vec<u8>) {
+    encoded_record(STORE, &golden_catalog())
+}
+
+fn large_catalog() -> Vec<u8> {
+    let golden = golden_catalog();
+    let count = shared::bootstrap_catalog::MAX_ACTIONS;
+    let mut forest = Vec::from((count as u16).to_le_bytes());
+    forest.extend_from_slice(&vec![0; count * 2]);
+    forest.extend_from_slice(&golden[108..]);
+    let names: Vec<_> = (0..count).map(|i| format!("a{i:02}")).collect();
+    let actions: Vec<_> = names
+        .iter()
+        .map(|name| shared::bootstrap_catalog::Action {
+            name,
+            entry: 0,
+            executable: 0,
+        })
+        .collect();
+    let mut output = vec![0; shared::bootstrap_catalog::MAX_BYTES];
+    let n = shared::bootstrap_catalog::encode(&actions, &forest, &mut output).unwrap();
+    output.truncate(n);
+    output
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Event {
+    Clock,
+    Snapshot,
+    Start,
+    SnapshotClose,
+    Wait,
+    Cancel,
+    Take,
+    Close,
+}
+use Event::*;
+
+struct Response {
+    request: Request,
+    envelope: InvocationResultEnvelope,
+    body: Vec<u8>,
+}
+struct Fake {
+    owner: *mut u8,
+    responses: VecDeque<Response>,
+    active: Option<Response>,
+    faults: VecDeque<(Option<Request>, Event, KernelCallError)>,
+    events: Vec<Event>,
+}
+impl Fake {
+    fn new(owner: *mut u8, responses: Vec<Response>) -> Self {
+        Self {
+            owner,
+            responses: responses.into(),
+            active: None,
+            faults: VecDeque::new(),
+            events: Vec::new(),
+        }
+    }
+    fn fail(&mut self, event: Event, status: KernelStatus) {
+        self.faults
+            .push_back((None, event, KernelCallError::Kernel(status)));
+    }
+    fn fail_request(&mut self, request: Request, event: Event, status: KernelStatus) {
+        self.faults
+            .push_back((Some(request), event, KernelCallError::Kernel(status)));
+    }
+    unsafe fn run(&mut self, call: TrapCall) -> Result<KernelCallSuccess, KernelCallError> {
+        let decoded = decode_request(call.call() as u64, call.words()).unwrap();
+        let initial = assembler_initial_handles();
+        let event = match decoded {
+            DecodedKernelRequest::WaitControl(wait) => {
+                assert_eq!(
+                    wait.arguments,
+                    WaitArguments::One {
+                        target: invocation(),
+                        interests: INVOCATION_TERMINAL,
+                        expected: 0,
+                    }
+                );
+                Wait
+            }
+            DecodedKernelRequest::CapInvoke(cap) => match (cap.target, cap.control.operation()) {
+                (target, CLOCK_OPERATION_NOW)
+                    if target == initial[ASSEMBLER_CLOCK_SLOT as usize] =>
+                {
+                    Clock
+                }
+                (target, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER)
+                    if target == initial[ASSEMBLER_PROCESS_SELF_SLOT as usize] =>
+                {
+                    let expected = self
+                        .responses
+                        .front()
+                        .unwrap()
+                        .request
+                        .encode_buffer_descriptor(cap.deadline)
+                        .unwrap();
+                    let bytes = core::slice::from_raw_parts(
+                        cap.inline_words[0] as *const u8,
+                        cap.inline_words[1] as usize,
+                    );
+                    assert_eq!(bytes, expected.as_bytes());
+                    Snapshot
+                }
+                (target, _) if target == initial[ASSEMBLER_RAW_CLIENT_SLOT as usize] => {
+                    let request = self.responses.front().unwrap().request;
+                    let descriptor = if request.descriptor_word_count() != 0
+                        || request.attachment_count() != 0
+                    {
+                        snapshot()
+                    } else {
+                        RawHandle::INVALID
+                    };
+                    assert_eq!(
+                        call,
+                        TrapCall::raw_store_service_invoke_start(
+                            initial[ASSEMBLER_RAW_CLIENT_SLOT as usize],
+                            request,
+                            descriptor,
+                            cap.deadline,
+                        )
+                        .unwrap()
+                    );
+                    Start
+                }
+                (target, META_OPERATION_CLOSE) if target == snapshot() => SnapshotClose,
+                (target, INVOCATION_OPERATION_CANCEL) if target == invocation() => Cancel,
+                (target, INVOCATION_OPERATION_TAKE_RESULT) if target == invocation() => Take,
+                (target, META_OPERATION_CLOSE) if target == invocation() => Close,
+                _ => panic!("unexpected cap call {cap:?}"),
+            },
+            other => panic!("unexpected request {other:?}"),
+        };
+        self.events.push(event);
+        if self.faults.front().is_some_and(|(request, next, _)| {
+            *next == event
+                && request.is_none_or(|request| {
+                    self.active
+                        .as_ref()
+                        .is_some_and(|response| response.request == request)
+                })
+        }) {
+            return Err(self.faults.pop_front().unwrap().2);
+        }
+        let words = match event {
+            Clock => [100, 1, 0],
+            Snapshot => {
+                let DecodedKernelRequest::CapInvoke(cap) = decoded else {
+                    unreachable!()
+                };
+                [snapshot().raw(), cap.inline_words[1], 0]
+            }
+            Start => {
+                self.active = self.responses.pop_front();
+                [invocation().raw(), 0, 0]
+            }
+            Wait => [0, 1, pack_wait_observation(0, INVOCATION_TERMINAL)],
+            Take => {
+                let DecodedKernelRequest::CapInvoke(cap) = decoded else {
+                    unreachable!()
+                };
+                let response = self.active.as_ref().unwrap();
+                let output = core::slice::from_raw_parts_mut(
+                    cap.inline_words[0] as *mut u8,
+                    cap.inline_words[1] as usize,
+                );
+                let n = response.envelope.encode(output).unwrap();
+                match response.request {
+                    Request::WriteObjectChunk { chunk_bytes, .. } => {
+                        assert!(!self.owner.is_null());
+                        let observed =
+                            core::slice::from_raw_parts(self.owner, chunk_bytes as usize);
+                        assert_eq!(observed, response.body.as_slice());
+                    }
+                    _ if !response.body.is_empty() => {
+                        assert!(!self.owner.is_null());
+                        core::ptr::copy_nonoverlapping(
+                            response.body.as_ptr(),
+                            self.owner,
+                            response.body.len(),
+                        );
+                    }
+                    _ => {}
+                }
+                [n as u64, 0, 0]
+            }
+            Close => {
+                self.active = None;
+                [0, 0, 0]
+            }
+            Cancel | SnapshotClose => [0, 0, 0],
+        };
+        Ok(KernelCallSuccess { words })
+    }
+}
+
+#[repr(align(4096))]
+struct Page([u8; RAW_STORE_PAGE_BYTES]);
+
+fn recover<'a>(
+    expected_store: [u8; 32],
+    destination: &'a mut [u8],
+    owner: *const u8,
+    fake: &mut Fake,
+) -> Result<Option<RecoveredPreparation<'a>>, Error<ReadError>> {
+    unsafe {
+        recover_with(expected_store, buffer(), owner, destination, &mut |call| {
+            fake.run(call)
+        })
+    }
+}
+
+#[test]
+fn empty_head_is_verified_absence_and_does_not_read_objects() {
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut dest = [0xa5; HEADER_BYTES];
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            response(
+                Request::ReadRef {
+                    ref_key: words(preparation::head_key()),
+                    buffer_offset: 0,
+                    buffer: buffer(),
+                },
+                Status::NotFound,
+                [0, 0],
+                vec![],
+            ),
+        ],
+    );
+    assert!(recover(STORE, &mut dest, owner, &mut fake)
+        .unwrap()
+        .is_none());
+    assert!(dest.iter().all(|&b| b == 0xa5));
+    assert_eq!(fake.events.len(), 14);
+    assert!(fake.responses.is_empty());
+}
+
+#[test]
+fn present_head_recovers_the_named_record_through_the_owner_window() {
+    let (binding, record) = small_record();
+    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut dest = vec![0xa5; record.len() + 8];
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            ref_response(preparation::head_key(), id, HEAD_SEQUENCE),
+            object_chunk(id, 0, dest.len() as u64, record.len() as u64, &record),
+        ],
+    );
+    let recovered = recover(STORE, &mut dest, owner, &mut fake)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.object_id, id);
+    assert_eq!(recovered.ref_sequence, HEAD_SEQUENCE);
+    assert_eq!(recovered.record.binding(), binding);
+    assert_eq!(recovered.record.as_bytes(), record);
+    assert!(dest[record.len()..].iter().all(|&b| b == 0xa5));
+}
+
+#[test]
+fn record_larger_than_the_owner_page_is_copied_in_order() {
+    let catalog = large_catalog();
+    let (binding, record) = encoded_record(STORE, &catalog);
+    assert!(record.len() > RAW_STORE_PAGE_BYTES);
+    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut dest = vec![0xa5; record.len()];
+    let first = &record[..RAW_STORE_PAGE_BYTES];
+    let rest = &record[RAW_STORE_PAGE_BYTES..];
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            ref_response(preparation::head_key(), id, HEAD_SEQUENCE),
+            object_chunk(
+                id,
+                0,
+                RAW_STORE_PAGE_BYTES as u64,
+                record.len() as u64,
+                first,
+            ),
+            object_chunk(
+                id,
+                RAW_STORE_PAGE_BYTES as u64,
+                rest.len() as u64,
+                record.len() as u64,
+                rest,
+            ),
+        ],
+    );
+    let recovered = recover(STORE, &mut dest, owner, &mut fake)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.record.binding(), binding);
+    assert_eq!(dest, record);
+    assert_eq!(fake.events.len(), 28);
+}
+
+#[test]
+fn source_and_missing_object_are_not_absence() {
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut dest = [0xa5; HEADER_BYTES];
+    let mut fake = Fake::new(owner, vec![session_response()]);
+    fake.fail(Wait, KernelStatus::DeadlineExceeded);
+    assert!(matches!(
+        recover(STORE, &mut dest, owner, &mut fake),
+        Err(Error::Source(ReadError::Kernel(KernelCallError::Kernel(
+            KernelStatus::DeadlineExceeded
+        ))))
+    ));
+    assert!(dest.iter().all(|&b| b == 0xa5));
+
+    let id = [0x11; 32];
+    let mut dest = [0xa5; HEADER_BYTES];
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            ref_response(preparation::head_key(), id, HEAD_SEQUENCE),
+            response(
+                Request::ReadObjectRange {
+                    object_id: words(id),
+                    object_offset: 0,
+                    requested_bytes: HEADER_BYTES as u64,
+                    buffer_offset: 0,
+                    buffer: buffer(),
+                },
+                Status::NotFound,
+                [0, 0],
+                vec![],
+            ),
+        ],
+    );
+    assert!(matches!(
+        recover(STORE, &mut dest, owner, &mut fake),
+        Err(Error::Source(ReadError::Provider(Status::NotFound)))
+    ));
+}
+
+#[test]
+fn unaligned_or_null_owner_stops_before_any_trap() {
+    let mut dest = [0xa5; HEADER_BYTES];
+    let mut events = Vec::new();
+    assert!(matches!(
+        unsafe {
+            recover_with(STORE, buffer(), core::ptr::null(), &mut dest, &mut |_| {
+                events.push("trap");
+                Ok(KernelCallSuccess { words: [0; 3] })
+            })
+        },
+        Err(Error::Source(ReadError::Body))
+    ));
+    assert!(matches!(
+        unsafe {
+            recover_with(STORE, buffer(), 1 as *const u8, &mut dest, &mut |_| {
+                events.push("trap");
+                Ok(KernelCallSuccess { words: [0; 3] })
+            })
+        },
+        Err(Error::Source(ReadError::Body))
+    ));
+    assert!(events.is_empty());
+}
+
+#[test]
+fn expected_store_mismatch_is_input_and_does_not_read_the_object() {
+    let (_, record) = small_record();
+    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut dest = vec![0xa5; record.len()];
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            ref_response(preparation::head_key(), id, HEAD_SEQUENCE),
+        ],
+    );
+    assert_eq!(
+        recover([0x66; 32], &mut dest, owner, &mut fake).map(|_| ()),
+        Err(Error::Input)
+    );
+    assert!(dest.iter().all(|&b| b == 0xa5));
+    assert!(fake.responses.is_empty());
+}
+
+fn persist(
+    expected_store: [u8; 32],
+    expected_head: Option<([u8; 32], u64)>,
+    record: &[u8],
+    owner: *mut u8,
+    fake: &mut Fake,
+) -> Result<PersistedPreparation, Error<ReadError>> {
+    unsafe {
+        persist_with(
+            expected_store,
+            expected_head,
+            record,
+            buffer(),
+            owner,
+            &mut |call| fake.run(call),
+        )
+    }
+}
+
+fn missing_head() -> Response {
+    response(
+        Request::ReadRef {
+            ref_key: words(preparation::head_key()),
+            buffer_offset: 0,
+            buffer: buffer(),
+        },
+        Status::NotFound,
+        [0, 0],
+        vec![],
+    )
+}
+
+const PUT_OP: u64 = ANCHOR + 1;
+const COMMIT_ANCHOR: u64 = ANCHOR + 1;
+const CAS_OP: u64 = COMMIT_ANCHOR + 1;
+
+fn begin_put(id: [u8; 32], total: u64) -> Response {
+    response(
+        Request::BeginObjectPut {
+            operation_id: PUT_OP,
+            expected_object_id: words(id),
+            total_bytes: total,
+        },
+        Status::Success,
+        [0, total],
+        vec![],
+    )
+}
+
+fn write_chunk(offset: u64, total: u64, body: &[u8]) -> Response {
+    response(
+        Request::WriteObjectChunk {
+            operation_id: PUT_OP,
+            object_offset: offset,
+            chunk_bytes: body.len() as u64,
+            buffer_offset: 0,
+            buffer: buffer(),
+        },
+        Status::Success,
+        [offset + body.len() as u64, total],
+        body.to_vec(),
+    )
+}
+
+fn commit_put(disposition: RawStoreCommitDisposition) -> Response {
+    response(
+        Request::CommitObjectPut {
+            operation_id: PUT_OP,
+        },
+        Status::Success,
+        [COMMIT_ANCHOR, disposition as u64],
+        vec![],
+    )
+}
+
+fn cas(expected_id: [u8; 32], expected_seq: u64, desired: [u8; 32], new_seq: u64) -> Response {
+    response(
+        Request::CompareExchangeRef {
+            operation_id: CAS_OP,
+            ref_key: words(preparation::head_key()),
+            expected_object_id: words(expected_id),
+            expected_ref_sequence: expected_seq,
+            desired_object_id: words(desired),
+        },
+        Status::Success,
+        [new_seq, new_seq],
+        vec![],
+    )
+}
+
+fn abort_put() -> Response {
+    response(
+        Request::AbortObjectPut {
+            operation_id: PUT_OP,
+        },
+        Status::Success,
+        [0, 0],
+        vec![],
+    )
+}
+
+#[test]
+fn persist_absent_head_puts_then_cas_from_zero() {
+    let (_, record) = small_record();
+    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            missing_head(),
+            begin_put(id, record.len() as u64),
+            write_chunk(0, record.len() as u64, &record),
+            commit_put(RawStoreCommitDisposition::New),
+            cas([0; 32], 0, id, CAS_OP),
+        ],
+    );
+    let persisted = persist(STORE, None, &record, owner, &mut fake).unwrap();
+    assert_eq!(persisted.object_id, id);
+    assert_eq!(persisted.ref_sequence, CAS_OP);
+    assert!(fake.responses.is_empty());
+}
+
+#[test]
+fn persist_reuses_head_that_already_names_the_same_record() {
+    let (_, record) = small_record();
+    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            ref_response(preparation::head_key(), id, HEAD_SEQUENCE),
+        ],
+    );
+    let persisted = persist(STORE, Some((id, HEAD_SEQUENCE)), &record, owner, &mut fake).unwrap();
+    assert_eq!(
+        persisted,
+        PersistedPreparation {
+            object_id: id,
+            ref_sequence: HEAD_SEQUENCE
+        }
+    );
+    assert!(fake.responses.is_empty());
+    assert_eq!(fake.events.len(), 14);
+}
+
+#[test]
+fn persist_replaces_a_different_head_with_exact_cas() {
+    let (_, record) = small_record();
+    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
+    let old = [0x11; 32];
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            ref_response(preparation::head_key(), old, HEAD_SEQUENCE),
+            begin_put(id, record.len() as u64),
+            write_chunk(0, record.len() as u64, &record),
+            commit_put(RawStoreCommitDisposition::Deduplicated),
+            cas(old, HEAD_SEQUENCE, id, CAS_OP),
+        ],
+    );
+    let persisted = persist(STORE, Some((old, HEAD_SEQUENCE)), &record, owner, &mut fake).unwrap();
+    assert_eq!(persisted.object_id, id);
+    assert_eq!(persisted.ref_sequence, CAS_OP);
+}
+
+#[test]
+fn persist_pages_a_record_larger_than_the_owner_window() {
+    let catalog = large_catalog();
+    let (_, record) = encoded_record(STORE, &catalog);
+    assert!(record.len() > RAW_STORE_PAGE_BYTES);
+    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let first = &record[..RAW_STORE_PAGE_BYTES];
+    let rest = &record[RAW_STORE_PAGE_BYTES..];
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            missing_head(),
+            begin_put(id, record.len() as u64),
+            write_chunk(0, record.len() as u64, first),
+            write_chunk(RAW_STORE_PAGE_BYTES as u64, record.len() as u64, rest),
+            commit_put(RawStoreCommitDisposition::New),
+            cas([0; 32], 0, id, CAS_OP),
+        ],
+    );
+    assert_eq!(
+        persist(STORE, None, &record, owner, &mut fake)
+            .unwrap()
+            .object_id,
+        id
+    );
+}
+
+#[test]
+fn persist_write_failure_aborts_and_is_not_an_empty_domain() {
+    let (_, record) = small_record();
+    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            missing_head(),
+            begin_put(id, record.len() as u64),
+            response(
+                Request::WriteObjectChunk {
+                    operation_id: PUT_OP,
+                    object_offset: 0,
+                    chunk_bytes: record.len() as u64,
+                    buffer_offset: 0,
+                    buffer: buffer(),
+                },
+                Status::Unavailable,
+                [0, 0],
+                record.clone(),
+            ),
+            abort_put(),
+        ],
+    );
+    assert!(matches!(
+        persist(STORE, None, &record, owner, &mut fake),
+        Err(Error::Source(ReadError::Provider(Status::Unavailable)))
+    ));
+    assert!(fake.responses.is_empty());
+}
+
+#[test]
+fn persist_cas_conflict_is_not_an_empty_domain() {
+    let (_, record) = small_record();
+    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            missing_head(),
+            begin_put(id, record.len() as u64),
+            write_chunk(0, record.len() as u64, &record),
+            commit_put(RawStoreCommitDisposition::New),
+            response(
+                Request::CompareExchangeRef {
+                    operation_id: CAS_OP,
+                    ref_key: words(preparation::head_key()),
+                    expected_object_id: words([0; 32]),
+                    expected_ref_sequence: 0,
+                    desired_object_id: words(id),
+                },
+                Status::Conflict,
+                [0, 0],
+                vec![],
+            ),
+        ],
+    );
+    assert!(matches!(
+        persist(STORE, None, &record, owner, &mut fake),
+        Err(Error::Source(ReadError::Provider(Status::Conflict)))
+    ));
+    assert!(fake.responses.is_empty());
+}
+
+#[test]
+fn persist_rejects_wrong_store_before_any_trap() {
+    let catalog = golden_catalog();
+    let (_, record) = encoded_record([0x66; 32], &catalog);
+    let mut events = Vec::new();
+    assert_eq!(
+        unsafe {
+            persist_with(STORE, None, &record, buffer(), 4096 as *mut u8, &mut |_| {
+                events.push("trap");
+                Ok(KernelCallSuccess { words: [0; 3] })
+            })
+        }
+        .map(|_| ()),
+        Err(Error::Input)
+    );
+    assert!(events.is_empty());
+}
+
+#[test]
+fn persist_unaligned_owner_stops_before_any_trap() {
+    let (_, record) = small_record();
+    let mut events = Vec::new();
+    assert!(matches!(
+        unsafe {
+            persist_with(
+                STORE,
+                None,
+                &record,
+                buffer(),
+                core::ptr::null_mut(),
+                &mut |_| {
+                    events.push("trap");
+                    Ok(KernelCallSuccess { words: [0; 3] })
+                },
+            )
+        },
+        Err(Error::Source(ReadError::Body))
+    ));
+    assert!(events.is_empty());
+}
+
+#[test]
+fn persist_rejects_head_changes_before_reuse_or_any_mutation() {
+    let (_, record) = small_record();
+    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
+    let old = [0x11; 32];
+    for (expected, observed) in [
+        (None, Some((id, HEAD_SEQUENCE))),
+        (Some((old, HEAD_SEQUENCE)), None),
+        (Some((old, HEAD_SEQUENCE)), Some((id, HEAD_SEQUENCE))),
+        (Some((id, HEAD_SEQUENCE)), Some((id, HEAD_SEQUENCE + 1))),
+    ] {
+        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let observed = match observed {
+            None => missing_head(),
+            Some((id, sequence)) => ref_response(preparation::head_key(), id, sequence),
+        };
+        let mut fake = Fake::new(owner, vec![session_response(), observed]);
+        assert_eq!(
+            persist(STORE, expected, &record, owner, &mut fake),
+            Err(Error::HeadChanged)
+        );
+        assert!(fake.responses.is_empty());
+        assert!(fake.active.is_none());
+        assert_eq!(fake.events.len(), 14);
+    }
+}
+
+#[test]
+fn unknown_mutation_effect_only_reaps_the_original_invocation() {
+    let (_, record) = small_record();
+    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
+    // Begin, Write, Commit and CAS may each complete before the caller observes a timeout.
+    for target in 2..=5 {
+        for fault in [Wait, SnapshotClose, Take, Close] {
+            let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+            let owner = page.0.as_mut_ptr();
+            let mut responses = vec![
+                session_response(),
+                missing_head(),
+                begin_put(id, record.len() as u64),
+                write_chunk(0, record.len() as u64, &record),
+                commit_put(RawStoreCommitDisposition::New),
+                cas([0; 32], 0, id, CAS_OP),
+            ];
+            let request = responses[target].request;
+            if fault == SnapshotClose && request.descriptor_word_count() == 0 {
+                continue;
+            }
+            responses.truncate(target + 1);
+            let mut fake = Fake::new(owner, responses);
+            let status = if fault == Wait {
+                KernelStatus::DeadlineExceeded
+            } else {
+                KernelStatus::WrongState
+            };
+            fake.fail_request(request, fault, status);
+            let error = if fault == Wait {
+                KernelCallError::Kernel(KernelStatus::DeadlineExceeded)
+            } else {
+                KernelCallError::NonCanonicalSuccess
+            };
+            assert_eq!(
+                persist(STORE, None, &record, owner, &mut fake),
+                Err(Error::Source(ReadError::Kernel(error))),
+                "{request:?} at {fault:?}"
+            );
+            assert!(fake.faults.is_empty());
+            assert!(fake.responses.is_empty());
+            assert_eq!(fake.events.last(), Some(&Close));
+            assert_eq!(
+                fake.events.iter().filter(|&&e| e == Cancel).count(),
+                usize::from(fault == Wait)
+            );
+            if fault != Close {
+                assert!(fake.active.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn inconsistent_write_progress_cannot_abort_or_commit() {
+    let (_, record) = small_record();
+    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut write = write_chunk(0, record.len() as u64, &record);
+    // Wire-valid monotone progress, but the provider reports a different stream length.
+    write.envelope.inline_words[1] += 1;
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            missing_head(),
+            begin_put(id, record.len() as u64),
+            write,
+        ],
+    );
+    assert_eq!(
+        persist(STORE, None, &record, owner, &mut fake),
+        Err(Error::Source(ReadError::Body))
+    );
+    assert!(fake.responses.is_empty());
+    assert!(fake.active.is_none());
+}
+
+#[test]
+fn known_write_rejection_followed_by_unknown_abort_reports_the_cleanup_failure() {
+    let (_, record) = small_record();
+    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut write = write_chunk(0, record.len() as u64, &record);
+    write.envelope = envelope(Status::Unavailable, [0, 0]);
+    let abort = abort_put();
+    let abort_request = abort.request;
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            missing_head(),
+            begin_put(id, record.len() as u64),
+            write,
+            abort,
+        ],
+    );
+    fake.fail_request(abort_request, Wait, KernelStatus::DeadlineExceeded);
+    assert_eq!(
+        persist(STORE, None, &record, owner, &mut fake),
+        Err(Error::Source(ReadError::Kernel(KernelCallError::Kernel(
+            KernelStatus::DeadlineExceeded
+        ))))
+    );
+    assert!(fake.responses.is_empty());
+    assert!(fake.active.is_none());
+}
+
+#[test]
+fn noncanonical_write_reply_cannot_trigger_another_mutation() {
+    let (_, record) = small_record();
+    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
+    for transport_failure in [false, true] {
+        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut write = write_chunk(0, record.len() as u64, &record);
+        if transport_failure {
+            write.envelope.transport_status = KernelStatus::Cancelled;
+            write.envelope.inline_words = [0, 0];
+        } else {
+            write.envelope.provider_status = u32::MAX;
+        }
+        let mut fake = Fake::new(
+            owner,
+            vec![
+                session_response(),
+                missing_head(),
+                begin_put(id, record.len() as u64),
+                write,
+            ],
+        );
+        assert!(matches!(
+            persist(STORE, None, &record, owner, &mut fake),
+            Err(Error::Source(ReadError::Protocol(_)))
+        ));
+        assert!(fake.responses.is_empty());
+        assert!(fake.active.is_none());
+    }
+}
