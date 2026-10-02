@@ -13,6 +13,8 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`native-interface-state-reconciliation/`](native-interface-state-reconciliation/proposal.md) | Native 当前 Kernel ABI 与 host/runtime 证据分层同步 | PROPOSED；限定文档修正范围，尚未实施，不开 C5 apply。 |
 | [`kernel-stack-fact-reconciliation/`](kernel-stack-fact-reconciliation/proposal.md) | 当前 C4 kernel 栈预算与 Native recipe 数字副本同步 | PROPOSED；已有裁决/source/ELF 已核对，不调整预算或实现。 |
 
+逐项审计记录：[Native host 加载路径](poc-to-target-cutover/reviews/20261003-native-load-path.md)、[Buffer custody 与 D130](poc-to-target-cutover/reviews/20261003-buffer-custody-d130.md)。后者没有确认新的实现修正，不新增 apply 窗口；latent fault 的捕获与页访问/安装分别判读。
+
 C4 审计修复子 change 已完成，保留现路径及证据引用；当前[出口复核](c4-runtime-acceptance-evidence/post-repair-acceptance.md)取代旧现在时状态，不改写历史输入：
 
 | Change | 完成范围 |

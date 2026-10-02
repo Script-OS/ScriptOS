@@ -1,0 +1,6 @@
+{
+  "type": "archived_worktree",
+  "artifact_id": "01a0fe1b-9957-7321-9dbb-d8b06d1e8aa5",
+  "identityKey": "/Users/lordcasser/.codex/worktrees/buffer-custody-review/ScriptOS",
+  "confirmation": "list_artifacts returned archived_worktree after archive_worktree queued; original c4-exit-fixtures worktree retained"
+}

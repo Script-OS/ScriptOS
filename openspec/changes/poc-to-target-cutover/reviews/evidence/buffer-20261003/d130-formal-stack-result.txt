@@ -1,0 +1,3 @@
+d130_formal_stack_live_owner rc=0 elapsed_seconds=18.400 peak_target_bytes_sampled=958791680
+d130_formal_stack_two_frozen rc=0 elapsed_seconds=0.304 peak_target_bytes_sampled=958791680
+d130_formal_stack_pte_bijection rc=0 elapsed_seconds=0.306 peak_target_bytes_sampled=958791680

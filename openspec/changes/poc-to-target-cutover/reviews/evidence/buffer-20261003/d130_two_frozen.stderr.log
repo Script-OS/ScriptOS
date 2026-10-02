@@ -1,0 +1,1629 @@
+warning: unused import: `MmAnonymousPageRange`
+  --> crates/system-services/src/mm_registry_anonymous.rs:14:9
+   |
+14 |         MmAnonymousPageRange, MmAnonymousReservationSpec, MmSystemMemoryProviderStatus,
+   |         ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `records` is never used
+   --> crates/system-services/src/package_recovery.rs:202:19
+    |
+ 43 | impl RecoveredJournal {
+    | --------------------- method in this implementation
+...
+202 |     pub(crate) fn records(&self) -> Option<&[[u8; journal::BYTES]]> {
+    |                   ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scriptos-system-services` (lib) generated 2 warnings (run `cargo fix --lib -p scriptos-system-services` to apply 1 suggestion)
+warning: unused import: `MAX_HANDLES_PER_PROCESS`
+  --> crates/sos-kernel/src/boot_start.rs:29:56
+   |
+29 |     capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
+   |                                                        ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `PreparedBootRootReadyWait`, `REPLY_USE`, and `preflight_device_interrupt_publication`
+  --> crates/sos-kernel/src/production_runtime.rs:35:9
+   |
+35 |         PreparedBootRootReadyWait, PreparedPublishedRootClosure, BOOT_GENERATION_POLICY_SETS,
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+47 |         preflight_device_interrupt_publication, DeviceGenerationOwnerSlot,
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+63 |     reply::{ReplyArena, REPLY_USE},
+   |                         ^^^^^^^^^
+
+warning: unused imports: `AddressSpaceId`, `DEVICE_CONTROL`, `DeviceInterruptDelivery`, `INVOCATION_CANCEL`, `INVOCATION_TAKE_RESULT`, `INVOCATION_WAIT`, `InvocationAuthority`, `PreparedDeviceInterruptPublication`, and `ReplyCommit`
+   --> crates/sos-kernel/src/production_runtime.rs:144:37
+    |
+144 |         DeviceBinding, DeviceClass, DeviceInterruptDelivery, PreparedDeviceInterruptPublication,
+    |                                     ^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+145 |         DEVICE_CONTROL,
+    |         ^^^^^^^^^^^^^^
+...
+150 |         BulkTerminalDisposition, CallContext, InvocationAuditBinding, InvocationAuthority,
+    |                                                                       ^^^^^^^^^^^^^^^^^^^
+151 |         InvocationReplyBinding, InvocationRequest, INVOCATION_CANCEL, INVOCATION_TAKE_RESULT,
+    |                                                    ^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^
+152 |         INVOCATION_TERMINAL, INVOCATION_WAIT,
+    |                              ^^^^^^^^^^^^^^^
+...
+157 |         PreparedReplyAttempt, PreparedTakeResult, ReplyCommit, ReplyRequest,
+    |                                                   ^^^^^^^^^^^
+158 |     },
+159 |     lifecycle::{AddressSpaceId, CallerIdentityAccess, MappingRecord, PageShareMode, SealedCaller},
+    |                 ^^^^^^^^^^^^^^
+
+warning: unused imports: `DEVICE_READY_INTERRUPT_PENDING` and `DEVICE_READY_TERMINAL`
+   --> crates/sos-kernel/src/production_runtime.rs:182:5
+    |
+182 |     DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_MASK, DEVICE_READY_TERMINAL,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^                     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `BUFFER_READ`
+ --> crates/sos-kernel/src/production_runtime_c4_tests.rs:4:29
+  |
+4 |     capability::{ObjectRef, BUFFER_READ, BUFFER_READ_WRITE},
+  |                             ^^^^^^^^^^^
+
+warning: variable does not need to be mutable
+     --> crates/sos-kernel/src/formal_runtime.rs:12872:13
+      |
+12872 |         let mut state = unsafe { &mut *publication.state };
+      |             ----^^^^^
+      |             |
+      |             help: remove this `mut`
+      |
+      = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+     --> crates/sos-kernel/src/formal_runtime.rs:12972:13
+      |
+12972 |         let mut state = unsafe { &mut *publication.state };
+      |             ----^^^^^
+      |             |
+      |             help: remove this `mut`
+
+warning: unnecessary `unsafe` block
+     --> crates/sos-kernel/src/formal_runtime.rs:16368:29
+      |
+16368 |             let execution = unsafe {
+      |                             ^^^^^^ unnecessary `unsafe` block
+      |
+      = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+     --> crates/sos-kernel/src/formal_runtime.rs:16383:17
+      |
+16383 |             let mut publication = fixture.token();
+      |                 ----^^^^^^^^^^^
+      |                 |
+      |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+     --> crates/sos-kernel/src/lifecycle.rs:27815:14
+      |
+27815 |         let (mut auth, mut fault, _resident, target, _remaining) = d130_two_live_shared_fixture();
+      |              ----^^^^
+      |              |
+      |              help: remove this `mut`
+
+warning: variable does not need to be mutable
+     --> crates/sos-kernel/src/lifecycle.rs:27815:24
+      |
+27815 |         let (mut auth, mut fault, _resident, target, _remaining) = d130_two_live_shared_fixture();
+      |                        ----^^^^^
+      |                        |
+      |                        help: remove this `mut`
+
+warning: value assigned to `control` is never read
+    --> crates/sos-kernel/src/memory_control_anonymous_tests.rs:4074:5
+     |
+4074 |     control.anonymous_operations[1] = Some(source);
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: methods `launch_authority`, `root_input_digest`, `resident_pages`, `resident_attachments`, and `materialization_digest` are never used
+   --> crates/sos-kernel/src/boot_generation_ledger.rs:340:25
+    |
+240 | impl BootRootMaterializationReceipt {
+    | ----------------------------------- methods in this implementation
+...
+340 |     pub(crate) const fn launch_authority(self) -> ObjectRef {
+    |                         ^^^^^^^^^^^^^^^^
+...
+364 |     pub(crate) const fn root_input_digest(self) -> [u8; 32] {
+    |                         ^^^^^^^^^^^^^^^^^
+...
+368 |     pub(crate) const fn resident_pages(self) -> u64 {
+    |                         ^^^^^^^^^^^^^^
+...
+372 |     pub(crate) const fn resident_attachments(self) -> u64 {
+    |                         ^^^^^^^^^^^^^^^^^^^^
+...
+376 |     pub(crate) const fn materialization_digest(self) -> [u8; 32] {
+    |                         ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: methods `readiness_entries` and `wait_preview` are never used
+   --> crates/sos-kernel/src/boot_generation_ledger.rs:788:19
+    |
+783 | impl<const THREADS: usize> PreparedBootRootReadyWait<THREADS> {
+    | ------------------------------------------------------------- methods in this implementation
+...
+788 |     pub(crate) fn readiness_entries(
+    |                   ^^^^^^^^^^^^^^^^^
+...
+794 |     pub(crate) fn wait_preview(&self) -> &PreparedReadinessBatch<THREADS, MAX_BOOT_ROOTS> {
+    |                   ^^^^^^^^^^^^
+
+warning: method `transition_sequence` is never used
+   --> crates/sos-kernel/src/boot_generation_ledger.rs:992:25
+    |
+982 | impl PreparedBootRootTermination {
+    | -------------------------------- method in this implementation
+...
+992 |     pub(crate) const fn transition_sequence(&self) -> u64 {
+    |                         ^^^^^^^^^^^^^^^^^^^
+
+warning: method `replay_termination` is never used
+    --> crates/sos-kernel/src/boot_generation_ledger.rs:1022:25
+     |
+1017 | impl<const THREADS: usize> PreparedBootRootTerminationWithWait<THREADS> {
+     | ----------------------------------------------------------------------- method in this implementation
+...
+1022 |     pub(crate) const fn replay_termination(&self) -> Option<TerminationFact> {
+     |                         ^^^^^^^^^^^^^^^^^^
+
+warning: methods `validate_terminal_started_root_runtime_facts`, `preflight_root_loss_state_into`, `preflight_mm_loss_with_wait`, `root_has_termination_fact`, and `commit_published_root_completion` are never used
+    --> crates/sos-kernel/src/boot_generation_ledger.rs:2244:19
+     |
+1702 | impl BootGenerationLedger {
+     | ------------------------- methods in this implementation
+...
+2244 |     pub(crate) fn validate_terminal_started_root_runtime_facts(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+3954 |     pub(crate) unsafe fn preflight_root_loss_state_into(
+     |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+3969 |     pub(crate) fn preflight_mm_loss_with_wait<
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6784 |     pub(crate) fn root_has_termination_fact(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+7856 |     pub(crate) fn commit_published_root_completion(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `generation`, `bundle_digest`, and `root_count` are never used
+   --> crates/sos-kernel/src/boot_materializer.rs:573:25
+    |
+572 | impl BootObjectRegistryReceipt {
+    | ------------------------------ methods in this implementation
+573 |     pub(crate) const fn generation(self) -> BootGenerationId {
+    |                         ^^^^^^^^^^
+...
+577 |     pub(crate) const fn bundle_digest(self) -> [u8; 32] {
+    |                         ^^^^^^^^^^^^^
+...
+585 |     pub(crate) const fn root_count(self) -> u32 {
+    |                         ^^^^^^^^^^
+
+warning: method `retire_import` is never used
+    --> crates/sos-kernel/src/boot_materializer.rs:1084:8
+     |
+1074 | pub(crate) trait BootMemoryImportGateway {
+     |                  ----------------------- method in this trait
+...
+1084 |     fn retire_import(&mut self, prepared: PreparedBootMemoryImport);
+     |        ^^^^^^^^^^^^^
+
+warning: fields `registry` and `prepared_import` are never read
+    --> crates/sos-kernel/src/boot_materializer.rs:1190:5
+     |
+1189 | pub(crate) struct PreparedBootRegistryRetirement {
+     |                   ------------------------------ fields in this struct
+1190 |     registry: BootObjectRegistryReceipt,
+     |     ^^^^^^^^
+...
+1197 |     prepared_import: Option<BootMemoryImportCommitRequest>,
+     |     ^^^^^^^^^^^^^^^
+
+warning: methods `pm_started`, `pm_current_runtime_open`, `mm_started`, `pm_start_failed`, and `commit_terminal_registry_retirement` are never used
+    --> crates/sos-kernel/src/boot_materializer.rs:1330:19
+     |
+1325 | / impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
+1326 | |     BootRootMaterializer<OBJECTS, PAGES, IMPORT_PAGES>
+     | |______________________________________________________- methods in this implementation
+...
+1330 |       pub(crate) fn pm_started(&self) -> bool {
+     |                     ^^^^^^^^^^
+...
+1336 |       pub(crate) fn pm_current_runtime_open(&self) -> bool {
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^
+...
+1343 |       pub(crate) fn mm_started(&self) -> bool {
+     |                     ^^^^^^^^^^
+...
+1355 |       pub(crate) fn pm_start_failed(&self) -> bool {
+     |                     ^^^^^^^^^^^^^^^
+...
+6661 |       pub(crate) fn commit_terminal_registry_retirement<G: BootMemoryImportGateway>(
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: associated function `from_materialization` is never used
+   --> crates/sos-kernel/src/boot_runtime.rs:135:8
+    |
+134 | impl ProductionBootMonotonicSource {
+    | ---------------------------------- associated function in this implementation
+135 |     fn from_materialization(
+    |        ^^^^^^^^^^^^^^^^^^^^
+
+warning: multiple methods are never used
+    --> crates/sos-kernel/src/boot_runtime.rs:306:19
+     |
+ 259 | impl ProductionBootGenerationState {
+     | ---------------------------------- methods in this implementation
+...
+ 306 |     pub(crate) fn exchange_exited_workspace_memory(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 468 |     pub(crate) fn scrub_resident_backing(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^
+...
+ 480 |     pub(crate) fn progress_pre_ready_mm_import_window<PUB>(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 528 |     fn preflight_start_failed_mm_bindings<PUB>(
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 558 |     fn preflight_pre_ready_mm_bindings<PUB>(
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 613 |     pub(crate) fn prepare_terminal_registry_retirement<PUB>(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 670 |     pub(crate) fn commit_terminal_registry_retirement(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 681 |     pub(crate) fn pm_started(&self) -> bool {
+     |                   ^^^^^^^^^^
+...
+ 685 |     pub(crate) fn pm_current_runtime_open(&self) -> bool {
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 689 |     pub(crate) fn mm_started(&self) -> bool {
+     |                   ^^^^^^^^^^
+...
+ 693 |     pub(crate) fn mm_start_failed(&self) -> bool {
+     |                   ^^^^^^^^^^^^^^^
+...
+ 698 |     pub(crate) fn pm_start_failed(&self) -> bool {
+     |                   ^^^^^^^^^^^^^^^
+...
+ 862 |     pub(crate) fn commit_production_residents<
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+1550 |     pub(crate) fn commit_production_mm_ready_outcome<
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+1697 |     pub(crate) fn preflight_formal_c3_current_mm_canonical_handles<
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+1903 |     pub(crate) fn progress_failed_production_materialization<
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+2244 |     pub(crate) fn published_final_release_router<'a, O>(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `production_pm_start_deadline` is never used
+    --> crates/sos-kernel/src/boot_runtime.rs:2546:15
+     |
+2546 | pub(crate) fn production_pm_start_deadline(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `binding` is never used
+    --> crates/sos-kernel/src/boot_runtime.rs:2606:19
+     |
+2605 | impl ReadyBootPagerBinding {
+     | -------------------------- method in this implementation
+2606 |     pub(crate) fn binding(&self) -> PagerBinding {
+     |                   ^^^^^^^
+
+warning: methods `wait_event_batch` and `fresh_fact_ref` are never used
+    --> crates/sos-kernel/src/boot_start.rs:1444:25
+     |
+1426 | / impl<const THREADS: usize, const ENDPOINTS: usize, const WAIT_THREADS: usize>
+1427 | |     PreparedBootRootD90<THREADS, ENDPOINTS, WAIT_THREADS>
+     | |_________________________________________________________- methods in this implementation
+...
+1444 |       pub(crate) const fn wait_event_batch(
+     |                           ^^^^^^^^^^^^^^^^
+...
+1458 |       pub(crate) fn fresh_fact_ref(&self) -> Option<&TerminationFact> {
+     |                     ^^^^^^^^^^^^^^
+
+warning: function `prepare_ordinary_boot_root_d90_core_into` is never used
+    --> crates/sos-kernel/src/boot_start.rs:1624:22
+     |
+1624 | pub(crate) unsafe fn prepare_ordinary_boot_root_d90_core_into<
+     |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `prepare_ordinary_boot_root_exit_d90_into` is never used
+    --> crates/sos-kernel/src/boot_start.rs:1889:22
+     |
+1889 | pub(crate) unsafe fn prepare_ordinary_boot_root_exit_d90_into<
+     |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `prepare_ordinary_boot_root_ready_failed_d90_into` is never used
+    --> crates/sos-kernel/src/boot_start.rs:1949:22
+     |
+1949 | pub(crate) unsafe fn prepare_ordinary_boot_root_ready_failed_d90_into<
+     |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `event_preview` is never used
+    --> crates/sos-kernel/src/boot_start.rs:2369:25
+     |
+2358 | / impl<const THREADS: usize, const ENDPOINTS: usize, const WAIT_THREADS: usize>
+2359 | |     PreparedBootMmD90<THREADS, ENDPOINTS, WAIT_THREADS>
+     | |_______________________________________________________- method in this implementation
+...
+2369 |       pub(crate) const fn event_preview(
+     |                           ^^^^^^^^^^^^^
+
+warning: method `wait_preview` is never used
+    --> crates/sos-kernel/src/device.rs:2310:25
+     |
+2305 | impl<const THREADS: usize> PreparedDeviceInterruptPublication<THREADS> {
+     | ---------------------------------------------------------------------- method in this implementation
+...
+2310 |     pub(crate) const fn wait_preview(&self) -> &PreparedReadinessBatch<THREADS, 1> {
+     |                         ^^^^^^^^^^^^
+
+warning: method `generation` is never used
+   --> crates/sos-kernel/src/device_gateway.rs:301:25
+    |
+274 | impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T, P> {
+    | ------------------------------------------------------------------------------------ method in this implementation
+...
+301 |     pub(crate) const fn generation(&self) -> crate::lifecycle::BootGenerationId {
+    |                         ^^^^^^^^^^
+
+warning: methods `queue_len` and `select_count` are never used
+   --> crates/sos-kernel/src/endpoint.rs:684:25
+    |
+667 | impl<const PREFIX: usize> PreparedEndpointReceive<PREFIX> {
+    | --------------------------------------------------------- methods in this implementation
+...
+684 |     pub(crate) const fn queue_len(&self) -> usize {
+    |                         ^^^^^^^^^
+...
+716 |     pub(crate) fn select_count(mut self, count: usize) -> Result<Self, KernelStatus> {
+    |                   ^^^^^^^^^^^^
+
+warning: method `commit_enqueue_bound_invocation` is never used
+    --> crates/sos-kernel/src/endpoint.rs:1447:19
+     |
+ 897 | / impl<
+ 898 | |         'a,
+ 899 | |         const ENDPOINTS: usize,
+ 900 | |         const QUEUE: usize,
+...    |
+ 903 | |         const REGISTRATIONS: usize,
+ 904 | |     > EndpointAuthority<'a, ENDPOINTS, QUEUE, THREADS, SOURCES, REGISTRATIONS>
+     | |______________________________________________________________________________- method in this implementation
+...
+1447 |       pub(crate) fn commit_enqueue_bound_invocation(
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `hivebase_workspace` is never used
+    --> crates/sos-kernel/src/fault.rs:1422:25
+     |
+1385 | impl ResidentBulkRevokedFact {
+     | ---------------------------- method in this implementation
+...
+1422 |     pub(crate) const fn hivebase_workspace(self) -> WorkspaceResourceIdentity {
+     |                         ^^^^^^^^^^^^^^^^^^
+
+warning: methods `identity`, `content_operation`, `page_digest`, and `seal_epoch` are never used
+    --> crates/sos-kernel/src/fault.rs:2462:25
+     |
+2461 | impl BootTransportPageFact {
+     | -------------------------- methods in this implementation
+2462 |     pub(crate) const fn identity(self) -> BootTransportPageIdentity {
+     |                         ^^^^^^^^
+...
+2474 |     pub(crate) const fn content_operation(self) -> u64 {
+     |                         ^^^^^^^^^^^^^^^^^
+...
+2478 |     pub(crate) const fn page_digest(self) -> [u8; 32] {
+     |                         ^^^^^^^^^^^
+...
+2482 |     pub(crate) const fn seal_epoch(self) -> u64 {
+     |                         ^^^^^^^^^^
+
+warning: method `abort_boot_transport_content` is never used
+    --> crates/sos-kernel/src/fault.rs:3167:19
+     |
+2899 | impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, ATTACHMENTS> {
+     | -------------------------------------------------------------------------------------------- method in this implementation
+...
+3167 |     pub(crate) fn abort_boot_transport_content(&mut self, prepared: PreparedBootTransportContent) {
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `next_epoch` is never used
+    --> crates/sos-kernel/src/fault.rs:7296:25
+     |
+7279 | impl<const VIEWS: usize> UnpublishedFaultRollbackFact<VIEWS> {
+     | ------------------------------------------------------------ method in this implementation
+...
+7296 |     pub(crate) const fn next_epoch(self) -> u32 {
+     |                         ^^^^^^^^^^
+
+warning: methods `fault`, `process`, `thread`, `address_space`, and `route` are never used
+    --> crates/sos-kernel/src/fault.rs:7522:19
+     |
+7521 | impl PreparedFaultCapture {
+     | ------------------------- methods in this implementation
+7522 |     pub(crate) fn fault(&self) -> FaultId {
+     |                   ^^^^^
+...
+7525 |     pub(crate) fn process(&self) -> ObjectRef {
+     |                   ^^^^^^^
+...
+7528 |     pub(crate) fn thread(&self) -> ThreadKey {
+     |                   ^^^^^^
+...
+7531 |     pub(crate) fn address_space(&self) -> AddressSpaceId {
+     |                   ^^^^^^^^^^^^^
+...
+7534 |     pub(crate) fn route(&self) -> PagerBinding {
+     |                   ^^^^^
+
+warning: methods `context` and `outcome` are never used
+    --> crates/sos-kernel/src/fault.rs:7549:19
+     |
+7548 | impl PreparedFaultTerminal {
+     | -------------------------- methods in this implementation
+7549 |     pub(crate) fn context(&self) -> &FaultContext {
+     |                   ^^^^^^^
+...
+7552 |     pub(crate) fn outcome(&self) -> FaultReplyOutcome {
+     |                   ^^^^^^^
+
+warning: constant `FORMAL_RELA_BYTES` is never used
+  --> crates/sos-kernel/src/formal_bootstrap.rs:44:7
+   |
+44 | const FORMAL_RELA_BYTES: u64 = 24;
+   |       ^^^^^^^^^^^^^^^^^
+
+warning: constant `FORMAL_RELA_MAX_ENTRIES` is never used
+  --> crates/sos-kernel/src/formal_bootstrap.rs:45:7
+   |
+45 | const FORMAL_RELA_MAX_ENTRIES: u64 = 4096;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `into_supervisor_branch_seal` is never used
+   --> crates/sos-kernel/src/formal_bootstrap.rs:350:8
+    |
+317 | impl BootstrapVsRootReceipt {
+    | --------------------------- method in this implementation
+...
+350 |     fn into_supervisor_branch_seal(self) -> BootstrapSupervisorBranchSeal {
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `into_supervisor_branch_seal` is never used
+   --> crates/sos-kernel/src/formal_bootstrap.rs:397:19
+    |
+364 | impl RelocatedBootstrapReceipt {
+    | ------------------------------ method in this implementation
+...
+397 |     pub(crate) fn into_supervisor_branch_seal(self) -> BootstrapSupervisorBranchSeal {
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: multiple fields are never read
+   --> crates/sos-kernel/src/formal_runtime.rs:242:5
+    |
+241 | struct PreparedFormalTerminalDeschedule {
+    |        -------------------------------- fields in this struct
+242 |     process: ObjectRef,
+    |     ^^^^^^^
+243 |     thread: ObjectRef,
+    |     ^^^^^^
+244 |     address_space_satp: usize,
+    |     ^^^^^^^^^^^^^^^^^^
+245 |     frame: usize,
+    |     ^^^^^
+246 |     kernel_stack_top: usize,
+    |     ^^^^^^^^^^^^^^^^
+247 |     virtual_hart: u8,
+    |     ^^^^^^^^^^^^
+248 |     kernel_idle_satp: usize,
+    |     ^^^^^^^^^^^^^^^^
+
+warning: field `kernel_idle_satp` is never read
+   --> crates/sos-kernel/src/formal_runtime.rs:261:5
+    |
+254 | struct PreparedFormalResumableDeschedule {
+    |        --------------------------------- field in this struct
+...
+261 |     kernel_idle_satp: usize,
+    |     ^^^^^^^^^^^^^^^^
+
+warning: field `target_start` is never read
+   --> crates/sos-kernel/src/formal_runtime.rs:275:5
+    |
+274 | struct PreparedFormalWaitSwitch {
+    |        ------------------------ field in this struct
+275 |     target_start: StartFact,
+    |     ^^^^^^^^^^^^
+
+warning: methods `frame`, `kernel_stack_top`, and `virtual_hart` are never used
+   --> crates/sos-kernel/src/formal_runtime.rs:332:25
+    |
+319 | impl PreparedFormalReadyTarget {
+    | ------------------------------ methods in this implementation
+...
+332 |     pub(crate) const fn frame(&self) -> usize {
+    |                         ^^^^^
+...
+336 |     pub(crate) const fn kernel_stack_top(&self) -> usize {
+    |                         ^^^^^^^^^^^^^^^^
+...
+340 |     pub(crate) const fn virtual_hart(&self) -> u8 {
+    |                         ^^^^^^^^^^^^
+
+warning: methods `source_process`, `source_thread`, `source_satp`, `source_frame`, `source_stack_top`, and `target` are never used
+   --> crates/sos-kernel/src/formal_runtime.rs:357:25
+    |
+356 | impl PreparedFormalYield {
+    | ------------------------ methods in this implementation
+357 |     pub(crate) const fn source_process(&self) -> ObjectRef {
+    |                         ^^^^^^^^^^^^^^
+...
+361 |     pub(crate) const fn source_thread(&self) -> ObjectRef {
+    |                         ^^^^^^^^^^^^^
+...
+365 |     pub(crate) const fn source_satp(&self) -> usize {
+    |                         ^^^^^^^^^^^
+...
+369 |     pub(crate) const fn source_frame(&self) -> usize {
+    |                         ^^^^^^^^^^^^
+...
+373 |     pub(crate) const fn source_stack_top(&self) -> usize {
+    |                         ^^^^^^^^^^^^^^^^
+...
+377 |     pub(crate) const fn target(&self) -> &PreparedFormalReadyTarget {
+    |                         ^^^^^^
+
+warning: fields `address_space` and `exact_hardware_target_satp` are never read
+   --> crates/sos-kernel/src/formal_runtime.rs:459:5
+    |
+458 | pub(crate) struct PreparedFormalOrdinaryTerminalAddressSpace {
+    |                   ------------------------------------------ fields in this struct
+459 |     address_space: crate::lifecycle::PreparedAddressSpaceSwitch,
+    |     ^^^^^^^^^^^^^
+460 |     exact_hardware_target_satp: usize,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: associated items `address_space_slot`, `write_exact_hardware_target_satp`, `new`, `exact_hardware_target_satp`, `resumes_idle`, and `into_address_space` are never used
+    --> crates/sos-kernel/src/formal_runtime.rs:974:26
+     |
+ 973 | impl PreparedFormalOrdinaryTerminalAddressSpace {
+     | ----------------------------------------------- associated items in this implementation
+ 974 |     pub(crate) unsafe fn address_space_slot(
+     |                          ^^^^^^^^^^^^^^^^^^
+...
+ 980 |     pub(crate) unsafe fn write_exact_hardware_target_satp(output: *mut Self, satp: usize) {
+     |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 985 |     pub(crate) const fn new(
+     |                         ^^^
+...
+ 996 |     pub(crate) const fn exact_hardware_target_satp(&self) -> usize {
+     |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+1000 |     pub(crate) const fn resumes_idle(&self) -> bool {
+     |                         ^^^^^^^^^^^^
+...
+1004 |     pub(crate) fn into_address_space(self) -> crate::lifecycle::PreparedAddressSpaceSwitch {
+     |                   ^^^^^^^^^^^^^^^^^^
+
+warning: method `target_start` is never used
+    --> crates/sos-kernel/src/formal_runtime.rs:1057:14
+     |
+1056 | impl PreparedFormalWaitSwitch {
+     | ----------------------------- method in this implementation
+1057 |     const fn target_start(&self) -> StartFact {
+     |              ^^^^^^^^^^^^
+
+warning: methods `preflight_formal_terminal_publication_into`, `commit_formal_terminal_future_wakes_in_place`, `assert_formal_fault_frozen`, `commit_formal_pager_barrier_clear`, and `exact_current_handles_mut` are never used
+    --> crates/sos-kernel/src/formal_runtime.rs:2169:26
+     |
+1082 | impl FormalPublicationState {
+     | --------------------------- methods in this implementation
+...
+2169 |     pub(crate) unsafe fn preflight_formal_terminal_publication_into<const EVENTS: usize>(
+     |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+2312 |     pub(crate) fn commit_formal_terminal_future_wakes_in_place(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+3295 |     fn assert_formal_fault_frozen(&self, context: &crate::fault::FaultContext) {
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+3305 |     fn commit_formal_pager_barrier_clear(&mut self, prepared: PreparedFormalTerminalDeschedule) {
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+3360 |     fn exact_current_handles_mut(
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `0` is never read
+    --> crates/sos-kernel/src/formal_runtime.rs:4324:33
+     |
+4324 | struct FormalRuntimeStorageCell(UnsafeCell<MaybeUninit<FormalRuntimeStorage>>);
+     |        ------------------------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |        |
+     |        field in this struct
+     |
+     = help: consider removing this field
+
+warning: constant `INIT_EMPTY` is never used
+    --> crates/sos-kernel/src/formal_runtime.rs:4503:7
+     |
+4503 | const INIT_EMPTY: u8 = 0;
+     |       ^^^^^^^^^^
+
+warning: constant `INIT_WRITING` is never used
+    --> crates/sos-kernel/src/formal_runtime.rs:4504:7
+     |
+4504 | const INIT_WRITING: u8 = 1;
+     |       ^^^^^^^^^^^^
+
+warning: constant `INIT_READY` is never used
+    --> crates/sos-kernel/src/formal_runtime.rs:4505:7
+     |
+4505 | const INIT_READY: u8 = 2;
+     |       ^^^^^^^^^^
+
+warning: static `FORMAL_RUNTIME_INIT` is never used
+    --> crates/sos-kernel/src/formal_runtime.rs:4506:8
+     |
+4506 | static FORMAL_RUNTIME_INIT: AtomicU8 = AtomicU8::new(INIT_EMPTY);
+     |        ^^^^^^^^^^^^^^^^^^^
+
+warning: function `initialize_runtime_storage` is never used
+    --> crates/sos-kernel/src/formal_runtime.rs:4522:4
+     |
+4522 | fn initialize_runtime_storage(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `formal_trap_failure` is never used
+    --> crates/sos-kernel/src/formal_runtime.rs:4756:4
+     |
+4756 | fn formal_trap_failure(status: KernelStatus) -> TrapResultWords {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `progress_generation_root_d90` is never used
+    --> crates/sos-kernel/src/formal_runtime.rs:5583:11
+     |
+5583 | unsafe fn progress_generation_root_d90(
+     |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `call` is never read
+   --> crates/sos-kernel/src/invocation.rs:650:5
+    |
+648 | pub(crate) struct PreparedInvocationTerminal {
+    |                   -------------------------- field in this struct
+649 |     object: ObjectRef,
+650 |     call: CallId,
+    |     ^^^^
+
+warning: methods `prepare_provider_dead`, `assert_receive_deadline_terminal_snapshot_before_joint`, and `assert_terminal_object_snapshot` are never used
+    --> crates/sos-kernel/src/invocation.rs:2561:19
+     |
+1280 | / impl<
+1281 | |         'a,
+1282 | |         const INVOCATIONS: usize,
+1283 | |         const THREADS: usize,
+1284 | |         const SOURCES: usize,
+1285 | |         const REGISTRATIONS: usize,
+1286 | |     > InvocationAuthority<'a, INVOCATIONS, THREADS, SOURCES, REGISTRATIONS>
+     | |___________________________________________________________________________- methods in this implementation
+...
+2561 |       pub(crate) fn prepare_provider_dead(
+     |                     ^^^^^^^^^^^^^^^^^^^^^
+...
+2884 |       pub(crate) fn assert_receive_deadline_terminal_snapshot_before_joint(
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+3085 |       fn assert_terminal_object_snapshot(&self, prepared: &PreparedInvocationTerminal) {
+     |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `request_ref`, `invocation`, and `call` are never used
+   --> crates/sos-kernel/src/ipc_core.rs:382:25
+    |
+374 | impl<const THREADS: usize> PreparedInvokeStart<THREADS> {
+    | ------------------------------------------------------- methods in this implementation
+...
+382 |     pub(crate) const fn request_ref(&self) -> &InvocationRequest {
+    |                         ^^^^^^^^^^^
+...
+386 |     pub(crate) const fn invocation(&self) -> ObjectRef {
+    |                         ^^^^^^^^^^
+...
+390 |     pub(crate) const fn call(&self) -> CallId {
+    |                         ^^^^
+
+warning: associated function `would_block` is never used
+   --> crates/sos-kernel/src/ipc_core.rs:572:25
+    |
+571 | impl<const THREADS: usize> BoundedReceiveCommitOutcome<THREADS> {
+    | --------------------------------------------------------------- associated function in this implementation
+572 |     pub(crate) const fn would_block(wakes: WakeBatch<THREADS>) -> Self {
+    |                         ^^^^^^^^^^^
+
+warning: methods `terminal_cause` and `wait_preview` are never used
+   --> crates/sos-kernel/src/ipc_core.rs:847:25
+    |
+842 | impl<const THREADS: usize> PreparedCancelAttempt<THREADS> {
+    | --------------------------------------------------------- methods in this implementation
+...
+847 |     pub(crate) const fn terminal_cause(&self) -> crate::invocation::InvocationTerminalCause {
+    |                         ^^^^^^^^^^^^^^
+...
+851 |     pub(crate) fn wait_preview(&self) -> &PreparedReadinessBatch<THREADS, 2> {
+    |                   ^^^^^^^^^^^^
+
+warning: method `wait_preview` is never used
+   --> crates/sos-kernel/src/ipc_core.rs:883:19
+    |
+870 | impl<const THREADS: usize> PreparedTransportTerminalAttempt<THREADS> {
+    | -------------------------------------------------------------------- method in this implementation
+...
+883 |     pub(crate) fn wait_preview(&self) -> &PreparedReadinessBatch<THREADS, 2> {
+    |                   ^^^^^^^^^^^^
+
+warning: struct `PreparedProviderDeadAttempt` is never constructed
+   --> crates/sos-kernel/src/ipc_core.rs:892:19
+    |
+892 | pub(crate) struct PreparedProviderDeadAttempt<const THREADS: usize> {
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `invocation`, `terminal_cause`, and `wait_preview` are never used
+   --> crates/sos-kernel/src/ipc_core.rs:901:25
+    |
+900 | impl<const THREADS: usize> PreparedProviderDeadAttempt<THREADS> {
+    | --------------------------------------------------------------- methods in this implementation
+901 |     pub(crate) const fn invocation(&self) -> ObjectRef {
+    |                         ^^^^^^^^^^
+...
+905 |     pub(crate) const fn terminal_cause(&self) -> crate::invocation::InvocationTerminalCause {
+    |                         ^^^^^^^^^^^^^^
+...
+909 |     pub(crate) fn wait_preview(&self) -> &PreparedReadinessBatch<THREADS, 2> {
+    |                   ^^^^^^^^^^^^
+
+warning: associated function `for_test` is never used
+   --> crates/sos-kernel/src/ipc_core.rs:970:25
+    |
+964 | impl IpcReclaimReceipt {
+    | ---------------------- associated function in this implementation
+...
+970 |     pub(crate) const fn for_test(provider: ObjectRef) -> Self {
+    |                         ^^^^^^^^
+
+warning: methods `next_pending_provider_invocation`, `prepare_provider_dead_attempt`, `commit_provider_dead_preterminal`, and `commit_provider_dead_terminal` are never used
+    --> crates/sos-kernel/src/ipc_core.rs:5721:19
+     |
+ 991 | / impl<
+ 992 | |         'a,
+ 993 | |         const ENDPOINTS: usize,
+ 994 | |         const QUEUE: usize,
+...    |
+ 999 | |         const REGISTRATIONS: usize,
+1000 | |     > IpcAuthority<'a, ENDPOINTS, QUEUE, INVOCATIONS, REPLIES, THREADS, SOURCES, REGISTRATIONS>
+     | |_______________________________________________________________________________________________- methods in this implementation
+...
+5721 |       pub(crate) fn next_pending_provider_invocation(
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+5729 |       pub(crate) fn prepare_provider_dead_attempt<const PROVIDER_HANDLES: usize>(
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+5758 |       pub(crate) fn commit_provider_dead_preterminal<
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+5782 |       pub(crate) fn commit_provider_dead_terminal(
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `SnapshotIdentities` is never constructed
+    --> crates/sos-kernel/src/ipc_core.rs:6442:12
+     |
+6442 |     struct SnapshotIdentities([crate::lifecycle::SealedCaller; 2]);
+     |            ^^^^^^^^^^^^^^^^^^
+
+warning: struct `D90IpcReclaimProgress` is never constructed
+   --> crates/sos-kernel/src/lifecycle.rs:893:19
+    |
+893 | pub(crate) struct D90IpcReclaimProgress<const THREADS: usize> {
+    |                   ^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `target_satp` is never used
+    --> crates/sos-kernel/src/lifecycle.rs:2172:25
+     |
+2171 | impl PreparedAddressSpaceSwitch {
+     | ------------------------------- method in this implementation
+2172 |     pub(crate) const fn target_satp(&self) -> Option<usize> {
+     |                         ^^^^^^^^^^^
+
+warning: methods `replay_mut`, `process`, and `child_abort_count` are never used
+    --> crates/sos-kernel/src/lifecycle.rs:3092:8
+     |
+3045 | impl<const HANDLES: usize, const THREADS: usize> PreparedD90ExitFreeze<HANDLES, THREADS> {
+     | ---------------------------------------------------------------------------------------- methods in this implementation
+...
+3092 |     fn replay_mut(&mut self) -> &mut PreparedD90ExitFreezeReplay<THREADS> {
+     |        ^^^^^^^^^^
+...
+3135 |     pub(crate) fn process(&self) -> ObjectRef {
+     |                   ^^^^^^^
+...
+3171 |     pub(crate) fn child_abort_count(&self) -> usize {
+     |                   ^^^^^^^^^^^^^^^^^
+
+warning: struct `PreparedBootTerminalLayoutRollback` is never constructed
+    --> crates/sos-kernel/src/lifecycle.rs:3538:19
+     |
+3538 | pub(crate) struct PreparedBootTerminalLayoutRollback {
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `process`, `exit`, `address_space`, `expected_initial_layout_seal_digest`, and `final_objects` are never used
+    --> crates/sos-kernel/src/lifecycle.rs:3804:25
+     |
+3801 | / impl<const THREADS: usize, const HANDLES: usize>
+3802 | |     PreparedPublishedD90FinalRelease<THREADS, HANDLES>
+     | |______________________________________________________- methods in this implementation
+3803 |   {
+3804 |       pub(crate) const fn process(&self) -> ObjectRef {
+     |                           ^^^^^^^
+...
+3808 |       pub(crate) const fn exit(&self) -> ExitOperationId {
+     |                           ^^^^
+...
+3812 |       pub(crate) const fn address_space(&self) -> AddressSpaceId {
+     |                           ^^^^^^^^^^^^^
+...
+3816 |       pub(crate) const fn expected_initial_layout_seal_digest(&self) -> [u8; 32] {
+     |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+3822 |       pub(crate) fn final_objects(&self) -> impl Iterator<Item = ObjectRef> + '_ {
+     |                     ^^^^^^^^^^^^^
+
+warning: fields `cancel`, `bulk`, and `has_bulk` are never read
+    --> crates/sos-kernel/src/lifecycle.rs:4238:5
+     |
+4237 | pub(crate) struct PreparedCancelWithBulkTerminal<const THREADS: usize> {
+     |                   ------------------------------ fields in this struct
+4238 |     cancel: PreparedCancelAttempt<THREADS>,
+     |     ^^^^^^
+4239 |     bulk: MaybeUninit<PreparedBulkTransportTerminal>,
+     |     ^^^^
+4240 |     has_bulk: bool,
+     |     ^^^^^^^^
+
+warning: associated items `cancel_attempt`, `cancel_slot`, `initialize_empty_bulk`, and `bulk` are never used
+    --> crates/sos-kernel/src/lifecycle.rs:4244:25
+     |
+4243 | impl<const THREADS: usize> PreparedCancelWithBulkTerminal<THREADS> {
+     | ------------------------------------------------------------------ associated items in this implementation
+4244 |     pub(crate) const fn cancel_attempt(&self) -> &PreparedCancelAttempt<THREADS> {
+     |                         ^^^^^^^^^^^^^^
+...
+4248 |     pub(crate) unsafe fn cancel_slot(output: *mut Self) -> *mut PreparedCancelAttempt<THREADS> {
+     |                          ^^^^^^^^^^^
+...
+4252 |     pub(crate) unsafe fn initialize_empty_bulk(output: *mut Self) {
+     |                          ^^^^^^^^^^^^^^^^^^^^^
+...
+4257 |     fn bulk(&self) -> Option<&PreparedBulkTransportTerminal> {
+     |        ^^^^
+
+warning: multiple methods are never used
+     --> crates/sos-kernel/src/lifecycle.rs:8019:19
+      |
+ 4909 | / impl<
+ 4910 | |         const PROCESSES: usize,
+ 4911 | |         const THREADS: usize,
+ 4912 | |         const PERMITS: usize,
+...     |
+ 4927 | |         VM_POOL,
+ 4928 | |     >
+      | |_____- methods in this implementation
+...
+ 8019 |       pub(crate) fn prepare_boot_terminal_layout_rollback(
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 8080 |       pub(crate) fn commit_boot_terminal_layout_rollback(
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 8121 |       pub(crate) fn validate_boot_terminal_layout_rollback(
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 8175 |       pub(crate) fn adopt_bootstrap_supervisor_branch(
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 8314 |       pub(crate) unsafe fn preflight_address_space_switch_into(
+      |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 9492 |       pub(crate) fn prepare_bulk_invocation_publication<
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 9526 |       pub(crate) unsafe fn prepare_bulk_invocation_publication_into<
+      |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+10085 |       pub(crate) fn reply_with_bulk_terminal<
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^
+...
+10163 |       pub(crate) fn cancel_with_bulk_terminal<
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+10257 |       pub(crate) unsafe fn prepare_cancel_bulk_terminal_in_place<
+      |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+10318 |       pub(crate) unsafe fn abort_cancel_with_bulk_terminal_in_place<
+      |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+10358 |       pub(crate) fn revalidate_cancel_with_bulk_terminal<
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+10413 |       pub(crate) unsafe fn commit_cancel_with_bulk_terminal_in_place<
+      |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+10680 |       pub(crate) fn prepare_expire_with_bulk_terminal_current_provider<
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+10733 |       pub(crate) unsafe fn prepare_expire_with_bulk_terminal_current_provider_into<
+      |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+11069 |       pub(crate) fn expire_with_bulk_terminal_quiescent<
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+11136 |       pub(crate) fn reclaim_provider_ipc_step<
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+11282 |       pub(crate) fn prepare_bulk_mapping_publication_with_views<
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+11519 |       pub(crate) fn abort_bulk_mapping_publication<
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+11583 |       pub(crate) fn commit_bulk_mapping_publication<
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+15081 |       pub(crate) fn prepare_boot_root_d90_exit_freeze<
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+15962 |       pub(crate) fn start_fact_ref(&self, process: ObjectRef) -> Result<&StartFact, KernelStatus> {
+      |                     ^^^^^^^^^^^^^^
+...
+15979 |       pub(crate) fn execution_closed(&self) -> bool {
+      |                     ^^^^^^^^^^^^^^^^
+...
+16009 |       pub(crate) fn validate_current_formal_execution(
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+16065 |       pub(crate) fn resolve_process_handle_object(
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+16092 |       pub(crate) fn enter_formal_first_vu(
+      |                     ^^^^^^^^^^^^^^^^^^^^^
+...
+16196 |       pub(crate) fn current_memory_fault_kind(
+      |                     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `custodian_dma_window_to_revoke` is never used
+   --> crates/sos-kernel/src/objects.rs:125:19
+    |
+ 71 | / impl<
+ 72 | |         const BUFFERS: usize,
+ 73 | |         const BYTES: usize,
+ 74 | |         const DEVICES: usize,
+ 75 | |         const DEVICE_ATTACHMENTS: usize,
+ 76 | |     > ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>
+    | |__________________________________________________________________- method in this implementation
+...
+125 |       pub(crate) fn custodian_dma_window_to_revoke(
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: type alias `ProductionIpcAuthority` is never used
+   --> crates/sos-kernel/src/production_runtime.rs:240:6
+    |
+240 | type ProductionIpcAuthority<'a> = IpcAuthority<
+    |      ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: variants `Ordinary` and `Mm` are never constructed
+   --> crates/sos-kernel/src/production_runtime.rs:274:5
+    |
+273 | pub(crate) enum PreparedGenerationRootD90 {
+    |                 ------------------------- variants in this enum
+274 |     Ordinary(ProductionPreparedBootRootD90),
+    |     ^^^^^^^^
+275 |     Mm(
+    |     ^^
+
+warning: methods `root_plan` and `event_preview` are never used
+   --> crates/sos-kernel/src/production_runtime.rs:285:19
+    |
+284 | impl PreparedGenerationRootD90 {
+    | ------------------------------ methods in this implementation
+285 |     pub(crate) fn root_plan(&self) -> &ProductionPreparedBootRootD90 {
+    |                   ^^^^^^^^^
+...
+292 |     pub(crate) fn event_preview(
+    |                   ^^^^^^^^^^^^^
+
+warning: struct `PreparedFormalOrdinaryInvocationWait` is never constructed
+   --> crates/sos-kernel/src/production_runtime.rs:631:19
+    |
+631 | pub(crate) struct PreparedFormalOrdinaryInvocationWait {
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `PreparedFormalEntropyWaitMany` is never constructed
+   --> crates/sos-kernel/src/production_runtime.rs:667:8
+    |
+667 | struct PreparedFormalEntropyWaitMany {
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `target_start` is never used
+   --> crates/sos-kernel/src/production_runtime.rs:681:25
+    |
+680 | impl PreparedFormalOrdinaryInvocationWait {
+    | ----------------------------------------- method in this implementation
+681 |     pub(crate) const fn target_start(&self) -> Option<StartFact> {
+    |                         ^^^^^^^^^^^^
+
+warning: fields `address_space` and `target_start` are never read
+   --> crates/sos-kernel/src/production_runtime.rs:691:9
+    |
+689 |     Waiting {
+    |     ------- fields in this variant
+690 |         wait: WaitId,
+691 |         address_space: Option<PreparedAddressSpaceSwitch>,
+    |         ^^^^^^^^^^^^^
+692 |         target_start: Option<StartFact>,
+    |         ^^^^^^^^^^^^
+
+warning: struct `PreparedFormalOrdinaryDeviceWait` is never constructed
+   --> crates/sos-kernel/src/production_runtime.rs:722:19
+    |
+722 | pub(crate) struct PreparedFormalOrdinaryDeviceWait {
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `target_start` is never used
+   --> crates/sos-kernel/src/production_runtime.rs:749:25
+    |
+748 | impl PreparedFormalOrdinaryDeviceWait {
+    | ------------------------------------- method in this implementation
+749 |     pub(crate) const fn target_start(&self) -> Option<StartFact> {
+    |                         ^^^^^^^^^^^^
+
+warning: multiple fields are never read
+   --> crates/sos-kernel/src/production_runtime.rs:757:5
+    |
+756 | struct PreparedFormalOrdinaryInvocationObservation {
+    |        ------------------------------------------- fields in this struct
+757 |     current_process: ObjectRef,
+    |     ^^^^^^^^^^^^^^^
+758 |     current_execution_thread: ObjectRef,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^
+759 |     current_address_space_satp: usize,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+760 |     current_frame: usize,
+    |     ^^^^^^^^^^^^^
+761 |     current_kernel_stack_top: usize,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^
+762 |     generation: BootGenerationId,
+    |     ^^^^^^^^^^
+763 |     caller_start: StartFact,
+    |     ^^^^^^^^^^^^
+764 |     caller_root_index: u32,
+    |     ^^^^^^^^^^^^^^^^^
+765 |     current_table_snapshot: HandleTableSnapshotId,
+    |     ^^^^^^^^^^^^^^^^^^^^^^
+766 |     waited_handle: RawHandle,
+    |     ^^^^^^^^^^^^^
+767 |     waited_capability: Capability,
+    |     ^^^^^^^^^^^^^^^^^
+768 |     waited_invocation: ObjectRef,
+    |     ^^^^^^^^^^^^^^^^^
+769 |     reply: InvocationReplyBinding,
+    |     ^^^^^
+770 |     context: CallContext,
+    |     ^^^^^^^
+771 |     audit: InvocationAuditBinding,
+    |     ^^^^^
+772 |     immutable_request: InvocationRequest,
+    |     ^^^^^^^^^^^^^^^^^
+773 |     expects_reply: bool,
+    |     ^^^^^^^^^^^^^
+774 |     bulk_terminal_disposition: BulkTerminalDisposition,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+775 |     provider_root_index: u32,
+    |     ^^^^^^^^^^^^^^^^^^^
+776 |     provider_start: StartFact,
+    |     ^^^^^^^^^^^^^^
+777 |     provider_identity: SealedCaller,
+    |     ^^^^^^^^^^^^^^^^^
+778 |     provider_table_snapshot: HandleTableSnapshotId,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^
+779 |     canonical_provider_endpoint: ObjectRef,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+780 |     route: EndpointRoute,
+    |     ^^^^^
+    |
+    = note: `PreparedFormalOrdinaryInvocationObservation` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: methods `validate_current_table` and `validate_provider_snapshot` are never used
+   --> crates/sos-kernel/src/production_runtime.rs:785:8
+    |
+784 | impl PreparedFormalOrdinaryInvocationObservation {
+    | ------------------------------------------------ methods in this implementation
+785 |     fn validate_current_table(
+    |        ^^^^^^^^^^^^^^^^^^^^^^
+...
+802 |     fn validate_provider_snapshot<PUB>(
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `PreparedFormalOrdinaryInvocationTakeResult` is never constructed
+   --> crates/sos-kernel/src/production_runtime.rs:858:19
+    |
+858 | pub(crate) struct PreparedFormalOrdinaryInvocationTakeResult {
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: fields `observation` and `prepared` are never read
+   --> crates/sos-kernel/src/production_runtime.rs:869:5
+    |
+868 | pub(crate) struct PreparedFormalOrdinaryInvocationCancel {
+    |                   -------------------------------------- fields in this struct
+869 |     observation: PreparedFormalOrdinaryInvocationObservation,
+    |     ^^^^^^^^^^^
+870 |     prepared: crate::lifecycle::PreparedCancelWithBulkTerminal<PRODUCTION_THREAD_SLOTS>,
+    |     ^^^^^^^^
+
+warning: method `wait_preview` is never used
+   --> crates/sos-kernel/src/production_runtime.rs:875:19
+    |
+874 | impl PreparedFormalOrdinaryInvocationCancel {
+    | ------------------------------------------- method in this implementation
+875 |     pub(crate) fn wait_preview(
+    |                   ^^^^^^^^^^^^
+
+warning: methods `local_va`, `encoded_len`, and `encoded` are never used
+   --> crates/sos-kernel/src/production_runtime.rs:884:25
+    |
+883 | impl PreparedFormalOrdinaryInvocationTakeResult {
+    | ----------------------------------------------- methods in this implementation
+884 |     pub(crate) const fn local_va(&self) -> u64 {
+    |                         ^^^^^^^^
+...
+888 |     pub(crate) const fn encoded_len(&self) -> usize {
+    |                         ^^^^^^^^^^^
+...
+892 |     pub(crate) fn encoded(&self) -> &[u8] {
+    |                   ^^^^^^^
+
+warning: struct `PreparedFormalOrdinaryInvocationClose` is never constructed
+   --> crates/sos-kernel/src/production_runtime.rs:923:19
+    |
+923 | pub(crate) struct PreparedFormalOrdinaryInvocationClose {
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `validate_current_table` is never used
+   --> crates/sos-kernel/src/production_runtime.rs:932:8
+    |
+931 | impl PreparedFormalOrdinaryInvocationClose {
+    | ------------------------------------------ method in this implementation
+932 |     fn validate_current_table(
+    |        ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: multiple fields are never read
+   --> crates/sos-kernel/src/production_runtime.rs:953:5
+    |
+952 | pub(crate) struct PreparedFormalActiveProviderReceive {
+    |                   ----------------------------------- fields in this struct
+953 |     current_process: ObjectRef,
+    |     ^^^^^^^^^^^^^^^
+954 |     current_execution_thread: ObjectRef,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^
+955 |     current_address_space: crate::lifecycle::AddressSpaceId,
+    |     ^^^^^^^^^^^^^^^^^^^^^
+956 |     current_address_space_satp: usize,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+957 |     current_lifecycle_epoch: crate::lifecycle::LifecycleEpoch,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^
+958 |     current_frame: usize,
+    |     ^^^^^^^^^^^^^
+959 |     current_kernel_stack_top: usize,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^
+960 |     generation: crate::lifecycle::BootGenerationId,
+    |     ^^^^^^^^^^
+961 |     provider_root_index: u32,
+    |     ^^^^^^^^^^^^^^^^^^^
+962 |     current_table_snapshot: HandleTableSnapshotId,
+    |     ^^^^^^^^^^^^^^^^^^^^^^
+963 |     canonical_provider_endpoint: ObjectRef,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+964 |     route: EndpointRoute,
+    |     ^^^^^
+965 |     endpoint_handle: RawHandle,
+    |     ^^^^^^^^^^^^^^^
+966 |     reply_revocation: RevocationStamp,
+    |     ^^^^^^^^^^^^^^^^
+967 |     now: Deadline,
+    |     ^^^
+968 |     local_va: u64,
+    |     ^^^^^^^^
+969 |     encoded_len: usize,
+    |     ^^^^^^^^^^^
+970 |     prepared: PreparedBoundedReceive<4, 6, PRODUCTION_THREAD_SLOTS>,
+    |     ^^^^^^^^
+971 |     bulk_terminal:
+    |     ^^^^^^^^^^^^^
+972 |         MaybeUninit<crate::lifecycle::PreparedTransportWithBulkTerminal<PRODUCTION_THREAD_SLOTS>>,
+973 |     has_bulk_terminal: bool,
+    |     ^^^^^^^^^^^^^^^^^
+
+warning: multiple associated items are never used
+    --> crates/sos-kernel/src/production_runtime.rs:980:26
+     |
+ 977 | impl PreparedFormalActiveProviderReceive {
+     | ---------------------------------------- associated items in this implementation
+...
+ 980 |     pub(crate) unsafe fn prepared_slot(
+     |                          ^^^^^^^^^^^^^
+...
+ 986 |     pub(crate) const fn local_va(&self) -> u64 {
+     |                         ^^^^^^^^
+...
+ 990 |     pub(crate) const fn encoded_len(&self) -> usize {
+     |                         ^^^^^^^^^^^
+...
+ 994 |     pub(crate) fn encoded_envelope(&self) -> Option<&[u8]> {
+     |                   ^^^^^^^^^^^^^^^^
+...
+ 998 |     pub(crate) fn outcome(&self) -> PreparedBoundedReceiveOutcome {
+     |                   ^^^^^^^
+...
+1002 |     pub(crate) const fn wait_preview(
+     |                         ^^^^^^^^^^^^
+...
+1008 |     pub(crate) fn bulk_terminal_wait_preview(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: multiple fields are never read
+    --> crates/sos-kernel/src/production_runtime.rs:1046:5
+     |
+1045 | pub(crate) struct PreparedFormalActiveProviderReply {
+     |                   --------------------------------- fields in this struct
+1046 |     current_process: ObjectRef,
+     |     ^^^^^^^^^^^^^^^
+1047 |     current_execution_thread: ObjectRef,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^
+1048 |     current_address_space_satp: usize,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+1049 |     current_frame: usize,
+     |     ^^^^^^^^^^^^^
+1050 |     current_kernel_stack_top: usize,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^
+1051 |     generation: crate::lifecycle::BootGenerationId,
+     |     ^^^^^^^^^^
+1052 |     provider_root_index: u32,
+     |     ^^^^^^^^^^^^^^^^^^^
+1053 |     current_table_snapshot: HandleTableSnapshotId,
+     |     ^^^^^^^^^^^^^^^^^^^^^^
+1054 |     caller_table_snapshot: HandleTableSnapshotId,
+     |     ^^^^^^^^^^^^^^^^^^^^^
+1055 |     caller_process: ObjectRef,
+     |     ^^^^^^^^^^^^^^
+1056 |     reply_handle: RawHandle,
+     |     ^^^^^^^^^^^^
+1057 |     operation: shared::kernel_abi::OperationId,
+     |     ^^^^^^^^^
+1058 |     delegated_result: Option<FormalMmDelegatedResultProof>,
+     |     ^^^^^^^^^^^^^^^^
+1059 |     prepared: crate::lifecycle::PreparedReplyWithBulkTerminal<PRODUCTION_THREAD_SLOTS>,
+     |     ^^^^^^^^
+
+warning: methods `terminal_won` and `terminal_wait_preview` are never used
+    --> crates/sos-kernel/src/production_runtime.rs:1064:25
+     |
+1063 | impl PreparedFormalActiveProviderReply {
+     | -------------------------------------- methods in this implementation
+1064 |     pub(crate) const fn terminal_won(&self) -> bool {
+     |                         ^^^^^^^^^^^^
+...
+1068 |     pub(crate) fn terminal_wait_preview(
+     |                   ^^^^^^^^^^^^^^^^^^^^^
+
+warning: variants `Bulk` and `PinnedDma` are never constructed
+    --> crates/sos-kernel/src/production_runtime.rs:1106:5
+     |
+1105 | enum FormalMmDelegatedResultProof {
+     |      ---------------------------- variants in this enum
+1106 |     Bulk(FormalMmBulkResultProof),
+     |     ^^^^
+1107 |     PinnedDma(FormalMmPinnedDmaResultProof),
+     |     ^^^^^^^^^
+     |
+     = note: `FormalMmDelegatedResultProof` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: methods `source_handle` and `source_object` are never used
+    --> crates/sos-kernel/src/production_runtime.rs:1112:14
+     |
+1111 | impl FormalMmDelegatedResultProof {
+     | --------------------------------- methods in this implementation
+1112 |     const fn source_handle(self) -> RawHandle {
+     |              ^^^^^^^^^^^^^
+...
+1119 |     const fn source_object(self) -> ObjectRef {
+     |              ^^^^^^^^^^^^^
+
+warning: fields `prepared`, `bulk`, `has_bulk`, `caller_start`, `provider_start`, and `identities` are never read
+    --> crates/sos-kernel/src/production_runtime.rs:1210:5
+     |
+1209 | pub(crate) struct PreparedFormalOrdinaryInvokeStart {
+     |                   --------------------------------- fields in this struct
+1210 |     prepared: PreparedInvokeStart<PRODUCTION_THREAD_SLOTS>,
+     |     ^^^^^^^^
+1211 |     bulk: core::mem::MaybeUninit<crate::lifecycle::PreparedBulkInvocationPublication>,
+     |     ^^^^
+1212 |     has_bulk: bool,
+     |     ^^^^^^^^
+1213 |     caller_start: StartFact,
+     |     ^^^^^^^^^^^^
+1214 |     provider_start: StartFact,
+     |     ^^^^^^^^^^^^^^
+1215 |     identities: FormalOrdinaryInvokeIdentities,
+     |     ^^^^^^^^^^
+
+warning: method `wait_preview` is never used
+    --> crates/sos-kernel/src/production_runtime.rs:1220:25
+     |
+1219 | impl PreparedFormalOrdinaryInvokeStart {
+     | -------------------------------------- method in this implementation
+1220 |     pub(crate) const fn wait_preview(
+     |                         ^^^^^^^^^^^^
+
+warning: function `formal_service_bulk_rights` is never used
+    --> crates/sos-kernel/src/production_runtime.rs:1401:4
+     |
+1401 | fn formal_service_bulk_rights(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `formal_mm_bulk_result_required_rights` is never used
+    --> crates/sos-kernel/src/production_runtime.rs:2338:4
+     |
+2338 | fn formal_mm_bulk_result_required_rights(mode: PageShareMode) -> Rights {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `validate_formal_mm_bulk_result_proof` is never used
+    --> crates/sos-kernel/src/production_runtime.rs:2500:4
+     |
+2500 | fn validate_formal_mm_bulk_result_proof<PUB>(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `validate_formal_mm_pinned_dma_result_proof` is never used
+    --> crates/sos-kernel/src/production_runtime.rs:2753:4
+     |
+2753 | fn validate_formal_mm_pinned_dma_result_proof<PUB>(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `validate_formal_active_provider_received_invocation` is never used
+    --> crates/sos-kernel/src/production_runtime.rs:3011:4
+     |
+3011 | fn validate_formal_active_provider_received_invocation<PUB>(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `validate_formal_ordinary_invocation_wait_policy` is never used
+    --> crates/sos-kernel/src/production_runtime.rs:3275:4
+     |
+3275 | fn validate_formal_ordinary_invocation_wait_policy(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `formal_known_root_mask` is never used
+    --> crates/sos-kernel/src/production_runtime.rs:3484:4
+     |
+3484 | fn formal_known_root_mask(ledger: &BootGenerationLedger) -> Result<u16, KernelStatus> {
+     |    ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: multiple associated functions are never used
+    --> crates/sos-kernel/src/production_runtime.rs:3920:26
+     |
+3610 | / impl<PUB> ProductionRuntimeAuthority<PUB>
+3611 | | where
+3612 | |     PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+     | |______________________________________________________________________________________- associated functions in this implementation
+...
+3920 |       pub(crate) unsafe fn materialize_anonymous_backing(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+4365 |       pub(crate) unsafe fn commit_published_d90_final_release(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+4431 |       pub(crate) unsafe fn progress_failed_production_materialization(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+4524 |       pub(crate) unsafe fn close_production_inventory_rollback_with_exchange(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+4871 |       pub(crate) unsafe fn validate_formal_current_pm_trap(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+4990 |       pub(crate) unsafe fn prepare_next_generation_root_d90(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+5072 |       pub(crate) unsafe fn commit_prevalidated_generation_root_d90(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+5114 |       pub(crate) unsafe fn progress_generation_ipc_reclaim(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+5181 |       pub(crate) unsafe fn progress_generation_device_reclaim(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+5343 |       pub(crate) unsafe fn progress_generation_runtime_layout_reclaim(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+5440 |       pub(crate) unsafe fn progress_generation_address_space_reclaim(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+5573 |       pub(crate) unsafe fn generation_root_reclaim_complete(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+5632 |       pub(crate) unsafe fn progress_generation_root_final_release(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+5970 |       pub(crate) unsafe fn prepare_formal_pm_termination_into(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6145 |       pub(crate) unsafe fn validate_formal_pm_ready_failed(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6177 |       pub(crate) unsafe fn validate_formal_current_mm_trap(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6284 |       fn validate_formal_terminal_published_started_root(
+     |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6293 |       pub(crate) unsafe fn validate_formal_current_terminal_root_trap(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6326 |       pub(crate) unsafe fn validate_formal_current_terminal_root_trap_against(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6337 |       pub(crate) unsafe fn validate_formal_unhealthy_mm_trap(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6353 |       unsafe fn validate_formal_terminal_source(
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6398 |       unsafe fn validate_formal_pre_ready_mm_terminal_source(
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6408 |       pub(crate) unsafe fn validate_formal_root_terminal_current(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6433 |       pub(crate) unsafe fn prepare_formal_ready_mm_synchronous_fatal(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6469 |       pub(crate) unsafe fn prepare_formal_pre_ready_mm_synchronous_fatal(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6504 |       pub(crate) unsafe fn revalidate_formal_root_d90(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6540 |       pub(crate) unsafe fn commit_prevalidated_formal_root_d90_in_place(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6573 |       pub(crate) unsafe fn prepare_formal_ordinary_process_exit_declare(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6610 |       pub(crate) unsafe fn prepare_formal_ordinary_ready_failed(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6648 |       pub(crate) unsafe fn prepare_formal_ordinary_synchronous_fatal(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6687 |       pub(crate) unsafe fn revalidate_formal_ordinary_boot_root_d90(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6704 |       pub(crate) unsafe fn commit_prevalidated_formal_ordinary_boot_root_d90(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6727 |       pub(crate) unsafe fn commit_prevalidated_formal_ordinary_boot_root_d90_in_place(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6752 |       pub(crate) unsafe fn prepare_formal_ordinary_terminal_address_space_into(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+7543 |       pub(crate) unsafe fn validate_formal_mm_start_failed_pm_trap(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+7593 |       pub(crate) unsafe fn validate_formal_unhealthy_pm_trap(
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `next_generation` is never used
+   --> crates/sos-kernel/src/wait.rs:384:25
+    |
+375 | impl PreparedWaitResult {
+    | ----------------------- method in this implementation
+...
+384 |     pub(crate) const fn next_generation(&self) -> u32 {
+    |                         ^^^^^^^^^^^^^^^
+
+warning: method `prepare_wait_freeze_batch` is never used
+   --> crates/sos-kernel/src/wait.rs:570:8
+    |
+493 | / impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
+494 | |     WaitCore<THREADS, SOURCES, REGISTRATIONS>
+    | |_____________________________________________- method in this implementation
+...
+570 |       fn prepare_wait_freeze_batch<const BATCH: usize>(
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `outer_trap_is_ecall` is never used
+  --> crates/sos-kernel/src/uaccess.rs:30:11
+   |
+30 | unsafe fn outer_trap_is_ecall() -> bool {
+   |           ^^^^^^^^^^^^^^^^^^^
+
+warning: unused `boot_generation_ledger::BootGenerationWaitCommit` that must be used
+     --> crates/sos-kernel/src/boot_generation.rs:19066:9
+      |
+19066 | /         boot.start_production_mm(
+19067 | |             &mut ledger,
+19068 | |             lifecycle.as_mut(),
+19069 | |             &mut endpoints,
+...     |
+19079 | |         .unwrap();
+      | |_________________^
+      |
+      = note: boot readiness wakes must be delivered to the scheduler
+      = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+      |
+19066 |         let _ = boot.start_production_mm(
+      |         +++++++
+
+warning: unused `Result` that must be used
+    --> crates/sos-kernel/src/buffer.rs:2910:9
+     |
+2910 |         arena.abort_bulk_custody(prepared);
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+     |
+2910 |         let _ = arena.abort_bulk_custody(prepared);
+     |         +++++++
+
+warning: `sos-kernel` (lib test) generated 119 warnings (run `cargo fix --lib -p sos-kernel --tests` to apply 10 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running unittests src/lib.rs (target/buffer-d130-audit-cargo/debug/deps/sos_kernel-c98d7249e10ad865)
+
+thread 'lifecycle::tests::d130_j_two_frozen_owners_reserve_all_or_none_and_retry_after_abort' (23916684) has overflowed its stack
+fatal runtime error: stack overflow, aborting
+error: test failed, to rerun pass `-p sos-kernel --lib`
+
+Caused by:
+  process didn't exit successfully: `/Users/lordcasser/.codex/worktrees/buffer-custody-review/ScriptOS/target/buffer-d130-audit-cargo/debug/deps/sos_kernel-c98d7249e10ad865 'lifecycle::tests::d130_j_two_frozen_owners_reserve_all_or_none_and_retry_after_abort' --exact --nocapture` (signal: 6, SIGABRT: process abort signal)
