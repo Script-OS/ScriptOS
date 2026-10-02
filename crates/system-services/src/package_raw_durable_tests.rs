@@ -7,6 +7,7 @@ use packaging::raw_store_image::{build_raw_store_image, RawStoreImageBuildSpec};
 use shared::raw_store::{RawStoreAdmittedGeneration, RawStoreDomainId, RawStoreSegmentPageLedger};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[path = "../../packaging/tests/support/raw_store_mount.rs"]
 mod raw_store_mount;
@@ -25,19 +26,22 @@ const PROVIDER1_ELF: &[u8] =
     include_bytes!("../../packaging/tests/fixtures/native-content/provider1.elf");
 const PROVIDER1_PROVENANCE: &[u8] =
     include_bytes!("../../packaging/tests/fixtures/native-provenance/provider1.provenance");
+static NEXT_IMAGE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 fn package_domain() -> RawStoreDomainId {
     shared::system_boot::PACKAGE_RAW_STORE_DOMAIN
 }
 
 fn new_image() -> Vec<u8> {
+    let sequence = NEXT_IMAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let path: PathBuf = std::env::temp_dir().join(std::format!(
-        "scriptos-package-history-{}-{}.raw",
+        "scriptos-package-history-{}-{}-{}.raw",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        sequence,
     ));
     build_raw_store_image(RawStoreImageBuildSpec {
         output_path: &path,
