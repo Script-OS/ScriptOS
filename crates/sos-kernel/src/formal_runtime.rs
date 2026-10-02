@@ -5106,6 +5106,13 @@ pub extern "C" fn formal_resumable_idle_arm_rust() -> usize {
     {
         formal_runtime_stop();
     }
+    if unsafe { FormalRuntime::generation_terminal_idle_required(runtime) }
+        .unwrap_or_else(|_| formal_runtime_stop())
+    {
+        // The original terminal stack-reset loop owns progress; no timer or user resume is
+        // needed to obtain the PM barrier of an already failed generation.
+        unsafe { formal_kernel_idle_entry() }
+    }
     let observed_generation =
         unsafe { FormalRuntime::preflight_formal_resumable_idle_generation(runtime) }
             .unwrap_or_else(|_| formal_runtime_stop());
@@ -5518,6 +5525,56 @@ pub(crate) extern "C" fn formal_pm_terminal_continue_rust(
     unsafe { commit_formal_terminal_deschedule(runtime, publication, prepared, address_space) }
 }
 
+/// Establish the original PM barrier while all current execution/hardware is inactive.
+/// The PM's exact publication/WaitCore freeze is checked before the first PM/child mutation.
+#[cfg(any(test, target_arch = "riscv64"))]
+#[inline(never)]
+unsafe fn progress_generation_idle_pm_d90(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+) -> Result<bool, KernelStatus> {
+    if !unsafe { &*publication }.resumable_idle_publication() {
+        return Err(KernelStatus::WrongState);
+    }
+    let mut storage =
+        MaybeUninit::<crate::production_runtime::ProductionPreparedBootPmD90>::uninit();
+    let prepared = storage.as_mut_ptr();
+    if !unsafe {
+        FormalRuntime::prepare_inactive_generation_pm_termination_into(runtime, prepared)
+    }? {
+        return Ok(false);
+    }
+    let proof = unsafe { &*prepared };
+    let pm = proof.pm_root().ok_or(KernelStatus::WrongState)?;
+    let threads = proof.threads().ok_or(KernelStatus::WrongState)?;
+    let wait_freeze = proof.wait_freeze().ok_or(KernelStatus::WrongState)?;
+    let publisher =
+        FormalProcessPublication::new(publication, unsafe { FormalRuntime::waits_ptr(runtime) });
+    let frozen = publisher
+        .preflight_freeze_process_threads_exact::<PRODUCTION_THREAD_SLOTS>(pm.process(), threads)?;
+    for entry in frozen.entries() {
+        if entry.wait() != wait_freeze.active_wait(entry.thread()) {
+            return Err(KernelStatus::StalePermit);
+        }
+    }
+    let mut future = unsafe { &*publication }.preflight_formal_future_wake_batch(
+        proof.event_preview().ok_or(KernelStatus::WrongState)?,
+    )?;
+    publisher.revalidate_process_threads_exact(&frozen)?;
+    let committed = unsafe {
+        FormalRuntime::commit_prevalidated_formal_pm_termination_in_place(runtime, prepared)
+    };
+    assert_eq!(committed.wakes(), future.wakes());
+    unsafe {
+        (&mut *publication).commit_formal_future_wake_batch_in_place(
+            &mut *FormalRuntime::waits_ptr(runtime),
+            &mut future,
+        )
+    };
+    assert!(unsafe { &*publication }.resumable_idle_publication());
+    Ok(true)
+}
+
 /// One kernel-only D90 step. Preparing the scheduler projection before the root mutation
 /// keeps Waiting/WaitCore publication consistent for the next root's own freeze. Ready frames
 /// may receive their terminal wait result, but this path never selects or restores a user.
@@ -5570,6 +5627,11 @@ pub(crate) extern "C" fn formal_progress_generation_exit_rust() -> bool {
         || read_satp() != unsafe { &*publication }.kernel_idle_satp() as u64
     {
         formal_runtime_stop();
+    }
+    if unsafe { progress_generation_idle_pm_d90(runtime, publication) }
+        .unwrap_or_else(|_| formal_runtime_stop())
+    {
+        return true;
     }
     if unsafe { FormalRuntime::generation_root_reclaim_complete(runtime) }
         .unwrap_or_else(|_| formal_runtime_stop())
@@ -12259,6 +12321,108 @@ mod tests {
         ] {
             assert!(!observe.contains(forbidden), "{forbidden}");
         }
+    }
+
+    #[test]
+    fn inactive_generation_pm_barrier_rejects_unpublished_generation_without_consuming_sleep() {
+        let mut fixture = PublicationFixture::new();
+        let mut runtime_storage = Box::<MaybeUninit<FormalRuntime>>::new_uninit();
+        unsafe {
+            FormalRuntime::init_in_place(
+                runtime_storage.as_mut_ptr().cast::<FormalRuntime>(),
+                fixture.token(),
+            )
+        };
+        let runtime = runtime_storage.as_mut_ptr().cast::<FormalRuntime>();
+        let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+        let waiter = ThreadKey::new(0, 1).unwrap();
+        waits.bind_thread(waiter).unwrap();
+        let sleep = match waits
+            .prepare_wait(
+                waiter,
+                &[],
+                security::Deadline::new(100_000_000_001, 1),
+                security::Deadline::new(1, 1),
+            )
+            .unwrap()
+        {
+            crate::wait::WaitStart::Prepared(sleep) => sleep,
+            crate::wait::WaitStart::Immediate(_) => panic!("sleep must remain pending"),
+        };
+        waits
+            .commit_wait(sleep, security::Deadline::new(1, 1))
+            .unwrap();
+        let before = (
+            waits.next_deadline().unwrap(),
+            waits.registration_count(),
+            unsafe { (&*FormalRuntime::boot_generation_ptr(runtime)).phase() },
+            unsafe { (&*FormalRuntime::lifecycle_ptr(runtime)).execution_inactive() },
+        );
+        assert!(unsafe { &*fixture.state.as_ptr() }.resumable_idle_publication());
+        assert_eq!(
+            unsafe { progress_generation_idle_pm_d90(runtime, fixture.state.as_mut_ptr()) },
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(
+            (
+                waits.next_deadline().unwrap(),
+                waits.registration_count(),
+                unsafe { (&*FormalRuntime::boot_generation_ptr(runtime)).phase() },
+                unsafe { (&*FormalRuntime::lifecycle_ptr(runtime)).execution_inactive() },
+            ),
+            before
+        );
+        assert!(unsafe { &*fixture.state.as_ptr() }.resumable_idle_publication());
+    }
+
+    #[test]
+    fn inactive_generation_pm_barrier_rejects_running_publication_before_authority_access() {
+        let mut fixture = PublicationFixture::new();
+        let mut runtime_storage = Box::<MaybeUninit<FormalRuntime>>::new_uninit();
+        unsafe {
+            FormalRuntime::init_in_place(
+                runtime_storage.as_mut_ptr().cast::<FormalRuntime>(),
+                fixture.token(),
+            )
+        };
+        let runtime = runtime_storage.as_mut_ptr().cast::<FormalRuntime>();
+        let mut publication = unsafe {
+            FormalProcessPublication::new(
+                fixture.state.as_mut_ptr(),
+                FormalRuntime::waits_ptr(runtime),
+            )
+        };
+        let process = object(HandleType::Process, 0, 1);
+        let thread = object(HandleType::Thread, 0, 1);
+        publish_ready_thread(&mut publication, process, thread, 0x1001);
+        make_running(&mut publication, process, thread, 0x1001);
+        let before = unsafe {
+            let state = &*fixture.state.as_ptr();
+            (
+                state.current_thread,
+                state.current_context,
+                (*publication.thread_ptr(0)).state,
+                (*publication.thread_ptr(0)).wait,
+                (&*FormalRuntime::boot_generation_ptr(runtime)).phase(),
+            )
+        };
+        assert_eq!(
+            unsafe { progress_generation_idle_pm_d90(runtime, fixture.state.as_mut_ptr()) },
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(
+            unsafe {
+                let state = &*fixture.state.as_ptr();
+                (
+                    state.current_thread,
+                    state.current_context,
+                    (*publication.thread_ptr(0)).state,
+                    (*publication.thread_ptr(0)).wait,
+                    (&*FormalRuntime::boot_generation_ptr(runtime)).phase(),
+                )
+            },
+            before
+        );
     }
 
     #[test]

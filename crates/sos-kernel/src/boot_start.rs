@@ -295,6 +295,16 @@ impl<
         }
     }
 
+    pub(crate) fn wait_freeze(&self) -> Option<&crate::wait::PreparedWaitFreezeBatch<THREADS>> {
+        match self.state {
+            PreparedBootPmD90State::Fresh => {
+                // SAFETY: the original Fresh prepare initialized this exact PM exit proof.
+                Some(unsafe { self.pm_exit.assume_init_ref() }.wait_freeze())
+            }
+            PreparedBootPmD90State::Replay | PreparedBootPmD90State::Consumed => None,
+        }
+    }
+
     pub(crate) fn ledger_plan(&self) -> Option<&PreparedBootPmLedgerTermination> {
         match self.state {
             PreparedBootPmD90State::Fresh => {

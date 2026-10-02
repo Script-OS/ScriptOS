@@ -2059,6 +2059,29 @@ impl BootGenerationLedger {
         Ok(receipt)
     }
 
+    /// Select the canonical still-live PM for an inactive Unhealthy generation's barrier.
+    /// This is an identity observation; the caller must bind its actual lifecycle StartFact
+    /// and run the complete original PM D90 composite before it acquires any effect.
+    pub(crate) fn unhealthy_unterminated_pm(
+        &self,
+    ) -> Result<Option<BootRootMaterializationReceipt>, KernelStatus> {
+        self.preflight_published_health()?;
+        if self.phase != BootGenerationPhase::Unhealthy || self.pending_source_release().is_some() {
+            return Err(KernelStatus::WrongState);
+        }
+        let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
+        let pm_index = blueprint.pm_root_index as usize;
+        if self.root_termination_facts[pm_index].is_some() {
+            return Ok(None);
+        }
+        if self.started_mask & (1u16 << pm_index) == 0 {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.root_materialization_receipt(pm_index)
+            .map(Some)
+            .map_err(|_| KernelStatus::StalePermit)
+    }
+
     /// Select the next canonical live root after exact PM D90 closed user execution. Ordinary
     /// roots retain blueprint order and SYSTEM MM is considered only after every ordinary root.
     /// This is a read-only identity plan: the caller must still run the role-specific lifecycle
@@ -10299,6 +10322,177 @@ mod runtime_gate_tests {
         assert_eq!(
             pm_dead.unhealthy_pm_runtime_receipt(pm),
             Err(KernelStatus::ProcessExiting)
+        );
+    }
+
+    #[test]
+    fn unhealthy_unterminated_pm_selects_only_the_canonical_live_pm() {
+        let (mut healthy, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        healthy.policy_generation = healthy.generation;
+        assert_eq!(
+            healthy.unhealthy_unterminated_pm(),
+            Err(KernelStatus::WrongState)
+        );
+
+        let (mut unpublished, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        unpublished.policy_generation = unpublished.generation;
+        unpublished.phase = BootGenerationPhase::RootsMaterialized;
+        assert_eq!(
+            unpublished.unhealthy_unterminated_pm(),
+            Err(KernelStatus::WrongState)
+        );
+
+        let (mut unhealthy, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        unhealthy.policy_generation = unhealthy.generation;
+        let blueprint = unhealthy.blueprint.unwrap();
+        let pm_index = blueprint.pm_root_index as usize;
+        let before = (
+            unhealthy.phase,
+            unhealthy.generation,
+            unhealthy.policy_generation,
+            unhealthy.source_lease,
+            unhealthy.roots,
+            unhealthy.started_mask,
+            unhealthy.ready_mask,
+            unhealthy.unhealthy,
+            unhealthy.root_termination_facts,
+            unhealthy.transition_sequence,
+        );
+        let selected = unhealthy.unhealthy_unterminated_pm().unwrap().unwrap();
+        let canonical_pm = unhealthy.roots[pm_index].unwrap();
+        assert_eq!(selected, canonical_pm);
+        assert_eq!(selected.root_index() as usize, pm_index);
+        assert_eq!(selected.generation(), unhealthy.generation.unwrap());
+        for index in 0..blueprint.root_count as usize {
+            if index != pm_index {
+                assert_ne!(
+                    selected.process(),
+                    unhealthy.roots[index].unwrap().process()
+                );
+            }
+        }
+        assert_eq!(
+            (
+                unhealthy.phase,
+                unhealthy.generation,
+                unhealthy.policy_generation,
+                unhealthy.source_lease,
+                unhealthy.roots,
+                unhealthy.started_mask,
+                unhealthy.ready_mask,
+                unhealthy.unhealthy,
+                unhealthy.root_termination_facts,
+                unhealthy.transition_sequence,
+            ),
+            before
+        );
+
+        let (mut terminated, _process, _source, mut waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        terminated.policy_generation = terminated.generation;
+        let pm_index = terminated.blueprint.unwrap().pm_root_index as usize;
+        let pm = terminated.roots[pm_index].unwrap();
+        let plan = terminated
+            .preflight_pm_loss_with_wait(pm.process(), &waits)
+            .unwrap();
+        let pm_termination = TerminationFact {
+            process: pm.process(),
+            exit: ExitOperationId::new(702).unwrap(),
+            cause: TerminationCause::Fault,
+            actor: TerminationActor::Kernel,
+            status: 10,
+            lifecycle_epoch: pm.prepared_lifecycle_epoch(),
+            address_space: Some(pm.address_space()),
+            context: Some(pm.expected_context()),
+            attachment_count: 0,
+            attachments: [None; crate::capability::MAX_HANDLES_PER_PROCESS],
+        };
+        let _ = terminated.commit_pm_termination_with_wait(
+            plan,
+            pm_termination,
+            [None; MAX_BOOT_ROOTS],
+            &mut waits,
+        );
+        assert_eq!(terminated.unhealthy_unterminated_pm(), Ok(None));
+    }
+
+    #[test]
+    fn unhealthy_unterminated_pm_rejects_source_generation_and_owner_drift_without_mutation() {
+        let (mut source_generation, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        source_generation.policy_generation = source_generation.generation;
+        source_generation.roots[0].as_mut().unwrap().generation =
+            BootGenerationId::new(92).unwrap();
+        let before_source_generation = (
+            source_generation.phase,
+            source_generation.generation,
+            source_generation.policy_generation,
+            source_generation.source_lease,
+            source_generation.roots,
+            source_generation.started_mask,
+            source_generation.ready_mask,
+            source_generation.unhealthy,
+            source_generation.root_termination_facts,
+            source_generation.transition_sequence,
+        );
+        assert_eq!(
+            source_generation.unhealthy_unterminated_pm(),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            (
+                source_generation.phase,
+                source_generation.generation,
+                source_generation.policy_generation,
+                source_generation.source_lease,
+                source_generation.roots,
+                source_generation.started_mask,
+                source_generation.ready_mask,
+                source_generation.unhealthy,
+                source_generation.root_termination_facts,
+                source_generation.transition_sequence,
+            ),
+            before_source_generation
+        );
+
+        let (mut owner, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        owner.policy_generation = owner.generation;
+        let other_root_process = owner.roots[1].unwrap().process();
+        owner.roots[0].as_mut().unwrap().process = other_root_process;
+        let before_owner = (
+            owner.phase,
+            owner.generation,
+            owner.policy_generation,
+            owner.source_lease,
+            owner.roots,
+            owner.started_mask,
+            owner.ready_mask,
+            owner.unhealthy,
+            owner.root_termination_facts,
+            owner.transition_sequence,
+        );
+        assert_eq!(
+            owner.unhealthy_unterminated_pm(),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            (
+                owner.phase,
+                owner.generation,
+                owner.policy_generation,
+                owner.source_lease,
+                owner.roots,
+                owner.started_mask,
+                owner.ready_mask,
+                owner.unhealthy,
+                owner.root_termination_facts,
+                owner.transition_sequence,
+            ),
+            before_owner
         );
     }
 

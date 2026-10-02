@@ -5862,6 +5862,55 @@ where
         lifecycle.preflight_address_space_switch(Some(address_space), None, virtual_hart)
     }
 
+    /// An inactive Unhealthy generation must enter terminal progress, even when PM is sleeping.
+    /// Healthy generations retain the original resumable-idle timer/source semantics.
+    pub(crate) unsafe fn generation_terminal_idle_required(
+        target: *mut Self,
+    ) -> Result<bool, KernelStatus> {
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        if !lifecycle.execution_inactive() {
+            return Err(KernelStatus::WrongState);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        ledger.preflight_published_health()?;
+        Ok(ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Unhealthy)
+    }
+
+    /// Prepare the original PM barrier from retained generation identity, without manufacturing
+    /// CurrentExecution. Only the inactive terminal gate may request this kernel termination.
+    ///
+    /// # Safety
+    /// The caller owns the idle mutation gate and provides disjoint exclusive output storage.
+    pub(crate) unsafe fn prepare_inactive_generation_pm_termination_into(
+        target: *mut Self,
+        output: *mut ProductionPreparedBootPmD90,
+    ) -> Result<bool, KernelStatus> {
+        if !unsafe { Self::generation_terminal_idle_required(target) }? {
+            return Ok(false);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let Some(pm) = ledger.unhealthy_unterminated_pm()? else {
+            return Ok(false);
+        };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let start = lifecycle.start_fact(pm.process())?;
+        if ledger.unhealthy_pm_runtime_receipt(start)? != pm {
+            return Err(KernelStatus::StalePermit);
+        }
+        unsafe {
+            Self::prepare_production_pm_termination_for_process(
+                target,
+                pm.process(),
+                TerminationCause::Killed,
+                TerminationActor::Kernel,
+                KernelStatus::ProcessExiting as u64,
+                None,
+                output,
+            )
+        }?;
+        Ok(true)
+    }
+
     /// Prepare the exact current formal PM D90 transaction directly into source-owned scratch.
     /// The terminal-only ledger projection admits the canonical PM in either Active or Unhealthy
     /// without changing the narrower runtime trap classifier. The caller retains the production
