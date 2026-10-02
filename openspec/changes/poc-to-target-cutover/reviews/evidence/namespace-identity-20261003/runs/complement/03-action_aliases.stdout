@@ -1,0 +1,7 @@
+
+running 2 tests
+test native_service_assembly::joint_provider::action_aliases_are_retained_for_checked_instances ... ok
+test native_service_assembly::joint_provider::action_aliases_require_valid_targets_order_and_capacity ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 73 filtered out; finished in 0.03s
+

@@ -1,0 +1,5 @@
+ScriptOS corpus declared environment v1
+os=macos
+arch=aarch64
+output-directory="/Users/lordcasser/workspace/projects/ScriptOS/target/review-2026-09-13/h4-terminal-ack/corpus-rebuild-2026-09-13/native-content-1"
+input-set=output directory and tool observations; not a hermetic-host assertion

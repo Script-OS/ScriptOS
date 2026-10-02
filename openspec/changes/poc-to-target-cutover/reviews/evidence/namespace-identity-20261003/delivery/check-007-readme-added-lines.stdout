@@ -1,0 +1,7 @@
+diff --git a/openspec/changes/README.md b/openspec/changes/README.md
+index 66ceee8d..3ce9a832 100644
+--- a/openspec/changes/README.md
++++ b/openspec/changes/README.md
+@@ -40,0 +41,2 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
++[namespace/装配身份逐项审计](poc-to-target-cutover/reviews/20261003-namespace-identity.md)核对26项同源七根、direct exports、full/related投影、owner/Action分域、source-bound身份、导入与消费者边界，未确认新的实现修正。16条命令82个唯一既有host tests通过，无新测试补丁；两个专属Cargo缓存均清理。完整静态选择不授予AssemblyHead/ActionHandle/VFS运行权，普通登录、shell和`/app`/`/deps`仍待原C5门；本轮仅交付审计证据，不重复立项或推进apply。
++

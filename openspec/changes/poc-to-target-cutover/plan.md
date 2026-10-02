@@ -97,6 +97,8 @@ C4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体
 
 **当前独立审计（2026-10-03，LIFE-1 / 普通启动事务）**：逐项核对20项Prepare/Stage/Commit/Close、exact coordinator、escrow/rollback、seal/PTE及production publication条款，确认初始Stack selector未核kind与pager/population，[栈绑定修正项](../start-stack-binding-integrity/proposal.md)PROPOSED；两项隔离host观察分别接受原Anonymous/FullyMapped/无guard的TLS record和ServicePager FullyMapped Stack，不能直接作正确性回归合入。原2026-08-31请求deadline等号债务仍未修，既有formal route在deadline=now成功三步，[独立机械项](../request-deadline-boundary-integrity/proposal.md)不改变grant ceiling。[MappingSet v7/v6副本冲突](../layout-digest-contract-reconciliation/proposal.md)与[Startup ABI/current production证据](../startup-current-evidence-reconciliation/proposal.md)另立文档项，均未实施。48项唯一既有host tests、两项错误现状观察通过，共30命令；[逐项报告及Git证据](reviews/20261003-start-transaction.md)保全原日志、输入/LIFE-1片段SHA和102行纯test补丁。专属targets清理前754112/755160KiB，已删除，review worktree已归档；主线Rust/权威正文/预算不变，无新QEMU/RV64/普通User验收，不重开C4或推进C5 apply/登录、shell及`/app`/`/deps`。
 
+**当前独立审计（2026-10-03，namespace / 装配身份）**：按task 4.2和ASM-1/NATIVE-1/VFS-1–3核对26项同源Content/State、七根/外部view、full/related、Action域、Assembly→Action/LoadPlan单向身份、导入重验和真实消费者边界，未确认新的实现修正。首轮69项及无重叠补集13项既有host tests通过，共16命令82 unique；N05 symlink静态描述、N18跨实例writer专项仅源码/测试声明核对，未冒充本轮执行。完整[逐项报告与Git保全证据](reviews/20261003-namespace-identity.md)保存原日志、runner、输入/任务SHA及机器初始不存在/清理记录；两个专属target清理前506088/534072KiB，均已删除。实际assembler Entry仍为C4无用户preparation；本轮无主线Rust/权威正文/新测试/QEMU/RV64改动，不新增无具体问题的change，不代签AssemblyHead/ActionHandle/VFS/普通User运行或推进C5 apply。
+
 **范围闸门（2026-09-09，临时§137）**：允许分别构建并验证四新root工件；只有四domain/staging、
 catalog/profile、初始授权、内核准入/回收和实际资源预算共同闭合后，才运行exact十一根test generation。
 所有新格式共用host/VU的单一wire source，不在kernel引入包解析、依赖求解或业务authority。

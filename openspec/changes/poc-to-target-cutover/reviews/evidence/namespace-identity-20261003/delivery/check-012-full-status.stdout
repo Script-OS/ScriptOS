@@ -1,0 +1,18 @@
+ M openspec/changes/README.md
+ M openspec/changes/poc-to-target-cutover/plan.md
+?? .agent/
+?? .claude/
+?? .codebuddy/
+?? .codex/
+?? .continue/
+?? .cursor/
+?? .gemini/
+?? .github/
+?? .kiro/
+?? .opencode/
+?? .qoder/
+?? .roo/
+?? .trae/
+?? .windsurf/
+?? openspec/changes/poc-to-target-cutover/reviews/20261003-namespace-identity.md
+?? openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/

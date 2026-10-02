@@ -1,0 +1,15 @@
+
+running 10 tests
+test native_service_assembly::joint_provider::selection_retains_optional_grants_and_namespace_choices ... ok
+test native_service_assembly::joint_provider::empty_native_selection_accepts_empty_policy_and_rejects_extra_rows ... ok
+test native_service_assembly::joint_provider::joint_input_rejects_ambiguous_selection_domain_and_namespace ... ok
+test native_service_assembly::joint_provider::selection_retains_original_policy_even_when_effective_intersection_is_equal ... ok
+test native_service_assembly::joint_provider::selection_commits_grant_source_and_limits_without_changing_code ... ok
+test native_service_assembly::joint_provider::selection_commits_each_resource_ceiling_period_and_action_target ... ok
+test native_service_assembly::joint_provider::environment_selection_is_retained_without_changing_code_namespace_or_provider_policy ... ok
+test native_service_assembly::joint_provider::service_boundaries::native_identity_digests_use_canonical_selection_and_action_bytes ... ok
+test native_service_assembly::joint_provider::service_boundaries::workspace_selection_projection_is_owner_scoped_and_canonical ... ok
+test native_service_assembly::joint_provider::complete_native_selection_import_rebuilds_all_checked_inputs_before_callback ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 65 filtered out; finished in 0.22s
+

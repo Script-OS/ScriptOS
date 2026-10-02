@@ -1,0 +1,2972 @@
+[
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/assembly-native-vfs-task-input.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/assembly-native-vfs-task-input.md"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/assembly-native-vfs-task-input.md",
+    "started_utc": "2026-10-02T23:13:41.618702+00:00",
+    "finished_utc": "2026-10-02T23:13:41.627359+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/assembly-native-vfs-task-input.md:82: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved task/design source slice"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/delivery/evidence-verifier.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/delivery/evidence-verifier.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/delivery/evidence-verifier.stderr",
+    "started_utc": "2026-10-02T23:13:41.627489+00:00",
+    "finished_utc": "2026-10-02T23:13:41.635669+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/delivery/evidence-verifier.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/delivery/evidence-verifier.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/delivery/evidence-verifier.stdout",
+    "started_utc": "2026-10-02T23:13:41.635789+00:00",
+    "finished_utc": "2026-10-02T23:13:41.643565+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/delivery/initial-command-results.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/delivery/initial-command-results.json"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/delivery/initial-command-results.json",
+    "started_utc": "2026-10-02T23:13:41.643668+00:00",
+    "finished_utc": "2026-10-02T23:13:41.651151+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/delivery/openspec-strict.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/delivery/openspec-strict.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/delivery/openspec-strict.stderr",
+    "started_utc": "2026-10-02T23:13:41.651253+00:00",
+    "finished_utc": "2026-10-02T23:13:41.658767+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/delivery/openspec-strict.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/delivery/openspec-strict.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/delivery/openspec-strict.stdout",
+    "started_utc": "2026-10-02T23:13:41.658861+00:00",
+    "finished_utc": "2026-10-02T23:13:41.666453+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/input-index.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/input-index.json"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/input-index.json",
+    "started_utc": "2026-10-02T23:13:41.666553+00:00",
+    "finished_utc": "2026-10-02T23:13:41.674021+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/Cargo.lock",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/Cargo.lock"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/Cargo.lock",
+    "started_utc": "2026-10-02T23:13:41.674120+00:00",
+    "finished_utc": "2026-10-02T23:13:41.681693+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/Cargo.toml",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/Cargo.toml"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/Cargo.toml",
+    "started_utc": "2026-10-02T23:13:41.681789+00:00",
+    "finished_utc": "2026-10-02T23:13:41.689209+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/Cargo.toml",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/Cargo.toml"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/Cargo.toml",
+    "started_utc": "2026-10-02T23:13:41.689310+00:00",
+    "finished_utc": "2026-10-02T23:13:41.696831+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/dependency_bindings.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/dependency_bindings.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/dependency_bindings.rs",
+    "started_utc": "2026-10-02T23:13:41.696944+00:00",
+    "finished_utc": "2026-10-02T23:13:41.704702+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/external_views.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/external_views.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/external_views.rs",
+    "started_utc": "2026-10-02T23:13:41.704818+00:00",
+    "finished_utc": "2026-10-02T23:13:41.712472+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/initial_capability_bindings.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/initial_capability_bindings.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/initial_capability_bindings.rs",
+    "started_utc": "2026-10-02T23:13:41.712578+00:00",
+    "finished_utc": "2026-10-02T23:13:41.719998+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/lib.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/lib.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/lib.rs",
+    "started_utc": "2026-10-02T23:13:41.720105+00:00",
+    "finished_utc": "2026-10-02T23:13:41.728386+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/namespace_bindings.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/namespace_bindings.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/namespace_bindings.rs",
+    "started_utc": "2026-10-02T23:13:41.728517+00:00",
+    "finished_utc": "2026-10-02T23:13:41.736396+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/namespace_projection.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/namespace_projection.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/namespace_projection.rs",
+    "started_utc": "2026-10-02T23:13:41.736512+00:00",
+    "finished_utc": "2026-10-02T23:13:41.744142+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_capability_bindings.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_capability_bindings.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_capability_bindings.rs",
+    "started_utc": "2026-10-02T23:13:41.744242+00:00",
+    "finished_utc": "2026-10-02T23:13:41.751661+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_correspondence.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_correspondence.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_correspondence.rs",
+    "started_utc": "2026-10-02T23:13:41.751770+00:00",
+    "finished_utc": "2026-10-02T23:13:41.759112+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_deployment_bindings.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_deployment_bindings.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_deployment_bindings.rs",
+    "started_utc": "2026-10-02T23:13:41.759232+00:00",
+    "finished_utc": "2026-10-02T23:13:41.766681+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_load_plan.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_load_plan.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_load_plan.rs",
+    "started_utc": "2026-10-02T23:13:41.766790+00:00",
+    "finished_utc": "2026-10-02T23:13:41.774179+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_selection.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_selection.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_selection.rs",
+    "started_utc": "2026-10-02T23:13:41.774298+00:00",
+    "finished_utc": "2026-10-02T23:13:41.781858+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_selection_import.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_selection_import.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_selection_import.rs",
+    "started_utc": "2026-10-02T23:13:41.781973+00:00",
+    "finished_utc": "2026-10-02T23:13:41.789466+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_service_bindings.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_service_bindings.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/native_service_bindings.rs",
+    "started_utc": "2026-10-02T23:13:41.789579+00:00",
+    "finished_utc": "2026-10-02T23:13:41.796808+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/state_bindings.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/state_bindings.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/src/state_bindings.rs",
+    "started_utc": "2026-10-02T23:13:41.796908+00:00",
+    "finished_utc": "2026-10-02T23:13:41.804088+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/dependency_bindings.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/dependency_bindings.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/dependency_bindings.rs",
+    "started_utc": "2026-10-02T23:13:41.804193+00:00",
+    "finished_utc": "2026-10-02T23:13:41.811512+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/dependency_resources_services.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/dependency_resources_services.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/dependency_resources_services.rs",
+    "started_utc": "2026-10-02T23:13:41.811652+00:00",
+    "finished_utc": "2026-10-02T23:13:41.820034+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/external_views.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/external_views.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/external_views.rs",
+    "started_utc": "2026-10-02T23:13:41.820141+00:00",
+    "finished_utc": "2026-10-02T23:13:41.827672+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/builder.pub",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/builder.pub"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/builder.pub",
+    "started_utc": "2026-10-02T23:13:41.828123+00:00",
+    "finished_utc": "2026-10-02T23:13:41.835396+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/builder.record",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/builder.record"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/builder.record",
+    "started_utc": "2026-10-02T23:13:41.835509+00:00",
+    "finished_utc": "2026-10-02T23:13:41.842799+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/cargo.record",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/cargo.record"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/cargo.record",
+    "started_utc": "2026-10-02T23:13:41.842907+00:00",
+    "finished_utc": "2026-10-02T23:13:41.850164+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/codegen.record",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/codegen.record"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/codegen.record",
+    "started_utc": "2026-10-02T23:13:41.850271+00:00",
+    "finished_utc": "2026-10-02T23:13:41.857433+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/compiler.record",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/compiler.record"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/compiler.record",
+    "started_utc": "2026-10-02T23:13:41.857554+00:00",
+    "finished_utc": "2026-10-02T23:13:41.864777+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/environment.record",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/environment.record"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/environment.record",
+    "started_utc": "2026-10-02T23:13:41.864938+00:00",
+    "finished_utc": "2026-10-02T23:13:41.872207+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/linker-script.record",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/linker-script.record"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/linker-script.record",
+    "started_utc": "2026-10-02T23:13:41.872319+00:00",
+    "finished_utc": "2026-10-02T23:13:41.879519+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/second-cargo.record",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/second-cargo.record"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/second-cargo.record",
+    "started_utc": "2026-10-02T23:13:41.879736+00:00",
+    "finished_utc": "2026-10-02T23:13:41.886897+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/second-codegen.record",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/second-codegen.record"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/second-codegen.record",
+    "started_utc": "2026-10-02T23:13:41.887014+00:00",
+    "finished_utc": "2026-10-02T23:13:41.894127+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/second-environment.record",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/second-environment.record"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/second-environment.record",
+    "started_utc": "2026-10-02T23:13:41.894261+00:00",
+    "finished_utc": "2026-10-02T23:13:41.901826+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/source-revision.record",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/source-revision.record"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/source-revision.record",
+    "started_utc": "2026-10-02T23:13:41.901976+00:00",
+    "finished_utc": "2026-10-02T23:13:41.909526+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/target-spec.record",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/target-spec.record"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/fixtures/native-provenance/target-spec.record",
+    "started_utc": "2026-10-02T23:13:41.909635+00:00",
+    "finished_utc": "2026-10-02T23:13:41.917009+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/namespace_bindings.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/namespace_bindings.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/namespace_bindings.rs",
+    "started_utc": "2026-10-02T23:13:41.917121+00:00",
+    "finished_utc": "2026-10-02T23:13:41.924534+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/namespace_state_bindings.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/namespace_state_bindings.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/namespace_state_bindings.rs",
+    "started_utc": "2026-10-02T23:13:41.924651+00:00",
+    "finished_utc": "2026-10-02T23:13:41.932469+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/state_bindings.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/state_bindings.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/packaging/tests/state_bindings.rs",
+    "started_utc": "2026-10-02T23:13:41.932613+00:00",
+    "finished_utc": "2026-10-02T23:13:41.940379+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/shared/src/bootstrap_preparation.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/shared/src/bootstrap_preparation.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/shared/src/bootstrap_preparation.rs",
+    "started_utc": "2026-10-02T23:13:41.940485+00:00",
+    "finished_utc": "2026-10-02T23:13:41.947825+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/system-services/src/assembler_prepare.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/system-services/src/assembler_prepare.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/system-services/src/assembler_prepare.rs",
+    "started_utc": "2026-10-02T23:13:41.947978+00:00",
+    "finished_utc": "2026-10-02T23:13:41.955234+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/system-services/src/assembler_runtime.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/system-services/src/assembler_runtime.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/system-services/src/assembler_runtime.rs",
+    "started_utc": "2026-10-02T23:13:41.955337+00:00",
+    "finished_utc": "2026-10-02T23:13:41.962621+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/system-services/src/bin/assembler.rs",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/system-services/src/bin/assembler.rs"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/crates/system-services/src/bin/assembler.rs",
+    "started_utc": "2026-10-02T23:13:41.962734+00:00",
+    "finished_utc": "2026-10-02T23:13:41.970144+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/architecture/foundations/authority-and-trust.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/architecture/foundations/authority-and-trust.md"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/architecture/foundations/authority-and-trust.md",
+    "started_utc": "2026-10-02T23:13:41.970257+00:00",
+    "finished_utc": "2026-10-02T23:13:41.977515+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/architecture/storage/namespace-layout.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/architecture/storage/namespace-layout.md"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/architecture/storage/namespace-layout.md",
+    "started_utc": "2026-10-02T23:13:41.977622+00:00",
+    "finished_utc": "2026-10-02T23:13:41.985920+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/architecture/system-model/object-and-identity-model.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/architecture/system-model/object-and-identity-model.md"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/architecture/system-model/object-and-identity-model.md",
+    "started_utc": "2026-10-02T23:13:41.986047+00:00",
+    "finished_utc": "2026-10-02T23:13:41.993929+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/architecture/workspace/app-deps-safe-data.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/architecture/workspace/app-deps-safe-data.md"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/architecture/workspace/app-deps-safe-data.md",
+    "started_utc": "2026-10-02T23:13:41.994036+00:00",
+    "finished_utc": "2026-10-02T23:13:42.001369+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/architecture/workspace/lifecycle.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/architecture/workspace/lifecycle.md"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/architecture/workspace/lifecycle.md",
+    "started_utc": "2026-10-02T23:13:42.001476+00:00",
+    "finished_utc": "2026-10-02T23:13:42.008729+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/decisions/D066-ipc-and-original-design.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/decisions/D066-ipc-and-original-design.md"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/docs/decisions/D066-ipc-and-original-design.md",
+    "started_utc": "2026-10-02T23:13:42.008848+00:00",
+    "finished_utc": "2026-10-02T23:13:42.016297+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/openspec/changes/poc-to-target-cutover/assembly-identity-design.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/openspec/changes/poc-to-target-cutover/assembly-identity-design.md"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/openspec/changes/poc-to-target-cutover/assembly-identity-design.md",
+    "started_utc": "2026-10-02T23:13:42.016415+00:00",
+    "finished_utc": "2026-10-02T23:13:42.023806+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/openspec/changes/poc-to-target-cutover/namespace-authority-design.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/openspec/changes/poc-to-target-cutover/namespace-authority-design.md"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/openspec/changes/poc-to-target-cutover/namespace-authority-design.md",
+    "started_utc": "2026-10-02T23:13:42.023912+00:00",
+    "finished_utc": "2026-10-02T23:13:42.031159+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/openspec/changes/poc-to-target-cutover/namespace-input-design.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/openspec/changes/poc-to-target-cutover/namespace-input-design.md"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/openspec/changes/poc-to-target-cutover/namespace-input-design.md",
+    "started_utc": "2026-10-02T23:13:42.031263+00:00",
+    "finished_utc": "2026-10-02T23:13:42.038480+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/openspec/changes/poc-to-target-cutover/native-action-design.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/openspec/changes/poc-to-target-cutover/native-action-design.md"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/inputs/openspec/changes/poc-to-target-cutover/native-action-design.md",
+    "started_utc": "2026-10-02T23:13:42.038587+00:00",
+    "finished_utc": "2026-10-02T23:13:42.045772+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original input copy"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/manifest.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/manifest.json"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/manifest.json",
+    "started_utc": "2026-10-02T23:13:42.045862+00:00",
+    "finished_utc": "2026-10-02T23:13:42.052978+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/namespace-identity-evidence-inventory.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/namespace-identity-evidence-inventory.md"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/namespace-identity-evidence-inventory.md",
+    "started_utc": "2026-10-02T23:13:42.053067+00:00",
+    "finished_utc": "2026-10-02T23:13:42.060328+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/plan-state-input.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/plan-state-input.md"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/plan-state-input.md",
+    "started_utc": "2026-10-02T23:13:42.060479+00:00",
+    "finished_utc": "2026-10-02T23:13:42.068676+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/plan-state-input.md:3198: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved task/design source slice"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/01-namespace_bindings.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/01-namespace_bindings.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/01-namespace_bindings.stderr",
+    "started_utc": "2026-10-02T23:13:42.068777+00:00",
+    "finished_utc": "2026-10-02T23:13:42.076030+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/01-namespace_bindings.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/01-namespace_bindings.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/01-namespace_bindings.stdout",
+    "started_utc": "2026-10-02T23:13:42.076128+00:00",
+    "finished_utc": "2026-10-02T23:13:42.083272+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/01-namespace_bindings.stdout:16: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/02-namespace_state_bindings.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/02-namespace_state_bindings.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/02-namespace_state_bindings.stderr",
+    "started_utc": "2026-10-02T23:13:42.083373+00:00",
+    "finished_utc": "2026-10-02T23:13:42.090565+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/02-namespace_state_bindings.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/02-namespace_state_bindings.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/02-namespace_state_bindings.stdout",
+    "started_utc": "2026-10-02T23:13:42.090655+00:00",
+    "finished_utc": "2026-10-02T23:13:42.097798+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/02-namespace_state_bindings.stdout:6: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/03-dependency_bindings.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/03-dependency_bindings.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/03-dependency_bindings.stderr",
+    "started_utc": "2026-10-02T23:13:42.097899+00:00",
+    "finished_utc": "2026-10-02T23:13:42.105130+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/03-dependency_bindings.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/03-dependency_bindings.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/03-dependency_bindings.stdout",
+    "started_utc": "2026-10-02T23:13:42.105221+00:00",
+    "finished_utc": "2026-10-02T23:13:42.112450+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/03-dependency_bindings.stdout:20: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/04-state_bindings.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/04-state_bindings.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/04-state_bindings.stderr",
+    "started_utc": "2026-10-02T23:13:42.112543+00:00",
+    "finished_utc": "2026-10-02T23:13:42.120388+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/04-state_bindings.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/04-state_bindings.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/04-state_bindings.stdout",
+    "started_utc": "2026-10-02T23:13:42.120505+00:00",
+    "finished_utc": "2026-10-02T23:13:42.128086+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/04-state_bindings.stdout:15: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/05-external_views.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/05-external_views.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/05-external_views.stderr",
+    "started_utc": "2026-10-02T23:13:42.128184+00:00",
+    "finished_utc": "2026-10-02T23:13:42.135584+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/05-external_views.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/05-external_views.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/05-external_views.stdout",
+    "started_utc": "2026-10-02T23:13:42.135685+00:00",
+    "finished_utc": "2026-10-02T23:13:42.143124+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/05-external_views.stdout:15: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/06-native-selection.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/06-native-selection.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/06-native-selection.stderr",
+    "started_utc": "2026-10-02T23:13:42.143213+00:00",
+    "finished_utc": "2026-10-02T23:13:42.150507+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/06-native-selection.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/06-native-selection.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/06-native-selection.stdout",
+    "started_utc": "2026-10-02T23:13:42.150608+00:00",
+    "finished_utc": "2026-10-02T23:13:42.157842+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/06-native-selection.stdout:15: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/07-native-correspondence.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/07-native-correspondence.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/07-native-correspondence.stderr",
+    "started_utc": "2026-10-02T23:13:42.157938+00:00",
+    "finished_utc": "2026-10-02T23:13:42.165547+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/07-native-correspondence.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/07-native-correspondence.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/07-native-correspondence.stdout",
+    "started_utc": "2026-10-02T23:13:42.165650+00:00",
+    "finished_utc": "2026-10-02T23:13:42.173359+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/07-native-correspondence.stdout:8: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/08-native-initial-capability.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/08-native-initial-capability.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/08-native-initial-capability.stderr",
+    "started_utc": "2026-10-02T23:13:42.173456+00:00",
+    "finished_utc": "2026-10-02T23:13:42.180919+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/08-native-initial-capability.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/08-native-initial-capability.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/08-native-initial-capability.stdout",
+    "started_utc": "2026-10-02T23:13:42.181022+00:00",
+    "finished_utc": "2026-10-02T23:13:42.189169+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/08-native-initial-capability.stdout:13: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/09-native-namespace-assembler.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/09-native-namespace-assembler.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/09-native-namespace-assembler.stderr",
+    "started_utc": "2026-10-02T23:13:42.189278+00:00",
+    "finished_utc": "2026-10-02T23:13:42.197065+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/09-native-namespace-assembler.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/09-native-namespace-assembler.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/09-native-namespace-assembler.stdout",
+    "started_utc": "2026-10-02T23:13:42.197229+00:00",
+    "finished_utc": "2026-10-02T23:13:42.204948+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/09-native-namespace-assembler.stdout:6: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/cleanup-du.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/cleanup-du.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/cleanup-du.stderr",
+    "started_utc": "2026-10-02T23:13:42.205061+00:00",
+    "finished_utc": "2026-10-02T23:13:42.212469+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/cleanup-du.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/cleanup-du.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/cleanup-du.stdout",
+    "started_utc": "2026-10-02T23:13:42.212567+00:00",
+    "finished_utc": "2026-10-02T23:13:42.219768+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/commands.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/commands.json"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/commands.json",
+    "started_utc": "2026-10-02T23:13:42.219864+00:00",
+    "finished_utc": "2026-10-02T23:13:42.227163+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/01-related_projection.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/01-related_projection.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/01-related_projection.stderr",
+    "started_utc": "2026-10-02T23:13:42.227266+00:00",
+    "finished_utc": "2026-10-02T23:13:42.234342+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/01-related_projection.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/01-related_projection.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/01-related_projection.stdout",
+    "started_utc": "2026-10-02T23:13:42.234438+00:00",
+    "finished_utc": "2026-10-02T23:13:42.241574+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/01-related_projection.stdout:8: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/02-same_action_name_is_resolved_by_workspace_and_user_domain.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/02-same_action_name_is_resolved_by_workspace_and_user_domain.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/02-same_action_name_is_resolved_by_workspace_and_user_domain.stderr",
+    "started_utc": "2026-10-02T23:13:42.241670+00:00",
+    "finished_utc": "2026-10-02T23:13:42.248855+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/02-same_action_name_is_resolved_by_workspace_and_user_domain.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/02-same_action_name_is_resolved_by_workspace_and_user_domain.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/02-same_action_name_is_resolved_by_workspace_and_user_domain.stdout",
+    "started_utc": "2026-10-02T23:13:42.248960+00:00",
+    "finished_utc": "2026-10-02T23:13:42.256180+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/02-same_action_name_is_resolved_by_workspace_and_user_domain.stdout:6: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/03-action_aliases.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/03-action_aliases.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/03-action_aliases.stderr",
+    "started_utc": "2026-10-02T23:13:42.256273+00:00",
+    "finished_utc": "2026-10-02T23:13:42.263556+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/03-action_aliases.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/03-action_aliases.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/03-action_aliases.stdout",
+    "started_utc": "2026-10-02T23:13:42.263656+00:00",
+    "finished_utc": "2026-10-02T23:13:42.270947+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/03-action_aliases.stdout:7: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/04-external_targets.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/04-external_targets.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/04-external_targets.stderr",
+    "started_utc": "2026-10-02T23:13:42.271055+00:00",
+    "finished_utc": "2026-10-02T23:13:42.278252+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/04-external_targets.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/04-external_targets.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/04-external_targets.stdout",
+    "started_utc": "2026-10-02T23:13:42.278348+00:00",
+    "finished_utc": "2026-10-02T23:13:42.285558+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/04-external_targets.stdout:9: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/05-native_content_and_related_digests.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/05-native_content_and_related_digests.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/05-native_content_and_related_digests.stderr",
+    "started_utc": "2026-10-02T23:13:42.285664+00:00",
+    "finished_utc": "2026-10-02T23:13:42.292810+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/05-native_content_and_related_digests.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/05-native_content_and_related_digests.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/05-native_content_and_related_digests.stdout",
+    "started_utc": "2026-10-02T23:13:42.292914+00:00",
+    "finished_utc": "2026-10-02T23:13:42.300043+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/05-native_content_and_related_digests.stdout:6: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/06-runtime_shared_use_and_provider_self_cycle.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/06-runtime_shared_use_and_provider_self_cycle.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/06-runtime_shared_use_and_provider_self_cycle.stderr",
+    "started_utc": "2026-10-02T23:13:42.300147+00:00",
+    "finished_utc": "2026-10-02T23:13:42.307371+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/06-runtime_shared_use_and_provider_self_cycle.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/06-runtime_shared_use_and_provider_self_cycle.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/06-runtime_shared_use_and_provider_self_cycle.stdout",
+    "started_utc": "2026-10-02T23:13:42.307467+00:00",
+    "finished_utc": "2026-10-02T23:13:42.314647+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/06-runtime_shared_use_and_provider_self_cycle.stdout:6: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/07-native-correspondence-lib.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/07-native-correspondence-lib.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/07-native-correspondence-lib.stderr",
+    "started_utc": "2026-10-02T23:13:42.314746+00:00",
+    "finished_utc": "2026-10-02T23:13:42.322151+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/07-native-correspondence-lib.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/07-native-correspondence-lib.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/07-native-correspondence-lib.stdout",
+    "started_utc": "2026-10-02T23:13:42.322279+00:00",
+    "finished_utc": "2026-10-02T23:13:42.329937+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/07-native-correspondence-lib.stdout:6: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/cleanup-du.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/cleanup-du.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/cleanup-du.stderr",
+    "started_utc": "2026-10-02T23:13:42.330031+00:00",
+    "finished_utc": "2026-10-02T23:13:42.337183+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/cleanup-du.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/cleanup-du.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/cleanup-du.stdout",
+    "started_utc": "2026-10-02T23:13:42.337296+00:00",
+    "finished_utc": "2026-10-02T23:13:42.344637+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/commands.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/commands.json"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/commands.json",
+    "started_utc": "2026-10-02T23:13:42.344739+00:00",
+    "finished_utc": "2026-10-02T23:13:42.351826+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/final.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/final.json"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/final.json",
+    "started_utc": "2026-10-02T23:13:42.351924+00:00",
+    "finished_utc": "2026-10-02T23:13:42.359023+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-cargo.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-cargo.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-cargo.stderr",
+    "started_utc": "2026-10-02T23:13:42.359117+00:00",
+    "finished_utc": "2026-10-02T23:13:42.366177+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-cargo.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-cargo.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-cargo.stdout",
+    "started_utc": "2026-10-02T23:13:42.366284+00:00",
+    "finished_utc": "2026-10-02T23:13:42.373558+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-disk-df.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-disk-df.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-disk-df.stderr",
+    "started_utc": "2026-10-02T23:13:42.373652+00:00",
+    "finished_utc": "2026-10-02T23:13:42.380920+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-disk-df.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-disk-df.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-disk-df.stdout",
+    "started_utc": "2026-10-02T23:13:42.381019+00:00",
+    "finished_utc": "2026-10-02T23:13:42.388253+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-disk-du.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-disk-du.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-disk-du.stderr",
+    "started_utc": "2026-10-02T23:13:42.388346+00:00",
+    "finished_utc": "2026-10-02T23:13:42.395481+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-disk-du.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-disk-du.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-disk-du.stdout",
+    "started_utc": "2026-10-02T23:13:42.395571+00:00",
+    "finished_utc": "2026-10-02T23:13:42.402597+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-head.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-head.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-head.stderr",
+    "started_utc": "2026-10-02T23:13:42.402695+00:00",
+    "finished_utc": "2026-10-02T23:13:42.409806+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-head.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-head.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-head.stdout",
+    "started_utc": "2026-10-02T23:13:42.409909+00:00",
+    "finished_utc": "2026-10-02T23:13:42.417094+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-index-diff.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-index-diff.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-index-diff.stderr",
+    "started_utc": "2026-10-02T23:13:42.417190+00:00",
+    "finished_utc": "2026-10-02T23:13:42.424150+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-index-diff.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-index-diff.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-index-diff.stdout",
+    "started_utc": "2026-10-02T23:13:42.424248+00:00",
+    "finished_utc": "2026-10-02T23:13:42.431573+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-head.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-head.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-head.stderr",
+    "started_utc": "2026-10-02T23:13:42.431681+00:00",
+    "finished_utc": "2026-10-02T23:13:42.438995+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-head.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-head.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-head.stdout",
+    "started_utc": "2026-10-02T23:13:42.439100+00:00",
+    "finished_utc": "2026-10-02T23:13:42.446299+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-index-diff.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-index-diff.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-index-diff.stderr",
+    "started_utc": "2026-10-02T23:13:42.446396+00:00",
+    "finished_utc": "2026-10-02T23:13:42.453550+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-index-diff.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-index-diff.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-index-diff.stdout",
+    "started_utc": "2026-10-02T23:13:42.453645+00:00",
+    "finished_utc": "2026-10-02T23:13:42.460867+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-status.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-status.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-status.stderr",
+    "started_utc": "2026-10-02T23:13:42.460959+00:00",
+    "finished_utc": "2026-10-02T23:13:42.468096+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-status.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-status.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-status.stdout",
+    "started_utc": "2026-10-02T23:13:42.468197+00:00",
+    "finished_utc": "2026-10-02T23:13:42.475425+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-tracked-diff.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-tracked-diff.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-tracked-diff.stderr",
+    "started_utc": "2026-10-02T23:13:42.475521+00:00",
+    "finished_utc": "2026-10-02T23:13:42.482957+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-tracked-diff.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-tracked-diff.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-post-tracked-diff.stdout",
+    "started_utc": "2026-10-02T23:13:42.483052+00:00",
+    "finished_utc": "2026-10-02T23:13:42.491142+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-run.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-run.json"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-run.json",
+    "started_utc": "2026-10-02T23:13:42.491254+00:00",
+    "finished_utc": "2026-10-02T23:13:42.498678+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-run.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-run.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-run.stderr",
+    "started_utc": "2026-10-02T23:13:42.498773+00:00",
+    "finished_utc": "2026-10-02T23:13:42.506339+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-run.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-run.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-run.stdout",
+    "started_utc": "2026-10-02T23:13:42.506453+00:00",
+    "finished_utc": "2026-10-02T23:13:42.513908+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-rustc.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-rustc.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-rustc.stderr",
+    "started_utc": "2026-10-02T23:13:42.514013+00:00",
+    "finished_utc": "2026-10-02T23:13:42.521456+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-rustc.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-rustc.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-rustc.stdout",
+    "started_utc": "2026-10-02T23:13:42.521569+00:00",
+    "finished_utc": "2026-10-02T23:13:42.529239+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-status.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-status.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-status.stderr",
+    "started_utc": "2026-10-02T23:13:42.529339+00:00",
+    "finished_utc": "2026-10-02T23:13:42.536707+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-status.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-status.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-status.stdout",
+    "started_utc": "2026-10-02T23:13:42.536804+00:00",
+    "finished_utc": "2026-10-02T23:13:42.544448+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-tracked-diff.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-tracked-diff.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-tracked-diff.stderr",
+    "started_utc": "2026-10-02T23:13:42.544548+00:00",
+    "finished_utc": "2026-10-02T23:13:42.551822+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-tracked-diff.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-tracked-diff.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/pre-tracked-diff.stdout",
+    "started_utc": "2026-10-02T23:13:42.551930+00:00",
+    "finished_utc": "2026-10-02T23:13:42.559520+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/runner.py",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/runner.py"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/runner.py",
+    "started_utc": "2026-10-02T23:13:42.559611+00:00",
+    "finished_utc": "2026-10-02T23:13:42.566873+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/runner.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/runner.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/runner.stderr",
+    "started_utc": "2026-10-02T23:13:42.566975+00:00",
+    "finished_utc": "2026-10-02T23:13:42.574012+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/runner.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/runner.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/runner.stdout",
+    "started_utc": "2026-10-02T23:13:42.574103+00:00",
+    "finished_utc": "2026-10-02T23:13:42.581178+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/source-sha-after.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/source-sha-after.json"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/complement/source-sha-after.json",
+    "started_utc": "2026-10-02T23:13:42.581275+00:00",
+    "finished_utc": "2026-10-02T23:13:42.588479+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/final.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/final.json"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/final.json",
+    "started_utc": "2026-10-02T23:13:42.588578+00:00",
+    "finished_utc": "2026-10-02T23:13:42.596139+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-head.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-head.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-head.stderr",
+    "started_utc": "2026-10-02T23:13:42.596270+00:00",
+    "finished_utc": "2026-10-02T23:13:42.604119+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-head.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-head.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-head.stdout",
+    "started_utc": "2026-10-02T23:13:42.604209+00:00",
+    "finished_utc": "2026-10-02T23:13:42.611489+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-index-diff.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-index-diff.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-index-diff.stderr",
+    "started_utc": "2026-10-02T23:13:42.611592+00:00",
+    "finished_utc": "2026-10-02T23:13:42.618696+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-index-diff.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-index-diff.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-index-diff.stdout",
+    "started_utc": "2026-10-02T23:13:42.618781+00:00",
+    "finished_utc": "2026-10-02T23:13:42.626011+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-status.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-status.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-status.stderr",
+    "started_utc": "2026-10-02T23:13:42.626108+00:00",
+    "finished_utc": "2026-10-02T23:13:42.633121+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-status.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-status.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-status.stdout",
+    "started_utc": "2026-10-02T23:13:42.633215+00:00",
+    "finished_utc": "2026-10-02T23:13:42.640411+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-tracked-diff.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-tracked-diff.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-tracked-diff.stderr",
+    "started_utc": "2026-10-02T23:13:42.640502+00:00",
+    "finished_utc": "2026-10-02T23:13:42.647621+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-tracked-diff.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-tracked-diff.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-after-tracked-diff.stdout",
+    "started_utc": "2026-10-02T23:13:42.647729+00:00",
+    "finished_utc": "2026-10-02T23:13:42.654933+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-cargo-version.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-cargo-version.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-cargo-version.stderr",
+    "started_utc": "2026-10-02T23:13:42.655029+00:00",
+    "finished_utc": "2026-10-02T23:13:42.662186+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-cargo-version.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-cargo-version.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-cargo-version.stdout",
+    "started_utc": "2026-10-02T23:13:42.662274+00:00",
+    "finished_utc": "2026-10-02T23:13:42.669348+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-head.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-head.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-head.stderr",
+    "started_utc": "2026-10-02T23:13:42.669448+00:00",
+    "finished_utc": "2026-10-02T23:13:42.676850+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-head.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-head.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-head.stdout",
+    "started_utc": "2026-10-02T23:13:42.676951+00:00",
+    "finished_utc": "2026-10-02T23:13:42.684079+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-index-diff.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-index-diff.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-index-diff.stderr",
+    "started_utc": "2026-10-02T23:13:42.684177+00:00",
+    "finished_utc": "2026-10-02T23:13:42.691301+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-index-diff.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-index-diff.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-index-diff.stdout",
+    "started_utc": "2026-10-02T23:13:42.691392+00:00",
+    "finished_utc": "2026-10-02T23:13:42.698430+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-rustc-version.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-rustc-version.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-rustc-version.stderr",
+    "started_utc": "2026-10-02T23:13:42.698521+00:00",
+    "finished_utc": "2026-10-02T23:13:42.705624+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-rustc-version.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-rustc-version.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-rustc-version.stdout",
+    "started_utc": "2026-10-02T23:13:42.705727+00:00",
+    "finished_utc": "2026-10-02T23:13:42.712964+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-status.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-status.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-status.stderr",
+    "started_utc": "2026-10-02T23:13:42.713056+00:00",
+    "finished_utc": "2026-10-02T23:13:42.720144+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-status.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-status.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-status.stdout",
+    "started_utc": "2026-10-02T23:13:42.720241+00:00",
+    "finished_utc": "2026-10-02T23:13:42.727320+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-target-df.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-target-df.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-target-df.stderr",
+    "started_utc": "2026-10-02T23:13:42.727409+00:00",
+    "finished_utc": "2026-10-02T23:13:42.734467+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-target-df.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-target-df.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-target-df.stdout",
+    "started_utc": "2026-10-02T23:13:42.734555+00:00",
+    "finished_utc": "2026-10-02T23:13:42.741690+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-target-du.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-target-du.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-target-du.stderr",
+    "started_utc": "2026-10-02T23:13:42.741788+00:00",
+    "finished_utc": "2026-10-02T23:13:42.748703+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-target-du.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-target-du.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-target-du.stdout",
+    "started_utc": "2026-10-02T23:13:42.748803+00:00",
+    "finished_utc": "2026-10-02T23:13:42.756049+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-tracked-diff.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-tracked-diff.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-tracked-diff.stderr",
+    "started_utc": "2026-10-02T23:13:42.756135+00:00",
+    "finished_utc": "2026-10-02T23:13:42.763245+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-tracked-diff.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-tracked-diff.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run-tracked-diff.stdout",
+    "started_utc": "2026-10-02T23:13:42.763334+00:00",
+    "finished_utc": "2026-10-02T23:13:42.770363+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run.json"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run.json",
+    "started_utc": "2026-10-02T23:13:42.770454+00:00",
+    "finished_utc": "2026-10-02T23:13:42.777610+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run.stderr",
+    "started_utc": "2026-10-02T23:13:42.777699+00:00",
+    "finished_utc": "2026-10-02T23:13:42.784838+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/pre-run.stdout",
+    "started_utc": "2026-10-02T23:13:42.784939+00:00",
+    "finished_utc": "2026-10-02T23:13:42.792085+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/runner.py",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/runner.py"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/runner.py",
+    "started_utc": "2026-10-02T23:13:42.792177+00:00",
+    "finished_utc": "2026-10-02T23:13:42.799266+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/runner.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/runner.stderr"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/runner.stderr",
+    "started_utc": "2026-10-02T23:13:42.799363+00:00",
+    "finished_utc": "2026-10-02T23:13:42.806559+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/runner.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/runner.stdout"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/runner.stdout",
+    "started_utc": "2026-10-02T23:13:42.806658+00:00",
+    "finished_utc": "2026-10-02T23:13:42.813760+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved original runner stdout/stderr, including pre-record stdout"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/source-sha-after.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/source-sha-after.json"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/source-sha-after.json",
+    "started_utc": "2026-10-02T23:13:42.813855+00:00",
+    "finished_utc": "2026-10-02T23:13:42.821398+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/test-inventory.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/test-inventory.json"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/runs/test-inventory.json",
+    "started_utc": "2026-10-02T23:13:42.821489+00:00",
+    "finished_utc": "2026-10-02T23:13:42.828775+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/task-4.2-input.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/task-4.2-input.md"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/task-4.2-input.md",
+    "started_utc": "2026-10-02T23:13:42.828871+00:00",
+    "finished_utc": "2026-10-02T23:13:42.836061+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": "preserved task/design source slice"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/test-summary.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/test-summary.json"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/test-summary.json",
+    "started_utc": "2026-10-02T23:13:42.836142+00:00",
+    "finished_utc": "2026-10-02T23:13:42.843753+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/verify-evidence.py",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/verify-evidence.py"
+    ],
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/verify-evidence.py",
+    "started_utc": "2026-10-02T23:13:42.843854+00:00",
+    "finished_utc": "2026-10-02T23:13:42.851352+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion_reason": null
+  }
+]

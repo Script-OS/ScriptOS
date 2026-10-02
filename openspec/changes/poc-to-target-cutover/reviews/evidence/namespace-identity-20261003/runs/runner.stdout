@@ -1,0 +1,32 @@
+01-namespace_bindings: rc=0, listed=11, summary={'passed': 11, 'failed': 0, 'ignored': 0, 'measured': 0, 'filtered_out': 0}
+02-namespace_state_bindings: rc=0, listed=1, summary={'passed': 1, 'failed': 0, 'ignored': 0, 'measured': 0, 'filtered_out': 0}
+03-dependency_bindings: rc=0, listed=15, summary={'passed': 15, 'failed': 0, 'ignored': 0, 'measured': 0, 'filtered_out': 0}
+04-state_bindings: rc=0, listed=10, summary={'passed': 10, 'failed': 0, 'ignored': 0, 'measured': 0, 'filtered_out': 0}
+05-external_views: rc=0, listed=10, summary={'passed': 10, 'failed': 0, 'ignored': 0, 'measured': 0, 'filtered_out': 0}
+06-native-selection: rc=0, listed=10, summary={'passed': 10, 'failed': 0, 'ignored': 0, 'measured': 0, 'filtered_out': 65}
+07-native-correspondence: rc=0, listed=3, summary={'passed': 3, 'failed': 0, 'ignored': 0, 'measured': 0, 'filtered_out': 72}
+08-native-initial-capability: rc=0, listed=8, summary={'passed': 8, 'failed': 0, 'ignored': 0, 'measured': 0, 'filtered_out': 67}
+09-native-namespace-assembler: rc=0, listed=1, summary={'passed': 1, 'failed': 0, 'ignored': 0, 'measured': 0, 'filtered_out': 74}
+{
+  "test_command_count": 9,
+  "test_execution_count_including_repeated_filters": 69,
+  "unique_existing_test_count": 69,
+  "all_test_commands_rc_zero": true,
+  "cleanup": {
+    "start_utc": "2026-10-02T22:59:23+00:00",
+    "target": "/Users/lordcasser/workspace/projects/ScriptOS/target/namespace-identity-audit-owned-cargo",
+    "du_argv": [
+      "du",
+      "-sk",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/namespace-identity-audit-owned-cargo"
+    ],
+    "du_rc": 0,
+    "du_stdout_file": "cleanup-du.stdout",
+    "du_stderr_file": "cleanup-du.stderr",
+    "remove_rc": 0,
+    "remove_error": null,
+    "remove_start_utc": "2026-10-02T22:59:23+00:00",
+    "end_utc": "2026-10-02T22:59:23+00:00",
+    "exists_after": false
+  }
+}

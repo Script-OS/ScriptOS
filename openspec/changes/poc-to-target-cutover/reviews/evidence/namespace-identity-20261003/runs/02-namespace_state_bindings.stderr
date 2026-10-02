@@ -1,0 +1,15 @@
+warning: method `records` is never used
+   --> crates/system-services/src/package_recovery.rs:202:19
+    |
+ 43 | impl RecoveredJournal {
+    | --------------------- method in this implementation
+...
+202 |     pub(crate) fn records(&self) -> Option<&[[u8; journal::BYTES]]> {
+    |                   ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scriptos-system-services` (lib) generated 1 warning
+   Compiling packaging v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s
+     Running tests/namespace_state_bindings.rs (target/namespace-identity-audit-owned-cargo/debug/deps/namespace_state_bindings-0a79e400ac5d6409)

@@ -38,6 +38,8 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 
 [LIFE-1/普通启动事务逐项审计](poc-to-target-cutover/reviews/20261003-start-transaction.md)核对20项Prepare/Stage/Commit/Close、escrow/pin、布局/PTE与publication条款，确认初始Stack kind/pager-population缺口；48项唯一既有host tests及两项隔离错误现状观察通过。原request deadline等号债务仍在，MappingSet domain与启动当前文档冲突分别立项；四项均PROPOSED未实施。专属Cargo缓存清理、review worktree归档，主线Rust/规范不变；没有普通User、QEMU或first-entry验收，不推进C5 apply。
 
+[namespace/装配身份逐项审计](poc-to-target-cutover/reviews/20261003-namespace-identity.md)核对26项同源七根、direct exports、full/related投影、owner/Action分域、source-bound身份、导入与消费者边界，未确认新的实现修正。16条命令82个唯一既有host tests通过，无新测试补丁；两个专属Cargo缓存均清理。完整静态选择不授予AssemblyHead/ActionHandle/VFS运行权，普通登录、shell和`/app`/`/deps`仍待原C5门；本轮仅交付审计证据，不重复立项或推进apply。
+
 C4 审计修复子 change 已完成，保留现路径及证据引用；当前[出口复核](c4-runtime-acceptance-evidence/post-repair-acceptance.md)取代旧现在时状态，不改写历史输入：
 
 | Change | 完成范围 |

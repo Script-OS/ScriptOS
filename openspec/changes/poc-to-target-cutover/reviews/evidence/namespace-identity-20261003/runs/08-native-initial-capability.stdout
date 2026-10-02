@@ -1,0 +1,13 @@
+
+running 8 tests
+test native_service_assembly::initial_capability_bindings_retain_complete_core_service_and_namespace_inputs ... ok
+test native_service_assembly::initial_capability_bindings_reject_domain_namespace_and_source_mismatches ... ok
+test native_service_assembly::initial_capability_bindings_check_named_grant_types_refs_and_transfer_modes ... ok
+test native_service_assembly::initial_capability_bindings_require_exact_coverage_and_required_presence ... ok
+test native_service_assembly::initial_capability_service_choice_changes_do_not_invalidate_equal_namespace_content ... ok
+test native_service_assembly::initial_capability_limits_preserve_cap_transfer_and_rpc_depth_as_separate_domains ... ok
+test native_service_assembly::initial_capability_provider_source_matches_exact_entry_interface_and_receiving_rights ... ok
+test native_service_assembly::initial_capability_transfer_rejects_borrow_and_boot_only_handles ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 67 filtered out; finished in 0.11s
+

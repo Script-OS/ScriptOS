@@ -1,0 +1,6 @@
+
+running 1 test
+test real_user_and_workspace_state_choices_change_namespace_and_related_projection ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+

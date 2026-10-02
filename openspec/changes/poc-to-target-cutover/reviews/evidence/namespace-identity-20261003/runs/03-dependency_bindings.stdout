@@ -1,0 +1,20 @@
+
+running 15 tests
+test checked_entry_contract_borrows_original_bytes_and_rejects_unknown_indices ... ok
+test dependency_forest_handles_empty_repeated_invalid_and_bounded_roots ... ok
+test dependency_forest_preserves_alias_roots_and_distinguishes_duplicate_nodes ... ok
+test native_code_members_match_actual_full_and_stripped_packages_and_golden_bytes ... ok
+test content_mounts_use_exact_self_and_only_the_direct_export ... ok
+test actual_two_providers_change_only_the_chosen_dependency_closure ... ok
+test current_trust_and_same_raw_objects_are_required_even_for_unreachable_inputs ... ok
+test imported_forest_preserves_shared_and_separate_equal_revision_nodes ... ok
+test imported_forest_rechecks_self_trust_exact_revisions_and_binding_semantics ... ok
+test single_root_forest_body_is_the_existing_projection_and_is_renumber_stable ... ok
+test native_code_projection_retains_selection_under_all_package_node_permutations ... ok
+test explicit_choices_are_total_unique_bounded_and_never_resolved_implicitly ... ok
+test original_ordinals_and_additional_attestation_are_not_dependency_identity ... ok
+test code_projection_import_rejects_every_changed_byte_and_wrong_checked_closure ... ok
+test actual_provider_choices_bind_imported_assembly_action_and_load_cache ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+

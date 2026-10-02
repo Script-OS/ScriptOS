@@ -1,0 +1,7 @@
+01-related_projection: rc=0, tests=3, summary={'passed': 3, 'failed': 0, 'ignored': 0, 'measured': 0, 'filtered_out': 72}
+02-same_action_name_is_resolved_by_workspace_and_user_domain: rc=0, tests=1, summary={'passed': 1, 'failed': 0, 'ignored': 0, 'measured': 0, 'filtered_out': 74}
+03-action_aliases: rc=0, tests=2, summary={'passed': 2, 'failed': 0, 'ignored': 0, 'measured': 0, 'filtered_out': 73}
+04-external_targets: rc=0, tests=4, summary={'passed': 4, 'failed': 0, 'ignored': 0, 'measured': 0, 'filtered_out': 71}
+05-native_content_and_related_digests: rc=0, tests=1, summary={'passed': 1, 'failed': 0, 'ignored': 0, 'measured': 0, 'filtered_out': 74}
+06-runtime_shared_use_and_provider_self_cycle: rc=0, tests=1, summary={'passed': 1, 'failed': 0, 'ignored': 0, 'measured': 0, 'filtered_out': 74}
+07-native-correspondence-lib: rc=0, tests=1, summary={'passed': 1, 'failed': 0, 'ignored': 0, 'measured': 0, 'filtered_out': 132}

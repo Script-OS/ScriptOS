@@ -1,0 +1,246 @@
+[
+  {
+    "id": "01-related_projection",
+    "argv": [
+      "cargo",
+      "test",
+      "-p",
+      "packaging",
+      "--test",
+      "dependency_resources_services",
+      "related_projection",
+      "--",
+      "--nocapture"
+    ],
+    "env": {
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/namespace-identity-complement-owned-cargo",
+      "RUST_MIN_STACK": "67108864",
+      "PATH": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.local/bin:/Users/lordcasser/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/Applications/Wireshark.app/Contents/MacOS:/Applications/VMware Fusion.app/Contents/Public:/usr/local/go/bin:/Users/lordcasser/.codex/tmp/arg0/codex-arg0uKqn9G:/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/Users/lordcasser/.local/bin:/Users/lordcasser/.jenv/shims:/Users/lordcasser/.jenv/bin:/Users/lordcasser/.pyenv/shims:/Users/lordcasser/Library/npm-global/bin:/Users/lordcasser/.pyenv/versions/3.12.12/bin:/Users/lordcasser/Applications/jb-tools:/Users/lordcasser/go/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/nix/var/nix/profiles/default/bin:/Users/lordcasser/.grok/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/openjdk@17/bin:/Users/lordcasser/.cargo/bin:/Users/lordcasser/.orbstack/bin:/Users/lordcasser/.lmstudio/bin:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/Applications/ChatGPT.app/Contents/Resources:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:/Users/lordcasser/Library/Application Support/JetBrains/Toolbox/scripts:/Applications/\u6781\u7a7a\u95f4.app/Contents/Resources/app.asar.unpacked/bin/platform-tools:/Users/lordcasser/.lmstudio/bin"
+    },
+    "start_utc": "2026-10-02T23:02:09+00:00",
+    "end_utc": "2026-10-02T23:02:15+00:00",
+    "rc": 0,
+    "stdout_file": "01-related_projection.stdout",
+    "stderr_file": "01-related_projection.stderr",
+    "test_names": [
+      "native_service_assembly::joint_provider::related_projection_follows_providers_without_absorbing_other_clients",
+      "native_service_assembly::joint_provider::related_projection_ignores_declaration_keys_and_action_table",
+      "native_service_assembly::joint_provider::related_projection_preserves_a_bidirectional_native_service_cycle"
+    ],
+    "summary": {
+      "passed": 3,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 72
+    }
+  },
+  {
+    "id": "02-same_action_name_is_resolved_by_workspace_and_user_domain",
+    "argv": [
+      "cargo",
+      "test",
+      "-p",
+      "packaging",
+      "--test",
+      "dependency_resources_services",
+      "same_action_name_is_resolved_by_workspace_and_user_domain",
+      "--",
+      "--nocapture"
+    ],
+    "env": {
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/namespace-identity-complement-owned-cargo",
+      "RUST_MIN_STACK": "67108864",
+      "PATH": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.local/bin:/Users/lordcasser/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/Applications/Wireshark.app/Contents/MacOS:/Applications/VMware Fusion.app/Contents/Public:/usr/local/go/bin:/Users/lordcasser/.codex/tmp/arg0/codex-arg0uKqn9G:/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/Users/lordcasser/.local/bin:/Users/lordcasser/.jenv/shims:/Users/lordcasser/.jenv/bin:/Users/lordcasser/.pyenv/shims:/Users/lordcasser/Library/npm-global/bin:/Users/lordcasser/.pyenv/versions/3.12.12/bin:/Users/lordcasser/Applications/jb-tools:/Users/lordcasser/go/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/nix/var/nix/profiles/default/bin:/Users/lordcasser/.grok/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/openjdk@17/bin:/Users/lordcasser/.cargo/bin:/Users/lordcasser/.orbstack/bin:/Users/lordcasser/.lmstudio/bin:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/Applications/ChatGPT.app/Contents/Resources:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:/Users/lordcasser/Library/Application Support/JetBrains/Toolbox/scripts:/Applications/\u6781\u7a7a\u95f4.app/Contents/Resources/app.asar.unpacked/bin/platform-tools:/Users/lordcasser/.lmstudio/bin"
+    },
+    "start_utc": "2026-10-02T23:02:15+00:00",
+    "end_utc": "2026-10-02T23:02:15+00:00",
+    "rc": 0,
+    "stdout_file": "02-same_action_name_is_resolved_by_workspace_and_user_domain.stdout",
+    "stderr_file": "02-same_action_name_is_resolved_by_workspace_and_user_domain.stderr",
+    "test_names": [
+      "native_service_assembly::joint_provider::service_boundaries::same_action_name_is_resolved_by_workspace_and_user_domain"
+    ],
+    "summary": {
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 74
+    }
+  },
+  {
+    "id": "03-action_aliases",
+    "argv": [
+      "cargo",
+      "test",
+      "-p",
+      "packaging",
+      "--test",
+      "dependency_resources_services",
+      "action_aliases",
+      "--",
+      "--nocapture"
+    ],
+    "env": {
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/namespace-identity-complement-owned-cargo",
+      "RUST_MIN_STACK": "67108864",
+      "PATH": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.local/bin:/Users/lordcasser/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/Applications/Wireshark.app/Contents/MacOS:/Applications/VMware Fusion.app/Contents/Public:/usr/local/go/bin:/Users/lordcasser/.codex/tmp/arg0/codex-arg0uKqn9G:/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/Users/lordcasser/.local/bin:/Users/lordcasser/.jenv/shims:/Users/lordcasser/.jenv/bin:/Users/lordcasser/.pyenv/shims:/Users/lordcasser/Library/npm-global/bin:/Users/lordcasser/.pyenv/versions/3.12.12/bin:/Users/lordcasser/Applications/jb-tools:/Users/lordcasser/go/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/nix/var/nix/profiles/default/bin:/Users/lordcasser/.grok/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/openjdk@17/bin:/Users/lordcasser/.cargo/bin:/Users/lordcasser/.orbstack/bin:/Users/lordcasser/.lmstudio/bin:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/Applications/ChatGPT.app/Contents/Resources:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:/Users/lordcasser/Library/Application Support/JetBrains/Toolbox/scripts:/Applications/\u6781\u7a7a\u95f4.app/Contents/Resources/app.asar.unpacked/bin/platform-tools:/Users/lordcasser/.lmstudio/bin"
+    },
+    "start_utc": "2026-10-02T23:02:15+00:00",
+    "end_utc": "2026-10-02T23:02:15+00:00",
+    "rc": 0,
+    "stdout_file": "03-action_aliases.stdout",
+    "stderr_file": "03-action_aliases.stderr",
+    "test_names": [
+      "native_service_assembly::joint_provider::action_aliases_are_retained_for_checked_instances",
+      "native_service_assembly::joint_provider::action_aliases_require_valid_targets_order_and_capacity"
+    ],
+    "summary": {
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 73
+    }
+  },
+  {
+    "id": "04-external_targets",
+    "argv": [
+      "cargo",
+      "test",
+      "-p",
+      "packaging",
+      "--test",
+      "dependency_resources_services",
+      "external_targets",
+      "--",
+      "--nocapture"
+    ],
+    "env": {
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/namespace-identity-complement-owned-cargo",
+      "RUST_MIN_STACK": "67108864",
+      "PATH": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.local/bin:/Users/lordcasser/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/Applications/Wireshark.app/Contents/MacOS:/Applications/VMware Fusion.app/Contents/Public:/usr/local/go/bin:/Users/lordcasser/.codex/tmp/arg0/codex-arg0uKqn9G:/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/Users/lordcasser/.local/bin:/Users/lordcasser/.jenv/shims:/Users/lordcasser/.jenv/bin:/Users/lordcasser/.pyenv/shims:/Users/lordcasser/Library/npm-global/bin:/Users/lordcasser/.pyenv/versions/3.12.12/bin:/Users/lordcasser/Applications/jb-tools:/Users/lordcasser/go/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/nix/var/nix/profiles/default/bin:/Users/lordcasser/.grok/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/openjdk@17/bin:/Users/lordcasser/.cargo/bin:/Users/lordcasser/.orbstack/bin:/Users/lordcasser/.lmstudio/bin:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/Applications/ChatGPT.app/Contents/Resources:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:/Users/lordcasser/Library/Application Support/JetBrains/Toolbox/scripts:/Applications/\u6781\u7a7a\u95f4.app/Contents/Resources/app.asar.unpacked/bin/platform-tools:/Users/lordcasser/.lmstudio/bin"
+    },
+    "start_utc": "2026-10-02T23:02:15+00:00",
+    "end_utc": "2026-10-02T23:02:16+00:00",
+    "rc": 0,
+    "stdout_file": "04-external_targets.stdout",
+    "stderr_file": "04-external_targets.stderr",
+    "test_names": [
+      "native_service_assembly::joint_provider::service_boundaries::external_targets_deduplicate_multiple_cross_workspace_clients",
+      "native_service_assembly::joint_provider::service_boundaries::external_targets_recheck_aggregate_inputs_and_exact_declarations",
+      "native_service_assembly::joint_provider::service_boundaries::external_targets_are_bounded_per_provider_root",
+      "native_service_assembly::joint_provider::service_boundaries::external_targets_preserve_package_and_native_relabelling"
+    ],
+    "summary": {
+      "passed": 4,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 71
+    }
+  },
+  {
+    "id": "05-native_content_and_related_digests",
+    "argv": [
+      "cargo",
+      "test",
+      "-p",
+      "packaging",
+      "--test",
+      "dependency_resources_services",
+      "native_content_and_related_digests",
+      "--",
+      "--nocapture"
+    ],
+    "env": {
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/namespace-identity-complement-owned-cargo",
+      "RUST_MIN_STACK": "67108864",
+      "PATH": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.local/bin:/Users/lordcasser/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/Applications/Wireshark.app/Contents/MacOS:/Applications/VMware Fusion.app/Contents/Public:/usr/local/go/bin:/Users/lordcasser/.codex/tmp/arg0/codex-arg0uKqn9G:/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/Users/lordcasser/.local/bin:/Users/lordcasser/.jenv/shims:/Users/lordcasser/.jenv/bin:/Users/lordcasser/.pyenv/shims:/Users/lordcasser/Library/npm-global/bin:/Users/lordcasser/.pyenv/versions/3.12.12/bin:/Users/lordcasser/Applications/jb-tools:/Users/lordcasser/go/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/nix/var/nix/profiles/default/bin:/Users/lordcasser/.grok/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/openjdk@17/bin:/Users/lordcasser/.cargo/bin:/Users/lordcasser/.orbstack/bin:/Users/lordcasser/.lmstudio/bin:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/Applications/ChatGPT.app/Contents/Resources:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:/Users/lordcasser/Library/Application Support/JetBrains/Toolbox/scripts:/Applications/\u6781\u7a7a\u95f4.app/Contents/Resources/app.asar.unpacked/bin/platform-tools:/Users/lordcasser/.lmstudio/bin"
+    },
+    "start_utc": "2026-10-02T23:02:16+00:00",
+    "end_utc": "2026-10-02T23:02:16+00:00",
+    "rc": 0,
+    "stdout_file": "05-native_content_and_related_digests.stdout",
+    "stderr_file": "05-native_content_and_related_digests.stderr",
+    "test_names": [
+      "native_service_assembly::joint_provider::service_boundaries::native_content_and_related_digests_survive_relabelling_but_track_runtime_split"
+    ],
+    "summary": {
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 74
+    }
+  },
+  {
+    "id": "06-runtime_shared_use_and_provider_self_cycle",
+    "argv": [
+      "cargo",
+      "test",
+      "-p",
+      "packaging",
+      "--test",
+      "dependency_resources_services",
+      "runtime_shared_use_and_provider_self_cycle",
+      "--",
+      "--nocapture"
+    ],
+    "env": {
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/namespace-identity-complement-owned-cargo",
+      "RUST_MIN_STACK": "67108864",
+      "PATH": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.local/bin:/Users/lordcasser/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/Applications/Wireshark.app/Contents/MacOS:/Applications/VMware Fusion.app/Contents/Public:/usr/local/go/bin:/Users/lordcasser/.codex/tmp/arg0/codex-arg0uKqn9G:/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/Users/lordcasser/.local/bin:/Users/lordcasser/.jenv/shims:/Users/lordcasser/.jenv/bin:/Users/lordcasser/.pyenv/shims:/Users/lordcasser/Library/npm-global/bin:/Users/lordcasser/.pyenv/versions/3.12.12/bin:/Users/lordcasser/Applications/jb-tools:/Users/lordcasser/go/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/nix/var/nix/profiles/default/bin:/Users/lordcasser/.grok/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/openjdk@17/bin:/Users/lordcasser/.cargo/bin:/Users/lordcasser/.orbstack/bin:/Users/lordcasser/.lmstudio/bin:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/Applications/ChatGPT.app/Contents/Resources:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:/Users/lordcasser/Library/Application Support/JetBrains/Toolbox/scripts:/Applications/\u6781\u7a7a\u95f4.app/Contents/Resources/app.asar.unpacked/bin/platform-tools:/Users/lordcasser/.lmstudio/bin"
+    },
+    "start_utc": "2026-10-02T23:02:16+00:00",
+    "end_utc": "2026-10-02T23:02:16+00:00",
+    "rc": 0,
+    "stdout_file": "06-runtime_shared_use_and_provider_self_cycle.stdout",
+    "stderr_file": "06-runtime_shared_use_and_provider_self_cycle.stderr",
+    "test_names": [
+      "native_service_assembly::joint_provider::runtime_shared_use_and_provider_self_cycle_survive_all_node_permutations"
+    ],
+    "summary": {
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 74
+    }
+  },
+  {
+    "id": "07-native-correspondence-lib",
+    "argv": [
+      "cargo",
+      "test",
+      "-p",
+      "packaging",
+      "--lib",
+      "native_correspondence::tests::package_conflicts_use_one_eligible_snapshot",
+      "--",
+      "--exact",
+      "--nocapture"
+    ],
+    "env": {
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/namespace-identity-complement-owned-cargo",
+      "RUST_MIN_STACK": "67108864",
+      "PATH": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.local/bin:/Users/lordcasser/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/Applications/Wireshark.app/Contents/MacOS:/Applications/VMware Fusion.app/Contents/Public:/usr/local/go/bin:/Users/lordcasser/.codex/tmp/arg0/codex-arg0uKqn9G:/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/Users/lordcasser/.local/bin:/Users/lordcasser/.jenv/shims:/Users/lordcasser/.jenv/bin:/Users/lordcasser/.pyenv/shims:/Users/lordcasser/Library/npm-global/bin:/Users/lordcasser/.pyenv/versions/3.12.12/bin:/Users/lordcasser/Applications/jb-tools:/Users/lordcasser/go/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/nix/var/nix/profiles/default/bin:/Users/lordcasser/.grok/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/openjdk@17/bin:/Users/lordcasser/.cargo/bin:/Users/lordcasser/.orbstack/bin:/Users/lordcasser/.lmstudio/bin:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/Applications/ChatGPT.app/Contents/Resources:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:/Users/lordcasser/Library/Application Support/JetBrains/Toolbox/scripts:/Applications/\u6781\u7a7a\u95f4.app/Contents/Resources/app.asar.unpacked/bin/platform-tools:/Users/lordcasser/.lmstudio/bin"
+    },
+    "start_utc": "2026-10-02T23:02:16+00:00",
+    "end_utc": "2026-10-02T23:02:18+00:00",
+    "rc": 0,
+    "stdout_file": "07-native-correspondence-lib.stdout",
+    "stderr_file": "07-native-correspondence-lib.stderr",
+    "test_names": [
+      "native_correspondence::tests::package_conflicts_use_one_eligible_snapshot"
+    ],
+    "summary": {
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 132
+    }
+  }
+]
