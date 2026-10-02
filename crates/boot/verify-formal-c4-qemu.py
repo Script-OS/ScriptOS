@@ -78,7 +78,8 @@ def main():
     parser.add_argument("--build-target-dir", type=Path, default=root / "target")
     parser.add_argument("--profile", type=Path, default=root / "machines/qemu-virt-m1-profile.rs")
     fault = parser.add_mutually_exclusive_group()
-    fault.add_argument("--exit-role", type=int, choices=(1, 8, 9, 10, 11), help="independent self-exit fixture: prove final D90/D130 instead of healthy Ready completion")
+    fault.add_argument("--exit-role", type=int, choices=(1, 4, 8, 9, 10, 11), help="independent self-exit fixture: prove final D90/D130 instead of healthy Ready completion")
+    parser.add_argument("--block-operation", choices=("read", "flush"), help="role 4 fixture: require exact Pending operation and original provider-death terminal")
     fault.add_argument("--ready-failed-role", type=int, choices=(6,), help="persistent corruption: require exact raw-store ReadyFailed InvalidDescriptor and final D90/D130")
     parser.add_argument("--observe-preparation", action="store_true", help="observe original assembler DescribeRecovery/preparation before scratch release")
     parser.add_argument("--observe-audit-terminals", action="store_true", help="account for original consumed and retained payload-free audit event sequences through a fault teardown")
@@ -90,6 +91,8 @@ def main():
     parser.add_argument("--nm", default=os.environ.get("SCRIPTOS_LLVM_NM", "/opt/homebrew/opt/llvm/bin/llvm-nm"))
     args = parser.parse_args()
     fault_role = args.exit_role or args.ready_failed_role
+    if (args.exit_role == 4) != bool(args.block_operation):
+        parser.error("role 4 requires --block-operation; other roles cannot use it")
     if args.observe_preparation and fault_role:
         parser.error("consumer observation is a healthy-generation gate")
     if args.diagnose_resumable_idle and not fault_role:
@@ -127,7 +130,7 @@ def main():
     report = args.layout_log.read_text()
     types = ("formal_runtime::FormalRuntimeStorage", "production_runtime::ProductionRuntimeAuthority<formal_runtime::FormalProcessPublication>", "boot_generation_ledger::BootGenerationLedger")
     layouts = {"sos_kernel::" + name.replace("<formal_runtime::", "<sos_kernel::formal_runtime::"): layout(report, name) for name in types}
-    failure_names = ("formal_runtime_stop",) + (() if args.ready_failed_role else ("formal_handle_ready_failed",)) + (() if fault_role else ("formal_handle_process_exit",))
+    failure_names = ("formal_runtime_stop",) + (() if args.ready_failed_role or args.block_operation else ("formal_handle_ready_failed",)) + (() if fault_role else ("formal_handle_process_exit",))
     # All names must be present and unique. Missing evidence hooks never silently pass.
     config = {
         "generation": args.generation, "digests": expected, "layouts": layouts,
@@ -193,6 +196,33 @@ def main():
         if len(wfi) != 1 or "bnez" not in assembly or "formal_progress_generation_exit_rust" not in assembly:
             raise ValueError("terminal idle instruction contract was not found")
         config.update(exit_role=fault_role, fault_kind="ready_failed" if args.ready_failed_role else "exit", terminal_result=str(args.output / "terminal.json"))
+        config["exit_status"] = 22 if args.block_operation else 16
+        if args.block_operation:
+            config["block_operation"] = args.block_operation
+            config["symbols"]["provider_dead_terminal"] = symbol(rows, "commit_provider_dead_terminal")
+            type_name = "sos_kernel::ipc_core::PreparedProviderDeadAttempt<32>"
+            config["layouts"][type_name] = layout(report, "ipc_core::PreparedProviderDeadAttempt<32>")
+            death_assembly = run([objdump, "-d", "--no-show-raw-insn", "--demangle", str(kernel)])
+            start = death_assembly.find(f"{config['symbols']['provider_dead_terminal']:016x} <")
+            body = death_assembly[start:].split("\n\n", 1)[0] if start >= 0 else ""
+            if not re.search(r"add\s+a3, a3, a2", body):
+                raise ValueError("original provider-death prepared-plan a2 contract changed")
+            (args.output / "provider-death-disassembly.txt").write_text(body + "\n")
+            pending = symbol(rows, "next_pending_provider_invocation")
+            start = death_assembly.find(f"{pending:016x} <")
+            body = death_assembly[start:].split("\n\n", 1)[0] if start >= 0 else ""
+            if not re.search(r"li\s+t0, -0x1", body) or not re.search(r"lw\s+a1, [^\n]+\n[^\n]+bne\s+a1, t0,", body):
+                raise ValueError("original Pending niche comparison changed")
+            (args.output / "pending-invocation-disassembly.txt").write_text(body + "\n")
+            dwarfdump = os.environ.get("SCRIPTOS_LLVM_DWARFDUMP", "/opt/homebrew/opt/llvm/bin/llvm-dwarfdump")
+            dwarf = run([dwarfdump, "--name=InvocationState", "--show-children", str(args.debug_elf)])
+            (args.output / "invocation-state-dwarf.txt").write_text(dwarf)
+            values = re.findall(r'DW_AT_discr_value\s+\((0x[0-9a-f]+)\).*?DW_AT_name\s+\("Pending"\)', dwarf, re.S)
+            if not values or {int(value, 16) for value in values} != {0xffffffff}:
+                raise ValueError("Pending DWARF niche does not match original -1 instruction comparison")
+            config["invocation_pending_discriminant"] = int(values[0], 16)
+            for name in ("invocation::LiveInvocation", "invocation::InvocationResult", "buffer::BulkBufferBinding", "buffer::BulkCustodyOperation"):
+                config["layouts"]["sos_kernel::" + name] = layout(report, name)
         if args.diagnose_resumable_idle:
             config["diagnostic_result"] = str(args.output / "resumable-idle.json")
             config["symbols"]["resumable_idle"] = symbol(rows, "formal_resumable_idle_entry", True)

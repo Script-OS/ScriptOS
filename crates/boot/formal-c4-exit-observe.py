@@ -14,6 +14,8 @@ ready_frames = {}
 first_exit = None
 terminal_result = None
 drained_audit_sequences = set()
+block_terminal = None
+secondary_failures = []
 _original_note = note
 
 
@@ -33,6 +35,108 @@ def some(value):
 def same(left, right, label):
     if str(left) != str(right):
         raise ValueError("exact retained fact mismatch: " + label)
+
+
+def block_pending_snapshot():
+    runtime = storage()["runtime"]
+    block = some(runtime["boot_generation"]["roots"][3])["process"]
+    raw = some(runtime["boot_generation"]["roots"][5])["process"]
+    operation = 1 if config["block_operation"] == "read" else 3
+    matches = []
+    for index in range(runtime["invocations"]["slots"].type.range()[1] + 1):
+        # Select variants without formatting the Invocation or Buffer: their
+        # other fields can contain private request/control bytes.
+        value = runtime["invocations"]["slots"][index]
+        if "::Live(" not in value.format_string(max_depth=1):
+            continue
+        live = value["Live"]["__0"]
+        if str(live["provider"]) == str(block) and int(live["request"]["operation"]["__0"]) == operation:
+            note({"type": "block_operation_candidate", "slot": index, "generation": int(live["generation"]),
+                  "state_discriminant": int(live["state"]["Terminal"]["__0"]["transport"]), "expects_reply": bool(live["expects_reply"])})
+            # GDB 17.2 formats the 0xffffffff Pending niche as Terminal. Use
+            # the delivered instruction comparison and independently checked
+            # DWARF value; read only this public discriminant, never result words.
+            if int(live["state"]["Terminal"]["__0"]["transport"]) != config["invocation_pending_discriminant"]:
+                continue
+            if not bool(live["expects_reply"]):
+                raise ValueError("Pending block fixture operation does not expect ReplyCommit")
+            matches.append((index, live))
+    if len(matches) != 1:
+        raise ValueError("block fixture does not have one exact Pending operation")
+    index, live = matches[0]
+    fact = {"operation": operation, "invocation_slot": index, "invocation_generation": int(live["generation"]),
+            "provider": str(block), "context": str(live["context"]), "deadline": str(live["deadline"]),
+            "event_sequence": int(runtime["invocations"]["audit_slots"][int(live["audit_slot"])]["Dispatched"]["__0"]["draft"]["event"]["sequence"])}
+    bulk = []
+    buffers = runtime["objects"]["buffers"]["slots"]
+    for buffer_index in range(buffers.type.range()[1] + 1):
+        value = buffers[buffer_index]
+        if "::Live{" not in value.format_string(max_depth=1):
+            continue
+        buffer = value["Live"]
+        if "::Bulk{" not in buffer["contents"].format_string(max_depth=1):
+            continue
+        contents = buffer["contents"]["Bulk"]
+        if "::Published(" not in contents["custody"].format_string(max_depth=1):
+            continue
+        custody = contents["custody"]["Published"]["__0"]
+        invocation = custody["invocation"]
+        if int(invocation["slot"]) != index or int(invocation["generation"]) != int(live["generation"]):
+            continue
+        binding = contents["binding"]
+        same(binding["owner"], raw, "outstanding Buffer raw owner")
+        same(binding["provider"], block, "outstanding Buffer block provider")
+        if not str(binding["mode"]).endswith("::WriteTransferred") or not str(custody["disposition"]).endswith("::ReturnOnAnyTerminal"):
+            raise ValueError("outstanding Buffer custody/disposition drift")
+        if int(binding["owner_mapping"]["binding"]["security_class"]) != 1 or int(binding["provider_mapping"]["binding"]["security_class"]) != 1:
+            raise ValueError("raw/block SystemSecret Buffer security class drift")
+        bulk.append({"slot": buffer_index, "generation": int(buffer["generation"]), "binding": str(binding),
+                     "custody": str(custody), "security_class": "SystemSecret", "reservation_slot": int(binding["provider_reservation"]["__0"]) & 0xffffffff,
+                     "owner_space_slot": int(binding["owner_space"]["slot"]), "provider_space_slot": int(binding["provider_space"]["slot"])})
+    if len(bulk) != (1 if operation == 1 else 0):
+        raise ValueError("Read must have one exact bulk journal; Flush must have none")
+    fact["bulk"] = bulk
+    return fact
+
+
+def provider_dead_terminal():
+    global block_terminal
+    if first_exit is None:
+        return False
+    fact = first_exit["block_pending"]
+    plan = gdb.Value(int(gdb.parse_and_eval("$a2"))).cast(gdb.lookup_type("sos_kernel::ipc_core::PreparedProviderDeadAttempt<32>").pointer()).dereference()
+    invocation = plan["invocation"]
+    if int(invocation["slot"]) != fact["invocation_slot"] or int(invocation["generation"]) != fact["invocation_generation"]:
+        return False
+    if block_terminal is not None or not bool(plan["preterminal_committed"]):
+        raise ValueError("duplicate block terminal or unclosed original preterminal")
+    runtime = storage()["runtime"]
+    for buffer in fact["bulk"]:
+        current = runtime["objects"]["buffers"]["slots"][buffer["slot"]]["Live"]
+        if int(current["generation"]) != buffer["generation"] or "::CallerOwned{" not in str(current["contents"]["Bulk"]["custody"]):
+            raise ValueError("provider-death did not return exact Buffer before terminal")
+        projection = runtime["lifecycle"]["runtime_mappings"][buffer["reservation_slot"]]
+        if "::BulkReserved(" not in str(projection):
+            raise ValueError("provider-death did not close published runtime projection")
+        for field in ("owner_space_slot", "provider_space_slot"):
+            if "::Frozen{" not in str(runtime["lifecycle"]["address_spaces"][buffer[field]]):
+                raise ValueError("outstanding bulk terminal preceded dual D90 freeze")
+    breakpoint = None
+    def returned():
+        global block_terminal
+        live = storage()["runtime"]["invocations"]["slots"][fact["invocation_slot"]]["Live"]["__0"]
+        result = live["state"]["Terminal"]["__0"]
+        if int(live["generation"]) != fact["invocation_generation"] or not str(result["transport"]).endswith("::ProviderDead"):
+            raise ValueError("exact outstanding operation did not become ProviderDead")
+        block_terminal = {"operation": fact["operation"], "invocation_slot": fact["invocation_slot"],
+                          "invocation_generation": fact["invocation_generation"], "transport": str(result["transport"]),
+                          "provider_status": int(result["provider_status"]), "preterminal_committed": True,
+                          "bulk_returned_before_terminal": len(fact["bulk"])}
+        note({"type": "block_provider_dead_terminal", **block_terminal})
+        breakpoint.enabled = False
+        return False
+    breakpoint = CheckedBreakpoint(int(gdb.parse_and_eval("$ra")), returned)
+    return False
 
 
 def audit_snapshot():
@@ -124,7 +228,7 @@ def process_exit():
         role = ready_frames.get(frame)
         if role != config["exit_role"] or role not in verifier.successful_roles:
             raise ValueError("first exit is not the exact successfully Ready fixture root")
-        if pending is not None or integer(frame + 11 * 8) != 16:
+        if pending is not None or integer(frame + 11 * 8) != config.get("exit_status", 16):
             raise ValueError("unexpected fixture status or pending Ready reply")
         snapshot = ledger_snapshot()
         if not snapshot["healthy"] or snapshot["generation"] != config["generation"]:
@@ -134,6 +238,10 @@ def process_exit():
         first_exit = {"type": "first_exit", "role": role, "frame": frame,
                       "status": integer(frame + 11 * 8), "ledger": snapshot,
                       "audit": audit_snapshot()}
+        if config.get("block_operation"):
+            note({"type": "block_exit_request", "status": integer(frame + 11 * 8), "stage": integer(frame + 12 * 8),
+                  "ledger": snapshot})
+            first_exit["block_pending"] = block_pending_snapshot()
         if role == 11:
             runtime = storage()["runtime"]
             pm = some(runtime["boot_generation"]["roots"][0])
@@ -208,6 +316,28 @@ def ready_failed():
     return False
 
 
+def dependent_ready_failed():
+    if first_exit is None:
+        raise ValueError("dependent initialization failed before the intended block loss")
+    snapshot = ledger_snapshot()
+    if snapshot["healthy"] or snapshot["generation"] != config["generation"]:
+        raise ValueError("dependent ReadyFailed is not in the same unhealthy generation")
+    frame = integer(kernel_base + config["symbols"]["storage"] + config["symbols"]["context_offset"])
+    if integer(frame + 17 * 8) != 2 or integer(frame + 10 * 8) != 4 or integer(frame + 16 * 8):
+        raise ValueError("dependent ReadyFailed descriptor is noncanonical")
+    runtime = storage()["runtime"]
+    publication = storage()["publication"]
+    root = some(runtime["boot_generation"]["roots"][5])
+    current = publication["threads"][int(root["thread"]["slot"])]
+    if int(publication["current_thread"]) != int(root["thread"]["slot"]) or int(current["generation"]) != int(root["thread"]["generation"]) or int(current["frame"].address) != frame:
+        raise ValueError("dependent failure is not the exact raw-store caller")
+    failure = {"role": 6, "status": integer(frame + 11 * 8), "frame": frame,
+               "failure_digest": bytes(gdb.selected_inferior().read_memory(frame + 12 * 8, 32)).hex()}
+    secondary_failures.append(failure)
+    note({"type": "dependent_ready_failed", **failure})
+    return False
+
+
 def terminal_idle():
     global terminal_result
     if first_exit is None or int(gdb.parse_and_eval("$a0")) != 0:
@@ -252,7 +382,7 @@ def terminal_idle():
             raise ValueError("D130 disposition does not cover every unique page")
         if index == config["exit_role"] - 1:
             cause = "InitializationFailed" if config.get("fault_kind") == "ready_failed" else "ExitDeclared"
-            status = 11 if config.get("fault_kind") == "ready_failed" else 16
+            status = 11 if config.get("fault_kind") == "ready_failed" else config.get("exit_status", 16)
             if not str(termination["cause"]).endswith("::" + cause) or not str(termination["actor"]).endswith("::ProcessSelf") or int(termination["status"]) != status:
                 raise ValueError("fault root's original termination fact was lost")
         if config["exit_role"] == 11 and index == 0:
@@ -273,6 +403,17 @@ def terminal_idle():
                        "callback_returned_false": True, "terminal_wfi": True, "pass": True}
     if config.get("observe_audit_terminals"):
         terminal_result["audit_accounting"] = terminal_audit_accounting()
+    if config.get("block_operation"):
+        if block_terminal is None:
+            raise ValueError("missing original outstanding block terminal")
+        for buffer in first_exit["block_pending"]["bulk"]:
+            vacant = runtime["objects"]["buffers"]["slots"][buffer["slot"]]["Vacant"]
+            if int(vacant["next_generation"]) <= buffer["generation"]:
+                raise ValueError("old Buffer generation remained usable at final closure")
+        terminal_result["block_terminal"] = block_terminal
+        terminal_result["dependent_ready_failed"] = secondary_failures
+        if terminal_result["audit_accounting"]["next_sequence"] != first_exit["audit"]["next_sequence"]:
+            raise ValueError("new ordinary Invocation was admitted after block loss")
     Path(config["terminal_result"]).write_text(json.dumps(terminal_result, indent=2) + "\n")
     note({"type": "terminal_wave_complete", "role_count": len(roots)})
     return True
@@ -285,6 +426,9 @@ def install_exit_breakpoints(base):
     CheckedBreakpoint(base + config["symbols"]["idle_wfi"], terminal_idle)
     if config.get("observe_audit_terminals"):
         CheckedBreakpoint(base + config["symbols"]["audit_consumed"], audit_consumed)
+    if config.get("block_operation"):
+        CheckedBreakpoint(base + config["symbols"]["provider_dead_terminal"], provider_dead_terminal)
+        CheckedBreakpoint(base + config["symbols"]["ready_failed"], dependent_ready_failed)
 
 
 class ExitFinish(gdb.Command):

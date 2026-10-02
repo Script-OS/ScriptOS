@@ -6,7 +6,7 @@ C4 tasks 5.8 的既有证据分别证明 bulk terminal、双方 D90 freeze 与 D
 
 ## What Changes
 
-复用原 host bulk fixture，在 terminal 前冻结双方，核对 quiescent transaction、stale/replay、PTE/resident/runtime layout 的唯一闭包。另在独立 checkout 装配块驱动故障工件：真实 Read 完成后、ReplyCommit 前退出，证明 outstanding 普通 Buffer 经原 IPC/D90/D130 闭合；真实 Flush 完成后、ReplyCommit 前退出，证明调用者尚无成功 receipt 时 generation 停止业务。所有 fault 只存在于独立工件，生产根和 kernel 不增加模式或分支。
+复用原 host bulk fixture，在 terminal 前冻结双方，核对 quiescent transaction、stale/replay、PTE/resident/runtime layout 的唯一闭包。另在独立 checkout 装配块驱动故障工件：真实 Read 完成后、ReplyCommit 前退出，证明 outstanding Buffer 经原 IPC/D90/D130 闭合；真实 Flush 完成后、ReplyCommit 前退出，证明调用者尚无成功 receipt 时 generation 停止业务。所有 fault 只存在于独立工件，生产根和 kernel 不增加模式或分支。Raw→block 窗口由原 storage security contract 固定为 SystemSecret，不能误记成 Ordinary。
 
 ## Impact
 

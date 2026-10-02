@@ -17,4 +17,4 @@
 
 ## Migration debt
 
-C4 空 Credential recovery 不读持久 secret 对象。本切片 Native Read 覆盖普通 raw→block Buffer；SystemSecret class/profile/D130 不降级沿原 host corpus及真实 Credential/Entropy root scrub 验证，不把普通窗口宣称成 secret pending I/O。C5 首次真实 secret consumer 与普通长期 ReadBorrowed consumer 保持各自前置门。
+C4 空 Credential recovery 不读持久 secret 对象。最初草案把 Raw→block 窗口误记成 Ordinary；原 shared::system_boot::raw_store_storage_security_classes_match 要求 Buffer、put staging 和 scratch 都是 SystemSecret，Native 观察也读到了该 class。本切片因此覆盖真实 Raw→block secret pending Buffer，另以 Ordinary host fixture 覆盖双方退出的细粒度拒绝/重放；不读取任何 secret 内容。C5 首次凭据认证与普通长期 ReadBorrowed consumer 保持各自前置门。
