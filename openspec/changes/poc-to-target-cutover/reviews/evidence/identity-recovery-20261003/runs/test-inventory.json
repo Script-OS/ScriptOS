@@ -1,0 +1,471 @@
+{
+  "full_integration_targets": {
+    "shared_identity_user_record": {
+      "path": "crates/shared/tests/identity_user_record.rs",
+      "tests": [
+        {
+          "name": "independent_golden_decodes_and_round_trips_exactly",
+          "line": 106,
+          "ignored": false
+        },
+        {
+          "name": "every_truncation_and_declared_length_error_is_rejected",
+          "line": 115,
+          "ignored": false
+        },
+        {
+          "name": "unknown_version_state_and_record_reserved_bytes_are_rejected",
+          "line": 148,
+          "ignored": false
+        },
+        {
+          "name": "caller_identity_accepts_user_and_bootroot_sources_but_rejects_bad_structure",
+          "line": 162,
+          "ignored": false
+        },
+        {
+          "name": "zero_user_revision_and_creation_operation_are_rejected",
+          "line": 210,
+          "ignored": false
+        },
+        {
+          "name": "malformed_name_utf8_and_name_boundaries_are_rejected",
+          "line": 222,
+          "ignored": false
+        },
+        {
+          "name": "names_have_no_normalization_or_casefolding_and_empty_display_is_not_none",
+          "line": 258,
+          "ignored": false
+        },
+        {
+          "name": "v1_name_codepoint_boundaries_are_explicit_and_stable",
+          "line": 289,
+          "ignored": false
+        },
+        {
+          "name": "encode_failure_leaves_output_unchanged",
+          "line": 329,
+          "ignored": false
+        },
+        {
+          "name": "successor_checks_the_complete_four_by_four_state_matrix",
+          "line": 352,
+          "ignored": false
+        },
+        {
+          "name": "successor_requires_strict_increment_and_immutable_creation_provenance",
+          "line": 381,
+          "ignored": false
+        }
+      ]
+    },
+    "shared_identity_creation": {
+      "path": "crates/shared/tests/identity_creation.rs",
+      "tests": [
+        {
+          "name": "independent_176_byte_golden_and_wire_bounds",
+          "line": 118,
+          "ignored": false
+        },
+        {
+          "name": "validation_table_covers_reserved_phase_kind_nonzero_parity_and_credentials",
+          "line": 147,
+          "ignored": false
+        },
+        {
+          "name": "raw_object_and_head_domains_are_independent",
+          "line": 188,
+          "ignored": false
+        },
+        {
+          "name": "successor_chain_and_all_link_rejections",
+          "line": 208,
+          "ignored": false
+        },
+        {
+          "name": "check_user_record_requires_exact_id_revision_state_and_subject",
+          "line": 289,
+          "ignored": false
+        },
+        {
+          "name": "ordinal_reservation_and_id_exhaustion_fail_without_wraparound",
+          "line": 353,
+          "ignored": false
+        }
+      ]
+    },
+    "shared_identity_creation_history": {
+      "path": "crates/shared/tests/identity_creation_history.rs",
+      "tests": [
+        {
+          "name": "complete_abort_then_bootstrap_and_managed_creation_history",
+          "line": 166,
+          "ignored": false
+        },
+        {
+          "name": "head_prefix_order_and_budget_are_independently_required",
+          "line": 190,
+          "ignored": false
+        },
+        {
+          "name": "bootstrap_token_cannot_be_reused_after_abort",
+          "line": 257,
+          "ignored": false
+        },
+        {
+          "name": "managed_token_is_bound_to_creator_user_but_not_process_or_workspace",
+          "line": 272,
+          "ignored": false
+        },
+        {
+          "name": "bootstrap_after_managed_abort_is_rejected_by_complete_history",
+          "line": 303,
+          "ignored": false
+        },
+        {
+          "name": "creator_must_be_created_and_names_are_only_reserved_by_created_users",
+          "line": 325,
+          "ignored": false
+        },
+        {
+          "name": "created_credential_version_cannot_bind_two_users",
+          "line": 389,
+          "ignored": false
+        },
+        {
+          "name": "initial_membership_must_match_the_exact_creation_candidate",
+          "line": 414,
+          "ignored": false
+        }
+      ]
+    },
+    "shared_identity_membership": {
+      "path": "crates/shared/tests/identity_membership.rs",
+      "tests": [
+        {
+          "name": "independent_golden_decodes_and_preserves_exact_wire_image",
+          "line": 101,
+          "ignored": false
+        },
+        {
+          "name": "exact_length_is_required_and_trailing_bytes_are_not_part_of_record",
+          "line": 121,
+          "ignored": false
+        },
+        {
+          "name": "header_tags_and_every_reserved_region_are_validated",
+          "line": 139,
+          "ignored": false
+        },
+        {
+          "name": "both_principal_shapes_and_all_states_are_structurally_valid",
+          "line": 189,
+          "ignored": false
+        },
+        {
+          "name": "rights_require_known_bits_and_at_least_one_grant",
+          "line": 211,
+          "ignored": false
+        },
+        {
+          "name": "zero_ids_epoch_token_and_invalid_caller_are_rejected",
+          "line": 274,
+          "ignored": false
+        },
+        {
+          "name": "bootroot_caller_is_accepted_and_caller_wire_is_canonical",
+          "line": 330,
+          "ignored": false
+        },
+        {
+          "name": "encode_preflight_leaves_output_unchanged_on_all_errors",
+          "line": 345,
+          "ignored": false
+        }
+      ]
+    },
+    "shared_identity_service": {
+      "path": "crates/shared/tests/identity_service.rs",
+      "tests": [
+        {
+          "name": "request_operations_have_exact_receive_shapes_and_direct_sender",
+          "line": 93,
+          "ignored": false
+        },
+        {
+          "name": "request_canonicality_rejects_buffer_event_offset_and_trailing_words",
+          "line": 143,
+          "ignored": false
+        },
+        {
+          "name": "descriptor_wire_shape_and_output_atomicity_are_strict",
+          "line": 174,
+          "ignored": false
+        },
+        {
+          "name": "reply_success_lengths_and_provider_errors_are_canonical",
+          "line": 261,
+          "ignored": false
+        },
+        {
+          "name": "reply_transport_delivery_and_attachment_shapes_are_strict",
+          "line": 313,
+          "ignored": false
+        }
+      ]
+    },
+    "shared_identity_boot": {
+      "path": "crates/shared/tests/identity_boot.rs",
+      "tests": [
+        {
+          "name": "identity_boot_contract_has_five_dense_fresh_typed_handles_and_exact_rights",
+          "line": 24,
+          "ignored": false
+        },
+        {
+          "name": "identity_raw_read_operations_are_exactly_the_three_read_only_operations",
+          "line": 68,
+          "ignored": false
+        },
+        {
+          "name": "identity_invocation_rules_round_trip_the_exact_canonical_profiles",
+          "line": 84,
+          "ignored": false
+        },
+        {
+          "name": "identity_ready_digest_matches_an_independent_complete_preimage",
+          "line": 159,
+          "ignored": false
+        }
+      ]
+    },
+    "system_services_identity_recovery": {
+      "path": "crates/system-services/tests/identity_recovery.rs",
+      "tests": [
+        {
+          "name": "empty_history_is_observed_without_creating_a_user_and_only_verified_absence_is_not_found",
+          "line": 133,
+          "ignored": false
+        },
+        {
+          "name": "resolver_delivers_exact_historical_or_latest_records_with_optional_membership",
+          "line": 161,
+          "ignored": false
+        },
+        {
+          "name": "incomplete_or_wrong_head_history_never_becomes_not_found_or_writes_output",
+          "line": 203,
+          "ignored": false
+        },
+        {
+          "name": "consumer_checks_original_hashes_request_store_and_all_framing_before_using_records",
+          "line": 237,
+          "ignored": false
+        },
+        {
+          "name": "observation_encoder_preflights_shape_and_capacity",
+          "line": 313,
+          "ignored": false
+        },
+        {
+          "name": "artifact_history_limit_accepts_a_complete_boundary_and_never_truncates_the_next_event",
+          "line": 331,
+          "ignored": false
+        },
+        {
+          "name": "every_partial_read_failure_and_head_failure_leave_no_queryable_history",
+          "line": 447,
+          "ignored": false
+        },
+        {
+          "name": "recovered_history_reads_reverse_head_with_membership_and_replies_original_bytes",
+          "line": 499,
+          "ignored": false
+        },
+        {
+          "name": "recovered_history_rejects_source_failures_oversized_objects_and_wrong_bindings",
+          "line": 558,
+          "ignored": false
+        },
+        {
+          "name": "failed_reload_clears_old_history_and_empty_head_does_not_read_objects",
+          "line": 634,
+          "ignored": false
+        }
+      ]
+    },
+    "system_services_identity_authorization": {
+      "path": "crates/system-services/tests/identity_authorization.rs",
+      "tests": [
+        {
+          "name": "credential_can_describe_and_resolve_while_assembler_can_only_describe",
+          "line": 37,
+          "ignored": false
+        },
+        {
+          "name": "caller_policy_rejects_zero_alias_and_own_root_roles",
+          "line": 61,
+          "ignored": false
+        },
+        {
+          "name": "stale_or_different_caller_context_is_not_authorized",
+          "line": 72,
+          "ignored": false
+        },
+        {
+          "name": "unauthorized_requests_are_rejected_before_history_and_output_checks",
+          "line": 123,
+          "ignored": false
+        },
+        {
+          "name": "caller_roles_and_context_follow_the_machine_binding",
+          "line": 183,
+          "ignored": false
+        },
+        {
+          "name": "malformed_identity_is_rejected_as_shape_before_authorization",
+          "line": 216,
+          "ignored": false
+        },
+        {
+          "name": "structurally_valid_but_wrong_request_shape_is_a_protocol_error",
+          "line": 237,
+          "ignored": false
+        }
+      ]
+    },
+    "packaging_identity_creation_durable": {
+      "path": "crates/packaging/tests/identity_creation_durable.rs",
+      "tests": [
+        {
+          "name": "creation_head_cas_controls_visibility_and_aborted_ids_are_not_reused",
+          "line": 196,
+          "ignored": false
+        }
+      ]
+    }
+  },
+  "library_filters": {
+    "identity_raw::tests": {
+      "path": "crates/system-services/src/identity_raw_tests.rs",
+      "tests": [
+        {
+          "name": "successful_call_uses_exact_descriptor_and_one_invocation",
+          "line": 232,
+          "ignored": false
+        },
+        {
+          "name": "timeout_reaps_original_invocation_and_discards_late_success",
+          "line": 250,
+          "ignored": false
+        },
+        {
+          "name": "descriptor_close_failure_still_reaps_and_invocation_close_failure_dominates_timeout",
+          "line": 298,
+          "ignored": false
+        },
+        {
+          "name": "failed_take_and_failed_cleanup_wait_never_read_owner_or_keep_previous_history",
+          "line": 320,
+          "ignored": false
+        },
+        {
+          "name": "missing_head_is_empty_but_session_and_head_errors_invalidate_recovery",
+          "line": 352,
+          "ignored": false
+        },
+        {
+          "name": "body_echo_and_complete_object_binding_reject_partial_or_corrupt_output",
+          "line": 415,
+          "ignored": false
+        },
+        {
+          "name": "native_reader_fetches_original_history_and_never_turns_missing_or_bad_object_into_absence",
+          "line": 466,
+          "ignored": false
+        },
+        {
+          "name": "recovery_failure_keeps_kernel_formula_and_appends_class_and_detail_to_other_classes",
+          "line": 603,
+          "ignored": false
+        }
+      ]
+    },
+    "identity_runtime::tests": {
+      "path": "crates/system-services/src/identity_runtime_tests.rs",
+      "tests": [
+        {
+          "name": "provider_copies_only_encoded_prefix_after_current_window_check",
+          "line": 125,
+          "ignored": false
+        },
+        {
+          "name": "authorization_precedes_history_and_mapping_and_missing_event_never_writes",
+          "line": 152,
+          "ignored": false
+        },
+        {
+          "name": "rejected_windows_do_not_write_and_late_reply_cancellation_is_terminal",
+          "line": 176,
+          "ignored": false
+        },
+        {
+          "name": "mm_pending_retries_same_request_and_deadline_but_close_failure_prevents_retry",
+          "line": 333,
+          "ignored": false
+        },
+        {
+          "name": "mm_rejects_wrong_owner_window_and_provider_denial_after_closing_invocation",
+          "line": 366,
+          "ignored": false
+        }
+      ]
+    },
+    "identity_root::tests": {
+      "path": "crates/packaging/src/identity_root_tests.rs",
+      "tests": [
+        {
+          "name": "identity_artifact_rechecks_four_object_digests_and_exact_machine_shape",
+          "line": 44,
+          "ignored": false
+        },
+        {
+          "name": "deployment_metadata_changes_do_not_change_package_identity",
+          "line": 128,
+          "ignored": false
+        },
+        {
+          "name": "malformed_policy_and_inconsistent_artifact_facts_are_rejected",
+          "line": 146,
+          "ignored": false
+        },
+        {
+          "name": "formal_identity_elf_is_checked_when_explicitly_supplied",
+          "line": 202,
+          "ignored": true
+        }
+      ]
+    }
+  },
+  "expected_command_order": [
+    "shared identity_user_record",
+    "shared identity_creation",
+    "shared identity_creation_history",
+    "shared identity_membership",
+    "shared identity_service",
+    "shared identity_boot",
+    "scriptos-system-services identity_recovery",
+    "scriptos-system-services identity_authorization",
+    "scriptos-system-services identity_raw::tests:: filter",
+    "scriptos-system-services identity_runtime::tests:: filter",
+    "packaging identity_creation_durable",
+    "packaging identity_root::tests:: filter"
+  ],
+  "features": {
+    "shared": "boot-handoff,raw-store-format",
+    "system-services": "default (no extra feature requested)",
+    "packaging": "default (no extra feature requested)"
+  },
+  "scope_note": "Host-only C4 recovery/control-plane fixtures; no QEMU, guest, or cross target."
+}

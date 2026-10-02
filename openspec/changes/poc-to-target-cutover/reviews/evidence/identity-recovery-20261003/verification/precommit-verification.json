@@ -1,0 +1,35 @@
+{
+  "argv": [
+    "python3",
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/verify-evidence.py"
+  ],
+  "start_utc": "2026-10-02T23:47:20.928726+00:00",
+  "end_utc": "2026-10-02T23:47:24.050671+00:00",
+  "rc": 0,
+  "stdout": "{\"verified\": true, \"files\": 108, \"git_blob_references\": 186, \"preserved_documents\": 2, \"source_slices\": 6, \"commands\": 12, \"unique_passed_tests\": 76, \"ignored_tests\": 1, \"clause_rows\": 24, \"owned_target_absent\": true, \"new_tests\": 0, \"hardware_run\": false}\n",
+  "stderr": "",
+  "observed_manifest_sha256": "1d7fc60536ee1958a554c81e85024c5e8a147142331f5c8dc9082b1e18751969",
+  "scope": "Read-only verification before adding this observation; final manifest is regenerated afterward, then reverified. No Rust, Cargo, guest or cross execution.",
+  "proposal_local_links": [
+    {
+      "source": "openspec/changes/identity-recovery-contract-reconciliation/proposal.md",
+      "target": "../../../docs/interfaces/service-protocols/identity-recovery-v1.0.md",
+      "exists": true
+    },
+    {
+      "source": "openspec/changes/identity-recovery-contract-reconciliation/proposal.md",
+      "target": "../../../docs/architecture/system-services/identity-and-credentials.md",
+      "exists": true
+    },
+    {
+      "source": "openspec/changes/identity-recovery-contract-reconciliation/proposal.md",
+      "target": "../poc-to-target-cutover/reviews/20261003-identity-recovery.md",
+      "exists": true
+    },
+    {
+      "source": "openspec/changes/identity-recovery-contract-reconciliation/proposal.md",
+      "target": "../c4-runtime-acceptance-evidence/post-repair-acceptance.md",
+      "exists": true
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+
+running 4 tests
+test identity_raw_read_operations_are_exactly_the_three_read_only_operations ... ok
+test identity_boot_contract_has_five_dense_fresh_typed_handles_and_exact_rights ... ok
+test identity_invocation_rules_round_trip_the_exact_canonical_profiles ... ok
+test identity_ready_digest_matches_an_independent_complete_preimage ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

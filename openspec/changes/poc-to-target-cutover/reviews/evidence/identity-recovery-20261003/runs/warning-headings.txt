@@ -1,0 +1,22 @@
+warning: method `records` is never used
+warning: `scriptos-system-services` (lib) generated 1 warning
+warning: enum `SourceFailureDisposition` is never used
+warning: enum `RandomWindowFailureDisposition` is never used
+warning: method `reply_status` is never used
+warning: function `classify_random_window_status` is never used
+warning: function `classify_source_start_status` is never used
+warning: function `classify_source_terminal_status` is never used
+warning: function `classify_source_provider_status` is never used
+warning: function `is_known_random_operation` is never used
+warning: function `random_window_length` is never used
+warning: function `random_window_is_exact` is never used
+warning: function `wait_round_time_expired` is never used
+warning: `scriptos-system-services` (bin "scriptos-entropy") generated 11 warnings
+warning: constant `MAGIC` is never used
+warning: constant `REVISION` is never used
+warning: constant `NORMAL_WORKSPACE_COUNT` is never used
+warning: function `u16_at` is never used
+warning: function `u32_at` is never used
+warning: `shared` (lib) generated 5 warnings
+warning: function `verify_winner_records_with` is never used
+warning: `scriptos-system-services` (lib test) generated 1 warning

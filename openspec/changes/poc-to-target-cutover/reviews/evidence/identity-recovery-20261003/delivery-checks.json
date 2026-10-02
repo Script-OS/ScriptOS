@@ -1,0 +1,244 @@
+{
+  "status": "passed within explicit raw-byte exclusions",
+  "openspec_strict": [
+    {
+      "command": "openspec validate identity-recovery-contract-reconciliation --strict",
+      "rc": 1,
+      "utc": {
+        "started": "2026-10-02T23:43:03.769166+00:00",
+        "finished": "2026-10-02T23:43:03.988472+00:00"
+      },
+      "stdout_file": "delivery/openspec-strict-identity-recovery-contract-reconciliation.stdout",
+      "stderr_file": "delivery/openspec-strict-identity-recovery-contract-reconciliation.stderr",
+      "resolved_by": ".openspec.yaml now declares skip_specs: true; original RC1 retained in its output files",
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "4422d0bb06854afdd4b7cb5081f3eb5c98c6272449cad713ccd1f63352647069"
+    },
+    {
+      "command": "openspec validate poc-to-target-cutover --strict",
+      "rc": 0,
+      "utc": {
+        "started": "2026-10-02T23:43:03.988839+00:00",
+        "finished": "2026-10-02T23:43:04.129633+00:00"
+      },
+      "stdout_file": "delivery/openspec-strict-poc-to-target-cutover.stdout",
+      "stderr_file": "delivery/openspec-strict-poc-to-target-cutover.stderr",
+      "stdout_sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": "openspec validate identity-recovery-contract-reconciliation --strict",
+      "argv": [
+        "openspec",
+        "validate",
+        "identity-recovery-contract-reconciliation",
+        "--strict"
+      ],
+      "rc": 0,
+      "utc": {
+        "started": "2026-10-02T23:45:28Z",
+        "finished": "2026-10-02T23:45:28Z"
+      },
+      "stdout_file": "delivery/openspec-strict-identity-recovery-contract-reconciliation-after-metadata.stdout",
+      "stderr_file": "delivery/openspec-strict-identity-recovery-contract-reconciliation-after-metadata.stderr",
+      "stdout_sha256": "8b15988ce34a5bab924a19feb2d7fbd4e7e1e58fd65574c515c701e4df0bfb63",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "local_links": {
+    "checked": 18,
+    "broken": [],
+    "sources": [
+      {
+        "file": "openspec/changes/poc-to-target-cutover/reviews/20261003-identity-recovery.md",
+        "scope": "whole-file"
+      },
+      {
+        "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/identity-recovery-evidence-inventory.md",
+        "scope": "whole-file"
+      },
+      {
+        "file": "openspec/changes/README.md",
+        "scope": "added-lines-only"
+      },
+      {
+        "file": "openspec/changes/poc-to-target-cutover/plan.md",
+        "scope": "added-lines-only"
+      }
+    ],
+    "anchors_checked": false,
+    "raw_input_sources_skipped": [
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/inputs/**",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/task-5.4-input.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/task-5.5-input.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/decision-310-input.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/decision-422-input.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/identity-1-task-input.md"
+    ]
+  },
+  "report_rows": {
+    "count": 24,
+    "ids": "I01-I24",
+    "exact": true
+  },
+  "test_summary_reconciliation": {
+    "matched": true,
+    "commands": 12,
+    "passed": 76,
+    "ignored": 1,
+    "new_tests": 0,
+    "ignored_test_name": "identity_root::tests::formal_identity_elf_is_checked_when_explicitly_supplied",
+    "raw_stdout_matches_summary": true,
+    "metadata_correction_preserved": true,
+    "cargo_rerun": false
+  },
+  "proposal": {
+    "tasks_all_unchecked": true,
+    "new_change_apply": false,
+    "metadata": "spec-driven; skip_specs: true"
+  },
+  "scope": {
+    "crates_docs_openspec_specs_tracked_staged_no_diff": true,
+    "README_plan_added_lines": {
+      "README.md": 3,
+      "plan.md": 2
+    },
+    "changed_scope": [
+      " M openspec/changes/README.md",
+      " M openspec/changes/poc-to-target-cutover/plan.md",
+      "?? openspec/changes/identity-recovery-contract-reconciliation/",
+      "?? openspec/changes/poc-to-target-cutover/reviews/20261003-identity-recovery.md"
+    ]
+  },
+  "whitespace": {
+    "tracked_worktree_git_diff_check_rc": 0,
+    "tracked_index_git_diff_check_rc": 0,
+    "evidence_text_files_checked": 72,
+    "raw_files_excluded": 31,
+    "unexpected_whitespace_findings": [],
+    "raw_eof_exclusions": [
+      {
+        "file": "decision-310-input.md",
+        "line": 45,
+        "rc": 3,
+        "diagnostic": "new blank line at EOF"
+      },
+      {
+        "file": "decision-422-input.md",
+        "line": 10,
+        "rc": 3,
+        "diagnostic": "new blank line at EOF"
+      },
+      {
+        "file": "identity-1-task-input.md",
+        "line": 12,
+        "rc": 3,
+        "diagnostic": "new blank line at EOF"
+      },
+      {
+        "file": "packaging-identity-creation-durable.stdout",
+        "line": 6,
+        "rc": 3,
+        "diagnostic": "new blank line at EOF"
+      },
+      {
+        "file": "packaging-lib-identity-root.stdout",
+        "line": 9,
+        "rc": 3,
+        "diagnostic": "new blank line at EOF"
+      },
+      {
+        "file": "shared-identity_boot.stdout",
+        "line": 9,
+        "rc": 3,
+        "diagnostic": "new blank line at EOF"
+      },
+      {
+        "file": "shared-identity_creation.stdout",
+        "line": 11,
+        "rc": 3,
+        "diagnostic": "new blank line at EOF"
+      },
+      {
+        "file": "shared-identity_creation_history.stdout",
+        "line": 13,
+        "rc": 3,
+        "diagnostic": "new blank line at EOF"
+      },
+      {
+        "file": "shared-identity_membership.stdout",
+        "line": 13,
+        "rc": 3,
+        "diagnostic": "new blank line at EOF"
+      },
+      {
+        "file": "shared-identity_service.stdout",
+        "line": 10,
+        "rc": 3,
+        "diagnostic": "new blank line at EOF"
+      },
+      {
+        "file": "shared-identity_user_record.stdout",
+        "line": 16,
+        "rc": 3,
+        "diagnostic": "new blank line at EOF"
+      },
+      {
+        "file": "system-services-identity_authorization.stdout",
+        "line": 12,
+        "rc": 3,
+        "diagnostic": "new blank line at EOF"
+      },
+      {
+        "file": "system-services-identity_recovery.stdout",
+        "line": 15,
+        "rc": 3,
+        "diagnostic": "new blank line at EOF"
+      },
+      {
+        "file": "system-services-lib-identity-raw.stdout",
+        "line": 13,
+        "rc": 3,
+        "diagnostic": "new blank line at EOF"
+      },
+      {
+        "file": "system-services-lib-identity-runtime.stdout",
+        "line": 10,
+        "rc": 3,
+        "diagnostic": "new blank line at EOF"
+      },
+      {
+        "file": "decision-438-input.md",
+        "line": 8,
+        "rc": 3,
+        "diagnostic": "new blank line at EOF",
+        "source_slice": "input-index.json source_slices: decision-review-2026-09-08.md §438"
+      }
+    ],
+    "noindex_hidden_openspec_yaml": {
+      "command": "git diff --no-index --check /dev/null openspec/changes/identity-recovery-contract-reconciliation/.openspec.yaml",
+      "rc": 1,
+      "stdout_file": "delivery/openspec-metadata-noindex.stdout",
+      "stderr_file": "delivery/openspec-metadata-noindex.stderr",
+      "interpretation": "RC1 indicates added-file diff; output is empty, no whitespace diagnostics"
+    }
+  },
+  "evidence_verifier": {
+    "status": "not run by this delivery check",
+    "action": "Root agent freezes the manifest and runs the verifier independently.",
+    "correction": {
+      "recorded_utc": "2026-10-02T23:49:20.354431+00:00",
+      "original_delivery_sha256": "344c3b7f5dda5d7f4072d6e285c2e92f3dcf679099ed90a837a99cb956550ed9",
+      "unsupported_original_claim": {
+        "last_observed_rc": 1,
+        "reason": "manifest listed-versus-actual mismatch after delivery artifacts were added; original output retained; root to refresh manifest and verify"
+      },
+      "reason": "The delivery checker did not run the Identity verifier and has no corresponding manifest-mismatch output. The earlier claim was inaccurate.",
+      "actual_root_initial_observation": "verification/initial-observation.json records a verifier assertion caused by the ignored-name metadata format; it was corrected without rerunning Rust.",
+      "actual_root_success_observation": "verification/precommit-verification.json records the independent RC0 verification before its own addition. The current manifest is then regenerated and reverified.",
+      "raw_test_logs_changed": false,
+      "cargo_rerun": false
+    }
+  },
+  "generated_at_utc": "2026-10-02T23:45:53Z"
+}

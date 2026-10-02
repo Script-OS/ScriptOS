@@ -1,0 +1,4 @@
+Filesystem fixture review:
+- crates/packaging/tests/identity_creation_durable.rs::creation_head_cas_controls_visibility_and_aborted_ids_are_not_reused constructs a path under std::env::temp_dir() containing process id and current UNIX nanoseconds, reads it back, then removes it. No fixed/shared external path is used.
+- crates/packaging/src/identity_root_tests.rs::formal_identity_elf_is_checked_when_explicitly_supplied is #[ignore] and requires SCRIPTOS_FORMAL_IDENTITY_ELF. The requested cargo test command does not pass --ignored, so it is listed but not executed and reads no external ELF.
+- Other selected Identity integration/unit fixtures are in-memory; test sources contain no other std::fs/read external path calls.

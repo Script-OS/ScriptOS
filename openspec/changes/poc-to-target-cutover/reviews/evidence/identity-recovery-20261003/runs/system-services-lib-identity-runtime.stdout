@@ -1,0 +1,10 @@
+
+running 5 tests
+test identity_runtime::tests::mm_rejects_wrong_owner_window_and_provider_denial_after_closing_invocation ... ok
+test identity_runtime::tests::rejected_windows_do_not_write_and_late_reply_cancellation_is_terminal ... ok
+test identity_runtime::tests::mm_pending_retries_same_request_and_deadline_but_close_failure_prevents_retry ... ok
+test identity_runtime::tests::authorization_precedes_history_and_mapping_and_missing_event_never_writes ... ok
+test identity_runtime::tests::provider_copies_only_encoded_prefix_after_current_window_check ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 196 filtered out; finished in 0.00s
+

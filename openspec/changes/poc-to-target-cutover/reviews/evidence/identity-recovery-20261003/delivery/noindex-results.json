@@ -1,0 +1,1959 @@
+[
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/decision-310-input.md",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/decision-310-input.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/decision-310-input.md"
+    ],
+    "started_utc": "2026-10-02T23:43:04.249912+00:00",
+    "finished_utc": "2026-10-02T23:43:04.258805+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/decision-310-input.md:45: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved exact source input/task slice"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/decision-422-input.md",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/decision-422-input.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/decision-422-input.md"
+    ],
+    "started_utc": "2026-10-02T23:43:04.258904+00:00",
+    "finished_utc": "2026-10-02T23:43:04.267205+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/decision-422-input.md:10: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved exact source input/task slice"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/decision-438-input.md",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/decision-438-input.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/decision-438-input.md"
+    ],
+    "started_utc": "2026-10-02T23:43:04.267299+00:00",
+    "finished_utc": "2026-10-02T23:43:04.274839+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/decision-438-input.md:8: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-index-diff-check.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-index-diff-check.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-index-diff-check.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.274915+00:00",
+    "finished_utc": "2026-10-02T23:43:04.282749+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-index-diff-check.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-index-diff-check.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-index-diff-check.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.282831+00:00",
+    "finished_utc": "2026-10-02T23:43:04.290667+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-status.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-status.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-status.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.290758+00:00",
+    "finished_utc": "2026-10-02T23:43:04.298600+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-status.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-status.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-status.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.298680+00:00",
+    "finished_utc": "2026-10-02T23:43:04.306923+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-worktree-diff-check.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-worktree-diff-check.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-worktree-diff-check.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.307003+00:00",
+    "finished_utc": "2026-10-02T23:43:04.314614+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-worktree-diff-check.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-worktree-diff-check.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/full-worktree-diff-check.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.314691+00:00",
+    "finished_utc": "2026-10-02T23:43:04.322165+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/openspec-strict-identity-recovery-contract-reconciliation.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/openspec-strict-identity-recovery-contract-reconciliation.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/openspec-strict-identity-recovery-contract-reconciliation.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.322243+00:00",
+    "finished_utc": "2026-10-02T23:43:04.329710+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/openspec-strict-identity-recovery-contract-reconciliation.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/openspec-strict-identity-recovery-contract-reconciliation.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/openspec-strict-identity-recovery-contract-reconciliation.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.329791+00:00",
+    "finished_utc": "2026-10-02T23:43:04.337353+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/openspec-strict-poc-to-target-cutover.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/openspec-strict-poc-to-target-cutover.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/openspec-strict-poc-to-target-cutover.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.337426+00:00",
+    "finished_utc": "2026-10-02T23:43:04.344780+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/openspec-strict-poc-to-target-cutover.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/openspec-strict-poc-to-target-cutover.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/openspec-strict-poc-to-target-cutover.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.344857+00:00",
+    "finished_utc": "2026-10-02T23:43:04.352185+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/plan-new-lines.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/plan-new-lines.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/plan-new-lines.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.352253+00:00",
+    "finished_utc": "2026-10-02T23:43:04.359718+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/plan-new-lines.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/plan-new-lines.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/plan-new-lines.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.359791+00:00",
+    "finished_utc": "2026-10-02T23:43:04.367393+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/readme-new-lines.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/readme-new-lines.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/readme-new-lines.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.367466+00:00",
+    "finished_utc": "2026-10-02T23:43:04.374651+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/readme-new-lines.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/readme-new-lines.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/readme-new-lines.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.374716+00:00",
+    "finished_utc": "2026-10-02T23:43:04.382242+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/scope-index-diff-check.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/scope-index-diff-check.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/scope-index-diff-check.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.382320+00:00",
+    "finished_utc": "2026-10-02T23:43:04.389964+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/scope-index-diff-check.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/scope-index-diff-check.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/scope-index-diff-check.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.390032+00:00",
+    "finished_utc": "2026-10-02T23:43:04.397387+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/scope-worktree-diff-check.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/scope-worktree-diff-check.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/scope-worktree-diff-check.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.397456+00:00",
+    "finished_utc": "2026-10-02T23:43:04.407249+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/scope-worktree-diff-check.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/scope-worktree-diff-check.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/scope-worktree-diff-check.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.407361+00:00",
+    "finished_utc": "2026-10-02T23:43:04.415342+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-index-paths.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-index-paths.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-index-paths.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.415427+00:00",
+    "finished_utc": "2026-10-02T23:43:04.423207+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-index-paths.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-index-paths.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-index-paths.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.423283+00:00",
+    "finished_utc": "2026-10-02T23:43:04.431052+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-status.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-status.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-status.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.431137+00:00",
+    "finished_utc": "2026-10-02T23:43:04.438934+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-status.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-status.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-status.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.439015+00:00",
+    "finished_utc": "2026-10-02T23:43:04.446751+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-worktree-paths.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-worktree-paths.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-worktree-paths.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.446825+00:00",
+    "finished_utc": "2026-10-02T23:43:04.454557+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-worktree-paths.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-worktree-paths.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/delivery/source-spec-worktree-paths.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.454637+00:00",
+    "finished_utc": "2026-10-02T23:43:04.462366+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/identity-1-task-input.md",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/identity-1-task-input.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/identity-1-task-input.md"
+    ],
+    "started_utc": "2026-10-02T23:43:04.462450+00:00",
+    "finished_utc": "2026-10-02T23:43:04.469861+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/identity-1-task-input.md:12: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved exact source input/task slice"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/identity-recovery-evidence-inventory.md",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/identity-recovery-evidence-inventory.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/identity-recovery-evidence-inventory.md"
+    ],
+    "started_utc": "2026-10-02T23:43:04.469942+00:00",
+    "finished_utc": "2026-10-02T23:43:04.477309+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/input-index.json",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/input-index.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/input-index.json"
+    ],
+    "started_utc": "2026-10-02T23:43:04.477380+00:00",
+    "finished_utc": "2026-10-02T23:43:04.485132+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/inputs/docs/architecture/system-services/identity-and-credentials.md",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/inputs/docs/architecture/system-services/identity-and-credentials.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/inputs/docs/architecture/system-services/identity-and-credentials.md"
+    ],
+    "started_utc": "2026-10-02T23:43:04.485222+00:00",
+    "finished_utc": "2026-10-02T23:43:04.492639+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/inputs/docs/interfaces/service-protocols/identity-recovery-v1.0.md",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/inputs/docs/interfaces/service-protocols/identity-recovery-v1.0.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/inputs/docs/interfaces/service-protocols/identity-recovery-v1.0.md"
+    ],
+    "started_utc": "2026-10-02T23:43:04.492712+00:00",
+    "finished_utc": "2026-10-02T23:43:04.499963+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/manifest.json",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/manifest.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/manifest.json"
+    ],
+    "started_utc": "2026-10-02T23:43:04.500030+00:00",
+    "finished_utc": "2026-10-02T23:43:04.507379+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/metadata-environment-preservation.json",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/metadata-environment-preservation.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/metadata-environment-preservation.json"
+    ],
+    "started_utc": "2026-10-02T23:43:04.507464+00:00",
+    "finished_utc": "2026-10-02T23:43:04.515001+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/cleanup-du.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/cleanup-du.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/cleanup-du.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.515091+00:00",
+    "finished_utc": "2026-10-02T23:43:04.522688+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/cleanup-du.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/cleanup-du.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/cleanup-du.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.522765+00:00",
+    "finished_utc": "2026-10-02T23:43:04.530349+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/commands.json",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/commands.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/commands.json"
+    ],
+    "started_utc": "2026-10-02T23:43:04.530433+00:00",
+    "finished_utc": "2026-10-02T23:43:04.537961+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/final.json",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/final.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/final.json"
+    ],
+    "started_utc": "2026-10-02T23:43:04.538029+00:00",
+    "finished_utc": "2026-10-02T23:43:04.545466+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/fixture-isolation.txt",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/fixture-isolation.txt",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/fixture-isolation.txt"
+    ],
+    "started_utc": "2026-10-02T23:43:04.545543+00:00",
+    "finished_utc": "2026-10-02T23:43:04.552826+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/metadata-correction.json",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/metadata-correction.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/metadata-correction.json"
+    ],
+    "started_utc": "2026-10-02T23:43:04.552894+00:00",
+    "finished_utc": "2026-10-02T23:43:04.560085+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/metadata-reconciliation.txt",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/metadata-reconciliation.txt",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/metadata-reconciliation.txt"
+    ],
+    "started_utc": "2026-10-02T23:43:04.560161+00:00",
+    "finished_utc": "2026-10-02T23:43:04.567597+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/packaging-identity-creation-durable.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/packaging-identity-creation-durable.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/packaging-identity-creation-durable.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.567669+00:00",
+    "finished_utc": "2026-10-02T23:43:04.574745+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/packaging-identity-creation-durable.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/packaging-identity-creation-durable.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/packaging-identity-creation-durable.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.574817+00:00",
+    "finished_utc": "2026-10-02T23:43:04.582016+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/packaging-identity-creation-durable.stdout:6: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/packaging-lib-identity-root.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/packaging-lib-identity-root.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/packaging-lib-identity-root.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.582103+00:00",
+    "finished_utc": "2026-10-02T23:43:04.589212+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/packaging-lib-identity-root.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/packaging-lib-identity-root.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/packaging-lib-identity-root.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.589281+00:00",
+    "finished_utc": "2026-10-02T23:43:04.596585+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/packaging-lib-identity-root.stdout:9: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-cargo-version.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-cargo-version.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-cargo-version.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.596659+00:00",
+    "finished_utc": "2026-10-02T23:43:04.603880+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-cargo-version.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-cargo-version.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-cargo-version.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.603955+00:00",
+    "finished_utc": "2026-10-02T23:43:04.611203+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-head.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-head.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-head.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.611271+00:00",
+    "finished_utc": "2026-10-02T23:43:04.618536+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-head.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-head.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-head.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.618610+00:00",
+    "finished_utc": "2026-10-02T23:43:04.625906+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-index-diff.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-index-diff.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-index-diff.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.625981+00:00",
+    "finished_utc": "2026-10-02T23:43:04.633278+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-index-diff.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-index-diff.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-index-diff.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.633356+00:00",
+    "finished_utc": "2026-10-02T23:43:04.640577+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-head.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-head.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-head.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.640651+00:00",
+    "finished_utc": "2026-10-02T23:43:04.647895+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-head.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-head.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-head.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.647966+00:00",
+    "finished_utc": "2026-10-02T23:43:04.655089+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-index-diff.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-index-diff.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-index-diff.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.655157+00:00",
+    "finished_utc": "2026-10-02T23:43:04.662425+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-index-diff.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-index-diff.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-index-diff.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.662494+00:00",
+    "finished_utc": "2026-10-02T23:43:04.669745+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-status.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-status.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-status.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.669822+00:00",
+    "finished_utc": "2026-10-02T23:43:04.677000+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-status.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-status.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-status.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.677077+00:00",
+    "finished_utc": "2026-10-02T23:43:04.684364+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-tracked-diff.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-tracked-diff.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-tracked-diff.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.684438+00:00",
+    "finished_utc": "2026-10-02T23:43:04.691569+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-tracked-diff.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-tracked-diff.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-post-tracked-diff.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.691642+00:00",
+    "finished_utc": "2026-10-02T23:43:04.698729+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-run.json",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-run.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-run.json"
+    ],
+    "started_utc": "2026-10-02T23:43:04.698798+00:00",
+    "finished_utc": "2026-10-02T23:43:04.706074+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-run.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-run.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-run.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.706150+00:00",
+    "finished_utc": "2026-10-02T23:43:04.713526+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-run.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-run.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-run.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.713601+00:00",
+    "finished_utc": "2026-10-02T23:43:04.720965+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-rustc-version.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-rustc-version.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-rustc-version.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.721039+00:00",
+    "finished_utc": "2026-10-02T23:43:04.728150+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-rustc-version.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-rustc-version.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-rustc-version.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.728225+00:00",
+    "finished_utc": "2026-10-02T23:43:04.735645+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-status.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-status.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-status.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.735717+00:00",
+    "finished_utc": "2026-10-02T23:43:04.742860+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-status.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-status.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-status.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.742932+00:00",
+    "finished_utc": "2026-10-02T23:43:04.750278+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-target-df.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-target-df.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-target-df.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.750346+00:00",
+    "finished_utc": "2026-10-02T23:43:04.757479+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-target-df.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-target-df.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-target-df.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.757552+00:00",
+    "finished_utc": "2026-10-02T23:43:04.764867+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-target-du.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-target-du.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-target-du.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.764942+00:00",
+    "finished_utc": "2026-10-02T23:43:04.772107+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-target-du.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-target-du.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-target-du.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.772180+00:00",
+    "finished_utc": "2026-10-02T23:43:04.779222+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-tracked-diff.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-tracked-diff.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-tracked-diff.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.779298+00:00",
+    "finished_utc": "2026-10-02T23:43:04.786458+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-tracked-diff.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-tracked-diff.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/pre-tracked-diff.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.786526+00:00",
+    "finished_utc": "2026-10-02T23:43:04.794071+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/runner.py",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/runner.py",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/runner.py"
+    ],
+    "started_utc": "2026-10-02T23:43:04.794172+00:00",
+    "finished_utc": "2026-10-02T23:43:04.802727+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/runner.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/runner.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/runner.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.802828+00:00",
+    "finished_utc": "2026-10-02T23:43:04.810799+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/runner.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/runner.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/runner.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.810902+00:00",
+    "finished_utc": "2026-10-02T23:43:04.819124+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_boot.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_boot.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_boot.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.819219+00:00",
+    "finished_utc": "2026-10-02T23:43:04.827272+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_boot.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_boot.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_boot.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.827369+00:00",
+    "finished_utc": "2026-10-02T23:43:04.835081+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_boot.stdout:9: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_creation.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_creation.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_creation.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.835169+00:00",
+    "finished_utc": "2026-10-02T23:43:04.842444+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_creation.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_creation.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_creation.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.842526+00:00",
+    "finished_utc": "2026-10-02T23:43:04.849770+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_creation.stdout:11: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_creation_history.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_creation_history.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_creation_history.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.849854+00:00",
+    "finished_utc": "2026-10-02T23:43:04.857171+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_creation_history.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_creation_history.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_creation_history.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.857250+00:00",
+    "finished_utc": "2026-10-02T23:43:04.864518+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_creation_history.stdout:13: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_membership.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_membership.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_membership.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.864588+00:00",
+    "finished_utc": "2026-10-02T23:43:04.871848+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_membership.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_membership.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_membership.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.871920+00:00",
+    "finished_utc": "2026-10-02T23:43:04.879057+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_membership.stdout:13: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_service.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_service.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_service.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.879143+00:00",
+    "finished_utc": "2026-10-02T23:43:04.886258+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_service.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_service.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_service.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.886334+00:00",
+    "finished_utc": "2026-10-02T23:43:04.893471+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_service.stdout:10: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_user_record.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_user_record.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_user_record.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.893549+00:00",
+    "finished_utc": "2026-10-02T23:43:04.900796+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_user_record.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_user_record.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_user_record.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.900874+00:00",
+    "finished_utc": "2026-10-02T23:43:04.908455+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/shared-identity_user_record.stdout:16: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/source-sha-after.json",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/source-sha-after.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/source-sha-after.json"
+    ],
+    "started_utc": "2026-10-02T23:43:04.908546+00:00",
+    "finished_utc": "2026-10-02T23:43:04.915969+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-identity_authorization.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-identity_authorization.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-identity_authorization.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.916050+00:00",
+    "finished_utc": "2026-10-02T23:43:04.923515+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-identity_authorization.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-identity_authorization.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-identity_authorization.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.923599+00:00",
+    "finished_utc": "2026-10-02T23:43:04.930874+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-identity_authorization.stdout:12: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-identity_recovery.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-identity_recovery.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-identity_recovery.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.930949+00:00",
+    "finished_utc": "2026-10-02T23:43:04.938055+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-identity_recovery.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-identity_recovery.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-identity_recovery.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.938138+00:00",
+    "finished_utc": "2026-10-02T23:43:04.945347+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-identity_recovery.stdout:15: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-lib-identity-raw.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-lib-identity-raw.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-lib-identity-raw.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.945423+00:00",
+    "finished_utc": "2026-10-02T23:43:04.952711+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-lib-identity-raw.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-lib-identity-raw.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-lib-identity-raw.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.952800+00:00",
+    "finished_utc": "2026-10-02T23:43:04.960088+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-lib-identity-raw.stdout:13: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-lib-identity-runtime.stderr",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-lib-identity-runtime.stderr",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-lib-identity-runtime.stderr"
+    ],
+    "started_utc": "2026-10-02T23:43:04.960172+00:00",
+    "finished_utc": "2026-10-02T23:43:04.967642+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-lib-identity-runtime.stdout",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-lib-identity-runtime.stdout",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-lib-identity-runtime.stdout"
+    ],
+    "started_utc": "2026-10-02T23:43:04.967726+00:00",
+    "finished_utc": "2026-10-02T23:43:04.974981+00:00",
+    "rc": 3,
+    "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/system-services-lib-identity-runtime.stdout:10: new blank line at EOF.\n",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved original test or runner stdout/stderr"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/test-inventory.json",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/test-inventory.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/test-inventory.json"
+    ],
+    "started_utc": "2026-10-02T23:43:04.975061+00:00",
+    "finished_utc": "2026-10-02T23:43:04.982414+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/warning-headings.txt",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/warning-headings.txt",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/runs/warning-headings.txt"
+    ],
+    "started_utc": "2026-10-02T23:43:04.982492+00:00",
+    "finished_utc": "2026-10-02T23:43:04.989797+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/task-5.4-input.md",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/task-5.4-input.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/task-5.4-input.md"
+    ],
+    "started_utc": "2026-10-02T23:43:04.989881+00:00",
+    "finished_utc": "2026-10-02T23:43:04.997176+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved exact source input/task slice"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/task-5.5-input.md",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/task-5.5-input.md",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/task-5.5-input.md"
+    ],
+    "started_utc": "2026-10-02T23:43:04.997257+00:00",
+    "finished_utc": "2026-10-02T23:43:05.004433+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": true,
+    "raw_reason": "preserved exact source input/task slice"
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/test-summary.json",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/test-summary.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/test-summary.json"
+    ],
+    "started_utc": "2026-10-02T23:43:05.004502+00:00",
+    "finished_utc": "2026-10-02T23:43:05.011695+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/verification/initial-observation.json",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/verification/initial-observation.json",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/verification/initial-observation.json"
+    ],
+    "started_utc": "2026-10-02T23:43:05.011774+00:00",
+    "finished_utc": "2026-10-02T23:43:05.019012+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  },
+  {
+    "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/verify-evidence.py",
+    "command": "git diff --no-index --check /dev/null openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/verify-evidence.py",
+    "argv": [
+      "git",
+      "diff",
+      "--no-index",
+      "--check",
+      "/dev/null",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/verify-evidence.py"
+    ],
+    "started_utc": "2026-10-02T23:43:05.019096+00:00",
+    "finished_utc": "2026-10-02T23:43:05.026328+00:00",
+    "rc": 1,
+    "stdout": "",
+    "stderr": "",
+    "raw_exclusion": false,
+    "raw_reason": null
+  }
+]

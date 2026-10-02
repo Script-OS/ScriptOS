@@ -1,0 +1,12 @@
+
+running 7 tests
+test caller_policy_rejects_zero_alias_and_own_root_roles ... ok
+test malformed_identity_is_rejected_as_shape_before_authorization ... ok
+test structurally_valid_but_wrong_request_shape_is_a_protocol_error ... ok
+test stale_or_different_caller_context_is_not_authorized ... ok
+test unauthorized_requests_are_rejected_before_history_and_output_checks ... ok
+test caller_roles_and_context_follow_the_machine_binding ... ok
+test credential_can_describe_and_resolve_while_assembler_can_only_describe ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

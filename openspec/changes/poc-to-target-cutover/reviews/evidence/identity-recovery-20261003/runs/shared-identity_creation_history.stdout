@@ -1,0 +1,13 @@
+
+running 8 tests
+test bootstrap_token_cannot_be_reused_after_abort ... ok
+test head_prefix_order_and_budget_are_independently_required ... ok
+test complete_abort_then_bootstrap_and_managed_creation_history ... ok
+test bootstrap_after_managed_abort_is_rejected_by_complete_history ... ok
+test managed_token_is_bound_to_creator_user_but_not_process_or_workspace ... ok
+test created_credential_version_cannot_bind_two_users ... ok
+test initial_membership_must_match_the_exact_creation_candidate ... ok
+test creator_must_be_created_and_names_are_only_reserved_by_created_users ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

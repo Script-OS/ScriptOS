@@ -1,0 +1,36 @@
+warning: constant `MAGIC` is never used
+  --> crates/shared/src/bootstrap_preparation.rs:11:7
+   |
+11 | const MAGIC: &[u8; 8] = b"SOSBPR01";
+   |       ^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `REVISION` is never used
+  --> crates/shared/src/bootstrap_preparation.rs:12:7
+   |
+12 | const REVISION: u16 = 1;
+   |       ^^^^^^^^
+
+warning: constant `NORMAL_WORKSPACE_COUNT` is never used
+  --> crates/shared/src/bootstrap_preparation.rs:13:7
+   |
+13 | const NORMAL_WORKSPACE_COUNT: u32 = 1;
+   |       ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `u16_at` is never used
+   --> crates/shared/src/bootstrap_preparation.rs:139:4
+    |
+139 | fn u16_at(bytes: &[u8], at: usize) -> u16 {
+    |    ^^^^^^
+
+warning: function `u32_at` is never used
+   --> crates/shared/src/bootstrap_preparation.rs:143:4
+    |
+143 | fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    |    ^^^^^^
+
+warning: `shared` (lib) generated 5 warnings
+   Compiling shared v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/shared)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s
+     Running tests/identity_creation_history.rs (target/identity-recovery-audit-owned-cargo/debug/deps/identity_creation_history-49859c2be7c79281)

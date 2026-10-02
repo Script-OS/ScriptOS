@@ -1,0 +1,13 @@
+
+running 8 tests
+test bootroot_caller_is_accepted_and_caller_wire_is_canonical ... ok
+test both_principal_shapes_and_all_states_are_structurally_valid ... ok
+test encode_preflight_leaves_output_unchanged_on_all_errors ... ok
+test independent_golden_decodes_and_preserves_exact_wire_image ... ok
+test exact_length_is_required_and_trailing_bytes_are_not_part_of_record ... ok
+test header_tags_and_every_reserved_region_are_validated ... ok
+test rights_require_known_bits_and_at_least_one_grant ... ok
+test zero_ids_epoch_token_and_invalid_caller_are_rejected ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

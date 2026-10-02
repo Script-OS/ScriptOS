@@ -1,0 +1,11 @@
+
+running 6 tests
+test independent_176_byte_golden_and_wire_bounds ... ok
+test validation_table_covers_reserved_phase_kind_nonzero_parity_and_credentials ... ok
+test raw_object_and_head_domains_are_independent ... ok
+test ordinal_reservation_and_id_exhaustion_fail_without_wraparound ... ok
+test check_user_record_requires_exact_id_revision_state_and_subject ... ok
+test successor_chain_and_all_link_rejections ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

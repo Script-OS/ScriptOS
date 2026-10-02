@@ -99,6 +99,8 @@ C4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体
 
 **当前独立审计（2026-10-03，namespace / 装配身份）**：按task 4.2和ASM-1/NATIVE-1/VFS-1–3核对26项同源Content/State、七根/外部view、full/related、Action域、Assembly→Action/LoadPlan单向身份、导入重验和真实消费者边界，未确认新的实现修正。首轮69项及无重叠补集13项既有host tests通过，共16命令82 unique；N05 symlink静态描述、N18跨实例writer专项仅源码/测试声明核对，未冒充本轮执行。完整[逐项报告与Git保全证据](reviews/20261003-namespace-identity.md)保存原日志、runner、输入/任务SHA及机器初始不存在/清理记录；两个专属target清理前506088/534072KiB，均已删除。实际assembler Entry仍为C4无用户preparation；本轮无主线Rust/权威正文/新测试/QEMU/RV64改动，不新增无具体问题的change，不代签AssemblyHead/ActionHandle/VFS/普通User运行或推进C5 apply。
 
+**当前独立审计（2026-10-03，Identity创建历史 / 只读恢复）**：按IDENTITY-1 C4边界及task5.4/5.5核对24项UserRecord/journal/membership、完整Head/预算、token/名字/creator、current caller、raw owner/IPC/copy、实际Entry/consumer；未确认新的实现修正。恢复协议ceiling0与现行1、Ready域v1与v2、旧ticks与既有授权缩放，以及Identity当前证据段的旧未接线说明，归[限定合同/证据同步项](../identity-recovery-contract-reconciliation/proposal.md)，PROPOSED未实施。12命令76项唯一既有host tests通过、formal ELF case1 ignored不计passed，原durable1项检查16个该CAS快照；assembler client/Credential专项只读未运行。[逐项报告及保全证据](reviews/20261003-identity-recovery.md)独立核对原stdout带原因的ignored行，记录元数据regex漏匹配更正，无重跑或改写原日志。专属target初始不存在、清理前660876KiB，已删除；无实现/权威正文/新测试/签名链/QEMU/cross/worktree改动，不代签首用户、认证/admission、登录/shell或普通`/app`/`/deps`，C5设计门/apply状态不变。
+
 **范围闸门（2026-09-09，临时§137）**：允许分别构建并验证四新root工件；只有四domain/staging、
 catalog/profile、初始授权、内核准入/回收和实际资源预算共同闭合后，才运行exact十一根test generation。
 所有新格式共用host/VU的单一wire source，不在kernel引入包解析、依赖求解或业务authority。

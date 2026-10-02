@@ -1,0 +1,29 @@
+{
+  "retained_environment_keys": [
+    "CARGO_TARGET_DIR",
+    "CC",
+    "CXX",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "PATH",
+    "RUST_LOG",
+    "RUST_MIN_STACK",
+    "SCRIPTOS_FORMAL_IDENTITY_ELF",
+    "TMPDIR"
+  ],
+  "metadata_files": [
+    {
+      "path": "runs/pre-run.json",
+      "original_sha256": "646e59415c067162e41becc313b0b9da1e73699fa60839576e42f5cb5193db32",
+      "derived_sha256": "667d2075db4f3712e36fba10221a3633da4ab61718f1d3ce287322d511b9697e"
+    },
+    {
+      "path": "runs/commands.json",
+      "original_sha256": "b8de70c252a9d084bd62859cf258603e60b83a1ac6b5c5bfab86f2f01ec42233",
+      "derived_sha256": "03a8460327f0931b9aa4653cd84ac6e93906fb75dbfcfbd4e0e65ecb923d4d9d"
+    }
+  ],
+  "raw_logs_changed": false,
+  "note": "No unrelated inherited environment values are published. Original metadata remains in ignored target; execution facts are independently verified from raw logs."
+}
