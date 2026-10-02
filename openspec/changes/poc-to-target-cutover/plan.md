@@ -77,6 +77,8 @@ C4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体
 
 当前实现事实：Package Entry 的 MMNativeHeap scratch 在 Ready 前核全历史成功闭包与当前 catalog/current trust；assembler preparation 的 heap 在 Ready 前 dealloc/decommit/release。正常消费者与 all-Ready 后 assembler 退出均有直接 Native 证据；该事实不授予用户激活。
 
+**当前独立审计（2026-10-03，Native host 路径）**：按 task 4.2、symbol/load recipe、source-bound LoadPlan 与 `/app`/`/deps` 静态描述逐项核对，确认版本 header/aux 边界表述冲突、Native 接口仍写 ABI 7/旧 host 状态、当前 C4 kernel 栈预算仍误写 C3 数字三个文档修正项目，已分别 [版本链立项](../native-version-chain-contract/proposal.md)、[接口状态立项](../native-interface-state-reconciliation/proposal.md)与 [预算事实立项](../kernel-stack-fact-reconciliation/proposal.md)。现有动态符号 8 项测试 RC=0，16 份真实 ELF 的 note 字节提取均为 ABI 10/Startup 2；正常正式 ELF anchors 为 stack 512KiB/live-token 496KiB/non-IPC 16KiB，独占 Cargo 缓存已清理。完整 [逐项报告与 Git 保全证据](reviews/20261003-native-load-path.md)不代签普通启动。本轮不改实现或 normative 正文，提案修正任务未实施，C5 唯一设计门与 apply 状态不变。
+
 **范围闸门（2026-09-09，临时§137）**：允许分别构建并验证四新root工件；只有四domain/staging、
 catalog/profile、初始授权、内核准入/回收和实际资源预算共同闭合后，才运行exact十一根test generation。
 所有新格式共用host/VU的单一wire source，不在kernel引入包解析、依赖求解或业务authority。

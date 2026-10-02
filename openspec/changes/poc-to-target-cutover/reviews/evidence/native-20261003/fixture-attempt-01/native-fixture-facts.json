@@ -1,0 +1,440 @@
+{
+  "errors": [],
+  "native_abi_notes": [
+    {
+      "file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-closure/ca-no-sections.elf",
+      "notes": [
+        {
+          "descriptor_file_offset": 592,
+          "descriptor_length": 256,
+          "kernel_abi_offset72_u32le": 10,
+          "length_is_256": true,
+          "magic_ascii": "SOSNABI1",
+          "magic_matches_SOSNABI1": true,
+          "native_abi_id_56_72_hex": "534f532e525636342e4142492e763200",
+          "note_file_offset": 568,
+          "owner_hex": "5363726970744f5300",
+          "startup_abi_offset78_u16le": 2,
+          "trap_abi_offset76_u16le": 1,
+          "type": 1
+        }
+      ],
+      "owner_type1_match_count": 1,
+      "sha256": "4b0fea68243c60524dc36b65b2e620ec93528fa8af2c83fb1d9df6f79948c72e"
+    },
+    {
+      "file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-closure/ca.elf",
+      "notes": [
+        {
+          "descriptor_file_offset": 592,
+          "descriptor_length": 256,
+          "kernel_abi_offset72_u32le": 10,
+          "length_is_256": true,
+          "magic_ascii": "SOSNABI1",
+          "magic_matches_SOSNABI1": true,
+          "native_abi_id_56_72_hex": "534f532e525636342e4142492e763200",
+          "note_file_offset": 568,
+          "owner_hex": "5363726970744f5300",
+          "startup_abi_offset78_u16le": 2,
+          "trap_abi_offset76_u16le": 1,
+          "type": 1
+        }
+      ],
+      "owner_type1_match_count": 1,
+      "sha256": "1c95a37edf6308911421d5a0575dd21ea5f94a7809f561896ab9d17e02795c9e"
+    },
+    {
+      "file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-closure/cb-no-sections.elf",
+      "notes": [
+        {
+          "descriptor_file_offset": 592,
+          "descriptor_length": 256,
+          "kernel_abi_offset72_u32le": 10,
+          "length_is_256": true,
+          "magic_ascii": "SOSNABI1",
+          "magic_matches_SOSNABI1": true,
+          "native_abi_id_56_72_hex": "534f532e525636342e4142492e763200",
+          "note_file_offset": 568,
+          "owner_hex": "5363726970744f5300",
+          "startup_abi_offset78_u16le": 2,
+          "trap_abi_offset76_u16le": 1,
+          "type": 1
+        }
+      ],
+      "owner_type1_match_count": 1,
+      "sha256": "b56744b011f3268459642036abf2afa5246ef649c832a438b373af640245573a"
+    },
+    {
+      "file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-closure/cb.elf",
+      "notes": [
+        {
+          "descriptor_file_offset": 592,
+          "descriptor_length": 256,
+          "kernel_abi_offset72_u32le": 10,
+          "length_is_256": true,
+          "magic_ascii": "SOSNABI1",
+          "magic_matches_SOSNABI1": true,
+          "native_abi_id_56_72_hex": "534f532e525636342e4142492e763200",
+          "note_file_offset": 568,
+          "owner_hex": "5363726970744f5300",
+          "startup_abi_offset78_u16le": 2,
+          "trap_abi_offset76_u16le": 1,
+          "type": 1
+        }
+      ],
+      "owner_type1_match_count": 1,
+      "sha256": "743554e40064ba0cc48d9bcf9c11086b3357dbe760a22ca6d4133eede14a3551"
+    },
+    {
+      "file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-closure/ce-no-sections.elf",
+      "notes": [
+        {
+          "descriptor_file_offset": 648,
+          "descriptor_length": 256,
+          "kernel_abi_offset72_u32le": 10,
+          "length_is_256": true,
+          "magic_ascii": "SOSNABI1",
+          "magic_matches_SOSNABI1": true,
+          "native_abi_id_56_72_hex": "534f532e525636342e4142492e763200",
+          "note_file_offset": 624,
+          "owner_hex": "5363726970744f5300",
+          "startup_abi_offset78_u16le": 2,
+          "trap_abi_offset76_u16le": 1,
+          "type": 1
+        }
+      ],
+      "owner_type1_match_count": 1,
+      "sha256": "ce779f306932fc453c35a5eeb445bb175ee0b6222bab6b266b10d3240ab1b16a"
+    },
+    {
+      "file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-closure/ce.elf",
+      "notes": [
+        {
+          "descriptor_file_offset": 648,
+          "descriptor_length": 256,
+          "kernel_abi_offset72_u32le": 10,
+          "length_is_256": true,
+          "magic_ascii": "SOSNABI1",
+          "magic_matches_SOSNABI1": true,
+          "native_abi_id_56_72_hex": "534f532e525636342e4142492e763200",
+          "note_file_offset": 624,
+          "owner_hex": "5363726970744f5300",
+          "startup_abi_offset78_u16le": 2,
+          "trap_abi_offset76_u16le": 1,
+          "type": 1
+        }
+      ],
+      "owner_type1_match_count": 1,
+      "sha256": "09add0da87685ea5eeb1478db049f8c3127d0523c46375c532eac0e07c681925"
+    },
+    {
+      "file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-closure/e-no-sections.elf",
+      "notes": [
+        {
+          "descriptor_file_offset": 648,
+          "descriptor_length": 256,
+          "kernel_abi_offset72_u32le": 10,
+          "length_is_256": true,
+          "magic_ascii": "SOSNABI1",
+          "magic_matches_SOSNABI1": true,
+          "native_abi_id_56_72_hex": "534f532e525636342e4142492e763200",
+          "note_file_offset": 624,
+          "owner_hex": "5363726970744f5300",
+          "startup_abi_offset78_u16le": 2,
+          "trap_abi_offset76_u16le": 1,
+          "type": 1
+        }
+      ],
+      "owner_type1_match_count": 1,
+      "sha256": "80f589ff5c684b0a30b8855f3988c6b09ba366dcc95973ad264a3a98213926cc"
+    },
+    {
+      "file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-closure/e.elf",
+      "notes": [
+        {
+          "descriptor_file_offset": 648,
+          "descriptor_length": 256,
+          "kernel_abi_offset72_u32le": 10,
+          "length_is_256": true,
+          "magic_ascii": "SOSNABI1",
+          "magic_matches_SOSNABI1": true,
+          "native_abi_id_56_72_hex": "534f532e525636342e4142492e763200",
+          "note_file_offset": 624,
+          "owner_hex": "5363726970744f5300",
+          "startup_abi_offset78_u16le": 2,
+          "trap_abi_offset76_u16le": 1,
+          "type": 1
+        }
+      ],
+      "owner_type1_match_count": 1,
+      "sha256": "6fe110f6d6f852a68d84efc9baf635dfe8e8fbb58b66748984fab2c4e637f6be"
+    },
+    {
+      "file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-closure/p-no-sections.elf",
+      "notes": [
+        {
+          "descriptor_file_offset": 592,
+          "descriptor_length": 256,
+          "kernel_abi_offset72_u32le": 10,
+          "length_is_256": true,
+          "magic_ascii": "SOSNABI1",
+          "magic_matches_SOSNABI1": true,
+          "native_abi_id_56_72_hex": "534f532e525636342e4142492e763200",
+          "note_file_offset": 568,
+          "owner_hex": "5363726970744f5300",
+          "startup_abi_offset78_u16le": 2,
+          "trap_abi_offset76_u16le": 1,
+          "type": 1
+        }
+      ],
+      "owner_type1_match_count": 1,
+      "sha256": "2399d4c44314b3da2fb26e378e27ad87e3acdf00a2359ce93b0fcf1a840c53d5"
+    },
+    {
+      "file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-closure/p.elf",
+      "notes": [
+        {
+          "descriptor_file_offset": 592,
+          "descriptor_length": 256,
+          "kernel_abi_offset72_u32le": 10,
+          "length_is_256": true,
+          "magic_ascii": "SOSNABI1",
+          "magic_matches_SOSNABI1": true,
+          "native_abi_id_56_72_hex": "534f532e525636342e4142492e763200",
+          "note_file_offset": 568,
+          "owner_hex": "5363726970744f5300",
+          "startup_abi_offset78_u16le": 2,
+          "trap_abi_offset76_u16le": 1,
+          "type": 1
+        }
+      ],
+      "owner_type1_match_count": 1,
+      "sha256": "d1f31a714f211f6dd720fbbfe0e49cfe5871f6fa91b9f79cff5a7621d2e01081"
+    },
+    {
+      "file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-content/consumer-no-sections.elf",
+      "notes": [
+        {
+          "descriptor_file_offset": 648,
+          "descriptor_length": 256,
+          "kernel_abi_offset72_u32le": 10,
+          "length_is_256": true,
+          "magic_ascii": "SOSNABI1",
+          "magic_matches_SOSNABI1": true,
+          "native_abi_id_56_72_hex": "534f532e525636342e4142492e763200",
+          "note_file_offset": 624,
+          "owner_hex": "5363726970744f5300",
+          "startup_abi_offset78_u16le": 2,
+          "trap_abi_offset76_u16le": 1,
+          "type": 1
+        }
+      ],
+      "owner_type1_match_count": 1,
+      "sha256": "e12e95fbc93529fcbe0fe2380ad0913d072ab265ebda5afd0cdf5e5b3a9cd2ea"
+    },
+    {
+      "file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-content/consumer.elf",
+      "notes": [
+        {
+          "descriptor_file_offset": 648,
+          "descriptor_length": 256,
+          "kernel_abi_offset72_u32le": 10,
+          "length_is_256": true,
+          "magic_ascii": "SOSNABI1",
+          "magic_matches_SOSNABI1": true,
+          "native_abi_id_56_72_hex": "534f532e525636342e4142492e763200",
+          "note_file_offset": 624,
+          "owner_hex": "5363726970744f5300",
+          "startup_abi_offset78_u16le": 2,
+          "trap_abi_offset76_u16le": 1,
+          "type": 1
+        }
+      ],
+      "owner_type1_match_count": 1,
+      "sha256": "c6f096992edbf000f40b1798212aa0f3a25a32a060287853e3bc6ee361a13c6f"
+    },
+    {
+      "file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-content/provider1-no-sections.elf",
+      "notes": [
+        {
+          "descriptor_file_offset": 592,
+          "descriptor_length": 256,
+          "kernel_abi_offset72_u32le": 10,
+          "length_is_256": true,
+          "magic_ascii": "SOSNABI1",
+          "magic_matches_SOSNABI1": true,
+          "native_abi_id_56_72_hex": "534f532e525636342e4142492e763200",
+          "note_file_offset": 568,
+          "owner_hex": "5363726970744f5300",
+          "startup_abi_offset78_u16le": 2,
+          "trap_abi_offset76_u16le": 1,
+          "type": 1
+        }
+      ],
+      "owner_type1_match_count": 1,
+      "sha256": "babde56b21f469f5dab177e82b08590ce3dded4de0b7ed83a2184f4f5643721c"
+    },
+    {
+      "file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-content/provider1.elf",
+      "notes": [
+        {
+          "descriptor_file_offset": 592,
+          "descriptor_length": 256,
+          "kernel_abi_offset72_u32le": 10,
+          "length_is_256": true,
+          "magic_ascii": "SOSNABI1",
+          "magic_matches_SOSNABI1": true,
+          "native_abi_id_56_72_hex": "534f532e525636342e4142492e763200",
+          "note_file_offset": 568,
+          "owner_hex": "5363726970744f5300",
+          "startup_abi_offset78_u16le": 2,
+          "trap_abi_offset76_u16le": 1,
+          "type": 1
+        }
+      ],
+      "owner_type1_match_count": 1,
+      "sha256": "dfe6af6dd40736b80ebe117eec0c9907c855453f688d7f4a3c76509fe51ccc26"
+    },
+    {
+      "file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-content/provider2-no-sections.elf",
+      "notes": [
+        {
+          "descriptor_file_offset": 592,
+          "descriptor_length": 256,
+          "kernel_abi_offset72_u32le": 10,
+          "length_is_256": true,
+          "magic_ascii": "SOSNABI1",
+          "magic_matches_SOSNABI1": true,
+          "native_abi_id_56_72_hex": "534f532e525636342e4142492e763200",
+          "note_file_offset": 568,
+          "owner_hex": "5363726970744f5300",
+          "startup_abi_offset78_u16le": 2,
+          "trap_abi_offset76_u16le": 1,
+          "type": 1
+        }
+      ],
+      "owner_type1_match_count": 1,
+      "sha256": "e47818f376e0827df785489a82949b05605b716cb528e1429fbb7e74cdb11806"
+    },
+    {
+      "file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-content/provider2.elf",
+      "notes": [
+        {
+          "descriptor_file_offset": 592,
+          "descriptor_length": 256,
+          "kernel_abi_offset72_u32le": 10,
+          "length_is_256": true,
+          "magic_ascii": "SOSNABI1",
+          "magic_matches_SOSNABI1": true,
+          "native_abi_id_56_72_hex": "534f532e525636342e4142492e763200",
+          "note_file_offset": 568,
+          "owner_hex": "5363726970744f5300",
+          "startup_abi_offset78_u16le": 2,
+          "trap_abi_offset76_u16le": 1,
+          "type": 1
+        }
+      ],
+      "owner_type1_match_count": 1,
+      "sha256": "1726bc2d45f3aa9f3eb25494f29bbf3f4efa01a41a1bc035872810ce6adcb0ae"
+    }
+  ],
+  "parser": "ELF64 little-endian program headers only; no section headers",
+  "root": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "target_verneed": {
+    "all_ranges_disjoint": true,
+    "dt_verneed_file_offset": 1384,
+    "dt_verneed_va": 1384,
+    "dt_verneednum": 2,
+    "layout_labels": [
+      "H0",
+      "H1",
+      "A0.0",
+      "A1.0"
+    ],
+    "ranges": [
+      {
+        "file_end_exclusive": 1400,
+        "file_start": 1384,
+        "label": "H0"
+      },
+      {
+        "file_end_exclusive": 1416,
+        "file_start": 1400,
+        "label": "H1"
+      },
+      {
+        "file_end_exclusive": 1432,
+        "file_start": 1416,
+        "label": "A0.0"
+      },
+      {
+        "file_end_exclusive": 1448,
+        "file_start": 1432,
+        "label": "A1.0"
+      }
+    ],
+    "records": [
+      {
+        "file_offset": 1384,
+        "label": "H0",
+        "range_bytes": [
+          1384,
+          1400
+        ],
+        "va": 1384,
+        "vernaux": [
+          {
+            "file_offset": 1416,
+            "label": "A0.0",
+            "range_bytes": [
+              1416,
+              1432
+            ],
+            "va": 1416,
+            "vna_flags": 0,
+            "vna_hash": 84523553,
+            "vna_name_offset": 30,
+            "vna_next": 0,
+            "vna_other": 2
+          }
+        ],
+        "vn_aux": 32,
+        "vn_cnt": 1,
+        "vn_file_offset": 19,
+        "vn_next": 16,
+        "vn_version": 1
+      },
+      {
+        "file_offset": 1400,
+        "label": "H1",
+        "range_bytes": [
+          1400,
+          1416
+        ],
+        "va": 1400,
+        "vernaux": [
+          {
+            "file_offset": 1432,
+            "label": "A1.0",
+            "range_bytes": [
+              1432,
+              1448
+            ],
+            "va": 1432,
+            "vna_flags": 0,
+            "vna_hash": 115071601,
+            "vna_name_offset": 49,
+            "vna_next": 0,
+            "vna_other": 3
+          }
+        ],
+        "vn_aux": 32,
+        "vn_cnt": 1,
+        "vn_file_offset": 37,
+        "vn_next": 0,
+        "vn_version": 1
+      }
+    ]
+  },
+  "target_verneed_file": "/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging/tests/fixtures/native-closure/e.elf"
+}

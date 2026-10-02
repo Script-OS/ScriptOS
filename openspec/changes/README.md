@@ -9,6 +9,9 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 |---|---|---|
 | [`poc-to-target-cutover/`](poc-to-target-cutover/proposal.md) | 长期实施程序与唯一 ActiveBatch | `C5-FIRST-USER-ACTIVATION` DESIGN GATE；C3/C4 exit 已达，C5 apply 未开，umbrella 不归档。 |
 | [`c5-durable-audit-delivery/`](c5-durable-audit-delivery/proposal.md) | C5 首次用户激活前的 durable Audit/self-accounting 决策 | PROPOSED；待裁决，不作为 implementation authority。 |
+| [`native-version-chain-contract/`](native-version-chain-contract/proposal.md) | Native 版本 header/aux 范围规范冲突 | PROPOSED；审计及既有测试复验已交付，正文与实现未改。 |
+| [`native-interface-state-reconciliation/`](native-interface-state-reconciliation/proposal.md) | Native 当前 Kernel ABI 与 host/runtime 证据分层同步 | PROPOSED；限定文档修正范围，尚未实施，不开 C5 apply。 |
+| [`kernel-stack-fact-reconciliation/`](kernel-stack-fact-reconciliation/proposal.md) | 当前 C4 kernel 栈预算与 Native recipe 数字副本同步 | PROPOSED；已有裁决/source/ELF 已核对，不调整预算或实现。 |
 
 C4 审计修复子 change 已完成，保留现路径及证据引用；当前[出口复核](c4-runtime-acceptance-evidence/post-repair-acceptance.md)取代旧现在时状态，不改写历史输入：
 

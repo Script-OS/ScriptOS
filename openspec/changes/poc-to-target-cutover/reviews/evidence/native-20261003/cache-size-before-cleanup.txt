@@ -1,0 +1,1 @@
+348M	/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/native-version-cargo
