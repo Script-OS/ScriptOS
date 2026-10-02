@@ -177,6 +177,10 @@ def restore():
     gdb.write("C4_COMMITTED role=" + str(role) + " generation=" + str(generation) + " mask=" + hex(snapshot["ready_mask"]) + "\n")
     if verifier.successful_roles == set(range(1, 12)):
         complete = True
+        if config.get("exit_role") is not None:
+            # An all-Ready fault fixture still has to declare exit and finish D90/D130.
+            restore_breakpoint.enabled = False
+            return False
         # The driver resumes through the next actual restore, rather than sleeping
         # for an arbitrary duration. Fatal/exit breakpoints stay enabled throughout.
         return True

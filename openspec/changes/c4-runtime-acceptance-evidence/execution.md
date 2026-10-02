@@ -43,3 +43,16 @@ attempt1 的 profile 生成与并行源改动冲突，attempt2 在新增测试�
 定向 run-01 为编译错误，run-02 为测试错误假设 Ref sequence=1；均保留。修正测试后 run-03 RC=0。随后 release `package_publication_durable` 两项、system-services `package_raw::tests::durable_tests` 两项均通过。日志在 `target/c4-audit-20261002/capacity-corpus/`。
 
 [`evidence/20261002-complete.tar.gz`](evidence/20261002-complete.tar.gz) 保存 116 个原始日志/manifest/观察/冻结脚本成员及输入身份，配套 [`SHA 清单`](evidence/20261002-complete.sha256) 逐文件核验；归档自身 SHA-256 为 `d911f4068be4a380445951681884aa2e61c41719598b8a4f239a7e2d9261e7e7`。大体积 raw/ELF 保留在 target 原目录，以哈希绑定，不混入日志归档。较早的不完整归档保留为历史输入。
+
+## Clean-checkout formal gate
+
+正式 ABI 门在 clean checkout commit `2272ac64aafe516130b92f95519e1f93bc540831` 重跑，RC=0；`result.json` 的 `tracked_status_after` 为空。提交文件清单未包含 agent/user config 目录。使用工具：`rustc 1.98.1 (48a229cea 2026-09-01)` / LLVM 22.1.8、`cargo 1.98.1 (797e8a9bc 2026-08-05)`、Python 3.14.7。命令通过 `CARGO_TARGET_DIR=target/c4-exit-cargo`、既有测试 signing-key 路径与 `SCRIPTOS_C3_RAW_IMAGE_OUTPUT=target/c4-audit-20261002/clean-checkout-gate/clean.raw` 调用 `crates/boot/verify-formal-abi.sh`；完整参数和绝对路径见 `clean-checkout-gate/result.json`。
+
+Clean-checkout 与 canonical kernel、boot、profile、signed raw 的 SHA-256 全部相同：kernel `2d39ee520bd8e6bef6bf89d33687c86aa5f5fa922050e10b9bec8883eeb3614f`，boot `76b18fecb43457f0c923f5a808534295a9af18cb507fbc4478f847640c07beaf`，profile `c620fc87905694e505c2be577ddfc7bbc0285c19bceaf49ebc784f303a7b1dd0`，raw `891c10ad65d39ca0fe8fafb287e2027008a8d66b840f219db9d2c7db75edc99c`。signed raw 为 100663296 bytes。失败尝试记录保留不变。
+
+
+## 2026-10-03 pre-repair 证据归档
+
+[`evidence/20261003-pre-repair.tar.gz`](evidence/20261003-pre-repair.tar.gz) 独立追加归档 Oct 2/3 的 C4 fault、consumer、clean-gate 与 durable-store 证据；包含 453 个成员（452 个有 SHA-256/长度条目的证据成员及清单），归档 SHA-256 为 `7796abb1121b0a7b318f231577fc0adfe07285845bfa7a741874789cbe051b4c`。从实际解包副本逐项核验清单哈希通过。归档排除 `.raw`、ELF/build/Cargo 缓存、密钥和仍在变化的 `unhealthy-idle-*` 目录；不补造缺失输出。保留 assembler 旧 RC 124、diagnostic 02/03 RC 1、PM 首轮 fixture gate RC 101 及修复后的 build/QEMU RC 0、bad-signature/persistent-corruption 原始日志与 RC、两次真实 consumer run 和离线 store observation（含相对路径失败日志）。
+
+该归档只封存证据，不代表 assembler 修复已通过新 gate；任务 2.2 仍未完成，C4 exit 仍未达成。

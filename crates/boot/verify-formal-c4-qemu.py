@@ -77,13 +77,22 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="new per-run evidence directory (must not exist)")
     parser.add_argument("--build-target-dir", type=Path, default=root / "target")
     parser.add_argument("--profile", type=Path, default=root / "machines/qemu-virt-m1-profile.rs")
-    parser.add_argument("--exit-role", type=int, choices=(1, 8, 9, 10, 11), help="independent self-exit fixture: prove final D90/D130 instead of healthy Ready completion")
+    fault = parser.add_mutually_exclusive_group()
+    fault.add_argument("--exit-role", type=int, choices=(1, 8, 9, 10, 11), help="independent self-exit fixture: prove final D90/D130 instead of healthy Ready completion")
+    fault.add_argument("--ready-failed-role", type=int, choices=(6,), help="persistent corruption: require exact raw-store ReadyFailed InvalidDescriptor and final D90/D130")
+    parser.add_argument("--observe-preparation", action="store_true", help="observe original assembler DescribeRecovery/preparation before scratch release")
+    parser.add_argument("--diagnose-resumable-idle", action="store_true", help="record the first post-D90 resumable idle as a non-passing diagnostic")
     parser.add_argument("--generation", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--qemu", default=os.environ.get("QEMU_SYSTEM_RISCV64", "qemu-system-riscv64"))
     parser.add_argument("--gdb", default=os.environ.get("SCRIPTOS_GDB", "gdb"))
     parser.add_argument("--nm", default=os.environ.get("SCRIPTOS_LLVM_NM", "/opt/homebrew/opt/llvm/bin/llvm-nm"))
     args = parser.parse_args()
+    fault_role = args.exit_role or args.ready_failed_role
+    if args.observe_preparation and fault_role:
+        parser.error("consumer observation is a healthy-generation gate")
+    if args.diagnose_resumable_idle and not fault_role:
+        parser.error("resumable-idle diagnosis requires a fault fixture")
     if args.timeout <= 0 or not 0 < args.generation < (1 << 64):
         parser.error("timeout and generation must be positive, generation must fit u64")
     args.output = args.output.resolve()
@@ -97,7 +106,7 @@ def main():
             raise ValueError("missing or empty input: " + str(path))
     # Freeze the exact observer and verdict code used by this run, even if another
     # agent edits the workspace while QEMU is still running.
-    for name in ("formal-c4-observe.py", "formal-c4-verdict.py", "verify-formal-c4-qemu.py", *(("formal-c4-exit-observe.py",) if args.exit_role else ())):
+    for name in ("formal-c4-observe.py", "formal-c4-verdict.py", "verify-formal-c4-qemu.py", *(("formal-c4-exit-observe.py",) if fault_role else ()), *(("formal-c4-consumer-observe.py",) if args.observe_preparation else ())):
         frozen = args.output / name
         shutil.copyfile(root / "crates/boot" / name, frozen)
         paths[name] = frozen
@@ -115,7 +124,7 @@ def main():
     report = args.layout_log.read_text()
     types = ("formal_runtime::FormalRuntimeStorage", "production_runtime::ProductionRuntimeAuthority<formal_runtime::FormalProcessPublication>", "boot_generation_ledger::BootGenerationLedger")
     layouts = {"sos_kernel::" + name.replace("<formal_runtime::", "<sos_kernel::formal_runtime::"): layout(report, name) for name in types}
-    failure_names = ("formal_runtime_stop", "formal_handle_ready_failed") + (() if args.exit_role else ("formal_handle_process_exit",))
+    failure_names = ("formal_runtime_stop",) + (() if args.ready_failed_role else ("formal_handle_ready_failed",)) + (() if fault_role else ("formal_handle_process_exit",))
     # All names must be present and unique. Missing evidence hooks never silently pass.
     config = {
         "generation": args.generation, "digests": expected, "layouts": layouts,
@@ -126,7 +135,50 @@ def main():
         "symbols": {"storage": symbol(rows, "FORMAL_RUNTIME_STORAGE", True), "context_offset": symbol(rows, "FORMAL_CURRENT_CONTEXT_OFFSET_ANCHOR", True), "ready": symbol(rows, "formal_handle_boot_root_ready"), "restore": symbol(rows, "formal_restore_leaf", True), "crypto": symbol(rows, "formal_handle_boot_fault_key_install")},
         "failure_symbols": {name: symbol(rows, name) for name in failure_names},
     }
-    if args.exit_role:
+    if args.observe_preparation:
+        assembler = args.build_target_dir / "scriptos-rv64/release/scriptos-assembler"
+        policy = root / "machines/qemu-virt-m1-c3.rs"
+        catalog = root / "machines/qemu-virt-m1-catalog.bin"
+        paths.update(assembler=assembler, machine_policy=policy, checked_catalog=catalog)
+        assembler_header = assembler.read_bytes()[:64]
+        entry = int.from_bytes(assembler_header[24:32], "little")
+        if assembler_header[:6] != b"\x7fELF\x02\x01" or entry != 0:
+            raise ValueError("assembler must have its checked zero-based RV64 Entry")
+        objdump = os.environ.get("SCRIPTOS_LLVM_OBJDUMP", "/opt/homebrew/opt/llvm/bin/llvm-objdump")
+        assembly = run([objdump, "-d", "--no-show-raw-insn", "--demangle", str(assembler)])
+        (args.output / "assembler-disassembly.txt").write_text(assembly)
+        instructions = [(int(match[1], 16), match[2]) for match in re.finditer(r"^\s*([0-9a-fA-F]+):\s+(\S.*)$", assembly, re.M)]
+        calls = [index for index, (_, instruction) in enumerate(instructions) if re.match(r"jalr\s+", instruction) and instruction.endswith("<scriptos_assembler::native::prepare_inputs>")]
+        if len(calls) != 1:
+            raise ValueError("expected one original preparation callsite")
+        call_index = calls[0]
+        return_address, load = instructions[call_index + 1]
+        branch = instructions[call_index + 2][1]
+        if return_address - instructions[call_index][0] != 4 or not re.match(r"ld\s+a0,", load) or not re.match(r"beqz\s+a0,", branch):
+            raise ValueError("preparation Ok discriminant/call-return instruction contract changed")
+        selector = policy.read_text().split("pub const fn bootstrap_catalog_binding()", 1)[1].split("Ok(binding)", 1)[0]
+        matched = re.search(r"CatalogBinding::new\(\s*\[(0x[0-9a-f]+); 32\],\s*\[([^]]+)\],\s*(\d+),\s*\[([^]]+)\],", selector)
+        if matched is None:
+            raise ValueError("unsupported checked machine catalog selector")
+        store_id = bytes([int(matched[1], 16)] * 32)
+        object_id = bytes(int(word.strip(), 16) for word in matched[2].split(",") if word.strip())
+        commitment = bytes(int(word.strip(), 16) for word in matched[4].split(",") if word.strip())
+        catalog_bytes = catalog.read_bytes()
+        if len(object_id) != 32 or len(commitment) != 32 or int(matched[3]) != len(catalog_bytes):
+            raise ValueError("checked selector/catalog shape changed")
+        binding = store_id + object_id + len(catalog_bytes).to_bytes(8, "little") + commitment
+        actions = int.from_bytes(catalog_bytes[12:14], "little")
+        forest = 32 + 72 * actions
+        roots = int.from_bytes(catalog_bytes[forest:forest + 2], "little")
+        node_offset = forest + 2 + 2 * roots
+        config["consumer"] = {"entry": entry, "prepare_entry": symbol(symbols(args.nm, assembler), "prepare_inputs"),
+                              "prepare_return": return_address, "store_id": store_id.hex(), "catalog_binding": binding.hex(),
+                              "actions": actions, "nodes": int.from_bytes(catalog_bytes[node_offset:node_offset + 2], "little"),
+                              "catalog_bytes": catalog_bytes.hex(),
+                              "identity_bytes": str(args.output / "consumer-identity.bin"),
+                              "preparation_bytes": str(args.output / "consumer-preparation.bin"),
+                              "result": str(args.output / "consumer.json")}
+    if fault_role:
         # Derive the terminal WFI from the exact delivered instruction stream.
         # Do not assume its offset remains unchanged across kernel/profile builds.
         objdump = os.environ.get("SCRIPTOS_LLVM_OBJDUMP", "/opt/homebrew/opt/llvm/bin/llvm-objdump")
@@ -137,8 +189,11 @@ def main():
         wfi = re.findall(r"^\s*([0-9a-fA-F]+):\s+wfi\s*$", assembly, re.M)
         if len(wfi) != 1 or "bnez" not in assembly or "formal_progress_generation_exit_rust" not in assembly:
             raise ValueError("terminal idle instruction contract was not found")
-        config.update(exit_role=args.exit_role, terminal_result=str(args.output / "terminal.json"))
-        config["symbols"].update(process_exit=symbol(rows, "formal_handle_process_exit"), idle_wfi=int(wfi[0], 16))
+        config.update(exit_role=fault_role, fault_kind="ready_failed" if args.ready_failed_role else "exit", terminal_result=str(args.output / "terminal.json"))
+        if args.diagnose_resumable_idle:
+            config["diagnostic_result"] = str(args.output / "resumable-idle.json")
+            config["symbols"]["resumable_idle"] = symbol(rows, "formal_resumable_idle_entry", True)
+        config["symbols"].update(process_exit=symbol(rows, "formal_handle_process_exit"), ready_failed=symbol(rows, "formal_handle_ready_failed"), idle_wfi=int(wfi[0], 16))
     (args.output / "observer-config.json").write_text(json.dumps(config, indent=2) + "\n")
     (args.output / "expected.json").write_text(json.dumps({"generation": args.generation, "digests": expected}, indent=2) + "\n")
     image = args.output / "run.raw"
@@ -150,7 +205,7 @@ def main():
     # failure, not a fallback connection to somebody else's target.
     qemu_command = [args.qemu, "-M", "virt", "-cpu", "rv64", "-m", "512M", "-smp", "1", "-nographic", "-bios", str(firmware), "-kernel", str(boot.resolve()), "-global", "virtio-mmio.force-legacy=false", "-drive", f"if=none,file={image},format=raw,id=c4raw", "-device", "virtio-blk-device,drive=c4raw,bus=virtio-mmio-bus.0", "-device", "virtio-rng-device,bus=virtio-mmio-bus.1", "-S", "-gdb", f"tcp:127.0.0.1:{port}"]
     gdb_script = args.output / "observe.gdb"
-    observer_path = str(args.output / ("formal-c4-exit-observe.py" if args.exit_role else "formal-c4-observe.py"))
+    observer_path = str(args.output / ("formal-c4-exit-observe.py" if fault_role else ("formal-c4-consumer-observe.py" if args.observe_preparation else "formal-c4-observe.py")))
     if "\n" in observer_path or "\r" in observer_path:
         raise ValueError("GDB source path contains a newline")
     gdb_script.write_text("\n".join([
@@ -161,7 +216,7 @@ def main():
         # GDB's source command treats quotes as filename bytes, unlike file.
         "source " + observer_path,
         "python\nif 'verifier' not in globals(): raise gdb.GdbError('observer was not loaded')\nend",
-        *(("continue", "scriptos-c4-exit-finish") if args.exit_role else ("continue", "python\nif not complete: gdb.execute('quit 1')\nend", "continue", "scriptos-c4-finish")), "quit", "",
+        *(("continue", "scriptos-c4-exit-finish") if fault_role else ("continue", "python\nif not complete: gdb.execute('quit 1')\nend", "continue", "scriptos-c4-finish")), "quit", "",
     ]))
     gdb_command = [args.gdb, "-q", "-batch", "-x", str(gdb_script)]
     metadata = {"commands": {"qemu": qemu_command, "gdb": gdb_command}, "inputs": {name: {"path": str(path.resolve()), "sha256": digest(path)} for name, path in paths.items()}, "generation": args.generation, "timeout_seconds": args.timeout,
@@ -191,11 +246,15 @@ def main():
     if qemu_exited_before_cleanup is not None:
         rc = 1
     metadata["qemu_exited_before_cleanup"] = qemu_exited_before_cleanup
-    if rc == 0 and args.exit_role:
-        terminal = json.loads((args.output / "terminal.json").read_text())
-        if terminal.get("pass") is not True or terminal.get("expected_exit_role") != args.exit_role or len(terminal.get("roots", [])) != 11:
+    if rc == 0 and args.observe_preparation:
+        consumer_result = json.loads((args.output / "consumer.json").read_text())
+        if not consumer_result.get("result_ok") or not consumer_result.get("ready_committed"):
             rc = 1
-    if rc == 0 and not args.exit_role:
+    if rc == 0 and fault_role:
+        terminal = json.loads((args.output / "terminal.json").read_text())
+        if terminal.get("pass") is not True or terminal.get("expected_exit_role") != fault_role or terminal.get("fault_kind", "exit") != config["fault_kind"] or len(terminal.get("roots", [])) != 11:
+            rc = 1
+    if rc == 0 and not fault_role:
         result = subprocess.run([sys.executable, str(args.output / "formal-c4-verdict.py"), str(args.output / "expected.json"), str(args.output / "events.jsonl")], capture_output=True, text=True)
         (args.output / "verdict.log").write_text(result.stdout + result.stderr)
         rc = result.returncode

@@ -15,4 +15,17 @@
 - 构造未知 Native sort type 的 self-call，重跑 injector — RC=1，报 `unaudited Native sort element type`。
 - 构造无 bound 的 unrelated self-call，运行原 `formal-call-depth.awk` — RC=1，报 `recursive-cycle`。
 
-本次验证没有编译、运行 Cargo、签名或启动 QEMU。隔离文件树和逐命令日志在本次检查后已清理。此项覆盖 sort 工具与真实 package ELF 的 call-depth 组合，不代替任务 1.3 的完整正式 ABI 门。任务 1.1 的审计已完成，但其“纳入版本控制”仍待主审统一暂存提交；任务 1.3 保持未完成。
+本次 sort-bound 隔离验证没有编译、运行 Cargo、签名或启动 QEMU；它覆盖 sort 工具与真实 package ELF 的 call-depth 组合，不代替正式 ABI 门。任务 1.1 的文件已随 commit `2272ac64aafe516130b92f95519e1f93bc540831` 纳入版本控制。任务 1.3 的正式门随后在该同一干净检出通过，详见下节；早先的失败尝试记录仍保留于 C4 执行记录。
+
+## Clean-checkout formal ABI gate
+
+正式门在 clean checkout commit `2272ac64aafe516130b92f95519e1f93bc540831` 执行；结果 `rc=0`，`tracked_status_after` 为空。该 commit 的 tracked file 清单不包含 `.agent/`、`.claude/`、`.codex/`、`.cursor/` 等用户/agent 配置目录。命令及产物身份来自 `target/c4-audit-20261002/clean-checkout-gate/result.json`：
+
+```sh
+env CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/c4-exit-cargo \
+  SCRIPTOS_C3_BOOT_SIGNING_KEY=/Users/lordcasser/.local/share/scriptos/test-keys/c4-boot-20261002.der \
+  SCRIPTOS_C3_RAW_IMAGE_OUTPUT=/Users/lordcasser/workspace/projects/ScriptOS/target/c4-audit-20261002/clean-checkout-gate/clean.raw \
+  sh /Users/lordcasser/.codex/worktrees/c4-exit-fixtures/ScriptOS/crates/boot/verify-formal-abi.sh
+```
+
+工具身份：`rustc 1.98.1 (48a229cea 2026-09-01)` / LLVM 22.1.8，`cargo 1.98.1 (797e8a9bc 2026-08-05)`，Python 3.14.7。正式输出位于 `target/c4-audit-20261002/clean-checkout-gate/formal-abi.log`；host/cross/ELF/debt gate 与 signed raw-image gate 均通过。clean checkout 的 canonical SHA-256 与同链 canonical artifacts 逐项相等：kernel `2d39ee520bd8e6bef6bf89d33687c86aa5f5fa922050e10b9bec8883eeb3614f`、boot `76b18fecb43457f0c923f5a808534295a9af18cb507fbc4478f847640c07beaf`、profile `c620fc87905694e505c2be577ddfc7bbc0285c19bceaf49ebc784f303a7b1dd0`、signed raw `891c10ad65d39ca0fe8fafb287e2027008a8d66b840f219db9d2c7db75edc99c`。已在本地对 clean-checkout 工件与 canonical kernel/boot/profile/raw 重算 SHA-256，四项均相等。
