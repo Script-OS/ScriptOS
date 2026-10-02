@@ -83,6 +83,8 @@ C4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体
 
 **当前独立审计（2026-10-03，WaitCore / Invocation / D90）**：逐项核对登记/二次 poll、deadline/cancel 单赢家、future-readiness、exact freeze 与 Invocation observation。确认 ordinary direct/batch 发布可从 MAX-1 进入 Terminal 保留序号 MAX，以及 ordinary exact ACK 可把合法 Terminal 的 level 清零，已立[机制修复项](../wait-terminal-snapshot-integrity/proposal.md)；WAIT-1 的过期现在时及恢复 repoll 与 exact winning-result 契约冲突另立[文档同步项](../wait-contract-evidence-reconciliation/proposal.md)。隔离 wait 模块 57 项 RC=0：55 个既有基线与两个断言错误现状的观察测试，不代表缺陷已修复；普通 MAX fixture 内部 seed 与 kernel-internal ACK 不证明公开用户可达。完整[逐项报告及原始证据](reviews/20261003-wait-core.md)保全命令、源码身份和测试补丁；独占 Cargo 缓存已清理。本轮未改主线 Rust/权威正文，两项 PROPOSED，不重开 C4 出口、不推进 C5 apply。
 
+**当前独立审计（2026-10-03，Capability / IPC 授权链）**：按 AUTH-1 与原 IPC/lifecycle tasks 核对 ceiling 收窄、ClockEpoch、撤销重验、sealed caller、Move/Delegate/Borrow、slot generation 和 typed release，未确认新的实现缺陷。grant 截止 tick 可用与 operation 到期不同，不改比较符。49 个既有 host tests 与一个隔离 Borrow Duplicate 补验通过，首次因 no_std 夹具诊断行编译失败的 RC=101 原日志保留；补验只证明真实 HandleTable/helper 加 FakeObjects 范围，不代签 guest/完整 D70。IPC 无日期的旧切片陈述仍把 production 输入、Native VU 与 D90 写成缺失，另立[当前证据同步项](../capability-current-evidence-reconciliation/proposal.md)。完整[逐项报告及 Git 证据](reviews/20261003-capability-authority.md)保全两版补丁、命令和源码身份；专属 Cargo 缓存已清理。主线实现/权威正文不变，新项 PROPOSED；用户/DataGrant、AUTH-1 完整门和 C5 apply 状态不变。
+
 **范围闸门（2026-09-09，临时§137）**：允许分别构建并验证四新root工件；只有四domain/staging、
 catalog/profile、初始授权、内核准入/回收和实际资源预算共同闭合后，才运行exact十一根test generation。
 所有新格式共用host/VU的单一wire source，不在kernel引入包解析、依赖求解或业务authority。

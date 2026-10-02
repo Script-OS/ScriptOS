@@ -1,0 +1,2 @@
+HEAD=d12b3a52d53afb1f59f99b198c56a77f148952c5
+2729bd19d3a408915112d6dfeb3657f134c9edf7e78e3fb5520f2aa4b8b79e4e  crates/sos-kernel/src/capability.rs

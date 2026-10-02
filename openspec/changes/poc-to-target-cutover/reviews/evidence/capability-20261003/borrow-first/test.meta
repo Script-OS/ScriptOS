@@ -1,0 +1,6 @@
+RUST_MIN_STACK=67108864 CARGO_TARGET_DIR=/Users/lordcasser/.codex/worktrees/capability-scope-review/ScriptOS/target/capability-scope-owned-cargo cargo test -p sos-kernel --lib --features c4-memory-import capability::tests::review_borrow_duplicates_cannot_escape_and_terminal_cleans_entire_scope -- --exact --nocapture
+RUST_MIN_STACK=67108864
+CARGO_TARGET_DIR=/Users/lordcasser/.codex/worktrees/capability-scope-review/ScriptOS/target/capability-scope-owned-cargo
+start_utc=2026-10-02T20:09:50Z
+end_utc=2026-10-02T20:10:01Z
+rc=101
