@@ -1,0 +1,88 @@
+{
+  "language": "zh-CN",
+  "validation_reported_by": "/root/wait_proposal_checks",
+  "scope": "只读交付检查，未运行 Cargo 或修改文件/Git",
+  "checks": [
+    {
+      "command": "openspec validate wait-terminal-snapshot-integrity --strict",
+      "rc": 0,
+      "stage": "交付文件 staging 前的只读检查"
+    },
+    {
+      "command": "openspec validate wait-contract-evidence-reconciliation --strict",
+      "rc": 0,
+      "stage": "交付文件 staging 前的只读检查"
+    },
+    {
+      "command": "openspec validate poc-to-target-cutover --strict",
+      "rc": 0,
+      "stage": "交付文件 staging 前的只读检查"
+    },
+    {
+      "command": "git diff --check",
+      "rc": 0,
+      "stage": "交付文件 staging 前的只读检查"
+    },
+    {
+      "command": "python3 evidence/wait-20261003/verify-evidence.py",
+      "rc": 2,
+      "note": "最初路径错误，不是测试失败；以下实际位置执行成功。",
+      "stage": "交付文件 staging 前的只读检查"
+    },
+    {
+      "command": "python3 openspec/changes/poc-to-target-cutover/reviews/evidence/wait-20261003/verify-evidence.py",
+      "rc": 0,
+      "stage": "交付文件 staging 前的只读检查"
+    }
+  ],
+  "local_links": {
+    "markdown_files": 7,
+    "missing_targets": 0
+  },
+  "production_tracked_diff": {
+    "crates": false,
+    "docs": false
+  },
+  "owned_cargo_target_exists": false,
+  "archival_verified_by_root": {
+    "root": "/Users/lordcasser/.codex/worktrees/wait-boundary-review/ScriptOS",
+    "attachment_id": "01a0fe2f-a1a9-7432-bcd8-5b9517cfa4b3",
+    "attachment_type": "archived_worktree",
+    "checkout_exists": false,
+    "original_c4_fixture_preserved": true
+  },
+  "defects_fixed": false,
+  "root_post_stage_checks": [
+    {
+      "command": "git diff --cached --check",
+      "rc": 2,
+      "diagnostics": [
+        {
+          "path": "openspec/changes/poc-to-target-cutover/reviews/evidence/wait-20261003/audit-test.patch",
+          "line": 8,
+          "reason": "原 diff context blank line 的空格"
+        },
+        {
+          "path": "openspec/changes/poc-to-target-cutover/reviews/evidence/wait-20261003/git-diff.patch",
+          "line": 8,
+          "reason": "原 diff context blank line 的空格"
+        },
+        {
+          "path": "openspec/changes/poc-to-target-cutover/reviews/evidence/wait-20261003/stdout.log",
+          "line": 65,
+          "reason": "原 stdout 尾部空行"
+        }
+      ],
+      "note": "原证据字节保留，不做 whitespace 规范化。"
+    },
+    {
+      "command": "git diff --cached --check -- . ':(exclude)openspec/changes/poc-to-target-cutover/reviews/evidence/wait-20261003/audit-test.patch' ':(exclude)openspec/changes/poc-to-target-cutover/reviews/evidence/wait-20261003/git-diff.patch' ':(exclude)openspec/changes/poc-to-target-cutover/reviews/evidence/wait-20261003/stdout.log'",
+      "excluded_paths": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/wait-20261003/audit-test.patch",
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/wait-20261003/git-diff.patch",
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/wait-20261003/stdout.log"
+      ],
+      "rc": 0
+    }
+  ]
+}

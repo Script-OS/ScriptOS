@@ -1,0 +1,65 @@
+
+running 57 tests
+test wait::tests::deadline_epoch_is_part_of_wait_authority ... ok
+test wait::tests::destroyed_source_observation_rejects_live_and_malformed_but_survives_slot_reuse ... ok
+test wait::tests::exact_level_consumption_preserves_the_external_sequence ... ok
+test wait::tests::cancel_wins_once_over_deadline_and_empty_specs_sleep ... ok
+test wait::tests::clock_epoch_transition_expires_old_wait_before_rearming_timer ... ok
+test wait::tests::initial_ready_returns_without_allocating_wait_or_registration ... ok
+test wait::tests::exact_d90_wait_batch_rejects_duplicate_stale_and_pending_replay_without_mutation ... ok
+test wait::tests::expired_wait_is_immediate_and_does_not_read_descriptor ... ok
+test wait::tests::exact_d90_wait_batch_revalidation_detects_terminal_drift_before_commit ... ok
+test wait::tests::exact_d90_wait_batch_freezes_pending_and_preserves_idle ... ok
+test wait::tests::exact_d90_wait_batch_rejects_source_aba_without_mutation ... ok
+test wait::tests::exact_d90_wait_batch_binds_canonical_registration_shape_not_only_count ... ok
+test wait::tests::next_deadline_and_expire_due_distinguish_registering_from_waiting ... ok
+test wait::tests::observe_terminal_snapshot_event_is_exact_noop ... ok
+test wait::tests::mixed_wait_events_resolve_one_wait_by_the_first_event ... ok
+test wait::tests::observe_terminal_snapshot_commit_does_not_assign_source_state ... ok
+test wait::tests::inline_wait_one_rejects_target_policy_before_registration ... ok
+test wait::tests::formal_wait_many_rejects_bad_interest_right_or_record_without_partial_attach ... ok
+test wait::tests::after_freeze_preview_excludes_only_the_exact_thread_generation ... ok
+test wait::tests::inline_wait_one_and_single_spec_wait_many_share_the_same_wait_core_semantics ... ok
+test wait::tests::mixed_wait_events_wake_two_distinct_waiters_as_one_batch ... ok
+test wait::tests::observe_terminal_snapshot_rejects_active_registration_without_mutation ... ok
+test wait::tests::formal_wait_many_resolves_buffer_and_typed_target_before_registration ... ok
+test wait::tests::observe_terminal_snapshot_rejects_nonterminal_and_level_drift ... ok
+test wait::tests::prepared_source_has_no_effect_until_commit_and_preserves_generation ... ok
+test wait::tests::process_freeze_detaches_wait_without_returning_thread_to_ready_queue ... ok
+test wait::tests::production_freeze_token_stays_within_six_kibibytes ... ok
+test wait::tests::readiness_between_registration_and_commit_cannot_be_lost ... ok
+legal Terminal (MAX,2)->ordinary exact ack accepted (MAX,0); exact Terminal retry and destroy proof reject StalePermit; wait at expected MAX enters Waiting
+test wait::tests::readiness_preview_binds_future_result_and_rejects_registering_race ... ok
+test wait::tests::readiness_preview_applies_multi_source_wait_in_event_order ... ok
+test wait::tests::prepared_freeze_event_exclusion_set_is_the_complete_threadkey_set ... ok
+test wait::tests::prepared_freeze_event_fresh_and_replay_use_exact_mechanical_commit ... ok
+test wait::tests::review_exact_ack_can_clear_terminal_snapshot ... ok
+test wait::tests::registration_exhaustion_and_duplicate_specs_are_effect_free ... ok
+test wait::tests::revoked_wait_target_is_denied_before_registration ... ok
+batch=false; ordinary MAX-2->MAX-1 accepted; preflight at MAX-1=Ok; ordinary MAX-1->MAX accepted; one waiter woke with level=1; later typed Terminal level=2 rejected StalePermit
+test wait::tests::source_death_wakes_waiter_before_generation_reuse ... ok
+batch=true; ordinary MAX-2->MAX-1 accepted; preflight at MAX-1=Ok; ordinary MAX-1->MAX accepted; one waiter woke with level=1; later typed Terminal level=2 rejected StalePermit
+test wait::tests::strict_event_revalidation_rejects_equal_count_registration_drift_without_mutation ... ok
+test wait::tests::terminal_readiness_idempotent_retry_rejects_active_registration ... ok
+test wait::tests::terminal_readiness_preview_replays_exact_and_rejects_different_level ... ok
+test wait::tests::review_ordinary_publish_and_batch_can_enter_terminal_sequence ... ok
+test wait::tests::terminal_result_preflight_rejects_pending_and_idle_without_mutation ... ok
+test wait::tests::exact_d90_wait_batch_commit_asserts_full_shape_before_first_detach ... ok
+test wait::tests::prepared_freeze_event_rejects_same_slot_different_thread_generation ... ok
+test wait::tests::terminal_result_preflight_then_commit_consumes_exact_entry ... ok
+test wait::tests::prepared_source_rejects_vacant_slot_aba - should panic ... ok
+test wait::tests::prepared_freeze_event_requires_freeze_commit_before_source_mutation ... ok
+test wait::tests::readiness_update_preserves_other_bits_and_exact_event_fences ... ok
+test wait::tests::terminal_snapshot_is_max_sequence_idempotent_and_destroyable ... ok
+test wait::tests::thread_generation_must_bind_and_freeze_before_slot_reuse ... ok
+test wait::tests::unpublished_source_destroy_preflight_rejects_an_active_registration_without_mutation ... ok
+test wait::tests::wait_event_batch_rejects_registering_without_any_source_effect ... ok
+test wait::tests::terminal_publish_in_place_does_not_copy_the_registration_table ... ok
+test wait::tests::wait_event_batch_validation_and_destroy_preserve_source_aba ... ok
+test wait::tests::wait_event_rejects_registration_with_mismatched_spec_source ... ok
+test wait::tests::waiting_source_wakes_exact_wait_once ... ok
+test wait::tests::zero_spec_waitmany_sleep_uses_only_deadline_and_never_reads_a_buffer ... ok
+test wait::tests::wait_event_commit_tail_is_result_free_and_skips_observe_writes ... ok
+
+test result: ok. 57 passed; 0 failed; 0 ignored; 0 measured; 1036 filtered out; finished in 0.00s
+

@@ -81,6 +81,8 @@ C4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体
 
 **当前独立审计（2026-10-03，Buffer custody 与 D130）**：按原 IPC/Buffer/lifecycle 与 tasks 5.2/5.8 的 bulk/D90 条款逐项核对，未确认新的实现修正。隔离复现确认 CustodyLatent 在首次 pager 激活前后两种安装顺序都可 capture/deliver fault；这只证明 fault admission，MM anonymous selector/正式安装桥/resident custody gate 仍独立校验，不能推导非法 PTE。复现及六个既有定向 host tests 最终通过；三个 D130 首次因未设置正式 host 栈配置而 RC=101，保留失败并按既有 `RUST_MIN_STACK=67108864` 复跑通过，不混同 guest 栈预算。完整[逐项报告及 Git 证据](reviews/20261003-buffer-custody-d130.md)保留命令、原日志、源码身份与隔离补丁；专属 Cargo 缓存已清理。主实现/权威正文未改，不新增修复提案或 apply 窗口，ordinary 共享 consumer 与 C5 用户激活门保持。
 
+**当前独立审计（2026-10-03，WaitCore / Invocation / D90）**：逐项核对登记/二次 poll、deadline/cancel 单赢家、future-readiness、exact freeze 与 Invocation observation。确认 ordinary direct/batch 发布可从 MAX-1 进入 Terminal 保留序号 MAX，以及 ordinary exact ACK 可把合法 Terminal 的 level 清零，已立[机制修复项](../wait-terminal-snapshot-integrity/proposal.md)；WAIT-1 的过期现在时及恢复 repoll 与 exact winning-result 契约冲突另立[文档同步项](../wait-contract-evidence-reconciliation/proposal.md)。隔离 wait 模块 57 项 RC=0：55 个既有基线与两个断言错误现状的观察测试，不代表缺陷已修复；普通 MAX fixture 内部 seed 与 kernel-internal ACK 不证明公开用户可达。完整[逐项报告及原始证据](reviews/20261003-wait-core.md)保全命令、源码身份和测试补丁；独占 Cargo 缓存已清理。本轮未改主线 Rust/权威正文，两项 PROPOSED，不重开 C4 出口、不推进 C5 apply。
+
 **范围闸门（2026-09-09，临时§137）**：允许分别构建并验证四新root工件；只有四domain/staging、
 catalog/profile、初始授权、内核准入/回收和实际资源预算共同闭合后，才运行exact十一根test generation。
 所有新格式共用host/VU的单一wire source，不在kernel引入包解析、依赖求解或业务authority。
