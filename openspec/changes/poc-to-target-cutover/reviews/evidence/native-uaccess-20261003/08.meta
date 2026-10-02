@@ -1,0 +1,4 @@
+command: CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/native-uaccess-audit-owned-cargo RUST_MIN_STACK=67108864 cargo test -p sos-kernel --lib --features c4-memory-import formal_runtime::tests::formal_uaccess_checker_is_artifact_neutral_and_closes_spi -- --exact --nocapture
+start_utc=2026-10-02T20:31:27Z
+end_utc=2026-10-02T20:31:27Z
+rc=0

@@ -1,0 +1,4 @@
+command: CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/native-uaccess-audit-owned-cargo RUST_MIN_STACK=67108864 cargo test -p sos-kernel --lib --features c4-memory-import vm::tests::wrong_resident_bind_returns_the_linear_reservation_for_abort -- --exact --nocapture
+start_utc=2026-10-02T20:31:27Z
+end_utc=2026-10-02T20:31:27Z
+rc=0

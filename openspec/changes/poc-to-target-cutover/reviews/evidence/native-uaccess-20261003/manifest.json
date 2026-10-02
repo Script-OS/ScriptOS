@@ -1,0 +1,433 @@
+{
+  "language": "zh-CN",
+  "baseline_head": "e2e0d79ae1c648a205af5b9a8c1f8fd950ff65dd",
+  "scope": "debug host current-user permit + VM + IPC fixtures and one source-string assertion; no RISC-V leaf copy, fault injection, release formal gate or QEMU",
+  "attempts": [
+    {
+      "meta": "01.meta",
+      "stdout": "01.stdout",
+      "stderr": "01.stderr.gz",
+      "rc": 0,
+      "passed": 3,
+      "filtered": 1088,
+      "kind": "host mechanism fixture"
+    },
+    {
+      "meta": "02.meta",
+      "stdout": "02.stdout",
+      "stderr": "02.stderr.gz",
+      "rc": 0,
+      "passed": 1,
+      "filtered": 1090,
+      "kind": "host mechanism fixture"
+    },
+    {
+      "meta": "03.meta",
+      "stdout": "03.stdout",
+      "stderr": "03.stderr.gz",
+      "rc": 0,
+      "passed": 1,
+      "filtered": 1090,
+      "kind": "host mechanism fixture"
+    },
+    {
+      "meta": "04.meta",
+      "stdout": "04.stdout",
+      "stderr": "04.stderr.gz",
+      "rc": 0,
+      "passed": 5,
+      "filtered": 1086,
+      "kind": "host mechanism fixture"
+    },
+    {
+      "meta": "05.meta",
+      "stdout": "05.stdout",
+      "stderr": "05.stderr.gz",
+      "rc": 0,
+      "passed": 1,
+      "filtered": 1090,
+      "kind": "host mechanism fixture"
+    },
+    {
+      "meta": "06.meta",
+      "stdout": "06.stdout",
+      "stderr": "06.stderr.gz",
+      "rc": 0,
+      "passed": 1,
+      "filtered": 1090,
+      "kind": "host mechanism fixture"
+    },
+    {
+      "meta": "07.meta",
+      "stdout": "07.stdout",
+      "stderr": "07.stderr.gz",
+      "rc": 0,
+      "passed": 1,
+      "filtered": 1090,
+      "kind": "host mechanism fixture"
+    },
+    {
+      "meta": "08.meta",
+      "stdout": "08.stdout",
+      "stderr": "08.stderr.gz",
+      "rc": 0,
+      "passed": 1,
+      "filtered": 1090,
+      "kind": "source string assertion"
+    }
+  ],
+  "result": {
+    "host_tests_passed": 14,
+    "mechanism_fixture_tests": 13,
+    "source_string_tests": 1,
+    "caught_invariant_panics": 4,
+    "new_implementation_defects_confirmed": 0,
+    "full_native_verified": false
+  },
+  "cargo_target_cleanup": {
+    "pre_cleanup_kib": 754552,
+    "confirmed_absent": true,
+    "measurement": "du before cleanup; not peak"
+  },
+  "evidence_files": [
+    {
+      "path": "01.meta",
+      "size": 313,
+      "sha256": "1bf4526a2c9583f3ebf275d3e4151619317c77cc3e37f54606d9d38a865f218d"
+    },
+    {
+      "path": "01.stderr.gz",
+      "size": 12160,
+      "sha256": "14e5a70365c4c744413f4a9b09e02b2ff73ffd79279d3b9e67ff360482b6dde6",
+      "original": {
+        "size": 70962,
+        "sha256": "170f2c4aa2e4bcb17c7a79418644dce2291c5b1fabb2634168cee9a65551049e"
+      }
+    },
+    {
+      "path": "01.stdout",
+      "size": 408,
+      "sha256": "2ca3d54a0cff40f6add1350ec5d9771a672780edab409615871761e865e42bd8"
+    },
+    {
+      "path": "02.meta",
+      "size": 370,
+      "sha256": "5b953b2ed83579e2ee0aa7c43d400df4728a77a61cf5279e80b6b97d5a635cfd"
+    },
+    {
+      "path": "02.stderr.gz",
+      "size": 11638,
+      "sha256": "d6e168309932f6c54138a04a5b69d365bd533809bea10e33d0f2df0cc9ce4040",
+      "original": {
+        "size": 68782,
+        "sha256": "830e2cc01f0d206c9a00e1b4f6230dba75598f697f8259bed0e30d6c76703453"
+      }
+    },
+    {
+      "path": "02.stdout",
+      "size": 214,
+      "sha256": "a4caee12491201f5bfec939dedc980abe8f9bf0700aaa8e6801914c175ed399e"
+    },
+    {
+      "path": "03.meta",
+      "size": 380,
+      "sha256": "34cbac5b91870f9e450c59a2f9727ed8d06dceaeb6d1463ea6b6a8e7569698aa"
+    },
+    {
+      "path": "03.stderr.gz",
+      "size": 11638,
+      "sha256": "5b01f4c10727243385fb2619d09a9854b732c82792449c93e83cfe969931d9d9",
+      "original": {
+        "size": 68782,
+        "sha256": "1fdd78b4b2796e903c845e3d3aa1eeb4e25730d6ffc2e3a20989b69989a348c7"
+      }
+    },
+    {
+      "path": "03.stdout",
+      "size": 224,
+      "sha256": "900b45ca4b5957428515b9788dfe50ccb10a3fec5851f63ca8c05154fdd67641"
+    },
+    {
+      "path": "04.meta",
+      "size": 313,
+      "sha256": "ced7100a028ec4dda5e099ba61867638d012ed7ac4552eb30ce56983b813ee90"
+    },
+    {
+      "path": "04.stderr.gz",
+      "size": 12295,
+      "sha256": "9cf4d98a1e5576432209ef98dec1ec35952408ee3fad904bc3318231d3b112a8",
+      "original": {
+        "size": 70735,
+        "sha256": "6f2d2152c3765dd5ad79a3b1f331136060c334f6b8e0000673029d3ec8969835"
+      }
+    },
+    {
+      "path": "04.stdout",
+      "size": 604,
+      "sha256": "706a36285089ac0dc68060317df50c7b8d0c19525d380daa942fda1c0176d913"
+    },
+    {
+      "path": "05.meta",
+      "size": 373,
+      "sha256": "6ff1d6c5cfe93b5e01655315d8375ab075af94d6fefc252e6af6613192c0367c"
+    },
+    {
+      "path": "05.stderr.gz",
+      "size": 11638,
+      "sha256": "5b01f4c10727243385fb2619d09a9854b732c82792449c93e83cfe969931d9d9",
+      "original": {
+        "size": 68782,
+        "sha256": "1fdd78b4b2796e903c845e3d3aa1eeb4e25730d6ffc2e3a20989b69989a348c7"
+      }
+    },
+    {
+      "path": "05.stdout",
+      "size": 217,
+      "sha256": "f00c083480335e00e21cb9fc7f2eb5f22b100475f5891c24c6cd5d072c3f5e8c"
+    },
+    {
+      "path": "06.meta",
+      "size": 355,
+      "sha256": "aaf4b9f81be1773a53131fff81c89d0719694a1b6eb0b6fb29a5982901cdde26"
+    },
+    {
+      "path": "06.stderr.gz",
+      "size": 11638,
+      "sha256": "5b01f4c10727243385fb2619d09a9854b732c82792449c93e83cfe969931d9d9",
+      "original": {
+        "size": 68782,
+        "sha256": "1fdd78b4b2796e903c845e3d3aa1eeb4e25730d6ffc2e3a20989b69989a348c7"
+      }
+    },
+    {
+      "path": "06.stdout",
+      "size": 199,
+      "sha256": "f4efd48762ac6f915b7a5cc2ddb2c57339b85ecb160147cb40e2f62f4c0195d6"
+    },
+    {
+      "path": "07.meta",
+      "size": 350,
+      "sha256": "3c75e4d596033c38c51cc16645f73be892c91efcae1dfcf8f59ab6a41696f006"
+    },
+    {
+      "path": "07.stderr.gz",
+      "size": 11638,
+      "sha256": "5b01f4c10727243385fb2619d09a9854b732c82792449c93e83cfe969931d9d9",
+      "original": {
+        "size": 68782,
+        "sha256": "1fdd78b4b2796e903c845e3d3aa1eeb4e25730d6ffc2e3a20989b69989a348c7"
+      }
+    },
+    {
+      "path": "07.stdout",
+      "size": 194,
+      "sha256": "6675c211a08ebbe5876586e0ca7accc4732d973f29b13afe6425400a46d760b1"
+    },
+    {
+      "path": "08.meta",
+      "size": 364,
+      "sha256": "b944e21e0b85aa6e2fc58fdef34d907bf1f6cae0203ee253aaa6f7e8dbcb84b1"
+    },
+    {
+      "path": "08.stderr.gz",
+      "size": 11638,
+      "sha256": "5b01f4c10727243385fb2619d09a9854b732c82792449c93e83cfe969931d9d9",
+      "original": {
+        "size": 68782,
+        "sha256": "1fdd78b4b2796e903c845e3d3aa1eeb4e25730d6ffc2e3a20989b69989a348c7"
+      }
+    },
+    {
+      "path": "08.stdout",
+      "size": 208,
+      "sha256": "ee2d0fe07ef3d6c070573f65845cabf3a502cc50bf08d44cfd04284a690dd689"
+    },
+    {
+      "path": "after.txt",
+      "size": 974,
+      "sha256": "495f74cdb678e3da7ac5a4132d5df69364ff38c2cd586e4a65040f6cd7682206"
+    },
+    {
+      "path": "before.txt",
+      "size": 974,
+      "sha256": "495f74cdb678e3da7ac5a4132d5df69364ff38c2cd586e4a65040f6cd7682206"
+    },
+    {
+      "path": "cleanup-du.txt",
+      "size": 47,
+      "sha256": "ce42c6a1fb8d18e1be130697b349e39d8a2984ef9a07136d041746aae8eab5f4"
+    },
+    {
+      "path": "cleanup-result.txt",
+      "size": 25,
+      "sha256": "aa2c6356a466c4405f782e61221236d7dd47872b3de03f26c475dfb68fda9cd8"
+    },
+    {
+      "path": "delivery-checks.json",
+      "size": 20138,
+      "sha256": "dbb66bfd8a37c47f5ff3b2bba3fa0a99466b374d628c5c5a7b169a0d85e53696"
+    },
+    {
+      "path": "environment.json",
+      "size": 421,
+      "sha256": "e642234e06d9b0035e640909e6e0694d2b7b9d743821d104e20cb35032c6c0ec"
+    },
+    {
+      "path": "native-uaccess-evidence-inventory.md",
+      "size": 8776,
+      "sha256": "aaa2fb779861923d08e8eada8548797633d70f5b92b226e86e0845a45ef34377"
+    },
+    {
+      "path": "source-hashes.meta",
+      "size": 346,
+      "sha256": "6f652718322bb66927dfe25c2332baa4894a88c3e01f1c3206f1acbbf2319dbf"
+    },
+    {
+      "path": "source-hashes.txt",
+      "size": 974,
+      "sha256": "495f74cdb678e3da7ac5a4132d5df69364ff38c2cd586e4a65040f6cd7682206"
+    },
+    {
+      "path": "verify-evidence.py",
+      "size": 3183,
+      "sha256": "e5217df27c3e114095b8fece3b1ae5d8af8455f3481bfb46b5d734076964eb95"
+    }
+  ],
+  "unchanged_inputs": [
+    {
+      "path": "Cargo.toml",
+      "size": 878,
+      "sha256": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349"
+    },
+    {
+      "path": "Cargo.lock",
+      "size": 11919,
+      "sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+    },
+    {
+      "path": "crates/sos-kernel/Cargo.toml",
+      "size": 1657,
+      "sha256": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813"
+    },
+    {
+      "path": "crates/sos-kernel/src/uaccess.rs",
+      "size": 4695,
+      "sha256": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8"
+    },
+    {
+      "path": "crates/sos-kernel/src/uaccess.S",
+      "size": 4723,
+      "sha256": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7"
+    },
+    {
+      "path": "crates/sos-kernel/src/formal_trap.S",
+      "size": 13185,
+      "sha256": "7e93c531180263f3b5a6f9af782935525530c086964fef66ee919ea6baba1197"
+    },
+    {
+      "path": "crates/sos-kernel/src/entry.S",
+      "size": 7769,
+      "sha256": "70ca83da8ef4697c733c8407d99804cc3434f74adba620fbe3ab8c33725a48c6"
+    },
+    {
+      "path": "crates/sos-kernel/src/lifecycle.rs",
+      "size": 1561483,
+      "sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92"
+    },
+    {
+      "path": "crates/sos-kernel/src/vm.rs",
+      "size": 205304,
+      "sha256": "0ad6b8260b34819448ef2a3dd7be2d2b053bf001d86c37b1255f425b43a231f0"
+    },
+    {
+      "path": "crates/sos-kernel/src/formal_runtime.rs",
+      "size": 675432,
+      "sha256": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65"
+    },
+    {
+      "path": "crates/sos-kernel/src/production_runtime.rs",
+      "size": 854118,
+      "sha256": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226"
+    },
+    {
+      "path": "crates/sos-kernel/src/ipc_core.rs",
+      "size": 615803,
+      "sha256": "a4d2057f7aa7c751961220362c607c6cdab37ea0b17298fe9b8592f15d4c3b94"
+    },
+    {
+      "path": "crates/sos-kernel/src/bin/formal-c3.rs",
+      "size": 16430,
+      "sha256": "1736b9bbede090efc18221dd9312479466c8ce9cc564d24b9daa7aa2a8094b46"
+    },
+    {
+      "path": "crates/shared/src/kernel_abi.rs",
+      "size": 192699,
+      "sha256": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de"
+    },
+    {
+      "path": "crates/shared/src/fault_ipc.rs",
+      "size": 20543,
+      "sha256": "07bfedab43caead8516e61171106ac0de60fc222d4a07cdbebb0aaf7716fbb3c"
+    },
+    {
+      "path": "crates/shared/src/audit_record.rs",
+      "size": 25561,
+      "sha256": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7"
+    },
+    {
+      "path": "docs/interfaces/kernel-abi/native-abi-v10.0.md",
+      "size": 6319,
+      "sha256": "2e7503e2649a07f8ac6caf3b29f4c2a5ef3ff89e04783b6cdcc9eee9329e03ae"
+    },
+    {
+      "path": "docs/interfaces/kernel-abi/native-abi-v9.1.md",
+      "size": 130804,
+      "sha256": "a1ff18d8565324dd963b9056e552c928c6c74cce3a8da869716337e052467b82"
+    },
+    {
+      "path": "docs/architecture/kernel/ipc.md",
+      "size": 159001,
+      "sha256": "abb1678b234a00084252f6ae346f1259bfd51f9bb7725c321eda7be052509f99"
+    },
+    {
+      "path": "docs/architecture/kernel/process-thread-and-scheduling.md",
+      "size": 73382,
+      "sha256": "e83d1077c05d48ee15603bd62967704f2d89697912565e690979f299a49c4e29"
+    },
+    {
+      "path": "crates/boot/verify-formal-abi.sh",
+      "size": 138513,
+      "sha256": "f2b9732679ed1afda40373414f453b2f893c6cff1c03d01b2b63e8c73b48ea17"
+    },
+    {
+      "path": "openspec/config.yaml",
+      "size": 1752,
+      "sha256": "91002cd104247c208c046152a28c40560f0ffdee2574f7690e129c70560cb39d"
+    },
+    {
+      "path": "openspec/project.md",
+      "size": 3740,
+      "sha256": "ac0b102a608d77c5df52959ce6d6e3c3d1d24815a257a504d0d13a75747d2df5"
+    },
+    {
+      "path": "openspec/dev/implementation-guidelines.md",
+      "size": 13505,
+      "sha256": "b157404214ff4bf27bbcbe39030b97d6ba154ce90413a702504e95afd67955b9"
+    },
+    {
+      "path": "openspec/dev/testing.md",
+      "size": 4012,
+      "sha256": "d2b36e6df1c3d766601d1ebc73121ae9a2fe46b7d75c85b127ac6d2887e7ce7a"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md",
+      "size": 23524,
+      "sha256": "a9701ad19eb071a8691f7e6d32c3da4e10018066b122ea0931065602a2892c8d"
+    },
+    {
+      "path": "openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md",
+      "size": 10803,
+      "sha256": "e0dd4ce2f4538de8239b745fb84d6f988eee08fb392054a4f320281fd2c6fbe6"
+    }
+  ]
+}

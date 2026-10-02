@@ -1,0 +1,10 @@
+
+running 5 tests
+test ipc_core::tests::prepared_take_result_abort_commit_replay_and_close_are_exact ... ok
+test ipc_core::tests::prepared_take_result_delivery_preserves_prepare_time_failure_status ... ok
+test ipc_core::tests::prepared_take_result_delivery_abort_commit_replay_and_handles_are_exact ... ok
+test ipc_core::tests::prepared_take_result_rejects_revocation_and_snapshot_drift_before_consumption ... ok
+test ipc_core::tests::prepared_take_result_delivery_rejects_drift_before_first_effect ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 1086 filtered out; finished in 0.03s
+

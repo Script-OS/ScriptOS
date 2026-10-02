@@ -1,0 +1,8 @@
+
+running 3 tests
+test lifecycle::tests::current_user_range_rejects_malformed_ranges_before_current_lookup ... ok
+test lifecycle::tests::current_user_range_binds_exact_live_mapping_and_two_resident_pages ... ok
+test lifecycle::tests::current_user_range_rejects_projection_permission_and_residency_drift ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1088 filtered out; finished in 0.01s
+

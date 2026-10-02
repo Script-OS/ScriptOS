@@ -1,0 +1,2 @@
+command: sha256sum crates/sos-kernel/src/lifecycle.rs crates/sos-kernel/src/vm.rs crates/sos-kernel/src/uaccess.rs crates/sos-kernel/src/uaccess.S crates/sos-kernel/src/formal_trap.S crates/sos-kernel/src/formal_runtime.rs crates/sos-kernel/src/production_runtime.rs crates/sos-kernel/src/ipc_core.rs Cargo.lock
+captured_utc=2026-10-02T20:31:59Z
