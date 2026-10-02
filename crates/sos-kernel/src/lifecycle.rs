@@ -33081,6 +33081,16 @@ mod tests {
     fn published_bulk_revoke_fixture_with_backing_base(
         backing_operation_base: u64,
     ) -> PublishedBulkRevokeFixture {
+        published_bulk_revoke_fixture_with_backing_base_and_disposition(
+            backing_operation_base,
+            crate::invocation::BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+        )
+    }
+
+    fn published_bulk_revoke_fixture_with_backing_base_and_disposition(
+        backing_operation_base: u64,
+        disposition: crate::invocation::BulkTerminalDisposition,
+    ) -> PublishedBulkRevokeFixture {
         let mut auth = Auth::new(NoopPublication::new());
         let mut owner_layout = testutil::fixture_layout(launch(), assembly());
         let original_tls = owner_layout.mappings[2].expect("fixture TLS mapping");
@@ -33288,7 +33298,7 @@ mod tests {
                 5,
                 publication,
                 provider,
-                crate::invocation::BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+                disposition,
                 &[(buffer, TransferMode::Borrow, BUFFER_READ_WRITE)],
                 Deadline::new(90, 3),
                 Deadline::new(50, 3),
@@ -33723,6 +33733,323 @@ mod tests {
             ),
             Err(KernelStatus::StalePermit)
         );
+    }
+
+    #[test]
+    fn outstanding_write_transferred_terminal_joins_dual_exit_before_bulk_release() {
+        for disposition in [
+            crate::invocation::BulkTerminalDisposition::ReturnOnAnyTerminal,
+            crate::invocation::BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+        ] {
+            let PublishedBulkRevokeFixture {
+                mut auth,
+                mut objects,
+                mut resident_pages,
+                buffer,
+                invocation,
+                owner_space,
+                provider_space,
+                owner_mapping,
+                provider_mapping,
+                reservation,
+            } = published_bulk_revoke_fixture_with_backing_base_and_disposition(141, disposition);
+            let owner = match auth.address_spaces[owner_space.slot as usize] {
+                AddressSpaceSlot::Live { process, .. } => process,
+                _ => unreachable!("bulk owner fixture must start Live"),
+            };
+            let provider = match auth.address_spaces[provider_space.slot as usize] {
+                AddressSpaceSlot::Live { process, .. } => process,
+                _ => unreachable!("bulk provider fixture must start Live"),
+            };
+            let terminal_generation = BootGenerationId::new(7).unwrap();
+            let wrong_generation = BootGenerationId::new(6).unwrap();
+            let terminal_cause = crate::invocation::InvocationTerminalCause::ProviderDeath;
+            let expected_action = match disposition {
+                crate::invocation::BulkTerminalDisposition::ReturnOnAnyTerminal => {
+                    BulkTerminalAction::RestoreOwner
+                }
+                crate::invocation::BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke => {
+                    BulkTerminalAction::RevokeOwner
+                }
+                crate::invocation::BulkTerminalDisposition::NoBulk => {
+                    unreachable!("fixture publishes a bulk Buffer")
+                }
+            };
+
+            assert_eq!(
+                objects.bulk_buffer_custody_phase(buffer),
+                Ok(BulkBufferCustodyPhase::Published)
+            );
+            freeze_bulk_runtime_layout_fixture(
+                &mut auth,
+                owner,
+                owner_space,
+                provider,
+                provider_space,
+            );
+            let owner_root = match auth.address_spaces[owner_space.slot as usize] {
+                AddressSpaceSlot::Frozen { process, root, .. } if process == owner => root,
+                _ => unreachable!("owner must be Frozen after exact exit"),
+            };
+            let provider_root = match auth.address_spaces[provider_space.slot as usize] {
+                AddressSpaceSlot::Frozen { process, root, .. } if process == provider => root,
+                _ => unreachable!("provider must be Frozen after exact exit"),
+            };
+            assert_eq!(auth.vm.active_harts_for_root(owner_root), Ok(0));
+            assert_eq!(auth.vm.active_harts_for_root(provider_root), Ok(0));
+            assert_eq!(
+                auth.vm.query_perms(owner_root, owner_mapping.base),
+                Ok(None),
+                "WriteTransferred owner PTE stays transferred until its terminal"
+            );
+            assert_eq!(
+                auth.vm.query_perms(provider_root, provider_mapping.base),
+                Ok(Some(vm::PagePerms {
+                    read: true,
+                    write: true,
+                    execute: false,
+                }))
+            );
+            assert_eq!(
+                objects.bulk_buffer_custody_phase(buffer),
+                Ok(BulkBufferCustodyPhase::Published),
+                "exit must not silently discard outstanding Buffer custody"
+            );
+
+            let wrong_invocation = ObjectRef::new(
+                HandleType::Invocation,
+                invocation.slot,
+                invocation.generation + 1,
+            )
+            .unwrap();
+            assert_eq!(
+                objects
+                    .prepare_bulk_buffer_terminal(buffer, wrong_invocation, terminal_cause)
+                    .err(),
+                Some(KernelStatus::WrongState)
+            );
+            assert_eq!(
+                objects.bulk_buffer_custody_phase(buffer),
+                Ok(BulkBufferCustodyPhase::Published)
+            );
+            assert_eq!(
+                auth.release_exited_runtime_layout(
+                    wrong_generation,
+                    reservation,
+                    &mut objects,
+                    &resident_pages,
+                ),
+                Err(KernelStatus::StalePermit)
+            );
+            assert_eq!(
+                objects.bulk_buffer_custody_phase(buffer),
+                Ok(BulkBufferCustodyPhase::Published),
+                "wrong generation must not change terminal custody"
+            );
+
+            let views = TestPhaseAwareReclaimViewProvider::default();
+            let terminal = objects
+                .prepare_bulk_buffer_terminal(buffer, invocation, terminal_cause)
+                .unwrap();
+            objects.preflight_bulk_buffer_terminal(&terminal).unwrap();
+            assert_eq!(terminal.action(), expected_action);
+            let prepared = auth
+                .prepare_bulk_mapping_terminal_quiescent_with_views(
+                    &terminal,
+                    &views,
+                    &mut resident_pages,
+                )
+                .unwrap();
+            assert_eq!(views.published_calls.get(), 0);
+            assert_eq!(views.frozen_calls.get(), 2);
+            auth.abort_bulk_mapping_terminal(prepared, &mut resident_pages);
+            objects.abort_bulk_buffer_terminal(terminal);
+            assert_eq!(
+                objects.bulk_buffer_custody_phase(buffer),
+                Ok(BulkBufferCustodyPhase::Published),
+                "aborted quiescent prepare restores the same published invocation"
+            );
+            assert_eq!(
+                auth.vm.query_perms(owner_root, owner_mapping.base),
+                Ok(None)
+            );
+            assert_eq!(
+                auth.vm.query_perms(provider_root, provider_mapping.base),
+                Ok(Some(vm::PagePerms {
+                    read: true,
+                    write: true,
+                    execute: false,
+                }))
+            );
+
+            let terminal = objects
+                .prepare_bulk_buffer_terminal(buffer, invocation, terminal_cause)
+                .unwrap();
+            objects.preflight_bulk_buffer_terminal(&terminal).unwrap();
+            assert_eq!(terminal.action(), expected_action);
+            let prepared = auth
+                .prepare_bulk_mapping_terminal_quiescent_with_views(
+                    &terminal,
+                    &views,
+                    &mut resident_pages,
+                )
+                .unwrap();
+            let (receipt, lease) =
+                auth.commit_bulk_mapping_terminal(prepared, &terminal, &mut resident_pages);
+            let closed = objects.commit_bulk_buffer_terminal(terminal, receipt);
+            objects
+                .preflight_close_bulk_buffer_terminal(&closed)
+                .unwrap();
+            objects.close_bulk_buffer_terminal(closed);
+            auth.release_bulk_address_space_mutation(lease);
+
+            match expected_action {
+                BulkTerminalAction::RestoreOwner => {
+                    assert_eq!(
+                        auth.vm.query_perms(owner_root, owner_mapping.base),
+                        Ok(Some(vm::PagePerms {
+                            read: true,
+                            write: true,
+                            execute: false,
+                        }))
+                    );
+                    assert_eq!(
+                        objects.bulk_buffer_custody_phase(buffer),
+                        Ok(BulkBufferCustodyPhase::CallerOwned)
+                    );
+                }
+                BulkTerminalAction::RevokeOwner => {
+                    assert_eq!(
+                        auth.vm.query_perms(owner_root, owner_mapping.base),
+                        Ok(None)
+                    );
+                    assert_eq!(
+                        objects.bulk_buffer_custody_phase(buffer),
+                        Ok(BulkBufferCustodyPhase::Revoked)
+                    );
+                }
+            }
+            assert_eq!(
+                auth.vm.query_perms(provider_root, provider_mapping.base),
+                Ok(None)
+            );
+            assert_eq!(
+                auth.exited_runtime_layout_to_reclaim(terminal_generation, owner_space),
+                Ok(Some(reservation))
+            );
+            assert_eq!(
+                auth.release_exited_runtime_layout(
+                    wrong_generation,
+                    reservation,
+                    &mut objects,
+                    &resident_pages,
+                ),
+                Err(KernelStatus::StalePermit)
+            );
+
+            if expected_action == BulkTerminalAction::RevokeOwner {
+                assert_eq!(
+                    auth.release_exited_runtime_layout(
+                        terminal_generation,
+                        reservation,
+                        &mut objects,
+                        &resident_pages,
+                    ),
+                    Err(KernelStatus::StalePermit),
+                    "BulkRevoked cannot release before both pages are scrubbed"
+                );
+                let (found_buffer, first_request) = auth
+                    .exited_runtime_layout_scrub_request(
+                        terminal_generation,
+                        reservation,
+                        &resident_pages,
+                    )
+                    .unwrap()
+                    .expect("first revoked page must have an exact scrub request");
+                assert_eq!(found_buffer, buffer);
+                let first_page = first_request.page();
+                let first_operation = first_request.backing_operation();
+                let first_receipt =
+                    ScrubbedResidentReceipt::from_hivebase(first_page, first_operation).unwrap();
+                auth.commit_bulk_revoked_scrub(
+                    buffer,
+                    reservation,
+                    &mut resident_pages,
+                    first_receipt,
+                )
+                .unwrap();
+                assert_eq!(
+                    auth.release_exited_runtime_layout(
+                        terminal_generation,
+                        reservation,
+                        &mut objects,
+                        &resident_pages,
+                    ),
+                    Err(KernelStatus::StalePermit),
+                    "one scrub does not release the two-page reservation"
+                );
+                let replay =
+                    ScrubbedResidentReceipt::from_hivebase(first_page, first_operation).unwrap();
+                let (status, _) = auth
+                    .commit_bulk_revoked_scrub(buffer, reservation, &mut resident_pages, replay)
+                    .unwrap_err();
+                assert_eq!(status, KernelStatus::OperationDenied);
+                assert_eq!(bulk_revoked_journal(&auth, reservation).next_page_index, 1);
+
+                let (found_buffer, second_request) = auth
+                    .exited_runtime_layout_scrub_request(
+                        terminal_generation,
+                        reservation,
+                        &resident_pages,
+                    )
+                    .unwrap()
+                    .expect("second revoked page must have an exact scrub request");
+                assert_eq!(found_buffer, buffer);
+                let second_receipt = ScrubbedResidentReceipt::from_hivebase(
+                    second_request.page(),
+                    second_request.backing_operation(),
+                )
+                .unwrap();
+                auth.commit_bulk_revoked_scrub(
+                    buffer,
+                    reservation,
+                    &mut resident_pages,
+                    second_receipt,
+                )
+                .unwrap();
+                assert_eq!(
+                    auth.next_bulk_revoked_scrub_request(buffer, reservation, &resident_pages),
+                    Ok(None)
+                );
+            } else {
+                assert_eq!(
+                    auth.exited_runtime_layout_scrub_request(
+                        terminal_generation,
+                        reservation,
+                        &resident_pages,
+                    ),
+                    Ok(None)
+                );
+            }
+
+            auth.release_exited_runtime_layout(
+                terminal_generation,
+                reservation,
+                &mut objects,
+                &resident_pages,
+            )
+            .unwrap();
+            assert_eq!(
+                auth.release_exited_runtime_layout(
+                    terminal_generation,
+                    reservation,
+                    &mut objects,
+                    &resident_pages,
+                ),
+                Err(KernelStatus::StalePermit),
+                "exact layout release is consumed once"
+            );
+        }
     }
 
     #[test]
