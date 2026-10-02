@@ -81,6 +81,7 @@ def main():
     fault.add_argument("--exit-role", type=int, choices=(1, 8, 9, 10, 11), help="independent self-exit fixture: prove final D90/D130 instead of healthy Ready completion")
     fault.add_argument("--ready-failed-role", type=int, choices=(6,), help="persistent corruption: require exact raw-store ReadyFailed InvalidDescriptor and final D90/D130")
     parser.add_argument("--observe-preparation", action="store_true", help="observe original assembler DescribeRecovery/preparation before scratch release")
+    parser.add_argument("--observe-audit-terminals", action="store_true", help="account for original consumed and retained payload-free audit event sequences through a fault teardown")
     parser.add_argument("--diagnose-resumable-idle", action="store_true", help="record the first post-D90 resumable idle as a non-passing diagnostic")
     parser.add_argument("--generation", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=300)
@@ -93,6 +94,8 @@ def main():
         parser.error("consumer observation is a healthy-generation gate")
     if args.diagnose_resumable_idle and not fault_role:
         parser.error("resumable-idle diagnosis requires a fault fixture")
+    if args.observe_audit_terminals and not fault_role:
+        parser.error("terminal audit accounting requires a fault fixture")
     if args.timeout <= 0 or not 0 < args.generation < (1 << 64):
         parser.error("timeout and generation must be positive, generation must fit u64")
     args.output = args.output.resolve()
@@ -194,6 +197,24 @@ def main():
             config["diagnostic_result"] = str(args.output / "resumable-idle.json")
             config["symbols"]["resumable_idle"] = symbol(rows, "formal_resumable_idle_entry", True)
         config["symbols"].update(process_exit=symbol(rows, "formal_handle_process_exit"), ready_failed=symbol(rows, "formal_handle_ready_failed"), idle_wfi=int(wfi[0], 16))
+        if args.observe_audit_terminals:
+            consume = symbol(rows, "commit_terminal_audit_drain")
+            audit_assembly = run([objdump, "-d", "--no-show-raw-insn", "--demangle", str(kernel)])
+            start = audit_assembly.find(f"{consume:016x} <")
+            if start < 0:
+                raise ValueError("original audit consume function was not disassembled")
+            body = audit_assembly[start:].split("\n\n", 1)[0]
+            audit_instructions = [(int(match[1], 16), match[2]) for match in re.finditer(r"^\s*([0-9a-fA-F]+):\s+(\S.*)$", body, re.M)]
+            writes = [index for index, (_, instruction) in enumerate(audit_instructions)
+                      if re.match(r"sd\s+a1,", instruction) and index and re.match(r"li\s+a1, (?:0x)?2$", audit_instructions[index - 1][1])]
+            if len(writes) != 1 or not re.search(r"mv\s+s0, a2", body):
+                raise ValueError("original audit Vacant commit/retained-plan register contract changed")
+            after_write = audit_instructions[writes[0] + 1][0]
+            (args.output / "audit-consume-disassembly.txt").write_text(body + "\n")
+            type_name = "sos_kernel::invocation::PreparedTerminalAuditDrain"
+            config["layouts"][type_name] = layout(report, "invocation::PreparedTerminalAuditDrain")
+            config["symbols"]["audit_consumed"] = after_write
+            config["observe_audit_terminals"] = True
     (args.output / "observer-config.json").write_text(json.dumps(config, indent=2) + "\n")
     (args.output / "expected.json").write_text(json.dumps({"generation": args.generation, "digests": expected}, indent=2) + "\n")
     image = args.output / "run.raw"

@@ -13,6 +13,7 @@ exec(compile(Path(__file__).with_name("formal-c4-observe.py").read_text(),
 ready_frames = {}
 first_exit = None
 terminal_result = None
+drained_audit_sequences = set()
 _original_note = note
 
 
@@ -64,6 +65,52 @@ def audit_snapshot():
             "retained_slots": slots}
 
 
+def audit_consumed():
+    pointer = int(gdb.parse_and_eval("$s0"))
+    plan_type = gdb.lookup_type("sos_kernel::invocation::PreparedTerminalAuditDrain")
+    plan = gdb.Value(pointer).cast(plan_type.pointer()).dereference()
+    slot = int(plan["slot"])
+    arena = storage()["runtime"]["invocations"]
+    if slot < 0 or slot > arena["audit_slots"].type.range()[1] or not str(arena["audit_slots"][slot]).endswith("::Vacant"):
+        raise ValueError("audit consumption did not leave its exact capsule Vacant")
+    sequence = int(plan["record"]["event"]["sequence"])
+    if sequence in drained_audit_sequences or not 0 < sequence < int(arena["next_audit_event_sequence"]):
+        raise ValueError("duplicate or unissued audit sequence consumed")
+    drained_audit_sequences.add(sequence)
+    note({"type": "audit_consumed", "sequence": sequence, "slot": slot})
+    return False
+
+
+def terminal_audit_accounting():
+    arena = storage()["runtime"]["invocations"]
+    admission = some(arena["audit_admission"])
+    capacity = int(admission["__1"])
+    if int(admission["__0"]["__0"]) != config["generation"] or capacity != first_exit["audit"]["capacity"]:
+        raise ValueError("terminal audit admission lost its exact generation/capacity")
+    next_sequence = int(arena["next_audit_event_sequence"])
+    if not 0 < next_sequence <= capacity + 1:
+        raise ValueError("terminal audit exceeded its original cumulative capacity")
+    retained = set()
+    for index in range(arena["audit_slots"].type.range()[1] + 1):
+        value = arena["audit_slots"][index]
+        text = str(value)
+        if text.endswith("::Vacant"):
+            continue
+        if "::Terminal(" not in text:
+            raise ValueError("nonterminal audit capsule remained after final root closure")
+        record = value["Terminal"]["__0"]
+        sequence = int(record["event"]["sequence"])
+        if sequence in retained or sequence in drained_audit_sequences:
+            raise ValueError("audit sequence was duplicated or consumed and retained")
+        retained.add(sequence)
+    if drained_audit_sequences | retained != set(range(1, next_sequence)):
+        raise ValueError("issued audit sequence missing from consumed/retained terminal conservation")
+    return {"capacity": capacity, "next_sequence": next_sequence,
+            "drained_sequences": sorted(drained_audit_sequences), "retained_terminal_sequences": sorted(retained),
+            "all_issued_sequences_accounted": True, "stream_observation": str(arena["audit_stream"]),
+            "termination_slots": 11}
+
+
 def process_exit():
     global first_exit
     frame = integer(kernel_base + config["symbols"]["storage"] + config["symbols"]["context_offset"])
@@ -87,6 +134,18 @@ def process_exit():
         first_exit = {"type": "first_exit", "role": role, "frame": frame,
                       "status": integer(frame + 11 * 8), "ledger": snapshot,
                       "audit": audit_snapshot()}
+        if role == 11:
+            runtime = storage()["runtime"]
+            pm = some(runtime["boot_generation"]["roots"][0])
+            thread = storage()["publication"]["threads"][int(pm["thread"]["slot"])]
+            wait = some(thread["wait"])
+            entry = runtime["waits"]["waits"][int(wait["thread"]["slot"])]
+            if not str(thread["state"]).endswith("::Waiting") or int(entry["spec_count"]) != 0:
+                raise ValueError("late assembler fixture did not find PM in source-free SleepUntil")
+            if any(int(pm["thread"][field]) != int(entry["owner"][field]) for field in ("slot", "generation")):
+                raise ValueError("sleeping PM WaitCore owner drift")
+            first_exit["sleeping_pm"] = {"thread": str(pm["thread"]), "process": str(pm["process"]),
+                                         "wait": str(wait), "deadline": str(entry["deadline"]), "spec_count": 0}
         note(first_exit)
         if config.get("diagnostic_result"):
             CheckedBreakpoint(kernel_base + config["symbols"]["resumable_idle"], resumable_idle_diagnostic)
@@ -212,6 +271,8 @@ def terminal_idle():
                        "expected_exit_role": config["exit_role"], "fault_kind": config.get("fault_kind", "exit"), "first_exit": first_exit,
                        "first_failure": str(ledger["unhealthy"]), "roots": roots,
                        "callback_returned_false": True, "terminal_wfi": True, "pass": True}
+    if config.get("observe_audit_terminals"):
+        terminal_result["audit_accounting"] = terminal_audit_accounting()
     Path(config["terminal_result"]).write_text(json.dumps(terminal_result, indent=2) + "\n")
     note({"type": "terminal_wave_complete", "role_count": len(roots)})
     return True
@@ -222,6 +283,8 @@ def install_exit_breakpoints(base):
     if config.get("fault_kind") == "ready_failed":
         CheckedBreakpoint(base + config["symbols"]["ready_failed"], ready_failed)
     CheckedBreakpoint(base + config["symbols"]["idle_wfi"], terminal_idle)
+    if config.get("observe_audit_terminals"):
+        CheckedBreakpoint(base + config["symbols"]["audit_consumed"], audit_consumed)
 
 
 class ExitFinish(gdb.Command):
