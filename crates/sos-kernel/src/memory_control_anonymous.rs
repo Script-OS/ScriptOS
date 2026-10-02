@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::{
-    boot_resident_gateway::WorkspaceMemoryExchangeFailure, fault::ResidentPageAuthority,
+    boot_resident_gateway::{AnonymousResidentBackingReceipt, WorkspaceMemoryExchangeFailure},
+    fault::ResidentPageAuthority,
     lifecycle::AnonymousVirtualLayoutReservation,
 };
 use shared::{
@@ -259,6 +260,40 @@ impl MemoryControlAuthority {
         }
     }
 
+    /// Read-only Preserve-Commit journal projection for one successful observation: the
+    /// original caller StartFact, the reservation's virtual base gva plus the exact
+    /// committed page range. The dispatch owner supplies boot/resident and runs the
+    /// per-page materialization (D415); this authority never reaches HS itself and
+    /// publishes no backing or PTE here. The caller StartFact comes from the Reserve
+    /// projection, never from the driving thread: MM may advance the final Commit on
+    /// the caller's behalf (D426), so only the journal names the materialization target.
+    pub(crate) fn committed_anonymous_preserve_to_materialize(
+        &self,
+        operation_id: u64,
+    ) -> Result<Option<(StartFact, u64, PageRange)>, KernelStatus> {
+        let op = self
+            .anonymous_operations
+            .iter()
+            .flatten()
+            .find(|op| op.request.operation_id == operation_id)
+            .ok_or(KernelStatus::StalePermit)?;
+        if op.phase != AnonymousPhase::Committed {
+            return Err(KernelStatus::WrongState);
+        }
+        if op.request.method != MemoryControlAnonymousMethod::Preserve {
+            return Ok(None);
+        }
+        let projection = op.projection.ok_or(KernelStatus::StalePermit)?;
+        Ok(Some((
+            projection.start(),
+            projection.mapping().base,
+            PageRange {
+                base_page: op.request.base_page,
+                page_count: op.request.page_count,
+            },
+        )))
+    }
+
     /// Resolve the touched page from the current MM control, live lifecycle and exact original
     /// Preserve journal. No caller-selected operation, object, physical workspace or page id.
     pub(crate) fn committed_anonymous_page<
@@ -358,6 +393,70 @@ impl MemoryControlAuthority {
             page_index,
             page,
         })
+    }
+
+    /// D415: one committed Preserve range becomes caller-visible Success only after every
+    /// page in the exact committed range carries its resident backing. The per-page
+    /// sequence is the same three-step as the fault path — journal selector
+    /// ([`Self::committed_anonymous_page`]), HS exact-page materialization, resident bind —
+    /// with the boot step supplied by the dispatch owner that owns the gateway. The
+    /// selector target is the Preserve journal's original caller StartFact (D426), not
+    /// the driving thread's current fact: MM may advance the final Commit on the
+    /// caller's behalf, so a caller fact from the driving context would never match the
+    /// Reserve projection. Both the selector and the HS Materialize replay are
+    /// idempotent, so a retried Committed observation re-runs this range without a
+    /// second caller-visible commitment.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn materialize_committed_preserve_range<
+        const P: usize,
+        const T: usize,
+        const L: usize,
+        const H: usize,
+        const A: usize,
+        const U: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const VM: usize,
+        const RP: usize,
+        const RA: usize,
+        V: Fn(ActiveMemoryControlFact) -> Result<(), KernelStatus>,
+        M: FnMut(CommittedAnonymousPage) -> Result<AnonymousResidentBackingReceipt, KernelStatus>,
+    >(
+        &self,
+        lifecycle: &StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+        resident: &mut ResidentPageAuthority<RP, RA>,
+        generation: BootGenerationId,
+        validate_active: V,
+        operation_id: u64,
+        mut materialize: M,
+    ) -> Result<(), KernelStatus> {
+        let Some((start_fact, base_gva, range)) =
+            self.committed_anonymous_preserve_to_materialize(operation_id)?
+        else {
+            return Ok(());
+        };
+        // The journal's committed range is the only length source here; it has no fixed
+        // caller cap. Its page count was already admitted by the MM provider's
+        // resident-page limit (HS/MM Prepare), so any page count materializes.
+        for page_index in range.base_page..range.base_page + range.page_count {
+            let page_gva = base_gva
+                .checked_add(
+                    page_index
+                        .checked_mul(crate::vm::PAGE_SIZE)
+                        .ok_or(KernelStatus::InvalidDescriptor)?,
+                )
+                .ok_or(KernelStatus::InvalidDescriptor)?;
+            let committed = self.committed_anonymous_page(
+                lifecycle,
+                resident,
+                generation,
+                start_fact,
+                page_gva,
+                |active| validate_active(active),
+            )?;
+            let receipt = materialize(committed)?;
+            resident.bind_anonymous_backing(receipt)?;
+        }
+        Ok(())
     }
 
     pub(super) fn anonymous_exit_complete(&self) -> bool {

@@ -268,9 +268,17 @@ fn formal_package_elf_is_checked_when_explicitly_supplied() {
     let path = std::env::var_os("SCRIPTOS_FORMAL_PACKAGE_ELF").expect("formal package ELF path");
     let elf = std::fs::read(path).expect("formal package ELF must remain readable");
     let key = SigningKey::from_bytes(&[0x83; 32]);
-    let artifact =
-        build_package_root_artifact(&elf, policy(), provenance(&key), catalog(), &keys(&key))
-            .unwrap();
+    let artifact = build_package_root_artifact(
+        &elf,
+        PackageRootBuildPolicy {
+            stack_bytes: 128 * 1024,
+            ..policy()
+        },
+        provenance(&key),
+        catalog(),
+        &keys(&key),
+    )
+    .unwrap();
     // Real ELF input with a test-only provenance signer/build fixture. This does not attest the
     // real compiler environment or claim acceptance by the generation's trusted key roster.
     let profile = artifact.machine_boot_root_profile().unwrap();

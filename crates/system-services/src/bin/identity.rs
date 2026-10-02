@@ -14,8 +14,8 @@ mod native {
         StartupContext,
     };
     use scriptos_system_services::{
-        identity_raw::{self, ReadError},
-        identity_recovery::{CallerPolicy, RecoveredHistory, RecoveryError},
+        identity_raw,
+        identity_recovery::{CallerPolicy, RecoveredHistory},
         identity_runtime, kernel_call_failure_status,
     };
     use shared::{kernel_abi::KernelStatus, startup_abi::StartupEnvironment, system_boot::*};
@@ -91,14 +91,12 @@ mod native {
         // regions without any page alias.
         let history = unsafe { &mut *HISTORY.0.get() };
         if let Err(error) = unsafe { identity_raw::recover(history, buffer, owner) } {
-            let status = match error {
-                RecoveryError::Source(ReadError::Kernel(error)) => {
-                    kernel_call_failure_status(error)
-                }
-                _ => KernelStatus::WrongState,
-            };
+            let (status, digest) = identity_raw::recovery_failure(Stage::Recovery as u32, error);
             // Do not touch owner bytes on this path: terminal custody may be unresolved.
-            fail(Stage::Recovery, status, false);
+            if let Ok(call) = TrapCall::boot_root_ready_failed(status as u32, digest) {
+                let _ = invoke(call);
+            }
+            runtime_native::entry_contract_failure()
         }
         let ready = TrapCall::boot_root_ready(identity_ready_contract_digest())
             .unwrap_or_else(|status| fail(Stage::Ready, status, false));

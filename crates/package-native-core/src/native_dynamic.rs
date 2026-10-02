@@ -337,8 +337,11 @@ impl<'a> DynamicSymbols<'a> {
                 return Err(Error::Version);
             }
         }
-        imports.sort_by_key(|s| (s.needed_ordinal, s.name, s.version));
-        exports.sort_by_key(|s| (s.name, s.version));
+        // Equal keys are rejected below, so stability has no observable meaning. In-place
+        // sorting also avoids a second allocation and the stable sort's mutual recursion in
+        // the Native consumer; the existing table limits bound introsort's recursion.
+        imports.sort_unstable_by_key(|s| (s.needed_ordinal, s.name, s.version));
+        exports.sort_unstable_by_key(|s| (s.name, s.version));
         if imports.windows(2).any(|w| {
             (w[0].needed_ordinal, w[0].name, w[0].version)
                 == (w[1].needed_ordinal, w[1].name, w[1].version)

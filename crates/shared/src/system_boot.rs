@@ -151,11 +151,14 @@ pub const ENTROPY_RANDOM_BUFFER_RIGHTS: u64 = BUFFER_RIGHT_READ | BUFFER_RIGHT_W
 pub const ENTROPY_SOURCE_BUFFER_RIGHTS: u64 = BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE;
 pub const ENTROPY_READY_STATE_SEQUENCE: u32 = 1;
 pub const ENTROPY_READY_ENTROPY_EPOCH: u64 = 0;
-pub const ENTROPY_SOURCE_BATCH_DEADLINE_TICKS: u64 = 1_000_000;
+// §422 emulation widening x100000 (user-authorized 2026-10-02).
+pub const ENTROPY_SOURCE_BATCH_DEADLINE_TICKS: u64 = 100_000_000_000;
 pub const ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
-pub const ENTROPY_RANDOM_CALL_DEADLINE_TICKS: u64 = 2_500_000;
+// §422 emulation widening x100000 (user-authorized 2026-10-02).
+pub const ENTROPY_RANDOM_CALL_DEADLINE_TICKS: u64 = 250_000_000_000;
 pub const ENTROPY_RANDOM_CPU_TICKS: u64 = 500_000;
-pub const ENTROPY_FIRST_SEED_ATTEMPT_TICKS: u64 = 4_000_000;
+// §422 emulation widening x100000 (user-authorized 2026-10-02).
+pub const ENTROPY_FIRST_SEED_ATTEMPT_TICKS: u64 = 400_000_000_000;
 pub const ENTROPY_SOURCE_BULK_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(1)
 {
     Some(value) => value,
@@ -605,10 +608,12 @@ pub const IDENTITY_PROCESS_SELF_RIGHTS: u64 =
 pub const IDENTITY_PROVIDER_RIGHTS: u64 = ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE;
 pub const IDENTITY_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
 pub const IDENTITY_QUEUE_UNITS: u32 = 2;
-pub const IDENTITY_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
-pub const IDENTITY_CALL_DEADLINE_TICKS: u64 = 2_500_000;
+// §422 emulation widening x100000 (user-authorized 2026-10-02).
+pub const IDENTITY_RECEIVE_WINDOW_TICKS: u64 = 100_000_000_000;
+pub const IDENTITY_CALL_DEADLINE_TICKS: u64 = 250_000_000_000;
 pub const IDENTITY_CPU_TICKS: u64 = 500_000;
-pub const IDENTITY_RAW_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
+// §422 emulation widening x100000 (user-authorized 2026-10-02).
+pub const IDENTITY_RAW_REQUEST_WINDOW_TICKS: u64 = 100_000_000_000;
 /// Artifact recovery ceiling, not a persistent format or UserId-space limit. Never truncate.
 pub const IDENTITY_MAX_HISTORY_RECORDS: u64 = 64;
 pub const IDENTITY_RAW_READ_PAGE_COUNT: u32 = 1;
@@ -644,7 +649,8 @@ pub const CREDENTIAL_PROCESS_SELF_RIGHTS: u64 =
     PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
 pub const CREDENTIAL_CLOCK_RIGHTS: u64 = crate::kernel_abi::CLOCK_RIGHT_READ_NOW;
 pub const CREDENTIAL_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
-pub const CREDENTIAL_CALL_DEADLINE_TICKS: u64 = 1_000_000;
+// §422 emulation widening x100000 (user-authorized 2026-10-02).
+pub const CREDENTIAL_CALL_DEADLINE_TICKS: u64 = 100_000_000_000;
 pub const CREDENTIAL_IDLE_SLEEP_TICKS: u64 = 1_000_000;
 pub const CREDENTIAL_MAX_HISTORY_RECORDS: u64 = 64;
 pub const CREDENTIAL_RAW_READ_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(1)
@@ -1086,11 +1092,13 @@ pub const PACKAGE_PROVIDER_RIGHTS: u64 = ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT
 pub const PACKAGE_CLOCK_RIGHTS: u64 = crate::kernel_abi::CLOCK_RIGHT_READ_NOW;
 pub const PACKAGE_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
 pub const PACKAGE_QUEUE_UNITS: u32 = 1;
-pub const PACKAGE_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
-pub const PACKAGE_CALL_DEADLINE_TICKS: u64 = 1_000_000;
+// §422 emulation widening x100000 (user-authorized 2026-10-02).
+pub const PACKAGE_RECEIVE_WINDOW_TICKS: u64 = 100_000_000_000;
+pub const PACKAGE_CALL_DEADLINE_TICKS: u64 = 100_000_000_000;
 pub const PACKAGE_CPU_TICKS: u64 = 500_000;
 pub const PACKAGE_IDLE_SLEEP_TICKS: u64 = 1_000_000;
-pub const PACKAGE_RAW_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
+// §422 emulation widening x100000 (user-authorized 2026-10-02).
+pub const PACKAGE_RAW_REQUEST_WINDOW_TICKS: u64 = 100_000_000_000;
 pub const PACKAGE_RAW_READ_PAGE_COUNT: u32 = 1;
 pub const PACKAGE_RAW_READ_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(1) {
     Some(value) => value,
@@ -1307,9 +1315,11 @@ pub const ASSEMBLER_PROCESS_SELF_RIGHTS: u64 =
     PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
 pub const ASSEMBLER_CLOCK_RIGHTS: u64 = crate::kernel_abi::CLOCK_RIGHT_READ_NOW;
 pub const ASSEMBLER_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
-pub const ASSEMBLER_CALL_DEADLINE_TICKS: u64 = 1_000_000;
+// §422 emulation widening x100000 (user-authorized 2026-10-02).
+pub const ASSEMBLER_CALL_DEADLINE_TICKS: u64 = 100_000_000_000;
 pub const ASSEMBLER_IDLE_SLEEP_TICKS: u64 = 1_000_000;
-pub const ASSEMBLER_RAW_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
+// §422 emulation widening x100000 (user-authorized 2026-10-02).
+pub const ASSEMBLER_RAW_REQUEST_WINDOW_TICKS: u64 = 100_000_000_000;
 pub const ASSEMBLER_CATALOG_BULK_PAGE_COUNT: u32 = 2;
 pub const ASSEMBLER_IDENTITY_BULK_PAGE_COUNT: u32 = 1;
 pub const ASSEMBLER_RAW_READ_PAGE_COUNT: u32 = 1;
@@ -1599,7 +1609,8 @@ pub const MM_SYSTEM_MEMORY_PROVIDER_RIGHTS: u64 =
     ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE;
 /// Finite provider polling window. This is an implementation profile, not a caller deadline or
 /// an Endpoint authority lifetime.
-pub const MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
+// §422 emulation widening x100000 (user-authorized 2026-10-02).
+pub const MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS: u64 = 100_000_000_000;
 /// Boot registry storage follows the same physical arena profile as the kernel and HS ledger.
 /// Semantic pages and temporary import transport must fit together before materialization;
 /// this record ceiling alone is not an admission result or a Native ABI promise.
@@ -1638,7 +1649,8 @@ pub const MM_BOOT_IMPORT_MAX_BYTES: usize = MM_BOOT_IMPORT_MAX_WORDS * core::mem
 
 /// A bounded request deadline slice. This is not the StartPermit authority lifetime: the kernel
 /// independently checks the permit's machine-policy deadline on every attempt.
-pub const PM_BOOT_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
+// §422 emulation widening x100000 (user-authorized 2026-10-02).
+pub const PM_BOOT_REQUEST_WINDOW_TICKS: u64 = 100_000_000_000;
 
 pub const BLOCK_DRIVER_PROCESS_SELF_SLOT: u32 = 0;
 pub const BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT: u32 = 1;
@@ -1664,8 +1676,9 @@ pub const BLOCK_DRIVER_DEVICE_RIGHTS: u64 = DEVICE_KNOWN_RIGHTS;
 pub const BLOCK_DRIVER_SERVICE_PROVIDER_RIGHTS: u64 =
     ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE;
 pub const BLOCK_DRIVER_MEMORY_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
-pub const BLOCK_DRIVER_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
-pub const BLOCK_DRIVER_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
+// §422 emulation widening x100000 (user-authorized 2026-10-02).
+pub const BLOCK_DRIVER_RECEIVE_WINDOW_TICKS: u64 = 100_000_000_000;
+pub const BLOCK_DRIVER_REQUEST_WINDOW_TICKS: u64 = 100_000_000_000;
 
 pub const RNG_DRIVER_PROCESS_SELF_SLOT: u32 = 0;
 pub const RNG_DRIVER_SOURCE_ENDPOINT_SLOT: u32 = 1;
@@ -1686,7 +1699,8 @@ pub const RNG_DRIVER_SOURCE_PROVIDER_RIGHTS: u64 =
     ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE;
 pub const RNG_DRIVER_MEMORY_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
 pub const RNG_DRIVER_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
-pub const RNG_DRIVER_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
+// §422 emulation widening x100000 (user-authorized 2026-10-02).
+pub const RNG_DRIVER_REQUEST_WINDOW_TICKS: u64 = 100_000_000_000;
 
 pub const RAW_STORE_PROCESS_SELF_SLOT: u32 = 0;
 pub const RAW_STORE_SERVICE_ENDPOINT_SLOT: u32 = 1;
@@ -1700,8 +1714,9 @@ pub const RAW_STORE_SERVICE_PROVIDER_RIGHTS: u64 =
     ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE;
 pub const RAW_STORE_BLOCK_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
 pub const RAW_STORE_MEMORY_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
-pub const RAW_STORE_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
-pub const RAW_STORE_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
+// §422 emulation widening x100000 (user-authorized 2026-10-02).
+pub const RAW_STORE_RECEIVE_WINDOW_TICKS: u64 = 100_000_000_000;
+pub const RAW_STORE_REQUEST_WINDOW_TICKS: u64 = 100_000_000_000;
 pub const RAW_STORE_BLOCK_BUFFER_PAGE_COUNT: u32 = 1;
 pub const RAW_STORE_BLOCK_BUFFER_MODE: MachineBulkBufferMode =
     MachineBulkBufferMode::WriteTransferred;
@@ -2926,12 +2941,15 @@ mod tests {
         // Same canonical fixture under default C3 and c4-memory-import feature unification.
         // The C4 Package/Identity Borrow attachments carry one operation ceiling unit, so this
         // pin moves with those Endpoint policies (see `package_invocation_rule`).
+        // Pin moved with the §410–§423 user-authorized emulation window widening: the ready
+        // contract digests hash the finite window constants, so any scaling of that family
+        // moves this aggregate.
         assert_eq!(
             digest,
             [
-                0x7f, 0xb2, 0x2e, 0x61, 0x7b, 0x70, 0xed, 0x51, 0xea, 0xa3, 0x6c, 0xc9, 0xd7, 0xc5,
-                0xb3, 0xa7, 0x28, 0x0a, 0x03, 0xcb, 0x19, 0xf7, 0x38, 0xd0, 0xff, 0xdd, 0xef, 0x86,
-                0x8b, 0xc7, 0x90, 0x7d,
+                0x32, 0xa8, 0x49, 0x8f, 0xbc, 0x1a, 0xcf, 0x38, 0xfb, 0x39, 0x2e, 0x08, 0x1a, 0xd1,
+                0x20, 0x32, 0xe7, 0x2f, 0xcf, 0x83, 0xad, 0x74, 0xb3, 0x1b, 0x79, 0xb3, 0x3c, 0x0c,
+                0x07, 0x61, 0x8b, 0x85,
             ]
         );
         std::println!("NAMED_READY_FACTS={digest:02x?}");

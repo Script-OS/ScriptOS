@@ -456,11 +456,13 @@ fn c4_rejects_wrong_caller_revision_and_descriptor_padding() {
 }
 
 #[test]
-fn c4_machine_policy_keeps_write_read_and_scalar_no_bulk_contract() {
+fn c4_machine_policy_keeps_write_read_write_and_scalar_no_bulk_contract() {
     let write = raw::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK;
+    // §433: the WriteObjectChunk attachment is custody-matched Read|Write (the raw window is
+    // sealed WriteTransferred); a Read-only request was rejected by the bulk custody gate.
     assert_eq!(
         c4_services::shape(system::C3_RAW_STORE_ROOT_INDEX, write),
-        Some((2, 2, Some(BUFFER_READ)))
+        Some((2, 2, Some(BUFFER_READ_WRITE)))
     );
     assert_eq!(
         c4_services::shape(

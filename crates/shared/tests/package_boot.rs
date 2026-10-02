@@ -89,7 +89,8 @@ fn package_invocation_rules_round_trip_the_exact_canonical_profile() {
     assert!(
         shared::invocation_policy::invocation_policy_rules_are_canonical(&PACKAGE_INVOCATION_RULES)
     );
-    assert_eq!(PACKAGE_CALL_DEADLINE_TICKS, 1_000_000);
+    // §439: the deadline window follows the user-authorized emulation scaling family.
+    assert_eq!(PACKAGE_CALL_DEADLINE_TICKS, 1_000_000 * 100_000);
     assert_eq!(PACKAGE_CPU_TICKS, 500_000);
     use shared::package_catalog_service::{DESCRIBE_CATALOG, READ_CATALOG_RANGE, WINDOW_BYTES};
     assert_eq!(PACKAGE_INVOCATION_RULES.len(), 2);

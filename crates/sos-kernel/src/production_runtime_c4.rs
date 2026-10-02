@@ -97,7 +97,10 @@ pub(super) fn shape(
         (p, raw::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK)
             if p == C3_RAW_STORE_ROOT_INDEX as usize =>
         {
-            Some((2, 2, Some(BUFFER_READ)))
+            // §433: custody-matched Read|Write. The raw bulk window is sealed WriteTransferred
+            // and the lifecycle bulk gate rejects any requested-rights disagreement with the
+            // sealed share mode (OperationDenied), so the wire/kernel import must carry RW.
+            Some((2, 2, Some(BUFFER_READ_WRITE)))
         }
         (
             p,

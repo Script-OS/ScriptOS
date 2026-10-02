@@ -34414,6 +34414,300 @@ mod tests {
     }
 
     #[test]
+    fn bulk_custody_rejects_requested_rights_that_disagree_with_sealed_share_mode() {
+        // §433 regression: the assembler raw window is sealed WriteTransferred, and the bulk
+        // custody gate must reject an attachment whose requested rights disagree with the
+        // sealed share mode. A Read-only WriteObjectChunk request passed every shape/policy
+        // layer and then died at this gate with OperationDenied, which is exactly the observed
+        // assembler Persist failure. The custody-matched RW request on the same window must
+        // still prepare, and the denial must stay effect-free.
+        let mut auth = Auth::new(NoopPublication::new());
+        let mut owner_layout = testutil::fixture_layout(launch(), assembly());
+        let original_tls = owner_layout.mappings[2].expect("fixture TLS mapping");
+        let bulk_base = (owner_layout.seal.layout_window_start
+            ..owner_layout.seal.layout_window_end)
+            .step_by(vm::PAGE_SIZE as usize)
+            .find(|base| {
+                let range = (*base, *base + 2 * vm::PAGE_SIZE);
+                owner_layout
+                    .mappings
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| *index != 2)
+                    .filter_map(|(_, record)| *record)
+                    .all(|record| {
+                        let guards = guard_ranges(&record).unwrap();
+                        let occupied = (
+                            guards.0.map_or(record.base, |guard| guard.0),
+                            guards.1.map_or(record.base + record.size, |guard| guard.1),
+                        );
+                        !range_overlaps(range, occupied)
+                    })
+            })
+            .expect("owner layout must retain a two-page bulk mapping");
+        let owner_mapping = MappingRecord {
+            base: bulk_base,
+            size: 2 * vm::PAGE_SIZE,
+            alignment: vm::PAGE_SIZE,
+            ..original_tls
+        };
+        owner_layout.mappings[2] = Some(owner_mapping);
+        owner_layout.seal.mapping_set_digest =
+            testutil::layout_mapping_digest(&owner_layout.mappings);
+        let owner_space_object = auth.address_space_begin().unwrap();
+        let owner_space =
+            AddressSpaceId::new(owner_space_object.slot, owner_space_object.generation).unwrap();
+        owner_layout
+            .seal
+            .pager
+            .bind_fixture_address_space(owner_space);
+        let mut resident_pages: ResidentPageAuthority<2, 6> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let mut resolved_pages = [None; 2];
+        for (step, resolved) in resolved_pages.iter_mut().enumerate() {
+            let backing = ResidentBackingReceipt::from_hivebase(
+                owner_mapping.binding.workspace,
+                WorkspaceResourceIdentity::new(1, 1).unwrap(),
+                0x0000_0002_2000_0000 + step as u64 * vm::PAGE_SIZE,
+                ResidentPageSource::FreshExclusiveUninitialized,
+                81 + step as u64,
+            )
+            .unwrap();
+            *resolved = Some(
+                resident_pages
+                    .register_backing(
+                        backing,
+                        owner_mapping.binding.object,
+                        owner_mapping.binding.object_page_base + step as u64,
+                        owner_mapping.binding.share,
+                        owner_mapping.binding.security_class,
+                        owner_mapping.binding.security_scope,
+                    )
+                    .unwrap()
+                    .0,
+            );
+        }
+        for record in owner_layout.mappings.iter().flatten().copied() {
+            if record.id == owner_mapping.id {
+                let mut resident_installs = core::array::from_fn::<_, 2, _>(|_| None);
+                for (step, install) in resident_installs.iter_mut().enumerate() {
+                    *install = Some({
+                        let mut initial_view = KernelMappingView::from_initial_record(
+                            record,
+                            MappingViewState::Active,
+                        );
+                        initial_view.epoch = record
+                            .generation
+                            .checked_add(100)
+                            .expect("fixture mapping epoch must remain nonzero");
+                        resident_pages
+                            .prepare_initial_install(
+                                resolved_pages[step].unwrap(),
+                                owner_space,
+                                record,
+                                initial_view,
+                                record.base + step as u64 * vm::PAGE_SIZE,
+                            )
+                            .unwrap()
+                    });
+                }
+                auth.address_space_map_with(owner_space_object, record, |step, _| {
+                    Ok(resolved_pages[step as usize].unwrap())
+                })
+                .unwrap();
+                for (step, install) in resident_installs.into_iter().enumerate() {
+                    assert_eq!(
+                        resident_pages.commit_fault_install(install.unwrap()),
+                        resolved_pages[step].unwrap()
+                    );
+                }
+            } else {
+                auth.address_space_map(owner_space_object, record).unwrap();
+            }
+        }
+        auth.address_space_seal(owner_space_object, owner_layout.seal)
+            .unwrap();
+        let mut owner_source: HandleTable<4> = HandleTable::new();
+        let owner_authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let owner_launch = testutil::prepare_launch(
+            &mut auth,
+            &mut owner_source,
+            owner_authority,
+            owner_space_object,
+            &testutil::fixture_words(launch(), assembly(), package()),
+        )
+        .unwrap();
+        let owner = testutil::resolve_ref(&owner_source, owner_launch.process, HandleType::Process)
+            .unwrap();
+        let owner_permit =
+            testutil::resolve_ref(&owner_source, owner_launch.permit, HandleType::StartPermit)
+                .unwrap();
+        commit(
+            &mut auth,
+            &mut owner_source,
+            owner_permit,
+            &mut FakeObjects::new(),
+        )
+        .unwrap();
+
+        let (provider, _, _, _) = live(&mut auth);
+        let provider_space = auth.start_fact(provider).unwrap().address_space;
+        let provider_layout = match auth.address_spaces[provider_space.slot as usize] {
+            AddressSpaceSlot::Live { layout, .. } => layout,
+            _ => unreachable!(),
+        };
+        let provider_base = (provider_layout.seal.layout_window_start
+            ..provider_layout.seal.layout_window_end)
+            .step_by(vm::PAGE_SIZE as usize)
+            .find(|base| {
+                let range = (*base, *base + owner_mapping.size);
+                provider_layout.mappings.iter().flatten().all(|record| {
+                    let guards = guard_ranges(record).unwrap();
+                    let occupied = (
+                        guards.0.map_or(record.base, |guard| guard.0),
+                        guards.1.map_or(record.base + record.size, |guard| guard.1),
+                    );
+                    !range_overlaps(range, occupied)
+                })
+            })
+            .expect("provider layout must retain one runtime page");
+        let mut provider_mapping = owner_mapping;
+        provider_mapping.id = MappingId::new(0x901).unwrap();
+        provider_mapping.generation = 7;
+        provider_mapping.base = provider_base;
+        provider_mapping.write = true;
+        provider_mapping.alignment = vm::PAGE_SIZE;
+        provider_mapping.guard_low_size = 0;
+        provider_mapping.guard_high_size = 0;
+        provider_mapping.population = MappingPopulation::CustodyLatent;
+        let publication = crate::endpoint::EndpointPublication {
+            package_instance_id: [30, 0],
+            workspace_id: [20, 0],
+            interface_id: [0x4242, 0],
+            interface_revision: 1,
+            operation_set_id: 2,
+            invocation_policy_id: 3,
+        };
+        let endpoint = object(HandleType::Endpoint, 12, 1);
+        let reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
+        let binding = BulkBufferBinding::from_mm_authority(
+            BootGenerationId::new(7).unwrap(),
+            19,
+            BulkBufferProfileKey::new(17).unwrap(),
+            Deadline::new(100, 7),
+            owner,
+            owner_space,
+            owner_mapping,
+            0,
+            owner_mapping.size,
+            endpoint,
+            5,
+            publication,
+            provider,
+            provider_space,
+            reservation,
+            provider_mapping,
+            PageShareMode::WriteTransferred,
+        )
+        .unwrap();
+        let mut objects = crate::objects::ObjectAuthority::<2, 64>::new();
+        let invisible = objects.reserve_bulk_buffer(reservation).unwrap();
+        let fault = testutil::fault_for_live_layouts(&auth);
+        auth.project_bulk_layout_reservation(&fault, &invisible, binding)
+            .unwrap();
+        let buffer = objects.commit_bulk_buffer(invisible, binding);
+        let invocation = object(HandleType::Invocation, 9, 4);
+        let deadline = Deadline::new(90, 3);
+        let now = Deadline::new(50, 3);
+        let owner_root = match auth.address_spaces[owner_space.slot as usize] {
+            AddressSpaceSlot::Live { root, .. } => root,
+            _ => unreachable!("owner fixture must be live"),
+        };
+        let provider_root = match auth.address_spaces[provider_space.slot as usize] {
+            AddressSpaceSlot::Live { root, .. } => root,
+            _ => unreachable!("provider fixture must be live"),
+        };
+
+        // The exact §433 wire shape: Read-only Borrow request on a WriteTransferred window.
+        let read_request = crate::ipc_core::PreparedCallerInvocation::for_test_bulk_projection(
+            owner,
+            invocation,
+            endpoint,
+            5,
+            publication,
+            provider,
+            crate::invocation::BulkTerminalDisposition::ReturnOnAnyTerminal,
+            &[(buffer, TransferMode::Borrow, BUFFER_READ)],
+            deadline,
+            now,
+        );
+        assert!(matches!(
+            auth.prepare_bulk_invocation_publication_with_execution(
+                &read_request,
+                &mut objects,
+                &mut resident_pages,
+                BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0),
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert_eq!(
+            objects.bulk_buffer_custody_phase(buffer),
+            Ok(BulkBufferCustodyPhase::CallerOwned)
+        );
+        for step in 0..2 {
+            assert_eq!(
+                auth.vm
+                    .query_perms(owner_root, owner_mapping.base + step * vm::PAGE_SIZE),
+                Ok(Some(vm::PagePerms {
+                    read: true,
+                    write: true,
+                    execute: false,
+                }))
+            );
+            assert_eq!(
+                auth.vm
+                    .query_perms(provider_root, provider_base + step * vm::PAGE_SIZE),
+                Ok(None)
+            );
+        }
+
+        // The custody-matched RW request on the same window prepares and aborts effect-free.
+        // An admitted bulk prepare needs the caller hart to be schedulable and current.
+        auth.adopt_schedulable_harts(0b11).unwrap();
+        auth.switch_address_space(None, Some(owner_space_object), 0, |_| {})
+            .unwrap();
+        let custody_matched_request =
+            crate::ipc_core::PreparedCallerInvocation::for_test_bulk_projection(
+                owner,
+                invocation,
+                endpoint,
+                5,
+                publication,
+                provider,
+                crate::invocation::BulkTerminalDisposition::ReturnOnAnyTerminal,
+                &[(buffer, TransferMode::Borrow, BUFFER_READ_WRITE)],
+                deadline,
+                now,
+            );
+        let prepared = auth
+            .prepare_bulk_invocation_publication_with_execution(
+                &custody_matched_request,
+                &mut objects,
+                &mut resident_pages,
+                BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0),
+            )
+            .unwrap()
+            .expect("custody-matched request must join the outer prepare");
+        auth.abort_bulk_invocation_publication(prepared, &mut objects, &mut resident_pages);
+        assert_eq!(
+            objects.bulk_buffer_custody_phase(buffer),
+            Ok(BulkBufferCustodyPhase::CallerOwned)
+        );
+    }
+
+    #[test]
     fn bulk_revoke_terminal_scrub_and_release_ack_are_exact() {
         let PublishedBulkRevokeFixture {
             mut auth,

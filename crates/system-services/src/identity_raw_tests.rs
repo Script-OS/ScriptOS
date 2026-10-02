@@ -237,7 +237,13 @@ fn successful_call_uses_exact_descriptor_and_one_invocation() {
         fake.events,
         [Clock, Snapshot, Start, SnapshotClose, Wait, Take, Close]
     );
-    assert_eq!(fake.waits, [AbsoluteDeadline::new(1_000_100, 1)]);
+    assert_eq!(
+        fake.waits,
+        [AbsoluteDeadline::new(
+            100 + system_boot::IDENTITY_RAW_REQUEST_WINDOW_TICKS,
+            1
+        )]
+    );
 }
 
 #[test]
@@ -279,8 +285,8 @@ fn timeout_reaps_original_invocation_and_discards_late_success() {
             assert_eq!(
                 fake.waits,
                 [
-                    AbsoluteDeadline::new(1_000_100, 1),
-                    AbsoluteDeadline::new(1_000_200, 1)
+                    AbsoluteDeadline::new(100 + system_boot::IDENTITY_RAW_REQUEST_WINDOW_TICKS, 1),
+                    AbsoluteDeadline::new(200 + system_boot::IDENTITY_RAW_REQUEST_WINDOW_TICKS, 1)
                 ]
             );
             assert!(fake.active.is_none());
@@ -591,4 +597,103 @@ fn native_reader_fetches_original_history_and_never_turns_missing_or_bad_object_
             4
         );
     }
+}
+
+#[test]
+fn recovery_failure_keeps_kernel_formula_and_appends_class_and_detail_to_other_classes() {
+    // The exact guest fail() digest: the sealed prefix, then each u32 little-endian.
+    let digest = |words: &[u32]| {
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"ScriptOS Identity Failure v1\0");
+        for word in words {
+            hash.update(&word.to_le_bytes());
+        }
+        *hash.finalize().as_bytes()
+    };
+    // A Kernel source failure keeps the legacy two-word formula (stage 5, mapped status)
+    // with no class or detail word; OperationDenied is the KernelCallError::Kernel payload
+    // the descriptor-close tests above already exercise. The stage is the guest's
+    // `Stage::Recovery` = 5, as in bin/identity.rs.
+    let error = KernelCallError::Kernel(KernelStatus::OperationDenied);
+    assert_eq!(
+        recovery_failure(5, RecoveryError::Source(ReadError::Kernel(error))),
+        (
+            KernelStatus::OperationDenied,
+            digest(&[5, KernelStatus::OperationDenied as u32])
+        )
+    );
+    // Every other class stays WrongState and appends its class/detail words after the
+    // legacy pair: History(Head) = class 4 detail 5.
+    assert_eq!(
+        recovery_failure(5, RecoveryError::History(identity_creation::Error::Head)),
+        (KernelStatus::WrongState, digest(&[5, 22, 4, 5]))
+    );
+    // Provider(NotFound) = class 2, detail 3 (RawStoreProviderStatus::NotFound = 3).
+    assert_eq!(
+        recovery_failure(
+            5,
+            RecoveryError::Source(ReadError::Provider(Status::NotFound))
+        ),
+        (KernelStatus::WrongState, digest(&[5, 22, 2, 3]))
+    );
+    // Protocol detail separates the RawStoreServiceProtocolError variants explicitly (the
+    // enum has no repr): InvalidShape=1, UnsupportedOperation=2, NonCanonicalReply=3, and
+    // Transport/Delivery append their mapped KernelStatus after the detail (WouldBlock=10).
+    assert_eq!(
+        recovery_failure(
+            5,
+            RecoveryError::Source(ReadError::Protocol(
+                shared::raw_store_service::RawStoreServiceProtocolError::InvalidShape
+            ))
+        ),
+        (KernelStatus::WrongState, digest(&[5, 22, 1, 1]))
+    );
+    assert_eq!(
+        recovery_failure(
+            5,
+            RecoveryError::Source(ReadError::Protocol(
+                shared::raw_store_service::RawStoreServiceProtocolError::UnsupportedOperation
+            ))
+        ),
+        (KernelStatus::WrongState, digest(&[5, 22, 1, 2]))
+    );
+    assert_eq!(
+        recovery_failure(
+            5,
+            RecoveryError::Source(ReadError::Protocol(
+                shared::raw_store_service::RawStoreServiceProtocolError::NonCanonicalReply
+            ))
+        ),
+        (KernelStatus::WrongState, digest(&[5, 22, 1, 3]))
+    );
+    assert_eq!(
+        recovery_failure(
+            5,
+            RecoveryError::Source(ReadError::Protocol(
+                shared::raw_store_service::RawStoreServiceProtocolError::Transport(
+                    KernelStatus::WouldBlock
+                )
+            ))
+        ),
+        (KernelStatus::WrongState, digest(&[5, 22, 1, 4, 10]))
+    );
+    assert_eq!(
+        recovery_failure(
+            5,
+            RecoveryError::Source(ReadError::Protocol(
+                shared::raw_store_service::RawStoreServiceProtocolError::Delivery(
+                    KernelStatus::WouldBlock
+                )
+            ))
+        ),
+        (KernelStatus::WrongState, digest(&[5, 22, 1, 5, 10]))
+    );
+    assert_eq!(
+        recovery_failure(5, RecoveryError::Source(ReadError::Body)),
+        (KernelStatus::WrongState, digest(&[5, 22, 3, 0]))
+    );
+    assert_eq!(
+        recovery_failure(5, RecoveryError::ObjectBinding),
+        (KernelStatus::WrongState, digest(&[5, 22, 5, 0]))
+    );
 }

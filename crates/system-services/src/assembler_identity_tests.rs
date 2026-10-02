@@ -61,6 +61,9 @@ struct Fake {
     waits: Vec<AbsoluteDeadline>,
     snapshot_end: Option<AbsoluteDeadline>,
     clocks: u64,
+    /// Kernel-intrinsic LaunchAuthority handles observed on any decoded request. Recovery
+    /// observation must never create or touch one; tests assert this stays zero.
+    launch_authority_uses: u32,
 }
 
 impl Fake {
@@ -74,6 +77,7 @@ impl Fake {
             waits: Vec::new(),
             snapshot_end: None,
             clocks: 0,
+            launch_authority_uses: 0,
         }
     }
     fn fail(&mut self, event: Event, status: KernelStatus) {
@@ -82,6 +86,16 @@ impl Fake {
     }
     unsafe fn run(&mut self, call: TrapCall) -> Result<KernelCallSuccess, KernelCallError> {
         let decoded = decode_request(call.call() as u64, call.words()).unwrap();
+        if let DecodedKernelRequest::CapInvoke(cap) = &decoded {
+            let is_launch_authority = |handle: RawHandle| {
+                handle
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::LaunchAuthority)
+            };
+            if is_launch_authority(cap.target) || is_launch_authority(cap.descriptor) {
+                self.launch_authority_uses += 1;
+            }
+        }
         let event = match decoded {
             DecodedKernelRequest::WaitControl(wait) => {
                 assert_eq!(
@@ -304,6 +318,8 @@ fn empty_library_is_rebound_to_the_independent_expected_store() {
         }
     );
     assert_eq!(fake.events.len(), 7);
+    // The recovery observation path mints no LaunchAuthority.
+    assert_eq!(fake.launch_authority_uses, 0);
     let mut page = Page([0xa5; PAGE_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(
@@ -335,6 +351,8 @@ fn occupied_library_is_observed_without_resolve_or_user_creation() {
     assert_eq!(observation.created_users, 1);
     assert_eq!(observation.head, Some([1; 32]));
     assert_eq!(observation.sequence, 2);
+    // Observing an occupied library mints no LaunchAuthority either.
+    assert_eq!(fake.launch_authority_uses, 0);
 }
 
 #[test]

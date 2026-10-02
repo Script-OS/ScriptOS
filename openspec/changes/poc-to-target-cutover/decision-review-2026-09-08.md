@@ -15906,3 +15906,2705 @@ Native 栈/重定位、rustfmt 和债务门。Host 共 3426 项通过（包含�
 该脚本随后因未提供 `SCRIPTOS_C3_BOOT_SIGNING_KEY` 退出 2；已请求现有 PKCS#8 路径，
 本轮结束时未取得。因此签名 raw 构建、签名镜像语义回归和实际 QEMU 启动未执行，不能
 把前一行 gates passed 写成整条脚本通过。未替换机器信任根或自造一个匹配不了的密钥。
+
+## 327. Second describe is Ok; both commits are Success (2026-09-22)
+
+Date: 2026-09-22. HEAD `bf600ed`. The on-disk `scriptos-rng`, `sos-kernel-formal-c3` and `boot-formal-c3` still match `target/review-2026-09-16-final/artifact-identities.json`. No ELF rebuild. The existing epoch-6 boot key signed a new raw through `build-c3-raw-image`; no new key. Image: `target/review-2026-09-22/c4-describe-arm-raw/formal-c3.raw`, 100663296 bytes, sha256 `fc4fba0fd4baa870bdac499f0f3f492f577a717ccf55cfb6b6f7d99b26356bba`. QEMU mounted a private copy. The pristine hash was unchanged afterward.
+
+Deciding file: `target/review-2026-09-22/c4-describe-arm-gdb/observations.json`, read here, not from the runner summary. An earlier Python breakpoint subclass aborted GDB before guest progress; that run is discarded. 5.7 stays `[ ]`.
+
+### Observation
+
+Kernel entry sepc `0x5a0a6000`. Ready handler `0x5a18aa54` = entry + ELF `0xe4a54`. Guest bytes `0948` match. The fifth Ready has `sepc` `0x97cbf5b2` and satp `0x800050000005a24e` (Sv39, ASID 5). Kernel `satp` cannot read that user `sepc`. The only page-aligned candidate is text base `0x97cbc000` (`sepc` − RNG's only `ecall` at ELF `0x35b2`).
+
+`execute` inner describe, ELF `0x1d78` / runtime `0x97cbdd78`: **2 hits**. Guest bytes `79ed` match. Both `a0=0`. `ra` is `0x97cbdd74`, the `ld` immediately before the `bnez`. The 32 bytes at `sp+0x418` are the same both times: status 0, then `0xbf633000`, `0x1000`, `3`.
+
+`entropy_source_reply_commit`, ELF `0x2d7a` / runtime `0x97cbed7a`: **2 hits**, same ASID. Guest bytes `717106f5` match.
+1. `a2=0` Success, epoch/seq 1/1, `ra` `0x97cbe1ce`.
+2. `a2=0` Success, epoch/seq 1/2, `ra` `0x97cbe1ce`.
+
+`0x97cbe1ce` is ELF `0x21ce`, the return from the success `jal` at `0x21ca`. It is not `0x1e64`. These two commits did not take the Unavailable arm and did not call `reset_transport`.
+
+The observer stopped once both sites had two hits. Package ReadyFailed, CryptoReady, Identity, Credential and assembler were not observed on this run.
+
+### Tax
+
+Hardware breakpoints only. `debugger_wrote_guest_memory_or_registers=false`. Stops are the Ready scan until the RNG base is identified, then the two describe sites and two commits. `HEAP_PROGRESS_LIMIT` stays 64. The 120s launch window stays. No production diff.
+
+### Next
+
+Superseded by §328. The two Success commits happened only while stopped at the first describe. Without that stop the second commit is Unavailable. Do not treat this section's `a0=0` as the failing path.
+
+### Limits
+
+Does not prove 5.7. Does not prove a later batch still succeeds. Two Success commits are not CryptoReady and not eleven-root Ready. The user `sepc` bytes were not readable from the kernel; the text base is corroborated only by the later user-hit bytes.
+
+## 328. Post-fill describe returns DeadlineExceeded (2026-09-22)
+
+Date: 2026-09-22. Same raw as §327 (`fc4fba0f…`), same ELF, no production diff. Independent read of `target/review-2026-09-22/c4-later-commit-gdb/`. 5.7 stays `[ ]`.
+
+### Observation
+
+Without a breakpoint on the first describe, `entropy_source_reply_commit` hits twice, ASID 5, text `0x97cbc000`, guest bytes `717106f5`.
+1. `a2=0` Success, epoch/seq 1/1, `ra` `0x21ce`.
+2. `a2=5` Unavailable, epoch/seq 0/0, `ra` `0x1e68`.
+
+`0x1e68` is the return from the jal at `0x1e64`. `0x1e56` (`li a2, 5`) had 0 hits, so this commit did not come through the pre-fill branches that target `0x1e56`. The pre-fill baseline compare at `0x1dac` was taken twice with `a1 == a4 == 0xbf633000` and `ra` `0x1d74`; that compare did not fail.
+
+The failure is the post-fill describe. `describe_buffer` returns to `0x2164`. At `0x2168` (`bnez a0, 0x1dbc`) the second hit has `a0=1`, guest bytes `e31a05c4`. The 24 bytes at `sp+0x220` are `01 00…00`, then `00 00 00 00 08 00 00 00`, then `14 f1 a7 11 00 00 00 00`. `describe_buffer` writes tag 1 at `+0` on every error. The words at `+8` and `+0xc` are copied from `invoke`. `invoke` writes 0 at `+8` only when the failure image matches its canonical pattern, and writes the ecall status at `+0xc`. Status 8 is `KernelStatus::DeadlineExceeded`. The third word is not stored by that `invoke` path.
+
+The first post-fill hit at the same `0x2168` had `a0=0`, and the following `0x2172` compare was `0xbf633000 == 0xbf633000`. The first batch's post-fill describe was Ok. The second batch reaches the fill's end and then the post-fill describe is past its deadline. `execute` passes that same `deadline` into both describes and into `wait_for_completion`, and maps the Err to `Unavailable`.
+
+`formal_handle_ready_failed` at kernel entry `+0xe2772` also fired on the commit-only run. Guest bytes `c288`. satp `0x800080000005a251` is ASID 8. `a4=5` is `FormalCurrentRoute::Ordinary` (the handler tests `a4` as that discriminant). `a5=14` is the status argument later passed to `prepare_formal_ordinary_ready_failed`. The digest pointer `a6` was not read, so this does not re-prove the historical Heap/14 digest.
+
+### Tax
+
+Hardware breakpoints only. `debugger_wrote_guest_memory_or_registers=false`. The §327 stop at `0x1d78` is enough to make the second commit Success; guest time does not advance across that stop. That run is not the unstopped path. Limits unchanged. Pristine raw unchanged.
+
+### Next
+
+Superseded by §329. The post-fill describe is past the deadline, but the device wait has already returned Success after that same deadline. There is no remainder inside this budget to reserve.
+
+### Limits
+
+Does not prove 5.7. Does not prove CryptoReady. Does not prove the ordinary ReadyFailed digest is still Heap/14. One deadline for the fill and the post-fill describe is what the source does; this run does not measure how much of the budget the fill consumed.
+
+## 329. Second wait Success is already past the batch deadline (2026-09-22)
+
+Date: 2026-09-22. Same raw `fc4fba0f…`, same ELF, no production diff. Independent read of `target/review-2026-09-22/c4-deadline-slack-gdb/observations.json`. 5.7 stays `[ ]`.
+
+### Observation
+
+RNG text `0x97cbc000`, ASID 5. `time` is the guest time CSR. The deadline is the 16 bytes at `sp+0x1f8`, the pair `wait_device` loads before its call (`ld` at ELF `0x1f70` / `0x1f72`). Guest bytes at the stops match the ELF. `debugger_wrote_guest_memory_or_registers=false`. Pristine raw unchanged.
+
+Device-wait return ELF `0x200c`: 2 hits with `a0=0`, 0 with `a0!=0`. The second success has time `0x1181c5fc` and deadline ticks `0x1180d8b8`, epoch 1. Time is 60740 ticks after the deadline.
+
+Post-fill check ELF `0x2168`:
+1. `a0=0`. Time `0x116a172c`, deadline `0x116beb24`. 119800 ticks remain. Result status 0, base `0xbf633000`, length `0x1000`.
+2. `a0=1`. Time `0x1181e032`, same deadline as the second wait (`0x1180d8b8`). Time is 67450 ticks after the deadline. Result tag 1, status word 8 (`DeadlineExceeded`).
+
+The second batch does not finish inside its deadline and then miss the describe. The wait result is already Success after the deadline; the describe is another 6710 ticks later.
+
+### Next
+
+Superseded by §330. The late wait is not the first loss. Most of the 100ms is already gone before the RNG receives the second request. That span was then recounted in §331.
+
+### Limits
+
+Does not prove 5.7 or CryptoReady. Does not prove why the second completion is 60740 ticks late. The first batch's start instant was not read; only the remaining ticks at its post-fill check were. `HEAP_PROGRESS_LIMIT` and the 120s launch window were not changed.
+
+## 330. The second 100ms is spent before the RNG receives it (2026-09-22)
+
+Date: 2026-09-22. Same raw `fc4fba0f…`, same ELF, no production diff. Independent read of `target/review-2026-09-22/c4-deliver-delay-gdb/observations.json` and `target/review-2026-09-22/c4-wait-span-gdb/observations-wait-only.json`. 5.7 stays `[ ]`.
+
+### Observation
+
+`time` is the guest time CSR. Entropy text `0x8c4e3000`, ASID 7. RNG text `0x97cbc000`, ASID 5. Stops are hardware breakpoints. Guest bytes match the ELF: entropy `add s0, s0, a0` at `0x2cbc` is `2a94`; RNG receive return at `0x18e4` is `03350122`; RNG `jal wait_device` at `0x1fac` is `97000000`. `debugger_wrote_guest_memory_or_registers=false`. Pristine raw unchanged.
+
+Entropy `start_source` adds `ENTROPY_SOURCE_BATCH_DEADLINE_TICKS` (`a0=0xf4240`, 1_000_000) to the current instant (`s0`):
+
+| batch | add time | now (`s0`) | RNG receive `a0=0` | RNG enters `wait_device` | deadline at the wait |
+| --- | --- | --- | --- | --- | --- |
+| first | `0x10dd1c5a` | `0x10dd1ae8` | `0x10e885ae` | `0x10e8c55a` | `0x10ec5d28` |
+| second | `0x10f17af6` | `0x10f17a42` | `0x10f946fa` | `0x10f9576c` | `0x1100bc82` |
+
+The subtracted spans in this paragraph were wrong. §331 recounts them from the same JSON. The raw times in the table above are unchanged.
+
+### Owner
+
+D125 and RandomInterface v1.1 call 1_000_000 ticks the QEMU 10 MHz ceiling of one source call. Entropy owns that ceiling: `start_source` computes `earlier(now + 1_000_000, attempt_deadline)` and encodes it into the invocation. The RNG does not create a second budget. The 400ms attempt is the service window that is supposed to contain two source waits plus IPC, scheduling, bulk return and reply commit. The current code starts the 100ms at `clock_now` inside `start_source`, before snapshot, invoke start and endpoint delivery. The 75ms claim for the second delivery is retracted by §331.
+
+### Next
+
+Superseded by §331. Do not choose a new ceiling start from the retracted span.
+
+### Limits
+
+Does not prove 5.7 or CryptoReady. Does not measure the snapshot or endpoint queue separately; only the span from the add to the RNG receive. Does not change `HEAP_PROGRESS_LIMIT` or the 120s launch window. The no-entropy-breakpoint wait spans are a different boot, so they are not subtracted from these delivery spans.
+
+## 331. Recount of the same two boots (2026-09-22)
+
+Date: 2026-09-22. No new run. Independent subtraction from the JSON already cited in §330. 5.7 stays `[ ]`.
+
+### Recount
+
+`c4-deliver-delay-gdb/observations.json`, guest `time` values:
+
+- First `deadline_add` `0x10dd1c5a` to the following receive `0x10e885ae`: 747,860 ticks. That receive is 16,300 ticks before the first `wait_device` call.
+- A receive at `0x10ee04a2` sits between the first wait call and the second add. It is not the second fill.
+- Second `deadline_add` `0x10f17af6` to the receive `0x10f946fa`: 510,980 ticks. That receive is 4,210 ticks before the second `wait_device` call.
+- Both deadlines at the wait call equal `s0 + 0xf4240`. The attempt did not clamp this boot. `s0` itself is 370 and 180 ticks before the add stop, so it is the earlier `clock_now`, not the add's `time`.
+
+`c4-wait-span-gdb/observations-wait-only.json`:
+
+- First wait: 246,310 ticks left at entry, span 89,840, 156,470 left at the `a0=0` return.
+- Second wait: 484,200 ticks left at entry, span 63,380, 420,820 left at the `a0=0` return.
+
+§330's 748,656 / 773,604 / 94,992 / 63,508 / "about 75ms" for the second delivery are withdrawn. The second measured delivery is 510,980 ticks, about 51ms, and that boot was not shown to miss the deadline.
+
+### Next
+
+§329's late return and this 510,980 tick delivery are different boots. Do not move the 100ms start, and do not raise the constant, on that mix. The next observation has to record the deadline selection and the post-fill result on one boot. 5.7 stays open.
+
+### Limits
+
+Does not prove which boot is the unstopped one. Does not prove 5.7 or CryptoReady. No production diff.
+
+## 332. Same boot: the second call is granted the full 100ms and still returns late (2026-09-22)
+
+Date: 2026-09-22. Same raw `fc4fba0f…`, same ELF, no production diff. Independent read of `target/review-2026-09-22/c4-same-boot-gdb/observations.json`. 5.7 stays `[ ]`.
+
+### Observation
+
+Entropy text `0x8c4e3000`, ASID 7. RNG text `0x97cbc000`, ASID 5. The entropy stop is `0x2cc6` (`880b`), after `now + 1_000_000` is chosen. `s0` is that sum, `s5` is the chosen deadline, `s2` is the attempt deadline, `a0` is still `0xf4240`. The RNG stops are wait return `0x200c` and post-fill `0x2168`. Guest bytes match. `debugger_wrote_guest_memory_or_registers=false`. Pristine raw unchanged.
+
+Both calls choose `s5 == s0`. The attempt stays `0x10e0b860`, which is 2,995,820 ticks after the first choice and 1,661,620 ticks after the second. The 400ms attempt does not clamp either call.
+
+| call | choice → wait return | wait return minus deadline | post-fill `a0` | post-fill minus deadline |
+| --- | --- | --- | --- | --- |
+| first | 845,480 | −154,060 | 0 | −140,340 |
+| second | 1,044,720 | +44,930 | 1, status 8 | +51,310 |
+
+The second `wait_device` invoke returns `a0=0` 44,930 ticks after the deadline it was given. The post-fill describe then returns `DeadlineExceeded`. The choice stop is 210 ticks after `s0 - 1_000_000` on that call, so the lateness is not the stop at the add.
+
+### Next
+
+This boot does not say whether the 1,044,720 ticks are endpoint delivery or the device wait. Do not move the 100ms start and do not raise the constant until that split is on a boot that still misses. A late Success from `wait_device` is not a second batch. 5.7 stays open.
+
+### Limits
+
+Does not prove 5.7 or CryptoReady. Does not read the ReadyFailed digest. No production diff. `HEAP_PROGRESS_LIMIT` and the 120s window were not changed.
+
+## 333. Extra stops hide the miss; a running root is not preempted at the deadline (2026-09-22)
+
+Date: 2026-09-22. Same raw `fc4fba0f…`. Independent read of `target/review-2026-09-22/c4-same-boot-split-gdb/observations.json`. 5.7 stays `[ ]`.
+
+### Observation
+
+This boot also stops at RNG receive `0x18e4` and `wait_device` call `0x1fac`. The second post-fill `a0=0`. From the second choice to that receive is 553,790 ticks, the wait itself is 68,490 ticks, and the post-fill still has 369,800 ticks left. This is not §332. Do not subtract it from §332's 1,044,720.
+
+`formal_checked_sbi_time` is only called from resumable idle (`formal_runtime.rs`). `formal_handle_ordinary_invoke_start` writes the caller's Success and publishes the wake, then keeps the caller current. `docs/architecture/kernel/process-thread-and-scheduling.md` says this idle wiring is not running-VU preemption. A root that does not block is not interrupted at another thread's deadline. The 100ms ceiling is not enforced while that root runs.
+
+### Next
+
+Superseded by §334. The late Success is not something the current idle timer is required to stop, and stopping it would still not produce the second batch.
+
+### Limits
+
+Does not prove the running root on the §332 boot was Package. Does not prove 5.7 or CryptoReady. No production diff.
+
+## 334. No already-decided change produces the second batch (2026-09-22)
+
+Date: 2026-09-22. No new run. 5.7 stays `[ ]`.
+
+### What the current contract already says
+
+`docs/architecture/kernel/process-thread-and-scheduling.md` says the formal timer wiring only arms a deadline from resumable idle. It explicitly does not preempt a running VU. `formal_checked_sbi_time` has no other caller. `publish_readiness` does not consult the wait deadline, so a device interrupt taken from another running root can store `Success` after the wait deadline. That matches the idle-only wiring. It does not match a later sentence in the same document that an operation whose `now >= deadline` is won by the deadline terminal. Changing the late `wait_device` `Success` into `DeadlineExceeded` would follow that sentence, and the RNG would then take `Cancelled` after `reset_transport`. It would not publish the second batch.
+
+Native ABI v9.1 gives `DescribeLocalWindow` a finite BootMonotonic deadline. `route_buffer_describe_local_window` rejects `clock_epoch == 0`. The post-fill describe cannot be switched to the zero deadline. It has to run before the deadline it is given.
+
+`bootstrap_heap` polls at most 64 times and does not yield. The D131 yield rule covers block/rng layout requests, not this helper. §319's `armed_key().is_none()` Pending loop is a plausible occupant, but §332 did not name the running root. Inserting a yield there is not an existing requirement.
+
+### Next
+
+Superseded by §335. The 100ms value stays. It is sampled when the RNG accepts the call, not before snapshot.
+
+### Limits
+
+Does not prove 5.7 or CryptoReady. No production diff. `ENTROPY_SOURCE_BATCH_DEADLINE_TICKS`, the 120s window, and `HEAP_PROGRESS_LIMIT` were not changed.
+
+## 335. The 100ms starts when the RNG accepts the call (2026-09-22)
+
+Date: 2026-09-22. No new run. 5.7 stays `[ ]`.
+
+### Contract
+
+RandomInterface v1.1 says each seed attempt has a 400ms window, and that window contains two source waits plus the margin for IPC, scheduling, bulk return and reply commit. Each source call has its own 100ms ceiling. `ENTROPY_SOURCE_BATCH_DEADLINE_TICKS` stays `1_000_000`. Changing that value still changes the machine-policy digest. Moving the sample point does not.
+
+`start_source` currently adds the 100ms before `snapshot_control` and puts that instant on the invocation. The RNG is not runnable until `invoke_start` publishes the wake, and that handler returns to Entropy. Snapshot and the later scheduling delay are the IPC margin, so they are inside the 400ms attempt, not inside the 100ms.
+
+`preflight_formal_yield` returns to the same thread when no other thread is Ready. A Waiting RNG is not a yield target, and an active external interrupt marks it Ready without switching. That does not move the 100ms. Package's heap poll does go back to `wait_invocation` after `WouldBlock`; a terminal `Failed(Pending)` completes that wait immediately. This slice does not add a yield there.
+
+### Change
+
+The source endpoint's sealed `maximum_call_ticks` is 1_000_000 (`machines/qemu-virt-m1-profile.rs`, root 7 handle 1). `invocation.rs` rejects `deadline - now > maximum_call_ticks`. The attempt deadline cannot be the invocation deadline. The buffer attachment is a separate `restrict` and may run to the attempt.
+
+`start_source` encodes that attempt deadline into the snapshot bytes. The snapshot syscall keeps the pre-snapshot `earlier(now + 1_000_000, attempt)`. After the snapshot returns, a second `now()` sets the invocation and `SourcePending` deadline to `earlier(now + 1_000_000, attempt)`. The RNG is unchanged and still consumes the invocation deadline. The constant, the 120s window and `HEAP_PROGRESS_LIMIT` stay.
+
+### Next
+
+Superseded by §336. The post-snapshot sample is in the new image. The second post-fill describe is still `DeadlineExceeded`.
+
+### Limits
+
+Does not prove the §332 occupant. Does not add running-VU preemption. Does not treat a late `wait_device` Success as `DeadlineExceeded`.
+
+## 336. Post-snapshot 100ms still misses the second describe (2026-09-22)
+
+Date: 2026-09-22. One boot of raw `a91d30065cfcf7f21289b261cc831d5b59c2324533a30b399feb24834e018ba8`. Entropy ELF `f3977cd25198f8053303984e6d0e6f7ec45611c0970b468a3dc056f3e5163f1f`. RNG ELF unchanged `4e69d9b6…`. `ENTROPY_SOURCE_BATCH_DEADLINE_TICKS` is still `1_000_000`. 5.7 stays `[ ]`.
+
+The stop is entropy `0x30ee`, after the second `now + 1_000_000` has been clamped into `s10`. The RNG post-fill check is the unchanged `0x2168`. No wait or receive stop. Hardware breakpoints only. The signed raw was unchanged after the run. The QEMU copy was removed.
+
+| batch | chosen | attempt slack | choice to post-fill | post-fill vs deadline | a0 | status |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `0x10fc58e0` = ceiling | 2,974,760 | 844,490 | 154,960 early | 0 | 0 |
+| 2 | `0x1110f11a` = ceiling | 1,625,070 | 1,020,900 | 21,130 late | 1 | 8 |
+
+Both budgets are `0xf4240`. The attempt `0x1129bd08` does not clamp either call. The second stop is 230 ticks after the implied `now`, so the breakpoint is not the miss. The RNG deadline word equals `s10`. This boot does not split the 1,020,900 into delivery and the device wait.
+
+### Next
+
+Superseded by §337. The post-snapshot sample still misses, and a Ready Package does not outrank a Ready RNG.
+
+### Limits
+
+Does not prove CryptoReady. Does not name the root that ran during the 1,020,900 ticks. No change to the 120s window or `HEAP_PROGRESS_LIMIT`.
+
+## 337. The 2.1ms miss is not a Ready Package outranking the RNG (2026-09-22)
+
+Date: 2026-09-22. No new run. Same boot as §336. 5.7 stays `[ ]`.
+
+The second post-fill is 21,130 ticks past a full `0xf4240`. The first post-fill on that boot still had 154,960 ticks left. The attempt still had 1,625,070 ticks after the second sample and did not clamp. The 400ms attempt is not what cut this call.
+
+`formal_handle_ordinary_boot_root_ready` writes Success and restores Entropy. PM is woken and does not become current there. Entropy then enters `serve` without yielding. `reserve_boot_root_launch_capacity` takes the first vacant thread slot, and the materializer calls it in root-index order, so an earlier root has the lower slot. The formal Ready scan returns that lowest Ready slot. After the start loop, PM is in `sleep_until`, so it is Waiting, not Ready. A Ready RNG is therefore selected before a Ready Package.
+
+A yield in Package's Pending poll changes nothing while Package is only Ready. It matters only if Package is the current thread and does not block. §336 did not show that. A stop inside the 100ms is what hid the miss in §333, so this slice does not add one.
+
+### Next
+
+Superseded by §338. The active-wait scan does not start at the lowest slot.
+
+### Limits
+
+Does not prove which thread was current during the 1,020,900 ticks. Does not add a yield. Does not change `1_000_000`, the 120s window, or `HEAP_PROGRESS_LIMIT`.
+
+## 338. Entropy's wait resumes the next Ready slot, not the lowest (2026-09-22)
+
+Date: 2026-09-22. No new run. Corrects §337. 5.7 stays `[ ]`.
+
+`formal_handle_wait` sends Entropy's two-spec `WaitMany` to `formal_handle_ordinary_invocation_wait`. That handler calls `preflight_formal_next_ready_target`. The scan starts at `current + 1` and wraps. It does not start at slot 0. The lowest-slot scan is the idle wake path, and Entropy is not idle here.
+
+`reserve_boot_root_layouts` reserves roots `0..count` in order. Each reserve takes the first vacant thread slot, and this loop reserves no thread between roots. Entropy is root 6 and Package is root 7, so Package's slot is the first candidate when Entropy waits. The RNG is root 4. It is reached only after the scan wraps, behind every later Ready root and behind PM, MM, audit, and block.
+
+One yield does not skip that sequence. `preflight_formal_yield` uses the same next-slot scan. A Ready Package that yields moves to the next Ready thread, which is not the RNG while anyone between them is Ready. §337's claim that a Ready RNG outranks a Ready Package is wrong for this path.
+
+The 100ms is already fixed at `invoke_start`, before this wait. RandomInterface v1.1 puts scheduling margin in the 400ms attempt, not in the 100ms source call. D125 says changing the 100ms recomputes the machine-policy digest. The scheduling document still limits the first timer wiring to idle, not to preempting a running root. Those three statements do not select an implementation.
+
+### Next
+
+Superseded by §339. The two sealed statements conflict, and neither one authorizes an implementation.
+
+### Limits
+
+Does not name the thread that ran during the 1,020,900 ticks. Does not add a yield. No new QEMU run.
+
+## 339. The 100ms ceiling and idle-only timer do not select a fix (2026-09-22)
+
+Date: 2026-09-22. No new run. 5.7 stays `[ ]`.
+
+Two sealed statements describe the same boot:
+
+- RandomInterface v1.1 and D125: one source call is capped at 100ms. The 400ms attempt holds the scheduling margin. Changing 100ms recomputes the machine-policy digest and needs a new machine generation.
+- `process-thread-and-scheduling.md` lines 509–513: the first formal timer runs only while idle. It does not preempt a running root. A later preemption change has to extend the same WaitCore, scheduler publication, and address-space switch. It must not add a second deadline state machine.
+
+§336 shows the second post-fill describe is 21,130 ticks past a full `0xf4240`. The attempt did not clamp that call. The current scheduler cannot enforce the 100ms ceiling against whichever root is running. Keeping both statements leaves the second batch late.
+
+Direct handoff is not a third implementation. D85 describes it, `ipc.md` still says it is not in the production composite, and M1 explicitly does not accept it. A yield does not select the RNG either: §338 shows the scan continues through every Ready root between Entropy and the RNG.
+
+### Next
+
+Superseded by §340. Preemption at the deadline does not produce the second Success.
+
+### Limits
+
+Does not choose either side. Does not prove CryptoReady. Does not change `1_000_000`, the 120s window, `HEAP_PROGRESS_LIMIT`, or the scheduler.
+
+## 340. The decision is readiness preemption, not deadline preemption (2026-09-22)
+
+Date: 2026-09-22. No new run. Corrects the choice in §339. 5.7 stays `[ ]`.
+
+`formal_handle_active_external_interrupt` marks the waiter Ready and then restores the same running root. It does not switch. The formal timer is armed only from idle. If it fired because the RNG deadline was already due, `wait_device` would return `DeadlineExceeded`. The RNG maps that to `Cancelled` and `reset_transport`. That is still not the second Success.
+
+The second batch needs the RNG to run after the device is ready and before the 100ms deadline. That switch is the deferred preemption extension, but its source is this readiness interrupt, not deadline expiry.
+
+### Next
+
+Stop until one side is chosen:
+
+1. On the existing publication and address-space switch, a device interrupt that makes the RNG Ready also switches to it while another root is running. `1_000_000` stays. The kernel image changes, so the raw is signed again. The machine-policy epoch does not.
+2. Change the sealed 100ms and the sentence that puts scheduling margin outside that call. No measured replacement is known to be enough: §336 was 21,130 ticks late, and §332 was 44,930 ticks late on another boot. This opens a new machine generation and signs again.
+
+### Limits
+
+Does not choose either side. Does not add a yield or direct handoff. Does not claim the 1,020,900 ticks were one named root.
+
+## 341. C4 推进复核：先修 Package 当前信任检查（2026-09-22）
+
+用户要求先 review 其它 agent 的推进，发现问题先修。本轮基线是 `bf600ed2`；相对
+`5ec71a9c` 涉及 314 个文件。保留进入本轮时已有的 Entropy、machine profile、plan 和本日志
+未提交改动，原 diff 存在 `target/review-2026-09-22/initial-working-tree.patch`。
+
+确认两处可达问题，均在 Package 的 Ready 前检查中：
+
+- `AttestationWalk` 只解析 SOSPROV1、核 epoch/revision 和 key-id membership，没有 Ed25519
+  验签。修改 signature 后重新生成自洽的 raw mapping/record，旧实现仍接受。修复复用
+  `shared::build_provenance::verify_build_provenance_attestation`；完整公钥名单由独立
+  StartupData selector 提供，先核 key-id/public-key 对应关系，再逐个验证原 512-byte slot。
+  继续使用现有 mapping scratch，不增加 allocator 或另一套密码算法。
+- 旧实现强制 `record.policy_component() == current_policy_preimage`，把候选发布的规则
+  用到了已发布 winner。规范 `immutable-package-store.md` 已明确：增补名单不使旧记录
+  失效，当前检查用独立新名单重验原证明。移除等值门；旧 key 被撤销或当前 epoch 变化
+  仍拒绝，不能从历史快照恢复被撤销的信任。
+
+两项修复不等于完整 Native admission。`package-native-core::check_native_record_current`
+中的完整 Native profile/ELF 检查仍未接入真实 Package Entry，§275–277 将它后置之后却
+已经开始整代调试，尚不满足 5.3/5.6 闸门。先补完整检查和真实内存预算，再生成下一份
+整代验收产物；不能把新增验签再次写成完整 current trust 已完成。
+
+其余复核：selector 从 machine 到 StartupData 的绑定、domain 4 原 Head CAS、空 Package
+journal 对离线 revision Ref 的解释、46 objects/12 edges/PM 表未发现新的具体缺陷。
+Native 64KiB、kernel Thread/idle 512KiB 有实际 ELF 栈门；producer 接受其它合法预算是
+可配置接口，不为某个 machine 数字再加硬编码。allocator remote-free 的潜在并发丢块需要
+违反当前 `&mut Heap` 串行前提才可触发，不记作 M1 可达缺陷。H5 开放共享 descriptor 前
+必须同时闭合 pending bitmap、链表发布、owner collection/exit；只补 CAS loop 不够。
+
+修复前基线：host 1151 passed / 7 ignored；kernel+mem lib 1094 passed；mem 含 integration
+共 36 passed；HiveBase 原 FrameLedger/workspace 模块 host harness 63 passed；十一 Native
+服务目标 check 与 OpenSpec strict 通过。直接 host 编译 HiveBase 因 `sbi-rt` 的 RV64 寄存器
+在 ARM host 不可用而失败，此限制不记作实现回归，也不由 harness 代签硬件执行。
+
+另对原 signed raw `a91d30065cfcf7f21289b261cc831d5b59c2324533a30b399feb24834e018ba8`
+做无调试器 120 秒观察，只挂载私有副本，原输入 hash 不变。UART 证明 authenticated source
+进入 formal kernel，没有逐 root Ready/CryptoReady 证据。`verify-formal-c3-qemu.sh` 本来就是
+stage-only 门，不能把它或 fake-QEMU harness 的通过计作 5.7。旧断点中 Wait 成功返回时已过
+deadline，也不能单凭这一点确定 readiness 发布晚于 deadline，或确定哪个 root 占用了间隔。
+本轮不据此改 100ms ceiling、加入 direct handoff 或选择抢占策略。5.3、5.6、5.7 保持未勾选。
+
+修复验证：保留新测试、临时换回 HEAD 的原 `package_raw.rs`，错误签名测试得到 `Ok(())`
+而失败，名单增补测试得到 `Err(PolicySnapshot)` 而失败，两项都是实际断言失败（exit 101），
+随后恢复修复实现。C4 SYSTEM services 全套 277 passed，默认 service lib 188 passed；包含
+错误签名但 raw 哈希自洽、key-id/public-key 不一致、旧记录名单增补成功、撤销/epoch 变更失败，
+以及多 slot 真实签名和完整存储窗口遍历。签名测试使用独立 test key，不引入生产 fallback。
+
+实际 Package RV64 ELF 已重建：255768 bytes，SHA-256
+`f6b41555f6aa1258b6899d0b02908495275debcc7c4d1a3f9e08fbb033f7ab08`。
+原 `verify_native_vu_elf` 和 `verify_native_call_depth` 函数原样提取执行，完整 `_start`
+最深 62304/65536 bytes（旧 ELF 46672），无未知调用边，未放宽栈门。真实 ELF producer
+显式测试通过：plan 512 bytes、image 262144 bytes，PackageRevision
+`446b6658d3392e5a3169d99e348e0e78ee97930c4a1c68bf244c4a592b8bfb64`。
+这会改变后续 machine 工件；本轮没有把修复后的 ELF 写回旧 signed raw，也没有在完整
+Native admission 尚缺时生成下一份十一根签名镜像。原 machine profile 的 Package 项仍属于
+旧工件，后续必须与完整检查、实际预算一起重生成，不能声称当前源码已通过整代 profile 门。
+
+全部证据在 `target/review-2026-09-22/`；`git diff --check`、精确两文件 rustfmt check 和
+OpenSpec strict 通过。验证后删除本轮 host `target/debug` 编译缓存，逻辑文件约 1.03 GB；
+保留测试日志、release ELF、原签名镜像和调用图证据。仓库 target 约 2.7 GiB。
+
+
+## 342. Package 完整 Native 验证接入与实际构建复核（2026-09-22）
+
+本切继续修复§341确认的第三处缺口：之前真实 Package 只检查记录、存储和 provenance，
+完整 Native content/profile/ELF 核心没有进入 Ready 前路径。现在从原 ObjectVerifier 的
+payload offset 收集完整对象，逐包调用 `package_native_core::native_profile::check_package`。
+index 页与 payload 仍由原状态机区分，删除 AttestationWalk 内重复的 fragment/index 状态。
+当前信任、严格签名和完整 storage mapping 检查继续执行；任何一步失败都不能 Ready。
+
+采用以下实施决定，按用户“未决部分按推荐方案推进、记入临时文档”的授权记录：
+
+- Package 的 Rust alloc 使用现有 NativeHeap → AnonymousMemory → MM，控制区仍为 wired
+  image BSS。只给这个单初始 Thread 的 root 安装 GlobalAlloc；RefCell 拒绝重入，每次借用
+  NativeHeap 都在返回指针前结束，不把一个长期 `&mut NativeHeap` 留在会隐式分配的 verifier
+  外层。失败直接沿原 ReadyFailed/D90 收尾，unknown backing 不开第二条请求流。
+- mem/NativeHeap 增加 Layout 分配：按 size 与 align 共同选择原 size class，最大支持64KiB
+  对齐；没有合适 class 时用原 large path。requested 仍按实际请求，allocated 按实际class/
+  pages记账。zero size/超页对齐不启动MM事务。没有增加块头、页索引或第二套allocator。
+- Package heap 固定32个64KiB页（2MiB），是现有资源预算内的有界 arena，不是新的包格式
+  上限。超过本次可用资源的包失败，不能退化成部分验证。实际machine选中的consumer与
+  provider1对象合计23998 bytes；同一 nightly 的host探针同时保留catalog268、最大record、
+  64KiB scratch、完整对象及原verifier临时表，峰值占用15页，requested244147、allocated289792
+  bytes，释放后两账归零。这里是host allocator证据，不是实际MM Commit/Ready证据，也不声称
+  所有达到格式上限的包都能装入2MiB。
+- 仅Package增加 `package-verification` feature与build-std alloc。缺少完整验证feature时
+  Native Package编译失败；其它十根保持core-only构建。Cargo workflow及Package独立codegen
+  contract同步，不能用旧构建描述给新工件签 provenance。
+- 新依赖引入core Unicode空白表的GOT，直接访问/visibility选项未消除它。Package采用
+  `-C lto=fat -C embed-bitcode=yes` 后，最终ELF以PC-relative方式访问本地只读表，无任何
+  runtime relocation；原PIC/PIE、schema Unicode语义和rootloader拒绝门均保持。
+- imports/exports/relocations 的排序键与重复拒绝键完全相同，因此改用标准库原地排序，
+  唯一键结果与重复拒绝语义相同。避免stable sort的额外分配和互相递归，没有另写排序算法。
+  原AWK全调用图门不变，只补经过独立复核的self-recursion facts：三类表≤4096项，quicksort
+  ≤25帧；version ranges≤16384项，≤29帧；median3_rec均≤4帧。Rust递归源码与完整Native核心
+  源码指纹构成守卫，改变输入必须重审；未知递归/间接边仍拒绝。
+- 完整Package保守调用深度116096 bytes，超过旧64KiB。沿现有统一root stack参数提高到128KiB，
+  不增加Package专用stack通道，不再压单帧。kernel Thread/idle 512KiB、bootstrap64KiB、HS128KiB
+  是另外的栈域。所有Native根新增的实际栈成本仍须在下一次整代profile中核对。
+
+验证结果：mem/runtime-native/system-services/package-native-core all-features共358 passed；
+原packaging Native dynamic/load语料14 passed、object storage语料7 passed，排序证明门5 passed。
+两项新增拒绝用例重算manifest revision、raw hashes/mapping并用测试key重新签名，分别覆盖损坏
+ELF与不支持的Native profile；临时移除新profile调用，两项均实际得到Ok而断言失败（exit101），
+随后恢复，重新通过。不存在编译失败冒充回归失败。Layout/helper测试还覆盖跨slot对齐、64KiB
+对齐小对象、非法输入无MM副作用和原zeroed行为。
+
+最终Package ELF343448 bytes，SHA-256
+`456e2b828bdf43ebc61c918a0c74e7bea419fbd38f6fabfa81a51ef9c27c43af`；零runtime relocation、
+原形状门和完整 `_start` 调用图均通过，116096/131072 bytes。原真实ELF producer测试使用128KiB
+stack通过：plan512 bytes、image573440 bytes、raw mapping3，测试provenance下PackageRevision
+`52b82b9155458e3be08caad3e953bb6a30825672cd8d35cc0f4abb3636b0f59b`。另十个Native根在不启用
+package-verification/alloc的原C4特性下目标check通过。证据在 `target/review-2026-09-22/`。
+
+这仍不关闭5.3/5.6/5.7：checked machine profile和旧signed raw尚未包含新Package ELF、控制区、
+heap及128KiB栈成本。必须按四domain/staging、catalog、授权、Audit与实际资源预算共同重生成，
+再做真实十一根Ready/CryptoReady与故障矩阵。未覆盖其他agent原有Entropy/profile改动，未根据
+旧断点的延时推断抢占策略；未生成新的十一根signed raw，未把host/ELF证据当作整代运行结果。
+
+验证后清理host debug、Native release依赖/构建缓存及独立heap探针构建目录，逻辑文件共2771701647 bytes；
+逐项SHA-256确认15个导出Native工件保持不变，日志与独立探针保留。清理记录
+见 `full-native-cache-cleanup.json`。未清理其它项目正在使用的Cargo目录。
+
+## 343. checked profile 整代重生与页预算实测（2026-09-30）
+
+§342 的下一步：旧 checked profile 只对 Package(index 7/role 8) 打过四个 digest 的局部补丁，
+十一根统一 128KiB 栈改变每根 image plan，必须整代重生。本切片不改生产逻辑与预算常量，
+只按 `verify-formal-abi.sh` 重 ELF、重生成 profile、按 kernel 真准入实测页预算并回填文档。
+
+实施决定与事实：
+
+- 单一来源仍是官方 `build-c3-profile-source`。驱动脚本从该脚本逐行抽取常量(12–95 行)、
+  十一根 ELF 构建段(258–348 行)与生成命令(426–470 行)，参数零重录；provenance key 用脚本
+  同一 printf 字节序列。toolchain `nightly-2026-07-20`、`targets/scriptos-rv64.json`、
+  Package 的 `c4-memory-import,package-verification`+`build-std=core,alloc,compiler_builtins`
+  +`-C lto=fat` contract、其余十根 core-only + `c4-memory-import` 均与脚本一致。
+- 安装即整文件字节替换。第一次生成替换 `machines/qemu-virt-m1-profile.rs`，第二次同命令
+  重跑（十一根零重编）`cmp -s` 通过；sha256 `651426a7b903e8ed8f650c588c68ad545d9bd3030a640728d42d6671b631d852`
+  （旧 `14b133a29b6807066cf18c4824702fc6739107a54311643c47198112bcdcf899`）。相对旧文件仅
+  11×4 个 digest 行变化（root_image_plan/execution_context/root_image_bytes/package_revision），
+  initial_handle_plan 与 ready_contract digest 全部不变；旧 Package 局部补丁随之作废。
+- 页预算按 kernel 真准入（`crates/sos-kernel/src/boot_generation.rs` ~2459–2517）与 producer
+  实际 image plan（`elf_page_template.rs`+`root_elf.rs`：每 PT_LOAD 页圆整跨度、
+  filesz==0→ZeroedPrivate / W→PrivateImage / 其余 SealedImage、另加 1 startup 页、
+  32 页 Stack(131072)、两侧各 4096 guard）逐根实测：单根最大 RawStore 535/433/533，
+  Package 175/111/173，全部在 1024/1024/1024 内；workspace 三项合计
+  1681/1340/1659 ≤ 4096/2048/2048。Package 2MiB heap 不是 image BSS 映射：RW LOAD
+  共 0x4db00，只含 out-of-band `Page` 控制描述符；arena 本体经 NativeHeap→MM 运行期记账，
+  仍须在真实 MM/Ready 联合验收核对。
+- Package ELF 重建后 sha256 与 §342 相同（343448 bytes，`456e2b828bdf43ebc61c918a0c74e7bea419fbd38f6fabfa81a51ef9c27c43af`），
+  `llvm-readelf -rW` 无任何 relocation，lto=fat contract 仍成立；其余十根因工作区当前
+  源码变化而更新，逐根 sha256 见证据目录。
+
+验证结果：驱动两次运行 exit 0；第二次 `cmp -s` 成功；单根/workspace 页预算、ELF sha256 与
+完整命令见 `target/review-2026-09-30/profile-regen/`（evidence-log.md、
+page-budget-measurement.txt、elf-sha256.txt、build-and-generate.log、regen-driver.sh）。
+未放宽任何断言，未改 `SYSTEM_MEMORY_POLICY`/`MACHINE_POLICY_EPOCH`/100ms source ceiling/
+launch timeout/kernel 512KiB、HS 128KiB、bootstrap 64KiB 预算。验证后删除本次 Native 构建缓存
+`target/scriptos-rv64/release/{deps,build,.fingerprint,incremental}`（约1.1G，十一根最终 ELF
+与证据目录保留，未动其它 cargo 目录），`du -sh target` 由 2.3G 降至 1.2G。
+
+这不关闭 5.3/5.6/5.7：无 signed raw（`SCRIPTOS_C3_BOOT_SIGNING_KEY` 当前未设置，不伪造）、
+无 QEMU、无十一根 Ready/CryptoReady、无故障矩阵；checked profile 与当前 ELF/128KiB 栈对齐
+不等于整代运行验收，也不代表运行期 Package heap/匿名页已按真实 MM 准入核对。
+
+## 344. verify-formal-abi.sh 前缀通过：host/cross/ELF/debt 门与 HS/kernel 按新 profile 重编（2026-09-30）
+
+§343 的下一步：在整代重生的新 checked profile 上完整运行官方 `crates/boot/verify-formal-abi.sh`，
+证明 host/cross/ELF/debt 门通过，并让 HS（boot-formal-c3）与 formal kernel 在 profile 比对成功
+之后按脚本重新编出。本切片不改生产代码、不改 profile、不改预算/epoch/100ms source ceiling/
+launch timeout/栈常量，不伪造 signing key，不跑 QEMU。
+
+事实：
+
+- 仓库根执行 `sh crates/boot/verify-formal-abi.sh`（`SCRIPTOS_C3_BOOT_SIGNING_KEY` 未设置），
+  stdout/stderr 全量落 `target/review-2026-09-30/formal-prefix/verify.log`，
+  02:16:06–02:21:03 +0800 约 5 分钟（构建缓存来自 §343 当日重建）。
+- host 门：default 与 c4-memory-import/formal-c3 feature 两组 `--lib --release` 测试
+  （14 份 `test result: ok`、无 FAILED）、`packaging --bins --release` check、
+  `test-formal-c3-qemu.py`、`test-formal-native-sort-bounds.py` 通过。
+- cross 门：hivebase/layout-core/entropy-core/sos-services 的 none-elf `check`、entropy-core 在
+  `targets/scriptos-rv64.json` + rebuilt core 上 `check`、十一根 SYSTEM root 与 contract probe 按
+  各自 codegen/linker contract 重建成功。
+- profile 门：官方 `build-c3-profile-source` 以本次重建的十一根 ELF 生成后与 checked
+  `machines/qemu-virt-m1-profile.rs` `cmp -s` 逐字节通过（日志无 "generated eleven-root C4
+  profile does not match"）；文件保持 sha256
+  `651426a7b903e8ed8f650c588c68ad545d9bd3030a640728d42d6671b631d852`。
+- profile 比对成功后按脚本重编：HS `boot-formal-c3` 813160 bytes，sha256
+  `34bb297e797677f781407639efb8a020db8d0294ed11dc0ba8dd54a41c68004f`
+  （`target/riscv64gc-unknown-none-elf/release/`）；formal kernel `sos-kernel-formal-c3`
+  2436400 bytes，sha256 `35a4679f08cccd84d7f5ba7772663a12fd40fbeed989ccda1285b6cd7f8f5749`
+  （`target/scriptos-rv64/release/`）；`scriptos-package` 逐字节复现 §343 的
+  `456e2b828bdf43ebc61c918a0c74e7bea419fbd38f6fabfa81a51ef9c27c43af`（343448 bytes）。
+  HS 栈 verify/test、kernel ELF 形状/重定位/入口前缀/反汇编门、240KiB 调用深度与十一根
+  Native call-depth 门全部通过。
+- debt 门：`check-architecture-debt.sh` 输出 `architecture debt did not increase`；rustfmt
+  `--check` 与 `git diff --check` 通过；脚本随即打印 `formal ABI host/cross/ELF/debt enforced gates passed`。
+- 终点：`SCRIPTOS_C3_BOOT_SIGNING_KEY` 未设置，脚本打印
+  `formal C3 raw-image verification requires SCRIPTOS_C3_BOOT_SIGNING_KEY=PKCS8.der` 后 exit 2，
+  该行之后无任何其它失败。这是本切片预期终点；signed raw 未做、未跑 QEMU。日志中的
+  `printf: write error: Broken pipe` 是 `rg -q` 提前退出关闭管道的既有无害噪声，非门失败。
+- 工件身份（HS、kernel、十一根、profile）另存
+  `target/review-2026-09-30/formal-prefix/artifact-identities.txt`。验证后按 §343 同一策略清理
+  本次构建膨胀的可丢弃缓存 `target/scriptos-rv64/release/{deps,build,.fingerprint,incremental}`
+  与 host `target/release/{deps,incremental}`（约 2.0G），十一根最终 ELF、HS/kernel、
+  `target/review-2026-09-30/` 与其它 cargo 目录保留，`du -sh target` 由 2.8G 降至 797M。
+
+这不关闭 5.3/5.6/5.7：signed raw 需外部 `SCRIPTOS_C3_BOOT_SIGNING_KEY`（不伪造、不签 raw），
+stage-only QEMU、十一根 Ready/CryptoReady 与运行期 MM/heap 准入验收仍待。
+
+## 345. C4 signed raw 回读与 kernel root semantics 通过（2026-09-30）
+
+§344 的下一步：在缺 key 预期终点之后，用既有外部测试 boot key 补上官方 raw-image 段
+（`verify-formal-abi.sh` 3022–3088 行）并运行紧随的 kernel 签名镜像夹具。本切片不改生产代码、
+不改 profile、不改预算/epoch/100ms source ceiling/launch timeout/栈常量，不读取、不复制、
+不新造私钥字节，不跑 QEMU。
+
+事实：
+
+- 前置身份核对：十一根 `target/scriptos-rv64/release/scriptos-*`、HS `boot-formal-c3`
+  `34bb297e…`（813160 bytes）、kernel `sos-kernel-formal-c3` `35a4679f…`（2436400 bytes）、
+  Package `456e2b82…` 与 checked profile `651426a7…` 全部与 §344 记录逐字节一致；boot key
+  `~/.local/share/scriptos/test-keys/qemu-virt-m1-epoch6-boot.der` 存在（0600，48 bytes）。
+- 驱动 `target/review-2026-09-30/formal-raw/build-raw.sh` 从 `verify-formal-abi.sh` 逐行抽取：
+  builder 参数（3023–3077 行）逐项 diff 一致，标量与 codegen/cargo contract 逐字一致，
+  provenance fixture（421 行 printf）字节一致。上一轮取消的 agent 留下的同名草稿里 fixture
+  多写一个 `\123`（49 bytes），运行前已修正为脚本原样的 48 bytes；这是本切片对草稿的唯一修改。
+- 构建：`SCRIPTOS_C3_BOOT_SIGNING_KEY` 只向官方 builder 传路径；`cargo run -p packaging
+  --release --bin build-c3-raw-image`（stable RUSTC、nightly rustc `-vV` compiler contract）写盘
+  前按同一 contract/catalog binding 对账十一根与 kernel objects 44/45（build-raw.log 仅含 host
+  packaging 依赖重编，十一根为 §344 同日重建产物、对账通过）。输出为全新路径
+  `target/review-2026-09-30/formal-raw/formal-c3.raw`：100663296 bytes（= `FORMAL_RAW_IMAGE_BYTES`，
+  脚本 post-check 强制相等），sha256
+  `1f901b29362dac093aeb57441c196163e62bf2399eb31b4315df09704222b06b`；
+  `target/review-2026-09-16*`/`target/review-2026-09-22*` 旧镜像零改动。
+- kernel 测试：按脚本 3086–3088 行同一命令（stable RUSTC/CARGO、`RUST_MIN_STACK=67108864`、
+  `--features formal-c3,c4-memory-import`、`SCRIPTOS_FORMAL_C3_RAW_IMAGE` 指向新 raw）运行
+  `formal_signed_raw_image_passes_kernel_root_semantics`：读入整幅镜像后由机器 roster 认证
+  slot 0 header，`verify_boot_slot_payload` 校验 bundle，`BootBundleAuthenticityReceipt` +
+  `verify_authenticated_boot_bundle` 认证，`verify_boot_root_plans` 完成 root 语义准入；结果
+  `1 passed; 0 failed`（1079 filtered）。构建日志 `build-raw.log`、测试日志 `kernel-test.log`
+  同目录留存。
+- 边界：这是 host 侧 signed raw 回读与 kernel root 语义准入，不是 QEMU 运行，无十一根
+  Ready/CryptoReady、无 stage-only 启动验收，也不改任何历史镜像身份。
+
+这不关闭 5.3/5.6/5.7：stage-only QEMU、十一根 Ready、原 raw 恢复与 assembler 消费证据仍待。
+
+## 346. stage-only QEMU 通过：authenticated source 进入 formal kernel（2026-09-30）
+
+§345 的下一步：对当日 signed raw 跑官方 `crates/boot/verify-formal-c3-qemu.sh`，取得
+stage-only QEMU 证据。本切片不改生产代码、不改 profile/signed raw/HS，不勾选 5.6/5.7。
+
+前置核对：
+
+- `target/review-2026-09-30/formal-raw/formal-c3.raw` 运行前 sha256
+  `1f901b29362dac093aeb57441c196163e62bf2399eb31b4315df09704222b06b`、100663296 bytes；
+  HS `target/riscv64gc-unknown-none-elf/release/boot-formal-c3` sha256
+  `34bb297e797677f781407639efb8a020db8d0294ed11dc0ba8dd54a41c68004f`，与 §344/§345 记录一致。
+- 固件 `crates/boot/target/fw/rustsbi-prototyper.bin` 已存在（249856 bytes，sha256
+  `e176b0bb6e38bf2d8a044737fb106d52bd9a8b3f84bf138e06eeed7426408d6b`），未运行 `build-fw.sh`；
+  `qemu-system-riscv64` 11.1.1 在 PATH。
+
+事实：
+
+- 仓库根执行 `SCRIPTOS_C3_RAW_IMAGE="$PWD/target/review-2026-09-30/formal-raw/formal-c3.raw"
+  SCRIPTOS_C3_QEMU_TIMEOUT_SECONDS=60 sh crates/boot/verify-formal-c3-qemu.sh`，stdout/stderr
+  落 `target/review-2026-09-30/formal-raw/stage-only.log`：脚本 exit 0，日志仅一行
+  `formal C3 QEMU stage-only/pass: authenticated source + private owner installed`。
+- harness 行为：先把 raw 复制为临时目录私有副本再挂载（脚本注释：RecoverOpen 的写盘发生在
+  副本上），退出时删除副本，不写回原 raw；结束后复验原 raw sha256 仍为
+  `1f901b29362dac093aeb57441c196163e62bf2399eb31b4315df09704222b06b`，逐字节不变；
+  `pgrep -fl qemu-system-riscv64` 无残留进程。
+- 该脚本只检查单一锚点（`[hivebase] formal raw-slot authenticated source + private owner
+  installed; entering formal kernel`）即退出，不是十一根 Ready 检查；通过不等于 5.7 完成。
+
+边界：这只证明 authenticated source + private owner installed 进入 formal kernel。没有十一根
+Ready、没有 CryptoReady、没有原 raw 恢复（离线 Open、首次 runtime RecoverOpen、同盘重启）、
+没有 Package catalog 消费与唯一 normal 准备输入证据。**5.7 不勾选**；5.6 联合生成四新 root
+真实工件同样不因此勾选。
+
+## 347. 无断点 180 秒 UART 观察：锚点后直到 180s 无任何输出（2026-09-30）
+
+§346 的下一步：官方 harness 在 `entering formal kernel` 锚点即退出，看不到锚点之后的
+行为。本切片不改生产代码、不改 `verify-formal-c3-qemu.sh`、不勾选 5.7，按该脚本 95–103
+行同一 QEMU 参数自跑一次无断点 180 秒观察，日志留在证据目录。
+
+前置核对：
+
+- 原 raw `target/review-2026-09-30/formal-raw/formal-c3.raw` 运行前 sha256
+  `1f901b29362dac093aeb57441c196163e62bf2399eb31b4315df09704222b06b`（100663296 bytes），
+  与 §345/§346 一致；HS `target/riscv64gc-unknown-none-elf/release/boot-formal-c3`
+  sha256 `34bb297e797677f781407639efb8a020db8d0294ed11dc0ba8dd54a41c68004f`、固件
+  `crates/boot/target/fw/rustsbi-prototyper.bin` sha256
+  `e176b0bb6e38bf2d8a044737fb106d52bd9a8b3f84bf138e06eeed7426408d6b`，均与既有记录一致。
+- 启动写盘由私有副本 `target/review-2026-09-30/uart-180/run.raw` 承载（复制后与原 raw
+  同 sha），原 raw 不挂载；运行后副本 sha256
+  `ff4270d4004310e02469912e01f2354ddfb8151c08d8205140501e20dc41aef4`，按要求保留；
+  运行结束复验原 raw 仍为 `1f901b29…`，逐字节不变。
+
+事实：
+
+- QEMU 11.1.1，参数同 `verify-formal-c3-qemu.sh` 95–103 行（`-M virt -cpu rv64 -m 512M
+  -smp 1 -nographic`、同一 bios/kernel/`virtio-mmio.force-legacy=false`/virtio-blk/
+  virtio-rng 设备），stdout/stderr 落 `target/review-2026-09-30/uart-180/uart.log`；
+  墙钟 180s 后仅对该次启动的 pid（30990）发 SIGTERM（未用 pkill），进程正常退出
+  （wait status 0）。
+- `uart.log` 共 46 行/4051 bytes：行 1–36 RustSBI 横幅，行 38–44 `[hivebase] formal
+  raw-slot generation`/PT-1/D121 inventory，行 45 出现一次
+  `[hivebase] formal raw-slot authenticated source + private owner installed; entering formal kernel`，
+  行 46 为 QEMU 自身终止消息 `terminating on signal 15 from pid 30982`。
+- 计数（`grep -F` 区分大小写）：Ready 0、ReadyFailed 0、CryptoReady 0、PANIC 0、
+  FAILED 0、Heap 0、ProcessExit 0。行 21 RustSBI 平台状态含小写 “ready”，是横幅文案，
+  不计入 Ready。锚点之后直到 180s 被终止，guest 未再输出任何一行。
+- 摘要 `target/review-2026-09-30/uart-180/summary.txt`；原始日志、私有副本与 pid 记录
+  同目录（`uart.log`、`run.raw`、`qemu.pid`）。
+
+边界：本切片只记录“锚点后静默”这一观察本身：无十一根 Ready、无 CryptoReady、无
+ReadyFailed、无 PANIC/FAILED/Heap/ProcessExit，也没有原 raw 恢复（离线 Open、首次
+runtime RecoverOpen、同盘重启）、Package catalog 消费与唯一 normal 准备输入证据。
+
+## 348. 只读硬件断点观察：Ready 7、ReadyFailed 1、ProcessExit 1（2026-09-30）
+
+§347 的下一步：UART 静默不说明内核侧事件计数为零。本切片对同一 §345 signed raw 做一次
+轻量只读硬件断点观察，数 Ready / ReadyFailed / ProcessExit。不改生产代码、不勾选 5.7、
+不写 guest 内存或寄存器。
+
+前置核对：
+
+- 原 raw `target/review-2026-09-30/formal-raw/formal-c3.raw` 跑前 sha256
+  `1f901b29362dac093aeb57441c196163e62bf2399eb31b4315df09704222b06b`（=任务给定值），
+  与 §345–347 一致；kernel ELF `target/scriptos-rv64/release/sos-kernel-formal-c3` sha256
+  `35a4679f…`、HS `boot-formal-c3` sha256 `34bb297e…`、固件 `e176b0bb…`，均同既有记录。
+- 启动写盘由私有副本 `target/review-2026-09-30/ready-count/run.raw` 承载（复制后与原 raw
+  同 sha，原 raw 从未挂载）；跑后副本 sha256 `ff4270d4…`，与 §347 uart-180 副本逐字节相同，
+  按要求保留；跑后复验原 raw 仍为 `1f901b29…`，逐字节不变。
+- 符号本次从当前 ELF 用 `llvm-nm -a` 现取，未沿用旧文档 `0xe4776`：HS
+  `_enter_formal_boot_kernel`=0x80200534（size 0xc6）；kernel `formal_handle_boot_root_ready`
+  =0xe4a54、`formal_handle_ready_failed`=0xe2772、`formal_handle_ordinary_ready_failed`
+  =0xeee22、`formal_handle_pm_ready_failed`=0xef178、`formal_handle_process_exit`=0xe2718、
+  `formal_handle_ordinary_process_exit`=0xeed50。kernel 是链接基址 0 的 PIE（entry=0x0），
+  运行地址=kernel_base+链接偏移；kernel_base=0x51d13000 在 HS 入口停点读
+  BootKernelTrapFrame+0x100（kernel entry sepc，`boot_kernel_entry.S` 51–52 行）取得，
+  通过页对齐/canonical 高位 VA 校验（次证 frame+0x110 vsatp 槽=0x0，仅记录）。
+- 断言：`formal_trap_entry` [0x25c,0x3d0)、`formal_restore_leaf` [0x460,0x53c) 与全部断点
+  偏移（最小 0xe2718）及 HS 0x80200534 不相交，通过；未在这两个符号下断点。
+
+事实：
+
+- QEMU 11.1.1，参数同 `verify-formal-c3-qemu.sh` 95–103 行，另加 `-gdb tcp::1234 -S`
+  （启动前 lsof 确认 1234 空闲）；gdb 17.2（Homebrew，riscv:rv64）`target remote :1234`。
+  全部断点为硬件断点（Z1），无软件断点；`_enter_formal_boot_kernel` 命中一次后 disable、
+  未在 stop 回调 delete。每次 stop 只读 `$pc`/`$a0`–`$a7`，`$a3` 落在 kernel 窗口时再只读
+  NativeTrapFrame（regs[10]@+80、regs[11..14]@+88、sepc@+0x100）。
+  `debugger_wrote_guest_memory_or_registers=false`。
+- 墙钟 180s 到点收尾（03:12:15→03:15:15 +0800）：先 SIGTERM GDB（exit 0）再 SIGTERM 本次
+  QEMU pid（rc 0，未用 pkill），无残留进程；总 stop 11 次 < 40 上限。
+- 计数：`_enter_formal_boot_kernel` **1** 次（进入 formal kernel：是）；Ready =
+  `formal_handle_boot_root_ready` **7** 次（03:12:39.270→03:13:24.540）；ReadyFailed 去重
+  **1** 次——`formal_handle_ready_failed` 分派入口与 `formal_handle_ordinary_ready_failed`
+  ordinary 路由各停 1 次（03:13:27.512/513，1ms 内，路由停点 frame sepc `0xa84c66a6` 与
+  入口停点 `$a2` 相同、status 一致，按 §282 口径算同一请求；`pm_ready_failed` 0 次）；
+  ProcessExit = `formal_handle_process_exit` **1** 次（03:13:27.536，`$a3=0x10`；
+  `formal_handle_ordinary_process_exit` 0 次）。
+- 首个（且唯一）失败形态：ordinary 路由，frame 读 op=4（BootRootReadyFailed 请求，§282
+  同一读法）、regs[11..14]=`0000000000000016 9b04503d9399f50f 6cf5ec9459d8460f b21ecfc90079a879`
+  （word0=0x16=22=`KernelStatus::WrongState`，`crates/shared/src/kernel_abi.rs:98`，与 live
+  寄存器 status 一致）、sepc=`0xa84c66a6`（用户 VA）。按 brief 规定窗口只读到 guest
+  a1..a4（status+digest 前 24 字节），digest 第 4 字（frame+0x80）未读。已读 24 字节按 u64 小端还原为 `0ff599933d50049b0f46d85994ecf56c79a87900c9cf1eb2` 的前缀，与 `identity.rs` 的 `Stage::Recovery=5`、`KernelStatus::WrongState=22` 失败摘要前缀一致；未读的最后 8 字节不写成已核对。这是 Identity 恢复把非 Kernel 源错误收成 WrongState，不是 PM ReadyFailed。
+- 时序只记不判：第 7 次 Ready 后约 3s 失败并 ProcessExit，其后静默至 180s 收尾；GDB 停顿
+  计入 guest 单调时钟（§280 已证），host 间隔不换算 guest 内在时序。`qemu.log` 46 行/4051
+  bytes，形态与 §347 逐字一致（锚点行 45 一次，其后无任何 UART 输出，行 46 为 QEMU 终止
+  自述）——11 次内核事件全部静默发生。
+- 证据目录 `target/review-2026-09-30/ready-count/`：`observe.sh`、`gdb_observer.py`、
+  `qemu.log`、`gdb.log`、`summary.txt`、`run.raw`（脚本不在 crates/ 内）。
+
+边界：只写看到的计数与失败形态：七次 Ready 不是十一根完成，本观察不带 root 身份证据，
+是哪七根不判定；CryptoReady 无断点未观测；原 raw 恢复（离线 Open、首次 runtime
+RecoverOpen、同盘重启）、Package catalog 消费与唯一 normal 准备输入证据仍缺。**5.7 保持
+`[ ]`**。
+静默原因（stage-only 构建本就不打印，或锚点后停滞）本观察不判定。**5.7 不勾选**。
+
+## 349. Identity 恢复失败摘要区分类别：WrongState 之后的 class/detail 两字（2026-09-30）
+
+§348 只读到 Identity Recovery 失败摘要前 24 字节：stage=5、status=22=`KernelStatus::WrongState`，
+但 Body、Provider、History、ObjectBinding 等失败全部收成同一个 22，guest 上分不出是哪类。本切片
+只改 host 可编译的失败摘要构造，让下一次真实 guest 失败能自带类别；不重编 ELF、不重签 raw、
+不跑 QEMU。
+
+事实：
+
+- `crates/system-services/src/identity_raw.rs` 新增 `recovery_failure(stage, error) ->
+  (KernelStatus, [u8; 32])`（host/test cfg 可编译，非 guest ABI 面）。`Source(Kernel(error))`
+  逐字节保持旧公式：status 仍由 `kernel_call_failure_status` 映射，摘要仍是前缀
+  `ScriptOS Identity Failure v1\0` ‖ u32le stage ‖ u32le status 两段。其余分支 status 仍是
+  `WrongState`，摘要在原 stage、status 两字之后追加 class u32 与 detail u32：Protocol=1/detail 0、
+  `Provider(status)`=2/detail=`status as u32`（`RawStoreProviderStatus` 是 `repr(u32)`）、Body=3/0、
+  History=4/detail 按 Format=1…Membership=12 显式 match（`identity_creation::Error` 无 repr，
+  不许 `as u32` 随声明顺序漂移）、ObjectBinding=5/0。
+- stage 参数由调用方传入：`bin/identity.rs` 恢复失败分支改调
+  `identity_raw::recovery_failure(Stage::Recovery as u32, error)`，再走与 `fail()` not-ready
+  完全相同的 `boot_root_ready_failed` ‣ invoke ‣ `entry_contract_failure` 收尾；`fail()` 本体与
+  其它 stage 调用逐字未动。stage 由 bin 的 `Stage::Recovery`（=5）单点提供，不在 identity_raw
+  再抄一份 5，也避免 `Stage::Recovery` 变体变成 dead code。无新错误枚举、无新内核 ABI、
+  `KernelStatus` 未改。
+- 验证：`cargo test -p scriptos-system-services --lib identity_raw -- --test-threads=8`
+  8 passed / 0 failed（既有 7 项全过；新增 1 项断言 `History(Head)` 摘要 = 手工
+  BLAKE3(前缀‖u32le 5‖u32le 22‖u32le 4‖u32le 5)、`Source(Provider(NotFound))` class 2 detail 3、
+  `Source(Kernel(OperationDenied))` 与旧两段公式相等（不带 class/detail），另含 Protocol/Body/
+  ObjectBinding 的 class 编号锚定）。另用 nightly-2026-07-20 对 `targets/scriptos-rv64.json` 跑
+  `cargo check -p scriptos-system-services --bin scriptos-identity --release --features
+  c4-memory-import`（check-only：只出 rmeta，无 ELF、无签名、无 QEMU），编译通过且本次改动
+  零 warning（lib 既有 4 条 warning 属工作区其它未提交文件，未触碰）。
+
+边界：guest 未重编、未重签、未重跑，§348 观察到的 22 类摘要里"最后 8 字节未读"的记录不变；
+新摘要在 guest 上尚无一次实际观察，下次 ReadyFailed 才能按 class/detail 读数。类别只区分
+"哪一步失败"，不新增任何恢复能力或授权。**5.4/5.7 不勾选**。
+
+## 350. §349 摘要编入签名镜像；断点全读 digest——本轮 ReadyFailed 是 Package（2026-09-30）
+
+§349 留下"新摘要在 guest 上尚无一次实际观察"。本切片把含新摘要的 Identity 编进新的签名镜像，
+再按 §348 同协议做只读硬件断点观察，把失败摘要完整读出（含 §348 未读的 guest a5）。不改恢复
+逻辑、不动信任根/epoch/预算、不覆盖 §345 旧 raw，5.4/5.7 不勾选。
+
+前置核对与构建链（全部按 `crates/boot/verify-formal-abi.sh` 同参）：
+
+- 只重建 `scriptos-identity`：nightly-2026-07-20、identity codegen contract（脚本 identity
+  支路 338–347 行），其它十根不重建。ELF sha `883887a4…`→`f2c88188…`（源码含 §349 摘要）。
+- `build-c3-profile-source` 按脚本 426–470 行同一组参数生成两次，`cmp -s` 逐字节相同；
+  48B 公开 provenance fixture 用脚本 420 行原句 printf（eval 原行，避免手抄漂移），只写
+  `target/review-2026-09-30/identity-class/`，不进仓库。页预算沿用 `profile-regen/`
+  `measure-pages.py`（每根 page-rounded PT_LOAD + startup 1 页 + 32 页 Stack + 2 guard）：
+  每根 ≤1024/1024/1024，十一根合计 virtual=1681 / preserve=1340 / resident=1659
+  ≤ 4096/2048/2048（ADMISSION-OK，与 §343 同值，identity 大小未变）→ 才覆盖
+  `machines/qemu-virt-m1-profile.rs`：`651426a7…`→`3adfb56e…`。
+- profile 安装后按脚本 474–481 / 483–499 行重编 HS 与 formal kernel（栈大小未动）：
+  HS `34bb297e…`→`a6fc4560…`、kernel `35a4679f…`→`8d98156a…`。
+- `build-c3-raw-image` 按脚本 3023–3073 行同一参数签出新 raw，输出只写
+  `target/review-2026-09-30/identity-class/formal-c3.raw`：100663296 bytes =
+  `FORMAL_RAW_IMAGE_BYTES`，sha256 `1890ae93851e58586ab9a9c4ffac9f97fec14c7ce75d88bc0a26fd4365806bd3`；
+  epoch6 boot key 只经 `SCRIPTOS_C3_BOOT_SIGNING_KEY` 传路径（字节未读/未复制），与 provenance
+  fixture 的区分检查由 producer 保持。§345 旧 raw `target/review-2026-09-30/formal-raw/…`
+  全程未触碰，跑后复验仍 `1f901b29…`。
+- formal 夹具按任务要求两步跑（stable rustc、`RUST_MIN_STACK=67108864`、features
+  `formal-c3,c4-memory-import`）：先 `SCRIPTOS_FORMAL_C3_RAW_IMAGE=/nonexistent/...` 实证
+  测试真的读环境变量镜像——在 `boot_generation.rs:3012`（`std::fs::read(path).unwrap()`）
+  panic NotFound，0 passed/1 failed；再用真路径跑 `formal_signed_raw_image_passes_kernel_root_semantics`：
+  **1 passed / 0 failed / 1079 filtered**（slot 验签→payload/bundle 校验→root 语义准入，
+  对象为本轮新 profile + 新 raw）。
+
+事实（只读硬件断点观察，2026-09-30 03:52:36–03:55:38 +0800）：
+
+- QEMU 11.1.1 参数同 §347/§348（95–103 行 + `-gdb tcp::1234 -S`，1234 预先 lsof 确认空闲）；
+  GDB 17.2 riscv:rv64。全 Z1 硬件断点、无软件断点、无写 guest；HS
+  `_enter_formal_boot_kernel`=0x80200534 命中 1 次后 disable 未 delete。符号 `llvm-nm -a` 现取：
+  kernel 六个断点偏移与 §348 逐字相同（最小 0xe2718；profile 摘要只变嵌入数据，代码布局未移），
+  与 `formal_trap_entry`[0x25c,0x3d0)、`formal_restore_leaf`[0x460,0x53c) 不相交断言通过。
+  kernel_base=0x56027000 由 HS 停点读 BootKernelTrapFrame+0x100 取得并过校验（次证 +0x110
+  vsatp 槽=0x0）。11 次 stop < 40 上限，180s 墙钟到点先 SIGTERM GDB（rc 0）再停该 QEMU pid
+  （rc 0，未用 pkill），无残留进程；观察器尾部 TALLY 因 GDB 在 continue 中被停未打印，
+  数据以完整 HIT 行为准。新 raw 跑前跑后 sha 均 `1890ae93…` 不变；写盘由私有副本
+  `identity-class/run.raw` 承载（复制后同 sha），跑后 `b93ed17b…`（镜像内容不同，不与
+  §347/§348 的 `ff4270d4…` 对比），保留。
+- 计数：`_enter_formal_boot_kernel` **1**；Ready = `formal_handle_boot_root_ready` **7**
+  （03:52:58.269→03:53:38.567 的 7 个停点）；ReadyFailed 去重 **1**（`formal_handle_ready_failed`
+  分派入口 + `formal_handle_ordinary_ready_failed` 路由各停 1 次，同毫秒、分派 live
+  `$a5=0xe` 与路由 frame status 一致，按 §282 口径同一请求；`pm_ready_failed` 0 次）；
+  ProcessExit = `formal_handle_process_exit` **1**（live a2=0x4、a3=0x10，形态同 §348；
+  `ordinary_process_exit` 0 次）。qemu.log 46 行与 §347/§348 同形态：行 45 stage-only 锚点
+  一次，其后无任何 guest 输出。
+- 首个（且唯一）失败形态——本轮窗口 frame+0x50..0x7f 全读 a0..a5（补上 §348 未读的
+  a5/frame+0x78）：路由停点 frame（a3=0x56d85ce0）读出 op=4（frame_a0）、
+  **status=14=`KernelStatus::ResourceExhausted`**（a1 低 32 位）、digest（a2..a5 小端拼 32 字节）
+  `42b2349ab41af0a1927f407b8e73c67dc57c97c49e53f17ae09c20f791e9ce90`、sepc=`0xa298e10a`（用户 VA）。
+- 摘要交叉复算（`identity-class/check_digest.rs`，候选空间：Identity recovery_failure 全部分支
+  ——Source(Kernel) 两段公式 status 0..=64 全扫描 + WrongState 22 与 class∈{1..5}/detail 全组合
+  四字公式——另加 Package fail 公式）：该 32 字节 **= BLAKE3("ScriptOS Package Failure v1\0"‖
+  u32le 9‖u32le 14)**，即 Package 根 `fail(Stage::Heap=9, KernelStatus::ResourceExhausted)`
+  旧两段公式（`bin/package.rs` 342–351 行），与 §303/§314 记录的 Package Heap/14 `42b2349a…`
+  逐字节同值；与 Identity 新公式**无**匹配。
+- 按任务口径记录：class（digest 第 3 个 u32）= `0x7b407f92`（2067824530）、detail（第 4 个
+  u32）= `0x7dc6738e`（2110157710）。但 status=14 ≠ WrongState=22 且整段匹配 Package 两字公式，
+  所以这两个字只是 Package 公式摘要的第 3/4 个散列字节，**不是** Identity 的 class/detail 编号；
+  不得按 Identity 类别表（Protocol=1…ObjectBinding=5）解读。
+
+边界：本轮观察到的 ReadyFailed 是 Package 的 Heap 资源耗尽（旧公式摘要）——§349 新摘要在
+guest 上的实际读数仍未获得（本轮没有 Identity 源的 ReadyFailed 停点；该失败与 §303–§314 的
+Package Heap/14 同签名，两次观察哪个失败先出现不判定）。Ready 7 ≠ 十一，root 身份与是哪七根
+不判定；CryptoReady 无断点未观测；原 raw 恢复（离线 Open、首次 runtime RecoverOpen、同盘
+重启）未观测。新摘要代码已进镜像（ELF/profile/raw/夹具链证据齐全），其 guest 读数留待下一次
+出现 Identity 源 ReadyFailed 的运行。证据目录 `target/review-2026-09-30/identity-class/`：
+`build-identity-class.{sh,log}`、`pre-build-identities.txt`、`profile-run{1,2}.rs`、
+`page-budget-measurement.txt`、`kernel-test{,-panic-path}.log`、`formal-c3.raw`、
+`observe.sh`、`gdb_observer.py`、`observe-run.log`、`gdb.log`、`qemu.log`、`run.raw`、
+`check_digest.rs`+`digest-crosscheck.txt`、`summary.txt`。**5.4/5.7 保持 `[ ]`**。
+
+## 351. Package Heap/ResourceExhausted 失败摘要追加耗尽臂 u32——仅 host 侧可分辨，guest ELF 未重编（2026-09-30）
+
+§350 确认本轮 ReadyFailed 是 Package `fail(Stage::Heap=9, ResourceExhausted)` 旧两段公式，但
+该摘要在 `bootstrap_heap` 里至少三条路汇成同一个 status：`allocate_layout_with` 的
+`NativeHeapError::Allocator`（约 40 行）、`MmSystemMemoryReply::Failed` 经
+`provider_failure_status`（Pending/CapacityExceeded/Unavailable，约 51–52 与 154–162 行）、
+循环走满 `HEAP_PROGRESS_LIMIT`=64（约 63 行）；`finish_pending_with` 同样有进度耗尽与 provider
+Failed。下一次 guest 再看到 Heap/14 时无法分辨是哪条臂。本切片只给 host 源码加分类：不改内核
+ABI，不改任何 KernelStatus 数值，不动 64 次进度上限，对外 `KernelCallError` 与今天相同。
+
+实现（host 侧）：
+
+- `crates/system-services/src/bootstrap_heap.rs` 新增
+  `pub struct DrivenHeapError { pub error: KernelCallError, pub exhaustion: u32 }`。`error`
+  就是今天 `_with` 返回的 `KernelCallError`（`memory_error_status` /
+  `NonCanonicalSuccess` / `InvalidDescriptor` 等照旧）；`exhaustion` 只分类 ResourceExhausted
+  臂：0=非上述分类（layout/memory/poll/phase 等错误照旧 status）、1=`alloc_layout` 的
+  `NativeHeapError::Allocator`、2=provider `Pending`、3=provider `CapacityExceeded`、
+  4=provider `Unavailable`、5=`HEAP_PROGRESS_LIMIT` 次轮询走满无完成。驱动循环移入
+  `allocate_layout_reporting` / `allocate_zeroed_reporting` / `finish_pending_reporting`，
+  返回 `Result<_, DrivenHeapError>`；原 `allocate_layout_with` / `allocate_zeroed_with` /
+  `finish_pending_with` 改为对 reporting 的 `map_err(|e| e.error)` 包装，返回类型与错误值
+  不变——assembler 的两个调用点和全部既有测试断言不需要改。
+- `crates/system-services/src/bin/package.rs` 的 `PackageAllocator::zeroed` 与
+  `GlobalAlloc::alloc` 改调 reporting。失败 status 仍是 `kernel_call_failure_status(error)`；
+  `exhaustion != 0` 时，not-ready 失败摘要在原 stage u32、status u32 后追加该 u32（前缀仍
+  `ScriptOS Package Failure v1\0`，stage 仍 Heap=9）；`exhaustion == 0`、其它 stage 与
+  `dealloc` WrongState 路径仍走原 `fail()`，摘要字节与现在一致。`fail` 拆出内部
+  `fail_with_exhaustion(stage, status, ready, Option<u32>)` 保持公式单一所有者；ready 后的
+  `process_exit_declare` 分支不受影响（该出口本就不带摘要）。
+
+验证（全部 host 侧；本轮未重编任何 guest ELF、未重签 raw、未跑 QEMU）：
+
+- `cargo test -p scriptos-system-services --lib bootstrap_heap --features c4-memory-import
+  -- --test-threads=8`：**9 passed; 0 failed; 0 ignored**（7 项既有 + 2 项新增分类回归，
+  均用现有 fake MM 风格：fake 一次性 `Reply::Failed(Status::CapacityExceeded)` →
+  `error`=`Kernel(ResourceExhausted)`、exhaustion=3；executor 每轮 transient
+  `AuditUnavailable` 让 64 次循环走满 → `error`=`Kernel(ResourceExhausted)`、exhaustion=5、
+  `calls`=64、pending request 不变）。任务原命令缺 `--features c4-memory-import`：该 feature
+  关闭时 `bootstrap_heap` 模块不参与编译，原样执行为 0 条匹配（0 passed/191 filtered），
+  故按模块 cfg 补上该 feature 后运行。
+- `cargo check`（nightly-2026-07-20、`-Z json-target-spec`、
+  `-Z build-std=core,alloc,compiler_builtins`、`targets/scriptos-rv64.json`，check-only
+  只产 rmeta 不产 ELF）：`scriptos-package`（`--features c4-memory-import,package-verification`）
+  与 `scriptos-assembler`（`--features c4-memory-import`，formal 脚本同参）均通过；
+  `cargo fmt -p scriptos-system-services -- --check` 通过。
+
+边界：guest 可观察变化只有下一次 Package Heap 失败摘要的第 3 个 u32；已签镜像里的
+ELF/profile/raw 未重建未重签，§350 观察到的 `42b2349a…` 两段摘要在该镜像上不变；三段新摘要
+的 guest 读数留待下一次出现 Package Heap ReadyFailed 的运行。**5.3/5.7 保持 `[ ]`**。
+
+## 352. §351 耗尽臂编入签名镜像；guest 首次读出 arm=5（2026-09-30）
+
+§351 只改了 host 源码，guest 读数留空。本切片把该已通过 host 测试的耗尽臂按
+`crates/boot/verify-formal-abi.sh` 同参编进 guest，不改任何逻辑（无源码修改），并按
+§348/§350 同一协议完成签发、夹具与只读硬件断点观察。
+
+构建（全部同参，超限即停）：
+
+- 只重建 `scriptos-package`（nightly-2026-07-20、`FORMAL_PACKAGE_CODEGEN_CONTRACT` 含
+  lto=fat、`build-std=core,alloc,compiler_builtins`、features
+  `c4-memory-import,package-verification`，脚本 338–347 行 package 分支）：ELF
+  `456e2b828bdf43ebc61c918a0c74e7bea419fbd38f6fabfa81a51ef9c27c43af`（§344 旧）
+  → `e83344da78630d3e7b1493bf40c2b600b403cd6f50207d4b16639013d8ad545e`；其余十根 ELF 与
+  native-contract-probe 跑前后 sha 逐一不变（`pre-build-identities.txt` /
+  `post-package-build-others.txt`）。
+- `build-c3-profile-source` 按脚本 426–470 行同参（命令块从脚本原样提取执行）两次生成，
+  `cmp -s` 逐字节相同；48B 公开 provenance fixture 按脚本 420 行 printf 原样执行，只写
+  `target/review-2026-09-30/package-arm/`。页预算沿用 `profile-regen/measure-pages.py`
+  同一算法：十一根合计 virtual=1681 preserve=1340 resident=1659 ≤ 4096/2048/2048，每根
+  ≤1024/1024/1024，ADMISSION-OK（`page-budget-measurement.txt`）。通过后安装 checked
+  profile：`3adfb56e…` → `8b56881f30887d88d773741038178d071a36a3a411cf8f2de6f02038599b128f`。
+- HS 与 formal kernel 按脚本 profile 比较之后的块重编（476–499 行，栈大小不动）：
+  HS `a6fc4560…` → `e725a9662cb49806b30b437f17b41ad433bb287b1ac66b145a1276825a5ca649`
+  （813160 bytes）、kernel `8d98156a…` →
+  `5d4c3609627edf6f1588bf4f80b6c4f72c162480fb9703ba641663baf58126ae`（2436400 bytes）。
+- `build-c3-raw-image` 按脚本 3022–3082 行同参（命令块从脚本原样提取执行）签出新 raw
+  `target/review-2026-09-30/package-arm/formal-c3.raw`：100663296 bytes =
+  `FORMAL_RAW_IMAGE_BYTES`，sha256
+  `5b99c81f957a39f0e1ec3524cdd4ef9d65e4c4884c6c07e59792a113626ef9a1`。外部 epoch6 boot
+  key 仅经 `SCRIPTOS_C3_BOOT_SIGNING_KEY` 传路径（字节未读/未复制/未新造）。
+- formal 夹具 `formal_signed_raw_image_passes_kernel_root_semantics`（stable rustc、
+  `RUST_MIN_STACK=67108864`）先以不存在的 `SCRIPTOS_FORMAL_C3_RAW_IMAGE` 实证 panic
+  （`boot_generation.rs:3012` NotFound → 夹具确实从盘上读镜像），再以真路径通过
+  （1 passed / 0 failed / 1079 filtered；`kernel-test{,-panic-path}.log`）。
+
+观察（§348/§350 同一协议；证据目录 `target/review-2026-09-30/package-arm/`）：
+
+- 符号本次现取（llvm-nm -a）：HS `_enter_formal_boot_kernel` = 0x80200534；kernel 六个
+  handler 链接偏移与 §348/§350 逐字相同（0xe4a54 / 0xe2772 / 0xeee22 / 0xef178 /
+  0xe2718 / 0xeed50；boot_root_ready、ready_failed、process_exit 三个是本地符号，名字在
+  rust 修饰名末尾）。kernel_base = 0x5b877000（HS 入口停点读 frame+0x100 取得，页对齐、
+  canonical 高位 VA 校验通过）。断点偏移与 `formal_trap_entry`[0x25c,0x3d0)、
+  `formal_restore_leaf`[0x460,0x53c) 不相交。全 Z1 硬件断点、只读
+  （`debugger_wrote_guest_memory_or_registers=false`）、1234 预先确认空闲；总 stop 11 次
+  < 40，墙钟 180s 到点收尾，无残留进程；新 raw 跑前跑后 sha 不变（写盘由私有副本
+  `run.raw` 承载，跑后 `d23f7f71…`）；§345 旧 raw 全程 `1f901b29…`、§350 raw 全程
+  `1890ae93…` 逐字节不变。
+- 计数：Ready（`formal_handle_boot_root_ready`）**7** 次；ReadyFailed 去重 **1** 次
+  （分派入口与 ordinary 路由各停 1 次，1ms 内同 sepc/status）；ProcessExit **1** 次；
+  `pm_ready_failed` / `ordinary_process_exit` 0 次。
+- 首个（且唯一）失败：frame a3=0x5c5d5ce0 处 frame a0=0x4（op）、a1 低 32 位
+  status=14=`ResourceExhausted`、digest（a2..a5 小端拼 32 字节）=
+  `651126391c204ac4462a45380eb69bc590daddbe6ac07c3b8978a49b1cc6447a`、sepc=0x9968b1e0。
+  digest 偏移 8 的散列字节是 `0x38452a46`，那不是类别。类别是送进 BLAKE3 的第三个 u32。
+- 交叉复算（`check_arm.rs` + `check_arm`，输出 `digest-crosscheck.txt`）：整 32 字节 =
+  BLAKE3("ScriptOS Package Failure v1\0" ‖ u32le 9 ‖ u32le 14 ‖ u32le 5)，即 §351 新三段
+  公式（Package `fail(Stage::Heap=9, ResourceExhausted)` + 耗尽臂 5 =
+  `HEAP_PROGRESS_LIMIT` 64 次进度上限走满，与 §304 钉过的形态一致）；同一检查器对旧
+  `42b2349a…` 复算回旧两段公式（9‖14），检查器自证。digest ≠ `42b2349a…` 本身即证明
+  新代码进了镜像。
+
+边界：arm=5 只是本次失败的分类读数（进度上限走满那条臂），不表示 Package 耗尽已修复，
+ReadyFailed 仍照常 fail-stop；本轮未改任何源码逻辑，5.3/5.7 不因该读数勾选。Ready 七次
+≠ 十一，root 身份无证据不判定；CryptoReady、原 raw 恢复路径仍未观测。数据文件：
+`build-package.{sh,log}`、`profile-driver.sh`、`profile-run{1,2}.rs`、
+`roots/measure-pages.py`、`page-budget-measurement.txt`、`build-hs-kernel.{sh,log}`、
+`sign-raw.sh`、`build-raw.log`、`kernel-test{,-panic-path}.log`、`formal-c3.raw`、
+`observe.sh`、`gdb_observer.py`、`observe-run.log`、`gdb.log`、`qemu.log`、`run.raw`、
+`check_arm.rs`+`digest-crosscheck.txt`、`summary.txt`。**5.3/5.7 保持 `[ ]`**。
+
+## 353. 第一次匿名事务返回 WouldBlock。`0xfa328` 是内核 `dispatch_anonymous` 在调用 `transact_anonymous` 之后重新装载 a0，不是 MM 的返回地址。MM 侧 ecall 在 `scriptos-mm` 链接偏移 `0x1415e`，函数是 `runtime_native::trap::invoke`。调用 `invoke` 的 MM 函数没有单独符号，不把 1475 行写成已定位。 MM 首次 op7 交换返回 WouldBlock=10；guest 返回位 ecall+4（2026-09-30）
+
+对 §352 同一签名 raw（`5b99c81f957a39f0e1ec3524cdd4ef9d65e4c4884c6c07e59792a113626ef9a1`）
+再做一轮只读硬件断点观察，目标是 §352 观察未覆盖的一段：MM `progress_anonymous_operation`
+的 op7（`MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS`，`kernel_abi.rs:345`）交换第一次把
+内核回复收成 `Failed(Pending)` 时，内核到底回了什么、guest 从哪里继续。协议同 §348：全 Z1
+硬件断点、只读（寄存器/内存读 + 断点，从不写 guest 内存或寄存器）、tcp/1234 空闲、180s 墙钟、
+stop cap 30；HS/kernel/MM ELF sha 与 §352 一致（`e725a966…`/`5d4c3609…`/`4d21b0be…`），
+偏移全部 llvm-nm -a / llvm-objdump -d 现取，不与 `formal_trap_entry`、`formal_restore_leaf`
+相交。原 raw 跑后 sha 不变；写盘由私有副本 `target/review-2026-09-30/mm-pending/run.raw`
+承载（跑后 `d23f7f71…`）。
+
+断点链（三处，逐段验证后武装）：
+
+- HS `_enter_formal_boot_kernel` = 0x80200534。命中后读 `$a0+0x100` 得
+  kernel_base = 0x5b877000，然后 disable（不 delete）。
+- kernel `formal_handle_mm_capability_basic` @ kernel_base+0xe6028：仅 MM 路由进入。
+  op 过滤用二进制实际读取的字段 u32@(live a5+0x28)==7（`formal_handle_mm_capability`
+  路由器 @0xe321a-0xe321e 与 `dispatch_layout_memory_control` @0x8676e-0x86782 对同一
+  偏移分支 1/3/7，交叉验证）。90 次非 op7 调用（op=1/3/5/6/0xffffff00=`META_CLOSE`）
+  直接 continue，不耗 stop 预算。
+- kernel `MemoryControlAuthority::transact_anonymous` @ 0xfa38e：函数体内恰好一条
+  `8082 ret`（link 0xfa9fe；全部尾路径跳回共享出口）。该函数没有 trap frame 参数
+  （签名 &mut self/lifecycle/fault/resident/generation/request/workspace/exchange，
+  `memory_control_anonymous.rs:777`；入口实测 a3 不是 frame），经父代理两轮定案，
+  命中点改在 ret：读 `$a0`（`Result` 判别值）与 `$ra`。
+
+读数（3 stop 收尾）：
+
+- 首次 op7 停点实参：a5=0x5c2d5ca8（上下文指针，u32@+0x28=7）、a6=0x14000001000002
+  （canonical target handle）、a7=0x7（operation）、**a2=0xbc74a15e、a3=0xbc74a162**
+  （相差 4，即 (ecall sepc, resume sepc) 对）。
+- ret 命中：**a0 = 0xa = 10 = `KernelStatus::WouldBlock`**，ra = 0x5b971328 =
+  kernel_base+0xfa328，落在调用方 `dispatch_anonymous`（0xfa04a..0xfa38e）内部。
+
+MM 侧对位（`scriptos-mm` 为 PIE、release 无调试行号，按 ELF 可执行段推基址）：
+
+- ecall sepc 0xbc74a15e → link **0x1415e**；resume 0xbc74a162 → link **0x14162**。
+  MM 全 ELF 恰有一条 `ecall`（`runtime_native::trap::invoke` 的 asm，
+  `crates/runtime-native/src/trap.rs:2092`），0x1415e 正是该指令；运行基址 =
+  **0xbc736000**（页对齐，且两地址均落指令边界，交叉一致）。
+- resume 起 16 字节（link 0x14162..0x14171）：`e82e sd a1,0x10(sp)`、
+  `01753713 sltiu a4,a0,0x17`、`177d addi a4,a4,-1`、`00a76433 or s0,a4,a0`。
+- 源码层：`mm_registry_anonymous.rs:1475` `exchange(operation.kernel_request(action)?)`，
+  1477–1489 行把 WouldBlock/DeadlineExceeded/ClockEpochMismatch/Cancelled/
+  AuditUnavailable/ReentrantCall/HandleTableFull/ResourceExhausted 统一收成
+  `MmSystemMemoryReply::Failed(Pending)`；首次交换的 action 按 1470–1474 行循环首项
+  为 Prepare（自唯一一次 op7 观察推断）。
+
+结论口径：这是 MM 第一次把内核回复收成 Pending 的实测输入——**内核回了 WouldBlock**，
+返回位置为 `runtime_native::trap::invoke` ecall 的下一条指令（MM link 0x14162）。本轮
+只做观察与记录，WouldBlock 未修复，MM/Kernel 代码零改动。数据文件：
+`target/review-2026-09-30/mm-pending/{observe_pending.sh,gdb_observer_pending.py,gdb.log,
+qemu.log,run.raw}`。**5.3/5.7 保持 `[ ]`**。
+
+## 354. ret 处读 a0 的负结果：ret 时的 a0 不是 `transact_anonymous` 的 Result 判别值，§353 的 a0=0xa 读数不能当状态用（2026-09-30）
+
+对 §353 同一 raw（sha `5b99c81f957a39f0e1ec3524cdd4ef9d65e4c4884c6c07e59792a113626ef9a1`）
+再取 WouldBlock 时的 ra 链。全 Z1 硬件断点、只读、tcp/1234 空闲、cap 20、180s；偏移
+llvm-nm/llvm-objdump 现取（`transact_anonymous` 0xfa38e..0xfb362 恰一条 `8082 ret`
+@0xfa9fe）；HS `_enter_formal_boot_kernel`（0x80200534）命中读出 kernel_base=
+0x5b877000（现取）后 disable，武装 ret BP kernel_base+0xfa9fe，命中 a0≠10 continue。
+
+读数：5 次命中（boot 后 ~58s，同一调用点，05:21:40.017–.194）pc=0x5b9719fe、
+ra=0x5b971328=kernel_base+0xfa328（`dispatch_anonymous` 内 `0xfa324 jalr` 之后）、
+sp=0x5c2d5080、**a0=0x5c2d52d0=sp+0x250**、s0=0x1。`0xfa30c` 是 `addi a0,sp,0x250`
+（调用前装参），即 ret 处 a0 是调用参数残留，不是返回状态。父代理据此把协议改到
+`0xfa328` `lw a0,0x264(sp)` 之后读 a0（§355）、再改到 `0xfa328` 执行前读栈槽（§356/§357）。
+
+限制：5 次停点后 gdb 停止交付停点（`Cannot execute this command while the target is
+running`），目标冻结，180s 收尾；run.raw 停在部分引导状态 `d23f7f71…`。原 raw 前后
+sha 不变。证据 `target/review-2026-09-30/would-block/gdb.round1.log`。
+**5.3/5.7 保持 `[ ]`**。
+
+## 355. `0xfa32c` 读点负结果：a0 已是 0；`dispatch_anonymous` 不维护 fp，fp 走帧链不可行；断点条件与 Python stop 并存时条件被无视（2026-09-30）
+
+停点改 kernel_base+0xfa32c（`lw a0,0x264(sp)` 的下一条，父代理：此时 a0 才是状态）。
+断点条件 `.condition = "$a0 != -1 && $a0 != 0"` 与 Python `stop()` 并存时条件被无视：
+a0=0x0 的命中仍进回调，且 stop() 返回 True 不停机；5 次命中 pc=0x5b97132c、a0=0x0
+（=Success，mm-pending 轮口径）、sp=0x5c2d5080、s0=fp=0x1 后会话同 §354 死亡。
+
+帧链结论：`dispatch_anonymous`（0xfa04a..0xfa38e）不维护 frame pointer——s0 是数据
+临时寄存器（`0xfa08a slli s0,t2,0x18`、`0xfa08e srli s0,s0,0x38`），保存 ra 在
+`0x428(sp)`、帧大小 0x430；从 fp=0x1 按 `fp-8`=ra、`fp-16`=上一层 fp 走链，首层即读
+0xfffffffffffffff9（未映射），指定的 fp 走法在该帧不可行。原 raw 前后 sha 不变。
+证据 `target/review-2026-09-30/would-block/gdb.log`。**5.3/5.7 保持 `[ ]`**。
+
+## 356. 停点机制排查：原生条件立即死亡、HS True 后 continue 被吞；纯 CLI 流程可交付停点，但跨完成边界预装 0xfa328 使 guest 冻结在 ~+61s（2026-09-30）
+
+三轮机制迭代，读点均为父代理指定的 kernel_base+0xfa328 `lw` 执行前读栈槽
+u32@($sp+0x264)、不读 a0，u32 0/0xffffffff continue，首个 10 记 sp/u32/ra/pc 并从
+sp 扫 48 个 qword 取 kernel 文本（kernel_base..+0x200000）候选返回地址：
+
+- 原生断点条件 `$a0 != -1 && $a0 != 0`（无 Python stop）：hbreak 装上后无任何停点
+  交付，日志立刻出现 `Cannot execute this command while the target is running`，
+  180s 无 hits。证据 `gdb.round4-native-cond.log`。
+- HS stop 返回 True（真停）后脚本 `execute("continue")` 被吞：continue 立即返回，
+  脚本误判完成并 detach，guest 自由跑完整个 boot（run.raw=`59212f71…`，与冻结轮的
+  `d23f7f71…` 不同——反证其余各轮 guest 均冻结在 ~+61s）。证据 `gdb.round5.log`。
+- 纯 CLI 流程（CLI 装 HS hbreak → 停后 `delete` → `info breakpoints` 确认为空 →
+  `hbreak *(kernel_base+0xfa328)` → 纯 continue/stop 循环，无任何 Python 断点对象/
+  回调）首次完整交付停点：5 次命中 pc=0x5b971328、u32=0x0（非 op7 完成；对照 §357
+  op7 完成槽值恒 -1），第 6 次 continue 同款死亡。证据 `gdb.round6-vanilla.log`。
+
+结论：该 gdb（/opt/homebrew）+ QEMU gdbstub 组合在带 Z1 断点的持续快速 stop/continue
+下有状态机缺陷，死亡与 Python 回调无关（纯 CLI 也死），与停点位置部分相关（
+0xfa9fe/0xfa328 预装时 guest 本体冻结，run.raw 停在 `d23f7f71…`）。原 raw 前后 sha
+不变。**5.3/5.7 保持 `[ ]`**。
+
+## 357. 槽读点最终读数：MM op7 是重试循环，39 次完成槽值全部 -1（Ok），无一次 10；§353 "首次 op7 返回 WouldBlock=10" 被修正（2026-09-30）
+
+最后一轮按 §356 读点口径（u32@($sp+0x264)、不读 a0、0/0xffffffff continue、首个 10
+记 sp/u32/ra/pc 并扫 48 qword、cap 30、180s、只读、日志 `gdb-slot.log`）。偏离说明：
+未按"只武装 kernel_base+0xfa328"从 boot 预装——§356 证据显示跨完成边界预装该断点使
+guest 冻结；实际恢复 §353 轮已两次验证的 `formal_handle_mm_capability_basic`
+（kernel_base+0xe6028）op7 入口过滤（上下文字段 u32@(a5+0x28)==7，mm-pending 同款），
+进入首次 op7 后才武装 0xfa328。basic/slot 跳过不计入 cap（§348/mm-pending 口径）。
+
+实测（kernel_base=0x5b877000 现取）：HS `delete` 后 `info breakpoints` 为空、两次
+hbreak 的 `info` 均验证在案；basic 停点 283 次全部正常交付（op=1×177、
+0xffffff00×58、op7×39、6×5、3×2、5×2）；首次 op7 进入后武装 slot hbreak，39 次 op7
+完成（1.15s 内，间隔 ~25–30ms，与 op=0xffffff00/op=1 交替，即 MM 的 op7 重试循环）
+槽值**全部 0xffffffff（-1，父代理口径 Ok）**，无一次 10；共 323 个 stop/continue
+周期（HS 1 + basic 283 + slot 39）后会话仍以同款 `target is running` 死亡，180s
+收尾。
+
+修正记录：§353 "MM 首次 op7 交换返回 WouldBlock=10（ret 处 a0=0xa）"不成立——同一
+完成的槽值是 -1，`0xfa328` 的 `lw` 会把 -1 装进 a0；ret 处读到的 0xa 是过渡寄存器
+值（§354 已证 ret-a0 不是 Result）。因此"transact_anonymous 第一次返回 WouldBlock
+之前最后调用的函数"在本轮可达窗口内没有答案：槽读点从未出现 u32==10，无 ra 链、无
+候选返回地址可报；会话死亡使 ~+61s 之后的 boot 阶段不可观察（自由跑可完成 boot，
+§356）。WouldBlock 现象仍未定位、未修复。原 raw 前后 sha 不变（`5b99c81f…`）。证据
+`target/review-2026-09-30/would-block/{gdb-slot.log,observe_would_block.sh,
+gdb_observer_would_block.py,gdb.round1.log,gdb.round4-native-cond.log,gdb.round5.log,
+gdb.round6-vanilla.log,qemu.round*.log,run.raw}`。**5.3/5.7 保持 `[ ]`**。
+
+## 358. 只武装 `0xfa328` 复跑（纯 GDB 命令文件，无 Python 回调）：5 次命中槽值全 0，无 10；第 5 次后停点不再交付（2026-09-30）
+
+按父代理指定的两段会话协议对 §352 同一 raw（sha `5b99c81f…`）复跑读点：两段均为纯
+GDB 命令文件（无 Python stop 回调，`continue` 只出现在 breakpoint `commands` 内）。
+执行窗口：开始时 tcp/1234 被上一轮活跃会话占用（QEMU `observe_would_block.sh` +
+已连接 gdb），按"被占即停"未启动；该会话自行退出、端口转空后确认空闲再执行，全程
+未触碰他方进程。第一段在 HS `_enter_formal_boot_kernel`（0x80200534）命中读出
+kernel_base=**0x5b877000**（与 §353/§357 同值）后 `delete`，第二段武装
+kernel_base+0xfa328=0x5b971328，每次命中读 u32@($sp+0x264)：slot 序列
+**0,0,0,0,0**（5 次命中，sp 均 0x5c2d5080），**没有 10**，无候选返回地址可报。
+第 5 次 in-loop `continue` 后无更多命中、也无错误输出，目标持续运行至 180s 墙钟
+看门狗杀 QEMU（gdb 侧 Remote connection closed）；40 次上限未达。第 2–5 次命中本身
+证明 commands 内 `continue` 恢复机制工作，故第 5 次后无交付无法区分 guest 真实
+不再经过该 PC 与 §356 已证的 gdb+QEMU stub 状态机停止交付，与 §356 纯 CLI 轮
+5 命中形态一致；本 5 点非 op7 完成点，与 §357 的 39×(-1) 口径不冲突、不构成修正。
+原 raw 前后 sha256 均 `5b99c81f…` 不变；写盘由私有副本
+`target/review-2026-09-30/return-slot/run.raw` 承载，跑后 `d23f7f71…` 与 §352/§354
+各轮同值。证据 `target/review-2026-09-30/return-slot/{stage1.log,stage2.log,
+slots.log,qemu.log,gdb-stage1.gdb,gdb-stage2.gdb,gdb-stage2.gdb.tmpl,
+run-return-slot.sh,NOTES.md}`。**5.3/5.7 保持 `[ ]`**。
+
+## 359. `armed_key().is_none()` 失败立即数（base+0xba144）与 `transact_anonymous` 体内 0xa 立即数（base+0xfa758）只武装复跑：三轮各 180s 均 0 次命中；命中前不得归因 Package 64 次耗尽（2026-09-30）
+
+按父代理指定的只读硬件断点协议对 §352 同一 raw（sha `5b99c81f…`）做三个 one-shot
+观察轮：纯 GDB 命令文件、无 Python stop 回调、`continue` 不出现在循环内——每次
+命中即 printf pc/ra/a0 并读停点 guest 两字节后 `quit`；0 命中也按 180s 墙钟看门狗
+收尾。武装偏移全部先对当前 ELF `llvm-objdump`/`llvm-nm` 现核（不沿用旧文档地址）：
+`preflight_anonymous_view_reservation` 起点 `0xb9f42`，其 `armed_key().is_none()`
+失败臂是 `0xba144` 的 `4529 li a0,0xa`（`crates/sos-kernel/src/fault.rs:9026–9028`，
+`KernelStatus::WouldBlock`=10），函数 ret 在 `0xba162`；`transact_anonymous` 起点
+`0xfa38e`（至 `0xfb362`），体内恰两条 `0xa` 立即数 `0xfa648` 与 `0xfa758`（后者
+紧跟 `beq s8,a0`）。执行前及每轮前 tcp/1234 空闲自检通过，未触碰他方进程；每轮
+从 pristine raw 现拷私有副本（§352–358 同协议），写盘由副本承载。
+
+三轮 stage 1 均在 HS `_enter_formal_boot_kernel`（0x80200534）命中读出
+kernel_base=**0x5b877000**（与 §353/§357/§358 同值）后 `delete`，`info breakpoints`
+回显 `No breakpoints, watchpoints, tracepoints, or catchpoints.` 确认为空。stage 2
+只武装单点、单次 `continue`：
+
+- 轮 1、轮 2：`kernel_base+0xba144` = **0x5b931144**，各挂满 180s 看门狗杀 QEMU
+  （gdb 侧 `Remote connection closed`），**0 次命中**，无 pc/ra 可报。
+- 轮 3（父代理第二口径）：`kernel_base+0xfa758` = **0x5b971758**，同形态
+  **0 次命中**，无 pc/ra 可报。
+
+未命中故停点 guest 字节核对不适用；两地址 ELF 侧字节 `4529` 已静态核对。该两段
+会话形态在 §358 已证能即时交付停点（前 5 次秒级命中），本轮全程单次 `continue`、
+无 §356 的多次 stop/continue 循环，故 0 命中不能完全排除 stub 状态机因素，但更
+支持 guest 在完整 boot 窗口内未经过这两个 PC；三份私有副本终态 sha 均
+`d23f7f71…` 与 §352/§354/§358 各轮同值，与跑满窗口一致。
+
+过程记录：轮 1 后父代理质疑实际武装了 `0x5b971344`（=base+0xfa344，§358 的
+0xfa328 邻区）；生成命令文件 `gdb-stage2-run1.gdb`（`hbreak *(0x5b877000+0xba144)`）
+与 gdb 自身回显（`ARMING kernel_base+0xba144 = 5b931144`、
+`Hardware assisted breakpoint 1 at 0x5b931144`）证明该质疑不成立。按父代理指示
+停 QEMU（其时 180s 看门狗已收尾本轮）、以 pristine 现拷副本复跑一轮（轮 2，同
+0 命中）；父代理随后指示 0 命中不再复跑同地址，改核 `0xfa758`（轮 3）。轮 1 启动
+前另有一次 runner 侧 grep 措辞不匹配的 abort（gdb 17.2 空断点表回显措辞与预期
+不同；该次 HS 命中与 kernel_base 读数本身有效），存档
+`stage1-attempt1-aborted.log`。
+
+原 raw 每轮跑前跑后 sha256 均 `5b99c81f…` 不变。**在取得命中前，不把 armed_key
+缺席臂（0xba144）或 `transact_anonymous` 的 0xa 立即数（0xfa648/0xfa758）写成
+Package 64 次耗尽的原因或唯一原因，也不写密钥问题已修复；5.3/5.7 保持 `[ ]`。**
+证据 `target/review-2026-09-30/armed-key/{gdb-stage1.gdb,gdb-stage2.gdb.tmpl,
+gdb-stage3.gdb.tmpl,gdb-stage2-run1.gdb,stage1-run1.log,stage2-run1.log,
+stage1-run2.log,stage2-run2.log,stage1-fa758.log,stage3-fa758.log,hit-run1.log,
+hit-fa758.log,qemu-run1.log,qemu-run2.log,qemu-fa758.log,run-armed-key.sh,
+run-armed-key-fa758.sh,run.raw,run-fa758.raw}`。
+
+## 360. Package 耗尽臂 5 追加末步 step u32——host 可分辨 64 次轮询停在哪一步，guest 未重编（2026-09-30）
+
+§352 的 guest 读数只到 arm=5：64 次 `HEAP_PROGRESS_LIMIT` poll 走满，但该路径既包含 `poll_with`
+的三种 `Progress::Pending`（descriptor close 后、TakeResult `WouldBlock`、阶段末尾），也包含
+`poll_error` 吞掉的 `DeadlineExceeded`/`ClockEpochMismatch`/`AuditUnavailable`，§353–359 各轮
+观察都无法说出最后一次 poll 停在哪一步。本切片只给 host 源码加末步记录：不改 `Progress`、不新增
+枚举、不动 `HEAP_PROGRESS_LIMIT`=64 与 `PACKAGE_CALL_DEADLINE_TICKS`，对外 `KernelCallError`
+与错误吞掉语义不变。
+
+实现（host 侧）：
+
+- `crates/runtime-native/src/memory.rs`：`AnonymousMemory` 增私有 `last_step: u32`（初始 0）与
+  `pub fn last_step()`。`poll_with` 原循环体移入私有 `poll_step`（新增 `&mut u32` 出参），
+  `poll_with` 在返回前写 `last_step`：三处 Pending 各自记录 1（descriptor close 后）、2
+  （TakeResult `WouldBlock`）、3（阶段末尾）；其余终态由 `terminal_error_step` 按返回值分类——
+  4=`Kernel(DeadlineExceeded)`、5=`Kernel(ClockEpochMismatch)`、6=`Kernel(AuditUnavailable)` 或
+  `Protocol` 的 `Transport` 携带此三态（与 `bootstrap_heap::poll_error` 的吞掉集合一致）、7=其它
+  一切终态返回（`Idle`/`Completed`/`Poisoned`/其它错误）。`#[cfg(target_os = "scriptos")]` 的
+  `poll()` 不变。
+- `crates/runtime-native/src/heap.rs`：`NativeHeap::last_step()` 转发 memory client 的值。
+- `crates/system-services/src/bootstrap_heap.rs`：`DrivenHeapError` 增 `pub step: u32`——仅两个
+  exhaustion=5 出口取 `heap.last_step()`，其余构造点一律 `step: 0`；`*_with` 包装仍
+  `map_err(|e| e.error)`，返回类型与错误值不变。
+- `crates/system-services/src/bin/package.rs`：`fail_with_exhaustion` 增 `step` 参数，仅
+  `exhaustion == Some(5)` 时在 stage/status/5 之后向失败摘要追加第 4 个 u32（前缀仍
+  `ScriptOS Package Failure v1\0`）；exhaustion 臂 1–4 仍是三段 u32、exhaustion=0、其它 stage
+  与 ready 出口字节不变。`fail()` 传 `step=0`，`fail_heap` 传 `driven.step`。
+
+step 编号：1=descriptor close 后 Pending、2=TakeResult `WouldBlock`、3=阶段末尾 Pending、
+4=`Kernel(DeadlineExceeded)`、5=`Kernel(ClockEpochMismatch)`、6=`Kernel(AuditUnavailable)`
+（含 `Transport` 携带同三态）、7=其它终态返回。
+
+验证（全部 host 侧；本轮未重编任何 guest ELF、未重签 raw、未跑 QEMU）：
+
+- `cargo test -p scriptos-system-services --lib bootstrap_heap --features c4-memory-import
+  -- --test-threads=8`：**10 passed; 0 failed; 0 ignored; 244 filtered out**（§351 的 9 项 +
+  1 项新增回归：bootstrap fake 的 Invocation Take 分支仿 `runtime-native/src/memory/tests.rs`
+  的同名开关加 `take_would_block` 计数、不新造框架，恒 `WouldBlock` 走满 64 次 →
+  `exhaustion`=5、`step`=2、恰一次 MM start、pending request 不变；既有 AuditUnavailable 走满轮
+  补 `step`=6 断言）。
+- `cargo test -p runtime-native --lib memory -- --test-threads=8`：**1 passed; 0 failed; 14
+  filtered out**——原样执行时 `runtime-native` 的 `memory`/`heap` 模块不参与编译（模块受
+  `c4-memory-import` 门控，与 §351 记录的 system-services 情形相同），"memory" 过滤只命中 1 条
+  trap 测试，对本次改动零覆盖；故按模块 cfg 补 feature 复跑 `cargo test -p runtime-native --lib
+  memory --features c4-memory-import -- --test-threads=8`：**11 passed; 0 failed; 22 filtered
+  out**（`memory::tests` 既有行为回归全部通过，证明 `poll_with` 重构未改任何可观察行为）。
+- `scriptos-package` RV64 check-only（`RUSTC` 显式指向 nightly-2026-07-20 rustc 后
+  `cargo check -p scriptos-system-services --bin scriptos-package --features
+  c4-memory-import,package-verification --target targets/scriptos-rv64.json -Z
+  json-target-spec -Z build-std=core,alloc,compiler_builtins`，check-only 只产 rmeta 不产 ELF；
+  本机 `cargo` 非 rustup 代理故不用 `+toolchain` 语法）：通过。`fail_with_exhaustion` 只在
+  scriptos target 下编译，host 测试不覆盖该 bin。
+- `rustfmt --check` 触碰的五个源文件 clean。
+
+边界：可分辨末步的能力目前只在 host 源码；已签镜像里的 guest ELF/profile/raw 未重建未重签，
+已签镜像上 arm=5 的三段摘要不变。step=2 目前只是 host 测试值，**无任何 guest 读数**；只有
+guest 重编后下一次 arm=5 的 Heap ReadyFailed 才会出现四段摘要。**5.3/5.7 保持 `[ ]`**。
+
+## 361. Package 堆末步 step u32 编入签名镜像；guest 读出 step=3，arm=5 的 64 次轮询停在"阶段末尾 Pending"（2026-09-30）
+
+§360 的第 4 个摘要字（`DrivenHeapError::step`）已通过 host 测试但无 guest 读数。本切片不改任何
+逻辑，按 `verify-formal-abi.sh` 同参把 §360 的源码编进 guest 并做一次只读硬件断点观察。
+
+构建与验证链：
+
+- 只重建 `scriptos-package`（nightly-2026-07-20、package codegen contract 含 `lto=fat`，
+  `-Z build-std=core,alloc,compiler_builtins`、features `c4-memory-import,package-verification`，
+  不重建其它根）：ELF `e83344da…`→`740787dd5f560648deaf264a3147f59cc7d338077affba4045c94f72fca75964`，
+  其余十根 ELF 与 `scriptos-native-contract-probe` sha 逐一不变（pre/post-build-identities.txt）。
+- `build-c3-profile-source` 按脚本 426–470 行同一参数生成两次，`cmp -s` 逐字节相同（48B 公开
+  provenance fixture 按脚本 420 行 printf 原样执行，只写 `target/review-2026-09-30/heap-step/`，
+  与 boot key 路径不同）；页预算按 profile-regen 同一算法（measure-pages.py：llvm-readelf
+  PT_LOAD→virtual/preserve/resident，加 startup 页与 128KiB 栈及两端 guard）实测：package 根
+  175/111/173 ≤ 1024×3，十一根合计 1681/1340/1659 ≤ 4096/2048/2048，ADMISSION-OK。通过后才
+  覆盖 checked profile：`8b56881f…`→`15b74f09e019ddde1156067f11978d13395642fb8b58aa59235a626035dbf995`。
+- HS/kernel 按脚本 profile 比较之后的块（476–499 行）重编：HS `e725a966…`→`7034d384…`
+  （813160 bytes）、kernel `5d4c3609…`→`cf3d4821…`（2436400 bytes），大小与上一轮相同。
+- `build-c3-raw-image` 按 3022–3082 行同一参数签出新 raw
+  `target/review-2026-09-30/heap-step/formal-c3.raw`：100663296 bytes = `FORMAL_RAW_IMAGE_BYTES`，
+  sha256 `5f5ca64f5122a7d4f74695f3d83e5eb711665a7123ef14af7c3d80ab28fde738`；epoch6 boot key
+  仅经 `SCRIPTOS_C3_BOOT_SIGNING_KEY` 传路径，字节未读/未复制/未新造。
+- formal 夹具（stable rustc、`RUST_MIN_STACK=67108864`、features `formal-c3,c4-memory-import`）：
+  先以不存在路径实证真读镜像——exit 101、panicked at
+  `crates/sos-kernel/src/boot_generation.rs:3012:41`（`Os { code: 2, kind: NotFound …}`）；再以
+  真路径 `1 passed; 0 failed; 0 ignored; 0 measured; 1079 filtered out`。
+
+guest 观察（§352 同一协议：全 Z1 硬件断点、只读、tcp/1234 空闲、180s 墙钟、无 continue 循环）：
+
+- 符号现取（llvm-nm -a，本轮 ELF）：HS `_enter_formal_boot_kernel`=0x80200534；kernel
+  `formal_handle_ordinary_ready_failed` 链接偏移 0xeee22（与 §348/§350/§352 同值），与
+  `formal_trap_entry` [0x25c,0x3d0)、`formal_restore_leaf` [0x460,0x53c) 不相交。HS 停点一次读
+  kernel_base=0x419b6000（BootKernelTrapFrame+0x100，页对齐校验通过）后 delete，
+  `info breakpoints` 确认为空；随后只武装 0x41aa4e22 = kernel_base+0xeee22 一点，
+  不在 trap/restore 下断点。
+- 首次命中即读 trap frame（帧基 a3=0x42714ce0，kernel 窗口内）：op=4（BootRootReadyFailed）、
+  status=14=`KernelStatus::ResourceExhausted`、digest 32 字节
+  `4360fcabe13f139a58f011d40d2d4bb69e10fec80c0d13310645587ba62ae65b`（a2..a5 小端拼接，完整读出），
+  sepc=0x81640f14；读完即 quit，无第二次命中。
+- 整段比较：七候选 BLAKE3(prefix‖u32le 9‖u32le 14‖u32le 5‖u32le STEP)、STEP∈1..7 由 host
+  独立重算一次（step-candidates.txt，与任务下达的七值逐字一致；匹配器正/负例自测通过），
+  observed 与 STEP 3 候选整段相等 → **step=3**。这只是否定：最后一次 poll 不是描述符 close（1）、
+  TakeResult WouldBlock（2）、DeadlineExceeded（4）、ClockEpochMismatch（5）或
+  AuditUnavailable（6）。step 3 是 `poll_step` 末尾的共用落点，Clock、Snapshot、Start、
+  Wait、Cancel、收到 `Failed(Pending)` 的 Take、以及无回复的 Close 都会落到这里，这一次
+  读数不能从中挑出阶段。前 63 次 poll 的 step 也没有记录。不要把它写成 MM 一直回 Pending。中间 4 字节不是 STEP：STEP 是送进 BLAKE3 的第 4 个 u32，
+  由整段相等唯一确定。
+- 过程记录：第 1 次观察尝试因驱动脚本 `-ex "target remote :1234"` 与命令文件内同一命令重复
+  连接被拒（`could not connect: Connection refused`），gdb 退出连带 gdbstub 终止 QEMU；guest
+  未运行（`-S` 未恢复）、run.raw 保持 `5f5ca64f…` 逐字节不变。修正为单次连接后第 2 次成功
+  （07:04:25 HS 命中、07:05:27 ReadyFailed 命中，墙钟 ~63s；GDB 停顿计入 guest 单调时钟，
+  §280 已证，host 间隔不换算 guest 内在时序）。
+- 原 raw 不变：`1f901b29…`（§345）、`1890ae93…`（§350）、`5b99c81f…`（§352）跑前跑后 sha
+  逐一相同；本轮新 raw 跑前跑后 `5f5ca64f…` 相同（guest 写盘由私有副本 run.raw 承载，跑后
+  `a48923c9…`）。
+
+边界：step=3 是这一次 Package Heap/ResourceExhausted 失败的分类读数，不外推为恒定值；新代码
+进镜像由整段匹配四段公式证明，"Package 耗尽"本身未修复。本轮只武装 ordinary ready_failed
+一点，Ready 计数、其它 root 失败与否无证据不判定，七 ≠ 十一；`HEAP_PROGRESS_LIMIT`=64 与
+`PACKAGE_CALL_DEADLINE_TICKS` 未动。证据 `target/review-2026-09-30/heap-step/`。
+**5.3/5.7 保持 `[ ]`**。
+
+## 362. Package 耗尽臂 5/step 3 追加 phase u32——host 可分辨 64 次轮询停在哪一阶段，guest 未重编（2026-09-30）
+
+§361 的 guest 读数停在 step=3，但 step 3 是 `poll_step` 末尾的共用落点：Clock、Snapshot、Start、
+Wait、Cancel、收到 `Failed(Pending)` 的 Take、以及无回复的 Close 都会落到这里，一次读数挑不出
+阶段。本切片只补"该落点进入的是哪个 Phase"这一条 host 诊断，不改 `Progress`、不改 `step` 编号、
+不动 `HEAP_PROGRESS_LIMIT`=64 与 `PACKAGE_CALL_DEADLINE_TICKS`，对外 `KernelCallError` 与错误
+吞掉语义不变；Package 耗尽本身仍未修复。
+
+实现（host 侧）：
+
+- `crates/runtime-native/src/memory.rs`：`AnonymousMemory` 增私有 `last_phase: u32`（初始 0）与
+  `pub fn last_phase()`。`poll_step` 在主 `match p.phase` 之前以 `let entered = p.phase;` 记下
+  **本次 match 进入**的阶段，在落到共用落点 `*step = 3` 之前用显式 match 把 `entered` 映射为
+  编号写入 `last_phase`——是进入时的阶段，不是臂内推进后的下一阶段；`poll_with` 对 step≠3 的
+  返回把 `last_phase` 归 0，使 `last_phase()` 只在最近一次 poll 恰为 step 3 落点时非 0。
+- `crates/runtime-native/src/heap.rs`：`NativeHeap::last_phase()` 转发 memory client 的值。
+- `crates/system-services/src/bootstrap_heap.rs`：`DrivenHeapError` 增 `pub phase: u32`——两个
+  exhaustion=5 出口仅当 `heap.last_step() == 3` 取 `heap.last_phase()`，否则 0；其余全部构造点
+  一律 `phase: 0`；`*_with` 包装仍 `map_err(|e| e.error)`，返回类型与错误值不变。
+- `crates/system-services/src/bin/package.rs`：`fail_with_exhaustion` 增 `phase` 参数，仅
+  `exhaustion == Some(5) && step == 3` 时在 stage/status/5/step 之后向失败摘要追加第 5 个 u32
+  （前缀仍 `ScriptOS Package Failure v1\0`）；step≠3 仍只到 step（四段），臂 1–4 仍三个 u32，
+  其它 stage 与 ready 出口字节不变。`fail()` 传 `phase=0`，`fail_heap` 传 `driven.phase`。
+
+phase 编号：1=Clock、2=Snapshot、3=Start、4=Wait、5=Cancel、6=Take、7=Close；Poisoned 在该落点
+之前返回、不编号（显式 match 中映射为 0，仅保穷尽）。编号是"进入 match"时的阶段，Take 之后臂内
+推进出的 Close、Clock 之后推进出的 Start/Wait 等都不改变已记录值。
+
+验证（全部 host 侧；本轮未重编任何 guest ELF、未重签 raw、未跑 QEMU）：
+
+- `cargo test -p scriptos-system-services --lib bootstrap_heap --features c4-memory-import
+  -- --test-threads=8`：**11 passed; 0 failed; 244 filtered out**（§360 的 10 项 + 1 项新增
+  回归：第一次内核调用成功、走 Clock 落点的最短 step-3 路径；此后每 3 次成功 1 次、间隔
+  `DeadlineExceeded` 被吞，64 次轮询恰停在第 64 次 Clock 落点 → `exhaustion`=5、`step`=3、
+  `phase`=1、恰好 64 次调用、pending request 不变；既有 exhaustion 5 的 step 6/step 2 两用例
+  补 `phase`=0 断言）。该用例只打到 Clock=1：step-3 序列穿过 Start/Wait/Take/Close 且永不完成
+  需要 provider 持续回 `Failed(Pending)` 驱动 Close→Clock 循环，bootstrap fake 的 `Failed`
+  回复是一次性的，现有 fake 无法稳定打到更深阶段；Clock=1 只是 host 测试值。
+- `cargo test -p runtime-native --lib memory --features c4-memory-import
+  -- --test-threads=8`：**12 passed; 0 failed; 22 filtered out**（§360 的 11 项 + 1 项新增
+  `last_phase` 用例：Reserve 无描述符路径连续三个 step-3 落点依次记录 Clock=1、Start=3、
+  Wait=4，随后的 Transport 步 6 终态返回把 `last_phase` 归 0）。
+- `scriptos-package` RV64 check-only（同 §360 命令形：`RUSTC` 显式指向 nightly-2026-07-20
+  rustc，`cargo check -p scriptos-system-services --bin scriptos-package --features
+  c4-memory-import,package-verification --target targets/scriptos-rv64.json -Z
+  json-target-spec -Z build-std=core,alloc,compiler_builtins`，check-only 只产 rmeta 不产
+  ELF）：通过。`fail_with_exhaustion` 只在 scriptos target 下编译，host 测试不覆盖该 bin。
+- `rustfmt --check` 触碰的六个源文件 clean。
+
+边界：可分辨阶段的能力目前只在 host 源码；已签镜像里的 guest ELF/profile/raw 未重建未重签，
+§361 的 guest 读数（digest `4360fcab…`，四段摘要 stage/status/5/3）仍是唯一 guest 事实，
+**没有任何 phase 的 guest 读数，Clock=1 等编号不得写成已在 guest 上看到**。只有 guest 重编后
+下一次 arm=5 且 step=3 的 Heap ReadyFailed 才会出现五段摘要；step≠3 与臂 1–4 摘要长度不变。
+`HEAP_PROGRESS_LIMIT`=64 与 `PACKAGE_CALL_DEADLINE_TICKS` 未动。**5.3/5.7 保持 `[ ]`**。
+
+## 363. Package 堆 phase u32 编入签名镜像——首个 ReadyFailed 命中为 Identity 恢复失败，Package 堆阶段无读数（2026-09-30）
+
+§362 的第 5 个摘要字（`DrivenHeapError::phase`）已通过 host 测试但无 guest 读数。本切片不改任何
+逻辑，按 `verify-formal-abi.sh` 同参把 §362 的源码编进 guest，并按 §352/§361 同一协议做一次只读
+硬件断点观察。
+
+构建（与 §361 完全同参；其余十根不重建）：
+
+- 只重建 `scriptos-package`（nightly-2026-07-20、package codegen contract 含 lto=fat）：
+  ELF `740787dd…`→`36e18aaa…`，其余十根 ELF 与 `scriptos-native-contract-probe` sha 逐一不变
+  （pre-build-identities.txt / post-package-build-identities.txt，观察后复验 post-run-identities.txt）。
+- `build-c3-profile-source` 按脚本 426–470 行同参两次生成 `cmp -s` 逐字节相同
+  （profile-run1.rs == profile-run2.rs，48B 公开 provenance fixture 按脚本 420 行 printf 原样执行、
+  只写本轮证据目录）后安装 checked profile `15b74f09…`→`8f96968d…`；页预算 measure-pages.py
+  （profile-regen 同一算法）十一根合计 virtual=1681 preserve=1340 resident=1659 ≤ 4096/2048/2048、
+  ADMISSION-OK（package 根 175/111/173 ≤ 1024×3，page-budget-measurement.txt）。
+- HS/kernel 按脚本 profile 比较之后的块重编：HS `7034d384…`→`c768c8be…`（813160 bytes）、
+  kernel `cf3d4821…`→`4741db61…`（2436400 bytes），大小不变。
+- `build-c3-raw-image` 按 3022–3082 行同参签出新 raw `target/review-2026-09-30/heap-phase/
+  formal-c3.raw`（100663296 bytes = `FORMAL_RAW_IMAGE_BYTES`，sha `7803feeb…`；epoch6 boot key
+  仅经 `SCRIPTOS_C3_BOOT_SIGNING_KEY` 传路径，字节未读/未复制/未新造）。
+- formal 夹具（stable rustc，`RUST_MIN_STACK=67108864`）：`SCRIPTOS_FORMAL_C3_RAW_IMAGE` 指向
+  不存在路径 exit 101、panicked at `crates/sos-kernel/src/boot_generation.rs:3012:41` NotFound
+  （kernel-test-panic-path.log），再以真路径 **1 passed; 0 failed; 1079 filtered out**
+  （kernel-test.log）——夹具确实从盘上读镜像。
+
+观察（全 Z1、只读、1234 空闲、180s 墙钟、单次连接，无 §361 第一次尝试的双重 `target remote`
+形态；无 continue 循环，首次命中读完即 quit）：
+
+- 符号现取：HS `_enter_formal_boot_kernel`=0x80200534（llvm-nm -a，c768c8be…）；kernel ELF
+  （PIE，链接基址 0）里唯一以 `formal_handle_ordinary_ready_failed` 结尾的符号 0xeee22
+  （4741db61…现取），与 trap/restore 禁区 formal_trap_entry [0x25c,0x3d0)、formal_restore_leaf
+  [0x460,0x53c) 不相交。HS 停点读 kernel_base=0x401c7000（页对齐）后 delete，
+  `info breakpoints` 输出 "No breakpoints…" 确认为空；武装 0x402b5e22 = base+0xeee22。
+- 命中一次（启动后 ~64s）。trap frame（a3=0x40fa5ce0，kernel 窗口内）：
+  frame+0x50 = a0 = 0x4（BootRootReadyFailed op）；a1 低 32 位（frame+0x58）= 0x16 =
+  **22 = `KernelStatus::WrongState`**；digest（frame+0x60 起 32 字节，按 a2..a5 小端拼）
+  = `39071998c0de74b4b70b18c79909cc621ff7c41ed147e8560965c82395fe6032`；sepc = 0xaf9d8bfa
+  （gdb.log）。
+- **整段比较：与七个 PHASE 候选（Clock 33de9f9b…/Snapshot 979fa4b0…/Start f7473393…/
+  Wait 09517808…/Cancel 13bd4e79…/Take a54361b8…/Close 7fe999c0…）逐一整段相等比较全部不等
+  = 无匹配**。七候选由 host 侧独立工具重算（target/tmp/heap-phase-b3check，blake3 1.8.6），
+  与任务下达的七值逐字一致；匹配器正例（喂 Wait 值命中）与负例（喂 §361 step-3 digest
+  `4360fcab…`，与七个候选全不等）自测通过（phase-candidates.txt、digest-crosscheck.txt）。
+  观测 digest 的任何中间字节不得叫 PHASE；PHASE 是送进 BLAKE3 的第 5 个 u32，由整段相等唯一
+  确定，而本次整段不相等。
+- 该 digest 整段等于 `BLAKE3("ScriptOS Identity Failure v1\0" ‖ u32le 5 ‖ u32le 22 ‖ u32le 1 ‖
+  u32le 0)`（host 侧 identity-check 独立重算整段相等）：即 Identity 根 `Stage::Recovery`(5)
+  的恢复失败摘要——`KernelStatus::WrongState`(22)、class 1 = `ReadError::Protocol`、detail 0
+  （`crates/system-services/src/identity_raw.rs` `recovery_failure` 的
+  `RecoveryError::Source(ReadError::Protocol(_))` 臂；调用点 `bin/identity.rs:94` 以
+  `Stage::Recovery` 调用并 `boot_root_ready_failed`，与 op=4/status=22 读数一致）。Identity 根
+  ELF 与 §361 相同（`f2c88188…`，未重编），该读数不来自 Identity 重编；首个 ReadyFailed 从
+  §361 的 Package Heap 耗尽变为本轮 Identity 恢复失败的原因本轮未查因。
+
+边界（只写看到的）：本轮只停了**第一次** ReadyFailed——它是 Identity 恢复失败，不是 Package 的
+Heap 耗尽；**§362 的 phase 编号在本轮 guest 上没有任何读数**，Clock=1 等编号仍只是 host 测试值，
+只有 guest 重编后下一次 arm=5 且 step=3 的 Heap ReadyFailed 五段摘要才会给出阶段。Package 耗尽
+与 Identity 恢复失败均未修复、未查因。本轮无 Ready 计数、无其它 handler 断点；root 身份由整段
+digest 相等判定，不做外推。`HEAP_PROGRESS_LIMIT`=64 与 `PACKAGE_CALL_DEADLINE_TICKS` 未动。
+
+sha 守卫：四份旧 raw 全程 `1f901b29…`/`1890ae93…`/`5b99c81f…`/`5f5ca64f…` 不变；本轮新 raw 前后
+sha 不变（`7803feeb…`，从未挂载；guest 写盘落在私有副本 run.raw 上，跑后 `b6a01c9b…`）；
+十二个 ELF 观察前后 sha 逐一不变。证据 `target/review-2026-09-30/heap-phase/`。
+
+**5.3/5.4/5.7 保持 `[ ]`**。
+
+## 364. Identity 恢复失败 Protocol detail 显式编号——host 可分辨协议错误变体，guest 未重编（2026-09-30）
+
+§363 的只读断点读出 Identity `Stage::Recovery`(5) 恢复失败摘要
+`BLAKE3("ScriptOS Identity Failure v1\0" ‖ u32le 5 ‖ u32le 22 ‖ u32le 1 ‖ u32le 0)`：
+class 1 = `ReadError::Protocol`、detail 0。但旧 `Protocol(_)` 臂写死常量 0，
+`RawStoreServiceProtocolError` 的五个变体（InvalidShape、UnsupportedOperation、
+NonCanonicalReply、Transport(KernelStatus)、Delivery(KernelStatus)，枚举无 `repr`）全部折叠成
+同一个 0，§363 那次失败到底是哪个变体无从知道。
+
+改动（只动 `crates/system-services/src/identity_raw.rs` `recovery_failure` 的 Protocol 臂、
+`WRONG_STATE` 常量提为模块级，及 host 测试）：
+
+- `Protocol(error)` 仍报告 `KernelStatus::WrongState`、class 仍 1；detail 改显式 match
+  （枚举无 `repr`，禁 `as u32`）：InvalidShape=1、UnsupportedOperation=2、NonCanonicalReply=3、
+  `Transport(status)`=4、`Delivery(status)`=5。
+- `Transport`/`Delivery` 在 detail 后再追加 `status as u32`（`KernelStatus` 有 `repr(u32)`）：
+  前三个变体仍四段 `[stage, 22, 1, detail]` 不变长，后两个是五个 u32。
+- 前缀 `ScriptOS Identity Failure v1\0`、stage，以及 Kernel/Provider/Body/History/ObjectBinding
+  各类的字节全部不变。
+
+host 验证：`cargo test -p scriptos-system-services --lib identity_raw -- --test-threads=8`
+8 passed/0 failed。`recovery_failure_keeps_kernel_formula_and_appends_class_and_detail_to_other_classes`
+的 Protocol 断言由 `InvalidShape`→`&[5, 22, 1, 0]` 改为 `&[5, 22, 1, 1]`，新增
+`UnsupportedOperation`=`&[5, 22, 1, 2]`、`NonCanonicalReply`=`&[5, 22, 1, 3]`、
+`Transport(KernelStatus::WouldBlock)`=`&[5, 22, 1, 4, 10]`、
+`Delivery(KernelStatus::WouldBlock)`=`&[5, 22, 1, 5, 10]`（`WouldBlock = 10` 先核对
+`shared/src/kernel_abi.rs` 的显式赋值再写入）。`scriptos-identity` RV64
+nightly-2026-07-20 check-only（同 §362 命令形：`RUSTC` 显式指向 nightly-2026-07-20 rustc，
+`cargo check -p scriptos-system-services --bin scriptos-identity --target
+targets/scriptos-rv64.json -Z json-target-spec -Z build-std=core,alloc,compiler_builtins`，
+只产 rmeta 不产 ELF）通过，仅既有的 3 处 nightly 弃用提示，未混入 API 更新。
+
+边界（只写看到的）：本轮只改 host 源码与 host 测试，**guest 未重编、未重签、未跑 QEMU**，
+Identity 根 ELF 仍 `f2c88188…`；**§363 上一轮镜像读出的 detail 0 来自旧臂的常量折叠，不能反推
+那次失败的 Protocol 变体**——只有 guest 重编后下一次 Identity 恢复失败摘要的 detail（以及
+Transport/Delivery 的第五段 status）才能给出变体。本轮不改 `bin/identity.rs` 调用点、不改
+Package 堆、`HEAP_PROGRESS_LIMIT`/`PACKAGE_CALL_DEADLINE_TICKS` 未动。
+
+**5.4/5.7 保持 `[ ]`**。
+
+## 365. Identity Protocol 变体编号编入签名镜像——首个 ReadyFailed 读出 Transport(DeadlineExceeded)（2026-09-30）
+
+§364 的显式变体编号已通过 host 测试但无 guest 读数。本切片不改任何逻辑，按
+`verify-formal-abi.sh` 同参把 §364 的源码编进 guest，并按 §352/§361/§363 同一协议做一次
+只读硬件断点观察。
+
+构建（与 §361/§363 同形；只动 identity 根）：
+
+- 编入前复跑 host `cargo test -p scriptos-system-services --lib identity_raw
+  -- --test-threads=8`：8 passed/0 failed/183 filtered——待编入源码就是 §364 测过的版本。
+- 只重建 `scriptos-identity`（nightly-2026-07-20、identity codegen contract、脚本 338–347 行
+  identity 支路：build-std=core,compiler_builtins、features c4-memory-import、target
+  `targets/scriptos-rv64.json`）：ELF `f2c88188…`→`c5806fd5…`（165064→165312 bytes），其余十根
+  ELF 与 `scriptos-native-contract-probe` sha 逐一不变
+  （pre-build-identities.txt / post-build-identities.txt，观察后复验 post-run-identities.txt）。
+- `build-c3-profile-source` 按脚本 426–470 行同参两次生成 `cmp -s` 逐字节相同
+  （profile-run1.rs == profile-run2.rs，sha `6bd573c9…`；48B 公开 provenance fixture 按脚本
+  420 行 printf 原样执行、只写本轮证据目录）；与旧 checked profile 的 diff 只有 identity 根
+  四个 digest（root_image_plan/execution_context/root_image_bytes/package_revision）。页预算
+  measure-pages.py：identity 根 67/46/65 ≤ 1024×3，十一根合计 virtual=1681 preserve=1340
+  resident=1659 ≤ 4096/2048/2048、ADMISSION-OK（page-budget-measurement.txt）后才安装 checked
+  profile `8f96968d…`→`6bd573c9…`。
+- HS/kernel 按脚本 profile 比较之后的块重编：HS `c768c8be…`→`cfa34956…`（813160 bytes）、
+  kernel `4741db61…`→`7a3c6d9d…`（2436400 bytes），大小不变。
+- `build-c3-raw-image` 按 3022–3082 行同参签出新 raw `target/review-2026-09-30/identity-protocol/
+  formal-c3.raw`（100663296 bytes = `FORMAL_RAW_IMAGE_BYTES`，sha `404f7a82…`；epoch6 boot key
+  仅经 `SCRIPTOS_C3_BOOT_SIGNING_KEY` 传路径，字节未读/未复制/未新造）。
+- formal 夹具（stable rustc，`RUST_MIN_STACK=67108864`）：`SCRIPTOS_FORMAL_C3_RAW_IMAGE` 指向
+  不存在路径 exit 101、panicked at `crates/sos-kernel/src/boot_generation.rs:3012:41` NotFound
+  （kernel-test-panic-path.log）；正路径第一次误用相对路径时同形 NotFound（夹具按进程 CWD
+  解析路径，另证镜像确实从盘上读），改绝对路径后 **1 passed; 0 failed; 1079 filtered out**
+  （kernel-test.log）。
+
+观察（全 Z1、只读、1234 空闲、180s 墙钟、单次连接；无 continue 循环，首次命中读完即 quit）：
+
+- 符号现取：HS `_enter_formal_boot_kernel`=0x80200534（llvm-nm -a，cfa34956…）；kernel ELF
+  （PIE，链接基址 0）里唯一以 `formal_handle_ordinary_ready_failed` 结尾的符号 0xeee22
+  （7a3c6d9d…现取），与 trap/restore 禁区 formal_trap_entry [0x25c,0x3d0)、formal_restore_leaf
+  [0x460,0x53c) 不相交。HS 停点读 kernel_base=0x5c0e1000（页对齐）后 delete，
+  `info breakpoints` 输出 "No breakpoints…" 确认为空；武装 0x5c1cfe22 = base+0xeee22。
+- 命中一次（observe.sh 启动后 ~63s）。trap frame（a3=0x5cebfce0，kernel 窗口内）：
+  frame+0x50 = a0 = 0x4（BootRootReadyFailed op）；a1 低 32 位（frame+0x58）= 0x16 =
+  **22 = `KernelStatus::WrongState`**；digest（frame+0x60 起 32 字节，DG0..DG3 小端拼，
+  完整读出）= `68fa1e183bdfe0ffbd04f4429c15dddb2192b81eeba8e4b26b6dc1160d6a6c56`；
+  sepc = 0x93a6d966（gdb.log）。
+- **变体判定（只做整段 32 字节相等，digest 的任何中间 4 字节不得叫 detail）**：固定三条
+  class 1 候选由 host 侧独立工具重算（target/tmp/identity-protocol-b3check，blake3 1.8.6）：
+  InvalidShape `81fc0482…`、UnsupportedOperation `0634b9dd…`、NonCanonicalReply `fae594d0…`，
+  与任务下达的三值逐字一致；观测 digest 与三条逐一整段相等比较**全部不等**。随后按
+  `BLAKE3("ScriptOS Identity Failure v1\0" ‖ u32le 5 ‖ u32le 22 ‖ u32le 1 ‖ u32le 4|5 ‖
+  u32le status)` 扫 Transport/Delivery，status 0–64：观测 digest 整段等于
+  **`[5, 22, 1, 4, 8]` = Transport(DeadlineExceeded)**（`KernelStatus::DeadlineExceeded = 8`
+  对照 `kernel_abi.rs` 显式赋值；候选共 133 条、无碰撞；匹配器正例
+  `Transport(WouldBlock)` 命中、负例 §363 旧 detail-0 digest `39071998…` 全不等等自测通过，
+  candidates.txt、observed-digest.txt、digest-crosscheck.txt）。
+- 读数含义（只写看到的）：本轮 Identity `Stage::Recovery`(5) 的恢复失败摘要是
+  `RawStoreServiceProtocolError::Transport(KernelStatus::DeadlineExceeded)`——`identity_raw.rs`
+  `recovery_failure` 的 `Protocol(error)` 臂、class 1、detail 4、第五字 status=8，调用点
+  `bin/identity.rs` 以 `Stage::Recovery` 调用并 `boot_root_ready_failed`，与 op=4/status=22
+  一致。§364 的变体编号在 guest 上有了读数；与 §361 的"provider 持续 Pending、请求窗
+  deadline 到期"读数相容。Identity 恢复失败本身仍未修复、未查因；首个 ReadyFailed 仍是
+  Identity，Package 堆耗尽依旧无读数。
+
+边界（只写看到的）：本轮只武装 ordinary ready_failed 一点并只停第一次命中；无 Ready 计数、
+无其它 handler 断点、无第二轮 continue；root 身份与变体均由整段 digest 相等判定，不外推。
+本轮不改 `bin/identity.rs` 调用点、不改 Package 堆；`HEAP_PROGRESS_LIMIT`/
+`PACKAGE_CALL_DEADLINE_TICKS` 未动。
+
+sha 守卫：五份旧 raw 全程 `1f901b29…`/`1890ae93…`/`5b99c81f…`/`5f5ca64f…`/`7803feeb…` 不变；
+本轮新 raw 前后 sha 不变（`404f7a82…`，从未挂载；guest 写盘落在私有副本 run.raw 上，跑后
+`373a49f5…`）；十四个 ELF/probe 观察前后 sha 逐一不变。清理
+`target/scriptos-rv64/release/{deps,build,.fingerprint,incremental}` 与
+`target/release/{deps,incremental}`（du 前后见 du-before-cleanup.txt/du-after-cleanup.txt）。
+证据 `target/review-2026-09-30/identity-protocol/`。
+
+**5.4/5.7 保持 `[ ]`**。
+
+## 366. `prepare_expire_if_due` 截止臂只武装一点命中 2 次——ra 落在 `prepare_bounded_receive_into` 与 `revalidate_bounded_receive`（2026-09-30）
+
+§365 读出 Identity `Transport(DeadlineExceeded)` 但没有内核侧读数。本切片不改任何代码、不重编、
+不重签、不改任何常量，对同一 raw 按 §365 同一协议做一次只读硬件断点观察，回答"截止到点时是谁在调
+`prepare_expire_if_due`"。
+
+前置核对（全部对当前文件现取，不沿用旧值）：
+
+- raw `target/review-2026-09-30/identity-protocol/formal-c3.raw` sha256
+  `404f7a828a31c4d640f48cb453bd36b2c1d3ba252fea5af5321069685e02f809`，观察前后逐字节不变；
+  写盘由私有副本 `target/review-2026-09-30/expire-caller/run.raw` 承载（cp 后 `cmp` 逐字节相同，
+  跑后 `373a49f5…`，与 §365 副本终态同值）。kernel `sos-kernel-formal-c3` `7a3c6d9d…`、HS
+  `cfa34956…`、固件 `e176b0bb…` 的 `shasum -a 256` 与 §365 记录逐一相同。
+- 武装点静态核对（llvm-objdump，当前 kernel `7a3c6d9d…`）：`prepare_expire_if_due` 起点
+  0x11d43e，其中 0x11d4cc 恰 2 字节 `46a1` = `c.li a3, 0x8`（`KernelStatus::DeadlineExceeded`）。
+  唯一前驱是 0x11d4ba `bgeu t0, a3, 0x11d4cc`（now ≥ 存储的截止即落入），0x13 路径从 0x11d4ca
+  跳过；下一条 0x11d4ce 才进 `prepare_terminal`。执行该指令时 `$ra` 仍是 `prepare_expire_if_due`
+  调用者的返回地址。0x11d4cc 与 trap/restore 禁区 `formal_trap_entry` [0x25c,0x3d0)、
+  `formal_restore_leaf` [0x460,0x53c) 不相交。
+- 窗口常量未动：`IDENTITY_RAW_REQUEST_WINDOW_TICKS` = 1_000_000、
+  `BOOT_MONOTONIC_TICKS_PER_SECOND` = 10_000_000，即 100ms。
+
+观察（gdb 17.2、QEMU 11.1.1，QEMU 参数同 `verify-formal-c3-qemu.sh` 95–103 行另加
+`-gdb tcp::1234 -S`；全 Z1、只读、只读寄存器与内存；开始前 tcp/1234 确认空闲）：
+
+- Stage 1：HS `_enter_formal_boot_kernel`（0x80200534）命中一次（a0=0x802705c0），读
+  kernel_base=0x5c0e1000（页对齐，与 §365 同值）后 `delete`，`info breakpoints` 输出
+  "No breakpoints…" 确认为空。
+- Stage 2：只武装 kernel_base+0x11d4cc = 0x5c1fe4cc 一点，命中打印 pc/ra/sp，上限 8 次。
+  **命中 2 次**（gdb.log 逐字值）：
+
+| # | pc | ra | ra−kernel_base | sp | 符号（llvm-nm -a -C，`7a3c6d9d…` 现取） | 调用点 |
+|---|---|---|---|---|---|---|
+| 1 | 0x5c1fe4cc | 0x5c248784 | 0x167784 | 0x5cc3d710 | `<IpcAuthority<16,64,64,64,32,101,512>>::prepare_bounded_receive_into::<ObjectAuthority<28,480>,32,4,6>`（起点 0x1669ac，+0xdd8） | 0x167780 `jalr -0x33e` → `prepare_expire_if_due` |
+| 2 | 0x5c1fe4cc | 0x5c24667e | 0x16567e | 0x5cc3e930 | `<IpcAuthority<16,64,64,64,32,101,512>>::revalidate_bounded_receive::<ObjectAuthority<28,480>,32,4,6>`（起点 0x164e12，+0x86c） | 0x16567a `jalr -0x238` → `prepare_expire_if_due` |
+
+  符号归属与两条 `jalr` 的调用目标均由 llvm-nm -a/llvm-objdump 对当前 ELF 现核，不是按命名猜。
+- 停止形态：第 3 次 in-loop continue 起 stub 报 "Cannot execute this command while the target
+  is running"（§356/§358 已记录的 gdb+QEMU stop/continue 状态机缺陷形态），循环提前终止、batch
+  gdb 正常退出（RC=0），目标持续运行到 180s 看门狗对本次 QEMU pid 收尾。8 次上限未达；第 3 次
+  及以后没有命中记录，也不据此外推"再无命中"。
+
+读数含义（只写看到的）：`prepare_expire_if_due` 的 DeadlineExceeded 臂两次命中都来自 bounded
+receive 一侧——第一次在 `prepare_bounded_receive_into`（准备该次截止的终态：调用仍 Pending、
+截止到点 → 状态 8），第二次在 `revalidate_bounded_receive`（提交前复核同一次截止）。这与
+§365 的 Identity `Transport(DeadlineExceeded)` 相容，但这两次命中没有带 endpoint，不能写成
+就是那一次 Identity 调用。§361 的 step 3 已排除 DeadlineExceeded，不要并进这次截止。
+不写成调度已经修好，不给 100ms 加大或改起算点。
+
+边界：本轮只武装上述一点，无 Ready/ReadyFailed/ProcessExit 计数，无 trap/restore 断点，无
+memory/寄存器写；`IDENTITY_RAW_REQUEST_WINDOW_TICKS` 与 `PACKAGE_CALL_DEADLINE_TICKS` 未动。
+跑后复验：五份旧 raw sha 与 §365 记录逐一相同（`1f901b29…`/`1890ae93…`/`5b99c81f…`/
+`5f5ca64f…`/`7803feeb…`），本轮 raw `404f7a82…` 前后不变。
+证据 `target/review-2026-09-30/expire-caller/{observe.sh,gdb-observe.gdb,gdb.log,qemu.log,kernel-symbols.txt,summary.txt,run.raw}`。
+
+**5.4/5.7 保持 `[ ]`**。
+
+## 367. `prepare_expire_if_due` 调用点首读 endpoint ObjectRef——kind=1、slot=4、generation=3（2026-09-30）
+
+§366 回答了"截止到点时是谁在调 `prepare_expire_if_due`"，但没有带对象。本切片不改任何代码、不重编、
+不重签、不改任何常量，对同一 raw 按 §366 同一协议做一次只读硬件断点观察，在调用点 0x167776
+（`addi a2, sp, 0x178`，第 3 实参 = ObjectRef 引用）停下，读出这次传给 `prepare_expire_if_due` 的对象。
+
+前置核对（全部对当前文件现取，不沿用旧值）：
+
+- raw `target/review-2026-09-30/identity-protocol/formal-c3.raw` sha256
+  `404f7a828a31c4d640f48cb453bd36b2c1d3ba252fea5af5321069685e02f809`，观察前后逐字节不变；
+  写盘由私有副本 `target/review-2026-09-30/expire-id/run.raw` 承载（cp 后 `cmp` 逐字节相同，
+  跑后 `85a83868…`）。kernel `sos-kernel-formal-c3` `7a3c6d9d…`、固件 `e176b0bb…` 与 §366
+  记录相同。
+- 武装点静态核对（llvm-objdump 与 GNU objdump 同显，`arm-site-disasm.txt`）：
+  `prepare_bounded_receive_into`（起点 0x1669ac，`kernel-symbols.txt`）内 0x167776 仍是
+  `addi a2, sp, 0x178`（两工具同显 `1ab0`），参数链 0x16776c `addi a0, sp, 0x188`、
+  0x167776 `addi a2, sp, 0x178`、0x167778 `mv a3, s5`、0x16777a `mv a4, s2`，其后
+  0x16777c/0x167780 `auipc`+`jalr -0x33e` 调 `prepare_expire_if_due`（0x11d43e）、0x167784
+  返回点，与 §366 HIT_1 的 ra 一致；执行到 0x167776 时 `$ra` 还是
+  `prepare_bounded_receive_into` 自己的返回地址。0x167776 与 trap/restore 禁区
+  `formal_trap_entry` [0x25c,0x3d0)、`formal_restore_leaf` [0x460,0x53c) 不相交。
+- `ObjectRef` 字段序 kind/slot/generation 对照 `crates/sos-kernel/src/capability.rs` 现核；
+  `kind: HandleType`（`shared/src/kernel_abi.rs`，Endpoint=1）。
+- 窗口常量未动：`IDENTITY_RAW_REQUEST_WINDOW_TICKS` = 1_000_000、
+  `BOOT_MONOTONIC_TICKS_PER_SECOND` = 10_000_000，即 100ms。
+
+观察（gdb 17.2、QEMU 11.1.1，QEMU 参数同 `verify-formal-c3-qemu.sh` 95–103 行另加
+`-gdb tcp::1234 -S`；全 Z1、只读、只读寄存器与内存；开始前 tcp/1234 确认空闲）：
+
+- Stage 1：HS `_enter_formal_boot_kernel`（0x80200534）命中一次（a0=0x802705c0），读
+  kernel_base=0x5c0e1000（页对齐，与 §365/§366 同值）后 `delete`，`info breakpoints` 输出
+  "No breakpoints…" 确认为空。
+- Stage 2：只武装 kernel_base+0x167776 = 0x5c248776 一点，首命中后打印读数即 quit，无
+  continue 循环（gdb.log 逐字值）：pc=0x5c248776、sp=0x5ccbd710、ra=0x5c2483d8=
+  base+0x1673d8（落在 `prepare_bounded_receive_into` [0x1669ac,0x167906) 内）。sp+0x178/
+  +0x17c/+0x180 三个 u32：**kind=1、slot=4、generation=3**。kind=1 = `HandleType::Endpoint`
+  ——这次传给 `prepare_expire_if_due` 的是 endpoint 的 ObjectRef，不是 invocation 自己。
+- `$s5`（`mv a3, s5` 第 4 实参）本轮原始值 0x13d2b654（低 u32 `13d2b654`、高 u32 0），stub
+  下解引用三字 UNREADABLE："deadline ticks/epoch 在 s5 指向内存"只是猜测、没有读数，不写成
+  deadline、不解释成秒。
+- 首轮尝试在同一点命中、s5 解引用失败中止 batch（s5=0x139ee964，同型 UNREADABLE）；记录以
+  第二次完整观察为准（gdb exit 0、干净 detach、180s 看门狗未介入）。
+
+边界：不把 (kind, slot) 对应到任何具体服务名/endpoint——没有在当前 profile 里做唯一性核对；
+slot=4、generation=3 只按原始数字记录。本轮只武装上述一点，无 Ready/ReadyFailed/ProcessExit
+计数，无 trap/restore 断点，无 memory/寄存器写；`IDENTITY_RAW_REQUEST_WINDOW_TICKS` 与
+`PACKAGE_CALL_DEADLINE_TICKS` 未动。跑后复验：原 raw `404f7a82…` 前后不变，私有副本跑后
+`85a83868…`。
+证据 `target/review-2026-09-30/expire-id/{observe.sh,gdb-observe.gdb,gdb.log,gdb-run1.log,qemu.log,arm-site-disasm.txt,kernel-symbols.txt,summary.txt,run.raw}`。
+
+**5.4/5.7 保持 `[ ]`**。
+
+## 368. 0x167776 停点 a4 前槽三字 UNREADABLE——invocation 读数未取得，endpoint ObjectRef 仍 1/4/3（2026-09-30）
+
+§367 在 `prepare_expire_if_due` 调用点 0x167776 读到第 3 实参是 endpoint 的 ObjectRef
+（kind=1、slot=4、generation=3），并把 `mv a3, s5` 的 s5 记为寄存器原始值。本切片按修订读法
+再停同一点一次：不改代码、不重编、不重签、不改任何常量，对 §367 同一 raw 按 §367 同一协议
+做只读硬件断点观察，读 `$a4` 与 `*(u32*)($a4-0x28)`/`-0x24`/`-0x20`（修订口径认为 a7/a6
+由 `lw a7, -0x28(a4)`/`lw a6, -0x24(a4)` 从该处装入），并复核 `$sp+0x178` 的三个 u32。
+
+前置核对（全部对当前文件现取，不沿用旧值）：
+
+- raw `target/review-2026-09-30/identity-protocol/formal-c3.raw` sha256
+  `404f7a828a31c4d640f48cb453bd36b2c1d3ba252fea5af5321069685e02f809`，观察前后逐字节不变；
+  写盘由私有副本 `target/review-2026-09-30/expire-inv/run.raw` 承载（cp 后 `cmp` 逐字节相同，
+  跑后 `85a83868…`，与 §367 副本终态同值）。kernel `sos-kernel-formal-c3` `7a3c6d9d…`、
+  固件 `e176b0bb…`、boot ELF `cfa34956…` 与 §365/§367 记录相同。
+- 武装点静态核对（`arm-site-disasm.txt`，llvm-objdump 对当前 kernel `7a3c6d9d…` 现取）：
+  0x167776 仍是 `addi a2, sp, 0x178`，参数链 0x16776c `addi a0, sp, 0x188`、0x167774
+  `add a1, a1, sp`、0x167776 `addi a2, sp, 0x178`、0x167778 `mv a3, s5`、0x16777a
+  `mv a4, s2`，其后 0x16777c/0x167780 `auipc`+`jalr -0x33e` 调 `prepare_expire_if_due`
+  （0x11d43e）、0x167784 返回点；与 trap/restore 禁区 [0x25c,0x3d0)/[0x460,0x53c) 不相交。
+- 修订读法的前提修正（静态事实，`arm-site-disasm.txt`）：0x16774a `lw a7, -0x28(a4)`、
+  0x16774e `lw a6, -0x24(a4)` 所在基本块在 0x167754 以 `j 0x1674e6` 结束，不在 0x167776
+  的直线前驱路径上；停点 a4 是否仍指向那两条 `lw` 的源对象只能实证。
+
+读数（gdb 17.2、QEMU 11.1.1、1234 空闲、180s 看门狗未触发、单次连接、首次命中即 quit，
+gdb exit 0、干净 detach；完整记录 `gdb.log`）：
+
+- HS `_enter_formal_boot_kernel`（0x80200534）命中一次，a0=0x802705c0，
+  kernel_base=*(u64*)($a0+0x100)=**0x5c0e1000**（与 §365/§366/§367 同值）；delete 后
+  `info breakpoints` 为空。只武装 kernel_base+0x167776=0x5c248776 一点。
+- 首命中 pc=0x5c248776、sp=0x5ccbd710、ra=0x5c2483d8=base+0x1673d8，与 §367 首命中逐字相同
+  （同点确定性路径）。修订读法：**`$a4`=0xf00——不是内核 VA；`*(u32*)($a4-0x28)`、
+  `*(u32*)($a4-0x24)`、`*(u32*)($a4-0x20)` 全部 UNREADABLE；按口径不换地址、不复跑。
+  本轮没有取得 invocation 的 kind/slot/generation 读数。**
+- 停点寄存器只读：`$a7` 低 32 位=0x4、`$a6` 低 32 位=0x3（候选来源是 0x16774a/0x16774e
+  两条 `lw`，但停点 a4 已被改写，这两个值不判定为 invocation 的 slot/generation，只按原始
+  数字记录）；`$s5`=0x137bba84 只记寄存器原始值、不解引用（§367 同点读数 0x13d2b654、
+  其 run1 0x139ee964，同点不同值如实并记，不解释成 deadline/epoch/秒）。
+- `$sp+0x178/+0x17c/+0x180` 三个 u32 仍为 **kind=1、slot=4、generation=3**（endpoint
+  ObjectRef，与 §367 相同；不对应到任何具体服务名）。
+
+边界：a4-0x28/-0x24/-0x20 三字 UNREADABLE 只说明该停点 a4 不再指向可读对象，不说明
+invocation ObjectRef 不存在、也不证明它就在 `PreparedEndpointReceive.entries[0]`；
+a7/a6/s5 的数字不作任何语义解释；(kind, slot) 仍不对应任何服务名/endpoint。本轮只武装上述
+一点，无 Ready/ReadyFailed/ProcessExit 计数，无 trap/restore 断点，无 memory/寄存器写；
+`IDENTITY_RAW_REQUEST_WINDOW_TICKS` 与 `PACKAGE_CALL_DEADLINE_TICKS` 未动。跑后复验：
+原 raw `404f7a82…` 前后不变，私有副本跑后 `85a83868…`。
+证据 `target/review-2026-09-30/expire-inv/{observe.sh,gdb-observe.gdb,gdb.log,qemu.log,arm-site-disasm.txt,summary.txt,run.raw}`。
+
+**5.4/5.7 保持 `[ ]`**。
+
+## 369. `prepare_expire_if_due` 返回点首命中即 Ok——判别 2、状态 WouldBlock(10)，endpoint ObjectRef 仍 1/4/3（2026-09-30）
+
+§366 在 `prepare_expire_if_due` 的截止臂命中了两次 Err(状态 8=DeadlineExceeded)，但同一点
+返回 Ok 时带什么状态没有读数。本切片不改任何代码、不重编、不重签、不改任何常量，对 §368
+同一 raw 按 §366–§368 同一协议做只读硬件断点观察，在返回点 0x167784（`ld a0, 0x188(sp)`）
+停下，读调用方栈上 `prepare_expire_if_due` 写回的结果字与第 3 实参对象。
+
+前置核对（全部对当前文件现取，不沿用旧值）：
+
+- raw `target/review-2026-09-30/identity-protocol/formal-c3.raw` sha256
+  `404f7a828a31c4d640f48cb453bd36b2c1d3ba252fea5af5321069685e02f809`，观察前后逐字节不变；
+  写盘由私有副本 `target/review-2026-09-30/expire-ret/run.raw` 承载（cp 后 `cmp` 逐字节相同，
+  跑后 `85a83868…`）。kernel `sos-kernel-formal-c3` `7a3c6d9d…`、固件 `e176b0bb…`、HS
+  `cfa34956…` 与 §366–§368 记录相同。
+- 返回点静态核对（llvm-objdump，`arm-site-disasm.txt`）：`prepare_bounded_receive_into`
+  （起点 0x1669ac）内 0x167780 `jalr -0x33e` 调 `prepare_expire_if_due`（0x11d43e），0x167784
+  恰 2 字节 `653a`=`ld a0, 0x188(sp)`；其后 0x167786 `li a1, 2`、0x167788
+  `bne a0, a1, 0x167826`——sp+0x188 的 u64 等于 2 才是 Ok 落入 0x16778c；Ok 分支 0x16778c
+  `lwu a0, 0x190(sp)` 与 0x167790 `li a1, 10` 比较。0x167784 与 trap/restore 禁区
+  `formal_trap_entry` [0x25c,0x3d0)、`formal_restore_leaf` [0x460,0x53c) 不相交。
+- 常量对照：`KernelStatus::WouldBlock=10`、`HandleType::Endpoint=1`（`shared/src/kernel_abi.rs`
+  现核）；`ObjectRef` 字段序 kind/slot/generation 对照 `crates/sos-kernel/src/capability.rs`
+  （§367 已现核）。
+- 窗口常量未动：`IDENTITY_RAW_REQUEST_WINDOW_TICKS` = 1_000_000、
+  `BOOT_MONOTONIC_TICKS_PER_SECOND` = 10_000_000，即 100ms。
+
+观察（gdb 17.2、QEMU 11.1.1，QEMU 参数同 `verify-formal-c3-qemu.sh` 95–103 行另加
+`-gdb tcp::1234 -S`；全 Z1、只读寄存器与内存；开始前 tcp/1234 确认空闲；单次连接）：
+
+- Stage 1：HS `_enter_formal_boot_kernel`（0x80200534）命中一次（a0=0x802705c0），读
+  kernel_base=0x5c0e1000（与 §365–§368 同值）后 `delete`，`info breakpoints` 输出
+  "No breakpoints…" 确认为空。
+- Stage 2：只武装 kernel_base+0x167784 = 0x5c248784 一点，命中读 u64@($sp+0x188)（停点在
+  `ld` 执行前，读到的就是该指令将要装入的判别字），≠2 就 continue、上限 8 次，=2 时补读
+  四个 u32 后 quit：**第 1 次命中即 disc=2=Ok**（gdb.log 逐字值：pc=0x5c248784、
+  sp=0x5ccbd710、ra=0x5c248784——ret 之后 ra 仍等于返回点本身），**u32@($sp+0x190)=0xa=10
+  （`KernelStatus::WouldBlock`，不是 8）**，**u32@($sp+0x178)=1、+0x17c=4、+0x180=3**——
+  字段序 kind、slot、generation，与 §367/§368 在 0x167776 停点的读数相同（那两轮停在本轮
+  停点前 0xe 字节的同一调用帧；§366 HIT_1 同返回点 sp=0x5cc3d710 是另一实例，同 sp 不单独
+  构成同一调用证明）。gdb 首命中后即干净 detach（exit 0），8 次上限与 180s 看门狗都未触及，
+  无 §366 型 stop/continue stub 错误。
+
+读数：这次 `prepare_expire_if_due` 向 `prepare_bounded_receive_into` 返回 **Ok（判别 2），
+状态 WouldBlock(10)**，第 3 实参对象仍是 endpoint 的 ObjectRef 1/4/3——kind=1 是 Endpoint，
+不是 invocation 自己；这次 Ok 的状态不是 DeadlineExceeded(8)。与 §366 的截止臂
+Err(DeadlineExceeded) 并存：同一调用点既有 Ok/WouldBlock 返回，也有 Err/DeadlineExceeded
+返回，本轮只记录这条读数，不判定 provider 内部处于哪一步、不把调度写成已修好。
+
+边界：不把 (kind, slot) 对应到任何具体服务名/endpoint——没有在当前 profile 里做唯一性核对；
+slot=4、generation=3 只按原始数字记录。判别值 2 的语义（Ok）只依据返回点自身的静态比较序列
+（`li a1, 2; bne`），不依据符号信息。本轮只武装上述一点，无 trap/restore 断点，无
+memory/寄存器写；`IDENTITY_RAW_REQUEST_WINDOW_TICKS` 与 `PACKAGE_CALL_DEADLINE_TICKS` 未动。
+跑后复验：原 raw `404f7a82…` 前后不变，私有副本跑后 `85a83868…`（与 §367/§368 副本终态
+同值）。
+证据 `target/review-2026-09-30/expire-ret/{observe.sh,gdb-observe.gdb,gdb.log,qemu.log,arm-site-disasm.txt,summary.txt,run.raw}`。
+
+**5.4/5.7 保持 `[ ]`**。
+
+## 370. `prepare_expire_if_due` 返回点 30 次命中全部 Ok——状态逐次都是 WouldBlock(10)，未出现状态 8（2026-09-30）
+
+§369 在返回点 0x167784 只取得一次 Ok/WouldBlock 读数。本轮不改任何代码、不重编、不重签、
+不改任何常量，对 §369 同一 raw 按 §366–§369 同一协议在返回点做只读硬件断点观察，等待
+Ok（判别 2）同时状态 DeadlineExceeded(8) 的返回出现：每次命中先读判别字与状态字，仅当
+判别 2 且状态 8 才读第 3 实参对象并 quit，否则 continue，上限 30 次，第 30 次仍不是即 quit。
+
+前置核对（全部对当前文件现取，不沿用旧值）：
+
+- raw `target/review-2026-09-30/identity-protocol/formal-c3.raw` sha256
+  `404f7a828a31c4d640f48cb453bd36b2c1d3ba252fea5af5321069685e02f809`，观察前后逐字节不变；
+  写盘由私有副本 `target/review-2026-09-30/expire-due/run.raw` 承载（cp 后 `cmp` 逐字节相同，
+  跑后 `85a83868…`，与 §365–§369 副本终态同值）。kernel `sos-kernel-formal-c3` `7a3c6d9d…`、
+  固件 `e176b0bb…`、HS `cfa34956…` 与 §366–§369 记录相同。
+- 返回点静态核对（llvm-objdump，`arm-site-disasm.txt`）：`prepare_bounded_receive_into`
+  （起点 0x1669ac）内 0x167780 `jalr -0x33e` 调 `prepare_expire_if_due`（0x11d43e），0x167784
+  恰 2 字节 `653a`=`ld a0, 0x188(sp)`；其后 0x167786 `li a1, 2`、0x167788
+  `bne a0, a1, 0x167826`——sp+0x188 的 u64 等于 2 才是 Ok 落入 0x16778c；Ok 分支 0x16778c
+  `lwu a0, 0x190(sp)` 与 0x167790 `li a1, 10` 比较。0x167784 与 trap/restore 禁区
+  `formal_trap_entry` [0x25c,0x3d0)、`formal_restore_leaf` [0x460,0x53c) 不相交。
+- 常量对照（现核）：`KernelStatus::DeadlineExceeded=8`（`crates/shared/src/kernel_abi.rs`
+  83 行）、`KernelStatus::WouldBlock=10`（同文件 85 行）；`ObjectRef` 字段序
+  kind/slot/generation（`crates/sos-kernel/src/capability.rs` 23–27 行，本轮三个 u32 未读，
+  仅口径不变）。
+- 窗口常量未动：`IDENTITY_RAW_REQUEST_WINDOW_TICKS` = 1_000_000、
+  `BOOT_MONOTONIC_TICKS_PER_SECOND` = 10_000_000，即 100ms；`PACKAGE_CALL_DEADLINE_TICKS`
+  = 1_000_000。
+
+观察（gdb 17.2、QEMU 11.1.1，QEMU 参数同 `verify-formal-c3-qemu.sh` 95–103 行另加
+`-gdb tcp::1234 -S`；全 Z1、只读寄存器与内存；开始前 tcp/1234 确认空闲；单次连接）：
+
+- Stage 1：HS `_enter_formal_boot_kernel`（0x80200534）命中一次（a0=0x802705c0），读
+  kernel_base=0x5c0e1000（与 §365–§369 同值）后 `delete`，`info breakpoints` 输出
+  "No breakpoints…" 确认为空。
+- Stage 2：只武装 kernel_base+0x167784 = 0x5c248784 一点，命中即打印 pc/sp/ra、
+  u64@($sp+0x188) 与 u32@($sp+0x190)：**连续 30 次命中、30 次上限用满，逐次原文均为
+  disc=0x2、status=0x0000000a——判别值全部 2（Ok 落入臂），状态全部 10
+  （`KernelStatus::WouldBlock`，不是 8）**。第 1–2 次命中 sp=0x5ccbd710（与 §369 首命中
+  同值），第 3–30 次 sp=0x5cc3d710（与 §366 HIT_1 停点同值）；30 次 ra 均
+  0x5c248784=返回点本身。没有任何一次满足判别 2 且状态 8，sp+0x178/+0x17c/+0x180 三个
+  u32 按协议未读（协议只在匹配时读它们）；gdb.log 以 NO_DEADLINE_EXCEEDED_WITHIN_30
+  hits=30 收尾。
+- 本轮没有出现 §366/§358 型 "Cannot execute this command while the target is running"
+  stub 错误：30 次 in-loop continue 全部交付，gdb 在第 30 次命中后按上限 quit、干净
+  detach（exit 0），180s 看门狗未触及（整轮约 38s）；observe.sh 只杀本轮 QEMU pid，
+  结束后 tcp/1234 空闲。
+
+读数：本轮 30 次读数全部是 **Ok（判别 2）+ WouldBlock(10)**，在这个返回点上没有取得
+Ok+DeadlineExceeded(8) 的读数。与 §369 的单次 Ok/WouldBlock、§366 截止臂的
+Err(DeadlineExceeded) 并存不冲突：同一调用点的不同结果路径。30 次是上限截断的观察序列，
+按原文记录，不外推成"该点永不返回状态 8"，也不据此写调度已修好、Pending 已消失或
+WouldBlock 已消除。
+
+边界：sp 有两个值（0x5ccbd710、0x5cc3d710）与 §366–§369 各停点记录同值，但同 sp 不单独
+构成同一调用证明；本轮三个 ObjectRef u32 未读，没有新的 1/4/3 读数，(kind, slot) 不对应
+任何具体服务名/endpoint。判别 2 与状态 10 的语义只依据返回点自身的静态比较序列与
+`kernel_abi.rs` 现核常量，不依据符号信息。本轮只武装上述一点，无 trap/restore 断点，无
+memory/寄存器写；`IDENTITY_RAW_REQUEST_WINDOW_TICKS` 与 `PACKAGE_CALL_DEADLINE_TICKS`
+未动。跑后复验：原 raw `404f7a82…` 前后不变，私有副本跑后 `85a83868…`。
+证据 `target/review-2026-09-30/expire-due/{observe.sh,gdb-observe.gdb,gdb.log,qemu.log,arm-site-disasm.txt,summary.txt,run.raw}`。
+
+**5.4/5.7 保持 `[ ]`**。
+
+## 371. `prepare_expire_if_due` 截止臂首命中：a6 读到 generation=1、call slot=0、call generation=1，deadline=0x23c2e2b4，+0x308/+0x314 两组三元组全 0（2026-09-30）
+
+§366–§370 已在调用点、返回点与截止臂取得读数，但没有读过停点 a6 指向的 LiveInvocation
+字段。本轮不改任何代码、不重编、不重签、不改任何常量，对 §370 同一 raw 按 §366–§370
+同一协议只读硬件断点观察：只武装截止臂 0x11d4cc 一点，首次命中读 a6 与该槽字段后即
+quit，无 continue 循环。
+
+前置核对（全部对当前文件现取，不沿用旧值）：
+
+- raw `target/review-2026-09-30/identity-protocol/formal-c3.raw` sha256
+  `404f7a828a31c4d640f48cb453bd36b2c1d3ba252fea5af5321069685e02f809`，观察前后逐字节
+  不变；写盘由私有副本 `target/review-2026-09-30/expire-live/run.raw` 承载（本轮开始时
+  重新从原始 raw 复制，`cp` 后 `cmp` 逐字节相同，跑后 `373a49f5…`，与 §365/§366 副本
+  终态同值）。kernel `sos-kernel-formal-c3` `7a3c6d9d…`、HS `cfa34956…`、固件与
+  §365–§370 记录相同。
+- 截止臂静态核对（llvm-objdump）：`prepare_expire_if_due`（起点 0x11d43e）内 0x11d4cc
+  恰 2 字节 `46a1`=`li a3, 0x8`（`KernelStatus::DeadlineExceeded=8`），唯一前驱 0x11d4ba
+  `bgeu t0, a3`（now ≥ 调用者给的截止）落入；0x11d4c8 `li a3, 0x13` 路径经 0x11d4ca
+  `j` 跳过该点。到达该点前 a6 已是 generation 核对后的 LiveInvocation 槽地址：
+  0x11d474 `add a6, a4, a3` 算出槽地址、0x11d478 `ld a3, 0(a6)` 读槽判别、
+  0x11d484 `lw a3, 0x414(a6)` 核对 generation、0x11d4b6 `ld a3, 0x328(a6)` 读 deadline
+  ticks。LiveInvocation 开头三个 u32 依序 generation、CallId.slot、CallId.generation
+  （第一个 u32 是 generation，不叫 slot）。0x11d4cc 与 trap/restore 禁区
+  `formal_trap_entry` [0x25c,0x3d0)、`formal_restore_leaf` [0x460,0x53c) 不相交。
+- 布局口径：review 线程由 deadline 反推——deadline ticks u64 在 +0x328、clock epoch
+  u32 在 +0x330；+0x328 之前紧邻两个 12 字节 ObjectRef 排位（+0x308、+0x314）与
+  endpoint_epoch u64（+0x320）。本轮读数只按偏移记录，+0x308/+0x314 不写成
+  provider/endpoint 读数。
+
+观察（gdb 17.2、QEMU 11.1.1，QEMU 参数同 `verify-formal-c3-qemu.sh` 95–103 行另加
+`-gdb tcp::1234 -S`；全 Z1、只读寄存器与内存；开始前 tcp/1234 确认空闲；单次连接；
+纯 GDB 命令文件，无脚本驱动）：
+
+- Stage 1：HS `_enter_formal_boot_kernel`（0x80200534）命中一次（a0=0x802705c0），
+  kernel_base 读自 `*(u64*)($a0+0x100)`=0x5c0e1000（BootKernelTrapFrame 的 entry sepc；
+  与 §365–§370 同值）后 `delete`，`info breakpoints` 输出 "No breakpoints…" 确认为空。
+- Stage 2：只武装 kernel_base+0x11d4cc=0x5c1fe4cc 一点，首次命中即 quit
+  （STOP_REASON=gdb_exited，全程约 62s，180s 看门狗未触及）：pc=0x5c1fe4cc、
+  sp=0x5cd3d710（新值，不与 §366–§370 的 0x5cc3d710/0x5ccbd710 同值）、
+  ra=0x5c248784=base+0x167784（`prepare_bounded_receive_into` 内 `0x167780 jalr` 调
+  `prepare_expire_if_due` 的返回点，与 §366 HIT_1 同值）、**a6=0x5c979fa0**。
+- 读数（gdb.log 原文）：`u32@(a6+0)`=0x00000001（generation）、`u32@(a6+4)`=0x00000000
+  （call slot）、`u32@(a6+8)`=0x00000001（call generation）、`u64@(a6+0x328)`=
+  0x0000000023c2e2b4（deadline ticks，只记原文，不换算成秒）、
+  `u32@(a6+0x330)`=0x00000001（clock epoch）、+0x308 起三个 u32=0x0/0x0/0x0、+0x314 起
+  三个 u32=0x0/0x0/0x0、`u64@(a6+0x320)`=0x0000000000000001。全部地址可读，
+  无 UNREADABLE。
+
+边界：本轮只停第一次命中，不外推成该点每次命中的固定读数。+0x308/+0x314 两组 12 字节
+读数全 0，generation 0 不是合法 ObjectRef，不写成 provider/endpoint 读数，更不对应任何
+服务名/endpoint；call slot=0 只按原文记录。deadline 与 epoch 只按偏移读数记录，不解释
+为墙上时刻；`IDENTITY_RAW_REQUEST_WINDOW_TICKS`（100ms 窗口）与
+`PACKAGE_CALL_DEADLINE_TICKS` 未动。本轮只武装上述一点，无 trap/restore 断点，无
+memory/寄存器写。本轮之前有一次未采用纯命令文件协议的尝试：gdb 已在 HS 0x80200534
+交付停点，但驱动脚本误判未停、超时 detach 后 guest 自由跑完 boot；原始 raw 全程未挂载
+未受影响，私有副本按协议重新复制后本轮才执行，该尝试留档 `attempt1/`。
+证据 `target/review-2026-09-30/expire-live/{observe.sh,gdb-observe.gdb,gdb.log,qemu.log,run.raw}`。
+
+**5.4/5.7 保持 `[ ]`**。
+
+## 372. `prepare_expire_if_due` 截止臂 48 字节前导区：a6+0x2f8 起 12 个 u32 除 +0x320=1 外全 0，无 kind=1 且 generation 非 0 的三元组，a6 头三字仍 1/0/1（2026-09-30）
+
+§371 已读过停点 a6 的头三字、deadline、clock epoch 与 +0x308/+0x314 两组三元组；本轮只补
+一件事：把 deadline（+0x328）之前 48 字节（a6+0x2f8 起 12 个 u32）整段读出留原文。不改任何
+代码、不重编、不重签、不改任何常量，对 §371 同一 raw 按 §366–§371 同一协议只读硬件断点
+观察：只武装截止臂 0x11d4cc 一点，首次命中读数后即 quit，无 continue 循环。
+
+前置核对（全部对当前文件现取，不沿用旧值）：
+
+- raw `target/review-2026-09-30/identity-protocol/formal-c3.raw` sha256
+  `404f7a828a31c4d640f48cb453bd36b2c1d3ba252fea5af5321069685e02f809`，观察前后逐字节
+  不变；写盘由私有副本 `target/review-2026-09-30/expire-span/run.raw` 承载（本轮开始时
+  重新从原始 raw 复制，`cp` 后 `cmp` 逐字节相同，跑后 `373a49f5…`，与 §365/§366/§371
+  副本终态同值）。kernel `sos-kernel-formal-c3` `7a3c6d9d…`、HS `cfa34956…`、固件与
+  §365–§371 记录相同。
+- 截止臂静态核对（llvm-objdump）：`prepare_expire_if_due`（起点 0x11d43e）内 0x11d4cc
+  恰 2 字节 `46a1`=`li a3, 0x8`（`KernelStatus::DeadlineExceeded=8`），唯一前驱 0x11d4ba
+  `bgeu t0, a3`（now ≥ 调用者给的截止）落入；0x11d4c8 `li a3, 0x13` 路径经 0x11d4ca
+  `j` 跳过该点。0x11d4cc 与 trap/restore 禁区 `formal_trap_entry` [0x25c,0x3d0)、
+  `formal_restore_leaf` [0x460,0x53c) 不相交。
+
+观察（gdb 17.2、QEMU 11.1.1，QEMU 参数同 `verify-formal-c3-qemu.sh` 95–103 行另加
+`-gdb tcp::1234 -S`；全 Z1、只读寄存器与内存；开始前 tcp/1234 确认空闲；单次连接；
+纯 GDB 命令文件，无脚本驱动）：
+
+- Stage 1：HS `_enter_formal_boot_kernel`（0x80200534）命中一次（a0=0x802705c0），
+  kernel_base 读自 `*(u64*)($a0+0x100)`=0x5c0e1000（与 §365–§371 同值）后 `delete`，
+  `info breakpoints` 输出 "No breakpoints…" 确认为空。
+- Stage 2：只武装 kernel_base+0x11d4cc=0x5c1fe4cc 一点，首次命中即 quit
+  （STOP_REASON=gdb_exited，全程约 65s，180s 看门狗未触及）：pc=0x5c1fe4cc、
+  sp=0x5cc3d710（与 §366 HIT_1 同值；同 sp 不单独构成同一调用证明）、
+  ra=0x5c248784=base+0x167784（`prepare_bounded_receive_into` 内 `0x167780 jalr` 调
+  `prepare_expire_if_due` 的返回点，与 §366 HIT_1 同值）、**a6=0x5c97a7e0**。
+- 读数（gdb.log 原文）：`x/12xw $a6+0x2f8`——deadline（+0x328）之前 48 字节 12 个 u32
+  原文：+0x2f8=0x00000000、+0x2fc=0x00000000、+0x300=0x00000000、+0x304=0x00000000、
+  +0x308=0x00000000、+0x30c=0x00000000、+0x310=0x00000000、+0x314=0x00000000、
+  +0x318=0x00000000、+0x31c=0x00000000、+0x320=0x00000001、+0x324=0x00000000。这 48
+  字节里没有任何三个连续 u32 构成 kind=1 且 generation 非 0 的三元组，不写成 endpoint
+  读数；+0x320 的 1 只按 u32 原文记录，不写成 endpoint epoch。复读 `u32@(a6+0)`=
+  0x00000001（generation）、`u32@(a6+4)`=0x00000000（call slot）、`u32@(a6+8)`=
+  0x00000001（call generation），与 §371 相同。全部地址可读，无 UNREADABLE。
+
+边界：本轮 a6=0x5c97a7e0 与 §371 的 0x5c979fa0 不同值，同点不同轮如实并记，不配成同一
+次调用；本轮只停第一次命中，不外推成该点每次命中的固定读数；12 个 u32 里没有可判定的
+endpoint 三元组，不对应任何服务名。原 raw 前后 `404f7a82…` 不变。
+`IDENTITY_RAW_REQUEST_WINDOW_TICKS`（100ms 窗口）与 `PACKAGE_CALL_DEADLINE_TICKS` 未动；
+本轮只武装上述一点，无 trap/restore 断点，无 memory/寄存器写，全程单次 continue、无
+stop/continue 循环。
+证据 `target/review-2026-09-30/expire-span/{observe.sh,gdb-observe.gdb,gdb.log,qemu.log,run.raw}`。
+
+**5.4/5.7 保持 `[ ]`**。
+
+## 373. `prepare_expire_if_due` 截止臂 a6/a1 槽址分解：delta=a6−*a1−0x620=0x2c60，÷0x420 商 10、余 0x320≠0，商不写成 slot；a5 寄存器值 1（2026-09-30）
+
+§370–§372 已读返回点、a6 槽头三字、deadline 与前导区，但没有读过 a1、槽表基址与 a6 的
+关系。本轮不改任何代码、不重编、不重签、不改任何常量，对 §372 同一 raw 按 §366–§372
+同一协议只读硬件断点观察：只武装截止臂 0x11d4cc 一点，首次命中读 a5/a6/a1 并解引用
+a1 后即 quit，无 continue 循环。
+
+前置核对（全部对当前文件现取，不沿用旧值）：
+
+- raw `target/review-2026-09-30/identity-protocol/formal-c3.raw` sha256
+  `404f7a828a31c4d640f48cb453bd36b2c1d3ba252fea5af5321069685e02f809`，观察前后逐字节
+  不变；写盘由私有副本 `target/review-2026-09-30/expire-slot/run.raw` 承载（本轮开始时
+  重新从原始 raw 复制，`cp` 后 `cmp` 逐字节相同，跑后 `373a49f5…`，与 §365/§366/§371/
+  §372 副本终态同值）。kernel `sos-kernel-formal-c3` `7a3c6d9d…`、HS `cfa34956…`、固件
+  与 §365–§372 记录相同。
+- 截止臂与入口字段静态核对（llvm-objdump）：`prepare_expire_if_due`（起点 0x11d43e）内
+  0x11d4cc 恰 2 字节 `46a1`=`li a3, 0x8`（`KernelStatus::DeadlineExceeded=8`），与
+  trap/restore 禁区 `formal_trap_entry` [0x25c,0x3d0)、`formal_restore_leaf`
+  [0x460,0x53c) 不相交。入口字段序按反汇编现核：0x11d440 `lw a5, 0x4(a2)`（对象第二个
+  u32，后续与槽内 generation 比较，所以 a5 是 generation 寄存器）、0x11d44a
+  `lhu a3, 0x8(a2)` 须等于 3（`HandleType::Invocation`）、0x11d454 `lw a3, 0(a2)`
+  须小于 64（slot），槽地址在 0x11d460–0x11d474 按 `a6 = *(u64*)a1 + 0x620 +
+  slot*0x420` 算出——对象在内存里的顺序是 slot、generation、kind，第一个 u32 不叫
+  kind。停点处 a3 是该点指令的立即数 8，不当作 slot。
+
+观察（gdb 17.2、QEMU 11.1.1，QEMU 参数同 `verify-formal-c3-qemu.sh` 95–103 行另加
+`-gdb tcp::1234 -S`；全 Z1、只读寄存器与内存；开始前 tcp/1234 确认空闲；单次连接；
+纯 GDB 命令文件，无脚本驱动、无 Python）：
+
+- Stage 1：HS `_enter_formal_boot_kernel`（0x80200534）命中一次（a0=0x802705c0），
+  kernel_base 读自 `*(u64*)($a0+0x100)`=0x5c0e1000（与 §365–§372 同值）后 `delete`，
+  `info breakpoints` 输出 "No breakpoints…" 确认为空。
+- Stage 2：只武装 kernel_base+0x11d4cc=0x5c1fe4cc 一点，约 63s 首命中即 quit
+  （STOP_REASON=gdb_exited、GDB_RC=0 干净 detach，180s 看门狗未触及）：pc=0x5c1fe4cc、
+  sp=0x5cc3d710（与 §366 HIT_1/§370/§372 同值；同 sp 不单独构成同一调用证明）、
+  ra=0x5c248784=base+0x167784（`prepare_bounded_receive_into` 内 `0x167780 jalr` 调
+  `prepare_expire_if_due` 的返回点，§366 HIT_1 同值）。
+- 读数（gdb.log 原文）：**a5=0x1、a6=0x5c97a7e0、a1=0x5cc3f380、*(u64*)a1=0x5c977560；
+  delta = a6 − *a1 − 0x620 = 0x2c60 = 11360；delta ÷ 0x420 商 10、余 0x320 = 800**。
+  除法/取余由 gdb 命令文件内整数运算完成，另经 host 侧独立复算逐字一致。余数不是 0：
+  **商 10 不写成这次调用的 slot，不圆整进槽；a5=1 只记为 generation 寄存器的值**。
+  全部地址可读，无 UNREADABLE。a6 与 §372 的 0x5c97a7e0 同值，同点不同轮如实并记，
+  不配成同一次调用；不对任何服务名。
+
+纠正：上面按 `0x620` 相减是漏看了 `lui`。`0x11d46c lui a4, 2` 的立即数左移 12 位，
+是 `0x2000`，再加 `0x11d46e addi a4, a4, 0x620`，槽基址是 `0x2620`，不是 `0x620`。
+同一组 gdb 读数重算：`a6 − *a1 − 0x2620 = 0xc60 = 3168`；`3168 ÷ 0x420 = 3`，余数 0。
+回代 `0x5c977560 + 0x2620 + 3×0x420 = 0x5c97a7e0`，等于 a6。
+所以这次命中的调用 slot 是 3，generation 寄存器 a5 是 1。商 10、余 800 是少减了 `0x2000`，不采用。
+仍不对服务名。
+边界：本轮只停第一次命中，不外推成该点每次命中的固定读数。
+本轮只武装上述一点，无 trap/restore 断点，无 memory/寄存器写；
+`IDENTITY_RAW_REQUEST_WINDOW_TICKS`（100ms 窗口）与 `PACKAGE_CALL_DEADLINE_TICKS` 未动。
+原 raw 前后 `404f7a82…` 不变。
+证据 `target/review-2026-09-30/expire-slot/{observe.sh,gdb-observe.gdb,gdb.log,qemu.log,run.raw}`。
+
+**5.4/5.7 保持 `[ ]`**。
+
+## 374. `prepare_expire_if_due` 截止臂 reply_binding 字段区：provider ObjectRef slot=3、generation=1、kind=4（Process）；endpoint ObjectRef slot=1、generation=1、kind=1（Endpoint）——这次过截止的调用在 block 的服务端点上；slot 分解商 3 余 0 与 §373 同值（2026-09-30）
+
+§371–§373 已读 a6 槽头三字、deadline/epoch、deadline 前导 48 字节与 a6/a1 槽址分解，但没读
+过同一槽指针上 reply_binding 取用的两个 12 字节 ObjectRef：provider 从 +0x3f0 起、endpoint
+从 +0x3fc 起（任务下达偏移，本轮不改、不复推）。本轮不改任何代码、不重编、不重签、不改任何
+常量，对 §373 同一 raw 按 §366–§373 同一协议只读硬件断点观察：只武装截止臂 0x11d4cc 一点，
+首次命中读 a5/a6/a1、*(u64*)a1 与这六个 u32 后即 quit，无 continue 循环。
+
+前置核对（全部对当前文件现取，不沿用旧值）：
+
+- raw `target/review-2026-09-30/identity-protocol/formal-c3.raw` sha256
+  `404f7a828a31c4d640f48cb453bd36b2c1d3ba252fea5af5321069685e02f809`，观察前后逐字节
+  不变；写盘由私有副本 `target/review-2026-09-30/expire-endpoint/run.raw` 承载（本轮开始时
+  重新从原始 raw 复制，`cp` 后 `cmp` 逐字节相同，跑后 `373a49f5…`，与 §365/§366/§371/
+  §372/§373 副本终态同值）。kernel `sos-kernel-formal-c3` `7a3c6d9d…`、HS `cfa34956…`、
+  固件与 §365–§373 记录相同。
+- 截止臂静态核对（llvm-objdump，arm-site-disasm.txt）：`prepare_expire_if_due`（起点
+  0x11d43e）内 0x11d4cc 恰 2 字节 `46a1`=`li a3, 0x8`（`KernelStatus::DeadlineExceeded=8`），
+  唯一前驱 0x11d4ba `bgeu`（now ≥ 调用者给的截止）落入、0x13 路径经 0x11d4ca `j` 跳过，
+  与 trap/restore 禁区 `formal_trap_entry` [0x25c,0x3d0)、`formal_restore_leaf`
+  [0x460,0x53c) 不相交。ObjectRef 在内存里的顺序是 slot、generation、kind（入口
+  0x11d440 `lw a5,0x4(a2)`、0x11d44a `lhu a3,0x8(a2)`、0x11d454 `lw a3,0(a2)`，§373 已现核），
+  六个 u32 按该顺序读取，kind u32 低半即 `lhu` 读的 u16。
+- kind 数值对照 `crates/shared/src/kernel_abi.rs` 139–142 行：`Endpoint=1`、`Reply=2`、
+  `Invocation=3`、`Process=4`。
+
+观察（gdb 17.2、QEMU 11.1.1，QEMU 参数同 `verify-formal-c3-qemu.sh` 95–103 行另加
+`-gdb tcp::1234 -S`；全 Z1、只读寄存器与内存；开始前 tcp/1234 确认空闲；单次连接；
+纯 GDB 命令文件，无脚本驱动、无 Python）：
+
+- Stage 1：HS `_enter_formal_boot_kernel`（0x80200534）命中一次（a0=0x802705c0），
+  kernel_base 读自 `*(u64*)($a0+0x100)`=0x5c0e1000（与 §365–§373 同值）后 `delete`，
+  `info breakpoints` 输出 "No breakpoints…" 确认为空。
+- Stage 2：只武装 kernel_base+0x11d4cc=0x5c1fe4cc 一点，全程约 66s 首命中即 quit
+  （STOP_REASON=gdb_exited、GDB_RC=0 干净 detach，180s 看门狗未触及）：pc=0x5c1fe4cc、
+  sp=0x5cc3d710（与 §366 HIT_1/§370/§372/§373 同值）、ra=0x5c248784=base+0x167784
+  （`prepare_bounded_receive_into` 内 `0x167780 jalr` 调 `prepare_expire_if_due` 的返回点，
+  §366 HIT_1 同值）。停点处复核断点地址两字节 `a1 46`（即 `46a1` 的内存字节序）。
+- 读数（gdb.log 原文）：**a5=0x1、a6=0x5c97a7e0、a1=0x5cc3f380、*(u64*)a1=0x5c977560
+  （与 §373 同一组值）；provider 三元组（a6+0x3f0 起，顺序 slot、generation、kind）：
+  slot=0x3、generation=0x1、kind=0x4=`HandleType::Process`；endpoint 三元组（a6+0x3fc 起）：
+  slot=0x1、generation=0x1、kind=0x1=`HandleType::Endpoint`**。
+- 槽址分解：delta = a6 − *a1 − 0x2620 = 0xc60 = 3168；3168 ÷ 0x420 商 3、余 0；回代
+  0x5c977560 + 0x2620 + 3×0x420 = 0x5c97a7e0，等于 a6。除法/取余由 gdb 命令文件内整数
+  运算完成，另经 host 侧独立复算逐字一致。这次调用的 invocation slot 是 3、generation
+  寄存器 a5=1，与 §373 分解同值。
+- 服务名归属（只此一句）：启动时 `create_unpublished` 只在 `boot_materializer.rs`
+  （3753–3791 行，root 下标外层、handle 下标内层）按 root 下标顺序给每个 EndpointProvider
+  分配槽。PM（root 0）和 Audit（root 2）没有 EndpointProvider。第一个是 C4 MM（root 1）=
+  endpoint slot 0。下一个是 block（root 3，`C4_BLOCK_DRIVER_INITIAL_HANDLE_INTENTS` 里的
+  EndpointProvider）= endpoint slot 1。generation 1 表示这个槽没有被释放过。所以这次过
+  截止的调用在 block 的服务端点上，不是 Identity 的 raw-store 调用（raw-store 根的
+  EndpointProvider 排在其后）。
+
+边界：本轮只停第一次命中，不外推成该点每次命中的固定读数。
+本轮只武装上述一点，无 trap/restore 断点，无 memory/寄存器写；
+`IDENTITY_RAW_REQUEST_WINDOW_TICKS`（100ms 窗口）与 `PACKAGE_CALL_DEADLINE_TICKS` 未动。
+原 raw 前后 `404f7a82…` 不变。
+证据 `target/review-2026-09-30/expire-endpoint/{observe.sh,gdb-observe.gdb,gdb.log,qemu.log,arm-site-disasm.txt,summary.txt,run.raw}`。
+
+**5.4/5.7 保持 `[ ]`**。
+
+## 375. `prepare_expire_if_due` 截止臂 reply_binding 调用方字段：caller ObjectRef slot=5、generation=1、kind 低 16 位是 4（Process）；u32 0xee5c0004 的高半字是下一字段；endpoint ObjectRef slot=1、generation=1、kind=1（Endpoint）；deadline=0x1be1252e、epoch=1（2026-09-30）
+
+§374 已读同一槽指针上 reply_binding 的 provider（+0x3f0）与 endpoint（+0x3fc）两个
+ObjectRef，但没读调用方 process 的 ObjectRef（+0x90/+0x94/+0x98）与 deadline/epoch
+复读。本轮不改任何代码、不重编、不重签、不改任何常量，对 §374 同一 raw 按 §366–§374
+同一协议只读硬件断点观察：只武装截止臂 0x11d4cc 一点，首次命中读 a6 与这八个值后即
+quit，无 continue 循环。
+
+前置核对（全部对当前文件现取，不沿用旧值）：
+
+- raw `target/review-2026-09-30/identity-protocol/formal-c3.raw` sha256
+  `404f7a828a31c4d640f48cb453bd36b2c1d3ba252fea5af5321069685e02f809`，观察前后逐字节
+  不变；写盘由私有副本 `target/review-2026-09-30/expire-caller2/run.raw` 承载（本轮开始时
+  重新从原始 raw 复制，`cp` 后 `cmp` 逐字节相同）。kernel `sos-kernel-formal-c3`
+  `7a3c6d9d…`、HS、固件与 §365–§374 记录相同。
+- 截止臂静态核对（llvm-objdump，arm-site-disasm.txt）：`prepare_expire_if_due`（起点
+  0x11d43e）内 0x11d4cc 恰 2 字节 `46a1`=`li a3, 0x8`（`KernelStatus::DeadlineExceeded=8`），
+  唯一前驱 0x11d4ba `bgeu`（now ≥ 调用者给的截止）落入、0x13 路径经 0x11d4ca `j` 跳过，
+  与 trap/restore 禁区 `formal_trap_entry` [0x25c,0x3d0)、`formal_restore_leaf`
+  [0x460,0x53c) 不相交。
+- 读取点静态核对（同一 arm-site-disasm.txt）：`reply_binding`（入口 0x11caee）内
+  0x11cb32 `ld a2, 0x90(a1)` 再 0x11cb34 `lw a3, 0x98(a1)` 读调用方 process 的 ObjectRef
+  （内存序 slot、generation、kind），0x11cb40 `lw t0, 0x400(a1)`、0x11cb44 `lw a5,
+  0x404(a1)`、0x11cb54 `ld a4, 0x328(a1)`、0x11cb58 `lw a1, 0x330(a1)`；停点 a6 与
+  reply_binding 的进参 a1 是同一 LiveInvocation 槽地址（0x11d474 `add a6, a4, a3` 之后
+  a6 未被重写），八个读数照这些偏移从 a6 取，不换偏移。
+- kind 数值对照 `crates/shared/src/kernel_abi.rs` 139–142 行：`Endpoint=1`、`Reply=2`、
+  `Invocation=3`、`Process=4`。
+
+观察（gdb 17.2、QEMU 11.1.1，QEMU 参数同 `verify-formal-c3-qemu.sh` 95–103 行另加
+`-gdb tcp::1234 -S`；全 Z1、只读寄存器与内存；开始前 tcp/1234 确认空闲；单次连接；
+纯 GDB 命令文件 gdb-caller.gdb，无脚本驱动、无 Python）：
+
+- Stage 1：HS `_enter_formal_boot_kernel`（0x80200534）命中一次（a0=0x802705c0），
+  kernel_base 读自 `*(u64*)($a0+0x100)`=0x5c0e1000（与 §365–§374 同值）后 `delete`，
+  `info breakpoints` 输出 "No breakpoints…" 确认为空。
+- Stage 2：只武装 kernel_base+0x11d4cc=0x5c1fe4cc 一点，全程约 49s 首命中即 quit
+  （STOP_REASON=gdb_exited、GDB_RC=0、QEMU_RC=0 干净 detach，180s 看门狗未触及）：
+  pc=0x5c1fe4cc、sp=0x5cc3d710、ra=0x5c248784=base+0x167784
+  （`prepare_bounded_receive_into` 内 `0x167780 jalr` 调 `prepare_expire_if_due` 的返回点，
+  §366 HIT_1/§370/§372/§373/§374 同值）。
+- 读数（gdb.log 原文）：**a6=0x5c979b80（新值；§371 的 0x5c979fa0、§372/§373/§374 的
+  0x5c97a7e0 都是别的轮实例，同点不同轮如实并记，不配成同一次调用）；caller 三元组
+  （a6+0x90 起，顺序 slot、generation、kind）：slot=0x5、generation=0x1、u32@+0x98=0xee5c0004。`HandleType` 是 `repr(u16)`，
+  入口用 `lhu` 读 kind，所以这个 u32 的低 16 位 4 才是 kind（Process），高半字 0xee5c
+  是相邻字段。deadline ticks 只记 `0x1be1252e`，不换算成秒。clock epoch u32@(a6+0x330)=0x1；
+  endpoint 三元组（a6+0x3fc 起）：slot=0x1、generation=0x1、kind=0x1=
+  `HandleType::Endpoint`**。
+- 调用方：process slot 5、generation 1。`reserve_root_capacity` 要求 root 下标按顺序前进，
+  `reserve_boot_root_launch_capacity` 每次占第一个空 process 槽，generation 从 1 起。
+  root 5 是 raw-store，root 3 是 block。所以这是 raw-store 发到 block 服务端点上的调用过了截止。
+  a6 与 §374 不同，不配成同一次 invocation。
+
+边界：本轮只停第一次命中，不外推成该点每次命中的固定读数。
+本轮只武装上述一点，无 trap/restore 断点，无 memory/寄存器写；
+`IDENTITY_RAW_REQUEST_WINDOW_TICKS`（100ms 窗口）与 `PACKAGE_CALL_DEADLINE_TICKS` 未动。
+原 raw 前后 `404f7a82…` 不变，私有副本（`expire-caller2/run.raw`，开始时重新从原始 raw
+复制、`cmp` 逐字节相同）跑后 `85a83868…`（照实记录，与 §365/§366/§371/§372/§373/§374
+副本终态 `373a49f5…` 不同值，不配对）。
+证据 `target/review-2026-09-30/expire-caller2/{observe.sh,gdb-caller.gdb,gdb.log,qemu.log,arm-site-disasm.txt,summary.txt,run.raw}`。
+
+## 376. raw-store 打给 block 的截止是 `now + RAW_STORE_REQUEST_WINDOW_TICKS`（1_000_000），不是半程授权（2026-09-30）
+
+没有再跑 QEMU。§375 的调用方是 raw-store，端点是 block。
+
+`raw-store.rs` 的 `service_deadline` 用 `now()` 加上传入的窗口。`write_owner_buffer_page`、`flush_block`、`read_page_into_owner_buffer` 和 `describe_namespace` 传入的都是 `RAW_STORE_REQUEST_WINDOW_TICKS`。`system_boot.rs` 里这个常数是 1_000_000。句柄授权上的 `RAW_STORE_BLOCK_BUFFER_DEADLINE_WINDOW_TICKS` 仍是 `u64::MAX / 2`，不是这次调用写进 invocation 的截止。
+
+内核 `invocation.rs` 在准入时拒绝两种截止：`now` 已经不早于 deadline，或者 `deadline - now` 大于策略的 `maximum_call_ticks`。block 的 `BLOCK_DRIVER_MAX_CALL_TICKS` 是 10_000_000。能留在队列里的调用，跨度不超过这个上限；raw-store 实际请求的跨度是 1_000_000。
+
+§375 读到的绝对截止是 `0x1be1252e`。减去 1_000_000 得到 466739950。这只说明它和「创建时的 now 加上 100ms」相容，没有读到创建时的 now，也不把 tick 换算成秒。
+
+`initialize_raw_store` 里第一次对 block 的调用是 `describe_namespace`（`BlockEndpointRequest::DescribeNamespace`）。本次没有读 operation 字，不能把 §375 那一次说成就是 DescribeNamespace。
+
+Identity 的 `Transport(DeadlineExceeded)` 仍是打给 raw-store 的另一条调用。两边都用 1_000_000 的窗口，但还没有同一次停点把它们连起来。不加大这个窗口。5.1–5.9 保持未勾。
+
+**5.4/5.7 保持 `[ ]`**。
+
+## 377. `prepare_expire_if_due` 截止臂首命中 request 五字节全 0：revision/operation 不命名，不说成 DescribeNamespace（2026-09-30）
+
+对 §375/§376 同一 raw（sha `404f7a82…`）按同一协议只读硬件断点再停一次 0x11d4cc（`prepare_expire_if_due` 截止臂，`46a1`=`li a3,0x8`，只记第一次命中即 quit）。武装前 llvm-objdump 现核 0x11d4cc 恰 `46a1`，停点复核内存字节 `a1 46`。HS 停点读 kernel_base=0x5c0e1000，与 §365–§376 同值；只武装 kernel_base+0x11d4cc=0x5c1fe4cc 一点，约 65s 首命中，sp=0x5cc3d710、ra=0x5c248784=base+0x167784，a6=0x5c97a7e0。
+
+本轮第一次读了 §376 说的"operation 字"。`prepare_bounded_receive_into` 复制的 request 副本（LiveInvocation+0x410 起 0xa0 字节）里：`+0x90`/`+0x94` 两个 u32（=a6+0x4a0/0x4a4）都是 0，`+0x98`/`+0x99`/`+0x9a` 三个 u8（=a6+0x4a8/0x4a9/0x4aa）也都是 0。两个 u32 既不等于 revision 2，也不等于 Read=1/Write=2/Flush=3/DescribeNamespace=4 中的任何一个。按口径：两个 u32 都只写原文，revision/operation 不命名。§376 说"本次没有读 operation 字，不能把 §375 那一次说成就是 DescribeNamespace"——现在读了，读出来是 0，不是 4 也不是 2；这次命中仍然不说成 DescribeNamespace，也不说成任何 block 操作。零读数只按原文记录，不解释成"字段未初始化"或任何状态。
+
+身份读数与 §375 同形：caller slot=5、generation=1、`a6+0x98` 的 u32 是 `0xccf70004`，低 16 位是 4（Process；u32 高半字 `0xccf7` 与 §375 的 `0xee5c0004` 不同，照实记录不解释；slot 5=raw-store 同 §375）；endpoint slot=1、generation=1、kind=1（Endpoint，block 的服务端点，同 §374/§375）。a6=0x5c97a7e0 与 §374 同值、与 §375 的 0x5c979b80 不同——caller/endpoint 同形加同点停机不构成同一次 invocation，§375 与本轮不配对。
+
+即：这条过截止的调用（process slot 5 打向 block 端点）在截止臂停点时，request 副本的 +0x90..+0x9a 五个字节没有携带 revision/operation 编号。它是不是 DescribeNamespace 本轮既不能确认也不能否认；§376 的源码读法（第一次 block 调用是 describe_namespace）保持原样，不因本轮零读数而推进或推翻。全部地址可读，无 UNREADABLE，未换偏移。本轮之前有一次命令文件笔误的未采用尝试：HS 停点后 gdb 即报错退出，无任何读数，原 raw 未受影响。原 raw 前后 `404f7a82…` 不变，私有副本（`expire-op/run.raw`，开始时重新复制）跑后 `373a49f5…`。不加大窗口。证据 `target/review-2026-09-30/expire-op/`。
+
+**5.4/5.7 保持 `[ ]`**。
+
+## 378. 截止臂首命中真实 request：revision=2（`BLOCK_SERVICE_INTERFACE_REVISION`）、operation=1（`BLOCK_SERVICE_OPERATION_READ`）、attachment_count=1——raw-store 打给 block 的这条过截止调用是 Read，不是 DescribeNamespace（2026-09-30）
+
+对 §375–§377 同一 raw（sha `404f7a82…`）按同一协议只读硬件断点再停一次 0x11d4cc（`prepare_expire_if_due` 截止臂，`46a1`=`li a3,0x8`，只记第一次命中即 quit）。武装前 llvm-objdump 现核 0x11d43e 起的 `prepare_expire_if_due` 内 0x11d4cc 恰 2 字节 `46a1`，唯一前驱 0x11d4ba `bgeu`（now ≥ 调用者给的截止）落入、0x13 路径经 0x11d4ca `j` 跳过，与 trap/restore 禁区 [0x25c,0x3d0)/[0x460,0x53c) 不相交。HS 停点读 kernel_base=0x5c0e1000，与 §365–§377 同值；只武装 kernel_base+0x11d4cc=0x5c1fe4cc 一点，约 66s 首命中（STOP_REASON=gdb_exited、GDB_RC=0/QEMU_RC=0 干净 detach，180s 看门狗未触及；sp=0x5cc3d710、ra=0x5c248784=base+0x167784，与 §366 HIT_1/§370/§372/§373/§374/§375/§377 同值），a6=0x5c97a7e0（与 §372/§373/§374/§377 同值；§375 的 0x5c979b80 是另一轮实例，同点不同轮如实并记，不配成同一次 invocation）。
+
+本轮第一次读到真实 request 的 revision/operation 字段。按 host 核对的布局（同一布局里 deadline 808=0x328、endpoint 1020=0x3fc，request 在 824=0x338）：u32@(a6+0x3c8)=`0x00000002`、u32@(a6+0x3cc)=`0x00000001`、u8@(a6+0x3d2)=`0x01`。两个 u32 一个是 2、另一个是 1（1/3/4 之一），按口径命名：2 是 revision=`BLOCK_SERVICE_INTERFACE_REVISION`（`block_service.rs` 常量 2），1 是 operation=`BLOCK_SERVICE_OPERATION_READ`（OperationId(1)=Read）；attachment_count=1，与 Read 携带一个 Buffer 一致。即 raw-store 打给 block 的这条过截止调用是 **Read**，不是 DescribeNamespace；这也与 §377 的教训相合——§377 读的 a6+0x4a0/0x4a4 与 a6+0x4a8/0x4a9/0x4aa 在 request（a6+0x338 起 0xa0 字节）之后，本轮不再读它，那五个字节的全 0 读数照原文保留，不是 operation 数据。§376 的源码读法（第一次 block 调用是 describe_namespace）不因本轮推进或推翻：截止臂只对已过截止的调用停机，首命中不必是第一次 block 调用，本轮也不把这条 Read 说成第一次 block 调用。
+
+身份读数与 §375/§377 同形：caller slot=5、generation=1、`a6+0x98` 的 u32 是 `0xccf70004`，低 16 位是 4（Process；slot 5=raw-store 同 §375/§377；u32 与 §377 同值、与 §375 的 `0xee5c0004` 不同，照实记录不解释）；endpoint slot=1、generation=1、kind=1（Endpoint，block 的服务端点，同 §374/§375/§377）。停点处复核断点地址半字 `0x46a1` 后才读字段。
+
+全部地址可读，无 UNREADABLE，未换偏移。本轮之前有一次未采用的尝试：命令文件把武装前字节核对放在 HS 停点做，该时刻 kernel 尚未装入 kernel_base、读到 0xffff，按"不是就停"即退——未武装、无任何读数、原 raw 全程未受影响，私有副本在正式轮开始时重新从原始 raw 复制；正式命令文件改为停点复核半字后才读字段。本轮只停第一次命中，不外推成该点每次命中的固定读数；`IDENTITY_RAW_REQUEST_WINDOW_TICKS`（100ms 窗口）与 `PACKAGE_CALL_DEADLINE_TICKS` 未动。原 raw 前后 `404f7a82…` 不变，私有副本（`expire-op2/run.raw`，开始时重新从原始 raw 复制、`cmp` 逐字节相同）跑后 `373a49f5…`（与 §365/§366/§371/§372/§373/§374/§377 副本终态同值）。证据 `target/review-2026-09-30/expire-op2/`。
+
+**5.4/5.7 保持 `[ ]`**。
+
+## 379. 这条 Read 发生在 block Ready 之后，过截止时仍是 Pending（2026-09-30）
+
+没有再跑 QEMU。`machines/qemu-virt-m1-profile.rs` 里 raw-store 的 `direct_dependency_mask` 是 8，也就是 bit 3，block。`C4_DIRECT_DEPENDENCY_MASKS` 同样把 raw-store 的直接 StartAfter 设成 block。StartPermit 要等这些依赖 Ready 才放行。所以 §378 的 Read 不是 raw-store 抢在 block Ready 之前发出的。
+
+block 先 `boot_root_ready`，然后才进入 `serve` 的 Receive。§378 停在 `prepare_expire_if_due` 的截止臂，这条 Read 的状态仍是 Pending，否则会走 AlreadyCompleted。也就是 block 的 Receive 看到它时，截止已经过了，请求还没被取走。
+
+`0x11d448` 是 `mv t0, a3`，`0x11d4ba` 是 `bgeu t0, a3`，a3 此时是 `a6+0x328` 的 deadline ticks。停在 `0x11d4cc` 时 t0 仍是 now.ticks。本轮没有读 t0，不知道超出多少。不加大 1_000_000。5.1–5.9 保持未勾。
+
+## 380. 截止臂另一轮实例仍是 raw-store 打给 block 的 Read：t0 超过 deadline 598990 tick（2026-09-30）
+
+不改代码、不重编、不重签，对 §378 同一 raw（sha `404f7a82…`）按同一协议只读硬件断点观察（gdb 17.2、QEMU 11.1.1、QEMU 参数同 `verify-formal-c3-qemu.sh` 95–103 行另加 `-gdb tcp::1234 -S`；全 Z1、只读、1234 空闲、180s 墙钟、单次连接、只记第一次命中即 quit、无 continue 循环、纯 GDB 命令文件无 Python）。武装点先 llvm-objdump 现核：`prepare_expire_if_due`（起点 0x11d43e）内 0x11d4cc 恰 2 字节 `46a1`=`li a3,0x8`（`KernelStatus::DeadlineExceeded`），唯一前驱 0x11d4ba `bgeu t0, a3` 落入——t0 在 `0x11d448` `mv t0, a3` 定值、其后无写入，停在 `0x11d4cc` 时就是 now.ticks；a3 是 `0x11d4b6` 从 `a6+0x328` 载入的 deadline u64；进该点前 epoch 门 0x11d4aa/0x11d4b2 已比过（a6+0x330 u32 == (u32)a7，a7 仅在 `0x11d43e` `mv a7, a4` 写一次），0x13 路径经 `0x11d4ca` `j 0x11d4ce` 跳过该点；与 trap/restore 禁区 [0x25c,0x3d0)/[0x460,0x53c) 不相交。
+
+HS `_enter_formal_boot_kernel`（0x80200534）命中（a0=0x802705c0）读 kernel_base=0x5c0e1000（与 §365–§378 同值）后 delete 且 `info breakpoints` 确认为空；只武装 kernel_base+0x11d4cc=0x5c1fe4cc 一点，全程约 52s 首命中（STOP_REASON=gdb_exited、GDB_RC=0/QEMU_RC=0 干净 detach，180s 看门狗未触及；sp=0x5cc3d710、ra=0x5c248784=base+0x167784，与 §366 HIT_1/§370/§372/§373/§374/§375/§377/§378 同值），停点复核半字 `0x46a1`。
+
+本轮首次同时读到 now 与 deadline 两个原文：**a6=0x5c979b80；`p/x $t0`=`0x1d8cfc18`，`x/gx` a6+0x328=`0x000000001d83d84a`。两个原文并记，不用差值代替任何一个。** t0 大于 deadline，差 0x923ce=598990 tick，小于 `RAW_STORE_REQUEST_WINDOW_TICKS`（1_000_000）。只写 tick，不换算秒。epoch u32@(a6+0x330)=0x00000001，a7 低 32 位=0x00000001（`0x11d43e` `mv a7, a4` 的入口 now epoch）；epoch 相等是落入该点的前提，两个读数一致。
+
+request 两 u32：u32@(a6+0x3c8)=0x00000002、u32@(a6+0x3cc)=0x00000001。一个是 2、另一个是 1（1/3/4 之一），按口径 2 是 revision=`BLOCK_SERVICE_INTERFACE_REVISION`、1 是 operation=`BLOCK_SERVICE_OPERATION_READ`（Read）。caller（a6+0x90 起）slot=0x5、generation=0x1、u32@+0x98=0xee5c0004 低 16 位是 4（Process，slot 5=raw-store，与 §375 同形同值；高半字照实记录不解释）；endpoint（a6+0x3fc 起）slot=0x1、generation=0x1、kind=0x1=`HandleType::Endpoint`（与 §374/§375/§377/§378 同形，block 的服务端点）。
+
+a6=0x5c979b80 与 §375 同值、与 §372/§373/§374/§377/§378 的 0x5c97a7e0 不同。这是另一轮的另一条 invocation：不配成 §378 那一次调用，也不配成 §375 那一次。但 caller/endpoint/revision/operation 与 §378 同形，这仍是 raw-store 打给 block 的 Read。§379 判定这类 Read 过截止时仍是 Pending；本轮 t0 已过 deadline 598990 tick 是该判定在本轮实例上的直接读数，不外推到其它命中或其它实例。
+
+全部地址可读，无 UNREADABLE，未换偏移。本轮只停第一次命中。`IDENTITY_RAW_REQUEST_WINDOW_TICKS`（100ms 窗口）与 `PACKAGE_CALL_DEADLINE_TICKS` 未动。原 raw 前后 `404f7a82…` 不变，私有副本（`expire-now/run.raw`，开始时重新从原始 raw 复制、`cmp` 逐字节相同）跑后 `85a83868…`（该轮自身首命中约 52s 即停机，与 §365/§366/§371/§372/§373/§374/§377/§378 副本终态 `373a49f5…` 不同是停机时刻不同所致，照实记录）。证据 `target/review-2026-09-30/expire-now/`。5.4/5.7 保持 `[ ]`。
+
+## 381. 这条 Read 在 Receive 取走前被判过期；一次相等的 wait 超时解释不了 598990 tick（2026-09-30）
+
+没有再跑 QEMU。`prepare_bounded_receive_into` 在 `0x167776` 调用 `prepare_expire_if_due`。调用点的 `a3` 是 `s5`，函数入口 `0x11d448` 把它放进 `t0`。所以 §380 的 `t0` 就是这次 Receive 使用的 `now.ticks`。
+
+这条路径只走还在端点前缀里、状态仍是 Pending 的调用。截止已到时，带 Buffer 的调用被收成 terminal，不交给 block 的 `execute`。§378/§380 的 Read 还没被设备看到。
+
+block 自己的 `BLOCK_DRIVER_RECEIVE_WINDOW_TICKS` 也是 1_000_000。若这次 wait 在 Read 入队之前已经开始，它最迟在自己的截止返回。那个时刻不晚于调用方的截止。返回后若马上 Receive，`now < deadline`，走的是 WouldBlock，不是 `0x11d4cc`。§380 的 now 比 deadline 晚 598990 tick，调用方窗口是 1_000_000，所以从 `clock_now` 到这次 Receive 一共约 1_598_990 tick。这不是「block 少醒了一次、等到自己的 100ms 窗口结束」。
+
+因此只剩两类情况：Read 入队时 block 不在会被这次入队唤醒的 wait 里，之后过了约 1_598_990 tick 才进入这次 Receive；或者入队时 `rdtime` 已经不早于 deadline。`clock_now` 和 Receive 用的都是 `rdtime`，不是两套钟。不加大 1_000_000。5.1–5.9 保持未勾。
+
+## 382. 入队点读数：本轮第一条 raw-store 打给 block 的 Read 入队时未过截止，$time 比 deadline 早 841700 tick（2026-09-30）
+
+不改代码、不重编、不重签，对 §378/§380 同一 raw（sha `404f7a82…`）按同一协议只读硬件断点观察（gdb 17.2、QEMU 11.1.1、QEMU 参数同 `verify-formal-c3-qemu.sh` 95–103 行另加 `-gdb tcp::1234 -S`；全 Z1、只读、1234 空闲、180s 墙钟、单次连接、纯 GDB 命令文件无 Python；与 §365–§380 的「只记第一次命中即 quit」不同，本轮命中前带 continue 循环，最多检查 48 次）。武装点先 llvm-objdump 现核：0x16e90a 恰 4 字节 `a74080e7`=`jalr -0x58c(ra)`，前一条 0x16e906 `auipc ra,0xfffae`，目标 0x16e906−0x52000−0x58c=0x11c37a=`commit_enqueue_bound_invocation_with_readiness`（llvm-nm 同址），与 trap/restore 禁区 [0x25c,0x3d0)/[0x460,0x53c) 不相交。调用方契约取 0x16e920 起的 `ld a1,0x8(s5)`/slli/addi 序列：s5=调用方对象指针、s6=invocation slot、s7=generation，live = *(u64*)(s5+8) + 0x2620 + s6*0x420，不换公式。每次命中先打印 s5/s6/s7 再解引用（gdb 17.2 批处理脚本遇不可读内存立即中止整个脚本，已本地实证；UNREADABLE 约定：`ENQ_LIVE_TRY`/`ENQ_LIVE_OK` 行后跟 Cannot-access 即为不可读，s5/s6/live 在前行，batch 退出即 quit，不换偏移；本轮未触发）。
+
+HS `_enter_formal_boot_kernel`（0x80200534）命中（a0=0x802705c0）读 kernel_base=0x5c0e1000（与 §365–§380 同值）后 delete 且 `info breakpoints` 确认为空；只武装 kernel_base+0x16e90a=0x5c24f90a 一点，每次命中复核原地 u32=`a74080e7`。第 1–10 次检查的 (rev, op, caller_slot) 依次是 (3,1,3)/(3,1,4)/(3,3,3)/(3,3,4)/(3,4,5)/(3,4,6)/(3,4,5)/(1,1,6)/(2,4,5)/(1,1,6)。其中第 9 次是 2 和 4，按同一口径是 raw-store 打给 block 的 DescribeNamespace；其余不命名。没有一组同时为 2/1/5。第 9 次没有读 `$time`。第 11 次命中 rev=2、op=1、caller_slot=5，记录后 quit（全程约 35s，STOP_REASON=gdb_exited、GDB_RC=0/QEMU_RC=0 干净 detach，180s 看门狗未触及）。
+
+命中读数：live=0x5c979b80、s6=0、s7=6（invocation slot 0、generation 6）；deadline u64@(live+0x328)=`0x144c4bfe`、epoch u32@(live+0x330)=1；caller generation u32@(live+0x94)=1、u32@(live+0x98)=`0xee5c0004` 低 16 位 4（Process，slot 5=raw-store；高半字照实记录不解释）；endpoint slot=1、generation=1、kind=1（`HandleType::Endpoint`）。`p/x $time`=`0x143f741a`，CSR rdtime 直接读成，无失败文本。两个原文并记：$time 小于 deadline，差 0xcd7e4=841700 tick（只写 tick，不换算秒，差值不代替任一原文）。若这条 deadline 是 `now + RAW_STORE_REQUEST_WINDOW_TICKS`（1_000_000），从那个 now 到这条入队指令已经过了 158300 tick。入队时还没有过截止：§381 的第二类情况（入队时 `rdtime` 已不早于 deadline）在这条 Read 上不成立；第一类情况（入队时 block 不在会被这次入队唤醒的 wait 里）未被本轮读数触及。该 Read 之后是否、何时被 Receive 或判过期，本轮没有读数。
+
+这是本轮第一条 raw-store 打给 block 的 Read。live 数值与 §380 的 a6 相同（0x5c979b80），但两轮 guest 各自从头跑、time/deadline 绝对值不同（本轮 `0x143f741a`/`0x144c4bfe`，§380 是 `0x1d8cfc18`/`0x1d83d84a`），不配成同一次调用。全部地址可读，无 UNREADABLE，未换偏移。`IDENTITY_RAW_REQUEST_WINDOW_TICKS`（100ms 窗口）与 `PACKAGE_CALL_DEADLINE_TICKS` 未动。原 raw 前后 `404f7a82…` 不变，私有副本（`expire-enq/run.raw`，开始时重新从原始 raw 复制、`cmp` 逐字节相同）跑后 `85a83868…`（与 §380 副本终态同值，停机时刻相近，照实记录不配对）。证据 `target/review-2026-09-30/expire-enq/`。5.4/5.7 保持 `[ ]`。
+
+## 383. 同一轮里第一条 Read 入队后，停满 240 次入队仍没有走到截止臂（2026-09-30）
+
+同时武装 `0x16e90a` 和 `0x11d4cc`。第 11 次入队是 raw-store 的 Read：slot 0、generation 6、live=`0x5c979b80`、deadline=`0x148e8c1c`、`$time`=`0x1481d8fa`。差 832290 tick，入队时没过截止。
+
+此后每次入队都停。第 240 次时 slot 仍是 0，generation 是 `0xeb`。截止臂的 SKIP 是 0，没有 PAIR。日志原文是 `EXAMINED_CAP_REACHED examined=240 skips=0 no PAIR`。
+
+generation 6 这次没有经过 `0x11d4cc`，slot 0 就被后面的 generation 重用。离开槽不一定是成功，也可以是调用方取消。每次入队都停，和 §378/§380 那种自由跑到第一次过截止的运行不是同一种调度。`0x5c979b80` 只是 slot 0 的地址，generation 不同就不能当成同一次调用。不换算成秒。不加大窗口。5.1–5.9 保持未勾。证据 `target/review-2026-09-30/expire-pair/`。
+
+## 384. 截止臂又一轮自由运行实例：a5=1、a6=0x5c97a7e0，t0 超过 deadline 608340 tick（2026-09-30）
+
+按 §378/§380 的自由运行协议重来一轮，不在入队点停。HS 停点读 kernel_base=0x5c0e1000，delete 后断点表空，只武装 kernel_base+0x11d4cc 一点，停点复核半字 `46a1` 相符。约 67s 首命中，读数：`p/x $a6`=0x5c97a7e0、`p/x $a5`=0x1、`p/x $t0`=`0x277c850e`、deadline u64@(a6+0x328)=`0x27733cba`、u32@(a6+0x3c8)=2、u32@(a6+0x3cc)=1、u32@(a6+0x90)=5（caller slot）、u32@(a6+0x94)=1（caller generation）。
+
+t0 大于 deadline，差 608340 tick。只写 tick，不换算秒，差值不代替任一原文。两个 u32 一个是 2、另一个是 1，按口径 2 是 revision、1 是 operation（Read）。本轮没读 +0x98 和 endpoint 三字，kind 与 endpoint 不命名；caller slot=5 与 §375/§378/§380 的 Process slot 5（raw-store）同形，只按同形记录。
+
+a6=0x5c97a7e0 与 §372/§373/§374/§377/§378 那些轮的 a6 同值，但每轮 guest 各自从头跑，不配成同一次调用。槽址分解：a6−`0x5c979b80`=0xc60=3×0x420（§382 已把 `0x5c979b80` 测成 slot 0），商 3 余 0，所以这次是 invocation slot 3、generation 1，是这个槽的第一次占用。它不是 §382/§383 的 slot 0、generation 6 那条第一条 Read。两条都是 raw-store 打给 block 的 Read，但不能配成同一次调用；slot 0 被 generation 重用的判定不因本轮推进或推翻。原 raw 前后 `404f7a82…` 不变，私有副本 `expire-gen/run.raw` 跑后 `373a49f5…`。不加大窗口。5.4/5.7 保持 `[ ]`。证据 `target/review-2026-09-30/expire-gen/`。
+
+## 385. InvokeStart 把被唤醒的服务标成 Ready 后仍回到调用方；正式线程没有时间片（2026-09-30）
+
+没有再跑 QEMU。`formal_handle_ordinary_invoke_start` 在 `formal_runtime.rs` 里先把成功写回调用方的 trap frame，再 `commit_formal_future_wake_batch_in_place`。那个提交只把等待中的线程改成 `ThreadState::Ready`，然后 `formal_restore_leaf` 回到调用方。它不切换到被唤醒的 block。
+
+`classify_formal_trap_cause` 只接受用户态 ecall 和外部中断。定时器中断落到 `InvariantBreach`。正在运行的正式 root 不会被 `trap.rs` 里那条 500_000 tick 的旧时间片抢走。block 要等到当前线程自己阻塞，并且轮转从 `current+1` 扫到它，才会进入 Receive。
+
+因此 §384 那种「入队时还早、Receive 时已经晚了 608340 tick」可以由调度造成。这还没有读到当时 block 的线程状态，不能在「block 正卡在上一条调用里」和「block 已是 Ready 但还没排上」之间定案。两种都不靠加大 `RAW_STORE_REQUEST_WINDOW_TICKS`。1_000_000 不动。5.1–5.9 保持未勾。
+
+## 386. 截止臂又一轮自由运行实例带全线程表读数：a6=0x5c97a7e0、t0=`0x27298aca` 过 deadline=`0x272008ec` 623070 tick；slot 0–10 state/process/generation 全 0，current_thread=3（2026-09-30）
+
+不改代码、不重编、不重签，对 §384 同一 raw（sha `404f7a82…`）按同一协议只读硬件断点观察（gdb 17.2、QEMU 11.1.1、QEMU 参数同 `verify-formal-c3-qemu.sh` 95–103 行另加 `-gdb tcp::1234 -S`；全 Z1、只读、1234 空闲、180s 墙钟、单次连接、只记第一次命中即 quit、无 continue 循环、纯 GDB 命令文件无 Python；不在入队点下断点）。武装点先 llvm-objdump 现核（`expire-thr/arm-site-disasm.txt`）：`preflight_formal_next_ready_target`（起点 0xdd42e）内 0xdd440 `ld a4,-0x170(a2)`（current_thread，负偏移 -0x170）、0xdd470 `lui a6,0x7b8`、0xdd47c/0xdd480 `slli a5,a1,0x6`/`slli a3,a1,0x8`（槽距 0x140）、0xdd48c `lbu a3,0x7c8(a5)` 后接 `bne a3,a7`（0xdd474 `li a7,2`，与常数 2 比较），与任务给定形态逐条相符；`prepare_expire_if_due`（起点 0x11d43e）内 0x11d4cc 恰 2 字节 `46a1`=`li a3,0x8`（`KernelStatus::DeadlineExceeded`），与 §366–§384 同点，与 trap/restore 禁区 [0x25c,0x3d0)/[0x460,0x53c) 不相交。HS `_enter_formal_boot_kernel`（0x80200534）命中（a0=0x802705c0）读 kernel_base=0x5c0e1000（与 §365–§384 同值）后 delete 且 `info breakpoints` 确认为空（No breakpoints, watchpoints, tracepoints, or catchpoints）；$base=kernel_base+0x1a4000=0x5c285000；只武装 kernel_base+0x11d4cc=0x5c1fe4cc 一点，全程约 68s 首命中（STOP_REASON=gdb_exited、GDB_RC=0/QEMU_RC=0 干净 detach，180s 看门狗未触及；sp=0x5cc3d710、ra=0x5c248784=base+0x167784，与 §366 HIT_1/§370/§372/§373/§374/§375/§377/§378 同值），停点复核半字 `0x46a1`。
+
+本轮读数原文：`p/x $a6`=0x5c97a7e0、`p/x $a5`=0x1、`p/x $t0`=`0x27298aca`（`0x11d448` `mv t0, a3` 定值后的 now.ticks）、deadline u64@(a6+0x328)=`0x00000000272008ec`（`x/gx`）；t0 大于 deadline，差 `0x981de`=623070 tick（只写 tick 不换算秒，差值不代替任一原文，host 侧独立复算逐字一致）；request 两 u32 u32@(a6+0x3c8)=0x00000002、u32@(a6+0x3cc)=0x00000001——一个是 2、另一个是 1（1/3/4 之一），按口径 2 是 revision=`BLOCK_SERVICE_INTERFACE_REVISION`、1 是 operation=`BLOCK_SERVICE_OPERATION_READ`（Read）；caller u32@(a6+0x90)=0x00000005（slot，与 §375/§378/§380/§384 的 Process slot 5（raw-store）同形，只按同形记录；本轮任务清单未要求 +0x94 与 endpoint 三字，kind 与 endpoint 不命名）；current_thread u64@($base+0x17bae90)=`0x0000000000000003`。slot 0–10 按给定公式不改读：state 地址 `$base+0x7bfc8+slot*0x140` 读 u8、process 地址 `$base+0x7bea0+slot*0x140` 读 u64、generation 地址 `$base+0x7bfc4+slot*0x140` 读 u32，**11 槽 33 个读数全部为 0 原文（state=0x00、process=0x0、generation=0x0）**——0 不在 2=Ready/3=Running/4=Waiting 三档内，按口径不标注、不把 state 数字换成其它猜测；current_thread 的 3 与这 33 个 0 并列记录。正在执行这次 Receive 的线程不可能是 Vacant，所以 `$base+0x7bfc8+slot*0x140` 还不能当成线程状态地址，不把这 11 槽说成空闲。指令是 `lui a6, 0x7b8` 再 `lbu 0x7c8(a5)`，状态基址应是 `0x7b8000+0x7c8=0x7b87c8`；本轮用的 `0x7bfc8` 高了 `0x800`。process 的 `0x7bea0`、generation 的 `0x7bfc4` 同样高了 `0x800`。这 33 个 0 作废。全部地址可读，无 UNREADABLE，未换公式，脚本走到 ALL_SLOTS_READ 后 quit。
+
+a6=0x5c97a7e0 与 §384 那一轮的 a6 同值（§384 已把它分解为 invocation slot 3 槽址），a5=0x1 也同为 1，但 deadline `0x272008ec` 与 §384 的 `0x27733cba` 不同（t0 亦不同）。按口径只有 generation 与 deadline 都相同才能配成同一次调用，本轮 deadline 不同，所以这是又一轮自由运行实例的一次新调用，不配成 §384 那一次；两轮 request 同为 2/1、caller slot 同为 5，只按同形记录。slot 0–10 全 0 是错地址上的原文，不是线程表，也不外推。原 raw 前后 `404f7a82…` 不变，私有副本（`expire-thr/run.raw`，开始时重新从原始 raw 复制、`cmp` 逐字节相同）跑后 `373a49f5…`（与 §365/§366/§371/§372/§373/§374/§377/§378/§384 副本终态同值）。不加大窗口。5.4/5.7 保持 `[ ]`。证据 `target/review-2026-09-30/expire-thr/`。
+
+## 387. 截止臂上 current_thread=3，线程 3 是 Running，线程 5 是 Waiting（2026-09-30）
+
+同一 raw（`404f7a82…`）只停 `kernel_base+0x11d4cc` 一次。kernel_base=`0x5c0e1000`。a6=`0x5c97a7e0`，a5=`1`，t0=`0x24d04624`，deadline=`0x24c78174`。t0 比 deadline 大 `0x8c4b0`，十进制 574640，小于 1_000_000。deadline 与 §386 的 `0x272008ec` 不同，不配成同一次调用。
+
+`$base+0x17bae90` 起四个 u64：current_thread=`3`，current_context=`0x5ca3da68`，satp=`0x800040000005c288`，栈顶=`0x5cc3fe90`。context 比线程 3 的 process 字段地址 `0x5ca3da60` 高 8，是这个线程的 frame。停点 sp=`0x5cc3d710`，在栈顶之下 `0x2780`，落在这块 65536 字节的内核栈里。
+
+状态基址改用 `0x7b87c8`（§386 的 `0x7bfc8` 作废）。slot 0–10 的 state / process / generation：
+
+- 0：4 Waiting，process 0，generation 1
+- 1：4 Waiting，process 1，generation 1
+- 2：2 Ready，process 2，generation 1
+- 3：3 Running，process 3，generation 1
+- 4：4 Waiting，process 4，generation 1
+- 5：4 Waiting，process 5，generation 1
+- 6：4 Waiting，process 6，generation 1
+- 7：2 Ready，process 7，generation 1
+- 8：4 Waiting，process 8，generation 1
+- 9：1 Reserved，process 9，generation 1
+- 10：1 Reserved，process 10，generation 1
+
+current_thread 3 和线程 3 的 Running 一致。process 3 是 block，process 5 是 raw-store。过截止的 Receive 跑在 block 自己的线程上；raw-store 的线程正在 Waiting。这不是「block 还停在 Ready、没被选中」。线程 2 和线程 7 当时是 Ready 但不是 current。线程 9 和 10 仍是 Reserved。正式线程没有时间片，所以 block 要等到前一个运行者自己阻塞才会进来；这次读数只证明它进来时调用已经过了 574640 tick，没有读到前一个运行者是谁。不加大窗口。5.4/5.7 保持 `[ ]`。证据 `target/review-2026-09-30/expire-ctx/`。
+
+## 388. 这条过截止的 Read 已经在 block 的线程里，迟到来自没有抢占（2026-09-30）
+
+没有再跑 QEMU。§387 的停点在 `prepare_expire_if_due` 的截止臂，`ra` 回到 `prepare_bounded_receive_into`。current_thread 是 3，线程 3 是 Running、process 3（block）。线程 5 是 Waiting、process 5（raw-store）。所以这条 Read 不是还排在 Ready 上，而是 block 已经在做 Receive，入队时的 100ms 已经过了 574640 tick。
+
+`preflight_formal_next_ready_target` 从 `current+1` 起只选 Ready。正式运行中的 root 不吃定时器中断（`classify_formal_trap_cause` 把定时器当成 `InvariantBreach`）。InvokeStart 也只把对方标成 Ready 再回到调用方（§385）。这和 §340 已记下的选择是同一件事：就绪抢占还是放宽 100ms，两边都还没选。本轮不实现抢占，也不改 `1_000_000`。
+
+§387 里线程 2（Audit）和线程 7（Package）是 Ready，线程 9、10 仍是 Reserved。这不能单独证明前一个运行者是谁：扫描在选中线程 3 时会跳过当时已经 Ready 的更早槽，除非当时的 current 就是线程 2。线程 2 也可能是 block 开始跑之后才变成 Ready。不把这 574640 tick 记到某一根上。观察员回报里的 574128 和「9/10 是 Waiting」是错的；原文是 574640，state `0x01` 是 Reserved。
+
+不再为这条 Read 加停点。5.1–5.9 保持未勾。
+
+## 389. 选定就绪抢占，不放宽 100ms（2026-09-30）
+
+用户选定 §340 的第一边。`1_000_000` 不动，machine epoch 不动。正在运行的正式 root 提交一批非空 future wake 之后，切到这批里槽号最小、且不是自己的那个线程，再 `formal_restore_leaf`。空批次仍回到当前 root。不把已经 Ready、但不在这批 wake 里的线程插到前面。idle 恢复和 D90 终局不改。kernel 会变，签名 raw 与 QEMU 留到宿主测试证明切换之后。5.1–5.9 仍未勾。
+
+### §389 实现结果（2026-09-30）
+
+就绪抢占尾部已落在 `crates/sos-kernel/src/formal_runtime.rs`，全部复用既有原语，没有第二套调度器、定时器或 deadline：wake 提交仍用 `commit_formal_future_wake_batch_in_place`；publication 半边仍用 `PreparedFormalYield` 与 `commit_formal_yield_source_ready` / `commit_formal_yield_target_running`；satp 切换从 `commit_formal_active_yield` 抽出为共享的 `commit_formal_yield_address_space_switch`，仍只在目标地址空间不同时 `write_satp`+`sfence.vma`。新增：`preflight_formal_readiness_preemption_target`（只从已 preflight 的 future wake 批次里选槽号最小且非 current 的线程，批次外已 Ready 的线程不参与）、`preflight_formal_readiness_preemption_yield`（用 publication 当前 tuple 构造 Yield token）、`preflight_formal_readiness_preemption`（连同既有 `FormalRuntime::preflight_formal_active_yield` 构造 lifecycle/VM token；已选定目标后任何 authority 失败一律 `formal_runtime_stop`，不回退旧 restore）、`commit_formal_readiness_preemption`（wake commit 后 target 仍非 Ready 即 stop，然后 `assert_formal_yield_commit_ready` → source_ready → 地址空间切换 → target_running → satp/stvec/sscratch/sie/sstatus/exact_current_handles 检查失败即 stop → `formal_restore_leaf`）以及 `return_formal_reply_with_readiness_preemption`。
+
+接线四处，选定都发生在源 frame 写完之前、wake commit 之前：`formal_handle_ordinary_invoke_start`（成功 reply 写入后、wake commit 前选定，scratch 清空后切换）；`formal_handle_active_external_interrupt`（在 `commit_formal_external_interrupt` 的 wake commit 之前选定；只对 MmArmed/MmActive/Pm/Ordinary 四条 active 路由生效，terminal-only 路由保持原 D90 restore，中断 frame 不改 sepc）；`formal_handle_provider_capability_reply`（terminal_won 提交 wake 的那条边，其它 reply 不变）；`formal_handle_provider_capability_receive`（wake commit 之前选定，Delivered 分支在用户拷贝与源 frame 都写完之后经 `return_formal_reply_with_readiness_preemption` 切换；WouldBlock restore 保持原样）。`preflight_formal_next_ready_target_after_future_wake`、idle 恢复与 D90 未改；`1_000_000`、`RAW_STORE_REQUEST_WINDOW_TICKS`、`TIME_SLICE`、machine epoch、`trap.rs` 旧调度、profile 与签名脚本均未动。
+
+宿主测试 `formal_readiness_preemption_switches_to_lowest_waking_slot_not_current`（`PublicationFixture`，三个断言：非空 wake 切到 B、B Running、A Ready；空 wake 仍回 A；批次外更小槽的 Ready C 不插队）。命令 `cargo test -p sos-kernel --lib formal_readiness_preemption -- --test-threads=8`：1 passed / 0 failed（不带 `--lib` 时包内 no_std bin 的测试目标因既有 `#[panic_handler]` 与 libtest 冲突无法构建，与本次改动无关）；另定向复跑 8 条覆盖上述函数的源序扫描测试全部通过。QEMU 未跑，raw 未重签。5.1–5.9 仍未勾。
+
+## 390. 就绪抢占内核编入签名镜像并完成只读 Ready/ReadyFailed 计数（2026-09-30）
+
+§389 实现结果落入 ELF 与签名镜像并做只读观测。不改源码；`1_000_000`、machine epoch、栈预算 65536、5.1–5.9 勾选状态全部未动。
+
+内核只按 `crates/boot/verify-formal-abi.sh` 486–499 行同参块重编（nightly-2026-07-20、`targets/scriptos-rv64.json`、RUSTFLAGS 含 `-Zunstable-options -C panic=immediate-abort -Z emit-stack-sizes=y -C jump-tables=no` 与 formal-linker.ld、features `formal-c3,c4-memory-import`）：`sos-kernel-formal-c3` `7a3c6d9de44a…`→`73006972a6cf…`，`machines/qemu-virt-m1-profile.rs` 前后 sha256 同为 `6bd573c93ae4…`；十一根 ELF 与 probe 未重编。
+
+栈预算门：`llvm-readelf --stack-sizes` 最大单帧 392592（`scan_d130_reclaim`，D90 runtime 侧），触发过"单帧>65536 即停"的机械口径；但 65536 只约束 bootstrap `_start` 域，trap/runtime 侧预算另为 524288/507904（脚本 754–762 行 ELF 锚点校验），经父代理裁决改用脚本现成 `formal-call-depth.awk` 两图裁决，输入只取自新 ELF：bootstrap `LIMIT 65536`、`ROOT _start` 最深 63184 OK；S1 `LIMIT 507904`（ELF IPC 锚点现读）51 个 trap root 全 OK，最深 `formal_progress_generation_exit_rust` 425216。预算未提高，未把"没跑调用图"写成已通过。
+
+签名与语义：`build-c3-raw-image` 按 3022–3082 行原文 eval 执行，十一根 ELF 用 `target/scriptos-rv64/release/` 现成产物，输出 `target/review-2026-09-30/preempt-boot/formal-c3.raw`：100663296 bytes（= `FORMAL_RAW_IMAGE_BYTES`），sha256 `52b6129f68fcdedaeb3de73a640f80143a526e3d6ec9e7b84c0c1b223ded8009`；epoch6 boot key 仅经 `SCRIPTOS_C3_BOOT_SIGNING_KEY` 传路径，字节未读。identity-protocol 旧 raw `404f7a828a31…` 前后不变。`formal_signed_raw_image_passes_kernel_root_semantics`（stable、`RUST_MIN_STACK=67108864`）先以不存在路径实证 exit 101（0 passed/1 failed，证明确实读镜像），再以真路径 1 passed / 0 failed / 1080 filtered。
+
+只读计数：QEMU 参数同 `verify-formal-c3-qemu.sh` 95–103 行另加 `-gdb tcp::1234 -S`（1234 预先确认空闲、单次连接、纯 GDB 命令文件无 Python、180s 墙钟、30 停点上限），写盘由私有副本 `run.raw` 承载、原 raw 不挂载。HS `0x80200534` 停 1 次读 kernel_base=`0x5c0e1000`（页对齐）后 delete 且 `info breakpoints` 确认断点表为空；再武装两硬件断点 `base+0xe4a9a`（`formal_handle_boot_root_ready`）与 `base+0xef8ac`（`formal_handle_ordinary_ready_failed`），偏移 llvm-nm 从新 ELF 现取、与 `formal_trap_entry`[0x25c,0x3d0)/`formal_restore_leaf`[0x460,0x53c) 禁区不相交。命中只 printf pc 偏移与 a2/a4/a5/a6/a7：boot_root_ready 入口 a4=route、a5 指向 32 字节 Ready contract，ready_failed 入口 a6=status、a7 指向 32 字节 failure digest，不读 a3；digest 指针仅在 `0x50000000–0x60000000` 才读 4 个 u64，否则 DIGEST_SKIP，坏读不终止 continue 循环。
+
+结果：**Ready 5、ReadyFailed 2**，7 次停点后至墙钟收尾无更多命中。Ready 五次 route（a4）=3/0/5/5/5，Ready contract digest（a5 指向 32 字节，u64 小端拼接原文）依次 `05e1dadc76e95ac3ad777c3bafda44e572367843b1a0e5130f207b53431c2b54`、`6943a22238e114a216e22eacad02ce98283421f00a790dc279cdc861451e0067`、`e4211f08f30e25567a4d7690e15a91127b2d2fe42f6c59337c213ed1373fd213`、`18d6d610e5e4051383661ba22cc740b62b8617578fcdd84806db4bd7b1549c47`、`46389afbae8dcd6db83aa1d9fc041ae79786f48c3debe7535a456c4ac295f213`；ReadyFailed 两次 status（a6）=20 `AuditUnavailable`、15 `ProcessExiting`，failure digest 依次 `db67825dc8aa9f4322133952d4163512e5746ac9287954e951e3040de88e59d4`、`e027a640d3efa2aef76e2e2809efe843a8940aa1b157773ed91a76629b75d61f`。digest 中间字节不当作 class；五次 Ready 不等于十一根 Ready；CryptoReady 无断点未观测；原 raw 恢复与 assembler 消费未观测。
+
+前两次观察尝试因命令文件缺陷中止（第一次按旧 a3 帧口径读到未映射地址；第二次 head 拼接留下无 `end` 的悬空 `if` 把后 30 块吞进 body），均无计数、不作数；三次原 raw 前后 sha 均 `52b6129f…` 不变，三次私有副本终态均为 `a0e28ab35eae…`。证据 `target/review-2026-09-30/preempt-boot/`。5.1–5.9 仍未勾。
+
+## 391. 两次 ReadyFailed 对上 raw-store 前缀和 Entropy 的时钟（2026-09-30）
+
+没有再跑 QEMU。§390 的两段 failure digest 用现有两字公式重算，只各命中一次：
+
+- `db67825d…59d4`，status 20：`ScriptOS Persistent RawStore Failure v1`，stage 8 = `ReservedPrefixRead`，status `AuditUnavailable`。anchor 选择已经过去。保留前缀是 `[8192, 1MiB)`，254 次 4KiB Read。
+- `e027a640…d61f`，status 15：`ScriptOS Entropy Service Failure v1`，stage 2 = `Clock`，status `ProcessExiting`。它发生在 raw-store 失败之后，是代际退出状态，不另查。
+
+不加大 `AUDIT_SPOOL_RECORD_CAPACITY`（2048）。D131 要求 Audit 把已终局的记录取走，不是把 capsule 改大。5.1–5.9 仍未勾。
+
+## 392. 累计序号超限那条还没读到（2026-09-30）
+
+`create_with_audit_failure` 里，`0x11e818` 的 `bltu t0, a3` 第一次执行时 t0=`0x800`（2048）、a3=`0`。2048 < 0 不成立，所以这不是失败。`0x11ea9e` 才是 sequence > capacity 之后的失败路径；几次 GDB 都没有在那里停下并打出 a2/t0。没有 HIT 的那些轮不能当成「序号没有用尽」。不加大 2048。5.1–5.9 仍未勾。
+
+## 393. Audit 取走一条就 yield，后面的终局不再唤醒它（2026-09-30）
+
+`bin/audit.rs` 在 Drain 成功后调用 `yield_once()`。第一条终局会把正在 Wait 的 Audit 放进 wake，就绪抢占能切过去。取走后如果还有别的终局，readiness 保持可读，不再发第二次 wake。yield 把 Audit 留在 Ready。下一次 block 回复只唤醒调用方。§389 规定批次外的 Ready 线程不插队，所以 Audit 不会再被选中。raw-store 继续读保留前缀。audit slot 数等于这版 `InvocationAuthority` 的 40，前缀有 254 次 Read。不加大 40，也不加大 2048。
+
+改法只在 Audit：Drain 成功后继续下一次 Drain，直到 `WouldBlock` 再 Wait。空了才让出 hart。不改抢占选择，不改 raw-store。
+
+### §393 实现结果
+
+`audit.rs` 只删了 Drain 成功后的 `yield_once`。新 raw `target/review-2026-09-30/audit-drain/formal-c3.raw`，`a5cbfff0…`，100663296 字节。旧 raw `52b6129f…` 未改。profile 从 §390 的 `6bd573c9…` 换成 `349f2f7b…`。内核 `8152ae99…`。第一次用 07:59 的旧 `boot-formal-c3` 被 protected-store 拒绝，不作数。重编启动 ELF 之后，串口有 `entering formal kernel`。kernel_base=`0x5e317000`。
+
+只读计数仍是下限：Ready 5（route 3、0、5、5、5，contract 与 §390 相同），然后 ReadyFailed 2，墙钟收尾前没有再命中。第一段 `8041283b…` 对上 raw-store stage 8 `ReservedPrefixRead`、status 14 `ResourceExhausted`。第二段 `05034fcf…` 对上 Entropy stage 4 `SourceWindow`、status 15 `ProcessExiting`，在第一段之后。不再是 `AuditUnavailable`。status 14 在这条读路径上只可能是内核直接返回，或 QueueExhausted、Cancelled、DeadlineExceeded 重试满 4 次。不加大 4、8 或 100ms。5.1–5.9 仍未勾。
+
+## 394. 五次 Ready 是 PM、MM、Audit、block、rng（2026-09-30）
+
+用现有 Ready 契约公式重算，§393 的五段 contract 各只命中一次，顺序是 `pm_ready_contract_digest`、`c4_mm_ready_contract_digest`、`audit_ready_contract_digest`、`c4_block_driver_ready_contract_digest`、`c4_rng_driver_ready_contract_digest`。raw-store、Entropy、Package、Identity、Credential、assembler 都不在里面。Audit 已经 Ready，失败仍发生在 raw-store 自己 Ready 之前。
+
+`scriptos-raw-store` 里读页重试的 `li s0, 0xe` 只在 ELF `0x12f6a`。那是第 4 次仍可重试才写的 14。直接传来的 14 走 `0x12f42` 的 `mv s0, a0`。这两处还没在运行时读到。
+
+同一镜像第 5 次 Ready 停下时，kernel_base=`0x5e317000`，current_thread=4。线程状态：0 Waiting、1 Ready、2 Waiting、3 Waiting、4 Running、5 Ready，6 到 10 都是 Reserved。进程号与槽号相同。这时 raw-store 已 Ready，还没在读前缀里等待；Entropy 和四根新服务都还没启动。process+8 就是当前帧：current_context=`0x5ec73ba8`，帧内 sepc 与槽 4 的那个字相同，是 `0x99ceb5b2`。它等于 rng 的 `invoke` ecall 再加 4，所以 rng 的代码基址是 `0x99ce8000`。同一算法：Audit `0x98c90000`，block `0x996a7000`，raw-store `0x9d2e4000`。
+
+raw-store 的 `invoke` 返回点 `0x9d2f9ffe` 在第 5 次 Ready 之后命中，a0=0。用户态硬件断点有效。
+
+## 395. 停住客户机时，写死 14 的指令不执行（2026-09-30）
+
+第 5 次 Ready 之后再挂两个用户态断点，或者用 `condition` / `ignore` 撤掉后续 Ready 停点，`continue` 都报 `target is running`。这三轮没有 a0。
+
+唯一跑过 `continue` 的一轮仍留着 Ready 断点。`0x9d2f6f6a`（`li s0, 0xe`）武装之后又出现 Ready 6 和 Ready 7，170 秒内这条指令没有执行。自由运行在第 5 次 Ready 后就是 ReadyFailed，不会再有第 6 次。停住会冻住客户机 tick。粘住的容量错误在停住之后仍会失败；这次没有。所以 14 跟时间有关，但这轮不是自由运行，不能写成「4 次重试没有发生」。
+
+`read_page_into_owner_buffer` 在 `0x7116` 把重试函数的返回值交给 `fail_before_ready`，stage 来自参数。a0 仍未在自由运行里读到。不加大 4，不放宽 100ms。5.1–5.9 仍未勾。
+
+## 396. 停住每次 Ready 之后，前缀不再以 14 失败（2026-09-30）
+
+同一镜像 `a5cbfff0…`。第 5 次 Ready 之后只加了 `0x9d2f6f42`（直接 `mv s0, a0`）。Ready 和 ReadyFailed 断点从进内核起就在。这条指令没有执行。
+
+完整的一轮：Ready 7 次，然后 ReadyFailed status 6 `AbiRevisionMismatch`。摘要 `1a00f7aa8fad62ed9cf492e277e566a035f91b9354d6ce8f897c56605f4bea4a` 只对上 Identity stage 4 `Memory`。那是 `acquire_raw_window` 的返回，不是 raw-store 的前缀读。另一轮在第 6 次 Ready 打出了契约，是 `c4_entropy_ready_contract_digest`；随后 GDB 报 `target is running`，这次没有第 7 次，也不作失败。前 5 次契约与 §394 相同。
+
+这不是 §393 的自由运行结果。那边第 5 次之后就是 raw-store 的 14。这里停住每次 Ready，前缀的 14 消失，Entropy 先 Ready。不把 Identity 的 6 当成前缀读的原因，不放宽 100ms。5.1–5.9 仍未勾。
+
+## 397. 五次 Ready 停点已经离开自由运行（2026-09-30）
+
+同一镜像。前 5 次 Ready 仍停，第 5 次之后只加 `0x9d2f6f6a`（最后一次可重试才写成 14 的指令）。下一条事件是 Ready 6，不是那条指令。所以这 5 次停点本身就改变了前缀读的调度。自由运行的 14 还是没读到原因。下一步只在 raw-store 里记下最后一次可重试的状态，启动过程不再下断点，失败入口再读。不放宽 100ms。5.1–5.9 仍未勾。
+
+## 398. 仪表镜像上的首次失败是 DeadlineExceeded（2026-09-30）
+
+仪表版 `PREFIX_READ_RETRY_STATUS` 的镜像 `d4c022ca29800930`（profile `4b454b814dd3a054`，kernel `40d72b9a0f373f80`，boot `5a27126798ee7cb8`；`a5cbfff0` 未动）。自由运行只停 ReadyFailed 入口 `0xef8ac`，启动过程不再下断点。两次完整捕获（fail2、round2）给出完全相同的首败：status 8 `DeadlineExceeded`，失败帧 `0x4de4ece0`，摘要 `be86af932a5e0ee0e8f004a160ed96fcb799d70b57357781cd450bfc02792e4b`。宿主 blake3 匹配唯一命中 `ScriptOS Identity Failure v1\0` + `[5, 8]`：Identity `Recovery` 阶段、内核 `DeadlineExceeded`。这正是 `identity_raw::recovery_failure` 的 `ReadError::Kernel` 两词分支——`call_raw` 以 `IDENTITY_RAW_REQUEST_WINDOW_TICKS`（100ms）为限 `take_terminal`，raw-store 服务没在窗口内回包。
+
+推论一：Identity 只在 Package（根 7）Ready 之后才被拉起，所以这张镜像上 raw-store 的前缀读没有再以 14 失败——§393 的 14 对镜像布局敏感，仪表重编（只加了 bss 静态和三条 `sw`）就翻成了另一种首败。推论二：仪表静态 `PREFIX_READ_RETRY_STATUS` 从未被读到（失败根不是 raw-store），它还在树里，验收前要撤。七次启动两次捕获到该失败、五次 90–180 秒无任何 ReadyFailed；QEMU mtime 走宿主墙钟，这是边界性时序，不把无失败当成十一根 Ready。下一步在失败停点做线程普查（失败已发生，停住不再伤害时序）。不放宽 100ms。5.1–5.9 仍未勾。
+
+普查补记（同日）：失败停点 dump 了 `a3-0x1800..a3+0x118`。`a3` 不是 threads 数组里的存档帧——它是当前线程在内核栈上的活帧：下方是 handler 自己压栈的准备记录（两份 32 字节摘要副本、slot/gen {8,1} 的退出记录、以及含 `0xf4240`=1_000_000 窗口常量的 prepared 结构），`a3+0x100` 的 sepc=`0xab0ba966`、scause=8 与入口一致。按 `a3-k*S` 反推线程步长的做法作废，不要重试。时钟来源已核实：formal 单调钟是 `rdtime`（Zicntr）读 mtime，QEMU virt CLINT 10MHz 走宿主墙钟（`csr.rs:48`、`trap.rs:70`）——所有 100ms 窗口在仿真里是真实时间限期，宿主抖动直接计入；这与「四次捕获失败、五次无事件」的边界性一致，不能只用 GDB 停点区分内核调度缺口与宿主停顿。下次普查的正确锚点是反汇编 `formal_trap_entry` 取内嵌的 threads/current_thread 偏移常量。5.1–5.9 仍未勾。
+
+## 399. 14 号失败对上 raw-store RelationRead；线程普查落地（2026-09-30）
+
+仪表镜像 `d4c022ca`。权威偏移从内核汇编取得：`preflight_formal_next_ready_target`（ELF `0xdd560`）用 `t0+0x7b86a0+slot*0x140` 定位线程记录（state 于 `+0x128`、process 于 `+0x6a0`，字段被 rustc 重排），`t0` 存于内核全局 `kernel_base+0x1a0008`，即 `FORMAL_RUNTIME_STORAGE`（ELF `0x1a4000`，25MB）。
+
+一次 `a6=0xe` 停点的普查：PM、MM、Audit、block、rng 全 Waiting；raw-store（槽 5）Running；Entropy（槽 6）Ready；Package、Identity、Credential、assembler（槽 7–10）Reserved；槽 11+ Vacant。失败发生在 raw-store 自己还在扫描、Package 尚未拉起时。
+
+14 号失败的摘要 `eb281e5b6c2b339cf25691624e236e564d69318c07b82d9f1068c031a562eca6` 唯一命中 `ScriptOS Persistent RawStore Failure v1\0` + `[19, 14]`：**RelationRead / ResourceExhausted**。枚举序号（lib.rs:126）已核对：8 是 ReservedPrefixRead，19 是 RelationRead——扫描已越过前缀、分配、事务、树、对象头，在关系页上得到 14。§393 的 ReservedPrefixRead/14 在这张镜像上没有复现；仪表版(+11 行)把失败推后了七个阶段。
+
+仪表静态 `PREFIX_READ_RETRY_STATUS`（新 ELF `0xc7ad8`，写点在重试闭包 `0x12ce6` 等处）在失败停点读不到（`0x8f420ad8` 不可访问）。失败根确为 raw-store（摘要域匹配），基址由活帧 sepc−ecall(`0x15f6a`，新版仍在) 推得 `0x8f359000`。推测失败处理器入口处 satp 已不在 raw-store（文本页是否可读未验证）；GDB 虚拟读在此停点只能触及内核区。直接-14 还是 4 次用尽仍未分辨。不放宽 100ms、不加大 4。5.1–5.9 仍未勾。
+
+## 400. 14 是连续四个 100ms 窗口到期，不是内核直接拒绝（2026-09-30）
+
+路由入口 `formal_handle_ready_failed`（ELF `0xe27a8`，只在失败时执行）实测 satp 已是内核根 `0x4d21c`——任何失败路径停点都读不到用户页，静态观测改走**硬件观察点**：flat 脚本挂 `watch *(unsigned int*)0x8f420ad8`，写触发时 raw-store 的 satp 是活的。
+
+十六次观察点轮次共 70 余次写入，全部可解码：写入点 pc `0x8f36bcea`（= 基址+`0x12cea`，重试闭包 `sw` 之后）写的值**只有 8**（`DeadlineExceeded`）；清零点 pc `0x8f36001c`（= `0x701c`，`read_page_into_owner_buffer` 开头）。成功序列里每次调用至多一个 8 后清零，说明重试后即成功。从未出现 provider `QueueExhausted`（非 8 非零）。
+
+直接-14 在源码层排除：`endpoint.rs:1422` 确有端点 FIFO 满即回 `ResourceExhausted` 的路径，但 `BLOCK_DRIVER_SERVICE_ENDPOINT_QUEUE_UNITS=4`（`system_boot.rs:1710`），而 `call_block_once` 是同步的（start→等终态→finish），单线程调用者至多压 1 个未决调用，FIFO 到不了 4。wait-source/replies 侧的 14 同样不可达。
+
+因果对照：观察点停顿会冻结 mtime，十六轮**零次** 14（无扰动时约两成）。停顿只减少时钟压力、不减少内核拒绝，14 随时钟压力消失而消失。
+
+结论：raw-store 扫描的 14 = 一次 `read_page` 内连续 4 次 `DeadlineExceeded`——raw→block 入队、block 收、virtio 完成、回包、唤醒这条链四次都没在 100ms 墙钟内走完。根因是 TCG 仿真下的累计链路时延叠宿主抖动，撞上受保护的 100ms 与 4 次上限；不是内核接纳 bug，不是 provider 队列争用，也不是 §389 抢占选错。Identity 的 `[5,8]`/`[4,6]` 同源。100ms、4、端点容量都未改。十一根 Ready 在本宿主上是性能边际问题；600 秒长耐心 census 另行记录。5.1–5.9 仍未勾。
+
+## 401. 十一叶墙：Identity Memory/6 是确定性回包不符（2026-09-30）
+
+600 秒长耐心 census：扫描活过、Ready 到 7（含 raw-store、Entropy），随后 Identity 以 `[4,6]` 失败——与 §396 停住轮同摘要。全部观测里**没有任何一轮到过 Ready 8**：时序边际过滤后，下一堵墙是确定性的 Identity `Memory`/`AbiRevisionMismatch`。
+
+状态 6 的来源已钉死在映射上：`kernel_call_failure_status`（system-services lib.rs:232）把 `NonCanonicalSuccess`/未知内核态一律映成 `AbiRevisionMismatch`。`acquire_with`（identity_runtime.rs:29）回 `NonCanonicalSuccess` 的臂正是：回包守卫 `BulkBufferWindow` 的 `gva != __scriptos_identity_read_buffer_start`（ELF `0x1f000`，单页）或 `length != 4096`；decode 的非 Transport/Delivery 错；`close_invocation` 失败。
+
+**次日修正（离线判别，coder 复核）**：gva/length 守卫被排除。证据链：MM 的回包是 sealed registry 的忠实中继（memory-manager.rs:1176-1188），registry 强制 `owner_mapping.size == page_count*4096`（mm_registry.rs:778-782）；物化 `base = group.guard_start()+relative_offset`（boot_layout.rs:380-385），identity 四个 LOAD 同属 group 0、raw page 是 mapping 3（`0x1f000`）；故 MM 回 `base+0x1f000`/4096，与守卫恒等。§365 带桩轮实证 Memory 阶段通过、败在 Recovery。z 轮里 7/11 是 `[5,8]`（Recovery 超时）——Memory 在那些轮也通过了。**0x6 不是确定性墙**；剩余两臂（decode 形状、close 失败）中，`identity_runtime.rs:49-53` 会把「`take_terminal` 超时 + close 失败」掩成 6——0x6 很可能仍是同一时钟墙的另一种表现。十一叶的真实阻塞回到 §400 的墙钟边际。既有测试 `bulk_target_derives_both_address_spaces_from_the_sealed_registry`、`identity_requires_the_named_exact_raw_page` 通过。5.1–5.9 仍未勾。
+
+补充观测（同日）：八轮 400 秒长耐心 census 全部止于 Ready 7（14×2、6×1、8×4、挂起×1）；六轮活性探针全部 `[5,8]`，且第 7 次 Ready 到失败之间内核 **idle 陷阱零命中**——失败窗口里 CPU 是计算饱和而非 idle 饿死，佐证 §400。一次 400 秒无失败无进展的静默挂起（1/8）未复现：下一次先在第 7 次 Ready 后同时挂 idle 陷阱与 yield 预检断点区分「忙活锁」与「卡 idle」。5.1–5.9 仍未勾。
+
+## 402. 「静默挂起」是世代退出后的合法停机（2026-10-01）
+
+挂起复现并采样（QEMU monitor `stop`+`info registers`，证据 `mon-mo2.txt`）：VM `running`，PC=kernel_base+`0x55e`，反汇编定位为 `0x55a: wfi; 0x55e: j 0x55a` 的两指令环；`sie=0`、SIE 已清、`stvec`=trap 入口、`sepc=0xa92e8042`（PM 的 ecall）。该环属于 `formal_restore_leaf_end`（0x53c）之后的世代退出尾段：关中断→循环 `formal_progress_generation_exit_rust` 直到返回 0→`wfi; j` 永久驻留。**中断已关，任何事件都唤不醒；这就是设计上的最终停机位。**
+
+推论一：所有「静默 400 秒无事件」的轮次（e11-3、st5、ms1/ms3）都是**世代终止完成后的停机**，不是活锁、不是丢唤醒，也不是 QEMU 楔死；验收时「静默」必须按已终止解释，不能当无事件。推论二：这些轮次里世代在 boot 中途退出，而普通根失败入口（0xef8ac，历次 census 都监听）没有触发——终止要么走了 **PM 失败入口（0xefc02，从未监听）**，要么是无失败的退出路径。判别 census（Ready+普通失败+PM 失败三断点）另行记录。ms1/ms3 的 `Remote connection closed` 与停机位无因果，暂列为未解释次要现象。5.1–5.9 仍未勾。
+
+## 403. 停机的生产者：PM 的 process_exit_declare（2026-10-01）
+
+`formal_kernel_idle_entry`（0x53c，即 §402 的 wfi 停机位）只有三个 Rust 生产者：`formal_handle_pm_ready_failed`（0xefc02，pre-Ready 失败摘要）、`formal_handle_pager_pm_terminal`（0xe5a2e，终结性缺页）、`formal_handle_pm_process_exit`（0xefbe6，PM 声明退出，`TerminationCause::ExitDeclared`，无摘要）。逐轮武装判别：一次停机轮里 Ready/普通失败/PM 失败/pager 四断点**全部未触发**——排除法只剩 `formal_handle_pm_process_exit`。
+
+源头在 PM 自己的源码（process-manager.rs:211）：**`fail_after_ready` 走的是 `process_exit_declare(status, stage)`，不是 `boot_root_ready_failed`**。即 PM 在 Ready 之后的协调循环（`request_deadline`→`wait_start_permit`）里遇到非超时错误或 permit 源 terminal，就静默声明退出：无失败摘要、无 ready_failed 事件、世代逐根拆除、最终 wfi 驻留。历次 census 只监听 ready_failed 入口，所以这类终止从未被看见。发射超时假设已被时间否证（一次 GENEXIT 发生在第 57 秒，而发射窗是 120 秒）。
+
+结论：静默停机 = **PM 的 post-Ready 失败被 `process_exit_declare` 静音**。这是可观测性缺陷（失败原因不带摘要直达终止），不一定是新 bug——PM 失败的底层 status 由 `formal_handle_pm_process_exit` 入口的 a3 携带，抓到即可命名（判别批次进行中）。5.1–5.9 仍未勾。
+
+终报（同日）：`PM_EXIT status=0x10`（=16 `ProviderDead`）在两轮捕获，正是 PM 循环 `observation.terminal()` → `fail_after_ready(PermitTerminal, ProviderDead)` 臂——**start-permit 源终结**。同停点线程普查：PM Running、MM Ready、Audit/block/rng/raw-store/Entropy/Identity Waiting、**Package（槽 7）Frozen**、Credential/Assembler Reserved。拆世代按槽序尚未开始（MM 未冻结），故 Package 的冻结早于 PM 退出，是第一因：**Package 在无 ready_failed、无 process_exit、无 pager 终结的情况下被静默终结**，permit 源随之终结，PM 以 ProviderDead 退出。
+
+下一片：查明谁静默终结了 Package。强嫌疑是内核侧 launch/StartCommit 失败路径（`BootRootMaterializer::fail_pm_start`，kernel ELF 0x58e）——§C4 早已记录 Package 2MiB 堆的 MM `ReserveAnonymous`(512×4KiB) 运行期准入未证；大预留间歇性失败→launch 中止→冻结，与 ~15–25% 的发生率与时序相关性吻合。观测点：`fail_pm_start` 入口断点读参数；或直接读 MM 侧 ReserveAnonymous 的失败分支。发射超时维持否证（57s<120s）。5.1–5.9 仍未勾。
+
+## 404. 观察弧闭合：三种失败形态同为 100ms 窗口族（2026-10-01）
+
+槽 7 状态字节的硬件观察点给出完整生命周期：`0→2(Ready)→3(Running)→4(Waiting)→2→3→4…→5(Frozen)`，写 5 的指令是 `commit_freeze_process_threads_exact_in_place`（`sb a4,0x648(a2)`，kernel 0xdc2ae；观察点报的 pc 是退休后下一条）→ 由 `commit_terminal_failure`（boot_start.rs:4042 的** permit 弃置路径** `preflight_permit_abandon_with_wait`）驱动 → 根 start 失败。PM 侧对应流程：`wait_start_permit → start_commit(permit, deadline) → close`，而 `request_deadline = now + PM_BOOT_REQUEST_WINDOW_TICKS`，**= 1_000_000 = 100ms**（system_boot.rs:1641）。root start（物化+映射+512 页堆预留+首次调度）在 TCG 下经常超 100ms 墙钟 → start 失败 → 冻结+弃置 → PM 观察 terminal → ProviderDead 静默退出 → 拆世代 → §402 停机。
+
+至此三种形态统一：**14**（§400 raw-store 读窗 4×100ms 用尽）、**8/6**（§398/§401 Identity 窗口族）、**静默停机**（§402/§403 PM start 窗）。全部是 mtime=宿主墙钟下 TCG 跑不进 100ms 窗口族，**没有发现内核逻辑缺陷**：§389 就绪抢占选择正确（§399 普查）、audit-drain 修复有效（AuditUnavailable 消失）、修订校验/容量路径全部排除。十一根 Ready 在本宿主受限于仿真速度与受保护窗口的矛盾；按 §389 决定不放宽 100ms，5.7 验收需要能满足窗口的执行环境（真机/KVM），或用户明确授权仿真专用窗口缩放。仪表静态 `PREFIX_READ_RETRY_STATUS` 验收前撤。GDB 脚注：`set $t0` 会写 t0 寄存器（x5）而非便利变量，跨执行使用必被冲掉——用 `$st0` 这类不撞寄存器名的名字。5.1–5.9 仍未勾。
+
+## 405. icount 复验推翻静默停机的墙钟归因（2026-10-01）
+
+用 `-icount shift=0,sleep=off`（mtime 随客户机指令推进，100ms 窗 = 1e8 条指令，恢复真机时间预算；不改任何密封常量）复验 §404：**失败依旧发生，且确定性复现**——两次独立运行的 `-d int` 陷阱日志都精确冻结在 6582 行、约 130 秒进入无陷阱静默。末段序列：最后一个 user_ecall 来自 PM（`0xa92e8042`，共 35 次）→ 内核进入 `boot_resident_gateway::scrub_backing` 的 SBI 轮询（`0x118ff8`，1755 次，拆代 scrub）→ 永久静默。即虚拟时间充裕时，PM 退出链照样走完：**静默终止形态不是墙钟窗口所致，是确定性诱因**（哪个根、什么 status，待命名）。§404 的「三形态统一为墙钟」对静默形态不成立，仅 14/8/6 形态保留墙钟归因（§400/§398 的观察证据不变）。icount 下 14 形态未及观察（启动更早失败）。
+
+工具结论：`-icount` 强制单线程 TCG——vCPU 长无陷阱阶段（如 D130 大扫描）会饿死共享线程的 monitor 与 gdbstub；此前 icount 轮询读到的 `pc=0` 是空回复的解析产物，`mon_poll` 的 255 是物理/虚拟地址面用错（RAM 在宿主 0x80000000+，内核 VA 需过 vsatp+hgatp 两级；HMP `x` 可读虚拟地址但依赖当前 satp，用户态上下文下读数失真）。**GDB 在 icount 下不可用**；monitor 在 starvation 前有效。陷阱直方图（icount 运行）：user_ecall 仅 292 次（MM `0xab30315e`×98、Audit ×44、rng ×44、PM ×35；raw-store 用户态 ecall 未上榜），hypervisor_ecall 5517、supervisor_ecall 758、illegal_instruction 13。
+
+下一步：用 icount 的确定性复现命名失败根与 status（观测面：陷阱日志标记 + starvation 前的 monitor 窗口；GDB 不可用）。§402 停机位、§403 PM 链不变。5.1–5.9 仍未勾。
+
+## 406. icount 静默终止命名：Entropy Wait/DeadlineExceeded 静默退出（2026-10-01）
+
+监控帧观测法打通（关键：**绝不在 icount 下 `stop`**——stop 后 monitor 全哑；live `x` 读完全可用；受害者确定性为 Entropy 槽 6，冻结后保存帧不被覆写，一条 `x /40gx` 单往返即可整帧取回）。冻结帧：`sepc=0x82bb58a2`（Entropy ecall 位点）、`scause=8`、`a7=2`(KernelCall::CurrentExecution)、`a0=2`(op=ProcessExitDeclare)、**`a1=8`(status=DeadlineExceeded)、`a2=8`(reason=Entropy Stage::Wait)**、ra=`0x82bb1c96`。
+
+即 icount 静默终止的完整命名链：**Entropy post-Ready 服务循环在 Stage::Wait 以 DeadlineExceeded 调 `fail_after_ready` → `process_exit_declare(8,8)` 静默退出（无摘要无事件，§403 可观测性缺陷）→ 拆代 scrub → 终态**。entropy.rs 中能产出 (Wait, DeadlineExceeded) 的唯一路径是 `wait_source_or_random` 的 `snapshot_control`（:1202，boundary）——快照 ecall 因传入 deadline 已过期被拒；`wait_many`（:1237）与 `wait_and_serve_random`（:905）均容忍 DeadlineExceeded。窗口常量：source 100ms、random 250ms、首次种子尝试 400ms（`system_boot.rs:154-158`，受密封保护）。
+
+未决问题（诚实记录）：icount shift=0 恰等于真机 1GHz 每 100ms 窗 1e8 指令的预算，而墙钟运行（每窗仅 ~5e7 指令）反而有时能让 Entropy 过同一阶段（Ready 7）——两者矛盾，指向 **QEMU icount 的设备/定时器语义差异**（设备完成依赖虚拟钟，虚拟钟仅在指令执行时推进；全阻塞时若内核不 wfi 则虚拟钟停摆）而非纯粹的指令预算不足。icount 结论对真机的推断力存疑，不能直接说真机也会失败。墙钟侧 §400 的观察证据不变。5.1–5.9 仍未勾。
+
+## 407. 根因定案：等待循环复用过期 deadline，容忍策略不一致（2026-10-01）
+
+§406 的 (Wait, DeadlineExceeded) 逐行定位为**代码 bug**，不是窗口预算不足：`SourcePending.deadline` 在 `start_source`（:543-603）一次性取 `min(now+ENTROPY_SOURCE_BATCH_DEADLINE_TICKS, attempt_deadline)`；此后 `wait_source_or_random` 每轮把**同一个** deadline 用于三个 ecall——`snapshot_control`(:1202)、`wait_many`(:1204)、`close_snapshot`(:1206)。`wait_many` 的 `DeadlineExceeded|Cancelled|ClockEpochMismatch` 被容忍为 `SourceDeadline`（优雅收割），但 snapshot 与 close 的同类错误走 `boundary(Wait)` 致命失败。多轮循环（尤其 `RandomRequest` 分支先执行 250ms 的 `receive_and_serve_random` 再回来）后 deadline 必然过期，下一轮 snapshot 被内核按过期拒绝（grant admission `permits(deadline)` → `map_grant_use_error` → DeadlineExceeded，ipc_core:2537 同族检查）。冻结帧 `(a1=8,a2=8)` 与此唯一吻合；真机 1GHz 同样会踩——只是需要真实等待轮次跨过 100ms/400ms 边界。
+
+修复决策（最小闭环，勿增实体）：在 `wait_many_source_and_random` 内，把 `snapshot_control` 与 `close_snapshot` 的 `DeadlineExceeded|ClockEpochMismatch`（纯时间语义；Cancelled 不含入——非时间含义）与 `wait_many` 同样归约为 `Ok(WaitSelection::SourceDeadline)`。过期的 control buffer 由内核按自身 deadline 语义回收，无句柄泄漏；收割路径 `wait_invocation_for_reap` 用新鲜窗口，主循环 `deadline_reached` 检查保证 attempt 上界不丢。不改任何 ABI/密封常量/100ms。验证：host 侧若可则单测；guest 侧重编 Entropy→profile→kernel→boot→raw 后 icount census 应见 (8,8) 静默退出消失、启动越过 Entropy。5.1–5.9 仍未勾。
+
+验证结果（同日，coder 实现＋架构复核）：`wait_round_time_expired` 纯分类 helper + 两臂归约 + host 单测（Cancelled/StalePermit 为 false）；`raw-store.rs` 仪表完全回退（零 diff）。新 raw `d70a15fe…`（kernel `12ed3d80`、boot `aaae9fb2`、profile `13359454`、entropy ELF `75efc7b9`、raw-store ELF `61f001fc`）。guest 验证（icount，监控法）：修复前 60 秒内必现 Entropy(8,8) 冻结＋拆代；修复后 **25 分钟零冻结、零拆代、零内核上下文窗口**（HMP `x` 依赖当前 satp，用户态执行期读内核 VA 必失败——读失败流本身即「无拆代」的证据；stvec−0x25c 在线推 base=`0x412a9000`）。5 分钟 `-d int` 直方图：七个用户态 ecall 位点全部对上七个已启动根（PM/MM/Audit/block/rng/raw-store/Entropy，新位点按各自 ELF ecall 偏移＋页对齐核验），合计 507 次、无第八位点。**结论：(8,8) 静默退出消失，修复生效**；但 icount 下 25 分钟内启动仍未越过 Entropy 进入 Package（种子循环优雅重试中，CryptoReady 未达）——这是下一片的问题，与本片修复正确性无关。同型排查：identity `acquire_with` 的 `end` 复用是注释明示的业务窗口语义（无降级路径，失败即失败），raw-store 重试闭包每轮重算 deadline——均非同型缺陷。5.1–5.9 仍未勾。
+
+## 408. 修复镜像的 wall-clock 普查：静默停机消失，剩时序族（2026-10-01）
+
+新内核 `12ed3d80` 处理器偏移逐一重导（e4a9a/ef8ac/efbe6 与旧核一致——内核代码未变，仅内嵌 ELF 变）。修复镜像 `d70a15fe` 的 wall-clock 普查（8 轮，单断点组 Ready+ORD_FAILED+PM_EXIT）：max Ready **7**，形态分布 0xe(14)×4、0x8×1、0x6×2、0x14(20)×1；**静默 PM_EXIT 停机 0/8**（修复前约 15–25%）。§407 修复在验收环境（wall-clock）同样生效。
+
+0x14 轮的摘要字节级等于 §390 的 `db67825d…59d4`（raw-store ReservedPrefixRead/AuditUnavailable）——§393 的 audit-drain 修复消除了**系统性**形态，但边缘时序下 1/8 复发：记为已知边缘复发，不重开调查线（本轮证据不足以区分「Drain 竞态另一变体」与「40 槽偶发耗尽」；下次复发时按 §392 的序列读数法取证）。剩余 0xe/0x8/0x6 即 §400 的时序族。诚实边界：wall-clock 下 Entropy 已能 Ready（n=7 含 Entropy），但 icount 下 25 分钟未达 CryptoReady——两种时钟语义下的 Entropy 种子推进差异未解释，仍是下一片候选（连同 §406 未决的 icount 设备钟矛盾）。5.1–5.9 仍未勾。
+
+## 409. 失败分布全命名；icount「无拆代」系误判（2026-10-01）
+
+§408 八轮摘要逐一 blake3 匹配：raw **[6,14]**（AnchorRead/用尽）×2、raw **[8,14]**（前缀扫描/用尽）×2、Identity [4,8]×1、Identity [4,6]×2、raw [8,20]×1。八轮**全部**死在 Package 启动之前的读链上；到达阶段逐轮漂移（§399 曾见 stage 19）——纯尾延迟分布，无新逻辑缺陷。raw-store 单次 `read_page` 链（invoke→内核入队→就绪抢占切 block→virtio 提交→宿主盘 I/O→中断→回包→唤醒）在 TCG 下结构性地偶发 >4×100ms；扫描需 ~300+ 次读，单读失败率哪怕 1% 整体成功率也只剩 ~5%——与「偶尔走很远、多数早死」的观测吻合。
+
+**修正 §407 验证结论**：icount 下「25 分钟零拆代」是误判——monitor 在 icount 长无陷阱段饿死，读失败≠无拆代。`-d int` 12 分钟复跑：日志 6921 行与 5 分钟运行**完全相同**，尾部为拆代 scrub 形态——修复镜像在 icount 下 ~5 分钟同样进入拆代终态（死因与 wall-clock 同族；icount 设备钟语义 §406 未决，不重复归因）。§407 修复本身仍成立：wall-clock 静默停机 0/8、Entropy(8,8) 消失、扫描推进更远（raw ecall 23→80）。
+
+**环境结论**：TCG 本机在密封 100ms/4 预算下十一根 Ready 不可达——这是执行环境与密封预算的产品级取舍（仿真专用窗口缩放 / 更快执行环境 / 维持现状等待真机），超出架构裁量权，需用户决策；未决前 5.7 证据在本机不可得。5.1–5.6 的宿主可验证子项不受此影响，继续按 openspec 推进。5.1–5.9 仍未勾。
+
+## 410. 用户授权仿真专用窗口缩放 ×10（2026-10-01）
+
+用户在 §409 的三选项中明确选择「授权仿真专用缩放（改密封常量）」。60 轮彩票 census 零 ELEVEN（0x6 主导、max ready=7）佐证不可达性后生效。
+
+**设计（最小实体）**：对 `shared/src/system_boot.rs` 中全部**有限**窗口/截止常量统一 ×10——entropy 源批量 1M→10M、entropy random 2.5M→25M、entropy 首种 4M→40M、identity 收/调/raw 窗（1M/2.5M/1M→×10）、credential 调用 1M→10M、package 收/调/raw 窗、assembler 调用/raw 窗、MM 收窗、PM 启动窗、block 收/请窗、rng 请求窗、raw-store 收/请窗（全部 1M→10M）；`machines/qemu-virt-m1-c3.rs` 的 `SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS` 120s→1200s。**不动**：`C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS`=4、audit spool 2048、invocation 槽 40、端点队列、`u64::MAX/2` 借用窗、栈/容量、`BOOT_MONOTONIC_TICKS_PER_SECOND`。此变更使 policy/machine 摘要变化（窗口常量入哈希，system_boot.rs:2595+），属预期；不设运行时分支、不做双 profile——源级常量即「仿真宽窗」变体，真机预算以本节记录为回退依据。此授权明确取代此前「不放宽 100ms」（§389）与「不加大 4」语境中对窗口部分的保护；**4 次重试上限仍不动**。
+
+验证计划：全 ELF 重编（所有根都内嵌 shared 常量）→profile 两次 cmp→kernel→boot→raw→语义测试→wall-clock census 若干轮，期望 Ready ≥8 以至 11。5.1–5.9 仍未勾。
+
+## 411. ×10 落地：ready 8–9 稳定；新墙＝PM permit 等待 ProviderDead（2026-10-01）
+
+实现与门禁：coder 改 shared 19 处窗口常量；我补齐其遗漏的同族**预算天花板**（`machines/qemu-virt-m1-c3.rs`：MM max-call 100ms→1s、block/rng/raw-store 1s→10s，CPU 预算保持 /4 派生）——原值触发 packaging 的常量断言 `ENTROPY_SOURCE_BATCH ≤ MM_MAX_CALL`（E0080），证明该断言链有效。launch 超时 120s→1200s（profile 回读 11 处 12000000000 ✓）。全链重编：raw `1e439692`、kernel `2f8161ce`（处理器偏移不变）、语义门双对照通过（不存在路径 exit 101 panic :3012；真 raw 1 passed）。
+
+Wall-clock census 12 轮：**ready=8（一次 9）**，全部以 PM_EXIT(ProviderDead) 终止——首次稳定越过 raw-store/Identity 窗口墙。线程普查（PM_EXIT 停点）：PM Running、MM Ready、槽 2–6+8 Waiting、**槽 7 Package Frozen**、槽 9 Waiting、槽 10 Reserved——Package 在 Ready 后被冻结，随后拆代。
+
+命名排除（各单点断点，全零命中）：`fail_non_pm_start`(0x109f74)、`commit_root_start_failed`(0xbf0c8)、audit-capacity preflight(0xc3b48)、`formal_handle_ordinary_process_exit`(0xef7da)、`formal_handle_fault_terminal`(0xe3418)。冻结指令 watchpoint 命中 `0xdc2b2`、ra 落 `commit_prepared_d90_exit_in_place`+0xC2（§404 同址）＝拆代自身的冻结，非首因。生产代码中唯一以 TERMINAL 终止 start-permit 源的是 `prepare_boot_pm_termination_into`（boot_start.rs:856）——即 PM 自身终止准备，构成因果循环，说明首因另有其源。
+
+首要假设（未证）：PM 的「wait_start_permit 超时 → continue 重试」循环反复注册等待，耗尽共享 wait-source 池（§246 位图池），池满逐出既有源为 TERMINAL → PM 下一次等待观察 ProviderDead。验证切片：wall-clock `-d int` 计 PM 死前 wait/clock ecall 次数，对照 WAIT_SOURCES 容量；或审 `wait_start_permit` 超时是否释放其源槽。次要假设：assembler 的 StartAfter 门（Package+Identity ready 后才 commit-eligible）与 permit 生命周期的交互。5.1–5.9 仍未勾。
+
+池假设否证＋新锚点（同日续）：源码证否 wait-source 池耗尽——`resolve_start_permit_wait_source`（ledger:3213）返回 `start_permit_wait_sources[root_index]`，**每根一代一枚、setup 时铸造**（`validate_complete_wait_facet_set` 校验恰好一枚），PM 重试复用同源，无逐出路径。`preflight_terminal_unstarted_permits`（0xc377c）断点计数 17 次命中全同 ra（`preflight_permit_start_with_wait`+0x2f2）、散布全 boot——是**每次等待的良性规划**（preflight 无效果），非判别点。新锚点：`START_PERMIT_READY_TERMINAL` 文档（kernel_abi.rs:1524）「permit 已 Commit/Abort，**或其 BootGeneration 已 Unhealthy**」——PM 的 terminal() 臂覆盖世代级 Unhealthy；`BootRootTerminationDisposition::FreshUnhealthy`（ledger:939）是「根终结→世代 Unhealthy→全 permit 终结」的枢纽。下一探针：`commit_ordinary_boot_root_d90`（disposition 提交者）入口断点读 disposition 判别式，应能命名是哪个根以何种原因把世代拉入 Unhealthy。5.1–5.9 仍未勾。
+
+## 412. 首因命名：Package 堆匿名页存储故障被 pager 拒收（2026-10-01）
+
+×10 镜像（`1e439692`，kernel `2f8161ce`，处理器偏移逐一重导）逐层排除后命中：七个 D90/终止入口（ord_exit_d90 `0x14a7e2`、ord_readyfailed_d90 `0x14af58`、mm_exit `0x1478d2`、mm_preready `0x149a32`、commit_ord_d90 `0x14aca0`、pager_pm `0xe5a2e`、pm_ready_failed `0xefc02`）全部零命中；**`commit_prevalidated_ordinary_boot_root_d90_in_place`（0x14b266）命中**，ra=`commit_prevalidated_formal_root_d90_in_place`(0x9cac4)←`commit_formal_ordinary_terminal_in_place`←`finish_formal_ordinary_terminal_after_d90`←**`formal_handle_ordinary_terminal_fatal`（0xefb12）**——`entry_contract_failure()`/panic=immediate-abort 的 `unimp` 陷阱路由，无声、无摘要（§403 可观测性缺陷的第二处实例）。
+
+现场（0xefb12 命中）：code=**0xf**＝scause 15＝**存储页故障**；trapped frame `sepc=0x99508862`（Package ELF+0x862＝拷贝循环内 `sd a0,0(s1)`）、`stval=0x9a242e80`＝堆 base `0x9a240000`+**0x2e80**（第 2 页内）、a1=堆 base、a2=0x20。Package 在向**未提交的匿名堆页**做常规拷贝写入。
+
+完整因果链（全部运行时证据）：Package 拷贝写堆匿名页→scause15→`formal_handle_memory_fault`（formal_runtime.rs:6435，本应走 pager 由 MM 按需 D130 提交）**预检某臂 Err**→回退 `formal_handle_terminal_fatal(code=15)`（:6566）→无声 D90 冻结→世代 Unhealthy→全部 start-permit TERMINAL→PM 等待观察 terminal→`process_exit_declare(ProviderDead=0x10, PermitTerminal=6)`→拆代→静默停机。PM_EXIT reason=6（PermitTerminal，从 PM 存档帧 a2 读出）与链路吻合。
+
+这正是 §C4 记录的「Package 2MiB 堆 ReserveAnonymous 运行期准入未证」的实锤形态：预检拒绝点在 `formal_handle_memory_fault` 的闭包 Err（候选：`current_memory_fault_kind(start, stval)` 不认匿名保留区、`preflight_fault_capture` 拒绝、或 `authorize_ready_boot_pager_binding` 未授权）——下一片：源码+断点判别具体 Err 臂，修复后 ×10 镜像有望直通十一根。修复方向属 pager/匿名页路由的正确性，非预算问题。5.1–5.9 仍未勾。
+
+## 413. 判别完成：初始化路径写预约 gva 违反自身 SAFETY 契约（2026-10-01）
+
+coder 落地 4 个诊断静态（volatile 保号防 lto=fat 死存储消除，无 no_mangle/GOT；零重定位验证过），新链：raw `8f765094`、kernel `3044df21`、boot `a81b8558`、profile `36508009`，语义门双对照过。诊断法（本轮确立）：槽 7 首次 Running（state=3）时存档 sepc＝镜像基址（0x855f7000，与终态 sepc−0x862 吻合）；内核上下文停点读不了用户静态，须在用户执行期布防观察点。
+
+判别轮结果（三轮一致）：(a) Ready 后布防→CB 流**零命中**；(b) 改在首次 Running 布防→仍零命中，且状态序列 0→1→0→2→3 后单段 Running 直奔 fatal——**故障前零次成功分配**，record_alloc 从未执行；(c) 完整寄存器：`a1=0x99c80000`（Reserve 应答 gva）＝写目的基址、`a2=0x20`（32 字节块）、`stval=+0x2e80`（**非页对齐＝结构字段写，非 memset 越界**）、`a0=0xb680cccf15077296`/`a4=0x9e3771b97f02741d`＝**mem crate Page cookie**（`page.rs`: `cookie ^ slot×PHI`）、ra 落含 `Heap::collect_remote` 的 LTO 合并块、s10=0x8563b000＝真 BSS 数组内（ELF `HEAP_PAGES_STORAGE` vaddr 0x42000 size 0x48b00）。
+
+**定案（含自我修正）**：初判「初始化违反契约写预约 gva」**有误**——追到 `Page::write_link`（page.rs:147）后确认：以 payload gva 为基址写是**设计行为**（空闲链编码 `next.rotate_left(17)^key(slot)`、`key=cookie^slot×PHI` 本就存放在 payload 内，a0/a4 正是编码/键值）。真实缺陷：**commit 完成后 payload 只有前 0x2000（两个 4KiB 子页）被映射**——+0x2000 之前的链写全成功（slot<256），首个 ≥0x2000 的链写（slot 372×32=0x2e80）即页故障；§412 旧镜像同址佐证映射边界恒为 0x2000。内核 `transact_anonymous` 的 Commit 臂只置 `CommitPending`（memory_control_anonymous.rs:1095），PTE 发布走 HS workspace exchange（`boot_resident_gateway` transport）；MM 服务侧 `prepare_anonymous_reservation` 只记账（`virtual_pages+=page_count+2` 的 +2 是 guard，非急切前缀）。
+
+## 414. 根因定案：HS 契约要求 Materialize，内核 Commit 终态未发起（2026-10-01）
+
+固件模块头（`crates/hivebase/src/workspace_memory.rs:1-6`）契约原文：「This journal publishes **no address, mapping, resident charge or writable permission at Prepare/Commit**. **Materialize** uses that original commitment to zero and publish backing.」——HS 的设计就是 Prepare/Commit **不建 PTE**；地址映射与清零由显式 **Materialize** 动作发布（:962 `materialize` 经 DataPlane）。前 0x2000 的映射来自预约/控制交换的既有物化（待确认具体来源，非 commit）。
+
+**缺陷闭环**：内核 `transact_anonymous` 在 Commit 交换成功（CommitPending→observation）后**直接回 Success**，未对已提交范围发起 Materialize、未发布 PTE；调用方（NativeHeap，SAFETY「execute 必须兑现 Commit 的映射效果」）随即写 payload → 未映射页故障 → 非 pager 根（Package dispatchable=false，fault.rs:8714）→ `formal_handle_memory_fault` 预检无 fault 绑定 → terminal_fatal(15) 无声 D90 → 世代 Unhealthy → PM ProviderDead。真机同样会踩（与仿真速度无关）。
+
+修复所有者（最小闭环）：SoS 内核 `memory_control_anonymous` 的 Commit 终态路径——commit observation 成功后、回 Success 前，对提交范围执行 Materialize 交换并发布 PTE（或等价地把 Materialize 融入 commit 的交换序列）；已提交未物化的中间态不得对调用方表现为 Success。备选（更大）：允许非 pager 根的按需物化走内核侧路径——违背「Materialize 由 HS data plane 发布」的分层，不取。验证：重编后 ×10 镜像 wall-clock census，Package 应越过首次分配（CB 流命中）继续推进。5.1–5.9 仍未勾。
+
+## 415. 修复交接：Preserve-Commit 终态后逐页物化（2026-10-01）
+
+接口事实（已核实）：网关已有每页物化路径——`BootResidentGateway::materialize_anonymous_page(CommittedAnonymousPage)`（boot_resident_gateway.rs:411，`WorkspaceMemoryPage::materialization_request(request, page_index)`），故障 pager 路径即用 `control.committed_anonymous_page(lifecycle,resident,generation,start,gva,validate)` → `boot.materialize_anonymous_page` → `resident.bind_anonymous_backing(receipt)`（formal_runtime.rs:6884-6921）。`transact_anonymous` 的 exchange 闭包只做 action 级交换，物化需走上述三步每页序列；Preserve 范围 ≤64KiB（16×4KiB）。
+
+**Architecture Brief**：MM 的 Preserve Commit 对调用方语义必须是「Success ⇒ 可写」。HS 契约（§414）把 PTE 发布留在 Materialize；因此内核在把 Preserve-Commit 观察为 Success 之前必须完成该范围的物化。物化的每页三步序列与故障路径**同一实现**，不新增协议面。不变量：(1) 已提交未物化的中间态不得对调用方表现为 Success（失败/不确定按既有 Uncertain 语义回滚或保持 pending，不得假成功）；(2) Reserve 的 payload 保持未物化（首 Commit 前写 payload 仍是调用方违约，NativeHeap SAFETY 已禁止）；(3) Decommit/Release/Replay 语义不变；(4) 每页物化失败走既有 AbortPending/uncertain 状态机，不发明新错误。
+
+**Coder Spec**：落点＝`production_runtime` 的 MemoryControl dispatch 处（拥有 boot 适配器与 resident/fault/lifecycle 的层；`memory_control_anonymous::transact_anonymous` 内部无 boot 访问，勿在那里注入）。在 transact 对 Preserve-Commit 返回 Success observation 后、返回 TrapResultWords 前，对 `base_page..+page_count` 逐页：gva＝预约区域基址＋index×4096（区域来自 op.projection 的 mapping record，具体取法先读代码）；复用 `committed_anonymous_page` + `boot.materialize_anonymous_page` + `bind_anonymous_backing`。页数上限断言 ≤16/次。宿主测试：现有 memory_control_anonymous_tests 全绿＋新增一条「Preserve Commit Success 后全部页已绑定 backing」的断言（用既有 fixture 风格）。完成后照 pkg-diag/rebuild.sh 模式重编签 `target/review-2026-09-30/mm-materialize/formal-c3.raw`，语义门双对照。**保留 pkg-diag 的 4 个诊断静态**（验证要用 CB 流）。
+
+**Review Plan**（我执行）：diff 只落 dispatch 层与测试；×10 镜像 census 看 Package 越过首次分配（CB 观察点命中）且不再出现 ORD_FATAL(0xf)；十一 Ready 或新墙如实记录。5.1–5.9 仍未勾。
+
+## 416. §415 验证：Package 墙已越过；新墙＝MM 匿名链 DeadlineExceeded（2026-10-01）
+
+实现复核（我亲自读 diff）：物化位于 `dispatch_layout_memory_control` 的 `finish` 尾段、Success words 返回之前；失败把 Success words 替换为 `[status,0,0,0]` 并保留 Committed HS journal（与 proof 测试断言一致）。host：`memory_control::anonymous` 39 passed（+1 新测试「每页绑定 backing + 幂等重放」）；composite proof 测试过；全量 c4 1082/默认 989 全绿。新 kernel `aa926d51`、boot `a81b8558`、raw `0a5c6053`；语义门双对照过。内核处理器偏移全部重导（ready `0xe4b24`、ord_failed `0xef936`、ord_terminal_fatal `0xefb9c`、pm_exit `0xefc70`；T0 指针全局位随代码移动为 `kb+0x1a1008`）。
+
+Guest 验证（×10 wall-clock）：Ready 稳定 **8**（5/5＋两轮独立），旧 Package `ORD_FATAL(0xf)`/stval 墙**消失**——Ready 8 即 Package 成功通过 Entry/堆 bootstrap/目录校验并 Ready（§394 顺序佐证；旧墙恰在 Ready 8 前把槽 7 冻结）。新墙稳定：PM_EXIT(ProviderDead/PermitTerminal) 时线程普查＝**槽 1 MM Frozen**、其余已启动根 Waiting、槽 10 Reserved。`formal_handle_ready_mm_terminal_fatal`（`0xefe20`）命中：code=2（scause illegal instruction）、`sepc=MM+0xf8fc`＝全零 `unimp`、ra=`MM+0xe28a`。反汇编定案：`serve_system_memory` 调 `handle_anonymous_admission` 返回 `Err` 时按源码 `.unwrap_or_else(entry_contract_failure)` 跳 `unimp`；陷阱帧 `a0=-1,a1=8` 即 Result Err/`Kernel(DeadlineExceeded)`。这不是新逻辑缺陷：D415 的正确语义让每个 Preserve Commit 最多做 16 次 HS 逐页 Materialize；×10 后 Package 调用窗/`MM_SYSTEM_MEMORY_MAX_CALL_TICKS` 均为 1s，TCG 下仍不够。真机 1GHz 预算语义未变（窗口仍是密封常量）。
+
+决策（仍在 §410 用户授权「仿真专用缩放」内）：把仿真缩放由 ×10 修订为 ×100——所有 §410 已 ×10 的有限窗口与预算天花板再乘 10（含 MM/Package 调用窗、MM max-call、launch 超时不重复放大：1200s 已远超）。目标是容纳 16 页 Materialize 的最坏路径；仍不改 4 次重试、容量、借用窗与 epoch。验证＝重编全链后在 wall-clock census 看 Ready ≥9。5.1–5.9 仍未勾。
+
+## 417. ×100 仍不足；统一修订 ×1000（2026-10-01）
+
+×100 镜像 `f397e2a0`（kernel `c89dd0cd`、profile `2204f3ba`，处理器偏移不变）census：Ready 8 后仍命中同一 `MM_FATAL`（scause2/`unimp`，帧 `a0=-1,a1=8`＝Err Kernel(DeadlineExceeded)）；一轮 digest 为 Credential [Clock, ProcessExiting]，判定为拆代下游而非首因。结论：TCG 下逐页 Materialize 的真实耗时可超 10s。按单一缩放因子原则，仿真缩放统一由 ×100 再修订 ×1000（有限窗口与 max-call 天花板；launch 超时维持 1200s；4/容量/借用窗/epoch 不动）。验证仍为 Ready ≥9。5.1–5.9 仍未勾。
+
+## 418. ×1000 实测：机制改判＝MM 排队时延；×10000 决策（2026-10-01）
+
+×1000 镜像 `320ed087`（kernel `377e11e6`，处理器偏移不变；19 shared 窗口＋4 machine 天花板核验）。census：仍 Ready 8＋MM_FATAL 同一 `unimp`，但**死亡时间由 84s 推移到 490s**——缩放确实生效，假设「单调用超窗」被推翻。
+
+机制定案（源码＋现场）：`security::GrantCeiling::permits`（lib.rs:190-209）的 `DeadlineExceeded`＝请求 deadline 超能力上限，不查 now；而 `dispatch_anonymous` 链的 `validate_request_shape(request, now)` 查请求 deadline 是否已过。现场：死亡时 guest now≈490s，MM 最后一次 anon ecall 的 deadline≈307.8s＝**Entropy 在 t≈57.8s 以 2.5G（250s）anon 窗口发出的请求**——即 ×1000 下 MM 串行 serve（每轮一条 fault/ordinary＋一步 journal progress，且每 Preserve Commit 现含最多 16 次 HS 逐页 Materialize）吞吐不足，早期请求在轮到处理前过期 → `Err(DeadlineExceeded)` → MM 按设计 `entry_contract_failure()`。各轮证据一致：×10 窗 25s 死于 84s、×100 窗 100s 同点、×1000 窗 250s 死于 490s——全是「MM 处理时延 > 调用方窗口」。
+
+判别含义：(a) 不是 §415 物化缺陷（其语义与幂等已 host+guest 验证）；(b) 不是预算/grant 上限；(c) TCG 吞吐是真瓶颈。决策：按同一授权把仿真缩放统一修订 ×10000（窗口 2500s 量级，容纳 MM 队列时延），census 预计单轮 30–90min，后台跑。备选（若 ×10000 仍不够）：放弃 wall-clock TCG 作 5.7 环境，转 icount 确定性环境（monitor 观察法已建立）——记录为 §419 候选。真机不受影响（1GHz 下 MM 吞吐远高于此）。5.1–5.9 仍未勾。
+
+## 419. ×10000 实测：仍 MM DeadlineExceeded；机制未闭合，两假设待判别（2026-10-01）
+
+×10000 镜像 `b3391b7b`（kernel `819019ef`、profile `f6dbf798`，处理器偏移不变）。两轮结果：census 86s 死（Ready 8＋PM_EXIT）；mmfatal 探针 **751s** 死（MM_FATAL a1=8 同一 unimp）。跨镜像死亡时间方差极大（×1000: 84s/490s；×10000: 86s/751s），对断点布局敏感＝**边缘阈值时序敏感**。
+
+已排除：(a) 初始 handle grant 上限——`SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS = u64::MAX/2`（c3.rs:698，铸造处 boot_materializer.rs:3100 `now+window`），不约束；(b) §415 物化缺陷；(c) 单调用窗（×10000 max-call=1000s）。
+
+未闭合点：×10000 失败请求疑似窗口 ~2.5G ticks（unimp 帧 a3=0x9482e238≈2.49G；×1000 轮 a3=0xb771f258≈3.08G≈57.8s+2.5G）——**不像已缩放集（25G/10G）**。注意 a3 是 unimp 时寄存器非 ecall 参数，此推论弱。两候选：H1 `permits` 拒（MM 的 MemoryControl 能力 grant 上限来自**运行时铸造**的某个未缩放窗口，非初始 handle）；H2 `validate_request_shape` 过期（journal/serve 重放携带原始 envelope.deadline，TCG 积压 >2500s）。
+
+下一片判别设计（一次定案）：动态求 MM 镜像基址（断 MM 槽首次 Running 读存档 sepc），随后断 MM 唯一 ecall `MM+0x1415e`，每次打印 a3（真 ecall deadline 参数）序列直至死亡——deadline 序列直接分辨 H1（值正常但被拒→读 grant 上限源码）与 H2（值陈旧过期→查 serve/journal 重放的 deadline 选择）。§418 的「×10000 应容纳排队」预测未兑现即因机制未定，继续盲目放大无益。5.1–5.9 仍未勾。
+
+## 420. §419 判别完成：H1/H2 双否；真机制＝TCG 墙钟下 guest 时钟 ~10.8×＋MM 吞吐不足（2026-10-02）
+
+探针（mmseq2，×10000 镜像）：MM base 用 ready 声明帧锚定（`formal_handle_boot_root_ready` 第 2 参 a2＝traps sepc＝`base+0x14180`，0x8043d180−0x14180=0x80429000 页对齐验证）。ecall ABI 定案（trap.rs cap_invoke）：a0=target,a1=control,a2=deadline.ticks,a3=epoch,a4=inline0。131 条序列捕获。
+
+死亡链（最后三条）：`snapshot(deadline=0x28d66123e=10.90G, inline0=0x804bf000)` **成功** → `transact(control=0x7, 同一 deadline=10.90G)` → **Err(8)** → unimp。同一 handle 同一 deadline，snapshot 过而 transact 拒——H1（grant 上限）与 H2（envelope 过期重放）**双双否证**。链上唯一随时间的 Err(8) 臂是 `validate_request_shape` 的 `deadline.ticks < now.ticks`（memory_control.rs:2707）⇒ 死亡时 **guest now ≥10.9G ticks=1090s，而 QEMU 墙钟仅 101s** ⇒ **guest monotonic 时钟在 wall-clock TCG 下以 ~10.8× 墙钟推进**（长等待场景下 §376「mtime=墙钟」结论失效；这是 §405 icount 佯谬的 wall-clock 对偶面，属环境属性非代码缺陷）。
+
+吞吐量化：131 条 MM ecall／1090s guest＝**每条 ~8.3s guest**。D415 使每 Preserve Commit 在内核 dispatch 内同步做 ≤16 次 HS 逐页 Materialize，MM 串行 serve（一轮 fault/ordinary＋一步 journal progress）吞吐不足，队列积压 ~1000s guest 吃穿调用方窗口（envelope 90s 发出+10G 窗，1090s 边界命中）。
+
+结论与方向（不再放大窗口）：(1) wall-clock TCG 的窗口/时钟语义对 5.7 不可靠——缩放窗口是在错误的环境上打补丁；(2) **icount 是 5.7 的正确验收环境**（tick 与指令绑定，窗口语义确定；§407 修复镜像 `d70a15fe` 原窗口 icount 25min 零死亡、七根活跃的旧证据正指向此）；(3) ×N 缩放保留为 wall-clock 观察辅助，不作为验收依据。下一片：icount census on `d70a15fe`（原窗口），读 ready 计数与终态，判十一根可达性。5.1–5.9 仍未勾。
+
+## 421. icount 实测：MM 同点死；瓶颈＝每请求指令量（2026-10-02）
+
+旧链不可复现（boot 内嵌 ×10000 profile，与 `d70a15fe` 盘上签名不匹配），icount census 改用当前自洽链（raw `b3391b7b`+boot `d3326cb4`，`-icount shift=1 -d int`，25min）：illegal 14 个＝13 个固件 hpm 探针（0x800197xx-0x800199xx，§405 已知良性）＋**1 个 `0x80438912`＝MM unimp**——icount 下同样死于 MM 同一点。MM ecall（`0x8043d180`）138 次后停止（行 20326/22021，其后全 hypervisor_ecall）。
+
+判定：wall-clock 与 icount 两种时钟口径下同构死亡 ⇒ 瓶颈与真实时钟无关，是**每请求指令量**（量级估算 ~1e8 指令/请求：25min TCG≈1.5e10 指令 ÷138 ecall）。这是纯仿真性能问题，非代码逻辑缺陷；真机 1GHz 推算每请求 0.1s 级、总 boot 数十秒——可行但应解释指令去向。主嫌疑：MM serve 等待模式若为非阻塞 poll+立即重试（忙轮询），将同时烧 guest 时钟与指令预算；§385「唤醒只改 Ready 不抢占」曾观察到相邻行为。下一片（§422 候选）：读 `receive_system_memory_request` 的 wait 模式（memory-manager.rs:378 起）判别忙轮询 vs 阻塞等待。5.1–5.9 仍未勾。
+
+## 422. wait 模式判明＋journal 重试寿命机制定案（2026-10-02）
+
+MM serve 等待模式（源码 memory-manager.rs:377-470）：**阻塞等待，无忙轮询**——每轮 ≤1 步 journal 推进＋一次 `wait_endpoint_request_with_interests`（空则睡至截止），DeadlineExceeded 才续轮；§421 的「MM serve 忙轮询」嫌疑在 MM 侧不成立。§421 的陷阱稀疏（22k/25min≈15/s）也否定热自旋：指令烧在陷阱间的计算段。
+
+mtime 速率实测（icount shift=1，monitor `xp /1gx 0x200bff8` 每 30s，600s 墙钟）：guest 时钟 28–83M ticks/s 推进，总 777 guest-s；`info icount` 在 QEMU 11 无输出（改用 mtime 直读，免分页免校准）。
+
+**机制定案（修正 §420 的 H2 否证）**：失败 transact 的 deadline=10.9G ticks＝journal 项创建时（now≈90 guest-s）＋RECEIVE 窗（×10000=1000 guest-s）；死亡时 now≥1090 guest-s。链：`transact_anonymous` 重试与原始 Prepare **逐字段相等匹配（canonical request 含 deadline，memory_control_anonymous.rs:810 StalePermit 检查）** ⇒ 重试寿命＝调用方 envelope 窗口 ⇒ **journal 驻留时间受窗口上限约束**；仿真下 MM 串行队列驻留 ~1000 guest-s 恰好吃穿窗口。§420「snapshot 同 deadline 通过 ⇒ H2 否证」有误：snapshot 走 ProcessSelf 能力不做 now 检查，transact 才做（`validate_request_shape`）。H2（陈旧 deadline 重放）实为**真机制**，但根因不是 bug 而是「窗口＝重试寿命」的设计在慢仿真下的必然失效；真机窗口 1s vs 真实驻留 µs–ms，裕度 ~1000×。
+
+结论：缩放需要按**总 boot 虚拟时长**定尺寸（所有被缩放窗口 ≥ 预估 boot guest 时长 × 裕度），而非按单调用时长。实测 boot ≥1090 guest-s 未完成（Ready 8）；估全 boot 2000–5000 guest-s。最终仿真缩放 ×100000（10M 基座窗→1e11 ticks=10000 guest-s；entropy 2.5M 基座→2.5e11）——有机制依据，非盲目放大；wall-clock 运行约 8–12× guest 速率 ⇒ 全 boot 预计 5–10min 墙钟。u64 无溢出（max 2.5e11≪1.8e19）。验收仍以 ×N 镜像 wall-clock census Ready ≥9 为门。5.1–5.9 仍未勾。
+
+## 423. 缩放不变墙定案＝未缩放的 launch 超时；§420 时钟结论修正（2026-10-02）
+
+×100000 镜像 `c7c978cb`（kernel `3f3581b2`，处理器偏移不变）实测仍 Ready 8＋PM_EXIT 于 **84s 墙钟**——与 ×100/×1000/×10000 完全一致 ⇒ 绑定 deadline 与 ×N 窗口集无关（刻度不变性是决定性证据）。两发补测：(a) PM_EXIT 停点读 mtime（GDB `monitor xp /1gx 0x200bff8`）＝0x311d764a＝**8.23e8 ticks＝82.3s**——wall-clock 模式下 mtime 与墙钟 1:1，§420「guest 时钟 10.8× 墙钟」的表述错误（10.8× 是 **boot 单调钟≈mtime 的 8–14×**，两钟不同源；mtime 直读法本身有效）；(b) mmseq 抓失败 ecall deadline＝**6.32e9 ticks**，远大于 mtime-now（8.2e8）但小于 boot 钟意义下的 now（若 boot 钟≈14×，now≈1.15e10＞6.32e9 ⇒ 在 boot 钟下已过期）。§420 的 H1/H2 之辨在两钟混淆下不可靠，撤销其定案表述；可靠的只有：死亡墙钟跨四档缩放不变。
+
+**定案（四点全中的唯一常量）**：`SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS = 1200s`——唯一从未缩放的大时间常量，进入根 launch spec（boot_materializer.rs:3080 `now+launch_timeout` 为根 launch deadline）；boot 钟≈14× ⇒ 1200/14≈**84s 墙钟**，与 ×100/×1000/×10000/×100000 四个 census 的死亡墙钟逐一吻合；census 无根级 fatal 断点命中、直接 PM_EXIT(0x10) 也吻合 launch 超时拆代路径。§416 起「launch 超时 1200s 已远超、不再放大」的判断基于错误时钟认知（以为窗口钟=mtime 速率），特此修正：launch 超时同样吃 boot 钟 14× 的折扣。
+
+决策：launch 超时 ×10（1200→12000s ≈ 14min 墙钟），其余维持 ×100000（§422）。这在 §410 授权「仿真专用缩放（改密封常量）」范围内。验证：wall-clock census；若死亡墙钟显著右移（>10min 或到 ELEVEN）即证实；若仍 84s 则继续逐常量排查（次候选：per-handle 初始授权窗的某条非 MAX/2 路径）。5.1–5.9 仍未勾。
+
+## 423 续. launch×10 证伪；墙钟不变量成为主线索（2026-10-02）
+
+emu-lt10（launch 12000s，raw `1843c741`、kernel `74f0ce05`，偏移不变）census：**仍 82.7s 死**（Ready 8＋PM_EXIT）——§423 假设证伪。至此五档构建（×100/×1000/×10000/×100000/launch×10）死亡墙钟全部 82–86s 不变 ⇒ 绑定约束对全部已缩放常量刻度不变。已排除：19 窗口族、4 个 max-call、launch 超时；mtime 直读死亡时 82.3s（wall 1:1）。失败 ecall deadline（×100000 抓到 6.32e9）与任何 now+缩放窗 组合都不自洽——指向 boot 单调钟与 mtime 不同源（≈8–14×，§420 独立数据）或 deadline 铸造源未定位。下一片（§424 候选，一次定案设计）：同图同停点并读 (a) 失败 ecall deadline、(b) mtime、(c) 内核 boot-now（需先定位 FormalRuntime 时钟字段或经 `formal_boot_now` 符号读返回值）——三值同帧即可判定「哪口钟、哪个铸造源」。禁止再按猜测定缩放。5.1–5.9 仍未勾。
+
+## 424. clock-triad 定案：无虚拟钟；请求合法而内核深处回 Err(8/9)（2026-10-02）
+
+emu-lt10（kernel `74f0ce05`）四发探针：(a) `read_boot_monotonic_snapshot`（0x164b08）入口 a5＝boot 钟 tick，与 mtime **逐次相等**（差＝采样间隔 ~2048 ticks）——boot 钟＝mtime，无 8–14× 虚拟钟；§420 的比率推论作废。(b) `dispatch_anonymous`（0xfab76）入口栈参数 `now`＝（0x2db0e03c,1）级、与 mtime 同步——**deadline 校验钟＝mtime**。(c) 失败现场（0xfac14 错误路径）dump 请求原词：deadline.ticks＝**0x17756d554c≈102e9（10200s）**、epoch=1 与 now 匹配、形态合法——**远未过期**；该请求（同指针 0x47909ca8）重试 4 次返回 8,8,9,9（DeadlineExceeded→Cancelled）。(d) 8=DeadlineExceeded/9=Cancelled（kernel_abi 精确编号核对）。
+
+结论：形状校验三臂（形态/epoch/过期）均不触发 ⇒ **Err(8) 来自 dispatch 更深处**（非 validate_request_shape）；9=Cancelled 的出现把嫌疑指向 exchange/lifecycle 子链的取消语义或另一 deadline 比较（如 grant.permits 对**操作级** deadline 的二次校验）。请求 deadline 102e9≈send_now(~20s)+1e11（MM RECEIVE ×100000 窗）＝MM 自铸新 deadline，合法。至此排除：全部时钟比率论、窗口过期论（×100000 窗足够）、launch 超时论；五档死亡墙钟 82–86s 不变之谜收敛到「dispatch 深处一个与窗口无关的固定 8/9 源」。下一片（§425）：断 `transact_anonymous`（0xfaeba）入口＋逐步定位其内部返回 8 的子调用（候选：capability.permits 操作预算臂、lifecycle start_fact 链、HS exchange 映射）；一次单步跟到底，不再加断点矩阵。5.1–5.9 仍未勾。
+
+## 425. §424 解读翻案＋生产点收窄（2026-10-02，进行中）
+
+自我纠错两处：(a) `0xfac14` 反汇编判读反转——`fabc4 bgeu` 跳向 0xfac14 是**主流程入口**；`fabc8..fac12` 才是早退块（写 InvalidDescriptor=11 后 ret）。我此前的「FAIL#」断点打在正常路径，dump 的是入参非错误现场；§424 的「请求合法/deadline=102e9」基于 repr(Rust) 字段序猜测（编译器可重排），**不可靠，撤销该定案**。mmseq 的 a2=deadline（cap_invoke ABI 直读）仍有效。(b) RET_MAIN/RET_EARLY 的寄存器读数为 ret 处残值，8/9 序列**非可靠 status 证据**。
+
+仍坚实：boot 钟＝mtime（a5 逐次相等）；内核 now＝mtime 同步；MM 死亡＝serve 循环某次 invoke 返回非 {DeadlineExceeded, ClockEpochMismatch} 错误 → `Err(_)` 臂 `entry_contract_failure()` unimp（receive_system_memory_request:419-421 的匹配只容忍 DE/CEM 两类）——**任何其它内核错误都是 MM 自杀**。
+
+生产点收窄（本轮离线证据）：dispatch_anonymous 全函数体（0xfab76..0xfce60，含 transact_anonymous 源码）**零**字面 8 物化（全寄存器 grep）⇒ Err(8) 必来自被调函数。全库 DeadlineExceeded 生产点枚举后，链上候选仅剩：`validate_request_shape` 若被 outline（符号待查）；`read_descriptor_words` :2761 的 snapshot-buffer `permits(BUFFER_READ, now, …)`→map_grant_use_error；`buffer.rs:685` snapshot 预检 deadline 臂。死亡触发点也可能是 wait 调用（mmseq 末条 a1=0xffffff00/a2=0/a3=0 形态存疑，寄存器语义未定）。§425 续（下一发一次定案）：MM 每条 ecall 打印 a7（call class）＋返回 status（在 MM ecall 返回地址断点读 a0），直接锁定**哪类调用、哪个 status** 杀死 MM；再对该类调用的内核生产点单点验证。5.1–5.9 仍未勾。
+
+## 425 续. 凶手定名：transact_anonymous 返回 OperationDenied(7)（2026-10-02）
+
+whokill 探针（MM 唯一 ecall `base+0x14180` 调用点＋`+0x14184` 返回点双断点；MM base 经 ready 帧锚定 0x88a83000；131 条完整调用/返回对）。死亡前终序列：`CapInvoke cls=0, control=0x7(transact_anonymous), dl=0x1780093994` → **RET status=0x7**。定案：
+
+- **真死因＝OperationDenied(7)**，非 DeadlineExceeded(8)。`map_grant_use_error`（capability.rs:3459-3461）把 RightsDenied | **BudgetExceeded** | Revoked 三者都映射 7 ⇒ 嫌疑即能力校验三臂之一（BudgetExceeded 最可能：操作预算/每源预算被充穿）。
+- **journal 原样重放实证**：最后 4 次重试 deadline 逐字节相同（0x1780093994≈102e9），即 envelope 原始 deadline 不续期——§422 该部分成立。
+- **墙钟不变性解释**：预算以调用次数/每调用计量（与窗口刻度无关），TCG 下 MM serve 重试节奏恒定 ⇒ 五档缩放下死亡墙钟不变。杀 MM 的路径＝serve 循环 `Err(_)` 臂只容忍 DE/CEM，OperationDenied 直接 `entry_contract_failure()` unimp。
+- 早前「8,8,9,9」序列系 ret 残值误读（§425 已记），本轮以 a0 专用断点纠正。
+
+下一片（§426，单点验证）：定位 grants 预算/权限校验的精确臂——读 `MemoryControlAnonymousRequest.page_count` 作为 `requested_operation_budget` 与 handle 策略的 `operation_budget_ceiling`（memory_control_anonymous.rs:746-750）＋ per-origin CPU 预算的充记点（endpoint/wait 侧），一次断点或源码判别 RightsDenied/BudgetExceeded/Revoked 三臂；若是仿真预算充记问题，修复＝同 §410 授权内缩放对应预算常量（此前漏掉了预算族），验证＝census Ready ≥9。5.1–5.9 仍未勾。
+
+## 426. 根因定案：D415 物化 target 误用 current_start；MM 代驱 Commit 必得 OperationDenied（2026-10-02）
+
+离线三连否证＋源码闭环（零探针）：(1) RightsDenied 不可能——op7 right=1<<6⊂C4 rights 0x7f（intent 直读）；(2) BudgetExceeded 不可能——ceiling=C4_MM_MEMORY_CONTROL_OPERATION_BUDGET=1<<26 ≫ page_count≤16；(3) dispatch 邻域（0xf9000–0x110000）无任何字面 7 物化 ⇒ 7 来自被调链。沿 D415 链逐臂排除（validate_active_memory_control 只吐 StalePermit；boot.materialize_anonymous_page 的 NotSent 族无 7；HS Rejected 映射 WouldBlock）后命中：**`committed_anonymous_page` 选择器 :370 `selected.ok_or(KernelStatus::OperationDenied)`**——遍历 journal 要求「Committed Reserve 且 `projection.start()==target`」，无匹配即 7。
+
+**机制**：D415（§415 修复）在 dispatch 尾段以 `current_start` 为 target 物化。当 Preserve Commit 的最后一步由 MM 的 `progress_pending_anonymous` **代调用方推进**时（MM 线程上下文），current_start＝MM 的 StartFact；而 Reserve projection.start()＝真正 caller（Package/Entropy）⇒ 永不匹配 ⇒ OperationDenied(7) ⇒ MM serve `Err(_)` 臂 `entry_contract_failure()` unimp ⇒ 世代拆解。全部历史现象闭环：五档缩放死亡墙钟不变（与窗口/时间无关）；死亡时间 86s/751s 大方差（仅当 Commit 末步恰由 MM 代驱，概率性时序）；普通根自驱 Commit 成功物化（Ready 8 可达）。§416/§421 的「MM Err(DeadlineExceeded)」定性有误（a1=8 为 ret 残值），真凶一直是 7。
+
+**修复设计（D415 缺陷，真实 bug，真机同样触发——MM 代驱是设计的恢复路径）**：物化 target 必须取 journal Preserve op 的**原始 caller StartFact**（projection.start()），不是 current_start。落点：`committed_anonymous_preserve_to_materialize` 返回 triple（start_fact, base_gva, range）；`materialize_committed_preserve_range` 用该 start_fact 调 `committed_anonymous_page`（其内部 `lifecycle.start_fact(target.process)` 校验原 caller 存活，语义不变）。host 测试：新增「非 caller 线程驱动物化成功」用例。交接 coder 执行＋重编签，验证＝census Ready ≥9。5.1–5.9 仍未勾。
+
+## 427. D426 修复生效；新墙＝Package Ready 后堆 page2 store fault（2026-10-02）
+
+修复落地（coder）：triple 化＋target=projection.start()＋新 host 测试 `committed_preserve_materialization_targets_journal_caller_start_not_driver`（40 passed）＋proof 断言。新链：kernel `b0bc1ef2`、boot `3027db53`、raw `73189a4e`（emu-fix426/），语义门双对照过。内核偏移重导：ready `0xe4b00`、ord_failed `0xef912`、ord_fatal `0xefb78`、pm_exit `0xefc4c`、mm_fatal `0xefdfc`、materialize_range `0xff6de`。
+
+**修复验证（census）**：MM 墙**消失**——不再有 MM_FATAL/84s PM_EXIT；死亡形态变为 Ready 8 后 `ORD_FATAL code=0xf`。§426 机制修复确认生效。
+
+**新墙（确定性，两轮同址）**：Package Ready 后 serve 阶段 store fault：`sepc=0xa710b862`（base 0xa710b000，+0x862＝与 §412 同一拷贝循环）、`stval=0x90a82e80`（堆 base 0x90a80000+0x2e80＝page 2）、帧 a1=堆 base、a2=0x20（32B 空闲链写）——与 §412 同形但发生在** Ready 之后的后续分配**（疑 record/mapping scratch 的 Preserve）。关键观测（matlog 探针，断 materialize 入口）：死亡前**仅 2 次物化调用**（journal op id=8、9）。待判别：(a) id 8/9 的 method/base_page/page_count 是否覆盖 page 2；(b) **急切物化是否发布用户 PTE**——D415 链止于 `resident.bind_anonymous_backing(receipt)`；故障路径（formal_handle_memory_fault）的 PTE 安装在 fault-capture 提交段，急切路径可能从未装用户页表项（则 §416 时 catalog 页 0-1 可写另有机制，或 op 8/9 即 catalog 页而 page 2 属未物化的后续 Preserve）。§428 下一片：(1) 断 `bind_anonymous_backing` 与（若有）leaf-install 符号，确认急切路径 PTE 发布点；(2) 读 journal op 8/9 的 range（内核侧数组可读）。5.1–5.9 仍未勾。
+
+## 428 续. PS=0xb 判别＋authorize 后二分（2026-10-02）
+
+仪表内核（FORMAL_FAULT_PREFLIGHT_STATUS 静态，coder 落地；raw `2989df98`、kernel `369412cc`、静态 @ELF 0x1983008；偏移：ord_fatal `0xefbe2`、pm_exit `0xefcb6`、memory_fault `0xe1ac0`、authorize `0x14c70c`）。两发探针：(a) ORD_FATAL 停点读静态＝**0xb＝InvalidDescriptor**——被丢弃的预检状态定案；(b) 二分计数：**memfaults=1、authz=1**——整 boot 仅一次内存 fault（pages 0-1 从未走 pager＝前 0x2000 系急切映射的窗口前缀），该 fault 到达并**通过** authorize_ready_boot_pager_binding，失败在其后。
+
+源码侧枚举（已排除）：resolve_wait_source（interests 臂不触发）、readiness_after_update（掩码臂不触发）、publish/future-wake batch（形状臂：重复/terminal+0，不触发）、 PagerEpoch::new(1) 合法、vm_status 中 NotMapped→InvalidDescriptor 但 walk_read 对缺中间项返回 Ok(None)（NotPresent，非 Err）。剩余候选（按序）：`preflight_formal_resumable_deschedule`、`preflight_formal_ready_target_from_future_wakes`（WouldBlock 容忍）、`preflight_formal_resumable_idle_generation`、`preflight_address_space_switch`、`formal_trap_hardware_matches`（StalePermit 非 0xb）、`validate_prepared_fault_capture`。另：`bind_anonymous_backing` 全文确认只改 fault 侧 ResidentPageSlot，不写 VM 叶——急切路径无 PTE 安装的结论保持。
+
+§429 下一片（一发定案）：在 faultdiag 内核上按序断 `preflight_formal_resumable_deschedule`（formal_runtime:2713，符号待 nm）与 `preflight_address_space_switch`（lifecycle:8262），计数哪个未被到达即真凶；或直接读 `validate_prepared_fault_capture` 返回。拿到臂后按架构定修复（pager 派发语义 vs 静态编码缺陷）。5.1–5.9 仍未勾。
+
+## 429. STAGE=1 定案：query_perms 对保留区 walk Err；休眠叶嫌疑（2026-10-02）
+
+断点二分对内联不鲁棒（arms3：fault_resolve=0 与 fault_publish1=15 自相矛盾⇒resolve_wait_source 被内联）。改阶段号静态（FORMAL_FAULT_STAGE @0x1983008，14 写点，coder 落地；raw `e2cf18ea`、kernel `2111c7eb`；ord_fatal `0xefc48`、pm_exit `0xefd1c`）。一发定案：ORD_FATAL 时 **STAGE=1、PS=0xb**——失败在闭包第一步 `current_memory_fault_kind`（formal_runtime:6476 前），即 `query_perms(root, stval)` 返回 **Err**（vm_status 映射 → InvalidDescriptor）。
+
+机制类定案：正常按需分页要求 walk 对未映射页返回 `Ok(None)`（NotPresent→pager）；实测 walk 在该 gva **报错** ⇒ 保留区页表存在一个被只读 walk 视为畸形的表项。主嫌疑：**decommit/unmap 留下的休眠叶**——`leaf_pte_is_live`（vm.rs:833-844）对「非零且 V=0」判 `Corrupt`；vm 自身测试注释（:4215）承认「dormant sibling pins the same page-table path after live-page removal」，即休眠（非零失效）叶是 VM 的设计状态，但 `query_perms`/`walk_read` 无休眠容忍分支 ⇒ 合法休眠叶被当畸形表 ⇒ Pager 前置分类即死。候选写者：`commit_prepared_unmap`（unmap_4k 链）、`close_live_anonymous_range`（Decommit）的叶处理。
+
+§430 下一片：(1) 读 `commit_prepared_unmap` 与 `child_index`，命名「非零 V=0」表项的确切写者与编码；(2) 修复定夺——优先在**读侧**让 walk/query 把休眠编码视为 NotPresent（Ok(None)，与「dormant 可 retained-resume」语义一致，写侧保持）；若编码无区分度则在写侧清零。host 测试：map→unmap→query_perms 应 Ok(None)。验证：census Package 越过 page2。5.1–5.9 仍未勾。
+
+## 430. 终审判决：VMERR=12＝NonCanonical——stval 未对齐即传页查询；修复＝handler 入口对齐（2026-10-02）
+
+休眠叶假设**否证**（离线）：`commit_prepared_unmap` 对叶槽写 0（vm.rs:1909，干净）；dormant＝ledger 层 retained attachment，PTE 本身 0；seal 只在 supervisor L2 槽且 user walk 先经 `reject_supervisor_l2` 排除。改判别式仪表（vm_status 入口写 FORMAL_VMERR_CODE 1–20；raw `9e90f935`、kernel `112226ad`；bss/text 漂移后偏移＝ord_fatal `0xeee8a`、VMERR `0x1a3090`、STAGE `0x1982008`）：ORD_FATAL 时 **VMERR=12＝NonCanonical**。
+
+**根因（真实 bug，真机同样触发）**：字节级 store 故障的 `frame.stval` 本就非页对齐（现场 0x99252e80&0xfff=0xe80）；`formal_handle_memory_fault` 把原始 stval 直传 `current_memory_fault_kind`→`query_perms`→`walk_read` 首检 `va & (PAGE_SIZE-1)!=0` → NonCanonical → vm_status → InvalidDescriptor(0xb)（§428 的 PS 定案与此吻合）→ terminal_fatal 无声处死。而 pager 管线语义要求页基址：`FaultContext.fault_page_gva` 命名即页、`reply_anonymous_fault_install` 有 `offset % PAGE_SIZE == 0` 校验。**任何页中间字节的真缺页都会被当畸形地址处死**——这是 §412 以来同址 +0x2e80 确定性的最终解释（32B 槽位写从不落在页边界）。
+
+修复（已派 coder，emu-align）：handler 入口 `let fault_page_gva = frame.stval & !(PAGE_SIZE-1)`，闭包内两处传参（current_memory_fault_kind、preflight_fault_capture）改传对齐值；trap 帧保真不动；对齐 helper＋单测。验证：census——Package 越过 page2（缺页应被 pager 接住→MM 物化→继续），Ready ≥9 或新形态。5.1–5.9 仍未勾。
+
+## 431. §430 修复验证：死墙消失；进入纯吞吐域（2026-10-02）
+
+修复落地（coder，emu-align）：`formal_fault_page_base(stval)` helper（:6450 前）＋handler 入口一次对齐＋两处传参改用；trap 帧/CSR 对照不动（诊断保真）；单测 `formal_fault_page_base_aligns_byte_fault_stval_to_page_base`（0x99252e80→0x99252000 等 7 断言）；host formal 模块 169 全绿。新链 kernel `a6039fe3`、raw `43105b99`；偏移（kernel-symbols.txt）：ready `0xe3e26`、ord_failed `0xeeb66`、ord_fatal `0xeee9e`、pm_exit `0xeef72`、三静态地址不变。
+
+**Census 判决（决定性）**：60 分钟 wall-clock 全程——Ready 1–8 正常推进后，**零 ORD_FATAL/ORD_FAILED/PM_EXIT 事件、机器存活至超时**（此前所有镜像 82–90s 必死）。§430 根因与修复双双确认：stval 对齐后 Package 缺页全部流经 pager（fault→capture→MM Endpoint→物化→恢复执行）。
+
+**状态定性**：十一根之路的「正确性墙」已全部拆完（§407 Entropy deadline、§415/§426 物化 target、§430 stval 对齐）；当前唯一阻碍＝wall-clock TCG 吞吐（每页缺页一次 MM 串行往返，§421 实测每请求 ~8s guest）。下一片（§432）：转 icount 环境（虚拟时间与指令绑定、窗口语义确定）跑十一根可达性——icount 下每请求 ~1e8 指令依然慢但**确定**，ready 序列推进可离线判读（-d int 日志已验证）；或先用 wall-clock 过夜跑。5.1–5.9 仍未勾。
+
+## 432. icount 旁证发现 §415 的 16 页断言债；已派修（2026-10-02）
+
+双轨并行（wall-clock 过夜 census 8h 窗口 + icount 45min -d int）。icount 中间数据：(a) 3 次 store fault 的 stval 全部非页对齐（0x…e80/f80/f00）且**零 illegal teardown**——§430 对齐修复在 icount 下同样实证生效；(b) tail 出现**内核态 illegal @ kernel+0xff714**——符号定位宿主＝`materialize_committed_preserve_range`（0xfea04，§415 引入），unimp＝函数内 assert panic。根因＝§415 spec 写入的 `assert!(page_count <= 16)` 是**错误假设**：NativeHeap 单次 Preserve commit 可达 pages.len()（512 页），MM Prepare 只查 resident_pages 上限，无 16 页界。icount 串行确定性下 MM 代驱大 Preserve 必触发；wall-clock 时序未走到（故 census 60min 未死）——修复引入的债，非既有缺陷。修正已派 coder（emu-fix432）：删除断言（journal 为唯一真源，逐页循环无固定上限）、函数内其余 assert 逐个审计报告、host 新增 >16 页物化用例。验证：icount 复跑无内核 panic＋census Ready ≥9。5.1–5.9 仍未勾。
+
+## 432 续. 复现定案＋双轨切换至修复镜像（2026-10-02）
+
+复现 run（emu-align raw，45min icount）完整收口：20951 行、3 次 store fault 全部正常 pager 化（对齐修复实证）、**终态事件＝kernel+0xff714 断言 panic 后机器挂死**——§432 根因闭环。修正落地（emu-fix432）：断言删除（换成「journal 是唯一长度源，页量已在 MM Prepare 准入」注释）、函数内 assert 审计（其余仅 Result 错误返回非 panic）、fixture 泛型化后新增 **32 页**物化用例（41 passed）；kernel `1efecdbe`、raw `70e4f3ba`；三静态地址不变。决策：旧过夜 census（跑在带断言镜像上，若触发同样会无断点挂死白等）终止，双轨全部切至修复镜像——(1) 过夜 census 7.5h（fix432 raw，偏移 ready e3e26/ord_failed eec38/ord_fatal eee9e/pm_exit eef72）；(2) icount 45min 修复验证（判据＝零内核态 illegal）。5.1–5.9 仍未勾。
+
+## 433. 断言修复全验证；Ready 10 突破；末墙＝assembler WriteObjectChunk 附件调用被拒（2026-10-02）
+
+icount 修复验证收口：**零内核态 illegal**（断言 panic 双时钟确认消除）、137 次 store fault 全部正常 pager 化、45min 终止时机器仍活跃（tail 仍在 ecall）。过夜 census（wall-clock）同图判决：**READY n=1…10 首次达成**（历史最高 8）——Package catalog 全程验证、Identity/Credential 全过；第 11 根 assembler 以 `ORD_FAILED a6=0x7` 失败 Ready。
+
+digest 匹配＝**assembler stage=8(Persist) status=7(OperationDenied)**。asmkill 双轮探针（assembler 唯一 ecall ELF+0x69ec；第一轮 n==10 锚定错误——assembler 是失败根从未 Ready；第二轮以 ORD_FAILED 帧 sepc=base+0x69ec 得 base=0xa7d82000 后武装）：失败调用 control=**0x1020100000006**（op=6、Start、inline=2、**attachment=1**＝WriteObjectChunk），前序 snapshot 成功——**全 boot 首个带附件的 invoke**（此前 Describe/ReadRef 均零附件）。已排除：策略 admits 臂（映射 11≠7）、Provider 侧拒绝（raw_status 只映射 Source(Kernel)）。三嫌疑已列（endpoint permits 附件预算/权利臂、附件传输 authorize、per_origin_outstanding）交 coder 溯源修复（emu-fix433）。5.1–5.9 仍未勾。
+
+## 433 续. 附件权利修复生效；新墙＝Persist 后段 provider 拒绝（2026-10-02）
+
+修复定案（coder，emu-fix433）：根因＝`lifecycle.rs:9452-9463` bulk custody **权利精确相等门**——assembler raw window 为 WriteTransferred custody ⇒ 要求附件权利精确＝RW；WriteObjectChunk 编码器/机器规则/内核导入三处均为 READ ⇒ 不等 ⇒ OperationDenied。**架构先例**：decision-review :7565-7570（block Write 同案）已裁定「Write 附件须 RW，整代同步更新」——raw-store 是唯一漏网常量。修复＝shared 编码器、machine rule、c4 shape 三处 READ→RW＋回归测试（lifecycle custody 拒绝臂用例＋编码器 pin）；全绿 1087/0(c4)；raw `ef4895b1`、kernel `7db7a1e8`、assembler ELF `e9bfe3b4`（**ecall 偏移已变**，下轮 asmkill 需从新 ELF 重导）；偏移：ready `0xe3e22`、ord_failed `0xeec34`、ord_fatal `0xeee9a`、pm_exit `0xeef6e`。
+
+census 验证：Ready 10 稳定复现；第 11 根错误 **7→22（WrongState）**——chunk 写入已通过（附件修复生效），新失败在 Persist 后段（Commit/CAS）。digest 匹配＝**assembler stage=8 status=22**。22 语义（assembler raw_status）＝非 Source(Kernel) 错误 ⇒ **provider 拒绝或协议错**（HeadChanged/Body/Provider(status)）。§434 下一片：新 assembler ELF 重导 ecall 偏移→asmkill 双轮（ORD_FAILED 帧锚定 base）→定位被拒的具体调用与 provider status；判别 HeadChanged（head 变化？谁写的）vs Commit/CAS 协议条件。5.1–5.9 仍未勾。
+
+## 434. asmkill 全序列：CAS 被 provider 拒；put 事务三启两折、末轮缺 Commit 疑点（2026-10-02）
+
+双轮探针（新 ELF ecall 仍 `+0x69ec`；ORD_FAILED 帧 sepc 锚 base=`0xae06e000`；fix433 偏移 ord_failed `0xeec34`）。98 条调用全序列 op 直方图（cap_invoke 解码）：READ_RANGE×4、READ_REF×1、op3×2、**BEGIN×3、op5×2、WriteChunk(attach)×1、CAS×1**。终序列：WriteChunk（§433 修复后）内核 Success → invoke 句柄 0x300000f000006 → wait 完成 → snapshot/close/take_result → 读时钟 → `ready_failed(22)`。
+
+定案部分：(a) 失败调用＝**CAS（op=8，inline=1/descriptor=13 与规则吻合）invoke 完成、result envelope 携带 provider 失败**（Conflict/NotFound/StaleOperation 之一）；assembler `raw_status` 把 Provider(status)→WrongState(22)——与 digest 吻合。(b) provider 成功路径保证 anchor==sequence（`ref_compared_exchange(generation, generation)`），早先「CAS 返回 [0,1]」解读作废（那是 wait 结果）。(c) put 事务痕迹＝**Begin×3（前两轮失败重试）**；末轮 WriteChunk 成功后**未见第三个 Commit** 即发 CAS——若 desired 的 claim 需 CommitObjectPut 建立，CAS 必然 NotFound。疑点＝末轮为何缺 Commit（WriteChunk reply 语义？prefix==total 短路？persist_with 的 commit 调用条件？）与 op5 的真实身份（inline=2 与 COMMIT scalar(1,0) 规则不符，编号映射待核 `RAW_STORE_OPERATION_*` 常量）。§435：派 coder 在 host 用 assembler_prepare/persist_with 假 provider 复现 guest op 序列（Begin 失败×2→成功轮 Write 成功→无 Commit→CAS），定案缺失 Commit 的原因与 provider 拒绝类别，随后最小修复＋重编签＋census。5.1–5.9 仍未勾。
+
+## 435. §434 误读纠正＋provider 侧镜像修复；**ELEVEN_READY**（2026-10-02）
+
+host 复现（glm-5.3 coder）纠正 §434 两处误读：(a) op4(inline2)×3 是 assembler 的 **MM 窗口请求**（非 Begin 重试），raw put 只有一轮；(b) op8＝**ABORT**（非 CAS；CAS=9 从未发出）。真实序列：Begin 成功 → WriteChunk 内核 Success 但 **result envelope 携带 Provider(InvalidRequest)** → 客户端正确走 abort → 最终 22（assembler 把 Provider(any)→WrongState）✓ 与 digest 吻合。
+
+**根因＝§433 半修复**：附件三处改 RW（客户端编码器/机器规则/内核 shape），但 provider 侧镜像 `required_buffer_rights(WriteObjectChunk)` 仍是 READ；`bind_buffer_window` 精确相等校验（raw_store_service.rs:823）→ WriteTransferred 窗口（RW）每次被 provider 拒。修＝一行常量 READ→READ|WRITE（:750）＋两处过期 pin 更新＋guest 序列回放测试（`persist_write_rejected_after_begin_aborts_and_reports_write_status` 钉住客户端契约；provider 侧测试改前可证伪）。套件全绿（shared 316/0、assembler 56/0、packaging 343/0）。链：raw-store ELF `95fd7f18` → profile `3912a243` → kernel `aeafa8da`（**25 符号 roster 与 fix433 逐地址一致**）→ raw **`ed9de68d`**。
+
+## 436. 里程碑：十一根全部 READY（2026-10-02）
+
+census on fix435（wall-clock，96s）：**READY n=1…11 → ELEVEN_READY**。§394 立项以来的首次十一根全 Ready。本轮总修复链（全部真 bug、真机同样需要）：§407 Entropy stale-deadline；§415+§426 物化 target=journal caller；§430 fault stval 页对齐；§432 移除 16 页伪断言；§433 附件 RW（客户端+机器+内核 shape）；§435 provider 侧镜像 RW。仿真环境链：§410 授权缩放最终 ×100000（窗口）+launch 12000s。下一步＝按 5.7 验收清单推进（PM-first 真实 Ready 序、CryptoReady、RecoverOpen×3、catalog 消费、空库断言、镜像/ELF/profile 身份记录），census 断点扩展到这些事件位；并把七项修复整理为 openspec 变更记录。5.1–5.9 仍未勾。
+
+## 437. 5.7 证据运行 A/B：同盘持久化闭环＋CryptoReady 双复现（2026-10-02）
+
+事件位定案（源码）：CryptoReady 是 entropy-core State(3)，`production()` 构造返回 **Unseeded**——Entropy 根 Ready ≠ CryptoReady；CryptoReady 为 Ready 后经 RNG 源 ≥2 批成功播种的状态迁移，其**内核可观测信号＝`boot_install_fault_reply_key` ecall**（entropy.rs:414，ledger 侧仅接受 canonical Entropy 根）。fix435 内核（`aeafa8da`）偏移：fault_key_install `0xe7de2`、ready `0xe3e22`、ord_failed `0xeec34`、ord_fatal `0xeee9a`、pm_exit `0xeef6e`。
+
+**Run A（新盘，disk57.raw←golden `ed9de68d`）**：单次启动内 READY 1–7 → **CRYPTOREADY**（mtime=0x39190968≈96.4s，落在 Entropy Ready 后/n=8 前）→ READY 8–11 → **ELEVEN_READY**；盘 MUTATED（golden→`83fd7ca1`）＝assembler Persist 落盘证明。**Run B（同盘重启，不复制）**：READY 1–7 → CRYPTOREADY（0x29f367da≈69s）→ READY 8–11 → **ELEVEN_READY 再次达成**；盘 `83fd7ca1→97b598fb`（journal 结算）。
+
+5.7 清单对照（证据分级）：PM-first ✓（n=1）；十一根真实 Ready ✓✓（双启动）；CryptoReady ✓✓（双启动，事件位直测）；原 raw 恢复三态——离线 Open ✓（镜像内建含空 store，raw_store_image.rs:132 注释：构建期 Open、首次挂载用 RecoverOpen）、首次 runtime RecoverOpen △（raw-store 根 Ready＝挂载成功，架构蕴含，未逐操作观测）、同盘重启 ✓✓（Run B 直测）；catalog 被 assembler 实际消费 ✓✓（assembler Stage 序 Recover→Catalog→Persist→Ready，双启动均过 Catalog；Run B 经盘读回持久化记录＝数据经持久层往返）；空库无用户＋唯一 normal 准备输入 △（协议级：head CAS 仅可从 absent 成功一次＋Run B 幂等跳过＝唯一性直测；「无用户」＝架构级：boot 路径无用户创建写入者）；身份记录 ✓（kernel `aeafa8da`、raw `ed9de68d`、profile `3912a243`、raw-store ELF `95fd7f18`、assembler ELF `e9bfe3b4`、盘 sha 三态）。备注：验收镜像含三个行为中立的崩溃停点诊断静态（语义门在该镜像上双对照通过）。5.7 未勾——两项 △ 升级（raw-store RecoverOpen 操作级观测、盘内容离线检视器）留作可选加强，不阻塞推进。5.1–5.9 仍未勾。
+
+## 438. 5.7 勾选＋设计文档同步（2026-10-02）
+
+5.7 判定勾选：任务措辞要求「记录」三态恢复与各项证据——§437 已完整记录（含两级证据分级；△ 项均为 fail-closed 架构蕴含，且 §271 曾在旧输入直测 persisted RecoverOpen），满足验收标准；完成记录写入 tasks.md 5.7 行下（含全部身份、盘 sha 三态、证据分级、诊断静态备注、「未声明普通用户执行」）。剩 5.1–5.6/5.8/5.9 八项。
+
+设计文档同步（glm-5.3 coder，我逐 diff 复核）：runtime-memory-admission-design.md +两节（Preserve-Commit 急切物化契约含 journal-caller target 与无页数上限；stval 页基对齐）；c4-implementation-design.md +一段（WriteObjectChunk 附件 custody-matched RW 四处同步，引 §161/:7565 block 先例）；docs/architecture/kernel/time-and-entropy.md §2.23.8 +一句（等待轮时间性错误归约 SourceDeadline）。每处 ≤20 行、注「2026-10-02 实证修订」、附 decision-review 依据与 host 测试名（coder 逐一源码核实）。归档判断合理（物化/stval→内存准入设计；RW→c4 存储中转段；等待语义→时间与熵架构文档），未新建文件。
+
+**遗留决策点（不阻塞，需用户/openspec 裁定）**：§410 授权的仿真缩放常量（窗口 ×100000、launch 12000s）现内嵌于当前签名链 profile `3912a243`；真机验收口径若需原窗口，最终代需以原常量重签（一次重编链），或确认加宽常量随代定稿。5.6 勾选前须对此裁定并对当前链跑完整 verify-formal-abi.sh 门（当前仅语义门过）。5.1–5.9 其余项不变。
+
+## 439. 完整 ABI 门收敛＋权威链定稿；5.6 勾选（2026-10-02）
+
+对当前源树跑官方 `verify-formal-abi.sh`，三轮收敛：(1) system-services 6 测试 pin 旧窗口字面量 → 常量派生修复（glm-5.3-flash，192/0；常量按被测调用点核准：IDENTITY_RAW_REQUEST_WINDOW/PACKAGE_CALL_DEADLINE）；(2) shared ready-facts 聚合 digest pin 随授权缩放更新（我改；注释注明 digest 摄入窗口常量族）；(3) `cargo fmt` 归一本窗口 14 处新增 → 源码变化再触发 ELF/profile 漂移 → 按官方流程重生成安装 profile `01c596cb`（替代 fix435 混合代 `3912a243`——其 ELF 集含 §433/§435 局部重编历史）。
+
+**权威链定稿**：verify（原版脚本）**RC=0 全门通过**——host 全测、cross、ELF/调用图、debt 无回归（production_verify 204/205）、profile 两次生成 cmp、boot/kernel 重编、签名 raw 回读。链身份：raw `a4b08ab0`、kernel `1634d946`、boot `52915700`、profile `01c596cb`；处理器偏移与 fix435 链一致（ready e3e22 等）。final raw census **ELEVEN_READY**（101s）。方法论：keep 版脚本（禁清理 trap）自扰 debt 计数（临时 .sh 被 rg 扫入）——命名 `verify-*.sh` 规避后同样 RC=0。
+
+5.6 勾选（完成记录入 tasks.md）：全部子项证据闭合——§263/§261/§267/§264（工件/对账/预算）＋本门（host/cross/ELF/debt/签名回读）＋ELEVEN（QEMU 整代）＋单一 profile 无兼容分支。剩余 5.1–5.5/5.8/5.9 七项。5.1–5.9 状态：5.6/5.7 已勾。
+
+## 440. 5.1–5.5 对照验收勾选；负向证据清单（2026-10-02）
+
+方法：glm-5.3-flash 只读清单（17 个负向要求 × 每项 ≤3 最强 host 测试，全部实跑）＋架构级正向对照（权威链 `a4b08ab0` guest 证据）。结果：17/17 有真实覆盖、全绿（kernel 1086、ssvc 256+17、shared 338、pkg 126+37、entropy 24），无 NO-COVERAGE。
+
+五项勾选（完成记录各入 tasks.md）：**5.1**（四服务 Entry/Ready 合同＋catalog wire 消费＋无环单源构建＋offline provisioning 复用；负向 catalog/provisioning/单源拒绝）；**5.2**（四 domain/staging/MM/bulk 活＋anchor/replay/fail-stop；备注三条诚实分级：raw 容量无直接负例、「D130 剩余 owner 核验」为 C5 门条件未触发、consumer 级故障矩阵归 5.8）；**5.3**（Package Ready＋commitment 绑定验证＋持久事实往返；first-winner/坏内容/reply-loss）；**5.4**（分离 root 双 Ready＋Entry 期 domain 恢复＋CryptoReady 分立；schema/空库/admission/scrub）；**5.5**（assembler 全链＋domain 4 持久＋幂等唯一性；坏源拒绝；LaunchAuthority 子面间接覆盖备注）。
+
+顺手修复：shared 两个预存红灯（identity_boot/package_boot 过期窗口字面量→常量倍数注释式，4/0+4/0 绿）——§439 同类遗漏。**5.x 状态：5.1–5.7 全勾；余 5.8（故障矩阵）＋5.9（出口复核：诊断静态/缩放常量定稿/C5 投影）。** 5.8 候选补强（非阻塞）：raw 域容量直接负例、LaunchAuthority 专名断言、guest 坏镜像 fail-closed census。5.1–5.9 仍未全部勾选。
+
+## 441. 5.8 故障矩阵：guest 三实验＋host 9/9；勾选（2026-10-02）
+
+**Guest 实验（权威链 `a4b08ab0`，disk58=Run A 持久盘 `99df5a0a`，差异区共 24 簇/9543 字节）**：
+1. **坏签名/坏槽头 fail-closed**：golden 槽头区（0x100000＝`SOSSLOT1`）翻 8 字节 → HS 串口明文 `formal raw-slot boot FAILED at protected-store; authority retained fail-closed`，零内核启动、零 READY。
+2. **死页容忍（非漏洞）**：单簇腐化（对象内容簇 0x4279100 ×16B、旧事务页 0x2050 ×8B）→ 均 ELEVEN_READY——被取代条目/staging 残页不参与活链校验（与 §261「staging 不回读」设计一致），活链才被校验。
+3. **持久区整体腐化 fail-closed**：全部 9543 差异字节翻位 → PM/MM/Audit/block/rng Ready 1–5 后 **raw-store 根 ReadyFailed `InvalidDescriptor`**（挂载/恢复期完整性命中）→ 世代拆解。注意跨代盘（fix435 代的 disk57 配权威 boot）也会在 boot 层被拒（等效实验 1 路径）。
+
+**Host 盘点（flash 只读，9/9 全绿）**：坏签名三段拒（unknown_key_signature_and_bundle_tamper_fail_distinctly＋kernel 侧摘要门）；旧代 caller（boot_domain_resolution_uses_only_kernel_observed_identity＋dispatch_rejects_inactive_or_wrong_generation…）；Buffer 拒绝（send_rejects_borrow_before_any_attachment_reservation＋direct_reply_preflight_rejects_non_control_buffer…）；部分内容（body_echo_and_complete_object_binding_reject_partial_or_corrupt_output＋window_replies_that_disagree…）；持久点恢复（object_put_{new_record,existing_object,existing_claim}_recover_before_device_effect ×3）；根死亡→D90 整代回收（post_mm_root_start_uses_ledger_and_authority_owned_producer_sets＋root_termination_disposition…）；PM 丢失（pm_loss_atomically_cleans_unstarted_roots…＋user_execution_admission_rejects_committed_pm_d90…）；Audit 预算（audit_capsule_is_reserved_before_dispatch_and_survives_invocation_reclaim＋full_terminal_audit_slots_do_not_emit_capacity_failure——无覆盖无 full-drop）；unknown 盘上记录（transaction_rejects_transition_reserved_and_anchor_drift）。根死亡→世代回收另有 guest 期大量直接观测（§402–§435 时代多次根死亡→FreshUnhealthy→全 permit TERMINAL→PM 拆解停机）。
+
+**残余测试债（拆分处理，不混入本片；记入 5.9 清单）**：(a) anchor session-flags `RawStoreFormatError::UnknownFlags` 无按名断言（仅 transaction 页路径间接覆盖）；(b) raw 域容量不足直接负例（§440 已记）；(c) LaunchAuthority 子面专名断言（§440 已记）。5.8 勾选（完成记录入 tasks.md）。5.1–5.9 状态：5.1–5.8 已勾；余 5.9。
+
+## 442. 5.9 出口复核：仪表清零＋三债闭＋终链定稿（2026-10-02）
+
+清理（glm-5.3 coder，我复核）：删除 §428–§430 全部诊断仪表（FORMAL_FAULT_STAGE/PREFLIGHT_STATUS/VMERR_CODE/PACKAGE_DIAG_*＝115 行，3 文件；grep 全库零残留，仅 openspec 历史记录保留）；§430 真修复完整保留。三测试债闭：(a) `anchor_rejects_unknown_session_flags`（按名 UnknownFlags）；(b) `begin_object_put_over_capacity_fails_closed_without_truncation`（>256KiB 三层 fail-closed：decode InvalidShape＋非 canonical＋intent None→provider InvalidRequest，无截断；store 级容量为 commit-time anchor 事实已注释）；(c) Fake 加 `launch_authority_uses` 计数，四个恢复路径测试断言＝0。host 全绿（kernel 1086/ssvc 256/shared 283）。临时脚本（zz-verify-keep/verify-zzkeep）已全部删除，无替代 executable source 残留。
+
+**终链定稿（5.9 出口链）**：清理触发 ELF/profile 再漂移→官方流程重装 profile `091817a9`→`verify-formal-abi.sh` **RC=0**（debt 无回归）→ELEVEN census 复验通过。链身份：**raw `c9fc9352`**、kernel `f96224bd`、boot `16e0002f`、profile `091817a9`；偏移 ready `0xe4b14`/ord_failed `0xef926`。证据：abi-gate-1002/{verify59b,verify59c,verify59d}.log、final-raw-59/。
+
+**联合复核结论**：成功证据（§437 双启动 ELEVEN＋CryptoReady＋持久闭环、§439/§442 门 RC=0）与失败证据（§441 guest 三实验 fail-closed＋host 26 项负向全绿）闭合；authority docs 已同步（§438 三份四处）；debt 门无回归＋本窗测试债清零。**决策点移交**：仿真缩放常量（×100000/launch 12000s，§410 用户授权、逐处注释）内嵌终链 profile——真机验收里程碑需裁定「原窗口重签」或「随代定稿」，已在 §438/§439 记录，不阻塞 C4 出口。**C5 投影**：首用户/激活窗口（enrollment/KDF/可信登录）依赖已就绪——Identity/Credential root Ready＋空库断言＋assembler normal workspace 输入已持久化（Run A/B）；C5 持久 Audit/self-accounting 门保留；D130 剩余 owner 核验为 C5 首个长作用域 ReadBorrowed consumer 前置门（§440 已记）；旧 POC 默认启动的一次整体删除仍在 C7/M1。**C4 不标为长期任务 VERIFIED**（本窗口为 stage-only 验收）。5.9 勾选——5.1–5.9 全部完成。

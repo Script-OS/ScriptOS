@@ -648,3 +648,27 @@ kernel路由一致。其他新增root不获得匿名操作。control seed使用s
 boot generation作区分，不声称H6不可预测性。真实Package43792/65536、MM20544/65536，
 LOAD从62页降为35页；producer保留六mapping和原256KiB Thread栈。实际Package运行、
 完整十一根接口/资源closure、VS→HS/all-hart及scrub仍未完成，本节不放行H3/H4/5.3。
+
+### Preserve-Commit 的急切物化（2026-10-02 实证修订）
+
+HS 契约分层不变：Prepare/Commit 不发布地址、映射、resident charge 或可写权限，PTE 与
+清零只由显式 Materialize 发布。调用方「Success ⇒ 可写」由 kernel dispatch 补齐：transact
+把 Preserve-Commit 观察为 Success 前，先对 exact committed 范围逐页执行与故障路径同一的
+三步物化（committed_anonymous_page → boot.materialize_anonymous_page →
+bind_anonymous_backing）；任一页失败保留 Committed HS journal pending，调用方按原
+Uncertain 语义重试同一 commitment，不退款也不假成功；Reserve 的 payload 在首次 Commit
+前仍保持未物化。物化 target 取 journal Preserve op 的原 caller StartFact（projection.start()），
+不是驱动线程的 current_start——MM 的 progress_pending_anonymous 可代调用方推进最后一步
+Commit，驱动者身份是 MM 自身，与 Reserve projection 永不匹配。物化长度以 journal 的
+committed range 为唯一来源，无固定页数上限；页数已在 MM/HS Prepare 按 resident 容量准入，
+逐页循环不再设 16 页一类断言。
+依据：decision-review §414–§416、§426–§427、§432；host 测试：committed_preserve_materializes_every_page_before_caller_success、committed_preserve_materialization_targets_journal_caller_start_not_driver、committed_preserve_materializes_ranges_larger_than_sixteen_pages。
+
+### 内存故障 stval 的页基对齐（2026-10-02 实证修订）
+
+字节级 load/store 故障的原始 stval 不页对齐；formal_handle_memory_fault 在入口以
+formal_fault_page_base(stval) 对齐到页基，页粒度分类（current_memory_fault_kind 的
+query_perms/walk）与 preflight_fault_capture 只消费对齐值，trap 帧保留原始 stval 不动。
+否则任何页中间字节的真实缺页在分类阶段即被判 NonCanonical→InvalidDescriptor 终止，
+pager 管线（FaultContext 的页粒度 GVA、install 的 offset%PAGE_SIZE 校验）永远接收不到。
+依据：decision-review §430–§431；host 测试：formal_fault_page_base_aligns_byte_fault_stval_to_page_base。

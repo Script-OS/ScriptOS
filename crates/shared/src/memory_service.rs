@@ -15,13 +15,12 @@ use crate::{
     boot_root::ROOT_PAGE_BYTES,
     kernel_abi::{
         BulkBufferProfileKey, DmaWindowProfileKey, HandleType, InvocationDescriptorHeader,
-        InvocationResultEnvelope, KernelStatus, OperationId, RawHandle,
-        ReceivedInvocationEnvelope, VirtualLayoutReservationId, KERNEL_ABI_REVISION,
+        InvocationResultEnvelope, KernelStatus, OperationId, RawHandle, ReceivedInvocationEnvelope,
+        VirtualLayoutReservationId, KERNEL_ABI_REVISION,
     },
 };
 
-pub const MM_SYSTEM_MEMORY_INTERFACE_ID: [u64; 2] =
-    [0x534f_534d_4d50_524f, 0x0000_0000_0000_0001];
+pub const MM_SYSTEM_MEMORY_INTERFACE_ID: [u64; 2] = [0x534f_534d_4d50_524f, 0x0000_0000_0000_0001];
 pub const C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION: u32 = 1;
 pub const C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION: u32 = 3;
 pub const C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID: u64 = 0x534f_534d_5052_0001;
@@ -119,7 +118,11 @@ impl MmSystemMemoryOperations {
     }
 
     pub const fn is_supported(self) -> bool {
-        self.fits_vocabulary(if cfg!(feature = "c4-memory-import") { 8 } else { 4 })
+        self.fits_vocabulary(if cfg!(feature = "c4-memory-import") {
+            8
+        } else {
+            4
+        })
     }
 
     pub(crate) const fn fits_vocabulary(self, max_operation: u64) -> bool {
@@ -131,7 +134,9 @@ impl MmSystemMemoryOperations {
     }
 
     pub fn iter(self) -> impl Iterator<Item = OperationId> {
-        (1..=8).map(OperationId).filter(move |operation| self.contains(operation))
+        (1..=8)
+            .map(OperationId)
+            .filter(move |operation| self.contains(operation))
     }
 }
 
@@ -390,9 +395,8 @@ impl MmSystemMemoryRequest {
                 Ok(Self::Reserve { request, spec })
             }
             MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT => {
-                let reservation =
-                    VirtualLayoutReservationId::from_raw(envelope.inline_words[1])
-                        .ok_or(MmSystemMemoryProtocolError::InvalidField)?;
+                let reservation = VirtualLayoutReservationId::from_raw(envelope.inline_words[1])
+                    .ok_or(MmSystemMemoryProtocolError::InvalidField)?;
                 Ok(Self::Release {
                     request,
                     reservation,
@@ -431,9 +435,8 @@ impl MmSystemMemoryRequest {
                 {
                     return Err(MmSystemMemoryProtocolError::InvalidShape);
                 }
-                let reservation =
-                    VirtualLayoutReservationId::from_raw(envelope.inline_words[1])
-                        .ok_or(MmSystemMemoryProtocolError::InvalidField)?;
+                let reservation = VirtualLayoutReservationId::from_raw(envelope.inline_words[1])
+                    .ok_or(MmSystemMemoryProtocolError::InvalidField)?;
                 let range = MmAnonymousPageRange::from_words([
                     envelope.descriptor_words[0],
                     envelope.descriptor_words[1],
@@ -458,9 +461,8 @@ impl MmSystemMemoryRequest {
                 if envelope.descriptor_word_count != 0 || !descriptors_are_zero {
                     return Err(MmSystemMemoryProtocolError::InvalidShape);
                 }
-                let reservation =
-                    VirtualLayoutReservationId::from_raw(envelope.inline_words[1])
-                        .ok_or(MmSystemMemoryProtocolError::InvalidField)?;
+                let reservation = VirtualLayoutReservationId::from_raw(envelope.inline_words[1])
+                    .ok_or(MmSystemMemoryProtocolError::InvalidField)?;
                 Ok(Self::ReleaseAnonymous {
                     request,
                     reservation,
@@ -711,9 +713,8 @@ impl MmSystemMemoryReply {
                     && envelope.inline_words[1] != 0
                     && envelope.inline_words[1] % ROOT_PAGE_BYTES == 0 =>
             {
-                let reservation =
-                    VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
-                        .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
+                let reservation = VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
+                    .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
                 Ok(Self::Reserved {
                     reservation,
                     gva: envelope.inline_words[1],
@@ -728,9 +729,8 @@ impl MmSystemMemoryReply {
                         .all(|handle| *handle == RawHandle::INVALID)
                     && envelope.inline_words[1] == 0 =>
             {
-                let reservation =
-                    VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
-                        .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
+                let reservation = VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
+                    .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
                 Ok(Self::Released { reservation })
             }
             #[cfg(feature = "c4-memory-import")]
@@ -744,9 +744,8 @@ impl MmSystemMemoryReply {
                     && envelope.inline_words[1] != 0
                     && envelope.inline_words[1] % ROOT_PAGE_BYTES == 0 =>
             {
-                let reservation =
-                    VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
-                        .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
+                let reservation = VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
+                    .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
                 Ok(Self::Reserved {
                     reservation,
                     gva: envelope.inline_words[1],
@@ -762,9 +761,8 @@ impl MmSystemMemoryReply {
                         .all(|handle| *handle == RawHandle::INVALID)
                     && envelope.inline_words[1] == 0 =>
             {
-                let reservation =
-                    VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
-                        .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
+                let reservation = VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
+                    .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
                 Ok(Self::Released { reservation })
             }
             #[cfg(feature = "c4-memory-import")]
@@ -778,9 +776,8 @@ impl MmSystemMemoryReply {
                         .all(|handle| *handle == RawHandle::INVALID)
                     && envelope.inline_words[1] == 0 =>
             {
-                let reservation =
-                    VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
-                        .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
+                let reservation = VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
+                    .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
                 if operation == MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS {
                     Ok(Self::Committed { reservation })
                 } else {
@@ -891,14 +888,24 @@ mod tests {
             assert_eq!(set.fits_vocabulary(4), mask < 16);
             assert!(set.fits_vocabulary(8));
             assert!(!set.fits_vocabulary(9));
-            assert_eq!(set.is_supported(), cfg!(feature = "c4-memory-import") || mask < 16);
+            assert_eq!(
+                set.is_supported(),
+                cfg!(feature = "c4-memory-import") || mask < 16
+            );
             for raw in 0..=9 {
-                assert_eq!(set.contains(&OperationId(raw)), words[..count].contains(&OperationId(raw)));
+                assert_eq!(
+                    set.contains(&OperationId(raw)),
+                    words[..count].contains(&OperationId(raw))
+                );
             }
             assert!(!set.contains(&OperationId(u32::MAX)));
         }
-        for words in [&[OperationId(0)][..], &[OperationId(9)],
-            &[OperationId(1), OperationId(1)], &[OperationId(3), OperationId(1)]] {
+        for words in [
+            &[OperationId(0)][..],
+            &[OperationId(9)],
+            &[OperationId(1), OperationId(1)],
+            &[OperationId(3), OperationId(1)],
+        ] {
             assert_eq!(MmSystemMemoryOperations::new(words), None);
         }
     }
@@ -944,10 +951,7 @@ mod tests {
         }
     }
 
-    fn result(
-        status: MmSystemMemoryProviderStatus,
-        words: [u64; 2],
-    ) -> InvocationResultEnvelope {
+    fn result(status: MmSystemMemoryProviderStatus, words: [u64; 2]) -> InvocationResultEnvelope {
         InvocationResultEnvelope {
             transport_status: KernelStatus::Success,
             provider_status: status as u32,
@@ -1075,10 +1079,7 @@ mod tests {
             spec: MmDeviceLayoutSpec::new(2, 12, false).unwrap(),
         };
         assert_eq!(
-            MmSystemMemoryRequest::decode(envelope(
-                request.operation(),
-                request.inline_words()
-            )),
+            MmSystemMemoryRequest::decode(envelope(request.operation(), request.inline_words())),
             Ok(request)
         );
         let reservation = VirtualLayoutReservationId::new(2, 3).unwrap();
@@ -1087,10 +1088,7 @@ mod tests {
             reservation,
         };
         assert_eq!(
-            MmSystemMemoryRequest::decode(envelope(
-                release.operation(),
-                release.inline_words()
-            )),
+            MmSystemMemoryRequest::decode(envelope(release.operation(), release.inline_words())),
             Ok(release)
         );
         let acquire = MmSystemMemoryRequest::AcquirePinnedDmaWindow {
@@ -1098,10 +1096,7 @@ mod tests {
             profile_key: DmaWindowProfileKey::new(7).unwrap(),
         };
         assert_eq!(
-            MmSystemMemoryRequest::decode(envelope(
-                acquire.operation(),
-                acquire.inline_words()
-            )),
+            MmSystemMemoryRequest::decode(envelope(acquire.operation(), acquire.inline_words())),
             Ok(acquire)
         );
         let mut zero_key = envelope(acquire.operation(), acquire.inline_words());
@@ -1247,10 +1242,7 @@ mod tests {
         let mut failed = result(MmSystemMemoryProviderStatus::Success, [0, 0]);
         failed.transport_status = KernelStatus::ProviderDead;
         assert_eq!(
-            MmSystemMemoryReply::decode(
-                MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
-                failed
-            ),
+            MmSystemMemoryReply::decode(MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT, failed),
             Err(MmSystemMemoryProtocolError::Transport(
                 KernelStatus::ProviderDead
             ))

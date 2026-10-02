@@ -73,8 +73,7 @@ pub(crate) fn boot_memory_admission(
                 .ok_or(invalid)?;
             usage.resident_pages = usage.resident_pages.checked_add(pages).ok_or(invalid)?;
             if mapping.kind != RootImageMappingKind::SealedImage {
-                usage.preserve_pages =
-                    usage.preserve_pages.checked_add(pages).ok_or(invalid)?;
+                usage.preserve_pages = usage.preserve_pages.checked_add(pages).ok_or(invalid)?;
             }
         }
         if !usage.fits(memory.roots[index].limits) {
@@ -283,8 +282,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             for i in 0..EXTENTS {
                 extents.add(i).write(None);
             }
-            let recovery =
-                ptr::addr_of_mut!((*p).recovery).cast::<Option<WorkspaceFrameLease>>();
+            let recovery = ptr::addr_of_mut!((*p).recovery).cast::<Option<WorkspaceFrameLease>>();
             for i in 0..4 {
                 recovery.add(i).write(None);
             }
@@ -420,19 +418,21 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             }
             WorkspaceMemoryAction::Materialize => {
                 let page_index = request.page_index();
-                self.materialize(ledger, parts, page_index, data).map(|backing| {
-                    resident = Some(backing);
-                    MemoryOperationReceipt { request: parts, state: MemoryOperationState::Committed }
-                })
+                self.materialize(ledger, parts, page_index, data)
+                    .map(|backing| {
+                        resident = Some(backing);
+                        MemoryOperationReceipt {
+                            request: parts,
+                            state: MemoryOperationState::Committed,
+                        }
+                    })
             }
         };
         let (status, state) = match result {
             Ok(receipt) => (WorkspaceMemoryStatus::Success, Some(receipt.state)),
             Err(error) => {
                 let status = match error {
-                    WorkspaceMemoryError::InvalidRequest => {
-                        WorkspaceMemoryStatus::InvalidRequest
-                    }
+                    WorkspaceMemoryError::InvalidRequest => WorkspaceMemoryStatus::InvalidRequest,
                     WorkspaceMemoryError::Stale | WorkspaceMemoryError::NotFound => {
                         WorkspaceMemoryStatus::Stale
                     }
@@ -457,7 +457,8 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             WorkspaceMemoryPage::materialized_response(request, backing)?
         } else {
             WorkspaceMemoryPage::response(request, status, state)?
-        }.encode()?;
+        }
+        .encode()?;
         Ok(())
     }
 
@@ -966,7 +967,9 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         page_index: u64,
         data: &mut D,
     ) -> Result<shared::workspace_memory_gateway::WorkspaceResidentPage, WorkspaceMemoryError> {
-        use shared::workspace_memory_gateway::{WorkspaceResidentPage, WORKSPACE_MEMORY_RESIDENT_BASE};
+        use shared::workspace_memory_gateway::{
+            WorkspaceResidentPage, WORKSPACE_MEMORY_RESIDENT_BASE,
+        };
         self.validate_request(request)?;
         let op = self.find_op(request)?;
         if request.method != MemoryMethod::PreserveCommit
@@ -980,7 +983,8 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             return Err(WorkspaceMemoryError::InvalidRequest);
         }
         self.preflight_backing(ledger, request)?;
-        let slot = self.extent_slot(request.object, page_index / PAGES_PER_EXTENT)
+        let slot = self
+            .extent_slot(request.object, page_index / PAGES_PER_EXTENT)
             .ok_or(WorkspaceMemoryError::LedgerInvariant)?;
         let extent = self.extents[slot].as_ref().unwrap();
         let page = (page_index % PAGES_PER_EXTENT) as usize;
@@ -1005,13 +1009,17 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         data.preflight(slot, &extent.lease, mapped)?;
         let result = WorkspaceResidentPage {
             guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE
-                + slot as u64 * FRAME_BYTES as u64 + page as u64 * PAGE_BYTES,
+                + slot as u64 * FRAME_BYTES as u64
+                + page as u64 * PAGE_BYTES,
             lease_epoch: extent.lease.epoch(),
         };
         if extent.resident[page / 64] & bit != 0 {
             return Ok(result);
         }
-        let next = self.usage.resident_pages.checked_add(1)
+        let next = self
+            .usage
+            .resident_pages
+            .checked_add(1)
             .filter(|n| *n <= self.binding.unwrap().limits.resident_pages)
             .ok_or(WorkspaceMemoryError::LedgerInvariant)?;
         // No allocation/quota decision remains after Preserve admission. Zero (whole extent on
@@ -1030,7 +1038,10 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         workspace: WorkspaceResourceIdentity,
         slot: usize,
     ) -> Result<Option<&WorkspaceFrameLease>, WorkspaceMemoryError> {
-        if self.binding.is_some_and(|b| b.physical_workspace != workspace) {
+        if self
+            .binding
+            .is_some_and(|b| b.physical_workspace != workspace)
+        {
             return Err(WorkspaceMemoryError::Stale);
         }
         let Some(extent) = self.extents.get(slot).and_then(Option::as_ref) else {

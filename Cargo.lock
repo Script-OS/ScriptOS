@@ -400,8 +400,10 @@ name = "scriptos-system-services"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "ed25519-dalek",
  "entropy-core",
  "layout-core",
+ "package-native-core",
  "runtime-native",
  "shared",
  "virtio-block-core",

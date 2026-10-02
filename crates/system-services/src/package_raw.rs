@@ -9,16 +9,17 @@ use crate::{
     package_catalog::{self, VerifiedCatalog},
     package_recovery::{Error, RecoveredJournal, MAX_HISTORY_RECORDS},
 };
+use alloc::vec::Vec;
 use core::cell::RefCell;
 use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
 use shared::bootstrap_catalog::CatalogBinding;
-use shared::build_provenance::{BuildProvenanceError, BuildProvenanceView, BUILD_PROVENANCE_BYTES};
+use shared::build_provenance::{
+    verify_build_provenance_attestation, BuildProvenanceError, TrustedProvenanceKey,
+    BUILD_PROVENANCE_BYTES, MAX_TRUSTED_PROVENANCE_KEYS,
+};
 use shared::dependency_forest::MAX_NODES;
 use shared::kernel_abi::RawHandle;
-use shared::package_object_storage::{
-    self, ObjectVerifier, ReadRequest, RootDescriptor, FRAGMENT_BYTES, IDS_PER_INDEX,
-    MAX_READ_BYTES,
-};
+use shared::package_object_storage::{self, ObjectVerifier, RootDescriptor, MAX_READ_BYTES};
 use shared::package_publication::revision_ref_key;
 use shared::package_record::{self, PackageRecord};
 use shared::raw_store::RAW_STORE_PAGE_BYTES;
@@ -425,29 +426,29 @@ pub enum WinnerRecordError {
     /// The record manifest revision or a provenance payload revision differs from the bound
     /// catalog node revision.
     Revision,
-    /// The record's sealed policy component differs from the independent selector snapshot.
-    PolicySnapshot,
-    /// One provenance payload's trust policy epoch differs from the independent selector epoch,
-    /// or its signing key ID is not on the independent selector roster.
+    /// One provenance payload fails the independent current trust policy.
     Provenance(BuildProvenanceError),
     /// The provenance slots are not strictly increasing in full 512-byte lexical order.
     AttestationOrder,
     /// One record-owned object or provenance mapping failed its streaming byte check.
     Storage(package_object_storage::Error),
+    /// Complete immutable objects fail the shared Native content/profile admission.
+    Profile(package_native_core::native_profile::Error),
+    /// The complete object buffers cannot fit the caller's allocator budget.
+    Capacity,
 }
 
-/// Parse every bound catalog winner record, require that node's PackageRevision and the exact
-/// sealed selector policy preimage, then stream-verify every manifest object and the provenance
-/// blob against the record's own storage mappings. `policy_preimage` comes from the machine
+/// Parse every bound catalog winner record, require that node's PackageRevision, then stream-verify
+/// every manifest object and the provenance blob against the record's own storage mappings.
+/// `policy_preimage` comes from the machine
 /// selector, never from a record, and the only expected object hashes are the parsed manifest
 /// and provenance mapping claims themselves. Provenance slots are parsed as SOSPROV1 while their
 /// fragment windows stream through the same walk, so the blob never reaches the heap and an
 /// index page is never parsed as an attestation: unparseable, out-of-order, wrong-revision,
-/// wrong-epoch or unknown-key evidence refuses Ready instead of passing a stored-but-unknown
-/// blob. Key membership is decided against the roster rows already inside the independent
-/// preimage, so no attestation is trusted merely by being well formed. This is the
-/// no-allocative, no-signature part of current trust: the signature bytes must be non-zero to
-/// parse, but Ed25519 verification and the native profile/ELF remain separate.
+/// wrong-epoch, unknown-key or bad-signature evidence refuses Ready instead of passing a
+/// stored-but-unknown blob. The key roster is decoded from the independent selector preimage;
+/// no record policy snapshot supplies current trust. Manifest objects are retained only for this
+/// record and passed to the shared complete Native ABI/profile/ELF verifier before success.
 ///
 /// # Safety
 /// Same sealed handles and exclusive one-page owner mapping as [`read_object_with`]; `verified`
@@ -471,21 +472,44 @@ pub(crate) unsafe fn verify_winner_records_with(
     if publications.is_empty() || policy_preimage.is_empty() || scratch.len() < MAX_READ_BYTES {
         return Err(WinnerRecordError::Read(Error::Input));
     }
-    // The selector preimage is the independent current-trust input; the epoch is read from it
-    // here and never from the record under check.
+    // The selector preimage is the independent current-trust input; the epoch and complete roster
+    // are read from it here and never from the record under check.
     let Some(epoch_bytes) = policy_preimage.get(..8) else {
         return Err(WinnerRecordError::Read(Error::Input));
     };
     let expected_epoch = u64::from_le_bytes(epoch_bytes.try_into().unwrap());
-    // The same preimage carries the trusted roster after its 16-byte header as whole rows of
-    // `key_id || public_key`. Membership is decided on those raw row bytes, so a record that
-    // names a key the machine selector never trusted is refused instead of Ready.
-    let Some(roster) = policy_preimage.get(STARTUP_PROVENANCE_TRUST_HEADER_BYTES..) else {
+    let Some(count_bytes) = policy_preimage.get(8..12) else {
         return Err(WinnerRecordError::Read(Error::Input));
     };
-    if roster.is_empty() || roster.len() % STARTUP_PROVENANCE_TRUST_KEY_BYTES != 0 {
+    let key_count = u32::from_le_bytes(count_bytes.try_into().unwrap()) as usize;
+    let Some(reserved) = policy_preimage.get(12..STARTUP_PROVENANCE_TRUST_HEADER_BYTES) else {
         return Err(WinnerRecordError::Read(Error::Input));
+    };
+    if reserved != [0; 4]
+        || !(1..=MAX_TRUSTED_PROVENANCE_KEYS).contains(&key_count)
+        || policy_preimage.len()
+            != STARTUP_PROVENANCE_TRUST_HEADER_BYTES
+                + key_count * STARTUP_PROVENANCE_TRUST_KEY_BYTES
+    {
+        return Err(WinnerRecordError::Provenance(
+            BuildProvenanceError::InvalidTrustRoster,
+        ));
     }
+    let roster = &policy_preimage[STARTUP_PROVENANCE_TRUST_HEADER_BYTES..];
+    let decode_key = |row: &[u8]| {
+        let key_id = row[..32].try_into().unwrap();
+        let public_key = row[32..].try_into().unwrap();
+        TrustedProvenanceKey::new(key_id, public_key).ok_or(WinnerRecordError::Provenance(
+            BuildProvenanceError::InvalidTrustRoster,
+        ))
+    };
+    let mut rows = roster.chunks_exact(STARTUP_PROVENANCE_TRUST_KEY_BYTES);
+    let first_key = decode_key(rows.next().unwrap());
+    let mut trusted_keys = [first_key?; MAX_TRUSTED_PROVENANCE_KEYS];
+    for (index, row) in rows.enumerate() {
+        trusted_keys[index + 1] = decode_key(row)?;
+    }
+    let trusted_keys = &trusted_keys[..key_count];
     for node in publications {
         // SAFETY: the caller supplies the same sealed handles, owner mapping and scratch.
         let length = unsafe {
@@ -507,13 +531,14 @@ pub(crate) unsafe fn verify_winner_records_with(
         if record.manifest().revision_digest() != node.revision {
             return Err(WinnerRecordError::Revision);
         }
-        if record.policy_component() != policy_preimage {
-            return Err(WinnerRecordError::PolicySnapshot);
-        }
         // Only now walk this record's own storage mappings: revision Ref observation and the
         // selector preimage are independent of a record, but a canonical record may still name
         // missing or hash-mismatched index pages and fragments.
         let manifest = record.manifest();
+        let mut objects = Vec::new();
+        objects
+            .try_reserve_exact(manifest.counts()[0])
+            .map_err(|_| WinnerRecordError::Capacity)?;
         for index in 0..manifest.counts()[0] {
             let object = manifest
                 .object(index)
@@ -521,6 +546,13 @@ pub(crate) unsafe fn verify_winner_records_with(
             let mapping = record
                 .object_mapping(index)
                 .ok_or(WinnerRecordError::Record(package_record::Error::Mapping))?;
+            let length =
+                usize::try_from(object.byte_length).map_err(|_| WinnerRecordError::Capacity)?;
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(length)
+                .map_err(|_| WinnerRecordError::Capacity)?;
+            bytes.resize(length, 0);
             // SAFETY: same sealed handles, owner window and scratch as the record read above.
             unsafe {
                 check_mapping_with(
@@ -535,11 +567,23 @@ pub(crate) unsafe fn verify_winner_records_with(
                     owner_page,
                     request_ticks,
                     execute,
-                    // A manifest object is not attestation evidence; its windows are only
-                    // hash-verified by the mapping walk itself.
-                    &mut |_, _| Ok(()),
+                    &mut |offset, window| {
+                        if let Some(offset) = offset {
+                            let start =
+                                usize::try_from(offset).map_err(|_| WinnerRecordError::Capacity)?;
+                            let end = start
+                                .checked_add(window.len())
+                                .ok_or(WinnerRecordError::Capacity)?;
+                            bytes
+                                .get_mut(start..end)
+                                .ok_or(WinnerRecordError::Record(package_record::Error::Mapping))?
+                                .copy_from_slice(window);
+                        }
+                        Ok(())
+                    },
                 )
             }?;
+            objects.push(bytes);
         }
         let provenance = record.provenance_mapping();
         let evidence_length = u64::from(record.attestation_count())
@@ -554,7 +598,7 @@ pub(crate) unsafe fn verify_winner_records_with(
             node.revision,
             expected_epoch,
             record.attestation_count(),
-            roster,
+            trusted_keys,
         );
         unsafe {
             check_mapping_with(
@@ -569,51 +613,49 @@ pub(crate) unsafe fn verify_winner_records_with(
                 owner_page,
                 request_ticks,
                 execute,
-                &mut |request, bytes| walk.accept(request, bytes),
+                &mut |offset, bytes| walk.accept(offset, bytes),
             )
         }?;
         if !walk.is_complete() {
             return Err(WinnerRecordError::Record(package_record::Error::Mapping));
         }
+        let mut borrowed = Vec::new();
+        borrowed
+            .try_reserve_exact(objects.len())
+            .map_err(|_| WinnerRecordError::Capacity)?;
+        borrowed.extend(objects.iter().map(Vec::as_slice));
+        package_native_core::native_profile::check_package(manifest, &borrowed)
+            .map_err(WinnerRecordError::Profile)?;
     }
     Ok(())
 }
 
-/// The no-signature structural check over one winner record's provenance blob. Only SOSPROV1
-/// syntax (which already requires non-zero identity digests, key ID and signature), the bound
-/// catalog node revision, the independent selector epoch and membership of the slot's key ID in
-/// the independent selector roster are checked; the signature bytes are never verified. Slots are
-/// parsed from the same caller-owned scratch window the mapping walk filled, and the index pages
-/// that carry fragment IDs are recognised by position, so neither an index page nor an
-/// accumulated blob is ever treated as an attestation.
+/// Verify one winner record's provenance blob against the independent current selector. Slots are
+/// parsed and strictly verified from the same caller-owned scratch window the mapping walk filled,
+/// and the index pages that carry fragment IDs are recognised by position, so neither an index
+/// page nor an accumulated blob is ever treated as an attestation.
 struct AttestationWalk<'a> {
     revision: [u8; 32],
     epoch: u64,
-    roster: &'a [u8],
+    trusted_keys: &'a [TrustedProvenanceKey],
     expected: u32,
-    total_fragments: u64,
-    fragments_done: u64,
-    fragments_left_in_page: u64,
-    window_read: u64,
     last: [u8; BUILD_PROVENANCE_BYTES],
     has_last: bool,
     parsed: u32,
 }
 
 impl<'a> AttestationWalk<'a> {
-    fn new(revision: [u8; 32], epoch: u64, attestation_count: u32, roster: &'a [u8]) -> Self {
-        let evidence_length = u64::from(attestation_count) * BUILD_PROVENANCE_BYTES as u64;
-        let fragments =
-            evidence_length / FRAGMENT_BYTES + u64::from(evidence_length % FRAGMENT_BYTES != 0);
+    fn new(
+        revision: [u8; 32],
+        epoch: u64,
+        attestation_count: u32,
+        trusted_keys: &'a [TrustedProvenanceKey],
+    ) -> Self {
         Self {
             revision,
             epoch,
-            roster,
+            trusted_keys,
             expected: attestation_count,
-            total_fragments: fragments,
-            fragments_done: 0,
-            fragments_left_in_page: 0,
-            window_read: 0,
             last: [0; BUILD_PROVENANCE_BYTES],
             has_last: false,
             parsed: 0,
@@ -625,56 +667,29 @@ impl<'a> AttestationWalk<'a> {
         self.parsed == self.expected
     }
 
-    /// Observe one filled mapping window. `ObjectVerifier` requests the fragment-ID page exactly
-    /// when every fragment of the previous page has been consumed, so a page request is never
-    /// parsed and a fragment request is always a whole number of attestation slots.
-    fn accept(&mut self, request: &ReadRequest, bytes: &[u8]) -> Result<(), WinnerRecordError> {
-        if self.fragments_left_in_page == 0 {
-            self.fragments_left_in_page = core::cmp::min(
-                self.total_fragments.saturating_sub(self.fragments_done),
-                IDS_PER_INDEX as u64,
-            );
+    /// The original verifier identifies payload offsets; no second index/fragment walk exists.
+    fn accept(&mut self, offset: Option<u64>, bytes: &[u8]) -> Result<(), WinnerRecordError> {
+        let Some(offset) = offset else {
             return Ok(());
-        }
-        if request.bytes == 0 || request.bytes % BUILD_PROVENANCE_BYTES != 0 {
+        };
+        if offset != u64::from(self.parsed) * BUILD_PROVENANCE_BYTES as u64
+            || bytes.is_empty()
+            || bytes.len() % BUILD_PROVENANCE_BYTES != 0
+        {
             return Err(WinnerRecordError::Record(package_record::Error::Mapping));
         }
         for slot in bytes.chunks_exact(BUILD_PROVENANCE_BYTES) {
-            let view = BuildProvenanceView::parse(slot).map_err(WinnerRecordError::Provenance)?;
-            let payload = view.payload();
-            if payload.package_revision_digest != self.revision {
-                return Err(WinnerRecordError::Revision);
-            }
-            if payload.trust_policy_epoch != self.epoch {
-                return Err(WinnerRecordError::Provenance(
-                    BuildProvenanceError::TrustPolicyEpochMismatch,
-                ));
-            }
-            // A syntactically valid slot still proves nothing about current trust if its key ID
-            // is absent from the selector's own roster; only the first 32 bytes of each row are
-            // the key ID, and the public key half is never hashed or reinterpreted here.
-            let key_id = view.signing_key_id();
-            if !self
-                .roster
-                .chunks_exact(STARTUP_PROVENANCE_TRUST_KEY_BYTES)
-                .any(|row| row[..32] == key_id)
-            {
-                return Err(WinnerRecordError::Provenance(
-                    BuildProvenanceError::UnknownSigningKey,
-                ));
-            }
+            verify_build_provenance_attestation(slot, self.revision, self.epoch, self.trusted_keys)
+                .map_err(|error| match error {
+                    BuildProvenanceError::PackageRevisionMismatch => WinnerRecordError::Revision,
+                    error => WinnerRecordError::Provenance(error),
+                })?;
             if self.has_last && self.last.as_slice() >= slot {
                 return Err(WinnerRecordError::AttestationOrder);
             }
             self.last.copy_from_slice(slot);
             self.has_last = true;
             self.parsed += 1;
-        }
-        self.window_read += request.bytes as u64;
-        if self.window_read == request.object_bytes {
-            self.window_read = 0;
-            self.fragments_done += 1;
-            self.fragments_left_in_page = self.fragments_left_in_page.saturating_sub(1);
         }
         Ok(())
     }
@@ -685,10 +700,9 @@ impl<'a> AttestationWalk<'a> {
 /// [`fill_object_range_with`] into `scratch[..request.bytes]` and accepted with the raw reply's
 /// total object length. A missing index or fragment, a short copy, a wrong total, a wrong
 /// fragment hash or incomplete coverage is an error, never an empty or verified object.
-/// `accept` observes the filled window of the current request before [`ObjectVerifier`] accepts
-/// it, and is used only to parse provenance slots out of the caller-owned scratch; it must not
-/// retain or mutate the window, and the bytes it returns from stay in the scratch, which the next
-/// request overwrites.
+/// `accept` observes the window only after [`ObjectVerifier`] accepts it, with `Some(offset)`
+/// for payload and `None` for index pages. It may copy bytes into private storage but must not
+/// retain or mutate the scratch window. Collected bytes remain untrusted until `finish` succeeds.
 ///
 /// # Safety
 /// Same owner-window and exclusive-lifetime contract as [`read_object_with`].
@@ -705,7 +719,7 @@ unsafe fn check_mapping_with(
     owner_page: *const u8,
     request_ticks: u64,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
-    accept: &mut impl FnMut(&ReadRequest, &[u8]) -> Result<(), WinnerRecordError>,
+    accept: &mut impl FnMut(Option<u64>, &[u8]) -> Result<(), WinnerRecordError>,
 ) -> Result<(), WinnerRecordError> {
     let mut verifier = ObjectVerifier::new(mapping, expected_length, expected_hash)
         .map_err(WinnerRecordError::Storage)?;
@@ -731,10 +745,13 @@ unsafe fn check_mapping_with(
             )
         }
         .map_err(WinnerRecordError::Read)?;
-        accept(&request, destination)?;
+        let offset = verifier
+            .next_payload_offset()
+            .map_err(WinnerRecordError::Storage)?;
         verifier
             .accept_read(total, destination)
             .map_err(WinnerRecordError::Storage)?;
+        accept(offset, destination)?;
     }
     verifier.finish().map_err(WinnerRecordError::Storage)
 }

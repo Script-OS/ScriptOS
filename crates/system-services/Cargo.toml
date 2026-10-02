@@ -10,16 +10,22 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("scripto
 [features]
 default = []
 c4-memory-import = ["shared/c4-memory-import", "runtime-native/c4-memory-import"]
+package-verification = ["dep:package-native-core"]
 
 [dependencies]
 blake3 = { version = "1.5", default-features = false }
 entropy-core = { path = "../entropy-core" }
 layout-core = { path = "../layout-core" }
+package-native-core = { path = "../package-native-core", optional = true }
 runtime-native = { path = "../runtime-native" }
-shared = { path = "../shared", features = ["boot-handoff", "raw-store-format", "package-format"] }
+shared = { path = "../shared", features = ["boot-handoff", "boot-auth", "raw-store-format", "package-format"] }
 virtio-block-core = { path = "../virtio-block-core" }
 virtio-mmio-core = { path = "../virtio-mmio-core" }
 zeroize = { version = "1.9", default-features = false }
+
+[dev-dependencies]
+ed25519-dalek = { version = "3.0.0", default-features = false }
+package-native-core = { path = "../package-native-core" }
 
 [[bin]]
 name = "scriptos-pm"

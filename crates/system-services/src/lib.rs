@@ -6,6 +6,9 @@
 
 #![no_std]
 
+#[cfg(any(feature = "package-verification", test))]
+extern crate alloc;
+
 #[cfg(any(target_os = "scriptos", test))]
 pub mod assembler_catalog;
 #[cfg(any(target_os = "scriptos", test))]
@@ -34,10 +37,10 @@ pub mod identity_runtime;
 pub mod mm_core;
 pub mod mm_registry;
 pub mod package_catalog;
-#[cfg(any(target_os = "scriptos", test))]
+#[cfg(any(all(target_os = "scriptos", feature = "package-verification"), test))]
 pub mod package_raw;
 pub mod package_recovery;
-#[cfg(any(target_os = "scriptos", test))]
+#[cfg(any(all(target_os = "scriptos", feature = "package-verification"), test))]
 pub mod package_runtime;
 
 use mm_registry::{MmBootRegistryError, MmRuntimeLayoutError};

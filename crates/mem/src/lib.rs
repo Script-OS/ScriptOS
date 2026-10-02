@@ -1,10 +1,10 @@
 //! D122 page-local Native allocator core. No OS backing authority and no `alloc`.
 //! Caller arenas serve host/bootstrap; `runtime-native::heap` owns the C4 MM slow path.
 #![no_std]
-mod page;
 #[cfg(test)]
 mod backing_tests;
-use core::ptr::NonNull;
+mod page;
+use core::{alloc::Layout, ptr::NonNull};
 pub use page::Page;
 use page::{LARGE, SMALL, TAIL, UNUSED};
 
@@ -438,21 +438,31 @@ impl<'a> Heap<'a> {
             && self.pages.iter().all(|p| p.releasable_empty())
     }
     pub fn alloc(&mut self, size: usize) -> Result<NonNull<u8>, Error> {
-        if size == 0 {
+        let layout = Layout::from_size_align(size, 1).map_err(|_| Error::InvalidSize)?;
+        self.alloc_layout(layout)
+    }
+    /// Allocate an uninitialized block with the requested size and alignment. Alignment is
+    /// supported through [`PAGE`]; zero-sized layouts are rejected. Padding is charged only to
+    /// allocated bytes, while requested bytes retain the original layout size.
+    pub fn alloc_layout(&mut self, layout: Layout) -> Result<NonNull<u8>, Error> {
+        if layout.size() == 0 || layout.align() > PAGE {
             return Err(Error::InvalidSize);
         }
-        let (offset, capacity) =
-            if let Some(class) = SIZE_CLASSES.iter().position(|&n| n as usize >= size) {
-                let index = self.select_small(class)?;
-                self.check_page(index)?;
-                self.collect_remote(index)?;
-                let base = unsafe { self.base.as_ptr().add(index * PAGE) };
-                let slot = unsafe { self.pages[index].allocate(base, size)? };
-                self.refresh(index);
-                (index * PAGE + slot, SIZE_CLASSES[class] as usize)
-            } else {
-                self.allocate_large(size)?
-            };
+        let size = layout.size();
+        let (offset, capacity) = if let Some(class) = SIZE_CLASSES.iter().position(|&n| {
+            let capacity = n as usize;
+            capacity >= size && capacity % layout.align() == 0
+        }) {
+            let index = self.select_small(class)?;
+            self.check_page(index)?;
+            self.collect_remote(index)?;
+            let base = unsafe { self.base.as_ptr().add(index * PAGE) };
+            let slot = unsafe { self.pages[index].allocate(base, size)? };
+            self.refresh(index);
+            (index * PAGE + slot, SIZE_CLASSES[class] as usize)
+        } else {
+            self.allocate_large(size)?
+        };
         self.stats.requested_bytes += size;
         self.stats.allocated_bytes += capacity;
         self.stats.live_blocks += 1;

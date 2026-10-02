@@ -30,7 +30,7 @@ FORMAL_IDENTITY_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-i
 FORMAL_CREDENTIAL_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-credential"
 FORMAL_ASSEMBLER_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-assembler"
 FORMAL_CHECKED_C3_PROFILE_SOURCE=machines/qemu-virt-m1-profile.rs
-FORMAL_ROOT_STACK_BYTES=65536
+FORMAL_ROOT_STACK_BYTES=131072
 FORMAL_SYSTEM_WORKSPACE_ID=1
 FORMAL_SYSTEM_WORKSPACE_GENERATION=1
 FORMAL_IDENTITY_POLICY_REVISION=1
@@ -68,8 +68,10 @@ FORMAL_AUDIT_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
     -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
     -C link-arg=-Tcrates/runtime-native/audit-linker.ld"
+# Whole-program internalization makes core's immutable Unicode table PC-relative as well; the
+# sealed Package image must still pass the same zero-runtime-relocation gate as every other root.
 FORMAL_PACKAGE_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
-    -Z emit-stack-sizes=y -C jump-tables=no \
+    -Z emit-stack-sizes=y -C jump-tables=no -C lto=fat -C embed-bitcode=yes \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
     -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
     -C link-arg=-Tcrates/runtime-native/package-linker.ld"
@@ -88,7 +90,9 @@ FORMAL_ASSEMBLER_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
     -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
     -C link-arg=-Tcrates/runtime-native/assembler-linker.ld"
-FORMAL_NATIVE_CARGO_CONTRACT="-Z json-target-spec; -Z build-std=core,compiler_builtins; -Z build-std-features=compiler-builtins-mem; --release --target targets/scriptos-rv64.json --features c4-memory-import"
+# One complete workflow contract is committed by every root's build provenance. Package adds
+# alloc and the complete Native verifier; all other roots retain the core-only build below.
+FORMAL_NATIVE_CARGO_CONTRACT="common: -Z json-target-spec -Z build-std-features=compiler-builtins-mem --release --target targets/scriptos-rv64.json; non-Package roots: -Z build-std=core,compiler_builtins --features c4-memory-import; Package: -Z build-std=core,alloc,compiler_builtins --features c4-memory-import,package-verification"
 
 if ! command -v rustup >/dev/null 2>&1; then
     echo "formal ABI verification requires rustup" >&2
@@ -210,6 +214,7 @@ env RUSTC="$RUSTC_BIN" RUST_MIN_STACK=67108864 "$CARGO_BIN" test \
     --features runtime-native/c4-memory-import,shared/c4-memory-import,scriptos-system-services/c4-memory-import,sos-kernel/formal-c3,sos-kernel/c4-memory-import
 env RUSTC="$RUSTC_BIN" "$CARGO_BIN" check -p packaging --bins --release
 python3 "$SCRIPT_DIR/test-formal-c3-qemu.py"
+python3 "$SCRIPT_DIR/test-formal-native-sort-bounds.py"
 
 # `layout-core` 与 `entropy-core` 都是 authority-free、no_std 纯机制；
 # 必须连同当前 SYSTEM MM consumer 独立证明可在正式 RV64 目标构建，不能只因
@@ -324,15 +329,21 @@ do
     formal_service_args=${formal_service_spec#*:}
     formal_service_codegen=${formal_service_args%:*}
     formal_service_bin=${formal_service_args##*:}
+    formal_service_std=core,compiler_builtins
+    formal_service_features=c4-memory-import
+    if [ "$formal_service_bin" = scriptos-package ]; then
+        formal_service_std=core,alloc,compiler_builtins
+        formal_service_features=c4-memory-import,package-verification
+    fi
     env \
         RUSTC="$FORMAL_RUSTC_BIN" \
         RUSTFLAGS="$formal_service_codegen" \
         "$FORMAL_CARGO_BIN" build \
         -Z json-target-spec \
-        -Z build-std=core,compiler_builtins \
+        -Z build-std="$formal_service_std" \
         -Z build-std-features=compiler-builtins-mem \
         -p scriptos-system-services --release --target "$FORMAL_NATIVE_TARGET" \
-        --features c4-memory-import \
+        --features "$formal_service_features" \
         --bin "$formal_service_bin"
 done
 
@@ -2545,6 +2556,8 @@ PY
     awk -f "$SCRIPT_DIR/formal-call-graph.awk" \
         "$formal_native_depth_functions" "$formal_native_depth_objdump" \
         >> "$formal_native_depth_graph"
+    python3 "$SCRIPT_DIR/formal-native-sort-bounds.py" \
+        "$formal_native_depth_graph" "$("$FORMAL_RUSTC_BIN" --print sysroot)"
     if ! awk -f "$SCRIPT_DIR/formal-call-depth.awk" "$formal_native_depth_graph" \
         > "$formal_native_depth_report"
     then

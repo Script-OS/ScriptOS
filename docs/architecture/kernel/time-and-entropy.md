@@ -201,6 +201,12 @@ attempt（首次加3次重试），复用既有C3 bootstrap预算。每次保留
 末次yield。次数进入Entropy ReadyContract v2与对应artifact/profile。这个限制只作用于取得初始
 窗口，不改变Ready(Unseeded)、DegradedNoEntropy或长期reseed的状态机，不把Ready冒充CryptoReady。
 
+2026-10-02 实证修订：Ready 后的 source 等待轮（snapshot_control/wait_many/close_snapshot 复用
+同一有限 deadline）中，纯时间语义错误 DeadlineExceeded 与 ClockEpochMismatch 在 snapshot 与
+close 上与 wait_many 同样归约为 SourceDeadline 优雅收割，attempt 上界仍由主循环 deadline_reached
+保证；Cancelled 不属时间语义，不降级。
+依据：decision-review §407；host 测试：wait_round_time_expired_distinguishes_time_faults_from_other_errors。
+
 M1 定量值已经由 [`RandomInterface v1.1`](../../interfaces/service-protocols/random-interface-v1.1.md)
 固定：HMAC_DRBG-SHA-256、256-bit strength、两个连续4096-byte batch完成首次seed、64KiB单请求、
 65,536次Generate/64MiB/600秒/clock-epoch-change任一先到即hard reseed、global queue 16、

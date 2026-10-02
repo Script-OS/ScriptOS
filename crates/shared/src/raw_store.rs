@@ -18788,6 +18788,20 @@ mod tests {
     }
 
     #[test]
+    fn anchor_rejects_unknown_session_flags() {
+        // Session flags live as a u32 at byte offset 20; only bits 0 (open) and
+        // 1 (recovered-open) are defined. Set bit 2 alongside a defined flag and
+        // repair the CRC so parse reaches the flag classifier, not the checksum.
+        let mut unknown_flag = committed_anchor(2).encode().unwrap();
+        put_u32(&mut unknown_flag, 20, RAW_STORE_FLAG_OPEN | 0x4);
+        repair_crc(&mut unknown_flag);
+        assert_eq!(
+            RawStoreAnchor::parse(&unknown_flag, geometry()),
+            Err(RawStoreFormatError::UnknownFlags)
+        );
+    }
+
+    #[test]
     fn session_and_root_pairs_are_exact() {
         let mut invalid_open = committed_anchor(2);
         invalid_open.clean_session_sequence = invalid_open.session_sequence;

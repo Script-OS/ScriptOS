@@ -348,7 +348,11 @@ fn main() {
     let argument = b"native-content";
     let mut startup = vec![0u8; 136 + argument.len()];
     startup[..8].copy_from_slice(b"SOSSTRT1");
-    for (offset, value) in [(8, shared::startup_abi::STARTUP_ABI_REVISION), (10, 128), (24, 8)] {
+    for (offset, value) in [
+        (8, shared::startup_abi::STARTUP_ABI_REVISION),
+        (10, 128),
+        (24, 8),
+    ] {
         startup[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
     }
     let bytes = startup.len() as u32;

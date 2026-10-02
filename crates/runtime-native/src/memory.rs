@@ -71,6 +71,8 @@ pub struct AnonymousMemory {
     reap_ticks: u64,
     high_water: u64,
     pending: Option<Pending>,
+    last_step: u32,
+    last_phase: u32,
 }
 
 impl AnonymousMemory {
@@ -105,6 +107,8 @@ impl AnonymousMemory {
             reap_ticks,
             high_water: last_request,
             pending: None,
+            last_step: 0,
+            last_phase: 0,
         })
     }
 
@@ -120,6 +124,24 @@ impl AnonymousMemory {
 
     pub fn pending_request(&self) -> Option<Request> {
         self.pending.as_ref().map(|p| p.request)
+    }
+
+    /// The terminal step of the most recent [`Self::poll_with`] return: `1` = owned-descriptor
+    /// close `Pending`, `2` = TakeResult `WouldBlock` `Pending`, `3` = end-of-phase `Pending`,
+    /// `4` = `Kernel(DeadlineExceeded)`, `5` = `Kernel(ClockEpochMismatch)`, `6` =
+    /// `Kernel(AuditUnavailable)` or a Transport `Protocol` error carrying one of these three
+    /// statuses, `7` = any other terminal return. Diagnostics only; not part of the MM contract.
+    pub fn last_step(&self) -> u32 {
+        self.last_step
+    }
+
+    /// The phase that the most recent step-3 landing (end-of-phase `Pending`) entered: `1` =
+    /// Clock, `2` = Snapshot, `3` = Start, `4` = Wait, `5` = Cancel, `6` = Take, `7` = Close.
+    /// `Poisoned` never reaches that landing. `0` after any other return and before the first
+    /// poll. Step 3 alone cannot tell these phases apart. Diagnostics only; not part of the MM
+    /// contract.
+    pub fn last_phase(&self) -> u32 {
+        self.last_phase
     }
 
     pub fn begin(&mut self, request: Request) -> Result<(), Error> {
@@ -159,9 +181,32 @@ impl AnonymousMemory {
 
     /// The callback executes the exact call synchronously, including copying snapshot bytes
     /// and writing TakeResult bytes before returning. This test seam conveys no MM authority.
+    ///
+    /// Before returning, records [`Self::last_step`] so the caller can tell which step a
+    /// pending/swallowed-error sequence stopped at.
     pub fn poll_with(
         &mut self,
         execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+    ) -> Result<Progress, Error> {
+        let mut step = 0u32;
+        let result = self.poll_step(execute, &mut step);
+        self.last_step = match &result {
+            // The three Pending returns already recorded their exact site (1-3).
+            Ok(Progress::Pending) => step,
+            other => terminal_error_step(other),
+        };
+        // Only the end-of-phase landing (step 3) names a phase; every other return keeps
+        // `last_phase` at 0 so it reads 0 unless this exact poll landed on step 3.
+        if self.last_step != 3 {
+            self.last_phase = 0;
+        }
+        result
+    }
+
+    fn poll_step(
+        &mut self,
+        execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+        step: &mut u32,
     ) -> Result<Progress, Error> {
         let Some(p) = self.pending.as_mut() else {
             return Ok(Progress::Idle);
@@ -206,8 +251,13 @@ impl AnonymousMemory {
                 Ok(()) => p.descriptor = RawHandle::INVALID,
                 Err(error) => return Err(record_error(p, error)),
             }
+            *step = 1;
             return Ok(Progress::Pending);
         }
+
+        // The arms below advance `p.phase`; remember which phase this poll entered so the
+        // end-of-phase landing can report it. Poisoned returns before that landing.
+        let entered = p.phase;
 
         match p.phase {
             Phase::Clock => {
@@ -326,6 +376,7 @@ impl AnonymousMemory {
                     Ok(delivered) => delivered,
                     Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) => {
                         p.phase = Phase::Wait;
+                        *step = 2;
                         return Ok(Progress::Pending);
                     }
                     Err(error) => return Err(record_error(p, error)),
@@ -393,6 +444,19 @@ impl AnonymousMemory {
             }
             Phase::Poisoned => return Err(Error::Poisoned),
         }
+        // Record the phase this poll entered, not the phase the arms advanced it to.
+        self.last_phase = match entered {
+            Phase::Clock => 1,
+            Phase::Snapshot => 2,
+            Phase::Start => 3,
+            Phase::Wait => 4,
+            Phase::Cancel => 5,
+            Phase::Take => 6,
+            Phase::Close => 7,
+            // Poisoned never falls here (handled above and in its own arm); not numbered.
+            Phase::Poisoned => 0,
+        };
+        *step = 3;
         Ok(Progress::Pending)
     }
 }
@@ -408,6 +472,23 @@ fn record_error(p: &mut Pending, error: KernelCallError) -> Error {
         p.phase = Phase::Poisoned;
     }
     Error::Kernel(error)
+}
+
+/// Classify a terminal poll return that is not one of the three inline `Progress::Pending`
+/// sites: the exact statuses the driven heap swallows for bounded replay keep their own steps;
+/// every other terminal return (including `Idle`, `Completed` and `Poisoned`) is 7.
+fn terminal_error_step(result: &Result<Progress, Error>) -> u32 {
+    match result {
+        Err(Error::Kernel(KernelCallError::Kernel(KernelStatus::DeadlineExceeded))) => 4,
+        Err(Error::Kernel(KernelCallError::Kernel(KernelStatus::ClockEpochMismatch))) => 5,
+        Err(Error::Kernel(KernelCallError::Kernel(KernelStatus::AuditUnavailable)))
+        | Err(Error::Protocol(ProtocolError::Transport(
+            KernelStatus::DeadlineExceeded
+            | KernelStatus::ClockEpochMismatch
+            | KernelStatus::AuditUnavailable,
+        ))) => 6,
+        _ => 7,
+    }
 }
 
 fn matches_reply(request: Request, reply: Reply) -> bool {

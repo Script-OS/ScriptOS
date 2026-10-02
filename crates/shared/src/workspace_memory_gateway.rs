@@ -270,15 +270,22 @@ impl WorkspaceMemoryPage {
     pub const fn message_digest(self) -> [u8; 32] {
         self.message
     }
-    pub const fn resident(self) -> Option<WorkspaceResidentPage> { self.resident }
-    pub const fn page_index(self) -> u64 { self.page_index }
+    pub const fn resident(self) -> Option<WorkspaceResidentPage> {
+        self.resident
+    }
+    pub const fn page_index(self) -> u64 {
+        self.page_index
+    }
 
     #[cfg(feature = "boot-handoff")]
     pub fn materialized_response(
         original_request_page: Self,
         resident: WorkspaceResidentPage,
     ) -> Result<Self, WorkspaceMemoryGatewayError> {
-        if !matches!(original_request_page.action, WorkspaceMemoryAction::Materialize) {
+        if !matches!(
+            original_request_page.action,
+            WorkspaceMemoryAction::Materialize
+        ) {
             return Err(WorkspaceMemoryGatewayError::InvalidCombination);
         }
         if original_request_page.status != WorkspaceMemoryStatus::Request
@@ -360,10 +367,15 @@ impl WorkspaceMemoryPage {
             request: decode_request(bytes)?,
             correlation,
             message,
-            resident: match (get64(bytes, GUEST_PHYSICAL_ADDRESS_OFFSET), get64(bytes, LEASE_EPOCH)) {
+            resident: match (
+                get64(bytes, GUEST_PHYSICAL_ADDRESS_OFFSET),
+                get64(bytes, LEASE_EPOCH),
+            ) {
                 (0, 0) => None,
-                (guest_physical_address, lease_epoch) =>
-                    Some(WorkspaceResidentPage { guest_physical_address, lease_epoch }),
+                (guest_physical_address, lease_epoch) => Some(WorkspaceResidentPage {
+                    guest_physical_address,
+                    lease_epoch,
+                }),
             },
             page_index: get64(bytes, PAGE_INDEX),
         };
@@ -394,7 +406,11 @@ impl WorkspaceMemoryPage {
             },
         );
         if let Some(resident) = self.resident {
-            put64(b, GUEST_PHYSICAL_ADDRESS_OFFSET, resident.guest_physical_address);
+            put64(
+                b,
+                GUEST_PHYSICAL_ADDRESS_OFFSET,
+                resident.guest_physical_address,
+            );
             put64(b, LEASE_EPOCH, resident.lease_epoch);
         }
     }
@@ -446,10 +462,14 @@ impl WorkspaceMemoryPage {
         }
         match self.action {
             WorkspaceMemoryAction::Materialize => {
-                let end = r.range.base_page.checked_add(r.range.page_count)
+                let end = r
+                    .range
+                    .base_page
+                    .checked_add(r.range.page_count)
                     .ok_or(WorkspaceMemoryGatewayError::InvalidField)?;
                 if !matches!(r.method, MemoryMethod::PreserveCommit)
-                    || self.page_index < r.range.base_page || self.page_index >= end
+                    || self.page_index < r.range.base_page
+                    || self.page_index >= end
                 {
                     return Err(WorkspaceMemoryGatewayError::InvalidCombination);
                 }
@@ -547,8 +567,7 @@ impl WorkspaceMemoryPage {
                     }
                 }
             }
-            (ResidentGatewayOwner::HiveBase, _, None, false)
-                if self.resident.is_none() => {}
+            (ResidentGatewayOwner::HiveBase, _, None, false) if self.resident.is_none() => {}
             (_, _, _, _) => return Err(WorkspaceMemoryGatewayError::InvalidCombination),
         }
         // PreserveCommit and Decommit have no guard fields; the encoder emits zero below.
@@ -739,11 +758,9 @@ mod tests {
                 _ => Some(MemoryOperationState::Prepared),
             };
             let response =
-                WorkspaceMemoryPage::response(page, WorkspaceMemoryStatus::Success, state)
-                    .unwrap();
+                WorkspaceMemoryPage::response(page, WorkspaceMemoryStatus::Success, state).unwrap();
             let roundtrip =
-                WorkspaceMemoryPage::parse_digest_verified(&response.encode().unwrap())
-                    .unwrap();
+                WorkspaceMemoryPage::parse_digest_verified(&response.encode().unwrap()).unwrap();
             assert_eq!(roundtrip.request_parts(), page.request_parts());
             assert_eq!(roundtrip.correlation_digest(), page.message_digest());
             assert_ne!(roundtrip.message_digest(), [0; 32]);
@@ -969,8 +986,8 @@ mod tests {
                     WorkspaceMemoryGatewayError::InvalidCombination
                 } else {
                     WorkspaceMemoryGatewayError::NonZeroReserved
-                })
-                , "offset {offset}"
+                }),
+                "offset {offset}"
             );
         }
     }
@@ -991,7 +1008,8 @@ mod tests {
             lease_epoch: 9,
         };
         let response = WorkspaceMemoryPage::materialized_response(parsed, resident).unwrap();
-        let roundtrip = WorkspaceMemoryPage::parse_digest_verified(&response.encode().unwrap()).unwrap();
+        let roundtrip =
+            WorkspaceMemoryPage::parse_digest_verified(&response.encode().unwrap()).unwrap();
         assert_eq!(roundtrip.state(), Some(MemoryOperationState::Committed));
         assert_eq!(roundtrip.resident(), Some(resident));
         let bad_error = WorkspaceMemoryPage {
@@ -1015,17 +1033,34 @@ mod tests {
             parsed,
             WorkspaceMemoryStatus::Success,
             Some(MemoryOperationState::Committed),
-        ).is_err());
+        )
+        .is_err());
         for resident in [
-            WorkspaceResidentPage { guest_physical_address: 0, lease_epoch: 1 },
-            WorkspaceResidentPage { guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE + 1, lease_epoch: 1 },
-            WorkspaceResidentPage { guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE + WORKSPACE_MEMORY_RESIDENT_BYTES, lease_epoch: 1 },
-            WorkspaceResidentPage { guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE, lease_epoch: 0 },
+            WorkspaceResidentPage {
+                guest_physical_address: 0,
+                lease_epoch: 1,
+            },
+            WorkspaceResidentPage {
+                guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE + 1,
+                lease_epoch: 1,
+            },
+            WorkspaceResidentPage {
+                guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE
+                    + WORKSPACE_MEMORY_RESIDENT_BYTES,
+                lease_epoch: 1,
+            },
+            WorkspaceResidentPage {
+                guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE,
+                lease_epoch: 0,
+            },
         ] {
             assert!(WorkspaceMemoryPage::materialized_response(parsed, resident).is_err());
         }
         let outside = WorkspaceMemoryPage::materialization_request(
-            request(MemoryMethod::VirtualReserve { guard_low_pages: 0, guard_high_pages: 0 }),
+            request(MemoryMethod::VirtualReserve {
+                guard_low_pages: 0,
+                guard_high_pages: 0,
+            }),
             1000,
         );
         assert!(outside.is_err());
@@ -1127,8 +1162,7 @@ mod tests {
         )
         .unwrap();
         assert!(WorkspaceMemoryPage::parse_digest_verified(&direct.encode().unwrap()).is_ok());
-        let sent =
-            WorkspaceMemoryPage::parse_digest_verified(&original.encode().unwrap()).unwrap();
+        let sent = WorkspaceMemoryPage::parse_digest_verified(&original.encode().unwrap()).unwrap();
         let response = WorkspaceMemoryPage::response(
             sent,
             WorkspaceMemoryStatus::Success,
@@ -1197,8 +1231,7 @@ mod tests {
                         };
                         let mut wire = [0u8; WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES];
                         page.encode_fields(&mut wire);
-                        let result =
-                            WorkspaceMemoryPage::parse_digest_verified(&resigned(wire));
+                        let result = WorkspaceMemoryPage::parse_digest_verified(&resigned(wire));
                         let expected = if owner == ResidentGatewayOwner::SoS {
                             status == WorkspaceMemoryStatus::Request && state.is_none()
                         } else if status == WorkspaceMemoryStatus::Request {

@@ -3854,6 +3854,29 @@ where
                             now,
                         )?;
                     }
+                    // D415: HS keeps backing publication at per-page Materialize, never at
+                    // Commit. Before the Committed observation becomes MM's Success, every
+                    // page in the exact committed Preserve range must carry its resident
+                    // backing. Failure keeps the exact Committed HS journal pending; the
+                    // caller retries the same commitment, never a refund or a false success.
+                    control.materialize_committed_preserve_range(
+                        lifecycle,
+                        resident,
+                        ledger.active_runtime_generation()?,
+                        |active| ledger.validate_active_memory_control(active),
+                        observation.operation_id,
+                        |committed| {
+                            use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure;
+                            boot.materialize_anonymous_page(ledger, committed)
+                                .map_err(|failure| match failure {
+                                    WorkspaceMemoryExchangeFailure::NotSent(status) => status,
+                                    WorkspaceMemoryExchangeFailure::Uncertain
+                                    | WorkspaceMemoryExchangeFailure::Rejected(_) => {
+                                        KernelStatus::WouldBlock
+                                    }
+                                })
+                        },
+                    )?;
                 }
                 Ok::<(), KernelStatus>(())
             })();
@@ -19601,6 +19624,42 @@ mod tests {
         assert!(!route.contains("crate::proc::dispatch_current_memory_control("));
         assert!(!route.contains("production_runtime_authority_ptr("));
         assert!(guard < first_projection);
+    }
+
+    #[test]
+    fn layout_memory_control_composite_materializes_preserve_before_success_words() {
+        // D415: the Committed observation must gain its resident backing through the
+        // dispatch-owned boot step before the original Success words are returned.
+        let source = include_str!("production_runtime.rs");
+        let start = source
+            .find("pub(crate) unsafe fn dispatch_layout_memory_control(")
+            .expect("production runtime must expose the layout-only MemoryControl composite");
+        let end = source[start..]
+            .find("pub unsafe fn dispatch_bulk_memory_control(")
+            .map(|offset| start + offset)
+            .expect("layout composite must precede the existing op6 composite");
+        let route = &source[start..end];
+        let success_gate = route
+            .find("if result.words[0] != KernelStatus::Success as u64 {")
+            .expect("composite must keep the exchange result gate");
+        let finish = route
+            .find("let finish = (|| {")
+            .expect("composite must observe the successful state in the local tail");
+        assert!(finish > success_gate);
+        let materialize = route
+            .find("control.materialize_committed_preserve_range(")
+            .expect("composite must materialize the committed Preserve range");
+        assert!(materialize > finish);
+        let ret = route[materialize..]
+            .find("return match finish {")
+            .map(|offset| materialize + offset)
+            .expect("composite must gate the original Success words on the local tail");
+        assert!(ret > materialize);
+        // D426: the materialization target is the Preserve journal's original caller
+        // StartFact, never the driving thread's current_start (MM proxy commits).
+        assert!(!route[materialize..ret].contains("current_start"));
+        assert!(route[materialize..ret].contains("WorkspaceMemoryExchangeFailure::Uncertain"));
+        assert!(route[materialize..ret].contains("KernelStatus::WouldBlock"));
     }
 
     #[test]

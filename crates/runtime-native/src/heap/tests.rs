@@ -3,6 +3,7 @@ use super::*;
 use crate::memory::tests::{client, FakeMm};
 use shared::kernel_abi::KernelStatus;
 use shared::memory_service::MmSystemMemoryProviderStatus as Status;
+use std::alloc::Layout;
 use std::vec::Vec;
 
 fn with_heap(pages: usize, run: impl FnOnce(&mut NativeHeap<'_>, &mut FakeMm)) {
@@ -82,6 +83,40 @@ fn real_frontend_reserves_commits_on_demand_decommits_and_releases() {
             matches!(mm.starts[1], Request::CommitAnonymous { range, .. }
             if range.base_page() == 0 && range.page_count() == 16)
         );
+    });
+}
+
+#[test]
+fn layout_allocation_commits_aligned_capacity_and_keeps_requested_stats() {
+    with_heap(1, |heap, mm| {
+        drive(heap, mm);
+        let layout = Layout::from_size_align(48, 32).unwrap();
+        assert_eq!(heap.alloc_layout(layout), Err(Error::Pending));
+        let before = heap.stats();
+        assert_eq!(before.requested_bytes, 0);
+        drive(heap, mm);
+
+        let pointer = heap.alloc_layout(layout).expect("aligned allocation");
+        assert_eq!((pointer.as_ptr() as usize) % 32, 0);
+        assert_eq!(heap.stats().requested_bytes, 48);
+        assert_eq!(heap.stats().allocated_bytes, 64);
+        unsafe { heap.dealloc(pointer) }.unwrap();
+    });
+}
+
+#[test]
+fn unsupported_layout_is_rejected_before_commit_without_stats_or_pending_change() {
+    with_heap(1, |heap, mm| {
+        drive(heap, mm);
+        let before = heap.stats();
+        let pending = heap.pending_request();
+        let layout = Layout::from_size_align(16, PAGE * 2).unwrap();
+        assert_eq!(
+            heap.alloc_layout(layout),
+            Err(Error::Allocator(mem::Error::InvalidSize))
+        );
+        assert_eq!(heap.stats(), before);
+        assert_eq!(heap.pending_request(), pending);
     });
 }
 

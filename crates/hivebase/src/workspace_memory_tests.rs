@@ -14,7 +14,12 @@ type Journal = WorkspaceMemoryJournal<8, 8>;
 
 struct NoMaterialization;
 impl WorkspaceMemoryDataPlane for NoMaterialization {
-    fn preflight(&self, _: usize, _: &WorkspaceFrameLease, _: bool) -> Result<(), WorkspaceMemoryError> {
+    fn preflight(
+        &self,
+        _: usize,
+        _: &WorkspaceFrameLease,
+        _: bool,
+    ) -> Result<(), WorkspaceMemoryError> {
         panic!("invalid/non-materialize request reached physical data plane")
     }
     fn commit_materialize(&mut self, _: usize, _: &WorkspaceFrameLease, _: usize, _: bool) {
@@ -801,7 +806,9 @@ fn exchange(
     use shared::workspace_memory_gateway::WorkspaceMemoryPage;
     let sent = WorkspaceMemoryPage::request(action, request).unwrap();
     let mut bytes = sent.encode().unwrap();
-    journal.exchange_page(ledger, &mut bytes, &mut NoMaterialization).unwrap();
+    journal
+        .exchange_page(ledger, &mut bytes, &mut NoMaterialization)
+        .unwrap();
     let response = WorkspaceMemoryPage::parse_digest_verified(&bytes).unwrap();
     assert_eq!(response.action(), action);
     assert_eq!(response.request_parts(), request);
@@ -811,7 +818,9 @@ fn exchange(
 
 #[test]
 fn wire_retry_after_lost_prepare_and_commit_observes_original_physical_claim() {
-    use shared::workspace_memory_gateway::{WorkspaceMemoryAction as A, WorkspaceMemoryStatus as S};
+    use shared::workspace_memory_gateway::{
+        WorkspaceMemoryAction as A, WorkspaceMemoryStatus as S,
+    };
     let (mut journal, mut ledger) = journal();
     let reserve = request(
         1,
@@ -866,7 +875,9 @@ fn wire_retry_after_lost_prepare_and_commit_observes_original_physical_claim() {
 
 #[test]
 fn wire_errors_never_fabricate_abort_and_confirmed_abort_refunds_once() {
-    use shared::workspace_memory_gateway::{WorkspaceMemoryAction as A, WorkspaceMemoryStatus as S};
+    use shared::workspace_memory_gateway::{
+        WorkspaceMemoryAction as A, WorkspaceMemoryStatus as S,
+    };
     let (mut journal, mut ledger) = journal();
     let req = request(
         1,
@@ -937,7 +948,7 @@ fn wire_errors_never_fabricate_abort_and_confirmed_abort_refunds_once() {
 #[test]
 fn wire_response_and_corrupted_request_are_effect_free_at_hs_entry() {
     use shared::workspace_memory_gateway::{
-        WorkspaceMemoryAction as A, WorkspaceMemoryPage, WorkspaceMemoryGatewayError as E,
+        WorkspaceMemoryAction as A, WorkspaceMemoryGatewayError as E, WorkspaceMemoryPage,
         WorkspaceMemoryStatus as S,
     };
     let (mut journal, mut ledger) = journal();
@@ -979,7 +990,9 @@ fn wire_response_and_corrupted_request_are_effect_free_at_hs_entry() {
 
 #[test]
 fn prepare_capacity_status_proves_absence_and_exact_recovery_precedes_full_journal() {
-    use shared::workspace_memory_gateway::{WorkspaceMemoryAction as A, WorkspaceMemoryStatus as S};
+    use shared::workspace_memory_gateway::{
+        WorkspaceMemoryAction as A, WorkspaceMemoryStatus as S,
+    };
     let (mut journal, mut ledger) = journal();
     let first = request(
         1,
@@ -1066,34 +1079,80 @@ fn resident_parent_headroom_includes_prepared_and_committed_children_without_res
     let mut storage = MaybeUninit::<Journal>::uninit();
     let journal = Journal::init_in_place(&mut storage);
     let mut ledger = FrameLedger::build(
-        &[Interval::from_start_bytes(0x8000_0000, 8 * FRAME_BYTES).unwrap()], &[],
-    ).unwrap();
-    let initial = WorkspaceMemoryUsage { virtual_pages: 3, preserve_pages: 2, resident_pages: 3 };
-    journal.bind(&mut ledger, binding(workspace(3, 1), MemoryPageLimits {
-        virtual_pages: 100, preserve_pages: 100, resident_pages: 6,
-    }), initial).unwrap();
+        &[Interval::from_start_bytes(0x8000_0000, 8 * FRAME_BYTES).unwrap()],
+        &[],
+    )
+    .unwrap();
+    let initial = WorkspaceMemoryUsage {
+        virtual_pages: 3,
+        preserve_pages: 2,
+        resident_pages: 3,
+    };
+    journal
+        .bind(
+            &mut ledger,
+            binding(
+                workspace(3, 1),
+                MemoryPageLimits {
+                    virtual_pages: 100,
+                    preserve_pages: 100,
+                    resident_pages: 6,
+                },
+            ),
+            initial,
+        )
+        .unwrap();
     let a = reserve(1, 1, 10);
     let b = reserve(2, 2, 10);
-    for request in [a, b] { journal.prepare(&mut ledger, request).unwrap(); journal.commit(&ledger, request).unwrap(); }
+    for request in [a, b] {
+        journal.prepare(&mut ledger, request).unwrap();
+        journal.commit(&ledger, request).unwrap();
+    }
     let p = preserve(3, a, 0, 2);
     journal.prepare(&mut ledger, p).unwrap();
     let q = preserve(4, b, 0, 2);
-    let snapshot = (journal.usage(), ledger_snapshot(&ledger), journal.last_operation_id);
-    assert_eq!(journal.prepare(&mut ledger, q), Err(WorkspaceMemoryError::Capacity));
+    let snapshot = (
+        journal.usage(),
+        ledger_snapshot(&ledger),
+        journal.last_operation_id,
+    );
+    assert_eq!(
+        journal.prepare(&mut ledger, q),
+        Err(WorkspaceMemoryError::Capacity)
+    );
     assert_eq!(journal.observe(q), Err(WorkspaceMemoryError::NotFound));
-    assert_eq!((journal.usage(), ledger_snapshot(&ledger), journal.last_operation_id), snapshot);
+    assert_eq!(
+        (
+            journal.usage(),
+            ledger_snapshot(&ledger),
+            journal.last_operation_id
+        ),
+        snapshot
+    );
     journal.commit(&ledger, p).unwrap();
-    assert_eq!(journal.prepare(&mut ledger, q), Err(WorkspaceMemoryError::Capacity));
+    assert_eq!(
+        journal.prepare(&mut ledger, q),
+        Err(WorkspaceMemoryError::Capacity)
+    );
     let q = preserve(4, b, 0, 1);
     journal.prepare(&mut ledger, q).unwrap();
     // Existing boot mutable pages are already in Resident; adding initial Preserve again
     // would wrongly reject this exact boundary (3 actual + 2 + 1 future == 6).
     assert_eq!(journal.usage().preserve_pages, 5);
     assert_eq!(journal.usage().resident_pages, initial.resident_pages);
-    assert_eq!(journal.prepare(&mut ledger, p).unwrap().state, MemoryOperationState::Committed);
-    assert_eq!(journal.prepare(&mut ledger, q).unwrap().state, MemoryOperationState::Prepared);
+    assert_eq!(
+        journal.prepare(&mut ledger, p).unwrap().state,
+        MemoryOperationState::Committed
+    );
+    assert_eq!(
+        journal.prepare(&mut ledger, q).unwrap().state,
+        MemoryOperationState::Prepared
+    );
     let r = preserve(5, a, 2, 1);
-    assert_eq!(journal.prepare(&mut ledger, r), Err(WorkspaceMemoryError::Capacity));
+    assert_eq!(
+        journal.prepare(&mut ledger, r),
+        Err(WorkspaceMemoryError::Capacity)
+    );
     let aborted = journal.abort(&mut ledger, q).unwrap();
     assert_eq!(journal.abort(&mut ledger, q), Ok(aborted));
     assert_eq!(journal.prepare(&mut ledger, q), Ok(aborted));
@@ -1110,12 +1169,28 @@ fn zero_resident_ceiling_rejects_preserve_before_physical_or_journal_publication
     journal.prepare(&mut ledger, r).unwrap();
     journal.commit(&ledger, r).unwrap();
     let p = preserve(2, r, 0, 1);
-    let snapshot = (journal.usage(), ledger_snapshot(&ledger), journal.last_operation_id);
-    use shared::workspace_memory_gateway::{WorkspaceMemoryAction as A, WorkspaceMemoryStatus as S};
+    let snapshot = (
+        journal.usage(),
+        ledger_snapshot(&ledger),
+        journal.last_operation_id,
+    );
+    use shared::workspace_memory_gateway::{
+        WorkspaceMemoryAction as A, WorkspaceMemoryStatus as S,
+    };
     let result = exchange(&mut journal, &mut ledger, A::Prepare, p);
-    assert_eq!((result.status(), result.state()), (S::ResourceExhausted, None));
+    assert_eq!(
+        (result.status(), result.state()),
+        (S::ResourceExhausted, None)
+    );
     assert_eq!(journal.observe(p), Err(WorkspaceMemoryError::NotFound));
-    assert_eq!((journal.usage(), ledger_snapshot(&ledger), journal.last_operation_id), snapshot);
+    assert_eq!(
+        (
+            journal.usage(),
+            ledger_snapshot(&ledger),
+            journal.last_operation_id
+        ),
+        snapshot
+    );
     assert!(journal.extents.iter().all(Option::is_none));
 }
 
@@ -1124,41 +1199,91 @@ fn exact_transport_closure_returns_resident_headroom_but_does_not_refund_preserv
     let (mut journal, mut ledger) = journal();
     journal.binding.as_mut().unwrap().limits.resident_pages = 4;
     // The original boot owner charged two temporary transport pages and two semantic pages.
-    journal.usage = WorkspaceMemoryUsage { virtual_pages: 4, preserve_pages: 2, resident_pages: 4 };
+    journal.usage = WorkspaceMemoryUsage {
+        virtual_pages: 4,
+        preserve_pages: 2,
+        resident_pages: 4,
+    };
     let r = reserve(1, 1, 8);
     journal.prepare(&mut ledger, r).unwrap();
     journal.commit(&ledger, r).unwrap();
     let p = preserve(2, r, 0, 2);
-    assert_eq!(journal.prepare(&mut ledger, p), Err(WorkspaceMemoryError::Capacity));
+    assert_eq!(
+        journal.prepare(&mut ledger, p),
+        Err(WorkspaceMemoryError::Capacity)
+    );
     journal.release_boot_transport_pages(2);
     journal.prepare(&mut ledger, p).unwrap();
     journal.commit(&ledger, p).unwrap();
     assert_eq!(journal.usage().resident_pages, 2);
     assert_eq!(journal.usage().preserve_pages, 4);
-    assert_eq!(journal.prepare(&mut ledger, preserve(3, r, 2, 1)), Err(WorkspaceMemoryError::Capacity));
+    assert_eq!(
+        journal.prepare(&mut ledger, preserve(3, r, 2, 1)),
+        Err(WorkspaceMemoryError::Capacity)
+    );
 }
 
 #[test]
 fn materialization_rejects_noncommitted_or_nonexact_pages_before_data_plane() {
     let (mut journal, mut ledger) = journal();
-    let reserve = request(1, workspace(3, 1), MemoryObjectIdentity { slot: 1, generation: 1 },
-        MappingIdentity { id: 1, epoch: 1 }, 0, 512,
-        MemoryMethod::VirtualReserve { guard_low_pages: 0, guard_high_pages: 0 });
+    let reserve = request(
+        1,
+        workspace(3, 1),
+        MemoryObjectIdentity {
+            slot: 1,
+            generation: 1,
+        },
+        MappingIdentity { id: 1, epoch: 1 },
+        0,
+        512,
+        MemoryMethod::VirtualReserve {
+            guard_low_pages: 0,
+            guard_high_pages: 0,
+        },
+    );
     journal.prepare(&mut ledger, reserve).unwrap();
     journal.commit(&ledger, reserve).unwrap();
-    let preserve = MemoryOperationRequest { operation_id: 2, method: MemoryMethod::PreserveCommit,
-        range: PageRange { base_page: 7, page_count: 2 }, ..reserve };
+    let preserve = MemoryOperationRequest {
+        operation_id: 2,
+        method: MemoryMethod::PreserveCommit,
+        range: PageRange {
+            base_page: 7,
+            page_count: 2,
+        },
+        ..reserve
+    };
     journal.prepare(&mut ledger, preserve).unwrap();
-    assert_eq!(journal.materialize(&ledger, reserve, 0, &mut NoMaterialization), Err(WorkspaceMemoryError::WrongState));
-    assert_eq!(journal.materialize(&ledger, preserve, 7, &mut NoMaterialization), Err(WorkspaceMemoryError::WrongState));
+    assert_eq!(
+        journal.materialize(&ledger, reserve, 0, &mut NoMaterialization),
+        Err(WorkspaceMemoryError::WrongState)
+    );
+    assert_eq!(
+        journal.materialize(&ledger, preserve, 7, &mut NoMaterialization),
+        Err(WorkspaceMemoryError::WrongState)
+    );
     journal.commit(&ledger, preserve).unwrap();
     for page in [0, 6, 9, 512, u64::MAX] {
-        assert_eq!(journal.materialize(&ledger, preserve, page, &mut NoMaterialization), Err(WorkspaceMemoryError::InvalidRequest));
+        assert_eq!(
+            journal.materialize(&ledger, preserve, page, &mut NoMaterialization),
+            Err(WorkspaceMemoryError::InvalidRequest)
+        );
     }
-    let changed = MemoryOperationRequest { mapping: MappingIdentity { id: 1, epoch: 2 }, ..preserve };
-    assert_eq!(journal.materialize(&ledger, changed, 7, &mut NoMaterialization), Err(WorkspaceMemoryError::Conflict));
-    let changed = MemoryOperationRequest { workspace: workspace(3, 2), ..preserve };
-    assert_eq!(journal.materialize(&ledger, changed, 7, &mut NoMaterialization), Err(WorkspaceMemoryError::Stale));
+    let changed = MemoryOperationRequest {
+        mapping: MappingIdentity { id: 1, epoch: 2 },
+        ..preserve
+    };
+    assert_eq!(
+        journal.materialize(&ledger, changed, 7, &mut NoMaterialization),
+        Err(WorkspaceMemoryError::Conflict)
+    );
+    let changed = MemoryOperationRequest {
+        workspace: workspace(3, 2),
+        ..preserve
+    };
+    assert_eq!(
+        journal.materialize(&ledger, changed, 7, &mut NoMaterialization),
+        Err(WorkspaceMemoryError::Stale)
+    );
     assert_eq!(journal.usage().resident_pages, 0);
 }
 
@@ -1191,23 +1316,65 @@ fn materialized_pages_are_not_charged_again_as_future_resident_demand() {
     }
     let (mut journal, mut ledger) = journal();
     journal.binding.as_mut().unwrap().limits.resident_pages = 2;
-    let reserve = request(1, workspace(3, 1), MemoryObjectIdentity { slot: 1, generation: 1 },
-        MappingIdentity { id: 1, epoch: 1 }, 0, 512,
-        MemoryMethod::VirtualReserve { guard_low_pages: 0, guard_high_pages: 0 });
-    journal.prepare(&mut ledger, reserve).unwrap(); journal.commit(&ledger, reserve).unwrap();
-    let first = MemoryOperationRequest { operation_id: 2, method: MemoryMethod::PreserveCommit,
-        range: PageRange { base_page: 7, page_count: 1 }, ..reserve };
-    journal.prepare(&mut ledger, first).unwrap(); journal.commit(&ledger, first).unwrap();
+    let reserve = request(
+        1,
+        workspace(3, 1),
+        MemoryObjectIdentity {
+            slot: 1,
+            generation: 1,
+        },
+        MappingIdentity { id: 1, epoch: 1 },
+        0,
+        512,
+        MemoryMethod::VirtualReserve {
+            guard_low_pages: 0,
+            guard_high_pages: 0,
+        },
+    );
+    journal.prepare(&mut ledger, reserve).unwrap();
+    journal.commit(&ledger, reserve).unwrap();
+    let first = MemoryOperationRequest {
+        operation_id: 2,
+        method: MemoryMethod::PreserveCommit,
+        range: PageRange {
+            base_page: 7,
+            page_count: 1,
+        },
+        ..reserve
+    };
+    journal.prepare(&mut ledger, first).unwrap();
+    journal.commit(&ledger, first).unwrap();
     let mut data = Data(0);
     let backing = journal.materialize(&ledger, first, 7, &mut data).unwrap();
-    assert_eq!(journal.materialize(&ledger, first, 7, &mut data), Ok(backing));
+    assert_eq!(
+        journal.materialize(&ledger, first, 7, &mut data),
+        Ok(backing)
+    );
     assert_eq!(data.0, 1);
     assert_eq!(journal.usage().resident_pages, 1);
-    let second = MemoryOperationRequest { operation_id: 3, range: PageRange { base_page: 8, page_count: 1 }, ..first };
-    journal.prepare(&mut ledger, second).unwrap(); journal.commit(&ledger, second).unwrap();
+    let second = MemoryOperationRequest {
+        operation_id: 3,
+        range: PageRange {
+            base_page: 8,
+            page_count: 1,
+        },
+        ..first
+    };
+    journal.prepare(&mut ledger, second).unwrap();
+    journal.commit(&ledger, second).unwrap();
     journal.materialize(&ledger, second, 8, &mut data).unwrap();
-    let third = MemoryOperationRequest { operation_id: 4, range: PageRange { base_page: 9, page_count: 1 }, ..first };
-    assert_eq!(journal.prepare(&mut ledger, third), Err(WorkspaceMemoryError::Capacity));
+    let third = MemoryOperationRequest {
+        operation_id: 4,
+        range: PageRange {
+            base_page: 9,
+            page_count: 1,
+        },
+        ..first
+    };
+    assert_eq!(
+        journal.prepare(&mut ledger, third),
+        Err(WorkspaceMemoryError::Capacity)
+    );
     assert_eq!(journal.usage().resident_pages, 2);
     assert_eq!(journal.usage().preserve_pages, 2);
     assert_eq!(data.0, 2);

@@ -422,7 +422,14 @@ impl RawStoreEndpointRequest {
                 words[1] = buffer_offset;
                 let attachment = HandleAttachment {
                     handle: buffer,
-                    rights: BUFFER_RIGHT_READ,
+                    // The assembler raw window is sealed WriteTransferred, and the bulk custody
+                    // gate requires the requested rights to equal the sealed share mode exactly
+                    // (ReadBorrowed→Read, WriteTransferred→ReadWrite). Requesting Read-only here
+                    // made every WriteObjectChunk invoke fail at the kernel bulk gate with
+                    // OperationDenied (§433). Same adjudication as the block Write attachment:
+                    // the business operation still only reads the chunk bytes, but the exclusive
+                    // custody hands the provider an RW mapping, so the attachment must say RW.
+                    rights: BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
                     deadline_ticks: deadline.ticks,
                     // DescribeLocalWindow requires one operation unit before provider access.
                     operation_budget_ceiling: 1,
@@ -740,7 +747,12 @@ impl RawStoreEndpointRequest {
             Self::DescribeSession { .. } | Self::ReadObjectRange { .. } | Self::ReadRef { .. } => {
                 Some(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE)
             }
-            Self::WriteObjectChunk { .. } => Some(BUFFER_RIGHT_READ),
+            // §435: WriteObjectChunk rides the WriteTransferred raw window, so the
+            // provider-local observation is custody-matched Read|Write — the mirror of
+            // §433's attachment rule on the provider side. Expecting Read-only here made
+            // bind_buffer_window's exact-equality gate reject every WriteObjectChunk after
+            // a successful Begin with Provider(InvalidRequest).
+            Self::WriteObjectChunk { .. } => Some(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE),
             Self::DescribeCapacity
             | Self::BeginObjectPut { .. }
             | Self::CommitObjectPut { .. }
@@ -3219,8 +3231,15 @@ mod tests {
 
     #[test]
     fn raw_store_buffer_windows_bind_exact_request_range_and_observation() {
-        let read_only =
-            BufferLocalWindowObservation::new(0x4000_0000, 2 * 4096, BUFFER_RIGHT_READ).unwrap();
+        // §435: WriteObjectChunk rides the same WriteTransferred raw window as §433's
+        // attachment rule, so the provider-local observation is custody-matched Read|Write.
+        // A Read-only observation is not the sealed share mode and must be rejected.
+        let read_write = BufferLocalWindowObservation::new(
+            0x4000_0000,
+            2 * 4096,
+            BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        )
+        .unwrap();
         let chunk = RawStoreEndpointRequest::WriteObjectChunk {
             operation_id: 7,
             object_offset: 0,
@@ -3228,34 +3247,37 @@ mod tests {
             buffer_offset: 4090,
             buffer: buffer(),
         };
-        let bound = chunk.bind_buffer_window(read_only).unwrap();
+        let bound = chunk.bind_buffer_window(read_write).unwrap();
         assert_eq!(bound.request(), chunk);
         assert_eq!(bound.buffer(), buffer());
         assert_eq!(bound.local_address(), 0x4000_0ffa);
         assert_eq!(bound.transfer_bytes(), 64);
-        let bound = bound.revalidate(read_only).unwrap();
+        let bound = bound.revalidate(read_write).unwrap();
 
-        let drift =
-            BufferLocalWindowObservation::new(0x5000_0000, 2 * 4096, BUFFER_RIGHT_READ).unwrap();
-        assert_eq!(
-            bound.revalidate(drift),
-            Err(RawStoreBufferWindowError::ObservationDrift)
-        );
-        let too_short =
-            BufferLocalWindowObservation::new(0x4000_0000, 4096, BUFFER_RIGHT_READ).unwrap();
-        assert_eq!(
-            chunk.bind_buffer_window(too_short),
-            Err(RawStoreBufferWindowError::InvalidRequest)
-        );
-
-        let read_write = BufferLocalWindowObservation::new(
-            0x4000_0000,
+        let drift = BufferLocalWindowObservation::new(
+            0x5000_0000,
             2 * 4096,
             BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
         )
         .unwrap();
         assert_eq!(
-            chunk.bind_buffer_window(read_write),
+            bound.revalidate(drift),
+            Err(RawStoreBufferWindowError::ObservationDrift)
+        );
+        let too_short = BufferLocalWindowObservation::new(
+            0x4000_0000,
+            4096,
+            BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        )
+        .unwrap();
+        assert_eq!(
+            chunk.bind_buffer_window(too_short),
+            Err(RawStoreBufferWindowError::InvalidRequest)
+        );
+        let read_only =
+            BufferLocalWindowObservation::new(0x4000_0000, 2 * 4096, BUFFER_RIGHT_READ).unwrap();
+        assert_eq!(
+            chunk.bind_buffer_window(read_only),
             Err(RawStoreBufferWindowError::InvalidRequest)
         );
         let session = RawStoreEndpointRequest::DescribeSession {
@@ -3297,7 +3319,12 @@ mod tests {
             Some(buffer()),
         ))
         .unwrap();
-        assert_eq!(write.required_buffer_rights(), Some(BUFFER_RIGHT_READ));
+        // §435: custody-matched Read|Write, mirroring §433's attachment rule; the
+        // WriteTransferred raw window never presents a Read-only provider-local mapping.
+        assert_eq!(
+            write.required_buffer_rights(),
+            Some(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE)
+        );
 
         let mut malformed = envelope(
             RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK,
@@ -3442,7 +3469,8 @@ mod tests {
                     words[..2].copy_from_slice(&[1024, 128]);
                     words
                 },
-                Some(BUFFER_RIGHT_READ),
+                // §433: custody-matched RW (WriteTransferred window), same as block Write.
+                Some(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE),
             ),
             (
                 RawStoreEndpointRequest::CommitObjectPut { operation_id: 15 },
@@ -3833,6 +3861,35 @@ mod tests {
                 None,
             )),
             Err(RawStoreServiceProtocolError::InvalidShape)
+        );
+    }
+
+    #[test]
+    fn begin_object_put_over_capacity_fails_closed_without_truncation() {
+        // total_bytes beyond RAW_STORE_SERVICE_MAX_OBJECT_BYTES (== RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES)
+        // never decodes, is not canonical, and can mint no durable intent: the provider answer is
+        // the named failure mapped from the absent intent (InvalidRequest), never a shortened
+        // stream. Store-level committed capacity is a commit-time anchor fact, not a Begin check.
+        assert_eq!(
+            RawStoreEndpointRequest::decode(envelope(
+                RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
+                [7, RAW_STORE_SERVICE_MAX_OBJECT_BYTES + 1],
+                2,
+                &[1, 2, 3, 4],
+                None,
+            )),
+            Err(RawStoreServiceProtocolError::InvalidShape)
+        );
+        let oversized = RawStoreEndpointRequest::BeginObjectPut {
+            operation_id: 7,
+            expected_object_id: [1, 2, 3, 4],
+            total_bytes: RAW_STORE_SERVICE_MAX_OBJECT_BYTES + 1,
+        };
+        assert!(!oversized.is_canonical());
+        #[cfg(feature = "raw-store-format")]
+        assert_eq!(
+            oversized.durable_object_put_intent([0x51; 32], RawStoreDomainId::new(7).unwrap()),
+            None
         );
     }
 

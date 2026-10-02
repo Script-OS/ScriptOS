@@ -65,7 +65,6 @@ fn audit_main(context: StartupContext<'static>) -> ! {
                         fail_after_ready(4);
                     }
                     offset = end;
-                    yield_once();
                     false
                 }
                 Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) => true,
@@ -141,13 +140,6 @@ fn fail_after_ready(stage: u32) -> ! {
         stage,
     ));
     runtime_native::entry_contract_failure()
-}
-
-#[cfg(target_os = "scriptos")]
-fn yield_once() {
-    invoke(TrapCall::yield_now())
-        .and_then(KernelCallSuccess::expect_empty)
-        .unwrap_or_else(|_| fail_after_ready(6));
 }
 
 #[cfg(not(target_os = "scriptos"))]

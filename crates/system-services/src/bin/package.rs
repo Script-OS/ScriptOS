@@ -1,18 +1,26 @@
 //! C4 Package Store recovery root. Entry reads the StartupData Package selector, recovers the
 //! journal, binds the catalog object against independent revision Refs, stream-verifies each
-//! winner record's storage mappings, then Ready and DescribeCatalog Receive. Bind failure is
+//! winner record's storage, signatures and complete Native contents, then Ready and Receive. Failure is
 //! ReadyFailed, not Unavailable after Ready.
 
 #![cfg_attr(target_os = "scriptos", no_std)]
 #![cfg_attr(target_os = "scriptos", no_main)]
 
-#[cfg(all(target_os = "scriptos", not(feature = "c4-memory-import")))]
-compile_error!("Package requires the C4 Native heap and MM interface");
+#[cfg(all(
+    target_os = "scriptos",
+    not(all(feature = "c4-memory-import", feature = "package-verification"))
+))]
+compile_error!("Package requires c4-memory-import and package-verification before Ready");
 
-#[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
+#[cfg(all(
+    target_os = "scriptos",
+    feature = "c4-memory-import",
+    feature = "package-verification"
+))]
 mod native {
-    use core::cell::UnsafeCell;
-    use core::mem::MaybeUninit;
+    use core::alloc::{GlobalAlloc, Layout};
+    use core::cell::{Cell, RefCell, UnsafeCell};
+    use core::ptr::NonNull;
     use runtime_native::{
         heap::{NativeHeap, Owner, Page, PAGE},
         memory::AnonymousMemory,
@@ -23,16 +31,16 @@ mod native {
         StartupContext,
     };
     use scriptos_system_services::{
-        bootstrap_heap, kernel_call_failure_status,
+        bootstrap_heap::{self, DrivenHeapError},
+        kernel_call_failure_status,
         package_catalog::CallerPolicy,
         package_raw::ReadError,
         package_recovery::{Error as RecoveryError, RecoveredJournal},
         package_runtime::{self, CatalogBindError, WinnerRecordError},
     };
     use shared::{
-        bootstrap_catalog::MAX_BYTES as CATALOG_MAX_BYTES, kernel_abi::KernelStatus,
-        package_object_storage::MAX_READ_BYTES, package_record::MAX_BYTES as RECORD_MAX_BYTES,
-        system_boot::*,
+        kernel_abi::KernelStatus, package_object_storage::MAX_READ_BYTES,
+        package_record::MAX_BYTES as RECORD_MAX_BYTES, system_boot::*,
     };
 
     #[repr(transparent)]
@@ -40,16 +48,66 @@ mod native {
     unsafe impl<T> Sync for Local<T> {}
 
     static HISTORY: Local<RecoveredJournal> = Local(UnsafeCell::new(RecoveredJournal::new()));
-    /// The bound catalog, one maximum-size winner record and one `MAX_READ_BYTES` mapping
-    /// scratch are live together during the current-trust check, so the arena reserves each
-    /// independently rounded allocation, not a byte-sum that would undercount the pages.
-    const HEAP_PAGES: usize = CATALOG_MAX_BYTES.div_ceil(PAGE)
-        + RECORD_MAX_BYTES.div_ceil(PAGE)
-        + MAX_READ_BYTES.div_ceil(PAGE);
+    /// One bounded arena for the retained catalog, record/mapping scratch, complete objects and
+    /// the shared verifier's temporary tables. MM accounts both this reservation and each Commit;
+    /// a package that exceeds the available budget fails before Ready, never skips a check.
+    const HEAP_PAGES: usize = (2 * 1024 * 1024) / PAGE;
     static HEAP_PAGES_STORAGE: Local<[Page; HEAP_PAGES]> =
         Local(UnsafeCell::new([const { Page::EMPTY }; HEAP_PAGES]));
-    static HEAP: Local<MaybeUninit<NativeHeap<'static>>> =
-        Local(UnsafeCell::new(MaybeUninit::uninit()));
+
+    struct PackageAllocator {
+        heap: RefCell<Option<NativeHeap<'static>>>,
+        ready: Cell<bool>,
+    }
+
+    // SAFETY: this sealed boot root has exactly one initial Thread. The RefCell also rejects
+    // re-entry; no NativeHeap mutable borrow can span a call into the allocating verifier.
+    unsafe impl Sync for PackageAllocator {}
+
+    impl PackageAllocator {
+        fn with_heap<T>(&self, operation: impl FnOnce(&mut NativeHeap<'static>) -> T) -> T {
+            let mut heap = self
+                .heap
+                .try_borrow_mut()
+                .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, self.ready.get()));
+            operation(
+                heap.as_mut().unwrap_or_else(|| {
+                    fail(Stage::Heap, KernelStatus::WrongState, self.ready.get())
+                }),
+            )
+        }
+
+        fn zeroed(&self, length: usize) -> NonNull<u8> {
+            self.with_heap(|heap| unsafe {
+                bootstrap_heap::allocate_zeroed_reporting(heap, length, &mut invoke)
+            })
+            .unwrap_or_else(|driven| fail_heap(driven, self.ready.get()))
+        }
+    }
+
+    // SAFETY: all allocations, including alloc::Vec in package-native-core, use the same MM-backed
+    // heap and exact Layout. Neither the backing protocol nor failure reporting allocates. Payload
+    // pointers stay valid until dealloc or D90 closure; the control storage is wired image BSS.
+    unsafe impl GlobalAlloc for PackageAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            self.with_heap(|heap| unsafe {
+                bootstrap_heap::allocate_layout_reporting(heap, layout, &mut invoke)
+            })
+            .unwrap_or_else(|driven| fail_heap(driven, self.ready.get()))
+            .as_ptr()
+        }
+
+        unsafe fn dealloc(&self, pointer: *mut u8, _layout: Layout) {
+            self.with_heap(|heap| unsafe { heap.dealloc(NonNull::new_unchecked(pointer)) })
+                .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, self.ready.get()));
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: PackageAllocator = PackageAllocator {
+        heap: RefCell::new(None),
+        ready: Cell::new(false),
+    };
 
     extern "C" {
         static __scriptos_package_read_buffer_start: u8;
@@ -113,9 +171,9 @@ mod native {
         )
         .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::InvalidDescriptor, false));
         // SAFETY: Entry runs once on the sealed sole Thread. Image BSS and the initial stack
-        // are wired Ordinary storage, disjoint from any newly reserved MM payload. HEAP owns
+        // are wired Ordinary storage, disjoint from any newly reserved MM payload. ALLOCATOR owns
         // all subsequent Package MM requests and survives until kernel D90 bulk closure.
-        let heap = unsafe {
+        unsafe {
             // Reserve the whole arena: the catalog stays live for the service lifetime while the
             // winner-record scratch is allocated and released inside the same heap.
             let pages = &mut *HEAP_PAGES_STORAGE.0.get();
@@ -129,12 +187,9 @@ mod native {
                 own.boot_generation(),
             )
             .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::InvalidDescriptor, false));
-            (&mut *HEAP.0.get()).write(heap)
-        };
-        let catalog_pointer = unsafe {
-            bootstrap_heap::allocate_zeroed_with(heap, expected.byte_length() as usize, &mut invoke)
+            *ALLOCATOR.heap.borrow_mut() = Some(heap);
         }
-        .unwrap_or_else(|error| fail(Stage::Heap, kernel_call_failure_status(error), false));
+        let catalog_pointer = ALLOCATOR.zeroed(expected.byte_length() as usize);
         let history = unsafe { &mut *HISTORY.0.get() };
         let session = match unsafe { package_runtime::recover(history, buffer, owner) } {
             Ok(session) => session,
@@ -181,16 +236,8 @@ mod native {
         // catalog node carries only the winner ID, so the length is discovered from the first
         // reply. The catalog allocation is retained for the service lifetime; both scratches
         // are released once the record check has streamed what it needs.
-        let record_pointer =
-            unsafe { bootstrap_heap::allocate_zeroed_with(heap, RECORD_MAX_BYTES, &mut invoke) }
-                .unwrap_or_else(|error| {
-                    fail(Stage::Catalog, kernel_call_failure_status(error), false)
-                });
-        let mapping_pointer =
-            unsafe { bootstrap_heap::allocate_zeroed_with(heap, MAX_READ_BYTES, &mut invoke) }
-                .unwrap_or_else(|error| {
-                    fail(Stage::Catalog, kernel_call_failure_status(error), false)
-                });
+        let record_pointer = ALLOCATOR.zeroed(RECORD_MAX_BYTES);
+        let mapping_pointer = ALLOCATOR.zeroed(MAX_READ_BYTES);
         // SAFETY: the helper initialized exactly these ranges on the live heap and no other
         // owner holds them; both borrows end before the deallocations below.
         let (record_bytes, mapping_bytes) = unsafe {
@@ -213,21 +260,25 @@ mod native {
                 WinnerRecordError::Read(RecoveryError::Source(ReadError::Kernel(error))) => {
                     kernel_call_failure_status(error)
                 }
+                WinnerRecordError::Capacity => KernelStatus::ResourceExhausted,
                 _ => KernelStatus::WrongState,
             };
             fail(Stage::Catalog, status, false);
         }
         // SAFETY: the check ended both borrows; the catalog allocation stays live until D90.
-        if unsafe { heap.dealloc(mapping_pointer) }.is_err()
-            || unsafe { heap.dealloc(record_pointer) }.is_err()
-        {
-            fail(Stage::Catalog, KernelStatus::WrongState, false);
-        }
+        ALLOCATOR.with_heap(|heap| {
+            if unsafe { heap.dealloc(mapping_pointer) }.is_err()
+                || unsafe { heap.dealloc(record_pointer) }.is_err()
+            {
+                fail(Stage::Catalog, KernelStatus::WrongState, false);
+            }
+        });
         let ready = TrapCall::boot_root_ready(package_ready_contract_digest())
             .unwrap_or_else(|status| fail(Stage::Ready, status, false));
         invoke(ready)
             .and_then(KernelCallSuccess::expect_empty)
             .unwrap_or_else(|error| fail(Stage::Ready, kernel_call_failure_status(error), false));
+        ALLOCATOR.ready.set(true);
         let mut sequence = 0;
         loop {
             let end = now()
@@ -278,6 +329,42 @@ mod native {
     }
 
     fn fail(stage: Stage, status: KernelStatus, ready: bool) -> ! {
+        fail_with_exhaustion(stage, status, ready, None, 0, 0)
+    }
+
+    /// Terminate on a Package Heap allocation failure with the unchanged status mapping; when
+    /// the driven heap classified the failure into a ResourceExhausted arm, the not-ready
+    /// failure summary appends that arm after the stage/status pair so the next guest can tell
+    /// the allocator, provider Pending/Capacity/Unavailable and progress-limit arms apart. For
+    /// the progress-limit arm 5 it also appends the heap's final poll step (`DrivenHeapError::
+    /// step`), telling which pending/swallowed-error step the 64 polls stopped on; when that
+    /// step is the shared end-of-phase landing 3 it finally appends the entered phase
+    /// (`DrivenHeapError::phase`), telling Clock/Snapshot/Start/Wait/Cancel/Take/Close apart.
+    fn fail_heap(driven: DrivenHeapError, ready: bool) -> ! {
+        let status = kernel_call_failure_status(driven.error);
+        let exhaustion = if driven.exhaustion != 0 {
+            Some(driven.exhaustion)
+        } else {
+            None
+        };
+        fail_with_exhaustion(
+            Stage::Heap,
+            status,
+            ready,
+            exhaustion,
+            driven.step,
+            driven.phase,
+        )
+    }
+
+    fn fail_with_exhaustion(
+        stage: Stage,
+        status: KernelStatus,
+        ready: bool,
+        exhaustion: Option<u32>,
+        step: u32,
+        phase: u32,
+    ) -> ! {
         if ready {
             let _ = invoke(TrapCall::process_exit_declare(status as u32, stage as u32));
         } else {
@@ -285,6 +372,17 @@ mod native {
             hash.update(b"ScriptOS Package Failure v1\0");
             hash.update(&(stage as u32).to_le_bytes());
             hash.update(&(status as u32).to_le_bytes());
+            if let Some(exhaustion) = exhaustion {
+                hash.update(&exhaustion.to_le_bytes());
+                if exhaustion == 5 {
+                    hash.update(&step.to_le_bytes());
+                    // Step 3 is the shared end-of-phase landing; only there does the memory
+                    // client know which phase this poll entered.
+                    if step == 3 {
+                        hash.update(&phase.to_le_bytes());
+                    }
+                }
+            }
             if let Ok(call) =
                 TrapCall::boot_root_ready_failed(status as u32, *hash.finalize().as_bytes())
             {

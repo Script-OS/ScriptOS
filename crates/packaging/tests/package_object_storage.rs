@@ -1,7 +1,7 @@
 use shared::package_manifest::{ObjectKind, PackageManifest};
 use shared::package_object_storage::{
-    encode_index_page, IndexPage, ObjectVerifier, RootDescriptor, FRAGMENT_BYTES, IDS_PER_INDEX,
-    INDEX_BYTES, MAX_READ_BYTES, ROOT_BYTES,
+    encode_index_page, Error, IndexPage, ObjectVerifier, RootDescriptor, FRAGMENT_BYTES,
+    IDS_PER_INDEX, INDEX_BYTES, MAX_READ_BYTES, ROOT_BYTES,
 };
 
 const RAW_DOMAIN: &[u8] = b"ScriptOS RawStore Object v1\0";
@@ -80,7 +80,21 @@ fn verify_with_pages(
         objects.insert(*id, bytes.clone());
     }
     let mut verifier = ObjectVerifier::new(&root, expected.0, expected.1).unwrap();
+    let page_ids = pages
+        .iter()
+        .map(|page| raw_id(page))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut expected_payload_offset = 0;
     while let Some(request) = verifier.next_read().unwrap() {
+        if page_ids.contains(&request.object_id) {
+            assert_eq!(verifier.next_payload_offset().unwrap(), None);
+        } else {
+            assert_eq!(
+                verifier.next_payload_offset().unwrap(),
+                Some(expected_payload_offset)
+            );
+            expected_payload_offset += request.bytes as u64;
+        }
         let bytes = objects.get(&request.object_id).unwrap();
         let start = usize::try_from(request.offset).unwrap();
         let count = request.bytes;
@@ -90,6 +104,8 @@ fn verify_with_pages(
             .accept_read(request.object_bytes, &bytes[start..start + count])
             .unwrap();
     }
+    assert_eq!(expected_payload_offset, expected.0);
+    assert_eq!(verifier.next_payload_offset().unwrap(), None);
     verifier.finish().unwrap();
 }
 
@@ -213,6 +229,7 @@ fn verifier_rejects_short_wrong_and_incomplete_reads() {
 
     let mut verifier =
         ObjectVerifier::new(&root, payload.len() as u64, package_hash(payload)).unwrap();
+    assert_eq!(verifier.next_payload_offset().unwrap(), None);
     let request = verifier.next_read().unwrap().unwrap();
     assert!(verifier
         .accept_read(
@@ -240,6 +257,7 @@ fn verifier_rejects_short_wrong_and_incomplete_reads() {
     let mut verifier =
         ObjectVerifier::new(&root, payload.len() as u64, package_hash(payload)).unwrap();
     verifier.accept_read(INDEX_BYTES as u64, &page).unwrap();
+    assert_eq!(verifier.next_payload_offset().unwrap(), Some(0));
     assert!(verifier.finish().is_err());
 
     let mut verifier =
@@ -250,6 +268,7 @@ fn verifier_rejects_short_wrong_and_incomplete_reads() {
     assert!(verifier
         .accept_read(INDEX_BYTES as u64, &corrupt_page)
         .is_err());
+    assert_eq!(verifier.next_payload_offset(), Err(Error::Failed));
 
     let mut verifier =
         ObjectVerifier::new(&root, payload.len() as u64, package_hash(payload)).unwrap();
@@ -272,6 +291,7 @@ fn verifier_rejects_short_wrong_and_incomplete_reads() {
     verifier.accept_read(INDEX_BYTES as u64, &page).unwrap();
     verifier.accept_read(payload.len() as u64, payload).unwrap();
     assert!(verifier.next_read().unwrap().is_none());
+    assert_eq!(verifier.next_payload_offset().unwrap(), None);
     assert!(verifier.accept_read(0, &[]).is_err());
     assert!(verifier.finish().is_err());
 }
@@ -282,6 +302,7 @@ fn empty_and_fragment_boundary_lengths_are_verified() {
     let empty = RootDescriptor::new(0, empty_hash, [0; 32]).unwrap();
     let empty_verifier = ObjectVerifier::new(&empty, 0, empty_hash).unwrap();
     assert!(empty_verifier.next_read().unwrap().is_none());
+    assert_eq!(empty_verifier.next_payload_offset().unwrap(), None);
     empty_verifier.finish().unwrap();
     let forged = RootDescriptor::new(0, [1; 32], [0; 32]).unwrap();
     assert!(ObjectVerifier::new(&forged, 0, [1; 32])

@@ -7,12 +7,12 @@ mod tests;
 
 use crate::identity_recovery::{RecoveredHistory, RecoveryError};
 use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
-use shared::kernel_abi::{AbsoluteDeadline, InvocationResultEnvelope, RawHandle};
+use shared::kernel_abi::{AbsoluteDeadline, InvocationResultEnvelope, KernelStatus, RawHandle};
 use shared::raw_store::RAW_STORE_PAGE_BYTES;
 use shared::raw_store_service::{
     RawStoreEndpointRequest as Request, RawStoreProviderStatus as Status, RawStoreRefObservation,
-    RawStoreServiceReply, RawStoreSessionObservation, RAW_STORE_REF_OBSERVATION_BYTES,
-    RAW_STORE_SESSION_OBSERVATION_BYTES,
+    RawStoreServiceProtocolError, RawStoreServiceReply, RawStoreSessionObservation,
+    RAW_STORE_REF_OBSERVATION_BYTES, RAW_STORE_SESSION_OBSERVATION_BYTES,
 };
 use shared::{identity_creation, system_boot};
 
@@ -113,6 +113,94 @@ unsafe fn recover_with(
             copy_object(id, bytes, output)
         },
     )
+}
+
+/// The collapsed failure classes all report `KernelStatus::WrongState`; only the legacy
+/// `Kernel` class keeps its own mapped status.
+const WRONG_STATE: u32 = KernelStatus::WrongState as u32;
+
+/// Boot failure status and digest for a failed `recover`, consumed by the guest's Recovery
+/// failure branch. Kernel source failures keep the exact legacy `fail()` bytes: the mapped
+/// status and the two-word digest (stage, status). Every other class reports the same
+/// `KernelStatus::WrongState` as before, so its digest appends class and detail words that
+/// distinguish the collapsed classes (Protocol's detail separates the protocol error
+/// variants, and Transport/Delivery append their mapped `KernelStatus` as a fifth word)
+/// without changing the sealed prefix, the stage, or any kernel ABI. This is an observation
+/// aid only: the guest ELF is not rebuilt here. `stage` is the caller's Recovery stage
+/// number, the same first digest word `fail()` encodes.
+pub fn recovery_failure(stage: u32, error: RecoveryError<ReadError>) -> (KernelStatus, [u8; 32]) {
+    match error {
+        RecoveryError::Source(ReadError::Kernel(error)) => {
+            let status = crate::kernel_call_failure_status(error);
+            (status, failure_digest(&[stage, status as u32]))
+        }
+        RecoveryError::Source(ReadError::Protocol(error)) => (
+            KernelStatus::WrongState,
+            protocol_failure_digest(stage, error),
+        ),
+        RecoveryError::Source(ReadError::Provider(status)) => (
+            KernelStatus::WrongState,
+            failure_digest(&[stage, WRONG_STATE, 2, status as u32]),
+        ),
+        RecoveryError::Source(ReadError::Body) => (
+            KernelStatus::WrongState,
+            failure_digest(&[stage, WRONG_STATE, 3, 0]),
+        ),
+        RecoveryError::History(error) => (
+            KernelStatus::WrongState,
+            failure_digest(&[stage, WRONG_STATE, 4, history_error_detail(error)]),
+        ),
+        RecoveryError::ObjectBinding => (
+            KernelStatus::WrongState,
+            failure_digest(&[stage, WRONG_STATE, 5, 0]),
+        ),
+    }
+}
+
+/// Explicit detail numbering: `RawStoreServiceProtocolError` has no `repr`, so the digest
+/// must not follow declaration order or `as u32`. Transport/Delivery also append their
+/// mapped `KernelStatus` (`repr(u32)`) as a fifth word after the detail.
+fn protocol_failure_digest(stage: u32, error: RawStoreServiceProtocolError) -> [u8; 32] {
+    let (detail, status) = match error {
+        RawStoreServiceProtocolError::InvalidShape => (1, None),
+        RawStoreServiceProtocolError::UnsupportedOperation => (2, None),
+        RawStoreServiceProtocolError::NonCanonicalReply => (3, None),
+        RawStoreServiceProtocolError::Transport(status) => (4, Some(status)),
+        RawStoreServiceProtocolError::Delivery(status) => (5, Some(status)),
+    };
+    match status {
+        Some(status) => failure_digest(&[stage, WRONG_STATE, 1, detail, status as u32]),
+        None => failure_digest(&[stage, WRONG_STATE, 1, detail]),
+    }
+}
+
+/// Explicit detail numbering: `creation::Error` has no `repr`, so the digest must not follow
+/// declaration order.
+fn history_error_detail(error: identity_creation::Error) -> u32 {
+    match error {
+        identity_creation::Error::Format => 1,
+        identity_creation::Error::Output => 2,
+        identity_creation::Error::Link => 3,
+        identity_creation::Error::User => 4,
+        identity_creation::Error::Head => 5,
+        identity_creation::Error::Incomplete => 6,
+        identity_creation::Error::ReusedOperation => 7,
+        identity_creation::Error::NameConflict => 8,
+        identity_creation::Error::Bootstrap => 9,
+        identity_creation::Error::Creator => 10,
+        identity_creation::Error::Credential => 11,
+        identity_creation::Error::Membership => 12,
+    }
+}
+
+/// The exact `fail()` digest in bin/identity.rs: the sealed prefix, then each u32 little-endian.
+fn failure_digest(words: &[u32]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"ScriptOS Identity Failure v1\0");
+    for word in words {
+        hash.update(&word.to_le_bytes());
+    }
+    *hash.finalize().as_bytes()
 }
 
 fn words(bytes: [u8; 32]) -> [u64; 4] {

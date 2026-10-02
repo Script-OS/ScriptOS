@@ -762,6 +762,51 @@ fn persist_write_failure_aborts_and_is_not_an_empty_domain() {
 }
 
 #[test]
+fn persist_write_rejected_after_begin_aborts_and_reports_write_status() {
+    // §435 guest replay (asmkill on emu-fix433): BeginObjectPut succeeds, the
+    // WriteObjectChunk reply envelope carries Provider(InvalidRequest) — the provider-side
+    // rights expectation rejected the custody-matched Read|Write window — so the client
+    // aborts the volatile put and reports the WRITE status. AbortObjectPut succeeds as
+    // VolatileAborted and no CommitObjectPut or CompareExchangeRef is ever issued.
+    let (_, record) = small_record();
+    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            missing_head(),
+            begin_put(id, record.len() as u64),
+            response(
+                Request::WriteObjectChunk {
+                    operation_id: PUT_OP,
+                    object_offset: 0,
+                    chunk_bytes: record.len() as u64,
+                    buffer_offset: 0,
+                    buffer: buffer(),
+                },
+                Status::InvalidRequest,
+                [0, 0],
+                record.clone(),
+            ),
+            abort_put(),
+        ],
+    );
+    assert!(matches!(
+        persist(STORE, None, &record, owner, &mut fake),
+        Err(Error::Source(ReadError::Provider(Status::InvalidRequest)))
+    ));
+    assert!(fake.responses.is_empty());
+    // DescribeSession, ReadRef, Begin, Write and Abort are the only service invokes; the
+    // Fake panics on any unscripted Start, so this also pins the absent Commit/CAS.
+    assert_eq!(
+        fake.events.iter().filter(|event| **event == Start).count(),
+        5
+    );
+}
+
+#[test]
 fn persist_cas_conflict_is_not_an_empty_domain() {
     let (_, record) = small_record();
     let id = PreparationRecord::parse(&record).unwrap().raw_object_id();

@@ -262,10 +262,10 @@ pub fn write_provenance_trust_preimage(
     Some(length)
 }
 
-/// Recheck every bound catalog winner record against the sealed selector policy snapshot, its
+/// Recheck every bound catalog winner record against the sealed selector's current trust, its
 /// bound node revision and its own object/provenance storage mappings. This runs after
-/// [`bind_published_catalog`] and before Ready; Ed25519 attestations and the native profile/ELF
-/// remain separate. A missing, mismatched or storage-damaged winner record fails the boot
+/// [`bind_published_catalog`] and before Ready, including strict Ed25519 signatures and the shared
+/// complete Native content/profile/ELF gate. A missing, mismatched or storage-damaged record fails boot
 /// instead of passing an unverified catalog.
 ///
 /// # Safety

@@ -267,6 +267,29 @@ impl ObjectVerifier {
         }))
     }
 
+    /// Return the offset in the complete object for the next payload window.
+    ///
+    /// Index-page reads and an exhausted verifier have no payload offset. This only observes the
+    /// same state as `next_read`; it does not advance or duplicate the read state machine.
+    pub fn next_payload_offset(&self) -> Result<Option<u64>, Error> {
+        if self.failed {
+            return Err(Error::Failed);
+        }
+        if self.next_fragment == fragment_count(self.root.byte_length)
+            || self.index_slot == self.index_count
+        {
+            return Ok(None);
+        }
+        let fragment_start = self
+            .next_fragment
+            .checked_mul(FRAGMENT_BYTES)
+            .ok_or(Error::Format)?;
+        let payload_offset = fragment_start
+            .checked_add(self.fragment_read)
+            .ok_or(Error::Format)?;
+        Ok(Some(payload_offset))
+    }
+
     pub fn accept_read(&mut self, total_object_bytes: u64, bytes: &[u8]) -> Result<(), Error> {
         let result = self.accept_read_inner(total_object_bytes, bytes);
         if result.is_err() {

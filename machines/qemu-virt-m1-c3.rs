@@ -115,7 +115,8 @@ pub const CANDIDATE_ATTEMPT_CEILING: u32 = 3;
 /// (the same 4x step as C3's 10s to 30s). This covers Frozen and the PM/MM startup handshake;
 /// individual StartCommit calls never refresh it. It is independent of MM's per-invocation
 /// execution budget.
-pub const SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS: u64 = 120 * BOOT_MONOTONIC_TICKS_PER_SECOND;
+// §423 emulation launch-timeout widening x10 (user-authorized 2026-10-02).
+pub const SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS: u64 = 12000 * BOOT_MONOTONIC_TICKS_PER_SECOND;
 /// Per-root virtual-layout policy shared by every current C3 SYSTEM root.
 pub const C3_LAYOUT_WINDOW_START: u64 = 0x0000_8000_0000;
 pub const C3_LAYOUT_WINDOW_END: u64 = 0x0000_C000_0000;
@@ -695,17 +696,18 @@ pub const fn assembler_bulk_profiles(
 /// inventing an unimplemented periodic root-grant renewal protocol.
 pub const BOOT_MONOTONIC_TICKS_PER_SECOND: u64 = 10_000_000;
 pub const SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
-pub const MM_SYSTEM_MEMORY_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND / 10;
+// §422 emulation widening x100000 (user-authorized 2026-10-02).
+pub const MM_SYSTEM_MEMORY_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND * 10000;
 pub const MM_SYSTEM_MEMORY_CPU_RESERVATION_TICKS: u64 = MM_SYSTEM_MEMORY_MAX_CALL_TICKS / 4;
 const _: () = assert!(ENTROPY_SOURCE_BATCH_DEADLINE_TICKS <= MM_SYSTEM_MEMORY_MAX_CALL_TICKS);
 const _: () = assert!(
     ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS == SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS
 );
-pub const BLOCK_DRIVER_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND;
+pub const BLOCK_DRIVER_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND * 100000;
 pub const BLOCK_DRIVER_CPU_RESERVATION_TICKS: u64 = BLOCK_DRIVER_MAX_CALL_TICKS / 4;
-pub const RNG_DRIVER_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND;
+pub const RNG_DRIVER_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND * 100000;
 pub const RNG_DRIVER_CPU_RESERVATION_TICKS: u64 = RNG_DRIVER_MAX_CALL_TICKS / 4;
-pub const RAW_STORE_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND;
+pub const RAW_STORE_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND * 100000;
 pub const RAW_STORE_CPU_RESERVATION_TICKS: u64 = RAW_STORE_MAX_CALL_TICKS / 4;
 
 pub const BLOCK_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
@@ -1601,11 +1603,15 @@ pub static RAW_STORE_SERVICE_INVOCATION_RULES: [InvocationPolicyRuleProfile; 10]
     ),
     raw_store_scalar_rule(RAW_STORE_OPERATION_DESCRIBE_CAPACITY, 0, 0),
     raw_store_scalar_rule(RAW_STORE_OPERATION_BEGIN_OBJECT_PUT, 2, 4),
+    // §433: the attachment maximum must equal the assembler raw window's sealed
+    // WriteTransferred custody rights (Read|Write). The bulk custody gate requires the
+    // requested descriptor rights to match the sealed share mode exactly, so a Read-only
+    // maximum made every assembler WriteObjectChunk invoke fail with OperationDenied(7).
     raw_store_buffer_rule(
         RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK,
         2,
         2,
-        BUFFER_RIGHT_READ,
+        BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
     ),
     raw_store_scalar_rule(RAW_STORE_OPERATION_COMMIT_OBJECT_PUT, 1, 0),
     raw_store_scalar_rule(RAW_STORE_OPERATION_ABORT_OBJECT_PUT, 1, 0),

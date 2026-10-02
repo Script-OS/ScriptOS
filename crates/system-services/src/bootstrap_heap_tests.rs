@@ -15,6 +15,7 @@ use shared::memory_service::{
     MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS, MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS,
     MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS, MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS,
 };
+use std::alloc::Layout;
 use std::vec::Vec;
 
 fn handle(slot: u32, kind: HandleType) -> RawHandle {
@@ -36,7 +37,9 @@ struct FakeMm {
     last_range: Option<MmAnonymousPageRange>,
     starts: Vec<u64>,
     fail_decommit: bool,
+    fail_reserve: bool,
     unknown: bool,
+    take_would_block: usize,
     calls: usize,
 }
 
@@ -54,7 +57,9 @@ impl FakeMm {
             last_range: None,
             starts: Vec::new(),
             fail_decommit: false,
+            fail_reserve: false,
             unknown: false,
+            take_would_block: 0,
             calls: 0,
         }
     }
@@ -155,7 +160,14 @@ impl FakeMm {
                 Ok(KernelCallSuccess { words: [0, 0, 0] })
             }
             DecodedKernelRequest::CapInvoke(cap) if cap.target == self.invocation => {
-                let reply = if self.unknown {
+                if self.take_would_block != 0 {
+                    self.take_would_block -= 1;
+                    return Err(KernelCallError::Kernel(KernelStatus::WouldBlock));
+                }
+                let reply = if self.fail_reserve {
+                    self.fail_reserve = false;
+                    Reply::Failed(Status::CapacityExceeded)
+                } else if self.unknown {
                     self.unknown = false;
                     Reply::Failed(Status::Unavailable)
                 } else if self.fail_decommit
@@ -236,7 +248,7 @@ fn with_heap(run: impl FnOnce(&mut NativeHeap<'_>, &mut FakeMm, &mut Arena)) {
 
 #[test]
 fn helper_drives_native_heap_to_release_with_request_high_water_3_through_7() {
-    with_heap(|heap, mm, _arena| {
+    with_heap(|heap, mm, arena| {
         let pointer = unsafe {
             allocate_zeroed_with(
                 heap,
@@ -245,6 +257,9 @@ fn helper_drives_native_heap_to_release_with_request_high_water_3_through_7() {
             )
         }
         .unwrap();
+        assert!(arena.0[..shared::bootstrap_preparation::MAX_BYTES]
+            .iter()
+            .all(|&byte| byte == 0));
         unsafe { heap.dealloc(pointer) }.unwrap();
         heap.decommit(0, 3).unwrap();
         unsafe { finish_pending_with(heap, &mut |call| mm.execute(call)) }.unwrap();
@@ -252,6 +267,22 @@ fn helper_drives_native_heap_to_release_with_request_high_water_3_through_7() {
         unsafe { finish_pending_with(heap, &mut |call| mm.execute(call)) }.unwrap();
         assert!(heap.is_released());
         assert_eq!(mm.starts, [4, 5, 6, 7]);
+    });
+}
+
+#[test]
+fn layout_helper_preserves_payload_and_alignment_after_fake_commit() {
+    with_heap(|heap, mm, arena| {
+        let layout = Layout::from_size_align(48, 32).unwrap();
+        let pointer =
+            unsafe { allocate_layout_with(heap, layout, &mut |call| mm.execute(call)) }.unwrap();
+        assert_eq!((pointer.as_ptr() as usize) % 32, 0);
+        assert_eq!(heap.stats().requested_bytes, 48);
+        assert_eq!(heap.stats().allocated_bytes, 64);
+        // The allocator owns the first eight bytes of each free-list slot for its encoded link;
+        // the rest of this requested block must remain untouched by the non-zeroing helper.
+        assert!(arena.0[8..48].iter().all(|&byte| byte == 0xa5));
+        unsafe { heap.dealloc(pointer) }.unwrap();
     });
 }
 
@@ -318,5 +349,138 @@ fn helper_rejects_zero_length_without_starting_a_new_heap_request() {
             Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor))
         );
         assert_eq!(mm.starts.len(), starts_before);
+    });
+}
+
+#[test]
+fn layout_helper_rejects_invalid_layout_without_invoking_mm() {
+    with_heap(|heap, mm, _arena| {
+        let calls_before = mm.calls;
+        let pending_before = heap.pending_request();
+        assert_eq!(
+            unsafe {
+                allocate_layout_with(heap, Layout::from_size_align(0, 1).unwrap(), &mut |call| {
+                    mm.execute(call)
+                })
+            },
+            Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor))
+        );
+        assert_eq!(
+            unsafe {
+                allocate_layout_with(
+                    heap,
+                    Layout::from_size_align(16, PAGE * 2).unwrap(),
+                    &mut |call| mm.execute(call),
+                )
+            },
+            Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor))
+        );
+        assert_eq!(mm.calls, calls_before);
+        assert_eq!(heap.pending_request(), pending_before);
+    });
+}
+
+#[test]
+fn reporting_helper_classifies_provider_capacity_failure_as_exhaustion_3() {
+    with_heap(|heap, mm, _arena| {
+        mm.fail_reserve = true;
+        let driven = unsafe { allocate_zeroed_reporting(heap, 16, &mut |call| mm.execute(call)) }
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(
+            driven.error,
+            KernelCallError::Kernel(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(driven.exhaustion, 3);
+        assert_eq!(mm.starts.len(), 1);
+    });
+}
+
+#[test]
+fn reporting_helper_classifies_progress_limit_exhaustion_as_exhaustion_5() {
+    with_heap(|heap, _mm, _arena| {
+        let pending = heap.pending_request();
+        let mut calls = 0;
+        let driven = unsafe {
+            finish_pending_reporting(heap, &mut |_call| {
+                calls += 1;
+                Err(KernelCallError::Kernel(KernelStatus::AuditUnavailable))
+            })
+        }
+        .unwrap_err();
+        assert_eq!(
+            driven.error,
+            KernelCallError::Kernel(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(driven.exhaustion, 5);
+        assert_eq!(driven.step, 6);
+        assert_eq!(driven.phase, 0);
+        assert_eq!(calls, 64);
+        assert_eq!(heap.pending_request(), pending);
+    });
+}
+
+#[test]
+fn reporting_helper_reports_take_would_block_limit_as_exhaustion_5_step_2() {
+    with_heap(|heap, mm, _arena| {
+        // Every TakeResult stays WouldBlock, so all 64 polls end in the pending WouldBlock
+        // step; the fake counter never reaches zero within one progress limit.
+        mm.take_would_block = HEAP_PROGRESS_LIMIT;
+        let pending = heap.pending_request();
+        let driven = unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(
+            driven.error,
+            KernelCallError::Kernel(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(driven.exhaustion, 5);
+        assert_eq!(driven.step, 2);
+        assert_eq!(driven.phase, 0);
+        assert_eq!(mm.starts, [4]);
+        assert_eq!(heap.pending_request(), pending);
+    });
+}
+
+#[test]
+fn reporting_helper_names_entered_phase_when_progress_limit_lands_on_step_3() {
+    with_heap(|heap, _mm, _arena| {
+        // The first kernel call succeeds, so poll 1 takes the shortest path that can return
+        // step 3: the Clock arm adds the attempt ticks and falls through to the shared
+        // end-of-phase landing (step 3, entered phase Clock = 1). Calls then succeed every
+        // third poll and fail with the swallowed DeadlineExceeded in between, so every
+        // success is again a Clock landing: a successful Clock advances the phase to Start,
+        // the next Start failure rewinds it to Clock (step 4), and the following Clock
+        // failure stays on Clock (step 4). Since 64 % 3 == 1, the final (64th) poll is again
+        // a Clock landing and the exhausted loop reports step 3 with phase 1.
+        //
+        // Clock is the only phase this fake can land on stably: a step-3 sequence through
+        // Start/Wait/Take/Close that never completes would need the provider to keep
+        // answering Failed(Pending) so the Close -> Clock cycle repeats, but the fake's
+        // Failed replies are one-shot. So phase 1 is asserted, not a deeper phase.
+        let pending = heap.pending_request();
+        let mut calls = 0;
+        let driven = unsafe {
+            finish_pending_reporting(heap, &mut |_call| {
+                calls += 1;
+                if calls % 3 == 1 {
+                    // Same success shape as the Clock branch of the bootstrap fake.
+                    Ok(KernelCallSuccess { words: [100, 1, 0] })
+                } else {
+                    Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded))
+                }
+            })
+        }
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(
+            driven.error,
+            KernelCallError::Kernel(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(driven.exhaustion, 5);
+        assert_eq!(driven.step, 3);
+        assert_eq!(driven.phase, 1);
+        assert_eq!(calls, 64);
+        assert_eq!(heap.pending_request(), pending);
     });
 }

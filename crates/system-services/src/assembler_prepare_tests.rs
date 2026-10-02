@@ -344,6 +344,9 @@ struct Fake {
     responses: VecDeque<Response>,
     active: Option<Response>,
     events: Vec<Event>,
+    /// Kernel-intrinsic LaunchAuthority handles observed on any decoded request. The restore
+    /// path must never create or touch one; tests assert this stays zero.
+    launch_authority_uses: u32,
 }
 
 impl Fake {
@@ -360,11 +363,22 @@ impl Fake {
             responses: responses.into(),
             active: None,
             events: Vec::new(),
+            launch_authority_uses: 0,
         }
     }
 
     unsafe fn run(&mut self, call: TrapCall) -> Result<KernelCallSuccess, KernelCallError> {
         let decoded = decode_request(call.call() as u64, call.words()).unwrap();
+        if let DecodedKernelRequest::CapInvoke(cap) = &decoded {
+            let is_launch_authority = |handle: RawHandle| {
+                handle
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::LaunchAuthority)
+            };
+            if is_launch_authority(cap.target) || is_launch_authority(cap.descriptor) {
+                self.launch_authority_uses += 1;
+            }
+        }
         let initial = assembler_initial_handles();
         let event = match decoded {
             DecodedKernelRequest::WaitControl(wait) => {
@@ -603,6 +617,9 @@ fn empty_head_reads_catalog_then_puts_and_cas() {
     assert_eq!(persisted.object_id, id);
     assert_eq!(persisted.ref_sequence, CAS_OP);
     assert!(fake.responses.is_empty());
+    // The restore path mints no LaunchAuthority: no kernel-intrinsic launch object
+    // is created or exercised while recovering and persisting the preparation.
+    assert_eq!(fake.launch_authority_uses, 0);
 }
 
 #[test]
@@ -652,6 +669,8 @@ fn matching_head_reuses_without_object_put() {
         }
     );
     assert!(fake.responses.is_empty());
+    // Reusing the persisted head must not touch a LaunchAuthority either.
+    assert_eq!(fake.launch_authority_uses, 0);
 }
 
 #[test]

@@ -5,7 +5,7 @@ edition = "2021"
 description = "ScriptOS cross-layer canonical wire contracts plus migration-only POC contracts"
 
 # 契约 crate：只含 authority-free wire decoder/const/enum/struct 与文档。boot-auth 只由
-# HiveBase machine trust consumer 启用；普通 Native ABI consumer 不承担签名依赖。
+# HiveBase machine trust 与 Native Package provenance consumer 启用；普通 ABI consumer 无需签名依赖。
 [features]
 default = []
 package-format = ["dep:blake3"]

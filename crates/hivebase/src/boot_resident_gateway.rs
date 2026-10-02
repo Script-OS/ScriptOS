@@ -129,9 +129,7 @@ impl<'a> BootResidentGatewaySource<'a> {
         bundle_bytes: u64,
         bytes: &'a [u8],
     ) -> Option<Self> {
-        if digest_is_zero(&bundle_digest)
-            || bytes.is_empty()
-            || bytes.len() as u64 != bundle_bytes
+        if digest_is_zero(&bundle_digest) || bytes.is_empty() || bytes.len() as u64 != bundle_bytes
         {
             None
         } else {
@@ -435,8 +433,7 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
             match slot.identity {
                 ResidentSlotIdentity::Semantic { workspace, .. } => {
                     if workspace != binding.logical_workspace_id
-                        || slot.acquire.resource_workspace
-                            != binding.physical_workspace.packed()
+                        || slot.acquire.resource_workspace != binding.physical_workspace.packed()
                     {
                         return Err(BootResidentGatewayFatal::LedgerInvariant);
                     }
@@ -1454,7 +1451,6 @@ pub(crate) type ProductionBootResidentOperationLedger =
 pub(crate) type ProductionWorkspaceMemoryJournal =
     crate::workspace_memory::WorkspaceMemoryJournal<128, 64>;
 
-
 #[cfg(target_arch = "riscv64")]
 struct ProductionLedgerStorage {
     claimed: bool,
@@ -1569,12 +1565,15 @@ impl ProductionBootResidentLedgerLease {
     ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
         // SAFETY: the move-only lease is stored only in the decision-hart composite owner.
         let before = self.ledger_ref().live_transport_pages();
-        let response = self.ledger_mut().exchange(request, request_digest, binding, source, data)?;
+        let response =
+            self.ledger_mut()
+                .exchange(request, request_digest, binding, source, data)?;
         let after = self.ledger_ref().live_transport_pages();
         if after < before {
             // A successful exact boot scrub/abort closed the original slot; replay leaves both
             // counts unchanged. Account the refund before publishing the response to SoS.
-            self.memory_mut().release_boot_transport_pages(before - after);
+            self.memory_mut()
+                .release_boot_transport_pages(before - after);
         }
         Ok(response)
     }
@@ -2261,9 +2260,12 @@ mod tests {
             WorkspaceResourceIdentity::new(3, 5).unwrap(),
         )
         .unwrap();
-        let source =
-            BootResidentGatewaySource::from_bound_lease(bundle_digest, bundle.len() as u64, &bundle)
-                .unwrap();
+        let source = BootResidentGatewaySource::from_bound_lease(
+            bundle_digest,
+            bundle.len() as u64,
+            &bundle,
+        )
+        .unwrap();
         let mut ledger = BootResidentOperationLedger::<2>::for_test();
         let mut data = FixtureDataPlane::<2>::new();
 
@@ -2671,8 +2673,8 @@ mod tests {
         );
         let mut wrong_roots = roots;
         wrong_roots[0].root_image_plan_digest = [9; 32];
-        let wrong = BootServiceSetPolicyProfile::new_with_runtime_memory(&wrong_roots, &memory)
-            .unwrap();
+        let wrong =
+            BootServiceSetPolicyProfile::new_with_runtime_memory(&wrong_roots, &memory).unwrap();
         assert_eq!(
             boot_memory_admission(11, wrong, &bytes, physical),
             Err(WorkspaceMemoryError::InvalidBinding)
@@ -2722,8 +2724,7 @@ mod tests {
         );
         let mut storage =
             MaybeUninit::<crate::workspace_memory::WorkspaceMemoryJournal<2, 1>>::uninit();
-        let memory =
-            crate::workspace_memory::WorkspaceMemoryJournal::init_in_place(&mut storage);
+        let memory = crate::workspace_memory::WorkspaceMemoryJournal::init_in_place(&mut storage);
         let mut physical_ledger = crate::frame_ledger::FrameLedger::build(
             &[crate::frame_ledger::Interval::from_start_bytes(
                 0x8000_0000,
@@ -2779,5 +2780,4 @@ mod tests {
             WorkspaceResourceIdentity::new(1, 1).unwrap().packed();
         assert!(ledger.validate_memory_admission(binding, usage).is_err());
     }
-
 }

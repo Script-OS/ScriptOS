@@ -1404,5 +1404,4 @@ mod tests {
         assert_eq!(ledger.last_workspace_lease_epoch, u64::MAX);
         assert_eq!(journal.commit(&ledger, old), Ok(committed));
     }
-
 }

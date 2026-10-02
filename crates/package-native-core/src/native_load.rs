@@ -313,7 +313,9 @@ impl<'a> NativeLoadRecipe<'a> {
                 recipe.relocations.push(r);
             }
         }
-        recipe.relocations.sort_by_key(|r| r.offset);
+        // Duplicate offsets are invalid, so an in-place unstable sort preserves the accepted
+        // order and rejection semantics without allocating another relocation table.
+        recipe.relocations.sort_unstable_by_key(|r| r.offset);
         if recipe
             .relocations
             .windows(2)

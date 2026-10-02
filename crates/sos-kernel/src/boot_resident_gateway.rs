@@ -318,7 +318,7 @@ pub(crate) struct BootResidentGatewayAdapter<T, const SLOTS: usize> {
     request_slot: RequestSlot,
     quarantined: bool,
     #[cfg(feature = "c4-memory-import")]
-    hivebase_workspace: Option<WorkspaceResourceIdentity>,
+    pub(crate) hivebase_workspace: Option<WorkspaceResourceIdentity>,
     records: [CorrelationRecord; SLOTS],
     work_page: [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
 }
@@ -369,7 +369,11 @@ impl
 
 impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAdapter<T, SLOTS> {
     #[cfg(test)]
-    fn for_test(transport: T, generation: BootGenerationId, source_lease_epoch: u64) -> Self {
+    pub(crate) fn for_test(
+        transport: T,
+        generation: BootGenerationId,
+        source_lease_epoch: u64,
+    ) -> Self {
         Self {
             transport,
             generation,

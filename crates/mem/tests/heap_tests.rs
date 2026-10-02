@@ -4,6 +4,7 @@
 mod support;
 
 use mem::{Error, Owner, PAGE, SIZE_CLASSES};
+use std::alloc::Layout;
 use std::collections::HashSet;
 use std::ptr::NonNull;
 use support::{with_heap, OWNER, REMOTE};
@@ -28,6 +29,64 @@ fn every_published_class_has_its_own_safe_page() {
             assert!(bytes.iter().all(|&v| v == size as u8));
             assert_eq!(unsafe { heap.dealloc(p) }, Ok(()));
         }
+    });
+}
+
+#[test]
+fn layout_alignment_selects_an_aligned_class_and_reuses_multiple_slots() {
+    with_heap(2, |heap, base| {
+        let class48 = Layout::from_size_align(48, 16).unwrap();
+        let first = heap
+            .alloc_layout(class48)
+            .expect("48-byte class allocation");
+        assert_eq!(heap.stats().allocated_bytes, 48);
+        assert_eq!(unsafe { heap.dealloc(first) }, Ok(()));
+
+        let aligned = Layout::from_size_align(48, 32).unwrap();
+        let first = heap
+            .alloc_layout(aligned)
+            .expect("aligned class allocation");
+        let second = heap.alloc_layout(aligned).expect("second aligned slot");
+        assert_eq!((first.as_ptr() as usize) % 32, 0);
+        assert_eq!((second.as_ptr() as usize) % 32, 0);
+        assert_ne!(first, second);
+        assert_eq!(heap.stats().requested_bytes, 96);
+        assert_eq!(heap.stats().allocated_bytes, 128);
+        assert_eq!((first.as_ptr() as usize - base as usize) % PAGE, 0);
+
+        assert_eq!(unsafe { heap.dealloc(first) }, Ok(()));
+        assert_eq!(unsafe { heap.dealloc(second) }, Ok(()));
+        let reused = heap.alloc_layout(aligned).expect("aligned page reuse");
+        assert_eq!(reused, first);
+        assert_eq!(unsafe { heap.dealloc(reused) }, Ok(()));
+    });
+}
+
+#[test]
+fn layout_rejects_invalid_size_or_alignment_without_accounting_changes() {
+    with_heap(2, |heap, _| {
+        let before = heap.stats();
+        assert_eq!(
+            heap.alloc_layout(Layout::from_size_align(0, 1).unwrap()),
+            Err(Error::InvalidSize)
+        );
+        assert_eq!(
+            heap.alloc_layout(Layout::from_size_align(16, PAGE * 2).unwrap()),
+            Err(Error::InvalidSize)
+        );
+        assert_eq!(heap.stats(), before);
+    });
+}
+
+#[test]
+fn page_alignment_forces_small_object_to_large_path() {
+    with_heap(2, |heap, base| {
+        let layout = Layout::from_size_align(16, PAGE).unwrap();
+        let pointer = heap.alloc_layout(layout).expect("page-aligned allocation");
+        assert_eq!((pointer.as_ptr() as usize - base as usize) % PAGE, 0);
+        assert_eq!(heap.stats().requested_bytes, 16);
+        assert_eq!(heap.stats().allocated_bytes, PAGE);
+        assert_eq!(unsafe { heap.dealloc(pointer) }, Ok(()));
     });
 }
 

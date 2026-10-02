@@ -2491,9 +2491,12 @@ mod tests {
         assert_eq!(endpoint_policy.rules[1].attachment_count, 1);
         assert_eq!(endpoint_policy.rules[2].attachment_count, 1);
         assert_eq!(endpoint_policy.rules[5].attachment_count, 1);
+        // §433: WriteObjectChunk rides the WriteTransferred raw window, so its attachment
+        // maximum is the custody-matched Read|Write (a Read-only maximum was rejected by
+        // the kernel bulk custody gate with OperationDenied).
         assert_eq!(
             endpoint_policy.rules[5].attachments[0].maximum_rights,
-            BUFFER_RIGHT_READ
+            BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE
         );
         assert_eq!(endpoint_policy.rules[9].minimum_inline_words, 1);
         assert_eq!(endpoint_policy.rules[9].maximum_inline_words, 1);

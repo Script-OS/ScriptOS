@@ -389,8 +389,7 @@ mod tests {
             })
         );
         assert_eq!(
-            expected_with_action(WorkspaceMemoryAction::Materialize)
-                .to_words(),
+            expected_with_action(WorkspaceMemoryAction::Materialize).to_words(),
             Err(KernelStatus::InvalidDescriptor)
         );
         for method in [
@@ -416,7 +415,10 @@ mod tests {
             process: MemoryControlProcessIdentity::new(2, 3).unwrap(),
             address_space: MemoryControlAddressSpaceIdentity::new(4, 5).unwrap(),
             reservation: VirtualLayoutReservationId::new(6, 7).unwrap(),
-            object: BootMemoryImportIdentity { slot: 8, generation: 9 },
+            object: BootMemoryImportIdentity {
+                slot: 8,
+                generation: 9,
+            },
             mapping_id: 10,
             mapping_epoch: 11,
             action,

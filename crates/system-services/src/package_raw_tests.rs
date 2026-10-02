@@ -3,8 +3,13 @@ extern crate std;
 
 use super::*;
 use crate::package_catalog;
+use ed25519_dalek::{Signer, SigningKey};
 use shared::bootstrap_catalog::{Catalog, CatalogBinding};
-use shared::build_provenance::{BuildProvenanceError, BuildProvenanceView, BUILD_PROVENANCE_BYTES};
+use shared::build_provenance::{
+    encode_build_provenance_attestation, encode_build_provenance_signed_prefix,
+    provenance_signing_key_id, BuildProvenanceError, BuildProvenanceView, TrustedProvenanceKey,
+    BUILD_PROVENANCE_BYTES, BUILD_PROVENANCE_SIGNATURE_OFFSET,
+};
 use shared::kernel_abi::*;
 use shared::package_manifest::{self, PackageManifest};
 use shared::package_object_storage::{
@@ -948,12 +953,24 @@ const CONSUMER_PROVENANCE: &[u8] =
 /// The real native-content corpus in manifest order. Its manifest object hashes are
 /// `package_manifest::object_hash` of these exact payloads, so the storage mappings are honest
 /// rather than a repeated-byte pattern that no stored byte could ever match.
-fn native_content_objects(manifest: &PackageManifest<'_>) -> Vec<&'static [u8]> {
-    if manifest.counts()[2] == 0 {
+fn native_content_objects<'a>(
+    manifest: &PackageManifest<'_>,
+    native_override: Option<&'a [u8]>,
+) -> Vec<&'a [u8]> {
+    let mut objects = if manifest.counts()[2] == 0 {
         vec![ANSWER_CONTRACT, CONSUMER_ELF]
     } else {
         vec![ANSWER_CONTRACT, CONSUMER_ELF, CONSUMER_ENTRY]
+    };
+    if let Some(native) = native_override {
+        let index = (0..manifest.counts()[0])
+            .find(|&index| {
+                manifest.object(index).unwrap().kind == package_manifest::ObjectKind::NativeElf
+            })
+            .unwrap();
+        objects[index] = native;
     }
+    objects
 }
 
 /// Encode one honest winner record: the real consumer manifest, real index/fragment mappings and
@@ -962,6 +979,8 @@ fn native_content_objects(manifest: &PackageManifest<'_>) -> Vec<&'static [u8]> 
 /// stored bytes, so only the new structural checks may refuse the record.
 fn native_record_with(
     policy: &[u8],
+    manifest_bytes: &[u8],
+    content_objects: &[&[u8]],
     provenance: &[u8],
     attestation_count: u32,
 ) -> (Vec<u8>, Storage) {
@@ -969,15 +988,16 @@ fn native_record_with(
         provenance.len(),
         BUILD_PROVENANCE_BYTES * attestation_count as usize
     );
-    let manifest = PackageManifest::parse(CONSUMER_MANIFEST).unwrap();
+    let manifest = PackageManifest::parse(manifest_bytes).unwrap();
+    assert_eq!(manifest.counts()[0], content_objects.len());
     let mut storage = Storage::default();
-    let maps: Vec<_> = native_content_objects(&manifest)
+    let maps: Vec<_> = content_objects
         .iter()
         .map(|bytes| storage.map(bytes))
         .collect();
     let evidence = storage.map(provenance);
     let input = RecordInput {
-        manifest: CONSUMER_MANIFEST,
+        manifest: manifest_bytes,
         objects: &maps,
         policy_component: policy,
         attestation_count,
@@ -992,19 +1012,54 @@ fn native_record_with(
 /// The happy path stores the checked consumer fixture, never a zero or opaque blob.
 fn native_record(policy: &[u8], attestation_count: u32) -> (Vec<u8>, Storage) {
     assert_eq!(attestation_count, 1);
-    native_record_with(policy, CONSUMER_PROVENANCE, attestation_count)
+    let manifest = PackageManifest::parse(CONSUMER_MANIFEST).unwrap();
+    let objects = native_content_objects(&manifest, None);
+    native_record_with(
+        policy,
+        CONSUMER_MANIFEST,
+        &objects,
+        CONSUMER_PROVENANCE,
+        attestation_count,
+    )
 }
 
 /// Script one whole record whose provenance blob is `provenance`, bind its one-node catalog and
 /// run the current-trust check. The blob is mapped honestly to exactly those stored bytes, so
-/// only the structural attestation checks can refuse it. Returns the check's result, whether
-/// every scripted raw reply was consumed, and the mapping scratch after the walk.
-fn check_native_provenance(
-    policy: &[u8],
+/// raw object IDs and mapping hashes are recomputed for every test input. Returns the check's
+/// result, whether every scripted raw reply was consumed, and the mapping scratch after the walk.
+fn check_native_provenance_with_policies(
+    current_policy: &[u8],
+    record_policy: &[u8],
     provenance: &[u8],
     attestation_count: u32,
 ) -> (Result<(), WinnerRecordError>, bool, Vec<u8>) {
-    let (record, storage) = native_record_with(policy, provenance, attestation_count);
+    let manifest = PackageManifest::parse(CONSUMER_MANIFEST).unwrap();
+    let objects = native_content_objects(&manifest, None);
+    check_native_record_with(
+        current_policy,
+        record_policy,
+        CONSUMER_MANIFEST,
+        &objects,
+        provenance,
+        attestation_count,
+    )
+}
+
+fn check_native_record_with(
+    current_policy: &[u8],
+    record_policy: &[u8],
+    manifest: &[u8],
+    objects: &[&[u8]],
+    provenance: &[u8],
+    attestation_count: u32,
+) -> (Result<(), WinnerRecordError>, bool, Vec<u8>) {
+    let (record, storage) = native_record_with(
+        record_policy,
+        manifest,
+        objects,
+        provenance,
+        attestation_count,
+    );
     let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut catalog_dest = vec![0xa5; 4096];
@@ -1013,7 +1068,7 @@ fn check_native_provenance(
     let mut destination = vec![0xa5; package_record::MAX_BYTES];
     let mut scratch = vec![0xa5; MAX_READ_BYTES];
     let result = verify_records(
-        policy,
+        current_policy,
         &verified,
         &mut destination,
         &mut scratch,
@@ -1024,16 +1079,45 @@ fn check_native_provenance(
     (result, drained, scratch)
 }
 
-/// A second valid SOSPROV1 slot that is bytewise greater than the fixture. Only
-/// `build_environment_digest` (offset 280) changes and stays non-zero, so `parse` still accepts
-/// it and the full 512-byte lexical comparison is decided by that byte.
-fn greater_attestation() -> Vec<u8> {
-    let mut second = CONSUMER_PROVENANCE.to_vec();
-    second[280] ^= 1;
-    assert!(second.as_slice() > CONSUMER_PROVENANCE);
-    let view = BuildProvenanceView::parse(&second).unwrap();
-    assert_ne!(view.payload().build_environment_digest, [0; 32]);
-    second
+fn check_native_provenance(
+    policy: &[u8],
+    provenance: &[u8],
+    attestation_count: u32,
+) -> (Result<(), WinnerRecordError>, bool, Vec<u8>) {
+    check_native_provenance_with_policies(policy, policy, provenance, attestation_count)
+}
+
+const SECOND_CONSUMER_PROVENANCE: &[u8] =
+    include_bytes!("../../packaging/tests/fixtures/native-provenance/second-consumer.provenance");
+
+/// A second valid SOSPROV1 slot for the same revision and signing key.
+fn second_attestation() -> Vec<u8> {
+    BuildProvenanceView::parse(SECOND_CONSUMER_PROVENANCE).unwrap();
+    SECOND_CONSUMER_PROVENANCE.to_vec()
+}
+
+fn signed_alternate_attestation(ordinal: u8) -> Vec<u8> {
+    let revision = PackageManifest::parse(CONSUMER_MANIFEST)
+        .unwrap()
+        .revision_digest();
+    signed_alternate_attestation_for_revision(ordinal, revision)
+}
+
+fn signed_alternate_attestation_for_revision(ordinal: u8, revision: [u8; 32]) -> Vec<u8> {
+    let signing = SigningKey::from_bytes(&ALTERNATE_PRIVATE_KEY);
+    let mut payload = BuildProvenanceView::parse(CONSUMER_PROVENANCE)
+        .unwrap()
+        .payload();
+    payload.build_environment_digest = [ordinal; 32];
+    payload.package_revision_digest = revision;
+    let prefix = encode_build_provenance_signed_prefix(
+        payload,
+        provenance_signing_key_id(ALTERNATE_PUBLIC_KEY),
+    )
+    .unwrap();
+    encode_build_provenance_attestation(prefix, signing.sign(&prefix).to_bytes())
+        .unwrap()
+        .to_vec()
 }
 
 /// Script the exact raw replies one mapping walk needs, starting from `mapping`. The production
@@ -1168,21 +1252,55 @@ const MANIFEST: &[u8] = include_bytes!("../../shared/tests/fixtures/package-mani
 const RECORD_OBJECTS: [(u64, u8); 5] =
     [(17, 0x11), (1081, 0x22), (9, 0x33), (192, 0x55), (15, 0x44)];
 const SELECTOR_EPOCH: u64 = 7;
-const SELECTOR_KEY_ID: [u8; 32] = [0x11; 32];
-const SELECTOR_PUBLIC_KEY: [u8; 32] = [0x22; 32];
+const CONSUMER_BUILDER_PUBLIC_KEY: [u8; 32] =
+    *include_bytes!("../../packaging/tests/fixtures/native-provenance/builder.pub");
+// RFC 8032 test-vector public key. It is used only as a second valid roster member; its private
+// key is not needed because no fixture attestation is signed by it.
+const ALTERNATE_PUBLIC_KEY: [u8; 32] = [
+    0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a,
+    0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a,
+];
+const ALTERNATE_PRIVATE_KEY: [u8; 32] = [
+    0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60, 0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c, 0xc4,
+    0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19, 0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae, 0x7f, 0x60,
+];
+
+fn fixture_trusted_key() -> TrustedProvenanceKey {
+    TrustedProvenanceKey::from_public_key(CONSUMER_BUILDER_PUBLIC_KEY).unwrap()
+}
+
+fn alternate_trusted_key() -> TrustedProvenanceKey {
+    let signing = SigningKey::from_bytes(&ALTERNATE_PRIVATE_KEY);
+    assert_eq!(signing.verifying_key().to_bytes(), ALTERNATE_PUBLIC_KEY);
+    TrustedProvenanceKey::new(
+        provenance_signing_key_id(ALTERNATE_PUBLIC_KEY),
+        ALTERNATE_PUBLIC_KEY,
+    )
+    .unwrap()
+}
+
+fn policy_preimage(epoch: u64, keys: &[TrustedProvenanceKey]) -> Vec<u8> {
+    let mut bytes = vec![
+        0u8;
+        STARTUP_PROVENANCE_TRUST_HEADER_BYTES
+            + STARTUP_PROVENANCE_TRUST_KEY_BYTES * keys.len()
+    ];
+    bytes[..8].copy_from_slice(&epoch.to_le_bytes());
+    bytes[8..12].copy_from_slice(&(keys.len() as u32).to_le_bytes());
+    for (index, key) in keys.iter().enumerate() {
+        let row = &mut bytes[STARTUP_PROVENANCE_TRUST_HEADER_BYTES
+            + index * STARTUP_PROVENANCE_TRUST_KEY_BYTES
+            ..STARTUP_PROVENANCE_TRUST_HEADER_BYTES
+                + (index + 1) * STARTUP_PROVENANCE_TRUST_KEY_BYTES];
+        row[..32].copy_from_slice(&key.key_id());
+        row[32..].copy_from_slice(&key.public_key());
+    }
+    bytes
+}
 
 /// The sealed selector's provenance-trust preimage, hand-built independently of any record.
 fn selector_policy_preimage() -> Vec<u8> {
-    let mut bytes = Vec::new();
-    bytes.resize(
-        STARTUP_PROVENANCE_TRUST_HEADER_BYTES + STARTUP_PROVENANCE_TRUST_KEY_BYTES,
-        0,
-    );
-    bytes[..8].copy_from_slice(&SELECTOR_EPOCH.to_le_bytes());
-    bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
-    bytes[16..48].copy_from_slice(&SELECTOR_KEY_ID);
-    bytes[48..].copy_from_slice(&SELECTOR_PUBLIC_KEY);
-    bytes
+    policy_preimage(SELECTOR_EPOCH, &[alternate_trusted_key()])
 }
 
 /// The fixture's own policy epoch, read through the same parser the mapping walk uses. The
@@ -1202,38 +1320,80 @@ fn fixture_signing_key_id() -> [u8; 32] {
         .signing_key_id()
 }
 
-/// The independent selector preimage for tests whose record stores the real fixture: the mapping
-/// walk compares each parsed payload epoch and key ID against this slot, so both come from the
-/// fixture itself. The rest of row 0 stays a non-zero dummy public key, which the record's own
-/// policy snapshot covers but the no-signature check never interprets.
+/// The independent selector preimage for tests whose record stores the real fixture. Both the
+/// signing key ID and public key come from the repository's real builder fixture.
 fn fixture_policy_preimage() -> Vec<u8> {
-    let mut bytes = selector_policy_preimage();
-    bytes[..8].copy_from_slice(&fixture_epoch().to_le_bytes());
-    bytes[16..48].copy_from_slice(&fixture_signing_key_id());
-    bytes
+    let trusted = fixture_trusted_key();
+    assert_eq!(trusted.key_id(), fixture_signing_key_id());
+    policy_preimage(fixture_epoch(), &[trusted])
 }
 
-/// The same preimage with the fixture key ID in the *second* roster row, after a lexicographically
-/// smaller non-zero key ID: membership scans every row instead of trusting row 0 alone.
+fn alternate_policy_preimage() -> Vec<u8> {
+    policy_preimage(fixture_epoch(), &[alternate_trusted_key()])
+}
+
+fn changed_fixture_epoch_policy_preimage() -> Vec<u8> {
+    policy_preimage(fixture_epoch() + 1, &[fixture_trusted_key()])
+}
+
+/// A two-row current roster keeps both independently derived key IDs and public keys canonical.
 fn two_row_fixture_policy_preimage() -> Vec<u8> {
-    let fixture = fixture_signing_key_id();
-    let smaller = [0x01; 32];
-    assert!(smaller < fixture);
-    let mut bytes = fixture_policy_preimage();
-    bytes.resize(
-        STARTUP_PROVENANCE_TRUST_HEADER_BYTES + 2 * STARTUP_PROVENANCE_TRUST_KEY_BYTES,
-        0,
-    );
-    bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
-    bytes[16..48].copy_from_slice(&smaller);
-    bytes[48..80].copy_from_slice(&SELECTOR_PUBLIC_KEY);
-    bytes[80..112].copy_from_slice(&fixture);
-    bytes[112..144].copy_from_slice(&SELECTOR_PUBLIC_KEY);
-    bytes
+    let fixture = fixture_trusted_key();
+    let alternate = alternate_trusted_key();
+    let keys = if alternate.key_id() < fixture.key_id() {
+        [alternate, fixture]
+    } else {
+        [fixture, alternate]
+    };
+    policy_preimage(fixture_epoch(), &keys)
 }
 
 fn record_manifest_revision() -> [u8; 32] {
     PackageManifest::parse(MANIFEST).unwrap().revision_digest()
+}
+
+fn manifest_with_native_object(
+    manifest_bytes: &[u8],
+    native: &[u8],
+    target_profile: Option<[u8; 32]>,
+) -> Vec<u8> {
+    let manifest = PackageManifest::parse(manifest_bytes).unwrap();
+    let object_index = (0..manifest.counts()[0])
+        .find(|&index| {
+            manifest.object(index).unwrap().kind == package_manifest::ObjectKind::NativeElf
+        })
+        .unwrap();
+    let executable_index = (0..manifest.counts()[1])
+        .find(|&index| manifest.executable(index).unwrap().object == object_index as u32)
+        .unwrap();
+    let mut output = manifest_bytes.to_vec();
+    let object_start =
+        package_manifest::HEADER_BYTES + object_index * package_manifest::RECORD_BYTES[0];
+    output[object_start + 8..object_start + 16]
+        .copy_from_slice(&(native.len() as u64).to_le_bytes());
+    output[object_start + 16..object_start + 48]
+        .copy_from_slice(&package_manifest::object_hash(native));
+    if let Some(target_profile) = target_profile {
+        let executable_start = package_manifest::HEADER_BYTES
+            + manifest.counts()[0] * package_manifest::RECORD_BYTES[0]
+            + executable_index * package_manifest::RECORD_BYTES[1];
+        output[executable_start + 8..executable_start + 40].copy_from_slice(&target_profile);
+    }
+    PackageManifest::parse(&output).unwrap();
+    output
+}
+
+fn native_elf_with_wrong_target_profile() -> (Vec<u8>, [u8; 32]) {
+    let mut native = CONSUMER_ELF.to_vec();
+    let note = native
+        .windows(shared::native_notes::ABI_MAGIC.len())
+        .position(|bytes| bytes == shared::native_notes::ABI_MAGIC)
+        .unwrap();
+    let target_profile_offset = note + 16;
+    native[target_profile_offset] ^= 1;
+    let mut target_profile = [0; 32];
+    target_profile.copy_from_slice(&native[target_profile_offset..target_profile_offset + 32]);
+    (native, target_profile)
 }
 
 fn record_bytes(policy: &[u8]) -> Vec<u8> {
@@ -1450,7 +1610,7 @@ fn winner_records_match_the_bound_revision_policy_and_own_storage_mappings() {
     assert!(destination[record.len()..].iter().all(|byte| *byte == 0xa5));
     // The walk ends on the 512-byte provenance fragment, so that prefix of the scratch was
     // overwritten last with the parsed fixture itself, and nothing ever wrote past the largest
-    // single request: no object was ever loaded whole into the heap.
+    // single request. Complete object copies are retained separately for the Native gate.
     let largest_request = (0..object_count)
         .map(|index| manifest.object(index).unwrap().byte_length as usize)
         .chain([INDEX_BYTES, BUILD_PROVENANCE_BYTES])
@@ -1458,6 +1618,50 @@ fn winner_records_match_the_bound_revision_policy_and_own_storage_mappings() {
         .unwrap();
     assert_eq!(&scratch[..BUILD_PROVENANCE_BYTES], CONSUMER_PROVENANCE);
     assert!(scratch[largest_request..].iter().all(|byte| *byte == 0xa5));
+}
+
+#[test]
+fn a_self_consistent_invalid_elf_winner_is_refused_by_profile_gate() {
+    let policy = alternate_policy_preimage();
+    let mut invalid_elf = CONSUMER_ELF.to_vec();
+    invalid_elf[..4].copy_from_slice(b"NOPE");
+    let manifest = manifest_with_native_object(CONSUMER_MANIFEST, &invalid_elf, None);
+    let parsed = PackageManifest::parse(&manifest).unwrap();
+    let objects = native_content_objects(&parsed, Some(&invalid_elf));
+    let provenance = signed_alternate_attestation_for_revision(1, parsed.revision_digest());
+    let (result, drained, _) =
+        check_native_record_with(&policy, &policy, &manifest, &objects, &provenance, 1);
+    assert_eq!(
+        result,
+        Err(WinnerRecordError::Profile(
+            package_native_core::native_profile::Error::Contents(
+                package_native_core::native_elf::Error::MalformedElf,
+            ),
+        ))
+    );
+    assert!(drained);
+}
+
+#[test]
+fn a_self_consistent_wrong_native_profile_note_is_refused() {
+    let policy = alternate_policy_preimage();
+    let (invalid_elf, target_profile) = native_elf_with_wrong_target_profile();
+    let manifest =
+        manifest_with_native_object(CONSUMER_MANIFEST, &invalid_elf, Some(target_profile));
+    let parsed = PackageManifest::parse(&manifest).unwrap();
+    let objects = native_content_objects(&parsed, Some(&invalid_elf));
+    let provenance = signed_alternate_attestation_for_revision(2, parsed.revision_digest());
+    let (result, drained, _) =
+        check_native_record_with(&policy, &policy, &manifest, &objects, &provenance, 1);
+    assert_eq!(
+        result,
+        Err(WinnerRecordError::Profile(
+            package_native_core::native_profile::Error::Declaration(
+                shared::native_profile::Error::Target,
+            ),
+        ))
+    );
+    assert!(drained);
 }
 
 #[test]
@@ -1615,6 +1819,22 @@ fn a_provenance_mapping_that_does_not_match_the_attestation_count_is_refused() {
 }
 
 #[test]
+fn a_nonzero_bad_signature_is_refused_after_self_consistent_raw_mapping() {
+    let policy = fixture_policy_preimage();
+    let mut forged = CONSUMER_PROVENANCE.to_vec();
+    forged[BUILD_PROVENANCE_SIGNATURE_OFFSET] ^= 1;
+    let (result, drained, scratch) = check_native_provenance(&policy, &forged, 1);
+    assert_eq!(
+        result,
+        Err(WinnerRecordError::Provenance(
+            BuildProvenanceError::SignatureMismatch
+        ))
+    );
+    assert!(drained);
+    assert_eq!(&scratch[..BUILD_PROVENANCE_BYTES], &forged[..]);
+}
+
+#[test]
 fn unparseable_provenance_bytes_that_hash_to_their_mapping_are_refused() {
     let zero = [0u8; BUILD_PROVENANCE_BYTES];
     let policy = fixture_policy_preimage();
@@ -1680,18 +1900,15 @@ fn a_provenance_payload_from_another_policy_epoch_is_refused() {
     assert!(drained);
 }
 
-/// A well-formed attestation for the bound revision and epoch is still refused when its signing
-/// key ID is absent from the independent selector roster: the selector's own bytes decide
-/// membership, so a record cannot promote its key to current trust.
+/// A historical one-key record is refused when that signing key is absent from the independent
+/// current selector roster, even though its stored snapshot still names the old key.
 #[test]
 fn a_provenance_key_id_absent_from_the_selector_roster_is_refused() {
-    let fixture = fixture_signing_key_id();
-    assert_ne!(SELECTOR_KEY_ID, fixture);
-    let mut policy = fixture_policy_preimage();
-    // The fixture epoch stays, so revision and epoch both match and only the roster denies the
-    // slot; the record stores this exact preimage as its policy snapshot.
-    policy[16..48].copy_from_slice(&SELECTOR_KEY_ID);
-    let (result, drained, scratch) = check_native_provenance(&policy, CONSUMER_PROVENANCE, 1);
+    assert_ne!(alternate_trusted_key().key_id(), fixture_signing_key_id());
+    let historical = fixture_policy_preimage();
+    let current = alternate_policy_preimage();
+    let (result, drained, scratch) =
+        check_native_provenance_with_policies(&current, &historical, CONSUMER_PROVENANCE, 1);
     assert_eq!(
         result,
         Err(WinnerRecordError::Provenance(
@@ -1704,22 +1921,61 @@ fn a_provenance_key_id_absent_from_the_selector_roster_is_refused() {
     assert_eq!(&scratch[..BUILD_PROVENANCE_BYTES], CONSUMER_PROVENANCE);
 }
 
-/// The fixture key ID sits in the second roster row, after a lexicographically smaller key, so
-/// membership scans every row instead of trusting row 0.
 #[test]
-fn a_fixture_key_id_in_a_later_roster_row_is_still_trusted() {
-    let policy = two_row_fixture_policy_preimage();
-    let (result, drained, _) = check_native_provenance(&policy, CONSUMER_PROVENANCE, 1);
+fn selector_roster_rejects_a_public_key_that_does_not_match_its_key_id() {
+    let historical = fixture_policy_preimage();
+    let mut current = historical.clone();
+    current[48] ^= 1;
+    let (result, drained, scratch) =
+        check_native_provenance_with_policies(&current, &historical, CONSUMER_PROVENANCE, 1);
+    assert_eq!(
+        result,
+        Err(WinnerRecordError::Provenance(
+            BuildProvenanceError::InvalidTrustRoster
+        ))
+    );
+    assert!(!drained);
+    assert!(scratch.iter().all(|byte| *byte == 0xa5));
+}
+
+/// A historical single-key record remains valid when current trust adds a second key. The fixture
+/// key may be in either canonical roster row; current trust must use both rows.
+#[test]
+fn an_old_single_key_record_survives_current_roster_addition() {
+    let historical = fixture_policy_preimage();
+    let current = two_row_fixture_policy_preimage();
+    let (result, drained, _) =
+        check_native_provenance_with_policies(&current, &historical, CONSUMER_PROVENANCE, 1);
     assert_eq!(result, Ok(()));
     assert!(drained);
 }
 
 #[test]
+fn an_old_record_fails_when_current_trust_epoch_changes() {
+    let historical = fixture_policy_preimage();
+    let current = changed_fixture_epoch_policy_preimage();
+    let (result, drained, _) =
+        check_native_provenance_with_policies(&current, &historical, CONSUMER_PROVENANCE, 1);
+    assert_eq!(
+        result,
+        Err(WinnerRecordError::Provenance(
+            BuildProvenanceError::TrustPolicyEpochMismatch
+        ))
+    );
+    assert!(drained);
+}
+
+#[test]
 fn provenance_slots_must_be_strictly_increasing_in_full_lexical_order() {
-    let second = greater_attestation();
-    let ordered: Vec<u8> = [CONSUMER_PROVENANCE, second.as_slice()].concat();
-    let reversed: Vec<u8> = [second.as_slice(), CONSUMER_PROVENANCE].concat();
-    let duplicate: Vec<u8> = [CONSUMER_PROVENANCE, CONSUMER_PROVENANCE].concat();
+    let second = second_attestation();
+    let (first, last) = if CONSUMER_PROVENANCE < second.as_slice() {
+        (CONSUMER_PROVENANCE, second.as_slice())
+    } else {
+        (second.as_slice(), CONSUMER_PROVENANCE)
+    };
+    let ordered: Vec<u8> = [first, last].concat();
+    let reversed: Vec<u8> = [last, first].concat();
+    let duplicate: Vec<u8> = [first, first].concat();
     let policy = fixture_policy_preimage();
     let (result, drained, scratch) = check_native_provenance(&policy, &ordered, 2);
     assert_eq!(result, Ok(()));
@@ -1738,17 +1994,10 @@ fn a_provenance_fragment_as_wide_as_an_index_page_is_still_parsed() {
     // Eight slots make a 4096-byte blob: one fragment whose single read request carries exactly
     // INDEX_BYTES bytes and object_bytes. The walk recognises fragment-ID pages by position, so
     // this window is parsed instead of being skipped as if it were a page.
-    let mut blob = Vec::with_capacity(8 * BUILD_PROVENANCE_BYTES);
-    for ordinal in 1..=8u8 {
-        let mut slot = CONSUMER_PROVENANCE.to_vec();
-        // Offset 280 is inside build_environment_digest, which stays non-zero, and every slot
-        // differs from every other exactly there, so the order is strict and increasing.
-        slot[280] = ordinal;
-        BuildProvenanceView::parse(&slot).unwrap();
-        blob.extend_from_slice(&slot);
-    }
+    let slots: Vec<Vec<u8>> = (1..=8u8).map(signed_alternate_attestation).collect();
+    let blob: Vec<u8> = slots.iter().flat_map(|slot| slot.iter().copied()).collect();
     assert_eq!(blob.len(), INDEX_BYTES);
-    let policy = fixture_policy_preimage();
+    let policy = two_row_fixture_policy_preimage();
     let (result, drained, scratch) = check_native_provenance(&policy, &blob, 8);
     assert_eq!(result, Ok(()));
     assert!(drained);
@@ -1904,43 +2153,6 @@ fn mapping_windows_assemble_a_multi_fragment_object_through_one_owner_page() {
     // object in the heap.
     assert_eq!(scratch[..37], payload[payload.len() - 37..]);
     assert!(scratch[MAX_READ_BYTES..].iter().all(|byte| *byte == 0xa5));
-}
-
-#[test]
-fn a_drifted_policy_snapshot_is_not_current_trust() {
-    let revision = record_manifest_revision();
-    let policy = selector_policy_preimage();
-    let mut drifted = policy.clone();
-    drifted[48] ^= 1; // one public-key byte inside the stored policy snapshot
-    let record = record_bytes(&drifted);
-    let record_id = raw_id(&record);
-    let catalog = catalog_with_revision(revision);
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
-    let owner = page.0.as_mut_ptr();
-    let mut catalog_dest = vec![0xa5; catalog.len()];
-    let mut fake = Fake::new(owner, object_chunks(record_id, &record));
-    let verified = bind_winner_catalog(
-        revision,
-        record_id,
-        &catalog,
-        &mut catalog_dest,
-        owner,
-        &mut fake,
-    );
-    let mut destination = vec![0xa5; package_record::MAX_BYTES];
-    let mut scratch = vec![0xa5; MAX_READ_BYTES];
-    assert_eq!(
-        verify_records(
-            &policy,
-            &verified,
-            &mut destination,
-            &mut scratch,
-            owner,
-            &mut fake
-        ),
-        Err(WinnerRecordError::PolicySnapshot)
-    );
-    assert!(scratch.iter().all(|byte| *byte == 0xa5));
 }
 
 #[test]

@@ -87,7 +87,8 @@ fn identity_invocation_rules_round_trip_the_exact_canonical_profiles() {
             &IDENTITY_INVOCATION_RULES
         )
     );
-    assert_eq!(IDENTITY_CALL_DEADLINE_TICKS, 2_500_000);
+    // §439: the deadline window follows the user-authorized emulation scaling family.
+    assert_eq!(IDENTITY_CALL_DEADLINE_TICKS, 2_500_000 * 100_000);
     assert_eq!(IDENTITY_CPU_TICKS, 500_000);
     use shared::identity_service::{DESCRIBE_RECOVERY, MAX_OBSERVATION_BYTES, RESOLVE_CREATION};
     for (rule, (operation, descriptor_words, io_bytes)) in

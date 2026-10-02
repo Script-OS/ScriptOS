@@ -425,6 +425,29 @@ fn reserved_reply_requires_requested_alignment_and_checked_extent() {
 }
 
 #[test]
+fn last_phase_names_the_entered_phase_of_step_3_and_resets_on_other_returns() {
+    // Reserve carries no descriptor: poll 1 enters Clock (1), poll 2 Start (3) and poll 3
+    // Wait (4); each success falls through to the shared end-of-phase landing (step 3).
+    let mut c = client();
+    c.begin(reserve()).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    let _ = c.poll_with(&mut |call| mm.execute(call));
+    assert_eq!(c.last_step(), 3);
+    assert_eq!(c.last_phase(), 1);
+    let _ = c.poll_with(&mut |call| mm.execute(call));
+    assert_eq!(c.last_step(), 3);
+    assert_eq!(c.last_phase(), 3);
+    let _ = c.poll_with(&mut |call| mm.execute(call));
+    assert_eq!(c.last_step(), 3);
+    assert_eq!(c.last_phase(), 4);
+    // The AuditUnavailable transport reply is a terminal step-6 return: phase reads 0 again.
+    mm.responses.push_back(Err(KernelStatus::AuditUnavailable));
+    let _ = c.poll_with(&mut |call| mm.execute(call));
+    assert_eq!(c.last_step(), 6);
+    assert_eq!(c.last_phase(), 0);
+}
+
+#[test]
 fn request_exhaustion_does_not_wrap_and_finite_budgets_are_required() {
     let mut c = client();
     c.high_water = u64::MAX;

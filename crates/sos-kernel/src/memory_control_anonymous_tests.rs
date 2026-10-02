@@ -856,11 +856,11 @@ fn workspace() -> Result<WorkspaceResourceIdentity, KernelStatus> {
     Ok(WorkspaceResourceIdentity::new(23, 29).unwrap())
 }
 
-fn transact(
+fn transact<const RP: usize, const RA: usize>(
     control: &mut MemoryControlAuthority,
     life: &mut Life,
     fault: &mut Fault,
-    resident: &mut Resident,
+    resident: &mut ResidentPageAuthority<RP, RA>,
     request: MemoryControlAnonymousRequest,
     result: Result<MemoryOperationState, WorkspaceMemoryExchangeFailure>,
 ) -> Result<MemoryControlAnonymousObservation, KernelStatus> {
@@ -1661,11 +1661,11 @@ fn dispatch_enforces_exact_active_capability_grant_ledger_and_descriptor_before_
     assert_eq!(control.anonymous_operations, retained);
 }
 
-fn commit_virtual(
+fn commit_virtual<const RP: usize, const RA: usize>(
     control: &mut MemoryControlAuthority,
     life: &mut Life,
     fault: &mut Fault,
-    resident: &mut Resident,
+    resident: &mut ResidentPageAuthority<RP, RA>,
     request: MemoryControlAnonymousRequest,
 ) {
     transact(
@@ -2613,6 +2613,320 @@ fn committed_page_selector_rejects_control_revocation_and_target_exit() {
             |_| panic!("exiting target reached gateway")
         )
         .is_err());
+}
+
+/// Stand-in for the production boot step: HS publishes one exact zeroed page per
+/// Materialize with a page-index-derived backing address, so two committed pages bind
+/// distinct real backing exactly like the fault path's receipts.
+struct PreservePageMaterialization;
+impl crate::boot_resident_gateway::BootResidentExchangeTransport for PreservePageMaterialization {
+    fn publish_scratch(
+        &mut self,
+        _: &[u8; shared::boot_resident_gateway::BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+    ) -> Result<(), KernelStatus> {
+        panic!("old resident protocol must not be used")
+    }
+    fn exchange_in_place(
+        &mut self,
+        _: &mut [u8; shared::boot_resident_gateway::BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+    ) -> Result<(), crate::boot_resident_gateway::BootResidentTransportFailure> {
+        panic!("old resident protocol must not be used")
+    }
+    fn exchange_workspace_memory_in_place(
+        &mut self,
+        page: &mut [u8; shared::boot_resident_gateway::BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+    ) -> Result<(), crate::boot_resident_gateway::BootResidentTransportFailure> {
+        use shared::workspace_memory_gateway::{
+            WorkspaceMemoryPage, WorkspaceResidentPage, WORKSPACE_MEMORY_RESIDENT_BASE,
+        };
+        let sent = WorkspaceMemoryPage::parse_digest_verified(page).unwrap();
+        let backing = WorkspaceResidentPage {
+            guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE
+                + sent.page_index() * crate::vm::PAGE_SIZE,
+            lease_epoch: 5,
+        };
+        *page = WorkspaceMemoryPage::materialized_response(sent, backing)
+            .unwrap()
+            .encode()
+            .unwrap();
+        Ok(())
+    }
+}
+
+fn preserve_materialization_step(
+    committed: CommittedAnonymousPage,
+) -> Result<crate::boot_resident_gateway::AnonymousResidentBackingReceipt, KernelStatus> {
+    use crate::boot_resident_gateway::{
+        BootResidentGatewayAdapter, WorkspaceMemoryExchangeFailure,
+    };
+    let mut adapter =
+        BootResidentGatewayAdapter::<_, 1>::for_test(PreservePageMaterialization, generation(), 9);
+    adapter.hivebase_workspace = Some(workspace().unwrap());
+    adapter
+        .materialize_anonymous_page(committed)
+        .map_err(|failure| match failure {
+            WorkspaceMemoryExchangeFailure::NotSent(status) => status,
+            _ => KernelStatus::WouldBlock,
+        })
+}
+
+#[test]
+fn committed_preserve_materializes_every_page_before_caller_success() {
+    let (control, life, start, mut resident, request) = committed_fixture();
+    // The journal projection names the original caller StartFact, virtual base and
+    // committed range.
+    let (caller_start, base_gva, range) = control
+        .committed_anonymous_preserve_to_materialize(request.operation_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(caller_start, start);
+    assert_eq!(base_gva, request.gva);
+    assert_eq!(
+        range,
+        PageRange {
+            base_page: 0,
+            page_count: 2,
+        }
+    );
+    // Reserve and Decommit journals never materialize; unknown ids stay stale.
+    let reserve_id = anonymous_test_request(start).operation_id;
+    assert_eq!(
+        control
+            .committed_anonymous_preserve_to_materialize(reserve_id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        control.committed_anonymous_preserve_to_materialize(99),
+        Err(KernelStatus::StalePermit)
+    );
+    // Before materialization no committed page carries backing yet.
+    for page_index in range.base_page..range.base_page + range.page_count {
+        let selected = control
+            .committed_anonymous_page(
+                &life,
+                &resident,
+                generation(),
+                start,
+                base_gva + page_index * crate::vm::PAGE_SIZE,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(selected.request().operation_id, request.operation_id);
+        assert_eq!(resident.backing_operation(selected.page()), None);
+    }
+    let materialize_range = |control: &MemoryControlAuthority, resident: &mut Resident| {
+        control.materialize_committed_preserve_range(
+            &life,
+            resident,
+            generation(),
+            |_| Ok(()),
+            request.operation_id,
+            preserve_materialization_step,
+        )
+    };
+    materialize_range(&control, &mut resident).unwrap();
+    // Every committed page now carries its exact bound resident backing.
+    for page_index in range.base_page..range.base_page + range.page_count {
+        let selected = control
+            .committed_anonymous_page(
+                &life,
+                &resident,
+                generation(),
+                start,
+                base_gva + page_index * crate::vm::PAGE_SIZE,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(selected.page_index(), page_index);
+        assert_eq!(
+            resident.backing_operation(selected.page()),
+            Some(request.operation_id),
+            "committed page {page_index} must carry bound backing"
+        );
+    }
+    // A retried Committed observation replays the same idempotent sequence.
+    materialize_range(&control, &mut resident).unwrap();
+    for page_index in range.base_page..range.base_page + range.page_count {
+        let selected = control
+            .committed_anonymous_page(
+                &life,
+                &resident,
+                generation(),
+                start,
+                base_gva + page_index * crate::vm::PAGE_SIZE,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(
+            resident.backing_operation(selected.page()),
+            Some(request.operation_id)
+        );
+    }
+}
+
+#[test]
+fn committed_preserve_materialization_targets_journal_caller_start_not_driver() {
+    // D426: MM may advance the final Preserve Commit on the caller's behalf through
+    // progress_pending_anonymous, so the driving thread's StartFact (a stand-in MM
+    // fact here) differs from the Reserve projection's original caller StartFact.
+    // The materialization target must come from the journal, never from the driver.
+    let (control, life, start, mut resident, request) = committed_fixture();
+    let (caller_start, base_gva, range) = control
+        .committed_anonymous_preserve_to_materialize(request.operation_id)
+        .unwrap()
+        .unwrap();
+    // The journal names the original caller, exactly the fixture's Reserve projection.
+    assert_eq!(caller_start, start);
+    let driver_start = StartFact {
+        lifecycle_epoch: LifecycleEpoch::new(start.lifecycle_epoch.raw() + 1).unwrap(),
+        ..start
+    };
+    assert_ne!(driver_start, caller_start);
+    // The driver fact is not an input at all: the selector validates the original
+    // caller's liveness and binds backing under the journal's caller StartFact.
+    control
+        .materialize_committed_preserve_range(
+            &life,
+            &mut resident,
+            generation(),
+            |_| Ok(()),
+            request.operation_id,
+            preserve_materialization_step,
+        )
+        .unwrap();
+    for page_index in range.base_page..range.base_page + range.page_count {
+        let selected = control
+            .committed_anonymous_page(
+                &life,
+                &resident,
+                generation(),
+                caller_start,
+                base_gva + page_index * crate::vm::PAGE_SIZE,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(
+            resident.backing_operation(selected.page()),
+            Some(request.operation_id),
+            "MM-driven commit must bind backing for the original caller's page {page_index}"
+        );
+    }
+}
+
+#[test]
+fn committed_preserve_materializes_ranges_larger_than_sixteen_pages() {
+    // A single Preserve commit is bounded only by the MM provider's resident-page
+    // admission, never by a fixed 64KiB caller range: the journal's committed range
+    // is the sole length source and every admitted page must materialize. 32 pages
+    // exceeds the erroneous 16-page caller bound that used to panic here.
+    const PAGE_COUNT: u64 = 32;
+    let (mut control, mut life, start, request) = setup();
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    // The Preserve admission reserves one resident slot per committed page; the
+    // fixture's 8-page arena cannot hold 32, so this test owns a larger arena.
+    let mut resident =
+        ResidentPageAuthority::<48, 2>::new(crate::fault::ResidentCapabilityKey::for_test());
+    let mut reserve = request;
+    reserve.length = PAGE_COUNT * crate::vm::PAGE_SIZE;
+    reserve.page_count = PAGE_COUNT;
+    let preserve = MemoryControlAnonymousRequest {
+        operation_id: 8,
+        method: MemoryControlAnonymousMethod::Preserve,
+        ..reserve
+    };
+    commit_virtual(&mut control, &mut life, &mut fault, &mut resident, reserve);
+    for (action, state) in [
+        (
+            WorkspaceMemoryAction::Prepare,
+            MemoryOperationState::Prepared,
+        ),
+        (
+            WorkspaceMemoryAction::Commit,
+            MemoryOperationState::Committed,
+        ),
+    ] {
+        transact(
+            &mut control,
+            &mut life,
+            &mut fault,
+            &mut resident,
+            MemoryControlAnonymousRequest { action, ..preserve },
+            Ok(state),
+        )
+        .unwrap();
+    }
+    let (caller_start, base_gva, range) = control
+        .committed_anonymous_preserve_to_materialize(preserve.operation_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(caller_start, start);
+    assert_eq!(base_gva, request.gva);
+    assert_eq!(
+        range,
+        PageRange {
+            base_page: 0,
+            page_count: PAGE_COUNT,
+        }
+    );
+    assert!(
+        range.page_count >= 17,
+        "range must exceed the deleted 16-page bound"
+    );
+    // Before materialization no committed page carries backing yet.
+    for page_index in range.base_page..range.base_page + range.page_count {
+        let selected = control
+            .committed_anonymous_page(
+                &life,
+                &resident,
+                generation(),
+                start,
+                base_gva + page_index * crate::vm::PAGE_SIZE,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(selected.page_index(), page_index);
+        assert_eq!(resident.backing_operation(selected.page()), None);
+    }
+    control
+        .materialize_committed_preserve_range(
+            &life,
+            &mut resident,
+            generation(),
+            |_| Ok(()),
+            preserve.operation_id,
+            preserve_materialization_step,
+        )
+        .unwrap();
+    // Every committed page now carries its exact bound resident backing.
+    for page_index in range.base_page..range.base_page + range.page_count {
+        let selected = control
+            .committed_anonymous_page(
+                &life,
+                &resident,
+                generation(),
+                start,
+                base_gva + page_index * crate::vm::PAGE_SIZE,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(
+            resident.backing_operation(selected.page()),
+            Some(preserve.operation_id),
+            "committed page {page_index} must carry bound backing"
+        );
+    }
+    // A retried Committed observation replays the same idempotent sequence.
+    control
+        .materialize_committed_preserve_range(
+            &life,
+            &mut resident,
+            generation(),
+            |_| Ok(()),
+            preserve.operation_id,
+            preserve_materialization_step,
+        )
+        .unwrap();
 }
 
 #[test]

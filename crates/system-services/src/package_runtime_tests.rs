@@ -29,7 +29,7 @@ fn acquire(
         request: MmSystemMemoryRequestId::new(1).unwrap(),
         profile_key: PACKAGE_RAW_READ_PROFILE_KEY,
     };
-    let end = AbsoluteDeadline::new(1_000_100, 1);
+    let end = AbsoluteDeadline::new(100 + PACKAGE_CALL_DEADLINE_TICKS, 1);
     let mut completed = 0;
     let mut events = Vec::new();
     let result = acquire_with(0x10000, &mut |call| match decode_request(

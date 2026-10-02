@@ -14,7 +14,7 @@ static ROOT_1_HANDLE_4_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 1000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 100000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(25000000000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(25000000000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -30,7 +30,7 @@ static ROOT_1_HANDLE_4_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 1000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 100000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(25000000000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(25000000000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -46,7 +46,7 @@ static ROOT_1_HANDLE_4_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 1000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 100000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(25000000000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(25000000000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -62,7 +62,7 @@ static ROOT_1_HANDLE_4_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 1000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 100000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(25000000000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(25000000000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -78,7 +78,7 @@ static ROOT_1_HANDLE_4_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 1000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 100000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(25000000000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(25000000000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -94,7 +94,7 @@ static ROOT_1_HANDLE_4_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 1000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 100000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(25000000000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(25000000000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -110,7 +110,7 @@ static ROOT_1_HANDLE_4_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 1000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 100000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(25000000000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(25000000000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -126,7 +126,7 @@ static ROOT_1_HANDLE_4_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 1000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 100000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(25000000000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(25000000000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
 ];
@@ -148,7 +148,7 @@ static ROOT_3_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 10000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 4096, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 4096, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
+            operation_units: 1, maximum_call_ticks: 1000000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 4096, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 4096, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -164,7 +164,7 @@ static ROOT_3_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 10000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 4096, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 4096, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
+            operation_units: 1, maximum_call_ticks: 1000000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 4096, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 4096, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -180,7 +180,7 @@ static ROOT_3_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 10000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 0, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 0, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 1000000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 0, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 0, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -196,7 +196,7 @@ static ROOT_3_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 10000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 0, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 0, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 1000000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 0, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 0, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
 ];
@@ -218,7 +218,7 @@ static ROOT_4_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 10000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 4096, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 4096, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
+            operation_units: 1, maximum_call_ticks: 1000000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 4096, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 4096, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
         },
     },
 ];
@@ -240,7 +240,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 10000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 65536, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 65536, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
+            operation_units: 1, maximum_call_ticks: 1000000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 65536, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 65536, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -256,7 +256,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 10000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 65536, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 65536, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
+            operation_units: 1, maximum_call_ticks: 1000000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 65536, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 65536, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -272,7 +272,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 10000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 65536, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 65536, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
+            operation_units: 1, maximum_call_ticks: 1000000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 65536, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 65536, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -288,7 +288,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 10000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 1000000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -304,13 +304,13 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 10000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 1000000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
         operation: shared::kernel_abi::OperationId(6), mode: shared::kernel_abi::InvokeMode::Start, call_kind: shared::invocation_policy::InvocationCallKind::Own, minimum_inline_words: 2, maximum_inline_words: 2, minimum_descriptor_words: 2, maximum_descriptor_words: 2, attachment_count: 1,
         attachments: [
-            shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Buffer, match shared::invocation_policy::InvocationTransferModeSet::from_bits(1) { Some(value) => value, None => panic!("generated transfer-mode set is canonical"), }, 1, 1, 0),
+            shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Buffer, match shared::invocation_policy::InvocationTransferModeSet::from_bits(1) { Some(value) => value, None => panic!("generated transfer-mode set is canonical"), }, 3, 1, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
@@ -320,7 +320,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 10000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 65536, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 65536, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
+            operation_units: 1, maximum_call_ticks: 1000000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 65536, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 65536, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -336,7 +336,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 10000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 1000000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -352,7 +352,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 10000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 1000000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -368,7 +368,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 10000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 1000000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -384,7 +384,7 @@ static ROOT_5_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 10000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(2500000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 1000000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 0, 0), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(250000000000, 0, 0, 0), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
 ];
@@ -406,7 +406,7 @@ static ROOT_6_HANDLE_3_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 2500000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 65536, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 65536, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
+            operation_units: 1, maximum_call_ticks: 250000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 65536, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 65536, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::NoBulk,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -422,7 +422,7 @@ static ROOT_6_HANDLE_3_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 16, maximum_call_ticks: 2500000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 65536, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 65536, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+            operation_units: 16, maximum_call_ticks: 250000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 65536, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 65536, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
         },
     },
 ];
@@ -444,7 +444,7 @@ static ROOT_7_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 1000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 8192, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 8192, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
+            operation_units: 1, maximum_call_ticks: 100000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 8192, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 8192, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -460,7 +460,7 @@ static ROOT_7_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 1000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 8192, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 8192, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
+            operation_units: 1, maximum_call_ticks: 100000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 8192, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 8192, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
         },
     },
 ];
@@ -482,7 +482,7 @@ static ROOT_8_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 2500000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 104, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 104, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
+            operation_units: 1, maximum_call_ticks: 250000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 104, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 104, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
         },
     },
     shared::invocation_policy::InvocationPolicyRuleProfile {
@@ -498,7 +498,7 @@ static ROOT_8_HANDLE_1_RULES: [shared::invocation_policy::InvocationPolicyRulePr
             shared::invocation_policy::InvocationAttachmentPolicyProfile::new(shared::kernel_abi::HandleType::Endpoint, shared::invocation_policy::InvocationTransferModeSet::NONE, 0, 0, 0),
         ],
         decision: shared::invocation_policy::InvocationPolicyDecisionProfile {
-            operation_units: 1, maximum_call_ticks: 2500000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 880, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 880, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
+            operation_units: 1, maximum_call_ticks: 250000000000, reservation: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 880, 1), per_origin_outstanding_limit: 1, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new(500000, 0, 880, 1), maximum_delegation_depth: 0, bulk_terminal_disposition: shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal,
         },
     },
 ];
@@ -865,155 +865,155 @@ static ROOTS: [shared::boot_policy::MachineBootRootProfile<'static>; 11] = [
     shared::boot_policy::MachineBootRootProfile {
         root_role_id: 1,
         direct_dependency_mask: 0, pm_genesis: true, memory_handoff_recipient: false,
-        root_image_plan_digest: [0x0a, 0x9e, 0x4a, 0xe6, 0x70, 0xdc, 0xc6, 0x26, 0xe7, 0x08, 0x0b, 0xb8, 0x0a, 0x7e, 0x1d, 0x61, 0x16, 0x1c, 0x43, 0xd4, 0x96, 0xe8, 0x5e, 0x61, 0x16, 0xa4, 0x36, 0xba, 0x17, 0xfa, 0x77, 0x02],
-        execution_context_digest: [0x0a, 0x56, 0xf7, 0x19, 0x04, 0xc6, 0x68, 0x19, 0xbd, 0x39, 0xf7, 0x40, 0x53, 0x3d, 0xe3, 0x93, 0x17, 0xf8, 0xb4, 0x4f, 0xb7, 0x56, 0x59, 0xe4, 0x0a, 0x8d, 0x78, 0x02, 0x8d, 0xde, 0x8f, 0x93],
+        root_image_plan_digest: [0x6b, 0x7d, 0x05, 0x03, 0x9c, 0x2e, 0x86, 0x7f, 0xa3, 0x1d, 0x42, 0x04, 0x7e, 0x6f, 0x21, 0x9a, 0x8c, 0xd6, 0x0f, 0x29, 0x64, 0x99, 0x73, 0x2a, 0xed, 0x1f, 0x88, 0x35, 0x75, 0xcc, 0x7f, 0x23],
+        execution_context_digest: [0x05, 0x77, 0x64, 0xc9, 0x1f, 0x22, 0xca, 0x15, 0x68, 0x4c, 0x5a, 0xb5, 0x09, 0xcd, 0x3b, 0xdf, 0xdc, 0x59, 0x71, 0x78, 0xb3, 0x7d, 0x27, 0x54, 0x47, 0x64, 0x63, 0xbb, 0x78, 0xa2, 0xcc, 0xa2],
         initial_handle_plan_digest: [0x11, 0x55, 0x5d, 0xb9, 0x34, 0xdc, 0xea, 0x50, 0xc4, 0x7b, 0xa9, 0xc9, 0xb3, 0xe4, 0xb8, 0xf6, 0x73, 0x65, 0xc2, 0xe7, 0xac, 0xca, 0x9b, 0x08, 0x2b, 0x24, 0x6e, 0x71, 0x2b, 0x61, 0x3d, 0xea],
-        root_image_bytes_digest: [0x01, 0x99, 0x5d, 0xa7, 0x64, 0x01, 0xb6, 0xd0, 0x83, 0x40, 0xc0, 0x9c, 0xd9, 0x69, 0xf9, 0xaf, 0x91, 0x06, 0x1b, 0x3b, 0xbe, 0x40, 0x36, 0xdf, 0xed, 0x82, 0xf7, 0x0b, 0x76, 0x54, 0xcf, 0x1f],
-        package_revision_digest: [0x7e, 0x57, 0x48, 0x79, 0x2e, 0x34, 0x17, 0x9c, 0x73, 0x5a, 0x6f, 0x52, 0x09, 0xec, 0xb3, 0x9a, 0x3a, 0x08, 0xa8, 0x82, 0x33, 0x75, 0xdd, 0x56, 0xf0, 0x9d, 0x25, 0xc7, 0x6b, 0xde, 0xe2, 0x07],
+        root_image_bytes_digest: [0xd7, 0xc7, 0x93, 0x94, 0xfd, 0x9e, 0xa3, 0x12, 0x9d, 0x38, 0xe2, 0xe7, 0xd7, 0x43, 0xd6, 0x95, 0x13, 0x4c, 0xe7, 0x2d, 0xc8, 0x1e, 0xdf, 0x14, 0x24, 0x17, 0x31, 0x29, 0x7b, 0xa8, 0xe0, 0x44],
+        package_revision_digest: [0x37, 0xf5, 0xb0, 0x60, 0x91, 0xc1, 0x3d, 0x65, 0x41, 0x7a, 0x1a, 0x1d, 0xe3, 0x29, 0x69, 0xde, 0x33, 0xe6, 0x02, 0xe9, 0x95, 0x2e, 0xd1, 0x2b, 0x40, 0xf4, 0x3a, 0x36, 0x9b, 0x85, 0x85, 0x06],
         ready_contract_digest: [0x05, 0xe1, 0xda, 0xdc, 0x76, 0xe9, 0x5a, 0xc3, 0xad, 0x77, 0x7c, 0x3b, 0xaf, 0xda, 0x44, 0xe5, 0x72, 0x36, 0x78, 0x43, 0xb1, 0xa0, 0xe5, 0x13, 0x0f, 0x20, 0x7b, 0x53, 0x43, 0x1c, 0x2b, 0x54],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x50, 0x4d, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x31, 0x21, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 10, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 2, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 3, initial_handle_count: 12, launch_timeout_ticks: 1200000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 3, initial_handle_count: 12, launch_timeout_ticks: 120000000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &ROOT_0_HANDLES, driver_dma_windows: &ROOT_0_DMA, bulk_buffer_windows: &ROOT_0_BULK,
     },
     shared::boot_policy::MachineBootRootProfile {
         root_role_id: 2,
         direct_dependency_mask: 1, pm_genesis: false, memory_handoff_recipient: true,
-        root_image_plan_digest: [0x43, 0x8a, 0xe7, 0xa4, 0x8b, 0x90, 0x1c, 0xa0, 0x77, 0x1a, 0x56, 0x94, 0x7d, 0x56, 0xbf, 0xa8, 0x3e, 0x8a, 0x97, 0x69, 0x1a, 0xf6, 0xd8, 0xd0, 0x72, 0xee, 0x92, 0x57, 0x72, 0x08, 0xd8, 0x44],
-        execution_context_digest: [0x97, 0x26, 0xed, 0x52, 0x02, 0x86, 0x11, 0x21, 0x72, 0xa3, 0xed, 0xe4, 0xa0, 0x4c, 0x5d, 0x8c, 0x37, 0x4d, 0xb4, 0xfb, 0x9b, 0x63, 0xb9, 0xad, 0x5b, 0x80, 0x26, 0x28, 0x97, 0xde, 0x12, 0x8c],
+        root_image_plan_digest: [0x52, 0x7b, 0x9d, 0xf1, 0x0e, 0x38, 0xa2, 0x71, 0x35, 0x3f, 0x90, 0x20, 0xfd, 0xb2, 0xc8, 0x6b, 0x80, 0x63, 0x31, 0xf8, 0xe8, 0xf6, 0x62, 0xe6, 0xc8, 0x8c, 0xb0, 0x7b, 0x98, 0x85, 0xba, 0x1a],
+        execution_context_digest: [0x5d, 0x81, 0x7c, 0xba, 0xb6, 0x02, 0x7b, 0x9a, 0x62, 0xee, 0x95, 0xff, 0xef, 0x21, 0xac, 0x15, 0x9b, 0x86, 0x97, 0x4e, 0xb6, 0x72, 0x4c, 0x68, 0xf4, 0x29, 0x19, 0x7a, 0xd1, 0x29, 0x3b, 0x25],
         initial_handle_plan_digest: [0x9b, 0x5a, 0x6e, 0x83, 0xd6, 0xcb, 0x8a, 0x06, 0xa8, 0xe2, 0x0b, 0x53, 0x42, 0x21, 0xe4, 0xba, 0x25, 0x4c, 0x75, 0x3b, 0x6c, 0xa2, 0xfb, 0x90, 0x39, 0x59, 0x19, 0x44, 0xe3, 0x88, 0xea, 0xf4],
-        root_image_bytes_digest: [0x5d, 0x0a, 0xb5, 0x2a, 0xed, 0xac, 0x30, 0x35, 0x6f, 0xf7, 0xb4, 0xcc, 0xf5, 0xca, 0xf7, 0x2a, 0x23, 0x66, 0x62, 0x07, 0x4c, 0xe7, 0xba, 0xa1, 0xde, 0x64, 0xbe, 0xab, 0x12, 0xa2, 0x56, 0x13],
-        package_revision_digest: [0xe7, 0x6b, 0x70, 0xf3, 0x3a, 0xc1, 0x23, 0x35, 0x9b, 0x8b, 0x86, 0x00, 0x2e, 0x82, 0x99, 0xb1, 0x9b, 0x80, 0xde, 0xcd, 0xa8, 0x0c, 0xc2, 0xcf, 0x09, 0x3e, 0x65, 0x53, 0xa1, 0x69, 0x3f, 0x9c],
-        ready_contract_digest: [0x69, 0x43, 0xa2, 0x22, 0x38, 0xe1, 0x14, 0xa2, 0x16, 0xe2, 0x2e, 0xac, 0xad, 0x02, 0xce, 0x98, 0x28, 0x34, 0x21, 0xf0, 0x0a, 0x79, 0x0d, 0xc2, 0x79, 0xcd, 0xc8, 0x61, 0x45, 0x1e, 0x00, 0x67],
+        root_image_bytes_digest: [0x2c, 0x7c, 0xdf, 0xb5, 0xde, 0xb4, 0xc0, 0x64, 0x84, 0xa9, 0x52, 0x33, 0x6f, 0xf2, 0xcd, 0x54, 0x40, 0x95, 0xea, 0x2d, 0x9a, 0xca, 0x43, 0xbc, 0x4c, 0x33, 0xa8, 0x98, 0x93, 0x24, 0x17, 0x62],
+        package_revision_digest: [0x8c, 0x5b, 0xed, 0x72, 0xbe, 0xb8, 0x0b, 0x73, 0x0d, 0x34, 0xb5, 0x11, 0xfe, 0xf7, 0xf8, 0xe2, 0xcc, 0x90, 0x07, 0xb0, 0x05, 0xbb, 0x83, 0x21, 0x3f, 0x66, 0x71, 0xc5, 0xfc, 0xad, 0xbb, 0x47],
+        ready_contract_digest: [0x25, 0xae, 0xad, 0x73, 0x23, 0xc6, 0x48, 0xea, 0xf2, 0x36, 0x00, 0xd1, 0xf3, 0xdc, 0x3f, 0x0d, 0x2b, 0x91, 0x41, 0x77, 0x6f, 0xc6, 0xc8, 0x7d, 0xfe, 0x24, 0x2d, 0x76, 0x8a, 0xe6, 0xa4, 0x5d],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x4d, 0x4d, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x34, 0x21, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 10, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 2, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 5, initial_handle_count: 5, launch_timeout_ticks: 1200000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 5, initial_handle_count: 5, launch_timeout_ticks: 120000000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &ROOT_1_HANDLES, driver_dma_windows: &ROOT_1_DMA, bulk_buffer_windows: &ROOT_1_BULK,
     },
     shared::boot_policy::MachineBootRootProfile {
         root_role_id: 3,
         direct_dependency_mask: 2, pm_genesis: false, memory_handoff_recipient: false,
-        root_image_plan_digest: [0x10, 0x5c, 0x6c, 0x0e, 0xd9, 0x00, 0xe2, 0x25, 0x85, 0x63, 0x98, 0x77, 0x50, 0xd7, 0x83, 0xf5, 0xcb, 0x92, 0x1e, 0x88, 0xa8, 0x16, 0xfb, 0xc3, 0xfe, 0xa1, 0x59, 0x30, 0x8b, 0x1c, 0xed, 0x50],
-        execution_context_digest: [0xa4, 0x3a, 0xdf, 0xdb, 0xd2, 0xcc, 0x64, 0x4a, 0xcd, 0x06, 0x05, 0x46, 0x3b, 0x62, 0xcd, 0x71, 0x87, 0x09, 0xa9, 0x67, 0x32, 0x98, 0x17, 0xd8, 0xa8, 0x77, 0x1c, 0x27, 0x1f, 0x0d, 0x6f, 0x01],
+        root_image_plan_digest: [0x3d, 0x00, 0x6a, 0x97, 0x5f, 0x37, 0xfc, 0x31, 0xd3, 0x06, 0x24, 0x99, 0xc3, 0xe8, 0x05, 0xf9, 0xdb, 0x5b, 0x64, 0xb8, 0xec, 0xba, 0x41, 0x0d, 0xd5, 0xac, 0x0a, 0x17, 0x97, 0xbb, 0xb9, 0xa1],
+        execution_context_digest: [0xc0, 0x85, 0x28, 0x39, 0xfb, 0xe2, 0x7e, 0x95, 0xda, 0xa3, 0x4f, 0x3a, 0xa5, 0x15, 0x3c, 0x30, 0x37, 0xe4, 0x80, 0x7e, 0x82, 0x88, 0x51, 0xb7, 0xe9, 0xdb, 0xdb, 0x92, 0xa6, 0xf4, 0xea, 0x69],
         initial_handle_plan_digest: [0x48, 0x85, 0xbf, 0x9c, 0x88, 0x26, 0x3a, 0x8a, 0xc8, 0xf9, 0xfe, 0x03, 0x29, 0x06, 0xf3, 0x51, 0xd4, 0x9b, 0x93, 0x67, 0x93, 0x51, 0xcf, 0x15, 0x43, 0xdf, 0xd1, 0x3e, 0x33, 0xc9, 0xf5, 0x4e],
-        root_image_bytes_digest: [0xa3, 0xff, 0x5f, 0x45, 0x28, 0xec, 0x2b, 0xd6, 0x9d, 0x67, 0xfd, 0x36, 0x24, 0x76, 0x3a, 0x59, 0xc1, 0xac, 0x9e, 0x8a, 0xc6, 0x3a, 0x0a, 0xe7, 0xc6, 0x3b, 0xcc, 0x54, 0xd7, 0x65, 0x7c, 0x73],
-        package_revision_digest: [0x7e, 0x31, 0x34, 0x23, 0xf4, 0x75, 0x2d, 0x7d, 0x74, 0xe7, 0x7b, 0xca, 0x81, 0x31, 0xfb, 0x25, 0x33, 0x4e, 0x74, 0x97, 0x27, 0xc4, 0xa4, 0xff, 0x43, 0x97, 0x33, 0x9a, 0x7e, 0xbb, 0xe0, 0x4f],
+        root_image_bytes_digest: [0x79, 0xce, 0x39, 0x05, 0x35, 0xca, 0x84, 0x23, 0x7e, 0xf2, 0x98, 0xc4, 0xa9, 0xd1, 0x45, 0x4a, 0x60, 0xf2, 0x6c, 0x0a, 0x31, 0x3b, 0xae, 0x05, 0xc2, 0xcc, 0x98, 0x73, 0xe9, 0x8e, 0xee, 0x9c],
+        package_revision_digest: [0x98, 0xd7, 0x72, 0x25, 0x0e, 0xdc, 0x11, 0xa7, 0x9a, 0x17, 0x5c, 0xe6, 0x31, 0x03, 0xbb, 0x9f, 0x07, 0x99, 0xdb, 0x02, 0x9d, 0x3e, 0xae, 0x6f, 0xb6, 0x8b, 0xdf, 0xa0, 0x95, 0xc1, 0x7c, 0x8f],
         ready_contract_digest: [0xe4, 0x21, 0x1f, 0x08, 0xf3, 0x0e, 0x25, 0x56, 0x7a, 0x4d, 0x76, 0x90, 0xe1, 0x5a, 0x91, 0x12, 0x7b, 0x2d, 0x2f, 0xe4, 0x2f, 0x6c, 0x59, 0x33, 0x7c, 0x21, 0x3e, 0xd1, 0x37, 0x3f, 0xd2, 0x13],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x41, 0x55, 0x44, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x31, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 10, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 2, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 1, initial_handle_count: 3, launch_timeout_ticks: 1200000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 1, initial_handle_count: 3, launch_timeout_ticks: 120000000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &ROOT_2_HANDLES, driver_dma_windows: &ROOT_2_DMA, bulk_buffer_windows: &ROOT_2_BULK,
     },
     shared::boot_policy::MachineBootRootProfile {
         root_role_id: 4,
         direct_dependency_mask: 4, pm_genesis: false, memory_handoff_recipient: false,
-        root_image_plan_digest: [0x90, 0xf0, 0x27, 0x8a, 0x5d, 0x38, 0x2f, 0xc8, 0x11, 0x32, 0x6d, 0xdd, 0xa0, 0xbd, 0x70, 0x8e, 0xd0, 0x34, 0x70, 0x33, 0xf1, 0x69, 0x75, 0xe6, 0x79, 0xb5, 0x6c, 0x91, 0xc2, 0xe4, 0xb8, 0xa8],
-        execution_context_digest: [0x6c, 0xf4, 0xe1, 0x77, 0x67, 0xea, 0x5f, 0x82, 0xb9, 0xd5, 0x0f, 0xb3, 0x6a, 0x10, 0x0d, 0xa6, 0xbc, 0xc7, 0x15, 0x66, 0xf9, 0xd4, 0xd7, 0x8f, 0x76, 0x01, 0x79, 0xc0, 0xb8, 0xbe, 0x2c, 0x2c],
+        root_image_plan_digest: [0xe0, 0x5c, 0x43, 0xa2, 0x36, 0xf1, 0xc9, 0x0e, 0x7a, 0x58, 0x58, 0xcf, 0xb0, 0x21, 0x2e, 0x49, 0xba, 0x0d, 0xd0, 0xf1, 0xa8, 0x95, 0x61, 0x87, 0xf0, 0xe0, 0x9b, 0x15, 0xbb, 0x36, 0x1c, 0x10],
+        execution_context_digest: [0x55, 0xbc, 0xf9, 0xfd, 0xc3, 0x4d, 0x55, 0xab, 0xf2, 0xb6, 0x7f, 0x1b, 0x36, 0x0b, 0x0c, 0x89, 0x27, 0x53, 0xf7, 0x81, 0x8d, 0xf5, 0xab, 0x54, 0x5e, 0x7d, 0xf0, 0xcc, 0x01, 0xf9, 0xb9, 0x70],
         initial_handle_plan_digest: [0x10, 0x39, 0xf0, 0x04, 0xc7, 0x09, 0x4f, 0xdc, 0x34, 0xc0, 0x5b, 0x29, 0x4d, 0x84, 0xa5, 0x11, 0xc9, 0xf2, 0xe5, 0x7a, 0xc7, 0x49, 0xf3, 0x16, 0x0d, 0x00, 0x4d, 0xd1, 0x7e, 0xc4, 0xaf, 0x01],
-        root_image_bytes_digest: [0x0e, 0x98, 0x5a, 0x07, 0x4a, 0x4f, 0x5e, 0x6e, 0x64, 0x6e, 0x4b, 0x11, 0xd9, 0x0e, 0x79, 0xf2, 0x58, 0x31, 0x4b, 0xe1, 0x85, 0xb3, 0x66, 0x82, 0x88, 0xe0, 0x37, 0x0d, 0xb7, 0x6a, 0x3e, 0xbe],
-        package_revision_digest: [0xae, 0xf5, 0xdb, 0x09, 0xda, 0x89, 0x2e, 0x51, 0x4c, 0xeb, 0x5b, 0x1a, 0x0f, 0x2d, 0x5e, 0xb0, 0xf8, 0x79, 0x59, 0x0e, 0x08, 0xa6, 0x44, 0x14, 0x09, 0x5c, 0xfe, 0x6f, 0x4d, 0xcb, 0xd4, 0x82],
-        ready_contract_digest: [0x18, 0xd6, 0xd6, 0x10, 0xe5, 0xe4, 0x05, 0x13, 0x83, 0x66, 0x1b, 0xa2, 0x2c, 0xc7, 0x40, 0xb6, 0x2b, 0x86, 0x17, 0x57, 0x8f, 0xcd, 0xd8, 0x48, 0x06, 0xdb, 0x4b, 0xd7, 0xb1, 0x54, 0x9c, 0x47],
+        root_image_bytes_digest: [0x31, 0xc7, 0xc2, 0x11, 0xb3, 0x61, 0xf4, 0xab, 0x9b, 0x84, 0x06, 0x00, 0x39, 0x9b, 0x57, 0x3a, 0xb6, 0x41, 0x1c, 0x9b, 0x6c, 0xa5, 0xfb, 0x85, 0x42, 0xf3, 0xc9, 0xcf, 0x67, 0xa8, 0xd9, 0x74],
+        package_revision_digest: [0xff, 0xeb, 0xdb, 0x8d, 0x8c, 0x57, 0xec, 0x96, 0xf2, 0x6f, 0x4d, 0x5a, 0xe3, 0x0c, 0xb4, 0x0f, 0xac, 0x24, 0x82, 0xe4, 0xc4, 0xf0, 0xc1, 0x04, 0x48, 0x14, 0xfb, 0x8c, 0xed, 0x0f, 0x1e, 0x40],
+        ready_contract_digest: [0xc1, 0x47, 0x1b, 0x86, 0xbd, 0xd3, 0xdb, 0xf3, 0x1c, 0x9d, 0x31, 0x50, 0xfd, 0x70, 0x93, 0xea, 0x30, 0x20, 0x10, 0x77, 0x22, 0xa6, 0x4a, 0x4c, 0xa9, 0xea, 0x68, 0xa6, 0xfa, 0xc2, 0x8c, 0x10],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x42, 0x4c, 0x4b, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x31, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 10, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 2, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 2, initial_handle_count: 5, launch_timeout_ticks: 1200000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 2, initial_handle_count: 5, launch_timeout_ticks: 120000000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &ROOT_3_HANDLES, driver_dma_windows: &ROOT_3_DMA, bulk_buffer_windows: &ROOT_3_BULK,
     },
     shared::boot_policy::MachineBootRootProfile {
         root_role_id: 5,
         direct_dependency_mask: 4, pm_genesis: false, memory_handoff_recipient: false,
-        root_image_plan_digest: [0x6f, 0xa7, 0xe6, 0xd2, 0x16, 0xa8, 0xbc, 0x7a, 0x06, 0x78, 0xfa, 0xd7, 0x5d, 0xe5, 0xe5, 0xe5, 0x70, 0xa0, 0x3e, 0x4c, 0xf0, 0x78, 0xa2, 0x2f, 0xf2, 0x03, 0x30, 0x5e, 0x66, 0xd7, 0xe7, 0xc1],
-        execution_context_digest: [0xea, 0xec, 0xd0, 0x44, 0x98, 0xde, 0xdd, 0x27, 0x46, 0xa2, 0x47, 0x6e, 0xf8, 0x68, 0xc9, 0x0d, 0xfa, 0xf8, 0x7c, 0x41, 0x58, 0x6b, 0x7e, 0x10, 0x13, 0xd8, 0x60, 0xe1, 0x6b, 0x2c, 0x8e, 0xe5],
+        root_image_plan_digest: [0x61, 0x47, 0xdc, 0x53, 0xe0, 0x7e, 0x52, 0x6f, 0x25, 0xe4, 0x06, 0x9a, 0x7f, 0xc3, 0x3e, 0x4a, 0xee, 0xff, 0x66, 0xfa, 0x06, 0x2a, 0x6f, 0x57, 0x7a, 0x06, 0xab, 0x01, 0x06, 0x79, 0x41, 0xa2],
+        execution_context_digest: [0x2d, 0x29, 0x29, 0x1e, 0xd9, 0x77, 0x0e, 0x72, 0xaa, 0x02, 0x05, 0x8d, 0x9a, 0x13, 0x89, 0x0b, 0x79, 0x99, 0x12, 0x2a, 0x17, 0xb2, 0x11, 0xcc, 0x91, 0x34, 0xc6, 0xb1, 0xba, 0xcc, 0xb8, 0x91],
         initial_handle_plan_digest: [0x67, 0xde, 0x59, 0x45, 0x7e, 0xaa, 0x86, 0xc7, 0xda, 0x9e, 0x7a, 0x30, 0x56, 0x0f, 0xd7, 0x5d, 0x88, 0x6e, 0xf1, 0xac, 0xe3, 0x79, 0xf3, 0xe1, 0x9a, 0xb5, 0xb6, 0x7c, 0x4d, 0xf5, 0xf2, 0x7b],
-        root_image_bytes_digest: [0x7b, 0xae, 0x5b, 0x3e, 0x72, 0x3d, 0x65, 0x28, 0x31, 0x9a, 0x87, 0x55, 0x7d, 0xb7, 0xbc, 0x8f, 0x5f, 0xf5, 0x1f, 0xda, 0x80, 0x1b, 0x51, 0x52, 0xbf, 0x33, 0x6e, 0x94, 0x1f, 0x00, 0xf2, 0xac],
-        package_revision_digest: [0x06, 0x3e, 0x12, 0xaf, 0x01, 0x2f, 0xea, 0xbb, 0x84, 0x70, 0x36, 0x66, 0x65, 0x03, 0x28, 0xb5, 0x49, 0xb6, 0x90, 0xbf, 0x14, 0x71, 0xde, 0x3a, 0xab, 0x8c, 0x2d, 0xc7, 0x91, 0x26, 0x16, 0x3e],
-        ready_contract_digest: [0x46, 0x38, 0x9a, 0xfb, 0xae, 0x8d, 0xcd, 0x6d, 0xb8, 0x3a, 0xa1, 0xd9, 0xfc, 0x04, 0x1a, 0xe7, 0x97, 0x86, 0xf4, 0x8c, 0x3d, 0xeb, 0xe7, 0x53, 0x5a, 0x45, 0x6c, 0x4a, 0xc2, 0x95, 0xf2, 0x13],
+        root_image_bytes_digest: [0x63, 0x2b, 0x11, 0xf0, 0xee, 0x96, 0xa4, 0xa0, 0x41, 0xa1, 0x9a, 0x9b, 0x16, 0x0f, 0xa2, 0x57, 0x56, 0xc3, 0x32, 0x24, 0xee, 0x33, 0xd1, 0xd8, 0xf4, 0x47, 0x57, 0xa1, 0xa6, 0xcf, 0xa4, 0x77],
+        package_revision_digest: [0x4c, 0x44, 0xaa, 0x1d, 0x29, 0x6e, 0xb9, 0x4d, 0x06, 0xad, 0x04, 0x9f, 0x71, 0xfb, 0x5a, 0x7e, 0x61, 0x8e, 0xf0, 0xcb, 0x1c, 0x2c, 0x90, 0x89, 0x62, 0xd4, 0x5e, 0x5a, 0xf0, 0x70, 0xb4, 0x74],
+        ready_contract_digest: [0xca, 0x15, 0x95, 0x0d, 0x64, 0x0a, 0x43, 0xfa, 0x2b, 0x8a, 0xa5, 0xc6, 0x42, 0x47, 0xfc, 0x98, 0x9d, 0xb3, 0x80, 0xc3, 0xa8, 0xfe, 0x29, 0xc9, 0x69, 0x25, 0x30, 0xdd, 0x7c, 0xb9, 0x76, 0x6d],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x52, 0x4e, 0x47, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x31, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 10, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 2, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 2, initial_handle_count: 5, launch_timeout_ticks: 1200000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 2, initial_handle_count: 5, launch_timeout_ticks: 120000000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &ROOT_4_HANDLES, driver_dma_windows: &ROOT_4_DMA, bulk_buffer_windows: &ROOT_4_BULK,
     },
     shared::boot_policy::MachineBootRootProfile {
         root_role_id: 6,
         direct_dependency_mask: 8, pm_genesis: false, memory_handoff_recipient: false,
-        root_image_plan_digest: [0x5c, 0xbf, 0x59, 0xbf, 0x11, 0xe0, 0x1b, 0x34, 0x4f, 0x3e, 0x7b, 0xa4, 0xf5, 0xbd, 0x69, 0x45, 0x9e, 0x1f, 0x23, 0x77, 0x60, 0xac, 0xc9, 0x4f, 0xe9, 0x06, 0x49, 0xda, 0xc4, 0x1b, 0xf5, 0xd3],
-        execution_context_digest: [0xd7, 0xb8, 0x27, 0xde, 0x57, 0x0c, 0x59, 0x3d, 0x67, 0x21, 0x22, 0xf3, 0xeb, 0x58, 0x6b, 0x36, 0x1d, 0xd7, 0xf5, 0xdf, 0xa9, 0xd8, 0x94, 0x8e, 0x97, 0x09, 0x92, 0x11, 0xc5, 0x71, 0xc9, 0xb0],
+        root_image_plan_digest: [0xb4, 0x91, 0xa6, 0x13, 0x9e, 0x13, 0x87, 0x6a, 0x6e, 0x79, 0xf6, 0x80, 0xea, 0xec, 0x07, 0xd9, 0xdc, 0x66, 0xb7, 0x12, 0xb8, 0x12, 0x6e, 0xe5, 0x39, 0x82, 0xf5, 0xc3, 0x27, 0x7c, 0x87, 0x45],
+        execution_context_digest: [0xec, 0xfa, 0xaa, 0x68, 0xaa, 0x53, 0xa7, 0xf1, 0x6f, 0x24, 0x47, 0xea, 0x87, 0x8a, 0x43, 0x06, 0x14, 0x91, 0x4c, 0x10, 0x54, 0xc5, 0x4c, 0xcd, 0x9b, 0x8e, 0x31, 0x34, 0x92, 0x4d, 0xa7, 0x99],
         initial_handle_plan_digest: [0x76, 0xd2, 0x2e, 0xe8, 0x08, 0xf0, 0x7b, 0xfd, 0x01, 0xd2, 0xa9, 0xfd, 0x81, 0x2b, 0x4c, 0x98, 0x30, 0x54, 0xa0, 0x39, 0x5d, 0x87, 0x79, 0xde, 0x43, 0xda, 0xc4, 0xec, 0x20, 0x8c, 0x33, 0xc8],
-        root_image_bytes_digest: [0x8c, 0x8b, 0x50, 0x61, 0x71, 0x71, 0xc5, 0x29, 0x98, 0x89, 0xee, 0x6c, 0xed, 0x8c, 0x75, 0xac, 0x77, 0x60, 0xd1, 0xfc, 0xf0, 0xff, 0x30, 0x8a, 0xd7, 0x00, 0x3e, 0x86, 0x32, 0x5c, 0xc3, 0x76],
-        package_revision_digest: [0x93, 0xb9, 0x6e, 0xbb, 0xe1, 0x19, 0x68, 0xe8, 0x1b, 0xea, 0x37, 0x8f, 0x32, 0x9b, 0x09, 0xac, 0xae, 0x0b, 0xfc, 0x38, 0xa8, 0x4c, 0x09, 0xf9, 0x25, 0x7b, 0xfd, 0x4f, 0xcd, 0x42, 0x2d, 0xde],
-        ready_contract_digest: [0xa9, 0x13, 0x6c, 0xa4, 0xb0, 0xfd, 0x0c, 0xae, 0xdf, 0x34, 0x2c, 0x0c, 0x21, 0xa2, 0x32, 0x08, 0x74, 0x03, 0xe9, 0x6b, 0x4a, 0x99, 0xb3, 0x33, 0x65, 0xe3, 0xa8, 0xa9, 0x7e, 0x4c, 0xeb, 0xfb],
+        root_image_bytes_digest: [0xef, 0x2c, 0x73, 0x46, 0x65, 0xca, 0xa2, 0x20, 0x6b, 0x50, 0xfc, 0xdf, 0x29, 0x6f, 0x46, 0x54, 0x0b, 0x49, 0x4d, 0x6f, 0xc8, 0x43, 0x53, 0x29, 0xf9, 0xe0, 0x0f, 0xe4, 0x40, 0xb3, 0xce, 0xc1],
+        package_revision_digest: [0xb8, 0xd3, 0x33, 0xac, 0x74, 0x9f, 0xe9, 0x30, 0xfd, 0x81, 0x44, 0x48, 0xea, 0x2f, 0xbf, 0xf9, 0x40, 0x6f, 0x23, 0xa0, 0x5b, 0x0b, 0xfe, 0xce, 0x74, 0x33, 0x6f, 0xde, 0xf2, 0xbc, 0xc7, 0x6f],
+        ready_contract_digest: [0x3e, 0x93, 0x8f, 0x3b, 0x7c, 0xba, 0x3e, 0x7d, 0x6e, 0x87, 0x75, 0x48, 0x32, 0xf0, 0xd7, 0xb4, 0x20, 0xc0, 0x92, 0x79, 0x50, 0xc4, 0x60, 0x0c, 0xad, 0xdb, 0xdd, 0x7e, 0x32, 0xc0, 0x88, 0xb1],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x52, 0x41, 0x57, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x31, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 10, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 2, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 2, initial_handle_count: 5, launch_timeout_ticks: 1200000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 2, initial_handle_count: 5, launch_timeout_ticks: 120000000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &ROOT_5_HANDLES, driver_dma_windows: &ROOT_5_DMA, bulk_buffer_windows: &ROOT_5_BULK,
     },
     shared::boot_policy::MachineBootRootProfile {
         root_role_id: 7,
         direct_dependency_mask: 16, pm_genesis: false, memory_handoff_recipient: false,
-        root_image_plan_digest: [0x30, 0x47, 0xaa, 0x2c, 0xc8, 0x87, 0x60, 0xb4, 0x86, 0xff, 0x91, 0xa3, 0xa3, 0x27, 0x14, 0x64, 0x0f, 0xb7, 0x3f, 0x65, 0x62, 0x3d, 0x61, 0x48, 0x07, 0xe1, 0xe1, 0xcd, 0xd1, 0x60, 0x43, 0x32],
-        execution_context_digest: [0x7e, 0xb0, 0x92, 0xb2, 0xa1, 0xbc, 0x52, 0x2f, 0xca, 0x1d, 0x45, 0xc7, 0x49, 0xf7, 0x31, 0x50, 0xee, 0xa0, 0x53, 0xa2, 0x27, 0xfb, 0x8f, 0x13, 0x0f, 0xfb, 0x44, 0xfd, 0xd0, 0x55, 0x08, 0x4d],
+        root_image_plan_digest: [0x81, 0xbb, 0xde, 0x77, 0xa4, 0xec, 0x8d, 0x99, 0x6d, 0x92, 0x0b, 0x6c, 0x2b, 0xde, 0x61, 0x56, 0x25, 0x54, 0x2c, 0x32, 0xf6, 0xe7, 0x4a, 0x85, 0x63, 0xd2, 0x4b, 0xc2, 0x35, 0x9a, 0x0b, 0xbb],
+        execution_context_digest: [0x27, 0x95, 0x67, 0x07, 0x93, 0x6a, 0x31, 0x2d, 0x8a, 0x40, 0x22, 0x8e, 0x4c, 0xe1, 0x8d, 0x59, 0x1f, 0xe3, 0x04, 0x26, 0x54, 0x08, 0x41, 0x6b, 0x3f, 0xde, 0xd2, 0x2e, 0xf3, 0x2e, 0x79, 0x6f],
         initial_handle_plan_digest: [0xa2, 0x99, 0x97, 0x84, 0x38, 0xe5, 0xf8, 0x60, 0x3f, 0xe1, 0x12, 0xbb, 0x93, 0xa3, 0x39, 0x35, 0x18, 0x03, 0xaf, 0x99, 0x25, 0x58, 0x7d, 0xdc, 0xdd, 0x81, 0x60, 0x13, 0xdb, 0x20, 0xd3, 0x4c],
-        root_image_bytes_digest: [0x43, 0x25, 0xe2, 0x81, 0x9f, 0x78, 0x15, 0xfc, 0x46, 0x9f, 0x2f, 0x52, 0x12, 0x9d, 0x03, 0xb5, 0x6c, 0xb5, 0xe9, 0xe3, 0x2d, 0x72, 0x97, 0xbe, 0x06, 0xa5, 0xf7, 0x1e, 0x00, 0x00, 0x4f, 0x61],
-        package_revision_digest: [0xaf, 0xe6, 0x57, 0x5a, 0xa3, 0x9d, 0x2c, 0x43, 0x44, 0xa0, 0x82, 0x8a, 0xdd, 0xa1, 0xe8, 0x70, 0xdd, 0xd5, 0xb2, 0x73, 0x47, 0x52, 0x87, 0xdd, 0xa4, 0xa7, 0x5d, 0x80, 0x7b, 0x18, 0x72, 0xa1],
-        ready_contract_digest: [0xa5, 0x13, 0x5a, 0x9d, 0x2f, 0x09, 0x02, 0xed, 0x74, 0x3a, 0xba, 0xe3, 0x54, 0xf5, 0x5a, 0xa7, 0xcd, 0xb1, 0x80, 0xf9, 0xa2, 0xd1, 0x1a, 0x30, 0x1c, 0xcc, 0x16, 0x6f, 0x75, 0x98, 0x61, 0x50],
+        root_image_bytes_digest: [0x6d, 0x93, 0x9b, 0x58, 0x54, 0x6f, 0x4a, 0x3d, 0x5f, 0x4e, 0x1a, 0x9e, 0xe9, 0xba, 0xb1, 0x12, 0x2f, 0x71, 0xb0, 0xf0, 0x3e, 0x6d, 0x06, 0x65, 0xb3, 0x34, 0x64, 0x51, 0x02, 0x01, 0x0a, 0x49],
+        package_revision_digest: [0x20, 0x64, 0xd5, 0x6a, 0x33, 0x6b, 0x85, 0x34, 0x08, 0xbf, 0x70, 0x8d, 0x12, 0xa4, 0xef, 0x66, 0x75, 0xd9, 0xc9, 0x2f, 0x1e, 0xbb, 0xf3, 0x03, 0x99, 0x91, 0xd8, 0x47, 0x96, 0xa5, 0x7b, 0x5d],
+        ready_contract_digest: [0x50, 0xca, 0x74, 0x65, 0x74, 0x9a, 0xf4, 0xb8, 0x57, 0x83, 0x7e, 0x09, 0xa0, 0xf7, 0x50, 0x10, 0xaa, 0x0b, 0xa9, 0xdb, 0x8f, 0x1d, 0x37, 0xde, 0xef, 0xf5, 0xdf, 0x87, 0x1b, 0x19, 0xfa, 0x37],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x45, 0x4e, 0x54, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x31, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 10, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 2, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 2, initial_handle_count: 5, launch_timeout_ticks: 1200000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 2, initial_handle_count: 5, launch_timeout_ticks: 120000000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &ROOT_6_HANDLES, driver_dma_windows: &ROOT_6_DMA, bulk_buffer_windows: &ROOT_6_BULK,
     },
     shared::boot_policy::MachineBootRootProfile {
         root_role_id: 8,
         direct_dependency_mask: 32, pm_genesis: false, memory_handoff_recipient: false,
-        root_image_plan_digest: [0x4c, 0xc0, 0x23, 0x3c, 0x16, 0x37, 0x91, 0xde, 0xfd, 0x00, 0x9a, 0xb4, 0x56, 0xb7, 0xdc, 0x24, 0x3f, 0xcd, 0x57, 0x37, 0x1c, 0x60, 0xc0, 0x99, 0x4b, 0x0e, 0xd0, 0x51, 0x8b, 0x2d, 0xa4, 0x22],
-        execution_context_digest: [0x31, 0x9e, 0xaf, 0xe6, 0x77, 0x82, 0x9d, 0x43, 0x82, 0x90, 0x24, 0x41, 0x7e, 0x79, 0x90, 0x34, 0xf7, 0xe4, 0x52, 0xc5, 0x74, 0x11, 0xd0, 0xcd, 0xc1, 0xed, 0xac, 0xb5, 0xfb, 0xb7, 0xaf, 0x27],
+        root_image_plan_digest: [0x06, 0xbd, 0xaa, 0xfa, 0xb6, 0x86, 0xe6, 0x4d, 0xba, 0x04, 0xe7, 0xc3, 0xcf, 0x09, 0xe1, 0x53, 0xed, 0x0b, 0xc3, 0xe9, 0x89, 0xc4, 0x9c, 0x56, 0xea, 0x6e, 0x5d, 0x55, 0xa8, 0x6f, 0x92, 0xf9],
+        execution_context_digest: [0xdc, 0xf6, 0x57, 0x44, 0x4c, 0x58, 0x20, 0x59, 0xbf, 0x8f, 0xe1, 0x6d, 0xd3, 0x40, 0x55, 0x02, 0x0c, 0xed, 0xf8, 0xe2, 0x70, 0xd9, 0x9f, 0x3a, 0x67, 0x47, 0x93, 0x26, 0x18, 0x67, 0x86, 0xce],
         initial_handle_plan_digest: [0xc2, 0x4b, 0x46, 0x80, 0x92, 0x9d, 0x34, 0xcf, 0xf2, 0xea, 0x59, 0x44, 0x7e, 0xc4, 0x34, 0x20, 0x53, 0x39, 0xeb, 0x74, 0x1c, 0xc3, 0xab, 0xc9, 0x69, 0xc6, 0xc9, 0xb7, 0x65, 0x2d, 0x26, 0xb7],
-        root_image_bytes_digest: [0xdb, 0xa7, 0x6b, 0x9e, 0x6a, 0x1e, 0x89, 0x9f, 0xfc, 0xf4, 0x61, 0xfa, 0xfd, 0x59, 0x82, 0x94, 0x04, 0x3e, 0x92, 0x4a, 0x4c, 0x49, 0x0f, 0x02, 0xe6, 0x92, 0x7e, 0x0d, 0x89, 0x8d, 0x63, 0xdb],
-        package_revision_digest: [0xc8, 0x92, 0xbc, 0xe1, 0xf6, 0x3c, 0xf2, 0xa9, 0x95, 0x61, 0xca, 0x16, 0x04, 0x0d, 0xd9, 0x29, 0xd4, 0x7a, 0xa3, 0x8c, 0x1c, 0xa8, 0xd2, 0xd8, 0xa5, 0xa5, 0x75, 0x8e, 0xe5, 0xa9, 0xe8, 0x90],
-        ready_contract_digest: [0x19, 0x28, 0x3d, 0x25, 0xef, 0xff, 0x1e, 0x3b, 0xea, 0x22, 0xfa, 0x8a, 0x64, 0xd5, 0xa6, 0x4a, 0x6a, 0xe3, 0x4b, 0x15, 0xb9, 0x3e, 0xce, 0x92, 0x37, 0x99, 0x41, 0x41, 0xb4, 0x2b, 0x29, 0xf0],
+        root_image_bytes_digest: [0x44, 0x79, 0xb3, 0x59, 0x08, 0x7b, 0x7b, 0xe7, 0xb7, 0x03, 0xc2, 0x35, 0x34, 0xd0, 0x41, 0x56, 0xc0, 0x5a, 0xe7, 0xa1, 0xf6, 0x13, 0x74, 0x10, 0x38, 0x6b, 0x37, 0x30, 0x98, 0x1f, 0x76, 0x7e],
+        package_revision_digest: [0xf9, 0xf0, 0x32, 0xe7, 0xf4, 0xc7, 0xba, 0x3f, 0x7c, 0xee, 0x97, 0x83, 0x3a, 0x8e, 0x30, 0xb8, 0xa1, 0xe3, 0x2d, 0xb8, 0xe7, 0x3e, 0xd9, 0xaa, 0xdf, 0x51, 0x89, 0x20, 0xc5, 0x1c, 0xe3, 0x09],
+        ready_contract_digest: [0x28, 0xf5, 0xb6, 0x2b, 0x88, 0xab, 0x0b, 0x06, 0x47, 0x38, 0x8c, 0x94, 0x00, 0xe1, 0x19, 0x51, 0x77, 0xd8, 0xe4, 0x61, 0xe7, 0x07, 0x43, 0x1c, 0x0f, 0x50, 0xc4, 0x63, 0xbc, 0x3a, 0x44, 0x11],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x50, 0x4b, 0x47, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x31, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 10, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 2, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 5, initial_handle_count: 5, launch_timeout_ticks: 1200000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 5, initial_handle_count: 5, launch_timeout_ticks: 120000000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &ROOT_7_HANDLES, driver_dma_windows: &ROOT_7_DMA, bulk_buffer_windows: &ROOT_7_BULK,
     },
     shared::boot_policy::MachineBootRootProfile {
         root_role_id: 9,
         direct_dependency_mask: 32, pm_genesis: false, memory_handoff_recipient: false,
-        root_image_plan_digest: [0xed, 0x48, 0x51, 0xa6, 0x3e, 0x4c, 0x26, 0xf5, 0x1e, 0xf3, 0x72, 0xc6, 0x70, 0xca, 0x26, 0xb4, 0xe1, 0x66, 0xf2, 0x79, 0x4a, 0x1a, 0x88, 0xcb, 0xcf, 0x13, 0x1a, 0x56, 0x26, 0xa7, 0xdc, 0xc9],
-        execution_context_digest: [0x65, 0xed, 0xc5, 0x5e, 0xa0, 0x5e, 0x80, 0x4f, 0xe5, 0x51, 0xc2, 0xc3, 0xb9, 0x03, 0x69, 0xf7, 0x37, 0x45, 0x1a, 0x21, 0x73, 0xa0, 0x69, 0x83, 0x77, 0xd7, 0x37, 0x98, 0xd4, 0xde, 0x4c, 0x28],
+        root_image_plan_digest: [0x21, 0x6b, 0xa5, 0x11, 0x8c, 0x3b, 0xe8, 0x43, 0x0b, 0x80, 0x49, 0x4e, 0x8f, 0xc3, 0x05, 0x2a, 0x61, 0x7c, 0x78, 0xe2, 0x68, 0x87, 0x60, 0xe6, 0x4a, 0x22, 0xab, 0x37, 0x29, 0x9a, 0xf8, 0x70],
+        execution_context_digest: [0xed, 0x0c, 0x3b, 0xa4, 0x19, 0x40, 0x46, 0x3b, 0x1e, 0xa3, 0x6e, 0xa2, 0xd5, 0xf1, 0x2c, 0xee, 0xa4, 0xa7, 0xa8, 0x2d, 0x75, 0x9e, 0x71, 0xc0, 0x0b, 0xa9, 0x33, 0x6e, 0x23, 0xaa, 0x39, 0xec],
         initial_handle_plan_digest: [0x50, 0x90, 0xa1, 0xf9, 0xe4, 0xda, 0x4d, 0x23, 0xb0, 0xcd, 0x62, 0xfe, 0x42, 0xfc, 0x33, 0x61, 0x76, 0x31, 0x2d, 0x41, 0x6b, 0x19, 0x8e, 0xfe, 0x6a, 0x63, 0x5c, 0xcb, 0x08, 0x62, 0xbc, 0xf7],
-        root_image_bytes_digest: [0x84, 0x60, 0xf5, 0xc6, 0x93, 0x3a, 0x01, 0x8e, 0xa8, 0x26, 0x18, 0x3f, 0xf3, 0x5c, 0xd8, 0x4e, 0x8e, 0x30, 0xe8, 0xb2, 0xe0, 0x59, 0x9f, 0x93, 0x3f, 0x0b, 0xe9, 0xe4, 0x47, 0x7e, 0x94, 0x26],
-        package_revision_digest: [0xf6, 0x43, 0x21, 0xf9, 0xe5, 0xaf, 0x21, 0xa5, 0x96, 0x75, 0xbc, 0xf8, 0xb3, 0xca, 0x34, 0xfb, 0x7d, 0xad, 0x01, 0x61, 0x01, 0x43, 0xbf, 0xdd, 0xae, 0x61, 0x18, 0x14, 0xe9, 0x69, 0x1c, 0x7a],
-        ready_contract_digest: [0x21, 0x7a, 0x4a, 0x7c, 0xa5, 0x81, 0x13, 0x14, 0x42, 0x36, 0x2d, 0xa0, 0xc2, 0x0f, 0x1f, 0x11, 0x19, 0x88, 0x0a, 0xea, 0x55, 0xfc, 0xa5, 0x57, 0xb4, 0xd1, 0xd4, 0xbf, 0xd1, 0x45, 0x96, 0xd3],
+        root_image_bytes_digest: [0xd9, 0x94, 0x40, 0x3b, 0xc4, 0xd8, 0xb9, 0x5e, 0x12, 0x30, 0xf8, 0xfa, 0xe2, 0x0e, 0x47, 0x2c, 0xe5, 0x9b, 0x43, 0x2d, 0x70, 0x39, 0x36, 0xd3, 0x06, 0x2a, 0x13, 0x59, 0xd5, 0x58, 0x66, 0x8d],
+        package_revision_digest: [0xb7, 0x09, 0x85, 0x6c, 0x09, 0x3f, 0x24, 0xa8, 0x4d, 0xe8, 0x77, 0x0f, 0xb9, 0x21, 0x16, 0x71, 0xe6, 0xf0, 0x01, 0xd9, 0xa7, 0x35, 0xca, 0x36, 0xbe, 0x2c, 0xb5, 0x7b, 0x05, 0xc4, 0xe9, 0x9a],
+        ready_contract_digest: [0x76, 0x68, 0xcc, 0x36, 0x96, 0x54, 0x38, 0x47, 0xf9, 0x4c, 0xec, 0xb5, 0x2e, 0xaf, 0xcf, 0x2c, 0x7f, 0x6e, 0x64, 0x6b, 0xae, 0x10, 0x25, 0xfe, 0xe3, 0x98, 0xa8, 0x7f, 0x50, 0xeb, 0x64, 0x8c],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x49, 0x44, 0x4e, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x31, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 10, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 2, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 1, initial_handle_count: 5, launch_timeout_ticks: 1200000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 1, initial_handle_count: 5, launch_timeout_ticks: 120000000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &ROOT_8_HANDLES, driver_dma_windows: &ROOT_8_DMA, bulk_buffer_windows: &ROOT_8_BULK,
     },
     shared::boot_policy::MachineBootRootProfile {
         root_role_id: 10,
         direct_dependency_mask: 320, pm_genesis: false, memory_handoff_recipient: false,
-        root_image_plan_digest: [0x25, 0x35, 0x97, 0x76, 0x45, 0x44, 0xd3, 0x23, 0x1a, 0x08, 0x76, 0x39, 0x5f, 0x28, 0xca, 0x48, 0x3f, 0x01, 0x37, 0xb5, 0x84, 0xd4, 0xa5, 0x89, 0x95, 0x80, 0x6f, 0xac, 0x45, 0x0d, 0xa5, 0x3b],
-        execution_context_digest: [0x29, 0x01, 0x66, 0xa8, 0xc1, 0xd6, 0x42, 0x19, 0x34, 0xc6, 0xdf, 0x48, 0x49, 0xae, 0x48, 0x88, 0xf7, 0xdf, 0xdf, 0x20, 0xda, 0x83, 0x27, 0xc5, 0x34, 0x42, 0xea, 0x4a, 0xa8, 0xea, 0x03, 0x57],
+        root_image_plan_digest: [0x01, 0x1e, 0xd7, 0xa9, 0xc2, 0x4a, 0x3b, 0xcf, 0x72, 0x76, 0x1b, 0x54, 0x88, 0xf2, 0x58, 0x42, 0x4d, 0xc2, 0x09, 0xd9, 0xe7, 0x2c, 0xf9, 0x4f, 0xdc, 0xe4, 0x0a, 0xb1, 0xfa, 0xdf, 0xdd, 0xa9],
+        execution_context_digest: [0x41, 0x22, 0x59, 0xcd, 0x7c, 0x88, 0x62, 0x84, 0xe9, 0x0e, 0x32, 0x51, 0x3a, 0x71, 0x27, 0xc7, 0x4d, 0x8c, 0x5f, 0xc5, 0x44, 0x3b, 0x57, 0x7f, 0x8a, 0xe4, 0xb0, 0x98, 0x7a, 0x40, 0xca, 0xc2],
         initial_handle_plan_digest: [0x82, 0xaf, 0x65, 0xa3, 0x13, 0xab, 0x20, 0xac, 0x55, 0x94, 0xcf, 0x2a, 0x9d, 0xd9, 0x4b, 0xad, 0xf5, 0x58, 0xf8, 0x90, 0xbf, 0xf9, 0x06, 0x84, 0xef, 0x8f, 0x9e, 0xf7, 0x55, 0x9c, 0x21, 0x4b],
-        root_image_bytes_digest: [0x81, 0x32, 0x8f, 0xb9, 0xfa, 0xf4, 0xee, 0x38, 0x87, 0x9f, 0xa6, 0xe3, 0x35, 0x8f, 0xdf, 0x4e, 0x36, 0x4b, 0xd2, 0x75, 0x9d, 0x76, 0xf3, 0x4d, 0x48, 0x8b, 0x22, 0x6f, 0x57, 0x69, 0xb6, 0x52],
-        package_revision_digest: [0x24, 0x39, 0xe2, 0xe5, 0x50, 0x99, 0x39, 0x8f, 0xa5, 0x36, 0x26, 0x17, 0xa9, 0x46, 0xd8, 0x24, 0x30, 0x49, 0xd5, 0x85, 0x8f, 0xf5, 0xae, 0x55, 0xa6, 0xa8, 0x00, 0x94, 0xbb, 0xaa, 0x41, 0x07],
-        ready_contract_digest: [0x8b, 0x16, 0xb2, 0x95, 0x66, 0xc3, 0xfc, 0x40, 0x7d, 0xe0, 0x9e, 0x18, 0x0d, 0x5e, 0x56, 0x80, 0x33, 0xb8, 0xd7, 0xc6, 0x1d, 0x7b, 0x4b, 0x2c, 0x1d, 0xce, 0x0d, 0xdc, 0x15, 0x09, 0x52, 0x62],
+        root_image_bytes_digest: [0xac, 0xcd, 0x27, 0x5e, 0x40, 0xae, 0x3d, 0xe3, 0x06, 0xc8, 0xd3, 0xad, 0xd7, 0x3f, 0x15, 0x02, 0x5f, 0x3e, 0x51, 0x5e, 0x60, 0xda, 0x73, 0x6c, 0x2b, 0x62, 0x6f, 0xc7, 0x64, 0xe4, 0xd9, 0x1c],
+        package_revision_digest: [0x37, 0x55, 0xa1, 0x06, 0x07, 0x33, 0xe2, 0x8c, 0x35, 0x11, 0x69, 0x81, 0x9d, 0x05, 0xba, 0x5d, 0x38, 0xb9, 0xa4, 0x3c, 0x91, 0xaa, 0x31, 0xc7, 0x40, 0x5b, 0x66, 0x82, 0xb6, 0xe2, 0xd4, 0x45],
+        ready_contract_digest: [0x0d, 0x2e, 0x8b, 0x7b, 0xfe, 0x95, 0x38, 0xe7, 0xea, 0x1b, 0x2c, 0x00, 0xaf, 0x6d, 0x73, 0x6e, 0x0d, 0xdf, 0x6a, 0xbb, 0xdf, 0x50, 0xe7, 0x73, 0xdc, 0xe1, 0xc4, 0x94, 0x93, 0xc2, 0xbe, 0x22],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x43, 0x52, 0x44, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x31, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 10, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 2, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 1, initial_handle_count: 5, launch_timeout_ticks: 1200000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 1, initial_handle_count: 5, launch_timeout_ticks: 120000000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &ROOT_9_HANDLES, driver_dma_windows: &ROOT_9_DMA, bulk_buffer_windows: &ROOT_9_BULK,
     },
     shared::boot_policy::MachineBootRootProfile {
         root_role_id: 11,
         direct_dependency_mask: 384, pm_genesis: false, memory_handoff_recipient: false,
-        root_image_plan_digest: [0xfd, 0x2c, 0xa9, 0x0d, 0xc2, 0xf5, 0x7f, 0xf6, 0xf7, 0xae, 0x09, 0x40, 0xd7, 0xdd, 0x2e, 0x7f, 0x92, 0xfe, 0xe8, 0xaa, 0x5c, 0xb7, 0x73, 0xe1, 0xd8, 0x73, 0xc1, 0xf4, 0x01, 0xc9, 0x75, 0xca],
-        execution_context_digest: [0xb2, 0xd4, 0xdb, 0x4a, 0xd8, 0xe1, 0x4a, 0x94, 0xb8, 0xdd, 0xed, 0x78, 0x78, 0xee, 0xa1, 0x6e, 0xcb, 0x6b, 0x7e, 0x00, 0xef, 0x28, 0xbe, 0xda, 0x50, 0xed, 0xc4, 0x0e, 0x45, 0xf4, 0xb6, 0x2b],
+        root_image_plan_digest: [0xca, 0xb9, 0x36, 0x0a, 0xac, 0xf8, 0x76, 0xad, 0xdd, 0x92, 0xd4, 0xe5, 0x52, 0x0c, 0xe5, 0x75, 0x87, 0x6d, 0xcb, 0xb6, 0x02, 0x03, 0xa5, 0x54, 0x8c, 0x4d, 0xe1, 0x7e, 0x54, 0xa1, 0x69, 0xcf],
+        execution_context_digest: [0x45, 0x05, 0x47, 0x02, 0xf1, 0x72, 0xba, 0x1d, 0x2c, 0xce, 0xa2, 0x5c, 0x1f, 0xe7, 0x45, 0x28, 0x7a, 0xeb, 0x29, 0x40, 0xab, 0x98, 0x4c, 0x8d, 0x36, 0xf5, 0x16, 0xc8, 0xc9, 0x15, 0xf6, 0x41],
         initial_handle_plan_digest: [0xd5, 0xaf, 0x98, 0x33, 0x22, 0x59, 0x30, 0xe1, 0x1b, 0x25, 0xd2, 0xca, 0x4c, 0x29, 0x13, 0x1b, 0xa5, 0x05, 0xc1, 0xb5, 0xa5, 0x4b, 0x90, 0x85, 0xb0, 0x40, 0x98, 0x99, 0x05, 0x78, 0xd1, 0xc1],
-        root_image_bytes_digest: [0xc7, 0x8f, 0x99, 0xe1, 0x04, 0xe3, 0x4b, 0xd0, 0x1b, 0x9b, 0x04, 0xbe, 0x4d, 0xb8, 0x22, 0x6d, 0xf0, 0x2d, 0x6e, 0xa2, 0x7b, 0x9e, 0xb9, 0x47, 0x2b, 0x89, 0x0a, 0x73, 0xa7, 0xa1, 0x12, 0xf9],
-        package_revision_digest: [0xc0, 0x3b, 0x5e, 0xb3, 0x91, 0x38, 0xd1, 0xca, 0x1b, 0x2a, 0x89, 0x70, 0x1b, 0x2c, 0xce, 0x20, 0x13, 0xea, 0xbe, 0x28, 0x34, 0x8b, 0x3e, 0x4f, 0x3b, 0x76, 0x32, 0x91, 0x30, 0x1d, 0x32, 0x5e],
-        ready_contract_digest: [0x9c, 0xb2, 0x49, 0x16, 0xb6, 0xf8, 0x80, 0x1d, 0xfa, 0x47, 0x14, 0xb9, 0x22, 0x3b, 0x4e, 0xfe, 0x0f, 0x5c, 0x4a, 0x5f, 0x95, 0x16, 0xee, 0x0e, 0x54, 0xb5, 0xb0, 0x3d, 0xb9, 0xe3, 0x94, 0xeb],
+        root_image_bytes_digest: [0xb1, 0x35, 0x63, 0xa4, 0x99, 0x2c, 0xa1, 0x30, 0xfd, 0xce, 0x25, 0x11, 0x2d, 0x9b, 0xfd, 0x10, 0x6a, 0x7a, 0x09, 0x19, 0x08, 0x3a, 0xea, 0x4f, 0xd6, 0xa8, 0x6f, 0x5e, 0x10, 0x55, 0x0d, 0x76],
+        package_revision_digest: [0x9e, 0x31, 0x49, 0x06, 0x1c, 0x7d, 0x4d, 0x72, 0x6d, 0x02, 0xdc, 0xb7, 0x5e, 0x2f, 0xc0, 0x27, 0x49, 0x2e, 0xca, 0x27, 0x0c, 0xf5, 0xd6, 0x42, 0x50, 0x3e, 0x9e, 0x40, 0xfb, 0x31, 0xb9, 0xc1],
+        ready_contract_digest: [0x87, 0xb8, 0xda, 0x95, 0x2e, 0x3e, 0x08, 0x60, 0x8e, 0xac, 0xcb, 0x5d, 0x97, 0x78, 0xdd, 0x63, 0x97, 0x26, 0xd6, 0xdd, 0x78, 0xf2, 0xee, 0xce, 0x77, 0xb3, 0xc3, 0xa1, 0xa7, 0x40, 0x31, 0xbf],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x41, 0x53, 0x4d, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x31, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 10, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 2, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 6, initial_handle_count: 6, launch_timeout_ticks: 1200000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 6, initial_handle_count: 6, launch_timeout_ticks: 120000000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &ROOT_10_HANDLES, driver_dma_windows: &ROOT_10_DMA, bulk_buffer_windows: &ROOT_10_BULK,
     },
 ];

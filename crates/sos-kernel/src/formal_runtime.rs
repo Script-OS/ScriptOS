@@ -1297,6 +1297,80 @@ impl FormalPublicationState {
         Err(KernelStatus::WouldBlock)
     }
 
+    /// Readiness-preemption selection for the future-wake batch the running root commits on
+    /// this same edge.  The target is the lowest waking slot that is not the current thread;
+    /// the batch is still Waiting in publication, so the caller must run the wake commit
+    /// before consuming the target.  Already-Ready threads outside the batch never preempt
+    /// this edge, and an empty or self-only batch yields `None` so the caller keeps its
+    /// original restore.
+    fn preflight_formal_readiness_preemption_target(
+        &self,
+        wakes: &PreparedFormalFutureWakeBatch,
+        current_slot: usize,
+    ) -> Option<PreparedFormalReadyTarget> {
+        for slot in 0..PRODUCTION_THREAD_SLOTS {
+            if slot == current_slot {
+                continue;
+            }
+            let waking = (0..wakes.count).find_map(|index| {
+                // SAFETY: every entry below count is initialized by future-wake preflight.
+                let entry = unsafe { wakes.entries[index].assume_init_ref() };
+                (entry.thread.slot as usize == slot).then_some(entry)
+            });
+            let Some(entry) = waking else {
+                continue;
+            };
+            return Some(PreparedFormalReadyTarget {
+                process: entry.process,
+                thread: entry.thread,
+                address_space_satp: entry.address_space_satp,
+                frame: entry.frame,
+                kernel_stack_top: entry.kernel_stack_top,
+                virtual_hart: self.virtual_hart,
+            });
+        }
+        None
+    }
+
+    /// Publication half of the readiness-preemption Yield edge.  The source tuple is the exact
+    /// current Running root the caller already revalidated; `assert_formal_yield_commit_ready`
+    /// re-runs every assertion inside the fail-stop tail before the first mutation.
+    fn preflight_formal_readiness_preemption_yield(
+        &self,
+        target: PreparedFormalReadyTarget,
+    ) -> Result<PreparedFormalYield, KernelStatus> {
+        let source_slot = self.current_thread;
+        if source_slot >= PRODUCTION_THREAD_SLOTS {
+            return Err(KernelStatus::WrongState);
+        }
+        let source_thread_record = &self.threads[source_slot];
+        let source_process_slot = source_thread_record.process;
+        if source_process_slot >= PRODUCTION_PROCESS_SLOTS {
+            return Err(KernelStatus::WrongState);
+        }
+        let source_process_record = &self.processes[source_process_slot];
+        let source_process = ObjectRef::new(
+            HandleType::Process,
+            source_process_slot as u32,
+            source_process_record.generation,
+        )
+        .ok_or(KernelStatus::WrongState)?;
+        let source_thread = ObjectRef::new(
+            HandleType::Thread,
+            source_slot as u32,
+            source_thread_record.generation,
+        )
+        .ok_or(KernelStatus::WrongState)?;
+        Ok(PreparedFormalYield {
+            source_process,
+            source_thread,
+            source_satp: self.current_address_space_satp,
+            source_frame: self.current_context,
+            source_stack_top: self.current_kernel_stack_top,
+            target,
+        })
+    }
+
     /// Prepare the generic Yield edge, including the exact current Running tuple and the next
     /// target. If no other Ready thread exists, the current thread is the only legal self target.
     fn preflight_formal_yield(&self) -> Result<PreparedFormalYield, KernelStatus> {
@@ -4810,6 +4884,18 @@ unsafe fn formal_handle_active_external_interrupt(
     current_route: FormalCurrentRoute,
 ) -> ! {
     let (prepared, future) = unsafe { preflight_formal_external_interrupt(runtime, publication) };
+    // Readiness preemption is decided entirely before `commit_formal_external_interrupt` runs
+    // the wake commit.  Terminal-only routes stay inside their exact D90 restore and never
+    // preempt; an empty batch keeps the exact previous restore-to-current-root behavior.
+    let preemption = match current_route {
+        FormalCurrentRoute::MmArmed
+        | FormalCurrentRoute::MmActive
+        | FormalCurrentRoute::Pm
+        | FormalCurrentRoute::Ordinary => unsafe {
+            preflight_formal_readiness_preemption(runtime, publication, &execution, &future)
+        },
+        _ => None,
+    };
     let _delivery =
         unsafe { commit_formal_external_interrupt(runtime, publication, prepared, future) };
     let after = match current_route {
@@ -4842,6 +4928,16 @@ unsafe fn formal_handle_active_external_interrupt(
         || !formal_trap_hardware_matches(&after, trapped_frame)
     {
         formal_runtime_stop();
+    }
+    if let Some((publication_token, active_token)) = preemption {
+        unsafe {
+            commit_formal_readiness_preemption(
+                runtime,
+                publication,
+                publication_token,
+                active_token,
+            )
+        }
     }
     unsafe { formal_restore_leaf() }
 }
@@ -5180,7 +5276,47 @@ fn return_formal_reply(
     unsafe { formal_restore_leaf() }
 }
 
-/// Terminal rejection, local Invocation release and AuditCapacity failure replies may finish
+/// `return_formal_reply` with the shared readiness-preemption tail: after the exact-current
+/// validation and the source reply write, a batch-selected target takes over through
+/// `commit_formal_readiness_preemption`; `None` restores the current root unchanged.
+#[cfg(target_arch = "riscv64")]
+unsafe fn return_formal_reply_with_readiness_preemption(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &crate::lifecycle::FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    result: TrapResultWords,
+    preemption: Option<(
+        PreparedFormalYield,
+        crate::production_runtime::PreparedFormalActiveYield,
+    )>,
+) -> ! {
+    let after = unsafe { FormalRuntime::validate_formal_current_execution(runtime, execution) }
+        .unwrap_or_else(|_| formal_runtime_stop());
+    if after.process() != execution.process()
+        || after.thread() != execution.thread()
+        || after.address_space_satp() != execution.address_space_satp()
+        || after.frame() != execution.frame()
+        || after.kernel_stack_top() != execution.kernel_stack_top()
+        || !formal_trap_hardware_matches(&after, trapped_frame)
+    {
+        formal_runtime_stop();
+    }
+    let frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+    commit_formal_trap_reply(frame, continuation, result);
+    if let Some((publication_token, active_token)) = preemption {
+        unsafe {
+            commit_formal_readiness_preemption(
+                runtime,
+                publication,
+                publication_token,
+                active_token,
+            )
+        }
+    }
+    unsafe { formal_restore_leaf() }
+}
 /// while the generation is Unhealthy. They retain the exact current-root and hardware proof.
 #[cfg(target_arch = "riscv64")]
 fn return_formal_ordinary_terminal_reply(
@@ -6127,7 +6263,6 @@ unsafe fn commit_formal_active_yield(
     publication_token: PreparedFormalYield,
     active_token: crate::production_runtime::PreparedFormalActiveYield,
 ) -> ! {
-    let same_address_space = active_token.source_satp() == active_token.target_satp();
     unsafe { &*publication }.assert_formal_yield_commit_ready(&publication_token);
     let source_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
     commit_formal_trap_reply(
@@ -6137,6 +6272,31 @@ unsafe fn commit_formal_active_yield(
     );
 
     unsafe { &mut *publication }.commit_formal_yield_source_ready(&publication_token);
+    unsafe { commit_formal_yield_address_space_switch(runtime, active_token) };
+    let next = unsafe { &mut *publication }.commit_formal_yield_target_running(publication_token);
+    if read_satp() != next.address_space_satp() as u64
+        || read_stvec() != formal_trap_entry as *const () as usize as u64
+        || read_sscratch() != 0
+        || read_sie() != 0
+        || read_sstatus() != KERNEL_BOOTSTRAP_ENTRY_VSSTATUS
+        || unsafe { &*publication }
+            .exact_current_handles(&next)
+            .is_err()
+    {
+        formal_runtime_stop();
+    }
+    unsafe { formal_restore_leaf() }
+}
+
+/// Yield address-space linearization shared by the active Yield tail and the readiness-
+/// preemption tail: the satp/sfence.vma pair runs only for a genuinely different target
+/// address space, exactly as `commit_formal_active_yield` has always switched.
+#[cfg(target_arch = "riscv64")]
+unsafe fn commit_formal_yield_address_space_switch(
+    runtime: *mut FormalRuntime,
+    active_token: crate::production_runtime::PreparedFormalActiveYield,
+) {
+    let same_address_space = active_token.source_satp() == active_token.target_satp();
     if same_address_space {
         unsafe {
             FormalRuntime::commit_formal_active_yield_address_space(runtime, active_token, |_| {});
@@ -6154,6 +6314,31 @@ unsafe fn commit_formal_active_yield(
             );
         }
     }
+}
+
+/// Readiness-preemption tail for a running formal root that has just committed a non-empty
+/// future wake batch on this same edge (ordinary InvokeStart, provider reply, provider receive
+/// after its user copy, and the active external interrupt).  The source trap frame already
+/// holds its exact resume state, so no reply is written here; the wake commit has already made
+/// the batch-selected target Ready.  From the target gate onward this is the same fail-stop
+/// Yield publication as `commit_formal_active_yield`, with no fallback to the source root.
+#[cfg(target_arch = "riscv64")]
+unsafe fn commit_formal_readiness_preemption(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    publication_token: PreparedFormalYield,
+    active_token: crate::production_runtime::PreparedFormalActiveYield,
+) -> ! {
+    let publication_ref = unsafe { &*publication };
+    let target_slot = publication_token.target().thread().slot as usize;
+    if publication_ref.threads[target_slot].state != ThreadState::Ready
+        || publication_ref.threads[target_slot].wait != None
+    {
+        formal_runtime_stop();
+    }
+    publication_ref.assert_formal_yield_commit_ready(&publication_token);
+    unsafe { &mut *publication }.commit_formal_yield_source_ready(&publication_token);
+    unsafe { commit_formal_yield_address_space_switch(runtime, active_token) };
     let next = unsafe { &mut *publication }.commit_formal_yield_target_running(publication_token);
     if read_satp() != next.address_space_satp() as u64
         || read_stvec() != formal_trap_entry as *const () as usize as u64
@@ -6167,6 +6352,40 @@ unsafe fn commit_formal_active_yield(
         formal_runtime_stop();
     }
     unsafe { formal_restore_leaf() }
+}
+
+/// Read-only readiness-preemption decision for the edges that commit a future wake batch.  It
+/// completes before the source reply write and the wake commit: the lowest waking slot that is
+/// not the current thread, plus the joint lifecycle/VM Yield token for it.  `None` leaves the
+/// caller on its original restore.  Once a target exists, any authority failure is fail-stop;
+/// the kernel never silently falls back to the old restore.
+#[cfg(target_arch = "riscv64")]
+unsafe fn preflight_formal_readiness_preemption(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    future: &PreparedFormalFutureWakeBatch,
+) -> Option<(
+    PreparedFormalYield,
+    crate::production_runtime::PreparedFormalActiveYield,
+)> {
+    let publication_ref = unsafe { &*publication };
+    let target = publication_ref
+        .preflight_formal_readiness_preemption_target(future, publication_ref.current_thread)?;
+    let publication_token = publication_ref
+        .preflight_formal_readiness_preemption_yield(target)
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let active_token = unsafe {
+        FormalRuntime::preflight_formal_active_yield(
+            runtime,
+            execution,
+            publication_token.target.process,
+            publication_token.target.thread,
+            publication_token.target.address_space_satp,
+        )
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    Some((publication_token, active_token))
 }
 
 /// Active WaitOne tail shared by PM permit and MM endpoint admission.  All authority, source,
@@ -6207,6 +6426,17 @@ unsafe fn commit_formal_active_wait(
     unsafe { formal_restore_leaf() }
 }
 
+/// §430: byte-granular store faults report the exact faulting byte address in `stval`,
+/// while every kernel query on this path speaks in page bases (`query_perms`/`walk_read`
+/// reject non-aligned VA as NonCanonical, and the pager pipeline names its input
+/// `fault_page_gva` with `offset % PAGE_SIZE == 0` checks). Round the raw trap value down
+/// to its page base exactly once at the handler entry; the trap frame itself keeps the raw
+/// value for diagnostics and the hardware-match recheck.
+#[cfg(any(test, target_arch = "riscv64"))]
+pub(crate) fn formal_fault_page_base(stval: u64) -> u64 {
+    stval & !(crate::vm::PAGE_SIZE - 1)
+}
+
 /// Capture and publish the original fault slot together with scheduler deschedule and the
 /// canonical MM Endpoint event. All fallible checks precede the first visible state change.
 #[cfg(target_arch = "riscv64")]
@@ -6226,18 +6456,21 @@ unsafe fn formal_handle_memory_fault(
         15 => AccessKind::Write,
         _ => formal_runtime_stop(),
     };
+    // §430: the fault is classified and dispatched against the page base, never the raw
+    // byte address; `frame.stval` stays unmodified for diagnostics/hardware recheck.
+    let fault_page_gva = formal_fault_page_base(frame.stval as u64);
     let prepared = (|| {
         let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
         let start = lifecycle.start_fact(execution.process())?;
         if start.thread != execution.thread() {
             return Err(KernelStatus::StalePermit);
         }
-        let kind = lifecycle.current_memory_fault_kind(start, frame.stval as u64)?;
+        let kind = lifecycle.current_memory_fault_kind(start, fault_page_gva)?;
         let fault = unsafe { &*FormalRuntime::fault_ptr(runtime) };
         let capture = match fault.preflight_fault_capture(
             ThreadKey::new(execution.thread().slot, execution.thread().generation)
                 .ok_or(KernelStatus::StalePermit)?,
-            frame.stval as u64,
+            fault_page_gva,
             frame.sepc as u64,
             access,
             kind,
@@ -6350,7 +6583,7 @@ unsafe fn formal_handle_memory_fault(
                     current_route,
                     code,
                 )
-            }
+            };
         }
     };
     let idle_satp = deschedule.kernel_idle_satp;
@@ -7531,6 +7764,12 @@ unsafe fn formal_provider_receive_path(
             if committed.wakes() != future.wakes() {
                 formal_runtime_stop();
             }
+            // Readiness preemption is decided entirely before the wake commit.  The switch
+            // itself only happens after the user copyout and the source reply below, both of
+            // which must stay in the source address space.
+            let preemption = unsafe {
+                preflight_formal_readiness_preemption(runtime, publication, execution, future)
+            };
             let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
             unsafe {
                 (&mut *publication)
@@ -7548,8 +7787,9 @@ unsafe fn formal_provider_receive_path(
                 )
                 .unwrap_or_else(|_| formal_runtime_stop());
                 unsafe { FormalProviderReceiveScratch::empty(scratch) };
-                return_formal_reply(
+                return_formal_reply_with_readiness_preemption(
                     runtime,
+                    publication,
                     execution,
                     trapped_frame,
                     continuation,
@@ -7561,6 +7801,7 @@ unsafe fn formal_provider_receive_path(
                             0,
                         ],
                     },
+                    preemption,
                 )
             } else {
                 // The host-only `ReceiveResult::WouldBlock` projection is likewise not built in
@@ -7763,6 +8004,18 @@ unsafe fn formal_handle_provider_capability_reply(
     } else if !committed.wakes.as_slice().is_empty() {
         formal_runtime_stop();
     }
+    // Readiness preemption is decided entirely before the source reply write and the wake
+    // commit; only a terminal-won reply commits a future wake batch on this edge, so every
+    // other reply keeps the exact previous restore-to-caller behavior.
+    let preemption = if terminal_won {
+        unsafe {
+            preflight_formal_readiness_preemption(runtime, publication, execution, unsafe {
+                &*future_slot
+            })
+        }
+    } else {
+        None
+    };
 
     let current_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
     commit_formal_trap_reply(
@@ -7793,6 +8046,16 @@ unsafe fn formal_handle_provider_capability_reply(
         formal_runtime_stop();
     }
     unsafe { FormalProviderReplyScratch::empty(scratch) };
+    if let Some((publication_token, active_token)) = preemption {
+        unsafe {
+            commit_formal_readiness_preemption(
+                runtime,
+                publication,
+                publication_token,
+                active_token,
+            )
+        }
+    }
     unsafe { formal_restore_leaf() }
 }
 
@@ -8412,6 +8675,10 @@ unsafe fn formal_handle_ordinary_invoke_start(
     if started.wakes != *future.wakes() {
         formal_runtime_stop();
     }
+    // Readiness preemption is decided entirely before the source reply write and the wake
+    // commit; `None` keeps the exact previous restore-to-caller behavior.
+    let preemption =
+        unsafe { preflight_formal_readiness_preemption(runtime, publication, execution, future) };
     let current_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
     commit_formal_trap_reply(
         current_frame,
@@ -8438,6 +8705,16 @@ unsafe fn formal_handle_ordinary_invoke_start(
         formal_runtime_stop();
     }
     unsafe { FormalMmStartScratch::empty(scratch) };
+    if let Some((publication_token, active_token)) = preemption {
+        unsafe {
+            commit_formal_readiness_preemption(
+                runtime,
+                publication,
+                publication_token,
+                active_token,
+            )
+        }
+    }
     unsafe { formal_restore_leaf() }
 }
 
@@ -11369,6 +11646,31 @@ mod tests {
         );
     }
 
+    /// §430: byte-granular store faults trap with a non-page-aligned `stval`; the fault
+    /// handler must query the pager pipeline with the page base while the trap frame keeps
+    /// the raw value. 0x99252e80 is the guest-evidenced faulting address (page 0x99252000).
+    #[test]
+    fn formal_fault_page_base_aligns_byte_fault_stval_to_page_base() {
+        assert_eq!(
+            formal_fault_page_base(0x9925_2e80),
+            0x9925_2000,
+            "byte-level store fault stval must round down to its page base"
+        );
+        assert_eq!(formal_fault_page_base(0x9925_2001), 0x9925_2000);
+        assert_eq!(formal_fault_page_base(0x9925_2fff), 0x9925_2000);
+        assert_eq!(
+            formal_fault_page_base(0x9925_2000),
+            0x9925_2000,
+            "page-aligned input must be unchanged"
+        );
+        assert_eq!(formal_fault_page_base(0), 0);
+        assert_eq!(formal_fault_page_base(crate::vm::PAGE_SIZE - 1), 0);
+        assert_eq!(
+            formal_fault_page_base(u64::MAX),
+            u64::MAX - (crate::vm::PAGE_SIZE - 1)
+        );
+    }
+
     #[test]
     fn formal_external_interrupt_tail_is_preflighted_and_never_commits_a_syscall() {
         let source = include_str!("formal_runtime.rs");
@@ -12338,6 +12640,186 @@ mod tests {
             .preflight_formal_next_ready_target()
             .unwrap();
         assert_eq!(target.thread, high_thread); // slot 3 precedes slot 7 in idle order.
+    }
+
+    /// Host half of the readiness-preemption tail: the wake commit followed by the same
+    /// Yield publication halves (the address-space switch is the riscv64-only leaf).
+    #[test]
+    fn formal_readiness_preemption_switches_to_lowest_waking_slot_not_current() {
+        // Scenario 1: thread A Running, the batch wakes only Waiting B; the new tail hands
+        // control to B and leaves A Ready.
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let process_a = object(HandleType::Process, 0, 1);
+        let thread_a = object(HandleType::Thread, 2, 1);
+        let process_b = object(HandleType::Process, 1, 1);
+        let thread_b = object(HandleType::Thread, 5, 1);
+        publish_ready_thread(&mut publication, process_a, thread_a, 0x5101);
+        publish_ready_thread(&mut publication, process_b, thread_b, 0x5102);
+        make_running(&mut publication, process_a, thread_a, 0x5101);
+        let waiting_key = ThreadKey::new(thread_b.slot, thread_b.generation).unwrap();
+        let wake_source = fixture.waits.create_source().unwrap();
+        let wait = match fixture
+            .waits
+            .prepare_wait(
+                waiting_key,
+                &[crate::wait::WaitSpec {
+                    source: wake_source,
+                    interests: 1,
+                    observed_sequence: 0,
+                    user_key: 0x51,
+                }],
+                security::Deadline::new(100, 1),
+                security::Deadline::new(1, 1),
+            )
+            .unwrap()
+        {
+            crate::wait::WaitStart::Prepared(wait) => wait,
+            crate::wait::WaitStart::Immediate(_) => panic!("unexpected immediate wait"),
+        };
+        assert_eq!(
+            fixture
+                .waits
+                .commit_wait(wait, security::Deadline::new(2, 1))
+                .unwrap(),
+            crate::wait::WaitCommit::Waiting
+        );
+        unsafe {
+            (*publication.thread_ptr(thread_b.slot as usize)).state = ThreadState::Waiting;
+            (*publication.thread_ptr(thread_b.slot as usize)).wait = Some(wait);
+        }
+        let preview = fixture
+            .waits
+            .preflight_publish_readiness_batch::<1>(&[(wake_source, 1, false)])
+            .unwrap();
+        let mut future = unsafe { &*publication.state }
+            .preflight_formal_future_wake_batch(&preview)
+            .unwrap();
+        let state = unsafe { &*publication.state };
+        let target = state
+            .preflight_formal_readiness_preemption_target(&future, state.current_thread)
+            .unwrap();
+        assert_eq!(target.thread, thread_b);
+        let prepared = state
+            .preflight_formal_readiness_preemption_yield(target)
+            .unwrap();
+        let wakes = fixture.waits.commit_publish_readiness_batch(preview);
+        assert_eq!(wakes.as_slice(), &[wait]);
+        let mut state = unsafe { &mut *publication.state };
+        state.commit_formal_future_wake_batch_in_place(&mut fixture.waits, &mut future);
+        state.assert_formal_yield_commit_ready(&prepared);
+        state.commit_formal_yield(prepared);
+        let state = unsafe { &*publication.state };
+        assert_eq!(state.current_thread, thread_b.slot as usize);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(thread_b.slot as usize)).state },
+            ThreadState::Running
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(thread_b.slot as usize)).wait },
+            None
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(thread_a.slot as usize)).state },
+            ThreadState::Ready
+        );
+
+        // Scenario 2: an empty wake batch never leaves the current root.
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let process_a = object(HandleType::Process, 0, 1);
+        let thread_a = object(HandleType::Thread, 2, 1);
+        publish_ready_thread(&mut publication, process_a, thread_a, 0x5201);
+        make_running(&mut publication, process_a, thread_a, 0x5201);
+        let future = preflight_empty_formal_future(&publication, &fixture.waits);
+        let state = unsafe { &*publication.state };
+        assert!(state
+            .preflight_formal_readiness_preemption_target(&future, state.current_thread)
+            .is_none());
+        assert_eq!(state.current_thread, thread_a.slot as usize);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(thread_a.slot as usize)).state },
+            ThreadState::Running
+        );
+
+        // Scenario 3: a smaller-slot thread that is already Ready but outside the batch cannot
+        // jump the queue; the batch-selected B still wins over Ready C.
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let process_a = object(HandleType::Process, 0, 1);
+        let thread_a = object(HandleType::Thread, 6, 1);
+        let process_c = object(HandleType::Process, 1, 1);
+        let thread_c = object(HandleType::Thread, 1, 1);
+        let process_b = object(HandleType::Process, 2, 1);
+        let thread_b = object(HandleType::Thread, 9, 1);
+        publish_ready_thread(&mut publication, process_a, thread_a, 0x5301);
+        publish_ready_thread(&mut publication, process_c, thread_c, 0x5302);
+        publish_ready_thread(&mut publication, process_b, thread_b, 0x5303);
+        make_running(&mut publication, process_a, thread_a, 0x5301);
+        let waiting_key = ThreadKey::new(thread_b.slot, thread_b.generation).unwrap();
+        let wake_source = fixture.waits.create_source().unwrap();
+        let wait = match fixture
+            .waits
+            .prepare_wait(
+                waiting_key,
+                &[crate::wait::WaitSpec {
+                    source: wake_source,
+                    interests: 1,
+                    observed_sequence: 0,
+                    user_key: 0x53,
+                }],
+                security::Deadline::new(100, 1),
+                security::Deadline::new(1, 1),
+            )
+            .unwrap()
+        {
+            crate::wait::WaitStart::Prepared(wait) => wait,
+            crate::wait::WaitStart::Immediate(_) => panic!("unexpected immediate wait"),
+        };
+        assert_eq!(
+            fixture
+                .waits
+                .commit_wait(wait, security::Deadline::new(2, 1))
+                .unwrap(),
+            crate::wait::WaitCommit::Waiting
+        );
+        unsafe {
+            (*publication.thread_ptr(thread_b.slot as usize)).state = ThreadState::Waiting;
+            (*publication.thread_ptr(thread_b.slot as usize)).wait = Some(wait);
+        }
+        let preview = fixture
+            .waits
+            .preflight_publish_readiness_batch::<1>(&[(wake_source, 1, false)])
+            .unwrap();
+        let mut future = unsafe { &*publication.state }
+            .preflight_formal_future_wake_batch(&preview)
+            .unwrap();
+        let state = unsafe { &*publication.state };
+        let target = state
+            .preflight_formal_readiness_preemption_target(&future, state.current_thread)
+            .unwrap();
+        assert_eq!(target.thread, thread_b);
+        assert_ne!(target.thread, thread_c);
+        let prepared = state
+            .preflight_formal_readiness_preemption_yield(target)
+            .unwrap();
+        let wakes = fixture.waits.commit_publish_readiness_batch(preview);
+        assert_eq!(wakes.as_slice(), &[wait]);
+        let mut state = unsafe { &mut *publication.state };
+        state.commit_formal_future_wake_batch_in_place(&mut fixture.waits, &mut future);
+        state.assert_formal_yield_commit_ready(&prepared);
+        state.commit_formal_yield(prepared);
+        let state = unsafe { &*publication.state };
+        assert_eq!(state.current_thread, thread_b.slot as usize);
+        assert_ne!(state.current_thread, thread_c.slot as usize);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(thread_c.slot as usize)).state },
+            ThreadState::Ready
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(thread_a.slot as usize)).state },
+            ThreadState::Ready
+        );
     }
 
     #[test]
@@ -14525,7 +15007,7 @@ mod tests {
             .map(|offset| final_revision + offset)
             .expect("Delivered Receive must release operation scratch");
         let trap_reply = route[delivered_empty..]
-            .find("return_formal_reply(")
+            .find("return_formal_reply")
             .map(|offset| delivered_empty + offset)
             .expect("Delivered Receive must return only after scratch release");
         assert!(claim < preflight);

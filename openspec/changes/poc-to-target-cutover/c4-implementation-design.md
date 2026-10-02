@@ -95,6 +95,16 @@ WriteTransferred/RW，block/raw Ready分别更新为v4/v3；原OperationId与业
 Ready v4绑定新class。Credential→raw Secret门、四domain/staging及完整服务栈核算继续5.2/5.6；
 十一根一次接线与实际signed/QEMU验收要求不变。
 
+2026-10-02 实证修订（raw-store WriteObjectChunk 附件权利＝custody-matched RW）：assembler
+的 raw 窗口按上述 §161/§163 密封为 WriteTransferred/RW，bulk custody 门要求请求附件权利与
+密封 share mode 精确相等，因此 WriteObjectChunk 的附件必须请求 Read|Write，并在四处同步：
+shared 客户端编码器、machine buffer rule、kernel c4 导入 shape 与 provider 侧
+required_buffer_rights 镜像（bind_buffer_window 精确相等校验）。业务写仍只读输入 chunk，
+独占 custody 期间 provider 持有原 RW 映射——这是 §161 裁定（decision-review :7565-7570，
+block Write 同案）的 raw-store 补全；四处任一残留 Read 即在该边界拒绝（OperationDenied 或
+Provider(InvalidRequest)），无 Read 子集豁免。
+依据：decision-review §433–§435；host 测试：bulk_custody_rejects_requested_rights_that_disagree_with_sealed_share_mode、raw_store_buffer_windows_bind_exact_request_range_and_observation、c4_machine_policy_keeps_write_read_write_and_scalar_no_bulk_contract。
+
 临时§141已实现[Identity UserRecord v1](../../../docs/interfaces/storage-formats/identity-user-record-v1.0.md)
 的shared严格codec和相邻修订检查，原创建来源内联Receive投影与持久token，避免与创建commit
 fact互相引用。它不证明完整history、名字唯一性、never-reuse或当前授权；head/创建fact/journal、
@@ -212,10 +222,16 @@ C4仍是有界headless准备test generation。Audit沿D131保持收集和终止�
 累计调用、mount/provisioning与失败重试必须计入实际spool预算，不能覆盖或按full drop。
 C5前durable audit checkpoint/self-accounting门保持独立，不给Audit加第五个C4 domain。
 新root/缓冲区会增加resident与boot slot需求，按真实ELF和最坏路径重新测量并增加所需
-容量。Thread/idle当前基线为256KiB、runtime 240KiB+entry 16KiB；若完整调用链需要更多
+容量。C4 Thread/idle实际为512KiB、runtime 496KiB+entry 16KiB；若完整调用链需要更多
 空间，优先扩大栈并同步核对实际分配、ELF anchors、验证门及image/backing容量，不为守住
 256KiB反复拆单帧或增加scratch。完整调用图证明和入口余量仍须保留。bootstrap 64KiB、
 HS 128KiB是独立栈域，按各自真实路径核算，不借用Thread/idle容量抵账。
+
+Native根采用128KiB栈：完整Package验证的实际ELF调用图上界116096 bytes（临时§342）。
+Package使用原D122/MM请求流提供2MiB有界heap，完整对象逐包保留到共用Native验证结束；
+allocator控制区仍在wired image，容量不足必须ReadyFailed。只有Package启用alloc/完整验证
+feature及LTO构建；原PIE、零运行时重定位和全调用图门仍须通过。排序表的递归证明绑定已
+审计源码，不能给新类型或更大表继承旧上限。上述成本已随临时§343的十一根 checked profile 整代重生并对账；signed raw、HS/kernel 重编与运行期 heap 准入仍待。
 
 ## 执行顺序与验收
 

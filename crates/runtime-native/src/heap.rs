@@ -2,7 +2,7 @@
 //! Control storage is provided by the runtime's wired/static layout; payload is MM-reserved.
 use crate::memory::{AnonymousMemory, Error as MemoryError, Progress};
 use crate::trap::{KernelCallError, KernelCallSuccess, TrapCall};
-use core::ptr::NonNull;
+use core::{alloc::Layout, ptr::NonNull};
 use mem::{BackingAction, BackingChange, Heap, Stats, MAX_PAGES};
 pub use mem::{Owner, Page, PAGE};
 use shared::kernel_abi::VirtualLayoutReservationId;
@@ -88,10 +88,21 @@ impl<'a> NativeHeap<'a> {
     }
 
     pub fn alloc(&mut self, size: usize) -> Result<NonNull<u8>, Error> {
+        if !matches!(&self.storage, Storage::Active(_)) {
+            return Err(Error::WrongPhase);
+        }
+        let layout = Layout::from_size_align(size, 1)
+            .map_err(|_| Error::Allocator(mem::Error::InvalidSize))?;
+        self.alloc_layout(layout)
+    }
+
+    /// The aligned allocation path uses the same exact Reserve/Commit request stream as `alloc`.
+    /// An unsupported layout never starts a new backing transaction.
+    pub fn alloc_layout(&mut self, layout: Layout) -> Result<NonNull<u8>, Error> {
         let Storage::Active(heap) = &mut self.storage else {
             return Err(Error::WrongPhase);
         };
-        match heap.alloc(size) {
+        match heap.alloc_layout(layout) {
             Ok(pointer) => return Ok(pointer),
             Err(mem::Error::Exhausted) => {}
             Err(error) => return Err(Error::Allocator(error)),
@@ -101,7 +112,7 @@ impl<'a> NativeHeap<'a> {
         }
         let request = self.memory.next_request_id().map_err(Error::Memory)?;
         let change = heap
-            .prepare_allocation_commit(size)
+            .prepare_allocation_commit(layout.size())
             .map_err(Error::Allocator)?;
         let request = Request::CommitAnonymous {
             request,
@@ -162,6 +173,14 @@ impl<'a> NativeHeap<'a> {
 
     pub fn pending_request(&self) -> Option<Request> {
         self.memory.pending_request()
+    }
+    /// The most recent memory-client poll step; driven-heap exhaustion diagnostics only.
+    pub fn last_step(&self) -> u32 {
+        self.memory.last_step()
+    }
+    /// The phase the most recent step-3 poll entered; driven-heap exhaustion diagnostics only.
+    pub fn last_phase(&self) -> u32 {
+        self.memory.last_phase()
     }
     pub fn committed_bytes(&self) -> usize {
         match &self.storage {

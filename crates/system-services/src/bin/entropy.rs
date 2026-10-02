@@ -10,6 +10,7 @@
 use core::{cell::UnsafeCell, mem::MaybeUninit};
 
 use entropy_core::ProductionEntropyCore;
+use runtime_native::trap::KernelCallError;
 use shared::{
     entropy_source::EntropySourceProviderStatus,
     kernel_abi::{KernelStatus, OperationId, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE},
@@ -37,7 +38,7 @@ use runtime_native::{
         invoke, process_boot_context_from_call_success, BootMonotonicInstant,
         BufferLocalWindowObservation as RuntimeBufferObservation, ControlBufferSnapshot,
         EndpointReceiveDelivery, InvocationStartResult, InvocationTakeResultDelivery,
-        IpcWaitResult, KernelCallError, KernelCallSuccess, TrapCall, WaitManyResult,
+        IpcWaitResult, KernelCallSuccess, TrapCall, WaitManyResult,
     },
     StartupContext,
 };
@@ -207,6 +208,13 @@ const fn random_window_is_exact(gva: u64, length: u64, access: u64, requested: u
         && gva % PAGE_BYTES as u64 == 0
         && length == expected_length
         && gva.checked_add(length).is_some()
+}
+
+fn wait_round_time_expired(error: &KernelCallError) -> bool {
+    matches!(
+        error,
+        KernelCallError::Kernel(KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch)
+    )
 }
 
 #[repr(C, align(4096))]
@@ -535,13 +543,14 @@ impl EntropyRuntime {
         // SAFETY: no source Invocation exists here, so the owner mapping is visible. The exact
         // source window was proven at bootstrap and after every prior terminal return.
         unsafe { volatile_zero(source_page_ptr(), PAGE_BYTES) };
-        let now =
+        let attempt_now =
             now().map_err(|error| RuntimeFailure::boundary(EntropyFailureStage::Clock, error))?;
-        if now.clock_epoch() != attempt_deadline.clock_epoch {
+        if attempt_now.clock_epoch() != attempt_deadline.clock_epoch {
             return Ok(SourceStart::Temporary);
         }
-        let call_deadline = earlier_deadline(
-            now.checked_add_ticks(ENTROPY_SOURCE_BATCH_DEADLINE_TICKS)
+        let snapshot_deadline = earlier_deadline(
+            attempt_now
+                .checked_add_ticks(ENTROPY_SOURCE_BATCH_DEADLINE_TICKS)
                 .ok_or(RuntimeFailure::new(
                     EntropyFailureStage::Clock,
                     KernelStatus::ResourceExhausted,
@@ -553,15 +562,40 @@ impl EntropyRuntime {
                 EntropyFailureStage::Source,
                 KernelStatus::AbiRevisionMismatch,
             ))?;
+        // The attachment grant inside the descriptor bytes is the source buffer's borrow
+        // deadline, not the invoke call deadline: Endpoint::Invoke admission rejects any call
+        // deadline further than the sealed source endpoint's 1_000_000-tick ceiling ahead of now.
         let descriptor =
             request
-                .encode_buffer_descriptor(call_deadline)
+                .encode_buffer_descriptor(attempt_deadline)
                 .ok_or(RuntimeFailure::new(
                     EntropyFailureStage::Source,
                     KernelStatus::AbiRevisionMismatch,
                 ))?;
-        let snapshot = snapshot_control(&descriptor, call_deadline)
+        let snapshot = snapshot_control(&descriptor, snapshot_deadline)
             .map_err(|error| RuntimeFailure::boundary(EntropyFailureStage::Source, error))?;
+        let call_now = match now() {
+            Ok(instant) => instant,
+            Err(error) => {
+                return close_then(
+                    snapshot,
+                    Err(RuntimeFailure::boundary(EntropyFailureStage::Clock, error)),
+                );
+            }
+        };
+        if call_now.clock_epoch() != attempt_deadline.clock_epoch {
+            return close_then(snapshot, Ok(SourceStart::Temporary));
+        }
+        let Some(ceiling) = call_now.checked_add_ticks(ENTROPY_SOURCE_BATCH_DEADLINE_TICKS) else {
+            return close_then(
+                snapshot,
+                Err(RuntimeFailure::new(
+                    EntropyFailureStage::Clock,
+                    KernelStatus::ResourceExhausted,
+                )),
+            );
+        };
+        let call_deadline = earlier_deadline(ceiling, attempt_deadline);
         let start_call = TrapCall::entropy_source_invoke_start(
             entropy_source_client_handle(),
             request,
@@ -1172,14 +1206,22 @@ fn wait_many_source_and_random(
     let mut bytes = [0u8; WaitSpec::BYTE_LEN * 2];
     bytes[..WaitSpec::BYTE_LEN].copy_from_slice(&specs[0].to_le_bytes());
     bytes[WaitSpec::BYTE_LEN..].copy_from_slice(&specs[1].to_le_bytes());
-    let snapshot = snapshot_control(&bytes, deadline)
-        .map_err(|error| RuntimeFailure::boundary(EntropyFailureStage::Wait, error))?;
+    let snapshot = match snapshot_control(&bytes, deadline) {
+        Ok(snapshot) => snapshot,
+        Err(error) if wait_round_time_expired(&error) => {
+            return Ok(WaitSelection::SourceDeadline);
+        }
+        Err(error) => return Err(RuntimeFailure::boundary(EntropyFailureStage::Wait, error)),
+    };
     let wait = TrapCall::wait_many(snapshot.handle(), 2, deadline)
         .map_err(KernelCallError::Kernel)
         .and_then(invoke)
         .and_then(|result| WaitManyResult::from_call_success(result, 2));
     let close = close_snapshot(snapshot);
     if let Err(error) = close {
+        if wait_round_time_expired(&error) {
+            return Ok(WaitSelection::SourceDeadline);
+        }
         return Err(RuntimeFailure::boundary(EntropyFailureStage::Wait, error));
     }
     match wait {
@@ -1374,6 +1416,17 @@ fn close_snapshot(snapshot: ControlBufferSnapshot) -> Result<(), KernelCallError
     let close =
         TrapCall::close_control_buffer(snapshot.handle()).map_err(KernelCallError::Kernel)?;
     invoke(close).and_then(KernelCallSuccess::expect_empty)
+}
+
+#[cfg(target_os = "scriptos")]
+fn close_then(
+    snapshot: ControlBufferSnapshot,
+    kept: Result<SourceStart, RuntimeFailure>,
+) -> Result<SourceStart, RuntimeFailure> {
+    match close_snapshot(snapshot) {
+        Ok(()) => kept,
+        Err(error) => Err(RuntimeFailure::boundary(EntropyFailureStage::Source, error)),
+    }
 }
 
 #[cfg(target_os = "scriptos")]
@@ -1810,5 +1863,21 @@ mod tests {
                 && shape < clear
                 && clear < generate
         );
+    }
+
+    #[test]
+    fn wait_round_time_expired_distinguishes_time_faults_from_other_errors() {
+        assert!(wait_round_time_expired(&KernelCallError::Kernel(
+            KernelStatus::DeadlineExceeded
+        )));
+        assert!(wait_round_time_expired(&KernelCallError::Kernel(
+            KernelStatus::ClockEpochMismatch
+        )));
+        assert!(!wait_round_time_expired(&KernelCallError::Kernel(
+            KernelStatus::Cancelled
+        )));
+        assert!(!wait_round_time_expired(&KernelCallError::Kernel(
+            KernelStatus::StalePermit
+        )));
     }
 }
