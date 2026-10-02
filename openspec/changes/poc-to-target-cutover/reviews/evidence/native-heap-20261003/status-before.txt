@@ -1,0 +1,17 @@
+HEAD=8d9720c58f777a502a45111e071b44496c35af26
+?? .agent/
+?? .claude/
+?? .codebuddy/
+?? .codex/
+?? .continue/
+?? .cursor/
+?? .gemini/
+?? .github/
+?? .kiro/
+?? .opencode/
+?? .qoder/
+?? .roo/
+?? .trae/
+?? .windsurf/
+tracked_unstaged_rc=0
+index_rc=0

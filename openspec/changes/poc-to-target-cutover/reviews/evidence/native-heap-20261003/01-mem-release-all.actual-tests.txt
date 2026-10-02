@@ -1,0 +1,45 @@
+[01-mem-release-all]
+target_block_1: running=14, named=14, test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+  backing_tests::fresh_incarnation_reinitializes_old_control_and_rejects_old_selector
+  backing_tests::large_preparation_commits_only_the_uncommitted_middle_run
+  backing_tests::remote_publication_blocks_decommit_until_bounded_collection_drains_it
+  backing_tests::pending_decommit_quarantines_only_its_range_and_abort_restores_it
+  backing_tests::later_page_failure_and_epoch_exhaustion_leave_all_queues_and_pending_unchanged
+  backing_tests::reserved_unmapped_sentinel_is_never_dereferenced_by_pending_or_failed_paths
+  tests::descriptor_identity_corruption_fails_before_alloc_or_free_effects
+  backing_tests::reserved_pages_are_inert_until_exact_commit_finishes
+  backing_tests::wrong_selector_is_atomic_and_decommit_finish_clears_metadata
+  tests::full_remote_empty_and_retyped_queues_preserve_owner_generation
+  tests::large_generation_overflow_and_tail_corruption_are_atomic
+  tests::large_reuse_validates_every_retained_page_before_any_change
+  backing_tests::full_mask_and_repeated_transitions_remain_bounded
+  backing_tests::decommit_does_not_read_poisoned_payload_and_recommit_does_not_reuse_old_links
+target_block_2: running=3, named=3, test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+  large_reuse_splits_whole_ranges_and_accounts_actual_capacity
+  separated_large_ranges_measure_external_fragmentation
+  fixed_workload_checks_shadow_and_reports_host_tail_latency
+target_block_3: running=7, named=7, test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+  constructor_rejects_incomplete_or_unaligned_arena_and_bad_owner
+  foreign_and_uncarved_addresses_are_rejected_without_reading_them
+  damaged_allocation_link_never_becomes_a_pointer
+  plausible_old_headers_inside_payload_cannot_free_an_interior_pointer
+  copying_encoded_links_between_slots_is_rejected
+  foreign_heap_does_not_modify_another_heaps_first_block
+  damaged_remote_link_keeps_the_pending_block_charged
+target_block_4: running=15, named=15, test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+  empty_page_can_change_class_and_be_reused
+  invalid_and_interior_frees_leave_live_block_untouched
+  layout_alignment_selects_an_aligned_class_and_reuses_multiple_slots
+  local_deferred_slot_does_not_preempt_allocation_batch
+  large_range_requires_exact_aligned_head
+  class16_fills_page_then_moves_without_overlap
+  page_alignment_forces_small_object_to_large_path
+  layout_rejects_invalid_size_or_alignment_without_accounting_changes
+  oom_preserves_live_payload_and_stats
+  remote_collection_is_bounded_to_32_entries
+  remote_free_stays_charged_until_collection_and_duplicate_is_rejected
+  every_published_class_has_its_own_safe_page
+  stats_return_to_zero_while_peaks_remain_observable
+  wrong_epoch_same_thread_is_rejected_without_accounting_change
+  full_64_page_mask_supports_exact_whole_arena_and_rejects_overflow
+target_block_5: running=0, named=0, test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

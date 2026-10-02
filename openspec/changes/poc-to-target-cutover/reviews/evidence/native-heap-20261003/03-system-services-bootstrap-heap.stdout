@@ -1,0 +1,16 @@
+
+running 11 tests
+test bootstrap_heap::tests::layout_helper_rejects_invalid_layout_without_invoking_mm ... ok
+test bootstrap_heap::tests::helper_rejects_zero_length_without_starting_a_new_heap_request ... ok
+test bootstrap_heap::tests::helper_keeps_unknown_pending_and_bounds_transient_polling ... ok
+test bootstrap_heap::tests::reporting_helper_classifies_progress_limit_exhaustion_as_exhaustion_5 ... ok
+test bootstrap_heap::tests::reporting_helper_reports_take_would_block_limit_as_exhaustion_5_step_2 ... ok
+test bootstrap_heap::tests::reporting_helper_names_entered_phase_when_progress_limit_lands_on_step_3 ... ok
+test bootstrap_heap::tests::reporting_helper_classifies_provider_capacity_failure_as_exhaustion_3 ... ok
+test bootstrap_heap::tests::helper_maps_unknown_provider_and_preserves_the_exact_pending_request ... ok
+test bootstrap_heap::tests::helper_does_not_continue_to_release_after_definitive_decommit_failure ... ok
+test bootstrap_heap::tests::layout_helper_preserves_payload_and_alignment_after_fake_commit ... ok
+test bootstrap_heap::tests::helper_drives_native_heap_to_release_with_request_high_water_3_through_7 ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 254 filtered out; finished in 0.00s
+

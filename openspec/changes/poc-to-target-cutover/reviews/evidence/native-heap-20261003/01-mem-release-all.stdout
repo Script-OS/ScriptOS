@@ -1,0 +1,64 @@
+
+running 14 tests
+test backing_tests::fresh_incarnation_reinitializes_old_control_and_rejects_old_selector ... ok
+test backing_tests::large_preparation_commits_only_the_uncommitted_middle_run ... ok
+test backing_tests::remote_publication_blocks_decommit_until_bounded_collection_drains_it ... ok
+test backing_tests::pending_decommit_quarantines_only_its_range_and_abort_restores_it ... ok
+test backing_tests::later_page_failure_and_epoch_exhaustion_leave_all_queues_and_pending_unchanged ... ok
+test backing_tests::reserved_unmapped_sentinel_is_never_dereferenced_by_pending_or_failed_paths ... ok
+test tests::descriptor_identity_corruption_fails_before_alloc_or_free_effects ... ok
+test backing_tests::reserved_pages_are_inert_until_exact_commit_finishes ... ok
+test backing_tests::wrong_selector_is_atomic_and_decommit_finish_clears_metadata ... ok
+test tests::full_remote_empty_and_retyped_queues_preserve_owner_generation ... ok
+test tests::large_generation_overflow_and_tail_corruption_are_atomic ... ok
+test tests::large_reuse_validates_every_retained_page_before_any_change ... ok
+test backing_tests::full_mask_and_repeated_transitions_remain_bounded ... ok
+test backing_tests::decommit_does_not_read_poisoned_payload_and_recommit_does_not_reuse_old_links ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 3 tests
+test large_reuse_splits_whole_ranges_and_accounts_actual_capacity ... ok
+test separated_large_ranges_measure_external_fragmentation ... ok
+test fixed_workload_checks_shadow_and_reports_host_tail_latency ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+
+running 7 tests
+test constructor_rejects_incomplete_or_unaligned_arena_and_bad_owner ... ok
+test foreign_and_uncarved_addresses_are_rejected_without_reading_them ... ok
+test damaged_allocation_link_never_becomes_a_pointer ... ok
+test plausible_old_headers_inside_payload_cannot_free_an_interior_pointer ... ok
+test copying_encoded_links_between_slots_is_rejected ... ok
+test foreign_heap_does_not_modify_another_heaps_first_block ... ok
+test damaged_remote_link_keeps_the_pending_block_charged ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 15 tests
+test empty_page_can_change_class_and_be_reused ... ok
+test invalid_and_interior_frees_leave_live_block_untouched ... ok
+test layout_alignment_selects_an_aligned_class_and_reuses_multiple_slots ... ok
+test local_deferred_slot_does_not_preempt_allocation_batch ... ok
+test large_range_requires_exact_aligned_head ... ok
+test class16_fills_page_then_moves_without_overlap ... ok
+test page_alignment_forces_small_object_to_large_path ... ok
+test layout_rejects_invalid_size_or_alignment_without_accounting_changes ... ok
+test oom_preserves_live_payload_and_stats ... ok
+test remote_collection_is_bounded_to_32_entries ... ok
+test remote_free_stays_charged_until_collection_and_duplicate_is_rejected ... ok
+test every_published_class_has_its_own_safe_page ... ok
+test stats_return_to_zero_while_peaks_remain_observable ... ok
+test wrong_epoch_same_thread_is_rejected_without_accounting_change ... ok
+test full_64_page_mask_supports_exact_whole_arena_and_rejects_overflow ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

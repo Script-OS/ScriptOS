@@ -93,6 +93,8 @@ C4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体
 
 **当前独立审计（2026-10-03，MM-2 / 匿名内存 operation journal）**：逐项核对18项三层准入、exact key/highwater、Unknown/absence、metadata/backing、Decommit关闭及mapped退款、空Virtual Release、ACK与D90条款，未确认新的实现缺陷。kernel41、MM45、HS43、共享codec13项既有host tests通过，共142项；HS harness直接引用当前journal/FrameLedger、使用测试data-plane，未执行实际aperture/G-stage/all-hart。Memory Service当前结语仍称匿名grants与十一根guard关闭，另立[限定状态同步项](../anonymous-current-evidence-reconciliation/proposal.md)，PROPOSED、未实施；Package/assembler受限C4接线不代签普通用户或完整H4。[逐项报告及Git证据](reviews/20261003-anonymous-operation.md)保全四命令、原日志/两版汇总、输入与任务片段SHA；两次专属Cargo target清理已确认。主线实现/权威正文/预算不变，不重开C4，不推进C5 apply/登录、shell及`/app`/`/deps`。
 
+**当前独立审计（2026-10-03，MEM-HEAP-1 / Native heap frontend）**：逐项核对18项allocator/backing边界、exact selector、全范围empty预检、未知quarantine、same-ID replay、owned handle收尾、Release、有限driver与非递归OOM条款，未确认新的实现缺陷。mem39、runtime-native19、SYSTEM bootstrap11项既有host tests通过，共69；实际Package全局allocator与assembler Ready前exact Decommit/Release静态复核，原C4出口独立保留。README旧消费者及host大小另立[限定同步项](../native-heap-consumer-evidence-reconciliation/proposal.md)，M1/umbrella旧六根/十根当前phase投影另立[独立状态项](../phase-current-evidence-reconciliation/proposal.md)，均PROPOSED未实施。[逐项报告与Git证据](reviews/20261003-native-heap.md)保全三命令、原日志、物理测试集合、输入与MEM-HEAP-1任务片段SHA；专属target清理前495504KiB，已确认删除。本轮无主线实现/权威正文/预算或QEMU/RV64改动，不代签完整H3–H6、普通用户、C5或登录/shell/`/app`/`/deps`闭包。
+
 **范围闸门（2026-09-09，临时§137）**：允许分别构建并验证四新root工件；只有四domain/staging、
 catalog/profile、初始授权、内核准入/回收和实际资源预算共同闭合后，才运行exact十一根test generation。
 所有新格式共用host/VU的单一wire source，不在kernel引入包解析、依赖求解或业务authority。

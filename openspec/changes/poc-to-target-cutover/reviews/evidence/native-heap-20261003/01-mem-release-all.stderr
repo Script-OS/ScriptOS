@@ -1,0 +1,15 @@
+   Compiling mem v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/mem)
+    Finished `release` profile [optimized] target(s) in 0.57s
+     Running unittests src/lib.rs (target/native-heap-audit-owned-cargo/release/deps/mem-db3914e43cab22c4)
+     Running tests/heap_baseline.rs (target/native-heap-audit-owned-cargo/release/deps/heap_baseline-f6fb05389e3342c2)
+H2 control_bytes_per_page=9304 heap_control_bytes=912
+H2 external_fragmentation=0.75 free_payload=262144 largest_free_payload=65536
+H2 pages=4 alloc count=1094 p50=42 p99=1250 p999=3541 ns
+H2 pages=4 free count=821 p50=0 p99=42 p999=83 ns
+H2 pages=4 max_class=32768 success=825 oom=269 requested_peak=22900 allocated_peak=29696 waste_peak=7504 internal_ratio_peak=0.3750
+H2 pages=32 alloc count=1094 p50=42 p99=2875 p999=6375 ns
+H2 pages=32 free count=903 p50=41 p99=42 p999=84 ns
+H2 pages=32 max_class=32768 success=1094 oom=0 requested_peak=227048 allocated_peak=278368 waste_peak=51320 internal_ratio_peak=0.2708
+     Running tests/heap_corruption.rs (target/native-heap-audit-owned-cargo/release/deps/heap_corruption-971e7e29cb627711)
+     Running tests/heap_tests.rs (target/native-heap-audit-owned-cargo/release/deps/heap_tests-4fcc8bd26624c7ba)
+   Doc-tests mem

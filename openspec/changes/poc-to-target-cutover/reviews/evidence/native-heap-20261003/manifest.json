@@ -1,0 +1,423 @@
+{
+  "baseline": "8d9720c58f777a502a45111e071b44496c35af26",
+  "files": [
+    {
+      "path": "01-mem-release-all.actual-tests.txt",
+      "sha256": "f73bca349fd898e35198dbbf5b475636e98e363aaa7e1b0fd48f700d8bb0ef36",
+      "bytes": 3207
+    },
+    {
+      "path": "01-mem-release-all.meta",
+      "sha256": "bcd2fc735da50fa641d9c041bc9e5628919c082e48473ffd818604481211e905",
+      "bytes": 241
+    },
+    {
+      "path": "01-mem-release-all.stderr",
+      "sha256": "a1f8898341eb317a77827f11ff464e3768664e818fa31dff1ecb5ddce42b11f0",
+      "bytes": 1240
+    },
+    {
+      "path": "01-mem-release-all.stdout",
+      "sha256": "445948559d11769cd701d413f768b82e33be30350b8910f29d10d07fcf63255c",
+      "bytes": 3489
+    },
+    {
+      "path": "02-runtime-native-memory-heap.actual-tests.txt",
+      "sha256": "99c84fe3dc06ab8db45b6325df960a7730480ca8c8ef202ffd9cc784d0224333",
+      "bytes": 1813
+    },
+    {
+      "path": "02-runtime-native-memory-heap.meta",
+      "sha256": "fe7e8fd34cd9747a4849268679d5e3a9c0cfcc59976c66f2b7b6d1c9d9021d93",
+      "bytes": 306
+    },
+    {
+      "path": "02-runtime-native-memory-heap.stderr",
+      "sha256": "b7dba641c1f5658089a0989da9037f2ad444c5a0e157f5f8e30eb126d2343877",
+      "bytes": 1672
+    },
+    {
+      "path": "02-runtime-native-memory-heap.stdout",
+      "sha256": "cd3673b96fc859e9e011b138f5ae88073611125e0c9152bb5a7484f94dd6db38",
+      "bytes": 2008
+    },
+    {
+      "path": "03-system-services-bootstrap-heap.actual-tests.txt",
+      "sha256": "967f071473e9c546a5211f8caca16612f0007c0482d06803313284e3eb59ed08",
+      "bytes": 1184
+    },
+    {
+      "path": "03-system-services-bootstrap-heap.meta",
+      "sha256": "c0049191bbebad8daf3aa5300cbd26c821539b292ac629ba311e5ecd92661671",
+      "bytes": 310
+    },
+    {
+      "path": "03-system-services-bootstrap-heap.stderr",
+      "sha256": "8d287beb3cc0cf8fbcc3eaf885a81e15da84e081e8b76947d0ff3594831c8da1",
+      "bytes": 3232
+    },
+    {
+      "path": "03-system-services-bootstrap-heap.stdout",
+      "sha256": "b9e6b55f694961caaff0fad7229814727276d0324aa33437f98921bb801072b0",
+      "bytes": 1240
+    },
+    {
+      "path": "cleanup-du.txt",
+      "sha256": "b8afff6de1e9b35f0d0acfc6c1ff69e59b94dbcf2f72edb369302e73cfc0f485",
+      "bytes": 132
+    },
+    {
+      "path": "cleanup-result.txt",
+      "sha256": "0888038896bff2234fdcde770fa8a4bbf88e38053d9b855ad4247f4b8afb18cb",
+      "bytes": 120
+    },
+    {
+      "path": "delivery-checks.json",
+      "sha256": "f2d1d8738c481950550ee2e7f56efd865cd8536dacdaa4b0c7d206ebca1fe113",
+      "bytes": 82757
+    },
+    {
+      "path": "environment.txt",
+      "sha256": "91e14e8a7e027b453cb9258adf458ab5cd874eba68bab253017a36c8f5aea979",
+      "bytes": 200
+    },
+    {
+      "path": "hashes-after.txt",
+      "sha256": "761a7add9b038d4e6576f53e1ac8436b7b87007b71bcb7ad477cfbde7a417950",
+      "bytes": 1911
+    },
+    {
+      "path": "hashes-before.txt",
+      "sha256": "761a7add9b038d4e6576f53e1ac8436b7b87007b71bcb7ad477cfbde7a417950",
+      "bytes": 1911
+    },
+    {
+      "path": "native-heap-evidence-inventory.md",
+      "sha256": "6bcab7d1d2c70ff8b6554860891d9df62df3a8a4b21fd04c94876e9bc3048f48",
+      "bytes": 11160
+    },
+    {
+      "path": "status-after.txt",
+      "sha256": "a170a9a22111da05d21a64158ac36783be80ec50b74c0a32b6cf824983d25e97",
+      "bytes": 269
+    },
+    {
+      "path": "status-before.txt",
+      "sha256": "03fdb0ea0f8896f276e4773303a2d00bca58c7ac39beeb44353863fd9f213897",
+      "bytes": 246
+    },
+    {
+      "path": "task-input.json",
+      "sha256": "bc657e797b24b0cafcfdfda7397bc88dc8c52e241e41517c8cff0b3d9fa52eec",
+      "bytes": 15359
+    },
+    {
+      "path": "verify-evidence.py",
+      "sha256": "6f18e42d26a84d0a34d64c102cebc38f5e3be410f2fc339b1ca8c02a40799603",
+      "bytes": 5374
+    }
+  ],
+  "unchanged_inputs": [
+    {
+      "path": "Cargo.lock",
+      "sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+      "bytes": 11919
+    },
+    {
+      "path": "Cargo.toml",
+      "sha256": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+      "bytes": 878
+    },
+    {
+      "path": "crates/mem/Cargo.toml",
+      "sha256": "7d44afca3c95adf5648e75440c72e47baf57011b03222a017928bb88400f33f4",
+      "bytes": 192
+    },
+    {
+      "path": "crates/mem/README.md",
+      "sha256": "aecf2ad6d53a21c724162fdde42ad332b07d12b9c0639d8a78404391f3214930",
+      "bytes": 6886
+    },
+    {
+      "path": "crates/mem/src/backing_tests.rs",
+      "sha256": "c3178a707782a96b24e703ae3a8e2d838944f5d8743ccd88de592c2d57d15101",
+      "bytes": 9074
+    },
+    {
+      "path": "crates/mem/src/lib.rs",
+      "sha256": "05f85d5a23f8d9b874ca37567f628ea185d800ea2f79b86464de4f7becbe2908",
+      "bytes": 32072
+    },
+    {
+      "path": "crates/mem/src/page.rs",
+      "sha256": "6c79fc0eddced326daaefdc858f3cebd233e6c15a92d73f227f3e25b40f52813",
+      "bytes": 8650
+    },
+    {
+      "path": "crates/mem/tests/heap_baseline.rs",
+      "sha256": "22fb3028bb8034303ac37e546d5ddbc9af8ef6aa0e21c064cbe7b8e89c4020a4",
+      "bytes": 8077
+    },
+    {
+      "path": "crates/mem/tests/heap_corruption.rs",
+      "sha256": "1d26e20154761a0df23aa3f7ea668020081b67b9602182db2296bb9b8982403a",
+      "bytes": 5519
+    },
+    {
+      "path": "crates/mem/tests/heap_tests.rs",
+      "sha256": "6b0acc954bf1fde12893b57d47477477e5b42f77cb2060afc8f4ccb8cd59c547",
+      "bytes": 11342
+    },
+    {
+      "path": "crates/mem/tests/support/mod.rs",
+      "sha256": "306423c37e9f0b8b132f032a5927cfc1b7f8fcfc0e2f6c1b0a0e5cf0d077b498",
+      "bytes": 645
+    },
+    {
+      "path": "crates/runtime-native/Cargo.toml",
+      "sha256": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+      "bytes": 622
+    },
+    {
+      "path": "crates/runtime-native/src/heap.rs",
+      "sha256": "24e2a232d61406188d019df087009faccfa6d954e281f8eb5bd94b572e747cf7",
+      "bytes": 11353
+    },
+    {
+      "path": "crates/runtime-native/src/heap/tests.rs",
+      "sha256": "f8542de2745fd9ffebe12a33c815a3bab66e586deb81e914dd603460c5da0d02",
+      "bytes": 8216
+    },
+    {
+      "path": "crates/runtime-native/src/lib.rs",
+      "sha256": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+      "bytes": 6712
+    },
+    {
+      "path": "crates/runtime-native/src/memory.rs",
+      "sha256": "afb93da9124e339a029811a80a329df0e4cef7dabba0f2af1684601c1e4e24a0",
+      "bytes": 20907
+    },
+    {
+      "path": "crates/runtime-native/src/memory/tests.rs",
+      "sha256": "20e0ecc884af8d55584c008568d0194c5802fc6060a0024b5d334857f73a67a6",
+      "bytes": 20828
+    },
+    {
+      "path": "crates/shared/src/memory_service.rs",
+      "sha256": "8541540b56590c24f9915f3de600ec5abd17faffe7b36e5fd3bf9d2624e6cca0",
+      "bytes": 48290
+    },
+    {
+      "path": "crates/shared/src/system_boot.rs",
+      "sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+      "bytes": 163739
+    },
+    {
+      "path": "crates/system-services/Cargo.toml",
+      "sha256": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+      "bytes": 1879
+    },
+    {
+      "path": "crates/system-services/src/bin/assembler.rs",
+      "sha256": "8932298448b861677453933b9ba027a2d9c125d8a230b85a8c55349c77a7ff9d",
+      "bytes": 12712
+    },
+    {
+      "path": "crates/system-services/src/bin/package.rs",
+      "sha256": "c53b92391f689d20180073dd197d916f664b6512854644ff4e780151c882c96b",
+      "bytes": 17986
+    },
+    {
+      "path": "crates/system-services/src/bootstrap_heap.rs",
+      "sha256": "f029e53187fb84c70e0b5972842d5d9c3593d68f2dcef66e6fdb0e3b59c76e36",
+      "bytes": 13644
+    },
+    {
+      "path": "crates/system-services/src/bootstrap_heap_tests.rs",
+      "sha256": "888808d9e4c240d9fc3b15b91cac95e1bed066898ef1f74669b93581af397cc5",
+      "bytes": 19401
+    },
+    {
+      "path": "crates/system-services/src/mm_registry_anonymous.rs",
+      "sha256": "491efa6e618aa7b099542b92aeb2e703f896e775d23cf1946d0df2fa46f3dade",
+      "bytes": 70068
+    },
+    {
+      "path": "docs/architecture/system-services/memory-service.md",
+      "sha256": "5681df668b914208c7c071eddb045d74de41a688e81661f80eeab5e3e795c5d7",
+      "bytes": 202716
+    },
+    {
+      "path": "docs/decisions/D122-native-runtime-heap.md",
+      "sha256": "501a55b7c9fbe8c8560ec1054f7653f4cf7abd50e409f62ea2d2d04d0ac630ca",
+      "bytes": 3917
+    },
+    {
+      "path": "docs/interfaces/kernel-abi/native-abi-v10.0.md",
+      "sha256": "2e7503e2649a07f8ac6caf3b29f4c2a5ef3ff89e04783b6cdcc9eee9329e03ae",
+      "bytes": 6319
+    },
+    {
+      "path": "docs/roadmap/milestones/m1.md",
+      "sha256": "92f37d32bc9610c63a5c5eb4e49ff1ee141f0ebc6602e1266f7d12b2789ee5f3",
+      "bytes": 22805
+    },
+    {
+      "path": "openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md",
+      "sha256": "e0dd4ce2f4538de8239b745fb84d6f988eee08fb392054a4f320281fd2c6fbe6",
+      "bytes": 10803
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md",
+      "sha256": "a9701ad19eb071a8691f7e6d32c3da4e10018066b122ea0931065602a2892c8d",
+      "bytes": 23524
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/proposal.md",
+      "sha256": "8ec02b8edb708253b897f9c07b826b20d2818b4e4ac82f3045beeb7d12ed4dbf",
+      "bytes": 3956
+    }
+  ],
+  "commands": [
+    {
+      "prefix": "01-mem-release-all",
+      "targets": [
+        {
+          "target": "mem/lib",
+          "passed": 14,
+          "filtered": 0,
+          "names": [
+            "backing_tests::fresh_incarnation_reinitializes_old_control_and_rejects_old_selector",
+            "backing_tests::large_preparation_commits_only_the_uncommitted_middle_run",
+            "backing_tests::remote_publication_blocks_decommit_until_bounded_collection_drains_it",
+            "backing_tests::pending_decommit_quarantines_only_its_range_and_abort_restores_it",
+            "backing_tests::later_page_failure_and_epoch_exhaustion_leave_all_queues_and_pending_unchanged",
+            "backing_tests::reserved_unmapped_sentinel_is_never_dereferenced_by_pending_or_failed_paths",
+            "tests::descriptor_identity_corruption_fails_before_alloc_or_free_effects",
+            "backing_tests::reserved_pages_are_inert_until_exact_commit_finishes",
+            "backing_tests::wrong_selector_is_atomic_and_decommit_finish_clears_metadata",
+            "tests::full_remote_empty_and_retyped_queues_preserve_owner_generation",
+            "tests::large_generation_overflow_and_tail_corruption_are_atomic",
+            "tests::large_reuse_validates_every_retained_page_before_any_change",
+            "backing_tests::full_mask_and_repeated_transitions_remain_bounded",
+            "backing_tests::decommit_does_not_read_poisoned_payload_and_recommit_does_not_reuse_old_links"
+          ]
+        },
+        {
+          "target": "mem/heap_baseline",
+          "passed": 3,
+          "filtered": 0,
+          "names": [
+            "large_reuse_splits_whole_ranges_and_accounts_actual_capacity",
+            "separated_large_ranges_measure_external_fragmentation",
+            "fixed_workload_checks_shadow_and_reports_host_tail_latency"
+          ]
+        },
+        {
+          "target": "mem/heap_corruption",
+          "passed": 7,
+          "filtered": 0,
+          "names": [
+            "constructor_rejects_incomplete_or_unaligned_arena_and_bad_owner",
+            "foreign_and_uncarved_addresses_are_rejected_without_reading_them",
+            "damaged_allocation_link_never_becomes_a_pointer",
+            "plausible_old_headers_inside_payload_cannot_free_an_interior_pointer",
+            "copying_encoded_links_between_slots_is_rejected",
+            "foreign_heap_does_not_modify_another_heaps_first_block",
+            "damaged_remote_link_keeps_the_pending_block_charged"
+          ]
+        },
+        {
+          "target": "mem/heap_tests",
+          "passed": 15,
+          "filtered": 0,
+          "names": [
+            "empty_page_can_change_class_and_be_reused",
+            "invalid_and_interior_frees_leave_live_block_untouched",
+            "layout_alignment_selects_an_aligned_class_and_reuses_multiple_slots",
+            "local_deferred_slot_does_not_preempt_allocation_batch",
+            "large_range_requires_exact_aligned_head",
+            "class16_fills_page_then_moves_without_overlap",
+            "page_alignment_forces_small_object_to_large_path",
+            "layout_rejects_invalid_size_or_alignment_without_accounting_changes",
+            "oom_preserves_live_payload_and_stats",
+            "remote_collection_is_bounded_to_32_entries",
+            "remote_free_stays_charged_until_collection_and_duplicate_is_rejected",
+            "every_published_class_has_its_own_safe_page",
+            "stats_return_to_zero_while_peaks_remain_observable",
+            "wrong_epoch_same_thread_is_rejected_without_accounting_change",
+            "full_64_page_mask_supports_exact_whole_arena_and_rejects_overflow"
+          ]
+        },
+        {
+          "target": "mem/doc-tests",
+          "passed": 0,
+          "filtered": 0,
+          "names": []
+        }
+      ],
+      "rc": 0
+    },
+    {
+      "prefix": "02-runtime-native-memory-heap",
+      "targets": [
+        {
+          "target": "runtime-native/lib",
+          "passed": 19,
+          "filtered": 15,
+          "names": [
+            "heap::tests::frontend_control_storage_is_bounded_and_no_page_array_lives_inside_it",
+            "memory::tests::deadline_overflow_is_terminal_local_failure_not_an_unbounded_clock_loop",
+            "heap::tests::unsupported_layout_is_rejected_before_commit_without_stats_or_pending_change",
+            "memory::tests::descriptor_and_invocation_close_failures_never_lose_owned_handles_or_reply",
+            "memory::tests::failed_start_closes_snapshot_before_creating_another_attempt",
+            "memory::tests::last_phase_names_the_entered_phase_of_step_3_and_resets_on_other_returns",
+            "heap::tests::layout_allocation_commits_aligned_capacity_and_keeps_requested_stats",
+            "memory::tests::malformed_start_freezes_unknown_handle_identity_without_retry",
+            "heap::tests::unknown_decommit_keeps_charge_and_quarantine_until_exact_same_request_completes",
+            "heap::tests::real_frontend_reserves_commits_on_demand_decommits_and_releases",
+            "heap::tests::definitive_rejection_restores_empty_page_but_close_failure_does_not",
+            "memory::tests::malformed_syscall_success_abandons_known_handles_without_accepting_mm_result",
+            "memory::tests::provider_pending_unavailable_and_transport_error_do_not_advance_request",
+            "memory::tests::request_exhaustion_does_not_wrap_and_finite_budgets_are_required",
+            "memory::tests::reserved_reply_requires_requested_alignment_and_checked_extent",
+            "memory::tests::timeout_reaps_exact_invocation_then_replays_same_id_and_descriptor",
+            "heap::tests::commit_rejection_does_not_expose_pages_and_success_does_not_allocate_unrelated_pages",
+            "memory::tests::wrong_reservation_malformed_reply_and_stale_request_close_then_freeze",
+            "heap::tests::frontend_reuses_one_bounded_pending_record_beyond_mm_journal_capacity"
+          ]
+        }
+      ],
+      "rc": 0
+    },
+    {
+      "prefix": "03-system-services-bootstrap-heap",
+      "targets": [
+        {
+          "target": "scriptos-system-services/lib",
+          "passed": 11,
+          "filtered": 254,
+          "names": [
+            "bootstrap_heap::tests::layout_helper_rejects_invalid_layout_without_invoking_mm",
+            "bootstrap_heap::tests::helper_rejects_zero_length_without_starting_a_new_heap_request",
+            "bootstrap_heap::tests::helper_keeps_unknown_pending_and_bounds_transient_polling",
+            "bootstrap_heap::tests::reporting_helper_classifies_progress_limit_exhaustion_as_exhaustion_5",
+            "bootstrap_heap::tests::reporting_helper_reports_take_would_block_limit_as_exhaustion_5_step_2",
+            "bootstrap_heap::tests::reporting_helper_names_entered_phase_when_progress_limit_lands_on_step_3",
+            "bootstrap_heap::tests::reporting_helper_classifies_provider_capacity_failure_as_exhaustion_3",
+            "bootstrap_heap::tests::helper_maps_unknown_provider_and_preserves_the_exact_pending_request",
+            "bootstrap_heap::tests::helper_does_not_continue_to_release_after_definitive_decommit_failure",
+            "bootstrap_heap::tests::layout_helper_preserves_payload_and_alignment_after_fake_commit",
+            "bootstrap_heap::tests::helper_drives_native_heap_to_release_with_request_high_water_3_through_7"
+          ]
+        }
+      ],
+      "rc": 0
+    }
+  ],
+  "unique_host_tests_passed": 69,
+  "implementation_repairs": 0,
+  "hardware_executed": false,
+  "owned_cargo_target": "target/native-heap-audit-owned-cargo"
+}
