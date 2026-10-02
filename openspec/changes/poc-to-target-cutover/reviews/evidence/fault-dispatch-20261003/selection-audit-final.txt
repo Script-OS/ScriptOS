@@ -1,0 +1,1 @@
+initial command RC=0 but actual tests=44 because two boot key test paths were incorrectly qualified as boot_generation_ledger::tests; physical declaration is nested in runtime_gate_tests. Corrected exact command executed both; total expected 46, unique executed 46. missing=[]; extra=[]

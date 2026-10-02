@@ -1,0 +1,48 @@
+count=46
+main_fault_range=32 special_fault=4 fault_ipc=5 formal=1 memory_control=1 lifecycle_anonymous=1 boot_key=2
+fault::tests::fault_receive_unarmed_empty_queue_is_would_block	crates/sos-kernel/src/fault.rs:17505
+fault::tests::fault_receive_unarmed_invalid_selectors_are_rejected_before_queue_scan	crates/sos-kernel/src/fault.rs:17517
+fault::tests::fault_receive_unarmed_pending_candidate_stays_queued_and_is_denied_by_context	crates/sos-kernel/src/fault.rs:17533
+fault::tests::fault_pull_rotation_survives_a_low_slot_refault_without_extra_envelopes	crates/sos-kernel/src/fault.rs:17552
+fault::tests::fault_pull_rechecks_route_reservation_freeze_and_pager_death	crates/sos-kernel/src/fault.rs:17578
+fault::tests::fault_reply_binds_capture_epoch_and_respects_d130_reservation	crates/sos-kernel/src/fault.rs:17658
+fault::tests::fault_release_proof_binds_retained_capture_and_delivery_facts	crates/sos-kernel/src/fault.rs:17736
+fault::tests::dispatch_builds_trusted_context_from_registered_state	crates/sos-kernel/src/fault.rs:17812
+fault::tests::dispatch_rejects_unbound_and_foreign_threads	crates/sos-kernel/src/fault.rs:17858
+fault::tests::supervisor_fault_never_dispatches	crates/sos-kernel/src/fault.rs:17900
+fault::tests::violation_decisions_do_not_consume_fault_wait	crates/sos-kernel/src/fault.rs:17923
+fault::tests::reserved_view_dispatch_allowed	crates/sos-kernel/src/fault.rs:17961
+fault::tests::budget_rejects_beyond_policy	crates/sos-kernel/src/fault.rs:17986
+fault::tests::per_thread_zero_policy_is_fail_closed	crates/sos-kernel/src/fault.rs:18029
+fault::tests::violations_precede_budget_regardless_of_exhaustion	crates/sos-kernel/src/fault.rs:18054
+fault::tests::classify_fault_distinguishes_unbound_space_from_violation	crates/sos-kernel/src/fault.rs:18094
+fault::tests::second_dispatch_while_pending_rejected	crates/sos-kernel/src/fault.rs:18108
+fault::tests::fault_ids_advance_and_are_replay_safe	crates/sos-kernel/src/fault.rs:18127
+fault::tests::duplicate_reply_returns_already_completed_without_mutation	crates/sos-kernel/src/fault.rs:18171
+fault::tests::reply_capability_and_install_commit_are_one_atomic_authorized_gate	crates/sos-kernel/src/fault.rs:18241
+fault::tests::install_reply_enforces_view_and_page_binding	crates/sos-kernel/src/fault.rs:18310
+fault::tests::anonymous_zero_requires_fresh_source_and_zeroes_before_publication	crates/sos-kernel/src/fault.rs:18443
+fault::tests::sealed_or_file_views_cannot_request_anonymous_zeroing	crates/sos-kernel/src/fault.rs:18500
+fault::tests::mm_stack_growth_plan_and_kernel_zero_install_form_one_host_closed_loop	crates/sos-kernel/src/fault.rs:18529
+fault::tests::install_page_index_includes_the_mapping_object_offset	crates/sos-kernel/src/fault.rs:18605
+fault::tests::install_rejects_execute_without_sealed_object	crates/sos-kernel/src/fault.rs:18626
+fault::tests::revoke_and_reinstall_races_are_structured	crates/sos-kernel/src/fault.rs:18653
+fault::tests::freeze_wins_over_reply_and_preserves_fault_wait	crates/sos-kernel/src/fault.rs:18681
+fault::tests::pager_death_preserves_fault_wait	crates/sos-kernel/src/fault.rs:18727
+fault::tests::reject_fail_and_cancel_produce_typed_terminals	crates/sos-kernel/src/fault.rs:18766
+fault::tests::release_thread_roundtrips_and_rebinds	crates/sos-kernel/src/fault.rs:18829
+fault::tests::bind_requires_registered_space_and_rejects_slot_misuse	crates/sos-kernel/src/fault.rs:18873
+fault::tests::bootwired_unarmed_publish_is_bootstrap_only_and_service_preflight_is_arm_gated	crates/sos-kernel/src/fault.rs:12941 [explicit line]
+fault::tests::address_space_release_requires_freeze_and_all_fault_waits_unbound	crates/sos-kernel/src/fault.rs:13450 [explicit line]
+fault::tests::d90_typed_freeze_rejects_d130_and_non_bijective_thread_sets_without_effects	crates/sos-kernel/src/fault.rs:13525 [explicit line]
+fault::tests::d90_release_accepts_a_released_historic_owner_and_retires_exhausted_fault_counter	crates/sos-kernel/src/fault.rs:13713 [explicit line]
+fault::fault_ipc_tests::fault_capture_preview_drop_and_competing_capture_have_no_effect	crates/sos-kernel/src/fault_ipc_tests.rs:153
+fault::fault_ipc_tests::delivery_preview_drop_and_competing_commit_leave_stale_token_rejected	crates/sos-kernel/src/fault_ipc_tests.rs:205
+fault::fault_ipc_tests::wire_roundtrip_authenticates_only_after_delivery_and_binds_route_epoch	crates/sos-kernel/src/fault_ipc_tests.rs:229
+fault::fault_ipc_tests::delivery_available_excludes_only_selected_fault_and_preserves_other_source	crates/sos-kernel/src/fault_ipc_tests.rs:308
+fault::fault_ipc_tests::prepared_terminal_requires_frozen_domain_and_consumes_exact_pending_record	crates/sos-kernel/src/fault_ipc_tests.rs:337
+formal_runtime::tests::formal_fault_tests::fault_block_preserves_exact_pc_and_has_no_wait_id_then_resumes_exact_context	crates/sos-kernel/src/formal_runtime.rs:16381
+memory_control::anonymous::tests::live_decommit_unknown_keeps_closed_sources_and_refunds_only_mapped_pages	crates/sos-kernel/src/memory_control_anonymous_tests.rs:3514 [test calls helper at 3492 with install=true]
+lifecycle::anonymous::tests::anonymous_fault_reply_installs_retained_leaf_and_keeps_backing_on_failed_attempt	crates/sos-kernel/src/lifecycle_anonymous_tests.rs:1149
+boot_generation_ledger::runtime_gate_tests::install_boot_fault_reply_key_is_one_shot_and_requires_canonical_entropy_root	crates/sos-kernel/src/boot_generation_ledger.rs:9433
+boot_generation_ledger::runtime_gate_tests::install_boot_fault_reply_key_rejects_bad_reads_without_poisoning_retry	crates/sos-kernel/src/boot_generation_ledger.rs:9535

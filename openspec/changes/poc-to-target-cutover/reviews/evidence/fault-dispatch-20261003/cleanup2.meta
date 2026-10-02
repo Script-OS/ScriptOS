@@ -1,0 +1,4 @@
+command: du -sk /Users/lordcasser/workspace/projects/ScriptOS/target/fault-dispatch-audit-owned-cargo
+start_utc=2026-10-02T21:27:26Z
+end_utc=2026-10-02T21:27:26Z
+rc=0
