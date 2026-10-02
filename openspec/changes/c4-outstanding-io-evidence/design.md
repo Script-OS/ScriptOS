@@ -18,3 +18,7 @@
 ## Migration debt
 
 C4 空 Credential recovery 不读持久 secret 对象。最初草案把 Raw→block 窗口误记成 Ordinary；原 shared::system_boot::raw_store_storage_security_classes_match 要求 Buffer、put staging 和 scratch 都是 SystemSecret，Native 观察也读到了该 class。本切片因此覆盖真实 Raw→block secret pending Buffer，另以 Ordinary host fixture 覆盖双方退出的细粒度拒绝/重放；不读取任何 secret 内容。C5 首次凭据认证与普通长期 ReadBorrowed consumer 保持各自前置门。
+
+## 2026-10-03 Exit evidence
+
+[联合出口复核](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)已闭合设计中各层级的验证。真实 Waiting PM、最终正常/重启、逐根故障、outstanding Read/Flush、双冻结/Buffer retirement 和完整 Audit 对账通过；先前 pending/失败描述保留当时阶段。外部 observer 对 Rust enum 投影先检查实际 public tag，并显式保存原 preterminal/retired metadata；Block CLI 在缺完整 Audit 对账时于任何运行 effect 前拒绝。Native ABI/source/预算不因工具加固改变。

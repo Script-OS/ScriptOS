@@ -1,6 +1,6 @@
 ## Why
 
-当前执行权威需要反映最新验收输入：capacity 分类修复后的 signed gate attempt 4、`qemu-capacity-new` 与 `qemu-capacity-restart` 已 RC=0；原 mount 的 Open gen19 → runtime RecoverOpen gen20 → preparation Head seq22 与 Identity verified empty recovery 已观察。重启后原 mount 的 raw 与 assembler 恢复观察均已完成，comparison确认持久 Head 幂等；四新 root 死亡、PM 丢失、D90/D130 与 Audit reserve 故障矩阵以及实际满盘 commit 仍未完成，故 C4 exit/C5 apply 仍未达。此 change 是用户已授权的同一 C4 ActiveBatch 状态修复；剩余未完成项仍包括故障矩阵和实际满盘 commit。
+当前执行权威已同步到 2026-10-03 C4 phase exit 与 C5 设计门；完整依据见 [C4 出口复核](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)。最初的状态修复与随后故障/容量补验收属于同一已完成 C4 batch，C5 apply 未开。
 
 ## What Changes
 

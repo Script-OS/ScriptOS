@@ -21,3 +21,7 @@
 host release 测试使用正式 verify-formal-abi.sh 已规定的 RUST_MIN_STACK=67108864；1091 项通过，含两项 canonical PM selector 漂移反例和两项 inactive entry 拒绝测试。Waiting PM 正例与 all-Ready first cause 保留由真实 Native/QEMU 验证，不用 fake receipt 构建新 runtime owner。最初 host 运行的默认栈溢出、错误 feature/host bin 检查和测试编译错误均保存于 target/c4-audit-20261003/unhealthy-idle-repair，不能省略失败轮。
 
 正式 ABI 门在独立 target/c4-normal-idle-cargo 完整运行 RC=0；正常 root/profile 已由官方构建片段两次生成并逐字节等于 checked profile。新 kernel 的调用图与原 HS/VS 栈门均按原预算通过，Root ELF 和来源指纹未继承故障缓存。证据：target/c4-audit-20261003/unhealthy-idle-normal-build-02。此前复用故障 Cargo target 跨检出产生陈旧 PM ELF/profile（正式门 RC=1）的轮次保存于 unhealthy-idle-normal-build；没有采纳该 profile。QEMU/Waiting PM 正例仍待验，不将本次门成功记为 C4 exit。
+
+## 2026-10-03 Exit evidence
+
+[联合出口复核](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)已闭合设计中各层级的验证。真实 Waiting PM、最终正常/重启、逐根故障、outstanding Read/Flush、双冻结/Buffer retirement 和完整 Audit 对账通过；先前 pending/失败描述保留当时阶段。外部 observer 对 Rust enum 投影先检查实际 public tag，并显式保存原 preterminal/retired metadata；Block CLI 在缺完整 Audit 对账时于任何运行 effect 前拒绝。Native ABI/source/预算不因工具加固改变。

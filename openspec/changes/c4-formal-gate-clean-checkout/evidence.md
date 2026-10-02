@@ -29,3 +29,7 @@ env CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/c4-exi
 ```
 
 工具身份：`rustc 1.98.1 (48a229cea 2026-09-01)` / LLVM 22.1.8，`cargo 1.98.1 (797e8a9bc 2026-08-05)`，Python 3.14.7。正式输出位于 `target/c4-audit-20261002/clean-checkout-gate/formal-abi.log`；host/cross/ELF/debt gate 与 signed raw-image gate 均通过。clean checkout 的 canonical SHA-256 与同链 canonical artifacts 逐项相等：kernel `2d39ee520bd8e6bef6bf89d33687c86aa5f5fa922050e10b9bec8883eeb3614f`、boot `76b18fecb43457f0c923f5a808534295a9af18cb507fbc4478f847640c07beaf`、profile `c620fc87905694e505c2be577ddfc7bbc0285c19bceaf49ebc784f303a7b1dd0`、signed raw `891c10ad65d39ca0fe8fafb287e2027008a8d66b840f219db9d2c7db75edc99c`。已在本地对 clean-checkout 工件与 canonical kernel/boot/profile/raw 重算 SHA-256，四项均相等。
+
+## 2026-10-03 联合出口
+
+上述内容保留当时输入。最新 C4 修复、最终 clean-checkout gate、同链正常/故障与证据归档全部通过；当前结论见 [出口复核](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)。完整 ELF 哈希不同仅为非加载符号元数据，三方 PT_LOAD 相同另有原始比较；不将不同 raw 输入误标为同一个镜像。C5 仅进入待裁决设计门，apply 未开。

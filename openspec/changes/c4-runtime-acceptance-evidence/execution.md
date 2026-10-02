@@ -1,6 +1,8 @@
 # C4 审计修复执行记录
 
-用户已授权先实现当前审计修复，再继续登录、shell 与普通应用。唯一 ActiveBatch 仍是 C4；故障矩阵未闭合，C5 尚未 apply。
+> 历史记录：保留初始审计与各日期执行输入。2026-10-03 修复后的当前结论、最终链与出口见 [post-repair-acceptance.md](post-repair-acceptance.md)。
+
+用户授权的 C4 审计修复与联合验收现已完成。唯一 ActiveBatch 已投影 C5 设计门；durable Audit/self-accounting 待裁决，C5 apply 尚未开。
 
 ## 2026-10-02 容量修复后的签名链
 

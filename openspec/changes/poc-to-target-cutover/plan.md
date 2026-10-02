@@ -71,10 +71,11 @@
 | `VERIFIED` | 所有验收门通过，旧路径已删除，文档和状态表已回填 |
 | `BLOCKED` | 架构输入或外部条件确实缺失；必须写明证据，不能用来代替困难实现 |
 
-当前唯一 `ActiveBatch = C4-ELEVEN-ROOT-PREPARATION`，当前执行仍是 C4 审计修复与补验收；C3 已 exit。
-最新验收输入显示：capacity 分类修复后的 signed formal gate attempt 4 RC=0；`qemu-capacity-new` 与同盘 `qemu-capacity-restart` 均 RC=0，完成十一根 Ready（最终 mask `0x7ff`）、Crypto deposit 与下一次 restore。原 mount 已观测 Open generation 19 → runtime RecoverOpen generation 20 → preparation Head sequence 22，Identity verified empty recovery；重启后原 mount 的 `store-capacity-restart-after-raw` 与 `store-capacity-restart-after-assembler` 观察均完成，comparison 显示 prepHead/seq/bin 与 object/ref roots 不变，anchor/session/unclean 各递增 1，`lastTransactionRecoverOpen`，Identity empty recovery 不变。四新 root 死亡、PM 丢失、D90/D130 与 Audit reserve 的同链 runtime 故障矩阵、实际满盘 commit 仍未完成，因此 C4 exit 未达，不能开 C5 apply，也不宣称长期任务 `VERIFIED`。详细证据边界见 [C4 验收复核记录](../c4-runtime-acceptance-evidence/review.md) 与 tasks §5 顶部当前状态。
-4.1–4.5 设计门和 C3 七根 phase exit 已完成；本 ActiveBatch 继续处理既有 C4 的实现修复与补验收，不形成第二条主线。C5 的 durable Audit checkpoint/self-accounting、D130 ordinary consumer/live 身份 owner 核验及真实身份/认证/登录激活仍是前置门。其它长期任务保留原 checkpoint 与未完成项。
-当前实现事实：Package Entry 使用 MMNativeHeap 的匿名 scratch，在 Ready 前校验历史成功闭包及当前 catalog winners 的 Native/profile 与现行 trust；assembler preparation 输入由 MMNativeHeap 分配，并在 Ready 前 dealloc/decommit/release。此实现事实不改变上述运行验收门。
+当前唯一 `ActiveBatch = C5-FIRST-USER-ACTIVATION`，当前窗口只进行 C5 设计门；C3、C4 phase exit 已达。C4 审计修复与补验收已闭合，最终 clean-checkout 官方 gate RC=0，最终 signed input 的新盘、同盘重启与两个真实 consumer 均 RC=0。原 mount 的五份精确快照确认 anchor 19→20→22→22→23、preparation Head/396B 内容与重启 Object/Ref roots 幂等，Identity verified empty recovery。Package/Identity/Credential/assembler 逐根死亡、PM loss、Block Read/Flush 回复前退出、持久页损坏均完成十一根原 D90/D130 与 Audit issued/drained/retained 对账；实际 raw committed-capacity exhaustion 由原 ObjectPut/COW 模型直接验证。范围与最终输入见 [C4 出口复核](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)，完整成功及失败日志已在 Git 归档。
+
+C4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体删除仍在 C7/M1。当前 C5 apply 未开：D131 尚未落定持久 Audit/self-accounting 递归交付及额度确认协议；[具体候选](../c5-durable-audit-delivery/design.md)待用户裁决，不能用草案授予启动业务权限。只暂停依赖该决策的切片。下一步依次固定权威 ADR/接口/真实预算，再接 trusted enrollment/login、exact admission、普通 Native 装配、env/namespace、terminal/shell 与 `/app`/`/deps`。D130 首个普通长作用域 ReadBorrowed consumer 的 live owner 核验仍是前置门。
+
+当前实现事实：Package Entry 的 MMNativeHeap scratch 在 Ready 前核全历史成功闭包与当前 catalog/current trust；assembler preparation 的 heap 在 Ready 前 dealloc/decommit/release。正常消费者与 all-Ready 后 assembler 退出均有直接 Native 证据；该事实不授予用户激活。
 
 **范围闸门（2026-09-09，临时§137）**：允许分别构建并验证四新root工件；只有四domain/staging、
 catalog/profile、初始授权、内核准入/回收和实际资源预算共同闭合后，才运行exact十一根test generation。

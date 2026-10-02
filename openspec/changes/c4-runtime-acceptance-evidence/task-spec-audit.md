@@ -1,5 +1,7 @@
 # C4 task / spec 逐项审计（2026-10-02）
 
+> 历史记录：保留初始审计与各日期执行输入。2026-10-03 修复后的当前结论、最终链与出口见 [post-repair-acceptance.md](post-repair-acceptance.md)。
+
 基线为 `939306ef`。按 umbrella tasks 5.1–5.9 的条款拆开核对；完成记录是待核实的声明，不能替代规范或原始观测。本文件只记录审计，不改变原任务勾选、phase exit 或实现。
 
 证据分三层：源码实际路径与规范相符；host 测试运行同一公共核心/adapter；最终 signed generation 的直接运行观测。host 持久块模型、scripted IPC 和真实 guest 各有范围，不能互相冒名。上一轮 host 测试的结果与限制见 [review.md](review.md#validation)。

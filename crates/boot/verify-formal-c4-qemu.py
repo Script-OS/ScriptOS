@@ -93,6 +93,8 @@ def main():
     fault_role = args.exit_role or args.ready_failed_role
     if (args.exit_role == 4) != bool(args.block_operation):
         parser.error("role 4 requires --block-operation; other roles cannot use it")
+    if args.block_operation and not args.observe_audit_terminals:
+        parser.error("block reply-loss requires terminal Audit accounting")
     if args.observe_preparation and fault_role:
         parser.error("consumer observation is a healthy-generation gate")
     if args.diagnose_resumable_idle and not fault_role:

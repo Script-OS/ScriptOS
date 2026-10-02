@@ -1,0 +1,346 @@
+{
+  "schema": "scriptos.c4-final-delivery-checks.v1",
+  "source_head_before_delivery": "0fb9b7923732d7541c9e959bdd529bb6c8ed0679",
+  "checks": {
+    "relative_links_exist": true,
+    "phase_current_heading_present": true,
+    "plan_current_heading_present": true,
+    "all_c4_repair_tasks_done": true,
+    "c5_decision_pending": true,
+    "umbrella_c5_design_tasks_open": true,
+    "diff_check_zero": true,
+    "consumer-final-new-02_rc_zero": true,
+    "consumer-final-restart-01_rc_zero": true,
+    "persistent-corruption-final-qemu-01_rc_zero": true,
+    "block-read-reply-loss-qemu-09_rc_zero": true,
+    "block-flush-reply-loss-qemu-03_rc_zero": true,
+    "final_store_comparisons_all_true": true,
+    "all_openspec_validations_rc_zero": true
+  },
+  "relative_link_count": 98,
+  "missing_links": [],
+  "c4_task_counts": {
+    "c4-formal-gate-clean-checkout": {
+      "done": 3,
+      "open": 0
+    },
+    "c4-package-history-closure": {
+      "done": 8,
+      "open": 0
+    },
+    "c4-runtime-acceptance-evidence": {
+      "done": 9,
+      "open": 0
+    },
+    "c4-phase-state-reconciliation": {
+      "done": 5,
+      "open": 0
+    },
+    "c4-raw-capacity-classification": {
+      "done": 4,
+      "open": 0
+    },
+    "c4-durable-fixture-isolation": {
+      "done": 3,
+      "open": 0
+    },
+    "c4-unhealthy-idle-reclamation": {
+      "done": 7,
+      "open": 0
+    },
+    "c4-outstanding-io-evidence": {
+      "done": 5,
+      "open": 0
+    }
+  },
+  "openspec_validation": [
+    {
+      "name": "poc-to-target-cutover",
+      "argv": [
+        "openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "rc": 0,
+      "stdout": "Change 'poc-to-target-cutover' is valid\n"
+    },
+    {
+      "name": "c4-formal-gate-clean-checkout",
+      "argv": [
+        "openspec",
+        "validate",
+        "c4-formal-gate-clean-checkout",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "rc": 0,
+      "stdout": "Change 'c4-formal-gate-clean-checkout' is valid\n"
+    },
+    {
+      "name": "c4-package-history-closure",
+      "argv": [
+        "openspec",
+        "validate",
+        "c4-package-history-closure",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "rc": 0,
+      "stdout": "Change 'c4-package-history-closure' is valid\n"
+    },
+    {
+      "name": "c4-runtime-acceptance-evidence",
+      "argv": [
+        "openspec",
+        "validate",
+        "c4-runtime-acceptance-evidence",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "rc": 0,
+      "stdout": "Change 'c4-runtime-acceptance-evidence' is valid\n"
+    },
+    {
+      "name": "c4-phase-state-reconciliation",
+      "argv": [
+        "openspec",
+        "validate",
+        "c4-phase-state-reconciliation",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "rc": 0,
+      "stdout": "Change 'c4-phase-state-reconciliation' is valid\n"
+    },
+    {
+      "name": "c4-raw-capacity-classification",
+      "argv": [
+        "openspec",
+        "validate",
+        "c4-raw-capacity-classification",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "rc": 0,
+      "stdout": "Change 'c4-raw-capacity-classification' is valid\n"
+    },
+    {
+      "name": "c4-durable-fixture-isolation",
+      "argv": [
+        "openspec",
+        "validate",
+        "c4-durable-fixture-isolation",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "rc": 0,
+      "stdout": "Change 'c4-durable-fixture-isolation' is valid\n"
+    },
+    {
+      "name": "c4-unhealthy-idle-reclamation",
+      "argv": [
+        "openspec",
+        "validate",
+        "c4-unhealthy-idle-reclamation",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "rc": 0,
+      "stdout": "Change 'c4-unhealthy-idle-reclamation' is valid\n"
+    },
+    {
+      "name": "c4-outstanding-io-evidence",
+      "argv": [
+        "openspec",
+        "validate",
+        "c4-outstanding-io-evidence",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "rc": 0,
+      "stdout": "Change 'c4-outstanding-io-evidence' is valid\n"
+    },
+    {
+      "name": "c5-durable-audit-delivery",
+      "argv": [
+        "openspec",
+        "validate",
+        "c5-durable-audit-delivery",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "rc": 0,
+      "stdout": "Change 'c5-durable-audit-delivery' is valid\n"
+    }
+  ],
+  "debt_check": {
+    "argv": [
+      "sh",
+      "crates/boot/check-architecture-debt.sh",
+      "--details"
+    ],
+    "rc": 0,
+    "log": "20261003-debt.log",
+    "last_line": "architecture debt did not increase"
+  },
+  "archive_verification": {
+    "archive": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c4-runtime-acceptance-evidence/evidence/20261003-post-repair.tar.gz",
+    "bytes": 24543707,
+    "sha256": "3fe33d5d0cfd6fa2d8f74e940c9f0c74478090532a709e102158cd0e4d07f7dc",
+    "member_count": 1179,
+    "hashed_evidence_members": 1178,
+    "fresh_unpack_all_members_verified": true,
+    "excluded_counts": {
+      ".raw": 71,
+      "build outputs/caches": 162,
+      ".elf": 20,
+      ".pyc": 55,
+      "delivery draft/result outside source evidence": 1
+    }
+  },
+  "delivered_file_hashes": [
+    {
+      "path": "crates/boot/formal-c4-exit-observe.py",
+      "bytes": 27941,
+      "sha256": "139e1d4276433c3b9af1e7f95bb103697267ae26cde1fc066523b577e4ae1790"
+    },
+    {
+      "path": "crates/boot/verify-formal-c4-qemu.py",
+      "bytes": 23239,
+      "sha256": "b4ed51f4cbcf4433472ef48d7fa916a0b91ca70896cb59a642d690a9077ed927"
+    },
+    {
+      "path": "openspec/changes/README.md",
+      "bytes": 3290,
+      "sha256": "5016626ababe180ddf2aeb56b0a70339559dffbe5a67e67d803e40f82d8c9e62"
+    },
+    {
+      "path": "openspec/changes/c4-formal-gate-clean-checkout/evidence.md",
+      "bytes": 5424,
+      "sha256": "dc6deca8cb57c0e531ec36a38f57d2b3fcf69021d11eb4698c87301ee4ac6746"
+    },
+    {
+      "path": "openspec/changes/c4-outstanding-io-evidence/design.md",
+      "bytes": 3483,
+      "sha256": "240d145003d74c66f02e575d27901839b5598264e07c31d2c4e730bba0962d32"
+    },
+    {
+      "path": "openspec/changes/c4-outstanding-io-evidence/tasks.md",
+      "bytes": 992,
+      "sha256": "26b311fad8f443655c1da3158d25892d8ea08655844f95487559636442248642"
+    },
+    {
+      "path": "openspec/changes/c4-package-history-closure/tasks.md",
+      "bytes": 2365,
+      "sha256": "64c7dbd3ae30c28a662911c89f09b5675ee7966aba82c6900e6853321ab14b1c"
+    },
+    {
+      "path": "openspec/changes/c4-phase-state-reconciliation/evidence.md",
+      "bytes": 1788,
+      "sha256": "824004e83fd5bb6edabb13f7f54be034c62d8c0c8d85e4af5226fe607258ab71"
+    },
+    {
+      "path": "openspec/changes/c4-phase-state-reconciliation/proposal.md",
+      "bytes": 1259,
+      "sha256": "3657c0ebfd7af2fbe7fab2dc48420e5e59b73b43839adf06eec69c14f5c82193"
+    },
+    {
+      "path": "openspec/changes/c4-runtime-acceptance-evidence/README.md",
+      "bytes": 285,
+      "sha256": "c1d9511665aa8b2bb26a53f8728c42905eee70dba68caeaa84b5ea194f05f06d"
+    },
+    {
+      "path": "openspec/changes/c4-runtime-acceptance-evidence/evidence/20261003-debt.log",
+      "bytes": 230835,
+      "sha256": "f792218783eadb7a4246bc680bafa1a0d92db07705cdd2445796b8eb029d8dde"
+    },
+    {
+      "path": "openspec/changes/c4-runtime-acceptance-evidence/evidence/20261003-post-repair.README.md",
+      "bytes": 1354,
+      "sha256": "2cdcedb948a02b1d0f507bf5be02b41b83d49677d10a89b69597b9f7beb6201b"
+    },
+    {
+      "path": "openspec/changes/c4-runtime-acceptance-evidence/evidence/20261003-post-repair.tar.gz",
+      "bytes": 24543707,
+      "sha256": "3fe33d5d0cfd6fa2d8f74e940c9f0c74478090532a709e102158cd0e4d07f7dc"
+    },
+    {
+      "path": "openspec/changes/c4-runtime-acceptance-evidence/evidence/20261003-post-repair.tar.gz.sha256",
+      "bytes": 94,
+      "sha256": "834516e981c21d72efaa734a121ed1412d1965b1eee012f3f0dce4638bc2ffda"
+    },
+    {
+      "path": "openspec/changes/c4-runtime-acceptance-evidence/execution.md",
+      "bytes": 8180,
+      "sha256": "b4b4a8fec09f41f943a7cc96746e8b3c25f8f1f5e79b28dc9632407b34fcb064"
+    },
+    {
+      "path": "openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md",
+      "bytes": 10803,
+      "sha256": "e0dd4ce2f4538de8239b745fb84d6f988eee08fb392054a4f320281fd2c6fbe6"
+    },
+    {
+      "path": "openspec/changes/c4-runtime-acceptance-evidence/review.md",
+      "bytes": 12905,
+      "sha256": "672509ed76de6129b90f03afdfdc5900980ca676fb88d4b92b26bb7665d338fa"
+    },
+    {
+      "path": "openspec/changes/c4-runtime-acceptance-evidence/task-spec-audit.md",
+      "bytes": 24423,
+      "sha256": "6b960b4c58239b1a1181a97752b19a50c69ffe392ac9692feb2f9f52e1e1237d"
+    },
+    {
+      "path": "openspec/changes/c4-runtime-acceptance-evidence/tasks.md",
+      "bytes": 1898,
+      "sha256": "2e8944056473795f5205497c9ecd6a255ae24a77d167e79985f9a9938bdb4f71"
+    },
+    {
+      "path": "openspec/changes/c4-unhealthy-idle-reclamation/design.md",
+      "bytes": 4327,
+      "sha256": "b41d1e1a405e02bd04f3fb340715ef7bc5d170e7e4118640f3e1c1b897f8659b"
+    },
+    {
+      "path": "openspec/changes/c4-unhealthy-idle-reclamation/tasks.md",
+      "bytes": 1126,
+      "sha256": "92f7da6bfb9b9fac5f87483a1e3fe5a6714218f2fc0c209de4073bf8c4c62f1e"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md",
+      "bytes": 23524,
+      "sha256": "a9701ad19eb071a8691f7e6d32c3da4e10018066b122ea0931065602a2892c8d"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "bytes": 974590,
+      "sha256": "9d83df5196ff68f029f442eaca12159734d15d73971567dd045a4786b2bf0dc1"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/proposal.md",
+      "bytes": 3956,
+      "sha256": "8ec02b8edb708253b897f9c07b826b20d2818b4e4ac82f3045beeb7d12ed4dbf"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "bytes": 320582,
+      "sha256": "dfcac6da43b9304e567359896acc1bb3f4153ce96422708b35dada4d5777cb74"
+    },
+    {
+      "path": "openspec/project.md",
+      "bytes": 3740,
+      "sha256": "ac0b102a608d77c5df52959ce6d6e3c3d1d24815a257a504d0d13a75747d2df5"
+    }
+  ],
+  "scope": "Only current authority/link/status and delivery checks; original native/host/guest logs are in the verified post-repair archive. No C5 apply approval."
+}

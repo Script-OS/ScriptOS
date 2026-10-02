@@ -5,11 +5,8 @@
 
 ## 15. 当前执行窗口
 
-当前唯一 ActiveBatch 是 `C4-ELEVEN-ROOT-PREPARATION`，当前执行为同一 C4 的审计修复与补验收；C3 已 exit。
-最新验收输入：capacity 分类修复后的 signed formal gate attempt 4 RC=0；`qemu-capacity-new` 与同盘 `qemu-capacity-restart` 均 RC=0，完成十一根 Ready（最终 mask `0x7ff`）、Crypto deposit 与下一次 restore。原 mount 已观测 Open generation 19 → runtime RecoverOpen generation 20 → preparation Head sequence 22，Identity verified empty recovery；重启后原 mount的 `store-capacity-restart-after-raw` 与 `store-capacity-restart-after-assembler` 观察均完成，comparison显示prepHead/seq/bin与object/ref roots不变，anchor/session/unclean各递增1，`lastTransactionRecoverOpen`，Identity empty recovery不变。四新 root 死亡、PM 丢失、D90/D130 与 Audit reserve 的同链 runtime 故障矩阵、实际满盘 commit 仍未完成，故 C4 exit 未达，不能开 C5 apply，也不据此宣称长期任务 `VERIFIED`。4.1–4.5 设计门和 C3 七根 phase exit 已完成；带日期的旧 checkpoint 不覆盖上述当前状态。
-当前状态见 [plan §2](../plan.md#2-当前任务账本与phase状态)，
-可执行切片见 [tasks.md](../tasks.md)。P0-A 已完成，C1/C2 已到机制出口；
-C3证据保持冻结；后续机制缺口只能随C4及以后真实消费者开窗，不按旧P1列表从头执行。
+当前唯一 ActiveBatch 是 `C5-FIRST-USER-ACTIVATION`，只进行 C5 设计门，生产 apply 未开。C3、C4 phase exit 已达；C4 最终 clean gate、同链新盘/重启/真实消费者及原 mount、四新根/PM/Block 故障整代回收与 Audit、容量对照均已通过，见[出口复核](../../c4-runtime-acceptance-evidence/post-repair-acceptance.md)。D131 durable Audit/self-accounting 待架构裁决，首次用户激活不得越过此门。
+当前状态见 [plan §2](../plan.md#2-任务状态和证据等级)，可执行设计门见 [tasks.md](../tasks.md)。C4 exit 不表示长期 VERIFIED 或 M1；带日期的旧 checkpoint 不覆盖当前状态。
 
 **生产切换规则（D112）**：production 不允许双 dispatcher、按服务 strangler、旧
 PM/loader bridge、内核临时启动器或“用旧路径装载 new-ABI probe”。旧 POC 继续由
@@ -62,17 +59,18 @@ C4/C5 边界按 2026-09-07 用户裁决与 D125/D128 修正：C4 不需要可信
 只验证十根无用户准备；C5 用包含 Terminal Provider 的新 exact generation 完成首用户与首次执行。
 运行期 handle/permit/身份不跨代继承，不能以 optional root 或默认 UserId 衔接两阶段。
 
-### 15.2.1 当前 phase 游标（2026-10-02）
+### 15.2.1 当前 phase 游标（2026-10-03）
 
 | 阶段 | 状态事实 | 证据边界 |
 |---|---|---|
 | C1 | **MECHANISM EXIT / ABI-5 HARD-CUT GATE COMPLETE** | 保留已完成的机制与 ABI hard-cut 证据；不表示当前全部 formal ELF gate 通过 |
 | C2 | **EXIT REACHED** | 保留 4KiB/W^X/guard/pager、RAM extent 与 enabled/online/remote ACK 的 resource-only 证据；不等于 BootGeneration/QEMU 全链完成 |
 | C3 | **EXIT REACHED** | C3 七根 phase exit 保持已达；此状态不表示长期 task `VERIFIED` 或 C7/M1 完成。C4 最新验收输入见下行，不回写为 C3 未完成。 |
-| C4 | **ACTIVE REPAIR；EXIT NOT REACHED** | 唯一 ActiveBatch 仍是 `C4-ELEVEN-ROOT-PREPARATION`。capacity 分类修复后的 signed formal gate attempt 4 RC=0；`qemu-capacity-new` 与同盘 `qemu-capacity-restart` 均 RC=0，十一根 Ready（最终 mask `0x7ff`）、Crypto deposit 与下一次 restore 已观察。原 mount的Open gen19→runtime RecoverOpen gen20→preparation Head seq22与Identity verified empty recovery已观察；重启后raw与assembler两次原mount观察comparison确认prepHead/seq/bin和object/ref roots不变，anchor/session/unclean各+1并记录lastTransactionRecoverOpen，Identity empty recovery不变。四新 root 死亡、PM 丢失、D90/D130 与 Audit reserve 同链 runtime 故障矩阵、实际满盘 commit 仍缺。C5 apply 未开；不宣称长期 `VERIFIED`。 |
+| C4 | **EXIT REACHED** | 审计修复与最终同链正常、故障、资源/Audit 对账及 Git 归档完成；具体输入/层级见[出口复核](../../c4-runtime-acceptance-evidence/post-repair-acceptance.md)。仅本 phase exit，不表示长期 VERIFIED、C5 或 M1。 |
+| C5 | **DESIGN GATE；APPLY NOT OPEN** | 当前唯一 `C5-FIRST-USER-ACTIVATION`。D131 durable Audit/self-accounting 候选待裁决；随后固定权威 wire/预算与真实身份/终端/Native `/app`/`/deps` 激活切片。尚无用户登录、shell 或普通应用运行闭包。 |
 
-当前状态与下一切片以 plan §2.1 为准，本表只投影 phase；历史 checkpoint 不反向覆盖当前门。缩放事实交叉引用：§410 是 ×10，最终 ×100000 的用户授权在 §422/§438；只纠正文档引用，不更改授权常量。
-C3已达到出口，C4原设计门已关闭；当前实施边界见[十一根设计](../c4-implementation-design.md)，不创建占位root。
+当前状态与下一切片以 plan §2 为准，本表只投影 phase；历史 checkpoint 不反向覆盖当前门。缩放事实交叉引用：§410 是 ×10，最终 ×100000 的用户授权在 §422/§438；只纠正文档引用，不更改授权常量。
+C3/C4 已达到出口；C4 的历史实施边界保存在[十一根设计](../c4-implementation-design.md)，C5 新 generation 仍须固定完整设计，不创建占位 root。
 
 这里的 `EXIT REACHED` 是本节定义的 closed-world **phase exit**，不是对应长期 task 的
 `VERIFIED`，更不是可部署 runtime：production trap/driver/pager binding、normal workspace、

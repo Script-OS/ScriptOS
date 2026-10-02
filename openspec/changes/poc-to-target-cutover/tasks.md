@@ -1,15 +1,10 @@
 # Tasks: poc-to-target-cutover
 
-> 本文件是当前 **C4-ELEVEN-ROOT-PREPARATION** 窗口的执行清单。
-> §1–4保留已完成C3窗口与C4设计门的证据；当前唯一 ActiveBatch 仍为 C4-ELEVEN-ROOT-PREPARATION，执行 C4 审计修复与补验收。C3 已 exit。
-> 当前验收事实（2026-10-02）：capacity 分类修复后的 signed formal gate attempt 4 RC=0；`qemu-capacity-new` 与同盘 `qemu-capacity-restart` 均 RC=0，完成十一根 Ready（最终 mask `0x7ff`）、Crypto deposit 与下一次 restore。原 mount 已观测 Open generation 19 → runtime RecoverOpen generation 20 → preparation Head sequence 22，Identity verified empty recovery；重启后原 mount 的 `store-capacity-restart-after-raw` 与 `store-capacity-restart-after-assembler` 观察均完成，comparison 显示 prepHead/seq/bin 与 object/ref roots 不变，anchor/session/unclean 各递增 1，`lastTransactionRecoverOpen`，Identity empty recovery 不变。四新 root 死亡、PM 丢失、D90/D130 与 Audit reserve 同链 runtime 故障矩阵、实际满盘 commit 仍未完成，C4 exit 未达，C5 apply 未开。旧 §5 勾选与 §441–§442 完成记录保留为历史投影，尚待统一矩阵复核；不得据此宣称长期任务 `VERIFIED`。
-> C5 的 durable Audit checkpoint/self-accounting、D130 ordinary consumer/live 身份 owner 核验、trusted login/enrollment/KDF 与首次用户激活前置准确保留。
-> 缩放授权交叉引用：§410 是 ×10；最终 ×100000 授权依据见 §422/§438。仅校正引用，不改授权常量。
-> 开工先读 [plan §2](plan.md#2-任务状态和证据等级) 的当前快照、
-> [phase 游标](milestones/closed-world-cutover.md#1521-当前-phase-游标2026-10-02) 与
-> [M1 归属](../../../docs/roadmap/milestones/m1.md)。下列切片不是长期任务的 VERIFIED 标签。
-> 每次只执行前置门已满足的一项；完成时同次回填 plan 当前状态、证据和下一步。
-> 外部条件只阻塞依赖它的切片：例如 2.2 缺 signing key 时，2.3/2.4 的独立 host/ELF 工作仍可按既有前置推进，不能勾选 2.2 或伪造 QEMU 证据。
+> 本文件投影当前唯一 **C5-FIRST-USER-ACTIVATION** ActiveBatch；当前只有 C5 设计门，生产 apply 未开。
+> §1–5 保留已完成 C3/C4 设计、实施、审计修复与验收证据。2026-10-03 C4 phase exit 达成：最终官方 clean gate、新盘/同盘重启、两个真实 consumer、五份原 mount 对照，以及四新根/PM/Block Read/Flush/持久损坏的 D90/D130/Audit 闭包通过；详见 [C4 出口复核](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)。旧 §441–§442 与带日期日志保留当时输入，当前结论以该复核为准。
+> C4 exit 不表示长期 task VERIFIED 或 M1。当前没有登录、shell、普通应用或 `/app`/`/deps` 的运行闭包；C5 durable Audit/self-accounting 待裁决，D130 ordinary live owner、trusted terminal/KDF/auth/admission 门保留。
+> 缩放授权仍见 §422/§438；不改授权常量。开工先读 [plan §2](plan.md#2-任务状态和证据等级)、[phase 游标](milestones/closed-world-cutover.md#1521-当前-phase-游标2026-10-03) 与 [M1 归属](../../../docs/roadmap/milestones/m1.md)。
+> 只能推进前置门已满足的切片；完成时同次回填状态与证据。缺少架构决策只暂停依赖切片，不新增旁路或制造授权。
 
 ## 1. C3 栈与调用图证明（ABI-5 / BOOT-1 / LIFE-1）
 
@@ -468,7 +463,7 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
 [十一根实施设计](c4-implementation-design.md)固定四domain、root依赖、catalog来源、无用户
 准备和资源/回收门；四个新root尚未实现，4.5完成不代表C4运行出口。
 
-## 5. C4 十一根无用户准备（当前 apply 窗口）
+## 5. C4 十一根无用户准备（2026-10-03 窗口已完成）
 
 每项沿同一[实施设计](c4-implementation-design.md)形成可验证闭环。允许分别构建工件；
 5.6完整接线以前不运行部分十一根generation，不以占位Ready、假UserId或host存储替代服务。
@@ -774,13 +769,20 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
   - 临时§392（2026-09-30）：`0x11e818` 第一次执行 t0=`0x800`、a3=`0`，分支不走。`0x11ea9e` 没有 HIT。不能写成序号已经用尽或没有用尽。不加大 2048。5.1–5.9 保持 `[ ]`。
   - 临时§391（2026-09-30）：§390 两段 digest 对上现有两字公式，各一次。第一段 status 20 = raw-store stage 8 `ReservedPrefixRead` / `AuditUnavailable`。第二段 status 15 = Entropy stage 2 `Clock` / `ProcessExiting`，发生在第一段之后，不另查。保留前缀 254 页。不加大 `AUDIT_SPOOL_RECORD_CAPACITY`。5.1–5.9 保持 `[ ]`。
   - 临时§390（2026-09-30）：就绪抢占内核（§389 实现结果）编入签名镜像并完成只读 Ready/ReadyFailed 计数：**Ready 5、ReadyFailed 2**。不改源码：只按 `verify-formal-abi.sh` 486–499 行同参块重编内核（nightly-2026-07-20、`targets/scriptos-rv64.json`、RUSTFLAGS 同脚本、features `formal-c3,c4-memory-import`），ELF `7a3c6d9d…`→`73006972…`，`machines/qemu-virt-m1-profile.rs` sha 前后同 `6bd573c9…`，十一根 ELF 与 probe 未重编（mtime 均在本轮前）。栈预算 65536 未提高：`llvm-readelf --stack-sizes` 最大单帧 392592（`scan_d130_reclaim`，runtime 侧 D90 路径）触发过"单帧>65536 即停"的机械口径，父代理裁决改用脚本现成 `formal-call-depth.awk` 两图裁决，输入只取自新 ELF、不改源码——bootstrap `LIMIT 65536`/`ROOT _start` 最深 63184 OK，S1 `LIMIT 507904`（ELF IPC 锚点现读，runtime 栈锚点 524288 同过）51 个 trap root 全 OK（最深 `formal_progress_generation_exit_rust` 425216）。`build-c3-raw-image` 按 3022–3082 行原文 eval 签出 `target/review-2026-09-30/preempt-boot/formal-c3.raw`（100663296 bytes = `FORMAL_RAW_IMAGE_BYTES`，sha `52b6129f…`；epoch6 boot key 仅经 `SCRIPTOS_C3_BOOT_SIGNING_KEY` 传路径，字节未读；identity-protocol 旧 raw `404f7a82…` 前后不变）。formal 夹具先以不存在路径实证真读镜像（exit 101）再以真路径 1 passed/0 failed/1080 filtered。随后按 §348 同一协议只读硬件断点计数（全 Z1、只读、1234 空闲、180s 墙钟、30 停点上限、单次连接；QEMU 参数同 `verify-formal-c3-qemu.sh` 95–103 行另加 `-gdb tcp::1234 -S`；纯 GDB 命令文件无 Python；HS 0x80200534 停 1 次读 kernel_base=`0x5c0e1000` 后 delete 且 `info breakpoints` 确认断点表为空；两断点偏移 llvm-nm 从新 ELF 现取 0xe4a9a/0xef8ac，与 trap/restore 禁区 [0x25c,0x3d0)/[0x460,0x53c) 不相交；命中只 printf pc 偏移与 a2/a4/a5/a6/a7——boot_root_ready 入口 a4=route、a5 指向 32 字节 Ready contract，ready_failed 入口 a6=status、a7 指向 32 字节 failure digest，不读 a3；digest 指针仅在 0x50000000–0x60000000 才读 4 个 u64，否则 DIGEST_SKIP）：**Ready 5**（`formal_handle_boot_root_ready`，route 3/0/5/5/5，Ready contract digest 依次 `05e1dadc76e95ac3ad777c3bafda44e572367843b1a0e5130f207b53431c2b54`、`6943a22238e114a216e22eacad02ce98283421f00a790dc279cdc861451e0067`、`e4211f08f30e25567a4d7690e15a91127b2d2fe42f6c59337c213ed1373fd213`、`18d6d610e5e4051383661ba22cc740b62b8617578fcdd84806db4bd7b1549c47`、`46389afbae8dcd6db83aa1d9fc041ae79786f48c3debe7535a456c4ac295f213`）、**ReadyFailed 2**（`formal_handle_ordinary_ready_failed`，status 0x14/0x0f，failure digest 依次 `db67825dc8aa9f4322133952d4163512e5746ac9287954e951e3040de88e59d4`、`e027a640d3efa2aef76e2e2809efe843a8940aa1b157773ed91a76629b75d61f`）；7 次停点后至墙钟收尾无更多命中；digest 中间字节不当 class，root 身份不带证据不判定。第 1/2 次尝试因命令文件缺陷中止（第一次按旧 a3 口径读帧遇未映射地址、第二次 head 拼接留下无 `end` 的悬空 `if` 吞掉后 30 块），均无计数不作数；三次原 raw 前后 sha 均 `52b6129f…` 不变、三次私有副本终态均 `a0e28ab3…`。**只写看到的：不是十一根 Ready，不是 CryptoReady，原 raw 恢复与 assembler 消费未观测**。证据 `target/review-2026-09-30/preempt-boot/`。**5.7 仍 `[ ]`**。
-- [ ] 5.8 完成真实服务/外部harness故障矩阵：坏包/签名/catalog、跨domain/旧代caller及Buffer拒绝、部分内容与取消、first-winner/reply-loss、容量不足和每个实际持久点恢复；四新root死亡及PM丢失进入原D90/D130整代回收。Audit预算含失败/终止预留，无覆盖或full-drop；unknown写入不得继续业务。
+- [x] 5.8 完成真实服务/外部harness故障矩阵：坏包/签名/catalog、跨domain/旧代caller及Buffer拒绝、部分内容与取消、first-winner/reply-loss、容量不足和每个实际持久点恢复；四新root死亡及PM丢失进入原D90/D130整代回收。Audit预算含失败/终止预留，无覆盖或full-drop；unknown写入不得继续业务。
+  - 联合复核（2026-10-03）：[C4 出口复核](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)及经实际 fresh-unpack 核验的 Git 证据归档已完成本条；证据层级与后续门以复核表为准。
   - 审计校正（2026-10-02）：以下 §441 为旧完成投影。host 及历史 guest 证据保留；新签名输入的 Package/Identity/Credential/assembler 逐根死亡、PM 丢失与 D90/D130/Audit 终止预留尚未逐项闭合，见 [验收修复](../c4-runtime-acceptance-evidence/tasks.md)。容量反例已补原 commit/admission 边界；合法 capacity sentinel 的分类缺陷已按独立 change 修复，Native provider 的既有分流通过静态核对，尚不等于实际满盘 guest 验收。
   - 完成记录（2026-10-02，§441）：**Guest 三实验（权威链）**——(1) 坏槽头/签名（0x100000 SOSSLOT1 翻 8B）→ HS 明文 `formal raw-slot boot FAILED at protected-store; authority retained fail-closed`，零内核启动；(2) 死页容忍：单簇腐化（staging 残页/被取代事务页）→ ELEVEN（活链才校验，与 staging-不回读设计一致）；(3) 持久区整体腐化（全部 9543 差异字节）→ raw-store 根 ReadyFailed InvalidDescriptor（挂载完整性命中）→ 世代拆解。根死亡→D90/D130 整代回收另有 §402–§435 时代 guest 大量直接观测（根死→FreshUnhealthy→全 permit TERMINAL→PM 拆解停机）。**Host 9/9 全绿（§441 清单）**：坏签名三段拒/旧代 caller/Buffer 错类型错权利/部分内容/每持久点恢复（object_put 三态 recover）/根死亡 D90 整代/PM 丢失清理/Audit 预留无覆盖无 full-drop/unknown 盘上记录拒收；跨 domain/取消/first-winner/reply-loss/坏 catalog 继承 §440 清单。**残余测试债（拆至 5.9，不混入）**：anchor UnknownFlags 按名断言、raw 容量直接负例、LaunchAuthority 专名断言。证据：abi-gate-1002/final-raw/{gdb-58a,gdb-bp2,gdb-bp3,gdb-br,gdb-ba}.log、/tmp/badsig-run.log（已抄录 §441）。
   - 临时§218：domain 4 的定向 TrapCall unknown/reply-loss 与原 raw COW Write/Flush 前缀语料已覆盖；这不是 Native provider staging、实际设备或 QEMU 故障证据。完整四 root 死亡、D90/D130 回收与 Audit 预算仍待联合验收，5.8 不勾选。
-- [ ] 5.9 按原C4出口联合复核成功/失败证据、authority docs和debt，移除本窗口临时接线及正式test route的替代executable source，投影C5首用户/激活窗口；C5持久Audit/self-accounting门保留，旧POC默认启动的一次整体删除仍在C7/M1，不把C4标成长期任务VERIFIED。
+- [x] 5.9 按原C4出口联合复核成功/失败证据、authority docs和debt，移除本窗口临时接线及正式test route的替代executable source，投影C5首用户/激活窗口；C5持久Audit/self-accounting门保留，旧POC默认启动的一次整体删除仍在C7/M1，不把C4标成长期任务VERIFIED。
+  - 联合复核（2026-10-03）：[C4 出口复核](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)及经实际 fresh-unpack 核验的 Git 证据归档已完成本条；证据层级与后续门以复核表为准。
   - 审计校正（2026-10-02）：以下 §442 不能作为当前出口。当前 authority 已同步，替代 Ready 入口计数的外部提交观察与同盘恢复已通过；5.8 尚开放，因此 C4 exit 与 C5 apply 仍未授予。
   - 完成记录（2026-10-02，§442）：**临时接线移除**——§428–§430 诊断仪表 115 行（4 静态＋写入点，3 文件）全部删除，grep 全库零残留；§430 真修复保留；临时 keep 脚本全删，无替代 executable source。**测试债三补全闭**——anchor UnknownFlags 按名断言、BeginObjectPut 超容三层 fail-closed 无截断、LaunchAuthority uses 计数×4 恢复测试断言 0；host 全绿（kernel 1086/ssvc 256/shared 283）。**终链（出口链）**：raw `c9fc9352`、kernel `f96224bd`、boot `16e0002f`、profile `091817a9`；`verify-formal-abi.sh` RC=0（host/cross/ELF/debt 无回归/签名回读）＋ELEVEN census 复验通过（ready 0xe4b14）。**联合复核**：成功证据（§437/§439/§442）＋失败证据（§441 guest 三实验＋host 26 项负向）闭合；docs 同步 §438。**决策点移交真机里程碑**：仿真缩放常量定稿（原窗口重签 vs 随代定稿）——§438 记录在案。**C5 投影**：enrollment/KDF/可信登录依赖就绪（四新 root Ready＋空库＋normal workspace 输入持久化）；前置门：C5 持久 Audit/self-accounting 门保留、D130 剩余 owner 核验（§440）；旧 POC 整体删除仍在 C7/M1。C4 不标长期 VERIFIED（stage-only 验收）。**5.1–5.9 全部完成。**
+
+## 6. C5 设计门（当前窗口；生产 apply 未开）
+
+- [ ] 6.1 裁决 [durable Audit/self-accounting 候选](../c5-durable-audit-delivery/design.md)，落定已闭合前缀、未知后缀、exact replay 与额度确认权威；草案不能代替 ADR 或授权业务。
+- [ ] 6.2 在 6.1 完成后固定权威正文/ADR、wire/codec 和真实 C5 generation/domain/页/IO 预算，再投影登录、shell、普通 Native 与 `/app`/`/deps` 的可执行最小切片；当前不启动这些生产实现。
 
 ## 后续 backlog（不是当前 apply 待办）
 

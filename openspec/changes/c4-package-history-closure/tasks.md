@@ -13,4 +13,6 @@
 ## 3. 联合门与交接
 
 - [x] 3.1 核新启动 I/O、MM heap、Audit spool 和 actual ELF 完整调用图/余量，运行相关 host/cross/debt/签名 raw 回读门（official attempt4 RC=0；具体预算、root stack 与证据边界见 evidence.md）。
-- [ ] 3.2 将修复后的 exact 输入交 C4 外部验收矩阵复验；依据结果回填原 task 5.3 与当前状态，不提前宣布 C4 exit 或 C5 授权。
+- [x] 3.2 将修复后的 exact 输入交 C4 外部验收矩阵复验；依据结果回填原 task 5.3 与当前状态，不提前宣布 C4 exit 或 C5 授权。
+
+完成判定（2026-10-03）：见 [C4 出口复核](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)。本 change 的窗口完成不授予长期 VERIFIED 或 C5 apply。

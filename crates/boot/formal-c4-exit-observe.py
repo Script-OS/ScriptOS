@@ -37,6 +37,14 @@ def same(left, right, label):
         raise ValueError("exact retained fact mismatch: " + label)
 
 
+def require_variant(value, marker, label):
+    # GDB permits indexing inactive Rust union variants. Check only the public
+    # tag before projecting fields; never format a request or Buffer payload.
+    if marker not in value.format_string(max_depth=1):
+        raise ValueError("unexpected active variant: " + label)
+    return value
+
+
 def block_pending_snapshot():
     runtime = storage()["runtime"]
     block = some(runtime["boot_generation"]["roots"][3])["process"]
@@ -111,8 +119,11 @@ def provider_dead_terminal():
     if block_terminal is not None or not bool(plan["preterminal_committed"]):
         raise ValueError("duplicate block terminal or unclosed original preterminal")
     runtime = storage()["runtime"]
+    bulk_closure = []
     for buffer in fact["bulk"]:
-        current = runtime["objects"]["buffers"]["slots"][buffer["slot"]]["Live"]
+        slot = runtime["objects"]["buffers"]["slots"][buffer["slot"]]
+        current = require_variant(slot, "::Live{", "preterminal Buffer")["Live"]
+        require_variant(current["contents"], "::Bulk{", "preterminal Buffer contents")
         if int(current["generation"]) != buffer["generation"] or "::CallerOwned{" not in str(current["contents"]["Bulk"]["custody"]):
             raise ValueError("provider-death did not return exact Buffer before terminal")
         projection = runtime["lifecycle"]["runtime_mappings"][buffer["reservation_slot"]]
@@ -121,17 +132,22 @@ def provider_dead_terminal():
         for field in ("owner_space_slot", "provider_space_slot"):
             if "::Frozen{" not in str(runtime["lifecycle"]["address_spaces"][buffer[field]]):
                 raise ValueError("outstanding bulk terminal preceded dual D90 freeze")
+        bulk_closure.append({"slot": buffer["slot"], "generation": buffer["generation"],
+                             "custody": "CallerOwned", "runtime_projection": "BulkReserved",
+                             "owner_frozen": True, "provider_frozen": True})
     breakpoint = None
     def returned():
         global block_terminal
-        live = storage()["runtime"]["invocations"]["slots"][fact["invocation_slot"]]["Live"]["__0"]
+        slot = storage()["runtime"]["invocations"]["slots"][fact["invocation_slot"]]
+        live = require_variant(slot, "::Live(", "terminal Invocation")["Live"]["__0"]
         result = live["state"]["Terminal"]["__0"]
         if int(live["generation"]) != fact["invocation_generation"] or not str(result["transport"]).endswith("::ProviderDead"):
             raise ValueError("exact outstanding operation did not become ProviderDead")
         block_terminal = {"operation": fact["operation"], "invocation_slot": fact["invocation_slot"],
                           "invocation_generation": fact["invocation_generation"], "transport": str(result["transport"]),
                           "provider_status": int(result["provider_status"]), "preterminal_committed": True,
-                          "bulk_returned_before_terminal": len(fact["bulk"])}
+                          "bulk_returned_before_terminal": len(fact["bulk"]),
+                          "bulk_preterminal_closure": bulk_closure}
         note({"type": "block_provider_dead_terminal", **block_terminal})
         breakpoint.enabled = False
         return False
@@ -406,11 +422,16 @@ def terminal_idle():
     if config.get("block_operation"):
         if block_terminal is None:
             raise ValueError("missing original outstanding block terminal")
+        retired_buffers = []
         for buffer in first_exit["block_pending"]["bulk"]:
-            vacant = runtime["objects"]["buffers"]["slots"][buffer["slot"]]["Vacant"]
+            slot = runtime["objects"]["buffers"]["slots"][buffer["slot"]]
+            vacant = require_variant(slot, "::Vacant{", "retired Buffer")["Vacant"]
             if int(vacant["next_generation"]) <= buffer["generation"]:
                 raise ValueError("old Buffer generation remained usable at final closure")
+            retired_buffers.append({"slot": buffer["slot"], "generation": buffer["generation"],
+                                    "state": "Vacant", "next_generation": int(vacant["next_generation"])})
         terminal_result["block_terminal"] = block_terminal
+        terminal_result["retired_block_buffers"] = retired_buffers
         terminal_result["dependent_ready_failed"] = secondary_failures
         if terminal_result["audit_accounting"]["next_sequence"] != first_exit["audit"]["next_sequence"]:
             raise ValueError("new ordinary Invocation was admitted after block loss")

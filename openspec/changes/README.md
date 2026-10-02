@@ -7,17 +7,21 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 
 | Change | 定位 | 状态 |
 |---|---|---|
-| [`poc-to-target-cutover/`](poc-to-target-cutover/proposal.md) | **实施程序总纲（umbrella）**：`plan.md` 由原 `docs/PLAN.md` 迁入并持续维护，保存 P0–P8 长期规格和 §2 当前状态；`tasks.md` 投影唯一 ActiveBatch。 | `C4-ELEVEN-ROOT-PREPARATION` ACTIVE：C3 已 exit；C4 审计修复与补验收仍进行，exit 未达，C5 apply 未开。以下修复子 change 属于同一 C4 batch，不是第二主线。 |
+| [`poc-to-target-cutover/`](poc-to-target-cutover/proposal.md) | 长期实施程序与唯一 ActiveBatch | `C5-FIRST-USER-ACTIVATION` DESIGN GATE；C3/C4 exit 已达，C5 apply 未开，umbrella 不归档。 |
+| [`c5-durable-audit-delivery/`](c5-durable-audit-delivery/proposal.md) | C5 首次用户激活前的 durable Audit/self-accounting 决策 | PROPOSED；待裁决，不作为 implementation authority。 |
 
-当前 C4 修复子 change（均属于 umbrella 的同一 ActiveBatch）：
+C4 审计修复子 change 已完成，保留现路径及证据引用；当前[出口复核](c4-runtime-acceptance-evidence/post-repair-acceptance.md)取代旧现在时状态，不改写历史输入：
 
-| Change | 范围 | 状态 |
-|---|---|---|
-| [`c4-formal-gate-clean-checkout/`](c4-formal-gate-clean-checkout/proposal.md) | 正式门证明文件的 clean-checkout 交付 | ACTIVE repair |
-| [`c4-package-history-closure/`](c4-package-history-closure/proposal.md) | Package catalog 外历史 publication 完整闭包 | ACTIVE repair |
-| [`c4-runtime-acceptance-evidence/`](c4-runtime-acceptance-evidence/proposal.md) | 同链 C4 成功与故障验收补证 | ACTIVE repair |
-| [`c4-phase-state-reconciliation/`](c4-phase-state-reconciliation/proposal.md) | 当前状态权威同步 | ACTIVE repair |
-| [`c4-raw-capacity-classification/`](c4-raw-capacity-classification/proposal.md) | raw ObjectPut 容量耗尽错误分类 | ACTIVE repair |
+| Change | 完成范围 |
+|---|---|
+| [`c4-formal-gate-clean-checkout/`](c4-formal-gate-clean-checkout/proposal.md) | 证明工具交付与最终 clean-checkout 完整正式门 |
+| [`c4-package-history-closure/`](c4-package-history-closure/proposal.md) | catalog 外历史成功 publication 闭包及真实 Entry 联合验收 |
+| [`c4-runtime-acceptance-evidence/`](c4-runtime-acceptance-evidence/proposal.md) | 最终同链 consumer/重启、真实故障矩阵与完整 Git 证据归档 |
+| [`c4-phase-state-reconciliation/`](c4-phase-state-reconciliation/proposal.md) | 当前任务/phase/项目/索引权威同步 |
+| [`c4-raw-capacity-classification/`](c4-raw-capacity-classification/proposal.md) | committed-capacity sentinel 分类与原 allocator/COW 容量对照 |
+| [`c4-durable-fixture-isolation/`](c4-durable-fixture-isolation/proposal.md) | 并行 host durable fixture 路径唯一性 |
+| [`c4-unhealthy-idle-reclamation/`](c4-unhealthy-idle-reclamation/proposal.md) | inactive Unhealthy Waiting PM 的原 D90 barrier 与 all-Ready 后退出回收 |
+| [`c4-outstanding-io-evidence/`](c4-outstanding-io-evidence/proposal.md) | host 双退出/错代/retry 与 Native Read/Flush 前终端、资源及 Audit 对账 |
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 
