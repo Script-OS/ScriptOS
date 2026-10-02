@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 
-ROOT_FILES = {1: "process-manager.rs", 8: "package.rs", 9: "identity.rs",
+ROOT_FILES = {1: "process-manager.rs", 4: "block-driver.rs", 8: "package.rs", 9: "identity.rs",
               10: "credential.rs", 11: "assembler.rs"}
 
 
@@ -41,9 +41,12 @@ def main():
     parser.add_argument("--workspace", type=Path, required=True, help="separate clean Git checkout")
     parser.add_argument("--build-target-dir", type=Path, required=True)
     parser.add_argument("--role", type=int, required=True, choices=ROOT_FILES)
+    parser.add_argument("--block-operation", choices=("read", "flush"), help="role 4 only: exit after actual successful device I/O, before ReplyCommit")
     parser.add_argument("--signing-key", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="new immutable evidence directory")
     args = parser.parse_args()
+    if (args.role == 4) != bool(args.block_operation):
+        parser.error("role 4 requires --block-operation; other roles cannot use it")
     workspace, output = args.workspace.resolve(), args.output.resolve()
     if workspace == Path(__file__).resolve().parents[2]:
         parser.error("fixture requires a separate checkout")
@@ -64,12 +67,23 @@ def main():
                 "baseline_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=workspace, text=True).strip(),
                 "original_source_sha256": sha(source), "original_profile_sha256": sha(profile),
                 "signing_key_path": str(args.signing_key.resolve()), "commands": []}
+    if args.block_operation:
+        metadata["block_operation"] = args.block_operation
+        metadata["fault_stage"] = "execute returned Success; original ReplyCommit has not run"
     receipt = output / "manifest.json"
     try:
         text = original_source.decode()
         if args.role == 1:
             marker = "\n    loop {\n        let deadline = request_deadline(clock)"
             injected = "\n    #[cfg(target_os = \"scriptos\")]\n    fail_after_ready(PmBootstrapFailureStage::IdleSleep, KernelStatus::ProviderDead);\n"
+        elif args.role == 4:
+            marker = "            let status = self.execute(ticket, request, received.envelope.deadline);\n"
+            request = "Read { .. }" if args.block_operation == "read" else "Flush"
+            injected = marker + ("            if matches!(request, BlockRequest::" + request + ")\n"
+                                  "                && status == BlockServiceProviderStatus::Success\n"
+                                  "            {\n"
+                                  "                fail_after_ready(BlockBootstrapFailureStage::RuntimeState);\n"
+                                  "            }\n")
         elif args.role == 8:
             marker = "        ALLOCATOR.ready.set(true);\n"
             injected = marker + "        fail(Stage::Ready, KernelStatus::ProviderDead, true);\n"
