@@ -1,0 +1,11 @@
+
+running 6 tests
+test ipc_core::tests::invoke_start_prepare_keeps_abort_and_generic_destroy_off_the_live_frame ... ok
+test lifecycle::tests::start_prepare_failure_is_atomic_and_restores_address_space_handle ... ok
+test lifecycle::tests::reserve_failure_makes_start_prepare_atomic ... ok
+test lifecycle::tests::start_prepare_installs_process_and_permit_handles_and_binds_address_space ... ok
+test lifecycle::tests::ordinary_start_prepare_cannot_mint_a_boot_service_set_permit ... ok
+test lifecycle::tests::start_prepare_retains_an_acknowledged_tombstone_after_occupation ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 1085 filtered out; finished in 0.01s
+

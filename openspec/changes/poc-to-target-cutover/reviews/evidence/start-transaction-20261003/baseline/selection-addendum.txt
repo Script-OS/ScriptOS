@@ -1,0 +1,11 @@
+Parent-requested StartCommit mapping/layout and entry/startup ABI/TLS scope, physically confirmed adjacent #[test] declarations in lifecycle.rs:
+layout_violations_are_terminal_abort_at_commit (31991)
+layout_wx_and_guard_are_rejected_at_map_sp_alignment_at_commit (32029)
+initial_sp_must_be_inside_the_stack_initial_committed_range (32142)
+downward_stack_population_rejects_malformed_and_premapped_reservations (36105)
+layout_digest_commits_charge_population_and_both_guards (36170)
+pte_evidence_must_match_layout_records_at_commit (38819)
+commit_carries_satp_encoding_of_the_bound_address_space (39020; also asserts TLS pointer, startup data address/size/revision, entry and initial SP alignment)
+seal_rejects_malformed_or_mismatched_pager_binding (39101)
+abi_mismatch_is_rejected_at_prepare_and_leaves_no_state (28359)
+Cargo supports a single TESTNAME substring per invocation (not an OR list), so these are run as separate commands in the same owned target.

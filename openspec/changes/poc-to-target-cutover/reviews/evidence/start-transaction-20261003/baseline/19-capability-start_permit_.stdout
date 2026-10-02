@@ -1,0 +1,10 @@
+
+running 5 tests
+test capability::tests::start_permit_rejects_restrict_and_duplicate_at_handle_table_methods ... ok
+test capability::tests::start_permit_ipc_transfer_is_closed_until_composite_release_exists ... ok
+test capability::tests::start_permit_rejects_meta_restrict_duplicate_and_non_move_transfers ... ok
+test boot_generation::tests::start_permit_wait_facets_are_all_or_nothing_and_exactly_typed ... ok
+test lifecycle::tests::formal_route_close_start_permit_pre_and_post_commit ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 1086 filtered out; finished in 0.01s
+

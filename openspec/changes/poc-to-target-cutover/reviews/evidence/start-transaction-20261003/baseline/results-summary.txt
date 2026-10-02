@@ -1,0 +1,8 @@
+command_count=29
+all_rc_zero=True
+test_invocations_including_filter_overlap=51
+passed_invocations=51
+failed_invocations=0
+unique_test_names=48
+per_command_filtered_count_sum_not_a_unique_measure=31588
+zero_selected_commands=[]

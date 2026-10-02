@@ -1,0 +1,119 @@
+utc=2026-10-02T22:31:03Z
+26aa067de78622aa2dd4a8bd7a39d118f4b781ba
+ M crates/sos-kernel/src/lifecycle.rs
+ crates/sos-kernel/src/lifecycle.rs | 102 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 102 insertions(+)
+102	0	crates/sos-kernel/src/lifecycle.rs
+diff --git a/crates/sos-kernel/src/lifecycle.rs b/crates/sos-kernel/src/lifecycle.rs
+index 4803f54d..5992a0e2 100644
+--- a/crates/sos-kernel/src/lifecycle.rs
++++ b/crates/sos-kernel/src/lifecycle.rs
+@@ -37944,6 +37944,108 @@ mod tests {
+         process
+     }
+ 
++    /// Audit observation only, not a correctness regression test: the descriptor's stack
++    /// selector is redirected to the unchanged anonymous TLS mapping and StartCommit is
++    /// observed to accept that record under the current contract.
++    #[test]
++    fn audit_start_commit_accepts_anonymous_tls_record_as_stack_selector() {
++        let mut auth = Auth::new(NoopPublication::new());
++        let mut source: HandleTable<4> = HandleTable::new();
++        let authority = auth
++            .mint_launch_authority(testutil::fixture_scope(package()))
++            .unwrap();
++        let layout = testutil::fixture_layout(launch(), assembly());
++        let original_digest = layout.seal.mapping_set_digest;
++        let tls = *layout_record(&layout, testutil::FIXTURE_TLS).unwrap();
++        assert_eq!(tls.binding.kind, MappingObjectKind::Anonymous);
++        assert_eq!(tls.population, MappingPopulation::FullyMapped);
++        assert_eq!((tls.guard_low_size, tls.guard_high_size), (0, 0));
++        let space = auth.mint_sealed_address_space(layout).unwrap();
++        let mut words = testutil::fixture_words(launch(), assembly(), package());
++        words[6] = testutil::FIXTURE_TLS;
++        words[7] = 0;
++        words[8] = 0;
++        words[9] = 0;
++        let PreparedLaunch { process, permit } = testutil::prepare_launch(
++            &mut auth,
++            &mut source,
++            authority,
++            space,
++            &words,
++        )
++        .unwrap();
++        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
++        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
++        let result = commit(&mut auth, &mut source, permit, &mut FakeObjects::new());
++        assert!(result.is_ok(), "current contract rejected observation: {result:?}");
++        let fact = result.unwrap();
++        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
++        let AddressSpaceSlot::Live { layout, .. } =
++            auth.address_spaces[fact.address_space.slot as usize]
++        else {
++            panic!("successful StartCommit must leave the address space Live");
++        };
++        let selected = layout_record(&layout, testutil::FIXTURE_TLS).unwrap();
++        assert_eq!(layout.seal.mapping_set_digest, original_digest);
++        assert_eq!(selected.binding.kind, MappingObjectKind::Anonymous);
++        assert_eq!(selected.population, MappingPopulation::FullyMapped);
++        assert_eq!((selected.guard_low_size, selected.guard_high_size), (0, 0));
++    }
++
++    /// Audit observation only, not a correctness regression test: keep the Stack kind,
++    /// permissions and guards, but replace its canonical ServicePager population with a
++    /// fully mapped record and observe the current Prepare/Commit behavior.
++    #[test]
++    fn audit_start_commit_accepts_fully_mapped_service_pager_stack_record() {
++        let mut auth = Auth::new(NoopPublication::new());
++        let mut source: HandleTable<4> = HandleTable::new();
++        let authority = auth
++            .mint_launch_authority(testutil::fixture_scope(package()))
++            .unwrap();
++        let original = testutil::fixture_layout(launch(), assembly());
++        let original_stack = *layout_record(&original, testutil::FIXTURE_STACK).unwrap();
++        let layout = testutil::mutate_layout(&original, |mappings| {
++            mappings
++                .iter_mut()
++                .flatten()
++                .find(|record| record.id.raw() == testutil::FIXTURE_STACK)
++                .unwrap()
++                .population = MappingPopulation::FullyMapped;
++        });
++        let expected_digest = layout.seal.mapping_set_digest;
++        let space = auth.mint_sealed_address_space(layout).unwrap();
++        let mut words = testutil::fixture_words(launch(), assembly(), package());
++        words[7] = testutil::FIXTURE_SP_OFFSET - 16;
++        let PreparedLaunch { process, permit } = testutil::prepare_launch(
++            &mut auth,
++            &mut source,
++            authority,
++            space,
++            &words,
++        )
++        .unwrap();
++        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
++        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
++        let result = commit(&mut auth, &mut source, permit, &mut FakeObjects::new());
++        assert!(result.is_ok(), "current contract rejected observation: {result:?}");
++        let fact = result.unwrap();
++        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
++        let AddressSpaceSlot::Live { layout, .. } =
++            auth.address_spaces[fact.address_space.slot as usize]
++        else {
++            panic!("successful StartCommit must leave the address space Live");
++        };
++        let selected = layout_record(&layout, testutil::FIXTURE_STACK).unwrap();
++        assert_eq!(layout.seal.mapping_set_digest, expected_digest);
++        assert_eq!(selected.binding.kind, MappingObjectKind::Stack);
++        assert_eq!(selected.population, MappingPopulation::FullyMapped);
++        assert_eq!(selected.read, original_stack.read);
++        assert_eq!(selected.write, original_stack.write);
++        assert_eq!(selected.execute, original_stack.execute);
++        assert_eq!(selected.guard_low_size, original_stack.guard_low_size);
++        assert_eq!(selected.guard_high_size, original_stack.guard_high_size);
++    }
++
+     #[test]
+     fn formal_route_launch_transaction_end_to_end() {
+         use crate::capability::BUFFER_READ;

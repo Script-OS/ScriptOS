@@ -1,0 +1,80 @@
+01-lifecycle-start_prepare_: rc=0 named=6 passed=6 failed=0 filtered=1085
+  ipc_core::tests::invoke_start_prepare_keeps_abort_and_generic_destroy_off_the_live_frame
+  lifecycle::tests::start_prepare_failure_is_atomic_and_restores_address_space_handle
+  lifecycle::tests::reserve_failure_makes_start_prepare_atomic
+  lifecycle::tests::start_prepare_installs_process_and_permit_handles_and_binds_address_space
+  lifecycle::tests::ordinary_start_prepare_cannot_mint_a_boot_service_set_permit
+  lifecycle::tests::start_prepare_retains_an_acknowledged_tombstone_after_occupation
+02-lifecycle-ordinary_start_prepare_cannot_mint_a_boot_service_set_permit: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::ordinary_start_prepare_cannot_mint_a_boot_service_set_permit
+03-lifecycle-start_commit_publishes_initial_handles: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::start_commit_publishes_initial_handles_and_goes_live
+04-lifecycle-duplicate_commit_returns_original_start_fact: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::duplicate_commit_returns_original_start_fact
+05-lifecycle-start_stage_handles_: rc=0 named=2 passed=2 failed=0 filtered=1089
+  lifecycle::tests::start_stage_handles_rejects_borrow_duplicates_and_bad_slots
+  lifecycle::tests::start_stage_handles_accumulates_and_failed_batch_is_atomic
+06-lifecycle-first_successful_stage_pins_exact_coordinator_until_terminal_abort: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::first_successful_stage_pins_exact_coordinator_until_terminal_abort
+07-lifecycle-coordinator_exit_atomically_aborts_nested_child_launch_closure: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::coordinator_exit_atomically_aborts_nested_child_launch_closure
+08-lifecycle-staging_resource_budget_is_enforced_and_released: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::staging_resource_budget_is_enforced_and_released
+09-lifecycle-commit_rechecks_staged_grant_revocation_and_terminally_aborts: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::commit_rechecks_staged_grant_revocation_and_terminally_aborts
+10-lifecycle-precommit_close_is_idempotent_abort_and_restores_exactly: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::precommit_close_is_idempotent_abort_and_restores_exactly
+11-lifecycle-postcommit_close_releases_observation_only: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::postcommit_close_releases_observation_only
+12-lifecycle-permit_commit_: rc=0 named=3 passed=3 failed=0 filtered=1088
+  lifecycle::tests::permit_commit_after_deadline_is_terminal_abort
+  lifecycle::tests::permit_commit_after_revocation_epoch_bump_is_terminal_abort
+  lifecycle::tests::permit_commit_after_authority_revoke_is_terminal_abort
+13-lifecycle-staging_after_commit_is_rejected: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::staging_after_commit_is_rejected
+14-lifecycle-unpublished_staging_blocks_freeze: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::unpublished_staging_blocks_freeze
+15-lifecycle-staging_and_commit_on_aborted_permit_are_rejected: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::staging_and_commit_on_aborted_permit_are_rejected
+16-lifecycle-reserve_failure_makes_start_prepare_atomic: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::reserve_failure_makes_start_prepare_atomic
+17-lifecycle-formal_route_: rc=0 named=5 passed=5 failed=0 filtered=1086
+  lifecycle::tests::formal_route_falls_back_and_rejects_without_side_effects
+  lifecycle::tests::formal_route_rejects_noncanonical_start_attempts_before_mutation
+  lifecycle::tests::formal_route_launch_transaction_end_to_end
+  lifecycle::tests::formal_route_stale_authority_and_exhaustion_are_atomic
+  lifecycle::tests::formal_route_close_start_permit_pre_and_post_commit
+18-lifecycle-start_commit_recheck_rejects_pager_binding_drift: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::start_commit_recheck_rejects_pager_binding_drift
+19-capability-start_permit_: rc=0 named=5 passed=5 failed=0 filtered=1086
+  capability::tests::start_permit_rejects_restrict_and_duplicate_at_handle_table_methods
+  capability::tests::start_permit_ipc_transfer_is_closed_until_composite_release_exists
+  capability::tests::start_permit_rejects_meta_restrict_duplicate_and_non_move_transfers
+  boot_generation::tests::start_permit_wait_facets_are_all_or_nothing_and_exactly_typed
+  lifecycle::tests::formal_route_close_start_permit_pre_and_post_commit
+20-capability-initial_handle_: rc=0 named=7 passed=7 failed=0 filtered=1084
+  capability::tests::initial_handle_delegate_retain_failure_rolls_back_before_staging
+  capability::tests::initial_handle_mixed_move_and_delegate_commit_atomically
+  capability::tests::initial_handle_abort_restores_exact_move_source_generation
+  capability::tests::initial_handle_abort_releases_delegate_and_rejects_borrow
+  capability::tests::initial_handle_prepare_failure_has_no_partial_staging
+  capability::tests::initial_handle_commit_publishes_target_and_only_then_consumes_move_source
+  capability::tests::initial_handle_commit_rechecks_revocation_and_deadline_before_publish
+21-lifecycle-layout_violations_are_terminal_abort_at_commit: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::layout_violations_are_terminal_abort_at_commit
+22-lifecycle-layout_wx_and_guard_are_rejected_at_map_sp_alignment_at_commit: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::layout_wx_and_guard_are_rejected_at_map_sp_alignment_at_commit
+23-lifecycle-initial_sp_must_be_inside_the_stack_initial_committed_range: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::initial_sp_must_be_inside_the_stack_initial_committed_range
+24-lifecycle-downward_stack_population_rejects_malformed_and_premapped_reservations: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::downward_stack_population_rejects_malformed_and_premapped_reservations
+25-lifecycle-layout_digest_commits_charge_population_and_both_guards: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::layout_digest_commits_charge_population_and_both_guards
+26-lifecycle-pte_evidence_must_match_layout_records_at_commit: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::pte_evidence_must_match_layout_records_at_commit
+27-lifecycle-commit_carries_satp_encoding_of_the_bound_address_space: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::commit_carries_satp_encoding_of_the_bound_address_space
+28-lifecycle-seal_rejects_malformed_or_mismatched_pager_binding: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::seal_rejects_malformed_or_mismatched_pager_binding
+29-lifecycle-abi_mismatch_is_rejected_at_prepare_and_leaves_no_state: rc=0 named=1 passed=1 failed=0 filtered=1090
+  lifecycle::tests::abi_mismatch_is_rejected_at_prepare_and_leaves_no_state

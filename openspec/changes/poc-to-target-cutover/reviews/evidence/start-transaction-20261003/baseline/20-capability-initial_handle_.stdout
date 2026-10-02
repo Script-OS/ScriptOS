@@ -1,0 +1,12 @@
+
+running 7 tests
+test capability::tests::initial_handle_delegate_retain_failure_rolls_back_before_staging ... ok
+test capability::tests::initial_handle_mixed_move_and_delegate_commit_atomically ... ok
+test capability::tests::initial_handle_abort_restores_exact_move_source_generation ... ok
+test capability::tests::initial_handle_abort_releases_delegate_and_rejects_borrow ... ok
+test capability::tests::initial_handle_prepare_failure_has_no_partial_staging ... ok
+test capability::tests::initial_handle_commit_publishes_target_and_only_then_consumes_move_source ... ok
+test capability::tests::initial_handle_commit_rechecks_revocation_and_deadline_before_publish ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 1084 filtered out; finished in 0.00s
+

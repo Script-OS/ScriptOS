@@ -21,6 +21,10 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`anonymous-current-evidence-reconciliation/`](anonymous-current-evidence-reconciliation/proposal.md) | 匿名内存当前 C4 授权与回收证据分层 | PROPOSED；仅同步 grants/guard 的过期现在时，尚未修改正文，不代签完整 H4。 |
 | [`native-heap-consumer-evidence-reconciliation/`](native-heap-consumer-evidence-reconciliation/proposal.md) | Native heap 当前 Package/assembler 与 host 控制区证据 | PROPOSED；仅 README 状态同步，保留完整 H3–H6 与普通用户门。 |
 | [`phase-current-evidence-reconciliation/`](phase-current-evidence-reconciliation/proposal.md) | M1/umbrella 的当前 C3/C4 roster 与 phase 投影 | PROPOSED；限定两处旧六根/十根表述，不改变 phase owner 或 C5 apply。 |
+| [`start-stack-binding-integrity/`](start-stack-binding-integrity/proposal.md) | 初始Stack selector的kind与pager/population机械重验 | PROPOSED；两项隔离host错误现状观察已保全，主线修复未实施。 |
+| [`request-deadline-boundary-integrity/`](request-deadline-boundary-integrity/proposal.md) | 既有request AbsoluteDeadline等号债务独立修正 | PROPOSED；等号接受有既有host执行观测，不修改grant/authority ceiling。 |
+| [`layout-digest-contract-reconciliation/`](layout-digest-contract-reconciliation/proposal.md) | Native ABI的MappingSet v7副本与现行v6契约冲突 | PROPOSED；限定两份基础ABI正文，不升版实现或重生工件。 |
+| [`startup-current-evidence-reconciliation/`](startup-current-evidence-reconciliation/proposal.md) | Startup ABI与LIFE-1/production当前证据同步 | PROPOSED；正文/注释未改，保留ordinary producer与完整运行门。 |
 
 逐项审计记录：[Native host 加载路径](poc-to-target-cutover/reviews/20261003-native-load-path.md)、[Buffer custody 与 D130](poc-to-target-cutover/reviews/20261003-buffer-custody-d130.md)、[WaitCore / Invocation / D90](poc-to-target-cutover/reviews/20261003-wait-core.md)、[Capability / IPC 授权链](poc-to-target-cutover/reviews/20261003-capability-authority.md)、[Native uaccess / copyout](poc-to-target-cutover/reviews/20261003-native-uaccess.md)。Buffer、capability 与 uaccess 审计没有确认新的实现修正；wait 审计确认两处机制边界缺陷及文档冲突，已分别立项，尚未实施。capability 文档同步另立项，49 个既有 tests 与一个隔离 Borrow Duplicate 补验通过不代签完整 AUTH-1；uaccess 的14项host tests也不代表真实fault/CSR验收，范围与消费者说明另立项。新增提案不改变唯一 ActiveBatch 或 apply 状态。
 
@@ -31,6 +35,8 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 [MM-2/匿名内存 operation journal 逐项审计](poc-to-target-cutover/reviews/20261003-anonymous-operation.md)核对18项跨层准入、Unknown、关闭/退款、Release、ACK与D90条款，未确认新的实现缺陷。kernel41、MM45、HS43、共享codec13项既有host tests通过；HS直接引入原journal/FrameLedger、使用测试data-plane，不代签实际G-stage/all-hart。当前结语仍称匿名grants与十一根guard关闭，另立限定状态同步项；受限C4与普通用户/完整H4门分开，本轮未实施修正。
 
 [MEM-HEAP-1/Native heap frontend逐项审计](poc-to-target-cutover/reviews/20261003-native-heap.md)核对18项block/backing边界、exact selector、quarantine、same-ID replay、owned handle收尾、empty/drain与非递归慢路径；未确认新的实现缺陷。69项既有host tests通过，Package/assembler正式消费者另静态复核；README旧consumer与host大小、M1/umbrella旧phase/roster分别立项，均PROPOSED未实施。专属Cargo缓存已清理，未执行新QEMU/RV64或普通应用验收。
+
+[LIFE-1/普通启动事务逐项审计](poc-to-target-cutover/reviews/20261003-start-transaction.md)核对20项Prepare/Stage/Commit/Close、escrow/pin、布局/PTE与publication条款，确认初始Stack kind/pager-population缺口；48项唯一既有host tests及两项隔离错误现状观察通过。原request deadline等号债务仍在，MappingSet domain与启动当前文档冲突分别立项；四项均PROPOSED未实施。专属Cargo缓存清理、review worktree归档，主线Rust/规范不变；没有普通User、QEMU或first-entry验收，不推进C5 apply。
 
 C4 审计修复子 change 已完成，保留现路径及证据引用；当前[出口复核](c4-runtime-acceptance-evidence/post-repair-acceptance.md)取代旧现在时状态，不改写历史输入：
 
