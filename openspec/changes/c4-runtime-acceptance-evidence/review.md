@@ -53,6 +53,7 @@
 - `raw_store_service.rs:3868` 的 over_capacity 测试实际只拒绝单对象 `total_bytes > MAX_OBJECT_BYTES`，注释明确 store-level committed capacity 是 commit-time fact。
 - §440 自认 raw 域容量不足无直接负例，§442 引用该测试宣称补齐，仍不能证明已用 raw 持久容量耗尽时不截断/不伪成功。
 - 原分配器确有 committed-capacity guard（`raw_store.rs:6299`），故这是确定的验收范围错误，不是据此断言功能失败。补入现有验收 change 的直接负例任务。
+- 2026-10-02 已在 shared 原始 raw-store host 核心新增配对用例 `object_put_new_commit_succeeds_with_one_record_fitting_committed_capacity` 与 `object_put_new_commit_rejects_exhausted_committed_capacity`。两者使用相同的 `total_bytes=0` intent、payload、store/domain/operation、空 Object/Ref/Receipt roots、segment ledger 规则、真实 mutation admission、Object/claim 缺失路径和 staged payload 验证；只把同一活动末段内的 allocation cursor 从 `capacity - 3 pages` 移到 `capacity - 1 page`。正例中 receipt 后恰有两页，原 record layout 成功并将游标推到 capacity；负例中 receipt 自身占最后一页，游标到 capacity，原 `raw_store_place_object_record` 返回 `InvalidObjectPayload`，没有成功 record layout。相邻既有的 `object_put_new_record_recover_before_device_effect` 还保留跨段成功覆盖。定向命令 `cargo test -p shared --features raw-store-format raw_store::tests::object_put_new_commit_` RC=0，2 passed、0 failed、283 filtered out。代码/断言见 `crates/shared/src/raw_store.rs:17884–18080`。这是 host 核心容量边界回归证据，仍不代替 §440/§442 的历史目标盘运行日志或宣布 2.5 全部覆盖。
 
 ## Architecture coverage
 

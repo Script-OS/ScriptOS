@@ -2,16 +2,21 @@
 //! Rendering does not perform I/O. The proposal owner is dropped; each snapshot is subsequently
 //! mounted from its actual bytes, never promoted in memory before the simulated Flush completes.
 
+extern crate std;
+use std::boxed::Box;
+use std::vec;
+use std::vec::Vec;
+
 use super::raw_store_mount::{mount, read_page};
 use shared::raw_store::{
     RawStoreAdmittedGeneration, RawStoreAllocationAuthoringPage, RawStoreDomainId,
-    RawStoreDurableGenerationPlan, RawStoreMutationAdmission, RawStoreMutationTerminal,
-    RawStoreObjectAuthoringPage, RawStoreObjectLookupVerifier, RawStoreObjectPutClaimMatch,
-    RawStoreObjectPutIntent, RawStoreObjectPutObjectMatch, RawStoreReceiptAuthoringPage,
-    RawStoreRefAuthoringPage, RawStoreRefCasIntent, RawStoreRefCasMatch, RawStoreRefLookupVerifier,
-    RawStoreWalkedObjectEntry, RawStoreWalkedRefEntry, RAW_STORE_ARENA_OFFSET,
-    RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES, RAW_STORE_OBJECT_ID_DIGEST_DOMAIN,
-    RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES, RAW_STORE_PAGE_BYTES,
+    RawStoreDurableGenerationPlan, RawStoreFormatError, RawStoreMutationAdmission,
+    RawStoreMutationTerminal, RawStoreObjectAuthoringPage, RawStoreObjectLookupVerifier,
+    RawStoreObjectPutClaimMatch, RawStoreObjectPutIntent, RawStoreObjectPutObjectMatch,
+    RawStoreReceiptAuthoringPage, RawStoreRefAuthoringPage, RawStoreRefCasIntent,
+    RawStoreRefCasMatch, RawStoreRefLookupVerifier, RawStoreWalkedObjectEntry,
+    RawStoreWalkedRefEntry, RAW_STORE_ARENA_OFFSET, RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES,
+    RAW_STORE_OBJECT_ID_DIGEST_DOMAIN, RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES, RAW_STORE_PAGE_BYTES,
     RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES, RAW_STORE_REF_COW_MAX_AUTHORED_PAGES,
     RAW_STORE_SEGMENT_BYTES, RAW_STORE_TREE_PATH_MAX_PAGES,
 };
@@ -119,6 +124,16 @@ pub fn boot(image: &[u8]) -> Vec<Event> {
 }
 
 pub fn put(image: &[u8], domain: RawStoreDomainId, bytes: &[u8]) -> Vec<Event> {
+    try_put(image, domain, bytes).unwrap_or_else(|error| panic!("raw ObjectPut failed: {error:?}"))
+}
+
+/// Fallible counterpart used by capacity-boundary tests. The existing `put` keeps its historical
+/// panic-on-invalid-fixture behavior, while allocator exhaustion can be observed directly.
+pub fn try_put(
+    image: &[u8],
+    domain: RawStoreDomainId,
+    bytes: &[u8],
+) -> Result<Vec<Event>, RawStoreFormatError> {
     assert!((bytes.len() as u64) <= RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES);
     let page_count = if bytes.is_empty() {
         1
@@ -168,9 +183,7 @@ pub fn put(image: &[u8], domain: RawStoreDomainId, bytes: &[u8]) -> Vec<Event> {
         .unwrap();
     let mut receipt_scratch =
         [RawStoreReceiptAuthoringPage::EMPTY; RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES];
-    let receipt = mounted
-        .layout_receipt_cow(receipt_shape, &mut receipt_scratch)
-        .unwrap();
+    let receipt = mounted.layout_receipt_cow(receipt_shape, &mut receipt_scratch)?;
 
     let mut object_path_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
     let mut object_match = mounted
@@ -204,25 +217,21 @@ pub fn put(image: &[u8], domain: RawStoreDomainId, bytes: &[u8]) -> Vec<Event> {
     let mut object_scratch =
         [RawStoreObjectAuthoringPage::EMPTY; RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES];
     let record_layout = mounted
-        .layout_object_put_new_record(&receipt, authorized)
-        .unwrap()
-        .plan_object_cow_shape()
-        .unwrap();
-    let object_layout = mounted
-        .layout_object_put_new_object_cow(&receipt, record_layout, &mut object_scratch)
-        .unwrap();
-    let shape = object_layout.plan_ref_cow_shape().unwrap();
+        .layout_object_put_new_record(&receipt, authorized)?
+        .plan_object_cow_shape()?;
+    let object_layout =
+        mounted.layout_object_put_new_object_cow(&receipt, record_layout, &mut object_scratch)?;
+    let shape = object_layout.plan_ref_cow_shape()?;
     let mut ref_scratch = [RawStoreRefAuthoringPage::EMPTY; RAW_STORE_REF_COW_MAX_AUTHORED_PAGES];
-    let reference = mounted
-        .layout_object_put_new_ref_cow(&receipt, shape, &mut ref_scratch)
-        .unwrap();
+    let reference = mounted.layout_object_put_new_ref_cow(&receipt, shape, &mut ref_scratch)?;
     let mut allocation = vec![RawStoreAllocationAuthoringPage::EMPTY; ledger_count];
-    let plan = mounted
-        .plan_object_put_new(receipt, reference, &mut allocation)
-        .unwrap();
+    let plan = match mounted.plan_object_put_new(receipt, reference, &mut allocation) {
+        Ok(plan) => plan,
+        Err(failure) => return Err(failure.error()),
+    };
     let events = render_events(&plan);
     drop(plan);
-    events
+    Ok(events)
 }
 
 pub fn cas(

@@ -404,6 +404,7 @@ dependencies = [
  "entropy-core",
  "layout-core",
  "package-native-core",
+ "packaging",
  "runtime-native",
  "shared",
  "virtio-block-core",

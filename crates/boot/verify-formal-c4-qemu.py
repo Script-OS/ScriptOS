@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Observe exact C4 Ready commits using isolated QEMU and read-only GDB.
+
+This gate proves eleven post-commit replies and ledger identities, plus a later
+restore with no observed fatal/termination path, and the sealed Entropy root's
+committed CryptoReady fault-key deposit. Store snapshots need an independent full
+mount/Head inspection. This gate does not prove failure coverage or C5 activation.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+
+def digest(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def run(command):
+    return subprocess.check_output(command, text=True)
+
+
+def symbols(nm, path):
+    result = []
+    for line in run([nm, "--defined-only", "--demangle", str(path)]).splitlines():
+        match = re.fullmatch(r"([0-9a-fA-F]+) ([A-Za-z]) (.+)", line)
+        if match:
+            result.append((match[3], int(match[1], 16)))
+    return result
+
+
+def symbol(rows, name, exact=False):
+    matches = [address for label, address in rows if label == name or (not exact and label.endswith("::" + name))]
+    if len(matches) != 1:
+        raise ValueError(f"expected one exact ELF symbol for {name}, found {len(matches)}")
+    return matches[0]
+
+
+def layout(report, name):
+    pattern = r"^print-type-size type: `" + re.escape(name) + r"`: (\d+) bytes, alignment: \d+ bytes\n((?:print-type-size (?!type:).*(?:\n|$))*)"
+    matches = re.findall(pattern, report, re.M)
+    if len(matches) != 1:
+        raise ValueError(f"expected one compiler layout for {name}, found {len(matches)}")
+    size, lines = matches[0]
+    offset, fields = 0, {}
+    for line in lines.splitlines():
+        field = re.fullmatch(r"print-type-size     field `\.([^`]+)`: (\d+) bytes(?:, alignment: \d+ bytes)?", line)
+        padding = re.fullmatch(r"print-type-size     (?:end )?padding: (\d+) bytes", line)
+        if field:
+            if field[1] in fields:
+                raise ValueError("duplicate layout field")
+            fields[field[1]] = [offset, int(field[2])]
+            offset += int(field[2])
+        elif padding:
+            offset += int(padding[1])
+        else:
+            raise ValueError("unsupported compiler structure layout: " + line)
+    if offset != int(size):
+        raise ValueError("compiler layout does not cover complete structure: " + name)
+    return {"size": int(size), "fields": fields}
+
+
+def main():
+    root = Path(__file__).resolve().parents[2]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--raw-image", type=Path, required=True)
+    parser.add_argument("--debug-elf", type=Path, required=True, help="non-booted debug type artifact from the same source/toolchain/target")
+    parser.add_argument("--layout-log", type=Path, required=True, help="-Zprint-type-sizes from the delivered kernel build")
+    parser.add_argument("--output", type=Path, required=True, help="new per-run evidence directory (must not exist)")
+    parser.add_argument("--build-target-dir", type=Path, default=root / "target")
+    parser.add_argument("--profile", type=Path, default=root / "machines/qemu-virt-m1-profile.rs")
+    parser.add_argument("--exit-role", type=int, choices=(1, 8, 9, 10, 11), help="independent self-exit fixture: prove final D90/D130 instead of healthy Ready completion")
+    parser.add_argument("--generation", type=int, default=1)
+    parser.add_argument("--timeout", type=int, default=300)
+    parser.add_argument("--qemu", default=os.environ.get("QEMU_SYSTEM_RISCV64", "qemu-system-riscv64"))
+    parser.add_argument("--gdb", default=os.environ.get("SCRIPTOS_GDB", "gdb"))
+    parser.add_argument("--nm", default=os.environ.get("SCRIPTOS_LLVM_NM", "/opt/homebrew/opt/llvm/bin/llvm-nm"))
+    args = parser.parse_args()
+    if args.timeout <= 0 or not 0 < args.generation < (1 << 64):
+        parser.error("timeout and generation must be positive, generation must fit u64")
+    args.output = args.output.resolve()
+    args.output.mkdir(parents=True, exist_ok=False)
+    firmware = root / "crates/boot/target/fw/rustsbi-prototyper.bin"
+    boot = args.build_target_dir / "riscv64gc-unknown-none-elf/release/boot-formal-c3"
+    kernel = args.build_target_dir / "scriptos-rv64/release/sos-kernel-formal-c3"
+    paths = {"signed_raw": args.raw_image, "boot": boot, "kernel": kernel, "firmware": firmware, "profile": args.profile, "debug_types": args.debug_elf, "layout_log": args.layout_log}
+    for path in paths.values():
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ValueError("missing or empty input: " + str(path))
+    # Freeze the exact observer and verdict code used by this run, even if another
+    # agent edits the workspace while QEMU is still running.
+    for name in ("formal-c4-observe.py", "formal-c4-verdict.py", "verify-formal-c4-qemu.py", *(("formal-c4-exit-observe.py",) if args.exit_role else ())):
+        frozen = args.output / name
+        shutil.copyfile(root / "crates/boot" / name, frozen)
+        paths[name] = frozen
+    # ELF64 little endian, RV64 and zero entry are mandatory for the placement observation.
+    header = kernel.read_bytes()[:64]
+    if header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != 243 or int.from_bytes(header[24:32], "little") != 0:
+        raise ValueError("kernel must be little-endian RV64 ELF64 with zero-based entry")
+    profile = args.profile.read_text()
+    section = profile.split("static ROOTS:", 1)[1].split("static ROOT_MEMORY", 1)[0]
+    roots = re.findall(r"root_role_id: (\d+),.*?ready_contract_digest: \[([^]]+)\]", section, re.S)
+    if [int(role) for role, _ in roots] != list(range(1, 12)):
+        raise ValueError("profile does not contain exact role-ordered eleven roots")
+    expected = [bytes(int(value.strip(), 16) for value in values.split(",") if value.strip()).hex() for _, values in roots]
+    rows = symbols(args.nm, kernel)
+    report = args.layout_log.read_text()
+    types = ("formal_runtime::FormalRuntimeStorage", "production_runtime::ProductionRuntimeAuthority<formal_runtime::FormalProcessPublication>", "boot_generation_ledger::BootGenerationLedger")
+    layouts = {"sos_kernel::" + name.replace("<formal_runtime::", "<sos_kernel::formal_runtime::"): layout(report, name) for name in types}
+    failure_names = ("formal_runtime_stop", "formal_handle_ready_failed") + (() if args.exit_role else ("formal_handle_process_exit",))
+    # All names must be present and unique. Missing evidence hooks never silently pass.
+    config = {
+        "generation": args.generation, "digests": expected, "layouts": layouts,
+        "events": str(args.output / "events.jsonl"), "observation": str(args.output / "observation.jsonl"),
+        "run_image": str(args.output / "run.raw"),
+        "snapshots": {"6": str(args.output / "after-raw-ready.raw"), "11": str(args.output / "after-assembler-ready.raw")},
+        "boot_entry": symbol(symbols(args.nm, boot), "_enter_formal_boot_kernel", True),
+        "symbols": {"storage": symbol(rows, "FORMAL_RUNTIME_STORAGE", True), "context_offset": symbol(rows, "FORMAL_CURRENT_CONTEXT_OFFSET_ANCHOR", True), "ready": symbol(rows, "formal_handle_boot_root_ready"), "restore": symbol(rows, "formal_restore_leaf", True), "crypto": symbol(rows, "formal_handle_boot_fault_key_install")},
+        "failure_symbols": {name: symbol(rows, name) for name in failure_names},
+    }
+    if args.exit_role:
+        # Derive the terminal WFI from the exact delivered instruction stream.
+        # Do not assume its offset remains unchanged across kernel/profile builds.
+        objdump = os.environ.get("SCRIPTOS_LLVM_OBJDUMP", "/opt/homebrew/opt/llvm/bin/llvm-objdump")
+        idle = symbol(rows, "formal_kernel_idle_entry", True)
+        idle_end = symbol(rows, "formal_kernel_idle_entry_end", True)
+        assembly = run([objdump, "-d", "--no-show-raw-insn", "--start-address=" + str(idle), "--stop-address=" + str(idle_end), str(kernel)])
+        (args.output / "idle-disassembly.txt").write_text(assembly)
+        wfi = re.findall(r"^\s*([0-9a-fA-F]+):\s+wfi\s*$", assembly, re.M)
+        if len(wfi) != 1 or "bnez" not in assembly or "formal_progress_generation_exit_rust" not in assembly:
+            raise ValueError("terminal idle instruction contract was not found")
+        config.update(exit_role=args.exit_role, terminal_result=str(args.output / "terminal.json"))
+        config["symbols"].update(process_exit=symbol(rows, "formal_handle_process_exit"), idle_wfi=int(wfi[0], 16))
+    (args.output / "observer-config.json").write_text(json.dumps(config, indent=2) + "\n")
+    (args.output / "expected.json").write_text(json.dumps({"generation": args.generation, "digests": expected}, indent=2) + "\n")
+    image = args.output / "run.raw"
+    shutil.copyfile(args.raw_image, image)
+    with socket.socket() as port_lease:
+        port_lease.bind(("127.0.0.1", 0))
+        port = port_lease.getsockname()[1]
+    # QEMU's listening socket is the actual lease. A conflicting bind causes startup
+    # failure, not a fallback connection to somebody else's target.
+    qemu_command = [args.qemu, "-M", "virt", "-cpu", "rv64", "-m", "512M", "-smp", "1", "-nographic", "-bios", str(firmware), "-kernel", str(boot.resolve()), "-global", "virtio-mmio.force-legacy=false", "-drive", f"if=none,file={image},format=raw,id=c4raw", "-device", "virtio-blk-device,drive=c4raw,bus=virtio-mmio-bus.0", "-device", "virtio-rng-device,bus=virtio-mmio-bus.1", "-S", "-gdb", f"tcp:127.0.0.1:{port}"]
+    gdb_script = args.output / "observe.gdb"
+    observer_path = str(args.output / ("formal-c4-exit-observe.py" if args.exit_role else "formal-c4-observe.py"))
+    if "\n" in observer_path or "\r" in observer_path:
+        raise ValueError("GDB source path contains a newline")
+    gdb_script.write_text("\n".join([
+        "set pagination off", "set confirm off", "set architecture riscv:rv64",
+        "set tcp auto-retry on", "set tcp connect-timeout 5",
+        "file " + json.dumps(str(args.debug_elf.resolve())), "set language rust", "set print elements 0", "set print max-depth unlimited",
+        "target remote 127.0.0.1:" + str(port),
+        # GDB's source command treats quotes as filename bytes, unlike file.
+        "source " + observer_path,
+        "python\nif 'verifier' not in globals(): raise gdb.GdbError('observer was not loaded')\nend",
+        *(("continue", "scriptos-c4-exit-finish") if args.exit_role else ("continue", "python\nif not complete: gdb.execute('quit 1')\nend", "continue", "scriptos-c4-finish")), "quit", "",
+    ]))
+    gdb_command = [args.gdb, "-q", "-batch", "-x", str(gdb_script)]
+    metadata = {"commands": {"qemu": qemu_command, "gdb": gdb_command}, "inputs": {name: {"path": str(path.resolve()), "sha256": digest(path)} for name, path in paths.items()}, "generation": args.generation, "timeout_seconds": args.timeout,
+                "tool_versions": {name: run([command, "--version"]).splitlines()[0] for name, command in (("qemu", args.qemu), ("gdb", args.gdb), ("nm", args.nm))}}
+    (args.output / "inputs.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    environment = dict(os.environ, SCRIPTOS_C4_OBSERVER_CONFIG=str(args.output / "observer-config.json"))
+    rc = 1
+    qemu_exited_before_cleanup = None
+    with (args.output / "qemu.log").open("x") as qemu_log, (args.output / "gdb.log").open("x") as gdb_log:
+        qemu = subprocess.Popen(qemu_command, stdout=qemu_log, stderr=subprocess.STDOUT)
+        metadata["qemu_pid"] = qemu.pid
+        (args.output / "inputs.json").write_text(json.dumps(metadata, indent=2) + "\n")
+        try:
+            try:
+                result = subprocess.run(gdb_command, env=environment, stdout=gdb_log, stderr=subprocess.STDOUT, timeout=args.timeout)
+                rc = result.returncode
+            except subprocess.TimeoutExpired:
+                rc = 124
+        finally:
+            qemu_exited_before_cleanup = qemu.poll()
+            qemu.terminate()
+            try:
+                qemu.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                qemu.kill()
+                qemu.wait()
+    if qemu_exited_before_cleanup is not None:
+        rc = 1
+    metadata["qemu_exited_before_cleanup"] = qemu_exited_before_cleanup
+    if rc == 0 and args.exit_role:
+        terminal = json.loads((args.output / "terminal.json").read_text())
+        if terminal.get("pass") is not True or terminal.get("expected_exit_role") != args.exit_role or len(terminal.get("roots", [])) != 11:
+            rc = 1
+    if rc == 0 and not args.exit_role:
+        result = subprocess.run([sys.executable, str(args.output / "formal-c4-verdict.py"), str(args.output / "expected.json"), str(args.output / "events.jsonl")], capture_output=True, text=True)
+        (args.output / "verdict.log").write_text(result.stdout + result.stderr)
+        rc = result.returncode
+    metadata["rc"] = rc
+    metadata["result_raw_sha256"] = digest(image)
+    (args.output / "result.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    print("formal C4 post-commit " + ("PASS" if rc == 0 else "FAIL") + ": " + str(args.output))
+    return rc
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError, subprocess.CalledProcessError, IndexError) as error:
+        print("formal C4 observer failed: " + str(error), file=sys.stderr)
+        raise SystemExit(2)

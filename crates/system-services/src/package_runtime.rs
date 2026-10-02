@@ -1,7 +1,7 @@
 //! Native Package bootstrap: MM owner window, journal recovery, catalog object bind, and
 //! DescribeCatalog/ReadCatalogRange Receive. Entry reads the StartupData Package selector, then
-//! verifies the catalog object against independent revision Refs and every winner record's
-//! storage mappings before Ready.
+//! verifies all successful journal records and their complete persistent closures, then the
+//! catalog against independent revision Refs and current trust before Ready.
 
 #[cfg(test)]
 #[path = "package_runtime_tests.rs"]
@@ -260,6 +260,36 @@ pub fn write_provenance_trust_preimage(
     bytes[8..12].copy_from_slice(&(count as u32).to_le_bytes());
     bytes[STARTUP_PROVENANCE_TRUST_HEADER_BYTES..].copy_from_slice(roster);
     Some(length)
+}
+
+/// Check every recovered historical success before Ready, not only catalog-selected revisions.
+/// Historical storage integrity is separate from the catalog's current-trust admission.
+///
+/// # Safety
+/// Same owner window and caller-owned scratch contract as `verify_winner_records`.
+#[cfg(target_os = "scriptos")]
+pub unsafe fn verify_history_records(
+    history: &mut RecoveredJournal,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    destination: &mut [u8],
+    mapping_scratch: &mut [u8],
+) -> Result<(), WinnerRecordError> {
+    let handles = package_initial_handles();
+    unsafe {
+        package_raw::verify_history_records_with(
+            history,
+            handles[PACKAGE_PROCESS_SELF_SLOT as usize],
+            handles[PACKAGE_CLOCK_SLOT as usize],
+            handles[PACKAGE_RAW_CLIENT_SLOT as usize],
+            buffer,
+            owner_page,
+            PACKAGE_RAW_REQUEST_WINDOW_TICKS,
+            destination,
+            mapping_scratch,
+            &mut runtime_native::trap::invoke,
+        )
+    }
 }
 
 /// Recheck every bound catalog winner record against the sealed selector's current trust, its

@@ -71,12 +71,10 @@
 | `VERIFIED` | 所有验收门通过，旧路径已删除，文档和状态表已回填 |
 | `BLOCKED` | 架构输入或外部条件确实缺失；必须写明证据，不能用来代替困难实现 |
 
-当前唯一 `ActiveBatch = C4-ELEVEN-ROOT-PREPARATION`。C1/C2机制出口与C3七根phase exit均已达到；
-C3最后出口证据为临时§76和`a501ebb`。4.1–4.5已关闭PKG-1原设计门并联合投影，当前执行
-[tasks §5](tasks.md#5-c4-十一根无用户准备当前-apply-窗口)与[十一根实施设计](c4-implementation-design.md)。
-本窗口只推进PKG-1、IDENTITY-1、ASM-1、NATIVE-1的C4子集：四个真实SYSTEM root、原raw四domain、
-包/catalog验证及无用户装配输入准备。四个新root已有独立工件，完整Ready前置门与联合运行尚未闭合，不能以设计门完成宣称Ready。
-其它长期任务保留原checkpoint及待完成项，不另开机制扩展。
+当前唯一 `ActiveBatch = C4-ELEVEN-ROOT-PREPARATION`，当前执行仍是 C4 审计修复与补验收；C3 已 exit。
+最新验收输入显示：capacity 分类修复后的 signed formal gate attempt 4 RC=0；`qemu-capacity-new` 与同盘 `qemu-capacity-restart` 均 RC=0，完成十一根 Ready（最终 mask `0x7ff`）、Crypto deposit 与下一次 restore。原 mount 已观测 Open generation 19 → runtime RecoverOpen generation 20 → preparation Head sequence 22，Identity verified empty recovery；重启后原 mount 的 `store-capacity-restart-after-raw` 与 `store-capacity-restart-after-assembler` 观察均完成，comparison 显示 prepHead/seq/bin 与 object/ref roots 不变，anchor/session/unclean 各递增 1，`lastTransactionRecoverOpen`，Identity empty recovery 不变。四新 root 死亡、PM 丢失、D90/D130 与 Audit reserve 的同链 runtime 故障矩阵、实际满盘 commit 仍未完成，因此 C4 exit 未达，不能开 C5 apply，也不宣称长期任务 `VERIFIED`。详细证据边界见 [C4 验收复核记录](../c4-runtime-acceptance-evidence/review.md) 与 tasks §5 顶部当前状态。
+4.1–4.5 设计门和 C3 七根 phase exit 已完成；本 ActiveBatch 继续处理既有 C4 的实现修复与补验收，不形成第二条主线。C5 的 durable Audit checkpoint/self-accounting、D130 ordinary consumer/live 身份 owner 核验及真实身份/认证/登录激活仍是前置门。其它长期任务保留原 checkpoint 与未完成项。
+当前实现事实：Package Entry 使用 MMNativeHeap 的匿名 scratch，在 Ready 前校验历史成功闭包及当前 catalog winners 的 Native/profile 与现行 trust；assembler preparation 输入由 MMNativeHeap 分配，并在 Ready 前 dealloc/decommit/release。此实现事实不改变上述运行验收门。
 
 **范围闸门（2026-09-09，临时§137）**：允许分别构建并验证四新root工件；只有四domain/staging、
 catalog/profile、初始授权、内核准入/回收和实际资源预算共同闭合后，才运行exact十一根test generation。
@@ -87,7 +85,9 @@ C4 Audit沿D131保持有界收集及终止预留，C5持久checkpoint/self-accou
 C3历史证据冻结，新generation按原签名/formal/raw门完整对账，不保留运行期兼容模式。
 Thread/idle 256KiB、runtime 240KiB+entry 16KiB、bootstrap 64KiB、HS 128KiB保持；容量按实际需求增加。
 
-当前阻塞见临时§279（2026-09-15）：§273 的 Package StartCommit 死门已按用户裁决处理。本切片把
+> 以下带日期的 §279 以后条目与 §2.1 历史条目均为历史 checkpoint，保留其当时输入和结论；不作为本次当前状态、下一步或 C4 出口的权威。
+
+**历史 checkpoint（临时§279，2026-09-15）**：§273 的 Package StartCommit 死门已按用户裁决处理。本切片把
 `SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS` 从 30s 放宽到 120s（`120 * BOOT_MONOTONIC_TICKS_PER_SECOND`
 = 1_200_000_000 ticks@10MHz），并把 `MACHINE_POLICY_EPOCH` 6→7；十一根 checked profile source 经
 官方 `build-c3-profile-source` 重新生成后按字节安装，签名 raw 与 stage-only QEMU 同步到新策略。
@@ -98,7 +98,7 @@ C4 首次 runtime 仍必须走 `last_transaction_offset != 0` 的完整 verify/c
 2015/2048，+2 mapping 页仍低于 2048），只把该事实记入文档。5.7 仍不勾选：stage-only QEMU 通过
 不等于十一根 Ready；boot-auth 与 ELF/native_profile current-trust 继续推迟。5.6–5.8 保持开放。
 
-当前实现增量见临时§216–218（2026-09-12）：Startup ABI v2 的 Native requirement、
+**历史实现增量（临时§216–218，2026-09-12）**：Startup ABI v2 的 Native requirement、
 真实 ordinary/closure corpus 与 Entry 拒绝门已同步；assembler 消费本代 Package receipt，
 逐节点核 exact revision 后持久化，返回栈帧在 Ready 前释放。§218 继续绑定恢复时的 exact
 Head 到复用/ObjectPut/CAS，并修复未知写效果后仍 Abort 的问题。149 项服务测试、3 项
@@ -167,9 +167,11 @@ workspace/root页额度及四类reserve，v7摘要完整绑定，C4入口拒绝�
 真实machine定量输入/import、workspace容量/额度journal、MM匿名请求和Native consumer仍
 继续H3，未新增待确认设计问题，不以构建policy或拒绝门勾选5.3/H3/H4。
 
-### 2.1 当前执行快照（2026-09-07，C3 调用图证明切片）
+### 2.1 当前执行快照（2026-10-02，C4 审计修复与补验收）
 
-**2026-09-30 五次 Ready 停点已改变调度（临时§397）**：第 5 次之后下一条是 Ready 6，不是写成 14 的指令。自由运行的原因仍未读到。**5.1–5.9 保持未勾。**
+> 下列带日期的条目是历史 checkpoint，保留当时输入与判断；其“当前/下一步/仍未勾”等文字不覆盖本节开头的 2026-10-02 当前事实。最终缩放交叉引用按任务账本校正：§410 是 ×10；最终 ×100000 的授权事实见 §422/§438，不据此更改已授权常量。
+
+**历史 checkpoint（2026-09-30，临时§397）**：第 5 次之后下一条是 Ready 6，不是写成 14 的指令。自由运行的原因仍未读到。**5.1–5.9 保持未勾。**
 
 **2026-10-02 5.7 证据运行 A/B（临时§437）**：CryptoReady 事件位定案（boot_install_fault_reply_key；production() 返回 Unseeded 故 Ready≠CryptoReady）；Run A 新盘单启动 ELEVEN＋CRYPTOREADY 双达；Run B 同盘重启双双复现；盘 sha golden→83fd7ca1→97b598fb＝持久化闭环。清单 ✓×7＋△×2（可选加强）。5.7 未勾，两项 △ 不阻塞。**5.1–5.9 保持未勾。**
 

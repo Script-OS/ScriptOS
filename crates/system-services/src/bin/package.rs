@@ -1,5 +1,5 @@
 //! C4 Package Store recovery root. Entry reads the StartupData Package selector, recovers the
-//! journal, binds the catalog object against independent revision Refs, stream-verifies each
+//! journal and every historical success closure, binds the catalog against independent revision Refs, then verifies each
 //! winner record's storage, signatures and complete Native contents, then Ready and Receive. Failure is
 //! ReadyFailed, not Unavailable after Ready.
 
@@ -246,6 +246,24 @@ mod native {
                 core::slice::from_raw_parts_mut(mapping_pointer.as_ptr(), MAX_READ_BYTES),
             )
         };
+        if let Err(error) = unsafe {
+            package_runtime::verify_history_records(
+                history,
+                buffer,
+                owner,
+                record_bytes,
+                mapping_bytes,
+            )
+        } {
+            let status = match error {
+                WinnerRecordError::Read(RecoveryError::Source(ReadError::Kernel(error))) => {
+                    kernel_call_failure_status(error)
+                }
+                WinnerRecordError::Capacity => KernelStatus::ResourceExhausted,
+                _ => KernelStatus::WrongState,
+            };
+            fail(Stage::Recovery, status, false);
+        }
         if let Err(error) = unsafe {
             package_runtime::verify_winner_records(
                 selector,

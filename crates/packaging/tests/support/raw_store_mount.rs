@@ -1,5 +1,7 @@
 //! Byte-image adapter around the shared host mount used by provisioning and recovery tests.
 
+extern crate std;
+
 use std::io::Cursor;
 
 use packaging::raw_store_mount::{self, Error};

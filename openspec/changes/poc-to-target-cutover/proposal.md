@@ -4,7 +4,7 @@
 > 目标架构与安全不变量的单一权威在 `docs/architecture/`；线级 ABI 在 `docs/interfaces/`；
 > 完整任务规格与任务状态账本在本目录 [`plan.md`](plan.md)（由原 `docs/PLAN.md` 迁入并持续维护）；
 > 当前执行窗口在 [`milestones/closed-world-cutover.md`](milestones/closed-world-cutover.md)。
-> [`tasks.md`](tasks.md) 只投影当前 C3 的执行切片；C7/M1 是中间交付，后置任务保留在 plan。
+> [`tasks.md`](tasks.md) 投影唯一当前 `C4-ELEVEN-ROOT-PREPARATION` ActiveBatch 的 C4 审计修复与补验收切片；C3 已 exit，C4 exit 尚未达，C5 apply 未开。capacity 分类修复后的 signed gate attempt 4、新盘与同盘重启均 RC=0；重启原 mount 的 raw/assembler 恢复观察已完成。故障矩阵与实际满盘 commit 仍未完成。C7/M1 是中间交付，后置任务保留在 plan。
 > 当前窗口完成不代表 umbrella 完成；归档须满足 plan §1 完整目标与 FINAL-2，并迁移入口引用。
 > 本 change 不创建 openspec spec delta：能力需求以 `docs/architecture` + `docs/interfaces` 为单一权威（`.openspec.yaml` 已设 `skip_specs: true`）。
 

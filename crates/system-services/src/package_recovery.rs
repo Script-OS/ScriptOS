@@ -197,6 +197,12 @@ impl RecoveredJournal {
         Ok(self.head)
     }
 
+    /// Original recovered bytes for the adapter's remaining record/claim/closure checks.
+    /// This exposes no publication or current-trust authority; a failed adapter must invalidate.
+    pub(crate) fn records(&self) -> Option<&[[u8; journal::BYTES]]> {
+        self.recovered.then_some(&self.records[..self.count])
+    }
+
     /// Returns original historical metadata only. The caller must separately authorize the
     /// current request and recheck package contents/trust before returning any admission result.
     pub fn lookup(&self, caller: Caller, token: [u8; 32]) -> Result<Option<RecordInput>, Error> {

@@ -26,7 +26,7 @@ mod raw_store_observe;
 mod raw_store_write;
 use raw_store_mount::{mount, read_page};
 use raw_store_observe::{complete, snapshot};
-use raw_store_write::{boot, cas, lookup_object, lookup_ref, put, Event};
+use raw_store_write::{boot, cas, lookup_object, lookup_ref, put, try_put, Event};
 
 const STORE: [u8; 32] = [0x53; 32];
 const CAPACITY: u64 = RAW_STORE_MINIMUM_CAPACITY_BYTES;
@@ -784,4 +784,120 @@ fn publication_survives_every_raw_write_flush_cut_and_lost_terminal_reply() {
         Some((changed.object_id(), changed.ref_sequence()))
     )
     .is_err());
+}
+
+#[test]
+fn raw_object_put_reports_real_allocator_capacity_exhaustion_without_commit() {
+    const PAYLOAD_BYTES: usize = 256 * 1024;
+    const REF_KEY: [u8; 32] = [0x71; 32];
+    const MAX_ATTEMPTS: u64 = 512;
+
+    fn payload(sequence: u64) -> Vec<u8> {
+        let mut bytes = vec![0xA5; PAYLOAD_BYTES];
+        bytes[..8].copy_from_slice(&sequence.to_le_bytes());
+        bytes
+    }
+
+    fn admit_same_put(image: &[u8], bytes: &[u8]) {
+        let mut ledger = vec![RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+        let mounted = mount(image, &mut ledger).unwrap();
+        let intent = RawStoreObjectPutIntent::new(
+            STORE,
+            domain(),
+            mounted.anchor().anchor_generation + 1,
+            raw_id(bytes),
+            bytes.len() as u64,
+        )
+        .unwrap();
+        let mut path = [[0; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let mut admission = mounted
+            .begin_mutation_admission(intent.mutation_intent(), &mut path)
+            .unwrap();
+        while let Some(request) = admission.next_request().unwrap() {
+            admission
+                .consume(&read_page(image, request.offset()).unwrap())
+                .unwrap();
+        }
+        match admission.finish().unwrap() {
+            RawStoreMutationAdmission::Fresh(_) => {}
+            other => panic!("failed ObjectPut must have no success receipt: {other:?}"),
+        }
+    }
+
+    let initial = formatter();
+    let mut image = complete(&initial, &boot(&initial));
+    let first = payload(0);
+    let first_events = try_put(&image, domain(), &first)
+        .expect("a valid 256 KiB ObjectPut must fit in the formatted store");
+    let first_cursor = {
+        let mut ledger = vec![RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+        let mounted = mount(&image, &mut ledger).unwrap();
+        mounted.anchor().allocation_cursor
+    };
+    eprintln!("capacity corpus: valid payload succeeded before exhaustion; cursor={first_cursor}");
+    image = complete(&image, &first_events);
+    let first_id = raw_id(&first);
+    let ref_events = cas(&image, domain(), REF_KEY, None, first_id);
+    image = complete(&image, &ref_events);
+    let published_ref = {
+        let mut ledger = vec![RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+        let mounted = mount(&image, &mut ledger).unwrap();
+        let reference = lookup_ref(&image, &mounted, domain().raw(), REF_KEY).unwrap();
+        (reference.object_id(), reference.ref_sequence())
+    };
+
+    let mut successes = 1u64;
+    let mut exhausted = false;
+    for sequence in 1..MAX_ATTEMPTS {
+        let bytes = payload(sequence);
+        let before = image.clone();
+        let mut before_ledger = vec![RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+        let before_anchor = mount(&before, &mut before_ledger).unwrap().anchor();
+        let result = try_put(&image, domain(), &bytes);
+        match result {
+            Ok(events) => {
+                image = complete(&image, &events);
+                let mut ledger = vec![RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+                let anchor = mount(&image, &mut ledger).unwrap().anchor();
+                eprintln!(
+                    "capacity corpus: committed Put #{sequence}; anchor_generation={}, allocation_cursor={}",
+                    anchor.anchor_generation, anchor.allocation_cursor
+                );
+                successes += 1;
+            }
+            Err(error) => {
+                assert_eq!(error, RawStoreFormatError::InvalidAllocationCursor);
+                assert_eq!(
+                    image, before,
+                    "failed planning must not mutate the durable image"
+                );
+                admit_same_put(&image, &bytes);
+
+                let mut ledger = vec![RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+                let mounted = mount(&image, &mut ledger).unwrap();
+                assert_eq!(mounted.anchor(), before_anchor);
+                let reference = lookup_ref(&image, &mounted, domain().raw(), REF_KEY).unwrap();
+                assert_eq!(
+                    (reference.object_id(), reference.ref_sequence()),
+                    published_ref
+                );
+                eprintln!(
+                    "capacity corpus: allocator returned {error:?} at anchor_generation={}, allocation_cursor={}, committed_capacity_bytes={}; successful_puts={successes}",
+                    mounted.anchor().anchor_generation,
+                    mounted.anchor().allocation_cursor,
+                    mounted.anchor().committed_capacity_bytes
+                );
+                exhausted = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        exhausted,
+        "bounded corpus did not reach allocator capacity exhaustion"
+    );
+    assert!(
+        successes > 1,
+        "the test must commit multiple valid unique-prefix payloads"
+    );
 }

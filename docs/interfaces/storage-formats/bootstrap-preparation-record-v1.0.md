@@ -60,9 +60,11 @@ CAS 始终使用恢复时的原值，不能把后来的观察改作提交基线�
 Package 接口已增加有界 ReadCatalogRange。Native assembler Entry 在三窗之后
 走 Identity、recover、DescribeCatalog、catalog range 与 persist。receipt 与全文必须
 分别绑定独立 selector，action/node 数量和 forest 顺序下的 exact revisions 一致后才持久化；
-失败不进入 ObjectPut/RefCAS。成功后才 Ready；目的地属于独立且禁止内联的返回函数栈帧，
-函数返回后才进入 Ready/idle。匹配当前 selector 也不从旧 record 恢复 Ready。十一根整代仍在
-OpenSpec 5.6。本格式落地不代表十一根 generation 已切换。
+失败不进入 ObjectPut/RefCAS。准备 codec 目的地来自 MMNativeHeap 分配的 `MAX_BYTES` 缓冲；
+成功后先 dealloc、decommit、release 并确认 heap 已释放，之后才提交 Ready/idle。返回函数
+栈只承载短期控制流，不作为持久准备数据缓冲。匹配当前 selector 也不从旧 record 恢复 Ready。
+新盘十一根 Ready/Crypto deposit 已有验收输入，但同盘重启和完整同链故障矩阵未闭合，C4 exit
+未达；当前状态见 [phase 游标](../../../openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md#1521-当前-phase-游标2026-10-02)。
 
 raw mutation 的 transport、terminal/close、协议或 progress 异常均停止后续业务；
 迟到成功只用于原 invocation 收尾，不允许新 Abort/Commit/CAS。仅 WriteObjectChunk

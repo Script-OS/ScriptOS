@@ -5,9 +5,9 @@
 
 ## 15. 当前执行窗口
 
-当前唯一 ActiveBatch 是 `C4-ELEVEN-ROOT-PREPARATION`。
-当前七根test generation（`PM/MM/Audit/block/rng/raw-store/Entropy`）已达到C3出口：签名启动、Audit、CryptoReady、block边界数据面、同盘RecoverOpen及ordinary/PM整代终止闭包均已验收。4.1–4.5设计门已完成，当前按tasks §5推进C4十一根实施；带日期的历史证据不覆盖当前状态。
-开工状态见 [plan §2.1](../plan.md#21-当前执行快照2026-09-07c3-调用图证明切片)，
+当前唯一 ActiveBatch 是 `C4-ELEVEN-ROOT-PREPARATION`，当前执行为同一 C4 的审计修复与补验收；C3 已 exit。
+最新验收输入：capacity 分类修复后的 signed formal gate attempt 4 RC=0；`qemu-capacity-new` 与同盘 `qemu-capacity-restart` 均 RC=0，完成十一根 Ready（最终 mask `0x7ff`）、Crypto deposit 与下一次 restore。原 mount 已观测 Open generation 19 → runtime RecoverOpen generation 20 → preparation Head sequence 22，Identity verified empty recovery；重启后原 mount的 `store-capacity-restart-after-raw` 与 `store-capacity-restart-after-assembler` 观察均完成，comparison显示prepHead/seq/bin与object/ref roots不变，anchor/session/unclean各递增1，`lastTransactionRecoverOpen`，Identity empty recovery不变。四新 root 死亡、PM 丢失、D90/D130 与 Audit reserve 的同链 runtime 故障矩阵、实际满盘 commit 仍未完成，故 C4 exit 未达，不能开 C5 apply，也不据此宣称长期任务 `VERIFIED`。4.1–4.5 设计门和 C3 七根 phase exit 已完成；带日期的旧 checkpoint 不覆盖上述当前状态。
+当前状态见 [plan §2](../plan.md#2-当前任务账本与phase状态)，
 可执行切片见 [tasks.md](../tasks.md)。P0-A 已完成，C1/C2 已到机制出口；
 C3证据保持冻结；后续机制缺口只能随C4及以后真实消费者开窗，不按旧P1列表从头执行。
 
@@ -62,16 +62,16 @@ C4/C5 边界按 2026-09-07 用户裁决与 D125/D128 修正：C4 不需要可信
 只验证十根无用户准备；C5 用包含 Terminal Provider 的新 exact generation 完成首用户与首次执行。
 运行期 handle/permit/身份不跨代继承，不能以 optional root 或默认 UserId 衔接两阶段。
 
-### 15.2.1 当前 phase 游标（2026-09-07）
+### 15.2.1 当前 phase 游标（2026-10-02）
 
 | 阶段 | 状态事实 | 证据边界 |
 |---|---|---|
 | C1 | **MECHANISM EXIT / ABI-5 HARD-CUT GATE COMPLETE** | 保留已完成的机制与 ABI hard-cut 证据；不表示当前全部 formal ELF gate 通过 |
 | C2 | **EXIT REACHED** | 保留 4KiB/W^X/guard/pager、RAM extent 与 enabled/online/remote ACK 的 resource-only 证据；不等于 BootGeneration/QEMU 全链完成 |
-| C3 | **EXIT REACHED** | 2026-09-09：v52/formal67的host/cross/ELF/debt/signed raw门及tasks 2.1–2.8全部闭合。七根Ready/mount/CryptoReady、同盘RecoverOpen、ordinary/PM故障与published/unpublished final release逐项有证据；§76补block首段/中点/末页实际4KiB copyback及越界拒绝。Thread/idle仍256KiB，runtime最深231,328/245,760 bytes。C4 runtime须等待设计门；不等同C7或长期VERIFIED。详见临时§72–76。 |
-| C4 | **IMPLEMENTATION ACTIVE；出口未达** | D125/D128确认无用户准备、首次用户执行在C5；D131把当前目标更新为十一根。C3出口及4.1–4.5设计门已满足，tasks §5投影十一根实施；下一项5.1固定四服务最小契约与catalog/provisioning，尚无新root运行证据。 |
+| C3 | **EXIT REACHED** | C3 七根 phase exit 保持已达；此状态不表示长期 task `VERIFIED` 或 C7/M1 完成。C4 最新验收输入见下行，不回写为 C3 未完成。 |
+| C4 | **ACTIVE REPAIR；EXIT NOT REACHED** | 唯一 ActiveBatch 仍是 `C4-ELEVEN-ROOT-PREPARATION`。capacity 分类修复后的 signed formal gate attempt 4 RC=0；`qemu-capacity-new` 与同盘 `qemu-capacity-restart` 均 RC=0，十一根 Ready（最终 mask `0x7ff`）、Crypto deposit 与下一次 restore 已观察。原 mount的Open gen19→runtime RecoverOpen gen20→preparation Head seq22与Identity verified empty recovery已观察；重启后raw与assembler两次原mount观察comparison确认prepHead/seq/bin和object/ref roots不变，anchor/session/unclean各+1并记录lastTransactionRecoverOpen，Identity empty recovery不变。四新 root 死亡、PM 丢失、D90/D130 与 Audit reserve 同链 runtime 故障矩阵、实际满盘 commit 仍缺。C5 apply 未开；不宣称长期 `VERIFIED`。 |
 
-当前状态与下一切片以 plan §2.1 为准，本表只投影 phase；历史 checkpoint 不反向覆盖当前门。
+当前状态与下一切片以 plan §2.1 为准，本表只投影 phase；历史 checkpoint 不反向覆盖当前门。缩放事实交叉引用：§410 是 ×10，最终 ×100000 的用户授权在 §422/§438；只纠正文档引用，不更改授权常量。
 C3已达到出口，C4原设计门已关闭；当前实施边界见[十一根设计](../c4-implementation-design.md)，不创建占位root。
 
 这里的 `EXIT REACHED` 是本节定义的 closed-world **phase exit**，不是对应长期 task 的

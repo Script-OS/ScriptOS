@@ -29,4 +29,4 @@
 1. **propose**：新 change（proposal/design/tasks）。涉及新机制时，先在 `docs/architecture/` + ADR 落定语义，change 只拆解任务，不得发明架构。
 2. **apply**：先读 plan §2 当前状态、closed-world phase 游标和 M1 归属，再执行 tasks 中当前窗口的切片；实现纪律全量遵守 [`dev/implementation-guidelines.md`](dev/implementation-guidelines.md)。切片勾选与 plan 证据同次回填；完整任务的 `VERIFIED` 仍由 §6–§14 Required gates 决定，不能把 C1/C2 phase exit 重开为另一条 runtime。
 3. **archive**：普通 change 在其目标收敛后归档。当前 umbrella 保存完整长期计划，窗口清单完成或 C7/M1 完成均不是其归档门；必须等 plan §1 全部目标与 FINAL-2 完成，并在归档时迁移仍有效的入口、修复引用。架构性结论回写正文与 ADR，普通调试记录留在 Git。
-4. 当前唯一活跃 change：[`changes/poc-to-target-cutover/`](changes/poc-to-target-cutover/proposal.md)。
+4. 当前唯一活跃 change/ActiveBatch：[`changes/poc-to-target-cutover/`](changes/poc-to-target-cutover/proposal.md)，窗口为 `C4-ELEVEN-ROOT-PREPARATION` 的审计修复与补验收；C3 已 exit，C4 尚未 exit，C5 apply 未开。五项 C4 审计修复子 change 见 [`changes/README.md`](changes/README.md)，均属于该同一 ActiveBatch。

@@ -9182,8 +9182,15 @@ fn raw_store_place_object_record(
     page_count: usize,
     committed_capacity_bytes: u64,
 ) -> Result<(u64, u64), RawStoreFormatError> {
-    if !(2..=65).contains(&page_count) || !valid_data_page_offset(cursor, committed_capacity_bytes)
-    {
+    if !(2..=65).contains(&page_count) {
+        return Err(RawStoreFormatError::InvalidObjectPayload);
+    }
+    // The canonical end cursor records an exhausted allocator. Treat only that
+    // valid sentinel as capacity exhaustion; malformed offsets remain corruption.
+    if cursor == committed_capacity_bytes {
+        return Err(RawStoreFormatError::InvalidAllocationCursor);
+    }
+    if !valid_data_page_offset(cursor, committed_capacity_bytes) {
         return Err(RawStoreFormatError::InvalidObjectPayload);
     }
     let cursor_page = raw_store_segment_data_page_index(cursor)?;
@@ -17869,14 +17876,245 @@ mod tests {
             recovery_admission,
             RawStoreMutationAdmission::Fresh(_)
         ));
+        let committed_capacity = RAW_STORE_ARENA_OFFSET + RAW_STORE_SEGMENT_BYTES;
         assert_eq!(
             raw_store_place_object_record(
                 RAW_STORE_ARENA_OFFSET + 255 * RAW_STORE_PAGE_BYTES as u64,
                 2,
-                RAW_STORE_ARENA_OFFSET + RAW_STORE_SEGMENT_BYTES,
+                committed_capacity,
             ),
             Err(RawStoreFormatError::InvalidAllocationCursor)
         );
+        assert_eq!(
+            raw_store_place_object_record(committed_capacity, 2, committed_capacity),
+            Err(RawStoreFormatError::InvalidAllocationCursor)
+        );
+        for (cursor, page_count) in [
+            (committed_capacity, 1),
+            (RAW_STORE_ARENA_OFFSET + 1, 2),
+            (RAW_STORE_ARENA_OFFSET - RAW_STORE_PAGE_BYTES as u64, 2),
+            (RAW_STORE_ARENA_OFFSET, 2),
+            (committed_capacity + RAW_STORE_PAGE_BYTES as u64, 2),
+        ] {
+            assert_eq!(
+                raw_store_place_object_record(cursor, page_count, committed_capacity),
+                Err(RawStoreFormatError::InvalidObjectPayload),
+                "cursor={cursor:#x}, page_count={page_count}"
+            );
+        }
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn object_put_new_commit_succeeds_with_one_record_fitting_committed_capacity() {
+        const SEGMENTS: usize = 15;
+        let domain = RawStoreDomainId::new(7).unwrap();
+        let payload_pages = [[0u8; RAW_STORE_PAGE_BYTES]; 1];
+        let object_id = object_id_for_pages(0, &payload_pages);
+        let intent = RawStoreObjectPutIntent::new([0x51; 32], domain, 1, object_id, 0).unwrap();
+        assert_eq!(intent.total_bytes(), 0);
+
+        let mut anchor = committed_anchor(12);
+        anchor.object_root_offset = 0;
+        anchor.object_root_digest = [0; 32];
+        anchor.ref_root_offset = 0;
+        anchor.ref_root_digest = [0; 32];
+        anchor.receipt_root_offset = 0;
+        anchor.receipt_root_digest = [0; 32];
+        anchor.allocation_cursor =
+            anchor.committed_capacity_bytes - 3 * RAW_STORE_PAGE_BYTES as u64;
+        let committed_capacity = anchor.committed_capacity_bytes;
+        let mut ledger = [RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+        let mut admitted = admitted_for_ref_layout(anchor, &mut ledger, None, None);
+        let occupied_before_cursor =
+            raw_store_segment_data_page_index(anchor.allocation_cursor).unwrap() - 1;
+        let first = &mut admitted.physical.segments[0];
+        first.activated_anchor_generation = 0;
+        first.expected_live_pages = 0;
+        first.expected_charged_pages = 1;
+        first.observed_live_pages = 0;
+        first.state = RawStoreSegmentState::Free as u8;
+        first.claims.fill(0);
+        let last = &mut admitted.physical.segments[SEGMENTS - 1];
+        last.activated_anchor_generation = 1;
+        last.expected_live_pages = occupied_before_cursor as u16;
+        last.expected_charged_pages = last.expected_live_pages + 1;
+        last.observed_live_pages = last.expected_live_pages;
+        last.state = RawStoreSegmentState::Active as u8;
+        last.claims[..occupied_before_cursor]
+            .fill(RAW_STORE_PAGE_ROLE_ALLOCATION_TREE | RAW_STORE_PAGE_CLAIM_CURRENT);
+        admitted.physical.current_trees[raw_store_tree_index(RawStoreTreeKind::Allocation)]
+            .closed = true;
+        admitted.physical.current_trees[raw_store_tree_index(RawStoreTreeKind::Object)].closed =
+            true;
+        admitted.physical.current_object_records_closed = true;
+        admitted.physical.selected_base_anchor_generation = 11;
+        admitted.physical.object_merge_closed = true;
+        admitted.physical.current_ref_bindings_closed = true;
+        admitted.physical.transaction_receipt_closed = true;
+
+        let mut receipt_path_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let receipt_path = match admitted
+            .begin_mutation_admission(intent.mutation_intent(), &mut receipt_path_scratch)
+            .unwrap()
+            .finish()
+            .unwrap()
+        {
+            RawStoreMutationAdmission::Fresh(path) => path,
+            other => panic!("expected Fresh admission, got {other:?}"),
+        };
+        let mut receipt_scratch =
+            [RawStoreReceiptAuthoringPage::EMPTY; RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES];
+        let receipt = admitted
+            .layout_receipt_cow(
+                receipt_path
+                    .plan_terminal(RawStoreMutationTerminal::ObjectPutNew)
+                    .unwrap(),
+                &mut receipt_scratch,
+            )
+            .unwrap();
+        assert_eq!(
+            receipt.next_allocation_cursor(),
+            committed_capacity - 2 * RAW_STORE_PAGE_BYTES as u64
+        );
+
+        let mut object_path_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let object_path = match admitted
+            .begin_object_put_object_match(intent, &mut object_path_scratch)
+            .unwrap()
+            .finish()
+            .unwrap()
+        {
+            RawStoreObjectPutObjectMatch::Insert(path) => path,
+            RawStoreObjectPutObjectMatch::Existing(_) => unreachable!(),
+        };
+        let mut claim_path_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let claim_path = match admitted
+            .begin_object_put_claim_match(intent, &mut claim_path_scratch)
+            .unwrap()
+            .finish()
+            .unwrap()
+        {
+            RawStoreObjectPutClaimMatch::Insert(path) => path,
+            RawStoreObjectPutClaimMatch::AlreadyClaimed(_) => unreachable!(),
+        };
+        let source = intent
+            .verify_staged_payload(&payload_pages)
+            .unwrap()
+            .authorize_new(object_path, claim_path)
+            .unwrap();
+        let record = admitted
+            .layout_object_put_new_record(&receipt, source)
+            .unwrap();
+        assert_eq!(
+            record.header_offset(),
+            committed_capacity - 2 * RAW_STORE_PAGE_BYTES as u64
+        );
+        assert_eq!(record.next_allocation_cursor(), committed_capacity);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn object_put_new_commit_rejects_exhausted_committed_capacity() {
+        const SEGMENTS: usize = 15;
+        let domain = RawStoreDomainId::new(7).unwrap();
+        let payload_pages = [[0u8; RAW_STORE_PAGE_BYTES]; 1];
+        let object_id = object_id_for_pages(0, &payload_pages);
+        let intent = RawStoreObjectPutIntent::new([0x51; 32], domain, 1, object_id, 0).unwrap();
+        assert_eq!(intent.total_bytes(), 0);
+
+        let mut anchor = committed_anchor(12);
+        anchor.object_root_offset = 0;
+        anchor.object_root_digest = [0; 32];
+        anchor.ref_root_offset = 0;
+        anchor.ref_root_digest = [0; 32];
+        anchor.receipt_root_offset = 0;
+        anchor.receipt_root_digest = [0; 32];
+        anchor.allocation_cursor = anchor.committed_capacity_bytes - RAW_STORE_PAGE_BYTES as u64;
+        let committed_capacity = anchor.committed_capacity_bytes;
+        let mut ledger = [RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+        let mut admitted = admitted_for_ref_layout(anchor, &mut ledger, None, None);
+        let occupied_before_cursor =
+            raw_store_segment_data_page_index(anchor.allocation_cursor).unwrap() - 1;
+        let first = &mut admitted.physical.segments[0];
+        first.activated_anchor_generation = 0;
+        first.expected_live_pages = 0;
+        first.expected_charged_pages = 1;
+        first.observed_live_pages = 0;
+        first.state = RawStoreSegmentState::Free as u8;
+        first.claims.fill(0);
+        let last = &mut admitted.physical.segments[SEGMENTS - 1];
+        last.activated_anchor_generation = 1;
+        last.expected_live_pages = occupied_before_cursor as u16;
+        last.expected_charged_pages = last.expected_live_pages + 1;
+        last.observed_live_pages = last.expected_live_pages;
+        last.state = RawStoreSegmentState::Active as u8;
+        last.claims[..occupied_before_cursor]
+            .fill(RAW_STORE_PAGE_ROLE_ALLOCATION_TREE | RAW_STORE_PAGE_CLAIM_CURRENT);
+        admitted.physical.current_trees[raw_store_tree_index(RawStoreTreeKind::Allocation)]
+            .closed = true;
+        admitted.physical.current_trees[raw_store_tree_index(RawStoreTreeKind::Object)].closed =
+            true;
+        admitted.physical.current_object_records_closed = true;
+        admitted.physical.selected_base_anchor_generation = 11;
+        admitted.physical.object_merge_closed = true;
+        admitted.physical.current_ref_bindings_closed = true;
+        admitted.physical.transaction_receipt_closed = true;
+
+        let mut receipt_path_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let receipt_path = match admitted
+            .begin_mutation_admission(intent.mutation_intent(), &mut receipt_path_scratch)
+            .unwrap()
+            .finish()
+            .unwrap()
+        {
+            RawStoreMutationAdmission::Fresh(path) => path,
+            other => panic!("expected Fresh admission, got {other:?}"),
+        };
+        let mut receipt_scratch =
+            [RawStoreReceiptAuthoringPage::EMPTY; RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES];
+        let receipt = admitted
+            .layout_receipt_cow(
+                receipt_path
+                    .plan_terminal(RawStoreMutationTerminal::ObjectPutNew)
+                    .unwrap(),
+                &mut receipt_scratch,
+            )
+            .unwrap();
+        assert_eq!(receipt.next_allocation_cursor(), committed_capacity);
+
+        let mut object_path_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let object_path = match admitted
+            .begin_object_put_object_match(intent, &mut object_path_scratch)
+            .unwrap()
+            .finish()
+            .unwrap()
+        {
+            RawStoreObjectPutObjectMatch::Insert(path) => path,
+            RawStoreObjectPutObjectMatch::Existing(_) => unreachable!(),
+        };
+        let mut claim_path_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let claim_path = match admitted
+            .begin_object_put_claim_match(intent, &mut claim_path_scratch)
+            .unwrap()
+            .finish()
+            .unwrap()
+        {
+            RawStoreObjectPutClaimMatch::Insert(path) => path,
+            RawStoreObjectPutClaimMatch::AlreadyClaimed(_) => unreachable!(),
+        };
+        let source = intent
+            .verify_staged_payload(&payload_pages)
+            .unwrap()
+            .authorize_new(object_path, claim_path)
+            .unwrap();
+
+        // Begin/admission and verified payload are valid; the original record allocator must
+        // reject the attempted commit because no data page remains under the committed limit.
+        match admitted.layout_object_put_new_record(&receipt, source) {
+            Err(error) => assert_eq!(error, RawStoreFormatError::InvalidAllocationCursor),
+            Ok(_) => panic!("ObjectPut commit unexpectedly fit in committed capacity"),
+        }
     }
 
     #[cfg(feature = "raw-store-format")]

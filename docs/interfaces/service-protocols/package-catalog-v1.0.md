@@ -7,20 +7,22 @@
 与[不可变包存储](../../architecture/storage/immutable-package-store.md)；catalog 正文沿
 [BootstrapPackageCatalog v1](../storage-formats/bootstrap-package-catalog-v1.0.md)。
 发布事实来自独立 machine `CatalogBinding`、真实 revision Ref、winner record ID 与
-Ref sequence；服务 journal 只恢复 Promote 历史，空 journal 不能否定离线已发布
+Ref sequence；服务 journal 只恢复 publication 历史，空 journal 不能否定离线已发布
 catalog。shared 持有 wire；system-services 从独立 revision 观察与 `VerifiedCatalog`
 编码。Package 五槽 Entry/Ready 已把 DescribeCatalog/ReadCatalogRange Endpoint 写入
-grant table（grant 4 / ReadyContract v4）。catalog 对象经原一页 owner 窗口分页读入
-caller-owned 缓冲（Native 与 RecoveredJournal 同属 BSS 目的地），不引入 D122 heap。
-Native 在 Ready 前按独立 revision Ref 绑定 catalog；绑定失败是 ReadyFailed，不是 Ready
-之后的 Unavailable。assembler 六槽 consumer 的 catalog 窗口为两页 Ordinary，Range
+grant table（grant 4 / ReadyContract v4）。Native Entry 从 MM 匿名页 heap 分配 catalog、
+完整 record 与固定 `MAX_READ_BYTES` mapping scratch；恢复 journal 自身仍是固定容量 BSS。
+原一页 owner 窗口只用于逐段传输，不是这些大缓冲的最终存储。Native 在 Ready 前按独立
+revision Ref 绑定 catalog，并对当前 Native winners 运行完整 object/provenance 与 profile
+验证；另先核所有 Published/Existing 历史闭包。任何检查失败都走 ReadyFailed/D90。
+assembler 六槽 consumer 的 catalog 窗口为两页 Ordinary，Range
 分块写入 caller-owned 目的地，不加 156KiB BSS。Identity DescribeRecovery 仍是一页；
 domain 4 raw 另有一页 Ordinary，不借用本接口槽。Native assembler 在三窗之后走
 Identity/recover/Describe/Range/persist：Describe receipt 先核独立 CatalogBinding，
 Range 全文重新核长度、ObjectId 与 commitment，再逐项核 receipt 的 action/node 数量和
 forest 顺序下的 exact PackageRevision，一致后才持久化并 Ready（grant 5 / ReadyContract v5）。
 receipt 不可用或与正文不一致时不进入 ObjectPut/RefCAS；恢复到匹配的旧 Head 也要重做本代查询。
-十一根整代仍在 OpenSpec 5.6。
+本代已有十一根 Ready 与 Crypto deposit 的新盘验收输入，但同盘重启与同链故障矩阵仍未结论；C4 exit 未达。详见 [当前 phase 游标](../../../openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md#1521-当前-phase-游标2026-10-02)。
 
 ## 调用与来源
 

@@ -16,7 +16,7 @@ use shared::package_object_storage::{
     self, encode_index_page, ObjectVerifier, RootDescriptor, FRAGMENT_BYTES, IDS_PER_INDEX,
     INDEX_BYTES, MAX_READ_BYTES,
 };
-use shared::package_publication as journal;
+use shared::package_publication::{self as journal, JournalRecord};
 use shared::package_record::{self, PackageRecord, RecordInput};
 use shared::raw_store::{
     RAW_STORE_MINIMUM_CAPACITY_BYTES, RAW_STORE_PAGE_BYTES, RAW_STORE_SEGMENT_BYTES,
@@ -1538,6 +1538,661 @@ fn bind_winner_catalog<'a>(
     assert_eq!(verified.publications().len(), 1);
     verified
 }
+
+fn journal_bytes(input: &journal::RecordInput) -> Vec<u8> {
+    let mut bytes = vec![0; journal::BYTES];
+    journal::encode(input, &mut bytes).unwrap();
+    bytes
+}
+
+/// A durable Prepare followed by its terminal result. `index_id/index_sequence` are the exact
+/// successful revision Ref fact for Published/Existing; its sequence is an anchor generation,
+/// while `head_sequence` below is the later journal Head generation.
+fn history_records(
+    terminal: journal::Phase,
+    candidate: [u8; 32],
+    revision: [u8; 32],
+    candidate_bytes: u64,
+    observed_winner: [u8; 32],
+    observed_winner_sequence: u64,
+    publication_sequence: u64,
+) -> Vec<Vec<u8>> {
+    assert!(matches!(
+        terminal,
+        journal::Phase::Published | journal::Phase::Existing
+    ));
+    let prepare = journal::RecordInput {
+        phase: journal::Phase::Prepare,
+        sequence: 1,
+        previous: [0; 32],
+        store_id: STORE,
+        caller: journal::Caller::BootServiceSet { role: 10 },
+        operation_token: [0x71; 32],
+        candidate_record: candidate,
+        package_revision: revision,
+        candidate_bytes,
+        observed_winner,
+        observed_winner_sequence,
+        publication_sequence: 0,
+    };
+    let prepare_bytes = journal_bytes(&prepare);
+    let terminal_input = journal::RecordInput {
+        phase: terminal,
+        sequence: 2,
+        previous: raw_id(&prepare_bytes),
+        publication_sequence,
+        ..prepare
+    };
+    vec![prepare_bytes, journal_bytes(&terminal_input)]
+}
+
+fn current_prepare(candidate: [u8; 32], revision: [u8; 32], candidate_bytes: u64) -> Vec<Vec<u8>> {
+    current_prepare_observing(candidate, revision, candidate_bytes, [0; 32], 0)
+}
+
+fn current_prepare_observing(
+    candidate: [u8; 32],
+    revision: [u8; 32],
+    candidate_bytes: u64,
+    observed_winner: [u8; 32],
+    observed_winner_sequence: u64,
+) -> Vec<Vec<u8>> {
+    vec![journal_bytes(&journal::RecordInput {
+        phase: journal::Phase::Prepare,
+        sequence: 1,
+        previous: [0; 32],
+        store_id: STORE,
+        caller: journal::Caller::BootServiceSet { role: 10 },
+        operation_token: [0x72; 32],
+        candidate_record: candidate,
+        package_revision: revision,
+        candidate_bytes,
+        observed_winner,
+        observed_winner_sequence,
+        publication_sequence: 0,
+    })]
+}
+
+fn journal_object_response(record: &[u8]) -> Response {
+    response(
+        Request::ReadObjectRange {
+            object_id: words(raw_id(record)),
+            object_offset: 0,
+            requested_bytes: journal::BYTES as u64,
+            buffer_offset: 0,
+            buffer: BUFFER,
+        },
+        Status::Success,
+        [journal::BYTES as u64; 2],
+        record.to_vec(),
+    )
+}
+
+/// Script exact journal reads/index observations first, then leave caller-provided package reads
+/// for `verify_history_records_with`. A missing current index is an explicit NotFound, never a
+/// script panic or an implicit empty response.
+fn history_script(
+    records_oldest_first: &[Vec<u8>],
+    head_sequence: u64,
+    current_index: Option<([u8; 32], u64)>,
+    later_reads: Vec<Response>,
+) -> Vec<Response> {
+    assert!(!records_oldest_first.is_empty());
+    let latest = JournalRecord::parse(records_oldest_first.last().unwrap()).unwrap();
+    let mut responses = vec![response(
+        Request::DescribeSession {
+            buffer_offset: 0,
+            buffer: BUFFER,
+        },
+        Status::Success,
+        [2000, RAW_STORE_SESSION_OBSERVATION_BYTES as u64],
+        session().to_le_bytes().to_vec(),
+    )];
+    responses.push(ref_response(
+        journal::journal_head_key(),
+        raw_id(records_oldest_first.last().unwrap()),
+        head_sequence,
+    ));
+    for record in records_oldest_first.iter().rev() {
+        responses.push(journal_object_response(record));
+    }
+    let input = latest.input();
+    let key = journal::revision_ref_key(input.package_revision);
+    responses.push(match current_index {
+        Some((id, sequence)) => ref_response(key, id, sequence),
+        None => response(
+            Request::ReadRef {
+                ref_key: words(key),
+                buffer_offset: 0,
+                buffer: BUFFER,
+            },
+            Status::NotFound,
+            [0, 0],
+            vec![],
+        ),
+    });
+    // Recovery re-reads immutable indexes for older terminal records, but not old Prepare rows.
+    for record in records_oldest_first[..records_oldest_first.len() - 1]
+        .iter()
+        .rev()
+    {
+        let old = JournalRecord::parse(record).unwrap().input();
+        if matches!(
+            old.phase,
+            journal::Phase::Published | journal::Phase::Existing
+        ) {
+            let (id, sequence) = if old.phase == journal::Phase::Published {
+                (old.candidate_record, old.publication_sequence)
+            } else {
+                (old.observed_winner, old.publication_sequence)
+            };
+            responses.push(ref_response(
+                journal::revision_ref_key(old.package_revision),
+                id,
+                sequence,
+            ));
+        }
+    }
+    responses.extend(later_reads);
+    responses
+}
+
+unsafe fn verify_history(
+    history: &mut RecoveredJournal,
+    owner: *const u8,
+    fake: &mut Fake,
+    destination: &mut [u8],
+    scratch: &mut [u8],
+) -> Result<(), WinnerRecordError> {
+    unsafe {
+        verify_history_records_with(
+            history,
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            BUFFER,
+            owner,
+            12345,
+            destination,
+            scratch,
+            &mut |call| fake.run(call),
+        )
+    }
+}
+
+fn check_current_catalog(
+    record: &[u8],
+    storage: &Storage,
+    policy: &[u8],
+) -> Result<(), WinnerRecordError> {
+    let parsed = PackageRecord::parse(record).unwrap();
+    let revision = parsed.manifest().revision_digest();
+    let record_id = raw_id(record);
+    let catalog = catalog_with_revision(revision);
+    let mut package_reads = object_chunks(record_id, record);
+    package_reads.extend(record_mapping_responses(&parsed, storage));
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut catalog_destination = vec![0xa5; 4096];
+    let mut fake = Fake::new(owner, package_reads);
+    let verified = bind_winner_catalog(
+        revision,
+        record_id,
+        &catalog,
+        &mut catalog_destination,
+        owner,
+        &mut fake,
+    );
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    let result = verify_records(
+        policy,
+        &verified,
+        &mut destination,
+        &mut scratch,
+        owner,
+        &mut fake,
+    );
+    assert!(fake.responses.is_empty());
+    result
+}
+
+#[test]
+fn history_published_non_catalog_checks_its_own_complete_closure_and_invalidates_on_missing_child()
+{
+    let policy = fixture_policy_preimage();
+    let (record, mut storage) = native_record(&policy, 1);
+    let parsed = PackageRecord::parse(&record).unwrap();
+    let revision_b = parsed.manifest().revision_digest();
+    // First establish that B is independently valid as a complete current catalog winner.
+    assert_eq!(check_current_catalog(&record, &storage, &policy), Ok(()));
+    let catalog_a_bytes = catalog_with_revision([0xa1; 32]);
+    let catalog_a = Catalog::parse(&catalog_a_bytes).unwrap();
+    assert_ne!(catalog_a.forest().node(0).unwrap().revision(), revision_b);
+
+    let candidate = raw_id(&record);
+    let rows = history_records(
+        journal::Phase::Published,
+        candidate,
+        revision_b,
+        record.len() as u64,
+        [0; 32],
+        0,
+        100,
+    );
+    let first_index = parsed.object_mapping(0).unwrap().first_index();
+    assert!(storage.0.remove(&first_index).is_some());
+    let mut later = object_chunks(candidate, &record);
+    later.extend(record_mapping_responses(&parsed, &storage));
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(
+        owner,
+        history_script(&rows, 1000, Some((candidate, 100)), later),
+    );
+    let mut history = RecoveredJournal::new();
+    assert_eq!(recover(&mut history, owner, &mut fake), Ok(session()));
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    assert_eq!(
+        unsafe {
+            verify_history(
+                &mut history,
+                owner,
+                &mut fake,
+                &mut destination,
+                &mut scratch,
+            )
+        },
+        Err(WinnerRecordError::Read(Error::Source(ReadError::Provider(
+            Status::NotFound
+        ))))
+    );
+    assert_eq!(history.head(), Err(Error::NotRecovered));
+    assert!(fake.responses.is_empty());
+}
+
+#[test]
+fn history_complete_record_ignores_current_trust_but_current_catalog_gate_rechecks_it() {
+    let historical_policy = fixture_policy_preimage();
+    let (record, storage) = native_record(&historical_policy, 1);
+    let parsed = PackageRecord::parse(&record).unwrap();
+    let candidate = raw_id(&record);
+    let revision = parsed.manifest().revision_digest();
+    let mut later = object_chunks(candidate, &record);
+    later.extend(record_mapping_responses(&parsed, &storage));
+    let rows = history_records(
+        journal::Phase::Published,
+        candidate,
+        revision,
+        record.len() as u64,
+        [0; 32],
+        0,
+        100,
+    );
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(
+        owner,
+        history_script(&rows, 1000, Some((candidate, 100)), later),
+    );
+    let mut history = RecoveredJournal::new();
+    assert_eq!(recover(&mut history, owner, &mut fake), Ok(session()));
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    assert_eq!(
+        unsafe {
+            verify_history(
+                &mut history,
+                owner,
+                &mut fake,
+                &mut destination,
+                &mut scratch,
+            )
+        },
+        Ok(())
+    );
+    assert_eq!(
+        history.head().unwrap().unwrap().record.phase,
+        journal::Phase::Published
+    );
+    assert!(fake.responses.is_empty());
+
+    assert_eq!(
+        check_current_catalog(&record, &storage, &alternate_policy_preimage()),
+        Err(WinnerRecordError::Provenance(
+            BuildProvenanceError::UnknownSigningKey
+        ))
+    );
+    assert_eq!(
+        check_current_catalog(&record, &storage, &changed_fixture_epoch_policy_preimage()),
+        Err(WinnerRecordError::Provenance(
+            BuildProvenanceError::TrustPolicyEpochMismatch
+        ))
+    );
+}
+
+#[test]
+fn history_existing_reads_exact_candidate_then_observed_winner_and_checks_winner_closure() {
+    let winner_policy = fixture_policy_preimage();
+    let (winner, storage) = native_record(&winner_policy, 1);
+    let candidate_policy = alternate_policy_preimage();
+    let (candidate_record, _) = native_record(&candidate_policy, 1);
+    let winner_id = raw_id(&winner);
+    let candidate_id = raw_id(&candidate_record);
+    assert_ne!(winner_id, candidate_id);
+    let revision = PackageRecord::parse(&winner)
+        .unwrap()
+        .manifest()
+        .revision_digest();
+    let rows = history_records(
+        journal::Phase::Existing,
+        candidate_id,
+        revision,
+        candidate_record.len() as u64,
+        winner_id,
+        50,
+        50,
+    );
+    let parsed_winner = PackageRecord::parse(&winner).unwrap();
+    let mut later = object_chunks(candidate_id, &candidate_record);
+    later.extend(object_chunks(winner_id, &winner));
+    later.extend(record_mapping_responses(&parsed_winner, &storage));
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(
+        owner,
+        history_script(&rows, 1000, Some((winner_id, 50)), later),
+    );
+    let mut history = RecoveredJournal::new();
+    assert_eq!(recover(&mut history, owner, &mut fake), Ok(session()));
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    assert_eq!(
+        unsafe {
+            verify_history(
+                &mut history,
+                owner,
+                &mut fake,
+                &mut destination,
+                &mut scratch,
+            )
+        },
+        Ok(())
+    );
+    assert!(fake.responses.is_empty());
+}
+
+#[test]
+fn history_current_prepare_observing_existing_checks_candidate_and_winner_closure() {
+    let policy = fixture_policy_preimage();
+    let (winner, storage) = native_record(&policy, 1);
+    let (candidate_record, _) = native_record(&alternate_policy_preimage(), 1);
+    let winner_id = raw_id(&winner);
+    let candidate_id = raw_id(&candidate_record);
+    let parsed_winner = PackageRecord::parse(&winner).unwrap();
+    let revision = parsed_winner.manifest().revision_digest();
+    let rows = current_prepare_observing(
+        candidate_id,
+        revision,
+        candidate_record.len() as u64,
+        winner_id,
+        50,
+    );
+    let mut later = object_chunks(candidate_id, &candidate_record);
+    later.extend(object_chunks(winner_id, &winner));
+    later.extend(record_mapping_responses(&parsed_winner, &storage));
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(
+        owner,
+        history_script(&rows, 1000, Some((winner_id, 50)), later),
+    );
+    let mut history = RecoveredJournal::new();
+    assert_eq!(recover(&mut history, owner, &mut fake), Ok(session()));
+    assert_eq!(
+        history.head().unwrap().unwrap().observed_phase,
+        journal::Phase::Existing
+    );
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    assert_eq!(
+        unsafe {
+            verify_history(
+                &mut history,
+                owner,
+                &mut fake,
+                &mut destination,
+                &mut scratch,
+            )
+        },
+        Ok(())
+    );
+    assert!(fake.responses.is_empty());
+}
+
+#[test]
+fn history_published_and_existing_reject_missing_roots_and_fragments() {
+    let policy = fixture_policy_preimage();
+    let (winner, storage_template) = native_record(&policy, 1);
+    let (different_candidate, _) = native_record(&alternate_policy_preimage(), 1);
+    let winner_id = raw_id(&winner);
+    let parsed_winner = PackageRecord::parse(&winner).unwrap();
+    let revision = parsed_winner.manifest().revision_digest();
+
+    for terminal in [journal::Phase::Published, journal::Phase::Existing] {
+        let (candidate, candidate_bytes) = if terminal == journal::Phase::Published {
+            (&winner, winner.len() as u64)
+        } else {
+            (&different_candidate, different_candidate.len() as u64)
+        };
+        let candidate_id = raw_id(candidate);
+        for missing_fragment in [false, true] {
+            let mut storage = storage_template.clone();
+            let missing_id = if missing_fragment {
+                raw_id(CONSUMER_ELF)
+            } else {
+                parsed_winner.object_mapping(0).unwrap().first_index()
+            };
+            assert!(storage.0.remove(&missing_id).is_some());
+            let rows = history_records(
+                terminal,
+                candidate_id,
+                revision,
+                candidate_bytes,
+                if terminal == journal::Phase::Existing {
+                    winner_id
+                } else {
+                    [0; 32]
+                },
+                if terminal == journal::Phase::Existing {
+                    50
+                } else {
+                    0
+                },
+                50,
+            );
+            let mut later = object_chunks(candidate_id, candidate);
+            if terminal == journal::Phase::Existing {
+                later.extend(object_chunks(winner_id, &winner));
+            }
+            later.extend(record_mapping_responses(&parsed_winner, &storage));
+            let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+            let owner = page.0.as_mut_ptr();
+            let mut fake = Fake::new(
+                owner,
+                history_script(&rows, 1000, Some((winner_id, 50)), later),
+            );
+            let mut history = RecoveredJournal::new();
+            assert_eq!(recover(&mut history, owner, &mut fake), Ok(session()));
+            let mut destination = vec![0xa5; package_record::MAX_BYTES];
+            let mut scratch = vec![0xa5; MAX_READ_BYTES];
+            assert!(matches!(
+                unsafe {
+                    verify_history(
+                        &mut history,
+                        owner,
+                        &mut fake,
+                        &mut destination,
+                        &mut scratch,
+                    )
+                },
+                Err(WinnerRecordError::Read(Error::Source(ReadError::Provider(
+                    Status::NotFound
+                ))))
+            ));
+            assert_eq!(history.head(), Err(Error::NotRecovered));
+            assert!(fake.responses.is_empty());
+        }
+    }
+}
+
+#[test]
+fn history_current_published_prepare_requires_closure_and_not_published_prepare_reads_no_children()
+{
+    let policy = fixture_policy_preimage();
+    let (record, storage) = native_record(&policy, 1);
+    let parsed = PackageRecord::parse(&record).unwrap();
+    let candidate = raw_id(&record);
+    let revision = parsed.manifest().revision_digest();
+
+    let rows = current_prepare(candidate, revision, record.len() as u64);
+    let mut later = object_chunks(candidate, &record);
+    later.extend(record_mapping_responses(&parsed, &storage));
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    // A revision Ref published after its current Prepare Head must be strictly newer.
+    let mut fake = Fake::new(
+        owner,
+        history_script(&rows, 1000, Some((candidate, 1001)), later),
+    );
+    let mut history = RecoveredJournal::new();
+    assert_eq!(recover(&mut history, owner, &mut fake), Ok(session()));
+    assert_eq!(
+        history.head().unwrap().unwrap().observed_phase,
+        journal::Phase::Published
+    );
+    let mut destination = vec![0xa5; package_record::MAX_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    assert_eq!(
+        unsafe {
+            verify_history(
+                &mut history,
+                owner,
+                &mut fake,
+                &mut destination,
+                &mut scratch,
+            )
+        },
+        Ok(())
+    );
+    assert!(fake.responses.is_empty());
+
+    let pending = current_prepare(candidate, revision, record.len() as u64);
+    let mut pending_fake = Fake::new(owner, history_script(&pending, 1000, None, vec![]));
+    let mut pending_history = RecoveredJournal::new();
+    assert_eq!(
+        recover(&mut pending_history, owner, &mut pending_fake),
+        Ok(session())
+    );
+    assert_eq!(
+        pending_history.head().unwrap().unwrap().observed_phase,
+        journal::Phase::NotPublished
+    );
+    assert_eq!(
+        unsafe {
+            verify_history(
+                &mut pending_history,
+                owner,
+                &mut pending_fake,
+                &mut destination,
+                &mut scratch,
+            )
+        },
+        Ok(())
+    );
+    assert!(pending_fake.responses.is_empty());
+    assert_eq!(pending_fake.events.len(), 28);
+}
+
+#[test]
+fn history_rejects_wrong_candidate_length_revision_hash_and_explicit_source_failure() {
+    let policy = fixture_policy_preimage();
+    let (record, storage) = native_record(&policy, 1);
+    let parsed = PackageRecord::parse(&record).unwrap();
+    let candidate = raw_id(&record);
+    let revision = parsed.manifest().revision_digest();
+    let cases = [
+        (record.len() as u64 + 1, revision, false, false),
+        (record.len() as u64, [0x91; 32], false, false),
+        (record.len() as u64, revision, true, false),
+        (record.len() as u64, revision, false, true),
+    ];
+    for (claimed_length, claimed_revision, missing_source, bad_hash) in cases {
+        let rows = current_prepare(candidate, claimed_revision, claimed_length);
+        let later = if missing_source {
+            vec![response(
+                Request::ReadObjectRange {
+                    object_id: words(candidate),
+                    object_offset: 0,
+                    requested_bytes: RAW_STORE_PAGE_BYTES as u64,
+                    buffer_offset: 0,
+                    buffer: BUFFER,
+                },
+                Status::NotFound,
+                [0, 0],
+                vec![],
+            )]
+        } else {
+            let provided = if bad_hash {
+                let mut corrupt = record.clone();
+                corrupt[0] ^= 1;
+                object_chunks(candidate, &corrupt)
+            } else {
+                object_chunks(candidate, &record)
+            };
+            let mut replies = provided;
+            if claimed_length == record.len() as u64 && claimed_revision == revision && !bad_hash {
+                replies.extend(record_mapping_responses(&parsed, &storage));
+            }
+            replies
+        };
+        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut fake = Fake::new(
+            owner,
+            history_script(&rows, 1000, Some((candidate, 1001)), later),
+        );
+        let mut history = RecoveredJournal::new();
+        assert_eq!(recover(&mut history, owner, &mut fake), Ok(session()));
+        let mut destination = vec![0xa5; package_record::MAX_BYTES];
+        let mut scratch = vec![0xa5; MAX_READ_BYTES];
+        let result = unsafe {
+            verify_history(
+                &mut history,
+                owner,
+                &mut fake,
+                &mut destination,
+                &mut scratch,
+            )
+        };
+        let expected = if missing_source {
+            WinnerRecordError::Read(Error::Source(ReadError::Provider(Status::NotFound)))
+        } else if bad_hash {
+            WinnerRecordError::Read(Error::Identity)
+        } else if claimed_length != record.len() as u64 {
+            WinnerRecordError::Read(Error::ObjectLength)
+        } else {
+            WinnerRecordError::Revision
+        };
+        assert_eq!(result, Err(expected));
+        assert_eq!(history.head(), Err(Error::NotRecovered));
+        assert!(fake.responses.is_empty());
+    }
+}
+
+#[path = "package_raw_durable_tests.rs"]
+mod durable_tests;
 
 #[test]
 fn winner_records_match_the_bound_revision_policy_and_own_storage_mappings() {

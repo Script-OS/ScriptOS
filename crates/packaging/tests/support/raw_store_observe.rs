@@ -1,3 +1,6 @@
+extern crate std;
+use std::vec::Vec;
+
 use super::raw_store_mount::read_page;
 use super::raw_store_write::{lookup_object, lookup_ref, Event};
 use shared::raw_store::*;

@@ -14,8 +14,8 @@ use core::cell::RefCell;
 use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
 use shared::bootstrap_catalog::CatalogBinding;
 use shared::build_provenance::{
-    verify_build_provenance_attestation, BuildProvenanceError, TrustedProvenanceKey,
-    BUILD_PROVENANCE_BYTES, MAX_TRUSTED_PROVENANCE_KEYS,
+    verify_build_provenance_attestation, BuildProvenanceError, BuildProvenanceView,
+    TrustedProvenanceKey, BUILD_PROVENANCE_BYTES, MAX_TRUSTED_PROVENANCE_KEYS,
 };
 use shared::dependency_forest::MAX_NODES;
 use shared::kernel_abi::RawHandle;
@@ -424,7 +424,7 @@ pub enum WinnerRecordError {
     /// The copied winner object is not one canonical PackageRecord.
     Record(package_record::Error),
     /// The record manifest revision or a provenance payload revision differs from the bound
-    /// catalog node revision.
+    /// catalog node or historical publication revision.
     Revision,
     /// One provenance payload fails the independent current trust policy.
     Provenance(BuildProvenanceError),
@@ -436,6 +436,107 @@ pub enum WinnerRecordError {
     Profile(package_native_core::native_profile::Error),
     /// The complete object buffers cannot fit the caller's allocator budget.
     Capacity,
+}
+
+/// Complete the recovered journal's persistent-success checks, including revisions outside the
+/// current machine catalog. Published/Existing (and a published current Prepare) must have the
+/// original candidate binding and complete winner closure. Pending/NotPublished are not success.
+/// This checks immutable bytes/claims, not current trust or Native admission; a revoked old key
+/// cannot erase an intact history, and no stored policy snapshot becomes a current trust input.
+/// Failure revokes all recovered observations before the caller enters ReadyFailed/D90.
+///
+/// # Safety
+/// Same sealed raw handles, exclusive owner window and scratch contract as `read_object_with`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn verify_history_records_with(
+    history: &mut RecoveredJournal,
+    process_self: RawHandle,
+    clock: RawHandle,
+    raw_endpoint: RawHandle,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    request_ticks: u64,
+    destination: &mut [u8],
+    scratch: &mut [u8],
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), WinnerRecordError> {
+    let result = (|| {
+        if scratch.len() < MAX_READ_BYTES || destination.len() < package_record::MAX_BYTES {
+            return Err(WinnerRecordError::Read(Error::Input));
+        }
+        let records = history
+            .records()
+            .ok_or(WinnerRecordError::Read(Error::NotRecovered))?;
+        let head = history
+            .head()
+            .map_err(|_| WinnerRecordError::Read(Error::NotRecovered))?;
+        for (position, bytes) in records.iter().enumerate() {
+            let journal = shared::package_publication::JournalRecord::parse(bytes)
+                .map_err(|error| WinnerRecordError::Read(Error::Journal(error)))?;
+            let input = journal.input();
+            let phase =
+                if position == 0 && input.phase == shared::package_publication::Phase::Prepare {
+                    head.ok_or(WinnerRecordError::Read(Error::NotRecovered))?
+                        .observed_phase
+                } else {
+                    input.phase
+                };
+            let winner = match phase {
+                shared::package_publication::Phase::Published => input.candidate_record,
+                shared::package_publication::Phase::Existing => {
+                    // Existing's candidate can differ from its immutable winner. Bind the exact
+                    // original candidate metadata before checking the independently observed winner.
+                    let length = unsafe {
+                        read_object_with(
+                            input.candidate_record,
+                            process_self,
+                            clock,
+                            raw_endpoint,
+                            buffer,
+                            owner_page,
+                            request_ticks,
+                            destination,
+                            execute,
+                        )
+                    }
+                    .map_err(WinnerRecordError::Read)?;
+                    if length as u64 != input.candidate_bytes {
+                        return Err(WinnerRecordError::Read(Error::ObjectLength));
+                    }
+                    let candidate = PackageRecord::parse(&destination[..length])
+                        .map_err(WinnerRecordError::Record)?;
+                    if candidate.manifest().revision_digest() != input.package_revision {
+                        return Err(WinnerRecordError::Revision);
+                    }
+                    input.observed_winner
+                }
+                _ => continue,
+            };
+            unsafe {
+                verify_record_with(
+                    winner,
+                    input.package_revision,
+                    (phase == shared::package_publication::Phase::Published)
+                        .then_some(input.candidate_bytes),
+                    None,
+                    process_self,
+                    clock,
+                    raw_endpoint,
+                    buffer,
+                    owner_page,
+                    request_ticks,
+                    destination,
+                    scratch,
+                    execute,
+                )
+            }?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        history.invalidate();
+    }
+    result
 }
 
 /// Parse every bound catalog winner record, require that node's PackageRevision, then stream-verify
@@ -511,10 +612,12 @@ pub(crate) unsafe fn verify_winner_records_with(
     }
     let trusted_keys = &trusted_keys[..key_count];
     for node in publications {
-        // SAFETY: the caller supplies the same sealed handles, owner mapping and scratch.
-        let length = unsafe {
-            read_object_with(
+        unsafe {
+            verify_record_with(
                 node.winner_record_id,
+                node.revision,
+                None,
+                Some((expected_epoch, trusted_keys)),
                 process_self,
                 clock,
                 raw_endpoint,
@@ -522,89 +625,86 @@ pub(crate) unsafe fn verify_winner_records_with(
                 owner_page,
                 request_ticks,
                 destination,
+                scratch,
                 execute,
             )
-        }
-        .map_err(WinnerRecordError::Read)?;
-        let record =
-            PackageRecord::parse(&destination[..length]).map_err(WinnerRecordError::Record)?;
-        if record.manifest().revision_digest() != node.revision {
-            return Err(WinnerRecordError::Revision);
-        }
-        // Only now walk this record's own storage mappings: revision Ref observation and the
-        // selector preimage are independent of a record, but a canonical record may still name
-        // missing or hash-mismatched index pages and fragments.
-        let manifest = record.manifest();
-        let mut objects = Vec::new();
+        }?;
+    }
+    Ok(())
+}
+
+/// Check immutable record/claim/closure integrity. Only an independent current trust input
+/// enables current Native/provenance admission. Historical bytes never supply a trust roster.
+#[allow(clippy::too_many_arguments)]
+unsafe fn verify_record_with(
+    object_id: [u8; 32],
+    revision: [u8; 32],
+    expected_length: Option<u64>,
+    current_trust: Option<(u64, &[TrustedProvenanceKey])>,
+    process_self: RawHandle,
+    clock: RawHandle,
+    raw_endpoint: RawHandle,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    request_ticks: u64,
+    destination: &mut [u8],
+    scratch: &mut [u8],
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), WinnerRecordError> {
+    // SAFETY: the caller supplies the same sealed handles, owner mapping and scratch.
+    let length = unsafe {
+        read_object_with(
+            object_id,
+            process_self,
+            clock,
+            raw_endpoint,
+            buffer,
+            owner_page,
+            request_ticks,
+            destination,
+            execute,
+        )
+    }
+    .map_err(WinnerRecordError::Read)?;
+    if expected_length.is_some_and(|expected| expected != length as u64) {
+        return Err(WinnerRecordError::Read(Error::ObjectLength));
+    }
+    let record = PackageRecord::parse(&destination[..length]).map_err(WinnerRecordError::Record)?;
+    if record.manifest().revision_digest() != revision {
+        return Err(WinnerRecordError::Revision);
+    }
+    // Only now walk this record's own storage mappings: revision Ref observation and the
+    // selector preimage are independent of a record, but a canonical record may still name
+    // missing or hash-mismatched index pages and fragments.
+    let manifest = record.manifest();
+    let mut objects = Vec::new();
+    if current_trust.is_some() {
         objects
             .try_reserve_exact(manifest.counts()[0])
             .map_err(|_| WinnerRecordError::Capacity)?;
-        for index in 0..manifest.counts()[0] {
-            let object = manifest
-                .object(index)
-                .ok_or(WinnerRecordError::Record(package_record::Error::Mapping))?;
-            let mapping = record
-                .object_mapping(index)
-                .ok_or(WinnerRecordError::Record(package_record::Error::Mapping))?;
-            let length =
-                usize::try_from(object.byte_length).map_err(|_| WinnerRecordError::Capacity)?;
-            let mut bytes = Vec::new();
+    }
+    for index in 0..manifest.counts()[0] {
+        let object = manifest
+            .object(index)
+            .ok_or(WinnerRecordError::Record(package_record::Error::Mapping))?;
+        let mapping = record
+            .object_mapping(index)
+            .ok_or(WinnerRecordError::Record(package_record::Error::Mapping))?;
+        let length =
+            usize::try_from(object.byte_length).map_err(|_| WinnerRecordError::Capacity)?;
+        let mut bytes = Vec::new();
+        if current_trust.is_some() {
             bytes
                 .try_reserve_exact(length)
                 .map_err(|_| WinnerRecordError::Capacity)?;
             bytes.resize(length, 0);
-            // SAFETY: same sealed handles, owner window and scratch as the record read above.
-            unsafe {
-                check_mapping_with(
-                    &mapping,
-                    object.byte_length,
-                    object.hash,
-                    scratch,
-                    process_self,
-                    clock,
-                    raw_endpoint,
-                    buffer,
-                    owner_page,
-                    request_ticks,
-                    execute,
-                    &mut |offset, window| {
-                        if let Some(offset) = offset {
-                            let start =
-                                usize::try_from(offset).map_err(|_| WinnerRecordError::Capacity)?;
-                            let end = start
-                                .checked_add(window.len())
-                                .ok_or(WinnerRecordError::Capacity)?;
-                            bytes
-                                .get_mut(start..end)
-                                .ok_or(WinnerRecordError::Record(package_record::Error::Mapping))?
-                                .copy_from_slice(window);
-                        }
-                        Ok(())
-                    },
-                )
-            }?;
-            objects.push(bytes);
         }
-        let provenance = record.provenance_mapping();
-        let evidence_length = u64::from(record.attestation_count())
-            .checked_mul(BUILD_PROVENANCE_BYTES as u64)
-            .ok_or(WinnerRecordError::Record(package_record::Error::Mapping))?;
-        if provenance.byte_length() != evidence_length {
-            return Err(WinnerRecordError::Record(package_record::Error::Mapping));
-        }
-        // SAFETY: the provenance mapping is streamed through the same owner window and scratch;
-        // `walk` only borrows the window bytes for the duration of each parsed 512-byte slot.
-        let mut walk = AttestationWalk::new(
-            node.revision,
-            expected_epoch,
-            record.attestation_count(),
-            trusted_keys,
-        );
+        // SAFETY: same sealed handles, owner window and scratch as the record read above.
         unsafe {
             check_mapping_with(
-                &provenance,
-                evidence_length,
-                provenance.object_hash(),
+                &mapping,
+                object.byte_length,
+                object.hash,
                 scratch,
                 process_self,
                 clock,
@@ -613,12 +713,61 @@ pub(crate) unsafe fn verify_winner_records_with(
                 owner_page,
                 request_ticks,
                 execute,
-                &mut |offset, bytes| walk.accept(offset, bytes),
+                &mut |offset, window| {
+                    if let Some(offset) = offset.filter(|_| current_trust.is_some()) {
+                        let start =
+                            usize::try_from(offset).map_err(|_| WinnerRecordError::Capacity)?;
+                        let end = start
+                            .checked_add(window.len())
+                            .ok_or(WinnerRecordError::Capacity)?;
+                        bytes
+                            .get_mut(start..end)
+                            .ok_or(WinnerRecordError::Record(package_record::Error::Mapping))?
+                            .copy_from_slice(window);
+                    }
+                    Ok(())
+                },
             )
         }?;
-        if !walk.is_complete() {
-            return Err(WinnerRecordError::Record(package_record::Error::Mapping));
+        if current_trust.is_some() {
+            objects.push(bytes);
         }
+    }
+    let provenance = record.provenance_mapping();
+    let evidence_length = u64::from(record.attestation_count())
+        .checked_mul(BUILD_PROVENANCE_BYTES as u64)
+        .ok_or(WinnerRecordError::Record(package_record::Error::Mapping))?;
+    if provenance.byte_length() != evidence_length {
+        return Err(WinnerRecordError::Record(package_record::Error::Mapping));
+    }
+    // SAFETY: the provenance mapping is streamed through the same owner window and scratch;
+    // `walk` only borrows the window bytes for the duration of each parsed 512-byte slot.
+    let mut walk = match current_trust {
+        Some((epoch, keys)) => {
+            AttestationWalk::new(revision, epoch, record.attestation_count(), keys)
+        }
+        None => AttestationWalk::historical(revision, record.attestation_count()),
+    };
+    unsafe {
+        check_mapping_with(
+            &provenance,
+            evidence_length,
+            provenance.object_hash(),
+            scratch,
+            process_self,
+            clock,
+            raw_endpoint,
+            buffer,
+            owner_page,
+            request_ticks,
+            execute,
+            &mut |offset, bytes| walk.accept(offset, bytes),
+        )
+    }?;
+    if !walk.is_complete() {
+        return Err(WinnerRecordError::Record(package_record::Error::Mapping));
+    }
+    if current_trust.is_some() {
         let mut borrowed = Vec::new();
         borrowed
             .try_reserve_exact(objects.len())
@@ -636,8 +785,7 @@ pub(crate) unsafe fn verify_winner_records_with(
 /// page nor an accumulated blob is ever treated as an attestation.
 struct AttestationWalk<'a> {
     revision: [u8; 32],
-    epoch: u64,
-    trusted_keys: &'a [TrustedProvenanceKey],
+    current_trust: Option<(u64, &'a [TrustedProvenanceKey])>,
     expected: u32,
     last: [u8; BUILD_PROVENANCE_BYTES],
     has_last: bool,
@@ -653,8 +801,18 @@ impl<'a> AttestationWalk<'a> {
     ) -> Self {
         Self {
             revision,
-            epoch,
-            trusted_keys,
+            current_trust: Some((epoch, trusted_keys)),
+            expected: attestation_count,
+            last: [0; BUILD_PROVENANCE_BYTES],
+            has_last: false,
+            parsed: 0,
+        }
+    }
+
+    fn historical(revision: [u8; 32], attestation_count: u32) -> Self {
+        Self {
+            revision,
+            current_trust: None,
             expected: attestation_count,
             last: [0; BUILD_PROVENANCE_BYTES],
             has_last: false,
@@ -679,11 +837,22 @@ impl<'a> AttestationWalk<'a> {
             return Err(WinnerRecordError::Record(package_record::Error::Mapping));
         }
         for slot in bytes.chunks_exact(BUILD_PROVENANCE_BYTES) {
-            verify_build_provenance_attestation(slot, self.revision, self.epoch, self.trusted_keys)
-                .map_err(|error| match error {
-                    BuildProvenanceError::PackageRevisionMismatch => WinnerRecordError::Revision,
-                    error => WinnerRecordError::Provenance(error),
-                })?;
+            if let Some((epoch, keys)) = self.current_trust {
+                verify_build_provenance_attestation(slot, self.revision, epoch, keys).map_err(
+                    |error| match error {
+                        BuildProvenanceError::PackageRevisionMismatch => {
+                            WinnerRecordError::Revision
+                        }
+                        error => WinnerRecordError::Provenance(error),
+                    },
+                )?;
+            } else {
+                let view =
+                    BuildProvenanceView::parse(slot).map_err(WinnerRecordError::Provenance)?;
+                if view.payload().package_revision_digest != self.revision {
+                    return Err(WinnerRecordError::Revision);
+                }
+            }
             if self.has_last && self.last.as_slice() >= slot {
                 return Err(WinnerRecordError::AttestationOrder);
             }
