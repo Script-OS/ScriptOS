@@ -1,0 +1,5 @@
+total_selected_tests=129
+01=41 passed / 1050 filtered
+02=45 passed / 220 filtered
+03=43 passed / 20 filtered
+all_rc=0

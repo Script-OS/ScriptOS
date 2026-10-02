@@ -1,0 +1,4 @@
+command: CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/anonymous-operation-audit-owned-cargo RUST_MIN_STACK=67108864 cargo test --manifest-path /Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/anonymous-operation-checks/hs-harness/Cargo.toml workspace_memory::tests:: -- --nocapture
+start_utc=2026-10-02T21:45:02Z
+end_utc=2026-10-02T21:45:06Z
+rc=0

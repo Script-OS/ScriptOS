@@ -1,0 +1,4 @@
+command: CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/anonymous-operation-audit-owned-cargo RUST_MIN_STACK=67108864 cargo test -p sos-kernel --lib --features c4-memory-import memory_control::anonymous::tests:: -- --nocapture
+start_utc=2026-10-02T21:44:43Z
+end_utc=2026-10-02T21:45:00Z
+rc=0

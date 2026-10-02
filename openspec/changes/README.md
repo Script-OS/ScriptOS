@@ -18,12 +18,15 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`native-uaccess-contract-reconciliation/`](native-uaccess-contract-reconciliation/proposal.md) | 通用/typed uaccess 范围与完整/分段 helper 消费者说明 | PROPOSED；限定文档和注释，不扩大通用480B或改变事务。 |
 | [`vm-local-table-topology-integrity/`](vm-local-table-topology-integrity/proposal.md) | 同根/跨根本地页表 alias 的 detach/free 预检 | PROPOSED；三项隔离 host 观察已保全，尚未实施修复，用户可达性未证明。 |
 | [`fault-current-evidence-reconciliation/`](fault-current-evidence-reconciliation/proposal.md) | Fault wire、MM 双来源与正式 trap 当前接线说明 | PROPOSED；仅文档/注释同步，47 项既有 host tests 通过不代签完整 PAGER-1。 |
+| [`anonymous-current-evidence-reconciliation/`](anonymous-current-evidence-reconciliation/proposal.md) | 匿名内存当前 C4 授权与回收证据分层 | PROPOSED；仅同步 grants/guard 的过期现在时，尚未修改正文，不代签完整 H4。 |
 
 逐项审计记录：[Native host 加载路径](poc-to-target-cutover/reviews/20261003-native-load-path.md)、[Buffer custody 与 D130](poc-to-target-cutover/reviews/20261003-buffer-custody-d130.md)、[WaitCore / Invocation / D90](poc-to-target-cutover/reviews/20261003-wait-core.md)、[Capability / IPC 授权链](poc-to-target-cutover/reviews/20261003-capability-authority.md)、[Native uaccess / copyout](poc-to-target-cutover/reviews/20261003-native-uaccess.md)。Buffer、capability 与 uaccess 审计没有确认新的实现修正；wait 审计确认两处机制边界缺陷及文档冲突，已分别立项，尚未实施。capability 文档同步另立项，49 个既有 tests 与一个隔离 Borrow Duplicate 补验通过不代签完整 AUTH-1；uaccess 的14项host tests也不代表真实fault/CSR验收，范围与消费者说明另立项。新增提案不改变唯一 ActiveBatch 或 apply 状态。
 
 [VM mapping/root/ASID 逐项审计](poc-to-target-cutover/reviews/20261003-vm-mapping.md)确认同根重复本地table与跨root本地table共享两类P2预检缺口，60项既有host tests及三项当前行为观察已保全。人工私有PTE腐化夹具不证明普通用户可达，host fence counter不代签硬件closure；修正另立项，状态PROPOSED。
 
 [FaultDispatch/PAGER-1 逐项审计](poc-to-target-cutover/reviews/20261003-fault-dispatch.md)核对18项key/capture/delivery/reply/install/terminal/D130条款，未确认新的实现缺陷。47项既有host tests最终通过；两个错模块filter和一个属性行边界漏选均精确补跑，原清单/日志保留。Memory Service与模块顶部的过期未接线/ABI7陈述另立限定同步项，尚未实施；本轮没有真实trap/copy/fence或普通用户启动验收。
+
+[MM-2/匿名内存 operation journal 逐项审计](poc-to-target-cutover/reviews/20261003-anonymous-operation.md)核对18项跨层准入、Unknown、关闭/退款、Release、ACK与D90条款，未确认新的实现缺陷。kernel41、MM45、HS43、共享codec13项既有host tests通过；HS直接引入原journal/FrameLedger、使用测试data-plane，不代签实际G-stage/all-hart。当前结语仍称匿名grants与十一根guard关闭，另立限定状态同步项；受限C4与普通用户/完整H4门分开，本轮未实施修正。
 
 C4 审计修复子 change 已完成，保留现路径及证据引用；当前[出口复核](c4-runtime-acceptance-evidence/post-repair-acceptance.md)取代旧现在时状态，不改写历史输入：
 

@@ -91,6 +91,8 @@ C4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体
 
 **当前独立审计（2026-10-03，FaultDispatch / PAGER-1）**：逐项核对18项key、capture/delivery、MAC/route/view epoch、匿名安装、终态freeze、pager death与D130条款，未确认新的实现缺陷。47项既有host tests最终通过；首轮两个BootKey filter模块名不匹配、一个边界属性行漏选均精确补跑，原清单/命令/日志及caught invariant panic保全。Memory Service仍称fault wire未开通/ABI7、模块顶部仍称不接production trap的过期状态，另立[限定证据同步项](../fault-current-evidence-reconciliation/proposal.md)，状态PROPOSED，未实施。完整[逐项报告及Git证据](reviews/20261003-fault-dispatch.md)区分状态机/真实host VM/publication、静态正式消费者与本轮未运行的RISC-V trap/copy/fence；独占Cargo target已清理。主线Rust/权威正文与预算保持，不代签PAGER-1全量，不重开C4或推进C5 apply/普通登录与`/app`/`/deps`启动。
 
+**当前独立审计（2026-10-03，MM-2 / 匿名内存 operation journal）**：逐项核对18项三层准入、exact key/highwater、Unknown/absence、metadata/backing、Decommit关闭及mapped退款、空Virtual Release、ACK与D90条款，未确认新的实现缺陷。kernel41、MM45、HS43、共享codec13项既有host tests通过，共142项；HS harness直接引用当前journal/FrameLedger、使用测试data-plane，未执行实际aperture/G-stage/all-hart。Memory Service当前结语仍称匿名grants与十一根guard关闭，另立[限定状态同步项](../anonymous-current-evidence-reconciliation/proposal.md)，PROPOSED、未实施；Package/assembler受限C4接线不代签普通用户或完整H4。[逐项报告及Git证据](reviews/20261003-anonymous-operation.md)保全四命令、原日志/两版汇总、输入与任务片段SHA；两次专属Cargo target清理已确认。主线实现/权威正文/预算不变，不重开C4，不推进C5 apply/登录、shell及`/app`/`/deps`。
+
 **范围闸门（2026-09-09，临时§137）**：允许分别构建并验证四新root工件；只有四domain/staging、
 catalog/profile、初始授权、内核准入/回收和实际资源预算共同闭合后，才运行exact十一根test generation。
 所有新格式共用host/VU的单一wire source，不在kernel引入包解析、依赖求解或业务authority。

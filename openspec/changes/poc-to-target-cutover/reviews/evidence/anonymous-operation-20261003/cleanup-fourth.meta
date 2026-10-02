@@ -1,0 +1,4 @@
+command: du -sk /Users/lordcasser/workspace/projects/ScriptOS/target/anonymous-operation-audit-owned-cargo
+start_utc=2026-10-02T21:47:30Z
+end_utc=2026-10-02T21:47:30Z
+rc=0

@@ -1,0 +1,5 @@
+01 sos-kernel memory_control::anonymous::tests = 41 passed
+02 scriptos-system-services mm_registry::anonymous::tests = 45 passed
+03 direct HS workspace_memory::tests = 43 passed (20 frame_ledger tests filtered)
+04 shared workspace_memory_gateway::tests + memory_control_anonymous::tests = 13 passed
+total=142 passed across selected module collections; all four commands RC=0

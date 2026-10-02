@@ -1,0 +1,542 @@
+{
+  "baseline": "4ecee81d61ec37f96f11684bee24e099824be57b",
+  "files": {
+    "01-kernel-memory-control.meta": {
+      "sha256": "04ecdda08d0fec7ef7a1dc04105c82f2a2aa0cb572779b5b629814c7d843375c",
+      "bytes": 315
+    },
+    "01-kernel-memory-control.stderr.gz": {
+      "sha256": "3b809ef26fe4ce43b2f4a7e3e32ca5c0a71780c79d1806e6f4eeacbdd0454b94",
+      "bytes": 12161
+    },
+    "01-kernel-memory-control.stdout": {
+      "sha256": "a354c65dd4252d6ace15dda6ef6fdc6cd873ac0521ec4f3d1b07515dcf1fcf9d",
+      "bytes": 5010
+    },
+    "02-system-services-mm-registry.meta": {
+      "sha256": "8e3e3d9cb08ce751698fb0f9f7f5515651f61111b4c5c0eae468bd02c8470781",
+      "bytes": 326
+    },
+    "02-system-services-mm-registry.stderr.gz": {
+      "sha256": "7b77d0fb8708f337c43dfcf5fb9999f51f967c4e17c900df8530051db1ae1daa",
+      "bytes": 635
+    },
+    "02-system-services-mm-registry.stdout": {
+      "sha256": "e4ac37660553cd769fc9a5fb8a1cb92e5b541da985a1527fd0c72a4fa0970241",
+      "bytes": 5209
+    },
+    "03-hs-workspace-memory.meta": {
+      "sha256": "c82785a85d740370cd9026eea55113b71c42ebf1ae79e9a0c6b59c042d09ee2a",
+      "bytes": 395
+    },
+    "03-hs-workspace-memory.stderr.gz": {
+      "sha256": "c6c273ccffebe67df68ab51d713cb8043dad69924a1404191c949fee096d4736",
+      "bytes": 1369
+    },
+    "03-hs-workspace-memory.stdout": {
+      "sha256": "7cf5f9204ebb15a476678e7d03f4e0a1a9df46e73cf6355dc6bd3471f0b3d5af",
+      "bytes": 4561
+    },
+    "04-shared-codec-actual-tests.txt": {
+      "sha256": "c90addbd663b2b8e490fc192705665d323d16e34693ce01f91c21d5f0e390b83",
+      "bytes": 1229
+    },
+    "04-shared-codec-after.txt": {
+      "sha256": "e20de4ceb0bc003abf8d292955ff3992e8ab730159457cb79af6c7e66aa59dda",
+      "bytes": 438
+    },
+    "04-shared-codec-before.txt": {
+      "sha256": "e20de4ceb0bc003abf8d292955ff3992e8ab730159457cb79af6c7e66aa59dda",
+      "bytes": 438
+    },
+    "04-shared-codec.meta": {
+      "sha256": "ed824a5f355fd07f0f68339ff08108cc5425a4222bb4d801c3bcba7069474811",
+      "bytes": 354
+    },
+    "04-shared-codec.stderr.gz": {
+      "sha256": "1412fa1fedc4926b7a27591ca3bc7fb0374a0391b5e8894194bfa4459454ee71",
+      "bytes": 797
+    },
+    "04-shared-codec.stdout": {
+      "sha256": "b729fb13df8673b3710be8d5591d347fc6d1ffc38ff1bc7c3fbaefa27b71df25",
+      "bytes": 1390
+    },
+    "actual-tests-and-counts.txt": {
+      "sha256": "4b1b1549c044d215827136474523b7839ecf0302cb1ff93f6407007c295eddb5",
+      "bytes": 13263
+    },
+    "anonymous-operation-evidence-inventory.md": {
+      "sha256": "9561fb31fe1e7e17f4d7b59833b00951c46eb89cbde8c4e7074779bee59c3709",
+      "bytes": 20516
+    },
+    "cleanup-du.txt": {
+      "sha256": "7c3e9ee154d05970eb7beb158025ecd60cbcb90b4e49ec9994d25fedab812546",
+      "bytes": 52
+    },
+    "cleanup-fourth-du.txt": {
+      "sha256": "d0d9121dc99b9c68f90b2240c4835cd6c40b081cdbbc41b32e3a3418d450936d",
+      "bytes": 52
+    },
+    "cleanup-fourth-result.txt": {
+      "sha256": "aa2c6356a466c4405f782e61221236d7dd47872b3de03f26c475dfb68fda9cd8",
+      "bytes": 25
+    },
+    "cleanup-fourth.meta": {
+      "sha256": "5f3cf9c9acf00b6a00208173ae09e9a7a5e08bdd33dbae1a4802240b06f658e2",
+      "bytes": 172
+    },
+    "cleanup-result.txt": {
+      "sha256": "aa2c6356a466c4405f782e61221236d7dd47872b3de03f26c475dfb68fda9cd8",
+      "bytes": 25
+    },
+    "cleanup.meta": {
+      "sha256": "8e49a28d5a73549b49112d9a0a1b990ec04fbadbd9a8a01bd56c25a502a7b959",
+      "bytes": 172
+    },
+    "delivery-checks.json": {
+      "sha256": "fcc1898c8fc84e9e427354dab1431c6ba7ff474f8521da2ef2281121c2050100",
+      "bytes": 69414
+    },
+    "harness-scope.txt": {
+      "sha256": "287226a1453150357fd58b5644995eeec2142173eee3b47f93ce41fc73b5d5f7",
+      "bytes": 469
+    },
+    "hs-harness/Cargo.lock": {
+      "sha256": "6e11d1f23cf9b88b1bc348186fe9b1f0ae18721d34bd18ef7d1a41165e013602",
+      "bytes": 6592
+    },
+    "hs-harness/Cargo.toml": {
+      "sha256": "f56b6fbda7c57d6348581945d762ed5f4e5a02de2145a211ac5d10c21dbbd1db",
+      "bytes": 469
+    },
+    "hs-harness/src/lib.rs": {
+      "sha256": "73f964ad0bd7e4965850cd7625bc4a17bb71f7d9ae7f22f929462d0257800925",
+      "bytes": 232
+    },
+    "hs-harness-sha256.txt": {
+      "sha256": "647871818f387224156ddbe6d6c00b95feb6fc37cfc217ca862b9f598eed90fb",
+      "bytes": 423
+    },
+    "identity-after.txt": {
+      "sha256": "ea75f2901002a21b691839218b3a8d682628502816858b7f08a130227fa33910",
+      "bytes": 2434
+    },
+    "identity-before.txt": {
+      "sha256": "c916836c1c5b734d7c4e0cacdf910b699b25cc84fb7156b7a7d715ea8e343caf",
+      "bytes": 2466
+    },
+    "identity-compare.txt": {
+      "sha256": "25afa4e09345834e5d6badbdd6519b31ee499ae1f6a4a1e3c99e4dc13043a8e5",
+      "bytes": 3865
+    },
+    "module-selection.txt": {
+      "sha256": "7f38bfba43359900af70adf1a03aaf58f5267bd4bdebfa8409e1b94cb370f819",
+      "bytes": 791
+    },
+    "owned-target-state.txt": {
+      "sha256": "1f99ccda7ab09f3d075be00b75e28c6f6f80b936a65d746a5db53452a7695242",
+      "bytes": 46
+    },
+    "results-summary-with-shared-codecs.txt": {
+      "sha256": "955c73f39a962d87dd5adf0e495ee9297a5505b415f073bf8b33966c9c324f0c",
+      "bytes": 375
+    },
+    "results-summary.txt": {
+      "sha256": "7be1a00e565d144d4b6be37f6e0cbd0b0036e16dfa1674c870335ca37df93a83",
+      "bytes": 118
+    },
+    "source-files.txt": {
+      "sha256": "5348c5f7586f9230c593afe1a4c5676a9cdf748efc44af17e4739076bfe10329",
+      "bytes": 825
+    },
+    "task-input.json": {
+      "sha256": "2f3c87b876ffc40cf3044faa0b7eddf9ac376fd10d44564c4af311c620b7ce23",
+      "bytes": 34897
+    },
+    "toolchain.txt": {
+      "sha256": "fa099f6a28b7202af9e1fc5f942e37805855d999bc27662f76be709ef02c56a9",
+      "bytes": 94
+    },
+    "verify-evidence.py": {
+      "sha256": "71c15582d608ef6492dbd750ce12861841d583ce600688668e77a1bc570f3fa6",
+      "bytes": 5648
+    }
+  },
+  "original_stderr": {
+    "01-kernel-memory-control.stderr.gz": {
+      "sha256": "395e952377087f3eb3f3aaab4089f8882efc487744b7d5cb345d3457f43bf67b",
+      "bytes": 70967
+    },
+    "02-system-services-mm-registry.stderr.gz": {
+      "sha256": "d6d9c06c88c28ca8e1f6c4933bf9c904ca349623e361c5b250868b1d05473436",
+      "bytes": 1621
+    },
+    "03-hs-workspace-memory.stderr.gz": {
+      "sha256": "7370552669673c8dd5998f831fb8fb811563c0f841dff4f7826b662020abb48f",
+      "bytes": 4586
+    },
+    "04-shared-codec.stderr.gz": {
+      "sha256": "83b38ade480da2c3f058eb39430f77e2096b8f4ef5d60aeb649a38f2a0cb545a",
+      "bytes": 1951
+    }
+  },
+  "unchanged_inputs": {
+    "Cargo.lock": {
+      "sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+      "bytes": 11919
+    },
+    "Cargo.toml": {
+      "sha256": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+      "bytes": 878
+    },
+    "crates/hivebase/Cargo.toml": {
+      "sha256": "2534caa26c5034558daf879298dd650e149018737433ef2605757a47734d3319",
+      "bytes": 675
+    },
+    "crates/hivebase/src/boot_private_handoff.rs": {
+      "sha256": "3e288d7dd57d6338c59fb891384cdbbfe49790867f981b15e59f0e12ccedc18a",
+      "bytes": 118922
+    },
+    "crates/hivebase/src/frame_ledger.rs": {
+      "sha256": "5789ae5fadc6fb4093466249de61b90709fc762c90104fc1083f17df0bda48cc",
+      "bytes": 51778
+    },
+    "crates/hivebase/src/lib.rs": {
+      "sha256": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+      "bytes": 42080
+    },
+    "crates/hivebase/src/workspace_memory.rs": {
+      "sha256": "7394446afc677b57e5d71b4d9c200e9df6da1f8bf8bdf1e03866c74fe094a349",
+      "bytes": 54467
+    },
+    "crates/hivebase/src/workspace_memory_tests.rs": {
+      "sha256": "5b7d0a9e4008210052c8d0548b081125a4b07f0a8550c0feba814a5812d2bbd3",
+      "bytes": 75129
+    },
+    "crates/shared/Cargo.toml": {
+      "sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+      "bytes": 968
+    },
+    "crates/shared/src/boot_bundle.rs": {
+      "sha256": "7448db0a1d561a41af18729714a812f024a31769d3a26870313bf46563e0b458",
+      "bytes": 42193
+    },
+    "crates/shared/src/boot_policy.rs": {
+      "sha256": "f4659b5d8733965155010ed43c6fee6991c33e003e88ec53c62f6fcf170fa31c",
+      "bytes": 54424
+    },
+    "crates/shared/src/boot_root.rs": {
+      "sha256": "0c3d5886c2db26b89fa66dcd1edcc42066bfd142a80da3688d1af543465a6d69",
+      "bytes": 62561
+    },
+    "crates/shared/src/device_gateway.rs": {
+      "sha256": "40ab470f040e9503d977b3afdece7b743b30d97143076c9faed5fdca513c62c6",
+      "bytes": 62366
+    },
+    "crates/shared/src/lib.rs": {
+      "sha256": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+      "bytes": 20495
+    },
+    "crates/shared/src/memory_control_anonymous.rs": {
+      "sha256": "9dd8f944f38a0b57b658d203e8079233199d5629e5fce42f5af85e1cb478e640",
+      "bytes": 21902
+    },
+    "crates/shared/src/memory_service.rs": {
+      "sha256": "8541540b56590c24f9915f3de600ec5abd17faffe7b36e5fd3bf9d2624e6cca0",
+      "bytes": 48290
+    },
+    "crates/shared/src/resource_policy.rs": {
+      "sha256": "0af55227b6499bcbb931baa9d8065ae5797bbd3278d5f76edba0b5c61c5645b6",
+      "bytes": 3593
+    },
+    "crates/shared/src/system_boot.rs": {
+      "sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+      "bytes": 163739
+    },
+    "crates/shared/src/workspace_memory_gateway.rs": {
+      "sha256": "8f375d7e9a569ca2a47926c34ad3a5fcc779fd40cbac569c04d028f75fd1817d",
+      "bytes": 49898
+    },
+    "crates/sos-kernel/Cargo.toml": {
+      "sha256": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+      "bytes": 1657
+    },
+    "crates/sos-kernel/src/boot_resident_gateway.rs": {
+      "sha256": "3a12079cc37aa7ec97fe316ba6cc0e5748015f446278fa1f305e97e02eb0bc19",
+      "bytes": 86595
+    },
+    "crates/sos-kernel/src/boot_runtime.rs": {
+      "sha256": "2956cbffb3774ffc2bbde01c106d5d15e9e9b6320492310d764082fd02a604f1",
+      "bytes": 146014
+    },
+    "crates/sos-kernel/src/lifecycle_anonymous.rs": {
+      "sha256": "e58be5d8174dd45ff7a163240795e169790b0e167fcbd7859893da39a9a9eb32",
+      "bytes": 50382
+    },
+    "crates/sos-kernel/src/lifecycle_anonymous_tests.rs": {
+      "sha256": "8f611ed06fbdbc5869c9da0800582696f7408c2c251f186026ab6517189e66b5",
+      "bytes": 47862
+    },
+    "crates/sos-kernel/src/memory_control.rs": {
+      "sha256": "8b28e227a9fff96cf6f34ac7a4e5b3a0459edbce9c86ee7b48afee7fa52d0b94",
+      "bytes": 227603
+    },
+    "crates/sos-kernel/src/memory_control_anonymous.rs": {
+      "sha256": "5fdd034787cd5ea67c199d3b1325db420ed0c8dec6e5eb9e802061cc67207481",
+      "bytes": 62649
+    },
+    "crates/sos-kernel/src/memory_control_anonymous_tests.rs": {
+      "sha256": "ed53fd7b17a230e3aff2033a798db52b967c1e33e558b5b8bc3b29a5a2cd0cb8",
+      "bytes": 132943
+    },
+    "crates/sos-kernel/src/production_runtime.rs": {
+      "sha256": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+      "bytes": 854118
+    },
+    "crates/system-services/Cargo.toml": {
+      "sha256": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+      "bytes": 1879
+    },
+    "crates/system-services/src/bin/memory-manager.rs": {
+      "sha256": "ee0dba40c1e8871680af214e05ac2526d273e7460df6030ec331b2ce1928a76c",
+      "bytes": 55152
+    },
+    "crates/system-services/src/mm_registry.rs": {
+      "sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+      "bytes": 116597
+    },
+    "crates/system-services/src/mm_registry_anonymous.rs": {
+      "sha256": "491efa6e618aa7b099542b92aeb2e703f896e775d23cf1946d0df2fa46f3dade",
+      "bytes": 70068
+    },
+    "crates/system-services/src/mm_registry_anonymous_tests.rs": {
+      "sha256": "e4114eeee8824568514ff332ec39fa67ce5c7fda695fdbc6cf7b615ebb9f61f0",
+      "bytes": 94104
+    },
+    "docs/architecture/system-services/memory-service.md": {
+      "sha256": "5681df668b914208c7c071eddb045d74de41a688e81661f80eeab5e3e795c5d7",
+      "bytes": 202716
+    },
+    "docs/decisions/D127-memory-control-authority.md": {
+      "sha256": "54348e2ae57fb8d840c4864d226d2e6cbc918caeece9d329ab3042b7995b42ae",
+      "bytes": 22828
+    },
+    "docs/interfaces/kernel-abi/native-abi-v10.0.md": {
+      "sha256": "2e7503e2649a07f8ac6caf3b29f4c2a5ef3ff89e04783b6cdcc9eee9329e03ae",
+      "bytes": 6319
+    },
+    "docs/interfaces/kernel-abi/workspace-memory-gateway-v5.0.md": {
+      "sha256": "2a7429b0d6e22ca5ccbeaa55ef6826a6c5d8a2896bc9634cb74d570548f6d9e2",
+      "bytes": 10154
+    },
+    "docs/roadmap/milestones/m1.md": {
+      "sha256": "92f37d32bc9610c63a5c5eb4e49ff1ee141f0ebc6602e1266f7d12b2789ee5f3",
+      "bytes": 22805
+    },
+    "openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md": {
+      "sha256": "e0dd4ce2f4538de8239b745fb84d6f988eee08fb392054a4f320281fd2c6fbe6",
+      "bytes": 10803
+    },
+    "openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md": {
+      "sha256": "a9701ad19eb071a8691f7e6d32c3da4e10018066b122ea0931065602a2892c8d",
+      "bytes": 23524
+    },
+    "openspec/changes/poc-to-target-cutover/tasks.md": {
+      "sha256": "dfcac6da43b9304e567359896acc1bb3f4153ce96422708b35dada4d5777cb74",
+      "bytes": 320582
+    }
+  },
+  "commands": [
+    {
+      "name": "01-kernel-memory-control",
+      "package": "sos-kernel",
+      "passed": 41,
+      "filtered": 1050,
+      "modules": {
+        "memory_control::anonymous::tests::": "crates/sos-kernel/src/memory_control_anonymous_tests.rs"
+      },
+      "executed_tests": [
+        "memory_control::anonymous::tests::absent_terminal_ack_retires_locally_without_reopening_operation_or_identity",
+        "memory_control::anonymous::tests::acknowledged_live_source_survives_until_decommit_then_drains_lost_ack",
+        "memory_control::anonymous::tests::cancel_unknown_prepare_keeps_intent_until_exact_abort_and_preserve_abort_keeps_layout",
+        "memory_control::anonymous::tests::committed_page_selector_rejects_control_revocation_and_target_exit",
+        "memory_control::anonymous::tests::committed_page_selector_requires_exact_live_control_target_and_preserve",
+        "memory_control::anonymous::tests::committed_page_selector_requires_original_virtual_and_exact_source_projection",
+        "memory_control::anonymous::tests::committed_page_selector_uses_current_owner_in_an_immutable_source_hole",
+        "memory_control::anonymous::tests::committed_preserve_materialization_targets_journal_caller_start_not_driver",
+        "memory_control::anonymous::tests::committed_preserve_materializes_every_page_before_caller_success",
+        "memory_control::anonymous::tests::committed_preserve_materializes_ranges_larger_than_sixteen_pages",
+        "memory_control::anonymous::tests::dispatch_enforces_exact_active_capability_grant_ledger_and_descriptor_before_transport",
+        "memory_control::anonymous::tests::exited_committed_preserve_releases_before_virtual_and_reuses_resident_generation",
+        "memory_control::anonymous::tests::exited_pending_operations_recover_original_commit_protocol_before_release",
+        "memory_control::anonymous::tests::exited_preserve_release_failures_keep_release_pending_and_closed_resident",
+        "memory_control::anonymous::tests::exited_reserve_late_commit_keeps_prepared_view_and_live_targets_are_rejected",
+        "memory_control::anonymous::tests::exited_target_aborts_before_commit_intent_but_recovers_an_unknown_commit",
+        "memory_control::anonymous::tests::journal_capacity_never_discards_tombstones_and_cannot_mutate_placement",
+        "memory_control::anonymous::tests::live_decommit_checks_later_source_before_unmapping_first_page",
+        "memory_control::anonymous::tests::live_decommit_d90_recovers_unknown_commit_before_releasing_sources",
+        "memory_control::anonymous::tests::live_decommit_disjoint_receipts_can_finish_out_of_order_on_one_source",
+        "memory_control::anonymous::tests::live_decommit_new_fault_before_close_aborts_without_consuming_pending_or_sources",
+        "memory_control::anonymous::tests::live_decommit_receipt_preserves_recommit_and_proves_holes_for_d90",
+        "memory_control::anonymous::tests::live_decommit_unknown_keeps_closed_sources_and_refunds_only_mapped_pages",
+        "memory_control::anonymous::tests::live_release_unknown_can_finish_through_original_d90_journal",
+        "memory_control::anonymous::tests::live_virtual_release_retains_unknown_result_and_requires_its_own_ack",
+        "memory_control::anonymous::tests::nonempty_live_release_rejects_only_this_attempt_and_keeps_original_source",
+        "memory_control::anonymous::tests::prepared_ack_and_changed_exact_key_never_retire_or_touch_hs",
+        "memory_control::anonymous::tests::preserve_before_view_publication_is_rejected_without_hs_or_capacity_effect",
+        "memory_control::anonymous::tests::preserve_capacity_rejection_precedes_hs_and_committed_capacity_survives_replay",
+        "memory_control::anonymous::tests::preserve_target_exit_obeys_original_commit_intent_for_metadata_retention",
+        "memory_control::anonymous::tests::preserve_unknown_and_frozen_target_hold_capacity_until_exact_terminal_abort",
+        "memory_control::anonymous::tests::proven_absent_prepare_closes_reissue_and_releases_only_original_placement",
+        "memory_control::anonymous::tests::proven_absent_preserve_refunds_metadata_without_releasing_virtual_placement",
+        "memory_control::anonymous::tests::real_placement_prepare_commit_preserve_replays_and_immutable_wire",
+        "memory_control::anonymous::tests::repeated_decommit_ack_cycles_reuse_three_kernel_slots_beyond_capacity",
+        "memory_control::anonymous::tests::same_operation_cannot_change_any_selector_and_precheck_failures_are_terminal",
+        "memory_control::anonymous::tests::target_exit_while_waiting_for_key_cannot_be_revived_by_later_arm",
+        "memory_control::anonymous::tests::unarmed_invalid_layout_is_still_a_definitive_rejection",
+        "memory_control::anonymous::tests::unarmed_reserve_waits_without_spending_journal_or_view_then_replays_after_arm",
+        "memory_control::anonymous::tests::unknown_decommit_disjoint_preserve_never_outruns_resident_metadata",
+        "memory_control::anonymous::tests::unknown_prepare_cannot_be_refunded_by_later_not_sent_or_generic_stale"
+      ]
+    },
+    {
+      "name": "02-system-services-mm-registry",
+      "package": "scriptos-system-services",
+      "passed": 45,
+      "filtered": 220,
+      "modules": {
+        "mm_registry::anonymous::tests::": "crates/system-services/src/mm_registry_anonymous_tests.rs"
+      },
+      "executed_tests": [
+        "mm_registry::anonymous::tests::aborted_commit_refunds_only_its_exact_child_delta",
+        "mm_registry::anonymous::tests::aborted_release_is_locally_replaced_only_by_a_higher_release",
+        "mm_registry::anonymous::tests::aborted_reserve_is_acknowledged_before_a_higher_prepare_can_progress",
+        "mm_registry::anonymous::tests::actual_resident_install_does_not_double_count_an_already_committed_range",
+        "mm_registry::anonymous::tests::anonymous_page_range_reaches_native_invocation_as_an_immutable_descriptor",
+        "mm_registry::anonymous::tests::anonymous_release_reuses_reserve_operation_and_defers_kernel_ack_retirement",
+        "mm_registry::anonymous::tests::anonymous_security_class_cannot_downgrade_a_secret_root_heap",
+        "mm_registry::anonymous::tests::anonymous_terminal_ack_reuses_operation_slots_beyond_capacity",
+        "mm_registry::anonymous::tests::bridge_bare_failures_never_refund_unknown_work",
+        "mm_registry::anonymous::tests::bridge_correlated_abort_refunds_once_and_replays_original_rejection",
+        "mm_registry::anonymous::tests::bridge_decommit_unknown_recovers_exact_receipt_before_recommit",
+        "mm_registry::anonymous::tests::bridge_later_caller_cannot_overtake_an_operation_absent_from_kernel",
+        "mm_registry::anonymous::tests::bridge_preflight_prevents_commit_when_original_layout_or_epoch_has_changed",
+        "mm_registry::anonymous::tests::bridge_preserve_abort_keeps_the_original_reservation",
+        "mm_registry::anonymous::tests::bridge_recovers_lost_commit_without_client_retry_or_new_operation",
+        "mm_registry::anonymous::tests::bridge_rejects_wrong_operation_epoch_and_noncanonical_results_without_refund",
+        "mm_registry::anonymous::tests::bridge_uses_original_identity_and_only_terminal_commit_reports_success",
+        "mm_registry::anonymous::tests::confirmed_abort_retains_tombstone_and_never_reuses_object_mapping_or_reservation_generation",
+        "mm_registry::anonymous::tests::decommit_bad_receipts_and_stale_placement_have_no_accounting_effect",
+        "mm_registry::anonymous::tests::decommit_is_exact_and_refunds_only_after_verified_commit",
+        "mm_registry::anonymous::tests::decommit_prepare_keeps_usage_and_abort_does_not_refund_or_block_recommit",
+        "mm_registry::anonymous::tests::device_and_bulk_aliases_share_the_original_owner_virtual_ceiling",
+        "mm_registry::anonymous::tests::exact_page_range_defers_overlap_to_kernel_and_rejects_bounds_without_charge",
+        "mm_registry::anonymous::tests::exact_resident_boundary_replays_before_demand_calculation_and_abort_does_not_double_refund",
+        "mm_registry::anonymous::tests::failed_release_replacement_keeps_original_replay_wrapper_until_full_preflight",
+        "mm_registry::anonymous::tests::fault_target_keeps_virtual_identity_across_preserve_states_and_rejects_bad_access",
+        "mm_registry::anonymous::tests::fault_target_requires_committed_identity_but_keeps_kernel_epoch_opaque",
+        "mm_registry::anonymous::tests::first_receive_and_replays_reject_workspace_generation_and_process_drift",
+        "mm_registry::anonymous::tests::higher_request_from_another_caller_does_not_retire_this_callers_terminal",
+        "mm_registry::anonymous::tests::independent_root_child_ceilings_do_not_issue_a_workspace_promise",
+        "mm_registry::anonymous::tests::installed_fault_updates_actual_resident_usage_after_headroom_preflight",
+        "mm_registry::anonymous::tests::key_wait_keeps_one_prepared_request_until_the_original_kernel_transaction_completes",
+        "mm_registry::anonymous::tests::metadata_and_identity_exhaustion_fail_before_charging_or_placing",
+        "mm_registry::anonymous::tests::native_client_replays_lost_terminal_through_actual_mm_journal_and_ack",
+        "mm_registry::anonymous::tests::pending_key_reserve_does_not_block_another_requester_bulk_window",
+        "mm_registry::anonymous::tests::prepared_range_survives_unknown_outcomes_and_blocks_all_new_owner_layout_work",
+        "mm_registry::anonymous::tests::rejected_anonymous_release_restores_reserved_layout_without_aborting_reserve",
+        "mm_registry::anonymous::tests::releasing_one_virtual_does_not_wait_for_another_live_virtual_ack",
+        "mm_registry::anonymous::tests::reservation_uses_imported_identity_and_original_layout_with_guard_charge",
+        "mm_registry::anonymous::tests::resident_ceiling_rejection_is_effect_free_and_never_enters_kernel_exchange",
+        "mm_registry::anonymous::tests::resident_headroom_counts_unmaterialized_commit_demand_and_refunds_abort",
+        "mm_registry::anonymous::tests::root_ceilings_include_boot_actuals_guards_and_prepared_preserve_but_not_parent_authority",
+        "mm_registry::anonymous::tests::unknown_anonymous_ack_keeps_terminal_record_until_exact_ack",
+        "mm_registry::anonymous::tests::unknown_anonymous_release_error_keeps_release_pending_for_replay",
+        "mm_registry::anonymous::tests::wrong_target_or_method_cannot_reclassify_an_existing_layout_or_request"
+      ]
+    },
+    {
+      "name": "03-hs-workspace-memory",
+      "package": "anonymous-operation-hs-harness",
+      "passed": 43,
+      "filtered": 20,
+      "modules": {
+        "workspace_memory::tests::": "crates/hivebase/src/workspace_memory_tests.rs"
+      },
+      "executed_tests": [
+        "workspace_memory::tests::abort_one_prepared_page_retains_neighbor_commit_and_terminal_replay",
+        "workspace_memory::tests::acknowledge_rejects_live_or_referenced_records_without_side_effects",
+        "workspace_memory::tests::acknowledge_retires_only_terminal_unowned_records_and_replays_after_deletion",
+        "workspace_memory::tests::acknowledge_scans_unrelated_extent_before_deleting_terminal_record",
+        "workspace_memory::tests::cross_extent_capacity_failure_is_atomic_and_prepared_abort_releases",
+        "workspace_memory::tests::cross_extent_decommit_is_atomic_before_scrub_or_refund",
+        "workspace_memory::tests::decommit_can_span_committed_sources_without_touching_adjacent_pages",
+        "workspace_memory::tests::decommit_gates_invalid_sources_overlaps_and_abort_without_effects",
+        "workspace_memory::tests::decommit_refunds_only_remaining_promises_and_locks_only_owned_pages",
+        "workspace_memory::tests::disjoint_decommits_of_one_source_can_commit_in_either_order",
+        "workspace_memory::tests::duplicate_object_slot_or_mapping_id_cannot_reset_generation",
+        "workspace_memory::tests::exact_transport_closure_returns_resident_headroom_but_does_not_refund_preserve",
+        "workspace_memory::tests::extent_metadata_failure_precedes_any_physical_claim_or_mask_change",
+        "workspace_memory::tests::fragmented_recovery_claim_failure_rolls_back_prior_classes",
+        "workspace_memory::tests::fresh_virtual_locators_are_not_ordered_by_another_owners_epoch",
+        "workspace_memory::tests::full_decommit_releases_source_terminal_and_virtual_last",
+        "workspace_memory::tests::guards_quota_and_logical_physical_identity_are_checked",
+        "workspace_memory::tests::independent_initial_usage_is_charged_once_and_binding_cannot_be_reset",
+        "workspace_memory::tests::journal_tombstones_exhaust_metadata_without_erasing_old_operation",
+        "workspace_memory::tests::materialization_rejects_noncommitted_or_nonexact_pages_before_data_plane",
+        "workspace_memory::tests::materialized_pages_are_not_charged_again_as_future_resident_demand",
+        "workspace_memory::tests::operation_id_conflicts_and_old_context_are_effect_free",
+        "workspace_memory::tests::overflow_and_invalid_identity_are_rejected_before_effects",
+        "workspace_memory::tests::parent_quota_competes_across_objects_and_refunds_only_prepared",
+        "workspace_memory::tests::partial_decommit_reclaims_owner_pages_and_old_release_keeps_recommit",
+        "workspace_memory::tests::physical_capacity_failure_preserves_an_existing_committed_lease",
+        "workspace_memory::tests::prepare_capacity_status_proves_absence_and_exact_recovery_precedes_full_journal",
+        "workspace_memory::tests::preserve_needs_committed_reserve_exact_mapping_and_nonoverlapping_range",
+        "workspace_memory::tests::preserve_parent_quota_competes_across_child_objects",
+        "workspace_memory::tests::preserve_reuses_one_real_extent_and_replay_is_idempotent",
+        "workspace_memory::tests::recovery_reserves_consume_real_extents_and_ordinary_claim_cannot_borrow_them",
+        "workspace_memory::tests::release_keeps_sibling_residents_and_reserved_extent_then_returns_headroom",
+        "workspace_memory::tests::release_preflights_entire_range_before_any_scrub_or_refund",
+        "workspace_memory::tests::release_rejects_prepared_partial_stale_and_overlapping_owner",
+        "workspace_memory::tests::resident_parent_headroom_includes_prepared_and_committed_children_without_resident_charge",
+        "workspace_memory::tests::tiny_journal_reuses_slots_for_many_terminal_decommit_cycles_without_aba",
+        "workspace_memory::tests::virtual_identity_high_water_survives_ack_and_requires_new_object_and_mapping",
+        "workspace_memory::tests::wire_commit_decommit_uses_the_real_data_plane",
+        "workspace_memory::tests::wire_errors_never_fabricate_abort_and_confirmed_abort_refunds_once",
+        "workspace_memory::tests::wire_response_and_corrupted_request_are_effect_free_at_hs_entry",
+        "workspace_memory::tests::wire_retry_after_lost_prepare_and_commit_observes_original_physical_claim",
+        "workspace_memory::tests::wrong_physical_ledger_cannot_commit_or_refund_a_prepared_promise",
+        "workspace_memory::tests::zero_resident_ceiling_rejects_preserve_before_physical_or_journal_publication"
+      ]
+    },
+    {
+      "name": "04-shared-codec",
+      "package": "shared",
+      "passed": 13,
+      "filtered": 261,
+      "modules": {
+        "workspace_memory_gateway::tests::": "crates/shared/src/workspace_memory_gateway.rs",
+        "memory_control_anonymous::tests::": "crates/shared/src/memory_control_anonymous.rs"
+      },
+      "executed_tests": [
+        "memory_control_anonymous::tests::each_invalid_identity_flag_and_range_is_rejected_independently",
+        "memory_control_anonymous::tests::observations_require_an_exact_terminal_or_prepared_shape",
+        "memory_control_anonymous::tests::raw_golden_decodes_every_field_and_all_action_method_combinations",
+        "workspace_memory_gateway::tests::action_remains_one_byte_wire_selector",
+        "workspace_memory_gateway::tests::all_request_actions_and_response_states_round_trip",
+        "workspace_memory_gateway::tests::decommit_action_state_matrix_is_closed",
+        "workspace_memory_gateway::tests::decommit_has_fixed_v5_wire_shape_and_full_request_identity",
+        "workspace_memory_gateway::tests::direct_request_response_and_full_request_identity_detect_drift",
+        "workspace_memory_gateway::tests::malformed_shape_digest_and_phase_are_rejected",
+        "workspace_memory_gateway::tests::materialize_response_carries_only_valid_resident_fact",
+        "workspace_memory_gateway::tests::old_v4_magic_is_rejected_after_v5_hard_cut",
+        "workspace_memory_gateway::tests::owner_status_state_action_matrix_is_closed",
+        "workspace_memory_gateway::tests::release_and_observe_use_released_state_but_prepare_rejects_replay"
+      ]
+    }
+  ],
+  "unique_host_tests": 142,
+  "owned_cargo_target": "target/anonymous-operation-audit-owned-cargo",
+  "hardware_executed_this_round": false,
+  "implementation_repairs": 0
+}
