@@ -1,0 +1,2 @@
+CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/vm-audit-owned-cargo
+RUST_MIN_STACK=67108864

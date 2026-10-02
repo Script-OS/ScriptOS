@@ -1,0 +1,98 @@
+diff --git a/crates/sos-kernel/src/vm.rs b/crates/sos-kernel/src/vm.rs
+index e80452f9..31411279 100644
+--- a/crates/sos-kernel/src/vm.rs
++++ b/crates/sos-kernel/src/vm.rs
+@@ -5073,6 +5073,93 @@ mod tests {
+         assert_eq!(malformed.query_resident(root, va), Err(VmError::Corrupt));
+     }
+ 
++    // Audit observations only: these tests preserve current behavior rather than repair it.
++    #[test]
++    fn review_observes_aliased_l0_detach_panics_after_pte_effect_before_shootdown() {
++        let mut core = VmCore::<8, 4, 2>::new();
++        core.adopt_schedulable_harts(1).unwrap();
++        let (root, asid) = alloc_space(&mut core);
++        let va = 0x4000;
++        core.map_4k(root, va, RW).unwrap();
++        core.switch_asid(None, Some(asid), 0, || {}).unwrap();
++        core.switch_asid(Some(asid), None, 0, || {}).unwrap();
++        let root_index = core.page_index(root).unwrap();
++        let mid = core.live_child(core.pages[root_index][0]).unwrap();
++        let leaf_table = core.live_child(core.pages[mid][0]).unwrap();
++        core.pages[mid][1] = core.pages[mid][0];
++        let alias_va = va + L1_SPAN;
++        assert_eq!(core.query_resident(root, va).unwrap(), core.query_resident(root, alias_va).unwrap());
++        let closures = core.test_translation_closures();
++        let free = core.free_pages();
++        let attachments = core.free_leaf_attachments();
++        let prepared = core.prepare_detach_resident_root(root).unwrap();
++        assert_eq!(prepared.leaf_count(), 2);
++        assert_eq!(prepared.target_harts(), 1);
++        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++            core.commit_prepared_detach_resident_root(prepared);
++        }));
++        assert!(result.is_err(), "duplicate physical leaf is counted twice but retired once");
++        assert_eq!(core.pages[leaf_table][(va >> 12) as usize], 0, "PTE changed before the invariant panic");
++        assert_eq!(core.query_perms(root, va).unwrap(), None);
++        assert_eq!(core.query_perms(root, alias_va).unwrap(), None);
++        assert_eq!(core.test_translation_closures(), closures, "panic precedes the root shootdown");
++        assert_eq!(core.free_pages(), free);
++        assert_eq!(core.free_leaf_attachments(), attachments);
++        let binding = core.asid_bindings[core.asid_live_slot(asid).unwrap().unwrap()];
++        assert_eq!(binding.resident_harts, 1);
++        assert!(core.leaf_attachment(leaf_table, (va >> 12) as usize).unwrap().unwrap().1.is_retiring());
++    }
++
++    #[test]
++    fn review_observes_cross_root_local_branch_detach_alters_active_peer_without_its_fence() {
++        let mut core = VmCore::<8, 4, 2>::new();
++        core.adopt_schedulable_harts(1).unwrap();
++        let (target, _) = alloc_space(&mut core);
++        let (peer, peer_asid) = alloc_space(&mut core);
++        let va = 0x4000;
++        core.map_4k(peer, va, RW).unwrap();
++        core.switch_asid(None, Some(peer_asid), 0, || {}).unwrap();
++        let target_index = core.page_index(target).unwrap();
++        let peer_index = core.page_index(peer).unwrap();
++        core.pages[target_index][0] = core.pages[peer_index][0];
++        assert_eq!(core.query_resident(target, va).unwrap(), core.query_resident(peer, va).unwrap());
++        let closures = core.test_translation_closures();
++        let prepared = core.prepare_detach_resident_root(target).unwrap();
++        assert_eq!(prepared.leaf_count(), 1);
++        assert_eq!(prepared.target_harts(), 0);
++        let fact = core.commit_prepared_detach_resident_root(prepared);
++        assert_eq!(fact.leaf_count(), 1);
++        assert_eq!(core.query_perms(target, va).unwrap(), None);
++        assert_eq!(core.query_perms(peer, va).unwrap(), None, "local table alias also changes the active peer");
++        assert_eq!(core.active_harts_for_root(peer).unwrap(), 1);
++        assert_eq!(core.test_translation_closures(), closures + 1);
++        assert_eq!(core.test_last_shootdown_harts(), 0, "closure targets only the inactive target root");
++    }
++
++    #[test]
++    fn review_observes_cross_root_empty_subtree_free_recycles_active_peer_tables() {
++        let mut core = VmCore::<8, 4, 2>::new();
++        core.adopt_schedulable_harts(1).unwrap();
++        let (target, _) = alloc_space(&mut core);
++        let (peer, peer_asid) = alloc_space(&mut core);
++        let child = core.alloc_page().unwrap();
++        let entry = ((core.table_gpa(child.index as usize).unwrap() >> 12) << 10) | PTE_V;
++        let target_index = core.page_index(target).unwrap();
++        let peer_index = core.page_index(peer).unwrap();
++        core.pages[target_index][0] = entry;
++        core.pages[peer_index][0] = entry;
++        core.switch_asid(None, Some(peer_asid), 0, || {}).unwrap();
++        assert_eq!(core.query_perms(peer, 0x4000).unwrap(), None);
++        let free = core.free_pages();
++        core.free_root(target).unwrap();
++        assert_eq!(core.free_pages(), free + 2, "target root and the shared local child are recycled");
++        assert!(!core.meta[child.index as usize].allocated);
++        assert_eq!(core.pages[peer_index][0], entry, "the active peer still points at the recycled table");
++        assert_eq!(core.query_perms(peer, 0x4000), Err(VmError::Corrupt));
++        assert_eq!(core.active_harts_for_root(peer).unwrap(), 1);
++        assert_eq!(core.test_last_shootdown_harts(), 0, "the peer ASID is outside the target closure");
++    }
++
+     #[test]
+     fn nonzero_invalid_pte_is_not_treated_as_an_empty_slot() {
+         let mut core = VmCore::<3, 1>::new();

@@ -87,6 +87,8 @@ C4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体
 
 **当前独立审计（2026-10-03，Native uaccess / copyout）**：按current identity/SATP、checked range、两页MappingRecord/resident/U权限、security class、fault marker/CSR及Receive/TakeResult/FaultReceive/AuditDrain分别核对，未确认新的实现缺陷。八条命令14项既有host tests通过，其中一项仅源码字符串断言，不能代签真实RISC-V访存fault/CSR恢复；caught invariant panic原日志保留。IPC的未限定480B permit总上限与AuditDrain专用656B、完整copy helper过期production不可达注释另立[限定同步项](../native-uaccess-contract-reconciliation/proposal.md)，不改generic gate或事务顺序。[逐项报告与Git证据](reviews/20261003-native-uaccess.md)保全命令/原日志/输入SHA；独占Cargo缓存已清理。本轮无主线实现/规范正文改动，新项PROPOSED，不重开C4、不推进C5 apply或普通用户启动。
 
+**当前独立审计（2026-10-03，VM mapping / root / ASID）**：按 MM-1、tasks 2.3/2.4 和 D130 的 VM 机械部分核对 14 项条款，确认同根重复本地 table 使 detach 在清 PTE 后、shootdown 前 panic，以及跨 root 本地 table 共享使 detach/free 改动或释放 active peer 的 table。已立[限定拓扑预检项](../vm-local-table-topology-integrity/proposal.md)，状态 PROPOSED，修复未实施。60 项既有 host tests 与三项隔离当前行为观察通过；夹具直接改写 kernel-private non-leaf PTE，未证明普通用户或完整生产 D130 可达，RFENCE counter 不代表真实 ACK。[逐项报告及 Git 证据](reviews/20261003-vm-mapping.md)保全原日志、输入 SHA、两版纯 test patch；独占 Cargo target 已清理、review worktree 已归档，原 C4 fixture 保持。本轮不改主线 Rust/权威正文/预算，不代签 MM-1 全量或推进 C5 apply。
+
 **范围闸门（2026-09-09，临时§137）**：允许分别构建并验证四新root工件；只有四domain/staging、
 catalog/profile、初始授权、内核准入/回收和实际资源预算共同闭合后，才运行exact十一根test generation。
 所有新格式共用host/VU的单一wire source，不在kernel引入包解析、依赖求解或业务authority。

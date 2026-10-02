@@ -1,0 +1,4 @@
+command: du -sk /Users/lordcasser/workspace/projects/ScriptOS/target/vm-free-observation-owned-cargo
+start_utc=2026-10-02T20:54:44Z
+end_utc=2026-10-02T20:54:44Z
+rc=0

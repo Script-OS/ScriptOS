@@ -1,0 +1,31 @@
+{
+  "observed_at_utc": "2026-10-02 21:00:28 UTC",
+  "entry": {
+    "id": "01a0fe68-5ee2-73a0-9cbc-f4281a27bc4e",
+    "attachmentType": "archived_worktree",
+    "identityKey": "/Users/lordcasser/.codex/worktrees/vm-mapping-review/ScriptOS",
+    "payload": {
+      "worktree": {
+        "root": "/Users/lordcasser/.codex/worktrees/vm-mapping-review/ScriptOS",
+        "workspaceRoot": "/Users/lordcasser/.codex/worktrees/vm-mapping-review/ScriptOS",
+        "sourceCwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+        "sourceGitRoot": "/Users/lordcasser/workspace/projects/ScriptOS",
+        "worktreesRoot": "/Users/lordcasser/.codex/worktrees"
+      },
+      "pullRequests": []
+    },
+    "createdAt": 1790974648
+  },
+  "original_c4_fixture": {
+    "id": "01a0fd05-cdf4-7180-9c35-3b2db4874f3b",
+    "attachmentType": "worktree",
+    "identityKey": "/Users/lordcasser/.codex/worktrees/c4-exit-fixtures/ScriptOS",
+    "payload": {
+      "root": "/Users/lordcasser/.codex/worktrees/c4-exit-fixtures/ScriptOS",
+      "workspaceRoot": "/Users/lordcasser/.codex/worktrees/c4-exit-fixtures/ScriptOS",
+      "sourceCwd": "/Users/lordcasser/workspace/projects/ScriptOS"
+    },
+    "createdAt": 1790951411
+  },
+  "archive_reported_queued_before_final_verification": true
+}

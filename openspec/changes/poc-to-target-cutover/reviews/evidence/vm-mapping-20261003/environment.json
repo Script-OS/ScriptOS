@@ -1,0 +1,19 @@
+{
+  "observed_after_tests_at_utc": "2026-10-02T21:01:00.982770+00:00",
+  "head": "631abfab4344ef54d3019cc9dc5b0442de788bf5",
+  "tool_versions_observed_after_tests": {
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01) (Homebrew)",
+    "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05) (Homebrew)"
+  },
+  "host_test_threads_stack_bytes": 67108864,
+  "feature": "c4-memory-import",
+  "owned_cargo_targets": {
+    "/Users/lordcasser/workspace/projects/ScriptOS/target/vm-audit-owned-cargo": false,
+    "/Users/lordcasser/workspace/projects/ScriptOS/target/vm-observations-owned-cargo": false,
+    "/Users/lordcasser/workspace/projects/ScriptOS/target/vm-free-observation-owned-cargo": false
+  },
+  "worktree_path_exists": false,
+  "original_c4_fixture_exists": true,
+  "hardware_rfence_executed": false,
+  "new_implementation_patch": false
+}

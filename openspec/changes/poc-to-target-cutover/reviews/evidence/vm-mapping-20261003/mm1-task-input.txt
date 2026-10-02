@@ -1,0 +1,28 @@
+### MM-1 4KiB AddressSpace/ASID/PTE primitive
+
+- **Status**：`ACTIVE`
+- **Progress（2026-08-24）**：已实现有界 Wired+Pinned Sv39 页表池、exact
+  Table/AddressSpace generation、4KiB map/unmap/protect、W^X/NX/canonical/overflow、
+  exact active/resident virtual-hart ledger、标准 SBI RFENCE 与 HiveBase
+  `HFENCE.VVMA`/`fence.i` request-ACK closure。调度切出保留 resident，mutation 只在 exact
+  ACK 后释放 attachment/页表页/ASID；首次切入也同步 I-cache，Frozen 只允许切出。
+  `-smp 1/2/4` resource-only QEMU 已对账 target/translation-ack/icache-ack。leaf PTE 编码 workspace GPA PPN，PTE 拆除所需的
+  opaque ResidentPage identity 使用仅对有效 leaf 建项的有界稀疏派生索引，不再按
+  `页表页 × 512` 常驻第二张 dense owner 表；唯一 backing/claims authority 仍是
+  `ResidentPageAuthority`。map 使用 reversible unpublished prepare（把 exact
+  attachment slot 转为 Reserved，并可建立空页表路径）+ one-shot infallible commit；
+  外层事务失败时必须 abort 并裁剪空路径，unmap 在 shootdown 后才归还 resident
+  identity。attachment/页表页/ASID 三种预算独立耗尽，且都在 leaf 发布前结构化失败。
+  M1 profile
+  当前为 240 个页表页、1024 个有效 leaf attachment 与 256 个同时 live ASID；ASID
+  数值仍使用完整 16 位命名空间，只稀疏记录 live 集。空表裁剪、ASID 回绕不碰撞、
+  generation 耗尽退休、attachment exhaustion 原子失败与 D90 整树回收均有 host
+  test。C3 必须按正式 BootGeneration ResidentPage/commitment/recovery budget 重算这
+  三项 ceiling，并用 per-workspace vCPU route/VMID 接通正式 trap scheduler；当前 DTB
+  identity route + parked secondary 只证明 C2 transport。真实 HiveBase extent/page
+  authority 与可选 huge-leaf 合并仍待后续门。
+- **Depends on**：CORE-1、AUTH-1、LIFE-1。
+- **Goal**：保留 HiveBase 2MiB G-stage extent，但 VS 进程页切到 4KiB；建立 AddressSpace/ASID generation、`Building -> InitialLayoutSealed -> DraftBound -> Live -> Frozen -> Reclaimed`、4KiB map/unmap/protect、跨 hart shootdown、I-cache sync 和页表页 Wired+Pinned 所有权。
+- **Required gates**：T1–T5；canonical/overflow、W^X、seal 后初始 mapping mutation、guard、stale ASID、shootdown 后复用、2MiB huge leaf 拆分负向。公共 ABI 不返回 GPA/HPA。
+- **Deletes**：`map_block/unmap_block` 和用户中间表 2MiB leaf 作为正式 VM。
+

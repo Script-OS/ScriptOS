@@ -1,0 +1,4 @@
+command: du -sk target/vm-audit-owned-cargo
+start_utc=2026-10-02T20:48:51Z
+end_utc=2026-10-02T20:48:51Z
+rc=0
