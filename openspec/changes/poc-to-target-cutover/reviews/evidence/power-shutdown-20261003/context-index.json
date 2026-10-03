@@ -1,0 +1,68 @@
+[
+  {
+    "snapshot": "context/d136.txt",
+    "source": "docs/decisions/D136-bounded-asynchronous-audit.md",
+    "captured_at_utc": "2026-10-03T09:00:06.597310+00:00",
+    "bytes": 3379,
+    "sha256": "78c8ae8e9f5c9ab39c150c3cc5c8ef9c6403605b622f2c94d8e6ba86498131d3",
+    "baseline_sha256": null,
+    "initial_sha256": "13b7b7f79963458946ea406f11b994aae5e3638d748e0cd823b8160fe3bff2c6",
+    "git_status_at_capture": "?? docs/decisions/D136-bounded-asynchronous-audit.md",
+    "role": "working design context only; original authority remains in source, production implementation not activated"
+  },
+  {
+    "snapshot": "context/d138.txt",
+    "source": "docs/decisions/D138-minimal-orderly-shutdown.md",
+    "captured_at_utc": "2026-10-03T09:00:06.597310+00:00",
+    "bytes": 2164,
+    "sha256": "9726569649bab39223c484495fdbc81472379e0be4a28e3bdf80467e0aaa7c1e",
+    "baseline_sha256": null,
+    "initial_sha256": "9726569649bab39223c484495fdbc81472379e0be4a28e3bdf80467e0aaa7c1e",
+    "git_status_at_capture": "?? docs/decisions/D138-minimal-orderly-shutdown.md",
+    "role": "working design context only; original authority remains in source, production implementation not activated"
+  },
+  {
+    "snapshot": "context/shutdown-architecture.txt",
+    "source": "docs/architecture/lifecycle/shutdown-and-reboot.md",
+    "captured_at_utc": "2026-10-03T09:00:06.597310+00:00",
+    "bytes": 13807,
+    "sha256": "ebb00cd27b5199ad510618a970e2eaca250f00f61492e89a4a8a9bc7e121e68c",
+    "baseline_sha256": "bc168b865fa57b6b052a1726e77feffc4c433ded67d41fc1d78f23b6228d2ca7",
+    "initial_sha256": "ebb00cd27b5199ad510618a970e2eaca250f00f61492e89a4a8a9bc7e121e68c",
+    "git_status_at_capture": "M docs/architecture/lifecycle/shutdown-and-reboot.md",
+    "role": "working design context only; original authority remains in source, production implementation not activated"
+  },
+  {
+    "snapshot": "context/c5-proposal.txt",
+    "source": "openspec/changes/c5-orderly-shutdown/proposal.md",
+    "captured_at_utc": "2026-10-03T09:00:06.597310+00:00",
+    "bytes": 921,
+    "sha256": "4383323a882e10fadef71b7c6006e279904130343e099ce2b52f4a2c2d202cda",
+    "baseline_sha256": null,
+    "initial_sha256": "4383323a882e10fadef71b7c6006e279904130343e099ce2b52f4a2c2d202cda",
+    "git_status_at_capture": "?? openspec/changes/c5-orderly-shutdown/proposal.md",
+    "role": "working design context only; original authority remains in source, production implementation not activated"
+  },
+  {
+    "snapshot": "context/c5-design.txt",
+    "source": "openspec/changes/c5-orderly-shutdown/design.md",
+    "captured_at_utc": "2026-10-03T09:00:06.597310+00:00",
+    "bytes": 2636,
+    "sha256": "9e0884e09d2da2a1e0754c8191f37ed4052916008cce463e77daadd54b038157",
+    "baseline_sha256": null,
+    "initial_sha256": "9e0884e09d2da2a1e0754c8191f37ed4052916008cce463e77daadd54b038157",
+    "git_status_at_capture": "?? openspec/changes/c5-orderly-shutdown/design.md",
+    "role": "working design context only; original authority remains in source, production implementation not activated"
+  },
+  {
+    "snapshot": "context/c5-tasks.txt",
+    "source": "openspec/changes/c5-orderly-shutdown/tasks.md",
+    "captured_at_utc": "2026-10-03T09:00:06.597310+00:00",
+    "bytes": 1273,
+    "sha256": "ef32320f74a5f89a0811a224cbd6fea34458afd9559a71a71b6a49b9ec9bdb8a",
+    "baseline_sha256": null,
+    "initial_sha256": "ef32320f74a5f89a0811a224cbd6fea34458afd9559a71a71b6a49b9ec9bdb8a",
+    "git_status_at_capture": "?? openspec/changes/c5-orderly-shutdown/tasks.md",
+    "role": "working design context only; original authority remains in source, production implementation not activated"
+  }
+]

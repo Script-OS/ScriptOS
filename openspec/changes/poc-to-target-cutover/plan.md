@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-03，Power / shutdown）**：按POWER-1/2/3、tasks6.1–6.3、D99及最新D136/D138核对24项。正式受权poweroff/reboot、全机关闭准入与持久关闭尚未实现，既有C5 orderly-shutdown覆盖，无新缺陷另立项。[报告与证据](reviews/20261003-power-shutdown.md)沿真实handoff追踪formal HS未知扩展拒绝，区分旧POC SRST、D90后的WFI、启动Open/RecoverOpen与staging Close。盘上Clean只证明必要数据关闭持久完成，末尾维护可失；不新增reset witness或无限追写门。5项相邻声明未运行，没有Cargo/guest/签名和缓存；最小保证已确认，停止依赖/wire/预算仍待工程设计，C5 apply未开。
+
 **当前独立审计（2026-10-03，Persistent RawStore）**：按STORE-1、task2.5/5.1/5.2/5.8与RawStore架构/格式核对27项，未确认新的实现缺陷；[当前证据](../raw-store-current-evidence-reconciliation/proposal.md)、[segment代际时机](../raw-store-segment-generation-contract-reconciliation/proposal.md)、[Receipt准入I/O边界](../raw-store-receipt-admission-order-contract-reconciliation/proposal.md)分别PROPOSED未实施。六组101项host tests通过，正式bin仅静态核对两Flush/owner/Ready链；完整[报告与证据](reviews/20261003-persistent-raw-store.md)分开原C3/C4 guest与本轮host结果。未改Rust/权威规格/ABI/预算/lock/task勾选，专属缓存650112KiB已清理，不代签Grow/Close/GC、普通登录/shell/app/deps或C5 apply；并行设计增量不整体入库。
 
 **当前独立审计（2026-10-03，Block数据面）**：按DEV-1、tasks 2.1/2.2/2.3/2.4/2.8/5.2/5.8与Device/D123/D124/RawStore合同核对24项。确认[DMA发布到MMIO通知顺序缺口](../block-dma-mmio-ordering-integrity/proposal.md)，PROPOSED、未实施；post-I/O Buffer复核疑点缺正式成功Reply/RawStore恢复可达性，不混入项目。8组实际host命令34项通过（27主范围+7辅助）；原33声明保留，第8组多1项formal_runtime helper单独对账。简化RV64 Release/volatile序列编译RC0，只说明lowering，非正式ScriptOS block ELF/guest/乱序复现。[完整报告与证据](reviews/20261003-block-data-plane.md)保存输入SHA、原日志、编号源码、选择差异与cleanup。专属Cargo缓存926064KiB已清理；未改Rust/ABI/预算/锁文件/权威正文/原tasks勾选，未签名或QEMU，不开放C5 apply，保留并行M1设计。

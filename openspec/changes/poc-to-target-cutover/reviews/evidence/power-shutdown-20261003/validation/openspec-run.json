@@ -1,0 +1,16 @@
+{
+  "argv": [
+    "/Users/lordcasser/Library/npm-global/bin/openspec",
+    "validate",
+    "poc-to-target-cutover",
+    "--strict"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "started_utc": "2026-10-03T09:02:06Z",
+  "ended_utc": "2026-10-03T09:02:06Z",
+  "rc": 0,
+  "stdout_file": "openspec.stdout",
+  "stderr_file": "openspec.stderr",
+  "stdout_sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}

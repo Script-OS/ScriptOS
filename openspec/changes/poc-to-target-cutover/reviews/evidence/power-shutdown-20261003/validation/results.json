@@ -1,0 +1,601 @@
+{
+  "schema_version": 1,
+  "checked_utc": "2026-10-03T09:05:28Z",
+  "baseline_head": "d1445c956776fb10c78f0e7d5ff6e81f5f345adf",
+  "observed_head": "d1445c956776fb10c78f0e7d5ff6e81f5f345adf",
+  "strict_validation": {
+    "argv": [
+      "/Users/lordcasser/Library/npm-global/bin/openspec",
+      "validate",
+      "poc-to-target-cutover",
+      "--strict"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "started_utc": "2026-10-03T09:02:06Z",
+    "ended_utc": "2026-10-03T09:02:06Z",
+    "rc": 0,
+    "stdout_file": "openspec.stdout",
+    "stderr_file": "openspec.stderr",
+    "stdout_sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "report": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-power-shutdown.md",
+    "rows": 24,
+    "ids": [
+      "P01",
+      "P02",
+      "P03",
+      "P04",
+      "P05",
+      "P06",
+      "P07",
+      "P08",
+      "P09",
+      "P10",
+      "P11",
+      "P12",
+      "P13",
+      "P14",
+      "P15",
+      "P16",
+      "P17",
+      "P18",
+      "P19",
+      "P20",
+      "P21",
+      "P22",
+      "P23",
+      "P24"
+    ],
+    "exact_unique_P01_P24": true,
+    "markdown_local_links_checked": 1,
+    "links": [
+      {
+        "target": "evidence/power-shutdown-20261003/README.md",
+        "exists": true,
+        "resolved": "openspec/changes/poc-to-target-cutover/reviews/evidence/power-shutdown-20261003/README.md"
+      }
+    ],
+    "broken_links": [],
+    "forbidden_uncommitted_context_links": []
+  },
+  "context_snapshot_integrity": {
+    "count": 6,
+    "results": [
+      {
+        "snapshot": "context/d136.txt",
+        "source": "docs/decisions/D136-bounded-asynchronous-audit.md",
+        "expected_bytes": 3379,
+        "actual_bytes": 3379,
+        "expected_sha256": "78c8ae8e9f5c9ab39c150c3cc5c8ef9c6403605b622f2c94d8e6ba86498131d3",
+        "actual_sha256": "78c8ae8e9f5c9ab39c150c3cc5c8ef9c6403605b622f2c94d8e6ba86498131d3",
+        "exists": true,
+        "matches": true,
+        "source_git_status_at_capture": "?? docs/decisions/D136-bounded-asynchronous-audit.md"
+      },
+      {
+        "snapshot": "context/d138.txt",
+        "source": "docs/decisions/D138-minimal-orderly-shutdown.md",
+        "expected_bytes": 2164,
+        "actual_bytes": 2164,
+        "expected_sha256": "9726569649bab39223c484495fdbc81472379e0be4a28e3bdf80467e0aaa7c1e",
+        "actual_sha256": "9726569649bab39223c484495fdbc81472379e0be4a28e3bdf80467e0aaa7c1e",
+        "exists": true,
+        "matches": true,
+        "source_git_status_at_capture": "?? docs/decisions/D138-minimal-orderly-shutdown.md"
+      },
+      {
+        "snapshot": "context/shutdown-architecture.txt",
+        "source": "docs/architecture/lifecycle/shutdown-and-reboot.md",
+        "expected_bytes": 13807,
+        "actual_bytes": 13807,
+        "expected_sha256": "ebb00cd27b5199ad510618a970e2eaca250f00f61492e89a4a8a9bc7e121e68c",
+        "actual_sha256": "ebb00cd27b5199ad510618a970e2eaca250f00f61492e89a4a8a9bc7e121e68c",
+        "exists": true,
+        "matches": true,
+        "source_git_status_at_capture": "M docs/architecture/lifecycle/shutdown-and-reboot.md"
+      },
+      {
+        "snapshot": "context/c5-proposal.txt",
+        "source": "openspec/changes/c5-orderly-shutdown/proposal.md",
+        "expected_bytes": 921,
+        "actual_bytes": 921,
+        "expected_sha256": "4383323a882e10fadef71b7c6006e279904130343e099ce2b52f4a2c2d202cda",
+        "actual_sha256": "4383323a882e10fadef71b7c6006e279904130343e099ce2b52f4a2c2d202cda",
+        "exists": true,
+        "matches": true,
+        "source_git_status_at_capture": "?? openspec/changes/c5-orderly-shutdown/proposal.md"
+      },
+      {
+        "snapshot": "context/c5-design.txt",
+        "source": "openspec/changes/c5-orderly-shutdown/design.md",
+        "expected_bytes": 2636,
+        "actual_bytes": 2636,
+        "expected_sha256": "9e0884e09d2da2a1e0754c8191f37ed4052916008cce463e77daadd54b038157",
+        "actual_sha256": "9e0884e09d2da2a1e0754c8191f37ed4052916008cce463e77daadd54b038157",
+        "exists": true,
+        "matches": true,
+        "source_git_status_at_capture": "?? openspec/changes/c5-orderly-shutdown/design.md"
+      },
+      {
+        "snapshot": "context/c5-tasks.txt",
+        "source": "openspec/changes/c5-orderly-shutdown/tasks.md",
+        "expected_bytes": 1273,
+        "actual_bytes": 1273,
+        "expected_sha256": "ef32320f74a5f89a0811a224cbd6fea34458afd9559a71a71b6a49b9ec9bdb8a",
+        "actual_sha256": "ef32320f74a5f89a0811a224cbd6fea34458afd9559a71a71b6a49b9ec9bdb8a",
+        "exists": true,
+        "matches": true,
+        "source_git_status_at_capture": "?? openspec/changes/c5-orderly-shutdown/tasks.md"
+      }
+    ],
+    "all_match": true,
+    "parallel_document_context_note": "D136/D138/C5 docs are snapshots of uncommitted working design context. Current document changes are allowed; snapshot bytes are checked independently."
+  },
+  "source_slice_integrity": {
+    "count": 24,
+    "results": [
+      {
+        "source": "crates/hivebase/src/lib.rs",
+        "range": [
+          35,
+          60
+        ],
+        "declared_line_count": 26,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+        "current_source_sha256": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/hivebase/src/lib.rs",
+        "range": [
+          524,
+          537
+        ],
+        "declared_line_count": 14,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+        "current_source_sha256": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/hivebase/src/lib.rs",
+        "range": [
+          680,
+          773
+        ],
+        "declared_line_count": 94,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+        "current_source_sha256": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/hivebase/src/trap.rs",
+        "range": [
+          439,
+          470
+        ],
+        "declared_line_count": 32,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "0c0388f30a9fef039347e2077d79a20d18c58f3749866b2437869ea23712378e",
+        "current_source_sha256": "0c0388f30a9fef039347e2077d79a20d18c58f3749866b2437869ea23712378e",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/hivebase/src/boot_kernel.rs",
+        "range": [
+          2130,
+          2239
+        ],
+        "declared_line_count": 110,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "4f64fb3aba1b193ab02bfd0b5510fd5aa3e5e78a14b87ceffbf798b4dd8eaf00",
+        "current_source_sha256": "4f64fb3aba1b193ab02bfd0b5510fd5aa3e5e78a14b87ceffbf798b4dd8eaf00",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/hivebase/src/formal_start.rs",
+        "range": [
+          1,
+          27
+        ],
+        "declared_line_count": 27,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "467c6bb86965b83d8444d9c38198c11651e520123da30f14fe31b82577c2ca0f",
+        "current_source_sha256": "467c6bb86965b83d8444d9c38198c11651e520123da30f14fe31b82577c2ca0f",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/hivebase/src/formal_trap.rs",
+        "range": [
+          1,
+          109
+        ],
+        "declared_line_count": 109,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "97ab098bd53438d3412fd397230b701860bf9c74aa7e9c923b59d3a072a19fb6",
+        "current_source_sha256": "97ab098bd53438d3412fd397230b701860bf9c74aa7e9c923b59d3a072a19fb6",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/hivebase/src/raw_boot.rs",
+        "range": [
+          57,
+          98
+        ],
+        "declared_line_count": 42,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "093e01cf452792579057a903a6279430865421079c437e9a27827d5cd658a1e1",
+        "current_source_sha256": "093e01cf452792579057a903a6279430865421079c437e9a27827d5cd658a1e1",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/hivebase/src/boot_private_handoff.rs",
+        "range": [
+          1440,
+          1462
+        ],
+        "declared_line_count": 23,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "3e288d7dd57d6338c59fb891384cdbbfe49790867f981b15e59f0e12ccedc18a",
+        "current_source_sha256": "3e288d7dd57d6338c59fb891384cdbbfe49790867f981b15e59f0e12ccedc18a",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/hivebase/src/mp.rs",
+        "range": [
+          933,
+          986
+        ],
+        "declared_line_count": 54,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "cf0fa9c60f52016eb3ce4002975d238b4118f3af3ef9a339962d3215d0f91fce",
+        "current_source_sha256": "cf0fa9c60f52016eb3ce4002975d238b4118f3af3ef9a339962d3215d0f91fce",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/sos-kernel/src/console.rs",
+        "range": [
+          72,
+          98
+        ],
+        "declared_line_count": 27,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "87b722f2c42642f25d92cfe15d965fee3f7d6f8c4cf91f6688dc6b41a854c90d",
+        "current_source_sha256": "87b722f2c42642f25d92cfe15d965fee3f7d6f8c4cf91f6688dc6b41a854c90d",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/sos-kernel/src/trap.rs",
+        "range": [
+          124,
+          151
+        ],
+        "declared_line_count": 28,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "f2297521b35dd1f47818f8f430a2c1440ce045f8efd2a88dd8c84857e7bc6d56",
+        "current_source_sha256": "f2297521b35dd1f47818f8f430a2c1440ce045f8efd2a88dd8c84857e7bc6d56",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/sos-kernel/src/formal_runtime.rs",
+        "range": [
+          4648,
+          4666
+        ],
+        "declared_line_count": 19,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "current_source_sha256": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/sos-kernel/src/formal_trap.S",
+        "range": [
+          290,
+          309
+        ],
+        "declared_line_count": 20,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "7e93c531180263f3b5a6f9af782935525530c086964fef66ee919ea6baba1197",
+        "current_source_sha256": "7e93c531180263f3b5a6f9af782935525530c086964fef66ee919ea6baba1197",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/shared/src/kernel_abi.rs",
+        "range": [
+          136,
+          225
+        ],
+        "declared_line_count": 90,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "current_source_sha256": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/shared/src/raw_store.rs",
+        "range": [
+          190,
+          225
+        ],
+        "declared_line_count": 36,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce",
+        "current_source_sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/shared/src/raw_store.rs",
+        "range": [
+          5230,
+          5268
+        ],
+        "declared_line_count": 39,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce",
+        "current_source_sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/shared/src/raw_store_service.rs",
+        "range": [
+          1650,
+          1677
+        ],
+        "declared_line_count": 28,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "53e146e1832d1a29a66c1321b10ffeb7cf59377055a5bf6ccf6cb695f1275372",
+        "current_source_sha256": "53e146e1832d1a29a66c1321b10ffeb7cf59377055a5bf6ccf6cb695f1275372",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/system-services/src/bin/raw-store.rs",
+        "range": [
+          3075,
+          3111
+        ],
+        "declared_line_count": 37,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092",
+        "current_source_sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/sos-services/src/bin/service_shell.rs",
+        "range": [
+          1795,
+          1830
+        ],
+        "declared_line_count": 36,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "356767d3cec6241312395fe4b91f12c52c40115aad6cb11cb02aee12664f211a",
+        "current_source_sha256": "356767d3cec6241312395fe4b91f12c52c40115aad6cb11cb02aee12664f211a",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "crates/sos-services/src/bin/service_assembler.rs",
+        "range": [
+          278,
+          324
+        ],
+        "declared_line_count": 47,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "33b10d0a7aba43b8e7615149e182e73b5fee5ff48fbd897ee8eee596501cb812",
+        "current_source_sha256": "33b10d0a7aba43b8e7615149e182e73b5fee5ff48fbd897ee8eee596501cb812",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/plan.md",
+        "range": [
+          8284,
+          8306
+        ],
+        "declared_line_count": 23,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": false,
+        "mismatched_lines": [
+          8284,
+          8286,
+          8287,
+          8288,
+          8289,
+          8290,
+          8291,
+          8293,
+          8294,
+          8295,
+          8296,
+          8297,
+          8298,
+          8300,
+          8301,
+          8302,
+          8303,
+          8304,
+          8305,
+          8306
+        ],
+        "recorded_source_sha256": "e3c82cae569794c22bd70aca4c3bd5098ddaa3566ddc4a1fd91e59fc0c1aae3d",
+        "current_source_sha256": "6b9f74a47f43f35c7b7fb25da1c8402549094f1447e4b5c430f0e77286144b94",
+        "source_sha_matches_current": false,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/tasks.md",
+        "range": [
+          783,
+          800
+        ],
+        "declared_line_count": 18,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "cdbcc838267480722e8459086d5cee13a81c79912a51381a4bdaa300c26da1c0",
+        "current_source_sha256": "cdbcc838267480722e8459086d5cee13a81c79912a51381a4bdaa300c26da1c0",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      },
+      {
+        "source": "docs/architecture/storage/persistent-raw-store.md",
+        "range": [
+          1024,
+          1040
+        ],
+        "declared_line_count": 17,
+        "range_matches_lines": true,
+        "line_texts_match_current_source": true,
+        "mismatched_lines": [],
+        "recorded_source_sha256": "113c24c2ba215b911eee0c8eb20c540b026d178f592fd9d7c8c8c2ff26ed1866",
+        "current_source_sha256": "113c24c2ba215b911eee0c8eb20c540b026d178f592fd9d7c8c8c2ff26ed1866",
+        "source_sha_matches_current": true,
+        "captured_at_utc": "2026-10-03T09:01:00.988819+00:00"
+      }
+    ],
+    "all_ranges_and_texts_match": false,
+    "all_crates_source_hashes_match": true,
+    "documentation_source_hash_mismatches_allowed": [],
+    "documentation_source_hash_mismatches": [
+      "openspec/changes/poc-to-target-cutover/plan.md"
+    ],
+    "documentation_context_drift": [
+      {
+        "source": "openspec/changes/poc-to-target-cutover/plan.md",
+        "range": [
+          8284,
+          8306
+        ],
+        "recorded_source_sha256": "e3c82cae569794c22bd70aca4c3bd5098ddaa3566ddc4a1fd91e59fc0c1aae3d",
+        "current_source_sha256": "6b9f74a47f43f35c7b7fb25da1c8402549094f1447e4b5c430f0e77286144b94",
+        "line_texts_match_current_source": false,
+        "mismatched_line_numbers": [
+          8284,
+          8286,
+          8287,
+          8288,
+          8289,
+          8290,
+          8291,
+          8293,
+          8294,
+          8295,
+          8296,
+          8297,
+          8298,
+          8300,
+          8301,
+          8302,
+          8303,
+          8304,
+          8305,
+          8306
+        ],
+        "classification": "owned review index insertion after capture; removing exact owned_text restores captured plan SHA",
+        "current_plan_sha256": "6b9f74a47f43f35c7b7fb25da1c8402549094f1447e4b5c430f0e77286144b94",
+        "publication_working_before_sha256": "e3c82cae569794c22bd70aca4c3bd5098ddaa3566ddc4a1fd91e59fc0c1aae3d",
+        "publication_working_after_sha256": "6b9f74a47f43f35c7b7fb25da1c8402549094f1447e4b5c430f0e77286144b94",
+        "removed_exact_owned_text_sha256": "e3c82cae569794c22bd70aca4c3bd5098ddaa3566ddc4a1fd91e59fc0c1aae3d",
+        "owned_text_occurrences": 1,
+        "captured_power_heading_lines": [
+          8284,
+          8291,
+          8298
+        ],
+        "current_power_heading_lines": [
+          8286,
+          8293,
+          8300
+        ],
+        "line_offset": 2
+      }
+    ],
+    "current_crates_slices_match": true,
+    "current_documentation_slices_match": false,
+    "owned_plan_index_insertion_reconciled": true
+  },
+  "source_and_cargo_diff": {
+    "crates_tracked_diff_paths": [],
+    "cargo_tracked_diff_paths": [],
+    "unchanged": true
+  },
+  "context_documents_current_git_status": [
+    " M docs/architecture/lifecycle/shutdown-and-reboot.md",
+    "?? docs/decisions/D136-bounded-asynchronous-audit.md",
+    "?? docs/decisions/D138-minimal-orderly-shutdown.md",
+    "?? openspec/changes/c5-orderly-shutdown/design.md",
+    "?? openspec/changes/c5-orderly-shutdown/proposal.md",
+    "?? openspec/changes/c5-orderly-shutdown/tasks.md"
+  ],
+  "adjacent_tests": {
+    "treated_as_passes": false,
+    "note": "Five adjacent test declarations are source inventory only; report states they were not run."
+  },
+  "issues": [],
+  "document_context_note": "plan.md working_before_sha256 exactly matches the captured source-slices SHA. The later +2 line shift is caused by the exact owned review-index insertion recorded in publication.json; removing that one owned_text restores the captured plan SHA. This is an owned review index insertion, not an unrelated parallel 17-line change. All crate source slices/SHA and Cargo inputs remain unchanged."
+}

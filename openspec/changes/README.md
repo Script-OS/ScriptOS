@@ -109,3 +109,5 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 Block数据面已按DEV-1、tasks 2.1/2.2/2.3/2.4/2.8/5.2/5.8与D123/D124核对24项，见[报告](poc-to-target-cutover/reviews/20261003-block-data-plane.md)。确认idx→MMIO通知顺序缺口，独立PROPOSED未实施；post-I/O Buffer复核疑点未证明正式成功Reply/RawStore恢复可达，不混入实现项目。8组host命令34项通过（27主范围+7辅助，原33项声明与额外filter命中差异保留），简化RV64 lowering编译RC0不等于正式block ELF/guest。专属926064KiB Cargo缓存已清理，主源码/权威正文/原task勾选/C5 apply未改。
 
 Audit collection已按AUDIT-1、tasks 2.6/2.7/2.8/5.8与D131/record/Native ABI核对25项，见[报告](poc-to-target-cutover/reviews/20261003-audit-collection.md)。未确认新实现缺陷，record当前接线/证据说明过期独立PROPOSED未实施。32条host命令42项通过（14 codec/helper、27 arena/ledger机制、1 capability机制），另外6项Wait/uaccess overlap未运行；Audit host空main不作collector证据。没有新guest/copyout/fault/签名验证；专属934548KiB Cargo缓存已清理，原Rust/ABI/预算/权威正文/task勾选/C5 apply保持原状。
+
+PowerControl、关机/重启已按POWER-1/2/3、D99及最新D136/D138核对24项，见[报告](poc-to-target-cutover/reviews/20261003-power-shutdown.md)。正式受权poweroff/reboot与持久关闭协议尚未实现，既有C5 orderly-shutdown覆盖这些缺口，本轮没有重复立项。formal HS未知扩展失败关闭、旧SRST级联、D90后WFI与盘格式Closed分别记录；5项相邻测试声明未运行。最小关机保证已确认，精确wire/停止依赖/资源继续设计，生产apply未开；未生成Cargo缓存。
