@@ -1,0 +1,13 @@
+
+running 8 tests
+test all_sixteen_owner_subject_kind_lifetime_combinations_round_trip ... ok
+test encode_is_zero_write_on_error_and_preserves_tail_on_success ... ok
+test every_persistent_field_changes_canonical_bytes ... ok
+test independent_golden_decodes_and_round_trips_exactly ... ok
+test malformed_framing_tags_reserved_and_both_keys_are_rejected ... ok
+test rights_dependency_failures_and_all_valid_positive_shapes ... ok
+test sixty_four_byte_keys_and_unicode_are_byte_preserved_without_folding ... ok
+test zero_ids_lease_depth_and_workspace_owner_user_are_rejected_by_parse_and_validate ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

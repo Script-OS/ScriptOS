@@ -1,0 +1,50 @@
+{
+  "snapshots": [
+    {
+      "path": "openspec/changes/c5-stream-terminal-foundation/tasks.md",
+      "source_sha256": "4422780d40711b08d6af4e7538cb06f5d9437c324c66094b794183b8c857463b",
+      "first_line": 1,
+      "last_line": 16,
+      "text": "# C5 typed 标准流与可信终端底座 — 任务\n\n> 后续窗口；目前只进行设计。实施由唯一plan/tasks开窗；设计缺口不得交给实现agent猜定。每项交付回填plan，host/cross/guest/恢复证据分开。\n\n## 1. Ordered slices\n\n- [ ] 1.1 确认D3，固定所有stream/terminal wire、slots、owner与预算，同步权威接口。\n- [ ] 1.2 实现ByteChannel与WaitCore/HandleTable/D90联合提交，验证EOF/BrokenStream/partial I/O。\n- [ ] 1.3 实现UART driver和Terminal NoEnvironment trusted presentation，验证真实设备与artifact。\n- [ ] 1.4 实现有界输入输出/escape/scrollback，接SecretBuffer采集而不伪造认证。\n- [ ] 1.5 实现detached session、ControllerReady、SeatMode/epoch与失败scrub，贯通B跨VM路由。\n- [ ] 1.6 外部harness/普通Action验证流、切换、故障和资源上界，向D/G交付证据。\n\n## 2. Handoff gate\n\n- [ ] 2.1 核对M1映射、失败/重放/恢复证据及未闭门；保全输入commit和命令，清理本任务独占cargo产物；不提前宣称长期VERIFIED或M1完成。\n",
+      "text_sha256": "4422780d40711b08d6af4e7538cb06f5d9437c324c66094b794183b8c857463b",
+      "note": "parallel working design/task snapshot, not an implementation authorization"
+    },
+    {
+      "path": "openspec/changes/c5-stream-terminal-foundation/design.md",
+      "source_sha256": "0c07e8b77274942b9d2d23875cb25828e0abc777814fb4d0dec068ee24af4f03",
+      "first_line": 1,
+      "last_line": 27,
+      "text": "# C5 typed 标准流与可信终端底座 — 设计\n\n## Status\n\nPROPOSED；现有权威继续有效。建议在对应架构/规格门关闭前不能作为生产实现授权。\n\n## Context\n权威：[terminal/stream](../../../docs/architecture/system-services/terminal-and-io.md)、[D128](../../../docs/decisions/D128-interactive-activation.md)、[shell entry](../../../docs/architecture/execution/shell-and-command-execution.md)。\n前置：A/B协议、D3自举裁决、wait-terminal-snapshot-integrity修复。ByteChannel不解释文本，Terminal不持物理设备权。\n启动/Ready合同与[D3服务蓝图](../c5-service-startup-blueprint/design.md)联合固定；蓝图只消费本项真实事实，不让Terminal因声明插件而取得设备或认证authority。\n\n## Decisions\n- ByteChannel拥有两端引用、bounded buffer/credit、generation及原WaitCore readiness。单writer顺序；AtomicWriteLimit内不交错；partial I/O/WouldBlock；最后writer关闭且buffer耗尽才EOF；所有reader关闭后BrokenStream。D90关闭真实attachments。\n- I/O在effect前联合预检权限、buffer、credit与wait publication；Flush只表示provider声明的边界及Delivery/DurabilityClass，terminal flush不能成为磁盘receipt。\n- UART driver从DTB inventory取得exact device grant，IRQ只唤醒可信adapter；Terminal消费typed bytes/events，不读MMIO或按PID路由。\n- Terminal在用户存在前用NoEnvironment提供TrustedPresentation，secret采集接D的专有buffer；普通输出不能覆盖可信提示域，审计不保存密码/原始按键/屏幕bytes。\n- session绑定exact UserId/WorkspaceGeneration并以detached创建；stdio/control/events由Launch escrow进入唯一InitialHandleTable。ControllerReady核caller、startup digest与ControllerEpoch。\n- attach先关闭trusted ingress，scrub/丢弃未归属旧batch并记gap，失效旧trusted-input generation，推进SeatBindingEpoch，再启用唯一session。ready/attach失败无输入泄漏。\n- input/line/escape/event/output/scrollback/每轮CPU均有界；处理不过来backpressure，历史只能在应用到presentation后截断并显示marker。危险escape无专有授权即拒绝。\n- detach不EOF；close/provider death才SessionLost。ControllerLost交assembler，不由Terminal拉起包。Terminal在D3上层交互配置中的失败范围需按D135固定，不能因它是登录必需项就使基础OS Unhealthy；仅当前已签为required root的generation继续执行原整代合同。\n- Ctrl-C是ForegroundEpoch event，由shell对exact ProcessHandles逐一RequestStop，不引入异步signal/进程组。\n\n## Interface Gate\n固定Byte/Channel/Terminal/UART协议：op/rights、slots、transfer、read/write结果、WaitSource、credit/atomic write/所有buffer预算、Seat/Controller/Foreground/Geometry epoch和stale规则。数值配真实artifact预算；不为M1外handoff预造handle。\n\n## Validation\nhost：零credit、partial、writer泄漏、全reader关闭、copyout失败、terminal ACK。guest：真实UART、output flood/backpressure、旧epoch输入、trusted切换scrub、ready前不可读、escape伪造拒绝、provider死亡/D90。使用普通test Action，不向生产服务塞场景脚本。\n",
+      "text_sha256": "0c07e8b77274942b9d2d23875cb25828e0abc777814fb4d0dec068ee24af4f03",
+      "note": "parallel working design/task snapshot, not an implementation authorization"
+    },
+    {
+      "path": "openspec/changes/c5-native-shell-experience/tasks.md",
+      "source_sha256": "67aa6ce8db8a0949c09986471e50eddc8acb8bc887d5b1505ce9543737ab5e89",
+      "first_line": 1,
+      "last_line": 16,
+      "text": "# C5 普通 Native shell 与核心命令端到端 — 任务\n\n> 后续窗口；目前只进行设计。实施由唯一plan/tasks开窗；设计缺口不得交给实现agent猜定。每项交付回填plan，host/cross/guest/恢复证据分开。\n\n## 1. Ordered slices\n\n- [ ] 1.1 固定最小shell语法/限额、标准EntryContract和coreutils操作矩阵，映射D111第7–9项。\n- [ ] 1.2 从SDK构建ShellAction，接StartupData校验/ControllerReady/seat attach和基本REPL。\n- [ ] 1.3 接Action launch、env export/commit、DirectoryHandle cwd和最小coreutils，处理结构化错误。\n- [ ] 1.4 接文件redirection与并发ByteChannel pipeline，精确关闭多余handles并报告部分effect。\n- [ ] 1.5 接CompletionRecord/foreground stop/退出和激活失败收尾，不触发shutdown。\n- [ ] 1.6 外部harness完成真实登录应用操作及全部pipeline/terminal故障证据；snapshot/power命令随后只消费H/I已批准接口。\n\n## 2. Handoff gate\n\n- [ ] 2.1 核对M1映射、失败/重放/恢复证据及未闭门；保全输入commit和命令，清理本任务独占cargo产物；不提前宣称长期VERIFIED或M1完成。\n",
+      "text_sha256": "67aa6ce8db8a0949c09986471e50eddc8acb8bc887d5b1505ce9543737ab5e89",
+      "note": "parallel working design/task snapshot, not an implementation authorization"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "source_sha256": "4cb1e2ddf29697629fbe3ee22ddafb21ecb15baf8196a95ebd600572009fbf8b",
+      "first_line": 782,
+      "last_line": 803,
+      "text": "## 6. C5 设计门（当前窗口；生产 apply 未开）\n\n- [x] 6.0 按2026-10-03用户请求盘点M1十二项、既有代码/证据与缺口，形成[M1端到端分解](m1-e2e-plan.md)和后续changes；完成的是立项/裁决草案，不代表架构已批准、精确wire已定或实现可开。\n- [ ] 6.1 裁决 [durable Audit/self-accounting 候选](../c5-durable-audit-delivery/design.md)，落定已闭合前缀、未知后缀、exact replay 与额度确认权威；草案不能代替 ADR 或授权业务。\n- [ ] 6.2 在 6.1 完成后固定权威正文/ADR、wire/codec 和真实 C5 generation/domain/页/IO 预算，再投影登录、shell、普通 Native 与 `/app`/`/deps` 的可执行最小切片；当前不启动这些生产实现。\n- [ ] 6.3 逐项闭合[架构裁决稿D2–D5](m1-architecture-decisions.md)，消歧normal VM管理域、gateway与服务自举、clone验收和关机审计尾部；先回写权威正文/ADR，再将已满足前置的设计/实现切片投影为唯一当前窗口。各后续change中的清单现在只是有依赖的backlog。\n  - 2026-10-03：D2本机每SoS实例PM/MM/Audit范围已确认并同步D132；D4存储CoW原则已同步D133。assembler交接、clone可见对象/回收范围、D1与D5仍未确认，6.3不勾选。\n  - 同日D3：已整理[启动蓝图设计](../c5-service-startup-blueprint/design.md)，D134确认下一次启动替换；D135确认基础OSReady与上层服务编排分阶段。C4 roots重分类、基础交接、执行器/激活承载、声明化深度/可信选择仍未决，6.3不勾选。\n\n## 后续 backlog（不是当前 apply 待办）\n\n| 窗口 | 任务与开窗条件 |\n|---|---|\n| Native heap consumer | MEM-HEAP-1 的 D122/M1 切片随 NATIVE-1 消费开窗；不属于 C3，无权以当前 caller-arena 原型代替 |\n| C5 | VFS-1/2/3/4 minimal、ENV-1、STREAM-1、TERM-1、SHELL-1、POWER-1/2/3；连同 IDENTITY/ASM/NATIVE 首用户与首次普通执行，按已确认身份/终端依赖交付 |\n| C6 | 适用 T0–T4/T6、D121 资源矩阵、旧断言覆盖映射、删除清单与回滚演练 |\n| C7/M1 | FINAL-1 的 M1 删除切片与正式启动路径 M1 1–12 复验，不等待完整任务 VERIFIED 或 M1 外特性 |\n| M1 后 | WASM-1、FOCUS-1、IDENTITY-2、AUDIT-1、DEV-2、NET-1 和各任务的后置部分；完整 T5、FINAL-1 全量门及 FINAL-2 |\n\nP0-A 已完成；C1/C2 的 phase exit 和各任务已有 checkpoint 见 plan，不重新加入当前 pending tasks。\n本文件的全部切片完成只代表窗口完成。umbrella 要等 plan §1 的完整目标与 FINAL-2 达成，\n并在迁移入口、修复引用后才可归档；CLI all_done 不替代该门。\n",
+      "text_sha256": "c14271903ce870cb1c0507abc7cf1535d4c30af134c21766f59bf23cc1ebd4b4",
+      "note": "parallel working design/task snapshot, not an implementation authorization"
+    },
+    {
+      "path": "docs/roadmap/milestones/m1.md",
+      "source_sha256": "bfff3b3a7d1c1caf6f3ada8bb6f08c5cd38da35daef12647eb6a54c8c260909f",
+      "first_line": 84,
+      "last_line": 84,
+      "text": "8. **env、标准流和交互**：Workspace Environment Service 提供 base revision、session branch 与只读进程 EnvBlock；shell 是普通 Action，至少支持命令解析、`export`、cwd、启动、退出码、重定向与真实并发 pipeline；stdio 为显式 ByteSource/ByteSink，pipeline 为有界 ByteChannel；单 SYSTEM Terminal Provider/单 TerminalSession 绑定 exact `(UserId, WorkspaceGeneration)`，完成 UART adapter、trusted credential input、输入、输出与有界 backpressure。shell 校验 StartupData/initial handles并报告 `ControllerReady` 后，provider 才从 trusted presentation 切换 seat；任一时刻只有一个输入消费者。多 session、ControllerHandoff、workspace focus 切换后置。\n",
+      "text_sha256": "20289e891e1f351f91503d5047666d51ada37001c5e02f124385cfaf5b13fa29",
+      "note": "parallel working design/task snapshot, not an implementation authorization"
+    }
+  ],
+  "captured_utc": "2026-10-03T05:40:02.054836+00:00"
+}

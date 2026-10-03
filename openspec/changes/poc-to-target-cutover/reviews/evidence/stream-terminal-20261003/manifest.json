@@ -1,0 +1,131 @@
+{
+  "baseline": "b93149fc7239f6f061a1855dc887c41f63efe324",
+  "report": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-stream-terminal.md",
+    "bytes": 9119,
+    "sha256": "e734e09edcc67c53ef2a86d43ec5fdcacfd35638682064904fb928bfbae30544"
+  },
+  "files_count": 24,
+  "files": [
+    {
+      "path": "README.md",
+      "bytes": 1817,
+      "sha256": "0dba7d7f492b7a79fe5cdc5b18b13f48b440f6f6a827b7777c5a633ccf9fcbc1"
+    },
+    {
+      "path": "actual-tests.json",
+      "bytes": 7549,
+      "sha256": "bd6fd24dc98edd1699fb1b4c4999bff044a7805c6de64e10982a185022f0cf87"
+    },
+    {
+      "path": "baseline-inputs.json",
+      "bytes": 12627,
+      "sha256": "0ef4c984e7c9c2c32288ae27756cd441d2f314aeb8eaf63256060195e8d6eb21"
+    },
+    {
+      "path": "cleanup.json",
+      "bytes": 362,
+      "sha256": "74a6ba423aa2e305903af9acbb8d4d19096aaec6e215d888c7e58946ef6100d9"
+    },
+    {
+      "path": "inventory-correction.json",
+      "bytes": 355,
+      "sha256": "83291943db9e445afeda78fe69f732b2d655a5d100de780f54c6c5f1b18f29b6"
+    },
+    {
+      "path": "inventory-initial.json",
+      "bytes": 10242,
+      "sha256": "400a496865667396e2fe45dfea2f677aeee0e733f9eaa3422fb1509e6869b939"
+    },
+    {
+      "path": "inventory.json",
+      "bytes": 10796,
+      "sha256": "1a690ac78f3f6d2e1712fda40fa8f8e561059c3bb839be9da38d887bfee4473f"
+    },
+    {
+      "path": "original-copy-map.json",
+      "bytes": 1533,
+      "sha256": "28525940612c88ff278e82442a426c5d3fbb1095a009f6f4cdbc73dd344d8e58"
+    },
+    {
+      "path": "reused-packaging-evidence.json",
+      "bytes": 4006,
+      "sha256": "383033d3a9f66fc54629f0cc463c38ac76e2d8fb88c916c4d3e58226feac225b"
+    },
+    {
+      "path": "runs/01.json",
+      "bytes": 1529,
+      "sha256": "57d3f07b576f8128545def0d5218488aa8f83e67543cae70bc8ac4b8d5cfc580"
+    },
+    {
+      "path": "runs/01.stderr",
+      "bytes": 4651,
+      "sha256": "5f2211891a2e5f0a12b9417fc64644e3de4078e52eef1586e0ad05facc29a629"
+    },
+    {
+      "path": "runs/01.stdout",
+      "bytes": 732,
+      "sha256": "b9804200c402728871c6d197ed4754f848c22ff5af296eaf6d5e381bf415f64c"
+    },
+    {
+      "path": "runs/02.json",
+      "bytes": 1503,
+      "sha256": "f1daab8aa16fff05749bc3bfe9bee64299bc0bb225289657625777d9978c43ce"
+    },
+    {
+      "path": "runs/02.stderr",
+      "bytes": 4661,
+      "sha256": "9857d45640e590414c59c3075ca5e5e08459c64b03ea535b60dfff00b87f1e30"
+    },
+    {
+      "path": "runs/02.stdout",
+      "bytes": 696,
+      "sha256": "a895df046854017abf72fbce6bc7f99ad23539247a13a0f16df203981ec5b7b6"
+    },
+    {
+      "path": "runs/post-run.json",
+      "bytes": 1196,
+      "sha256": "564ecac8769b025b078d4559dbe409cffd37329a0766a16cd780e360b01c6050"
+    },
+    {
+      "path": "runs/pre-run.json",
+      "bytes": 1206,
+      "sha256": "d586fa4ae660fe108370142ba31e194a1e9d8a5fa9953d590af3f4589d9616f4"
+    },
+    {
+      "path": "runs/summary.json",
+      "bytes": 113,
+      "sha256": "148ee63b589d2ff3eb1e2bee808c8cfd31a1d9b601e878ed65843fe7f4a3bd93"
+    },
+    {
+      "path": "shared-index-scope.json",
+      "bytes": 3303,
+      "sha256": "1c4c542778b82cead72154b1a63237ee91285fa2f3bd74cf643454fa6603e9a2"
+    },
+    {
+      "path": "task-scope-snapshots.json",
+      "bytes": 11127,
+      "sha256": "d968c062917d06fef07622bdd928ffb01b4f0ad115379e742cfaa1ad06855b27"
+    },
+    {
+      "path": "validation/command.json",
+      "bytes": 501,
+      "sha256": "d842ce45fe94d214225a630abd5732b6540432e5811d0038220a6c3c4d533b8c"
+    },
+    {
+      "path": "validation/stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "validation/stdout.txt",
+      "bytes": 40,
+      "sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440"
+    },
+    {
+      "path": "verify-evidence.py",
+      "bytes": 9499,
+      "sha256": "1e01c23e316e271bdc273eed55acddbb554495a71965795b1821620b8ad15f86"
+    }
+  ]
+}

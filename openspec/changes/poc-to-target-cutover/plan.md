@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-03，标准流、terminal与pipeline）**：按STREAM-1/TERM-1/SHELL-1与M1第8项逐项核对20条，未确认新的实现缺陷。现有ByteSource/ByteSink tags、EntryContract和InitialCapabilityBindings仅固定静态输入；正式ByteChannel数据面、credit/EOF/BrokenStream、trusted TerminalSession/ControllerReady与ordinary并发pipeline仍归已有[C5 stream](../c5-stream-terminal-foundation/tasks.md)/[shell](../c5-native-shell-experience/tasks.md)后续门。新跑shared两条命令共16项codec tests通过，8项packaging checks复用上一轮且source/fixture相同，不计作本轮执行。完整[报告与证据](reviews/20261003-stream-terminal.md)区分AuditStream、legacy交互与M1单seat/session，不将后置FOCUS变为前置；owned Cargo target清理前76856KiB，已删除。未改Rust/ABI/原tasks勾选、normative正文或C5 apply；并行M1设计保留。
+
 **当前独立审计（2026-10-03，Formal调度、计时与idle）**：按CORE-1/WAIT-1、Thread/time §2.21.2/2.21.7/2.21.8逐项核对18项，没有确认新的实现缺陷。28条exact命令各选中并通过1项，分类为21项host状态fixture、2项helper、5项source/assembly字符串断言。正文未交代临时§389既有用户选择的受限readiness preemption，已立[限定文档同步项](../scheduler-readiness-preemption-contract/proposal.md)；当前formal预算的C3/C4副本补入[既有stack同步项](../kernel-stack-fact-reconciliation/proposal.md)。两项均PROPOSED、未实施。完整[报告与证据](reviews/20261003-scheduler-time.md)保留原输出、Git输入、选择历史及任务快照；owned Cargo target清理前772160KiB，已删除。host测试不代签guest CSR/WFI/SMP、运行期timer/CPU quota抢占或普通用户登录/shell/`/app`/`/deps`。权威正文、原task勾选与C5 apply不变，并行M1设计改动排除本轮提交。
 
 任务状态只使用五种值：

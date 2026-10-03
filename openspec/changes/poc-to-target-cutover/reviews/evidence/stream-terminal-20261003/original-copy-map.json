@@ -1,0 +1,56 @@
+[
+  {
+    "original": "01.json",
+    "saved": "runs/01.json",
+    "bytes": 1529,
+    "sha256": "57d3f07b576f8128545def0d5218488aa8f83e67543cae70bc8ac4b8d5cfc580"
+  },
+  {
+    "original": "01.stderr",
+    "saved": "runs/01.stderr",
+    "bytes": 4651,
+    "sha256": "5f2211891a2e5f0a12b9417fc64644e3de4078e52eef1586e0ad05facc29a629"
+  },
+  {
+    "original": "01.stdout",
+    "saved": "runs/01.stdout",
+    "bytes": 732,
+    "sha256": "b9804200c402728871c6d197ed4754f848c22ff5af296eaf6d5e381bf415f64c"
+  },
+  {
+    "original": "02.json",
+    "saved": "runs/02.json",
+    "bytes": 1503,
+    "sha256": "f1daab8aa16fff05749bc3bfe9bee64299bc0bb225289657625777d9978c43ce"
+  },
+  {
+    "original": "02.stderr",
+    "saved": "runs/02.stderr",
+    "bytes": 4661,
+    "sha256": "9857d45640e590414c59c3075ca5e5e08459c64b03ea535b60dfff00b87f1e30"
+  },
+  {
+    "original": "02.stdout",
+    "saved": "runs/02.stdout",
+    "bytes": 696,
+    "sha256": "a895df046854017abf72fbce6bc7f99ad23539247a13a0f16df203981ec5b7b6"
+  },
+  {
+    "original": "post-run.json",
+    "saved": "runs/post-run.json",
+    "bytes": 1196,
+    "sha256": "564ecac8769b025b078d4559dbe409cffd37329a0766a16cd780e360b01c6050"
+  },
+  {
+    "original": "pre-run.json",
+    "saved": "runs/pre-run.json",
+    "bytes": 1206,
+    "sha256": "d586fa4ae660fe108370142ba31e194a1e9d8a5fa9953d590af3f4589d9616f4"
+  },
+  {
+    "original": "summary.json",
+    "saved": "runs/summary.json",
+    "bytes": 113,
+    "sha256": "148ee63b589d2ff3eb1e2bee808c8cfd31a1d9b601e878ed65843fe7f4a3bd93"
+  }
+]

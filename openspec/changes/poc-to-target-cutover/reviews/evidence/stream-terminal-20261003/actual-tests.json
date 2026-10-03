@@ -1,0 +1,171 @@
+{
+  "commands": 2,
+  "selected": 16,
+  "passed": 16,
+  "failed": 0,
+  "ignored": 0,
+  "zero_selected": 0,
+  "tests": [
+    {
+      "command": 1,
+      "binary": "entry_contract",
+      "name": "endpoint_requires_each_interface_component_and_other_types_forbid_them",
+      "source": "crates/shared/tests/entry_contract.rs",
+      "source_sha256": "00aaa24784e18516b19f306af0ee2f5d569c180112eb99157474088ce7332192",
+      "line": 251,
+      "declaration": "fn endpoint_requires_each_interface_component_and_other_types_forbid_them() {",
+      "classification": "host_codec_fixture"
+    },
+    {
+      "command": 1,
+      "binary": "entry_contract",
+      "name": "entry_specific_covers_all_known_types_and_unknown_wire_tags",
+      "source": "crates/shared/tests/entry_contract.rs",
+      "source_sha256": "00aaa24784e18516b19f306af0ee2f5d569c180112eb99157474088ce7332192",
+      "line": 220,
+      "declaration": "fn entry_specific_covers_all_known_types_and_unknown_wire_tags() {",
+      "classification": "host_codec_fixture"
+    },
+    {
+      "command": 1,
+      "binary": "entry_contract",
+      "name": "environment_keys_are_exact_sorted_ascii_and_no_environment_has_no_table",
+      "source": "crates/shared/tests/entry_contract.rs",
+      "source_sha256": "00aaa24784e18516b19f306af0ee2f5d569c180112eb99157474088ce7332192",
+      "line": 414,
+      "declaration": "fn environment_keys_are_exact_sorted_ascii_and_no_environment_has_no_table() {",
+      "classification": "host_codec_fixture"
+    },
+    {
+      "command": 1,
+      "binary": "entry_contract",
+      "name": "exact_capacities_and_24_bit_slots_preserve_output_atomicity",
+      "source": "crates/shared/tests/entry_contract.rs",
+      "source_sha256": "00aaa24784e18516b19f306af0ee2f5d569c180112eb99157474088ce7332192",
+      "line": 363,
+      "declaration": "fn exact_capacities_and_24_bit_slots_preserve_output_atomicity() {",
+      "classification": "host_codec_fixture"
+    },
+    {
+      "command": 1,
+      "binary": "entry_contract",
+      "name": "independent_golden_covers_header_slots_endpoint_and_environment_key",
+      "source": "crates/shared/tests/entry_contract.rs",
+      "source_sha256": "00aaa24784e18516b19f306af0ee2f5d569c180112eb99157474088ce7332192",
+      "line": 63,
+      "declaration": "fn independent_golden_covers_header_slots_endpoint_and_environment_key() {",
+      "classification": "host_codec_fixture"
+    },
+    {
+      "command": 1,
+      "binary": "entry_contract",
+      "name": "malformed_headers_slots_lengths_and_truncated_bodies_never_panic",
+      "source": "crates/shared/tests/entry_contract.rs",
+      "source_sha256": "00aaa24784e18516b19f306af0ee2f5d569c180112eb99157474088ce7332192",
+      "line": 287,
+      "declaration": "fn malformed_headers_slots_lengths_and_truncated_bodies_never_panic() {",
+      "classification": "host_codec_fixture"
+    },
+    {
+      "command": 1,
+      "binary": "entry_contract",
+      "name": "purposes_enforce_type_uniqueness_and_presence_on_both_paths",
+      "source": "crates/shared/tests/entry_contract.rs",
+      "source_sha256": "00aaa24784e18516b19f306af0ee2f5d569c180112eb99157474088ce7332192",
+      "line": 140,
+      "declaration": "fn purposes_enforce_type_uniqueness_and_presence_on_both_paths() {",
+      "classification": "host_codec_fixture"
+    },
+    {
+      "command": 1,
+      "binary": "entry_contract",
+      "name": "startup_check_matches_id_environment_and_rejects_boot_provisioning",
+      "source": "crates/shared/tests/entry_contract.rs",
+      "source_sha256": "00aaa24784e18516b19f306af0ee2f5d569c180112eb99157474088ce7332192",
+      "line": 457,
+      "declaration": "fn startup_check_matches_id_environment_and_rejects_boot_provisioning() {",
+      "classification": "host_codec_fixture"
+    },
+    {
+      "command": 2,
+      "binary": "assembly_data_grant",
+      "name": "all_sixteen_owner_subject_kind_lifetime_combinations_round_trip",
+      "source": "crates/shared/tests/assembly_data_grant.rs",
+      "source_sha256": "162008f72a3e0d43082285fff800d79a0a43efe2084bc9e592cb7cbb33c891c0",
+      "line": 76,
+      "declaration": "fn all_sixteen_owner_subject_kind_lifetime_combinations_round_trip() {",
+      "classification": "host_codec_fixture"
+    },
+    {
+      "command": 2,
+      "binary": "assembly_data_grant",
+      "name": "encode_is_zero_write_on_error_and_preserves_tail_on_success",
+      "source": "crates/shared/tests/assembly_data_grant.rs",
+      "source_sha256": "162008f72a3e0d43082285fff800d79a0a43efe2084bc9e592cb7cbb33c891c0",
+      "line": 457,
+      "declaration": "fn encode_is_zero_write_on_error_and_preserves_tail_on_success() {",
+      "classification": "host_codec_fixture"
+    },
+    {
+      "command": 2,
+      "binary": "assembly_data_grant",
+      "name": "every_persistent_field_changes_canonical_bytes",
+      "source": "crates/shared/tests/assembly_data_grant.rs",
+      "source_sha256": "162008f72a3e0d43082285fff800d79a0a43efe2084bc9e592cb7cbb33c891c0",
+      "line": 105,
+      "declaration": "fn every_persistent_field_changes_canonical_bytes() {",
+      "classification": "host_codec_fixture"
+    },
+    {
+      "command": 2,
+      "binary": "assembly_data_grant",
+      "name": "independent_golden_decodes_and_round_trips_exactly",
+      "source": "crates/shared/tests/assembly_data_grant.rs",
+      "source_sha256": "162008f72a3e0d43082285fff800d79a0a43efe2084bc9e592cb7cbb33c891c0",
+      "line": 68,
+      "declaration": "fn independent_golden_decodes_and_round_trips_exactly() {",
+      "classification": "host_codec_fixture"
+    },
+    {
+      "command": 2,
+      "binary": "assembly_data_grant",
+      "name": "malformed_framing_tags_reserved_and_both_keys_are_rejected",
+      "source": "crates/shared/tests/assembly_data_grant.rs",
+      "source_sha256": "162008f72a3e0d43082285fff800d79a0a43efe2084bc9e592cb7cbb33c891c0",
+      "line": 202,
+      "declaration": "fn malformed_framing_tags_reserved_and_both_keys_are_rejected() {",
+      "classification": "host_codec_fixture"
+    },
+    {
+      "command": 2,
+      "binary": "assembly_data_grant",
+      "name": "rights_dependency_failures_and_all_valid_positive_shapes",
+      "source": "crates/shared/tests/assembly_data_grant.rs",
+      "source_sha256": "162008f72a3e0d43082285fff800d79a0a43efe2084bc9e592cb7cbb33c891c0",
+      "line": 322,
+      "declaration": "fn rights_dependency_failures_and_all_valid_positive_shapes() {",
+      "classification": "host_codec_fixture"
+    },
+    {
+      "command": 2,
+      "binary": "assembly_data_grant",
+      "name": "sixty_four_byte_keys_and_unicode_are_byte_preserved_without_folding",
+      "source": "crates/shared/tests/assembly_data_grant.rs",
+      "source_sha256": "162008f72a3e0d43082285fff800d79a0a43efe2084bc9e592cb7cbb33c891c0",
+      "line": 425,
+      "declaration": "fn sixty_four_byte_keys_and_unicode_are_byte_preserved_without_folding() {",
+      "classification": "host_codec_fixture"
+    },
+    {
+      "command": 2,
+      "binary": "assembly_data_grant",
+      "name": "zero_ids_lease_depth_and_workspace_owner_user_are_rejected_by_parse_and_validate",
+      "source": "crates/shared/tests/assembly_data_grant.rs",
+      "source_sha256": "162008f72a3e0d43082285fff800d79a0a43efe2084bc9e592cb7cbb33c891c0",
+      "line": 245,
+      "declaration": "fn zero_ids_lease_depth_and_workspace_owner_user_are_rejected_by_parse_and_validate() {",
+      "classification": "host_codec_fixture"
+    }
+  ],
+  "note": "This turn actual executions; only codecs/contracts, not stream or terminal runtime"
+}

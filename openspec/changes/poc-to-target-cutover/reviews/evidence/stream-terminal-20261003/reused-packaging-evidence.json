@@ -1,0 +1,79 @@
+{
+  "baseline": "b855a8840a3a16889e3d8a00dafc90b0dd4d443a",
+  "this_audit_baseline": "b93149fc7239f6f061a1855dc887c41f63efe324",
+  "not_rerun": true,
+  "reused_passes": 8,
+  "scope": "Initial capability packaging checks; prior raw stdout selected/passed; source and fixtures unchanged through this audit baseline",
+  "evidence_files": {
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/dependency-native-load-20261003/manifest.json": {
+      "bytes": 5107,
+      "sha256": "4235690e4852aed018efef39b9a056859e939521ecd8181203bf2825a36e19f9"
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/dependency-native-load-20261003/actual-tests.json": {
+      "bytes": 28828,
+      "sha256": "eb6448fce0b28f1c33ab19485bd34e953f420a6bcda73a5dd386831eb82f71a1"
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/dependency-native-load-20261003/runs/pre-run.json": {
+      "bytes": 1267,
+      "sha256": "1017fbd40d1ba93b9467d814da2e07f179d27bdba4c678d3f5339d93e7add2c3"
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/dependency-native-load-20261003/runs/01.json": {
+      "bytes": 23867,
+      "sha256": "bf3225f3a04a4cb5ebef1a5df3a44cdc1ec3ff922e387017a00bda62413b6d27"
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/dependency-native-load-20261003/runs/01.stdout": {
+      "bytes": 10733,
+      "sha256": "54c682ad8c55646cea89476301fcc0f09d1df4bf220bb2e56483e7dbdc2952d7"
+    }
+  },
+  "runs": [
+    {
+      "command": "01",
+      "binary": "tests/dependency_resources_services.rs",
+      "source": "crates/packaging/tests/dependency_resources_services.rs",
+      "source_sha256": "143df3b8bafa91ecbc778bf4687573208ac01c14f164c3ea2010c6f70df5437e",
+      "declarations": [
+        {
+          "name": "native_service_assembly::initial_capability_bindings_check_named_grant_types_refs_and_transfer_modes",
+          "line": 7549,
+          "declaration": "fn initial_capability_bindings_check_named_grant_types_refs_and_transfer_modes() {"
+        },
+        {
+          "name": "native_service_assembly::initial_capability_bindings_retain_complete_core_service_and_namespace_inputs",
+          "line": 7409,
+          "declaration": "fn initial_capability_bindings_retain_complete_core_service_and_namespace_inputs() {"
+        },
+        {
+          "name": "native_service_assembly::initial_capability_bindings_reject_domain_namespace_and_source_mismatches",
+          "line": 7481,
+          "declaration": "fn initial_capability_bindings_reject_domain_namespace_and_source_mismatches() {"
+        },
+        {
+          "name": "native_service_assembly::initial_capability_bindings_require_exact_coverage_and_required_presence",
+          "line": 7432,
+          "declaration": "fn initial_capability_bindings_require_exact_coverage_and_required_presence() {"
+        },
+        {
+          "name": "native_service_assembly::initial_capability_service_choice_changes_do_not_invalidate_equal_namespace_content",
+          "line": 7989,
+          "declaration": "fn initial_capability_service_choice_changes_do_not_invalidate_equal_namespace_content() {"
+        },
+        {
+          "name": "native_service_assembly::initial_capability_limits_preserve_cap_transfer_and_rpc_depth_as_separate_domains",
+          "line": 7694,
+          "declaration": "fn initial_capability_limits_preserve_cap_transfer_and_rpc_depth_as_separate_domains() {"
+        },
+        {
+          "name": "native_service_assembly::initial_capability_provider_source_matches_exact_entry_interface_and_receiving_rights",
+          "line": 7851,
+          "declaration": "fn initial_capability_provider_source_matches_exact_entry_interface_and_receiving_rights() {"
+        },
+        {
+          "name": "native_service_assembly::initial_capability_transfer_rejects_borrow_and_boot_only_handles",
+          "line": 7785,
+          "declaration": "fn initial_capability_transfer_rejects_borrow_and_boot_only_handles() {"
+        }
+      ]
+    }
+  ]
+}

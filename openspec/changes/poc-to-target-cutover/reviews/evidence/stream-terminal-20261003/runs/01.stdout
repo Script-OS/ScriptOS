@@ -1,0 +1,13 @@
+
+running 8 tests
+test endpoint_requires_each_interface_component_and_other_types_forbid_them ... ok
+test entry_specific_covers_all_known_types_and_unknown_wire_tags ... ok
+test environment_keys_are_exact_sorted_ascii_and_no_environment_has_no_table ... ok
+test exact_capacities_and_24_bit_slots_preserve_output_atomicity ... ok
+test independent_golden_covers_header_slots_endpoint_and_environment_key ... ok
+test malformed_headers_slots_lengths_and_truncated_bodies_never_panic ... ok
+test purposes_enforce_type_uniqueness_and_presence_on_both_paths ... ok
+test startup_check_matches_id_environment_and_rejects_boot_provisioning ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
