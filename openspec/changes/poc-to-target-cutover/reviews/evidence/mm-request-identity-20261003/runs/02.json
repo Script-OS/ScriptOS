@@ -1,0 +1,42 @@
+{
+  "number": "02",
+  "checkout": "root",
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "sos-kernel",
+    "--lib",
+    "--features",
+    "formal-c3,c4-memory-import",
+    "boot_generation::tests::production_driver_maps_mmio_from_layout_reservation_without_ready",
+    "--",
+    "--exact",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-request-identity-root-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T04:03:05.776331+00:00",
+  "end_utc": "2026-10-03T04:03:19.573918+00:00",
+  "rc": 0,
+  "stdout_file": "02.stdout",
+  "stderr_file": "02.stderr",
+  "stdout_sha256": "3f09b2c02edd2c9e27e0ecbcfcba7f4d4e17e1f5dc1a19d31eede95cf8b474cd",
+  "stderr_sha256": "d7ab4e1c23418502133aa5d38b599554dfcf6af0129bb62754f61f65ba533600",
+  "running_lines": [
+    "running 1 test"
+  ],
+  "test_lines": [
+    "test boot_generation::tests::production_driver_maps_mmio_from_layout_reservation_without_ready ... ok",
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.06s"
+  ],
+  "result_lines": [
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.06s"
+  ],
+  "diagnostic_lines": []
+}

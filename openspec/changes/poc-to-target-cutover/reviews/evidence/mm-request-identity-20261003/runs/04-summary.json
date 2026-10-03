@@ -1,0 +1,6 @@
+{
+  "run": "04.json",
+  "pre": "04-pre.json",
+  "post": "04-post.json",
+  "selected_passed_with_three_diagnostics": true
+}

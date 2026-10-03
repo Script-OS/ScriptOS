@@ -32,6 +32,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`boot-precontent-backing-cleanup/`](boot-precontent-backing-cleanup/proposal.md) | Boot Materializing 页经正式 cleanup 入口关闭 BackingLive | PROPOSED；两项隔离 host 观察已复验，尚未修复，正常 C4 与 C5 门不变。 |
 | [`boot-memory-import-profile-contract/`](boot-memory-import-profile-contract/proposal.md) | MM import 当前 C3/C4格式、domain与容量契约对账 | PROPOSED；限定正文副本，C4 exact codec/profile host 已复验，未改格式/预算或实施同步。 |
 | [`mm-import-window-retirement-contract/`](mm-import-window-retirement-contract/proposal.md) | 全窗PTE close、逐页recycle与最终Ready提交点对账 | PROPOSED；规范全批推进与实现逐页进度冲突，未改正文/运行语义或C5 apply。 |
+| [`mm-pinned-dma-request-identity/`](mm-pinned-dma-request-identity/proposal.md) | Pinned DMA接入MM原Process/request受理事实 | PROPOSED；12项审计、13项既有host tests与1项三case错误观察已保全，未实施。 |
 | [`bulk-profile-single-publication/`](bulk-profile-single-publication/proposal.md) | 同一 bulk profile 的单次发布与原 request 恢复 | PROPOSED；18项审计、15项既有host tests及2项错误现状观察已保全，未实施。 |
 | [`mm-commitment-candidate-overflow/`](mm-commitment-candidate-overflow/proposal.md) | MM四态候选分账合计的溢出拒绝 | PROPOSED；15项既有host tests与4个当前panic观察已保全，未修复，不代签生产接线。 |
 

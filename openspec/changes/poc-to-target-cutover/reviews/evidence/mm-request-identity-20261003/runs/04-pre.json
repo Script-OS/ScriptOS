@@ -1,0 +1,11 @@
+{
+  "utc": "2026-10-03T04:04:50.726131+00:00",
+  "head": "277731d4afc15872a4e798809cbfee8bfc568925",
+  "source_sha256": {
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+    "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+    "crates/system-services/src/mm_registry.rs": "c6eb2d0c846cb1c4addb2e0c10bada999c69d5c18e928202d4243f533643e251"
+  },
+  "target": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-request-identity-observation-owned-cargo",
+  "target_exists": true
+}

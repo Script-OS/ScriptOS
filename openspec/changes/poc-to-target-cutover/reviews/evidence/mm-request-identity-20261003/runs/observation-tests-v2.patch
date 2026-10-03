@@ -1,0 +1,79 @@
+diff --git a/crates/system-services/src/mm_registry.rs b/crates/system-services/src/mm_registry.rs
+index ed142269..8833c679 100644
+--- a/crates/system-services/src/mm_registry.rs
++++ b/crates/system-services/src/mm_registry.rs
+@@ -2990,4 +2990,74 @@ mod tests {
+             Err(MmRuntimeLayoutError::WrongPhase)
+         );
+     }
++
++    // Audit diagnostic only: accepted second provisioning is the current behavior, not a fix.
++    #[test]
++    fn review_bulk_profile_second_request_observation() {
++        let mut registry = MmBootRegistry::<2, 2, 2>::new();
++        let mut words = bulk_fixture();
++        // A valid alternative host import policy with capacity for two three-page placements.
++        // Production policy, mechanisms, source fixture and workspace limits are unchanged.
++        #[cfg(feature = "c4-memory-import")]
++        {
++            let owner = BOOT_MEMORY_IMPORT_HEADER_WORDS
++                + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS
++                + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS;
++            words[owner + 16] = 7;
++            let transfer = compute_transfer_digest(&words);
++            put_digest(&mut words, 18, transfer);
++        }
++        let view = BootMemoryImportStreamView::parse(&words).unwrap();
++        registry.stage(view).unwrap();
++        registry.mark_ready().unwrap();
++        let caller = bulk_caller();
++        let key = BulkBufferProfileKey::new(17).unwrap();
++        let first = projection(registry.prepare_degraded_bulk_buffer_window_reservation(caller, request(1), key).unwrap());
++        let first_record = first.record();
++        let first = registry.commit_bulk_buffer_window_publication(first,
++            RawHandle::new(7, 1, HandleType::Buffer).unwrap(),
++            first_record.bulk_buffer_target().unwrap().owner_gva(),
++            first_record.bulk_buffer_target().unwrap().length());
++        let second = projection(registry.prepare_degraded_bulk_buffer_window_reservation(caller, request(2), key).unwrap());
++        let second_record = second.record();
++        assert_ne!(first.id(), second_record.id());
++        assert_ne!(first.region().start(), second_record.region().start());
++        assert_eq!(first.bulk_buffer_target(), second_record.bulk_buffer_target());
++        assert_eq!(registry.runtime_layout_count(), 2);
++        std::println!("MM_BULK_PROFILE_DIAGNOSTIC accepted_second_request=true declared_owner_virtual_pages=7 runtime_layouts=2 first_slot={} second_slot={} profile_key=17",
++            first.id().slot(), second_record.id().slot());
++    }
++
++    // Audit observation only: these valid envelopes currently pass the DMA identity path.
++    #[test]
++    fn review_pinned_dma_request_namespace_observation() {
++        let mut registry = MmBootRegistry::<1, 1, 1>::new();
++        registry.stage(BootMemoryImportStreamView::parse(&fixture()).unwrap()).unwrap();
++        registry.mark_ready().unwrap();
++        let caller = driver_caller();
++        let prepared = projection(registry.prepare_degraded_device_layout_reservation(
++            caller, request(2), spec(1, 12, true)).unwrap());
++        registry.commit_device_layout_projection(prepared);
++        assert_eq!(registry.layout(0).unwrap().request_high_water, 2);
++        let reserve = shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT;
++        let dma = shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW;
++        let allowed = [MmSystemMemoryOperations::new(&[reserve, dma]).unwrap()];
++        for raw in [1, 2, 3] {
++            let request = shared::memory_service::MmSystemMemoryRequest::AcquirePinnedDmaWindow {
++                request: request(raw),
++                profile_key: shared::kernel_abi::DmaWindowProfileKey::new(1).unwrap(),
++            };
++            let mut envelope = mm_envelope(caller, dma);
++            envelope.inline_count = 2;
++            envelope.inline_words[..2].copy_from_slice(&request.inline_words());
++            registry.authorize_system_memory_request(envelope, &allowed).unwrap();
++            assert_eq!(shared::memory_service::MmSystemMemoryRequest::decode(envelope).unwrap(), request);
++            let (target, address_space) = registry.driver_dma_window_target(caller).unwrap();
++            assert_eq!(target.process().slot, caller.process_slot);
++            assert_eq!(address_space, registry.layout(0).unwrap().address_space());
++            assert_eq!(registry.layout(0).unwrap().request_high_water, 2);
++            std::println!("MM_REQUEST_NAMESPACE_DIAGNOSTIC device_request=2 dma_request={} authenticated_decoded_target=true high_water=2", raw);
++        }
++        assert_eq!(registry.runtime_layout_count(), 1);
++    }
+ }

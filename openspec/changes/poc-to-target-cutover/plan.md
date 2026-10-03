@@ -77,6 +77,8 @@ C4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体
 
 当前实现事实：Package Entry 的 MMNativeHeap scratch 在 Ready 前核全历史成功闭包与当前 catalog/current trust；assembler preparation 的 heap 在 Ready 前 dealloc/decommit/release。正常消费者与 all-Ready 后 assembler 退出均有直接 Native 证据；该事实不授予用户激活。
 
+**当前独立审计（2026-10-03，SystemMemory请求身份）**：按tasks 5.1/5.2/5.8补查12项跨operation身份边界，确认Pinned DMA adapter未接入原MM请求高水位/受理事实，已立[限定修正项](../mm-pinned-dma-request-identity/proposal.md)，PROPOSED、未实施。[逐项报告与证据](reviews/20261003-mm-request-identity.md)保全13项既有host tests、一项三case错误现状观察、编译失败及摘要更正。观察限于MM authorization/decode/target；独立kernel三根fixture不代签完整MM binary、十一根C4或硬件。两个专属Cargo target共1270556KiB已清理；旧观察保留但本轮过滤，工作树继续受pinned保护。ordinary D90、完整用户启动及C5 apply另行验收。
+
 **当前独立审计（2026-10-03，Ready后普通SYSTEM MM请求）**：按tasks 5.1/5.2/5.8与MM-2/DEV-1核对18项，确认换用新request id可再次发布同一bulk profile，已立[单次发布修正项](../bulk-profile-single-publication/proposal.md)，PROPOSED、未实施。[逐项报告与证据](reviews/20261003-mm-system-runtime.md)保存15项既有host tests、两项独立错误现状观察及全部零选/编译/额度拒绝记录。MM合法7页输入和kernel三根host夹具分别证明admission/publication缺口，不代签真实十一根C4、硬件或C5登录/shell/`/app`/`/deps`。本轮仅增审计与提案，保留并行M1架构文档；两个专属Cargo target共1820068KiB已清理，test-only工作树因pinned保护继续保留。
 
 **当前独立审计（2026-10-03，MM四态与栈增长纯机制）**：按MM-2/PAGER-2核对18项region authority、checked记账、exact token、same-page coalescing与frontier提交点，确认候选Preserve/resident分账合计尚未验证时调用带expect的观察器，越界先panic而非OverCommitted，已立[限定修正项](../mm-commitment-candidate-overflow/proposal.md)，PROPOSED、未实施。14项原模块tests与1项kernel host闭环通过；debug/release各两个公开API错误现状观察不计入通过测试，未申请真实backing。完整[逐项报告与证据](reviews/20261003-mm-core.md)保全命令、harness/lock、原stderr及源码SHA；owned target清理前807764KiB，已删除。该纯机制尚未接入production trap/IPC，不代签MM-2/PAGER-2全量、C4启动或C5 apply/登录/shell/`/app`/`/deps`。

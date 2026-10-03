@@ -1,0 +1,52 @@
+{
+  "number": "01",
+  "checkout": "root",
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "scriptos-system-services",
+    "--lib",
+    "--features",
+    "c4-memory-import",
+    "mm_registry::tests::",
+    "--",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-request-identity-root-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T04:02:58.243965+00:00",
+  "end_utc": "2026-10-03T04:03:05.775890+00:00",
+  "rc": 0,
+  "stdout_file": "01.stdout",
+  "stderr_file": "01.stderr",
+  "stdout_sha256": "a9aa38cedc5f3e05507666e47e555f1fbfda0bcd8ac67d47ff66858932abc8a4",
+  "stderr_sha256": "e34e472abf0be37c68892824b2322137a7c17e455ac40678c1a9dd782bd9b2e1",
+  "running_lines": [
+    "running 12 tests"
+  ],
+  "test_lines": [
+    "test mm_registry::tests::bulk_reservation_uses_provider_layout_and_replays_one_published_buffer ... ok",
+    "test mm_registry::tests::bulk_target_derives_both_address_spaces_from_the_sealed_registry ... ok",
+    "test mm_registry::tests::c4_stage_rejects_child_or_workspace_exhaustion_without_publishing_records ... ok",
+    "test mm_registry::tests::caller_identity_is_derived_from_the_active_boot_root_and_then_bound ... ok",
+    "test mm_registry::tests::candidate_owns_records_and_activation_is_monotonic ... ok",
+    "test mm_registry::tests::capacity_failure_is_effect_free_and_final_registry_is_not_a_stream_shadow ... ok",
+    "test mm_registry::tests::definitive_bulk_projection_abort_restores_the_exact_owner_request ... ok",
+    "test mm_registry::tests::runtime_projection_abort_release_and_generation_reuse_are_atomic ... ok",
+    "test mm_registry::tests::runtime_reservation_budget_is_generation_wide ... ok",
+    "test mm_registry::tests::system_memory_gate_rejects_disallowed_operations_without_reservation_mutation ... ok",
+    "test mm_registry::tests::system_memory_gate_rejects_identity_drift_only_after_rebinding_both_subject_fields ... ok",
+    "test mm_registry::tests::system_memory_gate_validates_phase_envelope_and_per_root_policy_shape ... ok",
+    "test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 253 filtered out; finished in 0.00s"
+  ],
+  "result_lines": [
+    "test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 253 filtered out; finished in 0.00s"
+  ],
+  "diagnostic_lines": []
+}

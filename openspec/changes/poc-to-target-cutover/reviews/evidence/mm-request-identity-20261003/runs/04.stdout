@@ -1,0 +1,9 @@
+
+running 1 test
+test mm_registry::tests::review_pinned_dma_request_namespace_observation ... MM_REQUEST_NAMESPACE_DIAGNOSTIC device_request=2 dma_request=1 authenticated_decoded_target=true high_water=2
+MM_REQUEST_NAMESPACE_DIAGNOSTIC device_request=2 dma_request=2 authenticated_decoded_target=true high_water=2
+MM_REQUEST_NAMESPACE_DIAGNOSTIC device_request=2 dma_request=3 authenticated_decoded_target=true high_water=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 266 filtered out; finished in 0.00s
+

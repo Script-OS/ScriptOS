@@ -1,0 +1,51 @@
+{
+  "baseline": "4e3a66f2c0854a0e429d8b3a39e296ee884228a3",
+  "owned_non_evidence_paths": [
+    "openspec/changes/mm-pinned-dma-request-identity/.openspec.yaml",
+    "openspec/changes/mm-pinned-dma-request-identity/proposal.md",
+    "openspec/changes/mm-pinned-dma-request-identity/design.md",
+    "openspec/changes/mm-pinned-dma-request-identity/tasks.md",
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-request-identity.md",
+    "openspec/changes/README.md",
+    "openspec/changes/poc-to-target-cutover/plan.md"
+  ],
+  "evidence_prefix": "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-request-identity-20261003",
+  "implementation_changed": false,
+  "owned_file_blobs": {
+    "openspec/changes/mm-pinned-dma-request-identity/.openspec.yaml": {
+      "git_blob": "779585406af5a2eaab05ddf5cadb3896876b3ceb",
+      "sha256": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+      "bytes": 57
+    },
+    "openspec/changes/mm-pinned-dma-request-identity/proposal.md": {
+      "git_blob": "4d9806ad4932f34ef032e7757b710a14e7b0a488",
+      "sha256": "c7edab5945a943ebb1db47df60dc2a530effbe9021b2e1ce62646ab02350d9a9",
+      "bytes": 2131
+    },
+    "openspec/changes/mm-pinned-dma-request-identity/design.md": {
+      "git_blob": "05adf0a854e95c1b9a6492cccec5228cbe96125b",
+      "sha256": "7338264313970b0071e841afb4d73f91683977bf2422e0812fd94af868070dee",
+      "bytes": 2432
+    },
+    "openspec/changes/mm-pinned-dma-request-identity/tasks.md": {
+      "git_blob": "826f2ee3f1cfbcf24cedb7735af6e0b6004a3987",
+      "sha256": "559a9aa5dd949ac0759d42b6f90dbebb9b5b5e887d02ac20d0b8f3b3b4fa41d0",
+      "bytes": 775
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-request-identity.md": {
+      "git_blob": "b39b9dabcc9e65a29ec57159e6ac9a43af6939f5",
+      "sha256": "3195402349725b844a380b73f501e4ad712795bce9ac0860de700fdbd0696ce5",
+      "bytes": 4671
+    },
+    "openspec/changes/README.md": {
+      "git_blob": "bf2a28cfcff18c2ccd12aa3b0c23622b9c31af6c",
+      "sha256": "29be5ce4890985f68c0e49d9a333ac290d1b4c14e53d5b4a92857632b10a2fff",
+      "bytes": 17016
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "git_blob": "1852c3848bde85e8cf66699846a8177f18e465c7",
+      "sha256": "0f6dba09053d6833005be0a5dea6c651c12921755223a1a46cdf7854b7b18e58",
+      "bytes": 994461
+    }
+  }
+}

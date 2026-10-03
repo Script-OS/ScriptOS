@@ -1,0 +1,191 @@
+{
+  "command_count": 4,
+  "unique_existing_correctness_tests": 13,
+  "completed_observation_tests": 1,
+  "observation_cases": 3,
+  "observations_are_not_repairs": true,
+  "commands": [
+    {
+      "number": 1,
+      "rc": 0,
+      "selected": 12,
+      "names": [
+        "mm_registry::tests::bulk_reservation_uses_provider_layout_and_replays_one_published_buffer",
+        "mm_registry::tests::bulk_target_derives_both_address_spaces_from_the_sealed_registry",
+        "mm_registry::tests::c4_stage_rejects_child_or_workspace_exhaustion_without_publishing_records",
+        "mm_registry::tests::caller_identity_is_derived_from_the_active_boot_root_and_then_bound",
+        "mm_registry::tests::candidate_owns_records_and_activation_is_monotonic",
+        "mm_registry::tests::capacity_failure_is_effect_free_and_final_registry_is_not_a_stream_shadow",
+        "mm_registry::tests::definitive_bulk_projection_abort_restores_the_exact_owner_request",
+        "mm_registry::tests::runtime_projection_abort_release_and_generation_reuse_are_atomic",
+        "mm_registry::tests::runtime_reservation_budget_is_generation_wide",
+        "mm_registry::tests::system_memory_gate_rejects_disallowed_operations_without_reservation_mutation",
+        "mm_registry::tests::system_memory_gate_rejects_identity_drift_only_after_rebinding_both_subject_fields",
+        "mm_registry::tests::system_memory_gate_validates_phase_envelope_and_per_root_policy_shape"
+      ],
+      "declarations": [
+        {
+          "name": "mm_registry::tests::bulk_reservation_uses_provider_layout_and_replays_one_published_buffer",
+          "source": "crates/system-services/src/mm_registry.rs",
+          "source_version": "baseline",
+          "source_sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+          "line": 2251,
+          "declaration": "fn bulk_reservation_uses_provider_layout_and_replays_one_published_buffer() {"
+        },
+        {
+          "name": "mm_registry::tests::bulk_target_derives_both_address_spaces_from_the_sealed_registry",
+          "source": "crates/system-services/src/mm_registry.rs",
+          "source_version": "baseline",
+          "source_sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+          "line": 2197,
+          "declaration": "fn bulk_target_derives_both_address_spaces_from_the_sealed_registry() {"
+        },
+        {
+          "name": "mm_registry::tests::c4_stage_rejects_child_or_workspace_exhaustion_without_publishing_records",
+          "source": "crates/system-services/src/mm_registry.rs",
+          "source_version": "baseline",
+          "source_sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+          "line": 2402,
+          "declaration": "fn c4_stage_rejects_child_or_workspace_exhaustion_without_publishing_records() {"
+        },
+        {
+          "name": "mm_registry::tests::caller_identity_is_derived_from_the_active_boot_root_and_then_bound",
+          "source": "crates/system-services/src/mm_registry.rs",
+          "source_version": "baseline",
+          "source_sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+          "line": 2135,
+          "declaration": "fn caller_identity_is_derived_from_the_active_boot_root_and_then_bound() {"
+        },
+        {
+          "name": "mm_registry::tests::candidate_owns_records_and_activation_is_monotonic",
+          "source": "crates/system-services/src/mm_registry.rs",
+          "source_version": "baseline",
+          "source_sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+          "line": 1866,
+          "declaration": "fn candidate_owns_records_and_activation_is_monotonic() {"
+        },
+        {
+          "name": "mm_registry::tests::capacity_failure_is_effect_free_and_final_registry_is_not_a_stream_shadow",
+          "source": "crates/system-services/src/mm_registry.rs",
+          "source_version": "baseline",
+          "source_sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+          "line": 1913,
+          "declaration": "fn capacity_failure_is_effect_free_and_final_registry_is_not_a_stream_shadow() {"
+        },
+        {
+          "name": "mm_registry::tests::definitive_bulk_projection_abort_restores_the_exact_owner_request",
+          "source": "crates/system-services/src/mm_registry.rs",
+          "source_version": "baseline",
+          "source_sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+          "line": 2334,
+          "declaration": "fn definitive_bulk_projection_abort_restores_the_exact_owner_request() {"
+        },
+        {
+          "name": "mm_registry::tests::runtime_projection_abort_release_and_generation_reuse_are_atomic",
+          "source": "crates/system-services/src/mm_registry.rs",
+          "source_version": "baseline",
+          "source_sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+          "line": 1940,
+          "declaration": "fn runtime_projection_abort_release_and_generation_reuse_are_atomic() {"
+        },
+        {
+          "name": "mm_registry::tests::runtime_reservation_budget_is_generation_wide",
+          "source": "crates/system-services/src/mm_registry.rs",
+          "source_version": "baseline",
+          "source_sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+          "line": 2366,
+          "declaration": "fn runtime_reservation_budget_is_generation_wide() {"
+        },
+        {
+          "name": "mm_registry::tests::system_memory_gate_rejects_disallowed_operations_without_reservation_mutation",
+          "source": "crates/system-services/src/mm_registry.rs",
+          "source_version": "baseline",
+          "source_sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+          "line": 2812,
+          "declaration": "fn system_memory_gate_rejects_disallowed_operations_without_reservation_mutation() {"
+        },
+        {
+          "name": "mm_registry::tests::system_memory_gate_rejects_identity_drift_only_after_rebinding_both_subject_fields",
+          "source": "crates/system-services/src/mm_registry.rs",
+          "source_version": "baseline",
+          "source_sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+          "line": 2860,
+          "declaration": "fn system_memory_gate_rejects_identity_drift_only_after_rebinding_both_subject_fields() {"
+        },
+        {
+          "name": "mm_registry::tests::system_memory_gate_validates_phase_envelope_and_per_root_policy_shape",
+          "source": "crates/system-services/src/mm_registry.rs",
+          "source_version": "baseline",
+          "source_sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+          "line": 2929,
+          "declaration": "fn system_memory_gate_validates_phase_envelope_and_per_root_policy_shape() {"
+        }
+      ],
+      "result_lines": [
+        "test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 253 filtered out; finished in 0.00s"
+      ],
+      "diagnostics": [],
+      "classification": "existing_correctness_test"
+    },
+    {
+      "number": 2,
+      "rc": 0,
+      "selected": 1,
+      "names": [
+        "boot_generation::tests::production_driver_maps_mmio_from_layout_reservation_without_ready"
+      ],
+      "declarations": [
+        {
+          "name": "boot_generation::tests::production_driver_maps_mmio_from_layout_reservation_without_ready",
+          "source": "crates/sos-kernel/src/boot_generation.rs",
+          "source_version": "baseline",
+          "source_sha256": "93a869bba92c0b178baafe52b40104c497c91f3cf54d8e7dffeec39fdf5d780f",
+          "line": 20478,
+          "declaration": "fn production_driver_maps_mmio_from_layout_reservation_without_ready() {"
+        }
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.06s"
+      ],
+      "diagnostics": [],
+      "classification": "existing_correctness_test"
+    },
+    {
+      "number": 3,
+      "rc": 101,
+      "selected": null,
+      "names": [],
+      "declarations": [],
+      "result_lines": [],
+      "diagnostics": [],
+      "classification": "compile_failure"
+    },
+    {
+      "number": 4,
+      "rc": 0,
+      "selected": 1,
+      "names": [
+        "mm_registry::tests::review_pinned_dma_request_namespace_observation"
+      ],
+      "declarations": [
+        {
+          "name": "mm_registry::tests::review_pinned_dma_request_namespace_observation",
+          "source": "crates/system-services/src/mm_registry.rs",
+          "source_version": "observation-v2",
+          "source_sha256": "c6eb2d0c846cb1c4addb2e0c10bada999c69d5c18e928202d4243f533643e251",
+          "line": 3033,
+          "declaration": "fn review_pinned_dma_request_namespace_observation() {"
+        }
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 266 filtered out; finished in 0.00s"
+      ],
+      "diagnostics": [
+        "MM_REQUEST_NAMESPACE_DIAGNOSTIC device_request=2 dma_request=1 authenticated_decoded_target=true high_water=2",
+        "MM_REQUEST_NAMESPACE_DIAGNOSTIC device_request=2 dma_request=2 authenticated_decoded_target=true high_water=2",
+        "MM_REQUEST_NAMESPACE_DIAGNOSTIC device_request=2 dma_request=3 authenticated_decoded_target=true high_water=2"
+      ],
+      "classification": "current_behavior_observation"
+    }
+  ]
+}

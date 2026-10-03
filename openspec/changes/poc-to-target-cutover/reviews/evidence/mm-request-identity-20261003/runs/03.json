@@ -1,0 +1,36 @@
+{
+  "number": "03",
+  "checkout": "observation",
+  "cwd": "/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "scriptos-system-services",
+    "--lib",
+    "--features",
+    "c4-memory-import",
+    "mm_registry::tests::review_pinned_dma_request_namespace_observation",
+    "--",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-request-identity-observation-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T04:03:19.574474+00:00",
+  "end_utc": "2026-10-03T04:03:26.094104+00:00",
+  "rc": 101,
+  "stdout_file": "03.stdout",
+  "stderr_file": "03.stderr",
+  "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stderr_sha256": "d8b938d70e7de3e0e9a0e6f1238b4b1a59f28ef82782aaaa85238fd0f41e978d",
+  "running_lines": [],
+  "test_lines": [],
+  "result_lines": [],
+  "diagnostic_lines": []
+}

@@ -1,0 +1,115 @@
+{
+  "utc": "2026-10-03T04:01:47.656513+00:00",
+  "baseline": "4e3a66f2c0854a0e429d8b3a39e296ee884228a3",
+  "worktree": "/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS",
+  "worktree_head": "277731d4afc15872a4e798809cbfee8bfc568925",
+  "target_paths": [
+    "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-request-identity-root-owned-cargo",
+    "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-request-identity-observation-owned-cargo"
+  ],
+  "targets_initially_absent": true,
+  "baseline_inputs": {
+    "crates/system-services/src/mm_registry.rs": {
+      "git_blob": "ed142269bf668e16b2a132490cd76623c39a9c94",
+      "sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+      "bytes": 116597
+    },
+    "crates/system-services/src/mm_registry_anonymous.rs": {
+      "git_blob": "09a308be18b975b9334d565e41573176122a0c16",
+      "sha256": "491efa6e618aa7b099542b92aeb2e703f896e775d23cf1946d0df2fa46f3dade",
+      "bytes": 70068
+    },
+    "crates/system-services/src/bin/memory-manager.rs": {
+      "git_blob": "233c1fb53150b6fce8116c4f1a76fbed1e4ef686",
+      "sha256": "ee0dba40c1e8871680af214e05ac2526d273e7460df6030ec331b2ce1928a76c",
+      "bytes": 55152
+    },
+    "crates/system-services/src/bin/block-driver.rs": {
+      "git_blob": "170869250846cfb6b45ef89d6456e0a538f001ca",
+      "sha256": "eeddad2ca55bcdd308b03222f5ea51a5c128ced6fff011ed7f7e38af76104f73",
+      "bytes": 49911
+    },
+    "crates/system-services/src/bin/rng-driver.rs": {
+      "git_blob": "e3fa9b0bafc3aa3d4187e2b1dd46645f9be4149a",
+      "sha256": "642e4d3827f6a26d831bd0c469690dcab8b3a8d7eec2b5581a855da4b2a8715a",
+      "bytes": 39558
+    },
+    "crates/shared/src/memory_service.rs": {
+      "git_blob": "544e03052ba17c162441daec59fa4da53e3ad41e",
+      "sha256": "8541540b56590c24f9915f3de600ec5abd17faffe7b36e5fd3bf9d2624e6cca0",
+      "bytes": 48290
+    },
+    "crates/shared/src/system_boot.rs": {
+      "git_blob": "d5d9daa11e00448941f460215cca3e9698faa972",
+      "sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+      "bytes": 163739
+    },
+    "crates/sos-kernel/src/memory_control.rs": {
+      "git_blob": "6dc3652f491debe6e1544fed6eb762457cf047fb",
+      "sha256": "8b28e227a9fff96cf6f34ac7a4e5b3a0459edbce9c86ee7b48afee7fa52d0b94",
+      "bytes": 227603
+    },
+    "crates/sos-kernel/src/boot_generation.rs": {
+      "git_blob": "a1f7474ea43a208ef0f0f4f3cb7a5d156d959416",
+      "sha256": "93a869bba92c0b178baafe52b40104c497c91f3cf54d8e7dffeec39fdf5d780f",
+      "bytes": 855824
+    },
+    "crates/sos-kernel/src/device.rs": {
+      "git_blob": "a8f6ffa013a9470920e41d15fa3c9d15ab2ee565",
+      "sha256": "5fdf9e1362c57790ebba141a0bab798b215f2f0838b5e62a6e9636b11e749ff4",
+      "bytes": 276226
+    },
+    "crates/sos-kernel/src/objects.rs": {
+      "git_blob": "9a1bc56942739d46e474e103656da708deaa9bdb",
+      "sha256": "fd7b2276c430d8a93589ef1422d84fbcd488fb5c7b7f1bc0fefe4ca1693d9b51",
+      "bytes": 22993
+    },
+    "Cargo.toml": {
+      "git_blob": "273ea5afd315ee0ed728c93eb7187f4f5e395efe",
+      "sha256": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+      "bytes": 878
+    },
+    "Cargo.lock": {
+      "git_blob": "78f7ab2356cf480aacf07a379c2f57fe2ba50405",
+      "sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+      "bytes": 11919
+    },
+    "crates/system-services/Cargo.toml": {
+      "git_blob": "4ecc6934f01d441347304f96375b391ac07f780c",
+      "sha256": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+      "bytes": 1879
+    },
+    "crates/sos-kernel/Cargo.toml": {
+      "git_blob": "2e95dce81f126017252fc11e0bea2361f4392d9d",
+      "sha256": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+      "bytes": 1657
+    },
+    "docs/architecture/system-services/memory-service.md": {
+      "git_blob": "a246e55b843d47562894ef220e20c6ded09d8034",
+      "sha256": "5681df668b914208c7c071eddb045d74de41a688e81661f80eeab5e3e795c5d7",
+      "bytes": 202716
+    },
+    "openspec/changes/README.md": {
+      "git_blob": "eb0f08e307334f0f0e013ed104333b673b586b0d",
+      "sha256": "4cf0bf1650bfa1959ecb517c78a20bd72fd6a46fc4cdc78bed7b9e543599af76",
+      "bytes": 16782
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "git_blob": "66ab2ed66f43bfb9efc7c5b6cad3dc81f4c2b486",
+      "sha256": "909aa96711b3a15d9ad6afd081b3e8cddbf4f1dec24b2f3132f51d4d28379a6b",
+      "bytes": 993716
+    }
+  },
+  "prior_observation_evidence": "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-system-runtime-20261003",
+  "prior_observation_sources_sha256": {
+    "crates/system-services/src/mm_registry.rs": "e5b4b183a1c583fbf5ff7dbcedbed5547a25a2905e18aa4b1548959f19790e42",
+    "crates/sos-kernel/src/boot_generation.rs": "632957f4dddd4d9fea258bd7430065122126fd81687a907424a1db88851a77a8"
+  },
+  "new_observation_sources_sha256": {
+    "crates/system-services/src/mm_registry.rs": "8754ff570b73f7b303e58fa9d47f726a47ddfa3d13d50570756b30a700cf940a",
+    "crates/sos-kernel/src/boot_generation.rs": "632957f4dddd4d9fea258bd7430065122126fd81687a907424a1db88851a77a8"
+  },
+  "observation_patch_sha256": "7ef0e8ce8f4bb841e5c9e3c6752ff9584658e2d4675442b507a12bf5870dbb0e",
+  "scope": "Adds one test-only MM request-namespace observation to a retained audit worktree. Previous bulk observations remain compiled but will be filtered out. Production source is unchanged.",
+  "external_status": " M docs/architecture/foundations/authority-and-trust.md\n M docs/architecture/index.md\n M docs/architecture/kernel/ipc.md\n M docs/architecture/lifecycle/boot-and-initialization.md\n M docs/architecture/storage/hivebase-layout.md\n M docs/architecture/system-model/layer-model.md\n M docs/architecture/system-services/memory-service.md\n M docs/architecture/system-services/process-manager.md\n M docs/architecture/workspace/lifecycle.md\n M docs/decisions/D125-machine-generation-manifest.md\n M docs/decisions/D131-startup-audit-collection.md\n M docs/decisions/index.md\n M docs/roadmap/milestones/m1.md\n M openspec/changes/README.md\n M openspec/changes/c5-durable-audit-delivery/design.md\n M openspec/changes/poc-to-target-cutover/design.md\n M openspec/changes/poc-to-target-cutover/plan.md\n M openspec/changes/poc-to-target-cutover/proposal.md\n M openspec/changes/poc-to-target-cutover/tasks.md\n?? .agent/\n?? .claude/\n?? .codebuddy/\n?? .codex/\n?? .continue/\n?? .cursor/\n?? .gemini/\n?? .github/\n?? .kiro/\n?? .opencode/\n?? .qoder/\n?? .roo/\n?? .trae/\n?? .windsurf/\n?? docs/decisions/D132-local-sos-authority.md\n?? docs/decisions/D133-storage-cow-principle.md\n?? openspec/changes/c5-native-application-launch/\n?? openspec/changes/c5-native-shell-experience/\n?? openspec/changes/c5-normal-workspace-runtime/\n?? openspec/changes/c5-orderly-shutdown/\n?? openspec/changes/c5-raw-store-space-reclamation/\n?? openspec/changes/c5-stream-terminal-foundation/\n?? openspec/changes/c5-trusted-user-activation/\n?? openspec/changes/c5-workspace-revision-projection/\n?? openspec/changes/c5-workspace-vfs-environment/\n?? openspec/changes/c6-m1-cutover-rehearsal/\n?? openspec/changes/c7-m1-production-cutover/\n?? openspec/changes/poc-to-target-cutover/m1-architecture-decisions.md\n?? openspec/changes/poc-to-target-cutover/m1-e2e-plan.md\n"
+}
