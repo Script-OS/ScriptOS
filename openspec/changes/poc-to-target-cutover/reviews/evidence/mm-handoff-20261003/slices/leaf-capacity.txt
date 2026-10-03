@@ -1,0 +1,15 @@
+/// M1 production 同时有效的 4KiB leaf attachment 上限。
+///
+/// 这是 resident PTE 数量上限，不是页表覆盖范围上限。页表页与 leaf 数量没有
+/// `POOL_PAGES * 512` 的对应关系：只有带 R/W/X 的有效 PTE 才需要保存 exact
+/// [`ResidentPageId`]，Device MMIO 和 prepare 中的 provider alias 也各占一项。
+/// 该索引独立于 HS 物理 arena，临时 import 页也计入峰值。耗尽时在任何
+/// leaf/PTE 发布前返回结构化错误。prepare 可以建立可逆的空页表路径，但必须由
+/// commit/abort 消耗。BootGeneration 仍须联合核算实际 boot、transport 和运行期
+/// alias/resident 峰值，物理 arena 大小本身不授予额外 leaf 或 commitment。
+#[cfg(not(feature = "c4-memory-import"))]
+pub const PRODUCTION_VM_LEAF_ATTACHMENTS: usize = 1024;
+/// C4 independently budgets PTE ownership, including device pages and transient aliases.
+/// The resident authority and boot materializer retain the smaller physical arena ceiling.
+#[cfg(feature = "c4-memory-import")]
+pub const PRODUCTION_VM_LEAF_ATTACHMENTS: usize = 4096;

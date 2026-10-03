@@ -30,6 +30,8 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`package-catalog-contract-reconciliation/`](package-catalog-contract-reconciliation/proposal.md) | Package/assembler Ready、catalog Buffer预算与当前C4证据同步 | PROPOSED；限定合同/当前状态段，用户Promote与C5执行门不变。 |
 | [`boot-slot-negative-corpus-completion/`](boot-slot-negative-corpus-completion/proposal.md) | Boot slot key/signature 与 header/range 专项负例补全 | PROPOSED；限定现有测试模块，未确认认证绕过，尚未新增测试或改实现。 |
 | [`boot-precontent-backing-cleanup/`](boot-precontent-backing-cleanup/proposal.md) | Boot Materializing 页经正式 cleanup 入口关闭 BackingLive | PROPOSED；两项隔离 host 观察已复验，尚未修复，正常 C4 与 C5 门不变。 |
+| [`boot-memory-import-profile-contract/`](boot-memory-import-profile-contract/proposal.md) | MM import 当前 C3/C4格式、domain与容量契约对账 | PROPOSED；限定正文副本，C4 exact codec/profile host 已复验，未改格式/预算或实施同步。 |
+| [`mm-import-window-retirement-contract/`](mm-import-window-retirement-contract/proposal.md) | 全窗PTE close、逐页recycle与最终Ready提交点对账 | PROPOSED；规范全批推进与实现逐页进度冲突，未改正文/运行语义或C5 apply。 |
 
 逐项审计记录：[Native host 加载路径](poc-to-target-cutover/reviews/20261003-native-load-path.md)、[Buffer custody 与 D130](poc-to-target-cutover/reviews/20261003-buffer-custody-d130.md)、[WaitCore / Invocation / D90](poc-to-target-cutover/reviews/20261003-wait-core.md)、[Capability / IPC 授权链](poc-to-target-cutover/reviews/20261003-capability-authority.md)、[Native uaccess / copyout](poc-to-target-cutover/reviews/20261003-native-uaccess.md)。Buffer、capability 与 uaccess 审计没有确认新的实现修正；wait 审计确认两处机制边界缺陷及文档冲突，已分别立项，尚未实施。capability 文档同步另立项，49 个既有 tests 与一个隔离 Borrow Duplicate 补验通过不代签完整 AUTH-1；uaccess 的14项host tests也不代表真实fault/CSR验收，范围与消费者说明另立项。新增提案不改变唯一 ActiveBatch 或 apply 状态。
 
@@ -54,6 +56,8 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 [BOOT-1 / slot/source trust逐项审计](poc-to-target-cutover/reviews/20261003-boot-trust.md)核对24项签名/control/source/kernel pair与实际SoS准入条款，未确认新的认证绕过。13条命令41项既有host tests通过；HiveBase26项候选未执行，不宣称实际编译失败或新guest证据。slot owner的weak/malformed key、noncanonical signature与header/range语料缺口独立立项，PROPOSED未实施；原C4实际signature-bit证据与早期magic样例分开。专属Cargo缓存已删除，不改实现、启动信任根或C5 apply。
 
 [BOOT-1 / resident容量与物化逐项审计](poc-to-target-cutover/reviews/20261003-boot-resident.md)核对22项capacity/content/PTE/receipt/rollback，确认内容前BackingLive在materializer使用的cleanup trait被固定Scrub拒绝的P1断点；已独立立项，PROPOSED未实施。25项既有host tests与两项隔离现状观察通过，首次实验配置及overlay缺include的编译失败日志保全，正式features复验不代签HS/guest。专属Cargo与隔离副本清理，主线Rust/authority/wire及C5 apply不变。
+
+[BOOT-1/MM import window与handoff逐项审计](poc-to-target-cutover/reviews/20261003-mm-handoff.md)核对24项stream/profile、Candidate、整窗PTE/fence、scrub/recycle、sole ownership、Ready与丢回复边界。20条既有host命令RC0，27次成功执行、25项唯一通过，0failed/ignored；C3数值只静态核，C4 exact容量已运行。两处P2合同漂移各立PROPOSED，transport内容前cleanup同因扩展沿既有P1，均未实施。自有target按root实际967300KiB观测清理；没有新测试/签名/raw/ELF/QEMU或登录/shell、普通`/app`/`/deps`验收，C5门不变。
 
 C4 审计修复子 change 已完成，保留现路径及证据引用；当前[出口复核](c4-runtime-acceptance-evidence/post-repair-acceptance.md)取代旧现在时状态，不改写历史输入：
 

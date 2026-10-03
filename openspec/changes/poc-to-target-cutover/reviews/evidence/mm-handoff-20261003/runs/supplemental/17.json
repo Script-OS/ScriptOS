@@ -1,0 +1,33 @@
+{
+  "number": 17,
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "sos-kernel",
+    "--lib",
+    "--features",
+    "formal-c3,c4-memory-import",
+    "boot_generation::tests::pager_ready_rejects_historical_mm_ready_after_real_d90",
+    "--",
+    "--exact",
+    "--test-threads=1"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-handoff-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T01:47:46Z",
+  "end_utc": "2026-10-03T01:47:46Z",
+  "rc": 0,
+  "exact_test": "boot_generation::tests::pager_ready_rejects_historical_mm_ready_after_real_d90",
+  "source_file": "crates/sos-kernel/src/boot_generation.rs",
+  "fn_line": 18224,
+  "stdout_file": "17.stdout",
+  "stderr_file": "17.stderr",
+  "stdout_sha256": "c6559875819993a782d50cb8320dbb7ac05f71d52fc959ba6622aaed70633846",
+  "stderr_sha256": "844090bd06af5347180b980c91dab76d2708fc3b42d99993dc365e6fceb12c14"
+}

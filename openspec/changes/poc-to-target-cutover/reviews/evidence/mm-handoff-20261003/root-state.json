@@ -1,0 +1,8 @@
+{
+  "baseline_head": "1d2d4685bdfa3e247ba9655633e3e24a280a23a6",
+  "head_after_host_and_before_delivery": "1d2d4685bdfa3e247ba9655633e3e24a280a23a6",
+  "status_after_host_and_during_document_delivery": " M openspec/changes/boot-precontent-backing-cleanup/design.md\n M openspec/changes/boot-precontent-backing-cleanup/proposal.md\n M openspec/changes/boot-precontent-backing-cleanup/tasks.md\n?? .agent/\n?? .claude/\n?? .codebuddy/\n?? .codex/\n?? .continue/\n?? .cursor/\n?? .gemini/\n?? .github/\n?? .kiro/\n?? .opencode/\n?? .qoder/\n?? .roo/\n?? .trae/\n?? .windsurf/\n?? openspec/changes/boot-memory-import-profile-contract/\n?? openspec/changes/mm-import-window-retirement-contract/\n?? openspec/changes/poc-to-target-cutover/m1-architecture-decisions.md\n?? openspec/changes/poc-to-target-cutover/reviews/20261003-mm-handoff.md\n?? openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/\n",
+  "all_tracked_code_build_inputs_equal_baseline": true,
+  "new_raw_elf_qemu_cross_signing": false,
+  "scope_note": "Only audit evidence and PROPOSED OpenSpec text; existing fourteen untracked directories retained."
+}

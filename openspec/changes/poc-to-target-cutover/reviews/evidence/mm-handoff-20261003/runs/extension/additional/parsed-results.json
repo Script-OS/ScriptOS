@@ -1,0 +1,12 @@
+{
+  "tests": [
+    {
+      "name": "system_boot::tests::mm_initial_handles_and_wired_import_capacity_are_exact",
+      "status": "ok"
+    }
+  ],
+  "summary": [
+    "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 254 filtered out; finished in 0.00s"
+  ],
+  "count": 1
+}

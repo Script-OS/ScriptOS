@@ -1,0 +1,50 @@
+[
+  {
+    "number": 15,
+    "command_rc": 0,
+    "expected_exact": "boot_generation::tests::mm_start_waits_for_typed_pm_ready_then_arms_handoff_before_thread_ready",
+    "actual_tests": [
+      {
+        "name": "boot_generation::tests::mm_start_waits_for_typed_pm_ready_then_arms_handoff_before_thread_ready",
+        "status": "ok"
+      }
+    ],
+    "summary": [
+      "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.07s"
+    ],
+    "actual_count": 1,
+    "exact_match": true
+  },
+  {
+    "number": 16,
+    "command_rc": 0,
+    "expected_exact": "boot_generation::tests::production_committed_mm_canonical_handles_allow_runtime_buffers",
+    "actual_tests": [
+      {
+        "name": "boot_generation::tests::production_committed_mm_canonical_handles_allow_runtime_buffers",
+        "status": "ok"
+      }
+    ],
+    "summary": [
+      "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.04s"
+    ],
+    "actual_count": 1,
+    "exact_match": true
+  },
+  {
+    "number": 17,
+    "command_rc": 0,
+    "expected_exact": "boot_generation::tests::pager_ready_rejects_historical_mm_ready_after_real_d90",
+    "actual_tests": [
+      {
+        "name": "boot_generation::tests::pager_ready_rejects_historical_mm_ready_after_real_d90",
+        "status": "ok"
+      }
+    ],
+    "summary": [
+      "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.06s"
+    ],
+    "actual_count": 1,
+    "exact_match": true
+  }
+]

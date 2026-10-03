@@ -1,0 +1,172 @@
+{
+  "raw_copied_text_files_checked": 79,
+  "copy_paths": 86,
+  "source_slice_files": 13,
+  "EOF_raw_whitelist": [
+    {
+      "file": "runs/01.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/01.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/02.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/02.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/03.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/03.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/04.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/04.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/05.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/05.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/06.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/06.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/07.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/07.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/08.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/08.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/09.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/09.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/10.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/10.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/11.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/11.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/12.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/12.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/13.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/13.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/14.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/14.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/extension/01.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/extension/01.stdout:13: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/extension/02.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/extension/02.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/extension/additional/03.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/extension/additional/03.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/supplemental/15.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/supplemental/15.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/supplemental/16.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/supplemental/16.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/supplemental/17.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/runs/supplemental/17.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "slices/adapter-cleanup.txt",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/slices/adapter-cleanup.txt:48: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "slices/profile-capacity.txt",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/slices/profile-capacity.txt:41: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "slices/ready-gates.txt",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/slices/ready-gates.txt:294: new blank line at EOF."
+      ]
+    }
+  ],
+  "raw_other_diagnostics": [],
+  "nonraw_files_checked": 31,
+  "nonraw_findings": [],
+  "note": "RC1 from --no-index indicates added-file diff; nonempty output indicates whitespace."
+}

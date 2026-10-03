@@ -1,0 +1,35 @@
+{
+  "number": 1,
+  "package": "sos-kernel",
+  "feature_set": "formal-c3,c4-memory-import",
+  "exact_test": "boot_memory_handoff::tests::unarmed_and_wrong_binding_are_rejected_without_mutation",
+  "source_file": "crates/sos-kernel/src/boot_memory_handoff.rs",
+  "fn_line": 1197,
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "sos-kernel",
+    "--lib",
+    "--features",
+    "formal-c3,c4-memory-import",
+    "boot_memory_handoff::tests::unarmed_and_wrong_binding_are_rejected_without_mutation",
+    "--",
+    "--exact",
+    "--test-threads=1"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-handoff-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T01:46:05Z",
+  "end_utc": "2026-10-03T01:46:28Z",
+  "rc": 0,
+  "stdout_file": "01.stdout",
+  "stderr_file": "01.stderr",
+  "stdout_sha256": "c37cb08b17053a04683ad723e142a58dd219aebbb33e84a33a9a331d6894e450",
+  "stderr_sha256": "aa9d63ff81d7d0ddad0d2c6e7df5f1130a4ae5e7d3b4c3fdc9d7eb2ce7dc31d1"
+}

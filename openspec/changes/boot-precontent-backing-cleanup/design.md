@@ -13,6 +13,8 @@ materializer journal 持有 resident/leaf token，adapter record 仅保存 trans
 
 ## Validation
 
+验收范围同时包括 transport building tail：backing receipt 已消费后、VM bind或Initialize拒绝时，原 tail token 仍需经同一 phase-aware cleanup关闭；receipt尚未移入resident的 rejected-backing abort路径不能代签此边。内容已经成功的transport页仍按原PTE/fence→Scrub/recycle顺序清理。此补充只扩展同一错误选择的consumer覆盖，未实施修复。
+
 先把本次仅存在隔离副本的观察断言改为正确行为回归，经实际 `BootResidentGateway::scrub_backing` 入口检查 wire operation/id 和 exact typed completion；较低层 helper 测试不能作为替代。联合 seam 再证明失败页及前序页逆序关闭、resident generation 推进、lifecycle/VM reservations 归还、实际计数不因第二页 pending 丢失、唯一 transaction/source borrow 保留至 rollback receipt。
 
 运行原 gateway、预算、lifecycle/resident/VM 定向回归，记录实际匹配数量、完整日志、source SHA 与 owned Cargo target 清理。只在原可达 test generation 支持同因故障注入时补 guest 证据，不新增生产 runtime flag/测试 authority。严格 OpenSpec 和限定 diff 通过后按原 apply 门处理，不以提案批准替代 C5 durable Audit 决策。

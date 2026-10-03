@@ -1,0 +1,353 @@
+{
+  "expected_baseline_head": "1d2d4685bdfa3e247ba9655633e3e24a280a23a6",
+  "commands_total": 17,
+  "command_rc_zero_count": 17,
+  "actual_passed": 17,
+  "actual_failed_or_ignored": 0,
+  "all_exact_filters_match_one_actual_test": true,
+  "all_outputs_have_summary": true,
+  "source_and_lock_sha_unchanged": true,
+  "initial_target_absent": true,
+  "target_retained_for_root_cleanup": true,
+  "disk_before": "Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on\n/dev/disk3s1   460Gi   390Gi    38Gi    92%    4.1M  395M    1%   /System/Volumes/Data",
+  "disk_after": "Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on\n/dev/disk3s1   460Gi   391Gi    37Gi    92%    4.1M  387M    1%   /System/Volumes/Data",
+  "test_results": [
+    {
+      "number": 1,
+      "command_rc": 0,
+      "expected_exact": "boot_memory_handoff::tests::unarmed_and_wrong_binding_are_rejected_without_mutation",
+      "actual_tests": [
+        {
+          "name": "boot_memory_handoff::tests::unarmed_and_wrong_binding_are_rejected_without_mutation",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    },
+    {
+      "number": 2,
+      "command_rc": 0,
+      "expected_exact": "boot_memory_handoff::tests::actual_start_fact_sequence_is_bound_only_by_commit",
+      "actual_tests": [
+        {
+          "name": "boot_memory_handoff::tests::actual_start_fact_sequence_is_bound_only_by_commit",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    },
+    {
+      "number": 3,
+      "command_rc": 0,
+      "expected_exact": "boot_memory_handoff::tests::import_operation_is_authority_derived_and_commit_permanently_stales_object",
+      "actual_tests": [
+        {
+          "name": "boot_memory_handoff::tests::import_operation_is_authority_derived_and_commit_permanently_stales_object",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    },
+    {
+      "number": 4,
+      "command_rc": 0,
+      "expected_exact": "boot_memory_handoff::tests::retain_is_denied_and_exact_release_advances_generation",
+      "actual_tests": [
+        {
+          "name": "boot_memory_handoff::tests::retain_is_denied_and_exact_release_advances_generation",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    },
+    {
+      "number": 5,
+      "command_rc": 0,
+      "expected_exact": "boot_memory_handoff::tests::boot_router_never_sends_handoff_to_generic_objects",
+      "actual_tests": [
+        {
+          "name": "boot_memory_handoff::tests::boot_router_never_sends_handoff_to_generic_objects",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    },
+    {
+      "number": 6,
+      "command_rc": 0,
+      "expected_exact": "boot_import_window::tests::sealed_window_is_ro_nx_late_bound_and_closed_before_recycle",
+      "actual_tests": [
+        {
+          "name": "boot_import_window::tests::sealed_window_is_ro_nx_late_bound_and_closed_before_recycle",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.01s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    },
+    {
+      "number": 7,
+      "command_rc": 0,
+      "expected_exact": "boot_memory_import::tests::canonical_stream_is_exact_and_indexable",
+      "actual_tests": [
+        {
+          "name": "boot_memory_import::tests::canonical_stream_is_exact_and_indexable",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 254 filtered out; finished in 0.00s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    },
+    {
+      "number": 8,
+      "command_rc": 0,
+      "expected_exact": "boot_memory_import::tests::cross_record_drift_fails_even_with_a_recomputed_transfer_digest",
+      "actual_tests": [
+        {
+          "name": "boot_memory_import::tests::cross_record_drift_fails_even_with_a_recomputed_transfer_digest",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 254 filtered out; finished in 0.00s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    },
+    {
+      "number": 9,
+      "command_rc": 0,
+      "expected_exact": "mm_registry::tests::candidate_owns_records_and_activation_is_monotonic",
+      "actual_tests": [
+        {
+          "name": "mm_registry::tests::candidate_owns_records_and_activation_is_monotonic",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 264 filtered out; finished in 0.00s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    },
+    {
+      "number": 10,
+      "command_rc": 0,
+      "expected_exact": "mm_registry::tests::c4_stage_rejects_child_or_workspace_exhaustion_without_publishing_records",
+      "actual_tests": [
+        {
+          "name": "mm_registry::tests::c4_stage_rejects_child_or_workspace_exhaustion_without_publishing_records",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 264 filtered out; finished in 0.00s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    },
+    {
+      "number": 11,
+      "command_rc": 0,
+      "expected_exact": "mm_registry::anonymous::tests::reservation_uses_imported_identity_and_original_layout_with_guard_charge",
+      "actual_tests": [
+        {
+          "name": "mm_registry::anonymous::tests::reservation_uses_imported_identity_and_original_layout_with_guard_charge",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 264 filtered out; finished in 0.00s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    },
+    {
+      "number": 12,
+      "command_rc": 0,
+      "expected_exact": "boot_generation::tests::production_resident_commit_and_freeze_reach_roots_materialized",
+      "actual_tests": [
+        {
+          "name": "boot_generation::tests::production_resident_commit_and_freeze_reach_roots_materialized",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.03s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    },
+    {
+      "number": 13,
+      "command_rc": 0,
+      "expected_exact": "boot_generation::tests::production_mm_ready_activates_root_pinned_memory_control",
+      "actual_tests": [
+        {
+          "name": "boot_generation::tests::production_mm_ready_activates_root_pinned_memory_control",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.04s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    },
+    {
+      "number": 14,
+      "command_rc": 0,
+      "expected_exact": "boot_generation::tests::production_mm_ready_wakes_exact_pm_wait_once",
+      "actual_tests": [
+        {
+          "name": "boot_generation::tests::production_mm_ready_wakes_exact_pm_wait_once",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.05s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    },
+    {
+      "number": 15,
+      "command_rc": 0,
+      "expected_exact": "boot_generation::tests::mm_start_waits_for_typed_pm_ready_then_arms_handoff_before_thread_ready",
+      "actual_tests": [
+        {
+          "name": "boot_generation::tests::mm_start_waits_for_typed_pm_ready_then_arms_handoff_before_thread_ready",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.07s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    },
+    {
+      "number": 16,
+      "command_rc": 0,
+      "expected_exact": "boot_generation::tests::production_committed_mm_canonical_handles_allow_runtime_buffers",
+      "actual_tests": [
+        {
+          "name": "boot_generation::tests::production_committed_mm_canonical_handles_allow_runtime_buffers",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.04s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    },
+    {
+      "number": 17,
+      "command_rc": 0,
+      "expected_exact": "boot_generation::tests::pager_ready_rejects_historical_mm_ready_after_real_d90",
+      "actual_tests": [
+        {
+          "name": "boot_generation::tests::pager_ready_rejects_historical_mm_ready_after_real_d90",
+          "status": "ok"
+        }
+      ],
+      "summary": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.06s"
+      ],
+      "actual_count": 1,
+      "exact_match": true
+    }
+  ],
+  "files": [
+    "01.json",
+    "01.stderr",
+    "01.stdout",
+    "02.json",
+    "02.stderr",
+    "02.stdout",
+    "03.json",
+    "03.stderr",
+    "03.stdout",
+    "04.json",
+    "04.stderr",
+    "04.stdout",
+    "05.json",
+    "05.stderr",
+    "05.stdout",
+    "06.json",
+    "06.stderr",
+    "06.stdout",
+    "07.json",
+    "07.stderr",
+    "07.stdout",
+    "08.json",
+    "08.stderr",
+    "08.stdout",
+    "09.json",
+    "09.stderr",
+    "09.stdout",
+    "10.json",
+    "10.stderr",
+    "10.stdout",
+    "11.json",
+    "11.stderr",
+    "11.stdout",
+    "12.json",
+    "12.stderr",
+    "12.stdout",
+    "13.json",
+    "13.stderr",
+    "13.stdout",
+    "14.json",
+    "14.stderr",
+    "14.stdout",
+    "commands.json",
+    "parsed-results.json",
+    "post-run.json",
+    "pre-run.json",
+    "runner.py",
+    "supplemental/15.json",
+    "supplemental/15.stderr",
+    "supplemental/15.stdout",
+    "supplemental/16.json",
+    "supplemental/16.stderr",
+    "supplemental/16.stdout",
+    "supplemental/17.json",
+    "supplemental/17.stderr",
+    "supplemental/17.stdout",
+    "supplemental/commands.json",
+    "supplemental/parsed-results.json",
+    "supplemental/post-run.json",
+    "supplemental/pre-run.json",
+    "supplemental/runner.py",
+    "files.txt",
+    "run-summary.json"
+  ]
+}

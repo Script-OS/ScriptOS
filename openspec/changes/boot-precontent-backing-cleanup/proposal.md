@@ -10,6 +10,8 @@
 
 ## What Changes
 
+MM handoff 后续审计又确认同一入口影响 transport 的内容前失败：`close_import_window_before_layout_seal` 对 building tail 的 Materializing/VmBoundMaterializing 调同一 `scrub_backing`；只有 receipt 尚未移入 resident 的 rejected-backing 分支使用正确的 typed AbortAcquire。该扩展来自实际调用链静态核对，未新增完整 transport failure 运行观察，沿同一 P1 修复，不另建 owner 或 change。见 [MM handoff 审计](../poc-to-target-cutover/reviews/20261003-mm-handoff.md)。
+
 复用原 adapter 的 correlation record 和两种既有 wire operation，使 materializer 的内容提交前清理经正式 trait 入口关闭 exact backing。仅确认真实清零/关闭后返回既有 typed completion；保留同 request 的 uncertain retry、terminal replay、代际和 cross-kind 拒绝。补充经过该入口和原 materializer 清理 seam 的定向失败语料。
 
 本 change 为 **PROPOSED**，未实施修复。隔离观察测试断言当前错误现状，不是修复通过。主线 Rust、wire、authority 正文和 C5 apply 均未改变。

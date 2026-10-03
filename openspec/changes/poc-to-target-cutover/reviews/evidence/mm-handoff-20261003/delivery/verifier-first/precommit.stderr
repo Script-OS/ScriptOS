@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/verify-evidence.py", line 143, in <module>
+    assert reconciliation['command_rcs'] == reconciliation['parsed_command_rcs'] == [0] * 20
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError

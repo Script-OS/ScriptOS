@@ -1,0 +1,106 @@
+[
+  {
+    "file": "slices/profile-codec.txt",
+    "source": "crates/shared/src/boot_memory_import.rs",
+    "start": 15,
+    "end": 52,
+    "sha256": "455bfbea36b54ca988bef58846f28ad38a78a52b31b8f3d6e6941def57080e48",
+    "source_sha256": "791f20f1bcdb2657633410ca7148fcc70cac152b7cc5fce3dce7eb8784a52f8a"
+  },
+  {
+    "file": "slices/profile-capacity.txt",
+    "source": "crates/shared/src/system_boot.rs",
+    "start": 1609,
+    "end": 1649,
+    "sha256": "4b908571595779c3700b7269658dd5d09c9249662ffd4351e472e1f6af49f030",
+    "source_sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869"
+  },
+  {
+    "file": "slices/profile-assertions.txt",
+    "source": "crates/shared/src/system_boot.rs",
+    "start": 3041,
+    "end": 3081,
+    "sha256": "6f380bbd498e8b10a46663528747165ed08703dd602b81f18ac8d0cfdcb2edc2",
+    "source_sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869"
+  },
+  {
+    "file": "slices/physical-arena.txt",
+    "source": "crates/shared/src/boot_private_handoff.rs",
+    "start": 49,
+    "end": 62,
+    "sha256": "3d02b7beed62bbc90a5729f7c5d108df69e6c94b8f0597a0f971d990f2debd51",
+    "source_sha256": "24beb78b2d68a24588e8bfe733af5c7c9034c52b2286ce51d9ed337ee5dc1d05"
+  },
+  {
+    "file": "slices/leaf-capacity.txt",
+    "source": "crates/sos-kernel/src/vm.rs",
+    "start": 78,
+    "end": 92,
+    "sha256": "f7956d533ce06363cdf9d50a495713d84f805e543ccf0c36fa5b9e48a835959a",
+    "source_sha256": "0ad6b8260b34819448ef2a3dd7be2d2b053bf001d86c37b1255f425b43a231f0"
+  },
+  {
+    "file": "slices/old-import-contract.txt",
+    "source": "docs/architecture/system-services/memory-service.md",
+    "start": 1292,
+    "end": 1386,
+    "sha256": "29da50231b6676e8eda4abc3835d423eecaa5c6b6dd70bfd70f3018b4eef20db",
+    "source_sha256": "5681df668b914208c7c071eddb045d74de41a688e81661f80eeab5e3e795c5d7"
+  },
+  {
+    "file": "slices/d115-retirement.txt",
+    "source": "docs/decisions/D113-startcommit-wire.md",
+    "start": 40,
+    "end": 70,
+    "sha256": "6339ed926488ccb1470161f2eb194db51c91cd7202aaca9330b3cada7b8974ce",
+    "source_sha256": "ada4550ddf0de95501b3b7b333a41b9b7c90def6cdd1490a4f0bdfb5480dd904"
+  },
+  {
+    "file": "slices/startup-retirement.txt",
+    "source": "docs/architecture/execution/startup-and-exit.md",
+    "start": 1980,
+    "end": 2034,
+    "sha256": "029a4213dfd7905226a740f3d8948f249db0931da920c40d9fb48e86f8bed576",
+    "source_sha256": "26ce1cb7e4a8bfbb26bcd5983bff10dedb746e961dd1244f7d1d0d4506cf2e35"
+  },
+  {
+    "file": "slices/ready-gates.txt",
+    "source": "crates/sos-kernel/src/boot_materializer.rs",
+    "start": 5954,
+    "end": 6247,
+    "sha256": "cc54aefaf9581f2c317965f5ea93571786b63288f3d6d6b7ef946830258741c7",
+    "source_sha256": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c"
+  },
+  {
+    "file": "slices/window-close-recycle.txt",
+    "source": "crates/sos-kernel/src/boot_import_window.rs",
+    "start": 1369,
+    "end": 1648,
+    "sha256": "79c7b66c3d9a82414d05b040c9de1168197222c5c1cd23c3a8db1fd1c5c70508",
+    "source_sha256": "50261f0905658025209973c9163771e82ef37382bf22a96007118ce35dacc20a"
+  },
+  {
+    "file": "slices/transport-precontent-tail.txt",
+    "source": "crates/sos-kernel/src/boot_materializer.rs",
+    "start": 9626,
+    "end": 9663,
+    "sha256": "999601c19f1f714070a7c5a6a0ac8fc17b5333b16152a2b222179a4704a3a9cd",
+    "source_sha256": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c"
+  },
+  {
+    "file": "slices/adapter-cleanup.txt",
+    "source": "crates/sos-kernel/src/boot_resident_gateway.rs",
+    "start": 1185,
+    "end": 1232,
+    "sha256": "ddfbce7af903b1a956c9bbc1da9472b0b78b9dc08a149227e12025d3bb3ab58b",
+    "source_sha256": "3a12079cc37aa7ec97fe316ba6cc0e5748015f446278fa1f305e97e02eb0bc19"
+  },
+  {
+    "file": "slices/adapter-release-preflight.txt",
+    "source": "crates/sos-kernel/src/boot_resident_gateway.rs",
+    "start": 965,
+    "end": 1048,
+    "sha256": "d69e6ceb738a4c31795d0d8392ea87f135f6521848fa76cc45df5cec77f3447c",
+    "source_sha256": "3a12079cc37aa7ec97fe316ba6cc0e5748015f446278fa1f305e97e02eb0bc19"
+  }
+]

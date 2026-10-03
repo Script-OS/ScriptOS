@@ -109,6 +109,8 @@ C4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体
 
 **当前独立审计（2026-10-03，BOOT-1 / resident容量与物化）**：按task/spec核对22项容量、内容提交、PTE发布、联合回执与回滚owner，确认内容提交前BackingLive经materializer正式cleanup trait被固定Scrub拒绝的P1断点，已立[限定修复项](../boot-precontent-backing-cleanup/proposal.md)，PROPOSED未实施。25项唯一既有host tests通过；两项隔离错误现状观察经formal-c3,c4-memory-import复验通过，首次默认配置及缺machine include的编译失败日志保留，不能代签guest。完整[逐项报告与原始证据](reviews/20261003-boot-resident.md)区分低层helper覆盖和实际trait入口；专属Cargo及隔离源码副本按ownership清理，原target未知新增量不猜删。主线Rust/authority/wire未改，没有新raw/ELF/签名/QEMU，不重开C4正常出口，不授完整BOOT-1 VERIFIED或登录/shell、普通`/app`/`/deps`，C5设计门/apply不变。
 
+**当前独立审计（2026-10-03，BOOT-1 / MM handoff）**：按task/spec核对24项格式/profile、Candidate、整窗PTE close、逐页scrub/recycle、registry sole ownership、Ready及丢回复观察；两处P2规范漂移归[格式同步](../boot-memory-import-profile-contract/proposal.md)与[提交点对账](../mm-import-window-retirement-contract/proposal.md)，PROPOSED未实施，transport内容前building-tail清理归同因[已有P1](../boot-precontent-backing-cleanup/proposal.md)。20命令27次成功执行、25项唯一既有host tests通过，0failed/ignored；C3数值仅静态，C4容量exact test已运行。完整[逐项报告/原证据](reviews/20261003-mm-handoff.md)保留初始清单、实际声明、原metadata/stdout及无损stderr、source SHA、清理保全脚本失败与恢复；root按实际967300KiB观测删除专属target。未改主线Rust、authority/wire/预算，未新增测试/raw/ELF/签名/QEMU，不代签硬件fence、完整MM/终止图或普通登录/shell、`/app`/`/deps`，C5设计/apply不变。
+
 **范围闸门（2026-09-09，临时§137）**：允许分别构建并验证四新root工件；只有四domain/staging、
 catalog/profile、初始授权、内核准入/回收和实际资源预算共同闭合后，才运行exact十一根test generation。
 所有新格式共用host/VU的单一wire source，不在kernel引入包解析、依赖求解或业务authority。

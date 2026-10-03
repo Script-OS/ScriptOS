@@ -1,0 +1,41 @@
+    fn mm_initial_handles_and_wired_import_capacity_are_exact() {
+        let process = mm_process_self_handle().decode().unwrap();
+        assert_eq!(process.slot, MM_PROCESS_SELF_SLOT);
+        assert_eq!(process.generation, BOOT_INITIAL_HANDLE_GENERATION);
+        assert_eq!(process.kind, HandleType::Process);
+
+        let handoff = mm_boot_memory_handoff_handle().decode().unwrap();
+        assert_eq!(handoff.slot, MM_BOOT_MEMORY_HANDOFF_SLOT);
+        assert_eq!(handoff.generation, BOOT_INITIAL_HANDLE_GENERATION);
+        assert_eq!(handoff.kind, HandleType::BootMemoryHandoff);
+
+        let memory_control = mm_memory_control_handle().decode().unwrap();
+        assert_eq!(memory_control.slot, MM_MEMORY_CONTROL_SLOT);
+        assert_eq!(memory_control.generation, BOOT_INITIAL_HANDLE_GENERATION);
+        assert_eq!(memory_control.kind, HandleType::MemoryControl);
+
+        let clock = mm_boot_clock_handle().decode().unwrap();
+        assert_eq!(clock.slot, MM_BOOT_CLOCK_SLOT);
+        assert_eq!(clock.generation, BOOT_INITIAL_HANDLE_GENERATION);
+        assert_eq!(clock.kind, HandleType::Clock);
+
+        let endpoint = mm_system_memory_endpoint_handle().decode().unwrap();
+        assert_eq!(endpoint.slot, MM_SYSTEM_MEMORY_ENDPOINT_SLOT);
+        assert_eq!(endpoint.generation, BOOT_INITIAL_HANDLE_GENERATION);
+        assert_eq!(endpoint.kind, HandleType::Endpoint);
+        assert_eq!(MM_SYSTEM_MEMORY_PROVIDER_RIGHTS, (1 << 2) | (1 << 3));
+        assert_ne!(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS, 0);
+        assert_eq!(MM_BOOT_IMPORT_MAX_OBJECTS, 128);
+        assert_eq!(MM_BOOT_IMPORT_MAX_BULK_WINDOWS, 128);
+        #[cfg(not(feature = "c4-memory-import"))]
+        assert_eq!(
+            (MM_BOOT_IMPORT_MAX_WORDS, MM_BOOT_IMPORT_MAX_BYTES),
+            (37_448, 299_584)
+        );
+        #[cfg(feature = "c4-memory-import")]
+        assert_eq!(
+            (MM_BOOT_IMPORT_MAX_WORDS, MM_BOOT_IMPORT_MAX_BYTES),
+            (65_158, 521_264)
+        );
+        assert_eq!(MM_RUNTIME_LAYOUT_MAX_RESERVATIONS, 32);
+        assert_eq!(MM_LAYOUT_REGIONS_PER_ROOT, 40);

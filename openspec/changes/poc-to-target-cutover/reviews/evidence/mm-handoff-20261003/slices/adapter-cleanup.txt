@@ -1,0 +1,48 @@
+    fn scrub_backing(
+        &mut self,
+        request: ResidentScrubRequest,
+    ) -> Result<BootResidentScrubOutcome, KernelStatus> {
+        match self.release_page_classified(
+            request.page(),
+            request.backing_operation(),
+            ResidentGatewayOperation::Scrub,
+            ExpectedReleaseIdentity::Journaled,
+        ) {
+            Ok(()) => self
+                .import_or_quarantine(ScrubbedResidentReceipt::from_hivebase(
+                    request.page(),
+                    request.backing_operation(),
+                ))
+                .map(BootResidentScrubOutcome::Complete),
+            Err(ClassifiedReleaseFailure::Retry) => Ok(BootResidentScrubOutcome::Retry(
+                crate::boot_materializer::BootResidentScrubRetry::from_uncertain_transport(request),
+            )),
+            Err(ClassifiedReleaseFailure::Fatal(status)) => Err(status),
+        }
+    }
+
+    fn acquire_import_window_backing(
+        &mut self,
+        request: BootImportWindowPageRequest,
+    ) -> Result<BootTransportBackingReceipt, KernelStatus> {
+        self.acquire_transport(request)
+    }
+
+    fn abort_acquired_import_window_backing(
+        &mut self,
+        receipt: BootTransportBackingReceipt,
+    ) -> Result<(), (KernelStatus, BootTransportBackingReceipt)> {
+        if let Err(status) = self.require_transport_session(receipt.identity(), receipt.page()) {
+            return Err((status, receipt));
+        }
+        match self.release_page(
+            receipt.page(),
+            receipt.operation(),
+            ResidentGatewayOperation::AbortAcquire,
+            ExpectedReleaseIdentity::Transport(receipt.identity()),
+        ) {
+            Ok(()) => Ok(()),
+            Err(status) => Err((status, receipt)),
+        }
+    }
+
