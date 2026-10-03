@@ -1,0 +1,47 @@
+   Compiling typenum v1.20.1
+   Compiling zeroize v1.9.0
+   Compiling cmov v0.5.4
+   Compiling libc v0.2.189
+   Compiling semver v1.0.28
+   Compiling const-oid v0.10.2
+   Compiling subtle v2.6.1
+   Compiling constant_time_eq v0.4.2
+   Compiling signature v3.0.0
+   Compiling object v0.36.7
+   Compiling memchr v2.8.3
+   Compiling blake3 v1.8.6
+   Compiling der v0.8.1
+   Compiling virtio-mmio-core v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/virtio-mmio-core)
+   Compiling rustc_version v0.4.1
+   Compiling ctutils v0.4.2
+   Compiling virtio-block-core v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/virtio-block-core)
+   Compiling curve25519-dalek v5.0.0
+   Compiling spki v0.8.0
+   Compiling hybrid-array v0.4.14
+   Compiling cpufeatures v0.3.0
+   Compiling pkcs8 v0.11.0
+   Compiling ed25519 v3.0.0
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling digest v0.11.3
+   Compiling sha2 v0.11.0
+   Compiling hmac v0.13.0
+   Compiling layout-core v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/layout-core)
+   Compiling ed25519-dalek v3.0.0
+   Compiling entropy-core v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/entropy-core)
+   Compiling shared v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/shared)
+   Compiling package-native-core v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/package-native-core)
+   Compiling runtime-native v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/runtime-native)
+   Compiling packaging v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging)
+   Compiling scriptos-system-services v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services)
+warning: function `verify_winner_records_with` is never used
+   --> crates/system-services/src/package_runtime.rs:329:22
+    |
+329 | pub(crate) unsafe fn verify_winner_records_with(
+    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scriptos-system-services` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.89s
+     Running unittests src/lib.rs (target/package-catalog-audit-owned-cargo/debug/deps/scriptos_system_services-7ce51e0c98a73f6c)

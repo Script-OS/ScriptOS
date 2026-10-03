@@ -1,0 +1,572 @@
+{
+  "baseline_commit": "df308280d5d9e5c08e8d55580a9713a83f95dcde",
+  "source": "git show BASE:path bytes; paths are referenced only, implementation trees are not copied",
+  "entry_count": 113,
+  "entries": [
+    {
+      "path": "Cargo.lock",
+      "sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+      "bytes": 11919
+    },
+    {
+      "path": "Cargo.toml",
+      "sha256": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+      "bytes": 878
+    },
+    {
+      "path": "crates/package-native-core/Cargo.toml",
+      "sha256": "9b01b148f2dcf45ec94dc4c5d756d744b26125c68fe1430cd6ed6e0f150b86a5",
+      "bytes": 453
+    },
+    {
+      "path": "crates/package-native-core/src/lib.rs",
+      "sha256": "3b7efd58ba622a9b6298c1688fa519b5b1256b6e111aa1499460a3edf17d10eb",
+      "bytes": 594
+    },
+    {
+      "path": "crates/package-native-core/src/native_attributes.rs",
+      "sha256": "7a85fa9264ef3b937651ffe0a5e8c00ef020cc609a577bbe29ba27cac555aa0c",
+      "bytes": 11273
+    },
+    {
+      "path": "crates/package-native-core/src/native_dynamic.rs",
+      "sha256": "d14f14a2994ab75b1a6c6750eda5fd83456e5314039f10113fe0fa96c793052b",
+      "bytes": 22163
+    },
+    {
+      "path": "crates/package-native-core/src/native_elf.rs",
+      "sha256": "16d449fd904bb673e7421df15d3960bb6a0d47da7b1a0b2e7b97a2cf5eae05e2",
+      "bytes": 15505
+    },
+    {
+      "path": "crates/package-native-core/src/native_load.rs",
+      "sha256": "a5f7cf629c3863901727ed9a309afd02373b4707baa57b1518b2cc0fbc02be57",
+      "bytes": 21961
+    },
+    {
+      "path": "crates/package-native-core/src/native_profile.rs",
+      "sha256": "a3683704489fda06cb7276312689879615863149ecf9dc2d38c0ce7baf50301b",
+      "bytes": 1648
+    },
+    {
+      "path": "crates/package-native-core/src/package_record.rs",
+      "sha256": "fd604fb2eea488e76fd1198425531f872774d87651b83cfe6a70773fab170fad",
+      "bytes": 5957
+    },
+    {
+      "path": "crates/packaging/Cargo.toml",
+      "sha256": "ebaa07028df1d0e9b0d268e133220e81122746225995b075ea5bf6108e306234",
+      "bytes": 829
+    },
+    {
+      "path": "crates/packaging/src/bootstrap_catalog.rs",
+      "sha256": "9335fb5aef049b5dfbc5612efed97940e2d3660cb973da47347f029ce1d92fc4",
+      "bytes": 2942
+    },
+    {
+      "path": "crates/packaging/src/package_publication.rs",
+      "sha256": "b522aa17431ec5a67cb2562d1ddec0a6a4784d1c610b9b77052f62f20cf8ef68",
+      "bytes": 4974
+    },
+    {
+      "path": "crates/packaging/src/package_root.rs",
+      "sha256": "f5bf0b63cfe2fdf3500e407834ffad61e1a1fa8e1f31732e2024c5c009499d65",
+      "bytes": 15565
+    },
+    {
+      "path": "crates/packaging/src/package_root_tests.rs",
+      "sha256": "a36225b7e4f2dffa00b0f6879de821a24c3a36b0a7d566583053626f04a5f9b4",
+      "bytes": 11084
+    },
+    {
+      "path": "crates/packaging/tests/bootstrap_catalog.rs",
+      "sha256": "1bd72817d477b2f5419dcee8feff362c820d3e5e00f7b9d7dc94bf5b29f2eb29",
+      "bytes": 27200
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/README.md",
+      "sha256": "bd92494bfd75621781988ceb39be1182b878bad7937deefa8e5d3f1290259336",
+      "bytes": 7643
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/answer.contract",
+      "sha256": "566f4200607385c97ac90e0c364d3db0cccfb0924af0d378eb7727cb5ce2966a",
+      "bytes": 535
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/consumer-no-sections.elf",
+      "sha256": "e12e95fbc93529fcbe0fe2380ad0913d072ab265ebda5afd0cdf5e5b3a9cd2ea",
+      "bytes": 10275
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/consumer-no-sections.manifest",
+      "sha256": "6b9e16ef6c28d938c36e8f7cea9a820dac789bac8c2d7fcb7a9e2f8f7118be52",
+      "bytes": 1656
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/consumer.elf",
+      "sha256": "c6f096992edbf000f40b1798212aa0f3a25a32a060287853e3bc6ee361a13c6f",
+      "bytes": 19928
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/consumer.entry-contract",
+      "sha256": "363e74b8bda410af718b25c5ddee09bd9707e1d0c8e81b1237fe102620797e05",
+      "bytes": 192
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/consumer.manifest",
+      "sha256": "2236ce575a74c3221d0cf407c0c70454171fdffa79b005c16f79298334a70b5c",
+      "bytes": 1656
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider1-no-sections.elf",
+      "sha256": "babde56b21f469f5dab177e82b08590ce3dded4de0b7ed83a2184f4f5643721c",
+      "bytes": 1356
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider1-no-sections.manifest",
+      "sha256": "f53271f55663d176110c69d682c8e37d2fc2bedd82cc4f0fe7989dfcc21787c8",
+      "bytes": 1128
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider1.elf",
+      "sha256": "dfe6af6dd40736b80ebe117eec0c9907c855453f688d7f4a3c76509fe51ccc26",
+      "bytes": 2808
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider1.manifest",
+      "sha256": "6858666f030372f5e7d9a53fefb43dac2aadc4dc28090730d3a8a2eb0b73a60e",
+      "bytes": 1128
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider2-no-sections.elf",
+      "sha256": "e47818f376e0827df785489a82949b05605b716cb528e1429fbb7e74cdb11806",
+      "bytes": 1356
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider2-no-sections.manifest",
+      "sha256": "89754610d09ff287ba9a7648c463cf67365c022943a29ee2524a63dde0e97a0e",
+      "bytes": 1128
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider2.elf",
+      "sha256": "1726bc2d45f3aa9f3eb25494f29bbf3f4efa01a41a1bc035872810ce6adcb0ae",
+      "bytes": 2808
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider2.manifest",
+      "sha256": "07b63a0f5ba587394b7ca9c67fe2f113c313949a5565e7049a72f87aa0b478e4",
+      "bytes": 1128
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/run-startup.py",
+      "sha256": "37db356e8fa99ab551bfce4ea5092f0bc723f4fbcc9e5a15bc9d81a17a19ea82",
+      "bytes": 10501
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/README.md",
+      "sha256": "b020d888cca20a45832a7ca6d6d6d858153b2bcab5d4acfe12d50dbc96917b8c",
+      "bytes": 5886
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/builder.pub",
+      "sha256": "52ee5225c1a3be7bd84636aec491363395ff720a3cdc0be32fa4bccd5be53360",
+      "bytes": 32
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/builder.record",
+      "sha256": "f0c0d897a4013f4c1f63763dbc3adece76742742c65dcbfd579b4b12943f64b9",
+      "bytes": 136
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/cargo.record",
+      "sha256": "72aff3cbfe9f9186497dcfdb7da331c25e72337944894a223a4a6f284b0610be",
+      "bytes": 803
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/codegen.record",
+      "sha256": "8f9160e81be554ec74e924a2f900783a7636023905c438a55f6570b622432ae5",
+      "bytes": 4906
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/compiler.record",
+      "sha256": "733348186783416558ee069721211dc101b4bcc186ee6505a6590a7225ab1d64",
+      "bytes": 1327
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/consumer-no-sections.provenance",
+      "sha256": "461267f8fe2c3ac558bcf3c68dccb9ee631aeef1ebac6b7bf5b86def84bb069c",
+      "bytes": 512
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/consumer.provenance",
+      "sha256": "7fd3ac54fd4d21b4153830b55236aaa48e4b2370289dfe3d538148febb101310",
+      "bytes": 512
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/environment.record",
+      "sha256": "f503904289b340a66092feb18e3489219ab9e1cc3faae1dde7ff3cc9ea8c4c17",
+      "bytes": 291
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/linker-script.record",
+      "sha256": "08fda1f5bd493b23df718400003f9ca6ba0f491eb938fc2eaa1a112399865893",
+      "bytes": 167
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/provider1-no-sections.provenance",
+      "sha256": "89035047c01d277db5b4576bf40fd06e673954d1b1302aa50556b6f59bf3bb4b",
+      "bytes": 512
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/provider1.provenance",
+      "sha256": "babeebac81b349dc7e2ae7d65f004ffea7472d954036b391f34aedbb1a53321d",
+      "bytes": 512
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/provider2-no-sections.provenance",
+      "sha256": "4c225600de44ef7ed94d7d7d8ba377812dede47853d211aa016b823264ecfe9c",
+      "bytes": 512
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/provider2.provenance",
+      "sha256": "b6c17f58111d891dfe6fde35908b4c47be7a723e72cca79beebd34aca435f6c3",
+      "bytes": 512
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/second-cargo.record",
+      "sha256": "89d947754400f3ce038ddc7fffdafeb82ec756f9777721aa944f520e3bd33311",
+      "bytes": 803
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/second-codegen.record",
+      "sha256": "23e0a9a485a27b86e97928c8948535eead132db35e8295be3f5990d50a84c8dd",
+      "bytes": 4906
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/second-consumer.provenance",
+      "sha256": "4a4bf16742fb53419e59abbfea58d66cc397b464680a89650cd6842bfa446d7b",
+      "bytes": 512
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/second-environment.record",
+      "sha256": "9be619a419fcd31b19538b9da75fa19241dfedd77facbf812ac1a2c40f0cece5",
+      "bytes": 291
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/source-content.record",
+      "sha256": "03ded500d2cc10b4a31b0d1f0d0808d780eac5e2ba585e804f76c75e9a3c3567",
+      "bytes": 49223
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/source-revision.record",
+      "sha256": "ed85984d9017f6cb109d7e98e866787fd555e44e9ab73f632fc4d5b4154da533",
+      "bytes": 1722
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/target-spec.record",
+      "sha256": "566dd3a2610bad81f67883fc3d8700ec634ccdff8a42e0d1260319c36fef14a3",
+      "bytes": 912
+    },
+    {
+      "path": "crates/packaging/tests/machine_provenance.rs",
+      "sha256": "edfdb24a8a8982cb72f44ca6d89d7d3ff81d11003ec71ff636067b3cd5f68588",
+      "bytes": 5088
+    },
+    {
+      "path": "crates/packaging/tests/package_object_storage.rs",
+      "sha256": "85a350e80398f866e2bca4300d1462733286aac251188005e0e34c1cce6d52b4",
+      "bytes": 15830
+    },
+    {
+      "path": "crates/packaging/tests/package_publication.rs",
+      "sha256": "5d1b9782a48775799ae54103885b3ab53bf9378be4c7e6f2e222769b64a7ab89",
+      "bytes": 18190
+    },
+    {
+      "path": "crates/packaging/tests/package_publication_durable.rs",
+      "sha256": "97637d93e05901d2ed318f8bebdff63ec23d4ef49b3a930336448369b05baa80",
+      "bytes": 34832
+    },
+    {
+      "path": "crates/packaging/tests/package_record.rs",
+      "sha256": "cc2dddd9dbb7fcd0b87bfa15ff0ce37326448c8db480518b5e71d714d82ce1e3",
+      "bytes": 28993
+    },
+    {
+      "path": "crates/packaging/tests/support/raw_store_mount.rs",
+      "sha256": "a0768627faa2111da4cc2a36934f39430ad8ded7f17043b1441335e60be59bce",
+      "bytes": 1028
+    },
+    {
+      "path": "crates/packaging/tests/support/raw_store_observe.rs",
+      "sha256": "982d3b0cb329fc701dc5584339093a30b1a5f1231bdfec4999cea8b0ef6b1cd4",
+      "bytes": 2793
+    },
+    {
+      "path": "crates/packaging/tests/support/raw_store_write.rs",
+      "sha256": "2fb2a93c7fe9368e836d65dd4b3093ed5e1817e68fa595c0e988eafeca18ba54",
+      "bytes": 13965
+    },
+    {
+      "path": "crates/shared/Cargo.toml",
+      "sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+      "bytes": 968
+    },
+    {
+      "path": "crates/shared/src/bootstrap_catalog.rs",
+      "sha256": "cafb614d726ae20391fee440da687563db69d37eb02acf7769a7d565b36903c7",
+      "bytes": 23100
+    },
+    {
+      "path": "crates/shared/src/package_catalog_service.rs",
+      "sha256": "7fab374449947b65f05a561e70ac572210754f756fb6e01173a6432be61c6348",
+      "bytes": 16710
+    },
+    {
+      "path": "crates/shared/src/package_object_storage.rs",
+      "sha256": "3b62cca21bb74f98a462e44adb4bec61a9426df2360000addd5c7eaf49ec2886",
+      "bytes": 20085
+    },
+    {
+      "path": "crates/shared/src/package_publication.rs",
+      "sha256": "b33163a2e14e63b2e2185b8ad2a4641e5817c27242f504a78c1aeb8e5871f43d",
+      "bytes": 12360
+    },
+    {
+      "path": "crates/shared/src/package_record.rs",
+      "sha256": "90833d492573cbbc516a30f65e9c5d52ca81a332c52cdd8276764d7e13bae41a",
+      "bytes": 8795
+    },
+    {
+      "path": "crates/shared/src/system_boot.rs",
+      "sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+      "bytes": 163739
+    },
+    {
+      "path": "crates/shared/tests/fixtures/package-manifest-v2.bin",
+      "sha256": "9007717e9616221732dfc23ca39f76172a03645e26ebdc93037f5beac23fe75f",
+      "bytes": 2672
+    },
+    {
+      "path": "crates/shared/tests/package_boot.rs",
+      "sha256": "56c5b42dc6cff44623f3feb56d777c9e1ba2083fe91a13e71d485512a215bed4",
+      "bytes": 9703
+    },
+    {
+      "path": "crates/shared/tests/package_catalog_service.rs",
+      "sha256": "34cb61b64ce1d0aec227f42d1a86302134806a0e2ea0e38b5c149fd7b994f6e2",
+      "bytes": 14596
+    },
+    {
+      "path": "crates/system-services/Cargo.toml",
+      "sha256": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+      "bytes": 1879
+    },
+    {
+      "path": "crates/system-services/src/assembler_catalog.rs",
+      "sha256": "82028eadb0ac63b860ede8a0948f47e6d73e8a083046e644d8b11bf3bd9e5270",
+      "bytes": 11030
+    },
+    {
+      "path": "crates/system-services/src/assembler_catalog_tests.rs",
+      "sha256": "a7b1befadd880ea329c665b74e83fdc78bea41d4d5e5e7482c04e515db54faf8",
+      "bytes": 16650
+    },
+    {
+      "path": "crates/system-services/src/assembler_prepare.rs",
+      "sha256": "685260845c3b231e951f2c994cbd6bb0288ff3a56a142528d56deeed464da0e6",
+      "bytes": 5724
+    },
+    {
+      "path": "crates/system-services/src/assembler_prepare_tests.rs",
+      "sha256": "29baf7fa623a46f0ed595f92a9392849962990d6677e501de7ae9e1196c01706",
+      "bytes": 27576
+    },
+    {
+      "path": "crates/system-services/src/bin/package.rs",
+      "sha256": "c53b92391f689d20180073dd197d916f664b6512854644ff4e780151c882c96b",
+      "bytes": 17986
+    },
+    {
+      "path": "crates/system-services/src/lib.rs",
+      "sha256": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+      "bytes": 12644
+    },
+    {
+      "path": "crates/system-services/src/package_catalog.rs",
+      "sha256": "af03ef47f42f312a1cf39284b8ec3c651ebcb23bfb47e3cb010f1c0dc0bde090",
+      "bytes": 9177
+    },
+    {
+      "path": "crates/system-services/src/package_catalog_tests.rs",
+      "sha256": "7e5d5d34a549f7a73b7045a76b469a848530eeb304f3dcc34fc268c7bd641f82",
+      "bytes": 14307
+    },
+    {
+      "path": "crates/system-services/src/package_raw.rs",
+      "sha256": "a5006f2119f4673c05edf8359a394a990537bc6f2bb85300c92d268dbc3acef0",
+      "bytes": 42370
+    },
+    {
+      "path": "crates/system-services/src/package_raw_durable_tests.rs",
+      "sha256": "40bc4da0299e1b849815f348a880ad39f1294e9bdbc4e2579decb3c8dfdaa0b1",
+      "bytes": 28965
+    },
+    {
+      "path": "crates/system-services/src/package_raw_tests.rs",
+      "sha256": "b83db1ab9eff7b36c5af8cc7cb4f3122d01ce5a63b911b8bacb67634a9e95433",
+      "bytes": 109838
+    },
+    {
+      "path": "crates/system-services/src/package_recovery.rs",
+      "sha256": "4585007d29058497dd8906b7173ae73d2390a6b7b3a520efaaed6dd4c6523963",
+      "bytes": 10725
+    },
+    {
+      "path": "crates/system-services/src/package_recovery_tests.rs",
+      "sha256": "7af0d492f7e0a1a64e4c38c1f41586f6b1dcfc74c970823084d360f19de782bc",
+      "bytes": 13931
+    },
+    {
+      "path": "crates/system-services/src/package_runtime.rs",
+      "sha256": "389b0c02bcba24de9121339b58d9d52c19fdfcdb1c37d28fe2569f4adf39ad90",
+      "bytes": 19639
+    },
+    {
+      "path": "crates/system-services/src/package_runtime_tests.rs",
+      "sha256": "782f8515ce4f30d826fbbc6afe2adb2ef35bc11b5b2ff4d99ea35e5d581d5f76",
+      "bytes": 39483
+    },
+    {
+      "path": "docs/architecture/storage/immutable-package-store.md",
+      "sha256": "d6ed9927288e2d1a5258448b5999ab52942802a281fd05c3c57b8d7f7f5906df",
+      "bytes": 17199
+    },
+    {
+      "path": "docs/architecture/system-services/package-store.md",
+      "sha256": "d76656699a8aa7c41209b47bff946899fb83a3fae98ca51ed2e43261a133be86",
+      "bytes": 502
+    },
+    {
+      "path": "docs/decisions/D066-ipc-and-original-design.md",
+      "sha256": "38884f1b6726ea6c435184c81a6b2a30235b2c8bf49a68515f44dc63a359722b",
+      "bytes": 37280
+    },
+    {
+      "path": "docs/decisions/D125-machine-generation-manifest.md",
+      "sha256": "4f9d00fb38977276b31e5ef16b672fc8539f91dafec97f36dcd9d89c24f9ec5e",
+      "bytes": 59011
+    },
+    {
+      "path": "docs/interfaces/service-protocols/package-catalog-v1.0.md",
+      "sha256": "f01bb3d6d37c4f4177d82161cadacec00687fd3ea92a397f75cf2803eea9c4dd",
+      "bytes": 7149
+    },
+    {
+      "path": "docs/interfaces/storage-formats/bootstrap-package-catalog-v1.0.md",
+      "sha256": "4625844bdd84232f1f75a0bcde4e59323f447b8b4d6c8eaf7f141d4822a931f5",
+      "bytes": 4814
+    },
+    {
+      "path": "docs/interfaces/storage-formats/package-manifest-v2.0.md",
+      "sha256": "a6f7fc0e2f699b94ac1482fde0316f0f180e6ea724781ada4ad6fef0cbcd3bad",
+      "bytes": 12573
+    },
+    {
+      "path": "docs/interfaces/storage-formats/package-object-storage-v1.0.md",
+      "sha256": "f6991799a2a4e48e20c4428765f531876f1ed25c680e1cadac8721a581580400",
+      "bytes": 5405
+    },
+    {
+      "path": "docs/interfaces/storage-formats/package-publication-journal-v1.0.md",
+      "sha256": "b2d7590d94803c3c4ed5396fd44fe4d434743ca526296ec8d6f61b7dd89d8db0",
+      "bytes": 13257
+    },
+    {
+      "path": "docs/interfaces/storage-formats/package-record-v1.0.md",
+      "sha256": "d2aa8d386657ac5ee9f380a8f295b879b8feb160626cbda1bba39592d2f18e85",
+      "bytes": 6727
+    },
+    {
+      "path": "machines/qemu-virt-m1-c3.rs",
+      "sha256": "c67e11397dc84fbae3f08d2e00917323dc64c50f1c8090c194afd72a3d6a3185",
+      "bytes": 95141
+    },
+    {
+      "path": "machines/qemu-virt-m1-catalog.bin",
+      "sha256": "b1f5da6a3d697bb3b222ad3fc048a5da41ea51809192d6ee5b5b9c20169befe1",
+      "bytes": 268
+    },
+    {
+      "path": "machines/qemu-virt-m1-profile.rs",
+      "sha256": "c620fc87905694e505c2be577ddfc7bbc0285c19bceaf49ebc784f303a7b1dd0",
+      "bytes": 140799
+    },
+    {
+      "path": "openspec/changes/c4-package-history-closure/design.md",
+      "sha256": "db07c788d18c114ac3ba7a427f752049b6e0bea1448c8db3e1c2974309675b15",
+      "bytes": 3851
+    },
+    {
+      "path": "openspec/changes/c4-package-history-closure/evidence.md",
+      "sha256": "e58a5de1b5b4ba023106da4edf2b7066d0de1ba244827be53c5280bd7ce09a9e",
+      "bytes": 9610
+    },
+    {
+      "path": "openspec/changes/c4-package-history-closure/evidence/proof.log",
+      "sha256": "ef8d7cd364acf80886fb35042cd615c0078c163a5e5fb6af065a000c3816f6cc",
+      "bytes": 1720
+    },
+    {
+      "path": "openspec/changes/c4-package-history-closure/evidence/proof_test.rs",
+      "sha256": "42f4ead463e17badbf08cbaaa48354cb063d2792d3b6efcdf159b5888ff6b598",
+      "bytes": 5532
+    },
+    {
+      "path": "openspec/changes/c4-package-history-closure/proposal.md",
+      "sha256": "c3893bb2033bf25295b010d9f1f4f832d5cd9d4dbbdd1196824e5e813f292270",
+      "bytes": 2819
+    },
+    {
+      "path": "openspec/changes/c4-package-history-closure/review.md",
+      "sha256": "d3fd22ea1c4b5cceb29bbeeebee54fcf2da0720f6c3f37a7c8d12ae966a5af79",
+      "bytes": 4105
+    },
+    {
+      "path": "openspec/changes/c4-package-history-closure/tasks.md",
+      "sha256": "64c7dbd3ae30c28a662911c89f09b5675ee7966aba82c6900e6853321ab14b1c",
+      "bytes": 2365
+    },
+    {
+      "path": "openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md",
+      "sha256": "e0dd4ce2f4538de8239b745fb84d6f988eee08fb392054a4f320281fd2c6fbe6",
+      "bytes": 10803
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/decision-review-2026-09-08.md",
+      "sha256": "70bd72d99b4f1777f8c34503e70e688e2af18d144607c6c223b40818fa1b9395",
+      "bytes": 1517329
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/package-manifest-design.md",
+      "sha256": "d6a600754ff6794a3dde829d450d622edc20365944e04dd4fdad91bbf2bf4c23",
+      "bytes": 15898
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/package-publication-design.md",
+      "sha256": "87628162e60a8aed358426b5a290ae8c9dc4851d442e09f6b7fa73d4a62b3872",
+      "bytes": 14520
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "sha256": "197e067ee1ec8b1ca1d2c8aea136265d238cfefc59819e56bc05be52cb9ee15c",
+      "bytes": 988015
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "sha256": "dfcac6da43b9304e567359896acc1bb3f4153ce96422708b35dada4d5777cb74",
+      "bytes": 320582
+    }
+  ]
+}

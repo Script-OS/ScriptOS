@@ -1,0 +1,104 @@
+{
+  "index": 9,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "packaging",
+    "--test",
+    "package_object_storage",
+    "--",
+    "--nocapture"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "utc_start": "2026-10-03T00:12:37.377959+00:00",
+  "utc_end": "2026-10-03T00:12:38.684347+00:00",
+  "rc": 0,
+  "stdout_file": "09.stdout",
+  "stderr_file": "09.stderr",
+  "stdout_sha256": "d6fde76848b7944e72cf097b16a905afddf5b71061356b98a8155252df82b97f",
+  "stderr_sha256": "b1455936ad3eaafd140891613d5a7cd8ab41c37e71b6a276b8f533ce0b58238b",
+  "actual_tests": [
+    {
+      "name": "root_and_index_golden_reject_noncanonical_bytes",
+      "status": "ok",
+      "source": {
+        "file": "crates/packaging/tests/package_object_storage.rs",
+        "fn_line": 136,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "u64_max_length_has_bounded_first_read_and_corrupt_mapping_fails",
+      "status": "ok",
+      "source": {
+        "file": "crates/packaging/tests/package_object_storage.rs",
+        "fn_line": 351,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "verifier_rejects_short_wrong_and_incomplete_reads",
+      "status": "ok",
+      "source": {
+        "file": "crates/packaging/tests/package_object_storage.rs",
+        "fn_line": 222,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "real_native_objects_roundtrip_full_and_stripped",
+      "status": "ok",
+      "source": {
+        "file": "crates/packaging/tests/package_object_storage.rs",
+        "fn_line": 113,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "empty_and_fragment_boundary_lengths_are_verified",
+      "status": "ok",
+      "source": {
+        "file": "crates/packaging/tests/package_object_storage.rs",
+        "fn_line": 300,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "authentic_fragments_in_wrong_order_fail_the_original_object_hash",
+      "status": "ok",
+      "source": {
+        "file": "crates/packaging/tests/package_object_storage.rs",
+        "fn_line": 375,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "large_object_crosses_index_pages_without_large_full_buffer",
+      "status": "ok",
+      "source": {
+        "file": "crates/packaging/tests/package_object_storage.rs",
+        "fn_line": 186,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    }
+  ]
+}

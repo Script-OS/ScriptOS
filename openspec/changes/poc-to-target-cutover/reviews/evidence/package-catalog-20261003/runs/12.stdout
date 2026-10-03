@@ -1,0 +1,10 @@
+
+running 5 tests
+test build_rejects_invalid_action_entry_executable_and_name_order ... ok
+test canonical_catalog_survives_package_input_reordering_and_action_aliases ... ok
+test import_rejects_expected_digest_provider_mix_bad_objects_signature_epoch_and_missing_key ... ok
+test two_legal_provider_choices_change_catalog_commitment_and_native_closure ... ok
+test provisioned_catalog_and_full_records_survive_actual_file_recovery ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
+

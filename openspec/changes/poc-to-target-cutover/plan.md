@@ -103,6 +103,8 @@ C4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体
 
 **当前独立审计（2026-10-03，Credential enrollment / 只读恢复）**：按IDENTITY-1 C4边界及task5.1/5.4核对24项record/enrollment、唯一双方Head、独立Identity来源、SystemSecret state/raw/stack与Ordinary control页、Invocation收尾及actual Entry/boot/MM准入，未确认新的实现修正。Ready v1/现行v2、旧call/grace与既有缩放、raw/Secret门“未接线”的过期当前段，归[限定合同/证据同步项](../credential-recovery-contract-reconciliation/proposal.md)，PROPOSED未实施，idle1,000,000正确保留。8命令34项唯一既有host tests通过、formal ELF1 ignored，本轮durable1项检查64个CAS快照；kernel专用gate/raw专项为源码核对，未计passed。[逐项报告与保全证据](reviews/20261003-credential-recovery.md)保留原日志、baseline Git SHA、声明和错误输入路径None更正；专属target初始不存在，清理前625872KiB，已删除。没有Rust/权威正文/新测试/签名链/QEMU/cross/worktree改动，不重复已达C4 root-death验收，不代签非空guest verifier、KDF/session/admission或登录/shell/`/app`/`/deps`，C5设计门/apply状态不变。
 
+**当前独立审计（2026-10-03，Package Store / catalog）**：按PKG-1、task4.1–4.5/5.1/5.3及record/object/journal/catalog核对26项，未确认新的实现修正。已补的非catalog成功历史在Ready前遍历完整闭包，错误invalidate；current trust保持独立。catalog文档的Buffer ceiling0/现行1、Package grant/Ready4/现行5、assembler5/现行6及服务未接/C4未达的当前说明，归[限定合同/证据同步项](../package-catalog-contract-reconciliation/proposal.md)，PROPOSED未实施。14命令142项唯一既有host tests通过、formal ELF1 ignored；原publication durable两项中的606个Write/Flush快照与RecoverOpen仍为host盘模型，不代签Promote Endpoint或物理掉电。[逐项报告及保全证据](reviews/20261003-package-catalog.md)保存原日志、baseline输入、声明与清理；专属target初始不存在、清理前702280KiB，已删除。无Rust/权威正文/新测试/ELF/签名链/QEMU/cross/worktree改动，不重复原C4出口，不授首用户登录/shell、普通`/app`/`/deps`或长期PKG-1 VERIFIED；C5设计门/apply不变。
+
 **范围闸门（2026-09-09，临时§137）**：允许分别构建并验证四新root工件；只有四domain/staging、
 catalog/profile、初始授权、内核准入/回收和实际资源预算共同闭合后，才运行exact十一根test generation。
 所有新格式共用host/VU的单一wire source，不在kernel引入包解析、依赖求解或业务authority。

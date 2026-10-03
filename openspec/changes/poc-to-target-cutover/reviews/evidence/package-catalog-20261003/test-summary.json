@@ -1,0 +1,2220 @@
+{
+  "baseline_commit": "df308280d5d9e5c08e8d55580a9713a83f95dcde",
+  "execution_class": "host Cargo tests only",
+  "guest_or_qemu_execution": false,
+  "command_count": 14,
+  "observed_unique_passed_count": 142,
+  "observed_failed_count": 0,
+  "observed_ignored_count": 1,
+  "ignored": [
+    {
+      "command": 14,
+      "name": "package_root::tests::formal_package_elf_is_checked_when_explicitly_supplied",
+      "status": "ignored, requires the formal producer ELF supplied through SCRIPTOS_FORMAL_PACKAGE_ELF",
+      "source": {
+        "file": "crates/packaging/src/package_root_tests.rs",
+        "fn_line": 267,
+        "attributes_above_fn": [
+          "#[test]",
+          "#[ignore = \"requires the formal producer ELF supplied through SCRIPTOS_FORMAL_PACKAGE_ELF\"]"
+        ]
+      }
+    }
+  ],
+  "commands": [
+    {
+      "index": 1,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "shared",
+        "--test",
+        "package_catalog_service",
+        "--",
+        "--nocapture"
+      ],
+      "rc": 0,
+      "utc_start": "2026-10-03T00:12:25.027096+00:00",
+      "utc_end": "2026-10-03T00:12:26.731120+00:00",
+      "stdout": "runs/01.stdout",
+      "stdout_sha256": "662e5e2f51ac4747a909392725cb26e81a7349c583ac0f8b61ca0c02f40ea249",
+      "stderr": "runs/01.stderr",
+      "stderr_sha256": "76e8335d683cada340ce66970041e7463f57aed72c8c01d206b7c658a0ab5920",
+      "observed_test_count": 10,
+      "tests": [
+        {
+          "command": 1,
+          "name": "descriptor_wire_shape_and_output_atomicity_are_strict",
+          "status": "ok",
+          "source": {
+            "file": "crates/shared/tests/package_catalog_service.rs",
+            "fn_line": 171,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 1,
+          "name": "observation_rejects_zero_winner_and_header_drift",
+          "status": "ok",
+          "source": {
+            "file": "crates/shared/tests/package_catalog_service.rs",
+            "fn_line": 307,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 1,
+          "name": "observation_roundtrip_binds_independent_catalog_expectation",
+          "status": "ok",
+          "source": {
+            "file": "crates/shared/tests/package_catalog_service.rs",
+            "fn_line": 283,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 1,
+          "name": "range_request_is_bound_catalog_bytes_not_a_raw_object_id",
+          "status": "ok",
+          "source": {
+            "file": "crates/shared/tests/package_catalog_service.rs",
+            "fn_line": 348,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 1,
+          "name": "range_descriptor_uses_three_words_and_the_same_borrowed_buffer",
+          "status": "ok",
+          "source": {
+            "file": "crates/shared/tests/package_catalog_service.rs",
+            "fn_line": 381,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 1,
+          "name": "reply_success_lengths_and_provider_errors_are_canonical",
+          "status": "ok",
+          "source": {
+            "file": "crates/shared/tests/package_catalog_service.rs",
+            "fn_line": 220,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 1,
+          "name": "reply_transport_delivery_and_attachment_shapes_are_strict",
+          "status": "ok",
+          "source": {
+            "file": "crates/shared/tests/package_catalog_service.rs",
+            "fn_line": 252,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 1,
+          "name": "range_reply_reports_total_and_copied_and_rejects_empty_success",
+          "status": "ok",
+          "source": {
+            "file": "crates/shared/tests/package_catalog_service.rs",
+            "fn_line": 409,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 1,
+          "name": "request_canonicality_rejects_non_buffer_and_offset_overflow",
+          "status": "ok",
+          "source": {
+            "file": "crates/shared/tests/package_catalog_service.rs",
+            "fn_line": 145,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 1,
+          "name": "request_requires_direct_describe_and_one_buffer",
+          "status": "ok",
+          "source": {
+            "file": "crates/shared/tests/package_catalog_service.rs",
+            "fn_line": 113,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "shared",
+        "--features",
+        "boot-handoff",
+        "--test",
+        "package_boot",
+        "--",
+        "--nocapture"
+      ],
+      "rc": 0,
+      "utc_start": "2026-10-03T00:12:26.731477+00:00",
+      "utc_end": "2026-10-03T00:12:29.298680+00:00",
+      "stdout": "runs/02.stdout",
+      "stdout_sha256": "49da00968d696235d2c0da78cc7af0650f51dd29db59be57c3a3ce5515354716",
+      "stderr": "runs/02.stderr",
+      "stderr_sha256": "528277880352621bf173eba42ea6e19b0a3181744d2b092ac4f5073e717cfd34",
+      "observed_test_count": 4,
+      "tests": [
+        {
+          "command": 2,
+          "name": "package_raw_read_operations_are_exactly_the_three_read_only_operations",
+          "status": "ok",
+          "source": {
+            "file": "crates/shared/tests/package_boot.rs",
+            "fn_line": 72,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 2,
+          "name": "package_boot_contract_has_five_dense_fresh_typed_handles_and_exact_rights",
+          "status": "ok",
+          "source": {
+            "file": "crates/shared/tests/package_boot.rs",
+            "fn_line": 24,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 2,
+          "name": "package_invocation_rules_round_trip_the_exact_canonical_profile",
+          "status": "ok",
+          "source": {
+            "file": "crates/shared/tests/package_boot.rs",
+            "fn_line": 88,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 2,
+          "name": "package_ready_digest_matches_independent_canonical_preimage",
+          "status": "ok",
+          "source": {
+            "file": "crates/shared/tests/package_boot.rs",
+            "fn_line": 162,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "index": 3,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "scriptos-system-services",
+        "--lib",
+        "package_catalog::tests::",
+        "--",
+        "--nocapture"
+      ],
+      "rc": 0,
+      "utc_start": "2026-10-03T00:12:29.299071+00:00",
+      "utc_end": "2026-10-03T00:12:35.206505+00:00",
+      "stdout": "runs/03.stdout",
+      "stdout_sha256": "1c8dd2bfd0753b37d43b0f4788b75d07cadd785d4311d935926b7487fbea09cf",
+      "stderr": "runs/03.stderr",
+      "stderr_sha256": "6ae113a5ecbd636b2b666e9a38dc3cb35ff81035cf0366bec162db43c7a7c8b3",
+      "observed_test_count": 14,
+      "tests": [
+        {
+          "command": 3,
+          "name": "package_catalog::tests::caller_policy_rejects_zero_and_own_root_roles",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_catalog_tests.rs",
+            "fn_line": 215,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 3,
+          "name": "package_catalog::tests::catalog_range_without_a_bound_catalog_is_unavailable",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_catalog_tests.rs",
+            "fn_line": 335,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 3,
+          "name": "package_catalog::tests::only_the_assembler_role_may_describe_catalog",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_catalog_tests.rs",
+            "fn_line": 227,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 3,
+          "name": "package_catalog::tests::stale_or_different_caller_context_is_not_authorized",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_catalog_tests.rs",
+            "fn_line": 349,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 3,
+          "name": "package_catalog::tests::absent_revision_ref_does_not_satisfy_a_nonempty_catalog",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_catalog_tests.rs",
+            "fn_line": 63,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 3,
+          "name": "package_catalog::tests::wrong_store_or_commitment_is_binding_not_publication",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_catalog_tests.rs",
+            "fn_line": 87,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 3,
+          "name": "package_catalog::tests::a_published_node_does_not_cover_a_different_catalog_revision",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_catalog_tests.rs",
+            "fn_line": 119,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 3,
+          "name": "package_catalog::tests::verified_catalog_exposes_one_publication_per_forest_node",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_catalog_tests.rs",
+            "fn_line": 48,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 3,
+          "name": "package_catalog::tests::published_catalog_matches_machine_binding_and_revision_ref",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_catalog_tests.rs",
+            "fn_line": 34,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 3,
+          "name": "package_catalog::tests::zero_or_max_ref_sequence_is_unpublished",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_catalog_tests.rs",
+            "fn_line": 103,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 3,
+          "name": "package_catalog::tests::empty_journal_cannot_negate_an_offline_published_catalog",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_catalog_tests.rs",
+            "fn_line": 73,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 3,
+          "name": "package_catalog::tests::published_catalog_encodes_a_receipt_bound_to_the_machine_expectation",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_catalog_tests.rs",
+            "fn_line": 130,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 3,
+          "name": "package_catalog::tests::authorized_assembler_receives_the_encoded_receipt_when_catalog_is_bound",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_catalog_tests.rs",
+            "fn_line": 246,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 3,
+          "name": "package_catalog::tests::authorized_assembler_reads_only_the_bound_catalog_range",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_catalog_tests.rs",
+            "fn_line": 289,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "index": 4,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "scriptos-system-services",
+        "--lib",
+        "package_recovery::tests::",
+        "--",
+        "--nocapture"
+      ],
+      "rc": 0,
+      "utc_start": "2026-10-03T00:12:35.206805+00:00",
+      "utc_end": "2026-10-03T00:12:35.242460+00:00",
+      "stdout": "runs/04.stdout",
+      "stdout_sha256": "2051613cabff773c577a53719fcaa30dcca0470aeaa375ee943ad65e21ac36f0",
+      "stderr": "runs/04.stderr",
+      "stderr_sha256": "2ddd521128aafd98c12ee20e2d0e2851d6bc29b0226cb7b9d267d3bc6d656995",
+      "observed_test_count": 9,
+      "tests": [
+        {
+          "command": 4,
+          "name": "package_recovery::tests::empty_history_does_not_require_an_empty_package_index",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_recovery_tests.rs",
+            "fn_line": 76,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 4,
+          "name": "package_recovery::tests::complete_length_hash_store_and_continuous_chain_are_required",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_recovery_tests.rs",
+            "fn_line": 304,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 4,
+          "name": "package_recovery::tests::prepare_observations_never_fabricate_a_terminal_record",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_recovery_tests.rs",
+            "fn_line": 111,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 4,
+          "name": "package_recovery::tests::historical_notpublished_survives_a_later_publication_of_the_same_revision",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_recovery_tests.rs",
+            "fn_line": 145,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 4,
+          "name": "package_recovery::tests::source_errors_at_head_object_or_index_revoke_previous_queries",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_recovery_tests.rs",
+            "fn_line": 268,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 4,
+          "name": "package_recovery::tests::nonadjacent_caller_token_reuse_is_rejected",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_recovery_tests.rs",
+            "fn_line": 217,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 4,
+          "name": "package_recovery::tests::ref_anchor_bounds_and_persistent_publication_order_are_enforced",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_recovery_tests.rs",
+            "fn_line": 351,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 4,
+          "name": "package_recovery::tests::historical_positive_indices_are_checked_even_when_head_is_an_unrelated_revision",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_recovery_tests.rs",
+            "fn_line": 176,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 4,
+          "name": "package_recovery::tests::exact_capacity_succeeds_but_budget_or_capacity_exhaustion_never_truncates_history",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_recovery_tests.rs",
+            "fn_line": 243,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "index": 5,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "scriptos-system-services",
+        "--lib",
+        "package_runtime::tests::",
+        "--",
+        "--nocapture"
+      ],
+      "rc": 0,
+      "utc_start": "2026-10-03T00:12:35.242800+00:00",
+      "utc_end": "2026-10-03T00:12:35.272490+00:00",
+      "stdout": "runs/05.stdout",
+      "stdout_sha256": "2fdae6637b0095007fe624a709b978532dc59cc9b145229ae6cd9bcb3b444f27",
+      "stderr": "runs/05.stderr",
+      "stderr_sha256": "3d9a0480f2c1ab8e9d7947a5979fe54f5060710115e8f5d115a1c57bbc81bea7",
+      "observed_test_count": 10,
+      "tests": [
+        {
+          "command": 5,
+          "name": "package_runtime::tests::boot_selector_reads_package_kind_and_rejects_absent_or_cross_kind",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_runtime_tests.rs",
+            "fn_line": 579,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 5,
+          "name": "package_runtime::tests::recover_rejects_unaligned_owner_and_zero_ticks_before_any_trap",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_runtime_tests.rs",
+            "fn_line": 188,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 5,
+          "name": "package_runtime::tests::catalog_read_rejects_store_mismatch_and_unaligned_owner_before_any_trap",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_runtime_tests.rs",
+            "fn_line": 205,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 5,
+          "name": "package_runtime::tests::selector_policy_preimage_is_the_sealed_epoch_count_and_roster",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_runtime_tests.rs",
+            "fn_line": 619,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 5,
+          "name": "package_runtime::tests::authorization_precedes_catalog_and_mapping_and_unbound_catalog_is_unavailable",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_runtime_tests.rs",
+            "fn_line": 367,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 5,
+          "name": "package_runtime::tests::mm_rejects_wrong_owner_window_and_provider_denial_after_closing_invocation",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_runtime_tests.rs",
+            "fn_line": 167,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 5,
+          "name": "package_runtime::tests::rejected_windows_do_not_write_and_late_reply_cancellation_is_terminal",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_runtime_tests.rs",
+            "fn_line": 476,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 5,
+          "name": "package_runtime::tests::mm_pending_retries_same_request_and_deadline_but_close_failure_prevents_retry",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_runtime_tests.rs",
+            "fn_line": 134,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 5,
+          "name": "package_runtime::tests::provider_copies_bound_catalog_range_through_the_current_window",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_runtime_tests.rs",
+            "fn_line": 425,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 5,
+          "name": "package_runtime::tests::provider_copies_only_encoded_prefix_after_current_window_check",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_runtime_tests.rs",
+            "fn_line": 380,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "index": 6,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "scriptos-system-services",
+        "--lib",
+        "package_raw::tests::",
+        "--",
+        "--nocapture"
+      ],
+      "rc": 0,
+      "utc_start": "2026-10-03T00:12:35.272850+00:00",
+      "utc_end": "2026-10-03T00:12:36.561130+00:00",
+      "stdout": "runs/06.stdout",
+      "stdout_sha256": "4e4481aa130e2e1247b81245ea202ee02da05fed620f17023e5235fdeadaac4b",
+      "stderr": "runs/06.stderr",
+      "stderr_sha256": "3d9a0480f2c1ab8e9d7947a5979fe54f5060710115e8f5d115a1c57bbc81bea7",
+      "observed_test_count": 48,
+      "tests": [
+        {
+          "command": 6,
+          "name": "package_raw::tests::a_mapping_that_disagrees_with_its_caller_is_refused_before_any_read",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2663,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::a_missing_winner_record_is_a_source_failure_not_an_empty_catalog",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2850,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::a_record_for_a_different_revision_is_refused",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2814,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::a_winner_object_that_does_not_hash_to_its_node_id_is_refused",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2901,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::a_record_mapping_that_disagrees_with_its_manifest_is_refused_before_any_read",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2389,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::a_missing_index_page_or_fragment_is_a_source_failure_never_absence",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2323,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::catalog_binding_mismatch_or_short_destination_stops_before_any_call",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 663,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::catalog_length_hash_and_missing_object_never_become_absence",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 746,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::catalog_object_is_copied_through_the_one_page_window_and_hashed",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 692,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::catalog_object_spans_the_one_page_window",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 716,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::a_provenance_mapping_that_does_not_match_the_attestation_count_is_refused",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2432,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::a_provenance_payload_from_another_policy_epoch_is_refused",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2533,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::a_nonzero_bad_signature_is_refused_after_self_consistent_raw_mapping",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2477,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::empty_head_is_recovered_without_a_synthetic_package_store",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 345,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::empty_journal_catalog_binds_from_independent_revision_refs",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 828,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::an_old_record_fails_when_current_trust_epoch_changes",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2609,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::a_provenance_key_id_absent_from_the_selector_roster_is_refused",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2561,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::a_self_consistent_wrong_native_profile_note_is_refused",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2301,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::a_provenance_payload_for_another_revision_is_refused",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2511,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::a_self_consistent_invalid_elf_winner_is_refused_by_profile_gate",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2279,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::invalid_owner_geometry_or_zero_budget_stops_before_any_call",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 420,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::malformed_raw_bindings_revoke_previous_observation",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 455,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::history_rejects_wrong_candidate_length_revision_hash_and_explicit_source_failure",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2119,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::missing_revision_ref_is_unpublished_not_a_source_failure",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 847,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::only_not_found_is_absence_and_missing_objects_remain_failures",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 509,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::pending_prepare_with_absent_index_remains_pending",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 399,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::history_existing_reads_exact_candidate_then_observed_winner_and_checks_winner_closure",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 1876,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::recovers_original_chain_and_keeps_anchor_distinct_from_journal_ordinals",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 378,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::history_published_and_existing_reject_missing_roots_and_fragments",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 1975,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::revision_ref_source_failure_is_not_unpublished",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 877,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::a_provenance_fragment_as_wide_as_an_index_page_is_still_parsed",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2648,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::timeout_reaps_same_invocation_and_terminal_failures_never_read_owner",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 569,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::history_published_non_catalog_checks_its_own_complete_closure_and_invalidates_on_missing_child",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 1761,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::history_current_published_prepare_requires_closure_and_not_published_prepare_reads_no_children",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2051,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::window_replies_that_disagree_with_the_mapping_are_refused",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2703,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::winner_object_bytes_span_the_one_page_window",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 3056,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::selector_roster_rejects_a_public_key_that_does_not_match_its_key_id",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2580,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::history_current_prepare_observing_existing_checks_candidate_and_winner_closure",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 1927,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::an_old_single_key_record_survives_current_roster_addition",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2599,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::unparseable_provenance_bytes_that_hash_to_their_mapping_are_refused",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2493,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::winner_record_length_bounds_and_scratch_are_checked_before_copying",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2938,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::stored_fragment_bytes_that_do_not_hash_to_their_raw_id_are_refused",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2360,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::history_complete_record_ignores_current_trust_but_current_catalog_gate_rechecks_it",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 1816,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::winner_records_match_the_bound_revision_policy_and_own_storage_mappings",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2198,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::provenance_slots_must_be_strictly_increasing_in_full_lexical_order",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2624,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::mapping_windows_assemble_a_multi_fragment_object_through_one_owner_page",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_tests.rs",
+            "fn_line": 2761,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::durable_tests::durable_history_midstream_timeout_custody_and_budget_failures_revoke_observations",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_durable_tests.rs",
+            "fn_line": 549,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 6,
+          "name": "package_raw::tests::durable_tests::durable_non_catalog_published_existing_and_missing_claim_recovery",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/package_raw_durable_tests.rs",
+            "fn_line": 711,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "index": 7,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "scriptos-system-services",
+        "--lib",
+        "assembler_catalog::tests::",
+        "--",
+        "--nocapture"
+      ],
+      "rc": 0,
+      "utc_start": "2026-10-03T00:12:36.561545+00:00",
+      "utc_end": "2026-10-03T00:12:36.591265+00:00",
+      "stdout": "runs/07.stdout",
+      "stdout_sha256": "a7cd48de5fc19f16b20898f040d4a8dc1e8d88bc416c5885f89e786059e1a62e",
+      "stderr": "runs/07.stderr",
+      "stderr_sha256": "3d9a0480f2c1ab8e9d7947a5979fe54f5060710115e8f5d115a1c57bbc81bea7",
+      "observed_test_count": 8,
+      "tests": [
+        {
+          "command": 7,
+          "name": "assembler_catalog::tests::unaligned_owner_or_zero_ticks_stops_before_any_call",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/assembler_catalog_tests.rs",
+            "fn_line": 246,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 7,
+          "name": "assembler_catalog::tests::short_destination_or_unaligned_owner_stops_before_any_trap",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/assembler_catalog_tests.rs",
+            "fn_line": 500,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 7,
+          "name": "assembler_catalog::tests::timeout_reaps_the_same_invocation_and_does_not_parse_the_owner",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/assembler_catalog_tests.rs",
+            "fn_line": 370,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 7,
+          "name": "assembler_catalog::tests::not_authorized_does_not_parse_the_owner_window",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/assembler_catalog_tests.rs",
+            "fn_line": 351,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 7,
+          "name": "assembler_catalog::tests::catalog_range_unavailable_is_not_an_empty_catalog",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/assembler_catalog_tests.rs",
+            "fn_line": 474,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 7,
+          "name": "assembler_catalog::tests::catalog_range_copies_the_bound_object_through_the_owner_window",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/assembler_catalog_tests.rs",
+            "fn_line": 447,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 7,
+          "name": "assembler_catalog::tests::unavailable_is_not_success_even_when_the_window_holds_a_receipt",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/assembler_catalog_tests.rs",
+            "fn_line": 331,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 7,
+          "name": "assembler_catalog::tests::authorized_success_is_rebound_to_the_independent_expected_binding",
+          "status": "ok",
+          "source": {
+            "file": "crates/system-services/src/assembler_catalog_tests.rs",
+            "fn_line": 290,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "index": 8,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "packaging",
+        "--test",
+        "package_record",
+        "--",
+        "--nocapture"
+      ],
+      "rc": 0,
+      "utc_start": "2026-10-03T00:12:36.591641+00:00",
+      "utc_end": "2026-10-03T00:12:37.377560+00:00",
+      "stdout": "runs/08.stdout",
+      "stdout_sha256": "de1d30192eb0df96e17d2963bea54c4c57eb6c8cd944fb146e82565a4a0fb0a8",
+      "stderr": "runs/08.stderr",
+      "stderr_sha256": "ea25e31d20aaaccd73c798ed93f0ee36f794a7b92812b26d9ba1a53a2edc397f",
+      "observed_test_count": 10,
+      "tests": [
+        {
+          "command": 8,
+          "name": "large_declared_evidence_count_is_metadata_not_an_allocation_request",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_record.rs",
+            "fn_line": 811,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 8,
+          "name": "honest_rehash_and_resign_do_not_skip_native_self_validation",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_record.rs",
+            "fn_line": 775,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 8,
+          "name": "trust_content_and_evidence_fail_before_storage_reads",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_record.rs",
+            "fn_line": 356,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 8,
+          "name": "record_full_golden_framing_and_encoder_zero_write",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_record.rs",
+            "fn_line": 256,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 8,
+          "name": "several_histories_from_one_key_are_ordered_and_all_verified",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_record.rs",
+            "fn_line": 713,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 8,
+          "name": "native_storage_reader_uses_reusable_bounded_scratch",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_record.rs",
+            "fn_line": 620,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 8,
+          "name": "actual_storage_must_match_the_same_verified_candidate",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_record.rs",
+            "fn_line": 584,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 8,
+          "name": "current_record_check_keeps_old_snapshot_but_requires_current_trust_and_bytes",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_record.rs",
+            "fn_line": 446,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 8,
+          "name": "six_actual_native_records_recheck_every_object_and_signed_proof",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_record.rs",
+            "fn_line": 195,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 8,
+          "name": "proof_collection_can_cross_raw_object_capacity_without_growing_record",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_record.rs",
+            "fn_line": 751,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "index": 9,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "packaging",
+        "--test",
+        "package_object_storage",
+        "--",
+        "--nocapture"
+      ],
+      "rc": 0,
+      "utc_start": "2026-10-03T00:12:37.377959+00:00",
+      "utc_end": "2026-10-03T00:12:38.684347+00:00",
+      "stdout": "runs/09.stdout",
+      "stdout_sha256": "d6fde76848b7944e72cf097b16a905afddf5b71061356b98a8155252df82b97f",
+      "stderr": "runs/09.stderr",
+      "stderr_sha256": "b1455936ad3eaafd140891613d5a7cd8ab41c37e71b6a276b8f533ce0b58238b",
+      "observed_test_count": 7,
+      "tests": [
+        {
+          "command": 9,
+          "name": "root_and_index_golden_reject_noncanonical_bytes",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_object_storage.rs",
+            "fn_line": 136,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 9,
+          "name": "u64_max_length_has_bounded_first_read_and_corrupt_mapping_fails",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_object_storage.rs",
+            "fn_line": 351,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 9,
+          "name": "verifier_rejects_short_wrong_and_incomplete_reads",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_object_storage.rs",
+            "fn_line": 222,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 9,
+          "name": "real_native_objects_roundtrip_full_and_stripped",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_object_storage.rs",
+            "fn_line": 113,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 9,
+          "name": "empty_and_fragment_boundary_lengths_are_verified",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_object_storage.rs",
+            "fn_line": 300,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 9,
+          "name": "authentic_fragments_in_wrong_order_fail_the_original_object_hash",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_object_storage.rs",
+            "fn_line": 375,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 9,
+          "name": "large_object_crosses_index_pages_without_large_full_buffer",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_object_storage.rs",
+            "fn_line": 186,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "index": 10,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "packaging",
+        "--test",
+        "package_publication",
+        "--",
+        "--nocapture"
+      ],
+      "rc": 0,
+      "utc_start": "2026-10-03T00:12:38.684740+00:00",
+      "utc_end": "2026-10-03T00:12:38.877963+00:00",
+      "stdout": "runs/10.stdout",
+      "stdout_sha256": "58f37bb721549cd22e5e049a1c2e6410a0b18ce02a014d5ea022e30c94213365",
+      "stderr": "runs/10.stderr",
+      "stderr_sha256": "66d4a55b0785cded5fbdd5b1ce4b7b10c6d2396ba9ab6b66133798452b758b91",
+      "observed_test_count": 9,
+      "tests": [
+        {
+          "command": 10,
+          "name": "every_framing_error_and_failed_encoding_preserve_output",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_publication.rs",
+            "fn_line": 102,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 10,
+          "name": "full_record_golden_and_distinct_raw_ref_domains",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_publication.rs",
+            "fn_line": 62,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 10,
+          "name": "same_bytes_publish_and_existing_are_distinguished_after_reply_loss",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_publication.rs",
+            "fn_line": 217,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 10,
+          "name": "raw_ref_generations_are_preserved_independently_of_journal_ordinals",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_publication.rs",
+            "fn_line": 257,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 10,
+          "name": "terminal_must_copy_the_same_accepted_operation",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_publication.rs",
+            "fn_line": 171,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 10,
+          "name": "current_head_reconciliation_is_not_applied_to_historical_not_published",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_publication.rs",
+            "fn_line": 422,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 10,
+          "name": "nonadjacent_operation_reuse_and_hash_link_corruption_are_rejected",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_publication.rs",
+            "fn_line": 397,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 10,
+          "name": "actual_manifest_record_identity_binds_length_revision_policy_and_mapping",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_publication.rs",
+            "fn_line": 441,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 10,
+          "name": "complete_history_lookup_never_turns_budget_or_read_failure_into_absence",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_publication.rs",
+            "fn_line": 342,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "index": 11,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "packaging",
+        "--test",
+        "package_publication_durable",
+        "--",
+        "--nocapture"
+      ],
+      "rc": 0,
+      "utc_start": "2026-10-03T00:12:38.878294+00:00",
+      "utc_end": "2026-10-03T00:13:12.924840+00:00",
+      "stdout": "runs/11.stdout",
+      "stdout_sha256": "3e02bc9dd5a41ab1c3c0218d67f56b65d94f58be0bc51b4f70180bf741c7eba5",
+      "stderr": "runs/11.stderr",
+      "stderr_sha256": "cca6a4b910ff9249f08a380a09f054821840343e5e50f98ebf4dbf82687d28ff",
+      "observed_test_count": 2,
+      "tests": [
+        {
+          "command": 11,
+          "name": "raw_object_put_reports_real_allocator_capacity_exhaustion_without_commit",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_publication_durable.rs",
+            "fn_line": 790,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 11,
+          "name": "publication_survives_every_raw_write_flush_cut_and_lost_terminal_reply",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/package_publication_durable.rs",
+            "fn_line": 343,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "index": 12,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "packaging",
+        "--test",
+        "bootstrap_catalog",
+        "--",
+        "--nocapture"
+      ],
+      "rc": 0,
+      "utc_start": "2026-10-03T00:13:12.925402+00:00",
+      "utc_end": "2026-10-03T00:13:13.724236+00:00",
+      "stdout": "runs/12.stdout",
+      "stdout_sha256": "568de9f3df40e158b3d31a5e6809615c5916c8f982c02bd88f768d94d405bdf6",
+      "stderr": "runs/12.stderr",
+      "stderr_sha256": "f016ecee347c22c557ad2041940080ec15292f48bde50ae0958fa670d099d7b0",
+      "observed_test_count": 5,
+      "tests": [
+        {
+          "command": 12,
+          "name": "build_rejects_invalid_action_entry_executable_and_name_order",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/bootstrap_catalog.rs",
+            "fn_line": 340,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 12,
+          "name": "canonical_catalog_survives_package_input_reordering_and_action_aliases",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/bootstrap_catalog.rs",
+            "fn_line": 190,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 12,
+          "name": "import_rejects_expected_digest_provider_mix_bad_objects_signature_epoch_and_missing_key",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/bootstrap_catalog.rs",
+            "fn_line": 250,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 12,
+          "name": "two_legal_provider_choices_change_catalog_commitment_and_native_closure",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/bootstrap_catalog.rs",
+            "fn_line": 149,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 12,
+          "name": "provisioned_catalog_and_full_records_survive_actual_file_recovery",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/bootstrap_catalog.rs",
+            "fn_line": 377,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "index": 13,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "packaging",
+        "--test",
+        "machine_provenance",
+        "--",
+        "--nocapture"
+      ],
+      "rc": 0,
+      "utc_start": "2026-10-03T00:13:13.724626+00:00",
+      "utc_end": "2026-10-03T00:13:13.875536+00:00",
+      "stdout": "runs/13.stdout",
+      "stdout_sha256": "e71b0a00ef32b1b54d52d22de980bec4dbc2e4438d21bb3702494eeafdb476b1",
+      "stderr": "runs/13.stderr",
+      "stderr_sha256": "7bc7f67e9fd09418b348d7aef411fc72436dc0d61508fb4799bef98cfdad7c6b",
+      "observed_test_count": 2,
+      "tests": [
+        {
+          "command": 13,
+          "name": "valid_signature_does_not_override_current_policy_or_expected_self",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/machine_provenance.rs",
+            "fn_line": 86,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 13,
+          "name": "actual_native_attestations_consume_the_checked_policy_epoch_and_roster",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/tests/machine_provenance.rs",
+            "fn_line": 60,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "index": 14,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "packaging",
+        "--lib",
+        "package_root::tests::",
+        "--",
+        "--nocapture"
+      ],
+      "rc": 0,
+      "utc_start": "2026-10-03T00:13:13.875878+00:00",
+      "utc_end": "2026-10-03T00:13:15.705221+00:00",
+      "stdout": "runs/14.stdout",
+      "stdout_sha256": "55c2f433da4baad9343be47549f00004fabe06f6e39b6f46f93a52f406f89a9a",
+      "stderr": "runs/14.stderr",
+      "stderr_sha256": "2401b1653a8573277604eadc31297deead924aa31f3d28d65cbae1051991aac7",
+      "observed_test_count": 5,
+      "tests": [
+        {
+          "command": 14,
+          "name": "package_root::tests::formal_package_elf_is_checked_when_explicitly_supplied",
+          "status": "ignored, requires the formal producer ELF supplied through SCRIPTOS_FORMAL_PACKAGE_ELF",
+          "source": {
+            "file": "crates/packaging/src/package_root_tests.rs",
+            "fn_line": 267,
+            "attributes_above_fn": [
+              "#[test]",
+              "#[ignore = \"requires the formal producer ELF supplied through SCRIPTOS_FORMAL_PACKAGE_ELF\"]"
+            ]
+          }
+        },
+        {
+          "command": 14,
+          "name": "package_root::tests::malformed_policy_and_inconsistent_artifact_facts_are_rejected",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/src/package_root_tests.rs",
+            "fn_line": 204,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 14,
+          "name": "package_root::tests::package_artifact_rechecks_four_object_digests_and_exact_machine_shape",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/src/package_root_tests.rs",
+            "fn_line": 60,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 14,
+          "name": "package_root::tests::deployment_metadata_changes_do_not_change_package_identity",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/src/package_root_tests.rs",
+            "fn_line": 161,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        },
+        {
+          "command": 14,
+          "name": "package_root::tests::catalog_selector_changes_image_not_package_revision_and_wrong_binding_is_rejected",
+          "status": "ok",
+          "source": {
+            "file": "crates/packaging/src/package_root_tests.rs",
+            "fn_line": 179,
+            "attributes_above_fn": [
+              "#[test]"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "unique_passed_names": [
+    "actual_manifest_record_identity_binds_length_revision_policy_and_mapping",
+    "actual_native_attestations_consume_the_checked_policy_epoch_and_roster",
+    "actual_storage_must_match_the_same_verified_candidate",
+    "assembler_catalog::tests::authorized_success_is_rebound_to_the_independent_expected_binding",
+    "assembler_catalog::tests::catalog_range_copies_the_bound_object_through_the_owner_window",
+    "assembler_catalog::tests::catalog_range_unavailable_is_not_an_empty_catalog",
+    "assembler_catalog::tests::not_authorized_does_not_parse_the_owner_window",
+    "assembler_catalog::tests::short_destination_or_unaligned_owner_stops_before_any_trap",
+    "assembler_catalog::tests::timeout_reaps_the_same_invocation_and_does_not_parse_the_owner",
+    "assembler_catalog::tests::unaligned_owner_or_zero_ticks_stops_before_any_call",
+    "assembler_catalog::tests::unavailable_is_not_success_even_when_the_window_holds_a_receipt",
+    "authentic_fragments_in_wrong_order_fail_the_original_object_hash",
+    "build_rejects_invalid_action_entry_executable_and_name_order",
+    "canonical_catalog_survives_package_input_reordering_and_action_aliases",
+    "complete_history_lookup_never_turns_budget_or_read_failure_into_absence",
+    "current_head_reconciliation_is_not_applied_to_historical_not_published",
+    "current_record_check_keeps_old_snapshot_but_requires_current_trust_and_bytes",
+    "descriptor_wire_shape_and_output_atomicity_are_strict",
+    "empty_and_fragment_boundary_lengths_are_verified",
+    "every_framing_error_and_failed_encoding_preserve_output",
+    "full_record_golden_and_distinct_raw_ref_domains",
+    "honest_rehash_and_resign_do_not_skip_native_self_validation",
+    "import_rejects_expected_digest_provider_mix_bad_objects_signature_epoch_and_missing_key",
+    "large_declared_evidence_count_is_metadata_not_an_allocation_request",
+    "large_object_crosses_index_pages_without_large_full_buffer",
+    "native_storage_reader_uses_reusable_bounded_scratch",
+    "nonadjacent_operation_reuse_and_hash_link_corruption_are_rejected",
+    "observation_rejects_zero_winner_and_header_drift",
+    "observation_roundtrip_binds_independent_catalog_expectation",
+    "package_boot_contract_has_five_dense_fresh_typed_handles_and_exact_rights",
+    "package_catalog::tests::a_published_node_does_not_cover_a_different_catalog_revision",
+    "package_catalog::tests::absent_revision_ref_does_not_satisfy_a_nonempty_catalog",
+    "package_catalog::tests::authorized_assembler_reads_only_the_bound_catalog_range",
+    "package_catalog::tests::authorized_assembler_receives_the_encoded_receipt_when_catalog_is_bound",
+    "package_catalog::tests::caller_policy_rejects_zero_and_own_root_roles",
+    "package_catalog::tests::catalog_range_without_a_bound_catalog_is_unavailable",
+    "package_catalog::tests::empty_journal_cannot_negate_an_offline_published_catalog",
+    "package_catalog::tests::only_the_assembler_role_may_describe_catalog",
+    "package_catalog::tests::published_catalog_encodes_a_receipt_bound_to_the_machine_expectation",
+    "package_catalog::tests::published_catalog_matches_machine_binding_and_revision_ref",
+    "package_catalog::tests::stale_or_different_caller_context_is_not_authorized",
+    "package_catalog::tests::verified_catalog_exposes_one_publication_per_forest_node",
+    "package_catalog::tests::wrong_store_or_commitment_is_binding_not_publication",
+    "package_catalog::tests::zero_or_max_ref_sequence_is_unpublished",
+    "package_invocation_rules_round_trip_the_exact_canonical_profile",
+    "package_raw::tests::a_mapping_that_disagrees_with_its_caller_is_refused_before_any_read",
+    "package_raw::tests::a_missing_index_page_or_fragment_is_a_source_failure_never_absence",
+    "package_raw::tests::a_missing_winner_record_is_a_source_failure_not_an_empty_catalog",
+    "package_raw::tests::a_nonzero_bad_signature_is_refused_after_self_consistent_raw_mapping",
+    "package_raw::tests::a_provenance_fragment_as_wide_as_an_index_page_is_still_parsed",
+    "package_raw::tests::a_provenance_key_id_absent_from_the_selector_roster_is_refused",
+    "package_raw::tests::a_provenance_mapping_that_does_not_match_the_attestation_count_is_refused",
+    "package_raw::tests::a_provenance_payload_for_another_revision_is_refused",
+    "package_raw::tests::a_provenance_payload_from_another_policy_epoch_is_refused",
+    "package_raw::tests::a_record_for_a_different_revision_is_refused",
+    "package_raw::tests::a_record_mapping_that_disagrees_with_its_manifest_is_refused_before_any_read",
+    "package_raw::tests::a_self_consistent_invalid_elf_winner_is_refused_by_profile_gate",
+    "package_raw::tests::a_self_consistent_wrong_native_profile_note_is_refused",
+    "package_raw::tests::a_winner_object_that_does_not_hash_to_its_node_id_is_refused",
+    "package_raw::tests::an_old_record_fails_when_current_trust_epoch_changes",
+    "package_raw::tests::an_old_single_key_record_survives_current_roster_addition",
+    "package_raw::tests::catalog_binding_mismatch_or_short_destination_stops_before_any_call",
+    "package_raw::tests::catalog_length_hash_and_missing_object_never_become_absence",
+    "package_raw::tests::catalog_object_is_copied_through_the_one_page_window_and_hashed",
+    "package_raw::tests::catalog_object_spans_the_one_page_window",
+    "package_raw::tests::durable_tests::durable_history_midstream_timeout_custody_and_budget_failures_revoke_observations",
+    "package_raw::tests::durable_tests::durable_non_catalog_published_existing_and_missing_claim_recovery",
+    "package_raw::tests::empty_head_is_recovered_without_a_synthetic_package_store",
+    "package_raw::tests::empty_journal_catalog_binds_from_independent_revision_refs",
+    "package_raw::tests::history_complete_record_ignores_current_trust_but_current_catalog_gate_rechecks_it",
+    "package_raw::tests::history_current_prepare_observing_existing_checks_candidate_and_winner_closure",
+    "package_raw::tests::history_current_published_prepare_requires_closure_and_not_published_prepare_reads_no_children",
+    "package_raw::tests::history_existing_reads_exact_candidate_then_observed_winner_and_checks_winner_closure",
+    "package_raw::tests::history_published_and_existing_reject_missing_roots_and_fragments",
+    "package_raw::tests::history_published_non_catalog_checks_its_own_complete_closure_and_invalidates_on_missing_child",
+    "package_raw::tests::history_rejects_wrong_candidate_length_revision_hash_and_explicit_source_failure",
+    "package_raw::tests::invalid_owner_geometry_or_zero_budget_stops_before_any_call",
+    "package_raw::tests::malformed_raw_bindings_revoke_previous_observation",
+    "package_raw::tests::mapping_windows_assemble_a_multi_fragment_object_through_one_owner_page",
+    "package_raw::tests::missing_revision_ref_is_unpublished_not_a_source_failure",
+    "package_raw::tests::only_not_found_is_absence_and_missing_objects_remain_failures",
+    "package_raw::tests::pending_prepare_with_absent_index_remains_pending",
+    "package_raw::tests::provenance_slots_must_be_strictly_increasing_in_full_lexical_order",
+    "package_raw::tests::recovers_original_chain_and_keeps_anchor_distinct_from_journal_ordinals",
+    "package_raw::tests::revision_ref_source_failure_is_not_unpublished",
+    "package_raw::tests::selector_roster_rejects_a_public_key_that_does_not_match_its_key_id",
+    "package_raw::tests::stored_fragment_bytes_that_do_not_hash_to_their_raw_id_are_refused",
+    "package_raw::tests::timeout_reaps_same_invocation_and_terminal_failures_never_read_owner",
+    "package_raw::tests::unparseable_provenance_bytes_that_hash_to_their_mapping_are_refused",
+    "package_raw::tests::window_replies_that_disagree_with_the_mapping_are_refused",
+    "package_raw::tests::winner_object_bytes_span_the_one_page_window",
+    "package_raw::tests::winner_record_length_bounds_and_scratch_are_checked_before_copying",
+    "package_raw::tests::winner_records_match_the_bound_revision_policy_and_own_storage_mappings",
+    "package_raw_read_operations_are_exactly_the_three_read_only_operations",
+    "package_ready_digest_matches_independent_canonical_preimage",
+    "package_recovery::tests::complete_length_hash_store_and_continuous_chain_are_required",
+    "package_recovery::tests::empty_history_does_not_require_an_empty_package_index",
+    "package_recovery::tests::exact_capacity_succeeds_but_budget_or_capacity_exhaustion_never_truncates_history",
+    "package_recovery::tests::historical_notpublished_survives_a_later_publication_of_the_same_revision",
+    "package_recovery::tests::historical_positive_indices_are_checked_even_when_head_is_an_unrelated_revision",
+    "package_recovery::tests::nonadjacent_caller_token_reuse_is_rejected",
+    "package_recovery::tests::prepare_observations_never_fabricate_a_terminal_record",
+    "package_recovery::tests::ref_anchor_bounds_and_persistent_publication_order_are_enforced",
+    "package_recovery::tests::source_errors_at_head_object_or_index_revoke_previous_queries",
+    "package_root::tests::catalog_selector_changes_image_not_package_revision_and_wrong_binding_is_rejected",
+    "package_root::tests::deployment_metadata_changes_do_not_change_package_identity",
+    "package_root::tests::malformed_policy_and_inconsistent_artifact_facts_are_rejected",
+    "package_root::tests::package_artifact_rechecks_four_object_digests_and_exact_machine_shape",
+    "package_runtime::tests::authorization_precedes_catalog_and_mapping_and_unbound_catalog_is_unavailable",
+    "package_runtime::tests::boot_selector_reads_package_kind_and_rejects_absent_or_cross_kind",
+    "package_runtime::tests::catalog_read_rejects_store_mismatch_and_unaligned_owner_before_any_trap",
+    "package_runtime::tests::mm_pending_retries_same_request_and_deadline_but_close_failure_prevents_retry",
+    "package_runtime::tests::mm_rejects_wrong_owner_window_and_provider_denial_after_closing_invocation",
+    "package_runtime::tests::provider_copies_bound_catalog_range_through_the_current_window",
+    "package_runtime::tests::provider_copies_only_encoded_prefix_after_current_window_check",
+    "package_runtime::tests::recover_rejects_unaligned_owner_and_zero_ticks_before_any_trap",
+    "package_runtime::tests::rejected_windows_do_not_write_and_late_reply_cancellation_is_terminal",
+    "package_runtime::tests::selector_policy_preimage_is_the_sealed_epoch_count_and_roster",
+    "proof_collection_can_cross_raw_object_capacity_without_growing_record",
+    "provisioned_catalog_and_full_records_survive_actual_file_recovery",
+    "publication_survives_every_raw_write_flush_cut_and_lost_terminal_reply",
+    "range_descriptor_uses_three_words_and_the_same_borrowed_buffer",
+    "range_reply_reports_total_and_copied_and_rejects_empty_success",
+    "range_request_is_bound_catalog_bytes_not_a_raw_object_id",
+    "raw_object_put_reports_real_allocator_capacity_exhaustion_without_commit",
+    "raw_ref_generations_are_preserved_independently_of_journal_ordinals",
+    "real_native_objects_roundtrip_full_and_stripped",
+    "record_full_golden_framing_and_encoder_zero_write",
+    "reply_success_lengths_and_provider_errors_are_canonical",
+    "reply_transport_delivery_and_attachment_shapes_are_strict",
+    "request_canonicality_rejects_non_buffer_and_offset_overflow",
+    "request_requires_direct_describe_and_one_buffer",
+    "root_and_index_golden_reject_noncanonical_bytes",
+    "same_bytes_publish_and_existing_are_distinguished_after_reply_loss",
+    "several_histories_from_one_key_are_ordered_and_all_verified",
+    "six_actual_native_records_recheck_every_object_and_signed_proof",
+    "terminal_must_copy_the_same_accepted_operation",
+    "trust_content_and_evidence_fail_before_storage_reads",
+    "two_legal_provider_choices_change_catalog_commitment_and_native_closure",
+    "u64_max_length_has_bounded_first_read_and_corrupt_mapping_fails",
+    "valid_signature_does_not_override_current_policy_or_expected_self",
+    "verifier_rejects_short_wrong_and_incomplete_reads"
+  ],
+  "durable_publication_observation": {
+    "test": "publication_survives_every_raw_write_flush_cut_and_lost_terminal_reply",
+    "command_index": 11,
+    "raw_stderr_line": "verified 606 raw write/flush crash snapshots plus RecoverOpen remounts",
+    "snapshots": 606,
+    "scope_note": "This is the host durable model test and its emitted write/flush crash snapshots plus RecoverOpen remounts; it is not guest/QEMU/hardware proof."
+  },
+  "raw_logs_modified": false,
+  "formal_elf_policy": "The formal producer ELF test is #[ignore] and is reported by Cargo as ignored with the reason requiring SCRIPTOS_FORMAL_PACKAGE_ELF. This invocation did not execute that test. No external ELF was read for this evidence; the relevant environment variable was not collected and this record does not claim it was unset."
+}

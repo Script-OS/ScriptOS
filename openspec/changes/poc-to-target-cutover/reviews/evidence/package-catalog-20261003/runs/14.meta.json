@@ -1,0 +1,83 @@
+{
+  "index": 14,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "packaging",
+    "--lib",
+    "package_root::tests::",
+    "--",
+    "--nocapture"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "utc_start": "2026-10-03T00:13:13.875878+00:00",
+  "utc_end": "2026-10-03T00:13:15.705221+00:00",
+  "rc": 0,
+  "stdout_file": "14.stdout",
+  "stderr_file": "14.stderr",
+  "stdout_sha256": "55c2f433da4baad9343be47549f00004fabe06f6e39b6f46f93a52f406f89a9a",
+  "stderr_sha256": "2401b1653a8573277604eadc31297deead924aa31f3d28d65cbae1051991aac7",
+  "actual_tests": [
+    {
+      "name": "package_root::tests::formal_package_elf_is_checked_when_explicitly_supplied",
+      "status": "ignored, requires the formal producer ELF supplied through SCRIPTOS_FORMAL_PACKAGE_ELF",
+      "source": {
+        "file": "crates/packaging/src/package_root_tests.rs",
+        "fn_line": 267,
+        "attributes_above_fn": [
+          "#[test]",
+          "#[ignore = \"requires the formal producer ELF supplied through SCRIPTOS_FORMAL_PACKAGE_ELF\"]"
+        ]
+      }
+    },
+    {
+      "name": "package_root::tests::malformed_policy_and_inconsistent_artifact_facts_are_rejected",
+      "status": "ok",
+      "source": {
+        "file": "crates/packaging/src/package_root_tests.rs",
+        "fn_line": 204,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "package_root::tests::package_artifact_rechecks_four_object_digests_and_exact_machine_shape",
+      "status": "ok",
+      "source": {
+        "file": "crates/packaging/src/package_root_tests.rs",
+        "fn_line": 60,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "package_root::tests::deployment_metadata_changes_do_not_change_package_identity",
+      "status": "ok",
+      "source": {
+        "file": "crates/packaging/src/package_root_tests.rs",
+        "fn_line": 161,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "package_root::tests::catalog_selector_changes_image_not_package_revision_and_wrong_binding_is_rejected",
+      "status": "ok",
+      "source": {
+        "file": "crates/packaging/src/package_root_tests.rs",
+        "fn_line": 179,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    }
+  ]
+}

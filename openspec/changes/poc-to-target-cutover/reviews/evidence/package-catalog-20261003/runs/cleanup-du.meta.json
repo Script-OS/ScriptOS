@@ -1,0 +1,10 @@
+{
+  "utc_start": "2026-10-03T00:14:00.917226+00:00",
+  "utc_end": "2026-10-03T00:14:00.925502+00:00",
+  "argv": [
+    "du",
+    "-sk",
+    "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo"
+  ],
+  "rc": 0
+}

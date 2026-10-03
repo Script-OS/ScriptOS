@@ -1,0 +1,430 @@
+Selected test declarations, physical #[test]/#[ignore] context and line references, cross-checked against raw Cargo stdout.
+
+cmd 1	ok	descriptor_wire_shape_and_output_atomicity_are_strict
+  crates/shared/tests/package_catalog_service.rs:171 attributes=['#[test]']
+
+cmd 1	ok	observation_rejects_zero_winner_and_header_drift
+  crates/shared/tests/package_catalog_service.rs:307 attributes=['#[test]']
+
+cmd 1	ok	observation_roundtrip_binds_independent_catalog_expectation
+  crates/shared/tests/package_catalog_service.rs:283 attributes=['#[test]']
+
+cmd 1	ok	range_request_is_bound_catalog_bytes_not_a_raw_object_id
+  crates/shared/tests/package_catalog_service.rs:348 attributes=['#[test]']
+
+cmd 1	ok	range_descriptor_uses_three_words_and_the_same_borrowed_buffer
+  crates/shared/tests/package_catalog_service.rs:381 attributes=['#[test]']
+
+cmd 1	ok	reply_success_lengths_and_provider_errors_are_canonical
+  crates/shared/tests/package_catalog_service.rs:220 attributes=['#[test]']
+
+cmd 1	ok	reply_transport_delivery_and_attachment_shapes_are_strict
+  crates/shared/tests/package_catalog_service.rs:252 attributes=['#[test]']
+
+cmd 1	ok	range_reply_reports_total_and_copied_and_rejects_empty_success
+  crates/shared/tests/package_catalog_service.rs:409 attributes=['#[test]']
+
+cmd 1	ok	request_canonicality_rejects_non_buffer_and_offset_overflow
+  crates/shared/tests/package_catalog_service.rs:145 attributes=['#[test]']
+
+cmd 1	ok	request_requires_direct_describe_and_one_buffer
+  crates/shared/tests/package_catalog_service.rs:113 attributes=['#[test]']
+
+cmd 2	ok	package_raw_read_operations_are_exactly_the_three_read_only_operations
+  crates/shared/tests/package_boot.rs:72 attributes=['#[test]']
+
+cmd 2	ok	package_boot_contract_has_five_dense_fresh_typed_handles_and_exact_rights
+  crates/shared/tests/package_boot.rs:24 attributes=['#[test]']
+
+cmd 2	ok	package_invocation_rules_round_trip_the_exact_canonical_profile
+  crates/shared/tests/package_boot.rs:88 attributes=['#[test]']
+
+cmd 2	ok	package_ready_digest_matches_independent_canonical_preimage
+  crates/shared/tests/package_boot.rs:162 attributes=['#[test]']
+
+cmd 3	ok	package_catalog::tests::caller_policy_rejects_zero_and_own_root_roles
+  crates/system-services/src/package_catalog_tests.rs:215 attributes=['#[test]']
+
+cmd 3	ok	package_catalog::tests::catalog_range_without_a_bound_catalog_is_unavailable
+  crates/system-services/src/package_catalog_tests.rs:335 attributes=['#[test]']
+
+cmd 3	ok	package_catalog::tests::only_the_assembler_role_may_describe_catalog
+  crates/system-services/src/package_catalog_tests.rs:227 attributes=['#[test]']
+
+cmd 3	ok	package_catalog::tests::stale_or_different_caller_context_is_not_authorized
+  crates/system-services/src/package_catalog_tests.rs:349 attributes=['#[test]']
+
+cmd 3	ok	package_catalog::tests::absent_revision_ref_does_not_satisfy_a_nonempty_catalog
+  crates/system-services/src/package_catalog_tests.rs:63 attributes=['#[test]']
+
+cmd 3	ok	package_catalog::tests::wrong_store_or_commitment_is_binding_not_publication
+  crates/system-services/src/package_catalog_tests.rs:87 attributes=['#[test]']
+
+cmd 3	ok	package_catalog::tests::a_published_node_does_not_cover_a_different_catalog_revision
+  crates/system-services/src/package_catalog_tests.rs:119 attributes=['#[test]']
+
+cmd 3	ok	package_catalog::tests::verified_catalog_exposes_one_publication_per_forest_node
+  crates/system-services/src/package_catalog_tests.rs:48 attributes=['#[test]']
+
+cmd 3	ok	package_catalog::tests::published_catalog_matches_machine_binding_and_revision_ref
+  crates/system-services/src/package_catalog_tests.rs:34 attributes=['#[test]']
+
+cmd 3	ok	package_catalog::tests::zero_or_max_ref_sequence_is_unpublished
+  crates/system-services/src/package_catalog_tests.rs:103 attributes=['#[test]']
+
+cmd 3	ok	package_catalog::tests::empty_journal_cannot_negate_an_offline_published_catalog
+  crates/system-services/src/package_catalog_tests.rs:73 attributes=['#[test]']
+
+cmd 3	ok	package_catalog::tests::published_catalog_encodes_a_receipt_bound_to_the_machine_expectation
+  crates/system-services/src/package_catalog_tests.rs:130 attributes=['#[test]']
+
+cmd 3	ok	package_catalog::tests::authorized_assembler_receives_the_encoded_receipt_when_catalog_is_bound
+  crates/system-services/src/package_catalog_tests.rs:246 attributes=['#[test]']
+
+cmd 3	ok	package_catalog::tests::authorized_assembler_reads_only_the_bound_catalog_range
+  crates/system-services/src/package_catalog_tests.rs:289 attributes=['#[test]']
+
+cmd 4	ok	package_recovery::tests::empty_history_does_not_require_an_empty_package_index
+  crates/system-services/src/package_recovery_tests.rs:76 attributes=['#[test]']
+
+cmd 4	ok	package_recovery::tests::complete_length_hash_store_and_continuous_chain_are_required
+  crates/system-services/src/package_recovery_tests.rs:304 attributes=['#[test]']
+
+cmd 4	ok	package_recovery::tests::prepare_observations_never_fabricate_a_terminal_record
+  crates/system-services/src/package_recovery_tests.rs:111 attributes=['#[test]']
+
+cmd 4	ok	package_recovery::tests::historical_notpublished_survives_a_later_publication_of_the_same_revision
+  crates/system-services/src/package_recovery_tests.rs:145 attributes=['#[test]']
+
+cmd 4	ok	package_recovery::tests::source_errors_at_head_object_or_index_revoke_previous_queries
+  crates/system-services/src/package_recovery_tests.rs:268 attributes=['#[test]']
+
+cmd 4	ok	package_recovery::tests::nonadjacent_caller_token_reuse_is_rejected
+  crates/system-services/src/package_recovery_tests.rs:217 attributes=['#[test]']
+
+cmd 4	ok	package_recovery::tests::ref_anchor_bounds_and_persistent_publication_order_are_enforced
+  crates/system-services/src/package_recovery_tests.rs:351 attributes=['#[test]']
+
+cmd 4	ok	package_recovery::tests::historical_positive_indices_are_checked_even_when_head_is_an_unrelated_revision
+  crates/system-services/src/package_recovery_tests.rs:176 attributes=['#[test]']
+
+cmd 4	ok	package_recovery::tests::exact_capacity_succeeds_but_budget_or_capacity_exhaustion_never_truncates_history
+  crates/system-services/src/package_recovery_tests.rs:243 attributes=['#[test]']
+
+cmd 5	ok	package_runtime::tests::boot_selector_reads_package_kind_and_rejects_absent_or_cross_kind
+  crates/system-services/src/package_runtime_tests.rs:579 attributes=['#[test]']
+
+cmd 5	ok	package_runtime::tests::recover_rejects_unaligned_owner_and_zero_ticks_before_any_trap
+  crates/system-services/src/package_runtime_tests.rs:188 attributes=['#[test]']
+
+cmd 5	ok	package_runtime::tests::catalog_read_rejects_store_mismatch_and_unaligned_owner_before_any_trap
+  crates/system-services/src/package_runtime_tests.rs:205 attributes=['#[test]']
+
+cmd 5	ok	package_runtime::tests::selector_policy_preimage_is_the_sealed_epoch_count_and_roster
+  crates/system-services/src/package_runtime_tests.rs:619 attributes=['#[test]']
+
+cmd 5	ok	package_runtime::tests::authorization_precedes_catalog_and_mapping_and_unbound_catalog_is_unavailable
+  crates/system-services/src/package_runtime_tests.rs:367 attributes=['#[test]']
+
+cmd 5	ok	package_runtime::tests::mm_rejects_wrong_owner_window_and_provider_denial_after_closing_invocation
+  crates/system-services/src/package_runtime_tests.rs:167 attributes=['#[test]']
+
+cmd 5	ok	package_runtime::tests::rejected_windows_do_not_write_and_late_reply_cancellation_is_terminal
+  crates/system-services/src/package_runtime_tests.rs:476 attributes=['#[test]']
+
+cmd 5	ok	package_runtime::tests::mm_pending_retries_same_request_and_deadline_but_close_failure_prevents_retry
+  crates/system-services/src/package_runtime_tests.rs:134 attributes=['#[test]']
+
+cmd 5	ok	package_runtime::tests::provider_copies_bound_catalog_range_through_the_current_window
+  crates/system-services/src/package_runtime_tests.rs:425 attributes=['#[test]']
+
+cmd 5	ok	package_runtime::tests::provider_copies_only_encoded_prefix_after_current_window_check
+  crates/system-services/src/package_runtime_tests.rs:380 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::a_mapping_that_disagrees_with_its_caller_is_refused_before_any_read
+  crates/system-services/src/package_raw_tests.rs:2663 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::a_missing_winner_record_is_a_source_failure_not_an_empty_catalog
+  crates/system-services/src/package_raw_tests.rs:2850 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::a_record_for_a_different_revision_is_refused
+  crates/system-services/src/package_raw_tests.rs:2814 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::a_winner_object_that_does_not_hash_to_its_node_id_is_refused
+  crates/system-services/src/package_raw_tests.rs:2901 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::a_record_mapping_that_disagrees_with_its_manifest_is_refused_before_any_read
+  crates/system-services/src/package_raw_tests.rs:2389 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::a_missing_index_page_or_fragment_is_a_source_failure_never_absence
+  crates/system-services/src/package_raw_tests.rs:2323 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::catalog_binding_mismatch_or_short_destination_stops_before_any_call
+  crates/system-services/src/package_raw_tests.rs:663 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::catalog_length_hash_and_missing_object_never_become_absence
+  crates/system-services/src/package_raw_tests.rs:746 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::catalog_object_is_copied_through_the_one_page_window_and_hashed
+  crates/system-services/src/package_raw_tests.rs:692 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::catalog_object_spans_the_one_page_window
+  crates/system-services/src/package_raw_tests.rs:716 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::a_provenance_mapping_that_does_not_match_the_attestation_count_is_refused
+  crates/system-services/src/package_raw_tests.rs:2432 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::a_provenance_payload_from_another_policy_epoch_is_refused
+  crates/system-services/src/package_raw_tests.rs:2533 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::a_nonzero_bad_signature_is_refused_after_self_consistent_raw_mapping
+  crates/system-services/src/package_raw_tests.rs:2477 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::empty_head_is_recovered_without_a_synthetic_package_store
+  crates/system-services/src/package_raw_tests.rs:345 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::empty_journal_catalog_binds_from_independent_revision_refs
+  crates/system-services/src/package_raw_tests.rs:828 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::an_old_record_fails_when_current_trust_epoch_changes
+  crates/system-services/src/package_raw_tests.rs:2609 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::a_provenance_key_id_absent_from_the_selector_roster_is_refused
+  crates/system-services/src/package_raw_tests.rs:2561 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::a_self_consistent_wrong_native_profile_note_is_refused
+  crates/system-services/src/package_raw_tests.rs:2301 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::a_provenance_payload_for_another_revision_is_refused
+  crates/system-services/src/package_raw_tests.rs:2511 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::a_self_consistent_invalid_elf_winner_is_refused_by_profile_gate
+  crates/system-services/src/package_raw_tests.rs:2279 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::invalid_owner_geometry_or_zero_budget_stops_before_any_call
+  crates/system-services/src/package_raw_tests.rs:420 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::malformed_raw_bindings_revoke_previous_observation
+  crates/system-services/src/package_raw_tests.rs:455 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::history_rejects_wrong_candidate_length_revision_hash_and_explicit_source_failure
+  crates/system-services/src/package_raw_tests.rs:2119 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::missing_revision_ref_is_unpublished_not_a_source_failure
+  crates/system-services/src/package_raw_tests.rs:847 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::only_not_found_is_absence_and_missing_objects_remain_failures
+  crates/system-services/src/package_raw_tests.rs:509 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::pending_prepare_with_absent_index_remains_pending
+  crates/system-services/src/package_raw_tests.rs:399 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::history_existing_reads_exact_candidate_then_observed_winner_and_checks_winner_closure
+  crates/system-services/src/package_raw_tests.rs:1876 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::recovers_original_chain_and_keeps_anchor_distinct_from_journal_ordinals
+  crates/system-services/src/package_raw_tests.rs:378 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::history_published_and_existing_reject_missing_roots_and_fragments
+  crates/system-services/src/package_raw_tests.rs:1975 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::revision_ref_source_failure_is_not_unpublished
+  crates/system-services/src/package_raw_tests.rs:877 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::a_provenance_fragment_as_wide_as_an_index_page_is_still_parsed
+  crates/system-services/src/package_raw_tests.rs:2648 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::timeout_reaps_same_invocation_and_terminal_failures_never_read_owner
+  crates/system-services/src/package_raw_tests.rs:569 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::history_published_non_catalog_checks_its_own_complete_closure_and_invalidates_on_missing_child
+  crates/system-services/src/package_raw_tests.rs:1761 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::history_current_published_prepare_requires_closure_and_not_published_prepare_reads_no_children
+  crates/system-services/src/package_raw_tests.rs:2051 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::window_replies_that_disagree_with_the_mapping_are_refused
+  crates/system-services/src/package_raw_tests.rs:2703 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::winner_object_bytes_span_the_one_page_window
+  crates/system-services/src/package_raw_tests.rs:3056 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::selector_roster_rejects_a_public_key_that_does_not_match_its_key_id
+  crates/system-services/src/package_raw_tests.rs:2580 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::history_current_prepare_observing_existing_checks_candidate_and_winner_closure
+  crates/system-services/src/package_raw_tests.rs:1927 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::an_old_single_key_record_survives_current_roster_addition
+  crates/system-services/src/package_raw_tests.rs:2599 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::unparseable_provenance_bytes_that_hash_to_their_mapping_are_refused
+  crates/system-services/src/package_raw_tests.rs:2493 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::winner_record_length_bounds_and_scratch_are_checked_before_copying
+  crates/system-services/src/package_raw_tests.rs:2938 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::stored_fragment_bytes_that_do_not_hash_to_their_raw_id_are_refused
+  crates/system-services/src/package_raw_tests.rs:2360 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::history_complete_record_ignores_current_trust_but_current_catalog_gate_rechecks_it
+  crates/system-services/src/package_raw_tests.rs:1816 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::winner_records_match_the_bound_revision_policy_and_own_storage_mappings
+  crates/system-services/src/package_raw_tests.rs:2198 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::provenance_slots_must_be_strictly_increasing_in_full_lexical_order
+  crates/system-services/src/package_raw_tests.rs:2624 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::mapping_windows_assemble_a_multi_fragment_object_through_one_owner_page
+  crates/system-services/src/package_raw_tests.rs:2761 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::durable_tests::durable_history_midstream_timeout_custody_and_budget_failures_revoke_observations
+  crates/system-services/src/package_raw_durable_tests.rs:549 attributes=['#[test]']
+
+cmd 6	ok	package_raw::tests::durable_tests::durable_non_catalog_published_existing_and_missing_claim_recovery
+  crates/system-services/src/package_raw_durable_tests.rs:711 attributes=['#[test]']
+
+cmd 7	ok	assembler_catalog::tests::unaligned_owner_or_zero_ticks_stops_before_any_call
+  crates/system-services/src/assembler_catalog_tests.rs:246 attributes=['#[test]']
+
+cmd 7	ok	assembler_catalog::tests::short_destination_or_unaligned_owner_stops_before_any_trap
+  crates/system-services/src/assembler_catalog_tests.rs:500 attributes=['#[test]']
+
+cmd 7	ok	assembler_catalog::tests::timeout_reaps_the_same_invocation_and_does_not_parse_the_owner
+  crates/system-services/src/assembler_catalog_tests.rs:370 attributes=['#[test]']
+
+cmd 7	ok	assembler_catalog::tests::not_authorized_does_not_parse_the_owner_window
+  crates/system-services/src/assembler_catalog_tests.rs:351 attributes=['#[test]']
+
+cmd 7	ok	assembler_catalog::tests::catalog_range_unavailable_is_not_an_empty_catalog
+  crates/system-services/src/assembler_catalog_tests.rs:474 attributes=['#[test]']
+
+cmd 7	ok	assembler_catalog::tests::catalog_range_copies_the_bound_object_through_the_owner_window
+  crates/system-services/src/assembler_catalog_tests.rs:447 attributes=['#[test]']
+
+cmd 7	ok	assembler_catalog::tests::unavailable_is_not_success_even_when_the_window_holds_a_receipt
+  crates/system-services/src/assembler_catalog_tests.rs:331 attributes=['#[test]']
+
+cmd 7	ok	assembler_catalog::tests::authorized_success_is_rebound_to_the_independent_expected_binding
+  crates/system-services/src/assembler_catalog_tests.rs:290 attributes=['#[test]']
+
+cmd 8	ok	large_declared_evidence_count_is_metadata_not_an_allocation_request
+  crates/packaging/tests/package_record.rs:811 attributes=['#[test]']
+
+cmd 8	ok	honest_rehash_and_resign_do_not_skip_native_self_validation
+  crates/packaging/tests/package_record.rs:775 attributes=['#[test]']
+
+cmd 8	ok	trust_content_and_evidence_fail_before_storage_reads
+  crates/packaging/tests/package_record.rs:356 attributes=['#[test]']
+
+cmd 8	ok	record_full_golden_framing_and_encoder_zero_write
+  crates/packaging/tests/package_record.rs:256 attributes=['#[test]']
+
+cmd 8	ok	several_histories_from_one_key_are_ordered_and_all_verified
+  crates/packaging/tests/package_record.rs:713 attributes=['#[test]']
+
+cmd 8	ok	native_storage_reader_uses_reusable_bounded_scratch
+  crates/packaging/tests/package_record.rs:620 attributes=['#[test]']
+
+cmd 8	ok	actual_storage_must_match_the_same_verified_candidate
+  crates/packaging/tests/package_record.rs:584 attributes=['#[test]']
+
+cmd 8	ok	current_record_check_keeps_old_snapshot_but_requires_current_trust_and_bytes
+  crates/packaging/tests/package_record.rs:446 attributes=['#[test]']
+
+cmd 8	ok	six_actual_native_records_recheck_every_object_and_signed_proof
+  crates/packaging/tests/package_record.rs:195 attributes=['#[test]']
+
+cmd 8	ok	proof_collection_can_cross_raw_object_capacity_without_growing_record
+  crates/packaging/tests/package_record.rs:751 attributes=['#[test]']
+
+cmd 9	ok	root_and_index_golden_reject_noncanonical_bytes
+  crates/packaging/tests/package_object_storage.rs:136 attributes=['#[test]']
+
+cmd 9	ok	u64_max_length_has_bounded_first_read_and_corrupt_mapping_fails
+  crates/packaging/tests/package_object_storage.rs:351 attributes=['#[test]']
+
+cmd 9	ok	verifier_rejects_short_wrong_and_incomplete_reads
+  crates/packaging/tests/package_object_storage.rs:222 attributes=['#[test]']
+
+cmd 9	ok	real_native_objects_roundtrip_full_and_stripped
+  crates/packaging/tests/package_object_storage.rs:113 attributes=['#[test]']
+
+cmd 9	ok	empty_and_fragment_boundary_lengths_are_verified
+  crates/packaging/tests/package_object_storage.rs:300 attributes=['#[test]']
+
+cmd 9	ok	authentic_fragments_in_wrong_order_fail_the_original_object_hash
+  crates/packaging/tests/package_object_storage.rs:375 attributes=['#[test]']
+
+cmd 9	ok	large_object_crosses_index_pages_without_large_full_buffer
+  crates/packaging/tests/package_object_storage.rs:186 attributes=['#[test]']
+
+cmd 10	ok	every_framing_error_and_failed_encoding_preserve_output
+  crates/packaging/tests/package_publication.rs:102 attributes=['#[test]']
+
+cmd 10	ok	full_record_golden_and_distinct_raw_ref_domains
+  crates/packaging/tests/package_publication.rs:62 attributes=['#[test]']
+
+cmd 10	ok	same_bytes_publish_and_existing_are_distinguished_after_reply_loss
+  crates/packaging/tests/package_publication.rs:217 attributes=['#[test]']
+
+cmd 10	ok	raw_ref_generations_are_preserved_independently_of_journal_ordinals
+  crates/packaging/tests/package_publication.rs:257 attributes=['#[test]']
+
+cmd 10	ok	terminal_must_copy_the_same_accepted_operation
+  crates/packaging/tests/package_publication.rs:171 attributes=['#[test]']
+
+cmd 10	ok	current_head_reconciliation_is_not_applied_to_historical_not_published
+  crates/packaging/tests/package_publication.rs:422 attributes=['#[test]']
+
+cmd 10	ok	nonadjacent_operation_reuse_and_hash_link_corruption_are_rejected
+  crates/packaging/tests/package_publication.rs:397 attributes=['#[test]']
+
+cmd 10	ok	actual_manifest_record_identity_binds_length_revision_policy_and_mapping
+  crates/packaging/tests/package_publication.rs:441 attributes=['#[test]']
+
+cmd 10	ok	complete_history_lookup_never_turns_budget_or_read_failure_into_absence
+  crates/packaging/tests/package_publication.rs:342 attributes=['#[test]']
+
+cmd 11	ok	raw_object_put_reports_real_allocator_capacity_exhaustion_without_commit
+  crates/packaging/tests/package_publication_durable.rs:790 attributes=['#[test]']
+
+cmd 11	ok	publication_survives_every_raw_write_flush_cut_and_lost_terminal_reply
+  crates/packaging/tests/package_publication_durable.rs:343 attributes=['#[test]']
+
+cmd 12	ok	build_rejects_invalid_action_entry_executable_and_name_order
+  crates/packaging/tests/bootstrap_catalog.rs:340 attributes=['#[test]']
+
+cmd 12	ok	canonical_catalog_survives_package_input_reordering_and_action_aliases
+  crates/packaging/tests/bootstrap_catalog.rs:190 attributes=['#[test]']
+
+cmd 12	ok	import_rejects_expected_digest_provider_mix_bad_objects_signature_epoch_and_missing_key
+  crates/packaging/tests/bootstrap_catalog.rs:250 attributes=['#[test]']
+
+cmd 12	ok	two_legal_provider_choices_change_catalog_commitment_and_native_closure
+  crates/packaging/tests/bootstrap_catalog.rs:149 attributes=['#[test]']
+
+cmd 12	ok	provisioned_catalog_and_full_records_survive_actual_file_recovery
+  crates/packaging/tests/bootstrap_catalog.rs:377 attributes=['#[test]']
+
+cmd 13	ok	valid_signature_does_not_override_current_policy_or_expected_self
+  crates/packaging/tests/machine_provenance.rs:86 attributes=['#[test]']
+
+cmd 13	ok	actual_native_attestations_consume_the_checked_policy_epoch_and_roster
+  crates/packaging/tests/machine_provenance.rs:60 attributes=['#[test]']
+
+cmd 14	ignored, requires the formal producer ELF supplied through SCRIPTOS_FORMAL_PACKAGE_ELF	package_root::tests::formal_package_elf_is_checked_when_explicitly_supplied
+  crates/packaging/src/package_root_tests.rs:267 attributes=['#[test]', '#[ignore = "requires the formal producer ELF supplied through SCRIPTOS_FORMAL_PACKAGE_ELF"]']
+
+cmd 14	ok	package_root::tests::malformed_policy_and_inconsistent_artifact_facts_are_rejected
+  crates/packaging/src/package_root_tests.rs:204 attributes=['#[test]']
+
+cmd 14	ok	package_root::tests::package_artifact_rechecks_four_object_digests_and_exact_machine_shape
+  crates/packaging/src/package_root_tests.rs:60 attributes=['#[test]']
+
+cmd 14	ok	package_root::tests::deployment_metadata_changes_do_not_change_package_identity
+  crates/packaging/src/package_root_tests.rs:161 attributes=['#[test]']
+
+cmd 14	ok	package_root::tests::catalog_selector_changes_image_not_package_revision_and_wrong_binding_is_rejected
+  crates/packaging/src/package_root_tests.rs:179 attributes=['#[test]']

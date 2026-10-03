@@ -1,0 +1,422 @@
+{
+  "utc": "2026-10-03T00:13:15.727364+00:00",
+  "head_before": "df308280d5d9e5c08e8d55580a9713a83f95dcde",
+  "head_after": "df308280d5d9e5c08e8d55580a9713a83f95dcde",
+  "tracked_status_after": "",
+  "source_sha256_before": {
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+    "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+    "crates/shared/src/package_catalog_service.rs": "7fab374449947b65f05a561e70ac572210754f756fb6e01173a6432be61c6348",
+    "crates/shared/src/bootstrap_catalog.rs": "cafb614d726ae20391fee440da687563db69d37eb02acf7769a7d565b36903c7",
+    "crates/shared/tests/package_catalog_service.rs": "34cb61b64ce1d0aec227f42d1a86302134806a0e2ea0e38b5c149fd7b994f6e2",
+    "crates/shared/tests/package_boot.rs": "56c5b42dc6cff44623f3feb56d777c9e1ba2083fe91a13e71d485512a215bed4",
+    "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+    "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+    "crates/system-services/src/package_catalog.rs": "af03ef47f42f312a1cf39284b8ec3c651ebcb23bfb47e3cb010f1c0dc0bde090",
+    "crates/system-services/src/package_catalog_tests.rs": "7e5d5d34a549f7a73b7045a76b469a848530eeb304f3dcc34fc268c7bd641f82",
+    "crates/system-services/src/package_recovery.rs": "4585007d29058497dd8906b7173ae73d2390a6b7b3a520efaaed6dd4c6523963",
+    "crates/system-services/src/package_recovery_tests.rs": "7af0d492f7e0a1a64e4c38c1f41586f6b1dcfc74c970823084d360f19de782bc",
+    "crates/system-services/src/package_runtime.rs": "389b0c02bcba24de9121339b58d9d52c19fdfcdb1c37d28fe2569f4adf39ad90",
+    "crates/system-services/src/package_runtime_tests.rs": "782f8515ce4f30d826fbbc6afe2adb2ef35bc11b5b2ff4d99ea35e5d581d5f76",
+    "crates/system-services/src/package_raw.rs": "a5006f2119f4673c05edf8359a394a990537bc6f2bb85300c92d268dbc3acef0",
+    "crates/system-services/src/package_raw_tests.rs": "b83db1ab9eff7b36c5af8cc7cb4f3122d01ce5a63b911b8bacb67634a9e95433",
+    "crates/system-services/src/package_raw_durable_tests.rs": "40bc4da0299e1b849815f348a880ad39f1294e9bdbc4e2579decb3c8dfdaa0b1",
+    "crates/system-services/src/assembler_catalog.rs": "82028eadb0ac63b860ede8a0948f47e6d73e8a083046e644d8b11bf3bd9e5270",
+    "crates/system-services/src/assembler_catalog_tests.rs": "a7b1befadd880ea329c665b74e83fdc78bea41d4d5e5e7482c04e515db54faf8",
+    "crates/packaging/Cargo.toml": "ebaa07028df1d0e9b0d268e133220e81122746225995b075ea5bf6108e306234",
+    "crates/packaging/tests/package_record.rs": "cc2dddd9dbb7fcd0b87bfa15ff0ce37326448c8db480518b5e71d714d82ce1e3",
+    "crates/packaging/tests/package_object_storage.rs": "85a350e80398f866e2bca4300d1462733286aac251188005e0e34c1cce6d52b4",
+    "crates/packaging/tests/package_publication.rs": "5d1b9782a48775799ae54103885b3ab53bf9378be4c7e6f2e222769b64a7ab89",
+    "crates/packaging/tests/package_publication_durable.rs": "97637d93e05901d2ed318f8bebdff63ec23d4ef49b3a930336448369b05baa80",
+    "crates/packaging/tests/bootstrap_catalog.rs": "1bd72817d477b2f5419dcee8feff362c820d3e5e00f7b9d7dc94bf5b29f2eb29",
+    "crates/packaging/tests/machine_provenance.rs": "edfdb24a8a8982cb72f44ca6d89d7d3ff81d11003ec71ff636067b3cd5f68588",
+    "crates/packaging/src/package_root.rs": "f5bf0b63cfe2fdf3500e407834ffad61e1a1fa8e1f31732e2024c5c009499d65",
+    "crates/packaging/src/package_root_tests.rs": "a36225b7e4f2dffa00b0f6879de821a24c3a36b0a7d566583053626f04a5f9b4"
+  },
+  "source_sha256_after": {
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+    "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+    "crates/shared/src/package_catalog_service.rs": "7fab374449947b65f05a561e70ac572210754f756fb6e01173a6432be61c6348",
+    "crates/shared/src/bootstrap_catalog.rs": "cafb614d726ae20391fee440da687563db69d37eb02acf7769a7d565b36903c7",
+    "crates/shared/tests/package_catalog_service.rs": "34cb61b64ce1d0aec227f42d1a86302134806a0e2ea0e38b5c149fd7b994f6e2",
+    "crates/shared/tests/package_boot.rs": "56c5b42dc6cff44623f3feb56d777c9e1ba2083fe91a13e71d485512a215bed4",
+    "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+    "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+    "crates/system-services/src/package_catalog.rs": "af03ef47f42f312a1cf39284b8ec3c651ebcb23bfb47e3cb010f1c0dc0bde090",
+    "crates/system-services/src/package_catalog_tests.rs": "7e5d5d34a549f7a73b7045a76b469a848530eeb304f3dcc34fc268c7bd641f82",
+    "crates/system-services/src/package_recovery.rs": "4585007d29058497dd8906b7173ae73d2390a6b7b3a520efaaed6dd4c6523963",
+    "crates/system-services/src/package_recovery_tests.rs": "7af0d492f7e0a1a64e4c38c1f41586f6b1dcfc74c970823084d360f19de782bc",
+    "crates/system-services/src/package_runtime.rs": "389b0c02bcba24de9121339b58d9d52c19fdfcdb1c37d28fe2569f4adf39ad90",
+    "crates/system-services/src/package_runtime_tests.rs": "782f8515ce4f30d826fbbc6afe2adb2ef35bc11b5b2ff4d99ea35e5d581d5f76",
+    "crates/system-services/src/package_raw.rs": "a5006f2119f4673c05edf8359a394a990537bc6f2bb85300c92d268dbc3acef0",
+    "crates/system-services/src/package_raw_tests.rs": "b83db1ab9eff7b36c5af8cc7cb4f3122d01ce5a63b911b8bacb67634a9e95433",
+    "crates/system-services/src/package_raw_durable_tests.rs": "40bc4da0299e1b849815f348a880ad39f1294e9bdbc4e2579decb3c8dfdaa0b1",
+    "crates/system-services/src/assembler_catalog.rs": "82028eadb0ac63b860ede8a0948f47e6d73e8a083046e644d8b11bf3bd9e5270",
+    "crates/system-services/src/assembler_catalog_tests.rs": "a7b1befadd880ea329c665b74e83fdc78bea41d4d5e5e7482c04e515db54faf8",
+    "crates/packaging/Cargo.toml": "ebaa07028df1d0e9b0d268e133220e81122746225995b075ea5bf6108e306234",
+    "crates/packaging/tests/package_record.rs": "cc2dddd9dbb7fcd0b87bfa15ff0ce37326448c8db480518b5e71d714d82ce1e3",
+    "crates/packaging/tests/package_object_storage.rs": "85a350e80398f866e2bca4300d1462733286aac251188005e0e34c1cce6d52b4",
+    "crates/packaging/tests/package_publication.rs": "5d1b9782a48775799ae54103885b3ab53bf9378be4c7e6f2e222769b64a7ab89",
+    "crates/packaging/tests/package_publication_durable.rs": "97637d93e05901d2ed318f8bebdff63ec23d4ef49b3a930336448369b05baa80",
+    "crates/packaging/tests/bootstrap_catalog.rs": "1bd72817d477b2f5419dcee8feff362c820d3e5e00f7b9d7dc94bf5b29f2eb29",
+    "crates/packaging/tests/machine_provenance.rs": "edfdb24a8a8982cb72f44ca6d89d7d3ff81d11003ec71ff636067b3cd5f68588",
+    "crates/packaging/src/package_root.rs": "f5bf0b63cfe2fdf3500e407834ffad61e1a1fa8e1f31732e2024c5c009499d65",
+    "crates/packaging/src/package_root_tests.rs": "a36225b7e4f2dffa00b0f6879de821a24c3a36b0a7d566583053626f04a5f9b4"
+  },
+  "source_sha256_unchanged": true,
+  "command_count": 14,
+  "commands": [
+    {
+      "index": 1,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "shared",
+        "--test",
+        "package_catalog_service",
+        "--",
+        "--nocapture"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:12:25.027096+00:00",
+      "utc_end": "2026-10-03T00:12:26.731120+00:00",
+      "rc": 0,
+      "stdout_file": "01.stdout",
+      "stderr_file": "01.stderr",
+      "stdout_sha256": "662e5e2f51ac4747a909392725cb26e81a7349c583ac0f8b61ca0c02f40ea249",
+      "stderr_sha256": "76e8335d683cada340ce66970041e7463f57aed72c8c01d206b7c658a0ab5920"
+    },
+    {
+      "index": 2,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "shared",
+        "--features",
+        "boot-handoff",
+        "--test",
+        "package_boot",
+        "--",
+        "--nocapture"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:12:26.731477+00:00",
+      "utc_end": "2026-10-03T00:12:29.298680+00:00",
+      "rc": 0,
+      "stdout_file": "02.stdout",
+      "stderr_file": "02.stderr",
+      "stdout_sha256": "49da00968d696235d2c0da78cc7af0650f51dd29db59be57c3a3ce5515354716",
+      "stderr_sha256": "528277880352621bf173eba42ea6e19b0a3181744d2b092ac4f5073e717cfd34"
+    },
+    {
+      "index": 3,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "scriptos-system-services",
+        "--lib",
+        "package_catalog::tests::",
+        "--",
+        "--nocapture"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:12:29.299071+00:00",
+      "utc_end": "2026-10-03T00:12:35.206505+00:00",
+      "rc": 0,
+      "stdout_file": "03.stdout",
+      "stderr_file": "03.stderr",
+      "stdout_sha256": "1c8dd2bfd0753b37d43b0f4788b75d07cadd785d4311d935926b7487fbea09cf",
+      "stderr_sha256": "6ae113a5ecbd636b2b666e9a38dc3cb35ff81035cf0366bec162db43c7a7c8b3"
+    },
+    {
+      "index": 4,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "scriptos-system-services",
+        "--lib",
+        "package_recovery::tests::",
+        "--",
+        "--nocapture"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:12:35.206805+00:00",
+      "utc_end": "2026-10-03T00:12:35.242460+00:00",
+      "rc": 0,
+      "stdout_file": "04.stdout",
+      "stderr_file": "04.stderr",
+      "stdout_sha256": "2051613cabff773c577a53719fcaa30dcca0470aeaa375ee943ad65e21ac36f0",
+      "stderr_sha256": "2ddd521128aafd98c12ee20e2d0e2851d6bc29b0226cb7b9d267d3bc6d656995"
+    },
+    {
+      "index": 5,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "scriptos-system-services",
+        "--lib",
+        "package_runtime::tests::",
+        "--",
+        "--nocapture"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:12:35.242800+00:00",
+      "utc_end": "2026-10-03T00:12:35.272490+00:00",
+      "rc": 0,
+      "stdout_file": "05.stdout",
+      "stderr_file": "05.stderr",
+      "stdout_sha256": "2fdae6637b0095007fe624a709b978532dc59cc9b145229ae6cd9bcb3b444f27",
+      "stderr_sha256": "3d9a0480f2c1ab8e9d7947a5979fe54f5060710115e8f5d115a1c57bbc81bea7"
+    },
+    {
+      "index": 6,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "scriptos-system-services",
+        "--lib",
+        "package_raw::tests::",
+        "--",
+        "--nocapture"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:12:35.272850+00:00",
+      "utc_end": "2026-10-03T00:12:36.561130+00:00",
+      "rc": 0,
+      "stdout_file": "06.stdout",
+      "stderr_file": "06.stderr",
+      "stdout_sha256": "4e4481aa130e2e1247b81245ea202ee02da05fed620f17023e5235fdeadaac4b",
+      "stderr_sha256": "3d9a0480f2c1ab8e9d7947a5979fe54f5060710115e8f5d115a1c57bbc81bea7"
+    },
+    {
+      "index": 7,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "scriptos-system-services",
+        "--lib",
+        "assembler_catalog::tests::",
+        "--",
+        "--nocapture"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:12:36.561545+00:00",
+      "utc_end": "2026-10-03T00:12:36.591265+00:00",
+      "rc": 0,
+      "stdout_file": "07.stdout",
+      "stderr_file": "07.stderr",
+      "stdout_sha256": "a7cd48de5fc19f16b20898f040d4a8dc1e8d88bc416c5885f89e786059e1a62e",
+      "stderr_sha256": "3d9a0480f2c1ab8e9d7947a5979fe54f5060710115e8f5d115a1c57bbc81bea7"
+    },
+    {
+      "index": 8,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "packaging",
+        "--test",
+        "package_record",
+        "--",
+        "--nocapture"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:12:36.591641+00:00",
+      "utc_end": "2026-10-03T00:12:37.377560+00:00",
+      "rc": 0,
+      "stdout_file": "08.stdout",
+      "stderr_file": "08.stderr",
+      "stdout_sha256": "de1d30192eb0df96e17d2963bea54c4c57eb6c8cd944fb146e82565a4a0fb0a8",
+      "stderr_sha256": "ea25e31d20aaaccd73c798ed93f0ee36f794a7b92812b26d9ba1a53a2edc397f"
+    },
+    {
+      "index": 9,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "packaging",
+        "--test",
+        "package_object_storage",
+        "--",
+        "--nocapture"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:12:37.377959+00:00",
+      "utc_end": "2026-10-03T00:12:38.684347+00:00",
+      "rc": 0,
+      "stdout_file": "09.stdout",
+      "stderr_file": "09.stderr",
+      "stdout_sha256": "d6fde76848b7944e72cf097b16a905afddf5b71061356b98a8155252df82b97f",
+      "stderr_sha256": "b1455936ad3eaafd140891613d5a7cd8ab41c37e71b6a276b8f533ce0b58238b"
+    },
+    {
+      "index": 10,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "packaging",
+        "--test",
+        "package_publication",
+        "--",
+        "--nocapture"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:12:38.684740+00:00",
+      "utc_end": "2026-10-03T00:12:38.877963+00:00",
+      "rc": 0,
+      "stdout_file": "10.stdout",
+      "stderr_file": "10.stderr",
+      "stdout_sha256": "58f37bb721549cd22e5e049a1c2e6410a0b18ce02a014d5ea022e30c94213365",
+      "stderr_sha256": "66d4a55b0785cded5fbdd5b1ce4b7b10c6d2396ba9ab6b66133798452b758b91"
+    },
+    {
+      "index": 11,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "packaging",
+        "--test",
+        "package_publication_durable",
+        "--",
+        "--nocapture"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:12:38.878294+00:00",
+      "utc_end": "2026-10-03T00:13:12.924840+00:00",
+      "rc": 0,
+      "stdout_file": "11.stdout",
+      "stderr_file": "11.stderr",
+      "stdout_sha256": "3e02bc9dd5a41ab1c3c0218d67f56b65d94f58be0bc51b4f70180bf741c7eba5",
+      "stderr_sha256": "cca6a4b910ff9249f08a380a09f054821840343e5e50f98ebf4dbf82687d28ff"
+    },
+    {
+      "index": 12,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "packaging",
+        "--test",
+        "bootstrap_catalog",
+        "--",
+        "--nocapture"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:13:12.925402+00:00",
+      "utc_end": "2026-10-03T00:13:13.724236+00:00",
+      "rc": 0,
+      "stdout_file": "12.stdout",
+      "stderr_file": "12.stderr",
+      "stdout_sha256": "568de9f3df40e158b3d31a5e6809615c5916c8f982c02bd88f768d94d405bdf6",
+      "stderr_sha256": "f016ecee347c22c557ad2041940080ec15292f48bde50ae0958fa670d099d7b0"
+    },
+    {
+      "index": 13,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "packaging",
+        "--test",
+        "machine_provenance",
+        "--",
+        "--nocapture"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:13:13.724626+00:00",
+      "utc_end": "2026-10-03T00:13:13.875536+00:00",
+      "rc": 0,
+      "stdout_file": "13.stdout",
+      "stderr_file": "13.stderr",
+      "stdout_sha256": "e71b0a00ef32b1b54d52d22de980bec4dbc2e4438d21bb3702494eeafdb476b1",
+      "stderr_sha256": "7bc7f67e9fd09418b348d7aef411fc72436dc0d61508fb4799bef98cfdad7c6b"
+    },
+    {
+      "index": 14,
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "packaging",
+        "--lib",
+        "package_root::tests::",
+        "--",
+        "--nocapture"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:13:13.875878+00:00",
+      "utc_end": "2026-10-03T00:13:15.705221+00:00",
+      "rc": 0,
+      "stdout_file": "14.stdout",
+      "stderr_file": "14.stderr",
+      "stdout_sha256": "55c2f433da4baad9343be47549f00004fabe06f6e39b6f46f93a52f406f89a9a",
+      "stderr_sha256": "2401b1653a8573277604eadc31297deead924aa31f3d28d65cbae1051991aac7"
+    }
+  ]
+}

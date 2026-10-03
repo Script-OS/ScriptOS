@@ -1,0 +1,49 @@
+{
+  "index": 11,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "packaging",
+    "--test",
+    "package_publication_durable",
+    "--",
+    "--nocapture"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "utc_start": "2026-10-03T00:12:38.878294+00:00",
+  "utc_end": "2026-10-03T00:13:12.924840+00:00",
+  "rc": 0,
+  "stdout_file": "11.stdout",
+  "stderr_file": "11.stderr",
+  "stdout_sha256": "3e02bc9dd5a41ab1c3c0218d67f56b65d94f58be0bc51b4f70180bf741c7eba5",
+  "stderr_sha256": "cca6a4b910ff9249f08a380a09f054821840343e5e50f98ebf4dbf82687d28ff",
+  "actual_tests": [
+    {
+      "name": "raw_object_put_reports_real_allocator_capacity_exhaustion_without_commit",
+      "status": "ok",
+      "source": {
+        "file": "crates/packaging/tests/package_publication_durable.rs",
+        "fn_line": 790,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "publication_survives_every_raw_write_flush_cut_and_lost_terminal_reply",
+      "status": "ok",
+      "source": {
+        "file": "crates/packaging/tests/package_publication_durable.rs",
+        "fn_line": 343,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    }
+  ]
+}

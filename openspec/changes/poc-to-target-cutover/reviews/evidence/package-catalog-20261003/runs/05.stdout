@@ -1,0 +1,15 @@
+
+running 10 tests
+test package_runtime::tests::boot_selector_reads_package_kind_and_rejects_absent_or_cross_kind ... ok
+test package_runtime::tests::recover_rejects_unaligned_owner_and_zero_ticks_before_any_trap ... ok
+test package_runtime::tests::catalog_read_rejects_store_mismatch_and_unaligned_owner_before_any_trap ... ok
+test package_runtime::tests::selector_policy_preimage_is_the_sealed_epoch_count_and_roster ... ok
+test package_runtime::tests::authorization_precedes_catalog_and_mapping_and_unbound_catalog_is_unavailable ... ok
+test package_runtime::tests::mm_rejects_wrong_owner_window_and_provider_denial_after_closing_invocation ... ok
+test package_runtime::tests::rejected_windows_do_not_write_and_late_reply_cancellation_is_terminal ... ok
+test package_runtime::tests::mm_pending_retries_same_request_and_deadline_but_close_failure_prevents_retry ... ok
+test package_runtime::tests::provider_copies_bound_catalog_range_through_the_current_window ... ok
+test package_runtime::tests::provider_copies_only_encoded_prefix_after_current_window_check ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 191 filtered out; finished in 0.00s
+

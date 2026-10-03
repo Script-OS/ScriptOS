@@ -1,0 +1,53 @@
+
+running 48 tests
+test package_raw::tests::a_mapping_that_disagrees_with_its_caller_is_refused_before_any_read ... ok
+test package_raw::tests::a_missing_winner_record_is_a_source_failure_not_an_empty_catalog ... ok
+test package_raw::tests::a_record_for_a_different_revision_is_refused ... ok
+test package_raw::tests::a_winner_object_that_does_not_hash_to_its_node_id_is_refused ... ok
+test package_raw::tests::a_record_mapping_that_disagrees_with_its_manifest_is_refused_before_any_read ... ok
+test package_raw::tests::a_missing_index_page_or_fragment_is_a_source_failure_never_absence ... ok
+test package_raw::tests::catalog_binding_mismatch_or_short_destination_stops_before_any_call ... ok
+test package_raw::tests::catalog_length_hash_and_missing_object_never_become_absence ... ok
+test package_raw::tests::catalog_object_is_copied_through_the_one_page_window_and_hashed ... ok
+test package_raw::tests::catalog_object_spans_the_one_page_window ... ok
+test package_raw::tests::a_provenance_mapping_that_does_not_match_the_attestation_count_is_refused ... ok
+test package_raw::tests::a_provenance_payload_from_another_policy_epoch_is_refused ... ok
+test package_raw::tests::a_nonzero_bad_signature_is_refused_after_self_consistent_raw_mapping ... ok
+test package_raw::tests::empty_head_is_recovered_without_a_synthetic_package_store ... ok
+test package_raw::tests::empty_journal_catalog_binds_from_independent_revision_refs ... ok
+test package_raw::tests::an_old_record_fails_when_current_trust_epoch_changes ... ok
+test package_raw::tests::a_provenance_key_id_absent_from_the_selector_roster_is_refused ... ok
+test package_raw::tests::a_self_consistent_wrong_native_profile_note_is_refused ... ok
+test package_raw::tests::a_provenance_payload_for_another_revision_is_refused ... ok
+test package_raw::tests::a_self_consistent_invalid_elf_winner_is_refused_by_profile_gate ... ok
+test package_raw::tests::invalid_owner_geometry_or_zero_budget_stops_before_any_call ... ok
+test package_raw::tests::malformed_raw_bindings_revoke_previous_observation ... ok
+test package_raw::tests::history_rejects_wrong_candidate_length_revision_hash_and_explicit_source_failure ... ok
+test package_raw::tests::missing_revision_ref_is_unpublished_not_a_source_failure ... ok
+test package_raw::tests::only_not_found_is_absence_and_missing_objects_remain_failures ... ok
+test package_raw::tests::pending_prepare_with_absent_index_remains_pending ... ok
+test package_raw::tests::history_existing_reads_exact_candidate_then_observed_winner_and_checks_winner_closure ... ok
+test package_raw::tests::recovers_original_chain_and_keeps_anchor_distinct_from_journal_ordinals ... ok
+test package_raw::tests::history_published_and_existing_reject_missing_roots_and_fragments ... ok
+test package_raw::tests::revision_ref_source_failure_is_not_unpublished ... ok
+test package_raw::tests::a_provenance_fragment_as_wide_as_an_index_page_is_still_parsed ... ok
+test package_raw::tests::timeout_reaps_same_invocation_and_terminal_failures_never_read_owner ... ok
+test package_raw::tests::history_published_non_catalog_checks_its_own_complete_closure_and_invalidates_on_missing_child ... ok
+test package_raw::tests::history_current_published_prepare_requires_closure_and_not_published_prepare_reads_no_children ... ok
+test package_raw::tests::window_replies_that_disagree_with_the_mapping_are_refused ... ok
+test package_raw::tests::winner_object_bytes_span_the_one_page_window ... ok
+test package_raw::tests::selector_roster_rejects_a_public_key_that_does_not_match_its_key_id ... ok
+test package_raw::tests::history_current_prepare_observing_existing_checks_candidate_and_winner_closure ... ok
+test package_raw::tests::an_old_single_key_record_survives_current_roster_addition ... ok
+test package_raw::tests::unparseable_provenance_bytes_that_hash_to_their_mapping_are_refused ... ok
+test package_raw::tests::winner_record_length_bounds_and_scratch_are_checked_before_copying ... ok
+test package_raw::tests::stored_fragment_bytes_that_do_not_hash_to_their_raw_id_are_refused ... ok
+test package_raw::tests::history_complete_record_ignores_current_trust_but_current_catalog_gate_rechecks_it ... ok
+test package_raw::tests::winner_records_match_the_bound_revision_policy_and_own_storage_mappings ... ok
+test package_raw::tests::provenance_slots_must_be_strictly_increasing_in_full_lexical_order ... ok
+test package_raw::tests::mapping_windows_assemble_a_multi_fragment_object_through_one_owner_page ... ok
+test package_raw::tests::durable_tests::durable_history_midstream_timeout_custody_and_budget_failures_revoke_observations ... ok
+test package_raw::tests::durable_tests::durable_non_catalog_published_existing_and_missing_claim_recovery ... ok
+
+test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 153 filtered out; finished in 1.26s
+

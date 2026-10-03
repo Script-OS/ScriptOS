@@ -1,0 +1,126 @@
+{
+  "index": 4,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "scriptos-system-services",
+    "--lib",
+    "package_recovery::tests::",
+    "--",
+    "--nocapture"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "utc_start": "2026-10-03T00:12:35.206805+00:00",
+  "utc_end": "2026-10-03T00:12:35.242460+00:00",
+  "rc": 0,
+  "stdout_file": "04.stdout",
+  "stderr_file": "04.stderr",
+  "stdout_sha256": "2051613cabff773c577a53719fcaa30dcca0470aeaa375ee943ad65e21ac36f0",
+  "stderr_sha256": "2ddd521128aafd98c12ee20e2d0e2851d6bc29b0226cb7b9d267d3bc6d656995",
+  "actual_tests": [
+    {
+      "name": "package_recovery::tests::empty_history_does_not_require_an_empty_package_index",
+      "status": "ok",
+      "source": {
+        "file": "crates/system-services/src/package_recovery_tests.rs",
+        "fn_line": 76,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "package_recovery::tests::complete_length_hash_store_and_continuous_chain_are_required",
+      "status": "ok",
+      "source": {
+        "file": "crates/system-services/src/package_recovery_tests.rs",
+        "fn_line": 304,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "package_recovery::tests::prepare_observations_never_fabricate_a_terminal_record",
+      "status": "ok",
+      "source": {
+        "file": "crates/system-services/src/package_recovery_tests.rs",
+        "fn_line": 111,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "package_recovery::tests::historical_notpublished_survives_a_later_publication_of_the_same_revision",
+      "status": "ok",
+      "source": {
+        "file": "crates/system-services/src/package_recovery_tests.rs",
+        "fn_line": 145,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "package_recovery::tests::source_errors_at_head_object_or_index_revoke_previous_queries",
+      "status": "ok",
+      "source": {
+        "file": "crates/system-services/src/package_recovery_tests.rs",
+        "fn_line": 268,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "package_recovery::tests::nonadjacent_caller_token_reuse_is_rejected",
+      "status": "ok",
+      "source": {
+        "file": "crates/system-services/src/package_recovery_tests.rs",
+        "fn_line": 217,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "package_recovery::tests::ref_anchor_bounds_and_persistent_publication_order_are_enforced",
+      "status": "ok",
+      "source": {
+        "file": "crates/system-services/src/package_recovery_tests.rs",
+        "fn_line": 351,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "package_recovery::tests::historical_positive_indices_are_checked_even_when_head_is_an_unrelated_revision",
+      "status": "ok",
+      "source": {
+        "file": "crates/system-services/src/package_recovery_tests.rs",
+        "fn_line": 176,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "package_recovery::tests::exact_capacity_succeeds_but_budget_or_capacity_exhaustion_never_truncates_history",
+      "status": "ok",
+      "source": {
+        "file": "crates/system-services/src/package_recovery_tests.rs",
+        "fn_line": 243,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    }
+  ]
+}

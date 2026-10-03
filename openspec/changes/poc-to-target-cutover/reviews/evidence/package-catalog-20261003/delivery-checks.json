@@ -1,0 +1,174 @@
+{
+  "status": "passed within explicit raw-byte EOF exclusions",
+  "openspec_strict": [
+    {
+      "command": "openspec validate package-catalog-contract-reconciliation --strict",
+      "argv": [
+        "openspec",
+        "validate",
+        "package-catalog-contract-reconciliation",
+        "--strict"
+      ],
+      "rc": 0,
+      "started_utc": "2026-10-03T00:23:32.401549+00:00",
+      "finished_utc": "2026-10-03T00:23:32.622111+00:00",
+      "stdout_file": "delivery/strict-child.stdout",
+      "stderr_file": "delivery/strict-child.stderr"
+    },
+    {
+      "command": "openspec validate poc-to-target-cutover --strict",
+      "argv": [
+        "openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict"
+      ],
+      "rc": 0,
+      "started_utc": "2026-10-03T00:23:32.622392+00:00",
+      "finished_utc": "2026-10-03T00:23:32.764062+00:00",
+      "stdout_file": "delivery/strict-umbrella.stdout",
+      "stderr_file": "delivery/strict-umbrella.stderr"
+    }
+  ],
+  "report_rows": {
+    "count": 26,
+    "exact_P01_through_P26": true
+  },
+  "proposal": {
+    "tasks_unchecked": 4,
+    "tasks_checked": 0,
+    "four_document_scope_confirmed": true,
+    "apply_started": false,
+    "scope_groups": 4,
+    "scope_note": "Impact names four groups: catalog interface, immutable-package-store architecture, bootstrap-catalog format, and PKG-1 plan status; explicitly PROPOSED/unimplemented."
+  },
+  "local_links": {
+    "checked": 24,
+    "broken": [],
+    "deferred_manifest": [
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-package-catalog.md",
+        "target": "evidence/package-catalog-20261003/manifest.json",
+        "reason": "manifest intentionally pending root final freeze"
+      }
+    ],
+    "sources": [
+      "openspec/changes/poc-to-target-cutover/reviews/20261003-package-catalog.md",
+      "openspec/changes/package-catalog-contract-reconciliation/proposal.md",
+      "openspec/changes/package-catalog-contract-reconciliation/design.md",
+      "openspec/changes/package-catalog-contract-reconciliation/tasks.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/package-catalog-20261003/package-catalog-evidence-inventory.md",
+      "openspec/changes/README.md added-line-1",
+      "openspec/changes/README.md added-line-2",
+      "openspec/changes/README.md added-line-3",
+      "openspec/changes/poc-to-target-cutover/plan.md added-line-1",
+      "openspec/changes/poc-to-target-cutover/plan.md added-line-2"
+    ],
+    "README_plan_added_lines": {
+      "openspec/changes/README.md": 3,
+      "openspec/changes/poc-to-target-cutover/plan.md": 2
+    },
+    "anchors_checked": false
+  },
+  "test_reconciliation": {
+    "matched": true,
+    "commands": 14,
+    "all_rc_zero": true,
+    "passed": 142,
+    "ignored": 1,
+    "failed": 0,
+    "ignored_name": "package_root::tests::formal_package_elf_is_checked_when_explicitly_supplied",
+    "ignored_reason": "ignored, requires the formal producer ELF supplied through SCRIPTOS_FORMAL_PACKAGE_ELF",
+    "ignored_stdout_observed": true,
+    "source_ignore_observed": true,
+    "durable_snapshots": 606,
+    "raw_stderr_observed": true,
+    "cargo_rerun": false
+  },
+  "scope": {
+    "tracked_diff_paths": [
+      "openspec/changes/README.md",
+      "openspec/changes/poc-to-target-cutover/plan.md"
+    ],
+    "staged_paths": [],
+    "project_status_paths": [
+      "?? openspec/changes/package-catalog-contract-reconciliation/",
+      "?? openspec/changes/poc-to-target-cutover/reviews/20261003-package-catalog.md",
+      "?? openspec/changes/poc-to-target-cutover/reviews/evidence/package-catalog-20261003/"
+    ],
+    "source_normative_budget_C5_changes": [],
+    "implementation_docs_normative_budget_C5_unchanged": true,
+    "baseline": "df308280d5d9e5c08e8d55580a9713a83f95dcde"
+  },
+  "whitespace": {
+    "tracked_checks": [
+      {
+        "command": "git diff --check",
+        "argv": [
+          "git",
+          "diff",
+          "--check"
+        ],
+        "rc": 0,
+        "started_utc": "2026-10-03T00:25:39.817981+00:00",
+        "finished_utc": "2026-10-03T00:25:39.831024+00:00",
+        "stdout_file": "delivery/tracked-worktree.stdout",
+        "stderr_file": "delivery/tracked-worktree.stderr"
+      },
+      {
+        "command": "git diff --cached --check",
+        "argv": [
+          "git",
+          "diff",
+          "--cached",
+          "--check"
+        ],
+        "rc": 0,
+        "started_utc": "2026-10-03T00:25:39.831200+00:00",
+        "finished_utc": "2026-10-03T00:25:39.840345+00:00",
+        "stdout_file": "delivery/tracked-index.stdout",
+        "stderr_file": "delivery/tracked-index.stderr"
+      }
+    ],
+    "raw_files_preserved": {
+      "originals": 3,
+      "source_slice_content_files": 5,
+      "source_slice_index_files": 1,
+      "runs": 57,
+      "raw_text_files_checked": 66,
+      "eof_blankline_diagnostic_count": 15,
+      "diagnostics_file": "delivery/whitespace-diagnostics.json",
+      "final_scan_utc": "2026-10-03T00:27:49.053784+00:00"
+    },
+    "raw_non_eof_diagnostics": [],
+    "nonraw_text_files_checked": 10,
+    "nonraw_findings": [],
+    "noindex_rc1_semantics": "Added-file diff; only nonempty output indicates whitespace.",
+    "additional_slice_eof_whitelist": [
+      {
+        "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/package-catalog-20261003/source_slices/decision-review-section-310-lines-15341-15385.txt",
+        "rc": 3,
+        "diagnostics": [
+          "openspec/changes/poc-to-target-cutover/reviews/evidence/package-catalog-20261003/source_slices/decision-review-section-310-lines-15341-15385.txt:45: new blank line at EOF."
+        ]
+      }
+    ]
+  },
+  "verifier": {
+    "status": "not run by this delivery check",
+    "root_agent_reported": "not run yet; root will freeze manifest and run it"
+  },
+  "manifest": {
+    "present": false,
+    "missing_expected_pending_root_freeze": true
+  },
+  "generated_at_utc": "2026-10-03T00:27:49.053784+00:00",
+  "corrections": [
+    {
+      "field": "proposal.four_document_scope_confirmed",
+      "initial_value": false,
+      "corrected_value": true,
+      "reason": "Impact names four groups; proposal/design/tasks all agree. Initial JSON scope predicate required literal filename tokens and was too strict. Initial observation preserved at delivery/delivery-checks-initial.json."
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "index": 13,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "packaging",
+    "--test",
+    "machine_provenance",
+    "--",
+    "--nocapture"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/package-catalog-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "utc_start": "2026-10-03T00:13:13.724626+00:00",
+  "utc_end": "2026-10-03T00:13:13.875536+00:00",
+  "rc": 0,
+  "stdout_file": "13.stdout",
+  "stderr_file": "13.stderr",
+  "stdout_sha256": "e71b0a00ef32b1b54d52d22de980bec4dbc2e4438d21bb3702494eeafdb476b1",
+  "stderr_sha256": "7bc7f67e9fd09418b348d7aef411fc72436dc0d61508fb4799bef98cfdad7c6b",
+  "actual_tests": [
+    {
+      "name": "valid_signature_does_not_override_current_policy_or_expected_self",
+      "status": "ok",
+      "source": {
+        "file": "crates/packaging/tests/machine_provenance.rs",
+        "fn_line": 86,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    },
+    {
+      "name": "actual_native_attestations_consume_the_checked_policy_epoch_and_roster",
+      "status": "ok",
+      "source": {
+        "file": "crates/packaging/tests/machine_provenance.rs",
+        "fn_line": 60,
+        "attributes_above_fn": [
+          "#[test]"
+        ]
+      }
+    }
+  ]
+}

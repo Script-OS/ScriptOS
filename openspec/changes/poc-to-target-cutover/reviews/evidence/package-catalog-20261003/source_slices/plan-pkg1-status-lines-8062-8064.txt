@@ -1,0 +1,3 @@
+### PKG-1 SYSTEM Package Store
+
+- **Status**：`ACTIVE`（C4包/catalog真实服务实施；4.1–4.5设计门完成，runtime尚未实现）
