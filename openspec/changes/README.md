@@ -23,6 +23,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`raw-store-receipt-admission-order-contract-reconciliation/`](raw-store-receipt-admission-order-contract-reconciliation/proposal.md) | RawStore Receipt准入自身metadata Read与业务效果顺序 | PROPOSED；限定准入I/O措辞，保持业务/Caller payload/COW/Write前置门，未实施。 |
 | [`wait-terminal-snapshot-integrity/`](wait-terminal-snapshot-integrity/proposal.md) | 普通发布进入 Terminal 保留序号、ordinary ACK 清终态 level | PROPOSED；两处隔离 host 复现已保全，主线修正未实施。 |
 | [`wait-contract-evidence-reconciliation/`](wait-contract-evidence-reconciliation/proposal.md) | WAIT-1 当前证据与恢复时返回 snapshot 契约同步 | PROPOSED；限定文档修正范围，不新增 runtime 语义或 C5 apply。 |
+| [`wasm-signed-division-semantics/`](wasm-signed-division-semantics/proposal.md) | 旧MVP i32/i64 signed division对MIN/-1的错误成功终局 | PROPOSED；合法Core模块双引擎观察确认，尚未修正，不开正式WASM或C5 apply。 |
 | [`capability-current-evidence-reconciliation/`](capability-current-evidence-reconciliation/proposal.md) | AUTH-1 object routing、Native VU 与 D90 当前证据同步 | PROPOSED；历史切片与受限正式路径分开，正文和实现未改。 |
 | [`native-uaccess-contract-reconciliation/`](native-uaccess-contract-reconciliation/proposal.md) | 通用/typed uaccess 范围与完整/分段 helper 消费者说明 | PROPOSED；限定文档和注释，不扩大通用480B或改变事务。 |
 | [`vm-local-table-topology-integrity/`](vm-local-table-topology-integrity/proposal.md) | 同根/跨根本地页表 alias 的 detach/free 预检 | PROPOSED；三项隔离 host 观察已保全，尚未实施修复，用户可达性未证明。 |
@@ -109,6 +110,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 Block数据面已按DEV-1、tasks 2.1/2.2/2.3/2.4/2.8/5.2/5.8与D123/D124核对24项，见[报告](poc-to-target-cutover/reviews/20261003-block-data-plane.md)。确认idx→MMIO通知顺序缺口，独立PROPOSED未实施；post-I/O Buffer复核疑点未证明正式成功Reply/RawStore恢复可达，不混入实现项目。8组host命令34项通过（27主范围+7辅助，原33项声明与额外filter命中差异保留），简化RV64 lowering编译RC0不等于正式block ELF/guest。专属926064KiB Cargo缓存已清理，主源码/权威正文/原task勾选/C5 apply未改。
 
 Audit collection已按AUDIT-1、tasks 2.6/2.7/2.8/5.8与D131/record/Native ABI核对25项，见[报告](poc-to-target-cutover/reviews/20261003-audit-collection.md)。未确认新实现缺陷，record当前接线/证据说明过期独立PROPOSED未实施。32条host命令42项通过（14 codec/helper、27 arena/ledger机制、1 capability机制），另外6项Wait/uaccess overlap未运行；Audit host空main不作collector证据。没有新guest/copyout/fault/签名验证；专属934548KiB Cargo缓存已清理，原Rust/ABI/预算/权威正文/task勾选/C5 apply保持原状。
+
+[WASM runtime逐项审计](poc-to-target-cutover/reviews/20261003-wasm-runtime.md)核对22项格式/closure、实例与host-call、数值trap和退出边界；当前正式runtime为占位、WASM-1/M1后置边界保持。两项合法MIN/-1模块确认旧MVP signed division错误成功，独立P2提案PROPOSED未实施。5项既有host测试通过，metadata参数错误的RC1与补跑成功分开保全；8个模块双引擎只对照trap/return，专属缓存与observer binary已清理。
 
 [IPC生命周期逐项审计](poc-to-target-cutover/reviews/20261003-ipc-lifecycle.md)核对28项Start/FIFO、Receive、Reply、Cancel/deadline、结果与provider死亡边界，未确认新的实现缺陷；IPC无日期的composite/registry/receipt缺失陈述纳入原Capability当前证据同步提案，PROPOSED未实施。53条exact host命令通过53项唯一测试，19项声明未运行；106份原始日志保全，专属Cargo缓存已清理，不代签VU/普通应用或C5 apply。
 
