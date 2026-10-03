@@ -1,0 +1,56 @@
+ M docs/architecture/foundations/authority-and-trust.md
+ M docs/architecture/index.md
+ M docs/architecture/kernel/ipc.md
+ M docs/architecture/lifecycle/boot-and-initialization.md
+ M docs/architecture/lifecycle/service-startup.md
+ M docs/architecture/storage/hivebase-layout.md
+ M docs/architecture/system-model/layer-model.md
+ M docs/architecture/system-services/identity-and-credentials.md
+ M docs/architecture/system-services/memory-service.md
+ M docs/architecture/system-services/process-manager.md
+ M docs/architecture/workspace/lifecycle.md
+ M docs/decisions/D125-machine-generation-manifest.md
+ M docs/decisions/D128-interactive-activation.md
+ M docs/decisions/D131-startup-audit-collection.md
+ M docs/decisions/index.md
+ M docs/roadmap/milestones/m1.md
+ M openspec/changes/README.md
+ M openspec/changes/c5-durable-audit-delivery/design.md
+ M openspec/changes/c5-durable-audit-delivery/proposal.md
+ M openspec/changes/c5-durable-audit-delivery/tasks.md
+ M openspec/changes/poc-to-target-cutover/design.md
+ M openspec/changes/poc-to-target-cutover/plan.md
+ M openspec/changes/poc-to-target-cutover/proposal.md
+ M openspec/changes/poc-to-target-cutover/tasks.md
+?? .agent/
+?? .claude/
+?? .codebuddy/
+?? .codex/
+?? .continue/
+?? .cursor/
+?? .gemini/
+?? .github/
+?? .kiro/
+?? .opencode/
+?? .qoder/
+?? .roo/
+?? .trae/
+?? .windsurf/
+?? docs/decisions/D132-local-sos-authority.md
+?? docs/decisions/D133-storage-cow-principle.md
+?? docs/decisions/D134-startup-blueprint-switch-boundary.md
+?? docs/decisions/D135-staged-startup-blueprints.md
+?? openspec/changes/c5-native-application-launch/
+?? openspec/changes/c5-native-shell-experience/
+?? openspec/changes/c5-normal-workspace-runtime/
+?? openspec/changes/c5-orderly-shutdown/
+?? openspec/changes/c5-raw-store-space-reclamation/
+?? openspec/changes/c5-service-startup-blueprint/
+?? openspec/changes/c5-stream-terminal-foundation/
+?? openspec/changes/c5-trusted-user-activation/
+?? openspec/changes/c5-workspace-revision-projection/
+?? openspec/changes/c5-workspace-vfs-environment/
+?? openspec/changes/c6-m1-cutover-rehearsal/
+?? openspec/changes/c7-m1-production-cutover/
+?? openspec/changes/poc-to-target-cutover/m1-architecture-decisions.md
+?? openspec/changes/poc-to-target-cutover/m1-e2e-plan.md

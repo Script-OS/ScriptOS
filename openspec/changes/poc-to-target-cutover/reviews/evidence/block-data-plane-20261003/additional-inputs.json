@@ -1,0 +1,56 @@
+{
+  "baseline": "057bf1d2149ccce3d5472fa88470de348f430389",
+  "utc": "2026-10-03T07:46:34.643750+00:00",
+  "scope": "additional static inputs verified after host runs; not present in the runner pre/post input hashes",
+  "inputs": [
+    {
+      "path": "crates/sos-kernel/src/objects.rs",
+      "bytes": 22993,
+      "sha256": "fd7b2276c430d8a93589ef1422d84fbcd488fb5c7b7f1bc0fefe4ca1693d9b51",
+      "baseline_blob": "9a1bc56942739d46e474e103656da708deaa9bdb",
+      "baseline_sha256": "fd7b2276c430d8a93589ef1422d84fbcd488fb5c7b7f1bc0fefe4ca1693d9b51"
+    },
+    {
+      "path": "crates/sos-kernel/src/buffer.rs",
+      "bytes": 139886,
+      "sha256": "07d3f4fce839ce5758ed9c6b3203b92e7d37cbfc295060459710dca2c54ea7ad",
+      "baseline_blob": "3d476c5ce0a376e6d48b5f595aed6a2d8d1c2c73",
+      "baseline_sha256": "07d3f4fce839ce5758ed9c6b3203b92e7d37cbfc295060459710dca2c54ea7ad"
+    },
+    {
+      "path": "crates/sos-kernel/src/invocation.rs",
+      "bytes": 208039,
+      "sha256": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+      "baseline_blob": "281fbd9d03da2d81d014308e1b1c45a795b4261f",
+      "baseline_sha256": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa"
+    },
+    {
+      "path": "crates/sos-kernel/src/formal_runtime.rs",
+      "bytes": 675432,
+      "sha256": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+      "baseline_blob": "00db9be5c903a1f533f419dd02dbf7bf5fc1e882",
+      "baseline_sha256": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65"
+    },
+    {
+      "path": "crates/shared/src/kernel_abi.rs",
+      "bytes": 192699,
+      "sha256": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+      "baseline_blob": "9c997c671e08786c8dcf7f0e1fe12dd5ba8b8649",
+      "baseline_sha256": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de"
+    },
+    {
+      "path": "docs/decisions/D123-boot-store-control-authority.md",
+      "bytes": 39051,
+      "sha256": "2427a91fad9df367b8a2f576367004a332faa224e5457abd7c763151fa9bd933",
+      "baseline_blob": "3ec83205e0e9236c90ea86916c5aef8373dee488",
+      "baseline_sha256": "2427a91fad9df367b8a2f576367004a332faa224e5457abd7c763151fa9bd933"
+    },
+    {
+      "path": "targets/scriptos-rv64.json",
+      "bytes": 759,
+      "sha256": "8b019b91904e7591aef9f7efd56d6821346c6dff9f6f7b8205f014899ed9b6fc",
+      "baseline_blob": "941bca56193145fc21b20c2df91740a1eae1ac4e",
+      "baseline_sha256": "8b019b91904e7591aef9f7efd56d6821346c6dff9f6f7b8205f014899ed9b6fc"
+    }
+  ]
+}

@@ -1,0 +1,167 @@
+{
+  "schema_version": 1,
+  "checked_utc": "2026-10-03T07:55:23Z",
+  "strict_validation": [
+    {
+      "name": "block-dma-mmio-ordering-integrity",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "block-dma-mmio-ordering-integrity",
+        "--strict"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "started_utc": "2026-10-03T07:53:40Z",
+      "ended_utc": "2026-10-03T07:53:40Z",
+      "rc": 0,
+      "stdout_file": "01-block-dma-mmio-ordering-integrity.stdout",
+      "stderr_file": "01-block-dma-mmio-ordering-integrity.stderr",
+      "stdout_sha256": "f8be77eb8ebee5548c1d19a4d1981f65d0a48dd243734a85b5dbb5335347e18d",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "poc-to-target-cutover",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "started_utc": "2026-10-03T07:53:40Z",
+      "ended_utc": "2026-10-03T07:53:41Z",
+      "rc": 0,
+      "stdout_file": "02-poc-to-target-cutover.stdout",
+      "stderr_file": "02-poc-to-target-cutover.stderr",
+      "stdout_sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "links": {
+    "sources": [
+      "openspec/changes/block-dma-mmio-ordering-integrity/proposal.md",
+      "openspec/changes/block-dma-mmio-ordering-integrity/design.md",
+      "openspec/changes/block-dma-mmio-ordering-integrity/tasks.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/README.md",
+      "openspec/changes/poc-to-target-cutover/reviews/20261003-block-data-plane.md"
+    ],
+    "checked": 6,
+    "resolved": [
+      {
+        "source": "openspec/changes/block-dma-mmio-ordering-integrity/proposal.md",
+        "target": "../../../docs/architecture/system-services/device-and-resource.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/block-dma-mmio-ordering-integrity/proposal.md",
+        "target": "../../../docs/decisions/D124-modern-virtio-boot-block.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/block-dma-mmio-ordering-integrity/proposal.md",
+        "target": "../poc-to-target-cutover/reviews/20261003-block-data-plane.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/README.md",
+        "target": "../../20261003-block-data-plane.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-block-data-plane.md",
+        "target": "../../block-dma-mmio-ordering-integrity/proposal.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-block-data-plane.md",
+        "target": "evidence/block-data-plane-20261003/README.md",
+        "exists": true
+      }
+    ],
+    "broken": []
+  },
+  "report_rows": {
+    "expected": 24,
+    "observed": 24,
+    "ids": [
+      "B01",
+      "B02",
+      "B03",
+      "B04",
+      "B05",
+      "B06",
+      "B07",
+      "B08",
+      "B09",
+      "B10",
+      "B11",
+      "B12",
+      "B13",
+      "B14",
+      "B15",
+      "B16",
+      "B17",
+      "B18",
+      "B19",
+      "B20",
+      "B21",
+      "B22",
+      "B23",
+      "B24"
+    ],
+    "exact_B01_B24_unique": true
+  },
+  "proposal_tasks": {
+    "checked": 0,
+    "unchecked": 5,
+    "all_unchecked": true
+  },
+  "scoped_semantic_checks": {
+    "host_actual_34_with_27_primary_7_auxiliary": true,
+    "initial_inventory_33_retained": true,
+    "eighth_group_selected_five_including_formal_runtime_helper": true,
+    "lowering_is_simplified_not_production_or_guest_and_not_counted_as_test": true,
+    "B20_is_pending_and_only_B13_is_new_proposal": true,
+    "main_crates_and_specs_unchanged": true
+  },
+  "evidence_values": {
+    "primary_declarations": 27,
+    "initial_auxiliary_declarations": 6,
+    "actual_passed": 34,
+    "actual_auxiliary_passed": 7,
+    "initial_inventory_declarations": 33,
+    "actual_inventory_declarations": 33,
+    "eighth_group_selected": 5,
+    "eighth_group_test_names": [
+      "formal_runtime::tests::formal_block_advances_only_sepc_and_cannot_replay_the_same_continuation",
+      "production_runtime::tests::formal_block_bulk_start_and_observation_require_the_same_wire_shape",
+      "production_runtime::tests::formal_block_describe_core_fixture_closes_no_attachment_transaction",
+      "production_runtime::tests::formal_block_io_reply_is_bound_to_the_received_operation",
+      "production_runtime::tests::formal_block_namespace_reply_request_is_canonical_and_typed"
+    ],
+    "lowering_metadata": {
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "--edition=2021",
+        "--crate-type=lib",
+        "--target=riscv64gc-unknown-none-elf",
+        "-C",
+        "opt-level=2",
+        "-C",
+        "panic=abort",
+        "--emit=asm",
+        "-o",
+        "target/os-review-20261003/block-data-plane-root/lowering/lowering.s",
+        "target/os-review-20261003/block-data-plane-root/lowering/lowering.rs"
+      ],
+      "utc_start": "2026-10-03T07:44:29.784653+00:00",
+      "utc_end": "2026-10-03T07:44:29.877279+00:00",
+      "rc": 0,
+      "source_sha256": "6d4f223012c74c38ab8579915bbf2cf571ff9b59ee972bfbd1bd1f1cdbb1e390",
+      "target": "riscv64gc-unknown-none-elf",
+      "scope": "reduced Rust fence/volatile compiler lowering only, not ScriptOS target, linked block ELF, guest test or device reordering reproduction",
+      "version_rc": 0
+    }
+  },
+  "issues": []
+}

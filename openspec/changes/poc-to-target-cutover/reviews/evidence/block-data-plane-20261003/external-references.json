@@ -1,0 +1,21 @@
+{
+  "accessed_utc": "2026-10-03T07:51:19.820528+00:00",
+  "scope": "primary references fetched with web tool; paraphrases, not archived full webpages or hardware evidence",
+  "references": [
+    {
+      "url": "https://docs.riscv.org/reference/isa/v20260120/unpriv/mm-eplan.html",
+      "section": "Memory/I/O Ordering; Table15",
+      "fact": "Memory-write to I/O-write ordering needs a fence whose predecessor/successor sets include W and O; coherent-DMA R/W barriers do not alone establish that edge."
+    },
+    {
+      "url": "https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html",
+      "section": "2.7.13;2.7.10.2",
+      "fact": "Order descriptor and ring writes before idx publication; idx before notification-suppression reads; devices handle spurious notifications."
+    },
+    {
+      "url": "https://doc.rust-lang.org/core/ptr/fn.write_volatile.html",
+      "section": "Description",
+      "fact": "Volatile marks externally observable accesses; target hardware ordering is verified separately in the reduced lowering observation."
+    }
+  ]
+}

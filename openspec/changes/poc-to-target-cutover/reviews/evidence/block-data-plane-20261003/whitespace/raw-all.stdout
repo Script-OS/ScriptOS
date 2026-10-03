@@ -1,0 +1,350 @@
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/runs/01.stdout:15: new blank line at EOF.
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/runs/02.stdout:6: new blank line at EOF.
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/runs/03.stdout:10: new blank line at EOF.
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/runs/04.stdout:13: new blank line at EOF.
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/runs/05.stdout:8: new blank line at EOF.
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/runs/06.stdout:6: new blank line at EOF.
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/runs/07.stdout:6: new blank line at EOF.
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/runs/08.stdout:10: new blank line at EOF.
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/adapter.txt:4: trailing whitespace.
++693: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/adapter.txt:17: trailing whitespace.
++706: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/adapter.txt:36: trailing whitespace.
++725: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/adapter.txt:42: trailing whitespace.
++731: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/adapter.txt:49: trailing whitespace.
++738: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/adapter.txt:57: trailing whitespace.
++746: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/adapter.txt:80: trailing whitespace.
++769: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/adapter.txt:140: trailing whitespace.
++829: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/adapter.txt:155: trailing whitespace.
++844: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/adapter.txt:170: trailing whitespace.
++859: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/adapter.txt:184: trailing whitespace.
++873: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/adapter.txt:191: trailing whitespace.
++880: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/adapter.txt:218: trailing whitespace.
++907: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/adapter.txt:228: trailing whitespace.
++917: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/adapter.txt:242: trailing whitespace.
++931: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:2: trailing whitespace.
++1082: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:7: trailing whitespace.
++1087: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:14: trailing whitespace.
++1094: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:20: trailing whitespace.
++1100: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:27: trailing whitespace.
++1107: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:31: trailing whitespace.
++1111: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:46: trailing whitespace.
++1126: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:48: trailing whitespace.
++1128: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:51: trailing whitespace.
++1131: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:61: trailing whitespace.
++1141: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:68: trailing whitespace.
++1148: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:70: trailing whitespace.
++1150: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:75: trailing whitespace.
++1155: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:83: trailing whitespace.
++1163: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:89: trailing whitespace.
++1169: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:97: trailing whitespace.
++1177: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:106: trailing whitespace.
++1186: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:113: trailing whitespace.
++1193: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:118: trailing whitespace.
++1198: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:120: trailing whitespace.
++1200: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:127: trailing whitespace.
++1207: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:139: trailing whitespace.
++1219: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:144: trailing whitespace.
++1224: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:148: trailing whitespace.
++1228: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:153: trailing whitespace.
++1233: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:156: trailing whitespace.
++1236: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:172: trailing whitespace.
++1252: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:186: trailing whitespace.
++1266: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:195: trailing whitespace.
++1275: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:203: trailing whitespace.
++1283: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-contract.txt:222: trailing whitespace.
++1302: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-core.txt:1: trailing whitespace.
++180: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-core.txt:73: trailing whitespace.
++252: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-core.txt:77: trailing whitespace.
++256: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-core.txt:81: trailing whitespace.
++260: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-core.txt:85: trailing whitespace.
++264: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-core.txt:89: trailing whitespace.
++268: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-core.txt:93: trailing whitespace.
++272: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-core.txt:101: trailing whitespace.
++280: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-core.txt:159: trailing whitespace.
++338: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/block-core.txt:191: trailing whitespace.
++370: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/buffer-published.txt:47: trailing whitespace.
++1053: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/d123-namespace.txt:9: trailing whitespace.
++38: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/d123-namespace.txt:17: trailing whitespace.
++46: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/d124-ordering.txt:2: trailing whitespace.
++171: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/d124-ordering.txt:8: trailing whitespace.
++177: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/d124-ordering.txt:16: trailing whitespace.
++185: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/d124-ordering.txt:25: trailing whitespace.
++194: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/d124-ordering.txt:27: trailing whitespace.
++196: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/d124-ordering.txt:32: trailing whitespace.
++201: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/d124-ordering.txt:36: trailing whitespace.
++205: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/device-core-contract.txt:2: trailing whitespace.
++129: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/device-core-contract.txt:14: trailing whitespace.
++141: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/extra-test.txt:2: trailing whitespace.
++11624: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/extra-test.txt:21: trailing whitespace.
++11643: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/extra-test.txt:41: trailing whitespace.
++11663: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/extra-test.txt:50: trailing whitespace.
++11672: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/extra-test.txt:59: trailing whitespace.
++11681: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/extra-test.txt:88: trailing whitespace.
++11710: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/local-window-route.txt:1: trailing whitespace.
++25001: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/local-window-route.txt:40: trailing whitespace.
++25040: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/mmio-core.txt:6: trailing whitespace.
++205: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/mmio-core.txt:19: trailing whitespace.
++218: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/mmio-core.txt:33: trailing whitespace.
++232: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/mmio-core.txt:53: trailing whitespace.
++252: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/mmio-core.txt:56: trailing whitespace.
++255: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/mmio-core.txt:81: trailing whitespace.
++280: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/mmio-core.txt:113: trailing whitespace.
++312: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/mmio-core.txt:126: trailing whitespace.
++325: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/mmio-core.txt:138: trailing whitespace.
++337: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/mmio-core.txt:142: trailing whitespace.
++341: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/mmio-core.txt:158: trailing whitespace.
++357: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/plan-dev1.txt:2: trailing whitespace.
++5128: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/protected-hs-fence.txt:10: trailing whitespace.
++1152: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/protected-hs-fence.txt:23: trailing whitespace.
++1165: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/protected-hs-fence.txt:34: trailing whitespace.
++1176: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/protected-hs-mmio.txt:10: trailing whitespace.
++159: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/protected-hs-mmio.txt:18: trailing whitespace.
++167: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/protected-hs-publish.txt:7: trailing whitespace.
++841: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/protected-hs-publish.txt:18: trailing whitespace.
++852: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/protected-hs-publish.txt:31: trailing whitespace.
++865: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/queue.txt:1: trailing whitespace.
++310: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/queue.txt:16: trailing whitespace.
++325: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/queue.txt:46: trailing whitespace.
++355: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/queue.txt:50: trailing whitespace.
++359: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/queue.txt:54: trailing whitespace.
++363: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/queue.txt:58: trailing whitespace.
++367: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/queue.txt:62: trailing whitespace.
++371: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/queue.txt:93: trailing whitespace.
++402: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/queue.txt:118: trailing whitespace.
++427: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/queue.txt:147: trailing whitespace.
++456: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/queue.txt:185: trailing whitespace.
++494: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/queue.txt:205: trailing whitespace.
++514: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/queue.txt:283: trailing whitespace.
++592: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/queue.txt:290: trailing whitespace.
++599: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/queue.txt:344: trailing whitespace.
++653: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/queue.txt:363: trailing whitespace.
++672: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/raw-effect-contract.txt:6: trailing whitespace.
++915: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/raw-effect-contract.txt:15: trailing whitespace.
++924: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/raw-effect-contract.txt:19: trailing whitespace.
++928: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/raw-effect-contract.txt:29: trailing whitespace.
++938: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/raw-effect.txt:41: trailing whitespace.
++3319: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/reply-arbitration.txt:32: trailing whitespace.
++2441: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/reply-arbitration.txt:43: trailing whitespace.
++2452: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/reply-arbitration.txt:59: trailing whitespace.
++2468: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/reply-arbitration.txt:78: trailing whitespace.
++2487: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-bootstrap.txt:20: trailing whitespace.
++154: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-bootstrap.txt:43: trailing whitespace.
++177: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-bootstrap.txt:65: trailing whitespace.
++199: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-bootstrap.txt:92: trailing whitespace.
++226: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-bootstrap.txt:112: trailing whitespace.
++246: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-bootstrap.txt:171: trailing whitespace.
++305: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-bootstrap.txt:182: trailing whitespace.
++316: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-bootstrap.txt:202: trailing whitespace.
++336: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-bootstrap.txt:221: trailing whitespace.
++355: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-copy-erasure.txt:10: trailing whitespace.
++1109: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-copy-erasure.txt:36: trailing whitespace.
++1135: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-copy-erasure.txt:62: trailing whitespace.
++1161: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-copy-erasure.txt:71: trailing whitespace.
++1170: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-copy-erasure.txt:83: trailing whitespace.
++1182: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-copy-erasure.txt:92: trailing whitespace.
++1191: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-copy-erasure.txt:98: trailing whitespace.
++1197: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-copy-erasure.txt:104: trailing whitespace.
++1203: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-copy-erasure.txt:113: trailing whitespace.
++1212: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-copy-erasure.txt:122: trailing whitespace.
++1221: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-copy-erasure.txt:131: trailing whitespace.
++1230: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-copy-erasure.txt:140: trailing whitespace.
++1239: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-copy-erasure.txt:149: trailing whitespace.
++1248: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-copy-erasure.txt:152: trailing whitespace.
++1251: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-copy-erasure.txt:156: trailing whitespace.
++1255: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-execution.txt:45: trailing whitespace.
++402: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-execution.txt:53: trailing whitespace.
++410: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-execution.txt:71: trailing whitespace.
++428: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-execution.txt:102: trailing whitespace.
++459: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-execution.txt:118: trailing whitespace.
++475: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-execution.txt:144: trailing whitespace.
++501: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-execution.txt:170: trailing whitespace.
++527: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-execution.txt:180: trailing whitespace.
++537: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-execution.txt:213: trailing whitespace.
++570: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-execution.txt:222: trailing whitespace.
++579: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-execution.txt:263: trailing whitespace.
++620: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-execution.txt:296: trailing whitespace.
++653: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-execution.txt:309: trailing whitespace.
++666: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-execution.txt:318: trailing whitespace.
++675: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-execution.txt:330: trailing whitespace.
++687: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-execution.txt:337: trailing whitespace.
++694: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-mmio-reply.txt:1: trailing whitespace.
++700: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-mmio-reply.txt:14: trailing whitespace.
++713: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-mmio-reply.txt:25: trailing whitespace.
++724: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-mmio-reply.txt:34: trailing whitespace.
++733: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-plan-reply.txt:12: trailing whitespace.
++931: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-plan-reply.txt:21: trailing whitespace.
++940: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-plan-reply.txt:65: trailing whitespace.
++984: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-plan-reply.txt:73: trailing whitespace.
++992: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-plan-reply.txt:89: trailing whitespace.
++1008: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/source-slices/vu-plan-reply.txt:105: trailing whitespace.
++1024: 

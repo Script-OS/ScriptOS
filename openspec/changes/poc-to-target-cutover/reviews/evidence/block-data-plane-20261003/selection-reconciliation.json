@@ -1,0 +1,16 @@
+{
+  "initial_inventory_declarations": 33,
+  "primary_declarations": 27,
+  "initial_auxiliary_declarations": 6,
+  "actual_passed": 34,
+  "actual_auxiliary_passed": 7,
+  "cause": "tests::formal_block_ also matches existing formal_runtime test",
+  "extra": {
+    "file": "crates/sos-kernel/src/formal_runtime.rs",
+    "qualified_test_name": "formal_runtime::tests::formal_block_advances_only_sepc_and_cannot_replay_the_same_continuation",
+    "declaration_line": 11626,
+    "source_sha256": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+    "classification": "in_memory_formal_trap_continuation_helper"
+  },
+  "scope": "original inventory retained unchanged; no rerun; extra source verified against baseline after run only"
+}

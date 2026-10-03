@@ -1,0 +1,81 @@
+2410:     /// Reply half of the split terminal transaction. It authenticates the exact provider route,
+2411:     /// decides provider-vs-deadline outcome, and proves audit/charge/wait publication capacity
+2412:     /// without changing Invocation or WaitCore state.
+2413:     pub(crate) fn prepare_reply(
+2414:         &self,
+2415:         object: ObjectRef,
+2416:         authority: ReplyAuthority,
+2417:         now: Deadline,
+2418:         provider_status: u32,
+2419:         inline: [u64; 2],
+2420:         attachment_count: u8,
+2421:     ) -> Result<PreparedInvocationTerminal, KernelStatus> {
+2422:         let live = *self.locate(object)?;
+2423:         if !live.expects_reply
+2424:             || live.provider != authority.provider
+2425:             || live.endpoint != authority.endpoint
+2426:             || live.endpoint_epoch != authority.endpoint_epoch
+2427:         {
+2428:             return Err(KernelStatus::OperationDenied);
+2429:         }
+2430:         let deadline_result = deadline_result(live.deadline, now);
+2431:         let result = deadline_result.unwrap_or_else(|| {
+2432:             InvocationResult::provider(provider_status, inline, attachment_count)
+2433:         });
+2434:         let cause = if deadline_result.is_some() {
+2435:             InvocationTerminalCause::Deadline
+2436:         } else {
+2437:             InvocationTerminalCause::ProviderReply
+2438:         };
+2439:         self.prepare_terminal(object, result, now, cause)
+2440:     }
+2441: 
+2442:     /// 权限检查在 HandleTable dispatcher 完成；这里提交 exact Invocation generation
+2443:     /// 的唯一 terminal transition；已到期时按 Deadline 仲裁。
+2444:     pub(crate) fn cancel(
+2445:         &mut self,
+2446:         object: ObjectRef,
+2447:         now: Deadline,
+2448:     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
+2449:         let prepared = self.prepare_cancel(object, now)?;
+2450:         Ok(self.commit_terminal(prepared))
+2451:     }
+2452: 
+2453:     pub(crate) fn prepare_cancel(
+2454:         &self,
+2455:         object: ObjectRef,
+2456:         now: Deadline,
+2457:     ) -> Result<PreparedInvocationTerminal, KernelStatus> {
+2458:         let deadline_result = deadline_result(self.locate(object)?.deadline, now);
+2459:         let result =
+2460:             deadline_result.unwrap_or_else(|| InvocationResult::transport(KernelStatus::Cancelled));
+2461:         let cause = if deadline_result.is_some() {
+2462:             InvocationTerminalCause::Deadline
+2463:         } else {
+2464:             InvocationTerminalCause::Cancel
+2465:         };
+2466:         self.prepare_terminal(object, result, now, cause)
+2467:     }
+2468: 
+2469:     /// Send 被 exact provider Receive 领取后，入队对象在同一 gate 内进入 Success
+2470:     /// terminal。这不是 provider 业务回复，也不接受 payload；Invoke 对象拒绝这条路径。
+2471:     pub(crate) fn complete_one_way(
+2472:         &mut self,
+2473:         object: ObjectRef,
+2474:         now: Deadline,
+2475:     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
+2476:         let live = *self.locate(object)?;
+2477:         if live.expects_reply {
+2478:             return Err(KernelStatus::OperationDenied);
+2479:         }
+2480:         self.terminal(
+2481:             object,
+2482:             InvocationResult::transport(KernelStatus::Success),
+2483:             now,
+2484:             InvocationTerminalCause::OneWay,
+2485:         )
+2486:     }
+2487: 
+2488:     /// Composite Receive 在 request attachment 已撤销/死亡、因此永远不能交付时使用。
+2489:     /// status 是 kernel-observed transport failure，不接受 provider payload。
+2490:     pub(crate) fn fail_transport(

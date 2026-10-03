@@ -1,0 +1,16 @@
+128: Quiescing/Quarantined。
+129: 
+130: bootstrap request engine固定为单 in-flight、非阻塞 journal，而不是第二套 scheduler：READ/WRITE
+131: 为 header+data+status三段，FLUSH为无data的 header+status两段。现代 split-ring即使不协商
+132: event-index也必须按 `6+2q`/`6+8q`保留完整 available/used allocation。journal在发布
+133: `avail.idx`和观察`used.idx`后分别执行DMA release/acquire barrier，并以 free-running 16-bit idx、
+134: exact descriptor head、status、`used.len`和 queue reservation epoch对账。polling或 IRQ只决定何时
+135: 再次调用同一个 `poll_completion`，不得产生两套 completion authority。authority-free的checked
+136: LBA/byte换算、固定`0 -> 1 -> 2`或`0 -> 2` direct descriptor plan和used-entry/status shape校验只在
+137: `virtio-block-core`实现一次；modern MMIO reset、feature negotiation、split-queue activation与interrupt
+138: closure则由block/rng共同消费唯一`virtio-mmio-core`。两个core都不保存request id、queue epoch、journal、
+139: DMA ownership或任何capability。
+140: HiveBase与未来Native driver分别在自己的authority层提交descriptor、执行fence并保留请求生命周期。
+141: 
+142: D123 policy reader 是该 journal 之上的唯一 protected READ producer。transport 的 production
+143: 入口不接受裸 LBA/block count，只接受由 exact machine policy生成的 typed plan；plan只能表示双

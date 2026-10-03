@@ -63,6 +63,8 @@
 
 **当前独立审计（2026-10-03，Persistent RawStore）**：按STORE-1、task2.5/5.1/5.2/5.8与RawStore架构/格式核对27项，未确认新的实现缺陷；[当前证据](../raw-store-current-evidence-reconciliation/proposal.md)、[segment代际时机](../raw-store-segment-generation-contract-reconciliation/proposal.md)、[Receipt准入I/O边界](../raw-store-receipt-admission-order-contract-reconciliation/proposal.md)分别PROPOSED未实施。六组101项host tests通过，正式bin仅静态核对两Flush/owner/Ready链；完整[报告与证据](reviews/20261003-persistent-raw-store.md)分开原C3/C4 guest与本轮host结果。未改Rust/权威规格/ABI/预算/lock/task勾选，专属缓存650112KiB已清理，不代签Grow/Close/GC、普通登录/shell/app/deps或C5 apply；并行设计增量不整体入库。
 
+**当前独立审计（2026-10-03，Block数据面）**：按DEV-1、tasks 2.1/2.2/2.3/2.4/2.8/5.2/5.8与Device/D123/D124/RawStore合同核对24项。确认[DMA发布到MMIO通知顺序缺口](../block-dma-mmio-ordering-integrity/proposal.md)，PROPOSED、未实施；post-I/O Buffer复核疑点缺正式成功Reply/RawStore恢复可达性，不混入项目。8组实际host命令34项通过（27主范围+7辅助）；原33声明保留，第8组多1项formal_runtime helper单独对账。简化RV64 Release/volatile序列编译RC0，只说明lowering，非正式ScriptOS block ELF/guest/乱序复现。[完整报告与证据](reviews/20261003-block-data-plane.md)保存输入SHA、原日志、编号源码、选择差异与cleanup。专属Cargo缓存926064KiB已清理；未改Rust/ABI/预算/锁文件/权威正文/原tasks勾选，未签名或QEMU，不开放C5 apply，保留并行M1设计。
+
 
 **当前独立审计（2026-10-03，Device/IRQ/DMA）**：按DEV-1、tasks 2.1/2.2/2.3/2.4与Device/D121/D124/IRQ规格核对22项。确认[DMA binding key代内约束缺口](../dma-binding-key-generation-integrity/proposal.md)，PROPOSED、未实施；IRQ active external抢占文字同因补入[原scheduler同步项](../scheduler-readiness-preemption-contract/proposal.md)。五条主线host命令73项通过，另1项隔离错误现状观察确认first key55后第二pin接受55/54；未第二次HS bind，未证明C4多pin/普通用户可达。53项HiveBase声明因host架构编译阻挡未执行，明确stable工具链的RV64 cross check通过不算tests。完整[报告与证据](reviews/20261003-device-irq-dma.md)保留初次编译失败、工具链重试、parser correction及Git输入；两个owned Cargo target共1,577,204KiB已清理。主线Rust/ABI/预算/权威正文/原tasks勾选与C5 apply未改，未跑签名/QEMU；并行M1设计保留。
 

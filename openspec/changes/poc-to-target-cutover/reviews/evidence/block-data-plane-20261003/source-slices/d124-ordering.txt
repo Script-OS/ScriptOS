@@ -1,0 +1,36 @@
+170: 一份。启动编排负责以deadline重复poll，不允许新增blocking busy-loop或第二completion状态机。
+171: 
+172: 如果WRITE/FLUSH尚未提交，请求失败保持旧authority state；如果设备可能已经接受WRITE或FLUSH但无法
+173: 生成exact completion，必须保留/隔离bootstrap owner并由后续双页recovery确定持久事实。事务Drop、
+174: adapter Drop、best-effort reset、相同bytes重算digest或caller自报“flush完成”都不是durability
+175: receipt。生产代码不保留可由任意实现注入成功的`BootControlCommitIo`泛型trait；内存fake只允许存在
+176: 于测试配置，不能成为NORMAL编译路径。
+177: 
+178: 现代 MMIO queue 只写 `QueueDescLow/High`、`QueueDriverLow/High`、`QueueDeviceLow/High`、
+179: `QueueNum` 与 `QueueReady`；传入设备的是 HiveBase 已登记的 exact host-physical DMA 地址。
+180: 在无 IOMMU 的 QEMU M1，bootstrap adapter 是这些页的唯一 owner，地址不得来自 disk、VU 或
+181: caller 自报。descriptor/header/data/status与 available entry先写入，经 DMA release barrier 后
+182: 才允许增加 free-running 16-bit `avail.idx`，再经 barrier/notification suppression检查后写
+183: `QueueNotify(0)`。观察到 `used.idx` 前进后必须经 DMA acquire barrier再读取 used element、status
+184: 和 read data。`avail.idx/used.idx` 自然按 16-bit wrap，ring slot才按 `% 8`选择。
+185: 
+186: completion必须同时核对当前 queue epoch、当前唯一 request、`used.id == descriptor head`、
+187: `used.idx == last_seen_used + 1`、status与 `used.len`。READ成功的 `used.len`必须恰为
+188: `data_len + 1`，WRITE/FLUSH成功必须恰为1；短写、超长、未知status、陈旧/重复或跳跃 completion
+189: 全部使 journal fail-closed，不能提交 control state、复制 source data或把 write解释为 durable。
+190: 这里的“成功长度必须 exact”是ScriptOS对固定 direct-descriptor boot profile的加严准入，不是把
+191: VirtIO对一般 writable buffer的文字改写成新协议。若status是`IOERR`或`UNSUPP`，core只在
+192: `used.len`非零且不超过本请求writable上限时返回对应typed device error；零长、超界或未知status仍是
+193: completion shape错误。这样设备错误不会被误写成成功，畸形used entry也不能借错误status绕过边界检查。
+194: 
+195: 由 logical LBA 到 VirtIO sector 的转换固定为：
+196: 
+197: ```text
+198: sector = logical_lba * (logical_block_bytes / 512)
+199: sector_count = logical_block_count * (logical_block_bytes / 512)
+200: ```
+201: 
+202: 两次乘法、byte length、buffer end 与 device capacity end 都必须 checked。adapter 不解释
+203: partition、filesystem、workspace quota 或 slot bytes；它只能访问 D123 admitted policy 中的
+204: 两个 control page和 A/B slot ranges。
+205: 

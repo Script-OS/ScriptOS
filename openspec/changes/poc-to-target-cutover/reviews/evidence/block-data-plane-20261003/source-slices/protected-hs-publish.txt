@@ -1,0 +1,31 @@
+835:                 descriptor.address(),
+836:                 descriptor.length(),
+837:                 descriptor.flags(),
+838:                 descriptor.next(),
+839:             );
+840:         }
+841: 
+842:         let available_slot = u64::from(self.available_index % BOOT_VIRTQUEUE_SIZE as u16);
+843:         self.queue
+844:             .write_u16(BOOT_DRIVER_RING_OFFSET + 4 + available_slot * 2, 0);
+845:         dma_release_fence();
+846:         let next_available = self.available_index.wrapping_add(1);
+847:         self.request_state = BootBlockRequestState::Pending(request);
+848:         self.queue
+849:             .write_u16(BOOT_DRIVER_RING_OFFSET + 2, next_available);
+850:         self.available_index = next_available;
+851:         dma_release_fence();
+852: 
+853:         dma_acquire_fence();
+854:         let notifications_suppressed = self.queue.read_u16(BOOT_DEVICE_RING_OFFSET) & 1 != 0;
+855:         if !notifications_suppressed {
+856:             notify_modern_queue(
+857:                 self.registers
+858:                     .as_mut()
+859:                     .expect("live request journal must retain MMIO registers"),
+860:                 0,
+861:             );
+862:         }
+863:         Ok(request_id)
+864:     }
+865: 

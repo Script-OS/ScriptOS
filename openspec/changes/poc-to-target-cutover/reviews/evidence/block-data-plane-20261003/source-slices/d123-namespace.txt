@@ -1,0 +1,19 @@
+30: 3. HiveBase 持有 protected boot-control authority。启动期 boot reader/control writer 只能
+31:    访问 policy 中的 control/A/B ranges，只能写 boot-reserved buffer；selected source 在交给
+32:    SoS 前必须停止 queue/DMA并形成只读、VU-invisible source lease。普通 block/VFS namespace
+33:    永远排除全部 protected ranges。运行期 candidate install、last-good acceptance 或失败记录
+34:    只能经窄化的 boot-control operation；若正式 driver 正持有设备，必须先完成 quiesce 与
+35:    exact device-lease handback，再由同一 protected authority 执行，不能让 HiveBase 与 driver
+36:    同时驱动一个 queue。该操作只走本决策定义的专用 boot-private handoff，不复用 device
+37:    gateway，也不新增 Native ABI `HandleType`。
+38: 
+39: M1的普通空间投影固定为一个suffix，不把四段protected range原样交给driver。manifest取两页control
+40: 和A/B slot的最高end LBA，完整较低prefix（包含range之间的gap）统一计作SYSTEM reserved；live
+41: VirtIO capacity必须严格大于这个起点。machine Device policy对`normal_block_start_lba`和
+42: `logical_block_bytes`做digest绑定，内核在boot reservation释放前把这两个事实固化进live Device，
+43: 并只允许绑定driver以Device v1 `DescribeBlockNamespace`读取。driver对外LBA 0从该起点开始，容量是
+44: live config capacity减起点。这里没有磁盘自报range、裸LBA授予或第二个volume对象；未来若需要多个
+45: 普通extent，应由明确的volume manager决策替换v1 suffix，不得静默扩展这条wire。
+46: 
+47: protected I/O 的最终 production owner 是一个 `PolicyBoundBootStoreIo`，它同时持有 exact admitted
+48: machine policy 与唯一 D124 bootstrap adapter。reader 和 writer 不是两个 queue owner，也不能把

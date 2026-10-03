@@ -1,0 +1,186 @@
+[
+  {
+    "name": "vu-bootstrap.txt",
+    "path": "crates/system-services/src/bin/block-driver.rs",
+    "first_line": 135,
+    "last_line": 356,
+    "source_sha256": "eeddad2ca55bcdd308b03222f5ea51a5c128ced6fff011ed7f7e38af76104f73",
+    "slice_sha256": "fdb2c24467de9debe07757e9ba9f416c4fa92584251d7508f8ed9483cf3ae814"
+  },
+  {
+    "name": "vu-execution.txt",
+    "path": "crates/system-services/src/bin/block-driver.rs",
+    "first_line": 358,
+    "last_line": 696,
+    "source_sha256": "eeddad2ca55bcdd308b03222f5ea51a5c128ced6fff011ed7f7e38af76104f73",
+    "slice_sha256": "e24fa98625292e1e29212431121adc80bc37ad619f82ed9eee3cafe270771216"
+  },
+  {
+    "name": "vu-mmio-reply.txt",
+    "path": "crates/system-services/src/bin/block-driver.rs",
+    "first_line": 700,
+    "last_line": 735,
+    "source_sha256": "eeddad2ca55bcdd308b03222f5ea51a5c128ced6fff011ed7f7e38af76104f73",
+    "slice_sha256": "1676c9de4e1126b3af7f491ba0b812c910526cd22c79b913cdb0bafd346a5b5c"
+  },
+  {
+    "name": "vu-plan-reply.txt",
+    "path": "crates/system-services/src/bin/block-driver.rs",
+    "first_line": 920,
+    "last_line": 1030,
+    "source_sha256": "eeddad2ca55bcdd308b03222f5ea51a5c128ced6fff011ed7f7e38af76104f73",
+    "slice_sha256": "29fdf8eb45654fb8acc84752f5a2cb049e2033c94a160b56ddc9563202171ed7"
+  },
+  {
+    "name": "vu-copy-erasure.txt",
+    "path": "crates/system-services/src/bin/block-driver.rs",
+    "first_line": 1100,
+    "last_line": 1273,
+    "source_sha256": "eeddad2ca55bcdd308b03222f5ea51a5c128ced6fff011ed7f7e38af76104f73",
+    "slice_sha256": "a3f216c38a33daa682aab07ec405e7122c59db27e1503a8b29a7ca7557cf4384"
+  },
+  {
+    "name": "queue.txt",
+    "path": "crates/system-services/src/device_data.rs",
+    "first_line": 310,
+    "last_line": 680,
+    "source_sha256": "2713022f327845b09ef002fbfcc763641f8023b6f49fb2eb34ccfde53df4cf78",
+    "slice_sha256": "41d80209e47639e8d71c3f88f66c3d68644d2f282ab01d268ddb60c456783147"
+  },
+  {
+    "name": "adapter.txt",
+    "path": "crates/system-services/src/device_data.rs",
+    "first_line": 690,
+    "last_line": 935,
+    "source_sha256": "2713022f327845b09ef002fbfcc763641f8023b6f49fb2eb34ccfde53df4cf78",
+    "slice_sha256": "cded253705fb90a8734004ca968fc8c00e5a62465385e875e38e7eef605b0a24"
+  },
+  {
+    "name": "block-core.txt",
+    "path": "crates/virtio-block-core/src/lib.rs",
+    "first_line": 180,
+    "last_line": 379,
+    "source_sha256": "00fdced4e8521adb2da77919c1cbd6dea795519b55805efff40461dc7a0c2136",
+    "slice_sha256": "36cc112e777113da405575d032bde5874ba5d1c6aefa1cc1c6fef4e658e98c16"
+  },
+  {
+    "name": "mmio-core.txt",
+    "path": "crates/virtio-mmio-core/src/lib.rs",
+    "first_line": 200,
+    "last_line": 367,
+    "source_sha256": "6662642d132e223e3e2386558939b5bbea1494ba2e1f823b3eb262d4d29efabd",
+    "slice_sha256": "065ea70364847a9620699c480b52e5dee8a368d32066fba0ea00f85c838df3e4"
+  },
+  {
+    "name": "protected-hs-mmio.txt",
+    "path": "crates/hivebase/src/boot_block.rs",
+    "first_line": 150,
+    "last_line": 171,
+    "source_sha256": "f3233fd46090db5c47556e52f63ce3e7b6d3c048e25fa2261531484d4a150ace",
+    "slice_sha256": "f932d9edc3beccc7f4a70344c63d2a2aec26ff315753e2086b332bc370ec91f3"
+  },
+  {
+    "name": "protected-hs-publish.txt",
+    "path": "crates/hivebase/src/boot_block.rs",
+    "first_line": 835,
+    "last_line": 865,
+    "source_sha256": "f3233fd46090db5c47556e52f63ce3e7b6d3c048e25fa2261531484d4a150ace",
+    "slice_sha256": "6a60c0e9e9eaede3854adf8ddb40da8b838e73da872652c6c06acb47c5fb0cac"
+  },
+  {
+    "name": "protected-hs-fence.txt",
+    "path": "crates/hivebase/src/boot_block.rs",
+    "first_line": 1143,
+    "last_line": 1180,
+    "source_sha256": "f3233fd46090db5c47556e52f63ce3e7b6d3c048e25fa2261531484d4a150ace",
+    "slice_sha256": "8cc0da2146a682c2da5f6ed63a7ebd72280d89a32cf6b18f00ef8dffd4b1fc66"
+  },
+  {
+    "name": "device-core-contract.txt",
+    "path": "docs/architecture/system-services/device-and-resource.md",
+    "first_line": 128,
+    "last_line": 143,
+    "source_sha256": "7535e59b19fc04cbc0e4fda1c428af7c84f3057b619ce4d25bcd15e83b036cbb",
+    "slice_sha256": "ae1dbcf35c83044401584432aa9d1462f6816d504cbf4f5546c324e1f57b8d87"
+  },
+  {
+    "name": "block-contract.txt",
+    "path": "docs/architecture/system-services/device-and-resource.md",
+    "first_line": 1081,
+    "last_line": 1302,
+    "source_sha256": "7535e59b19fc04cbc0e4fda1c428af7c84f3057b619ce4d25bcd15e83b036cbb",
+    "slice_sha256": "e98093734957dca64462b73f5485f2306edcab741214e78752287b1e5b878cc4"
+  },
+  {
+    "name": "d124-ordering.txt",
+    "path": "docs/decisions/D124-modern-virtio-boot-block.md",
+    "first_line": 170,
+    "last_line": 205,
+    "source_sha256": "c90c6d3d04a51a378647df6407eb028b041e3056b519b7e914ebb52e1b4ff4f2",
+    "slice_sha256": "6a5722e97aa79a17eec35e3c4fb2f296957c01578dda9d9e21df5bbad3e0a542"
+  },
+  {
+    "name": "d123-namespace.txt",
+    "path": "docs/decisions/D123-boot-store-control-authority.md",
+    "first_line": 30,
+    "last_line": 48,
+    "source_sha256": "2427a91fad9df367b8a2f576367004a332faa224e5457abd7c763151fa9bd933",
+    "slice_sha256": "8e629d55324dc920f0593f954c220310ce5d1e4a3252795e04036af59a38f3e3"
+  },
+  {
+    "name": "raw-effect.txt",
+    "path": "crates/system-services/src/bin/raw-store.rs",
+    "first_line": 3279,
+    "last_line": 3330,
+    "source_sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092",
+    "slice_sha256": "bf50ec8ac5ccc813d9b150cf75d2d7f398c13546a7a71ae0367afd53310f96f9"
+  },
+  {
+    "name": "raw-effect-contract.txt",
+    "path": "docs/architecture/storage/persistent-raw-store.md",
+    "first_line": 910,
+    "last_line": 942,
+    "source_sha256": "cce73808168bc8fd0966d419fd9ad45634799f7427fed3948ec11057b203c74c",
+    "slice_sha256": "16b249164af9c35277a4b2c254c1a5082d9661fa98e9bf2f8814d0d104a493a0"
+  },
+  {
+    "name": "local-window-route.txt",
+    "path": "crates/sos-kernel/src/lifecycle.rs",
+    "first_line": 25001,
+    "last_line": 25040,
+    "source_sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92",
+    "slice_sha256": "734dd37febd4daaac4d664b3603e2964839676a61dc1661cb59f6b58915cabd0"
+  },
+  {
+    "name": "buffer-published.txt",
+    "path": "crates/sos-kernel/src/buffer.rs",
+    "first_line": 1007,
+    "last_line": 1060,
+    "source_sha256": "07d3f4fce839ce5758ed9c6b3203b92e7d37cbfc295060459710dca2c54ea7ad",
+    "slice_sha256": "cfbb91f345037332989868d60df6ccff80d3f01eed870c3a16e7dacb8e0896c8"
+  },
+  {
+    "name": "reply-arbitration.txt",
+    "path": "crates/sos-kernel/src/invocation.rs",
+    "first_line": 2410,
+    "last_line": 2490,
+    "source_sha256": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+    "slice_sha256": "1a092b0c7ba941352e9e1422212c8ba2b004afc8e712a98724d6126d34abff8a"
+  },
+  {
+    "name": "extra-test.txt",
+    "path": "crates/sos-kernel/src/formal_runtime.rs",
+    "first_line": 11623,
+    "last_line": 11719,
+    "source_sha256": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+    "slice_sha256": "6f0ae0bb4253ebaf1ca704849655cdc7e5e923f73a66843b5a81382c5569823d"
+  },
+  {
+    "name": "plan-dev1.txt",
+    "path": "openspec/changes/poc-to-target-cutover/plan.md",
+    "first_line": 5127,
+    "last_line": 5150,
+    "source_sha256": "deb09780fe214ae19878f0dd1188ecc85d01fd5a27da6d5c05f5ded75243ebbf",
+    "slice_sha256": "53db08151729325babe2f10dbb6610a95d772df0d1437fd290b106efe7f89eea"
+  }
+]

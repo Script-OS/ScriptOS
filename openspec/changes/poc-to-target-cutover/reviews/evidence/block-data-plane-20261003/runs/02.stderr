@@ -1,0 +1,15 @@
+   Compiling scriptos-system-services v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services)
+warning: method `records` is never used
+   --> crates/system-services/src/package_recovery.rs:202:19
+    |
+ 43 | impl RecoveredJournal {
+    | --------------------- method in this implementation
+...
+202 |     pub(crate) fn records(&self) -> Option<&[[u8; journal::BYTES]]> {
+    |                   ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scriptos-system-services` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.43s
+     Running unittests src/bin/block-driver.rs (target/os-review-20261003/block-data-plane-cargo/debug/deps/scriptos_block-64b904f747bf510d)

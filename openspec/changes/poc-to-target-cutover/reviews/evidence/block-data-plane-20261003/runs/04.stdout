@@ -1,0 +1,13 @@
+
+running 8 tests
+test tests::completion_validation_requires_exact_used_entry_and_status_shape ... ok
+test tests::direct_request_plan_emits_exact_read_write_and_flush_chains ... ok
+test tests::direct_request_plan_rejects_geometry_and_data_ceiling_drift ... ok
+test tests::interrupt_closure_rejects_unknown_status_bits ... ok
+test tests::legacy_features_and_unstable_geometry_fail_closed ... ok
+test tests::modern_activation_negotiates_exact_features_and_geometry ... ok
+test tests::policy_and_queue_placement_are_checked_without_authority_claims ... ok
+test tests::rejected_features_queue_and_reset_remain_structured ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

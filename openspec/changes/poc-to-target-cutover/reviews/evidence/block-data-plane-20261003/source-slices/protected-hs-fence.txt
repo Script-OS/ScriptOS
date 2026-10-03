@@ -1,0 +1,38 @@
+1143: fn device_fence() {
+1144:     #[cfg(target_arch = "riscv64")]
+1145:     // SAFETY: an I/O fence has no memory operand and preserves the execution environment.
+1146:     unsafe {
+1147:         core::arch::asm!("fence iorw, iorw", options(nostack, preserves_flags));
+1148:     }
+1149:     #[cfg(not(target_arch = "riscv64"))]
+1150:     compiler_fence(Ordering::SeqCst);
+1151: }
+1152: 
+1153: #[inline]
+1154: fn dma_release_fence() {
+1155:     #[cfg(target_arch = "riscv64")]
+1156:     // The bootstrap queue is coherent DMA memory on the admitted QEMU profile. A full fence is
+1157:     // intentionally stronger than the minimum: descriptor/data writes must precede avail.idx and
+1158:     // avail.idx must precede QueueNotify.
+1159:     unsafe {
+1160:         core::arch::asm!("fence rw, rw", options(nostack, preserves_flags));
+1161:     }
+1162:     #[cfg(not(target_arch = "riscv64"))]
+1163:     compiler_fence(Ordering::Release);
+1164: }
+1165: 
+1166: #[inline]
+1167: fn dma_acquire_fence() {
+1168:     #[cfg(target_arch = "riscv64")]
+1169:     // After observing used.idx, subsequent used-element/status/data reads must not move before it.
+1170:     unsafe {
+1171:         core::arch::asm!("fence rw, rw", options(nostack, preserves_flags));
+1172:     }
+1173:     #[cfg(not(target_arch = "riscv64"))]
+1174:     compiler_fence(Ordering::Acquire);
+1175: }
+1176: 
+1177: const fn digest_is_zero(digest: &[u8; 32]) -> bool {
+1178:     let mut index = 0;
+1179:     while index < digest.len() {
+1180:         if digest[index] != 0 {

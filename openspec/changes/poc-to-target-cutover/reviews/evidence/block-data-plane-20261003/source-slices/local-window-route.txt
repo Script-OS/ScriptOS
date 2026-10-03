@@ -1,0 +1,40 @@
+25001: 
+25002: /// Buffer v1 `DescribeLocalWindow`: return only the mapping selected and already published by
+25003: /// the lifecycle/MM custody transaction. The provider cannot supply a GVA, length or access mask.
+25004: pub(crate) fn route_buffer_describe_local_window<
+25005:     O: ObjectAccess + BulkBufferLocalWindowAccess,
+25006:     const N: usize,
+25007: >(
+25008:     fact: StartFact,
+25009:     table: &HandleTable<N>,
+25010:     objects: &O,
+25011:     request: CapInvokeRequest,
+25012:     now: Deadline,
+25013: ) -> Result<[u64; 3], KernelStatus> {
+25014:     if request.control.mode() != InvokeMode::Blocking
+25015:         || request.control.inline_count() != 0
+25016:         || request.control.attachment_count() != 0
+25017:         || request.deadline.clock_epoch == 0
+25018:         || !request.deadline.is_well_formed()
+25019:         || request.inline_words != [0, 0]
+25020:         || request.descriptor != RawHandle::INVALID
+25021:     {
+25022:         return Err(KernelStatus::InvalidDescriptor);
+25023:     }
+25024:     if request.deadline.clock_epoch != now.clock_epoch {
+25025:         return Err(KernelStatus::ClockEpochMismatch);
+25026:     }
+25027:     if request.deadline.ticks < now.ticks {
+25028:         return Err(KernelStatus::DeadlineExceeded);
+25029:     }
+25030:     let capability = *table.resolve(request.target, HandleType::Buffer, BUFFER_READ)?;
+25031:     let current_revocation = objects.current_revocation(capability.object)?;
+25032:     capability
+25033:         .grant
+25034:         .permits(BUFFER_READ, now, 1, current_revocation)
+25035:         .map_err(map_grant_use_error)?;
+25036:     objects
+25037:         .describe_local_bulk_buffer(capability.object, fact.process, fact.address_space)
+25038:         .map(|observation| observation.to_result_words())
+25039: }
+25040: 

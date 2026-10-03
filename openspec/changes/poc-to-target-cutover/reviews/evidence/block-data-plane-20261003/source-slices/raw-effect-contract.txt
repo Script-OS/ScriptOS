@@ -1,0 +1,33 @@
+910:   -> DataFlushed
+911:   -> InactiveAnchorWritten
+912:   -> AnchorFlushed        # 唯一持久线性化点
+913:   -> DurableReceipt
+914: ```
+915: 
+916: transaction page绑定base anchor完整页digest/generation、base/proposed session/capacity/cursor/charge、
+917: old/new roots、canonical ordered write-set digest、domain、operation、request digest和预期inactive anchor。
+918: proposed anchor不能反向保存“完整页digest”造成`anchor -> transaction -> anchor`哈希环；它使用专用intent
+919: digest，只把最终anchor中的transaction digest与派生CRC置零，其余字节和目标A/B槽位全部纳入摘要。
+920: write-set也不制造没有持久leaf清单的伪Merkle实体，而是对count和严格offset升序的全部`(offset,digest)`
+921: 做域分离流式摘要；transaction自身与anchor排除。data flush之前不能写anchor；anchor flush之前不能回复
+922: success、推进内存root或复用旧segment。write completion、host cache、used ring、transaction page本身都
+923: 不是提交点。
+924: 
+925: 失败时旧anchor保持唯一权威。无法证明的Write/Flush先经block reset/unknown-effect规则终结；raw store不得
+926: 换inactive anchor、重算operation id或用RAM backend继续。Commit回复丢失后，相同request从receipt tree
+927: 返回同一结果，不执行第二次写。
+928: 
+929: 运行期只允许一条operation-neutral durable-generation executor。它只接收已经完整闭合的generation plan、
+930: 原Invocation absolute deadline以及由具体operation持有的不透明completion context；它只负责严格重放
+931: ordered write set、写transaction、第一次Flush、写inactive anchor、第二次Flush，并在零设备效果的typed
+932: 终态从plan取回原admitted-generation owner，或在第二次Flush成功后从promotion得到新owner。executor不得理解
+933: ObjectPut ticket/disposition、RefCAS expected/desired、ObjectRelease charge，也不得接收游离的generation、
+934: provider result word或request字段。pre-effect普通失败只能返回恢复后的exact owner与原样context；durable成功
+935: 只能从promoted owner读取generation并连同原样context交给operation-specific finalizer。ObjectPut finalizer据此
+936: 完成stream ticket，RefCAS/ObjectRelease finalizer则只解释各自typed terminal；任何路径都不得复制第二套
+937: Write/Flush/anchor控制流。
+938: 
+939: 持久Receipt的重放同样留在shared语义核心。运行期必须把authenticated Receipt与该request派生的exact typed
+940: mutation intent、current anchor generation及committed-capacity边界一起交给canonical replay validator；validator
+941: 逐项核对domain、operation id、operation kind、request digest、非未来的anchor generation、provider status和terminal result shape后，
+942: 才返回operation-bound reply。RefCAS success要求`result0 == result1 == anchor_generation`，ObjectRelease success

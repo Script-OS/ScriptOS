@@ -1,0 +1,10 @@
+
+running 5 tests
+test block_service::tests::namespace_reply_is_typed_and_failure_cannot_leak_geometry ... ok
+test block_service::tests::provider_decode_rejects_delegation_caller_drift_and_noncanonical_shapes ... ok
+test block_service::tests::read_and_write_are_canonical_borrow_descriptors_with_directional_rights ... ok
+test block_service::tests::replies_have_no_scalar_or_handle_side_channel ... ok
+test block_service::tests::scalar_free_requests_have_no_lba_buffer_or_descriptor ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 212 filtered out; finished in 0.00s
+

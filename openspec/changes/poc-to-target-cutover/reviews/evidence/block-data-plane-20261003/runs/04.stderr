@@ -1,0 +1,3 @@
+   Compiling virtio-block-core v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/virtio-block-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s
+     Running unittests src/lib.rs (target/os-review-20261003/block-data-plane-cargo/debug/deps/virtio_block_core-490a5979fa6ee340)

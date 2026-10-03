@@ -1,0 +1,339 @@
+358:     fn serve(mut self) -> ! {
+359:         loop {
+360:             let received = self.receive();
+361:             if !authorized_raw_store(received.envelope.origin) {
+362:                 commit_reply(received.reply, BlockServiceProviderStatus::NotAuthorized);
+363:                 continue;
+364:             }
+365:             let wire = match BlockEndpointRequest::decode(received.envelope) {
+366:                 Ok(wire) => wire,
+367:                 Err(_) => {
+368:                     commit_reply(received.reply, BlockServiceProviderStatus::InvalidRequest);
+369:                     continue;
+370:                 }
+371:             };
+372:             if matches!(wire, BlockEndpointRequest::DescribeNamespace) {
+373:                 let observation = BlockNamespaceReply::success(
+374:                     self.normal_capacity_blocks,
+375:                     self.configuration.logical_block_bytes(),
+376:                 )
+377:                 .unwrap_or_else(|| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+378:                 commit_namespace_reply(received.reply, observation);
+379:                 continue;
+380:             }
+381:             let observation = match wire.buffer() {
+382:                 Some(buffer) => match describe_buffer(buffer, received.envelope.deadline) {
+383:                     Ok(observation) => Some(observation),
+384:                     Err(_) => {
+385:                         commit_reply(received.reply, BlockServiceProviderStatus::Unavailable);
+386:                         continue;
+387:                     }
+388:                 },
+389:                 None => None,
+390:             };
+391:             let (ticket, request) =
+392:                 match self
+393:                     .adapter
+394:                     .submit_received(&mut self.queue, received.envelope, observation)
+395:                 {
+396:                     Ok(accepted) => accepted,
+397:                     Err(error) => {
+398:                         commit_reply(received.reply, error.provider_status());
+399:                         continue;
+400:                     }
+401:                 };
+402: 
+403:             let status = self.execute(ticket, request, received.envelope.deadline);
+404:             commit_reply(received.reply, status);
+405:             self.adapter
+406:                 .release_after_terminal(request)
+407:                 .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+408:         }
+409:     }
+410: 
+411:     fn receive(&mut self) -> ReceivedRequest {
+412:         loop {
+413:             let deadline = service_deadline(BLOCK_DRIVER_RECEIVE_WINDOW_TICKS)
+414:                 .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::Clock));
+415:             let wait = TrapCall::wait_endpoint_request(
+416:                 block_driver_service_endpoint_handle(),
+417:                 self.endpoint_sequence,
+418:                 deadline,
+419:             )
+420:             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+421:             match invoke(wait).and_then(IpcWaitResult::from_endpoint_call_success) {
+422:                 Ok(observation) => self.endpoint_sequence = observation.readiness_sequence(),
+423:                 Err(KernelCallError::Kernel(
+424:                     KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+425:                 )) => continue,
+426:                 Err(_) => fail_after_ready(BlockBootstrapFailureStage::RuntimeState),
+427:             }
+428: 
+429:             let deadline = service_deadline(BLOCK_DRIVER_RECEIVE_WINDOW_TICKS)
+430:                 .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::Clock));
+431:             let receive = TrapCall::endpoint_receive(
+432:                 block_driver_service_endpoint_handle(),
+433:                 RECEIVE_BYTES.0.get() as u64,
+434:                 RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64,
+435:                 deadline,
+436:             )
+437:             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+438:             let delivery =
+439:                 match invoke(receive).and_then(EndpointReceiveDelivery::from_call_success) {
+440:                     Ok(delivery) => delivery,
+441:                     Err(KernelCallError::Kernel(
+442:                         KernelStatus::WouldBlock
+443:                         | KernelStatus::DeadlineExceeded
+444:                         | KernelStatus::ClockEpochMismatch,
+445:                     )) => continue,
+446:                     Err(_) => fail_after_ready(BlockBootstrapFailureStage::RuntimeState),
+447:                 };
+448:             let reply = delivery
+449:                 .reply()
+450:                 .unwrap_or_else(|| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+451:             // SAFETY: Receive copied this exact bounded prefix and the sole thread consumes it
+452:             // before the next Receive.
+453:             let bytes = unsafe { &(&*RECEIVE_BYTES.0.get())[..delivery.envelope_bytes()] };
+454:             let envelope = ReceivedInvocationEnvelope::decode(bytes)
+455:                 .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+456:             return ReceivedRequest { reply, envelope };
+457:         }
+458:     }
+459: 
+460:     fn execute(
+461:         &mut self,
+462:         ticket: BlockTicket,
+463:         request: BlockRequest,
+464:         invocation_deadline: AbsoluteDeadline,
+465:     ) -> BlockServiceProviderStatus {
+466:         let plan = request_plan(self.configuration, self.block_namespace, ticket, request)
+467:             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+468:         if ensure_operational(&mut self.mmio).is_err() {
+469:             self.queue
+470:                 .withdraw_staged(ticket)
+471:                 .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+472:             self.reset_idle_transport();
+473:             return BlockServiceProviderStatus::Unavailable;
+474:         }
+475: 
+476:         let before = match request.buffer_window() {
+477:             Some(_) => match self.revalidate(request) {
+478:                 Ok(observation) => Some(observation),
+479:                 Err(_) => {
+480:                     self.queue.withdraw_staged(ticket).unwrap_or_else(|_| {
+481:                         fail_after_ready(BlockBootstrapFailureStage::RuntimeState)
+482:                     });
+483:                     return BlockServiceProviderStatus::Unavailable;
+484:                 }
+485:             },
+486:             None => None,
+487:         };
+488:         if matches!(request, BlockRequest::Write { .. }) {
+489:             copy_client_to_bounce(
+490:                 request,
+491:                 before
+492:                     .unwrap_or_else(|| fail_after_ready(BlockBootstrapFailureStage::RuntimeState)),
+493:                 ticket.transfer_bytes() as usize,
+494:             );
+495:         }
+496:         self.prepare_request(plan);
+497:         self.queue
+498:             .mark_dispatched(ticket)
+499:             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+500:         self.publish_request();
+501: 
+502:         let completion = self.wait_for_completion(ticket, plan, invocation_deadline);
+503:         let mut status = completion.provider_status();
+504:         if matches!(
+505:             completion,
+506:             BlockCompletionOutcome::Success | BlockCompletionOutcome::DeviceError
+507:         ) && request.buffer_window().is_some()
+508:         {
+509:             match self.revalidate(request) {
+510:                 Ok(after) => {
+511:                     if completion == BlockCompletionOutcome::Success
+512:                         && matches!(request, BlockRequest::Read { .. })
+513:                     {
+514:                         copy_bounce_to_client(request, after, ticket.transfer_bytes() as usize);
+515:                     }
+516:                 }
+517:                 Err(_) => status = BlockServiceProviderStatus::Unavailable,
+518:             }
+519:         }
+520:         // SAFETY: wait_for_completion returns only after the exact used entry is consumed or
+521:         // reset_active_transport has reset/reinitialized the queue. No request still owns the
+522:         // payload. Erase on every returned outcome, including failed post-I/O revalidation,
+523:         // before ReplyCommit can return the client's window or the next request can start.
+524:         unsafe { erase_completed_payload(dma_cpu_base() as *mut u8) };
+525:         status
+526:     }
+527: 
+528:     fn revalidate(
+529:         &self,
+530:         request: BlockRequest,
+531:     ) -> Result<BufferLocalWindowObservation, BlockAdapterError> {
+532:         let (buffer, deadline) = self.adapter.revalidation_target(request)?;
+533:         let fresh =
+534:             describe_buffer(buffer, deadline).map_err(|_| BlockAdapterError::ObservationDrift)?;
+535:         self.adapter.revalidate(request, fresh)
+536:     }
+537: 
+538:     fn prepare_request(&mut self, plan: ModernBlockRequestPlan) {
+539:         write_dma_u32(REQUEST_HEADER_OFFSET, plan.wire_type());
+540:         write_dma_u32(REQUEST_HEADER_OFFSET + 4, 0);
+541:         write_dma_u64(REQUEST_HEADER_OFFSET + 8, plan.sector());
+542:         write_dma_u8(REQUEST_STATUS_OFFSET, REQUEST_STATUS_SENTINEL);
+543:         for index in 0..3 {
+544:             clear_descriptor(index);
+545:         }
+546:         let descriptors = plan
+547:             .descriptors(
+548:                 self.device_dma_base + REQUEST_HEADER_OFFSET as u64,
+549:                 if plan.kind() == ModernBlockRequestKind::Flush {
+550:                     None
+551:                 } else {
+552:                     Some(self.device_dma_base + BOUNCE_OFFSET as u64)
+553:                 },
+554:                 self.device_dma_base + REQUEST_STATUS_OFFSET as u64,
+555:             )
+556:             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+557:         for index in 0..usize::from(descriptors.count()) {
+558:             let descriptor = descriptors
+559:                 .get(index)
+560:                 .unwrap_or_else(|| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+561:             write_descriptor(
+562:                 descriptor.index() as usize,
+563:                 descriptor.address(),
+564:                 descriptor.length(),
+565:                 descriptor.flags(),
+566:                 descriptor.next(),
+567:             );
+568:         }
+569:     }
+570: 
+571:     fn publish_request(&mut self) {
+572:         let ring = AVAILABLE_RING_OFFSET + 4 + usize::from(self.available_index % 8) * 2;
+573:         write_dma_u16(ring, 0);
+574:         fence(Ordering::Release);
+575:         self.available_index = self.available_index.wrapping_add(1);
+576:         write_dma_u16(AVAILABLE_RING_OFFSET + 2, self.available_index);
+577:         notify_queue(&mut self.mmio, 0);
+578:     }
+579: 
+580:     fn wait_for_completion(
+581:         &mut self,
+582:         ticket: BlockTicket,
+583:         plan: ModernBlockRequestPlan,
+584:         deadline: AbsoluteDeadline,
+585:     ) -> BlockCompletionOutcome {
+586:         loop {
+587:             let wait = TrapCall::wait_device(
+588:                 block_driver_device_handle(),
+589:                 DEVICE_READY_INTERRUPT_PENDING | DEVICE_READY_TERMINAL,
+590:                 self.device_sequence,
+591:                 deadline,
+592:             )
+593:             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+594:             let observation = match invoke(wait).and_then(DeviceWaitResult::from_call_success) {
+595:                 Ok(observation) => observation,
+596:                 Err(KernelCallError::Kernel(
+597:                     KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+598:                 )) => return self.reset_active_transport(ticket),
+599:                 Err(_) => fail_after_ready(BlockBootstrapFailureStage::RuntimeState),
+600:             };
+601:             self.device_sequence = observation.readiness_sequence();
+602:             if observation.terminal() {
+603:                 fail_after_ready(BlockBootstrapFailureStage::RuntimeState);
+604:             }
+605:             if !observation.interrupt_pending() {
+606:                 continue;
+607:             }
+608:             close_interrupt_path(&mut self.mmio)
+609:                 .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+610:             let ack = TrapCall::device_acknowledge_interrupt(
+611:                 block_driver_device_handle(),
+612:                 observation.readiness_sequence(),
+613:             )
+614:             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+615:             invoke(ack)
+616:                 .and_then(|result| {
+617:                     result.expect_device_interrupt_ack(observation.readiness_sequence())
+618:                 })
+619:                 .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+620: 
+621:             let observed_used = read_dma_u16(USED_RING_OFFSET + 2);
+622:             if observed_used == self.used_index {
+623:                 continue;
+624:             }
+625:             let expected_used = self.used_index.wrapping_add(1);
+626:             if observed_used != expected_used {
+627:                 return self.reset_active_transport(ticket);
+628:             }
+629:             fence(Ordering::Acquire);
+630:             let element = USED_RING_OFFSET + 4 + usize::from(self.used_index % 8) * 8;
+631:             let used_id = read_dma_u32(element);
+632:             let used_len = read_dma_u32(element + 4);
+633:             let status = read_dma_u8(REQUEST_STATUS_OFFSET);
+634:             self.used_index = expected_used;
+635:             let outcome = match plan.validate_completion(0, used_id, used_len, status) {
+636:                 Ok(()) => BlockCompletionOutcome::Success,
+637:                 Err(
+638:                     ModernBlockRequestError::DeviceIoError
+639:                     | ModernBlockRequestError::UnsupportedRequest,
+640:                 ) => BlockCompletionOutcome::DeviceError,
+641:                 Err(_) => return self.reset_active_transport(ticket),
+642:             };
+643:             self.queue
+644:                 .complete(ticket, outcome)
+645:                 .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+646:             return self
+647:                 .queue
+648:                 .take_completion(ticket)
+649:                 .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState))
+650:                 .outcome();
+651:         }
+652:     }
+653: 
+654:     fn reset_active_transport(&mut self, ticket: BlockTicket) -> BlockCompletionOutcome {
+655:         reset_modern_device(&mut self.mmio, 0)
+656:             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::TransportReset));
+657:         self.queue
+658:             .reset_transport()
+659:             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+660:         self.reactivate_after_reset();
+661:         self.queue
+662:             .take_completion(ticket)
+663:             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState))
+664:             .outcome()
+665:     }
+666: 
+667:     fn reset_idle_transport(&mut self) {
+668:         reset_modern_device(&mut self.mmio, 0)
+669:             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::TransportReset));
+670:         self.queue
+671:             .reset_transport()
+672:             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+673:         self.reactivate_after_reset();
+674:     }
+675: 
+676:     fn reactivate_after_reset(&mut self) {
+677:         clear_dma();
+678:         let configuration = activate_after_reset(&mut self.mmio, self.policy, self.placement)
+679:             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::TransportActivate));
+680:         if configuration != self.configuration {
+681:             fail_after_ready(BlockBootstrapFailureStage::TransportActivate);
+682:         }
+683:         self.available_index = 0;
+684:         self.used_index = 0;
+685:     }
+686: }
+687: 
+688: #[cfg(target_os = "scriptos")]
+689: #[derive(Clone, Copy)]
+690: struct ReceivedRequest {
+691:     reply: RawHandle,
+692:     envelope: ReceivedInvocationEnvelope,
+693: }
+694: 
+695: #[cfg(target_os = "scriptos")]
+696: #[derive(Clone, Copy)]

@@ -1,0 +1,111 @@
+920: #[cfg(target_os = "scriptos")]
+921: fn transport_policy() -> ModernBlockPolicy {
+922:     ModernBlockPolicy::new(
+923:         0,
+924:         BLOCK_DRIVER_QUEUE_SIZE,
+925:         BLOCK_DRIVER_REQUIRED_FEATURES,
+926:         0,
+927:         BLOCK_DRIVER_FORBIDDEN_FEATURES,
+928:     )
+929:     .unwrap_or_else(|| runtime_native::entry_contract_failure())
+930: }
+931: 
+932: #[cfg(target_os = "scriptos")]
+933: fn queue_placement(device_base: u64) -> Option<SplitQueuePlacement> {
+934:     SplitQueuePlacement::new(
+935:         device_base.checked_add(DESCRIPTOR_TABLE_OFFSET as u64)?,
+936:         device_base.checked_add(AVAILABLE_RING_OFFSET as u64)?,
+937:         device_base.checked_add(USED_RING_OFFSET as u64)?,
+938:     )
+939: }
+940: 
+941: #[cfg(target_os = "scriptos")]
+942: fn request_plan(
+943:     configuration: ModernBlockConfiguration,
+944:     block_namespace: shared::kernel_abi::DeviceBlockNamespaceObservation,
+945:     ticket: BlockTicket,
+946:     request: BlockRequest,
+947: ) -> Result<ModernBlockRequestPlan, ModernBlockRequestError> {
+948:     let (kind, lba, blocks, data_bytes) = match request {
+949:         BlockRequest::Read {
+950:             lba, block_count, ..
+951:         } => (
+952:             ModernBlockRequestKind::Read,
+953:             lba,
+954:             block_count,
+955:             Some(ticket.transfer_bytes()),
+956:         ),
+957:         BlockRequest::Write {
+958:             lba, block_count, ..
+959:         } => (
+960:             ModernBlockRequestKind::Write,
+961:             lba,
+962:             block_count,
+963:             Some(ticket.transfer_bytes()),
+964:         ),
+965:         BlockRequest::Flush => (ModernBlockRequestKind::Flush, 0, 0, None),
+966:     };
+967:     let physical_lba = if kind == ModernBlockRequestKind::Flush {
+968:         0
+969:     } else {
+970:         block_namespace
+971:             .physical_lba(lba)
+972:             .ok_or(ModernBlockRequestError::RequestOutOfRange)?
+973:     };
+974:     ModernBlockRequestPlan::new(
+975:         configuration.capacity_blocks(),
+976:         configuration.logical_block_bytes(),
+977:         kind,
+978:         physical_lba,
+979:         blocks,
+980:         data_bytes,
+981:         BLOCK_DRIVER_MAX_TRANSFER_BYTES,
+982:     )
+983: }
+984: 
+985: #[cfg(target_os = "scriptos")]
+986: fn authorized_raw_store(caller: ReceivedCallerIdentity) -> bool {
+987:     caller.is_well_formed()
+988:         && caller.subject_kind == ReceivedSubjectKind::BootRoot
+989:         && caller.issuer_kind == ReceivedIssuerKind::BootServiceSet
+990:         && caller.subject_role == RAW_STORE_ROOT_ROLE
+991: }
+992: 
+993: #[cfg(target_os = "scriptos")]
+994: fn commit_reply(reply: RawHandle, status: BlockServiceProviderStatus) {
+995:     let call = TrapCall::block_service_reply_commit(reply, status)
+996:         .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+997:     match invoke(call).and_then(KernelCallSuccess::expect_empty) {
+998:         Ok(())
+999:         | Err(KernelCallError::Kernel(
+1000:             KernelStatus::DeadlineExceeded
+1001:             | KernelStatus::Cancelled
+1002:             | KernelStatus::StaleHandle
+1003:             | KernelStatus::AlreadyCompleted,
+1004:         )) => {}
+1005:         Err(_) => fail_after_ready(BlockBootstrapFailureStage::RuntimeState),
+1006:     }
+1007: }
+1008: 
+1009: #[cfg(target_os = "scriptos")]
+1010: fn commit_namespace_reply(reply: RawHandle, observation: BlockNamespaceReply) {
+1011:     let call = TrapCall::block_namespace_reply_commit(reply, observation)
+1012:         .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+1013:     match invoke(call).and_then(KernelCallSuccess::expect_empty) {
+1014:         Ok(())
+1015:         | Err(KernelCallError::Kernel(
+1016:             KernelStatus::DeadlineExceeded
+1017:             | KernelStatus::Cancelled
+1018:             | KernelStatus::StaleHandle
+1019:             | KernelStatus::AlreadyCompleted,
+1020:         )) => {}
+1021:         Err(_) => fail_after_ready(BlockBootstrapFailureStage::RuntimeState),
+1022:     }
+1023: }
+1024: 
+1025: #[cfg(target_os = "scriptos")]
+1026: fn mm_provider_failure_status(status: MmSystemMemoryProviderStatus) -> KernelStatus {
+1027:     match status {
+1028:         MmSystemMemoryProviderStatus::InvalidRequest => KernelStatus::InvalidDescriptor,
+1029:         MmSystemMemoryProviderStatus::NotAuthorized => KernelStatus::OperationDenied,
+1030:         MmSystemMemoryProviderStatus::CapacityExceeded => KernelStatus::ResourceExhausted,

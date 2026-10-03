@@ -1,0 +1,174 @@
+1100:     const _: () = assert!(
+1101:         BOUNCE_OFFSET + shared::system_boot::BLOCK_DRIVER_MAX_TRANSFER_BYTES as usize == DMA_BYTES
+1102:     );
+1103:     for offset in BOUNCE_OFFSET..DMA_BYTES {
+1104:         // SAFETY: the caller proves completed DMA custody and the fixed region bounds above.
+1105:         unsafe { core::ptr::write_volatile(dma_base.add(offset), 0) };
+1106:     }
+1107:     core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+1108: }
+1109: 
+1110: #[cfg(target_os = "scriptos")]
+1111: fn copy_client_to_bounce(
+1112:     request: BlockRequest,
+1113:     observation: BufferLocalWindowObservation,
+1114:     bytes: usize,
+1115: ) {
+1116:     let offset = match request {
+1117:         BlockRequest::Write { buffer_offset, .. } => buffer_offset,
+1118:         BlockRequest::Read { .. } | BlockRequest::Flush => {
+1119:             fail_after_ready(BlockBootstrapFailureStage::RuntimeState)
+1120:         }
+1121:     };
+1122:     let source = observation
+1123:         .gva()
+1124:         .checked_add(offset)
+1125:         .unwrap_or_else(|| fail_after_ready(BlockBootstrapFailureStage::RuntimeState))
+1126:         as *const u8;
+1127:     for index in 0..bytes {
+1128:         // SAFETY: the adapter revalidated the exact provider mapping and queue validation proved
+1129:         // `offset + bytes` is inside it. The bounce range is the exclusive pinned DMA page.
+1130:         let byte = unsafe { read_volatile(source.add(index)) };
+1131:         write_dma_u8(BOUNCE_OFFSET + index, byte);
+1132:     }
+1133:     fence(Ordering::Release);
+1134: }
+1135: 
+1136: #[cfg(target_os = "scriptos")]
+1137: fn copy_bounce_to_client(
+1138:     request: BlockRequest,
+1139:     observation: BufferLocalWindowObservation,
+1140:     bytes: usize,
+1141: ) {
+1142:     let offset = match request {
+1143:         BlockRequest::Read { buffer_offset, .. } => buffer_offset,
+1144:         BlockRequest::Write { .. } | BlockRequest::Flush => {
+1145:             fail_after_ready(BlockBootstrapFailureStage::RuntimeState)
+1146:         }
+1147:     };
+1148:     let destination = observation
+1149:         .gva()
+1150:         .checked_add(offset)
+1151:         .unwrap_or_else(|| fail_after_ready(BlockBootstrapFailureStage::RuntimeState))
+1152:         as *mut u8;
+1153:     fence(Ordering::Acquire);
+1154:     for index in 0..bytes {
+1155:         let byte = read_dma_u8(BOUNCE_OFFSET + index);
+1156:         // SAFETY: the adapter revalidated an exact RW provider mapping and queue validation proved
+1157:         // `offset + bytes` is inside it.
+1158:         unsafe { write_volatile(destination.add(index), byte) };
+1159:     }
+1160: }
+1161: 
+1162: #[cfg(target_os = "scriptos")]
+1163: fn clear_descriptor(index: usize) {
+1164:     let offset = DESCRIPTOR_TABLE_OFFSET + index * 16;
+1165:     write_dma_u64(offset, 0);
+1166:     write_dma_u32(offset + 8, 0);
+1167:     write_dma_u16(offset + 12, 0);
+1168:     write_dma_u16(offset + 14, 0);
+1169: }
+1170: 
+1171: #[cfg(target_os = "scriptos")]
+1172: fn write_descriptor(index: usize, address: u64, length: u32, flags: u16, next: u16) {
+1173:     if index >= 3 {
+1174:         fail_after_ready(BlockBootstrapFailureStage::RuntimeState);
+1175:     }
+1176:     let offset = DESCRIPTOR_TABLE_OFFSET + index * 16;
+1177:     write_dma_u64(offset, address);
+1178:     write_dma_u32(offset + 8, length);
+1179:     write_dma_u16(offset + 12, flags);
+1180:     write_dma_u16(offset + 14, next);
+1181: }
+1182: 
+1183: #[cfg(target_os = "scriptos")]
+1184: fn dma_ptr(offset: usize, bytes: usize) -> *mut u8 {
+1185:     if offset.checked_add(bytes).is_none_or(|end| end > DMA_BYTES) {
+1186:         fail_after_ready(BlockBootstrapFailureStage::RuntimeState);
+1187:     }
+1188:     // SAFETY: bounds are checked above; the exact region has one CPU owner.
+1189:     unsafe { DRIVER_DMA.0.get().cast::<u8>().add(offset) }
+1190: }
+1191: 
+1192: #[cfg(target_os = "scriptos")]
+1193: fn read_dma_u8(offset: usize) -> u8 {
+1194:     // SAFETY: `dma_ptr` proves one-byte bounds and volatile is required for device-shared memory.
+1195:     unsafe { read_volatile(dma_ptr(offset, 1).cast_const()) }
+1196: }
+1197: 
+1198: #[cfg(target_os = "scriptos")]
+1199: fn write_dma_u8(offset: usize, value: u8) {
+1200:     // SAFETY: `dma_ptr` proves one-byte bounds and the driver is the sole CPU writer.
+1201:     unsafe { write_volatile(dma_ptr(offset, 1), value) }
+1202: }
+1203: 
+1204: #[cfg(target_os = "scriptos")]
+1205: fn read_dma_u16(offset: usize) -> u16 {
+1206:     if offset % 2 != 0 {
+1207:         fail_after_ready(BlockBootstrapFailureStage::RuntimeState);
+1208:     }
+1209:     // SAFETY: alignment and bounds are checked; device-shared reads are volatile.
+1210:     unsafe { read_volatile(dma_ptr(offset, 2).cast::<u16>()) }
+1211: }
+1212: 
+1213: #[cfg(target_os = "scriptos")]
+1214: fn write_dma_u16(offset: usize, value: u16) {
+1215:     if offset % 2 != 0 {
+1216:         fail_after_ready(BlockBootstrapFailureStage::RuntimeState);
+1217:     }
+1218:     // SAFETY: alignment and bounds are checked; driver owns CPU writes.
+1219:     unsafe { write_volatile(dma_ptr(offset, 2).cast::<u16>(), value) }
+1220: }
+1221: 
+1222: #[cfg(target_os = "scriptos")]
+1223: fn read_dma_u32(offset: usize) -> u32 {
+1224:     if offset % 4 != 0 {
+1225:         fail_after_ready(BlockBootstrapFailureStage::RuntimeState);
+1226:     }
+1227:     // SAFETY: alignment and bounds are checked; device-shared reads are volatile.
+1228:     unsafe { read_volatile(dma_ptr(offset, 4).cast::<u32>()) }
+1229: }
+1230: 
+1231: #[cfg(target_os = "scriptos")]
+1232: fn write_dma_u32(offset: usize, value: u32) {
+1233:     if offset % 4 != 0 {
+1234:         fail_after_ready(BlockBootstrapFailureStage::RuntimeState);
+1235:     }
+1236:     // SAFETY: alignment and bounds are checked; driver owns CPU writes.
+1237:     unsafe { write_volatile(dma_ptr(offset, 4).cast::<u32>(), value) }
+1238: }
+1239: 
+1240: #[cfg(target_os = "scriptos")]
+1241: fn write_dma_u64(offset: usize, value: u64) {
+1242:     if offset % 8 != 0 {
+1243:         fail_after_ready(BlockBootstrapFailureStage::RuntimeState);
+1244:     }
+1245:     // SAFETY: alignment and bounds are checked; driver owns CPU writes.
+1246:     unsafe { write_volatile(dma_ptr(offset, 8).cast::<u64>(), value) }
+1247: }
+1248: 
+1249: #[cfg(not(target_os = "scriptos"))]
+1250: fn main() {}
+1251: 
+1252: #[cfg(test)]
+1253: mod tests {
+1254:     use super::*;
+1255: 
+1256:     #[test]
+1257:     fn completed_payload_erasure_preserves_live_transport_and_surrounding_memory() {
+1258:         let mut memory = [0xa5u8; DMA_BYTES + 16];
+1259:         for (index, byte) in memory[8 + BOUNCE_OFFSET..8 + DMA_BYTES]
+1260:             .iter_mut()
+1261:             .enumerate()
+1262:         {
+1263:             *byte = (index % 251 + 1) as u8;
+1264:         }
+1265:         // SAFETY: this CPU-only test owns the complete region and no device is attached.
+1266:         unsafe { erase_completed_payload(memory.as_mut_ptr().add(8)) };
+1267:         assert!(memory[..8 + BOUNCE_OFFSET].iter().all(|byte| *byte == 0xa5));
+1268:         assert!(memory[8 + BOUNCE_OFFSET..8 + DMA_BYTES]
+1269:             .iter()
+1270:             .all(|byte| *byte == 0));
+1271:         assert!(memory[8 + DMA_BYTES..].iter().all(|byte| *byte == 0xa5));
+1272:     }
+1273: }

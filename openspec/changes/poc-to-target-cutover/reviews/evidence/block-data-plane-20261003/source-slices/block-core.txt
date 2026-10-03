@@ -1,0 +1,200 @@
+180: 
+181: impl ModernBlockRequestPlan {
+182:     /// Build one request from the already validated device geometry. `data_bytes` is the single
+183:     /// data-buffer length (if any), while `max_data_bytes` is the caller's already-approved
+184:     /// bounded ceiling. A flush has no data buffer and requires
+185:     /// `(logical_lba, logical_blocks, data_bytes) == (0, 0, None)`.
+186:     pub fn new(
+187:         capacity_blocks: u64,
+188:         logical_block_bytes: u32,
+189:         kind: ModernBlockRequestKind,
+190:         logical_lba: u64,
+191:         logical_blocks: u32,
+192:         data_bytes: Option<u64>,
+193:         max_data_bytes: u64,
+194:     ) -> Result<Self, ModernBlockRequestError> {
+195:         if !(512..=4096).contains(&logical_block_bytes) || !logical_block_bytes.is_power_of_two() {
+196:             return Err(ModernBlockRequestError::InvalidRequest);
+197:         }
+198:         match kind {
+199:             ModernBlockRequestKind::Flush => {
+200:                 if logical_lba != 0 || logical_blocks != 0 || data_bytes.is_some() {
+201:                     return Err(ModernBlockRequestError::InvalidRequest);
+202:                 }
+203:                 return Ok(Self {
+204:                     kind,
+205:                     logical_lba,
+206:                     logical_blocks,
+207:                     byte_len: 0,
+208:                     sector: 0,
+209:                 });
+210:             }
+211:             ModernBlockRequestKind::Read | ModernBlockRequestKind::Write => {}
+212:         }
+213:         if logical_blocks == 0 {
+214:             return Err(ModernBlockRequestError::InvalidRequest);
+215:         }
+216:         let end = logical_lba
+217:             .checked_add(u64::from(logical_blocks))
+218:             .ok_or(ModernBlockRequestError::RequestOutOfRange)?;
+219:         if end > capacity_blocks {
+220:             return Err(ModernBlockRequestError::RequestOutOfRange);
+221:         }
+222:         let bytes = u64::from(logical_blocks)
+223:             .checked_mul(u64::from(logical_block_bytes))
+224:             .ok_or(ModernBlockRequestError::DataBufferCeilingExceeded)?;
+225:         let byte_len =
+226:             u32::try_from(bytes).map_err(|_| ModernBlockRequestError::DataBufferCeilingExceeded)?;
+227:         if byte_len == 0 {
+228:             return Err(ModernBlockRequestError::InvalidRequest);
+229:         }
+230:         if bytes > max_data_bytes {
+231:             return Err(ModernBlockRequestError::DataBufferCeilingExceeded);
+232:         }
+233:         if data_bytes != Some(bytes) {
+234:             return Err(if data_bytes.is_some() {
+235:                 ModernBlockRequestError::DataBufferLengthMismatch
+236:             } else {
+237:                 ModernBlockRequestError::DataBufferMissing
+238:             });
+239:         }
+240:         let sectors_per_block = u64::from(logical_block_bytes / 512);
+241:         let sector = logical_lba
+242:             .checked_mul(sectors_per_block)
+243:             .ok_or(ModernBlockRequestError::SectorOverflow)?;
+244:         Ok(Self {
+245:             kind,
+246:             logical_lba,
+247:             logical_blocks,
+248:             byte_len,
+249:             sector,
+250:         })
+251:     }
+252: 
+253:     pub const fn kind(self) -> ModernBlockRequestKind {
+254:         self.kind
+255:     }
+256: 
+257:     pub const fn logical_lba(self) -> u64 {
+258:         self.logical_lba
+259:     }
+260: 
+261:     pub const fn logical_blocks(self) -> u32 {
+262:         self.logical_blocks
+263:     }
+264: 
+265:     pub const fn byte_len(self) -> u32 {
+266:         self.byte_len
+267:     }
+268: 
+269:     pub const fn sector(self) -> u64 {
+270:         self.sector
+271:     }
+272: 
+273:     pub const fn wire_type(self) -> u32 {
+274:         match self.kind {
+275:             ModernBlockRequestKind::Read => VIRTIO_BLK_T_IN,
+276:             ModernBlockRequestKind::Write => VIRTIO_BLK_T_OUT,
+277:             ModernBlockRequestKind::Flush => VIRTIO_BLK_T_FLUSH,
+278:         }
+279:     }
+280: 
+281:     /// Build the one-header/optional-one-data/one-status direct descriptor chain.  The addresses
+282:     /// are opaque values to this crate; they are checked only for a nonzero value and overflow.
+283:     pub fn descriptors(
+284:         self,
+285:         header_address: u64,
+286:         data_address: Option<u64>,
+287:         status_address: u64,
+288:     ) -> Result<ModernBlockDescriptorPlan, ModernBlockRequestError> {
+289:         if header_address == 0 || status_address == 0 {
+290:             return Err(ModernBlockRequestError::InvalidAddress);
+291:         }
+292:         header_address
+293:             .checked_add(16)
+294:             .ok_or(ModernBlockRequestError::InvalidAddress)?;
+295:         status_address
+296:             .checked_add(1)
+297:             .ok_or(ModernBlockRequestError::InvalidAddress)?;
+298:         let mut entries = [
+299:             ModernBlockDescriptor::empty(),
+300:             ModernBlockDescriptor::empty(),
+301:             ModernBlockDescriptor::empty(),
+302:         ];
+303:         entries[0] = ModernBlockDescriptor::new(0, header_address, 16, VIRTQ_DESC_F_NEXT, 1);
+304:         match self.kind {
+305:             ModernBlockRequestKind::Read | ModernBlockRequestKind::Write => {
+306:                 let data_address =
+307:                     data_address.ok_or(ModernBlockRequestError::DataBufferMissing)?;
+308:                 if data_address == 0 || data_address.checked_add(u64::from(self.byte_len)).is_none()
+309:                 {
+310:                     return Err(ModernBlockRequestError::InvalidAddress);
+311:                 }
+312:                 let flags = VIRTQ_DESC_F_NEXT
+313:                     | if self.kind == ModernBlockRequestKind::Read {
+314:                         VIRTQ_DESC_F_WRITE
+315:                     } else {
+316:                         0
+317:                     };
+318:                 entries[1] = ModernBlockDescriptor::new(1, data_address, self.byte_len, flags, 2);
+319:                 entries[2] =
+320:                     ModernBlockDescriptor::new(2, status_address, 1, VIRTQ_DESC_F_WRITE, 0);
+321:                 Ok(ModernBlockDescriptorPlan { entries, count: 3 })
+322:             }
+323:             ModernBlockRequestKind::Flush => {
+324:                 if data_address.is_some() {
+325:                     return Err(ModernBlockRequestError::InvalidRequest);
+326:                 }
+327:                 // Keep the fixed direct-chain vocabulary used by both ScriptOS adapters:
+328:                 // descriptor 0 always names the header and descriptor 2 always names status.
+329:                 // Descriptor 1 is simply absent from the two-entry FLUSH chain.
+330:                 entries[0] =
+331:                     ModernBlockDescriptor::new(0, header_address, 16, VIRTQ_DESC_F_NEXT, 2);
+332:                 entries[1] =
+333:                     ModernBlockDescriptor::new(2, status_address, 1, VIRTQ_DESC_F_WRITE, 0);
+334:                 Ok(ModernBlockDescriptorPlan { entries, count: 2 })
+335:             }
+336:         }
+337:     }
+338: 
+339:     /// Validate one used-ring completion against this exact request and the expected descriptor
+340:     /// head.  No queue index, epoch, request identity or authority is retained here.
+341:     pub fn validate_completion(
+342:         self,
+343:         expected_id: u32,
+344:         used_id: u32,
+345:         used_len: u32,
+346:         status: u8,
+347:     ) -> Result<(), ModernBlockRequestError> {
+348:         if used_id != expected_id {
+349:             return Err(ModernBlockRequestError::UsedIdMismatch);
+350:         }
+351:         let expected_len = match self.kind {
+352:             ModernBlockRequestKind::Read => self
+353:                 .byte_len
+354:                 .checked_add(1)
+355:                 .ok_or(ModernBlockRequestError::UsedLengthMismatch)?,
+356:             ModernBlockRequestKind::Write | ModernBlockRequestKind::Flush => 1,
+357:         };
+358:         if used_len == 0 || used_len > expected_len {
+359:             return Err(ModernBlockRequestError::UsedLengthMismatch);
+360:         }
+361:         match status {
+362:             VIRTIO_BLK_S_OK if used_len == expected_len => Ok(()),
+363:             VIRTIO_BLK_S_OK => Err(ModernBlockRequestError::UsedLengthMismatch),
+364:             VIRTIO_BLK_S_IOERR => Err(ModernBlockRequestError::DeviceIoError),
+365:             VIRTIO_BLK_S_UNSUPP => Err(ModernBlockRequestError::UnsupportedRequest),
+366:             _ => Err(ModernBlockRequestError::InvalidCompletionStatus),
+367:         }
+368:     }
+369: }
+370: 
+371: /// One direct descriptor.  It carries no ownership or authority semantics.
+372: #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+373: pub struct ModernBlockDescriptor {
+374:     index: u16,
+375:     address: u64,
+376:     length: u32,
+377:     flags: u16,
+378:     next: u16,
+379: }

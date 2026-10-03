@@ -1,0 +1,3 @@
+   Compiling virtio-mmio-core v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/virtio-mmio-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s
+     Running unittests src/lib.rs (target/os-review-20261003/block-data-plane-cargo/debug/deps/virtio_mmio_core-0ccc7e930ebd59c0)

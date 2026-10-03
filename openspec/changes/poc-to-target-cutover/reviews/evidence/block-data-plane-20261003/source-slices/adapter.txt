@@ -1,0 +1,246 @@
+690:     ObservationDrift,
+691:     Queue(BlockDataError),
+692: }
+693: 
+694: impl BlockAdapterError {
+695:     pub const fn provider_status(self) -> BlockServiceProviderStatus {
+696:         match self {
+697:             Self::Protocol(_) => BlockServiceProviderStatus::InvalidRequest,
+698:             Self::TransferExhausted => BlockServiceProviderStatus::QueueExhausted,
+699:             Self::DuplicateTransfer | Self::StaleTransfer | Self::ObservationDrift => {
+700:                 BlockServiceProviderStatus::Unavailable
+701:             }
+702:             Self::Queue(error) => error.provider_status(),
+703:         }
+704:     }
+705: }
+706: 
+707: #[derive(Clone, Copy)]
+708: enum BufferTransferSlot {
+709:     Vacant {
+710:         next_generation: u32,
+711:     },
+712:     Active {
+713:         generation: u32,
+714:         call_slot: u32,
+715:         call_generation: u32,
+716:         audit_trace_epoch: u32,
+717:         audit_trace_sequence: u64,
+718:         request: BlockRequest,
+719:         buffer: RawHandle,
+720:         deadline: AbsoluteDeadline,
+721:         observation: BufferLocalWindowObservation,
+722:     },
+723:     Retired,
+724: }
+725: 
+726: impl BufferTransferSlot {
+727:     const fn fresh() -> Self {
+728:         Self::Vacant { next_generation: 1 }
+729:     }
+730: }
+731: 
+732: /// Bounded provider-local correlation between one Received call, its borrowed Buffer handle and
+733: /// the first kernel observation. It owns no Buffer/PTE/Reply authority; all callers must remain
+734: /// inside the service's single runtime gate (or its future SMP-equivalent lock).
+735: pub struct BlockEndpointAdapter<const N: usize> {
+736:     transfers: [BufferTransferSlot; N],
+737: }
+738: 
+739: impl<const N: usize> BlockEndpointAdapter<N> {
+740:     pub const fn new() -> Self {
+741:         assert!(N > 0 && N <= u32::MAX as usize);
+742:         Self {
+743:             transfers: [BufferTransferSlot::fresh(); N],
+744:         }
+745:     }
+746: 
+747:     /// Decode one Receive envelope whose kernel-minted caller identity has already passed the
+748:     /// service's resource policy, bind its exact Buffer observation and publish the queue entry as
+749:     /// one local transaction. This method validates protocol shape, not caller authorization.
+750:     /// Queue rejection recycles the invisible transfer reservation.
+751:     pub fn submit_received<const QUEUE: usize>(
+752:         &mut self,
+753:         queue: &mut BlockQueue<QUEUE>,
+754:         envelope: ReceivedInvocationEnvelope,
+755:         observation: Option<BufferLocalWindowObservation>,
+756:     ) -> Result<(BlockTicket, BlockRequest), BlockAdapterError> {
+757:         let wire = BlockEndpointRequest::decode(envelope).map_err(BlockAdapterError::Protocol)?;
+758:         if matches!(wire, BlockEndpointRequest::Flush) {
+759:             if observation.is_some() {
+760:                 return Err(BlockAdapterError::Protocol(
+761:                     BlockServiceProtocolError::InvalidShape,
+762:                 ));
+763:             }
+764:             let request =
+765:                 BlockRequest::from_endpoint(wire, None).map_err(BlockAdapterError::Protocol)?;
+766:             let ticket = queue.submit(request).map_err(BlockAdapterError::Queue)?;
+767:             return Ok((ticket, request));
+768:         }
+769: 
+770:         let observation = observation.ok_or(BlockAdapterError::Protocol(
+771:             BlockServiceProtocolError::InvalidShape,
+772:         ))?;
+773:         let buffer = wire.buffer().ok_or(BlockAdapterError::Protocol(
+774:             BlockServiceProtocolError::InvalidShape,
+775:         ))?;
+776:         if self.transfers.iter().any(|slot| {
+777:             matches!(
+778:                 slot,
+779:                 BufferTransferSlot::Active {
+780:                     call_slot,
+781:                     call_generation,
+782:                     audit_trace_epoch,
+783:                     audit_trace_sequence,
+784:                     buffer: found_buffer,
+785:                     ..
+786:                 } if (*call_slot, *call_generation, *audit_trace_epoch, *audit_trace_sequence)
+787:                     == (
+788:                         envelope.call_slot,
+789:                         envelope.call_generation,
+790:                         envelope.audit_trace_epoch,
+791:                         envelope.audit_trace_sequence,
+792:                     ) || *found_buffer == buffer
+793:             )
+794:         }) {
+795:             return Err(BlockAdapterError::DuplicateTransfer);
+796:         }
+797:         let slot = self
+798:             .transfers
+799:             .iter()
+800:             .position(|slot| matches!(slot, BufferTransferSlot::Vacant { .. }))
+801:             .ok_or(BlockAdapterError::TransferExhausted)?;
+802:         let generation = match self.transfers[slot] {
+803:             BufferTransferSlot::Vacant { next_generation } => next_generation,
+804:             BufferTransferSlot::Active { .. } | BufferTransferSlot::Retired => unreachable!(),
+805:         };
+806:         let transfer = BufferTransferId::from_adapter(slot as u32, generation)
+807:             .expect("active transfer generation is nonzero");
+808:         let request = BlockRequest::from_endpoint(wire, Some((transfer, observation)))
+809:             .map_err(BlockAdapterError::Protocol)?;
+810:         self.transfers[slot] = BufferTransferSlot::Active {
+811:             generation,
+812:             call_slot: envelope.call_slot,
+813:             call_generation: envelope.call_generation,
+814:             audit_trace_epoch: envelope.audit_trace_epoch,
+815:             audit_trace_sequence: envelope.audit_trace_sequence,
+816:             request,
+817:             buffer,
+818:             deadline: envelope.deadline,
+819:             observation,
+820:         };
+821:         match queue.submit(request) {
+822:             Ok(ticket) => Ok((ticket, request)),
+823:             Err(error) => {
+824:                 self.abort_invisible_transfer(slot, generation);
+825:                 Err(BlockAdapterError::Queue(error))
+826:             }
+827:         }
+828:     }
+829: 
+830:     /// Return the exact provider-local handle and original Invocation deadline for a fresh
+831:     /// `Buffer::DescribeLocalWindow` call. The returned tuple is data, not a retained authority.
+832:     pub fn revalidation_target(
+833:         &self,
+834:         request: BlockRequest,
+835:     ) -> Result<(RawHandle, AbsoluteDeadline), BlockAdapterError> {
+836:         let (_, slot) = self.locate_request(request)?;
+837:         match self.transfers[slot] {
+838:             BufferTransferSlot::Active {
+839:                 buffer, deadline, ..
+840:             } => Ok((buffer, deadline)),
+841:             BufferTransferSlot::Vacant { .. } | BufferTransferSlot::Retired => unreachable!(),
+842:         }
+843:     }
+844: 
+845:     /// Compare a newly decoded kernel observation with the exact initial mapping fact. Any GVA,
+846:     /// length or access drift quarantines use of the request; it never updates the saved baseline.
+847:     pub fn revalidate(
+848:         &self,
+849:         request: BlockRequest,
+850:         fresh: BufferLocalWindowObservation,
+851:     ) -> Result<BufferLocalWindowObservation, BlockAdapterError> {
+852:         let (_, slot) = self.locate_request(request)?;
+853:         match self.transfers[slot] {
+854:             BufferTransferSlot::Active { observation, .. } if observation == fresh => Ok(fresh),
+855:             BufferTransferSlot::Active { .. } => Err(BlockAdapterError::ObservationDrift),
+856:             BufferTransferSlot::Vacant { .. } | BufferTransferSlot::Retired => unreachable!(),
+857:         }
+858:     }
+859: 
+860:     /// Release one transfer only after the corresponding Reply terminal transaction succeeded,
+861:     /// or after a pre-queue abort. Device completion alone is not a terminal condition.
+862:     pub fn release_after_terminal(
+863:         &mut self,
+864:         request: BlockRequest,
+865:     ) -> Result<(), BlockAdapterError> {
+866:         if matches!(request, BlockRequest::Flush) {
+867:             return Ok(());
+868:         }
+869:         let (generation, slot) = self.locate_request(request)?;
+870:         self.recycle_transfer(slot, generation);
+871:         Ok(())
+872:     }
+873: 
+874:     pub fn active_transfers(&self) -> usize {
+875:         self.transfers
+876:             .iter()
+877:             .filter(|slot| matches!(slot, BufferTransferSlot::Active { .. }))
+878:             .count()
+879:     }
+880: 
+881:     fn locate_request(&self, request: BlockRequest) -> Result<(u32, usize), BlockAdapterError> {
+882:         let window = request
+883:             .buffer_window()
+884:             .ok_or(BlockAdapterError::StaleTransfer)?;
+885:         let transfer = window.transfer();
+886:         let slot = transfer.slot() as usize;
+887:         if slot >= N {
+888:             return Err(BlockAdapterError::StaleTransfer);
+889:         }
+890:         match self.transfers[slot] {
+891:             BufferTransferSlot::Active {
+892:                 generation,
+893:                 request: found_request,
+894:                 observation,
+895:                 ..
+896:             } if generation == transfer.generation()
+897:                 && found_request == request
+898:                 && BoundBufferWindow::from_kernel_observation(transfer, observation) == window =>
+899:             {
+900:                 Ok((generation, slot))
+901:             }
+902:             BufferTransferSlot::Active { .. }
+903:             | BufferTransferSlot::Vacant { .. }
+904:             | BufferTransferSlot::Retired => Err(BlockAdapterError::StaleTransfer),
+905:         }
+906:     }
+907: 
+908:     fn recycle_transfer(&mut self, slot: usize, generation: u32) {
+909:         self.transfers[slot] = if generation == u32::MAX {
+910:             BufferTransferSlot::Retired
+911:         } else {
+912:             BufferTransferSlot::Vacant {
+913:                 next_generation: generation + 1,
+914:             }
+915:         };
+916:     }
+917: 
+918:     fn abort_invisible_transfer(&mut self, slot: usize, generation: u32) {
+919:         assert!(matches!(
+920:             self.transfers[slot],
+921:             BufferTransferSlot::Active {
+922:                 generation: found,
+923:                 ..
+924:             } if found == generation
+925:         ));
+926:         self.transfers[slot] = BufferTransferSlot::Vacant {
+927:             next_generation: generation,
+928:         };
+929:     }
+930: }
+931: 
+932: impl<const N: usize> Default for BlockEndpointAdapter<N> {
+933:     fn default() -> Self {
+934:         Self::new()
+935:     }
