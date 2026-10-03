@@ -1,0 +1,142 @@
+[
+  {
+    "path": "openspec/changes/poc-to-target-cutover/plan.md",
+    "sha256": "1c4587ea0d1b2227f3bae41aedcc84649a20fdebb8c38be57ed7e91a9af9bd08",
+    "tracked_at_capture": true,
+    "authority": "Snapshot of current worktree input, not a second normative document or implementation completion claim.",
+    "sections": [
+      {
+        "first": 8339,
+        "last": 8345,
+        "text": "### NET-1 网络渠道与跨边界 transport\n\n- **Status**：`TODO`\n- **Depends on**：IPC-1、DEV-1、RNG-1、AUDIT-1。\n- **Goal**：保留统一 Channel 性能接口，但真实网络使用 typed endpoint/buffer、authenticated gateway、deadline/replay/idempotency；lore server 同步使用 quarantine/SyncPolicy。\n- **Deferred**：自研无服务器组网、PBFT/aware、UB 网络。只有架构触发条件满足后再立项。\n\n"
+      }
+    ]
+  },
+  {
+    "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+    "sha256": "4492d4bd9ef12f888201341d82a69c2b9dc19ba432a9d6774bd7c235aaf21e1c",
+    "tracked_at_capture": true,
+    "authority": "Snapshot of current worktree input, not a second normative document or implementation completion claim.",
+    "sections": [
+      {
+        "first": 790,
+        "last": 803,
+        "text": "\n## 后续 backlog（不是当前 apply 待办）\n\n| 窗口 | 任务与开窗条件 |\n|---|---|\n| Native heap consumer | MEM-HEAP-1 的 D122/M1 切片随 NATIVE-1 消费开窗；不属于 C3，无权以当前 caller-arena 原型代替 |\n| C5 | VFS-1/2/3/4 minimal、ENV-1、STREAM-1、TERM-1、SHELL-1、POWER-1/2/3；连同 IDENTITY/ASM/NATIVE 首用户与首次普通执行，按已确认身份/终端依赖交付 |\n| C6 | 适用 T0–T4/T6、D121 资源矩阵、旧断言覆盖映射、删除清单与回滚演练 |\n| C7/M1 | FINAL-1 的 M1 删除切片与正式启动路径 M1 1–12 复验，不等待完整任务 VERIFIED 或 M1 外特性 |\n| M1 后 | WASM-1、FOCUS-1、IDENTITY-2、AUDIT-1、DEV-2、NET-1 和各任务的后置部分；完整 T5、FINAL-1 全量门及 FINAL-2 |\n\nP0-A 已完成；C1/C2 的 phase exit 和各任务已有 checkpoint 见 plan，不重新加入当前 pending tasks。\n本文件的全部切片完成只代表窗口完成。umbrella 要等 plan §1 的完整目标与 FINAL-2 达成，\n并在迁移入口、修复引用后才可归档；CLI all_done 不替代该门。\n"
+      }
+    ]
+  },
+  {
+    "path": "docs/roadmap/milestones/m1.md",
+    "sha256": "475dcc061af43e051e1543651141f389395d08e72a20a389a935651a4192d1cd",
+    "tracked_at_capture": true,
+    "authority": "Snapshot of current worktree input, not a second normative document or implementation completion claim.",
+    "sections": [
+      {
+        "first": 90,
+        "last": 118,
+        "text": "    `-m` 最小支持值/256MiB/512MiB/1GiB、`-smp 1/2/4` 和多种 block image size；\n    RAM 集合守恒、enabled hart 全部 online/schedulable、block config capacity 与完整\n    合法 LBA 范围一致。禁止固定 RAM fallback/ceiling、固定启动 hart 集或静默截断、固定 virtio slot\n    扫描或人工同步容量配置（D121）。\n12. **熵与验证**：Entropy Service 接口、DegradedNoEntropy 与经受控 virtio-rng source health 后的 CryptoReady 形态就位；本地 handle 安全不依赖随机，无 approved source 时 credential enrollment/rotation 等 secure operation fail-closed；T0–T4 + T6 与 D121 资源矩阵全过，所有 production test-mode 分支和 M1 对应 POC 旁路归零。离线 ELF、policy 或 host artifact 测试不满足本项：必须有通过secret closure admission的generation-ready root、真实materialize/StartCommit及QEMU consumer证据。T5 的多 Thread/多 workspace/focus 竞争不属 M1 门，但基本 `-smp 1/2/4` 资源消费属于第 11 项。\n\n**M1 明确不验收（目标不变、仅后置）**：每 workspace 选择 kernel 版本/外来 guest OS、无需包装二进制的直接 RPC 命令（D77/D71，2026-09-07 确认保留）；WASM 执行轨（D92）；轻量沙盒级 workspace（`docs/architecture/index.md` §5 未决问题 1）；多 workspace 并行/focus/create transaction（D106/D119）；跨 workspace 窄认证状态复用、target fresh re-admission、`exit`/`logout` 分离；多用户对象隔离的完整 enforcement；Group CRUD/group-derived grant/VFS group owner/POSIX uid-gid adapter（D120）；账户恢复与凭据 at-rest encryption；网络渠道与分布式同步；每进程多 Thread 与完整 TLS；内存页 CoW 与通用 file-backed/shared writable mapping；hardlink、普通应用动态 mount 和完整 quota 策略；**根据已识别物理余量向用户提供 workspace 扩容选择、修改 quota/grant、自动扩容或运行中 disk resize**；多 TerminalSession/ControllerHandoff；AUDIT-1 全量审计；DEV-2 完整设备生命周期；Component/WIT；direct handoff/register-inline 等 IPC 快路径；Linux 兼容、GUI、IR checkpoint、异构调度、UB、自研组网。\n\nD132明确当前采用本机VM/GuestOS模型，每个SoS实例各有本地PM/MM/Audit；远程workspace不在M1。D133明确上述CoW后置只限内存页语义，持久snapshot/fork仍采用结构共享；D137已明确M1采用fork：独立可写持久分支，初始默认与父本一致，不创建新WorkspaceId或UserId；clone留待未来定义。停止用户应用并收尾写入后制作一致快照，rollback后干净启动、重新登录。物理回收后置，逻辑删除不保证立即归还空间，满盘明确拒写。\n\nD134明确整套蓝图下一次启动才替换。D135明确基础资源Ready即OS已启动，D3负责其后的系统服务编排；C4十一根不能直接成为目标基础闭包，D139已固定三Foundation/有限seed、单assembler、配置owner和失败交接。OSReady不等于M1完成，默认交互图仍须完成上述十二项；网络示例不提前NET-1，在线切换/session迁移仍后置。 D135进一步确认workspace就绪蓝图末项启动可替换加载器，OS固定入口/能力/生命周期而允许加载器自定配置格式；最小交接即就绪图完成，上层服务另报Ready。有权用户修改系统存储配置，下次启动生效；坏配置停图保留诊断与上一份可用配置，由明确选择恢复，不自动回退。 后续四项已确认：最小只读/版本绑定的配置入口先就绪，默认加载器独立常驻，必需目标全部达成后记录可用并保留匹配工件（默认不等待人登录），M1服务级编排且登录内部保持typed流程。工程语义见[D139运行组成](../../architecture/lifecycle/m1-runtime-composition.md)，字节布局及实现按[46切片](../../../openspec/changes/poc-to-target-cutover/m1-implementation-handoff.md)交付，本轮没有运行完成证据。\n\n对上述后置项，M1 只要求边界不会被误开放：输入若命中尚未实现的 backing、共享、并发、\nworkspace 或设备形态，必须得到稳定的结构化拒绝，不为其预先建立没有 production consumer 的\n通用协调器、恢复协议或第二套状态机。\n\n\n> 以下为原 `docs/PLAN.md` §1.1（M1 任务归属映射）。\n\n## 1.1 M1 中间里程碑任务映射（D111，2026-08-20 用户确认）\n\nM1「最小相对完善系统」的验收集与后置清单由 `docs/roadmap/milestones/m1.md` §3.1 定义；本节只做任务归属映射。PLAN 上面 16 条仍是目标架构完成的唯一定义，M1 只裁剪验收顺序，不裁剪目标。M1 收敛前不开 M1 外任务；当前已 ACTIVE 的 P1 机制切片不受影响。\n\n| 归属 | 任务 |\n|---|---|\n| M1 必需全量 | ABI-5、CORE-1、AUTH-1、WAIT-1、IPC-1、LIFE-1、MM-1、PAGER-1、STORE-1、BOOT-1、IDENTITY-1、STREAM-1、ENV-1、VFS-1、VFS-3、POWER-1/2/3（单 workspace 形态）、P0-B 完成 |\n| M1 最小切片 | AUDIT-1（D131：C3启动收集、有界易失保留与终止预留，C5首次用户激活前durable checkpoint/self-accounting）、MEM-HEAP-1（D122 Native runtime heap：单 Thread consumer 下的 page-local core、MM slow path、decommit/reclaim、hardening 与 Process D90；保留 D122 数据结构要求）、MM-2（commitment 四态 + VirtualLayoutRegistry + code/stack ASLR）、PAGER-2（anonymous zero + sealed Native image + stack guard/growth）、DEV-1（统一 DTB resource inventory + 全 RAM/hart 基本消费 + virtio-blk 完整 config capacity/LBA 数据面 + UART adapter + virtio-rng source data plane）、RNG-1（service state + virtio-rng approved source + CryptoReady + Native/credential consumers，WASI adapter后置）、PKG-1（workspace staging/promote/hash + immutable PackageRevision + 引用账本）、ASM-1（`/bin` ActionView + `/app` + `/deps` + 多版本 direct binding + provider drain）、NATIVE-1（custom target/CRT/libOS/package builder + single-member 闭环 + 真实多-member relocation corpus）、VFS-2（完整基本目录映射）、VFS-4（system/others/own 容量视图 + durable/data revision；workspace 扩容选择后置）、TERM-1（单 seat/session + trusted secret input）、SHELL-1（认证后单 session shell/export/cwd/redirection/pipeline/coreutils）、FINAL-1（M1 Deletes） |\n| M1 外 | MEM-HEAP-1 的多 Thread/remote-free/迁移竞争及完整 T5、WASM-1、FOCUS-1、IDENTITY-2、NET-1、AUDIT-1全量隐私/hash-chain/query等超出D131最小闭包的部分、DEV-2、MM-2/PAGER-2 的 CoW 与通用 file-backed/shared writable 部分、hardlink/动态 mount/完整 quota、workspace 扩容选择与 grant 变更事务、多 TerminalSession/ControllerHandoff、PKG-1/ASM-1 的完整供应链策略与全量增量 reconciliation（PackageRevision/provenance分层及root producer真实attestation仍须在M1内正确，完整信任策略后置）、完整 multi-user/group enforcement、FINAL-2 |\n\n"
+      }
+    ]
+  },
+  {
+    "path": "docs/architecture/lifecycle/m1-runtime-composition.md",
+    "sha256": "48fd51a996c800bd47b9fb75daebeef689f2fd94c11296108e2772a02de96e64",
+    "tracked_at_capture": false,
+    "authority": "Snapshot of current worktree input, not a second normative document or implementation completion claim.",
+    "sections": [
+      {
+        "first": 93,
+        "last": 107,
+        "text": "加载器OS接口只包含Start上下文（workspace/generation、配置RO入口、scoped assembler与状态/停止能力）、最小交接报告、状态观察和Stop。状态区分交接完成、图正在加载、目标可用、失败、停止；这些是服务状态，不增加kernel BootGenerationPhase。默认loader一次按拓扑推进有界节点，Ready由provider原接口返回，StartAfter只排序，Requires还控制失败传播；不自动重启或在线换loader。加载器启动的普通服务统一以该loader为BoundToLauncher生命周期父项，由assembler密封该关系；loader死亡后本地PM沿既有死亡/停止机制关闭其管理的服务，不依赖已死loader推进。固定seed不属于这个子树。跨VM容器仍由HiveBase持有，SYSTEM loader失效仅撤销其上层依赖与准入，不把normal裸ProcessHandle交SYSTEM PM。\n\n## 4. 本机调用边界\n\nM1选有界异步本机通道，不引入网络协议或gateway daemon。HiveBase绑定双方kernel与共享的Wired传输资源；两侧kernel复用Endpoint/Invocation/Handle表管理局部代理与导出项。只有机器/装配批准的provider可建立对应导出，gateway不搜索服务、不选择包。\n\n每个请求绑定machine epoch、两侧workspace/kernel generation、channel generation、请求序号、目标导出及接口revision。source kernel认证原caller/context/权限与预算，destination重验绑定并建立本地调用事实；可信来源不从payload读取，两侧Audit分别记录，不合成全机EventId。普通OwnCall与显式DelegatedCall规则不变，跨VM也不产生隐式父链。\n\nM1只支持实际consumer需要的typed endpoint、stream、受限对象引用和Buffer转移，不开放任意kernel对象导出。远端引用在接收侧重新mint局部handle，并以原export/generation绑定撤销；PID、VA、RawHandle、ReplyHandle不直接穿过边界。\n\nBuffer先使用有界copy，禁止共享可写guest内存。Move在发送侧escrow，接收侧发布前source不可用；未发布的确定失败可撤销，已发布或未知则不恢复source权。Borrow只在原调用寿命内有效；secret暂存页保持Sensitive/NoDump并在成功、取消、死亡后scrub。copy不把Move改成两边可访问。\n\n取消/timeout/peer death落在原request记录上，不重发未知非幂等业务；有界in-flight表保留终局直到双方ack或通道退役。退役撤销对应export，未知转移资源由原owner隔离至D90/整实例停止，不能提前双重归还。队列数据槽与完成/取消/收尾预留分开，控制页Wired；fault与D90不得等待对端补它们自身的页。\n\n## 5. 审计批次与有限额度\n"
+      }
+    ]
+  },
+  {
+    "path": "docs/architecture/system-model/layer-model.md",
+    "sha256": "7cac1bc7c958239d0fb0ab3ae1f9afa4f624c96d11c2124373dd2d92128f566d",
+    "tracked_at_capture": true,
+    "authority": "Snapshot of current worktree input, not a second normative document or implementation completion claim.",
+    "sections": [
+      {
+        "first": 27,
+        "last": 41,
+        "text": "```\n\n图中的 VS microkernel 不常驻内存策略。唯一 bootstrap 例外是 single-generation、\nkernel-private、无普通 trap/IPC 创建入口的 `BootRootMaterializer`：SYSTEM MM 尚未 Ready 时\n它只为 authenticated BootServiceSet 的 unpublished `BootWired` roots 暂存对象/layout/\nresident accounting。SYSTEM MM 用 sealed `BootMemoryHandoff` permit 原子接管并发布 Ready\n后，该 materializer 永久退役；因此每个 SoS 内核实例仍只有一个本地运行期 SYSTEM MM，不存在隐藏内核 MM\n或双 registry。权威状态机见\n[`memory-service.md` §2.19](../system-services/memory-service.md)。\n\n[D132](../../decisions/D132-local-sos-authority.md)确认当前只处理本机 VM/GuestOS 形态：每个 SoS\n实例有自己的 PM/MM/Audit，管理本内核对象；HiveBase 统一物理资源与虚拟化职责。SYSTEM control\nVM 和唯一 normal VM 各自建立本地根，机器级服务通过本机受保护调用边界访问。远程 workspace\n不进入当前设计与验收；下文网络/分布式仍为后续方向。\n\n"
+      },
+      {
+        "first": 65,
+        "last": 72,
+        "text": "## 2.6 网络与分布式\n\n- **网络渠道统一抽象：纳入 POC**。任何物理连接（以太网/wifi/蓝牙/i2c…）都是\"网络渠道\"，只分速率不分协议；OS 提供统一接口，应用只看网络性能指标。其他 OS 中表现为 tun 设备。\n- **分布式推进顺序**：\n  1. 跨 PC workspace 同步：直接部署 **lore server**（POC 第二阶段）。\n  2. 自研组网（wireguard + PBFT 改进、无服务器、异构设备互联）：**独立实验线**（全 Rust），成熟后并入 HiveBase 网络栈；长期愿景，不阻塞主线。实验线范围（`docs/architecture/foundations/philosophy.md` §2.8 E8）：设备入网双向认证（\"好心人网络\" + 物理 PIN）、网络能力播报与网关选举、同账号设备注意力机制。\n  3. UB 网络（整个网络视为一台大计算机、网络内存≈Cache）：设计方向，后置。\n- 存储一致性设计方向：按延迟分层存储、数据冗余、节点掉线本地可用、数据分叉由修订链解决。\n"
+      }
+    ]
+  },
+  {
+    "path": "docs/architecture/storage/hivebase-layout.md",
+    "sha256": "8ad23926c22b3fc5083a939046e827a4a258b3dc15e5be928069a869886caa3a",
+    "tracked_at_capture": true,
+    "authority": "Snapshot of current worktree input, not a second normative document or implementation completion claim.",
+    "sections": [
+      {
+        "first": 14,
+        "last": 29,
+        "text": "- **正式 data 格式与服务边界**：normal suffix 使用\n  [`raw-store v1`](../../interfaces/storage-formats/raw-store-v1.1.md)；mount/recovery、BootSession、\n  StoreDomain、对象流、reference CAS 与 block/MM Buffer 边界见\n  [`persistent-raw-store.md`](persistent-raw-store.md)。旧 `DiskBackend` 的512-byte superblock、\n  half claim、自动format和内存索引不属于兼容输入。\n- **boot protected set 先于普通 store namespace**：同一 raw 介质中的 A/B boot slot 与双页\n  boot-control state 由 HiveBase machine generation 的 `BootMachinePolicy` 固定并从普通 block\n  namespace 永久排除；磁盘 superblock 只能描述/校验普通 store，不得重新解释、覆盖或扩大\n  protected set。exact 事务与 threat boundary 见\n  [`boot-slot-v1.1.md`](../../interfaces/storage-formats/boot-slot-v1.1.md) 与\n  [`D123`](../../decisions/D123-boot-store-control-authority.md)。\n- **shadow 是授权后的上层模式**：只能覆盖明确授权的 subtree，并携带 revision 与 provenance；底层仍由 lore 修订链驱动。\n- **同步默认不传播**：temp 永不同步；safe 仅显式 opt-in 且端到端加密；data 按对象 `SyncPolicy`；package bytes 只由 Package Store 管理。远端变更先进入 quarantine branch，绝不直接成为当前 data root、exec 来源或 assembly 输入。\n- **同步安全风险（`docs/architecture/foundations/philosophy.md` §2.8 E7）**：修订链只提供可回溯性，不能阻止恶意传播；必须用来源标记、隔离分支、显式授权与 assembly 禁入共同防御。\n- **已知张力（演进触发条件）**：lore 是 centralized 服务端架构，与去中心化自组网愿景冲突。当前接受 centralized（POC 单机 local 模式起步），**当\"无服务器组网\"成为硬需求时**重新评估（届时接口已由引擎抽象隔离，可替换）。\n"
+      }
+    ]
+  },
+  {
+    "path": "docs/architecture/kernel/ipc.md",
+    "sha256": "f8a71f84ff7e3e8b2d042c9d5d397fbbcc398f696c8f78fcee38b274f3cba7e7",
+    "tracked_at_capture": true,
+    "authority": "Snapshot of current worktree input, not a second normative document or implementation completion claim.",
+    "sections": [
+      {
+        "first": 1718,
+        "last": 1725,
+        "text": "设备与块/网络路径正式采用“IPC 控制面 + 受控共享数据面”：初始化、配置、授权、错误恢复和关闭走 typed IPC；块、包、网络帧等高频数据走 BufferHandle/ring；完成通知走 `Send` 或 stream event。数据面 handle 不授予 MMIO、整个块设备或 DMA ownership。DMA buffer 必须是 `Pinned` 并绑定设备/IOMMU domain；无 IOMMU 时使用 SYSTEM driver-owned bounce buffer，普通 workspace 不直接 DMA。该规则扩充 D72，并取代全 VU U=1 RW 映射。\n\nDeviceHandle 本身不是通用 IPC attachment：它绑定 exact driver Process 与 HiveBase lease，\n普通 Invocation 的 Borrow/Move/Delegate/DelegateExact 在 handle reservation gate 拒绝。client 只接收\ndriver 发布的 Endpoint/Buffer/ByteSource/ByteSink。设备激活、MMIO/DMA 联合提交、\nqueue/source epoch 与 D90 teardown receipt 的完整状态机以\n[`system-services/device-and-resource.md`](../system-services/device-and-resource.md) 为准。\n\n"
+      },
+      {
+        "first": 1748,
+        "last": 1762,
+        "text": "### 2.16.11 跨 workspace、跨机器与重放防护\n\ndirect handoff 只适用于同一可信 SoS 微内核内。跨 workspace 调用必须经过可信 gateway：gateway 从内核上下文取得真实来源，重新检查边界 policy，生成新的目标侧 handle/call context，并保留 origin/delegation/audit provenance；本地 handle slot、PID、VA 和 ReplyHandle 数值禁止越界转发。\n\n跨机器 transport 必须使用双向认证、机密性与完整性保护，至少包括 channel epoch、AEAD、单调 sequence/nonce、replay window、peer/workspace/interface binding 和密钥轮换。`CallId` 只解决关联，不单独提供密码学防重放。operation schema 必须声明幂等性/idempotency key 与重试条件；transport 在未知提交结果时不能擅自重放非幂等 mutation。\n\n**当前M1仅本机（D132）**：上段跨机器要求属于后续transport，不能成为本机normal VM启动的前置。\nSYSTEM VM与normal VM之间仍须满足本节既有的来源/目标身份、代际、对象翻译与关闭边界，\n不得用guest自报workspace或共享裸句柄替代。本机通道的认证发布者、sequence、Buffer custody与\ntransfer wire仍待C5固定，D132不预选具体机制，也不增加网络发现、远程路由或分布式控制面。\n\n跨 workspace/机器在内核层一律视为异步 transport，即使 libOS 向调用方呈现等待式 `Invoke`。deadline 沿 gateway 只能缩短；断链、对端重启、channel epoch 变化分别返回结构化 transport error。remote reply 必须关联 authenticated call/channel 和目标 generation，不能仅凭 CallId 或来源地址接受。\n\n同kernel本地队列依靠内核完整性、唯一 CallId、endpoint epoch 和一次性 ReplyHandle 防止伪造回复/陈旧回复；本机跨VM再绑定受保护通道的两侧身份、epoch与sequence；跨机器才增加认证加密和网络replay window。查找不可见对象仍返回 `NotVisible`，不得利用 gateway 错误泄漏对端 workspace、package 或 provider 存在性。\n\n"
+      }
+    ]
+  },
+  {
+    "path": "docs/architecture/foundations/system-invariants.md",
+    "sha256": "d43c496213470c643558e3d4619d79eb3b7e023026316d42831657f39e9f48cf",
+    "tracked_at_capture": true,
+    "authority": "Snapshot of current worktree input, not a second normative document or implementation completion claim.",
+    "sections": [
+      {
+        "first": 1,
+        "last": 20,
+        "text": "# 资源接口原则与系统不变量（原 §2.14）\n\n> 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；\n> 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。\n\n## 2.14 资源接口原则\n\nVFS 只对持久字节、命名空间和经授权的文件视图具有权威性。拒绝把所有资源统一伪装成文件：\n\n- 设备、MMIO、DMA、块数据面使用 DeviceHandle/映射 grant；\n- 进程、workspace、package、网络和内存使用 typed services、cap handles 与 actions；\n- 标准流、terminal session、shell control 和 workspace focus 使用 typed stream/session/control handles；`/dev/tty`、裸 UART 与临时文件不能成为原生控制接口；\n- `/proc`、`/dev`、`/sys` 风格只读视图只是管理工具或 libOS 的可选投影，不能成为权限授予或对象所有权的权威；\n- 文件路径及 symlink `TargetText` 不能替代 InterfaceId、OperationId、ActionHandle、SealedObjectHandle、DataGrant 或任何 typed capability。\n\n共享磁盘/网络设备由 SYSTEM driver 服务多个 workspace。只有设备可以安全独占时，driver 才能运行在目标 workspace；没有 IOMMU 时，不可信 workspace 不能直接拥有 DMA。InterfaceId 分稳定/实验等级并带版本化契约，禁止全局 MMIO 扫描发现设备或让应用自行解释硬件寄存器。\n"
+      }
+    ]
+  },
+  {
+    "path": "docs/architecture/foundations/authority-and-trust.md",
+    "sha256": "24fb246ab4ebda8f8ae7b04ed8fb11c60ee6c13c14fefc348ebb3f046033d4c6",
+    "tracked_at_capture": true,
+    "authority": "Snapshot of current worktree input, not a second normative document or implementation completion claim.",
+    "sections": [
+      {
+        "first": 122,
+        "last": 137,
+        "text": "只管理本内核的 Process、AddressSpace、MemoryObject、Invocation/AuditStream 等对象。\n本章“唯一 SYSTEM MM”“唯一 Audit”均在该实例及其 generation 内成立；SYSTEM 是可信控制身份，\n并不要求所有本地控制根与机器级 Package/Identity/Credential 服务共处一个 VM。\n\nHiveBase 统一持有物理帧、G-stage、VM 执行调度和全机资源/设备账本。每个 MM 仅通过本 VM 的\ntyped resource authority 获取 backing，由其所在内核执行 VS 映射与 fault 机制；PM/D90 不管理\n另一内核的进程，Audit 不消费另一内核的 source。各本地 ID 只有在可信 workspace/kernel generation\n限定下才可作跨边界关联，不能因数值相同混淆对象。\n\nSYSTEM control VM 与一个 normal VM 使用独立的本地根、对象空间和预算。本地 fault 与 D90 的\n机制收尾不得依赖另一 VM 的 PM/MM。需要机器级服务的调用仍经本机可信 gateway；远程 workspace、\n网络 transport 和分布式控制不属于当前 M1。各 owner 以原机制执行拒绝、D90 和整代故障处理，\n另一 VM 不能在失败后无协议接管其 registry。\n\n本地控制权威确认不隐含 assembler 的跨 kernel 权限交接。D128 继续规定用户激活顺序；\nbootstrap/runtime assembler 如何交付 admission、唯一 AssemblyHead writer 和普通 StartCommit issuer，\n"
+      }
+    ]
+  },
+  {
+    "path": "docs/architecture/system-services/device-and-resource.md",
+    "sha256": "7535e59b19fc04cbc0e4fda1c428af7c84f3057b619ce4d25bcd15e83b036cbb",
+    "tracked_at_capture": true,
+    "authority": "Snapshot of current worktree input, not a second normative document or implementation completion claim.",
+    "sections": [
+      {
+        "first": 15,
+        "last": 47,
+        "text": "> driver/resource service 与普通 workspace 之间的职责、DeviceHandle、MMIO/DMA\n> 映射和撤销事务。IPC 通用 handle/Buffer 语义见\n> [`kernel/ipc.md`](../kernel/ipc.md) §2.16，内存 pin/attachment 语义见\n> [`memory-service.md`](memory-service.md)，实施顺序见\n> [`openspec/changes/poc-to-target-cutover/plan.md`](../../../openspec/changes/poc-to-target-cutover/plan.md) DEV-1/DEV-2。\n\n## 1. 正式安全不变量\n\n1. 物理设备、MMIO window、interrupt source、DMA address domain 和设备复位能力的\n   最终 owner 是 HiveBase。VS 内核只持有 HiveBase 已盖章 lease 的本地投影，不能扫描\n   全局 MMIO 后自行认领设备。\n2. 只有绑定到 exact live driver Process、WorkspaceGeneration、AddressSpace generation\n   和 device lease epoch 的 `DeviceHandle` 才能请求 writable MMIO 或 DMA binding。\n   普通应用、Credential/Entropy/Terminal/VFS/Package 服务只获得 driver 发布的 typed\n   Endpoint/ByteSource/ByteSink/Buffer 接口，不获得 DeviceHandle。\n3. 裸 HPA/GPA/IOVA/VA、virtio queue index、LBA 和文件路径都不是授权。地址只能在\n   DeviceHandle 已通过校验、资源映射已经提交后作为该 mapping/binding 的执行数据返回\n   给 exact driver；之后的每次 teardown 仍按 attachment id/epoch 核对，不能拿地址反查\n   或复活授权。\n4. MMIO 不能通过普通 pager `InstallPage`、File mapping 或 anonymous mapping 安装；\n   必须走本章的 device mapping transaction。普通 VU 不存在全局 U=1 RW MMIO、整盘\n   RAM disk 或共享 DMA window。\n5. DMA page 必须 `Wired+Pinned` 并登记 exact device attachment。无 IOMMU 时，只有\n   SYSTEM driver 自己的 ring/bounce page 可以直接 DMA；client Buffer 与 bounce 之间\n   必须显式复制/所有权转换，普通 workspace page 不得直接交给设备。\n6. driver death、lease revoke、reset、hot unplug 与 queue/source epoch 变化都会先阻止\n   新操作，再终结旧完成。没有 quiesce/reset 与 DMA teardown receipt 时，page、I/O\n   address、interrupt route、MMIO window 和 device slot 都不得复用；无法确认停止 DMA\n   的设备进入 Quarantined，而不是乐观释放。\n\nSYSTEM 身份本身不绕过这些规则。授权判断使用内核盖章 `SealedCaller`、本地\ngenerational handle、HiveBase receipt 与当前 epoch，绝不相信调用 payload 中自报的\nPID/UserId/WorkspaceId/package/device id。\n"
+      }
+    ]
+  }
+]

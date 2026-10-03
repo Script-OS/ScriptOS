@@ -1,0 +1,132 @@
+{
+  "baseline_head": "3da143bd84b2b390bc6a36694a26a79b03cc0d40",
+  "input_sha256_before": {
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+    "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+    "crates/apps/Cargo.toml": "60926eda2ccfa83fbfe01e6a5c9828cbf818cec1484dda540937a7d3539c4419",
+    "crates/apps/src/bin/netstat.rs": "7f2d5ebf25ff22e4ff5100f09063985e0ab591c12e35c7a0230a5426cf084dd7",
+    "crates/apps/src/lib.rs": "a214406dfcd38dd8f5f58fa012f94ca138dad7e4e79fed9510e479d6ee1c696d",
+    "crates/boot/net_echo.py": "28d20377d1655f755a40050600cb7436dbc2ba210e2938e2af0e4b9c1ada2691",
+    "crates/boot/normal_retry.sh": "17b1bdb583629deeef841f0ef50a56397b12d84071d473b4f34e03eada88c40c",
+    "crates/boot/run.sh": "299e81fe5133344976516ecf4f175a7f5686eb2a8cbd3480244eaf95ea6950c6",
+    "crates/net/Cargo.toml": "52097926a3d057d9c2a9e9d6e5b228d71083d2d4c7ecfe88014e04a098b57c8f",
+    "crates/net/src/channel.rs": "f15dd9d01ea0a9df4c3f58d13d4aa91a2cbd4018132537b024e667d42ad68ca5",
+    "crates/net/src/lib.rs": "32efe15df4164f84487921dece89a28a5e8f83cb7ddfb2765fae3adb5c008269",
+    "crates/net/src/simulated.rs": "54fab4a6ade3054469e64a8c37a345c57e9c8f941f7714f2591cfd5ae0597cde",
+    "crates/net/src/virtio.rs": "d0f51fa2d265fcb19abc4cf05532d4ef767ecba402d82e5809e6a1e339b82b6c",
+    "crates/sos-services/Cargo.toml": "a2b55981568c669ac530744fa9af51864da58a1aba41d02359fbdc9ed8328752",
+    "crates/sos-services/net_entry.S": "19ea10c3e9da603bdb7bd57fe46ad4337e66acdc37fd0e72e9ca4052b4fb130d",
+    "crates/sos-services/src/bin/net_test.rs": "1a4643617bf718a914f33e3f608eec8d6cdf08ccc502063561f49574e55af757",
+    "crates/sos-services/src/bin/service_net.rs": "5f3fecd84be60910783e6b05759af26587c49bfa01c2584a376d78fbde8a85ee",
+    "crates/sos-services/src/bin/service_pm.rs": "6b09208068f6d6cd163854393c0e3203d66349a318dfd976e246e42f0e753ff3",
+    "crates/sos-services/src/lib.rs": "49dc3bbd5127c236973f36a84a108567c16f0db70202c7796f2e41ab21e2596d",
+    "docs/architecture/lifecycle/m1-runtime-composition.md": "48fd51a996c800bd47b9fb75daebeef689f2fd94c11296108e2772a02de96e64",
+    "docs/architecture/system-model/layer-model.md": "7cac1bc7c958239d0fb0ab3ae1f9afa4f624c96d11c2124373dd2d92128f566d",
+    "docs/decisions/D135-staged-startup-blueprints.md": "040a38e14545791268d79e4cb0642e693ab97bc784f2ff61411e8e9aeaa20f41",
+    "docs/roadmap/milestones/m1.md": "475dcc061af43e051e1543651141f389395d08e72a20a389a935651a4192d1cd",
+    "openspec/changes/poc-to-target-cutover/plan.md": "1c4587ea0d1b2227f3bae41aedcc84649a20fdebb8c38be57ed7e91a9af9bd08"
+  },
+  "source_sha256": "a89ab5d10397d6b58c99af6d0b2317b00e1c088d3863b57d335f9d74f3ce3cde",
+  "rlib": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/net-runtime-pinned-cargo/debug/deps/libnet-05f0bb7fc6f12ea0.rlib",
+  "rlib_sha256": "1323233641783fa38e0b58a7e63d58d3b2b3e826db79cfcfe00ac86498b74d24",
+  "rlib_bytes": 226432,
+  "environment": "Inherited local process environment; none of its secret values is published. No overrides for these direct rustc/program commands.",
+  "scope": "Owned 2MiB host backing and MMIO-like arrays; links unchanged net rlib. Source-derived initialization sequence separately tagged; no service binary, QEMU, device or network run.",
+  "runs": [
+    {
+      "label": "cargo-version",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "--version"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "utc_start": "2026-10-03T11:22:09.376093+00:00",
+      "elapsed_seconds": 0.024633166030980647,
+      "rc": 0,
+      "stdout": "cargo-version.stdout",
+      "stderr": "cargo-version.stderr",
+      "stdout_sha256": "9950bbb2d5c3417b1a068f0e81f6d3cac991a363193bdf2a22d447f5acf8b503",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "label": "rustc-version",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "--version",
+        "--verbose"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "utc_start": "2026-10-03T11:22:09.401119+00:00",
+      "elapsed_seconds": 0.10749699996085837,
+      "rc": 0,
+      "stdout": "rustc-version.stdout",
+      "stderr": "rustc-version.stderr",
+      "stdout_sha256": "e2211d4c0760a2a3b03eab88e42f8848952b7aa2ed649277a8fdbf3ce1838fd4",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "label": "link",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "--edition=2021",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/net-runtime-observation/observer.rs",
+        "--extern",
+        "net=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/net-runtime-pinned-cargo/debug/deps/libnet-05f0bb7fc6f12ea0.rlib",
+        "-L",
+        "dependency=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/net-runtime-pinned-cargo/debug/deps",
+        "-o",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/net-runtime-observation/observer"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "utc_start": "2026-10-03T11:22:09.509026+00:00",
+      "elapsed_seconds": 0.522646541998256,
+      "rc": 0,
+      "stdout": "link.stdout",
+      "stderr": "link.stderr",
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "label": "observe",
+      "argv": [
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/net-runtime-observation/observer"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "utc_start": "2026-10-03T11:22:10.031928+00:00",
+      "elapsed_seconds": 0.5329017089679837,
+      "rc": 0,
+      "stdout": "observe.stdout",
+      "stderr": "observe.stderr",
+      "stdout_sha256": "096d675af37ff0bd70cc668962bea00e4234b883ccd5747fa01bd22b47df3948",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "input_sha256_after": {
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+    "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+    "crates/apps/Cargo.toml": "60926eda2ccfa83fbfe01e6a5c9828cbf818cec1484dda540937a7d3539c4419",
+    "crates/apps/src/bin/netstat.rs": "7f2d5ebf25ff22e4ff5100f09063985e0ab591c12e35c7a0230a5426cf084dd7",
+    "crates/apps/src/lib.rs": "a214406dfcd38dd8f5f58fa012f94ca138dad7e4e79fed9510e479d6ee1c696d",
+    "crates/boot/net_echo.py": "28d20377d1655f755a40050600cb7436dbc2ba210e2938e2af0e4b9c1ada2691",
+    "crates/boot/normal_retry.sh": "17b1bdb583629deeef841f0ef50a56397b12d84071d473b4f34e03eada88c40c",
+    "crates/boot/run.sh": "299e81fe5133344976516ecf4f175a7f5686eb2a8cbd3480244eaf95ea6950c6",
+    "crates/net/Cargo.toml": "52097926a3d057d9c2a9e9d6e5b228d71083d2d4c7ecfe88014e04a098b57c8f",
+    "crates/net/src/channel.rs": "f15dd9d01ea0a9df4c3f58d13d4aa91a2cbd4018132537b024e667d42ad68ca5",
+    "crates/net/src/lib.rs": "32efe15df4164f84487921dece89a28a5e8f83cb7ddfb2765fae3adb5c008269",
+    "crates/net/src/simulated.rs": "54fab4a6ade3054469e64a8c37a345c57e9c8f941f7714f2591cfd5ae0597cde",
+    "crates/net/src/virtio.rs": "d0f51fa2d265fcb19abc4cf05532d4ef767ecba402d82e5809e6a1e339b82b6c",
+    "crates/sos-services/Cargo.toml": "a2b55981568c669ac530744fa9af51864da58a1aba41d02359fbdc9ed8328752",
+    "crates/sos-services/net_entry.S": "19ea10c3e9da603bdb7bd57fe46ad4337e66acdc37fd0e72e9ca4052b4fb130d",
+    "crates/sos-services/src/bin/net_test.rs": "1a4643617bf718a914f33e3f608eec8d6cdf08ccc502063561f49574e55af757",
+    "crates/sos-services/src/bin/service_net.rs": "5f3fecd84be60910783e6b05759af26587c49bfa01c2584a376d78fbde8a85ee",
+    "crates/sos-services/src/bin/service_pm.rs": "6b09208068f6d6cd163854393c0e3203d66349a318dfd976e246e42f0e753ff3",
+    "crates/sos-services/src/lib.rs": "49dc3bbd5127c236973f36a84a108567c16f0db70202c7796f2e41ab21e2596d",
+    "docs/architecture/lifecycle/m1-runtime-composition.md": "48fd51a996c800bd47b9fb75daebeef689f2fd94c11296108e2772a02de96e64",
+    "docs/architecture/system-model/layer-model.md": "7cac1bc7c958239d0fb0ab3ae1f9afa4f624c96d11c2124373dd2d92128f566d",
+    "docs/decisions/D135-staged-startup-blueprints.md": "040a38e14545791268d79e4cb0642e693ab97bc784f2ff61411e8e9aeaa20f41",
+    "docs/roadmap/milestones/m1.md": "475dcc061af43e051e1543651141f389395d08e72a20a389a935651a4192d1cd",
+    "openspec/changes/poc-to-target-cutover/plan.md": "1c4587ea0d1b2227f3bae41aedcc84649a20fdebb8c38be57ed7e91a9af9bd08"
+  },
+  "binary_sha256": "859bd171a9d992813d64d55d4490d18fffc48d1659193131b35616c6e0deba1f",
+  "binary_bytes": 555528
+}

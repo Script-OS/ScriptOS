@@ -1,0 +1,253 @@
+{
+  "inventory_version": 1,
+  "scope": "Read-only network implementation/test/build/boot inventory; no tests executed.",
+  "atlas": {
+    "project_open": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "project_db": "/Users/lordcasser/workspace/projects/ScriptOS/.atlas/atlas.db",
+    "scoped_search": "service_net in crates/sos-services/src/bin returned no materialized function symbol; caller inventory then physically verified in service_pm.rs and crates/boot/run.sh. No index generated."
+  },
+  "source_sha256": {
+    "crates/apps/Cargo.toml": "60926eda2ccfa83fbfe01e6a5c9828cbf818cec1484dda540937a7d3539c4419",
+    "crates/apps/src/bin/netstat.rs": "7f2d5ebf25ff22e4ff5100f09063985e0ab591c12e35c7a0230a5426cf084dd7",
+    "crates/apps/src/lib.rs": "a214406dfcd38dd8f5f58fa012f94ca138dad7e4e79fed9510e479d6ee1c696d",
+    "crates/boot/normal_retry.sh": "17b1bdb583629deeef841f0ef50a56397b12d84071d473b4f34e03eada88c40c",
+    "crates/boot/run.sh": "299e81fe5133344976516ecf4f175a7f5686eb2a8cbd3480244eaf95ea6950c6",
+    "crates/net/Cargo.toml": "52097926a3d057d9c2a9e9d6e5b228d71083d2d4c7ecfe88014e04a098b57c8f",
+    "crates/net/src/channel.rs": "f15dd9d01ea0a9df4c3f58d13d4aa91a2cbd4018132537b024e667d42ad68ca5",
+    "crates/net/src/lib.rs": "32efe15df4164f84487921dece89a28a5e8f83cb7ddfb2765fae3adb5c008269",
+    "crates/net/src/simulated.rs": "54fab4a6ade3054469e64a8c37a345c57e9c8f941f7714f2591cfd5ae0597cde",
+    "crates/net/src/virtio.rs": "d0f51fa2d265fcb19abc4cf05532d4ef767ecba402d82e5809e6a1e339b82b6c",
+    "crates/sos-services/Cargo.toml": "a2b55981568c669ac530744fa9af51864da58a1aba41d02359fbdc9ed8328752",
+    "crates/sos-services/src/bin/net_test.rs": "1a4643617bf718a914f33e3f608eec8d6cdf08ccc502063561f49574e55af757",
+    "crates/sos-services/src/bin/service_net.rs": "5f3fecd84be60910783e6b05759af26587c49bfa01c2584a376d78fbde8a85ee",
+    "crates/sos-services/src/bin/service_pm.rs": "6b09208068f6d6cd163854393c0e3203d66349a318dfd976e246e42f0e753ff3",
+    "crates/sos-services/src/lib.rs": "49dc3bbd5127c236973f36a84a108567c16f0db70202c7796f2e41ab21e2596d",
+    "docs/architecture/lifecycle/m1-runtime-composition.md": "48fd51a996c800bd47b9fb75daebeef689f2fd94c11296108e2772a02de96e64",
+    "docs/architecture/system-model/layer-model.md": "7cac1bc7c958239d0fb0ab3ae1f9afa4f624c96d11c2124373dd2d92128f566d",
+    "docs/decisions/D135-staged-startup-blueprints.md": "040a38e14545791268d79e4cb0642e693ab97bc784f2ff61411e8e9aeaa20f41",
+    "docs/roadmap/milestones/m1.md": "475dcc061af43e051e1543651141f389395d08e72a20a389a935651a4192d1cd",
+    "openspec/changes/poc-to-target-cutover/plan.md": "1c4587ea0d1b2227f3bae41aedcc84649a20fdebb8c38be57ed7e91a9af9bd08"
+  },
+  "implementation_tree": [
+    "crates/net/Cargo.toml",
+    "crates/net/src/channel.rs",
+    "crates/net/src/lib.rs",
+    "crates/net/src/simulated.rs",
+    "crates/net/src/virtio.rs"
+  ],
+  "tests": {
+    "declarations": {
+      "crates/apps/src/bin/netstat.rs": [],
+      "crates/net/src/channel.rs": [
+        {
+          "name": "metrics_math_throughput_and_latency",
+          "line": 98,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        },
+        {
+          "name": "metrics_empty_and_zero_guards",
+          "line": 115,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        },
+        {
+          "name": "channel_error_is_structured_and_copied",
+          "line": 132,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        }
+      ],
+      "crates/net/src/lib.rs": [],
+      "crates/net/src/simulated.rs": [
+        {
+          "name": "send_then_recv_roundtrip_byte_exact_after_delay",
+          "line": 193,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        },
+        {
+          "name": "token_bucket_limits_subsequent_frames",
+          "line": 211,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        },
+        {
+          "name": "queue_full_is_structured_not_ready",
+          "line": 234,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        },
+        {
+          "name": "oversized_frame_is_buffer_too_small",
+          "line": 251,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        },
+        {
+          "name": "recv_buffer_too_small_does_not_consume",
+          "line": 261,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        },
+        {
+          "name": "metrics_accumulate_and_throughput_reflects_rate",
+          "line": 276,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        },
+        {
+          "name": "latency_measures_send_to_recv",
+          "line": 312,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        }
+      ],
+      "crates/net/src/virtio.rs": [
+        {
+          "name": "ring_layout_is_sane_and_within_block",
+          "line": 524,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        },
+        {
+          "name": "tx_enqueue_writes_descriptor_and_avail",
+          "line": 532,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        },
+        {
+          "name": "tx_enqueue_rejects_oversized_frame",
+          "line": 560,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        },
+        {
+          "name": "tx_reap_waits_for_used_and_advances",
+          "line": 570,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        },
+        {
+          "name": "rx_prefill_descriptors_point_to_pool_with_write_flag",
+          "line": 588,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        },
+        {
+          "name": "rx_reap_copies_frame_and_refills",
+          "line": 608,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        },
+        {
+          "name": "rx_reap_buffer_too_small_does_not_consume",
+          "line": 643,
+          "cfg": [
+            "#[cfg(test)] module scope"
+          ]
+        }
+      ],
+      "crates/sos-services/src/bin/net_test.rs": [],
+      "crates/sos-services/src/bin/service_net.rs": []
+    },
+    "service_net_test_declarations": [],
+    "net_test_test_declarations": [],
+    "netstat_test_declarations": [],
+    "note": "crates/net tests reside under #[cfg(test)] modules. #[test] declarations listed with physical line and enclosing cfg. service_net.rs/net_test.rs are no_std/no_main application binaries and have no #[test] declarations; netstat uses target_arch=riscv64 gated implementation, host main fallback, no #[test]."
+  },
+  "cargo_features": {
+    "crates/net/Cargo.toml": {
+      "declared_features": null,
+      "dependencies": [],
+      "interpretation": "No [features] or [dependencies] table; net has zero external dependencies."
+    },
+    "crates/sos-services/Cargo.toml": {
+      "declared_features": null,
+      "dependency": "net = { path = \"../net\" }",
+      "optional": false,
+      "default_features_override": null,
+      "bins": {
+        "service-net": "src/bin/service_net.rs",
+        "net-test": "src/bin/net_test.rs"
+      }
+    },
+    "crates/apps/Cargo.toml": {
+      "declared_features": null,
+      "dependency": "sos-services = { path = \"../sos-services\" }",
+      "bins": {
+        "netstat": "src/bin/netstat.rs"
+      }
+    },
+    "cfg_gates": {
+      "crates/net": "#![no_std]; no feature cfg gates for net modules",
+      "service_net.rs": "#![no_std] + #![no_main] unconditional",
+      "net_test.rs": "#![no_std] + #![no_main] unconditional",
+      "netstat.rs": "riscv64 production implementation; #[cfg(not(target_arch = \"riscv64\"))] fn main() host fallback"
+    }
+  },
+  "consumers_and_boot": [
+    {
+      "path": "crates/sos-services/src/bin/service_pm.rs",
+      "role": "runtime creator/orchestrator",
+      "locations": [
+        "handle_net_demo: lines 1400+; on-demand service for NORMAL simulated round; process_create(NET_CACHE_HPA), map W/DMA/scratch, GO simulated, CMD_METRICS/send/recv, CMD_SHUTDOWN/exit protocol and free",
+        "H scenario: lines 4700+; process_create service-net at NET_PID, map W/DMA/client scratch, GO virtio, launches net-test twice around channel switch to simulated, shuts down service"
+      ]
+    },
+    {
+      "path": "crates/boot/run.sh",
+      "role": "QEMU image/helper and end-to-end validation",
+      "locations": [
+        "319-320 image vars service-net/net-test",
+        "361 netstat image var",
+        "648-649 QEMU loader mappings service-net/net-test",
+        "1168-1170 assert normal path netstat reports not running",
+        "2977+ assert H service boot, virtio setup/provider registration, simulated switch, net-test two byte-exact rounds"
+      ]
+    },
+    {
+      "path": "crates/sos-services/Cargo.toml",
+      "role": "binary declarations for service-net and net-test"
+    },
+    {
+      "path": "crates/apps/Cargo.toml",
+      "role": "netstat app binary declaration"
+    },
+    {
+      "path": "crates/sos-services/src/lib.rs",
+      "role": "NET_PID and net IPC protocol constants; app catalogue contains netstat at slot 30 (index 29), consistent with on-demand service path"
+    },
+    {
+      "path": "crates/apps/src/bin/netstat.rs",
+      "role": "sends CMD_METRICS to NET_PID; prints not running when ipc_send fails"
+    },
+    {
+      "path": "crates/boot/normal_retry.sh",
+      "role": "normal path interactive command input includes netstat; run.sh expects not running"
+    }
+  ],
+  "scope_alignment": {
+    "NET-1": "openspec/changes/poc-to-target-cutover/plan.md § NET-1 (around 8339): TODO; depends on IPC-1, DEV-1, RNG-1, AUDIT-1. Goal retains unified Channel performance interface but requires real networking to use typed endpoint/buffer, authenticated gateway, deadline/replay/idempotency; lore server synchronization uses quarantine/SyncPolicy. Self-organizing network/PBFT/UB are deferred.",
+    "Channel_legacy_POC": "docs/architecture/system-model/layer-model.md §2.6 labels unified network-channel abstraction “纳入 POC” and originally says apps only see metrics, while crates/net documents/implements Channel trait plus virtio/simulated POC and netstat metrics command.",
+    "M1_boundary": "docs/roadmap/milestones/m1.md explicitly places NET-1 in M1外 (line ~117) and M1 non-acceptance list includes network channels/distributed synchronization (line ~96); openspec plan task index likewise labels NET-1 M1后 (tasks.md § relevant row), D135 says network example does not advance NET-1. m1-runtime-composition states M1 has no network protocol or gateway daemon.",
+    "interpretation": "The existing Channel abstraction/virtio+simulated demonstration is a POC/legacy implementation fact and test evidence, not proof that NET-1 goal is in M1 scope or complete. Scope-level network endpoints/gateway/replay/idempotency and lore synchronization remain deferred; netstat is diagnostic consumer, and normal-mode evidence verifies net service is not resident."
+  },
+  "boundary": "Only target/os-review-20261003/net-inventory/inventory.json was created. No OS implementation, spec, proposal or tests were modified; no tests or builds were run."
+}

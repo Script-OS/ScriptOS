@@ -1,0 +1,20 @@
+[
+  {
+    "path": "target/os-review-20261003/net-runtime-cargo",
+    "kind": "owned Cargo cache",
+    "KiB_before": 7084,
+    "absent_after": true
+  },
+  {
+    "path": "target/os-review-20261003/net-runtime-pinned-cargo",
+    "kind": "owned Cargo cache",
+    "KiB_before": 7164,
+    "absent_after": true
+  },
+  {
+    "path": "target/os-review-20261003/net-runtime-observation/observer",
+    "kind": "owned observer executable",
+    "bytes_before": 555528,
+    "absent_after": true
+  }
+]

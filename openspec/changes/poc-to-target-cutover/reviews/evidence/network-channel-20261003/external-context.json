@@ -1,0 +1,16 @@
+{
+  "accessed_utc": "2026-10-03T11:32:27.702719+00:00",
+  "source": "OASIS VirtIO 1.2 primary specification",
+  "url": "https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html",
+  "sections": [
+    "2.7.8",
+    "2.7.10",
+    "2.7.13"
+  ],
+  "use": "Used entry identity/length, publication ordering and notification policy; no external page copied. No claim of current QEMU behavior.",
+  "additional_primary_source": {
+    "source": "RISC-V ratified RVWMO explanatory material",
+    "url": "https://docs.riscv.org/reference/isa/v20260120/unpriv/mm-eplan.html",
+    "use": "Memory/I/O ordering fence sets, not actual ScriptOS target lowering."
+  }
+}

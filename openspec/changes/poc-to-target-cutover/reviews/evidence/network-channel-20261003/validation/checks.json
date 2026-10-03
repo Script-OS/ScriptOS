@@ -1,0 +1,96 @@
+{
+  "proposals": [
+    {
+      "id": "network-rx-completion-integrity",
+      "proposed_marker_present": true,
+      "unchecked_tasks": 5,
+      "checked_tasks": 0
+    },
+    {
+      "id": "network-tx-completion-custody",
+      "proposed_marker_present": true,
+      "unchecked_tasks": 5,
+      "checked_tasks": 0
+    },
+    {
+      "id": "network-virtqueue-publication-integrity",
+      "proposed_marker_present": true,
+      "unchecked_tasks": 5,
+      "checked_tasks": 0
+    },
+    {
+      "id": "legacy-net-dma-state-retention",
+      "proposed_marker_present": true,
+      "unchecked_tasks": 5,
+      "checked_tasks": 0
+    },
+    {
+      "id": "network-roundtrip-metric-correlation",
+      "proposed_marker_present": true,
+      "unchecked_tasks": 5,
+      "checked_tasks": 0
+    }
+  ],
+  "proposal_totals": {
+    "count": 5,
+    "all_proposed": true,
+    "tasks_unchecked": 25,
+    "tasks_checked": 0,
+    "all_tasks_unchecked": true
+  },
+  "audit_report": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-network-channel.md",
+    "rows": [
+      "N01",
+      "N02",
+      "N03",
+      "N04",
+      "N05",
+      "N06",
+      "N07",
+      "N08",
+      "N09",
+      "N10",
+      "N11",
+      "N12",
+      "N13",
+      "N14",
+      "N15",
+      "N16",
+      "N17",
+      "N18",
+      "N19",
+      "N20",
+      "N21",
+      "N22",
+      "N23",
+      "N24",
+      "N25",
+      "N26"
+    ],
+    "count": 26,
+    "sequential_n01_to_n26": true
+  },
+  "observations": {
+    "count": 14,
+    "kind_counts": {
+      "unchanged_net_rlib": 11,
+      "unchanged_net_rlib_primitives": 2,
+      "source_derived_reduced_sequence": 1
+    },
+    "expected_13_rlib_and_1_source_derived": true
+  },
+  "tests": {
+    "unique_passed_test_count": 17,
+    "initial_and_pinned_stdout_each_report_17": true,
+    "counted_once": true,
+    "initial_and_pinned_test_names_match": true,
+    "test_names_count": 17
+  },
+  "first_link_failure": {
+    "E0514_present": true,
+    "later_fixed_compiler_run_recorded": true,
+    "historical_failure_not_test_run": true
+  },
+  "strict_validation_results": "validation/results.json"
+}
