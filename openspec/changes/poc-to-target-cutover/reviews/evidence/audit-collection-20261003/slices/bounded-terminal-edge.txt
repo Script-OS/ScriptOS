@@ -1,0 +1,63 @@
+  3312	        endpoint.select_count_in_place(selected_count)?;
+  3313	        let encoded = &mut *core::ptr::addr_of_mut!((*output).encoded);
+  3314	        let envelope_bytes = match delivery.as_ref() {
+  3315	            Some(delivery) => {
+  3316	                if provider_table.available() == 0 {
+  3317	                    return Err(KernelStatus::HandleTableFull);
+  3318	                }
+  3319	                if !self.replies.has_capacity() {
+  3320	                    return Err(KernelStatus::ResourceExhausted);
+  3321	                }
+  3322	                let binding = delivery.binding();
+  3323	                let request = delivery.request();
+  3324	                let context = delivery.context();
+  3325	                let envelope = prepare_received_invocation_envelope(
+  3326	                    true,
+  3327	                    binding.call,
+  3328	                    binding.caller,
+  3329	                    endpoint.endpoint(),
+  3330	                    endpoint.endpoint_epoch(),
+  3331	                    context,
+  3332	                    request,
+  3333	                    request.attachment_count,
+  3334	                    *attachments,
+  3335	                )?;
+  3336	                envelope.encode(encoded)?
+  3337	            }
+  3338	            None => 0,
+  3339	        };
+  3340	        *core::ptr::addr_of_mut!((*output).envelope_bytes) = envelope_bytes;
+  3341	
+  3342	        if bulk_terminal.is_some() {
+  3343	            // A classification proof never publishes the endpoint's hypothetical dequeue event.
+  3344	            self.waits.preflight_publish_readiness_batch_into(
+  3345	                &[],
+  3346	                core::ptr::addr_of_mut!((*output).readiness),
+  3347	            )?;
+  3348	            return Ok(());
+  3349	        }
+  3350	        // Every terminal was prepared against the same Audit level. Publish at most one
+  3351	        // empty-to-readable edge for this whole prefix, before the final Endpoint event.
+  3352	        let audit_event = terminals[..*terminal_count]
+  3353	            .iter()
+  3354	            .flatten()
+  3355	            .next()
+  3356	            .and_then(PreparedInvocationTerminal::audit_wait_event);
+  3357	        let event_count = (*terminal_count)
+  3358	            .checked_add(1 + usize::from(audit_event.is_some()))
+  3359	            .ok_or(KernelStatus::ResourceExhausted)?;
+  3360	        if event_count > EVENTS {
+  3361	            return Err(KernelStatus::ResourceExhausted);
+  3362	        }
+  3363	        let mut events = [(endpoint.wait_source(), 0, false); EVENTS];
+  3364	        for (event, terminal) in events
+  3365	            .iter_mut()
+  3366	            .zip(terminals[..*terminal_count].iter().flatten())
+  3367	        {
+  3368	            *event = terminal.wait_event();
+  3369	        }
+  3370	        if let Some(event) = audit_event {
+  3371	            events[*terminal_count] = event;
+  3372	        }
+  3373	        events[event_count - 1] = endpoint.readiness_event(self.waits)?;
+  3374	        unsafe {

@@ -1,0 +1,127 @@
+  4224	    pub(crate) unsafe fn preflight_audit_capacity_failure_with_wait_into<
+  4225	        const THREADS: usize,
+  4226	        const SOURCES: usize,
+  4227	        const REGISTRATIONS: usize,
+  4228	    >(
+  4229	        &self,
+  4230	        fact: AuditCapacityFailure,
+  4231	        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+  4232	        output: *mut PreparedBootAuditCapacityFailure<THREADS>,
+  4233	    ) -> Result<(), BootGenerationLedgerError> {
+  4234	        self.validate_published_health_consistency()?;
+  4235	        let generation = self
+  4236	            .generation
+  4237	            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+  4238	        if self.phase != BootGenerationPhase::Active || self.unhealthy.is_some() {
+  4239	            return Err(BootGenerationLedgerError::WrongPhase);
+  4240	        }
+  4241	        if self.policy_generation != Some(generation)
+  4242	            || fact.generation() != generation
+  4243	            || fact.capacity() == 0
+  4244	            || fact.capacity().checked_add(1) != Some(fact.attempted_sequence())
+  4245	        {
+  4246	            return Err(BootGenerationLedgerError::InvalidFailureFact);
+  4247	        }
+  4248	        self.transition_sequence
+  4249	            .checked_add(1)
+  4250	            .ok_or(BootGenerationLedgerError::GenerationIdExhausted)?;
+  4251	        let terminal_readiness = self.preflight_terminal_unstarted_permits_state()?;
+  4252	        let (events, event_count) = terminal_readiness.publish_wait_events();
+  4253	        let mut readiness_events = [(
+  4254	            WaitSourceId {
+  4255	                slot: u32::MAX,
+  4256	                generation: 0,
+  4257	            },
+  4258	            0,
+  4259	            false,
+  4260	        ); MAX_BOOT_ROOTS];
+  4261	        for (target, event) in readiness_events[..event_count]
+  4262	            .iter_mut()
+  4263	            .zip(events[..event_count].iter())
+  4264	        {
+  4265	            *target = match event {
+  4266	                WaitEvent::PublishReadiness {
+  4267	                    source,
+  4268	                    readiness,
+  4269	                    terminal,
+  4270	                } => (*source, *readiness, *terminal),
+  4271	                _ => unreachable!(),
+  4272	            };
+  4273	        }
+  4274	        unsafe {
+  4275	            waits
+  4276	                .preflight_publish_readiness_batch_into::<MAX_BOOT_ROOTS>(
+  4277	                    &readiness_events[..event_count],
+  4278	                    core::ptr::addr_of_mut!((*output).waits),
+  4279	                )
+  4280	                .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
+  4281	            core::ptr::addr_of_mut!((*output).generation).write(generation);
+  4282	            core::ptr::addr_of_mut!((*output).transition_sequence).write(self.transition_sequence);
+  4283	            core::ptr::addr_of_mut!((*output).fact).write(fact);
+  4284	            core::ptr::addr_of_mut!((*output).terminal_readiness).write(terminal_readiness);
+  4285	        }
+  4286	        Ok(())
+  4287	    }
+  4288	
+  4289	    pub(crate) fn revalidate_audit_capacity_failure_commit<
+  4290	        const THREADS: usize,
+  4291	        const SOURCES: usize,
+  4292	        const REGISTRATIONS: usize,
+  4293	    >(
+  4294	        &self,
+  4295	        plan: &PreparedBootAuditCapacityFailure<THREADS>,
+  4296	        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+  4297	    ) -> Result<(), BootGenerationLedgerError> {
+  4298	        self.validate_published_health_consistency()?;
+  4299	        if self.phase != BootGenerationPhase::Active
+  4300	            || self.unhealthy.is_some()
+  4301	            || self.generation != Some(plan.generation)
+  4302	            || self.policy_generation != Some(plan.generation)
+  4303	            || plan.transition_sequence != self.transition_sequence
+  4304	            || plan.fact.generation() != plan.generation
+  4305	            || plan.fact.capacity() == 0
+  4306	            || plan.fact.capacity().checked_add(1) != Some(plan.fact.attempted_sequence())
+  4307	            || plan.terminal_readiness != self.preflight_terminal_unstarted_permits_state()?
+  4308	        {
+  4309	            return Err(BootGenerationLedgerError::WrongPhase);
+  4310	        }
+  4311	        self.transition_sequence
+  4312	            .checked_add(1)
+  4313	            .ok_or(BootGenerationLedgerError::GenerationIdExhausted)?;
+  4314	        let (events, event_count) = plan.terminal_readiness.publish_wait_events();
+  4315	        let fresh = waits
+  4316	            .preflight_wait_event_batch::<MAX_BOOT_ROOTS>(&events[..event_count])
+  4317	            .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
+  4318	        if fresh != plan.waits {
+  4319	            return Err(BootGenerationLedgerError::WaitAuthorityRejected(
+  4320	                KernelStatus::StalePermit,
+  4321	            ));
+  4322	        }
+  4323	        Ok(())
+  4324	    }
+  4325	
+  4326	    pub(crate) fn commit_audit_capacity_failure_in_place<
+  4327	        const THREADS: usize,
+  4328	        const SOURCES: usize,
+  4329	        const REGISTRATIONS: usize,
+  4330	    >(
+  4331	        &mut self,
+  4332	        plan: &mut PreparedBootAuditCapacityFailure<THREADS>,
+  4333	        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+  4334	    ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
+  4335	        assert_eq!(self.phase, BootGenerationPhase::Active);
+  4336	        assert!(self.unhealthy.is_none());
+  4337	        assert_eq!(self.generation, Some(plan.generation));
+  4338	        assert_eq!(self.transition_sequence, plan.transition_sequence);
+  4339	        waits.commit_publish_readiness_batch_in_place(&mut plan.waits);
+  4340	        self.unhealthy = Some(BootGenerationFirstFailure::AuditCapacity(plan.fact));
+  4341	        self.phase = BootGenerationPhase::Unhealthy;
+  4342	        self.bump_transition();
+  4343	        let committed = BootGenerationWaitCommit::new(
+  4344	            self.health()
+  4345	                .expect("audit capacity failure keeps published generation health"),
+  4346	            *plan.waits.wakes(),
+  4347	        );
+  4348	        plan.transition_sequence = 0;
+  4349	        committed
+  4350	    }

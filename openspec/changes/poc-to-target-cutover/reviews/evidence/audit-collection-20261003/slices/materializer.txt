@@ -1,0 +1,68 @@
+  3623	    fn prepare_audit_stream_handle<const INVOCATIONS: usize>(
+  3624	        &self,
+  3625	        root_index: usize,
+  3626	        _handle_index: usize,
+  3627	        intent: InitialHandleIntent,
+  3628	        bounds: GrantBounds,
+  3629	        invocations: &mut InvocationArena<INVOCATIONS>,
+  3630	    ) -> Result<PreparedBootInitialHandle, BootMaterializerError> {
+  3631	        let root = self
+  3632	            .blueprint
+  3633	            .root(root_index)
+  3634	            .ok_or(BootMaterializerError::WrongRoot)?;
+  3635	        if root.root_index != C3_AUDIT_ROOT_INDEX
+  3636	            || intent.resource_key != 0
+  3637	            || intent.source_root_index != shared::boot_root::NO_ROOT_INDEX
+  3638	            || AUDIT_SPOOL_RECORD_BYTES != shared::kernel_abi::AUDIT_STREAM_RECORD_BYTES
+  3639	        {
+  3640	            return Err(BootMaterializerError::WrongTransaction);
+  3641	        }
+  3642	        let mut spool_count = 0usize;
+  3643	        for record in self.objects.iter().flatten().copied() {
+  3644	            if record.root_index == root.root_index
+  3645	                && record.kind == MappingObjectKind::Anonymous
+  3646	                && record.source == BootMemoryObjectSource::ZeroFill
+  3647	                && record.page_count == u64::from(AUDIT_SPOOL_PAGES)
+  3648	                && record.size == u64::from(AUDIT_SPOOL_PAGES) * ROOT_PAGE_BYTES
+  3649	                && record.read
+  3650	                && record.write
+  3651	                && !record.execute
+  3652	                && record.share == PageShareMode::Private
+  3653	            {
+  3654	                spool_count += 1;
+  3655	            }
+  3656	        }
+  3657	        if spool_count != 1
+  3658	            || self
+  3659	                .live_page_facts
+  3660	                .iter()
+  3661	                .flatten()
+  3662	                .filter(|fact| fact.identity().root_index() == root.root_index)
+  3663	                .count()
+  3664	                != root.resident_pages() as usize
+  3665	        {
+  3666	            return Err(BootMaterializerError::WrongTransaction);
+  3667	        }
+  3668	        let draft = self.root_launch_draft(root_index)?;
+  3669	        let object = invocations
+  3670	            .mint_audit_stream(
+  3671	                self.generation,
+  3672	                root.root_index,
+  3673	                root.role,
+  3674	                draft.process(),
+  3675	                draft.lifecycle_epoch(),
+  3676	                draft.address_space(),
+  3677	                AUDIT_SPOOL_RECORD_CAPACITY,
+  3678	            )
+  3679	            .map_err(BootMaterializerError::AuthorityRejected)?;
+  3680	        let revocation = invocations
+  3681	            .current_revocation(object)
+  3682	            .expect("freshly minted AuditStream has an exact live revocation");
+  3683	        match PreparedBootInitialHandle::from_typed_producer(
+  3684	            intent.target_slot,
+  3685	            object,
+  3686	            GrantCeiling::new(bounds, revocation),
+  3687	        ) {
+  3688	            Ok(prepared) => Ok(prepared),
+  3689	            Err(status) => {
+  3690	                invocations.release(object);

@@ -1,0 +1,53 @@
+ 16260	    /// Fixed-size bootstrap secret input. The generation/root check must precede this method;
+ 16261	    /// this proof covers the current private RW/NX resident pages until the synchronous copy.
+ 16262	    pub(crate) fn prepare_current_boot_fault_key(
+ 16263	        &self,
+ 16264	        local_va: u64,
+ 16265	    ) -> Result<CurrentUserRangePermit<'_>, KernelStatus> {
+ 16266	        self.prepare_bounded_current_user_range(
+ 16267	            local_va,
+ 16268	            shared::kernel_abi::BOOT_FAULT_REPLY_KEY_BYTES,
+ 16269	            CurrentUserAccess::Read,
+ 16270	            Some(MemorySecurityClass::SystemSecret),
+ 16271	        )
+ 16272	    }
+ 16273	
+ 16274	    /// Audit Drain is the only 656-byte copyout. Its typed authorization must precede this
+ 16275	    /// current-execution proof; ProcessSelf and ordinary IPC retain their 480-byte ceiling.
+ 16276	    pub(crate) fn prepare_current_audit_record_write(
+ 16277	        &self,
+ 16278	        local_va: u64,
+ 16279	    ) -> Result<CurrentUserRangePermit<'_>, KernelStatus> {
+ 16280	        self.prepare_bounded_current_user_range(
+ 16281	            local_va,
+ 16282	            shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES,
+ 16283	            CurrentUserAccess::Write,
+ 16284	            None,
+ 16285	        )
+ 16286	    }
+ 16287	
+ 16288	    fn prepare_bounded_current_user_range(
+ 16289	        &self,
+ 16290	        local_va: u64,
+ 16291	        bytes: usize,
+ 16292	        access: CurrentUserAccess,
+ 16293	        required_security_class: Option<MemorySecurityClass>,
+ 16294	    ) -> Result<CurrentUserRangePermit<'_>, KernelStatus> {
+ 16295	        if local_va == 0 || bytes == 0 {
+ 16296	            return Err(KernelStatus::InvalidDescriptor);
+ 16297	        }
+ 16298	        let bytes_u64 = u64::try_from(bytes).map_err(|_| KernelStatus::InvalidDescriptor)?;
+ 16299	        let end = local_va
+ 16300	            .checked_add(bytes_u64)
+ 16301	            .ok_or(KernelStatus::InvalidDescriptor)?;
+ 16302	        let last = end - 1;
+ 16303	        if !vm::is_canonical_va(local_va)
+ 16304	            || !vm::is_canonical_va(last)
+ 16305	            || !vm::same_canonical_half(local_va, last)
+ 16306	        {
+ 16307	            return Err(KernelStatus::InvalidDescriptor);
+ 16308	        }
+ 16309	
+ 16310	        let current = self
+ 16311	            .publication
+ 16312	            .current_execution()

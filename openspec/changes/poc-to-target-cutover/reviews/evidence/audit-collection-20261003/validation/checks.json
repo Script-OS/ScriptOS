@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "checked_utc": "2026-10-03T08:24:58Z",
+  "strict_validation": [
+    {
+      "name": "audit-record-current-evidence-reconciliation",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "audit-record-current-evidence-reconciliation",
+        "--strict"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "started_utc": "2026-10-03T08:23:15Z",
+      "ended_utc": "2026-10-03T08:23:15Z",
+      "rc": 0,
+      "stdout_file": "01-audit-record-current-evidence-reconciliation.stdout",
+      "stderr_file": "01-audit-record-current-evidence-reconciliation.stderr",
+      "stdout_sha256": "14499f45a4263771a585442744ab3ec19d40d49dfd8dac4bb0ac25f13eea2568",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "poc-to-target-cutover",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "started_utc": "2026-10-03T08:23:15Z",
+      "ended_utc": "2026-10-03T08:23:16Z",
+      "rc": 0,
+      "stdout_file": "02-poc-to-target-cutover.stdout",
+      "stderr_file": "02-poc-to-target-cutover.stderr",
+      "stdout_sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "openspec_metadata": {
+    "path": "openspec/changes/audit-record-current-evidence-reconciliation/.openspec.yaml",
+    "skip_specs_true": true
+  },
+  "proposal_tasks": {
+    "checked": 0,
+    "unchecked": 4,
+    "all_unchecked": true
+  },
+  "report_rows": {
+    "expected_count": 25,
+    "observed_count": 25,
+    "ids": [
+      "A01",
+      "A02",
+      "A03",
+      "A04",
+      "A05",
+      "A06",
+      "A07",
+      "A08",
+      "A09",
+      "A10",
+      "A11",
+      "A12",
+      "A13",
+      "A14",
+      "A15",
+      "A16",
+      "A17",
+      "A18",
+      "A19",
+      "A20",
+      "A21",
+      "A22",
+      "A23",
+      "A24",
+      "A25"
+    ],
+    "exact_A01_A25_unique": true
+  },
+  "local_markdown_links": {
+    "checked": 6,
+    "resolved": [
+      {
+        "source": "openspec/changes/audit-record-current-evidence-reconciliation/proposal.md",
+        "target": "../../../docs/interfaces/kernel-abi/audit-record-v1.1.md",
+        "resolved_path": "docs/interfaces/kernel-abi/audit-record-v1.1.md"
+      },
+      {
+        "source": "openspec/changes/audit-record-current-evidence-reconciliation/proposal.md",
+        "target": "../poc-to-target-cutover/reviews/20261003-audit-collection.md",
+        "resolved_path": "openspec/changes/poc-to-target-cutover/reviews/20261003-audit-collection.md"
+      },
+      {
+        "source": "openspec/changes/audit-record-current-evidence-reconciliation/proposal.md",
+        "target": "../native-uaccess-contract-reconciliation/proposal.md",
+        "resolved_path": "openspec/changes/native-uaccess-contract-reconciliation/proposal.md"
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-audit-collection.md",
+        "target": "../../audit-record-current-evidence-reconciliation/proposal.md",
+        "resolved_path": "openspec/changes/audit-record-current-evidence-reconciliation/proposal.md"
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-audit-collection.md",
+        "target": "evidence/audit-collection-20261003/README.md",
+        "resolved_path": "openspec/changes/poc-to-target-cutover/reviews/evidence/audit-collection-20261003/README.md"
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-audit-collection.md",
+        "target": "../../c4-runtime-acceptance-evidence/post-repair-acceptance.md",
+        "resolved_path": "openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md"
+      }
+    ],
+    "broken": [],
+    "pending": [],
+    "pending_note": null,
+    "sources": [
+      "openspec/changes/audit-record-current-evidence-reconciliation/proposal.md",
+      "openspec/changes/audit-record-current-evidence-reconciliation/design.md",
+      "openspec/changes/audit-record-current-evidence-reconciliation/tasks.md",
+      "openspec/changes/poc-to-target-cutover/reviews/20261003-audit-collection.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/audit-collection-20261003/README.md"
+    ]
+  },
+  "scope_checks": {
+    "skip_specs_true": true,
+    "scope_mentions_only_record_opening_and_acceptance_tail": true,
+    "no_new_duplicate_native_uaccess_or_interface_state_proposal": true,
+    "record_file_tracked_diff_absent": true,
+    "main_rust_tracked_diff_absent": true
+  },
+  "evidence_readme_present_at_check_time": true,
+  "issues": [],
+  "report_evidence_summary": {
+    "host_command_count_32_and_passed_42": true,
+    "six_overlap_declarations_not_run": true,
+    "one_new_reconciliation_proposal": true
+  },
+  "checker_note": "Initial substring predicate expected “仅同步” in proposal prose, while proposal says “仅立项同步”; verified exact proposal/task text and corrected predicate. No source document was changed."
+}

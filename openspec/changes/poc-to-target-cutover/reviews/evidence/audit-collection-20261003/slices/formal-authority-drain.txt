@@ -1,0 +1,110 @@
+ 10839	    #[cfg(target_arch = "riscv64")]
+ 10840	    unsafe fn resolve_formal_audit_authority(
+ 10841	        target: *mut Self,
+ 10842	        execution: &FormalFirstVuExecution,
+ 10843	        handle: RawHandle,
+ 10844	        required: Rights,
+ 10845	        deadline: Deadline,
+ 10846	    ) -> Result<(StartFact, BootGenerationId, Capability, WaitSourceId), KernelStatus> {
+ 10847	        let (start, root_index, _) =
+ 10848	            unsafe { Self::rebind_formal_current_ordinary_root(target, execution) }?;
+ 10849	        if root_index != shared::system_boot::C3_AUDIT_ROOT_INDEX
+ 10850	            || handle != shared::system_boot::audit_stream_handle()
+ 10851	        {
+ 10852	            return Err(KernelStatus::OperationDenied);
+ 10853	        }
+ 10854	        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+ 10855	        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+ 10856	        let generation = ledger.active_runtime_generation()?;
+ 10857	        let (_, receipt) = ledger.active_started_root_runtime_facts(start)?;
+ 10858	        let table = lifecycle.process_handle_table(start.process)?;
+ 10859	        table.validate_boot_publication(receipt.start_permit(), receipt.initial_handle_table())?;
+ 10860	        let capability = *table.resolve(handle, HandleType::AuditStream, required)?;
+ 10861	        if table.unique_occupied_handle_for_object(capability.object)? != Some((handle, capability))
+ 10862	        {
+ 10863	            return Err(KernelStatus::StalePermit);
+ 10864	        }
+ 10865	        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+ 10866	        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+ 10867	        let authority = InvocationAuthority::new(invocations, waits);
+ 10868	        let source = authority.authorize_audit_stream(
+ 10869	            capability.object,
+ 10870	            &start,
+ 10871	            generation,
+ 10872	            root_index,
+ 10873	            receipt.role(),
+ 10874	            receipt.initial_handle_table(),
+ 10875	        )?;
+ 10876	        capability
+ 10877	            .grant
+ 10878	            .permits(
+ 10879	                required,
+ 10880	                deadline,
+ 10881	                1,
+ 10882	                authority.current_revocation(capability.object)?,
+ 10883	            )
+ 10884	            .map_err(map_grant_use_error)?;
+ 10885	        Ok((start, generation, capability, source))
+ 10886	    }
+ 10887	
+ 10888	    /// One interrupt-disabled copyout transaction. All rejection paths retain the terminal
+ 10889	    /// record and readiness; only a complete 656-byte user copy consumes the prepared slot.
+ 10890	    #[cfg(target_arch = "riscv64")]
+ 10891	    #[inline(never)]
+ 10892	    pub(crate) unsafe fn dispatch_formal_audit_drain(
+ 10893	        target: *mut Self,
+ 10894	        execution: &FormalFirstVuExecution,
+ 10895	        request: CapInvokeRequest,
+ 10896	    ) -> Result<[u64; 3], KernelStatus> {
+ 10897	        use shared::kernel_abi::*;
+ 10898	        if request.control.operation().0 >= META_OPERATION_CLOSE.0 {
+ 10899	            return Err(KernelStatus::OperationDenied);
+ 10900	        }
+ 10901	        if request.control.operation() != AUDIT_STREAM_OPERATION_DRAIN {
+ 10902	            return Err(KernelStatus::UnsupportedOperation);
+ 10903	        }
+ 10904	        if request.control.mode() != InvokeMode::Receive
+ 10905	            || request.control.inline_count() != 2
+ 10906	            || request.control.attachment_count() != 0
+ 10907	            || request.deadline != AbsoluteDeadline::new(0, 0)
+ 10908	            || request.descriptor != RawHandle::INVALID
+ 10909	            || request.inline_words[1] != AUDIT_STREAM_RECORD_BYTES
+ 10910	        {
+ 10911	            return Err(KernelStatus::InvalidDescriptor);
+ 10912	        }
+ 10913	        let now = unsafe { Self::formal_boot_now(target) }?;
+ 10914	        let (start, _, _, _) = unsafe {
+ 10915	            Self::resolve_formal_audit_authority(
+ 10916	                target,
+ 10917	                execution,
+ 10918	                request.target,
+ 10919	                Rights::from_bits(AUDIT_STREAM_RIGHT_DRAIN),
+ 10920	                now,
+ 10921	            )
+ 10922	        }?;
+ 10923	        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+ 10924	        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+ 10925	        let mut authority = InvocationAuthority::new(invocations, waits);
+ 10926	        let mut prepared = MaybeUninit::uninit();
+ 10927	        unsafe { authority.prepare_terminal_audit_drain_into(prepared.as_mut_ptr())? };
+ 10928	        let prepared = unsafe { prepared.assume_init() };
+ 10929	        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+ 10930	        let permit = lifecycle.prepare_current_audit_record_write(request.inline_words[0])?;
+ 10931	        if permit.process() != start.process
+ 10932	            || permit.thread() != start.thread
+ 10933	            || permit.address_space() != start.address_space
+ 10934	            || permit.lifecycle_epoch() != start.lifecycle_epoch
+ 10935	            || permit.address_space_satp() != execution.address_space_satp()
+ 10936	        {
+ 10937	            return Err(KernelStatus::StalePermit);
+ 10938	        }
+ 10939	        let mut encoded = [0u8; shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES];
+ 10940	        prepared
+ 10941	            .record()
+ 10942	            .to_wire_record()?
+ 10943	            .encode_into(&mut encoded)
+ 10944	            .map_err(|_| KernelStatus::InvalidDescriptor)?;
+ 10945	        authority.revalidate_terminal_audit_drain(&prepared)?;
+ 10946	        crate::uaccess::copy_to_current_user(permit, &encoded)?;
+ 10947	        let _ = authority.commit_terminal_audit_drain(prepared);
+ 10948	        Ok([AUDIT_STREAM_RECORD_BYTES, 0, 0])

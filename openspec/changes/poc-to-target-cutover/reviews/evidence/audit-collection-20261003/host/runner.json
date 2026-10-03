@@ -1,0 +1,2658 @@
+{
+  "pre": "pre-run.json",
+  "post": "post-run.json",
+  "requested_primary_tests": 42,
+  "executed_commands": 32,
+  "selected": 42,
+  "passed": 42,
+  "failed": 0,
+  "ignored": 0,
+  "stopped": null,
+  "runs": [
+    {
+      "id": "01",
+      "package": "shared",
+      "filter": "audit_record::tests::",
+      "exact": false,
+      "expected_selected": 11,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "shared",
+        "--lib",
+        "audit_record::tests::",
+        "--",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:15:50.719201+00:00",
+      "end_utc": "2026-10-03T08:15:53.291436+00:00",
+      "rc": 0,
+      "stdout_file": "01.stdout",
+      "stderr_file": "01.stderr",
+      "stdout_sha256": "2bf839260d2cdec1d12952b71b4f612bcef520b4b404cf47cf6000d502d806bd",
+      "stderr_sha256": "ff4c0acd5f198e5cb6612f36b650b0a64bd8865601a259b8b19c5a81dc78a0a4",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 11 tests"
+      ],
+      "test_lines": [
+        "test audit_record::tests::decode_rejects_truncation_and_tail ... ok",
+        "test audit_record::tests::decodes_independent_delegated_bytes_with_zero_tick_received_time ... ok",
+        "test audit_record::tests::decodes_independent_root_bytes_without_received_time ... ok",
+        "test audit_record::tests::encode_matches_independent_canonical_bytes ... ok",
+        "test audit_record::tests::failed_encode_does_not_write_output ... ok",
+        "test audit_record::tests::framing_and_presence_tags_are_strict ... ok",
+        "test audit_record::tests::interface_identity_is_nonzero_but_opaque_hashes_allow_all_bits ... ok",
+        "test audit_record::tests::malformed_tags_identities_and_publication_are_rejected ... ok",
+        "test audit_record::tests::reserved_presence_residue_and_noncanonical_parent_are_rejected ... ok",
+        "test audit_record::tests::send_preserves_root_chain_and_has_no_received_time ... ok",
+        "test audit_record::tests::zero_revocation_words_are_valid_wire_facts ... ok"
+      ],
+      "test_names": [
+        "audit_record::tests::decode_rejects_truncation_and_tail",
+        "audit_record::tests::decodes_independent_delegated_bytes_with_zero_tick_received_time",
+        "audit_record::tests::decodes_independent_root_bytes_without_received_time",
+        "audit_record::tests::encode_matches_independent_canonical_bytes",
+        "audit_record::tests::failed_encode_does_not_write_output",
+        "audit_record::tests::framing_and_presence_tags_are_strict",
+        "audit_record::tests::interface_identity_is_nonzero_but_opaque_hashes_allow_all_bits",
+        "audit_record::tests::malformed_tags_identities_and_publication_are_rejected",
+        "audit_record::tests::reserved_presence_residue_and_noncanonical_parent_are_rejected",
+        "audit_record::tests::send_preserves_root_chain_and_has_no_received_time",
+        "audit_record::tests::zero_revocation_words_are_valid_wire_facts"
+      ],
+      "result_lines": [
+        "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 206 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 11,
+      "passed_count": 11,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 206,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "02",
+      "package": "shared",
+      "filter": "system_boot::tests::audit_initial_handles_and_spool_are_exact",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "shared",
+        "--lib",
+        "--features",
+        "boot-handoff",
+        "system_boot::tests::audit_initial_handles_and_spool_are_exact",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:15:53.329925+00:00",
+      "end_utc": "2026-10-03T08:15:57.243966+00:00",
+      "rc": 0,
+      "stdout_file": "02.stdout",
+      "stderr_file": "02.stderr",
+      "stdout_sha256": "f8b0f7db5333ca1dd6ecaaa8d88c03b5a98dd14cc0199a6c7e5be34f31ebf092",
+      "stderr_sha256": "a7a94d30289216e1c69d63f330a560952dcefba816d806027369610f8237da17",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test system_boot::tests::audit_initial_handles_and_spool_are_exact ... ok"
+      ],
+      "test_names": [
+        "system_boot::tests::audit_initial_handles_and_spool_are_exact"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 249 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 249,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "03",
+      "package": "shared",
+      "filter": "kernel_abi::tests::audit_stream_drain_has_one_exact_receive_shape",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "shared",
+        "--lib",
+        "kernel_abi::tests::audit_stream_drain_has_one_exact_receive_shape",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:15:57.282648+00:00",
+      "end_utc": "2026-10-03T08:15:57.306357+00:00",
+      "rc": 0,
+      "stdout_file": "03.stdout",
+      "stderr_file": "03.stderr",
+      "stdout_sha256": "2f7b96a1432b44e1cc4b40a3e26b8ca4f7ca0108d8505873b04fcc89f06dbfa2",
+      "stderr_sha256": "3f4493d526732c2cc1c90332e12c7f01b33d43b5412da9682c17f34e48e3bc4b",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test kernel_abi::tests::audit_stream_drain_has_one_exact_receive_shape ... ok"
+      ],
+      "test_names": [
+        "kernel_abi::tests::audit_stream_drain_has_one_exact_receive_shape"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 216 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 216,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "04",
+      "package": "runtime-native",
+      "filter": "trap::tests::audit_stream_calls_and_success_are_exact",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "runtime-native",
+        "--lib",
+        "trap::tests::audit_stream_calls_and_success_are_exact",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:15:57.344452+00:00",
+      "end_utc": "2026-10-03T08:15:58.987615+00:00",
+      "rc": 0,
+      "stdout_file": "04.stdout",
+      "stderr_file": "04.stderr",
+      "stdout_sha256": "2ae37102ee88e69de9a89e8156b28d4446b590ae18623425662e779b21bef939",
+      "stderr_sha256": "70ff41a29ea5e119bf8d485b254e6c255bea6ed5eef3ab432992a5c5e316bc93",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test trap::tests::audit_stream_calls_and_success_are_exact ... ok"
+      ],
+      "test_names": [
+        "trap::tests::audit_stream_calls_and_success_are_exact"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 14,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-01",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::audit_event_sequence_exhaustion_fails_closed_without_wrap",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::audit_event_sequence_exhaustion_fails_closed_without_wrap",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:15:59.025904+00:00",
+      "end_utc": "2026-10-03T08:16:17.603758+00:00",
+      "rc": 0,
+      "stdout_file": "inv-01.stdout",
+      "stderr_file": "inv-01.stderr",
+      "stdout_sha256": "016495bd087d380ee8c81cec1b545893ef010466c1def92f725e2cc2b0e91a69",
+      "stderr_sha256": "f3124cc04005fb7380d5e91f226a8a417d3f9c4567cce40971ee8ca4031b0257",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::audit_event_sequence_exhaustion_fails_closed_without_wrap ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::audit_event_sequence_exhaustion_fails_closed_without_wrap"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-02",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::unbound_audit_admission_rejects_create_without_effects",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::unbound_audit_admission_rejects_create_without_effects",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:17.647776+00:00",
+      "end_utc": "2026-10-03T08:16:17.713653+00:00",
+      "rc": 0,
+      "stdout_file": "inv-02.stdout",
+      "stderr_file": "inv-02.stderr",
+      "stdout_sha256": "a07eb73be7310f59df8152bf894610dce38082ecf85c1377a6fce98afadf5b48",
+      "stderr_sha256": "8bfb074999d3d157542d3fc4e7cba10cb1c4987857952652900c4bb477e94ac5",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::unbound_audit_admission_rejects_create_without_effects ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::unbound_audit_admission_rejects_create_without_effects"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-03",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::audit_installation_exhaustion_leaves_no_binding_and_replay_uses_one_source",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::audit_installation_exhaustion_leaves_no_binding_and_replay_uses_one_source",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:17.752635+00:00",
+      "end_utc": "2026-10-03T08:16:17.786422+00:00",
+      "rc": 0,
+      "stdout_file": "inv-03.stdout",
+      "stderr_file": "inv-03.stderr",
+      "stdout_sha256": "3ee3a26e5e4c2bd6e39888de01b9c1b1170679c4888c13b989c15ef6410f2b6d",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::audit_installation_exhaustion_leaves_no_binding_and_replay_uses_one_source ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::audit_installation_exhaustion_leaves_no_binding_and_replay_uses_one_source"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-04",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::failed_wait_source_allocation_does_not_consume_audit_admission",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::failed_wait_source_allocation_does_not_consume_audit_admission",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:17.822134+00:00",
+      "end_utc": "2026-10-03T08:16:17.856108+00:00",
+      "rc": 0,
+      "stdout_file": "inv-04.stdout",
+      "stderr_file": "inv-04.stderr",
+      "stdout_sha256": "ae2a269a726ae0ed8a0e7b52fbed78d220ba3afb06e03dbaf5cfea4e8e6e0cba",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::failed_wait_source_allocation_does_not_consume_audit_admission ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::failed_wait_source_allocation_does_not_consume_audit_admission"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-05",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::aborted_and_drained_records_do_not_return_audit_admission",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::aborted_and_drained_records_do_not_return_audit_admission",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:17.891557+00:00",
+      "end_utc": "2026-10-03T08:16:17.925945+00:00",
+      "rc": 0,
+      "stdout_file": "inv-05.stdout",
+      "stderr_file": "inv-05.stderr",
+      "stdout_sha256": "6fef5511b41f3931299d3c6da079df0d0bfd7861389980212650fcf97884faf8",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::aborted_and_drained_records_do_not_return_audit_admission ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::aborted_and_drained_records_do_not_return_audit_admission"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-06",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::cumulative_audit_capacity_failure_is_exact_effect_free_and_revalidated",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::cumulative_audit_capacity_failure_is_exact_effect_free_and_revalidated",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:17.964958+00:00",
+      "end_utc": "2026-10-03T08:16:17.998927+00:00",
+      "rc": 0,
+      "stdout_file": "inv-06.stdout",
+      "stderr_file": "inv-06.stderr",
+      "stdout_sha256": "40afac25ebcfb8618206c6f84e5e776ee9657593162391d31d0489b58a33c315",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::cumulative_audit_capacity_failure_is_exact_effect_free_and_revalidated ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::cumulative_audit_capacity_failure_is_exact_effect_free_and_revalidated"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-07",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::cumulative_audit_capacity_failure_preserves_nonempty_source_for_drain",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::cumulative_audit_capacity_failure_preserves_nonempty_source_for_drain",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:18.034478+00:00",
+      "end_utc": "2026-10-03T08:16:18.067929+00:00",
+      "rc": 0,
+      "stdout_file": "inv-07.stdout",
+      "stderr_file": "inv-07.stderr",
+      "stdout_sha256": "1f216b2d883515a98ed57faba4fe987a5c64a514eb2d83f14504ee34c9563c5b",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::cumulative_audit_capacity_failure_preserves_nonempty_source_for_drain ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::cumulative_audit_capacity_failure_preserves_nonempty_source_for_drain"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-08",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::non_cumulative_create_rejection_does_not_emit_audit_capacity_failure",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::non_cumulative_create_rejection_does_not_emit_audit_capacity_failure",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:18.104084+00:00",
+      "end_utc": "2026-10-03T08:16:18.137212+00:00",
+      "rc": 0,
+      "stdout_file": "inv-08.stdout",
+      "stderr_file": "inv-08.stderr",
+      "stdout_sha256": "aee3a3dedf1b31be306a87267db730ee8660d07fa9f248e4ff02837849d9f491",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::non_cumulative_create_rejection_does_not_emit_audit_capacity_failure ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::non_cumulative_create_rejection_does_not_emit_audit_capacity_failure"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-09",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::invalid_audit_admission_state_never_emits_capacity_failure",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::invalid_audit_admission_state_never_emits_capacity_failure",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:18.171465+00:00",
+      "end_utc": "2026-10-03T08:16:18.204914+00:00",
+      "rc": 0,
+      "stdout_file": "inv-09.stdout",
+      "stderr_file": "inv-09.stderr",
+      "stdout_sha256": "3691df735439cda6213f2a97c4bd2c7a1663dbcb5163f7eebcc87b2f02de8f11",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::invalid_audit_admission_state_never_emits_capacity_failure ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::invalid_audit_admission_state_never_emits_capacity_failure"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-10",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::full_terminal_audit_slots_do_not_emit_capacity_failure",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::full_terminal_audit_slots_do_not_emit_capacity_failure",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:18.241759+00:00",
+      "end_utc": "2026-10-03T08:16:18.274714+00:00",
+      "rc": 0,
+      "stdout_file": "inv-10.stdout",
+      "stderr_file": "inv-10.stderr",
+      "stdout_sha256": "9a7a143f359c1b48a90124d4ca6534db2594df3ffd0bd3b125b67f3305e6c4de",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::full_terminal_audit_slots_do_not_emit_capacity_failure ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::full_terminal_audit_slots_do_not_emit_capacity_failure"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-11",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::exact_audit_rebind_is_replay_but_change_and_overflow_are_rejected",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::exact_audit_rebind_is_replay_but_change_and_overflow_are_rejected",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:18.309661+00:00",
+      "end_utc": "2026-10-03T08:16:18.343925+00:00",
+      "rc": 0,
+      "stdout_file": "inv-11.stdout",
+      "stderr_file": "inv-11.stderr",
+      "stdout_sha256": "f7f830a2659d4ff8abd6a267fec877306d836a74fce96f4577d131eee74d9676",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::exact_audit_rebind_is_replay_but_change_and_overflow_are_rejected ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::exact_audit_rebind_is_replay_but_change_and_overflow_are_rejected"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-12",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::terminal_audit_drain_skips_active_holes_and_prepare_has_no_effect",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::terminal_audit_drain_skips_active_holes_and_prepare_has_no_effect",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:18.379660+00:00",
+      "end_utc": "2026-10-03T08:16:18.412638+00:00",
+      "rc": 0,
+      "stdout_file": "inv-12.stdout",
+      "stderr_file": "inv-12.stderr",
+      "stdout_sha256": "fbe7ff2f6072fe63a308af52b019f5e1a91cbe28958ff2e86a45972064b48845",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::terminal_audit_drain_skips_active_holes_and_prepare_has_no_effect ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::terminal_audit_drain_skips_active_holes_and_prepare_has_no_effect"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-13",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::audit_source_publishes_only_first_terminal_and_last_drain_clears_it",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::audit_source_publishes_only_first_terminal_and_last_drain_clears_it",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:18.448716+00:00",
+      "end_utc": "2026-10-03T08:16:18.483019+00:00",
+      "rc": 0,
+      "stdout_file": "inv-13.stdout",
+      "stderr_file": "inv-13.stderr",
+      "stdout_sha256": "9550a41634dcd4a3148a9f1906a47a11f9fc394e9cecc55309d50a2267f9fd93",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::audit_source_publishes_only_first_terminal_and_last_drain_clears_it ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::audit_source_publishes_only_first_terminal_and_last_drain_clears_it"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-14",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::prepared_last_audit_drain_stales_when_another_terminal_arrives",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::prepared_last_audit_drain_stales_when_another_terminal_arrives",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:18.518180+00:00",
+      "end_utc": "2026-10-03T08:16:18.552644+00:00",
+      "rc": 0,
+      "stdout_file": "inv-14.stdout",
+      "stderr_file": "inv-14.stderr",
+      "stdout_sha256": "4b969626001b9192881543102b0e85729c57afb22d3eb9858846a20c8952d452",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::prepared_last_audit_drain_stales_when_another_terminal_arrives ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::prepared_last_audit_drain_stales_when_another_terminal_arrives"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-15",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::stale_terminal_audit_drain_cannot_consume_reused_slot",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::stale_terminal_audit_drain_cannot_consume_reused_slot",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:18.588851+00:00",
+      "end_utc": "2026-10-03T08:16:18.625346+00:00",
+      "rc": 0,
+      "stdout_file": "inv-15.stdout",
+      "stderr_file": "inv-15.stderr",
+      "stdout_sha256": "000e0d4891e7f09ffe6827b93edcd22093181573b1f4a2abbb0c76b6e6873734",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::stale_terminal_audit_drain_cannot_consume_reused_slot ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::stale_terminal_audit_drain_cannot_consume_reused_slot"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-16",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::terminal_audit_drain_commit_releases_capacity_for_reuse",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::terminal_audit_drain_commit_releases_capacity_for_reuse",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:18.664848+00:00",
+      "end_utc": "2026-10-03T08:16:18.701084+00:00",
+      "rc": 0,
+      "stdout_file": "inv-16.stdout",
+      "stderr_file": "inv-16.stderr",
+      "stdout_sha256": "89af2158cabc710288d7c2091f1a22b641bed55732d49477a4f4980e656b7fa3",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::terminal_audit_drain_commit_releases_capacity_for_reuse ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::terminal_audit_drain_commit_releases_capacity_for_reuse"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-17",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::audit_capsule_is_reserved_before_dispatch_and_survives_invocation_reclaim",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::audit_capsule_is_reserved_before_dispatch_and_survives_invocation_reclaim",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:18.740144+00:00",
+      "end_utc": "2026-10-03T08:16:18.774811+00:00",
+      "rc": 0,
+      "stdout_file": "inv-17.stdout",
+      "stderr_file": "inv-17.stderr",
+      "stdout_sha256": "dbcdb17425d7980c88ce9ba920447e8041e38f6bdfae2fb938c5e9d99053f2cc",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::audit_capsule_is_reserved_before_dispatch_and_survives_invocation_reclaim ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::audit_capsule_is_reserved_before_dispatch_and_survives_invocation_reclaim"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-18",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::prepared_start_audit_projects_to_complete_canonical_wire_record",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::prepared_start_audit_projects_to_complete_canonical_wire_record",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:18.811185+00:00",
+      "end_utc": "2026-10-03T08:16:18.844929+00:00",
+      "rc": 0,
+      "stdout_file": "inv-18.stdout",
+      "stderr_file": "inv-18.stderr",
+      "stdout_sha256": "24f756423d97b062c37bfc2b67995c1d966457cbecb689be887dd52489e52e9a",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::prepared_start_audit_projects_to_complete_canonical_wire_record ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::prepared_start_audit_projects_to_complete_canonical_wire_record"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-19",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::prepared_send_audit_projects_absent_received_time_without_consuming_source",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::prepared_send_audit_projects_absent_received_time_without_consuming_source",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:18.881739+00:00",
+      "end_utc": "2026-10-03T08:16:18.916053+00:00",
+      "rc": 0,
+      "stdout_file": "inv-19.stdout",
+      "stderr_file": "inv-19.stderr",
+      "stdout_sha256": "b4c58ad1895eacf4bf1c9013e7f3aa03d9c32d2d3b7a24c0d70f65af332005e9",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::prepared_send_audit_projects_absent_received_time_without_consuming_source ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::prepared_send_audit_projects_absent_received_time_without_consuming_source"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-20",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::invalid_process_kind_rejects_wire_projection_without_consuming_source",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::invalid_process_kind_rejects_wire_projection_without_consuming_source",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:18.952600+00:00",
+      "end_utc": "2026-10-03T08:16:18.987585+00:00",
+      "rc": 0,
+      "stdout_file": "inv-20.stdout",
+      "stderr_file": "inv-20.stderr",
+      "stdout_sha256": "3307d04e06c42bf4434d7f42a27f4c5c233d88385c735365f7e1b5ac63bd61f0",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::invalid_process_kind_rejects_wire_projection_without_consuming_source ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::invalid_process_kind_rejects_wire_projection_without_consuming_source"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-21",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::live_audit_binding_survives_terminal_audit_drain_and_rejects_stale_generation",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::live_audit_binding_survives_terminal_audit_drain_and_rejects_stale_generation",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:19.028068+00:00",
+      "end_utc": "2026-10-03T08:16:19.064084+00:00",
+      "rc": 0,
+      "stdout_file": "inv-21.stdout",
+      "stderr_file": "inv-21.stderr",
+      "stdout_sha256": "c4863846f75d2c25204dc8d1190e5105d8630143ee61a2a741d6b5f97c5c1bb3",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::live_audit_binding_survives_terminal_audit_drain_and_rejects_stale_generation ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::live_audit_binding_survives_terminal_audit_drain_and_rejects_stale_generation"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-22",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::audit_stream_materialization_activation_and_release_are_generation_scoped",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::audit_stream_materialization_activation_and_release_are_generation_scoped",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:19.103388+00:00",
+      "end_utc": "2026-10-03T08:16:19.139412+00:00",
+      "rc": 0,
+      "stdout_file": "inv-22.stdout",
+      "stderr_file": "inv-22.stderr",
+      "stdout_sha256": "fe5f297f7820646358084d0d36d72fdaa8eca12e492731827be1100c1339a5e7",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::audit_stream_materialization_activation_and_release_are_generation_scoped ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::audit_stream_materialization_activation_and_release_are_generation_scoped"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "inv-23",
+      "package": "sos-kernel",
+      "filter": "invocation::tests::audit_stream_unpublished_return_advances_observation_generation",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "invocation::tests::audit_stream_unpublished_return_advances_observation_generation",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:19.179439+00:00",
+      "end_utc": "2026-10-03T08:16:19.214843+00:00",
+      "rc": 0,
+      "stdout_file": "inv-23.stdout",
+      "stderr_file": "inv-23.stderr",
+      "stdout_sha256": "48af9100a6a04c760f872939eb378577900e592d2337b643b68e45b7b9e66d41",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test invocation::tests::audit_stream_unpublished_return_advances_observation_generation ... ok"
+      ],
+      "test_names": [
+        "invocation::tests::audit_stream_unpublished_return_advances_observation_generation"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "ledger-01",
+      "package": "sos-kernel",
+      "filter": "boot_generation_ledger::runtime_gate_tests::audit_capacity_failure_is_first_cause_wakes_and_survives_later_root_loss",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "boot_generation_ledger::runtime_gate_tests::audit_capacity_failure_is_first_cause_wakes_and_survives_later_root_loss",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:19.253139+00:00",
+      "end_utc": "2026-10-03T08:16:19.290577+00:00",
+      "rc": 0,
+      "stdout_file": "ledger-01.stdout",
+      "stderr_file": "ledger-01.stderr",
+      "stdout_sha256": "d3ecdb8f34c43d040e69d7beefd68899619c881c982f769faf8a6d0c10f3a66b",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test boot_generation_ledger::runtime_gate_tests::audit_capacity_failure_is_first_cause_wakes_and_survives_later_root_loss ... ok"
+      ],
+      "test_names": [
+        "boot_generation_ledger::runtime_gate_tests::audit_capacity_failure_is_first_cause_wakes_and_survives_later_root_loss"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "ledger-02",
+      "package": "sos-kernel",
+      "filter": "boot_generation_ledger::runtime_gate_tests::audit_capacity_wait_drift_revalidation_has_no_ledger_effect",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "boot_generation_ledger::runtime_gate_tests::audit_capacity_wait_drift_revalidation_has_no_ledger_effect",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:19.329450+00:00",
+      "end_utc": "2026-10-03T08:16:19.365294+00:00",
+      "rc": 0,
+      "stdout_file": "ledger-02.stdout",
+      "stderr_file": "ledger-02.stderr",
+      "stdout_sha256": "ab019d47eaad7f569de33af27831b4a6736d689d48da0281d65e4a3eefe00d25",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test boot_generation_ledger::runtime_gate_tests::audit_capacity_wait_drift_revalidation_has_no_ledger_effect ... ok"
+      ],
+      "test_names": [
+        "boot_generation_ledger::runtime_gate_tests::audit_capacity_wait_drift_revalidation_has_no_ledger_effect"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "ledger-03",
+      "package": "sos-kernel",
+      "filter": "boot_generation_ledger::runtime_gate_tests::user_execution_admission_accepts_non_pm_failure_and_audit_capacity_first_causes",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "boot_generation_ledger::runtime_gate_tests::user_execution_admission_accepts_non_pm_failure_and_audit_capacity_first_causes",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:19.404537+00:00",
+      "end_utc": "2026-10-03T08:16:19.440341+00:00",
+      "rc": 0,
+      "stdout_file": "ledger-03.stdout",
+      "stderr_file": "ledger-03.stderr",
+      "stdout_sha256": "beb24e5d8387d116ab70aa2aa29b6da543b16e3b42528d1b2a44934a67bd89a2",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test boot_generation_ledger::runtime_gate_tests::user_execution_admission_accepts_non_pm_failure_and_audit_capacity_first_causes ... ok"
+      ],
+      "test_names": [
+        "boot_generation_ledger::runtime_gate_tests::user_execution_admission_accepts_non_pm_failure_and_audit_capacity_first_causes"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "ledger-04",
+      "package": "sos-kernel",
+      "filter": "boot_generation_ledger::runtime_gate_tests::unhealthy_pm_runtime_receipt_preserves_root_and_audit_capacity_first_causes",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "boot_generation_ledger::runtime_gate_tests::unhealthy_pm_runtime_receipt_preserves_root_and_audit_capacity_first_causes",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:19.480594+00:00",
+      "end_utc": "2026-10-03T08:16:19.516223+00:00",
+      "rc": 0,
+      "stdout_file": "ledger-04.stdout",
+      "stderr_file": "ledger-04.stderr",
+      "stdout_sha256": "fbc57d9b5b1356448a860b1a83cf11d26be23a1447f7d86a829cfd67b904762a",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test boot_generation_ledger::runtime_gate_tests::unhealthy_pm_runtime_receipt_preserves_root_and_audit_capacity_first_causes ... ok"
+      ],
+      "test_names": [
+        "boot_generation_ledger::runtime_gate_tests::unhealthy_pm_runtime_receipt_preserves_root_and_audit_capacity_first_causes"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    },
+    {
+      "id": "cap-01",
+      "package": "sos-kernel",
+      "filter": "capability::tests::audit_stream_is_nontransferable_and_typed_terminal_only",
+      "exact": true,
+      "expected_selected": 1,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "capability::tests::audit_stream_is_nontransferable_and_typed_terminal_only",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo",
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T08:16:19.553923+00:00",
+      "end_utc": "2026-10-03T08:16:19.587874+00:00",
+      "rc": 0,
+      "stdout_file": "cap-01.stdout",
+      "stderr_file": "cap-01.stderr",
+      "stdout_sha256": "326d3fafa322e9f60bd7c295e72c8f4bc881e30036e7f837d18c00ad3f092124",
+      "stderr_sha256": "1a75b1e3250dde663af1da026f4fc48522d8ffbb02088fd76a8557118b5edecc",
+      "cargo_binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 1 test"
+      ],
+      "test_lines": [
+        "test capability::tests::audit_stream_is_nontransferable_and_typed_terminal_only ... ok"
+      ],
+      "test_names": [
+        "capability::tests::audit_stream_is_nontransferable_and_typed_terminal_only"
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 995,
+      "input_sha256_after": {
+        "crates/system-services/src/bin/audit.rs": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+        "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+        "crates/runtime-native/src/trap.rs": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+        "crates/sos-kernel/src/invocation.rs": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+        "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+        "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+        "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+        "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+        "crates/sos-kernel/src/boot_start.rs": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+        "crates/sos-kernel/src/capability.rs": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+        "crates/runtime-native/audit-linker.ld": "e4f1eeb7a6ab02b45b4391c2654cf55fd31544d5c9a0512b491ab7a78e227800",
+        "crates/sos-kernel/src/uaccess.S": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+        "crates/sos-kernel/src/uaccess.rs": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8",
+        "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+        "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+        "crates/runtime-native/src/lib.rs": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+        "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+        "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+        "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "crates/runtime-native/Cargo.toml": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+        "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+        "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+        "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+      },
+      "head_after": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f"
+    }
+  ]
+}

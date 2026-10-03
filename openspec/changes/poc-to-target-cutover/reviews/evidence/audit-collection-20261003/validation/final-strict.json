@@ -1,0 +1,31 @@
+{
+  "reason": "README/plan owned entries added after initial strict checks",
+  "runs": [
+    {
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "audit-record-current-evidence-reconciliation",
+        "--strict"
+      ],
+      "rc": 0,
+      "start_utc": "2026-10-03T08:29:51.210167+00:00",
+      "end_utc": "2026-10-03T08:29:51.555923+00:00",
+      "stdout_file": "final-01-audit-record-current-evidence-reconciliation.stdout",
+      "stderr_file": "final-01-audit-record-current-evidence-reconciliation.stderr"
+    },
+    {
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict"
+      ],
+      "rc": 0,
+      "start_utc": "2026-10-03T08:29:51.555956+00:00",
+      "end_utc": "2026-10-03T08:29:51.746388+00:00",
+      "stdout_file": "final-02-poc-to-target-cutover.stdout",
+      "stderr_file": "final-02-poc-to-target-cutover.stderr"
+    }
+  ]
+}

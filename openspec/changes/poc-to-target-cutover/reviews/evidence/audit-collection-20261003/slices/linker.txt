@@ -1,0 +1,50 @@
+     1	/* ScriptOS Native RV64 Audit collector image. */
+     2	OUTPUT_ARCH(riscv)
+     3	ENTRY(_start)
+     4	
+     5	PROVIDE(__global_pointer$ = 0x800);
+     6	
+     7	PHDRS
+     8	{
+     9	    text PT_LOAD FLAGS(5);
+    10	    rodata PT_LOAD FLAGS(4);
+    11	    audit_spool PT_LOAD FLAGS(6);
+    12	    dynamic PT_DYNAMIC FLAGS(4);
+    13	    stack PT_GNU_STACK FLAGS(6);
+    14	}
+    15	
+    16	SECTIONS
+    17	{
+    18	    . = 0;
+    19	    .text : ALIGN(4K) {
+    20	        KEEP(*(.text.scriptos_native_entry))
+    21	        *(.text .text.*)
+    22	    } :text
+    23	
+    24	    . = ALIGN(4K);
+    25	    .dynsym : { *(.dynsym) } :rodata
+    26	    .gnu.hash : { *(.gnu.hash) } :rodata
+    27	    .hash : { *(.hash) } :rodata
+    28	    .dynamic : { *(.dynamic) } :rodata :dynamic
+    29	    .dynstr : { *(.dynstr) } :rodata
+    30	    .rela.dyn : { *(.rela.dyn) } :rodata
+    31	    .rodata : { *(.srodata .srodata.*) *(.rodata .rodata.*) } :rodata
+    32	
+    33	    .data : { *(.sdata .sdata.*) *(.data .data.*) } :audit_spool
+    34	    ASSERT(SIZEOF(.data) == 0, "ScriptOS Audit root must not emit writable data")
+    35	    .bss (NOLOAD) : { *(.sbss .sbss.*) *(.bss .bss.*) *(COMMON) } :audit_spool
+    36	    ASSERT(SIZEOF(.bss) == 0, "ScriptOS Audit root must not emit writable bss")
+    37	
+    38	    . = ALIGN(4K);
+    39	    .scriptos.audit.spool (NOLOAD) : ALIGN(4K) {
+    40	        __scriptos_audit_spool_start = ABSOLUTE(.);
+    41	        . += 1343488;
+    42	        __scriptos_audit_spool_end = ABSOLUTE(.);
+    43	    } :audit_spool
+    44	    ASSERT(SIZEOF(.scriptos.audit.spool) == 1343488,
+    45	           "ScriptOS Audit root requires one exact 2048-record spool")
+    46	
+    47	    . = ALIGN(4K);
+    48	    __scriptos_native_image_end = .;
+    49	    /DISCARD/ : { *(.eh_frame) *(.eh_frame_hdr) *(.debug*) *(.comment) *(.riscv.attributes) }
+    50	}

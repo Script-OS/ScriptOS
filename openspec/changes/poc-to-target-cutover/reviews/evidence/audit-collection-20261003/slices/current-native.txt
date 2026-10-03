@@ -1,0 +1,22 @@
+     1	# ScriptOS Native kernel ABI v10.0
+     2	
+     3	> Versioned normative specification。`KernelABIRevision=10`，不兼容旧 major。
+     4	> 可执行 wire 定义：`crates/shared/src/kernel_abi.rs` 与
+     5	> `crates/shared/src/memory_control_anonymous.rs`。
+     6	
+     7	本版固定匿名事务的 ACK 与空 Virtual Release。寄存器保存、trap frame、capability、
+     8	descriptor、deadline、FaultReceive/FaultReply、AuditStream 及其他未列出的线级条款，
+     9	沿用 [v9.1](native-abi-v9.1.md) 对应章节；其中当前 Native revision 一律由 10 取代。
+    10	这只是规格的引用关系，ELF requirement、装配、StartCommit 和 trap dispatch 均要求
+    11	exact revision 10，不存在 revision 9 decoder、协商或运行时回退。
+    12	
+    13	## MemoryControl op7
+    14	
+    15	仍使用原 Active MemoryControl authority、15-word descriptor 与 3-word observation。
+    16	method 保持 `Reserve=1 / Preserve=2 / Decommit=3`；请求除 action 外的字段组成完整
+    17	操作键，包括原 operation id、process/address-space generation、reservation、object、
+    18	mapping/epoch、GVA/length、page range 与 sealed import digest。ACK、Release 不能改键。
+    19	
+    20	| action | 值 | 允许的 method |
+    21	|---|---:|---|
+    22	| Prepare | 1 | Reserve / Preserve / Decommit |

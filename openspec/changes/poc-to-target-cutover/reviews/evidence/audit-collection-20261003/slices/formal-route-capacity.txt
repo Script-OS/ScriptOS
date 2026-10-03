@@ -1,0 +1,196 @@
+  8417	                continuation,
+  8418	                request,
+  8419	            )
+  8420	        },
+  8421	        (_, Some(HandleType::AuditStream)) => unsafe {
+  8422	            formal_handle_audit_drain(runtime, execution, trapped_frame, continuation, request)
+  8423	        },
+  8424	        (
+  8425	            shared::kernel_abi::PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
+  8426	            Some(HandleType::Process),
+  8427	        ) => unsafe {
+  8428	            formal_handle_ordinary_describe_boot_context(
+  8429	                runtime,
+  8430	                publication,
+  8431	                execution,
+  8432	                trapped_frame,
+  8433	                continuation,
+  8434	                request,
+  8435	            )
+  8436	        },
+  8437	        (_, Some(HandleType::Device)) => unsafe {
+  8438	            formal_handle_ordinary_device_request(
+  8439	                runtime,
+  8440	                publication,
+  8441	                execution,
+  8442	                trapped_frame,
+  8443	                continuation,
+  8444	                request,
+  8445	            )
+  8446	        },
+  8447	        _ => return_formal_reply(
+  8448	            runtime,
+  8449	            execution,
+  8450	            trapped_frame,
+  8451	            continuation,
+  8452	            formal_trap_failure(KernelStatus::UnsupportedOperation),
+  8453	        ),
+  8454	    }
+  8455	}
+  8456	
+  8457	#[cfg(target_arch = "riscv64")]
+  8458	#[inline(never)]
+  8459	unsafe fn formal_handle_audit_drain(
+  8460	    runtime: *mut FormalRuntime,
+  8461	    execution: &FormalFirstVuExecution,
+  8462	    trapped_frame: &NativeTrapFrame,
+  8463	    continuation: PreparedFormalTrapContinuation,
+  8464	    request: shared::kernel_abi::CapInvokeRequest,
+  8465	) -> ! {
+  8466	    let result =
+  8467	        match unsafe { FormalRuntime::dispatch_formal_audit_drain(runtime, execution, request) } {
+  8468	            Ok([a1, a2, a3]) => TrapResultWords {
+  8469	                words: [KernelStatus::Success as u64, a1, a2, a3],
+  8470	            },
+  8471	            Err(status) => formal_trap_failure(status),
+  8472	        };
+  8473	    return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+  8474	}
+  8475	
+  8476	#[cfg(target_arch = "riscv64")]
+  8477	#[inline(never)]
+  8478	unsafe fn formal_handle_ordinary_snapshot_control_buffer(
+  8479	    runtime: *mut FormalRuntime,
+  8480	    publication: *mut FormalPublicationState,
+  8481	    execution: &FormalFirstVuExecution,
+  8482	    trapped_frame: &NativeTrapFrame,
+  8483	    continuation: PreparedFormalTrapContinuation,
+  8484	    request: shared::kernel_abi::CapInvokeRequest,
+  8485	) -> ! {
+  8486	    let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+  8487	    let expected_target =
+  8488	        match unsafe { FormalRuntime::rebind_formal_current_ordinary_root(runtime, execution) } {
+  8489	            Ok((_, _, expected_target)) => expected_target,
+  8490	            Err(status) => {
+  8491	                return_formal_reply(
+  8492	                    runtime,
+  8493	                    execution,
+  8494	                    trapped_frame,
+  8495	                    continuation,
+  8496	                    formal_trap_failure(status),
+  8497	                );
+  8498	            }
+  8526	unsafe fn formal_handle_audit_capacity_failure(
+  8527	    runtime: *mut FormalRuntime,
+  8528	    publication: *mut FormalPublicationState,
+  8529	    execution: &FormalFirstVuExecution,
+  8530	    trapped_frame: &NativeTrapFrame,
+  8531	    continuation: PreparedFormalTrapContinuation,
+  8532	    failure: crate::invocation::AuditCapacityFailure,
+  8533	) -> ! {
+  8534	    let scratch = formal_mm_start_scratch_ptr();
+  8535	    let prepared = unsafe { core::ptr::addr_of_mut!((*scratch).prepared) }
+  8536	        .cast::<crate::boot_generation_ledger::PreparedBootAuditCapacityFailure<
+  8537	        PRODUCTION_THREAD_SLOTS,
+  8538	    >>();
+  8539	    let future = unsafe { core::ptr::addr_of_mut!((*scratch).future_wakes) }
+  8540	        .cast::<PreparedFormalFutureWakeBatch>();
+  8541	    let ledger = unsafe { FormalRuntime::boot_generation_ptr(runtime) };
+  8542	    let waits = unsafe { FormalRuntime::waits_ptr(runtime) };
+  8543	    let admission = (|| -> Result<(), KernelStatus> {
+  8544	        unsafe {
+  8545	            FormalRuntime::revalidate_formal_audit_capacity_failure(runtime, execution, &failure)
+  8546	        }?;
+  8547	        unsafe { &*ledger }
+  8548	            .preflight_audit_capacity_failure_with_wait_into(failure, unsafe { &*waits }, prepared)
+  8549	            .map_err(|_| KernelStatus::StalePermit)?;
+  8550	        unsafe { &*publication }.preflight_formal_future_wake_batch_into(
+  8551	            unsafe { &*prepared }.wait_preview(),
+  8552	            future,
+  8553	        )?;
+  8554	        unsafe {
+  8555	            FormalRuntime::revalidate_formal_audit_capacity_failure(runtime, execution, &failure)
+  8556	        }?;
+  8557	        if !formal_trap_hardware_matches(execution, trapped_frame)
+  8558	            || unsafe { &*publication }
+  8559	                .exact_current_handles(execution)
+  8560	                .is_err()
+  8561	        {
+  8562	            return Err(KernelStatus::StalePermit);
+  8563	        }
+  8564	        unsafe { &*ledger }
+  8565	            .revalidate_audit_capacity_failure_commit(unsafe { &*prepared }, unsafe { &*waits })
+  8566	            .map_err(|_| KernelStatus::StalePermit)?;
+  8567	        Ok(())
+  8568	    })();
+  8569	    if let Err(status) = admission {
+  8570	        unsafe { FormalMmStartScratch::empty(scratch) };
+  8571	        return_formal_reply(
+  8572	            runtime,
+  8573	            execution,
+  8574	            trapped_frame,
+  8575	            continuation,
+  8576	            formal_trap_failure(status),
+  8577	        );
+  8578	    }
+  8579	    let committed = unsafe { &mut *ledger }
+  8580	        .commit_audit_capacity_failure_in_place(unsafe { &mut *prepared }, unsafe { &mut *waits });
+  8581	    let (_, wakes) = committed.into_parts();
+  8582	    if wakes != *unsafe { &*future }.wakes() {
+  8583	        formal_runtime_stop();
+  8584	    }
+  8585	    unsafe { &mut *publication }
+  8586	        .commit_formal_future_wake_batch_in_place(unsafe { &mut *waits }, unsafe { &mut *future });
+  8587	    unsafe { FormalMmStartScratch::empty(scratch) };
+  8588	    return_formal_ordinary_terminal_reply(
+  8589	        runtime,
+  8590	        execution,
+  8591	        trapped_frame,
+  8592	        continuation,
+  8593	        formal_trap_failure(KernelStatus::AuditUnavailable),
+  8594	    )
+  8595	}
+  8625	                formal_runtime_stop();
+  8626	            }
+  8627	            unsafe {
+  8628	                formal_handle_audit_capacity_failure(
+  8629	                    runtime,
+  8630	                    publication,
+  8631	                    execution,
+  8632	                    trapped_frame,
+  8633	                    continuation,
+  8634	                    failure,
+  8635	                )
+  8636	            }
+  8637	        }
+  8638	        unsafe { FormalMmStartScratch::empty(scratch) };
+  8639	        return_formal_reply(
+  8640	            runtime,
+  8641	            execution,
+  8642	            trapped_frame,
+  8643	            continuation,
+  8644	            formal_trap_failure(status),
+  8645	        );
+  8646	    }
+  8647	    if let Err(status) = unsafe {
+  8648	        FormalRuntime::prepare_formal_ordinary_invoke_bulk_publication_in_place(
+  8649	            runtime,
+  8650	            prepared_slot,
+  8651	        )
+  8652	    } {
+  8653	        unsafe {
+  8654	            FormalRuntime::abort_formal_ordinary_invoke_start_in_place(runtime, prepared_slot);
+  8655	            FormalMmStartScratch::empty(scratch);
+  8656	        }
+  8657	        return_formal_reply(
+  8658	            runtime,
+  8659	            execution,
+  8660	            trapped_frame,
+  8661	            continuation,
+  8662	            formal_trap_failure(status),
+  8663	        );
+  8664	    }
+  8665	    let future_slot = unsafe {
+  8666	        core::ptr::addr_of_mut!((*scratch).future_wakes).cast::<PreparedFormalFutureWakeBatch>()
+  8667	    };
+  8668	    if let Err(status) = unsafe { &*publication }.preflight_formal_future_wake_batch_into(

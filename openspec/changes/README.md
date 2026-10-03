@@ -18,6 +18,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`dma-binding-key-generation-integrity/`](dma-binding-key-generation-integrity/proposal.md) | Device generation内DMA binding key递增与全等重试 | PROPOSED；第二pin的同/低key本地准入缺口已观察，主线未修；无第二HS bind/普通用户可达证明。 |
 | [`raw-store-current-evidence-reconciliation/`](raw-store-current-evidence-reconciliation/proposal.md) | STORE-1完整mount/Ready与transaction范围当前证据同步 | PROPOSED；仅限定状态段，两处八类说明待同步，正文/实现未改。 |
 | [`block-dma-mmio-ordering-integrity/`](block-dma-mmio-ordering-integrity/proposal.md) | VU block DMA发布到MMIO通知的硬件顺序 | PROPOSED；idx后缺少内存写→I/O写屏障，简化RV64 lowering已观察；无正式ELF/guest乱序故障，未修实现。 |
+| [`audit-record-current-evidence-reconciliation/`](audit-record-current-evidence-reconciliation/proposal.md) | Audit record当前typed stream接线及证据说明 | PROPOSED；当前入口仍写未激活/后续2.7，已与ABI/正式接线核对；仅文档同步，未实施。 |
 | [`raw-store-segment-generation-contract-reconciliation/`](raw-store-segment-generation-contract-reconciliation/proposal.md) | RawStore Free/Active的segment代际递增时机 | PROPOSED；架构回收时递增与格式激活时递增冲突，仅副本同步，不实施GC。 |
 | [`raw-store-receipt-admission-order-contract-reconciliation/`](raw-store-receipt-admission-order-contract-reconciliation/proposal.md) | RawStore Receipt准入自身metadata Read与业务效果顺序 | PROPOSED；限定准入I/O措辞，保持业务/Caller payload/COW/Write前置门，未实施。 |
 | [`wait-terminal-snapshot-integrity/`](wait-terminal-snapshot-integrity/proposal.md) | 普通发布进入 Terminal 保留序号、ordinary ACK 清终态 level | PROPOSED；两处隔离 host 复现已保全，主线修正未实施。 |
@@ -106,3 +107,5 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 [Persistent RawStore逐项审计](poc-to-target-cutover/reviews/20261003-persistent-raw-store.md)核对STORE-1、C3 task2.5、C4 task5.1/5.2/5.8与格式27项，未确认新的实现缺陷；过期当前证据、segment代际时机和Receipt准入I/O措辞分别立项、均PROPOSED未实施。六组101项唯一既有host tests通过，ScriptOS bin只静态核对；没有新guest/ELF/签名或普通用户执行。专属Cargo缓存650112KiB已清理，长期STORE-1/C5 apply不推进；并行M1设计改动不并入本次审计提交。
 
 Block数据面已按DEV-1、tasks 2.1/2.2/2.3/2.4/2.8/5.2/5.8与D123/D124核对24项，见[报告](poc-to-target-cutover/reviews/20261003-block-data-plane.md)。确认idx→MMIO通知顺序缺口，独立PROPOSED未实施；post-I/O Buffer复核疑点未证明正式成功Reply/RawStore恢复可达，不混入实现项目。8组host命令34项通过（27主范围+7辅助，原33项声明与额外filter命中差异保留），简化RV64 lowering编译RC0不等于正式block ELF/guest。专属926064KiB Cargo缓存已清理，主源码/权威正文/原task勾选/C5 apply未改。
+
+Audit collection已按AUDIT-1、tasks 2.6/2.7/2.8/5.8与D131/record/Native ABI核对25项，见[报告](poc-to-target-cutover/reviews/20261003-audit-collection.md)。未确认新实现缺陷，record当前接线/证据说明过期独立PROPOSED未实施。32条host命令42项通过（14 codec/helper、27 arena/ledger机制、1 capability机制），另外6项Wait/uaccess overlap未运行；Audit host空main不作collector证据。没有新guest/copyout/fault/签名验证；专属934548KiB Cargo缓存已清理，原Rust/ABI/预算/权威正文/task勾选/C5 apply保持原状。

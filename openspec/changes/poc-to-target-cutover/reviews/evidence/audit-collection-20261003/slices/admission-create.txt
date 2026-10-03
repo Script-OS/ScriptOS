@@ -1,0 +1,172 @@
+  1671	    fn preflight_audit_admission(
+  1672	        &self,
+  1673	        failure: &mut Option<AuditCapacityFailure>,
+  1674	    ) -> Result<u64, KernelStatus> {
+  1675	        let (generation, capacity, source) = self
+  1676	            .arena
+  1677	            .audit_admission
+  1678	            .ok_or(KernelStatus::AuditUnavailable)?;
+  1679	        let (source_sequence, readiness) = self
+  1680	            .waits
+  1681	            .source_snapshot(source)
+  1682	            .map_err(|_| KernelStatus::AuditUnavailable)?;
+  1683	        let has_terminal = self
+  1684	            .arena
+  1685	            .audit_slots
+  1686	            .iter()
+  1687	            .any(|slot| matches!(slot, InvocationAuditSlot::Terminal(_)));
+  1688	        if source_sequence > capacity
+  1689	            || readiness
+  1690	                != if has_terminal {
+  1691	                    AUDIT_RECORD_READABLE
+  1692	                } else {
+  1693	                    0
+  1694	                }
+  1695	        {
+  1696	            return Err(KernelStatus::AuditUnavailable);
+  1697	        }
+  1698	        let sequence = self.arena.next_audit_event_sequence;
+  1699	        if sequence == 0 || sequence > capacity {
+  1700	            if capacity.checked_add(1) == Some(sequence) {
+  1701	                *failure = Some(AuditCapacityFailure {
+  1702	                    generation,
+  1703	                    capacity,
+  1704	                    attempted_sequence: sequence,
+  1705	                });
+  1706	            }
+  1707	            return Err(KernelStatus::AuditUnavailable);
+  1708	        }
+  1709	        sequence
+  1710	            .checked_add(1)
+  1711	            .ok_or(KernelStatus::AuditUnavailable)
+  1712	    }
+  1713	
+  1714	    pub(crate) fn revalidate_audit_capacity_failure(
+  1715	        &self,
+  1716	        failure: &AuditCapacityFailure,
+  1717	    ) -> Result<(), KernelStatus> {
+  1718	        let (generation, capacity, source) = self
+  1719	            .arena
+  1720	            .audit_admission
+  1721	            .ok_or(KernelStatus::StalePermit)?;
+  1722	        let (source_sequence, readiness) = self
+  1723	            .waits
+  1724	            .source_snapshot(source)
+  1725	            .map_err(|_| KernelStatus::StalePermit)?;
+  1726	        let has_terminal = self
+  1727	            .arena
+  1728	            .audit_slots
+  1729	            .iter()
+  1730	            .any(|slot| matches!(slot, InvocationAuditSlot::Terminal(_)));
+  1731	        if generation != failure.generation
+  1732	            || capacity != failure.capacity
+  1733	            || capacity.checked_add(1) != Some(failure.attempted_sequence)
+  1734	            || self.arena.next_audit_event_sequence != failure.attempted_sequence
+  1735	            || source_sequence > capacity
+  1736	            || readiness
+  1737	                != if has_terminal {
+  1738	                    AUDIT_RECORD_READABLE
+  1739	                } else {
+  1740	                    0
+  1741	                }
+  1742	        {
+  1743	            return Err(KernelStatus::StalePermit);
+  1744	        }
+  1745	        Ok(())
+  1746	    }
+  1747	
+  1748	    fn preflight_delegation(
+  1749	        &self,
+  1750	        parent: ObjectRef,
+  1921	    pub(crate) fn create_with_audit_failure(
+  1922	        &mut self,
+  1923	        binding: InvocationBinding,
+  1924	        parent: Option<ObjectRef>,
+  1925	        now: Deadline,
+  1926	        failure: &mut Option<AuditCapacityFailure>,
+  1927	    ) -> Result<ObjectRef, KernelStatus> {
+  1928	        *failure = None;
+  1929	        self.validate_create_binding(binding, now)?;
+  1930	        let next_audit_event_sequence = self.preflight_audit_admission(failure)?;
+  1931	        let delegation = match parent {
+  1932	            Some(parent) => Some((parent, self.preflight_delegation(parent, binding)?)),
+  1933	            None => None,
+  1934	        };
+  1935	        let slot = self
+  1936	            .arena
+  1937	            .slots
+  1938	            .iter()
+  1939	            .position(|slot| matches!(slot, InvocationSlot::Vacant { .. }))
+  1940	            .ok_or(KernelStatus::ResourceExhausted)?;
+  1941	        let audit_slot = self
+  1942	            .arena
+  1943	            .audit_slots
+  1944	            .iter()
+  1945	            .position(|slot| matches!(slot, InvocationAuditSlot::Vacant))
+  1946	            .ok_or(KernelStatus::AuditUnavailable)?;
+  1947	        let charge_owner = delegation
+  1948	            .map(|(_, (_, context, _))| context.charge_owner)
+  1949	            .unwrap_or(binding.caller);
+  1950	        let charge_key = InvocationChargeKey::new(charge_owner, binding.charge_domain);
+  1951	        let charge_plan = self.preflight_charge_reservation(charge_key, binding.policy)?;
+  1952	        let generation = match self.arena.slots[slot] {
+  1953	            InvocationSlot::Vacant { next_generation } => next_generation,
+  1954	            InvocationSlot::Live(_) | InvocationSlot::Retired => unreachable!(),
+  1955	        };
+  1956	        let wait_source = self.waits.create_source()?;
+  1957	        self.commit_charge_reservation(charge_plan);
+  1958	        if let Some((parent, _)) = delegation {
+  1959	            self.commit_parent_reservation(parent, binding.policy.reservation);
+  1960	        }
+  1961	        let call = CallId {
+  1962	            slot: slot as u32,
+  1963	            generation,
+  1964	        };
+  1965	        let event = AuditEventId {
+  1966	            clock_epoch: now.clock_epoch,
+  1967	            sequence: self.arena.next_audit_event_sequence,
+  1968	        };
+  1969	        self.arena.next_audit_event_sequence = next_audit_event_sequence;
+  1970	        let context = match delegation {
+  1971	            Some((_, (parent_call, parent_context, limit))) => {
+  1972	                delegated_context(call, event, parent_call, parent_context, binding, limit)
+  1973	            }
+  1974	            None => first_hop_context(
+  1975	                call,
+  1976	                AuditTraceId {
+  1977	                    clock_epoch: event.clock_epoch,
+  1978	                    sequence: event.sequence,
+  1979	                },
+  1980	                binding,
+  1981	            ),
+  1982	        };
+  1983	        self.arena.audit_slots[audit_slot] = InvocationAuditSlot::Reserved(InvocationAuditDraft {
+  1984	            event,
+  1985	            context,
+  1986	            endpoint: binding.endpoint,
+  1987	            endpoint_epoch: binding.endpoint_epoch,
+  1988	            binding: binding.audit,
+  1989	            operation: binding.request.operation,
+  1990	            operation_units: binding.policy.operation_units,
+  1991	            request_attachment_count: binding.request.attachment_count,
+  1992	        });
+  1993	        self.arena.slots[slot] = InvocationSlot::Live(LiveInvocation {
+  1994	            generation,
+  1995	            call,
+  1996	            context,
+  1997	            audit_binding: binding.audit,
+  1998	            audit_slot,
+  1999	            charge_slot: charge_plan.slot,
+  2000	            charge_key,
+  2001	            parent,
+  2002	            delegated_reserved: InvocationBudgetSet::ZERO,
+  2003	            provider: binding.provider,
+  2004	            endpoint: binding.endpoint,
+  2005	            endpoint_epoch: binding.endpoint_epoch,
+  2006	            deadline: binding.deadline,
+  2007	            bulk_terminal_disposition: binding.policy.bulk_terminal_disposition,
+  2008	            request: binding.request,
+  2009	            wait_source,
+  2010	            revocation: binding.revocation,
+  2011	            references: if binding.expects_reply { 2 } else { 1 },
+  2012	            expects_reply: binding.expects_reply,

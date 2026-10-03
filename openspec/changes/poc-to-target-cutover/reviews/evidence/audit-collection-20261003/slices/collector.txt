@@ -1,0 +1,146 @@
+     1	//! C3 Audit root: drains the generation AuditStream into its fixed private spool.
+     2	
+     3	#![cfg_attr(target_os = "scriptos", no_std)]
+     4	#![cfg_attr(target_os = "scriptos", no_main)]
+     5	
+     6	#[cfg(target_os = "scriptos")]
+     7	use runtime_native::{
+     8	    trap::{
+     9	        invoke, AuditStreamDrainSuccess, BootMonotonicInstant, IpcWaitResult, KernelCallError,
+    10	        KernelCallSuccess, TrapCall,
+    11	    },
+    12	    StartupContext,
+    13	};
+    14	#[cfg(target_os = "scriptos")]
+    15	use shared::{
+    16	    kernel_abi::{AbsoluteDeadline, KernelStatus},
+    17	    startup_abi::StartupEnvironment,
+    18	    system_boot::{
+    19	        audit_boot_clock_handle, audit_failure_digest, audit_ready_contract_digest,
+    20	        audit_stream_handle, AUDIT_ENTRY_CONTRACT_ID, AUDIT_SPOOL_BYTES, AUDIT_SPOOL_RECORD_BYTES,
+    21	    },
+    22	};
+    23	
+    24	#[cfg(target_os = "scriptos")]
+    25	unsafe extern "C" {
+    26	    static mut __scriptos_audit_spool_start: u8;
+    27	}
+    28	
+    29	#[cfg(target_os = "scriptos")]
+    30	runtime_native::scriptos_native_entry!(audit_main);
+    31	
+    32	#[cfg(target_os = "scriptos")]
+    33	fn audit_main(context: StartupContext<'static>) -> ! {
+    34	    let data = context.data();
+    35	    let header = data.header();
+    36	    if header.entry_contract != AUDIT_ENTRY_CONTRACT_ID
+    37	        || header.argv_count != 0
+    38	        || header.environment != StartupEnvironment::NoEnvironment
+    39	        || data.require_absent_provisioning().is_err()
+    40	    {
+    41	        fail_before_ready(1, KernelStatus::AbiRevisionMismatch);
+    42	    }
+    43	    let ready = TrapCall::boot_root_ready(audit_ready_contract_digest())
+    44	        .unwrap_or_else(|status| fail_before_ready(2, status));
+    45	    invoke(ready)
+    46	        .and_then(KernelCallSuccess::expect_empty)
+    47	        .unwrap_or_else(|error| fail_before_ready(2, failure_status(error)));
+    48	
+    49	    let mut offset = 0u64;
+    50	    let mut readiness_sequence = 0u64;
+    51	    loop {
+    52	        let wait_for_record = if offset == AUDIT_SPOOL_BYTES {
+    53	            true
+    54	        } else {
+    55	            let end = offset
+    56	                .checked_add(AUDIT_SPOOL_RECORD_BYTES)
+    57	                .filter(|end| *end <= AUDIT_SPOOL_BYTES)
+    58	                .unwrap_or_else(|| fail_after_ready(3));
+    59	            let target = spool_address() + offset;
+    60	            let drain = TrapCall::audit_stream_drain(audit_stream_handle(), target)
+    61	                .unwrap_or_else(|_| fail_after_ready(4));
+    62	            match invoke(drain).and_then(AuditStreamDrainSuccess::from_call_success) {
+    63	                Ok(result) => {
+    64	                    if result.copied_bytes() != AUDIT_SPOOL_RECORD_BYTES {
+    65	                        fail_after_ready(4);
+    66	                    }
+    67	                    offset = end;
+    68	                    false
+    69	                }
+    70	                Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) => true,
+    71	                Err(_) => fail_after_ready(4),
+    72	            }
+    73	        };
+    74	        if wait_for_record {
+    75	            let deadline = service_deadline(1_000_000).unwrap_or_else(|_| fail_after_ready(5));
+    76	            let wait = TrapCall::wait_audit_stream_readable(
+    77	                audit_stream_handle(),
+    78	                readiness_sequence,
+    79	                deadline,
+    80	            )
+    81	            .unwrap_or_else(|_| fail_after_ready(5));
+    82	            match invoke(wait).and_then(IpcWaitResult::from_audit_stream_call_success) {
+    83	                Ok(observation) => readiness_sequence = observation.readiness_sequence(),
+    84	                Err(KernelCallError::Kernel(
+    85	                    KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+    86	                )) => {}
+    87	                Err(_) => fail_after_ready(5),
+    88	            }
+    89	        }
+    90	    }
+    91	}
+    92	
+    93	#[cfg(target_os = "scriptos")]
+    94	fn spool_address() -> u64 {
+    95	    let address: u64;
+    96	    // SAFETY: materialize the linker symbol relative to PC, as for Entropy's private pages.
+    97	    // A Rust static address would introduce a GOT and violate the zero-file-byte spool contract.
+    98	    unsafe {
+    99	        core::arch::asm!(
+   100	            "lla {address}, {symbol}",
+   101	            address = out(reg) address,
+   102	            symbol = sym __scriptos_audit_spool_start,
+   103	            options(nostack, nomem)
+   104	        );
+   105	    }
+   106	    address
+   107	}
+   108	
+   109	#[cfg(target_os = "scriptos")]
+   110	fn service_deadline(relative_ticks: u64) -> Result<AbsoluteDeadline, KernelCallError> {
+   111	    let call = TrapCall::clock_now(audit_boot_clock_handle()).map_err(KernelCallError::Kernel)?;
+   112	    invoke(call)
+   113	        .and_then(BootMonotonicInstant::from_call_success)?
+   114	        .checked_add_ticks(relative_ticks)
+   115	        .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+   116	}
+   117	
+   118	#[cfg(target_os = "scriptos")]
+   119	fn failure_status(error: KernelCallError) -> KernelStatus {
+   120	    match error {
+   121	        KernelCallError::Kernel(status) => status,
+   122	        _ => KernelStatus::AbiRevisionMismatch,
+   123	    }
+   124	}
+   125	
+   126	#[cfg(target_os = "scriptos")]
+   127	fn fail_before_ready(stage: u32, status: KernelStatus) -> ! {
+   128	    if let Ok(call) =
+   129	        TrapCall::boot_root_ready_failed(status as u32, audit_failure_digest(stage, status as u32))
+   130	    {
+   131	        let _ = invoke(call);
+   132	    }
+   133	    runtime_native::entry_contract_failure()
+   134	}
+   135	
+   136	#[cfg(target_os = "scriptos")]
+   137	fn fail_after_ready(stage: u32) -> ! {
+   138	    let _ = invoke(TrapCall::process_exit_declare(
+   139	        KernelStatus::WrongState as u32,
+   140	        stage,
+   141	    ));
+   142	    runtime_native::entry_contract_failure()
+   143	}
+   144	
+   145	#[cfg(not(target_os = "scriptos"))]
+   146	fn main() {}

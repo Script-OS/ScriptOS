@@ -1,0 +1,41 @@
+{
+  "operations": [
+    {
+      "path": "openspec/changes/README.md",
+      "baseline_head": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f",
+      "baseline_sha256": "7bfc3be6ad76a6ff22ac363c2d257110095d96cf4222ca773a62fa332f2f1272",
+      "worktree_before_sha256": "5d1f11b0315b28131975a59d30f161e84f09864570f8eda77bf027d10f226601",
+      "worktree_after_sha256": "b0f5135afc05dab18fd64e0cfe760b1edf117b76a783ef09ceb5a95de62377d6",
+      "candidate_sha256": "4c7adc2ec67a130323037a8cfa8b6b1f77d5623bb2646998fc290445998d7af4",
+      "candidate_file": "target/os-review-20261003/audit-collection-root/README.md.head-plus-audit",
+      "operations": [
+        {
+          "type": "insert_after",
+          "anchor": "| [`block-dma-mmio-ordering-integrity/`](block-dma-mmio-ordering-integrity/proposal.md) | VU block DMA发布到MMIO通知的硬件顺序 | PROPOSED；idx后缺少内存写→I/O写屏障，简化RV64 lowering已观察；无正式ELF/guest乱序故障，未修实现。 |\n",
+          "text": "| [`audit-record-current-evidence-reconciliation/`](audit-record-current-evidence-reconciliation/proposal.md) | Audit record当前typed stream接线及证据说明 | PROPOSED；当前入口仍写未激活/后续2.7，已与ABI/正式接线核对；仅文档同步，未实施。 |\n"
+        },
+        {
+          "type": "append",
+          "text": "\nAudit collection已按AUDIT-1、tasks 2.6/2.7/2.8/5.8与D131/record/Native ABI核对25项，见[报告](poc-to-target-cutover/reviews/20261003-audit-collection.md)。未确认新实现缺陷，record当前接线/证据说明过期独立PROPOSED未实施。32条host命令42项通过（14 codec/helper、27 arena/ledger机制、1 capability机制），另外6项Wait/uaccess overlap未运行；Audit host空main不作collector证据。没有新guest/copyout/fault/签名验证；专属934548KiB Cargo缓存已清理，原Rust/ABI/预算/权威正文/task勾选/C5 apply保持原状。\n"
+        }
+      ]
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "baseline_head": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f",
+      "baseline_sha256": "6543e7c60cc03ceb57289a0543bf1728ef8ba3a9c50a9c55a5c25234b76dac49",
+      "worktree_before_sha256": "34b2ac59f0e4d0ad9c5c4e2c46093668bf5498d7f05458815bd8183be1182086",
+      "worktree_after_sha256": "83c1059340b2a6fe158995b7e89fe015e9bb189861b8dadbb9d82d4e1c3f1c7e",
+      "candidate_sha256": "87f80830602445ffd274d791456acdc167d6338af7aebdb887c7b5ebf6d35400",
+      "candidate_file": "target/os-review-20261003/audit-collection-root/plan.md.head-plus-audit",
+      "operations": [
+        {
+          "type": "insert_after",
+          "anchor": "**当前独立审计（2026-10-03，Block数据面）**：按DEV-1、tasks 2.1/2.2/2.3/2.4/2.8/5.2/5.8与Device/D123/D124/RawStore合同核对24项。确认[DMA发布到MMIO通知顺序缺口](../block-dma-mmio-ordering-integrity/proposal.md)，PROPOSED、未实施；post-I/O Buffer复核疑点缺正式成功Reply/RawStore恢复可达性，不混入项目。8组实际host命令34项通过（27主范围+7辅助）；原33声明保留，第8组多1项formal_runtime helper单独对账。简化RV64 Release/volatile序列编译RC0，只说明lowering，非正式ScriptOS block ELF/guest/乱序复现。[完整报告与证据](reviews/20261003-block-data-plane.md)保存输入SHA、原日志、编号源码、选择差异与cleanup。专属Cargo缓存926064KiB已清理；未改Rust/ABI/预算/锁文件/权威正文/原tasks勾选，未签名或QEMU，不开放C5 apply，保留并行M1设计。\n",
+          "text": "\n**当前独立审计（2026-10-03，Audit collection）**：按AUDIT-1、tasks 2.6/2.7/2.8/5.8与D131、audit-record、Native v10.0继承的v9.1 typed stream核对25项。未确认新实现缺陷；[record当前接线/证据说明同步](../audit-record-current-evidence-reconciliation/proposal.md)为独立PROPOSED、未实施。32条既有host命令42项通过（codec/helper14、arena/ledger机制27、capability1），6项既有Wait/uaccess overlap不运行；bin host空main不算collector验证。[报告与证据](reviews/20261003-audit-collection.md)区分新host结果、静态formal copyout/activation与引用原C4故障对账。累计2048×656=328页，Drain不返还全代额度，Audit死亡不阻塞独立D90预留。专属934548KiB Cargo缓存已清理；未改主线Rust/原规格/原task勾选，未重新签名/QEMU；C5 durable/self-accounting及登录/shell/普通 `/app`/`/deps`门保持独立，不并入并行M1设计。\n"
+        }
+      ]
+    }
+  ],
+  "stage_rule": "HEAD plus owned operations only; full dirty shared files never staged"
+}

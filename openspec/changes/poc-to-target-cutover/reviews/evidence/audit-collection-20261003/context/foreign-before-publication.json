@@ -1,0 +1,29 @@
+{
+  "head": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f",
+  "sha256": {
+    "docs/architecture/foundations/authority-and-trust.md": "05e192e9153db25ba3cca5d88d8cc6f7567fe5e4abf963b3ba3ab362052219cf",
+    "docs/architecture/index.md": "6cf77c07c4bb60aeffa96b66783e9b45a7f0d78cc1366c9dffff0b0772691fb1",
+    "docs/architecture/kernel/ipc.md": "7ba9ee97459ef0e90f1c650857f1088c7c01db0dfc210743614998250166ea2b",
+    "docs/architecture/lifecycle/boot-and-initialization.md": "b45bb776caa79c84494dfedac86921c73e093daa5783a69694319d4e2cf2d51d",
+    "docs/architecture/lifecycle/service-startup.md": "5242621f179440fea25645dbd47bc7078cf76fe3a280d0e692dd7c4c3bcbfe30",
+    "docs/architecture/storage/hivebase-layout.md": "3d4b9eab60b95da44f91d39af4de7b72a186cea16b390ea9ce5638ec96896094",
+    "docs/architecture/system-model/layer-model.md": "7cac1bc7c958239d0fb0ab3ae1f9afa4f624c96d11c2124373dd2d92128f566d",
+    "docs/architecture/system-services/identity-and-credentials.md": "4ad2dfaf88f0700454e3d5770be429f5224a69b1c3b084a61d583ee09966b145",
+    "docs/architecture/system-services/memory-service.md": "797510f314a21ca9cb02cf6b0b86eb2516e5d5c2114bac5b4fd32ef4b59de90d",
+    "docs/architecture/system-services/process-manager.md": "5004aadc084b4b5fc073e86a3b8d4f35675374c6abab6f4541c89787c936c4b8",
+    "docs/architecture/workspace/lifecycle.md": "13a479537def4f5abb2b8a020fff580b741e2a5d359da069cc30d913f5717c2a",
+    "docs/decisions/D125-machine-generation-manifest.md": "78eefac3732e37f8827508f6a5d135d6697816befff8c7642034cfce08ac9254",
+    "docs/decisions/D128-interactive-activation.md": "c887db3689d96a6d74748468a1ee7a7f88aaab1246427d79562cd14e8d5a0491",
+    "docs/decisions/D131-startup-audit-collection.md": "efa8b69ce3d1083fed7778b411f201befaf97f5a665767cbb1b636cca4f60ec2",
+    "docs/decisions/index.md": "56c557844bc4cffc4d5742da48c4e183bd7d51dd8f749dd8cb467899b9f611e1",
+    "docs/roadmap/milestones/m1.md": "bd8dafed00b38f76d66129c43163e4cdee8efa3d4adaf96d678cb064cb0f481d",
+    "openspec/changes/README.md": "5d1f11b0315b28131975a59d30f161e84f09864570f8eda77bf027d10f226601",
+    "openspec/changes/c5-durable-audit-delivery/design.md": "e1d6eef3af1cc45589f219a1a9e704d709ba491717c47cfd4288eb8ebaeb1f53",
+    "openspec/changes/c5-durable-audit-delivery/proposal.md": "15508a30073c1cb940d1f2c7e8ec261d7cc674ca1e5db81181be1b512bd6f63e",
+    "openspec/changes/c5-durable-audit-delivery/tasks.md": "119fea20d983ef3dbbe5fc0a5d0d0d4d01f894a6f6c6312e7b7825a3d88cf7ef",
+    "openspec/changes/poc-to-target-cutover/design.md": "88838388bbb157b886739fb7f0187a6722033317f745b57bcca808bb709c2db7",
+    "openspec/changes/poc-to-target-cutover/plan.md": "34b2ac59f0e4d0ad9c5c4e2c46093668bf5498d7f05458815bd8183be1182086",
+    "openspec/changes/poc-to-target-cutover/proposal.md": "127a21aafe5c8324b0d19b7ec9479bb781485e8ddc046ba883d53165705665de",
+    "openspec/changes/poc-to-target-cutover/tasks.md": "7cf1ed8f3a933c36cfb9faff036d8dc364309f5e76cf09c7c2b8ab85c5f81c75"
+  }
+}

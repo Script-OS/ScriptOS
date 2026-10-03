@@ -1,0 +1,14 @@
+{
+  "du_before_stdout": "934548\t/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo\n",
+  "du_before_stderr": "",
+  "du_before_rc": 0,
+  "rm_argv": [
+    "rm",
+    "-rf",
+    "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/audit-collection-cargo"
+  ],
+  "rm_rc": 0,
+  "start_utc": "2026-10-03T08:16:19.631886+00:00",
+  "end_utc": "2026-10-03T08:16:19.779504+00:00",
+  "absent_after": true
+}
