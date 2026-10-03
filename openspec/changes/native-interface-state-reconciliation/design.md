@@ -10,6 +10,8 @@
 
 拟将 notes offset 72 的“当前7”和 semantic profile 的当前 KernelABIRevision=7 改为精确 10，并引用 v10.0 及其继承规则。NativeAbiId v2 的 LP64/StartupData 语义与 KernelABIRevision 独立；requirement 正文继续以完整 bytes 摘要绑定当前 exact revision，不自行重新分配标识。
 
+Boot ELF E21补充同因的RootImagePlan producer当前字段：boot-bundle §2.6应与实际root producer及checked SoS准入的KernelABIRevision=10一致。formal kernel plan中的ScriptOsKernelImageAbiRevision=1、KernelBootstrapAbiRevision=1和root loader/startup各自revision仍保持独立；不做全文件数字替换，不重建产物。
+
 证据段按当前 task 4.2 和 C4 出口引用已有完整 self/profile/provenance、合法 host provider closure、source-bound unsealed LoadPlan/identity corpus。保留真正未完成的 runtime MM 安装/封页、ordinary launch/initial handles、namespace/VFS、登录与 shell，以及 NATIVE-1 后置支持集。不得把 host materialized buffer 或静态 `/app`/`/deps` 描述视为执行授权。
 
 ## Risks / Trade-offs

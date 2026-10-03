@@ -1,0 +1,9 @@
+{
+  "original_count": 12,
+  "corrected_count": 13,
+  "omitted_case": "root-control",
+  "reason": "libtest prefix and first OBS occupy one line; startswith incorrectly omitted it",
+  "original_sha256": "dd05ceadb8598ebf6fcde832dc5bcb20b44e616e8aa056a0e27eea006356b442",
+  "actual_stdout_sha256": "1be69573281f2adcb2304f849f60214957b42559517225fe1a335417e62c1215",
+  "no_reexecution": true
+}

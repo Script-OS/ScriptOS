@@ -1,0 +1,8 @@
+{
+  "crates/sos-kernel/src/boot_generation.rs": "93a869bba92c0b178baafe52b40104c497c91f3cf54d8e7dffeec39fdf5d780f",
+  "docs/interfaces/kernel-abi/native-abi-v10.0.md": "2e7503e2649a07f8ac6caf3b29f4c2a5ef3ff89e04783b6cdcc9eee9329e03ae",
+  "openspec/changes/native-interface-state-reconciliation/proposal.md": "835e9df59769ee60003e915bcb6aef35b05b9efffad8e3b2a1f8f3c155d5007c",
+  "openspec/changes/native-interface-state-reconciliation/design.md": "d90be40021b81c89c2feddcc3e8de55d3212aed19d278c68f26c47416965709c",
+  "openspec/changes/native-interface-state-reconciliation/tasks.md": "f3799996b853ce129f94a8cd580b8f85cc103779f685869ea7c0b2ba70e581a2",
+  "openspec/changes/native-interface-state-reconciliation/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15"
+}

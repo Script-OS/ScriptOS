@@ -145,3 +145,5 @@ Audit collection已按AUDIT-1、tasks 2.6/2.7/2.8/5.8与D131/record/Native ABI�
 [IPC生命周期逐项审计](poc-to-target-cutover/reviews/20261003-ipc-lifecycle.md)核对28项Start/FIFO、Receive、Reply、Cancel/deadline、结果与provider死亡边界，未确认新的实现缺陷；IPC无日期的composite/registry/receipt缺失陈述纳入原Capability当前证据同步提案，PROPOSED未实施。53条exact host命令通过53项唯一测试，19项声明未运行；106份原始日志保全，专属Cargo缓存已清理，不代签VU/普通应用或C5 apply。
 
 PowerControl、关机/重启已按POWER-1/2/3、D99及最新D136/D138核对24项，见[报告](poc-to-target-cutover/reviews/20261003-power-shutdown.md)。正式受权poweroff/reboot与持久关闭协议尚未实现，既有C5 orderly-shutdown覆盖这些缺口，本轮没有重复立项。formal HS未知扩展失败关闭、旧SRST级联、D90后WFI与盘格式Closed分别记录；5项相邻测试声明未运行。最小关机保证已确认，精确wire/停止依赖/资源继续设计，生产apply未开；未生成Cargo缓存。
+
+[Boot ELF离线准入与page template逐项审计](poc-to-target-cutover/reviews/20261003-boot-elf.md)核对26项，确认分配前有界准入、formal入口边界一致性两个P2，分别PROPOSED未实施；Root当前ABI数字漂移补入原文档同步提案。49项唯一既有host tests通过、1项ignored，13条实际producer/allocator观察保全；首次harness配置/锁/metadata失败与OBS提取修正原样保存。没有guest/签名或普通/app/deps执行证据，C5 apply未开。

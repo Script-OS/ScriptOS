@@ -1,0 +1,1219 @@
+{
+  "schema": "scriptos.boot-elf-independent-mechanical-check.v1",
+  "scope": "Deterministic evidence consistency only. No architecture correctness finding and no guest-execution claim.",
+  "frozen_inputs": {
+    "baseline_path": "target/os-review-20261003/boot-elf-root/baseline.json",
+    "expected_count": 94,
+    "source_sha256_checks": {
+      "before": "all 94 matched",
+      "after": "all 94 matched"
+    },
+    "final_mismatches": []
+  },
+  "test_log_verification": {
+    "runs": {
+      "17": {
+        "meta_file": "host/run-17.json",
+        "argv": [
+          "/Users/lordcasser/.cargo/bin/rustup",
+          "run",
+          "stable",
+          "cargo",
+          "test",
+          "--manifest-path",
+          "target/os-review-20261003/boot-elf-host/Cargo.toml",
+          "--locked",
+          "--offline",
+          "--target",
+          "aarch64-apple-darwin",
+          "--lib"
+        ],
+        "returncode": 0,
+        "stdout_sha256": "c52202a8f0ce974fb2a03411188817ed4688a143a7052ce9de98c057a7261594",
+        "passed_count": 32,
+        "ignored_count": 1,
+        "passed_names": [
+          "kernel_bootstrap::tests::invalid_wx_plan_has_no_output",
+          "elf_page_template::tests::formal_dynamic_policy_binds_relaent_size_and_relacount",
+          "boot_root::tests::c3_startup_data_is_revision_two_with_absent_provisioning",
+          "boot_root::tests::all_three_root_objects_round_trip_through_the_shared_decoder",
+          "elf_page_template::tests::no_relocation_policy_rejects_a_second_dynamic_program_header",
+          "elf_page_template::tests::formal_dynamic_policy_rejects_duplicate_unsorted_and_truncated_metadata",
+          "boot_root::tests::invalid_mapping_or_handle_order_produces_no_artifact",
+          "boot_root::tests::package_and_assembler_startup_data_carry_typed_selectors",
+          "elf_page_template::tests::formal_dynamic_policy_rejects_loader_and_alternate_relocation_tags",
+          "kernel_bootstrap::tests::plan_roundtrips_through_shared_decoder",
+          "root_elf::tests::assembler_requires_two_named_ordinary_pages",
+          "root_elf::tests::assembler_rejects_aliased_extra_or_nonabsolute_windows",
+          "root_elf::tests::block_driver_classifies_only_dma_and_stack_as_system_secret",
+          "root_elf::tests::audit_spool_requires_the_unique_named_exact_zeroed_mapping",
+          "root_elf::tests::driver_dma_mapping_requires_the_unique_declared_zeroed_load",
+          "root_elf::tests::dynamic_tls_unknown_headers_and_zero_package_fail_closed",
+          "root_elf::tests::credential_requires_exact_secret_and_identity_windows",
+          "elf_page_template::tests::formal_rela_fixture_is_admitted_by_the_kernel_template",
+          "root_elf::tests::entropy_elf_requires_exact_secret_and_control_windows",
+          "elf_page_template::tests::formal_text_bytes_requires_exact_local_hidden_absolute_symbol",
+          "root_elf::tests::identity_rejects_nonzero_length_or_nonabsolute_raw_window",
+          "root_elf::tests::package_and_assembler_reject_absent_or_cross_kind_startup",
+          "root_elf::tests::entropy_elf_rejects_missing_alias_bad_shape_and_extra_writable_loads",
+          "root_elf::tests::identity_requires_the_named_exact_raw_page",
+          "kernel_elf::tests::fixed_address_wx_and_page_alias_fail_closed",
+          "root_elf::tests::package_rejects_nonzero_length_or_nonabsolute_raw_window",
+          "root_elf::tests::rv64_pie_becomes_canonical_wired_root_pair",
+          "root_elf::tests::package_requires_the_named_exact_raw_page",
+          "root_elf::tests::raw_store_bulk_mappings_require_two_distinct_declared_zeroed_loads",
+          "kernel_elf::tests::rv64_pie_becomes_page_complete_kernel_pair",
+          "root_elf::tests::raw_store_staging_is_an_exact_secret_scratch_tail",
+          "elf_page_template::tests::formal_rela_malformed_host_corpus_fails_closed"
+        ],
+        "ignored_names": [
+          "root_elf::tests::credential_real_elf_has_the_formal_root_shape"
+        ],
+        "source_declarations_match": true,
+        "declared_ignored_status_matches": true
+      },
+      "19": {
+        "meta_file": "host/run-19.json",
+        "argv": [
+          "/Users/lordcasser/.cargo/bin/rustup",
+          "run",
+          "stable",
+          "cargo",
+          "test",
+          "--manifest-path",
+          "target/os-review-20261003/boot-elf-host/Cargo.toml",
+          "-p",
+          "shared",
+          "--locked",
+          "--offline",
+          "--target",
+          "aarch64-apple-darwin",
+          "--lib",
+          "boot_kernel::tests"
+        ],
+        "returncode": 0,
+        "stdout_sha256": "fe48ca136510b1c551c2ab8391b2663d60fe9e580bfd726afc0606fd925f0ee5",
+        "passed_count": 5,
+        "ignored_count": 0,
+        "passed_names": [
+          "boot_kernel::tests::bootstrap_entry_registers_reserve_future_extension_shape",
+          "boot_kernel::tests::binding_and_materialized_digests_are_domain_separated",
+          "boot_kernel::tests::stack_page_table_and_overlap_rules_fail_closed",
+          "boot_kernel::tests::canonical_kernel_plan_decodes",
+          "boot_kernel::tests::revisions_wx_entry_and_source_packing_fail_closed"
+        ],
+        "ignored_names": [],
+        "source_declarations_match": true,
+        "declared_ignored_status_matches": true
+      },
+      "20": {
+        "meta_file": "host/run-20.json",
+        "argv": [
+          "/Users/lordcasser/.cargo/bin/rustup",
+          "run",
+          "stable",
+          "cargo",
+          "test",
+          "--manifest-path",
+          "target/os-review-20261003/boot-elf-host/Cargo.toml",
+          "-p",
+          "shared",
+          "--locked",
+          "--offline",
+          "--target",
+          "aarch64-apple-darwin",
+          "--lib",
+          "boot_root::tests"
+        ],
+        "returncode": 0,
+        "stdout_sha256": "bb82b15039e373d8424257498de183c4bfa6505e2bf67cfba06529fa2dc4bff1",
+        "passed_count": 12,
+        "ignored_count": 0,
+        "passed_names": [
+          "boot_root::tests::boot_monotonic_clock_intent_accepts_only_the_v1_contract",
+          "boot_root::tests::memory_control_intent_is_exact_root_pinned_v3_and_storage_authority_is_rejected",
+          "boot_root::tests::contexts_and_handles_reject_reserved_identity_and_authority_shape",
+          "boot_root::tests::device_intent_is_symbolic_bounded_and_nontransferable",
+          "boot_root::tests::initial_handle_lookup_uses_the_process_local_slot",
+          "boot_root::tests::audit_stream_intent_is_exact_root_pinned_and_v3_is_rejected",
+          "boot_root::tests::image_plan_permissions_strip_security_class_from_internal_flags",
+          "boot_root::tests::process_self_intent_accepts_only_the_native_v2_contract_and_known_right_subsets",
+          "boot_root::tests::image_plan_rejects_wx_sparse_stack_source_alias_and_hidden_tail",
+          "boot_root::tests::image_plan_rejects_unknown_and_high_security_class_bits",
+          "boot_root::tests::canonical_root_plans_decode_without_native_layout",
+          "boot_root::tests::root_image_bytes_reject_noncanonical_startup_data"
+        ],
+        "ignored_names": [],
+        "source_declarations_match": true,
+        "declared_ignored_status_matches": true
+      }
+    },
+    "passed_unique_count": 49,
+    "passed_occurrence_count": 49,
+    "ignored_count": 1,
+    "source_declared_test_count": 50,
+    "all_logged_tests_resolve_to_frozen_source": true,
+    "all_source_declarations_have_name": true,
+    "all_pass_ids_unique": true,
+    "ignored_source_declarations": [
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::credential_real_elf_has_the_formal_root_shape",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "credential_real_elf_has_the_formal_root_shape",
+          "attribute_line": 1757,
+          "function_line": 1759,
+          "ignored": true
+        }
+      }
+    ],
+    "pass_tests": [
+      {
+        "family": "packaging",
+        "qualified_test": "kernel_bootstrap::tests::invalid_wx_plan_has_no_output",
+        "source_file": "crates/packaging/src/kernel_bootstrap.rs",
+        "source_decl": {
+          "name": "invalid_wx_plan_has_no_output",
+          "attribute_line": 204,
+          "function_line": 205,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "elf_page_template::tests::formal_dynamic_policy_binds_relaent_size_and_relacount",
+        "source_file": "crates/packaging/src/elf_page_template.rs",
+        "source_decl": {
+          "name": "formal_dynamic_policy_binds_relaent_size_and_relacount",
+          "attribute_line": 1536,
+          "function_line": 1537,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "boot_root::tests::c3_startup_data_is_revision_two_with_absent_provisioning",
+        "source_file": "crates/packaging/src/boot_root.rs",
+        "source_decl": {
+          "name": "c3_startup_data_is_revision_two_with_absent_provisioning",
+          "attribute_line": 458,
+          "function_line": 459,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "boot_root::tests::all_three_root_objects_round_trip_through_the_shared_decoder",
+        "source_file": "crates/packaging/src/boot_root.rs",
+        "source_decl": {
+          "name": "all_three_root_objects_round_trip_through_the_shared_decoder",
+          "attribute_line": 374,
+          "function_line": 375,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "elf_page_template::tests::no_relocation_policy_rejects_a_second_dynamic_program_header",
+        "source_file": "crates/packaging/src/elf_page_template.rs",
+        "source_decl": {
+          "name": "no_relocation_policy_rejects_a_second_dynamic_program_header",
+          "attribute_line": 1590,
+          "function_line": 1591,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "elf_page_template::tests::formal_dynamic_policy_rejects_duplicate_unsorted_and_truncated_metadata",
+        "source_file": "crates/packaging/src/elf_page_template.rs",
+        "source_decl": {
+          "name": "formal_dynamic_policy_rejects_duplicate_unsorted_and_truncated_metadata",
+          "attribute_line": 1574,
+          "function_line": 1575,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "boot_root::tests::invalid_mapping_or_handle_order_produces_no_artifact",
+        "source_file": "crates/packaging/src/boot_root.rs",
+        "source_decl": {
+          "name": "invalid_mapping_or_handle_order_produces_no_artifact",
+          "attribute_line": 410,
+          "function_line": 411,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "boot_root::tests::package_and_assembler_startup_data_carry_typed_selectors",
+        "source_file": "crates/packaging/src/boot_root.rs",
+        "source_decl": {
+          "name": "package_and_assembler_startup_data_carry_typed_selectors",
+          "attribute_line": 471,
+          "function_line": 472,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "elf_page_template::tests::formal_dynamic_policy_rejects_loader_and_alternate_relocation_tags",
+        "source_file": "crates/packaging/src/elf_page_template.rs",
+        "source_decl": {
+          "name": "formal_dynamic_policy_rejects_loader_and_alternate_relocation_tags",
+          "attribute_line": 1512,
+          "function_line": 1513,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "kernel_bootstrap::tests::plan_roundtrips_through_shared_decoder",
+        "source_file": "crates/packaging/src/kernel_bootstrap.rs",
+        "source_decl": {
+          "name": "plan_roundtrips_through_shared_decoder",
+          "attribute_line": 195,
+          "function_line": 196,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::assembler_requires_two_named_ordinary_pages",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "assembler_requires_two_named_ordinary_pages",
+          "attribute_line": 2056,
+          "function_line": 2057,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::assembler_rejects_aliased_extra_or_nonabsolute_windows",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "assembler_rejects_aliased_extra_or_nonabsolute_windows",
+          "attribute_line": 2093,
+          "function_line": 2094,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::block_driver_classifies_only_dma_and_stack_as_system_secret",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "block_driver_classifies_only_dma_and_stack_as_system_secret",
+          "attribute_line": 1144,
+          "function_line": 1145,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::audit_spool_requires_the_unique_named_exact_zeroed_mapping",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "audit_spool_requires_the_unique_named_exact_zeroed_mapping",
+          "attribute_line": 1631,
+          "function_line": 1632,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::driver_dma_mapping_requires_the_unique_declared_zeroed_load",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "driver_dma_mapping_requires_the_unique_declared_zeroed_load",
+          "attribute_line": 1117,
+          "function_line": 1118,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::dynamic_tls_unknown_headers_and_zero_package_fail_closed",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "dynamic_tls_unknown_headers_and_zero_package_fail_closed",
+          "attribute_line": 1076,
+          "function_line": 1077,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::credential_requires_exact_secret_and_identity_windows",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "credential_requires_exact_secret_and_identity_windows",
+          "attribute_line": 1661,
+          "function_line": 1662,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "elf_page_template::tests::formal_rela_fixture_is_admitted_by_the_kernel_template",
+        "source_file": "crates/packaging/src/elf_page_template.rs",
+        "source_decl": {
+          "name": "formal_rela_fixture_is_admitted_by_the_kernel_template",
+          "attribute_line": 1926,
+          "function_line": 1927,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::entropy_elf_requires_exact_secret_and_control_windows",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "entropy_elf_requires_exact_secret_and_control_windows",
+          "attribute_line": 1475,
+          "function_line": 1476,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "elf_page_template::tests::formal_text_bytes_requires_exact_local_hidden_absolute_symbol",
+        "source_file": "crates/packaging/src/elf_page_template.rs",
+        "source_decl": {
+          "name": "formal_text_bytes_requires_exact_local_hidden_absolute_symbol",
+          "attribute_line": 1933,
+          "function_line": 1934,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::identity_rejects_nonzero_length_or_nonabsolute_raw_window",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "identity_rejects_nonzero_length_or_nonabsolute_raw_window",
+          "attribute_line": 1850,
+          "function_line": 1851,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::package_and_assembler_reject_absent_or_cross_kind_startup",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "package_and_assembler_reject_absent_or_cross_kind_startup",
+          "attribute_line": 1967,
+          "function_line": 1968,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::entropy_elf_rejects_missing_alias_bad_shape_and_extra_writable_loads",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "entropy_elf_rejects_missing_alias_bad_shape_and_extra_writable_loads",
+          "attribute_line": 1502,
+          "function_line": 1503,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::identity_requires_the_named_exact_raw_page",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "identity_requires_the_named_exact_raw_page",
+          "attribute_line": 1825,
+          "function_line": 1826,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "kernel_elf::tests::fixed_address_wx_and_page_alias_fail_closed",
+        "source_file": "crates/packaging/src/kernel_elf.rs",
+        "source_decl": {
+          "name": "fixed_address_wx_and_page_alias_fail_closed",
+          "attribute_line": 265,
+          "function_line": 266,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::package_rejects_nonzero_length_or_nonabsolute_raw_window",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "package_rejects_nonzero_length_or_nonabsolute_raw_window",
+          "attribute_line": 1930,
+          "function_line": 1931,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::rv64_pie_becomes_canonical_wired_root_pair",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "rv64_pie_becomes_canonical_wired_root_pair",
+          "attribute_line": 1037,
+          "function_line": 1038,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::package_requires_the_named_exact_raw_page",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "package_requires_the_named_exact_raw_page",
+          "attribute_line": 1906,
+          "function_line": 1907,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::raw_store_bulk_mappings_require_two_distinct_declared_zeroed_loads",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "raw_store_bulk_mappings_require_two_distinct_declared_zeroed_loads",
+          "attribute_line": 1190,
+          "function_line": 1191,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "kernel_elf::tests::rv64_pie_becomes_page_complete_kernel_pair",
+        "source_file": "crates/packaging/src/kernel_elf.rs",
+        "source_decl": {
+          "name": "rv64_pie_becomes_page_complete_kernel_pair",
+          "attribute_line": 239,
+          "function_line": 240,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "root_elf::tests::raw_store_staging_is_an_exact_secret_scratch_tail",
+        "source_file": "crates/packaging/src/root_elf.rs",
+        "source_decl": {
+          "name": "raw_store_staging_is_an_exact_secret_scratch_tail",
+          "attribute_line": 2134,
+          "function_line": 2135,
+          "ignored": false
+        }
+      },
+      {
+        "family": "packaging",
+        "qualified_test": "elf_page_template::tests::formal_rela_malformed_host_corpus_fails_closed",
+        "source_file": "crates/packaging/src/elf_page_template.rs",
+        "source_decl": {
+          "name": "formal_rela_malformed_host_corpus_fails_closed",
+          "attribute_line": 1961,
+          "function_line": 1962,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_kernel::tests::bootstrap_entry_registers_reserve_future_extension_shape",
+        "source_file": "crates/shared/src/boot_kernel.rs",
+        "source_decl": {
+          "name": "bootstrap_entry_registers_reserve_future_extension_shape",
+          "attribute_line": 958,
+          "function_line": 959,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_kernel::tests::binding_and_materialized_digests_are_domain_separated",
+        "source_file": "crates/shared/src/boot_kernel.rs",
+        "source_decl": {
+          "name": "binding_and_materialized_digests_are_domain_separated",
+          "attribute_line": 1075,
+          "function_line": 1076,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_kernel::tests::stack_page_table_and_overlap_rules_fail_closed",
+        "source_file": "crates/shared/src/boot_kernel.rs",
+        "source_decl": {
+          "name": "stack_page_table_and_overlap_rules_fail_closed",
+          "attribute_line": 1042,
+          "function_line": 1043,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_kernel::tests::canonical_kernel_plan_decodes",
+        "source_file": "crates/shared/src/boot_kernel.rs",
+        "source_decl": {
+          "name": "canonical_kernel_plan_decodes",
+          "attribute_line": 945,
+          "function_line": 946,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_kernel::tests::revisions_wx_entry_and_source_packing_fail_closed",
+        "source_file": "crates/shared/src/boot_kernel.rs",
+        "source_decl": {
+          "name": "revisions_wx_entry_and_source_packing_fail_closed",
+          "attribute_line": 1003,
+          "function_line": 1004,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_root::tests::boot_monotonic_clock_intent_accepts_only_the_v1_contract",
+        "source_file": "crates/shared/src/boot_root.rs",
+        "source_decl": {
+          "name": "boot_monotonic_clock_intent_accepts_only_the_v1_contract",
+          "attribute_line": 1403,
+          "function_line": 1404,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_root::tests::memory_control_intent_is_exact_root_pinned_v3_and_storage_authority_is_rejected",
+        "source_file": "crates/shared/src/boot_root.rs",
+        "source_decl": {
+          "name": "memory_control_intent_is_exact_root_pinned_v3_and_storage_authority_is_rejected",
+          "attribute_line": 1455,
+          "function_line": 1456,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_root::tests::contexts_and_handles_reject_reserved_identity_and_authority_shape",
+        "source_file": "crates/shared/src/boot_root.rs",
+        "source_decl": {
+          "name": "contexts_and_handles_reject_reserved_identity_and_authority_shape",
+          "attribute_line": 1256,
+          "function_line": 1257,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_root::tests::device_intent_is_symbolic_bounded_and_nontransferable",
+        "source_file": "crates/shared/src/boot_root.rs",
+        "source_decl": {
+          "name": "device_intent_is_symbolic_bounded_and_nontransferable",
+          "attribute_line": 1362,
+          "function_line": 1363,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_root::tests::initial_handle_lookup_uses_the_process_local_slot",
+        "source_file": "crates/shared/src/boot_root.rs",
+        "source_decl": {
+          "name": "initial_handle_lookup_uses_the_process_local_slot",
+          "attribute_line": 1350,
+          "function_line": 1351,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_root::tests::audit_stream_intent_is_exact_root_pinned_and_v3_is_rejected",
+        "source_file": "crates/shared/src/boot_root.rs",
+        "source_decl": {
+          "name": "audit_stream_intent_is_exact_root_pinned_and_v3_is_rejected",
+          "attribute_line": 1550,
+          "function_line": 1551,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_root::tests::image_plan_permissions_strip_security_class_from_internal_flags",
+        "source_file": "crates/shared/src/boot_root.rs",
+        "source_decl": {
+          "name": "image_plan_permissions_strip_security_class_from_internal_flags",
+          "attribute_line": 1236,
+          "function_line": 1237,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_root::tests::process_self_intent_accepts_only_the_native_v2_contract_and_known_right_subsets",
+        "source_file": "crates/shared/src/boot_root.rs",
+        "source_decl": {
+          "name": "process_self_intent_accepts_only_the_native_v2_contract_and_known_right_subsets",
+          "attribute_line": 1299,
+          "function_line": 1300,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_root::tests::image_plan_rejects_wx_sparse_stack_source_alias_and_hidden_tail",
+        "source_file": "crates/shared/src/boot_root.rs",
+        "source_decl": {
+          "name": "image_plan_rejects_wx_sparse_stack_source_alias_and_hidden_tail",
+          "attribute_line": 1141,
+          "function_line": 1142,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_root::tests::image_plan_rejects_unknown_and_high_security_class_bits",
+        "source_file": "crates/shared/src/boot_root.rs",
+        "source_decl": {
+          "name": "image_plan_rejects_unknown_and_high_security_class_bits",
+          "attribute_line": 1204,
+          "function_line": 1205,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_root::tests::canonical_root_plans_decode_without_native_layout",
+        "source_file": "crates/shared/src/boot_root.rs",
+        "source_decl": {
+          "name": "canonical_root_plans_decode_without_native_layout",
+          "attribute_line": 1101,
+          "function_line": 1102,
+          "ignored": false
+        }
+      },
+      {
+        "family": "shared",
+        "qualified_test": "boot_root::tests::root_image_bytes_reject_noncanonical_startup_data",
+        "source_file": "crates/shared/src/boot_root.rs",
+        "source_decl": {
+          "name": "root_image_bytes_reject_noncanonical_startup_data",
+          "attribute_line": 1120,
+          "function_line": 1121,
+          "ignored": false
+        }
+      }
+    ]
+  },
+  "observer_stdout": {
+    "path": "target/os-review-20261003/boot-elf-root/observer-run-1.stdout",
+    "sha256": "1be69573281f2adcb2304f849f60214957b42559517225fe1a335417e62c1215",
+    "run_record": "target/os-review-20261003/boot-elf-root/observer-run-1.json",
+    "raw_obs_record_count": 13,
+    "structured_observation_count": 13,
+    "raw_and_structured_records_equal": true,
+    "unique_case_count": 13,
+    "case_order": [
+      "root-control",
+      "formal-existing-control",
+      "formal-canonical-text-control",
+      "formal-got-end-unaligned",
+      "formal-data-end-unaligned",
+      "formal-got-start-unaligned",
+      "formal-rela-aligned-shift-control",
+      "formal-rela-unaligned",
+      "formal-short-target-control",
+      "root-entry-zero-tail",
+      "root-entry-odd-control",
+      "root-known-memory-ceiling",
+      "root-known-count-ceiling"
+    ],
+    "extraction_correction": {
+      "original_count": 12,
+      "corrected_count": 13,
+      "omitted_case": "root-control",
+      "reason": "libtest prefix and first OBS occupy one line; startswith incorrectly omitted it",
+      "original_sha256": "dd05ceadb8598ebf6fcde832dc5bcb20b44e616e8aa056a0e27eea006356b442",
+      "actual_stdout_sha256": "1be69573281f2adcb2304f849f60214957b42559517225fe1a335417e62c1215",
+      "no_reexecution": true
+    },
+    "corrected_raw_sha_matches_correction": true,
+    "regex_extracts_first_root_control_same_line": true,
+    "raw_fields_match_structured_records": true,
+    "structured_only_derived_fields": [
+      "root_kernel_abi_revision"
+    ],
+    "record_comparison_note": "Every raw OBS JSON field matches the corresponding structured record in order; observations.json also carries derived metadata absent from stdout."
+  },
+  "artifact_hash_verification": {
+    "index_path": "target/os-review-20261003/boot-elf-root/observation-files.json",
+    "indexed_file_count": 31,
+    "actual_file_count": 31,
+    "path_sets_match": true,
+    "all_sha256_match_index": true,
+    "per_case": [
+      {
+        "case": "root-control",
+        "accepted": true,
+        "error": "",
+        "input_bytes": 12288,
+        "image_bytes": 12288,
+        "mappings": 5,
+        "boundary_offsets": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "entry_alignment_predicate": true,
+        "largest_requested_allocation": 16384,
+        "files": {
+          "elf": {
+            "path": "observations/root-control.elf",
+            "bytes": 12288,
+            "sha256": "1953e58586a30f59f84b4d6628a8307b68c6595e0cc8714994fe43f54c907d97"
+          },
+          "plan": {
+            "path": "observations/root-control.plan",
+            "bytes": 448,
+            "sha256": "6d560f333189ebd0e85c6eb7261bd3e5cec71c30178a494d898dea9ce3221b84"
+          },
+          "image": {
+            "path": "observations/root-control.image",
+            "bytes": 12288,
+            "sha256": "2f33375a92fd6e0d2bb802abf0e1f673bd8dbca6d36c9b8bbf55018f9e44a79b"
+          }
+        }
+      },
+      {
+        "case": "formal-existing-control",
+        "accepted": true,
+        "error": "",
+        "input_bytes": 45056,
+        "image_bytes": 32768,
+        "mappings": 5,
+        "boundary_offsets": [
+          12288,
+          12312,
+          20480,
+          20496,
+          24576,
+          24592
+        ],
+        "entry_alignment_predicate": true,
+        "largest_requested_allocation": 32768,
+        "files": {
+          "elf": {
+            "path": "observations/formal-existing-control.elf",
+            "bytes": 45056,
+            "sha256": "4647ba2d3cd40faef8a510b094927ac25daa298abf9e063fba0ae70a597d9229"
+          },
+          "plan": {
+            "path": "observations/formal-existing-control.plan",
+            "bytes": 448,
+            "sha256": "126ab3a9552bba7461cf4de8dacc6122f6f3e354555c5ad9ea5b2a8297d3d140"
+          },
+          "image": {
+            "path": "observations/formal-existing-control.image",
+            "bytes": 32768,
+            "sha256": "05aa8c1507bc61eaf4c70c172425b19277e06faa09ebeb986e89e96983e3cc20"
+          }
+        }
+      },
+      {
+        "case": "formal-canonical-text-control",
+        "accepted": true,
+        "error": "",
+        "input_bytes": 45056,
+        "image_bytes": 32768,
+        "mappings": 5,
+        "boundary_offsets": [
+          12288,
+          12312,
+          20480,
+          20496,
+          24576,
+          24592
+        ],
+        "entry_alignment_predicate": true,
+        "largest_requested_allocation": 32768,
+        "files": {
+          "elf": {
+            "path": "observations/formal-canonical-text-control.elf",
+            "bytes": 45056,
+            "sha256": "5f42d1da82ab1c77c134936e6ecf47274d2136e2fc6383d061c60e1f5e515226"
+          },
+          "plan": {
+            "path": "observations/formal-canonical-text-control.plan",
+            "bytes": 448,
+            "sha256": "adf6416fbd80d9bef8bf50d3c36fa949b51a57b6611f52569f75048174d6f85f"
+          },
+          "image": {
+            "path": "observations/formal-canonical-text-control.image",
+            "bytes": 32768,
+            "sha256": "05aa8c1507bc61eaf4c70c172425b19277e06faa09ebeb986e89e96983e3cc20"
+          }
+        }
+      },
+      {
+        "case": "formal-got-end-unaligned",
+        "accepted": true,
+        "error": "",
+        "input_bytes": 45056,
+        "image_bytes": 32768,
+        "mappings": 5,
+        "boundary_offsets": [
+          12288,
+          12312,
+          20480,
+          20495,
+          24576,
+          24592
+        ],
+        "entry_alignment_predicate": false,
+        "largest_requested_allocation": 32768,
+        "files": {
+          "elf": {
+            "path": "observations/formal-got-end-unaligned.elf",
+            "bytes": 45056,
+            "sha256": "ef51e93c38d2cd28453412bd29be73df22a0bd13fede9bb84cd4c1f3bef73bf9"
+          },
+          "plan": {
+            "path": "observations/formal-got-end-unaligned.plan",
+            "bytes": 448,
+            "sha256": "cf50927352c011ef99dd648d9fc6992f0e08f6ae3a8db1dd22976f24e1aac74c"
+          },
+          "image": {
+            "path": "observations/formal-got-end-unaligned.image",
+            "bytes": 32768,
+            "sha256": "05aa8c1507bc61eaf4c70c172425b19277e06faa09ebeb986e89e96983e3cc20"
+          }
+        }
+      },
+      {
+        "case": "formal-data-end-unaligned",
+        "accepted": true,
+        "error": "",
+        "input_bytes": 45056,
+        "image_bytes": 32768,
+        "mappings": 5,
+        "boundary_offsets": [
+          12288,
+          12312,
+          20480,
+          20496,
+          24576,
+          24591
+        ],
+        "entry_alignment_predicate": false,
+        "largest_requested_allocation": 32768,
+        "files": {
+          "elf": {
+            "path": "observations/formal-data-end-unaligned.elf",
+            "bytes": 45056,
+            "sha256": "af565a2e1a43ec38485b8e2f650af612d42d9f08c42c084d75d2d9313e25120b"
+          },
+          "plan": {
+            "path": "observations/formal-data-end-unaligned.plan",
+            "bytes": 448,
+            "sha256": "d91aa75d1744232f816456c71801bf33bc2e7ef08c5829af33cb8876f692777b"
+          },
+          "image": {
+            "path": "observations/formal-data-end-unaligned.image",
+            "bytes": 32768,
+            "sha256": "05aa8c1507bc61eaf4c70c172425b19277e06faa09ebeb986e89e96983e3cc20"
+          }
+        }
+      },
+      {
+        "case": "formal-got-start-unaligned",
+        "accepted": true,
+        "error": "",
+        "input_bytes": 45056,
+        "image_bytes": 32768,
+        "mappings": 5,
+        "boundary_offsets": [
+          12288,
+          12312,
+          20481,
+          20497,
+          24576,
+          24592
+        ],
+        "entry_alignment_predicate": false,
+        "largest_requested_allocation": 32768,
+        "files": {
+          "elf": {
+            "path": "observations/formal-got-start-unaligned.elf",
+            "bytes": 45056,
+            "sha256": "1cce891774d6c8a736af1ee094e34260be0c508db0360aaa731113b00dc0cd35"
+          },
+          "plan": {
+            "path": "observations/formal-got-start-unaligned.plan",
+            "bytes": 448,
+            "sha256": "b435396b1a446d621c0aaaa4f5af9fa4acfc13c6d06bad12ccaa2bfd5c9b51c8"
+          },
+          "image": {
+            "path": "observations/formal-got-start-unaligned.image",
+            "bytes": 32768,
+            "sha256": "dbcad2aa95da43dbbf8e18a2fd7e9ac80dd34b09819227ce00fd91f6615065b9"
+          }
+        }
+      },
+      {
+        "case": "formal-rela-aligned-shift-control",
+        "accepted": true,
+        "error": "",
+        "input_bytes": 45056,
+        "image_bytes": 32768,
+        "mappings": 5,
+        "boundary_offsets": [
+          12296,
+          12320,
+          20480,
+          20496,
+          24576,
+          24592
+        ],
+        "entry_alignment_predicate": true,
+        "largest_requested_allocation": 32768,
+        "files": {
+          "elf": {
+            "path": "observations/formal-rela-aligned-shift-control.elf",
+            "bytes": 45056,
+            "sha256": "e40f4ecac260f0a8fb0832fbfae451182922a82d5d108e892c0c75c535b1a08f"
+          },
+          "plan": {
+            "path": "observations/formal-rela-aligned-shift-control.plan",
+            "bytes": 448,
+            "sha256": "f77a19bc7b5006274300019dc102dd11bb7a36ad101ecf6467339f2801a1ece2"
+          },
+          "image": {
+            "path": "observations/formal-rela-aligned-shift-control.image",
+            "bytes": 32768,
+            "sha256": "5fc1001d2ccf99c778090939bfadcf077bcd8c73efe1ca02eb9f0a0d584c7054"
+          }
+        }
+      },
+      {
+        "case": "formal-rela-unaligned",
+        "accepted": true,
+        "error": "",
+        "input_bytes": 45056,
+        "image_bytes": 32768,
+        "mappings": 5,
+        "boundary_offsets": [
+          12289,
+          12313,
+          20480,
+          20496,
+          24576,
+          24592
+        ],
+        "entry_alignment_predicate": false,
+        "largest_requested_allocation": 32768,
+        "files": {
+          "elf": {
+            "path": "observations/formal-rela-unaligned.elf",
+            "bytes": 45056,
+            "sha256": "1a14d168b16a46ba6f75a12f8775b141bb9cba9c3201aa561bf53e831b8ca27d"
+          },
+          "plan": {
+            "path": "observations/formal-rela-unaligned.plan",
+            "bytes": 448,
+            "sha256": "5ae2325739040098a80ac01a2d69e7dcbe483ee4a7e0b2956a8f08d7f2a845eb"
+          },
+          "image": {
+            "path": "observations/formal-rela-unaligned.image",
+            "bytes": 32768,
+            "sha256": "ea03f8bbc71b302af52f385fdcb6a0d4dce92ae57ecceca1c3fab3eead4b03cb"
+          }
+        }
+      },
+      {
+        "case": "formal-short-target-control",
+        "accepted": false,
+        "error": "InvalidRelocation",
+        "input_bytes": 45056,
+        "image_bytes": 0,
+        "mappings": 0,
+        "boundary_offsets": [
+          12288,
+          12312,
+          20480,
+          20496,
+          24576,
+          24583
+        ],
+        "entry_alignment_predicate": false,
+        "largest_requested_allocation": 128,
+        "files": {
+          "elf": {
+            "path": "observations/formal-short-target-control.elf",
+            "bytes": 45056,
+            "sha256": "c6bf0ab3950d295612dee8ec7cddbdb0450b581bd483031eab11550696e9e133"
+          },
+          "plan": null,
+          "image": null
+        }
+      },
+      {
+        "case": "root-entry-zero-tail",
+        "accepted": true,
+        "error": "",
+        "input_bytes": 12288,
+        "image_bytes": 12288,
+        "mappings": 5,
+        "boundary_offsets": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "entry_alignment_predicate": true,
+        "largest_requested_allocation": 16384,
+        "files": {
+          "elf": {
+            "path": "observations/root-entry-zero-tail.elf",
+            "bytes": 12288,
+            "sha256": "573631aab1ca4e62582df9aae615ae7335d6ed28db3756d469d784007084d776"
+          },
+          "plan": {
+            "path": "observations/root-entry-zero-tail.plan",
+            "bytes": 448,
+            "sha256": "e8a731d3e7af06573ba2ac1a9a58af7c852499887cfd9cb955a50b4d65b8b682"
+          },
+          "image": {
+            "path": "observations/root-entry-zero-tail.image",
+            "bytes": 12288,
+            "sha256": "0a9ab5c2f6d5a28e801373b71133dfdadb24241984379ebf03274047bb533085"
+          }
+        }
+      },
+      {
+        "case": "root-entry-odd-control",
+        "accepted": false,
+        "error": "Plan(Decode(InvalidEntry))",
+        "input_bytes": 12288,
+        "image_bytes": 0,
+        "mappings": 0,
+        "boundary_offsets": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "entry_alignment_predicate": true,
+        "largest_requested_allocation": 8192,
+        "files": {
+          "elf": {
+            "path": "observations/root-entry-odd-control.elf",
+            "bytes": 12288,
+            "sha256": "68978f0c9ab851f7ea74cd52f3242e2ffd19a5e305d0e430a27f1bb19e9c8d61"
+          },
+          "plan": null,
+          "image": null
+        }
+      },
+      {
+        "case": "root-known-memory-ceiling",
+        "accepted": false,
+        "error": "Plan(Decode(InvalidMapping))",
+        "input_bytes": 12288,
+        "image_bytes": 0,
+        "mappings": 0,
+        "boundary_offsets": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "entry_alignment_predicate": true,
+        "largest_requested_allocation": 67117056,
+        "files": {
+          "elf": {
+            "path": "observations/root-known-memory-ceiling.elf",
+            "bytes": 12288,
+            "sha256": "3024c0f5497d34fe04294a2fa7be47737a093bd1100e59a3383b6a0d7406b7f8"
+          },
+          "plan": null,
+          "image": null
+        }
+      },
+      {
+        "case": "root-known-count-ceiling",
+        "accepted": false,
+        "error": "InvalidPolicy",
+        "input_bytes": 8192,
+        "image_bytes": 0,
+        "mappings": 0,
+        "boundary_offsets": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "entry_alignment_predicate": true,
+        "largest_requested_allocation": 32768,
+        "files": {
+          "elf": {
+            "path": "observations/root-known-count-ceiling.elf",
+            "bytes": 8192,
+            "sha256": "a757bb49c7e9b9e9a9c39644707e60382fa28ed830797ad90edea49aa9ee6920"
+          },
+          "plan": null,
+          "image": null
+        }
+      }
+    ],
+    "accepted_cases_have_elf_plan_image_and_rejected_cases_elf_only": true
+  },
+  "boundary_checks": {
+    "observer_source": {
+      "path": "target/os-review-20261003/boot-elf-root/observer.rs",
+      "sha256": "09555d70493aa3845aee9edcfd8439e2f2c6d599b6c81c68b0b856eb402a7b4b",
+      "boundary_predicate_line": 61,
+      "boundary_predicate": "bounds.iter().all(|b|b&7==0)"
+    },
+    "producer_source": {
+      "path": "crates/packaging/src/elf_page_template.rs",
+      "sha256": "54ea221532fe5b742f37ae88a1163d89cd7a03404d8951c0c0815fa7aadc2bf9",
+      "relocation_alignment_line": 1199,
+      "relocation_alignment_predicate": "target % 8 != 0"
+    },
+    "unaligned_cases": [
+      "formal-got-end-unaligned",
+      "formal-data-end-unaligned",
+      "formal-got-start-unaligned",
+      "formal-rela-unaligned"
+    ],
+    "special_case_assertions": {
+      "four_unaligned_samples_accepted_predicate_false": true,
+      "aligned_shift_control_accepted_predicate_true": true,
+      "memory_case_rejected_and_max_allocation": true,
+      "count_case_rejected": true
+    },
+    "scope_note": "The b&7 predicate is the observer-reported predicate over its six boundary_offsets; the producer target-alignment predicate is a distinct check. These values do not establish guest behavior."
+  },
+  "consistency_checks": {
+    "all_pass": true,
+    "checks_total": 16,
+    "checks_passed": 16,
+    "failed_check_indices": []
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "utc": "2026-10-03T14:15:46.938435+00:00",
+  "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-elf-cargo",
+  "allocated_KiB_before": 390228,
+  "logical_bytes_before": 464676835,
+  "removed": true,
+  "compiled_test_binaries_before_removal": [
+    {
+      "path": "aarch64-apple-darwin/debug/deps/boot_elf_host-0f26fd9c7c0617a4",
+      "bytes": 2774320,
+      "sha256": "36924435a78d7dcff4fa451f0d5029927a6c5d607725fc68c2f484fbf56376ed"
+    },
+    {
+      "path": "aarch64-apple-darwin/debug/deps/shared-72545f917967ad1f",
+      "bytes": 7434200,
+      "sha256": "0c79a6226ecc20ecc6fa7ac647132e7206e2b1daad2180038abeaa4fe36f6922"
+    }
+  ],
+  "scope": "Only this audit-owned Cargo target; no other Rust target or artifacts removed."
+}
