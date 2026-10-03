@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-04，保留命令前端）**：按原M1/M2、Shell-app、ENV/PIPE/HIST与当前C5分期核对27项。[报告及原证据](reviews/20261004-command-frontend.md)保全51项原host pass、两份仅编译见证、12条原补全helper及4条PM安全假内存观察。safe裸地址读取、PM终止符容量、补全集合/候选容量各自立项，共10项未实施任务。源码/权威正文/原tasks未改，719输入与34foreign保全，专属缓存已清理；不代签guest、登录/shell/普通/app/deps或打开C5 apply。
+
 **当前独立审计（2026-10-04，宿主启动与存储产物）**：按DEV-1/BOOT-1、RawStore formatter、provenance producer与原tasks核对26项。[报告及原证据](reviews/20261004-artifact-publication.md)保全28项既有host pass、6项原helper文件系统与9项原CLI观察。standalone formatter的UTF-8 store-id边界panic已立[限定P2修正](../raw-store-cli-input-validation/proposal.md)；无日期构建指南漂移补入原phase状态同步项。两项均PROPOSED未实施，OS实现/权威正文/原tasks未改；专属缓存清理，不代签fsync/unlink故障、掉电、正式十一根重建、QEMU或C5登录/shell/普通/app/deps。
 
 **当前独立审计（2026-10-03，Native客户端trap边界）**：按tasks2.2/2.3/5.3与NATIVE-1核对26项。[报告与证据](reviews/20261003-native-client.md)确认raw invoke的safe API未表达Rust对象寿命/别名义务，已立[限定P2修正](../native-trap-rust-safety-boundary/proposal.md)，PROPOSED未实施。54项原host tests通过，两个构造器函数只编译未执行；E0514编译失败与同compiler补跑保全，不代签guest访存、kernel授权绕过或完整Native支持。未改OS实现/原tasks/权威正文，独占缓存已清理，C5 apply与登录/shell/普通/app/deps运行门不变。

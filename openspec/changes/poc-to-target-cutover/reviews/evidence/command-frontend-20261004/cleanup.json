@@ -1,0 +1,19 @@
+{
+  "utc": "2026-10-03T17:45:11.478946+00:00",
+  "records": [
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/command-frontend-root/cargo-target",
+      "kib_before_cleanup": 60940,
+      "removed": true,
+      "initially_absent": true
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/command-frontend-root/observer-artifacts",
+      "kib_before_cleanup": 1396,
+      "removed": true,
+      "initially_absent": true
+    }
+  ],
+  "total_kib_before_cleanup": 62336,
+  "only_owned_paths_removed": true
+}

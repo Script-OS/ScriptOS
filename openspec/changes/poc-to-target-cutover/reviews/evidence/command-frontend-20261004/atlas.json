@@ -1,0 +1,38 @@
+[
+  {
+    "status": "fulfilled",
+    "value": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"analysis\": {\n    \"scope\": \"local\",\n    \"summary\": \"scoped search coverage is complete\"\n  },\n  \"coverage\": {\n    \"state\": \"complete\"\n  },\n  \"query\": \"RawVaMem\",\n  \"query_id\": \"q_1a102cf040f_b64d\",\n  \"results\": [\n    {\n      \"file\": \"crates/apps/src/lib.rs\",\n      \"kind\": \"struct\",\n      \"language\": \"rust\",\n      \"layer\": \"structural\",\n      \"line\": 61,\n      \"name\": \"RawVaMem\",\n      \"qualified_name\": \"cmd::RawVaMem\",\n      \"score\": 1.0\n    }\n  ],\n  \"scope\": \"crates/apps/src/lib.rs\",\n  \"scope_file_count\": 1,\n  \"total\": 1,\n  \"warnings\": [\n    \"Full structural index already present; skipping lazy extraction\"\n  ]\n}"
+        }
+      ],
+      "isError": false
+    }
+  },
+  {
+    "status": "fulfilled",
+    "value": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"analysis\": {\n    \"scope\": \"local\",\n    \"summary\": \"scoped search coverage is complete\"\n  },\n  \"coverage\": {\n    \"state\": \"complete\"\n  },\n  \"query\": \"write_argv_block_at\",\n  \"query_id\": \"q_1a102cf0498_b55d\",\n  \"results\": [\n    {\n      \"file\": \"crates/sos-services/src/bin/service_pm.rs\",\n      \"kind\": \"function\",\n      \"language\": \"rust\",\n      \"layer\": \"structural\",\n      \"line\": 5269,\n      \"name\": \"write_argv_block_at\",\n      \"qualified_name\": \"write_argv_block_at\",\n      \"score\": 1.0,\n      \"signature\": \"(dst_base: usize, argc: usize, src_va: usize, off: usize, len: usize)\"\n    }\n  ],\n  \"scope\": \"crates/sos-services/src/bin/service_pm.rs\",\n  \"scope_file_count\": 1,\n  \"total\": 1,\n  \"warnings\": [\n    \"Full structural index already present; skipping lazy extraction\"\n  ]\n}"
+        }
+      ],
+      "isError": false
+    }
+  },
+  {
+    "status": "fulfilled",
+    "value": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"analysis\": {\n    \"scope\": \"local\",\n    \"summary\": \"scoped search coverage is complete\"\n  },\n  \"coverage\": {\n    \"state\": \"complete\"\n  },\n  \"query\": \"do_tab\",\n  \"query_id\": \"q_1a102cf052d_b469\",\n  \"results\": [\n    {\n      \"file\": \"crates/apps/src/bin/shell.rs\",\n      \"kind\": \"function\",\n      \"language\": \"rust\",\n      \"layer\": \"structural\",\n      \"line\": 548,\n      \"name\": \"do_tab\",\n      \"qualified_name\": \"do_tab\",\n      \"score\": 1.0,\n      \"signature\": \"(buf: &mut [u8; LINE_CAP], len: &mut usize, cur: &mut usize, tab_again: &mut bool)\"\n    }\n  ],\n  \"scope\": \"crates/apps/src/bin/shell.rs\",\n  \"scope_file_count\": 1,\n  \"total\": 1,\n  \"warnings\": [\n    \"Full structural index already present; skipping lazy extraction\"\n  ]\n}"
+        }
+      ],
+      "isError": false
+    }
+  }
+]

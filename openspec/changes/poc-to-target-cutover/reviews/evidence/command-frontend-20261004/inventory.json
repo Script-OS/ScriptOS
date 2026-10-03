@@ -1,0 +1,1402 @@
+{
+  "schema": "command-frontend-inventory/v1",
+  "as_of": "2026-10-04",
+  "scope": "Read-only. No tests/builds run; no raw pointer operation executed.",
+  "tests": [
+    {
+      "path": "crates/apps/tests/cmd_tests.rs",
+      "bytes": 30918,
+      "sha256": "1f86a35ade9eb8e997f33a9298e3e71807e4e97e847828e3685d187466aab3e7",
+      "lines": 801,
+      "test_count": 43,
+      "tests": [
+        {
+          "attribute_line": 85,
+          "name": "argc_reads_header",
+          "function_line": 86
+        },
+        {
+          "attribute_line": 91,
+          "name": "args_roundtrip_byte_exact",
+          "function_line": 92
+        },
+        {
+          "attribute_line": 99,
+          "name": "arg_index_beyond_argc_returns_none",
+          "function_line": 100
+        },
+        {
+          "attribute_line": 106,
+          "name": "zero_argc_returns_none_for_all_args",
+          "function_line": 107
+        },
+        {
+          "attribute_line": 114,
+          "name": "argc_above_max_is_clamped",
+          "function_line": 115
+        },
+        {
+          "attribute_line": 124,
+          "name": "pointer_outside_region_returns_none",
+          "function_line": 125
+        },
+        {
+          "attribute_line": 139,
+          "name": "unterminated_string_returns_none",
+          "function_line": 140
+        },
+        {
+          "attribute_line": 153,
+          "name": "invalid_utf8_returns_none",
+          "function_line": 154
+        },
+        {
+          "attribute_line": 164,
+          "name": "empty_string_arg_roundtrips",
+          "function_line": 165
+        },
+        {
+          "attribute_line": 181,
+          "name": "argv_region_geometry_matches_real_app_block",
+          "function_line": 182
+        },
+        {
+          "attribute_line": 199,
+          "name": "parse_pid_accepts_valid_and_rejects_invalid",
+          "function_line": 200
+        },
+        {
+          "attribute_line": 214,
+          "name": "launch_tag_maps_known_apps_and_rejects_unknown",
+          "function_line": 215
+        },
+        {
+          "attribute_line": 226,
+          "name": "bin_table_tags_are_unique",
+          "function_line": 227
+        },
+        {
+          "attribute_line": 269,
+          "name": "env_pack_get_set_and_expand",
+          "function_line": 270
+        },
+        {
+          "attribute_line": 289,
+          "name": "parse_stages_redir_and_pipe",
+          "function_line": 290
+        },
+        {
+          "attribute_line": 315,
+          "name": "exit_status_payload_roundtrip",
+          "function_line": 316
+        },
+        {
+          "attribute_line": 338,
+          "name": "ws_sub_op_maps_all_commands_and_rejects_unknown",
+          "function_line": 339
+        },
+        {
+          "attribute_line": 357,
+          "name": "ws_state_name_maps_all_states_and_rejects_unknown",
+          "function_line": 358
+        },
+        {
+          "attribute_line": 367,
+          "name": "ws_parse_pid_covers_id_space",
+          "function_line": 368
+        },
+        {
+          "attribute_line": 389,
+          "name": "tokenize_splits_on_spaces_and_skips_empty",
+          "function_line": 390
+        },
+        {
+          "attribute_line": 406,
+          "name": "split_cmd_strips_leading_and_keeps_remainder",
+          "function_line": 407
+        },
+        {
+          "attribute_line": 418,
+          "name": "classify_builtins_vs_path",
+          "function_line": 419
+        },
+        {
+          "attribute_line": 433,
+          "name": "resolve_path_empty_relative_absolute",
+          "function_line": 434
+        },
+        {
+          "attribute_line": 454,
+          "name": "resolve_path_truncates_to_cap",
+          "function_line": 455
+        },
+        {
+          "attribute_line": 464,
+          "name": "is_path_cmd_matches_file_ops",
+          "function_line": 465
+        },
+        {
+          "attribute_line": 485,
+          "name": "encode_exec_argv_path_echo_and_tokenize",
+          "function_line": 486
+        },
+        {
+          "attribute_line": 541,
+          "name": "encode_exec_argv_rejects_overflow",
+          "function_line": 542
+        },
+        {
+          "attribute_line": 553,
+          "name": "parse_opts_normal_unknown_double_dash_and_empty",
+          "function_line": 554
+        },
+        {
+          "attribute_line": 575,
+          "name": "count_lines_counts_newlines_only",
+          "function_line": 576
+        },
+        {
+          "attribute_line": 583,
+          "name": "parse_head_tail_default_valued_and_errors",
+          "function_line": 584
+        },
+        {
+          "attribute_line": 609,
+          "name": "grep_count_and_parse_test",
+          "function_line": 610
+        },
+        {
+          "attribute_line": 623,
+          "name": "first_and_last_n_lines_slices",
+          "function_line": 624
+        },
+        {
+          "attribute_line": 633,
+          "name": "sort_and_uniq_line_helpers",
+          "function_line": 634
+        },
+        {
+          "attribute_line": 652,
+          "name": "parse_dd_if_of_and_errors",
+          "function_line": 653
+        },
+        {
+          "attribute_line": 668,
+          "name": "normal_shell_copy_matches_current_surface",
+          "function_line": 669
+        },
+        {
+          "attribute_line": 727,
+          "name": "parse_secs_accepts_valid_and_rejects_invalid",
+          "function_line": 728
+        },
+        {
+          "attribute_line": 738,
+          "name": "name_matches_is_substring_not_glob",
+          "function_line": 739
+        },
+        {
+          "attribute_line": 748,
+          "name": "mtime_is_newer_requires_both_nonzero_and_strict_gt",
+          "function_line": 749
+        },
+        {
+          "attribute_line": 758,
+          "name": "tr_apply_maps_equal_sets_and_rejects_mismatch",
+          "function_line": 759
+        },
+        {
+          "attribute_line": 767,
+          "name": "cut_field_is_one_based_whitespace",
+          "function_line": 768
+        },
+        {
+          "attribute_line": 776,
+          "name": "hex_lower_encodes_lowercase",
+          "function_line": 777
+        },
+        {
+          "attribute_line": 785,
+          "name": "cmp_first_diff_identical_and_offset",
+          "function_line": 786
+        },
+        {
+          "attribute_line": 795,
+          "name": "parse_ls_entry_strips_dir_slash",
+          "function_line": 796
+        }
+      ]
+    },
+    {
+      "path": "crates/apps/tests/line_edit_tests.rs",
+      "bytes": 5360,
+      "sha256": "fbcf6fa73d27af4b74b9629c444be6f2be9ab80a0235887d3f1c19d699e748a2",
+      "lines": 147,
+      "test_count": 8,
+      "tests": [
+        {
+          "attribute_line": 8,
+          "name": "decode_ctrl_a_e_and_arrows",
+          "function_line": 9
+        },
+        {
+          "attribute_line": 35,
+          "name": "hist_ring_push_up_down_and_dedup",
+          "function_line": 36
+        },
+        {
+          "attribute_line": 60,
+          "name": "hist_dump_and_load_roundtrip",
+          "function_line": 61
+        },
+        {
+          "attribute_line": 82,
+          "name": "insert_middle_and_home_end_shapes",
+          "function_line": 83
+        },
+        {
+          "attribute_line": 99,
+          "name": "kill_word_and_kill_to_start",
+          "function_line": 100
+        },
+        {
+          "attribute_line": 111,
+          "name": "token_and_command_vs_path",
+          "function_line": 112
+        },
+        {
+          "attribute_line": 124,
+          "name": "tab_common_prefix_from_command_list",
+          "function_line": 125
+        },
+        {
+          "attribute_line": 138,
+          "name": "replace_token_grows_and_shrinks",
+          "function_line": 139
+        }
+      ]
+    }
+  ],
+  "test_total": 51,
+  "modules": {
+    "legacy_argv_parser": {
+      "source": {
+        "path": "crates/apps/src/lib.rs",
+        "bytes": 64563,
+        "sha256": "a214406dfcd38dd8f5f58fa012f94ca138dad7e4e79fed9510e479d6ee1c696d",
+        "lines": 1740
+      },
+      "declarations": [
+        {
+          "name": "argc_at_with",
+          "line": 95,
+          "role": "parameterized base + injected VaMem; shared parser logic"
+        },
+        {
+          "name": "arg_at_with",
+          "line": 103,
+          "role": "parameterized base + injected VaMem; shared parser logic"
+        },
+        {
+          "name": "argc_at",
+          "line": 134,
+          "role": "fixed RAW_VA_MEM decoder at supplied base"
+        },
+        {
+          "name": "argc",
+          "line": 139,
+          "role": "fixed ARGV_BASE_VA wrapper"
+        },
+        {
+          "name": "arg_at",
+          "line": 144,
+          "role": "fixed RAW_VA_MEM decoder at supplied base"
+        },
+        {
+          "name": "arg",
+          "line": 149,
+          "role": "fixed ARGV_BASE_VA wrapper"
+        }
+      ],
+      "memory_abstraction": {
+        "trait_VaMem_line": 54,
+        "RawVaMem_line": 62,
+        "RAW_VA_MEM_line": 80,
+        "host_fixture": "cmd_tests.rs FakeBlock declaration/impl lines 13-65; tests pass it to *_with APIs. No raw pointers are dereferenced during this inventory."
+      },
+      "production_callers": [
+        {
+          "path": "crates/apps/src/bin/blake3sum.rs",
+          "line": 32,
+          "text": "if argc() != 1 {"
+        },
+        {
+          "path": "crates/apps/src/bin/blake3sum.rs",
+          "line": 36,
+          "text": "let path = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/caps.rs",
+          "line": 39,
+          "text": "let pid = if argc() >= 1 {"
+        },
+        {
+          "path": "crates/apps/src/bin/caps.rs",
+          "line": 40,
+          "text": "match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/cat.rs",
+          "line": 34,
+          "text": "if argc() == 0 {"
+        },
+        {
+          "path": "crates/apps/src/bin/cat.rs",
+          "line": 38,
+          "text": "let path = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/cmp.rs",
+          "line": 35,
+          "text": "if argc() != 2 {"
+        },
+        {
+          "path": "crates/apps/src/bin/cmp.rs",
+          "line": 39,
+          "text": "let a = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/cmp.rs",
+          "line": 46,
+          "text": "let b = match arg(1) {"
+        },
+        {
+          "path": "crates/apps/src/bin/cp.rs",
+          "line": 32,
+          "text": "if argc() != 2 {"
+        },
+        {
+          "path": "crates/apps/src/bin/cp.rs",
+          "line": 36,
+          "text": "let src = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/cp.rs",
+          "line": 43,
+          "text": "let dst = match arg(1) {"
+        },
+        {
+          "path": "crates/apps/src/bin/cut.rs",
+          "line": 36,
+          "text": "if argc() != 3 {"
+        },
+        {
+          "path": "crates/apps/src/bin/cut.rs",
+          "line": 40,
+          "text": "match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/cut.rs",
+          "line": 47,
+          "text": "let field = match arg(1).and_then(parse_pid) {"
+        },
+        {
+          "path": "crates/apps/src/bin/cut.rs",
+          "line": 54,
+          "text": "let path = match arg(2) {"
+        },
+        {
+          "path": "crates/apps/src/bin/dd.rs",
+          "line": 31,
+          "text": "let n = argc();"
+        },
+        {
+          "path": "crates/apps/src/bin/dd.rs",
+          "line": 35,
+          "text": "argv[i] = arg(i).unwrap_or(\"\");"
+        },
+        {
+          "path": "crates/apps/src/bin/echo.rs",
+          "line": 59,
+          "text": "let n = argc();"
+        },
+        {
+          "path": "crates/apps/src/bin/echo.rs",
+          "line": 71,
+          "text": "match arg(i) {"
+        },
+        {
+          "path": "crates/apps/src/bin/find.rs",
+          "line": 103,
+          "text": "if argc() != 3 {"
+        },
+        {
+          "path": "crates/apps/src/bin/find.rs",
+          "line": 107,
+          "text": "let dir = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/find.rs",
+          "line": 114,
+          "text": "let pred = arg(1);"
+        },
+        {
+          "path": "crates/apps/src/bin/find.rs",
+          "line": 115,
+          "text": "let val = arg(2);"
+        },
+        {
+          "path": "crates/apps/src/bin/grep.rs",
+          "line": 32,
+          "text": "if argc() != 2 {"
+        },
+        {
+          "path": "crates/apps/src/bin/grep.rs",
+          "line": 36,
+          "text": "let pat = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/grep.rs",
+          "line": 43,
+          "text": "let path = match arg(1) {"
+        },
+        {
+          "path": "crates/apps/src/bin/head.rs",
+          "line": 34,
+          "text": "let n = argc();"
+        },
+        {
+          "path": "crates/apps/src/bin/head.rs",
+          "line": 38,
+          "text": "argv[i] = arg(i).unwrap_or(\"\");"
+        },
+        {
+          "path": "crates/apps/src/bin/lore.rs",
+          "line": 76,
+          "text": "let op = arg(0).unwrap_or(\"\");"
+        },
+        {
+          "path": "crates/apps/src/bin/lore.rs",
+          "line": 89,
+          "text": "let name = match arg(1) {"
+        },
+        {
+          "path": "crates/apps/src/bin/lore.rs",
+          "line": 109,
+          "text": "let branch = arg(1).unwrap_or(\"main\");"
+        },
+        {
+          "path": "crates/apps/src/bin/ls.rs",
+          "line": 35,
+          "text": "let n = argc();"
+        },
+        {
+          "path": "crates/apps/src/bin/ls.rs",
+          "line": 39,
+          "text": "argv[i] = arg(i).unwrap_or(\"\");"
+        },
+        {
+          "path": "crates/apps/src/bin/mkdir.rs",
+          "line": 33,
+          "text": "if argc() == 0 {"
+        },
+        {
+          "path": "crates/apps/src/bin/mkdir.rs",
+          "line": 37,
+          "text": "let path = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/mv.rs",
+          "line": 31,
+          "text": "if argc() != 2 {"
+        },
+        {
+          "path": "crates/apps/src/bin/mv.rs",
+          "line": 35,
+          "text": "let src = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/mv.rs",
+          "line": 42,
+          "text": "let dst = match arg(1) {"
+        },
+        {
+          "path": "crates/apps/src/bin/pwd.rs",
+          "line": 30,
+          "text": "if argc() == 0 {"
+        },
+        {
+          "path": "crates/apps/src/bin/pwd.rs",
+          "line": 34,
+          "text": "let path = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/rm.rs",
+          "line": 90,
+          "text": "let n = argc();"
+        },
+        {
+          "path": "crates/apps/src/bin/rm.rs",
+          "line": 94,
+          "text": "argv[i] = arg(i).unwrap_or(\"\");"
+        },
+        {
+          "path": "crates/apps/src/bin/rollback.rs",
+          "line": 35,
+          "text": "if argc() == 0 {"
+        },
+        {
+          "path": "crates/apps/src/bin/rollback.rs",
+          "line": 39,
+          "text": "let name = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/run.rs",
+          "line": 52,
+          "text": "if argc() == 0 {"
+        },
+        {
+          "path": "crates/apps/src/bin/run.rs",
+          "line": 56,
+          "text": "let app = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/run.rs",
+          "line": 76,
+          "text": "let n = argc();"
+        },
+        {
+          "path": "crates/apps/src/bin/run.rs",
+          "line": 80,
+          "text": "let s = match arg(i) {"
+        },
+        {
+          "path": "crates/apps/src/bin/sleep.rs",
+          "line": 36,
+          "text": "if argc() != 1 {"
+        },
+        {
+          "path": "crates/apps/src/bin/sleep.rs",
+          "line": 40,
+          "text": "let raw = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/snapshot.rs",
+          "line": 35,
+          "text": "if argc() == 0 {"
+        },
+        {
+          "path": "crates/apps/src/bin/snapshot.rs",
+          "line": 39,
+          "text": "let name = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/sort.rs",
+          "line": 36,
+          "text": "if argc() != 1 {"
+        },
+        {
+          "path": "crates/apps/src/bin/sort.rs",
+          "line": 40,
+          "text": "let path = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/tail.rs",
+          "line": 34,
+          "text": "let n = argc();"
+        },
+        {
+          "path": "crates/apps/src/bin/tail.rs",
+          "line": 38,
+          "text": "argv[i] = arg(i).unwrap_or(\"\");"
+        },
+        {
+          "path": "crates/apps/src/bin/test.rs",
+          "line": 29,
+          "text": "let n = argc();"
+        },
+        {
+          "path": "crates/apps/src/bin/test.rs",
+          "line": 33,
+          "text": "argv[i] = arg(i).unwrap_or(\"\");"
+        },
+        {
+          "path": "crates/apps/src/bin/touch.rs",
+          "line": 31,
+          "text": "if argc() != 1 {"
+        },
+        {
+          "path": "crates/apps/src/bin/touch.rs",
+          "line": 35,
+          "text": "let path = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/tr.rs",
+          "line": 33,
+          "text": "if argc() != 3 {"
+        },
+        {
+          "path": "crates/apps/src/bin/tr.rs",
+          "line": 37,
+          "text": "let from = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/tr.rs",
+          "line": 44,
+          "text": "let to = match arg(1) {"
+        },
+        {
+          "path": "crates/apps/src/bin/tr.rs",
+          "line": 51,
+          "text": "let path = match arg(2) {"
+        },
+        {
+          "path": "crates/apps/src/bin/uniq.rs",
+          "line": 36,
+          "text": "if argc() != 1 {"
+        },
+        {
+          "path": "crates/apps/src/bin/uniq.rs",
+          "line": 40,
+          "text": "let path = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/wc.rs",
+          "line": 40,
+          "text": "let n = argc();"
+        },
+        {
+          "path": "crates/apps/src/bin/wc.rs",
+          "line": 44,
+          "text": "argv[i] = arg(i).unwrap_or(\"\");"
+        },
+        {
+          "path": "crates/apps/src/bin/write.rs",
+          "line": 40,
+          "text": "if argc() == 0 {"
+        },
+        {
+          "path": "crates/apps/src/bin/write.rs",
+          "line": 44,
+          "text": "let path = match arg(0) {"
+        },
+        {
+          "path": "crates/apps/src/bin/write.rs",
+          "line": 52,
+          "text": "let n = argc();"
+        },
+        {
+          "path": "crates/apps/src/bin/write.rs",
+          "line": 57,
+          "text": "if let Some(s) = arg(i) {"
+        },
+        {
+          "path": "crates/apps/src/bin/ws.rs",
+          "line": 50,
+          "text": "match arg(i) {"
+        },
+        {
+          "path": "crates/apps/src/bin/ws.rs",
+          "line": 326,
+          "text": "let sub = match arg(0) {"
+        }
+      ]
+    },
+    "legacy_argv_producer": {
+      "service_shell": {
+        "file": {
+          "path": "crates/sos-services/src/bin/service_shell.rs",
+          "bytes": 83363,
+          "sha256": "356767d3cec6241312395fe4b91f12c52c40115aad6cb11cb02aee12664f211a",
+          "lines": 1941
+        },
+        "anchors": [
+          {
+            "line": 140,
+            "text": "const ARGV_VA: usize = 0x4040_0000 + SHELL_ARGV_OFF;"
+          },
+          {
+            "line": 425,
+            "text": "fn append_exec_argv(tok: &[u8], mut cur: usize) -> Option<usize> {"
+          },
+          {
+            "line": 446,
+            "text": "fn build_exec_argv(cmd: &str, arg: &[u8]) -> Option<usize> {"
+          },
+          {
+            "line": 565,
+            "text": "msg.payload[0] = CMD_EXEC;"
+          },
+          {
+            "line": 567,
+            "text": "msg.payload[8..12].copy_from_slice(&(argv_len as u32).to_le_bytes());"
+          },
+          {
+            "line": 568,
+            "text": "msg.payload[12..16].copy_from_slice(&(SHELL_ARGV_OFF as u32).to_le_bytes());"
+          },
+          {
+            "line": 677,
+            "text": "msg.payload[8..12].copy_from_slice(&(argv_len as u32).to_le_bytes());"
+          },
+          {
+            "line": 678,
+            "text": "msg.payload[12..16].copy_from_slice(&(SHELL_ARGV_OFF as u32).to_le_bytes());"
+          },
+          {
+            "line": 971,
+            "text": "msg.payload[12..16].copy_from_slice(&cap.to_le_bytes());"
+          },
+          {
+            "line": 998,
+            "text": "msg.payload[12..16].copy_from_slice(&cap.to_le_bytes());"
+          },
+          {
+            "line": 1057,
+            "text": "msg.payload[12..16].copy_from_slice(&cap.to_le_bytes());"
+          },
+          {
+            "line": 1228,
+            "text": "msg.payload[12..16].copy_from_slice(&(PATH_OFF as u32).to_le_bytes());"
+          },
+          {
+            "line": 1601,
+            "text": "msg.payload[12..16].copy_from_slice(&cap.to_le_bytes());"
+          }
+        ]
+      },
+      "pm": {
+        "file": {
+          "path": "crates/sos-services/src/bin/service_pm.rs",
+          "bytes": 275713,
+          "sha256": "6b09208068f6d6cd163854393c0e3203d66349a318dfd976e246e42f0e753ff3",
+          "lines": 6192
+        },
+        "anchors": [
+          {
+            "line": 633,
+            "text": "CMD_EXEC => handle_exec(sender, &msg),"
+          },
+          {
+            "line": 1819,
+            "text": "fn handle_exec(sender: usize, msg: &Message) {"
+          },
+          {
+            "line": 1875,
+            "text": "write_argv_block_at(APP_VA_PM, argc, SHELL_W_VA_PM, argv_off, argv_len);"
+          },
+          {
+            "line": 5342,
+            "text": "write_argv_block_at(M2_EXEC_W_VA_PM, argc, M2_EXEC_W_VA_PM, argv_off, argv_len);"
+          },
+          {
+            "line": 5347,
+            "text": "write_argv_block_at(APP_VA_PM, argc, src_va, argv_off, argv_len);"
+          },
+          {
+            "line": 5506,
+            "text": "fn argv_scan(src_va: usize, off: usize, len: usize) -> Option<usize> {"
+          },
+          {
+            "line": 5545,
+            "text": "fn write_argv_block_at(dst_base: usize, argc: usize, src_va: usize, off: usize, len: usize) {"
+          }
+        ]
+      }
+    },
+    "line_edit_completion": {
+      "source": {
+        "path": "crates/apps/src/line_edit.rs",
+        "bytes": 9924,
+        "sha256": "866be0246374b445a1ba703af78f8ec20f5ddb98625c97da8385aea0ff21b1cf",
+        "lines": 430
+      },
+      "COMMANDS_names": [
+        "about",
+        "blake3sum",
+        "blktest",
+        "caps",
+        "cat",
+        "cd",
+        "clear",
+        "cmp",
+        "cp",
+        "cut",
+        "dd",
+        "echo",
+        "exit",
+        "feat",
+        "find",
+        "help",
+        "ls",
+        "mkdir",
+        "mv",
+        "ps",
+        "pwd",
+        "rm",
+        "rollback",
+        "run",
+        "shell",
+        "sleep",
+        "snapshot",
+        "sort",
+        "touch",
+        "tr",
+        "uniq",
+        "wc",
+        "write",
+        "ws"
+      ],
+      "cargo_bin_names": [
+        "echo",
+        "ls",
+        "cat",
+        "mkdir",
+        "rm",
+        "write",
+        "ps",
+        "snapshot",
+        "rollback",
+        "caps",
+        "blktest",
+        "run",
+        "ws",
+        "shell",
+        "wc",
+        "touch",
+        "pwd",
+        "clear",
+        "sleep",
+        "cmp",
+        "blake3sum",
+        "find",
+        "cp",
+        "mv",
+        "head",
+        "tail",
+        "grep",
+        "test",
+        "lore",
+        "netstat",
+        "sort",
+        "uniq",
+        "dd",
+        "tr",
+        "cut"
+      ],
+      "bin_count": 35,
+      "shell_builtin_names_in_execute_line": [],
+      "missing_bin_names_from_COMMANDS": [
+        "grep",
+        "head",
+        "lore",
+        "netstat",
+        "tail",
+        "test"
+      ],
+      "COMMANDS_names_without_Cargo_bin_or_builtin": [],
+      "notes": [
+        "COMMANDS comment says builtins + /bin names, with BIN_APPS + builtins sync.",
+        "ROADMAP §2.1 explicitly says Tab command table + VFS LS path completion and second Tab lists candidates.",
+        "Observed gaps are literal set differences only; inventory does not decide defect or whether other command sources are intentionally excluded."
+      ],
+      "anchors": [
+        {
+          "line": 5,
+          "text": "/// 内建 + `/bin` 命令名（Tab 第一 token；与 BIN_APPS + 内建同步）。"
+        },
+        {
+          "line": 6,
+          "text": "pub const COMMANDS: &[&[u8]] = &["
+        },
+        {
+          "line": 248,
+          "text": "/// 第一 token（其前只有空格）→ 命令补全。"
+        }
+      ],
+      "shell_completion_anchors": [
+        {
+          "line": 546,
+          "text": "fn do_tab(buf: &mut [u8; LINE_CAP], len: &mut usize, cur: &mut usize, tab_again: &mut bool) {"
+        },
+        {
+          "line": 555,
+          "text": "line_edit::filter_prefix(COMMANDS, tok, &mut names)"
+        },
+        {
+          "line": 1099,
+          "text": "fn lookup_on_path(cmd: &[u8], out: &mut [u8; SHELL_PATH_MAX]) -> bool {"
+        }
+      ],
+      "shell_builtin_names_in_classify": [
+        "cd",
+        "exit",
+        "help",
+        "about",
+        "feat",
+        "export",
+        "unset",
+        "printenv"
+      ],
+      "shell_builtin_dispatch_lines": [
+        {
+          "line": 716,
+          "text": "match classify(cmd) {"
+        },
+        {
+          "line": 717,
+          "text": "ShellCmd::Empty => {}"
+        },
+        {
+          "line": 718,
+          "text": "ShellCmd::Cd => cd_cmd(&argb[..an]),"
+        },
+        {
+          "line": 719,
+          "text": "ShellCmd::Exit => {"
+        },
+        {
+          "line": 720,
+          "text": "hist_flush_if_dirty();"
+        },
+        {
+          "line": 721,
+          "text": "exit_protocol()"
+        },
+        {
+          "line": 722,
+          "text": "}"
+        },
+        {
+          "line": 723,
+          "text": "ShellCmd::Help => help_grouped(),"
+        },
+        {
+          "line": 724,
+          "text": "ShellCmd::About => about_cmd(),"
+        },
+        {
+          "line": 725,
+          "text": "ShellCmd::Feat => feat_cmd(),"
+        },
+        {
+          "line": 726,
+          "text": "ShellCmd::Export => export_cmd(&argb[..an]),"
+        },
+        {
+          "line": 727,
+          "text": "ShellCmd::Unset => unset_cmd(&argb[..an]),"
+        },
+        {
+          "line": 728,
+          "text": "ShellCmd::Printenv => printenv_cmd(&argb[..an]),"
+        },
+        {
+          "line": 729,
+          "text": "ShellCmd::Path => exec_cmd(cmd, &argb[..an], extra, capture),"
+        },
+        {
+          "line": 730,
+          "text": "}"
+        }
+      ],
+      "COMMANDS_count": 34,
+      "shell_builtin_count": 8,
+      "BIN_APPS_names": [
+        "echo",
+        "ls",
+        "cat",
+        "mkdir",
+        "rm",
+        "write",
+        "ps",
+        "snapshot",
+        "rollback",
+        "caps",
+        "blktest",
+        "run",
+        "ws",
+        "shell",
+        "wc",
+        "touch",
+        "pwd",
+        "clear",
+        "sleep",
+        "cmp",
+        "blake3sum",
+        "find",
+        "cp",
+        "mv",
+        "head",
+        "tail",
+        "grep",
+        "test",
+        "lore",
+        "netstat",
+        "sort",
+        "uniq",
+        "dd",
+        "tr",
+        "cut"
+      ],
+      "BIN_APPS_count": 35,
+      "cargo_bin_count": 35,
+      "missing_BIN_APPS_names_from_COMMANDS": [
+        "grep",
+        "head",
+        "lore",
+        "netstat",
+        "tail",
+        "test"
+      ],
+      "missing_Cargo_bin_names_from_COMMANDS": [
+        "grep",
+        "head",
+        "lore",
+        "netstat",
+        "tail",
+        "test"
+      ],
+      "missing_builtin_names_from_COMMANDS": [
+        "export",
+        "printenv",
+        "unset"
+      ],
+      "COMMANDS_names_without_BIN_APPS_or_builtin": [],
+      "prior_statement_corrected": "Earlier inventory incorrectly stated that COMMANDS included all builtins. Physical array lines 6-41 excludes export, unset, printenv; they are present in classify and shell dispatch. This correction supersedes that earlier statement.",
+      "set_difference_caveat": "Literal set comparison only; does not adjudicate whether tab completion is intended to expose each command or whether BIN_APPS/Cargo lists should be identical."
+    },
+    "formal_startupdata": {
+      "shared_decoder": {
+        "file": {
+          "path": "crates/shared/src/startup_abi.rs",
+          "bytes": 29006,
+          "sha256": "5d94ee4f6b2d3adfd141df9bc2c295510f7bc4f9bdddcdefe7f6061e6f9f724f",
+          "lines": 795
+        },
+        "anchors": [
+          {
+            "line": 152,
+            "text": "pub struct StartupDataView<'a> {"
+          },
+          {
+            "line": 158,
+            "text": "pub fn parse(bytes: &'a [u8]) -> Result<Self, StartupDataError> {"
+          },
+          {
+            "line": 353,
+            "text": "pub fn argument(self, index: usize) -> Result<&'a str, StartupDataError> {"
+          }
+        ]
+      },
+      "runtime_native": {
+        "file": {
+          "path": "crates/runtime-native/src/lib.rs",
+          "bytes": 6712,
+          "sha256": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+          "lines": 183
+        },
+        "anchors": [
+          {
+            "line": 35,
+            "text": "pub fn parse(bytes: &'a [u8], revision: usize) -> Result<Self, StartupContextError> {"
+          },
+          {
+            "line": 54,
+            "text": "pub unsafe fn from_entry_registers("
+          },
+          {
+            "line": 128,
+            "text": "$crate::StartupContext::from_entry_registers(data_va, data_bytes, revision)"
+          }
+        ]
+      },
+      "system_process_manager": {
+        "file": {
+          "path": "crates/system-services/src/bin/process-manager.rs",
+          "bytes": 26159,
+          "sha256": "80088b2068c887841dc31964f007c9956b5e46dfb0bd2d04ad2b126e0773a866",
+          "lines": 648
+        },
+        "anchors": [
+          {
+            "line": 11,
+            "text": "use runtime_native::{"
+          },
+          {
+            "line": 31,
+            "text": "use runtime_native::trap::invoke;"
+          },
+          {
+            "line": 48,
+            "text": "fn pm_main(context: StartupContext<'static>) -> ! {"
+          },
+          {
+            "line": 222,
+            "text": "use runtime_native::trap::{KernelCallError, KernelCallSuccess};"
+          }
+        ]
+      },
+      "boundary": "Formal C5 StartupData is a different bounded byte-sequence decoder/entry contract from the legacy D52 argc + absolute-u32-pointer argv block."
+    }
+  },
+  "source_file_hashes": [
+    {
+      "path": "crates/apps/src/lib.rs",
+      "bytes": 64563,
+      "sha256": "a214406dfcd38dd8f5f58fa012f94ca138dad7e4e79fed9510e479d6ee1c696d",
+      "lines": 1740
+    },
+    {
+      "path": "crates/apps/src/line_edit.rs",
+      "bytes": 9924,
+      "sha256": "866be0246374b445a1ba703af78f8ec20f5ddb98625c97da8385aea0ff21b1cf",
+      "lines": 430
+    },
+    {
+      "path": "crates/apps/src/bin/echo.rs",
+      "bytes": 3925,
+      "sha256": "ff268fb209be3cdd6280dfa5c42c162e4e5b3e534f9388f367d3aa1071e98acc",
+      "lines": 87
+    },
+    {
+      "path": "crates/apps/src/bin/run.rs",
+      "bytes": 4960,
+      "sha256": "d402898774925e075b0ce54c038677f98147a1c714cee4715eb7c3f48e1e0e5a",
+      "lines": 133
+    },
+    {
+      "path": "crates/apps/src/bin/shell.rs",
+      "bytes": 41597,
+      "sha256": "af3e70f447ae243038141c4837d23244ef3d6d00af41e64474921b9f4286d12c",
+      "lines": 1304
+    },
+    {
+      "path": "crates/sos-services/src/lib.rs",
+      "bytes": 102525,
+      "sha256": "49dc3bbd5127c236973f36a84a108567c16f0db70202c7796f2e41ab21e2596d",
+      "lines": 2065
+    },
+    {
+      "path": "crates/sos-services/src/bin/service_shell.rs",
+      "bytes": 83363,
+      "sha256": "356767d3cec6241312395fe4b91f12c52c40115aad6cb11cb02aee12664f211a",
+      "lines": 1941
+    },
+    {
+      "path": "crates/sos-services/src/bin/service_pm.rs",
+      "bytes": 275713,
+      "sha256": "6b09208068f6d6cd163854393c0e3203d66349a318dfd976e246e42f0e753ff3",
+      "lines": 6192
+    },
+    {
+      "path": "crates/system-services/src/bin/process-manager.rs",
+      "bytes": 26159,
+      "sha256": "80088b2068c887841dc31964f007c9956b5e46dfb0bd2d04ad2b126e0773a866",
+      "lines": 648
+    },
+    {
+      "path": "crates/runtime-native/src/lib.rs",
+      "bytes": 6712,
+      "sha256": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+      "lines": 183
+    },
+    {
+      "path": "crates/shared/src/startup_abi.rs",
+      "bytes": 29006,
+      "sha256": "5d94ee4f6b2d3adfd141df9bc2c295510f7bc4f9bdddcdefe7f6061e6f9f724f",
+      "lines": 795
+    },
+    {
+      "path": "crates/sos-services/src/lib.rs",
+      "bytes": 102525,
+      "sha256": "49dc3bbd5127c236973f36a84a108567c16f0db70202c7796f2e41ab21e2596d",
+      "lines": 2065
+    }
+  ],
+  "spec_evidence": [
+    {
+      "file": {
+        "path": "crates/apps/COREUTILS.md",
+        "bytes": 13494,
+        "sha256": "298454f447d9a5e9115c2d2c600d3d331ace62376094614ac8e6ef02215cf15e",
+        "lines": 137
+      },
+      "anchors": [
+        {
+          "line": 6,
+          "text": "> 本文件只对 crate 当前实现规范负责。目标执行、shell、stdio 和 env 契约由 `docs/architecture/execution/` 与 `docs/architecture/system-services/` 定义，实施任务由 `openspec/changes/poc-to-target-cutover/plan.md` 管理；D52–D55 属于旧 POC 阶段记录，由 Git 与本目录历史事实保存。"
+        },
+        {
+          "line": 10,
+          "text": "**定位**：`crates/apps` = ScriptOS 的 coreutils——默认 `/bin` 二进制应用仓库。参考 [uutils/coreutils](https://github.com/uutils/coreutils) 的工程组织方式（共享核心库 + 每命令单入口 + 命令级测试 + 新增命令清单），但语义为 **ScriptOS 独有**（不做 GNU 兼容）。每个命令 = D52 第三层 ABI（进程启动契约：统一链接 VA + 可写块 + GO + 退出协议 + argv 块）的可执行"
+        },
+        {
+          "line": 43,
+          "text": "- **shell（B 类，第 14 命令；D54）**：当前 POC 中的 app shell 只作为实现事实保留。目标 shell 契约由 `docs/architecture/execution/shell-and-command-execution.md` 定义，crate 内功能增量仍由 `ROADMAP.md` §2.1 记录。"
+        }
+      ]
+    },
+    {
+      "file": {
+        "path": "crates/apps/ROADMAP.md",
+        "bytes": 15520,
+        "sha256": "0202fbbd1ebf4ddae9151f984e2c4c387802c0e8a84cb2045009e8e63abc51ba",
+        "lines": 133
+      },
+      "anchors": [
+        {
+          "line": 63,
+          "text": "## 2.1 Shell app 特性（Task Shell-app/D54 引用；2026-08-17 用户确认进 roadmap，后续参考 ironclad-shell 实现）"
+        },
+        {
+          "line": 72,
+          "text": "| 历史记录（.history，ironclad 同款 50 行上限） | 零 OS 依赖（vfs WRITE/READ + cwd 落盘） | **HIST-1/2 已落地（2026-08-18）**：50 条 + ↑/↓/Ctrl+P/N；`/tmp/.history` 空闲刷盘 | cwd 相对路径 | lorefs 跨 boot |"
+        },
+        {
+          "line": 76,
+          "text": "| 行编辑增强（tab 补全/光标移动） | §4 ⑧（shell 内编辑，零新 syscall） | **已落地（2026-08-18）**：Ctrl+A/E/B/F/K/U/W/L/C、方向键、Delete、Tab（命令表 + vfs LS 路径；二次 Tab 列候选） | 用户实测体验不足 | 历史联动 / 终端查询面 |"
+        }
+      ]
+    },
+    {
+      "file": {
+        "path": "crates/README.md",
+        "bytes": 64324,
+        "sha256": "5a09f7017ec35655f6547d7b3da5225f9fadad92b4e283f627df24ce0f07005c",
+        "lines": 154
+      },
+      "anchors": [
+        {
+          "line": 20,
+          "text": "| `apps` | 已实现（Task M1/M2，2026-08-16） | 系统命令应用 crate（D52 第三层 ABI）：`apps::cmd` 模板库——argv 块协议解析（app 块 ARGV_OFF 0x1F000 = \\|argc u32 LE\\|argv[i] 绝对 VA 指针 u32 LE × argc\\|字符串区 NUL 分隔\\|；区 ≤1KiB、argc ≤16；`VaMem` trait 注入内存访问——目标 = `RawVaMem` 绝对 VA volatile 直读、host 测试"
+        },
+        {
+          "line": 39,
+          "text": "# Task M1/M2（D52）：apps crate（命令应用 + 12 命令 /bin 命令族；host 测试"
+        }
+      ]
+    },
+    {
+      "file": {
+        "path": "docs/architecture/execution/shell-and-command-execution.md",
+        "bytes": 8182,
+        "sha256": "a314d9c654dcee1e47e8687713e6bd27681d5d961e59c3aa0f9f22e584103375",
+        "lines": 85
+      },
+      "anchors": [
+        {
+          "line": 8,
+          "text": "## 2.22.9 InteractiveShellEntryContract-v1.1 与多 shell"
+        },
+        {
+          "line": 12,
+          "text": "一个实现 `InteractiveShellEntryContract-v1.1` 的 shell 至少获得："
+        },
+        {
+          "line": 20,
+          "text": "shell 启动后不能只靠“进程已 Live”取得物理输入。它必须先校验 StartupData、InitialHandleTable"
+        },
+        {
+          "line": 23,
+          "text": "`ControllerReady(ControllerLease, StartupDataDigest)`。UserId 不从 StartupData、环境变量或"
+        }
+      ]
+    },
+    {
+      "file": {
+        "path": "docs/architecture/system-services/workspace-environment.md",
+        "bytes": 11026,
+        "sha256": "9149e409c8a3b6b67349c53f0b7e3431eb1189415707d3a5615194fd6e11441e",
+        "lines": 165
+      },
+      "anchors": [
+        {
+          "line": 8,
+          "text": "## 2.22.1 StartupData 与 InitialHandleTable"
+        },
+        {
+          "line": 19,
+          "text": "└── InitialHandleTable          typed, generational, rights-bounded"
+        },
+        {
+          "line": 131,
+          "text": "InitialHandleTable 不接受 `Borrow`。这里的 BorrowScope 属于一次 invocation，"
+        },
+        {
+          "line": 148,
+          "text": "### StartupData v2 的固定边界"
+        },
+        {
+          "line": 150,
+          "text": "StartupData v2 的 exact wire、容量和首次 entry 寄存器由"
+        },
+        {
+          "line": 162,
+          "text": "InitialHandleTable 是唯一初始 capability 真值，不提供平行的 `InitialHandleVector`。fresh Process"
+        }
+      ]
+    },
+    {
+      "file": {
+        "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+        "bytes": 321680,
+        "sha256": "4492d4bd9ef12f888201341d82a69c2b9dc19ba432a9d6774bd7c235aaf21e1c",
+        "lines": 803
+      },
+      "anchors": [
+        {
+          "line": 451,
+          "text": "- 临时§96：实现独立ProvenanceTrustPolicy规范输入、cross-role key隔离及既有typed verifier消费，实际六组ordinary Native attestation通过正反corpus；`machine-provenance-design.md`固定唯一manifest/v4 digest及全部producer/target联合迁移约束。完整machine摘要、root发布验签与formal/raw接线仍待闭合，4.3保持开放。"
+        },
+        {
+          "line": 487,
+          "text": "- 临时§196：StartupData v2 codec。revision 2，不保留 v1 decoder；header 128 字节；offset 120–127 为 kind u32 / offset u16 / length u16。Package 尾区 = CatalogBinding ‖ provenance-trust preimage；assembler 尾区 = CatalogBinding。generic parser 只验字节。C3 `encode_no_environment_startu"
+        },
+        {
+          "line": 492,
+          "text": "- 临时§216（review）：Startup ABI v2 同步 ordinary NativeAbiId/requirement、EntryContract 与真实 corpus；旧 revision 和 ordinary 携带 BootRoot provisioning 均拒绝。原 18 个失败 target 已修复；相关 host 963、kernel 939、ordinary 指令 harness 13 项通过。C3 历史快照保持，Native 七根缺席负例及联合 generation 仍待核对，5.1"
+        }
+      ]
+    },
+    {
+      "file": {
+        "path": "docs/decisions/D066-ipc-and-original-design.md",
+        "bytes": 37280,
+        "sha256": "38884f1b6726ea6c435184c81a6b2a30235b2c8bf49a68515f44dc63a359722b",
+        "lines": 178
+      },
+      "anchors": [
+        {
+          "line": 47,
+          "text": "| D103 | StartupContext 分为有界不可变 StartupData/EnvBlock 与显式 InitialHandleTable；argv/env 不产生权限，stdio/working-directory/namespace 等按槽传递 generational typed handle，未列出 handle 不隐式继承。普通 ExecutionContext 只能由 assembler scoped LaunchAuthority seal，root 只能来自 BootServiceSet"
+        }
+      ]
+    },
+    {
+      "file": {
+        "path": "docs/decisions/D128-interactive-activation.md",
+        "bytes": 4444,
+        "sha256": "9c1d2a87d3ed361dd84521abbd8dfe53f0214089db03b5d8907dd21f07c66fe7",
+        "lines": 29
+      },
+      "anchors": [
+        {
+          "line": 19,
+          "text": "| D128-A | M1 local seat 只有 `TrustedPresentation` 与 `TerminalSession(exact generation)` 两种互斥输入模式，单 normal workspace 已是 scheduler foreground，不依赖 FOCUS-1。shell 必须验证 StartupData/initial handles 并报告 `ControllerReady` 后才能接收输入；StartCommit 后的失败通过 D90 停止 exact shell、关"
+        }
+      ]
+    }
+  ],
+  "historical_task_evidence": {
+    "D52": "crates/apps/COREUTILS.md and crates/README.md describe legacy third-layer argv ABI; D52 historical implementation/task material is stated to be retained in Git history, not reconstructed here.",
+    "D54": "crates/apps/COREUTILS.md plus crates/apps/ROADMAP.md §2.1 identify historical Shell-app/D54 and legacy shell capabilities.",
+    "HIST": "crates/apps/ROADMAP.md §2.1 explicitly records HIST-1/2, 50-item history and /tmp/.history persistence; line_edit.rs and shell.rs contain implementation anchors."
+  },
+  "limitations": [
+    "Test inventory lists physical #[test] attribute and function declaration lines, not execution results.",
+    "Production callsite list is literal argc()/arg() usage under crates/apps/src/bin; fixed wrappers eventually use RawVaMem.",
+    "Host cmd_tests use FakeBlock/VaMem injected functions. This is source mapping only; these tests were not run.",
+    "Literal completion-name set differences do not establish defect or intended catalog ownership."
+  ]
+}

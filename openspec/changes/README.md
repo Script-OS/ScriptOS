@@ -15,6 +15,9 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`platform-mmio-owner-isolation/`](platform-mmio-owner-isolation/proposal.md) | rounded MMIO页对RAM/资源owner独占 | PROPOSED；真实parser+纯ledger相交观察，非guest/MMIO，未实施。 |
 | [`native-version-chain-contract/`](native-version-chain-contract/proposal.md) | Native 版本 header/aux 范围规范冲突 | PROPOSED；审计及既有测试复验已交付，正文与实现未改。 |
 | [`native-interface-state-reconciliation/`](native-interface-state-reconciliation/proposal.md) | Native 当前 Kernel ABI 与 host/runtime 证据分层同步 | PROPOSED；限定文档修正范围，尚未实施，不开 C5 apply。 |
+| [`legacy-argv-rust-memory-boundary/`](legacy-argv-rust-memory-boundary/proposal.md) | 保留argv适配器的Rust访存前提 | PROPOSED；safe裸地址/静态引用边界确认，4项修复任务未实施。 |
+| [`legacy-argv-write-bounds/`](legacy-argv-write-bounds/proposal.md) | 保留PM argv终止符与容量一致性 | PROPOSED；满长未终止源在safe seam写出1025字节，3项修复任务未实施。 |
+| [`legacy-shell-command-completion/`](legacy-shell-command-completion/proposal.md) | 保留shell的完整命令补全 | PROPOSED；九个名字漏列及32项候选容量确认，3项修复任务未实施。 |
 | [`raw-store-cli-input-validation/`](raw-store-cli-input-validation/proposal.md) | RawStore formatter CLI 的十六进制输入完整拒绝 | PROPOSED；原CLI三类UTF-8边界panic已保全，byte parser与必要回归未实施。 |
 | [`native-trap-rust-safety-boundary/`](native-trap-rust-safety-boundary/proposal.md) | 原始Native trap执行的Rust访存安全契约 | PROPOSED；26项审计、54项原host tests及仅编译观察已保全，unsafe边界与调用点修正未实施。 |
 | [`kernel-stack-fact-reconciliation/`](kernel-stack-fact-reconciliation/proposal.md) | 当前 C4 kernel 栈预算与 Native recipe 数字副本同步 | PROPOSED；已有裁决/source/ELF 已核对，不调整预算或实现。 |
@@ -149,6 +152,8 @@ Audit collection已按AUDIT-1、tasks 2.6/2.7/2.8/5.8与D131/record/Native ABI�
 PowerControl、关机/重启已按POWER-1/2/3、D99及最新D136/D138核对24项，见[报告](poc-to-target-cutover/reviews/20261003-power-shutdown.md)。正式受权poweroff/reboot与持久关闭协议尚未实现，既有C5 orderly-shutdown覆盖这些缺口，本轮没有重复立项。formal HS未知扩展失败关闭、旧SRST级联、D90后WFI与盘格式Closed分别记录；5项相邻测试声明未运行。最小关机保证已确认，精确wire/停止依赖/资源继续设计，生产apply未开；未生成Cargo缓存。
 
 [Boot ELF离线准入与page template逐项审计](poc-to-target-cutover/reviews/20261003-boot-elf.md)核对26项，确认分配前有界准入、formal入口边界一致性两个P2，分别PROPOSED未实施；Root当前ABI数字漂移补入原文档同步提案。49项唯一既有host tests通过、1项ignored，13条实际producer/allocator观察保全；首次harness配置/锁/metadata失败与OBS提取修正原样保存。没有guest/签名或普通/app/deps执行证据，C5 apply未开。
+
+[保留命令前端逐项审计](poc-to-target-cutover/reviews/20261004-command-frontend.md)核对27项；51项原host tests通过，两份raw API仅编译、12条原补全helper及4条PM安全假内存观察另计。确认safe裸地址读取、PM终止符容量、补全集合/候选容量三项，均独立PROPOSED未实施；不代签guest、登录、shell或普通/app/deps运行。
 
 [宿主启动与存储产物逐项审计](poc-to-target-cutover/reviews/20261004-artifact-publication.md)核对26项；28项原host tests通过，6项原helper文件系统与9项原CLI观察另计。确认formatter CLI的UTF-8边界panic并新立限定修正，当前构建指南漂移补入既有phase同步项；均PROPOSED未实施，不代签掉电、guest或登录/shell/普通/app/deps。
 

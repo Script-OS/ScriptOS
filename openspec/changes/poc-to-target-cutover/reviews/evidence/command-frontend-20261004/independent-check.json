@@ -1,0 +1,106 @@
+{
+  "schema": "command-frontend-independent-check/v1",
+  "as_of": "2026-10-04",
+  "checks": {
+    "clause_ids": {
+      "count": 27,
+      "unique": 27,
+      "continuous_CF01_CF27": true
+    },
+    "execution_evidence": {
+      "original_test_count": 51,
+      "qualified_test_names": 51,
+      "metadata_only_witnesses": 2,
+      "completion_observations": 12,
+      "pm_safe_observations": 4,
+      "reported_expected": {
+        "tests": 51,
+        "metadata_only": 2,
+        "completion": 12,
+        "pm_safe": 4
+      }
+    },
+    "proposal_tasks": {
+      "files": [
+        {
+          "file": "openspec/changes/legacy-argv-rust-memory-boundary/tasks.md",
+          "unchecked": 4,
+          "checked": 0,
+          "proposed_marker": true
+        },
+        {
+          "file": "openspec/changes/legacy-argv-write-bounds/tasks.md",
+          "unchecked": 3,
+          "checked": 0,
+          "proposed_marker": true
+        },
+        {
+          "file": "openspec/changes/legacy-shell-command-completion/tasks.md",
+          "unchecked": 3,
+          "checked": 0,
+          "proposed_marker": true
+        }
+      ],
+      "task_count_publication": 10,
+      "all_tasks_unchecked": true,
+      "no_os_implementation_edits": true
+    },
+    "pm_extraction": {
+      "frozen_sha_matches_current": true,
+      "member_sha256": "6b09208068f6d6cd163854393c0e3203d66349a318dfd976e246e42f0e753ff3",
+      "function_hashes": [
+        {
+          "name": "argv_scan",
+          "physical_line": 5506,
+          "sha256": "bed2345e5ca28d35fc0c980f64987f01cd63b7da1e271ea3939c21b5634d6f18",
+          "bytes": 781
+        },
+        {
+          "name": "write_argv_block_at",
+          "physical_line": 5545,
+          "sha256": "bf1405bd04e41822a75bff7cbe5f8e5bb26c800f33c3561d6e79ffa6c49ff00a",
+          "bytes": 1167
+        }
+      ],
+      "observer_status": {
+        "preparation_adapter_not_executed": "The separate带mem参数 preparation draft in target/os-review-20261004/command-frontend-pm-observer/safe-observer.rs was prepared but not compiled or run.",
+        "executed_root_safe_adapter": "Root evidence records the original two function bodies included by the safe-memory observer, compiled and run as a Vec/RefCell safe simulation; four observations completed. This is simulated memory behavior, not original guest execution or an original test.",
+        "function_bodies_byte_exact": true,
+        "frozen_hash_match": true
+      },
+      "outcomes_static_simulation_not_guest": true
+    },
+    "status_and_phase": {
+      "all_three_PROPOSED": true,
+      "report_separates_legacy_argv_from_C5_StartupData": true,
+      "does_not_claim_guest_or_formal_C5_runtime_pass": true,
+      "basis": "Mechanical negation-aware check: report explicitly says no guest, QEMU, actual first-entry execution, or formal C5 runtime acceptance; it states the PM observations are safe-memory simulation only and distinguishes C5 StartupData. No positive guest/C5 runtime pass claim was found.",
+      "report_evidence": [
+        "原报告：不宣称guest或QEMU执行；PM观察是安全Vec/RefCell模拟",
+        "原报告：不代签正式C5运行验收；旧argv ABI与C5 StartupData分期"
+      ]
+    },
+    "links": {
+      "missing_local_links": [],
+      "all_resolve": true
+    },
+    "current_verifier": {
+      "argv": [
+        "python3",
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/command-frontend-20261004/verify.py",
+        "--current"
+      ],
+      "returncode": 0,
+      "stdout": "OK: 27 clauses; 719 inputs; 34 foreign; 51 original tests; 2 compile-only witnesses; 12 completion and 4 safe PM observations; 10 unchecked tasks; 4 strict validations; current files and cleanup verified",
+      "stderr": ""
+    }
+  },
+  "overall": "PASS",
+  "corrections": [
+    {
+      "correction": "Fixed the negation-aware guest/C5 status check and split preparation-only adapter status from Root’s executed safe-memory adapter evidence.",
+      "reason": "Prior check used substring presence (“not guest”, “not formal”) as if it were a positive pass indicator and conflated two separate observer artifacts.",
+      "scope": "This target JSON only; no report/index/evidence/doc changes and no tests or verifier rerun."
+    }
+  ]
+}
