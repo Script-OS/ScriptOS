@@ -1,0 +1,228 @@
+{
+  "inventory_version": 1,
+  "task": "FOCUS-1 / IDENTITY-2 workspace-create-focus-group boundary inventory",
+  "date": "2026-10-03",
+  "mode": "read-only source audit; no tests/builds run",
+  "atlas": {
+    "project": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "opened": true,
+    "scope": "crates/hivebase/src",
+    "searches": [
+      {
+        "query": "workspace",
+        "query_id": "q_1a101952183_44cb",
+        "total": 30,
+        "scope_file_count": 24,
+        "coverage": "complete"
+      },
+      {
+        "query": "create_workspace",
+        "query_id": "q_1a101952213_47da",
+        "total": 1,
+        "coverage": "complete"
+      },
+      {
+        "query": "focus",
+        "query_id": "q_1a1019522f6_46bc",
+        "total": 0,
+        "coverage": "complete"
+      },
+      {
+        "query": "group",
+        "query_id": "q_1a10195237c_47b7",
+        "total": 1,
+        "coverage": "complete"
+      },
+      {
+        "query": "identity_membership",
+        "query_id": "q_1a101952406_434b",
+        "total": 0,
+        "coverage": "complete"
+      },
+      {
+        "query": "assembly_data_grant",
+        "query_id": "q_1a101952491_435d",
+        "total": 0,
+        "coverage": "complete"
+      }
+    ],
+    "note": "Atlas reported an existing full structural index and skipped lazy extraction. These are scoped symbol-search facts, not proof of repository-wide absence. Physical source/call-site checks below are authoritative for cited lines."
+  },
+  "source_sha256": {
+    "crates/hivebase/src/workspace.rs": "d856437275dd2ec23d4024082269ca0237bc3a1fa58548223c88e68d07d71bd1",
+    "crates/hivebase/src/lifecycle.rs": "003e7fec326fb9312291dd986f25032efa3df1490c7df516e1a2c82dc00a9c9c",
+    "crates/hivebase/src/context.rs": "6563900a66f8f03e6c396c96d8b7976fcb922ecddc6e4794a790f85f86b9feff",
+    "crates/shared/src/identity_membership.rs": "dd1cacf724fd98f1e6bfb9fd449bd114b358a2da34da1acf77ff0c83cf78745a",
+    "crates/shared/src/assembly_data_grant.rs": "be229e883094e8d6d067afdd6f744ccc1b08edbfea7ab422a45d1bc4b0b0d43c",
+    "crates/shared/tests/identity_membership.rs": "6bb11b0e7c8ed146cef013fc538aff4cf51c1e6ab58ff25e5b6ced432726364f",
+    "crates/shared/tests/assembly_data_grant.rs": "162008f72a3e0d43082285fff800d79a0a43efe2084bc9e592cb7cbb33c891c0",
+    "crates/hivebase/src/rpc.rs": "bb59b8415cfc0b9f5079aaa45bf001a08d61d9b72eab59ad9619a4eb7027a260",
+    "crates/hivebase/src/trap.rs": "0c0388f30a9fef039347e2077d79a20d18c58f3749866b2437869ea23712378e",
+    "crates/hivebase/src/lib.rs": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+    "crates/apps/src/bin/ws.rs": "c74232787bcb2e6b3f3c323765ac2d095d365b0f673a7bfdfa6037dfa9fbb8ff",
+    "crates/apps/src/bin/shell.rs": "af3e70f447ae243038141c4837d23244ef3d6d00af41e64421b9f4286d12c",
+    "crates/sos-kernel/src/trap.rs": "f2297521b35dd1f47818f8f430a2c1440ce045f8efd2a88dd8c84857e7bc6d56",
+    "crates/sos-kernel/src/console.rs": "87b722f2c42642f25d92cfe15d965fee3f7d6f8c4cf91f6688dc6b41a854c90d"
+  },
+  "boundary_findings": [
+    {
+      "area": "HiveBase workspace lifecycle/control",
+      "evidence": [
+        "workspace.rs:1-10 labels the module as W1 workspace id space and dynamic guest operations; run_rotation is named as consumer.",
+        "workspace.rs:260-297 derives current workspace identity from current GuestContext / registered workspace slot; no User or Group principal is present in this boundary.",
+        "workspace.rs:364 dispatches integer op/id/reserved; create enters ws_create at line 584; switch enters ws_switch at line 396; destroy/restart/grow/shrink are separate slot operations.",
+        "lifecycle.rs:74 create, 155 create_kernel_fixture, 241 create_offset_fixture, 351 create_workspace_b_fixture, 440 create_fixture, 496 destroy, 535 restart are guest/handle lifecycle functions.",
+        "context.rs has guest CPU/trap context and workspace memory layout comments (e.g. lines 261-270), not identity membership or group state."
+      ],
+      "conclusion": "Current path is guest-slot / numeric workspace lifecycle. No focused principal-based create/focus/group implementation was found in the requested HiveBase files."
+    },
+    {
+      "area": "Actual dispatch and consumers",
+      "evidence": [
+        "sos-kernel/src/trap.rs:376-396 validates syscall 12 op arguments and forwards via console::ecall_workspace; console.rs:45-60 issues ecall with WS12 and returns a0/a1.",
+        "hivebase/src/trap.rs:350-363 receives the WS ecall and routes through rpc::call(OP_WS, ...); rpc.rs:20 defines OP_WS, lines 50-56 local_dispatch calls workspace::ws_dispatch, and lines 62-67 routes local vs decision hart.",
+        "hivebase/src/lib.rs:530 begins run_rotation; line 558 polls rpc, and current guest registration/snapshot flow is shown in workspace.rs.",
+        "apps/src/bin/ws.rs:92-117 lists and sends create; additional legacy consumers appear at lines 149,175,191,232,250,269,288 for status/destroy/restart/switch/grow/shrink/quota.",
+        "apps/src/bin/shell.rs:185,223 calls WS_OP_SELF for shell identity/prompt context.",
+        "apps/src/lib.rs:249-259 maps ws subcommands to shared WS_OP_*."
+      ],
+      "conclusion": "Legacy consumer chain is shell/ws app -> syscall 12 -> sos-kernel validation/forward -> HiveBase trap -> RPC decision hart -> ws_dispatch. The interfaces forward numeric op/id/reserved and do not carry a principal."
+    },
+    {
+      "area": "Shared identity_membership and assembly_data_grant",
+      "evidence": [
+        "shared/src/identity_membership.rs:4 imports assembly_data_grant::PrincipalRef; RecordInput.subject line 45 is PrincipalRef; comment line 44 says Group is schema shape only in M1.",
+        "identity_membership.rs:121-145 encodes User and Group with distinct tags and validates their shared nonzero numeric id; validation does not resolve membership/group membership.",
+        "assembly_data_grant.rs:45-49 defines PrincipalRef::User/Group; Group comment says M1 admission must reject group-derived authorization.",
+        "assembly_data_grant.rs:100-116 validates only nonzero shape/owner/lifetime/rights conditions for either principal variant; codec does not authenticate grant or subject (module header lines 1-3)."
+      ],
+      "conclusion": "Both wire schemas represent Group values and accept them structurally; comments constrain authorization semantics. This is codec/schema support, not evidence of current group admission, membership resolution, workspace control, or grant authentication."
+    }
+  ],
+  "exact_existing_test_declarations": {
+    "hivebase_workspace_lifecycle": {
+      "files_checked": [
+        "crates/hivebase/src/workspace.rs",
+        "crates/hivebase/src/lifecycle.rs",
+        "crates/hivebase/src/context.rs"
+      ],
+      "declarations": [],
+      "note": "No #[test] attributes or test functions in the three requested source files."
+    },
+    "shared_identity_membership": [
+      {
+        "file": "crates/shared/tests/identity_membership.rs",
+        "attribute_line": 100,
+        "fn_line": 101,
+        "name": "independent_golden_decodes_and_preserves_exact_wire_image"
+      },
+      {
+        "file": "crates/shared/tests/identity_membership.rs",
+        "attribute_line": 120,
+        "fn_line": 121,
+        "name": "exact_length_is_required_and_trailing_bytes_are_not_part_of_record"
+      },
+      {
+        "file": "crates/shared/tests/identity_membership.rs",
+        "attribute_line": 138,
+        "fn_line": 139,
+        "name": "header_tags_and_every_reserved_region_are_validated"
+      },
+      {
+        "file": "crates/shared/tests/identity_membership.rs",
+        "attribute_line": 188,
+        "fn_line": 189,
+        "name": "both_principal_shapes_and_all_states_are_structurally_valid"
+      },
+      {
+        "file": "crates/shared/tests/identity_membership.rs",
+        "attribute_line": 210,
+        "fn_line": 211,
+        "name": "rights_require_known_bits_and_at_least_one_grant"
+      },
+      {
+        "file": "crates/shared/tests/identity_membership.rs",
+        "attribute_line": 273,
+        "fn_line": 274,
+        "name": "zero_ids_epoch_token_and_invalid_caller_are_rejected"
+      },
+      {
+        "file": "crates/shared/tests/identity_membership.rs",
+        "attribute_line": 329,
+        "fn_line": 330,
+        "name": "bootroot_caller_is_accepted_and_caller_wire_is_canonical"
+      },
+      {
+        "file": "crates/shared/tests/identity_membership.rs",
+        "attribute_line": 344,
+        "fn_line": 345,
+        "name": "encode_preflight_leaves_output_unchanged_on_all_errors"
+      }
+    ],
+    "shared_assembly_data_grant": [
+      {
+        "file": "crates/shared/tests/assembly_data_grant.rs",
+        "attribute_line": 67,
+        "fn_line": 68,
+        "name": "independent_golden_decodes_and_round_trips_exactly"
+      },
+      {
+        "file": "crates/shared/tests/assembly_data_grant.rs",
+        "attribute_line": 75,
+        "fn_line": 76,
+        "name": "all_sixteen_owner_subject_kind_lifetime_combinations_round_trip"
+      },
+      {
+        "file": "crates/shared/tests/assembly_data_grant.rs",
+        "attribute_line": 104,
+        "fn_line": 105,
+        "name": "every_persistent_field_changes_canonical_bytes"
+      },
+      {
+        "file": "crates/shared/tests/assembly_data_grant.rs",
+        "attribute_line": 201,
+        "fn_line": 202,
+        "name": "malformed_framing_tags_reserved_and_both_keys_are_rejected"
+      },
+      {
+        "file": "crates/shared/tests/assembly_data_grant.rs",
+        "attribute_line": 244,
+        "fn_line": 245,
+        "name": "zero_ids_lease_depth_and_workspace_owner_user_are_rejected_by_parse_and_validate"
+      },
+      {
+        "file": "crates/shared/tests/assembly_data_grant.rs",
+        "attribute_line": 321,
+        "fn_line": 322,
+        "name": "rights_dependency_failures_and_all_valid_positive_shapes"
+      },
+      {
+        "file": "crates/shared/tests/assembly_data_grant.rs",
+        "attribute_line": 424,
+        "fn_line": 425,
+        "name": "sixty_four_byte_keys_and_unicode_are_byte_preserved_without_folding"
+      },
+      {
+        "file": "crates/shared/tests/assembly_data_grant.rs",
+        "attribute_line": 456,
+        "fn_line": 457,
+        "name": "encode_is_zero_write_on_error_and_preserves_tail_on_success"
+      }
+    ]
+  },
+  "host_test_entry_and_cfg": {
+    "relevant_existing_commands_not_run": [
+      "cargo test -p shared --test identity_membership",
+      "cargo test -p shared --test assembly_data_grant"
+    ],
+    "hivebase": "crates/hivebase/Cargo.toml has default=[] and formal-boot=[]; lib.rs includes workspace/lifecycle unconditionally while trap is cfg(not(feature=\"formal-boot\")); formal entry modules require all(target_arch=\"riscv64\", feature=\"formal-boot\"). No test declarations in requested HiveBase files, so there is no existing focused host test target for this boundary to cite.",
+    "shared": "crates/shared/Cargo.toml default=[]; membership and data-grant are integration tests under crates/shared/tests, directly selectable with commands above. These cover wire codec behavior only.",
+    "execution": "No test/build command was executed."
+  },
+  "audit_scope_and_overlap": {
+    "newly_scoped_this_inventory": "FOCUS-1/IDENTITY-2 workspace/create/focus/group boundary: legacy guest-slot create/switch/destroy lifecycle, its syscall/RPC/rotation wiring, the absence of principal-carrying fields in that route, and current schema-vs-authorization limits for PrincipalRef::Group.",
+    "existing_mm_overlap_limit": "Keep MM-2 anonymous-memory operation journal, PAGER-2, MEM-HEAP-1/H3-H4, actual G-stage/all-hart closure, allocator backing and memory ownership conclusions with the separate MM audit. This inventory cites numeric workspace/resource identity only as a boundary and does not re-audit memory authorization or claim MM closure.",
+    "existing_identity_overlap_limit": "The 2026-10-03 IDENTITY-1 recovery audit explicitly excluded Credential/KDF, first-user creation, account modification, authentication sessions, and admission implementation. Do not treat its recovery findings or the shared codec tests listed here as evidence that IDENTITY-2 workspace membership/admission, focus/control authorization, or group-derived authorization is implemented. This inventory establishes only current source/schema boundaries and test declarations.",
+    "evidence_only": "No architecture-debt judgment, remediation proposal, source/spec edit, test run, or build was made."
+  }
+}

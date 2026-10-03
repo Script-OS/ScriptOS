@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "base_head": "c2483709be45f70213f796f839f49a2beb12930d",
+  "report": "openspec/changes/poc-to-target-cutover/reviews/20261003-workspace-focus-membership.md",
+  "changes": [
+    "legacy-workspace-dynamic-slot-selection",
+    "legacy-workspace-scatter-prefix-integrity",
+    "legacy-workspace-restart-contract-reconciliation"
+  ],
+  "members": {
+    "README.md": "caea2156f1e6644091446b37ae4ff61bbe2a5568e2281591500f76351acfae06",
+    "baseline.json": "71fb333b90f10a170b3051834761b763a2c8dafc4d4271a17ea8b3ef3a1b7e38",
+    "cleanup.json": "ab96360a0ea9424c6f07d6beff7db71223507e30220ef00ed26cc20e159c4d4f",
+    "commands.json": "47a61cdaa74b71f4c4e226834bdef395ac62f4f8014f45addbaea655c4acb16c",
+    "inventory.json": "83e51d57de76a8711b3038f5df2f8169e0cb6f35cd378a6307b83b62181ff5a5",
+    "link-input.json": "a99f2f09150c6ec8c26084ef0a53b4bc253c380ffaa416851112d9dc33ed6d6c",
+    "observations.json": "c183239b8faf29bbeb8d83605c0ea7d5bf6a0fae843ed218859cda94fc5ddbb4",
+    "observer-construction.json": "c92ff0a8652780b10ea9ff6842d9efcb281a74e6e47bbfd250575e06d26ab2d4",
+    "observer-runner.py": "4a3db002eb037dac31a78fe41096e4d06b689e194ead471ff2789a38c5d516fb",
+    "observer.rs": "774a81a125118f5e39bcb1ec7caf25a9e5490d43fc357ecfab4fa8b7bcb3fd63",
+    "publication.json": "fbc4bf14c930698c42d019b70c88d408d0280fe0b653861e5c69996085b63005",
+    "raw-execution-members.json": "68719e05f25e13c41deb4b01140cf01342e3d19ffe880e81cc85d3f4c9f824e8",
+    "raw-execution.zip": "a19a0ac982ff3fdd9ad91048c7f0dc09b8b8f673b050accd0b11aabc46931166",
+    "raw-inputs.zip": "7a8daa194df4691e0486e8715ea47775808d723b2521d6368ee65b0d9da3fbc2",
+    "source-slices.json": "c3a0ebf36fc25924e5bcf1a720f5ce03d826e3e6d64a739ef2ff5dcdc4729445",
+    "test-execution.json": "16af8b1ffed2def1d34cc24865658fe2fa1b25642e8a9c96d9e25437682a03e0",
+    "validation/execution.json": "b20da2a91f702f0103631c45d2c57d72f0665621b64adde758b2cfcd5fb48bec",
+    "validation/legacy-workspace-dynamic-slot-selection.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "validation/legacy-workspace-dynamic-slot-selection.stdout": "908cc624cb9fd40a17c76d8bf3f5c652edcf8536c3d0a3b9faa08687f9031f7e",
+    "validation/legacy-workspace-restart-contract-reconciliation.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "validation/legacy-workspace-restart-contract-reconciliation.stdout": "334cea5f54c0f94960e408c9e5317652e8451025baa1217e45a8f4581e43b6d6",
+    "validation/legacy-workspace-scatter-prefix-integrity.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "validation/legacy-workspace-scatter-prefix-integrity.stdout": "2316f0f74a5d48b2242e50892dbe4ffe7a9f56d0971f5242c53f1331465797e1",
+    "validation/poc-to-target-cutover.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "validation/poc-to-target-cutover.stdout": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440",
+    "verify.py": "6d7a907ff63a6c80ae772b0783786e69b80d71f357a17af0e4d2e248da1fa8af"
+  },
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-workspace-focus-membership.md": "243af798f1326e49d7df7df5ab9510fcc6295aa30950814066c6afc8cbd1d469",
+    "openspec/changes/legacy-workspace-dynamic-slot-selection/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/legacy-workspace-dynamic-slot-selection/design.md": "4af78a88f7cdc288f426ef45d133eba9a6573d7df0ce7e8c99f55eefc7f32be1",
+    "openspec/changes/legacy-workspace-dynamic-slot-selection/proposal.md": "7abaa74f36090440ab148b3189a8bb5f7c7eeb859e77928fa26acc89c8f141ce",
+    "openspec/changes/legacy-workspace-dynamic-slot-selection/tasks.md": "39e464134f22cc34cb0d89c693f77e8f8795c37bfdb2a0b14385d1b606076bd8",
+    "openspec/changes/legacy-workspace-scatter-prefix-integrity/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/legacy-workspace-scatter-prefix-integrity/design.md": "c4785bcf4618d01ce73cb53618faa3e1e3bc3d74468ded222b5c8c5b6c21a261",
+    "openspec/changes/legacy-workspace-scatter-prefix-integrity/proposal.md": "f06846473fa1d3c38db236f50d4c9ba7d11cb916b6b83e1b2cdf7e89d495b844",
+    "openspec/changes/legacy-workspace-scatter-prefix-integrity/tasks.md": "e7c61239dbff7cb8c25e4762964b37ed91d72eb44112fa9475d6747d919add30",
+    "openspec/changes/legacy-workspace-restart-contract-reconciliation/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/legacy-workspace-restart-contract-reconciliation/design.md": "2de633f373f9d5a44ac495600b2d194a438099ec3899f2658a014d3277e7f8a0",
+    "openspec/changes/legacy-workspace-restart-contract-reconciliation/proposal.md": "cda932ca9f184649099558712280443b1cafcb58caf522bfcf9299721060953d",
+    "openspec/changes/legacy-workspace-restart-contract-reconciliation/tasks.md": "a78420fcd0e891e1cb394b840e19e3fddde23877aab54cf89a89c271e4a0f584"
+  },
+  "counts": {
+    "clauses": 24,
+    "actual_unique_tests": 16,
+    "final_model_observations": 8,
+    "strict_commands": 4
+  }
+}

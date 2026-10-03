@@ -1,0 +1,25 @@
+{
+  "embedded_exact_sources": [
+    "crates/hivebase/src/alloc.rs",
+    "crates/hivebase/src/workspace.rs"
+  ],
+  "constant_source": "crates/hivebase/src/context.rs",
+  "constants": [
+    "PAGE_TABLE_POOL_START",
+    "B_CLONE_SIZE",
+    "B_CLONE_START",
+    "B_GUEST_SIZE",
+    "B_GUEST_START",
+    "B_RAMDISK_SIZE",
+    "B_RAMDISK_START",
+    "KERNEL_GUEST_SIZE",
+    "KERNEL_GUEST_START",
+    "PT_SLAB_START",
+    "RAMDISK_SIZE",
+    "RAMDISK_START",
+    "SHARED_CACHE_SIZE",
+    "SHARED_CACHE_START"
+  ],
+  "mode": "unchanged workspace/allocator source embedded in isolated host harness; modeled lifecycle/frame-accounting/page-table/hfence/console dependencies; not guest/real MMU",
+  "observer_sha256": "774a81a125118f5e39bcb1ec7caf25a9e5490d43fc357ecfab4fa8b7bcb3fd63"
+}

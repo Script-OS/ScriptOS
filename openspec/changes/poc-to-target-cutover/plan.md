@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-03，workspace）**：按FOCUS-1/IDENTITY-2、D119/D120/D137及当前legacy生命周期核对24项。[报告与证据](reviews/20261003-workspace-focus-membership.md)确认动态槽选择、散帧/连续前缀两项P2及restart说明债务，分别PROPOSED未实施。16项既有shared tests与8条同源host模型观察通过，不代签真实guest/MMU、group授权或普通/app/deps；多workspace/group仍M1后置，原task与C5 apply未改变。
+
 **当前独立审计（2026-10-03，网络）**：按NET-1、IPC/Device/SyncPolicy及M1范围核对26项。[报告与证据](reviews/20261003-network-channel.md)确认RX完成完整性、TX超时custody、virtqueue发布/通知、旧服务DMA状态保存及RTT真实关联五项P2，分别立独立提案，PROPOSED、未实施。17项唯一既有host tests通过；最终14条观察=13条未修改net rlib方法+1条source-derived初始化序列，不是guest/NIC流量。首次compiler不匹配与固定RUSTC补跑分开保全；两专属Cargo缓存共14248KiB和observer binary已清理。19项源码/Cargo与5项最初工作树设计输入在执行期间保持；并行M1设计不暂存，NET-1后置、C5 apply及普通/app/deps门不变。
 
 **当前独立审计（2026-10-03，VFS/Environment）**：按VFS-1–4、ENV-1与C5 E1–E4核对27项。[报告与证据](reviews/20261003-vfs-environment.md)确认RamFS live引用跨unlink/slot复用偷换对象、FileOps u64 offset缩窄错误写入，另确认FAT可见目录offset错位，分别立[生命周期保留](../ramfs-live-inode-retention/proposal.md)、[完整offset](../ramfs-file-offset-integrity/proposal.md)与[可见目录offset](../fat-directory-visible-offset/proposal.md)，PROPOSED、未实施。27项唯一既有host tests通过，另5项StartupData声明未运行；首轮10项+补充5项fs/fatfs真实rlib观察只证明旧backend，FAT path-reopen仍归原C5 E2迁移。24项源码/Cargo输入保持，两专属缓存共165724KiB及两个observer binary已清理；未改OS实现或原tasks，D139并行设计已冻结为输入而未暂存，不开放formal VFS/Env或C5 apply。
