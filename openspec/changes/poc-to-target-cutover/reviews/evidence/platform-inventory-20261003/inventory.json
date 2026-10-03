@@ -1,0 +1,344 @@
+{
+  "scope": "D121 platform inventory evidence index; read-only source census, not a correctness judgment",
+  "source_authority": "Physical source SHA-256 and current numbered lines; Atlas was opened first, but Atlas scoped PlatformResource searches returned 0 in both Rust scopes despite physical references, so those results are stale/incomplete and are not used as absence evidence.",
+  "atlas": {
+    "project": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "opened": true,
+    "searches": [
+      {
+        "query": "PlatformResource",
+        "scope": "crates/hivebase/src",
+        "total": 0
+      },
+      {
+        "query": "PlatformResource",
+        "scope": "crates/shared/src",
+        "total": 0
+      },
+      {
+        "query": "external",
+        "scope": "crates/hivebase/src/platform.rs",
+        "indexed_line": 2629,
+        "physical_line": 3171,
+        "symbol": "tests::externally_exported_dtb_uses_the_same_parser_when_requested"
+      }
+    ]
+  },
+  "inputs_sha256": {
+    "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+    "crates/hivebase/Cargo.toml": "2534caa26c5034558daf879298dd650e149018737433ef2605757a47734d3319",
+    "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+    "crates/hivebase/src/platform.rs": "9bc11f9e334fe6271a22f5c25e0b990dba3310232083c89677d294f12ab13b31",
+    "crates/hivebase/src/lib.rs": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+    "crates/hivebase/src/ram.rs": "ca65cd6e3d73b6697f1ef08ee606a7ea66111d863febb67e9e2217bd1e263ca4",
+    "crates/hivebase/src/mp.rs": "cf0fa9c60f52016eb3ce4002975d238b4118f3af3ef9a339962d3215d0f91fce",
+    "crates/hivebase/src/frames.rs": "70bdc8d77572104585ace417ec97d977830f0f22f2896716c57191769bb6a791",
+    "crates/hivebase/src/alloc.rs": "3090c989bf12bd372f83788fad3fbe06866b8701af1564c66eaabcc8698b9638",
+    "crates/hivebase/src/device.rs": "6661819cc6a37ee1949ce3a8cad850f55d308ba219a5972ce78dc0b225e3e970",
+    "crates/hivebase/src/raw_boot.rs": "093e01cf452792579057a903a6279430865421079c437e9a27827d5cd658a1e1",
+    "crates/hivebase/src/boot_private_handoff.rs": "3e288d7dd57d6338c59fb891384cdbbfe49790867f981b15e59f0e12ccedc18a",
+    "crates/shared/src/platform_resource.rs": "48b73c29bf421e4852281b773b15f26b2c97970ab942714c2ecb41efedda85ed",
+    "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9"
+  },
+  "physical_source_discovery": {
+    "requested_hivebase_mem_rs": "absent; rg --files found frames.rs, ram.rs, frame_ledger.rs, workspace_memory.rs, workspace_memory_tests.rs. The actual RAM projection and D121 physical ledger consumers are ram.rs and frames.rs."
+  },
+  "parser": {
+    "file": "crates/hivebase/src/platform.rs",
+    "lines": {
+      "resource_limits": "26-36",
+      "types_errors": "45-254",
+      "parse_dtb": "1322-1329",
+      "parse_loop": "1326-1455",
+      "reservations": "1517-1551",
+      "properties": "1552-1690",
+      "reg_interrupt_bus": "1691-1820",
+      "finalize_translate_classify": "1821-1965",
+      "runtime_adapter": "2070-2214"
+    },
+    "public_api": [
+      "parse_dtb(blob) -> Result<PlatformInventory, InventoryError>",
+      "parse_dtb_with_limits(blob, InventoryLimits) -> Result<PlatformInventory, InventoryError>",
+      "PlatformInventory and typed accessors; InventoryLimits::M1; MAX_RESOURCE_NODES/RANGES/HARTS/INTERRUPT_PROPERTIES"
+    ],
+    "limits": {
+      "nodes": 96,
+      "ranges": 96,
+      "harts": 16,
+      "interrupt_properties": 64,
+      "depth": 16,
+      "regs_per_node": 8,
+      "ranges_per_bus": 8,
+      "range_cells": 64,
+      "interrupt_cells": 32,
+      "riscv64_dtb_bytes": 2097152
+    },
+    "bounded_behavior": "Limits are checked and over-budget inputs return ResourceBudgetExceeded {class, required, ceiling}; parser builds local inventory before publication. These are implementation ceilings, not claims of broader platform compatibility."
+  },
+  "runtime_isolation": {
+    "host_pure_parser": "platform.rs:1322-2059 parses provided bytes and performs no MMIO/authority mutation per module contract at lines 1-4.",
+    "target_runtime": "runtime module/discover_from_ptr are riscv64-gated at platform.rs:2068 onward; read_blob validates firmware pointer/header and caps bytes before slice formation at lines 2206-2220. lib.rs exposes start_formal_with_dtb only under riscv64 + formal-boot (line 61); raw_boot module uses same cfg (line 55).",
+    "test_only": "platform.rs test module is #[cfg(test)] (line 2223); fixture builders/test code are not target runtime."
+  },
+  "actual_consumers": [
+    {
+      "owner": "boot orchestration / one inventory publication",
+      "file": "crates/hivebase/src/lib.rs",
+      "functions": [
+        {
+          "name": "discover_and_adopt_platform",
+          "lines": "220-237",
+          "effect": "calls discover_from_ptr, then RAM, hart, device adoption before returning inventory"
+        }
+      ],
+      "other_entry": "start_with_dtb lines 137-160; frames::init receives same inventory at lines 159-160"
+    },
+    {
+      "owner": "RAM compatibility projection and coverage check",
+      "file": "crates/hivebase/src/ram.rs",
+      "function": "adopt",
+      "lines": "10-70",
+      "consumes": "first enabled RAM and enabled RangeKind::Ram ranges; checks legacy contiguous allocator coverage"
+    },
+    {
+      "owner": "physical extent ledger",
+      "file": "crates/hivebase/src/frames.rs",
+      "function": "init",
+      "lines": "88-190",
+      "consumes": "all enabled RAM ranges and firmware/reserved ranges into FrameLedger; temporary reservation arrays are initialization inputs"
+    },
+    {
+      "owner": "hart execution projection",
+      "file": "crates/hivebase/src/mp.rs",
+      "functions": [
+        {
+          "name": "adopt_inventory",
+          "lines": "128-145",
+          "effect": "derives enabled mask using init hart and MAX_HARTS; initializes online mask"
+        },
+        {
+          "name": "bringup_secondary",
+          "lines": "829-880",
+          "effect": "brings up remaining enabled harts"
+        }
+      ],
+      "boundary": "D121 plan distinguishes resource-only identity route/parked proof from C3 normal-workspace schedulability."
+    },
+    {
+      "owner": "physical device admission and frozen resource resolution",
+      "file": "crates/hivebase/src/device.rs",
+      "functions": [
+        {
+          "name": "adopt_inventory",
+          "lines": "4518-4838",
+          "effect": "registers device facts from inventory nodes and resolves controller/resource relationships"
+        },
+        {
+          "name": "verified_plic_binding_from_inventory",
+          "lines": "4841-4957",
+          "effect": "derives controller binding facts"
+        },
+        {
+          "name": "platform_resource_digest_from_inventory",
+          "lines": "4961-5018",
+          "effect": "constructs shared canonical resource digest input from inventory facts"
+        }
+      ],
+      "shared_digest": "shared::platform_resource::canonical_platform_resource_digest at crates/shared/src/platform_resource.rs:126-155"
+    },
+    {
+      "owner": "inventory generation lifecycle via private handoff",
+      "file": "crates/hivebase/src/boot_private_handoff.rs",
+      "functions": [
+        {
+          "name": "commit_frozen",
+          "lines": "760-796",
+          "effect": "private owner commits frozen transition after checks"
+        },
+        {
+          "name": "validate_memory_frozen",
+          "lines": "958-989",
+          "effect": "checks current frozen receipt"
+        },
+        {
+          "name": "bind/freeze/fail callers",
+          "lines": "1329-1417",
+          "effect": "binds generation, preflights and commits Frozen or Failed"
+        }
+      ],
+      "platform_state_api": "crates/hivebase/src/platform.rs:2131-2192 exposes crate-private receipt/bind/terminal/frozen/failure transitions."
+    },
+    {
+      "owner": "raw boot orchestration",
+      "file": "crates/hivebase/src/raw_boot.rs",
+      "lines": "1-8,79-150",
+      "effect": "uses existing typed authorities including private handoff; no separate platform parser/inventory database found in inspected module."
+    },
+    {
+      "owner": "legacy region allocator",
+      "file": "crates/hivebase/src/alloc.rs",
+      "boundary": "No direct inventory reference found. ram.rs describes allocator as transitional adapter and checks REGION_ALLOC_BASE..END coverage; frames.rs owns D121 range projection."
+    }
+  ],
+  "test_inventory": {
+    "scope": "#[cfg(test)] module in crates/hivebase/src/platform.rs",
+    "test_attribute_count": 18,
+    "tests": [
+      [
+        2473,
+        "qemu_like_tree_preserves_all_ranges_harts_devices_and_interrupts"
+      ],
+      [
+        2515,
+        "nested_bus_translation_and_empty_ranges_are_exact"
+      ],
+      [
+        2537,
+        "missing_ranges_is_not_identity"
+      ],
+      [
+        2558,
+        "capacity_exhaustion_is_structured_and_never_truncates"
+      ],
+      [
+        2574,
+        "execution_hart_projection_is_exact_and_bounded"
+      ],
+      [
+        2604,
+        "duplicate_hart_and_overlapping_ram_fail_closed"
+      ],
+      [
+        2639,
+        "malformed_header_interrupt_parent_and_property_after_child_are_rejected"
+      ],
+      [
+        2672,
+        "duplicate_known_property_and_shared_mmio_page_fail_closed"
+      ],
+      [
+        2707,
+        "reservation_block_order_is_not_assumed"
+      ],
+      [
+        2746,
+        "canonical_inventory_digest_is_stable_and_ignores_unused_capacity"
+      ],
+      [
+        2795,
+        "canonical_inventory_digest_changes_for_each_populated_fact_class"
+      ],
+      [
+        2902,
+        "inventory_binding_transition_is_single_authority_and_exactly_idempotent"
+      ],
+      [
+        2961,
+        "binding_request_rejects_zero_authority_facts"
+      ],
+      [
+        2982,
+        "inventory_binding_rejects_wrong_phases_and_sequence_exhaustion"
+      ],
+      [
+        3031,
+        "inventory_terminal_receipts_are_typed_exact_and_mutually_exclusive"
+      ],
+      [
+        3086,
+        "terminal_preflight_rejects_wrong_hart_stale_sequence_and_response_substitution"
+      ],
+      [
+        3135,
+        "inventory_binding_digest_binds_every_request_field_and_sequence"
+      ],
+      [
+        3170,
+        "externally_exported_dtb_uses_the_same_parser_when_requested"
+      ]
+    ],
+    "externally_exported_dtb_test": "Returns immediately if SCRIPTOS_QEMU_DTB is absent (lines 3171-3173); it is not external-DTB validation evidence unless env is present and a test run confirms it. No tests/build were run here."
+  },
+  "shared_digest_tests": {
+    "file": "crates/shared/src/platform_resource.rs",
+    "tests": [
+      [
+        156,
+        "digest_is_deterministic_and_field_ordered"
+      ],
+      [
+        199,
+        "interrupt_cell_count_is_bounded"
+      ],
+      [
+        212,
+        "malformed_ranges_and_hidden_interrupt_cells_are_rejected"
+      ]
+    ],
+    "role": "pure canonical digest mechanism; does not discover DTB or own inventory"
+  },
+  "runtimecfg_boundary": "The parser and inspected consumers keep platform discovery in HiveBase platform static state. No inspected parser consumer delegates hardware discovery to runtimecfg. This is a scoped source census, not a repository-wide absence claim.",
+  "authority_edges": {
+    "sole_inventory": "HiveBase platform::runtime static INVENTORY owns immutable PlatformInventory and transition authority (platform.rs:2070-2204).",
+    "consumer_owners": "RAM/frame ledger, hart bring-up and physical-device authorities are separate consumers; each receives inventory facts from orchestration, and does not parse DTB independently.",
+    "shared_module": "shared/platform_resource contains canonical digest primitives and typed value inputs only; it is not a discovery service."
+  },
+  "decision_and_task_refs": [
+    {
+      "source": "docs/decisions/D121-dtb-resource-adaptation.md",
+      "lines": "10-58,61-137,143-182",
+      "coverage": "one parse per boot attempt; immutable inventory; no second database; bounded rejection; RAM/hart/device semantics and harness matrix."
+    },
+    {
+      "source": "openspec/changes/poc-to-target-cutover/plan.md",
+      "lines": "4579-4610",
+      "coverage": "MM-1 ACTIVE; required T1-T5 gates; extent/page authority and formal route remain distinct gates."
+    },
+    {
+      "source": "openspec/changes/poc-to-target-cutover/plan.md",
+      "lines": "5152-5241",
+      "coverage": "DEV-1 ACTIVE; inventory precedes MM-1 consumers; C2 resource proof differs from C3 generation/data path and C6 normal-workspace matrix."
+    },
+    {
+      "source": "openspec/changes/poc-to-target-cutover/plan.md",
+      "lines": "5406 onward",
+      "coverage": "BOOT-1 ACTIVE; generation binding follows source authentication/semantic verification; inventory slice does not imply complete BOOT-1."
+    },
+    {
+      "source": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "lines": "1-9",
+      "coverage": "active batch is C5 design gate/apply closed; C4 exit does not mark long-term tasks VERIFIED/M1."
+    }
+  ],
+  "prior_audit_limits": [
+    {
+      "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-boot-trust.md",
+      "locations": [
+        "opening scope table",
+        "Verification and limits section"
+      ],
+      "coverage": "24-item scope does not establish all boot trust/target closure; HiveBase declarations were unexecuted; no new signed raw/ELF/QEMU; not full BOOT-1."
+    },
+    {
+      "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-device-irq-dma.md",
+      "locations": [
+        "opening scope",
+        "D02",
+        "D12",
+        "D21-D22",
+        "Verification and limits"
+      ],
+      "coverage": "DEV-1 audit expressly did not re-prove parser, all RAM/hart/C6 matrix; 53 HiveBase declared tests unexecuted; cross compile is not test execution; no ordinary-user/hardware proof for isolated observation."
+    }
+  ],
+  "actions": {
+    "tests": false,
+    "builds": false,
+    "git_commands": false,
+    "source_or_spec_edits": false,
+    "written_file": "target/os-review-20261003/platform-inventory/inventory.json",
+    "self_check": "JSON parsed successfully after write"
+  },
+  "source_census_correction": "Original agent inventory preserved in inventory-original.json; shared names corrected from physical unchanged source, not inferred from pass output."
+}

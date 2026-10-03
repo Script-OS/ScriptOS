@@ -1,0 +1,34 @@
+{
+  "original_inventory_sha256": "c44067aba6bc2a49c01762026be924a00928fcc49350e4a5f4d624780e59b21e",
+  "source_path": "crates/shared/src/platform_resource.rs",
+  "source_sha256": "48b73c29bf421e4852281b773b15f26b2c97970ab942714c2ecb41efedda85ed",
+  "original": [
+    [
+      156,
+      "digest_is_stable_and_kind_separated"
+    ],
+    [
+      199,
+      "digest_input_rejects_empty_or_misaligned_facts"
+    ],
+    [
+      212,
+      "digest_is_sensitive_to_resource_facts"
+    ]
+  ],
+  "corrected": [
+    [
+      156,
+      "digest_is_deterministic_and_field_ordered"
+    ],
+    [
+      199,
+      "interrupt_cell_count_is_bounded"
+    ],
+    [
+      212,
+      "malformed_ranges_and_hidden_interrupt_cells_are_rejected"
+    ]
+  ],
+  "actual_run_unchanged_sha256": "665d14c053d4902a4b8e2a95319cebffbf5df86eb113325c5a202a0caa2b328a"
+}

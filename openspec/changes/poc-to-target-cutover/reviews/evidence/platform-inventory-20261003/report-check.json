@@ -1,0 +1,32 @@
+{
+  "scope": "Read-only consistency review of the platform inventory audit and four proposals; no build, tests, cleanup, git, or edits to report/proposals.",
+  "checked_files": [
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-platform-inventory.md",
+    "openspec/changes/platform-dtb-structural-admission/{proposal,design,tasks}.md",
+    "openspec/changes/platform-reservation-ram-union/{proposal,design,tasks}.md",
+    "openspec/changes/platform-inventory-node-retention/{proposal,design,tasks}.md",
+    "openspec/changes/platform-mmio-owner-isolation/{proposal,design,tasks}.md",
+    "target/os-review-20261003/platform-root/{observations.json,fixture-inputs.json,observer.rs,baseline.json,supplemental-inputs.json,final-context.json}",
+    "target/os-review-20261003/platform-host/run.json",
+    "crates/hivebase/src/platform.rs, crates/hivebase/src/{frames,frame_ledger,alloc,context,mp,lib,device,boot_private_handoff,boot_kernel}.rs"
+  ],
+  "findings": [
+    {
+      "severity": "confirmed_report_link_error",
+      "location": "reviews/20261003-platform-inventory.md:12",
+      "text": "The relative link `evidence/platform-inventory-20261003/manifest.json` resolves to `openspec/changes/poc-to-target-cutover/reviews/evidence/platform-inventory-20261003/manifest.json`, which does not exist at review time. The evidence artifacts currently remain under `target/os-review-20261003/platform-root/` and the separate platform-host run.json.",
+      "suggested_correction": "Before publishing the review evidence, either materialize the referenced evidence directory/manifest with the referenced artifacts, or change the link and wording to point at an existing evidence index. Do not claim a manifest is present until it exists."
+    }
+  ],
+  "consistency_checks": {
+    "audit_rows": 28,
+    "test_counts": "run.json records platform.rs 18/18 passed, shared platform_resource 3/3 passed; external-DTB env points at QEMU-exported 5044-byte DTB with expected SHA.",
+    "observer_cases": "observations.json has 20 DTB fixture outcomes plus adjacent-ledger and QEMU-export controls: 22 observations. Fixture acceptance/rejection/error values match report rows I04-I16 and I18. Observer source compiles original parser and FrameLedger paths; comment/source confirms it performs value projection only and does not call frames::init, publish runtime POOL, execute guest code, or touch addresses/MMIO.",
+    "ram_projection": "Observer's five legacy ranges match alloc/context constants; adjacent ledger control uses original FrameLedger::build and records two reserved frames with no free frame. This is not a runtime or boot-minimum claim.",
+    "qemu_scope": "qemu-export.json records QEMU 11.1.1 dumpdtb only, no OS image/guest boot; report/proposals keep this boundary explicit.",
+    "d121_scope": "Report does not mark DEV-1/MM-1/BOOT-1 VERIFIED or claim complete D121 matrix; it distinguishes single exported DTB and local host evidence from boot, runtime, device self-description and C6 matrix.",
+    "proposal_task_boxes": "Each of the four proposal tasks.md files contains exactly five task boxes, all unchecked.",
+    "other_relative_markdown_links": "All local relative Markdown links checked in report and four proposals resolve, except the single missing evidence manifest link above. External URLs excluded."
+  },
+  "status": "One confirmed correction: repair/materialize the broken evidence manifest link before publication. No other confirmed contradiction or overclaim found in the reviewed scope."
+}

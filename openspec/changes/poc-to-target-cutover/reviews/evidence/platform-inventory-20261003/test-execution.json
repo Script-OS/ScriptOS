@@ -1,0 +1,625 @@
+{
+  "head_frozen": "a70f509cb90a4c4754f772c146828c24535a51c6",
+  "frozen_inputs_before": {
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+    "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+    "crates/hivebase/Cargo.toml": "2534caa26c5034558daf879298dd650e149018737433ef2605757a47734d3319",
+    "crates/hivebase/src/alloc.rs": "3090c989bf12bd372f83788fad3fbe06866b8701af1564c66eaabcc8698b9638",
+    "crates/hivebase/src/boot_private_handoff.rs": "3e288d7dd57d6338c59fb891384cdbbfe49790867f981b15e59f0e12ccedc18a",
+    "crates/hivebase/src/device.rs": "6661819cc6a37ee1949ce3a8cad850f55d308ba219a5972ce78dc0b225e3e970",
+    "crates/hivebase/src/frame_ledger.rs": "5789ae5fadc6fb4093466249de61b90709fc762c90104fc1083f17df0bda48cc",
+    "crates/hivebase/src/frames.rs": "70bdc8d77572104585ace417ec97d977830f0f22f2896716c57191769bb6a791",
+    "crates/hivebase/src/lib.rs": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+    "crates/hivebase/src/mp.rs": "cf0fa9c60f52016eb3ce4002975d238b4118f3af3ef9a339962d3215d0f91fce",
+    "crates/hivebase/src/platform.rs": "9bc11f9e334fe6271a22f5c25e0b990dba3310232083c89677d294f12ab13b31",
+    "crates/hivebase/src/ram.rs": "ca65cd6e3d73b6697f1ef08ee606a7ea66111d863febb67e9e2217bd1e263ca4",
+    "crates/hivebase/src/raw_boot.rs": "093e01cf452792579057a903a6279430865421079c437e9a27827d5cd658a1e1",
+    "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+    "crates/shared/src/assembly_data_grant.rs": "be229e883094e8d6d067afdd6f744ccc1b08edbfea7ab422a45d1bc4b0b0d43c",
+    "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+    "crates/shared/src/block_service.rs": "0713c275b5fd9adc82fdbaf7803a69b7b7259c7bb8048c0988204fb010e20481",
+    "crates/shared/src/boot_bundle.rs": "7448db0a1d561a41af18729714a812f024a31769d3a26870313bf46563e0b458",
+    "crates/shared/src/boot_control.rs": "52eee8b15288f9d5e72429b9d3797dab4e2d6e9f52b8594331cb5c5fb2bb4a8b",
+    "crates/shared/src/boot_kernel.rs": "fa26b87311b13338f9c6256614bb970247ebba90de718641938fd6da752ec8cd",
+    "crates/shared/src/boot_memory_import.rs": "791f20f1bcdb2657633410ca7148fcc70cac152b7cc5fce3dce7eb8784a52f8a",
+    "crates/shared/src/boot_policy.rs": "f4659b5d8733965155010ed43c6fee6991c33e003e88ec53c62f6fcf170fa31c",
+    "crates/shared/src/boot_private_handoff.rs": "24beb78b2d68a24588e8bfe733af5c7c9034c52b2286ce51d9ed337ee5dc1d05",
+    "crates/shared/src/boot_resident_gateway.rs": "a2e5920b3da40966dd36eb40c9aba866212f0af6f87640de3246b9b2dc5bf613",
+    "crates/shared/src/boot_root.rs": "0c3d5886c2db26b89fa66dcd1edcc42066bfd142a80da3688d1af543465a6d69",
+    "crates/shared/src/boot_slot.rs": "0fb090b0ca57dca22f4606fa01647d4a664a9c620b24957e57eb1ff7365808bb",
+    "crates/shared/src/bootstrap_catalog.rs": "cafb614d726ae20391fee440da687563db69d37eb02acf7769a7d565b36903c7",
+    "crates/shared/src/bootstrap_preparation.rs": "3d515169e94850e4af0d52c7a3b76bd5bafb849b766301574ab2f07f027ee6bd",
+    "crates/shared/src/build_provenance.rs": "74dc0bcf5dca141fed071bc2311b038a63ca954d810ae7ac6e1b2844dd312bf4",
+    "crates/shared/src/content_abi_contract.rs": "94d705725dd5bf1c2b7cb34325bd75ce1cd4eb30733240d4be60df4e2137213e",
+    "crates/shared/src/credential_enrollment.rs": "a0d423b9044a81d2400de45a0a4f6adf8c0bb28a1f030efd94d6898a615ed4bd",
+    "crates/shared/src/credential_record.rs": "2d8789f503649a227999f08852d8d9e70589c6249c010d64f736d512c93d2033",
+    "crates/shared/src/dependency_forest.rs": "57c3ee470529ee017377fe2091a6394991f23e7ee0a08a07c673f4b919f27160",
+    "crates/shared/src/device_gateway.rs": "40ab470f040e9503d977b3afdece7b743b30d97143076c9faed5fdca513c62c6",
+    "crates/shared/src/entropy_source.rs": "87bda2855a3888d0cff776ef5d043ffc2512f8fe40647bfdb73f8739ddb2e185",
+    "crates/shared/src/entry_contract.rs": "b3febeb2bcf9089d7c513ed2d8c834af7e56e5f383d0f927bb3c23be4de81238",
+    "crates/shared/src/environment_policy.rs": "8cf8aa6455c1b73b697fcf94a7be8dce0305941660d5cad3e29d8d20407ef07c",
+    "crates/shared/src/fault_ipc.rs": "07bfedab43caead8516e61171106ac0de60fc222d4a07cdbebb0aaf7716fbb3c",
+    "crates/shared/src/identity_creation.rs": "a4b9c0a20d1efddebab003922eb88cb5a0c18ee52c0f8af03f25b174793e3fe7",
+    "crates/shared/src/identity_membership.rs": "dd1cacf724fd98f1e6bfb9fd449bd114b358a2da34da1acf77ff0c83cf78745a",
+    "crates/shared/src/identity_service.rs": "97bc10acb816d3cb648dcb2bdf6a6314aef747255253a37c60565d2caee5cf12",
+    "crates/shared/src/identity_user_record.rs": "ddd985bacec144f8ae4d2938dc3105499add26cc98984c095e70360c62009497",
+    "crates/shared/src/interface_contract.rs": "f709ea1253df46680c7b1f37a8980e765cdc56126f3e70bea85d03a4ed86758f",
+    "crates/shared/src/interface_policy.rs": "d1a43f91d7c1273c8fa8aa483db4f8923fa6915d21356ae0877514dfce088e35",
+    "crates/shared/src/invocation_policy.rs": "d57edf67f0b0c5881e4743802ecbd578509f6c10a5d42a25edf02aedb19ee8af",
+    "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+    "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+    "crates/shared/src/machine_generation.rs": "f934f670e27790c33085596fbcc59052eb008340831d0bccdadb8d065e74fbc6",
+    "crates/shared/src/memory_control_anonymous.rs": "9dd8f944f38a0b57b658d203e8079233199d5629e5fce42f5af85e1cb478e640",
+    "crates/shared/src/memory_security.rs": "8f3f1c270cbc4bb1b36159d8298b7790d04d6581639aedef4420707162ad8f1a",
+    "crates/shared/src/memory_service.rs": "8541540b56590c24f9915f3de600ec5abd17faffe7b36e5fd3bf9d2624e6cca0",
+    "crates/shared/src/native_notes.rs": "95586216e6f1fa12272bc8ccb577e8e73ef3d73eb9999da4d7fe1e41451a4e72",
+    "crates/shared/src/native_profile.rs": "3aea671bc7edcf963d448c840bd560fe90e76f900c1cee22368d148beaa20468",
+    "crates/shared/src/package_catalog_service.rs": "7fab374449947b65f05a561e70ac572210754f756fb6e01173a6432be61c6348",
+    "crates/shared/src/package_manifest.rs": "5a5c3d1a8bf5d81b198b64d4128a96ef8f29b9ae8c6358e01ea6abd8c9ebf429",
+    "crates/shared/src/package_object_storage.rs": "3b62cca21bb74f98a462e44adb4bec61a9426df2360000addd5c7eaf49ec2886",
+    "crates/shared/src/package_publication.rs": "b33163a2e14e63b2e2185b8ad2a4641e5817c27242f504a78c1aeb8e5871f43d",
+    "crates/shared/src/package_record.rs": "90833d492573cbbc516a30f65e9c5d52ca81a332c52cdd8276764d7e13bae41a",
+    "crates/shared/src/package_requirements.rs": "a50f92df66e4febed7c0e8778f0ddaa04934677d2816acdb999d0969c5ef1bbb",
+    "crates/shared/src/package_service_requirements.rs": "71f148254db46c93fd07c1a7d549e74f32bca582668ed9213575fbd425836177",
+    "crates/shared/src/platform_resource.rs": "48b73c29bf421e4852281b773b15f26b2c97970ab942714c2ecb41efedda85ed",
+    "crates/shared/src/random_service.rs": "1fc5e7233dc7d82bedb070a566e11d9d61912364848f31a881599388d9884879",
+    "crates/shared/src/raw_store.rs": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce",
+    "crates/shared/src/raw_store_service.rs": "53e146e1832d1a29a66c1321b10ffeb7cf59377055a5bf6ccf6cb695f1275372",
+    "crates/shared/src/resource_policy.rs": "0af55227b6499bcbb931baa9d8065ae5797bbd3278d5f76edba0b5c61c5645b6",
+    "crates/shared/src/startup_abi.rs": "5d94ee4f6b2d3adfd141df9bc2c295510f7bc4f9bdddcdefe7f6061e6f9f724f",
+    "crates/shared/src/state_schema.rs": "08bf59416fa0e488940144a7f63f2fb3e12b7367d9e9a093578eac66131ce44c",
+    "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+    "crates/shared/src/workspace_memory_gateway.rs": "8f375d7e9a569ca2a47926c34ad3a5fcc779fd40cbac569c04d028f75fd1817d",
+    "docs/architecture/kernel/address-space-and-memory.md": "2530b010fb942ca9be47ae93de5c6b8c7cec99ee5b048fe2633560cfac8f7acb",
+    "docs/architecture/system-services/device-and-resource.md": "7535e59b19fc04cbc0e4fda1c428af7c84f3057b619ce4d25bcd15e83b036cbb",
+    "docs/decisions/D121-dtb-resource-adaptation.md": "82ed85eff5874cbac7dab75085232076048ef9593bf8fbde9483fdf8080d7409",
+    "docs/platforms/qemu/index.md": "61fd3ee8bbc3373864dcee6e54698fbd0c14c7218ca1345fcde3c73c4689f3b6",
+    "openspec/changes/README.md": "1126ce961e2900e41f7fbacf5314854c9fbc3e7ecd513686023becfa1d3c7154",
+    "openspec/changes/poc-to-target-cutover/plan.md": "f62b419b3f8e7c8837b912060d9e34a6ec396bd89af87f60c630e897cf4fae96",
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-boot-resident.md": "227ace4aa3bcf49954807c94f6a5db98273adcac158abbc07810ca46c721d97b",
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-boot-trust.md": "c6fd592db83b72eff967dd9fe69cf9f25c350f0ca22bac2dc914bc8dacccc308",
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-device-irq-dma.md": "b83ede96bc80286bacec7c003aeba9e544aa77e0f18d81d71028c53986b2e6f2",
+    "openspec/changes/poc-to-target-cutover/tasks.md": "4492d4bd9ef12f888201341d82a69c2b9dc19ba432a9d6774bd7c235aaf21e1c"
+  },
+  "commands": [
+    {
+      "label": "hivebase platform.rs existing unit tests with real exported DTB",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--manifest-path",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-host/Cargo.toml",
+        "--target",
+        "aarch64-apple-darwin",
+        "--offline",
+        "--lib",
+        "platform::tests::",
+        "--",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUSTDOC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustdoc",
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-cargo",
+        "SCRIPTOS_QEMU_DTB": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/qemu-virt-256M-1.dtb",
+        "PATH": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.local/bin:/Users/lordcasser/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/Applications/Wireshark.app/Contents/MacOS:/Applications/VMware Fusion.app/Contents/Public:/usr/local/go/bin:/Users/lordcasser/.codex/tmp/arg0/codex-arg0uKqn9G:/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/Users/lordcasser/.local/bin:/Users/lordcasser/.jenv/shims:/Users/lordcasser/.jenv/bin:/Users/lordcasser/.pyenv/shims:/Users/lordcasser/Library/npm-global/bin:/Users/lordcasser/.pyenv/versions/3.12.12/bin:/Users/lordcasser/Applications/jb-tools:/Users/lordcasser/go/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/nix/var/nix/profiles/default/bin:/Users/lordcasser/.grok/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/openjdk@17/bin:/Users/lordcasser/.cargo/bin:/Users/lordcasser/.orbstack/bin:/Users/lordcasser/.lmstudio/bin:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/Applications/ChatGPT.app/Contents/Resources:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:/Users/lordcasser/Library/Application Support/JetBrains/Toolbox/scripts:/Applications/\u6781\u7a7a\u95f4.app/Contents/Resources/app.asar.unpacked/bin/platform-tools:/Users/lordcasser/.lmstudio/bin"
+      },
+      "exit_code": 0,
+      "elapsed_seconds": 3.7273671627044678,
+      "stdout": "\nrunning 18 tests\ntest platform::tests::binding_request_rejects_zero_authority_facts ... ok\ntest platform::tests::canonical_inventory_digest_changes_for_each_populated_fact_class ... ok\ntest platform::tests::canonical_inventory_digest_is_stable_and_ignores_unused_capacity ... ok\ntest platform::tests::capacity_exhaustion_is_structured_and_never_truncates ... ok\ntest platform::tests::duplicate_hart_and_overlapping_ram_fail_closed ... ok\ntest platform::tests::duplicate_known_property_and_shared_mmio_page_fail_closed ... ok\ntest platform::tests::execution_hart_projection_is_exact_and_bounded ... ok\ntest platform::tests::externally_exported_dtb_uses_the_same_parser_when_requested ... ok\ntest platform::tests::inventory_binding_digest_binds_every_request_field_and_sequence ... ok\ntest platform::tests::inventory_binding_rejects_wrong_phases_and_sequence_exhaustion ... ok\ntest platform::tests::inventory_binding_transition_is_single_authority_and_exactly_idempotent ... ok\ntest platform::tests::inventory_terminal_receipts_are_typed_exact_and_mutually_exclusive ... ok\ntest platform::tests::malformed_header_interrupt_parent_and_property_after_child_are_rejected ... ok\ntest platform::tests::missing_ranges_is_not_identity ... ok\ntest platform::tests::nested_bus_translation_and_empty_ranges_are_exact ... ok\ntest platform::tests::qemu_like_tree_preserves_all_ranges_harts_devices_and_interrupts ... ok\ntest platform::tests::reservation_block_order_is_not_assumed ... ok\ntest platform::tests::terminal_preflight_rejects_wrong_hart_stale_sequence_and_response_substitution ... ok\n\ntest result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+      "stderr": "   Compiling typenum v1.20.1\n   Compiling libc v0.2.189\n   Compiling semver v1.0.28\n   Compiling find-msvc-tools v0.1.10\n   Compiling cfg-if v1.0.4\n   Compiling shlex v2.0.1\n   Compiling signature v3.0.0\n   Compiling subtle v2.6.1\n   Compiling arrayref v0.3.9\n   Compiling arrayvec v0.7.8\n   Compiling constant_time_eq v0.4.2\n   Compiling ed25519 v3.0.0\n   Compiling cc v1.4.2\n   Compiling rustc_version v0.4.1\n   Compiling curve25519-dalek v5.0.0\n   Compiling hybrid-array v0.4.14\n   Compiling block-buffer v0.12.1\n   Compiling crypto-common v0.2.2\n   Compiling blake3 v1.8.6\n   Compiling cpufeatures v0.3.0\n   Compiling digest v0.11.3\n   Compiling sha2 v0.11.0\n   Compiling ed25519-dalek v3.0.0\n   Compiling shared v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/shared)\nwarning: constant `MAGIC` is never used\n  --> /Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/bootstrap_preparation.rs:11:7\n   |\n11 | const MAGIC: &[u8; 8] = b\"SOSBPR01\";\n   |       ^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: constant `REVISION` is never used\n  --> /Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/bootstrap_preparation.rs:12:7\n   |\n12 | const REVISION: u16 = 1;\n   |       ^^^^^^^^\n\nwarning: constant `NORMAL_WORKSPACE_COUNT` is never used\n  --> /Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/bootstrap_preparation.rs:13:7\n   |\n13 | const NORMAL_WORKSPACE_COUNT: u32 = 1;\n   |       ^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `u16_at` is never used\n   --> /Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/bootstrap_preparation.rs:139:4\n    |\n139 | fn u16_at(bytes: &[u8], at: usize) -> u16 {\n    |    ^^^^^^\n\nwarning: function `u32_at` is never used\n   --> /Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/bootstrap_preparation.rs:143:4\n    |\n143 | fn u32_at(bytes: &[u8], at: usize) -> u32 {\n    |    ^^^^^^\n\nwarning: `shared` (lib) generated 5 warnings\n   Compiling platform-host v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-host)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.70s\n     Running unittests src/lib.rs (target/os-review-20261003/platform-cargo/aarch64-apple-darwin/debug/deps/platform_host-328fd8274910dc0e)\n",
+      "test_names": [
+        "test platform::tests::binding_request_rejects_zero_authority_facts ... ok",
+        "test platform::tests::canonical_inventory_digest_changes_for_each_populated_fact_class ... ok",
+        "test platform::tests::canonical_inventory_digest_is_stable_and_ignores_unused_capacity ... ok",
+        "test platform::tests::capacity_exhaustion_is_structured_and_never_truncates ... ok",
+        "test platform::tests::duplicate_hart_and_overlapping_ram_fail_closed ... ok",
+        "test platform::tests::duplicate_known_property_and_shared_mmio_page_fail_closed ... ok",
+        "test platform::tests::execution_hart_projection_is_exact_and_bounded ... ok",
+        "test platform::tests::externally_exported_dtb_uses_the_same_parser_when_requested ... ok",
+        "test platform::tests::inventory_binding_digest_binds_every_request_field_and_sequence ... ok",
+        "test platform::tests::inventory_binding_rejects_wrong_phases_and_sequence_exhaustion ... ok",
+        "test platform::tests::inventory_binding_transition_is_single_authority_and_exactly_idempotent ... ok",
+        "test platform::tests::inventory_terminal_receipts_are_typed_exact_and_mutually_exclusive ... ok",
+        "test platform::tests::malformed_header_interrupt_parent_and_property_after_child_are_rejected ... ok",
+        "test platform::tests::missing_ranges_is_not_identity ... ok",
+        "test platform::tests::nested_bus_translation_and_empty_ranges_are_exact ... ok",
+        "test platform::tests::qemu_like_tree_preserves_all_ranges_harts_devices_and_interrupts ... ok",
+        "test platform::tests::reservation_block_order_is_not_assumed ... ok",
+        "test platform::tests::terminal_preflight_rejects_wrong_hart_stale_sequence_and_response_substitution ... ok"
+      ]
+    },
+    {
+      "label": "shared platform_resource original unit tests",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "test",
+        "--manifest-path",
+        "/Users/lordcasser/workspace/projects/ScriptOS/crates/shared/Cargo.toml",
+        "--target",
+        "aarch64-apple-darwin",
+        "--offline",
+        "--features",
+        "machine-generation",
+        "--lib",
+        "platform_resource::tests::",
+        "--",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUSTDOC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustdoc",
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-cargo",
+        "SCRIPTOS_QEMU_DTB": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/qemu-virt-256M-1.dtb",
+        "PATH": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.local/bin:/Users/lordcasser/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/Applications/Wireshark.app/Contents/MacOS:/Applications/VMware Fusion.app/Contents/Public:/usr/local/go/bin:/Users/lordcasser/.codex/tmp/arg0/codex-arg0uKqn9G:/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/Users/lordcasser/.local/bin:/Users/lordcasser/.jenv/shims:/Users/lordcasser/.jenv/bin:/Users/lordcasser/.pyenv/shims:/Users/lordcasser/Library/npm-global/bin:/Users/lordcasser/.pyenv/versions/3.12.12/bin:/Users/lordcasser/Applications/jb-tools:/Users/lordcasser/go/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/nix/var/nix/profiles/default/bin:/Users/lordcasser/.grok/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/openjdk@17/bin:/Users/lordcasser/.cargo/bin:/Users/lordcasser/.orbstack/bin:/Users/lordcasser/.lmstudio/bin:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/Applications/ChatGPT.app/Contents/Resources:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:/Users/lordcasser/Library/Application Support/JetBrains/Toolbox/scripts:/Applications/\u6781\u7a7a\u95f4.app/Contents/Resources/app.asar.unpacked/bin/platform-tools:/Users/lordcasser/.lmstudio/bin"
+      },
+      "exit_code": 0,
+      "elapsed_seconds": 3.466726064682007,
+      "stdout": "\nrunning 3 tests\ntest platform_resource::tests::digest_is_deterministic_and_field_ordered ... ok\ntest platform_resource::tests::interrupt_cell_count_is_bounded ... ok\ntest platform_resource::tests::malformed_ranges_and_hidden_interrupt_cells_are_rejected ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 266 filtered out; finished in 0.00s\n\n",
+      "stderr": "   Compiling shared v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/shared)\nwarning: constant `MAGIC` is never used\n  --> crates/shared/src/bootstrap_preparation.rs:11:7\n   |\n11 | const MAGIC: &[u8; 8] = b\"SOSBPR01\";\n   |       ^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: constant `REVISION` is never used\n  --> crates/shared/src/bootstrap_preparation.rs:12:7\n   |\n12 | const REVISION: u16 = 1;\n   |       ^^^^^^^^\n\nwarning: constant `NORMAL_WORKSPACE_COUNT` is never used\n  --> crates/shared/src/bootstrap_preparation.rs:13:7\n   |\n13 | const NORMAL_WORKSPACE_COUNT: u32 = 1;\n   |       ^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `u16_at` is never used\n   --> crates/shared/src/bootstrap_preparation.rs:139:4\n    |\n139 | fn u16_at(bytes: &[u8], at: usize) -> u16 {\n    |    ^^^^^^\n\nwarning: function `u32_at` is never used\n   --> crates/shared/src/bootstrap_preparation.rs:143:4\n    |\n143 | fn u32_at(bytes: &[u8], at: usize) -> u32 {\n    |    ^^^^^^\n\nwarning: `shared` (lib test) generated 5 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.44s\n     Running unittests src/lib.rs (target/os-review-20261003/platform-cargo/aarch64-apple-darwin/debug/deps/shared-4d26ece23a23bc3e)\n",
+      "test_names": [
+        "test platform_resource::tests::digest_is_deterministic_and_field_ordered ... ok",
+        "test platform_resource::tests::interrupt_cell_count_is_bounded ... ok",
+        "test platform_resource::tests::malformed_ranges_and_hidden_interrupt_cells_are_rejected ... ok"
+      ]
+    },
+    {
+      "label": "harness library build for observer rlib (test command emitted no rlib)",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "build",
+        "--manifest-path",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-host/Cargo.toml",
+        "--target",
+        "aarch64-apple-darwin",
+        "--offline",
+        "--lib"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "RUSTDOC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustdoc",
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-cargo",
+        "SCRIPTOS_QEMU_DTB": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/qemu-virt-256M-1.dtb",
+        "PATH": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.local/bin:/Users/lordcasser/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/Applications/Wireshark.app/Contents/MacOS:/Applications/VMware Fusion.app/Contents/Public:/usr/local/go/bin:/Users/lordcasser/.codex/tmp/arg0/codex-arg0uKqn9G:/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/Users/lordcasser/.local/bin:/Users/lordcasser/.jenv/shims:/Users/lordcasser/.jenv/bin:/Users/lordcasser/.pyenv/shims:/Users/lordcasser/Library/npm-global/bin:/Users/lordcasser/.pyenv/versions/3.12.12/bin:/Users/lordcasser/Applications/jb-tools:/Users/lordcasser/go/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/nix/var/nix/profiles/default/bin:/Users/lordcasser/.grok/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/openjdk@17/bin:/Users/lordcasser/.cargo/bin:/Users/lordcasser/.orbstack/bin:/Users/lordcasser/.lmstudio/bin:/Users/lordcasser/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/Applications/ChatGPT.app/Contents/Resources:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:/Users/lordcasser/Library/Application Support/JetBrains/Toolbox/scripts:/Applications/\u6781\u7a7a\u95f4.app/Contents/Resources/app.asar.unpacked/bin/platform-tools:/Users/lordcasser/.lmstudio/bin"
+      },
+      "exit_code": 0,
+      "elapsed_seconds": 0.20676970481872559,
+      "stdout": "",
+      "stderr": "warning: constant `MAGIC` is never used\n  --> /Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/bootstrap_preparation.rs:11:7\n   |\n11 | const MAGIC: &[u8; 8] = b\"SOSBPR01\";\n   |       ^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: constant `REVISION` is never used\n  --> /Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/bootstrap_preparation.rs:12:7\n   |\n12 | const REVISION: u16 = 1;\n   |       ^^^^^^^^\n\nwarning: constant `NORMAL_WORKSPACE_COUNT` is never used\n  --> /Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/bootstrap_preparation.rs:13:7\n   |\n13 | const NORMAL_WORKSPACE_COUNT: u32 = 1;\n   |       ^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `u16_at` is never used\n   --> /Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/bootstrap_preparation.rs:139:4\n    |\n139 | fn u16_at(bytes: &[u8], at: usize) -> u16 {\n    |    ^^^^^^\n\nwarning: function `u32_at` is never used\n   --> /Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/bootstrap_preparation.rs:143:4\n    |\n143 | fn u32_at(bytes: &[u8], at: usize) -> u32 {\n    |    ^^^^^^\n\nwarning: `shared` (lib) generated 5 warnings\n   Compiling platform-host v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-host)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.19s\n",
+      "test_names": []
+    }
+  ],
+  "frozen_inputs_after_first": {
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+    "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+    "crates/hivebase/Cargo.toml": "2534caa26c5034558daf879298dd650e149018737433ef2605757a47734d3319",
+    "crates/hivebase/src/alloc.rs": "3090c989bf12bd372f83788fad3fbe06866b8701af1564c66eaabcc8698b9638",
+    "crates/hivebase/src/boot_private_handoff.rs": "3e288d7dd57d6338c59fb891384cdbbfe49790867f981b15e59f0e12ccedc18a",
+    "crates/hivebase/src/device.rs": "6661819cc6a37ee1949ce3a8cad850f55d308ba219a5972ce78dc0b225e3e970",
+    "crates/hivebase/src/frame_ledger.rs": "5789ae5fadc6fb4093466249de61b90709fc762c90104fc1083f17df0bda48cc",
+    "crates/hivebase/src/frames.rs": "70bdc8d77572104585ace417ec97d977830f0f22f2896716c57191769bb6a791",
+    "crates/hivebase/src/lib.rs": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+    "crates/hivebase/src/mp.rs": "cf0fa9c60f52016eb3ce4002975d238b4118f3af3ef9a339962d3215d0f91fce",
+    "crates/hivebase/src/platform.rs": "9bc11f9e334fe6271a22f5c25e0b990dba3310232083c89677d294f12ab13b31",
+    "crates/hivebase/src/ram.rs": "ca65cd6e3d73b6697f1ef08ee606a7ea66111d863febb67e9e2217bd1e263ca4",
+    "crates/hivebase/src/raw_boot.rs": "093e01cf452792579057a903a6279430865421079c437e9a27827d5cd658a1e1",
+    "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+    "crates/shared/src/assembly_data_grant.rs": "be229e883094e8d6d067afdd6f744ccc1b08edbfea7ab422a45d1bc4b0b0d43c",
+    "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+    "crates/shared/src/block_service.rs": "0713c275b5fd9adc82fdbaf7803a69b7b7259c7bb8048c0988204fb010e20481",
+    "crates/shared/src/boot_bundle.rs": "7448db0a1d561a41af18729714a812f024a31769d3a26870313bf46563e0b458",
+    "crates/shared/src/boot_control.rs": "52eee8b15288f9d5e72429b9d3797dab4e2d6e9f52b8594331cb5c5fb2bb4a8b",
+    "crates/shared/src/boot_kernel.rs": "fa26b87311b13338f9c6256614bb970247ebba90de718641938fd6da752ec8cd",
+    "crates/shared/src/boot_memory_import.rs": "791f20f1bcdb2657633410ca7148fcc70cac152b7cc5fce3dce7eb8784a52f8a",
+    "crates/shared/src/boot_policy.rs": "f4659b5d8733965155010ed43c6fee6991c33e003e88ec53c62f6fcf170fa31c",
+    "crates/shared/src/boot_private_handoff.rs": "24beb78b2d68a24588e8bfe733af5c7c9034c52b2286ce51d9ed337ee5dc1d05",
+    "crates/shared/src/boot_resident_gateway.rs": "a2e5920b3da40966dd36eb40c9aba866212f0af6f87640de3246b9b2dc5bf613",
+    "crates/shared/src/boot_root.rs": "0c3d5886c2db26b89fa66dcd1edcc42066bfd142a80da3688d1af543465a6d69",
+    "crates/shared/src/boot_slot.rs": "0fb090b0ca57dca22f4606fa01647d4a664a9c620b24957e57eb1ff7365808bb",
+    "crates/shared/src/bootstrap_catalog.rs": "cafb614d726ae20391fee440da687563db69d37eb02acf7769a7d565b36903c7",
+    "crates/shared/src/bootstrap_preparation.rs": "3d515169e94850e4af0d52c7a3b76bd5bafb849b766301574ab2f07f027ee6bd",
+    "crates/shared/src/build_provenance.rs": "74dc0bcf5dca141fed071bc2311b038a63ca954d810ae7ac6e1b2844dd312bf4",
+    "crates/shared/src/content_abi_contract.rs": "94d705725dd5bf1c2b7cb34325bd75ce1cd4eb30733240d4be60df4e2137213e",
+    "crates/shared/src/credential_enrollment.rs": "a0d423b9044a81d2400de45a0a4f6adf8c0bb28a1f030efd94d6898a615ed4bd",
+    "crates/shared/src/credential_record.rs": "2d8789f503649a227999f08852d8d9e70589c6249c010d64f736d512c93d2033",
+    "crates/shared/src/dependency_forest.rs": "57c3ee470529ee017377fe2091a6394991f23e7ee0a08a07c673f4b919f27160",
+    "crates/shared/src/device_gateway.rs": "40ab470f040e9503d977b3afdece7b743b30d97143076c9faed5fdca513c62c6",
+    "crates/shared/src/entropy_source.rs": "87bda2855a3888d0cff776ef5d043ffc2512f8fe40647bfdb73f8739ddb2e185",
+    "crates/shared/src/entry_contract.rs": "b3febeb2bcf9089d7c513ed2d8c834af7e56e5f383d0f927bb3c23be4de81238",
+    "crates/shared/src/environment_policy.rs": "8cf8aa6455c1b73b697fcf94a7be8dce0305941660d5cad3e29d8d20407ef07c",
+    "crates/shared/src/fault_ipc.rs": "07bfedab43caead8516e61171106ac0de60fc222d4a07cdbebb0aaf7716fbb3c",
+    "crates/shared/src/identity_creation.rs": "a4b9c0a20d1efddebab003922eb88cb5a0c18ee52c0f8af03f25b174793e3fe7",
+    "crates/shared/src/identity_membership.rs": "dd1cacf724fd98f1e6bfb9fd449bd114b358a2da34da1acf77ff0c83cf78745a",
+    "crates/shared/src/identity_service.rs": "97bc10acb816d3cb648dcb2bdf6a6314aef747255253a37c60565d2caee5cf12",
+    "crates/shared/src/identity_user_record.rs": "ddd985bacec144f8ae4d2938dc3105499add26cc98984c095e70360c62009497",
+    "crates/shared/src/interface_contract.rs": "f709ea1253df46680c7b1f37a8980e765cdc56126f3e70bea85d03a4ed86758f",
+    "crates/shared/src/interface_policy.rs": "d1a43f91d7c1273c8fa8aa483db4f8923fa6915d21356ae0877514dfce088e35",
+    "crates/shared/src/invocation_policy.rs": "d57edf67f0b0c5881e4743802ecbd578509f6c10a5d42a25edf02aedb19ee8af",
+    "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+    "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+    "crates/shared/src/machine_generation.rs": "f934f670e27790c33085596fbcc59052eb008340831d0bccdadb8d065e74fbc6",
+    "crates/shared/src/memory_control_anonymous.rs": "9dd8f944f38a0b57b658d203e8079233199d5629e5fce42f5af85e1cb478e640",
+    "crates/shared/src/memory_security.rs": "8f3f1c270cbc4bb1b36159d8298b7790d04d6581639aedef4420707162ad8f1a",
+    "crates/shared/src/memory_service.rs": "8541540b56590c24f9915f3de600ec5abd17faffe7b36e5fd3bf9d2624e6cca0",
+    "crates/shared/src/native_notes.rs": "95586216e6f1fa12272bc8ccb577e8e73ef3d73eb9999da4d7fe1e41451a4e72",
+    "crates/shared/src/native_profile.rs": "3aea671bc7edcf963d448c840bd560fe90e76f900c1cee22368d148beaa20468",
+    "crates/shared/src/package_catalog_service.rs": "7fab374449947b65f05a561e70ac572210754f756fb6e01173a6432be61c6348",
+    "crates/shared/src/package_manifest.rs": "5a5c3d1a8bf5d81b198b64d4128a96ef8f29b9ae8c6358e01ea6abd8c9ebf429",
+    "crates/shared/src/package_object_storage.rs": "3b62cca21bb74f98a462e44adb4bec61a9426df2360000addd5c7eaf49ec2886",
+    "crates/shared/src/package_publication.rs": "b33163a2e14e63b2e2185b8ad2a4641e5817c27242f504a78c1aeb8e5871f43d",
+    "crates/shared/src/package_record.rs": "90833d492573cbbc516a30f65e9c5d52ca81a332c52cdd8276764d7e13bae41a",
+    "crates/shared/src/package_requirements.rs": "a50f92df66e4febed7c0e8778f0ddaa04934677d2816acdb999d0969c5ef1bbb",
+    "crates/shared/src/package_service_requirements.rs": "71f148254db46c93fd07c1a7d549e74f32bca582668ed9213575fbd425836177",
+    "crates/shared/src/platform_resource.rs": "48b73c29bf421e4852281b773b15f26b2c97970ab942714c2ecb41efedda85ed",
+    "crates/shared/src/random_service.rs": "1fc5e7233dc7d82bedb070a566e11d9d61912364848f31a881599388d9884879",
+    "crates/shared/src/raw_store.rs": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce",
+    "crates/shared/src/raw_store_service.rs": "53e146e1832d1a29a66c1321b10ffeb7cf59377055a5bf6ccf6cb695f1275372",
+    "crates/shared/src/resource_policy.rs": "0af55227b6499bcbb931baa9d8065ae5797bbd3278d5f76edba0b5c61c5645b6",
+    "crates/shared/src/startup_abi.rs": "5d94ee4f6b2d3adfd141df9bc2c295510f7bc4f9bdddcdefe7f6061e6f9f724f",
+    "crates/shared/src/state_schema.rs": "08bf59416fa0e488940144a7f63f2fb3e12b7367d9e9a093578eac66131ce44c",
+    "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+    "crates/shared/src/workspace_memory_gateway.rs": "8f375d7e9a569ca2a47926c34ad3a5fcc779fd40cbac569c04d028f75fd1817d",
+    "docs/architecture/kernel/address-space-and-memory.md": "2530b010fb942ca9be47ae93de5c6b8c7cec99ee5b048fe2633560cfac8f7acb",
+    "docs/architecture/system-services/device-and-resource.md": "7535e59b19fc04cbc0e4fda1c428af7c84f3057b619ce4d25bcd15e83b036cbb",
+    "docs/decisions/D121-dtb-resource-adaptation.md": "82ed85eff5874cbac7dab75085232076048ef9593bf8fbde9483fdf8080d7409",
+    "docs/platforms/qemu/index.md": "61fd3ee8bbc3373864dcee6e54698fbd0c14c7218ca1345fcde3c73c4689f3b6",
+    "openspec/changes/README.md": "1126ce961e2900e41f7fbacf5314854c9fbc3e7ecd513686023becfa1d3c7154",
+    "openspec/changes/poc-to-target-cutover/plan.md": "f62b419b3f8e7c8837b912060d9e34a6ec396bd89af87f60c630e897cf4fae96",
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-boot-resident.md": "227ace4aa3bcf49954807c94f6a5db98273adcac158abbc07810ca46c721d97b",
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-boot-trust.md": "c6fd592db83b72eff967dd9fe69cf9f25c350f0ca22bac2dc914bc8dacccc308",
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-device-irq-dma.md": "b83ede96bc80286bacec7c003aeba9e544aa77e0f18d81d71028c53986b2e6f2",
+    "openspec/changes/poc-to-target-cutover/tasks.md": "4492d4bd9ef12f888201341d82a69c2b9dc19ba432a9d6774bd7c235aaf21e1c"
+  },
+  "first_command_exit_code": 0,
+  "shared_command_exit_code": 0,
+  "harness_build_exit_code": 0,
+  "harness_rlibs": [
+    {
+      "path": "target/os-review-20261003/platform-cargo/aarch64-apple-darwin/debug/deps/libplatform_host-a54f7bfb80022219.rlib",
+      "sha256": "efc91949564928805eb9c4202da12b4a4c3feba6928e0924004d483d7f95ee50",
+      "bytes": 900560
+    }
+  ],
+  "frozen_inputs_after_all": {
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+    "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+    "crates/hivebase/Cargo.toml": "2534caa26c5034558daf879298dd650e149018737433ef2605757a47734d3319",
+    "crates/hivebase/src/alloc.rs": "3090c989bf12bd372f83788fad3fbe06866b8701af1564c66eaabcc8698b9638",
+    "crates/hivebase/src/boot_private_handoff.rs": "3e288d7dd57d6338c59fb891384cdbbfe49790867f981b15e59f0e12ccedc18a",
+    "crates/hivebase/src/device.rs": "6661819cc6a37ee1949ce3a8cad850f55d308ba219a5972ce78dc0b225e3e970",
+    "crates/hivebase/src/frame_ledger.rs": "5789ae5fadc6fb4093466249de61b90709fc762c90104fc1083f17df0bda48cc",
+    "crates/hivebase/src/frames.rs": "70bdc8d77572104585ace417ec97d977830f0f22f2896716c57191769bb6a791",
+    "crates/hivebase/src/lib.rs": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+    "crates/hivebase/src/mp.rs": "cf0fa9c60f52016eb3ce4002975d238b4118f3af3ef9a339962d3215d0f91fce",
+    "crates/hivebase/src/platform.rs": "9bc11f9e334fe6271a22f5c25e0b990dba3310232083c89677d294f12ab13b31",
+    "crates/hivebase/src/ram.rs": "ca65cd6e3d73b6697f1ef08ee606a7ea66111d863febb67e9e2217bd1e263ca4",
+    "crates/hivebase/src/raw_boot.rs": "093e01cf452792579057a903a6279430865421079c437e9a27827d5cd658a1e1",
+    "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+    "crates/shared/src/assembly_data_grant.rs": "be229e883094e8d6d067afdd6f744ccc1b08edbfea7ab422a45d1bc4b0b0d43c",
+    "crates/shared/src/audit_record.rs": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+    "crates/shared/src/block_service.rs": "0713c275b5fd9adc82fdbaf7803a69b7b7259c7bb8048c0988204fb010e20481",
+    "crates/shared/src/boot_bundle.rs": "7448db0a1d561a41af18729714a812f024a31769d3a26870313bf46563e0b458",
+    "crates/shared/src/boot_control.rs": "52eee8b15288f9d5e72429b9d3797dab4e2d6e9f52b8594331cb5c5fb2bb4a8b",
+    "crates/shared/src/boot_kernel.rs": "fa26b87311b13338f9c6256614bb970247ebba90de718641938fd6da752ec8cd",
+    "crates/shared/src/boot_memory_import.rs": "791f20f1bcdb2657633410ca7148fcc70cac152b7cc5fce3dce7eb8784a52f8a",
+    "crates/shared/src/boot_policy.rs": "f4659b5d8733965155010ed43c6fee6991c33e003e88ec53c62f6fcf170fa31c",
+    "crates/shared/src/boot_private_handoff.rs": "24beb78b2d68a24588e8bfe733af5c7c9034c52b2286ce51d9ed337ee5dc1d05",
+    "crates/shared/src/boot_resident_gateway.rs": "a2e5920b3da40966dd36eb40c9aba866212f0af6f87640de3246b9b2dc5bf613",
+    "crates/shared/src/boot_root.rs": "0c3d5886c2db26b89fa66dcd1edcc42066bfd142a80da3688d1af543465a6d69",
+    "crates/shared/src/boot_slot.rs": "0fb090b0ca57dca22f4606fa01647d4a664a9c620b24957e57eb1ff7365808bb",
+    "crates/shared/src/bootstrap_catalog.rs": "cafb614d726ae20391fee440da687563db69d37eb02acf7769a7d565b36903c7",
+    "crates/shared/src/bootstrap_preparation.rs": "3d515169e94850e4af0d52c7a3b76bd5bafb849b766301574ab2f07f027ee6bd",
+    "crates/shared/src/build_provenance.rs": "74dc0bcf5dca141fed071bc2311b038a63ca954d810ae7ac6e1b2844dd312bf4",
+    "crates/shared/src/content_abi_contract.rs": "94d705725dd5bf1c2b7cb34325bd75ce1cd4eb30733240d4be60df4e2137213e",
+    "crates/shared/src/credential_enrollment.rs": "a0d423b9044a81d2400de45a0a4f6adf8c0bb28a1f030efd94d6898a615ed4bd",
+    "crates/shared/src/credential_record.rs": "2d8789f503649a227999f08852d8d9e70589c6249c010d64f736d512c93d2033",
+    "crates/shared/src/dependency_forest.rs": "57c3ee470529ee017377fe2091a6394991f23e7ee0a08a07c673f4b919f27160",
+    "crates/shared/src/device_gateway.rs": "40ab470f040e9503d977b3afdece7b743b30d97143076c9faed5fdca513c62c6",
+    "crates/shared/src/entropy_source.rs": "87bda2855a3888d0cff776ef5d043ffc2512f8fe40647bfdb73f8739ddb2e185",
+    "crates/shared/src/entry_contract.rs": "b3febeb2bcf9089d7c513ed2d8c834af7e56e5f383d0f927bb3c23be4de81238",
+    "crates/shared/src/environment_policy.rs": "8cf8aa6455c1b73b697fcf94a7be8dce0305941660d5cad3e29d8d20407ef07c",
+    "crates/shared/src/fault_ipc.rs": "07bfedab43caead8516e61171106ac0de60fc222d4a07cdbebb0aaf7716fbb3c",
+    "crates/shared/src/identity_creation.rs": "a4b9c0a20d1efddebab003922eb88cb5a0c18ee52c0f8af03f25b174793e3fe7",
+    "crates/shared/src/identity_membership.rs": "dd1cacf724fd98f1e6bfb9fd449bd114b358a2da34da1acf77ff0c83cf78745a",
+    "crates/shared/src/identity_service.rs": "97bc10acb816d3cb648dcb2bdf6a6314aef747255253a37c60565d2caee5cf12",
+    "crates/shared/src/identity_user_record.rs": "ddd985bacec144f8ae4d2938dc3105499add26cc98984c095e70360c62009497",
+    "crates/shared/src/interface_contract.rs": "f709ea1253df46680c7b1f37a8980e765cdc56126f3e70bea85d03a4ed86758f",
+    "crates/shared/src/interface_policy.rs": "d1a43f91d7c1273c8fa8aa483db4f8923fa6915d21356ae0877514dfce088e35",
+    "crates/shared/src/invocation_policy.rs": "d57edf67f0b0c5881e4743802ecbd578509f6c10a5d42a25edf02aedb19ee8af",
+    "crates/shared/src/kernel_abi.rs": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+    "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+    "crates/shared/src/machine_generation.rs": "f934f670e27790c33085596fbcc59052eb008340831d0bccdadb8d065e74fbc6",
+    "crates/shared/src/memory_control_anonymous.rs": "9dd8f944f38a0b57b658d203e8079233199d5629e5fce42f5af85e1cb478e640",
+    "crates/shared/src/memory_security.rs": "8f3f1c270cbc4bb1b36159d8298b7790d04d6581639aedef4420707162ad8f1a",
+    "crates/shared/src/memory_service.rs": "8541540b56590c24f9915f3de600ec5abd17faffe7b36e5fd3bf9d2624e6cca0",
+    "crates/shared/src/native_notes.rs": "95586216e6f1fa12272bc8ccb577e8e73ef3d73eb9999da4d7fe1e41451a4e72",
+    "crates/shared/src/native_profile.rs": "3aea671bc7edcf963d448c840bd560fe90e76f900c1cee22368d148beaa20468",
+    "crates/shared/src/package_catalog_service.rs": "7fab374449947b65f05a561e70ac572210754f756fb6e01173a6432be61c6348",
+    "crates/shared/src/package_manifest.rs": "5a5c3d1a8bf5d81b198b64d4128a96ef8f29b9ae8c6358e01ea6abd8c9ebf429",
+    "crates/shared/src/package_object_storage.rs": "3b62cca21bb74f98a462e44adb4bec61a9426df2360000addd5c7eaf49ec2886",
+    "crates/shared/src/package_publication.rs": "b33163a2e14e63b2e2185b8ad2a4641e5817c27242f504a78c1aeb8e5871f43d",
+    "crates/shared/src/package_record.rs": "90833d492573cbbc516a30f65e9c5d52ca81a332c52cdd8276764d7e13bae41a",
+    "crates/shared/src/package_requirements.rs": "a50f92df66e4febed7c0e8778f0ddaa04934677d2816acdb999d0969c5ef1bbb",
+    "crates/shared/src/package_service_requirements.rs": "71f148254db46c93fd07c1a7d549e74f32bca582668ed9213575fbd425836177",
+    "crates/shared/src/platform_resource.rs": "48b73c29bf421e4852281b773b15f26b2c97970ab942714c2ecb41efedda85ed",
+    "crates/shared/src/random_service.rs": "1fc5e7233dc7d82bedb070a566e11d9d61912364848f31a881599388d9884879",
+    "crates/shared/src/raw_store.rs": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce",
+    "crates/shared/src/raw_store_service.rs": "53e146e1832d1a29a66c1321b10ffeb7cf59377055a5bf6ccf6cb695f1275372",
+    "crates/shared/src/resource_policy.rs": "0af55227b6499bcbb931baa9d8065ae5797bbd3278d5f76edba0b5c61c5645b6",
+    "crates/shared/src/startup_abi.rs": "5d94ee4f6b2d3adfd141df9bc2c295510f7bc4f9bdddcdefe7f6061e6f9f724f",
+    "crates/shared/src/state_schema.rs": "08bf59416fa0e488940144a7f63f2fb3e12b7367d9e9a093578eac66131ce44c",
+    "crates/shared/src/system_boot.rs": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+    "crates/shared/src/workspace_memory_gateway.rs": "8f375d7e9a569ca2a47926c34ad3a5fcc779fd40cbac569c04d028f75fd1817d",
+    "docs/architecture/kernel/address-space-and-memory.md": "2530b010fb942ca9be47ae93de5c6b8c7cec99ee5b048fe2633560cfac8f7acb",
+    "docs/architecture/system-services/device-and-resource.md": "7535e59b19fc04cbc0e4fda1c428af7c84f3057b619ce4d25bcd15e83b036cbb",
+    "docs/decisions/D121-dtb-resource-adaptation.md": "82ed85eff5874cbac7dab75085232076048ef9593bf8fbde9483fdf8080d7409",
+    "docs/platforms/qemu/index.md": "61fd3ee8bbc3373864dcee6e54698fbd0c14c7218ca1345fcde3c73c4689f3b6",
+    "openspec/changes/README.md": "1126ce961e2900e41f7fbacf5314854c9fbc3e7ecd513686023becfa1d3c7154",
+    "openspec/changes/poc-to-target-cutover/plan.md": "f62b419b3f8e7c8837b912060d9e34a6ec396bd89af87f60c630e897cf4fae96",
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-boot-resident.md": "227ace4aa3bcf49954807c94f6a5db98273adcac158abbc07810ca46c721d97b",
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-boot-trust.md": "c6fd592db83b72eff967dd9fe69cf9f25c350f0ca22bac2dc914bc8dacccc308",
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-device-irq-dma.md": "b83ede96bc80286bacec7c003aeba9e544aa77e0f18d81d71028c53986b2e6f2",
+    "openspec/changes/poc-to-target-cutover/tasks.md": "4492d4bd9ef12f888201341d82a69c2b9dc19ba432a9d6774bd7c235aaf21e1c"
+  },
+  "frozen_input_mismatches_after": [],
+  "lockfiles": {
+    "root_lock_sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+    "copied_harness_lock_sha256": "f9f3b94482dbc646abc0112df3e3f3c5d95ea44b62a33f13fa86997e10391280",
+    "root_lock_versions": [
+      {
+        "name": "arrayref",
+        "version": "0.3.9",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "arrayvec",
+        "version": "0.7.8",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "blake3",
+        "version": "1.8.6",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "block-buffer",
+        "version": "0.12.1",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "cc",
+        "version": "1.4.2",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "cfg-if",
+        "version": "1.0.4",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "constant_time_eq",
+        "version": "0.4.2",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "cpufeatures",
+        "version": "0.3.0",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "crypto-common",
+        "version": "0.2.2",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "curve25519-dalek",
+        "version": "5.0.0",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "digest",
+        "version": "0.11.3",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "ed25519-dalek",
+        "version": "3.0.0",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "find-msvc-tools",
+        "version": "0.1.10",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "hybrid-array",
+        "version": "0.4.14",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "libc",
+        "version": "0.2.189",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "rustc_version",
+        "version": "0.4.1",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "semver",
+        "version": "1.0.28",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "shared",
+        "version": "0.1.0",
+        "source": null
+      },
+      {
+        "name": "shlex",
+        "version": "2.0.1",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "signature",
+        "version": "3.0.0",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "subtle",
+        "version": "2.6.1",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "typenum",
+        "version": "1.20.1",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      }
+    ],
+    "harness_lock_versions": [
+      {
+        "name": "arrayref",
+        "version": "0.3.9",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "arrayvec",
+        "version": "0.7.8",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "blake3",
+        "version": "1.8.6",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "block-buffer",
+        "version": "0.12.1",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "cc",
+        "version": "1.4.2",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "cfg-if",
+        "version": "1.0.4",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "constant_time_eq",
+        "version": "0.4.2",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "cpufeatures",
+        "version": "0.3.0",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "crypto-common",
+        "version": "0.2.2",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "curve25519-dalek",
+        "version": "5.0.0",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "digest",
+        "version": "0.11.3",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "ed25519-dalek",
+        "version": "3.0.0",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "find-msvc-tools",
+        "version": "0.1.10",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "hybrid-array",
+        "version": "0.4.14",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "libc",
+        "version": "0.2.189",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "rustc_version",
+        "version": "0.4.1",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "semver",
+        "version": "1.0.28",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "shared",
+        "version": "0.1.0",
+        "source": null
+      },
+      {
+        "name": "shlex",
+        "version": "2.0.1",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "signature",
+        "version": "3.0.0",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "subtle",
+        "version": "2.6.1",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      },
+      {
+        "name": "typenum",
+        "version": "1.20.1",
+        "source": "registry+https://github.com/rust-lang/crates.io-index"
+      }
+    ],
+    "relevant_versions_match": true,
+    "note": "Harness Cargo.lock began as byte-for-byte root lock copy; Cargo added the independent platform-host package/workspace selection. Relevant third-party and shared versions are compared by name/version/source."
+  },
+  "external_dtb": {
+    "path": "target/os-review-20261003/platform-root/qemu-virt-256M-1.dtb",
+    "sha256": "cbe097b0302f8bc75d5f087ddded7371da80132147f8a0ea31040901ca208139",
+    "bytes": 5044,
+    "env_set_for_platform_tests": true
+  },
+  "toolchain": {
+    "cargo": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+    "rustc": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+    "rustdoc": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustdoc",
+    "target": "aarch64-apple-darwin"
+  },
+  "harness_files": {
+    "target/os-review-20261003/platform-host/Cargo.toml": "5216b9f48365e52fe94b8dcc3ab5fc65f6ad8c7007e09a9e76b1bf4b74dc664b",
+    "target/os-review-20261003/platform-host/Cargo.lock": "f9f3b94482dbc646abc0112df3e3f3c5d95ea44b62a33f13fa86997e10391280",
+    "target/os-review-20261003/platform-host/src/lib.rs": "e7795c38ed4cae85e46a76600c0553fe2aeb2f2f177f391dd390ae5b4f587eac"
+  },
+  "copied_root_lock_sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+  "result_summary": {
+    "platform_tests": "18 passed; includes external DTB test with SCRIPTOS_QEMU_DTB explicitly set",
+    "shared_platform_resource_tests": "3 passed",
+    "harness_rlib_count": 1,
+    "relevant_lock_versions_match_root": true,
+    "all_79_frozen_inputs_unchanged": true
+  }
+}

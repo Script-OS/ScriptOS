@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-03，D121平台清单）**：按DEV-1/MM-1/BOOT-1接缝核对28项。[报告与证据](reviews/20261003-platform-inventory.md)确认DTB严格准入、相邻RAM联集保留区、拓扑/IRQ节点保留及MMIO owner隔离四组P2，均PROPOSED未实施。21项既有host tests与22条真实parser/pure-ledger观察；真实QEMU DTB仅导出/解析，不代签OS启动或C6资源矩阵。未改OS实现、原tasks或权威正文，C5 apply不变。
+
 **当前独立审计（2026-10-03，lore-store）**：按E1/E2/FS与STORE-1退役边界核对26项。[报告与证据](reviews/20261003-lore-store.md)确认根身份、rollback发布顺序、树namespace及旧磁盘准入四项P2，分别PROPOSED未实施。16项既有tests一次通过，14个真实rlib观察仅证明retained库；初次并行plan更新中止与后续执行分开保全，旧DiskBackend不回生产。未改OS实现/原tasks/权威正文，正式VFS/RawStore与普通/app/deps及C5 apply门不变。
 
 **当前独立审计（2026-10-03，workspace）**：按FOCUS-1/IDENTITY-2、D119/D120/D137及当前legacy生命周期核对24项。[报告与证据](reviews/20261003-workspace-focus-membership.md)确认动态槽选择、散帧/连续前缀两项P2及restart说明债务，分别PROPOSED未实施。16项既有shared tests与8条同源host模型观察通过，不代签真实guest/MMU、group授权或普通/app/deps；多workspace/group仍M1后置，原task与C5 apply未改变。

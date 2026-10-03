@@ -9,6 +9,10 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 |---|---|---|
 | [`poc-to-target-cutover/`](poc-to-target-cutover/proposal.md) | 长期实施程序与唯一 ActiveBatch | `C5-FIRST-USER-ACTIVATION` DESIGN GATE；C3/C4 exit 已达，C5 apply 未开，umbrella 不归档。 |
 | [`c5-durable-audit-delivery/`](c5-durable-audit-delivery/proposal.md) | C5 首次用户激活前的 durable Audit/self-accounting 决策 | PROPOSED；待裁决，不作为 implementation authority。 |
+| [`platform-dtb-structural-admission/`](platform-dtb-structural-admission/proposal.md) | DTB 唯一root/完整END/padding/map准入 | PROPOSED；真实parser错误接纳已保全，未改OS实现。 |
+| [`platform-reservation-ram-union/`](platform-reservation-ram-union/proposal.md) | 多RAM相邻联集覆盖保留区 | PROPOSED；两种来源跨tuple误拒绝，纯ledger对照成功，未实施。 |
+| [`platform-inventory-node-retention/`](platform-inventory-node-retention/proposal.md) | 拓扑identity/IRQ-only节点全集 | PROPOSED；parent记录与IRQ遗漏已观察，不新建资源服务，未实施。 |
+| [`platform-mmio-owner-isolation/`](platform-mmio-owner-isolation/proposal.md) | rounded MMIO页对RAM/资源owner独占 | PROPOSED；真实parser+纯ledger相交观察，非guest/MMIO，未实施。 |
 | [`native-version-chain-contract/`](native-version-chain-contract/proposal.md) | Native 版本 header/aux 范围规范冲突 | PROPOSED；审计及既有测试复验已交付，正文与实现未改。 |
 | [`native-interface-state-reconciliation/`](native-interface-state-reconciliation/proposal.md) | Native 当前 Kernel ABI 与 host/runtime 证据分层同步 | PROPOSED；限定文档修正范围，尚未实施，不开 C5 apply。 |
 | [`kernel-stack-fact-reconciliation/`](kernel-stack-fact-reconciliation/proposal.md) | 当前 C4 kernel 栈预算与 Native recipe 数字副本同步 | PROPOSED；已有裁决/source/ELF 已核对，不调整预算或实现。 |
@@ -125,6 +129,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 Block数据面已按DEV-1、tasks 2.1/2.2/2.3/2.4/2.8/5.2/5.8与D123/D124核对24项，见[报告](poc-to-target-cutover/reviews/20261003-block-data-plane.md)。确认idx→MMIO通知顺序缺口，独立PROPOSED未实施；post-I/O Buffer复核疑点未证明正式成功Reply/RawStore恢复可达，不混入实现项目。8组host命令34项通过（27主范围+7辅助，原33项声明与额外filter命中差异保留），简化RV64 lowering编译RC0不等于正式block ELF/guest。专属926064KiB Cargo缓存已清理，主源码/权威正文/原task勾选/C5 apply未改。
 
 Audit collection已按AUDIT-1、tasks 2.6/2.7/2.8/5.8与D131/record/Native ABI核对25项，见[报告](poc-to-target-cutover/reviews/20261003-audit-collection.md)。未确认新实现缺陷，record当前接线/证据说明过期独立PROPOSED未实施。32条host命令42项通过（14 codec/helper、27 arena/ledger机制、1 capability机制），另外6项Wait/uaccess overlap未运行；Audit host空main不作collector证据。没有新guest/copyout/fault/签名验证；专属934548KiB Cargo缓存已清理，原Rust/ABI/预算/权威正文/task勾选/C5 apply保持原状。
+
+[D121平台清单逐项审计](poc-to-target-cutover/reviews/20261003-platform-inventory.md)核对28项，确认DTB准入、RAM联集保留区、节点全集与MMIO owner四组P2，分别立项未实施。21项既有host tests与22条真实parser/pure-ledger观察保全，包含真实QEMU DTB导出；非OSboot、all-hart schedulability、driver/MMIO或普通/app/deps证明，C5 apply未开。
 
 [Lore-store内容/树根/旧磁盘逐项审计](poc-to-target-cutover/reviews/20261003-lore-store.md)核对26项，确认根身份、rollback发布顺序、树namespace与旧磁盘准入四项P2，分别立项未实施。16项既有tests一次通过，14个真实rlib现状观察保全；不证明guest/掉电或正式VFS/RawStore，DiskBackend仍退役，C5 apply未开。
 

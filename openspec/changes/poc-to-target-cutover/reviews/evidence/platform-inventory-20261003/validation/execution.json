@@ -1,0 +1,124 @@
+{
+  "utc": "2026-10-03T13:23:51.355161+00:00",
+  "commands": [
+    {
+      "change": "platform-dtb-structural-admission",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "platform-dtb-structural-admission",
+        "--strict",
+        "--no-interactive"
+      ],
+      "returncode": 0,
+      "stdout_file": "platform-dtb-structural-admission.stdout",
+      "stderr_file": "platform-dtb-structural-admission.stderr",
+      "stdout_sha256": "4d0cafbc87d0ce6060a7dd3e89f9fd70642a8cb028a96062bd829cfd78f7bb19",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "change": "platform-reservation-ram-union",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "platform-reservation-ram-union",
+        "--strict",
+        "--no-interactive"
+      ],
+      "returncode": 0,
+      "stdout_file": "platform-reservation-ram-union.stdout",
+      "stderr_file": "platform-reservation-ram-union.stderr",
+      "stdout_sha256": "cc283cc40072e90dd9dd35642cbef0de074aba6d2e40f24eb1087dc992680dda",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "change": "platform-inventory-node-retention",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "platform-inventory-node-retention",
+        "--strict",
+        "--no-interactive"
+      ],
+      "returncode": 0,
+      "stdout_file": "platform-inventory-node-retention.stdout",
+      "stderr_file": "platform-inventory-node-retention.stderr",
+      "stdout_sha256": "9028950f54268b840d8f1bda95d67fad59d83157dd418a420bb9533f51be46a0",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "change": "platform-mmio-owner-isolation",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "platform-mmio-owner-isolation",
+        "--strict",
+        "--no-interactive"
+      ],
+      "returncode": 0,
+      "stdout_file": "platform-mmio-owner-isolation.stdout",
+      "stderr_file": "platform-mmio-owner-isolation.stderr",
+      "stdout_sha256": "239f98e9dca6653bc1bfdcdc3c811e5301c7b410f5aa97dca10c2bb7212bc3af",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "change": "poc-to-target-cutover",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict",
+        "--no-interactive"
+      ],
+      "returncode": 0,
+      "stdout_file": "poc-to-target-cutover.stdout",
+      "stderr_file": "poc-to-target-cutover.stderr",
+      "stdout_sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "files_sha256_before": {
+    "openspec/changes/platform-dtb-structural-admission/proposal.md": "a776b9fcc8cddb7c4042bd57fe2a5897823a7d40cc42fc33c70b9437f51c2bdb",
+    "openspec/changes/platform-dtb-structural-admission/design.md": "4439fb78893d4e47e04e153acce4f8b43cba3a89a9362b63b6efbc5f1d1b01e9",
+    "openspec/changes/platform-dtb-structural-admission/tasks.md": "57e1312315131fa46576da1e7342625cd6980ce03985d6c64a4f8a4c791a808a",
+    "openspec/changes/platform-dtb-structural-admission/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/platform-reservation-ram-union/proposal.md": "73415468c8f712087aa215f5520f5c9b29ca1b2cd30649cd31cec3a74f5778e3",
+    "openspec/changes/platform-reservation-ram-union/design.md": "685c2bfdec9426aff30a13e214f640cb5a192c7ea429f0a8aac9421069bf6edf",
+    "openspec/changes/platform-reservation-ram-union/tasks.md": "ccfb373a1eaf6ada153d2fb13ce71c8df2316c2c6e72669d107d2786e7c46368",
+    "openspec/changes/platform-reservation-ram-union/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/platform-inventory-node-retention/proposal.md": "c7c5125045953f8c4c56a0b670770e8a8a59b6cb26126177b6bba5247aba88b3",
+    "openspec/changes/platform-inventory-node-retention/design.md": "e1bae6dd81d8cdc595f65b75276b7053035641db83226c885da70fb88584ca8d",
+    "openspec/changes/platform-inventory-node-retention/tasks.md": "3b67baae4c532ea75683b1e9b73115722103f91bf92de577f698f52c3f43e3c1",
+    "openspec/changes/platform-inventory-node-retention/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/platform-mmio-owner-isolation/proposal.md": "0ceac5b97cabb9e81c4bad0d90d256eced2ec21905982855401f1899ce645be0",
+    "openspec/changes/platform-mmio-owner-isolation/design.md": "595eac6adebb86e20b0c58718f947e7608cf1581333b4792bda189b33aa080db",
+    "openspec/changes/platform-mmio-owner-isolation/tasks.md": "8f38acf762227ea6eaf043a739a589a44d0bf83e9fa9741dc4c4c52bb769d85d",
+    "openspec/changes/platform-mmio-owner-isolation/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/poc-to-target-cutover/proposal.md": "127a21aafe5c8324b0d19b7ec9479bb781485e8ddc046ba883d53165705665de",
+    "openspec/changes/poc-to-target-cutover/design.md": "88838388bbb157b886739fb7f0187a6722033317f745b57bcca808bb709c2db7",
+    "openspec/changes/poc-to-target-cutover/tasks.md": "4492d4bd9ef12f888201341d82a69c2b9dc19ba432a9d6774bd7c235aaf21e1c",
+    "openspec/changes/poc-to-target-cutover/.openspec.yaml": "3b90c55cd2bb25d5e53571040ef124edf84c8f3ca0dd96b2906abe0c6d11eb38"
+  },
+  "files_sha256_after": {
+    "openspec/changes/platform-dtb-structural-admission/proposal.md": "a776b9fcc8cddb7c4042bd57fe2a5897823a7d40cc42fc33c70b9437f51c2bdb",
+    "openspec/changes/platform-dtb-structural-admission/design.md": "4439fb78893d4e47e04e153acce4f8b43cba3a89a9362b63b6efbc5f1d1b01e9",
+    "openspec/changes/platform-dtb-structural-admission/tasks.md": "57e1312315131fa46576da1e7342625cd6980ce03985d6c64a4f8a4c791a808a",
+    "openspec/changes/platform-dtb-structural-admission/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/platform-reservation-ram-union/proposal.md": "73415468c8f712087aa215f5520f5c9b29ca1b2cd30649cd31cec3a74f5778e3",
+    "openspec/changes/platform-reservation-ram-union/design.md": "685c2bfdec9426aff30a13e214f640cb5a192c7ea429f0a8aac9421069bf6edf",
+    "openspec/changes/platform-reservation-ram-union/tasks.md": "ccfb373a1eaf6ada153d2fb13ce71c8df2316c2c6e72669d107d2786e7c46368",
+    "openspec/changes/platform-reservation-ram-union/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/platform-inventory-node-retention/proposal.md": "c7c5125045953f8c4c56a0b670770e8a8a59b6cb26126177b6bba5247aba88b3",
+    "openspec/changes/platform-inventory-node-retention/design.md": "e1bae6dd81d8cdc595f65b75276b7053035641db83226c885da70fb88584ca8d",
+    "openspec/changes/platform-inventory-node-retention/tasks.md": "3b67baae4c532ea75683b1e9b73115722103f91bf92de577f698f52c3f43e3c1",
+    "openspec/changes/platform-inventory-node-retention/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/platform-mmio-owner-isolation/proposal.md": "0ceac5b97cabb9e81c4bad0d90d256eced2ec21905982855401f1899ce645be0",
+    "openspec/changes/platform-mmio-owner-isolation/design.md": "595eac6adebb86e20b0c58718f947e7608cf1581333b4792bda189b33aa080db",
+    "openspec/changes/platform-mmio-owner-isolation/tasks.md": "8f38acf762227ea6eaf043a739a589a44d0bf83e9fa9741dc4c4c52bb769d85d",
+    "openspec/changes/platform-mmio-owner-isolation/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/poc-to-target-cutover/proposal.md": "127a21aafe5c8324b0d19b7ec9479bb781485e8ddc046ba883d53165705665de",
+    "openspec/changes/poc-to-target-cutover/design.md": "88838388bbb157b886739fb7f0187a6722033317f745b57bcca808bb709c2db7",
+    "openspec/changes/poc-to-target-cutover/tasks.md": "4492d4bd9ef12f888201341d82a69c2b9dc19ba432a9d6774bd7c235aaf21e1c",
+    "openspec/changes/poc-to-target-cutover/.openspec.yaml": "3b90c55cd2bb25d5e53571040ef124edf84c8f3ca0dd96b2906abe0c6d11eb38"
+  }
+}

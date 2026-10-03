@@ -1,0 +1,23 @@
+[
+  {
+    "url": "https://devicetree-specification.readthedocs.io/en/stable/flattened-format.html",
+    "title": "Devicetree Specification v0.3-dirty, Flattened Devicetree Format",
+    "accessed": "2026-10-03",
+    "sections": [
+      "5.3.2",
+      "5.4.1",
+      "5.4.2"
+    ],
+    "paraphrase": "Reservation-map entries must be disjoint and end with a zero pair. A structure block represents one root and ends with one final END exactly at size_dt_struct. Node/property alignment padding is zero. Legal outer block gaps and block ordering are distinct from structure trailing bytes."
+  },
+  {
+    "url": "https://devicetree-specification.readthedocs.io/en/stable/devicetree-basics.html",
+    "title": "Devicetree Specification v0.3-dirty, The Devicetree",
+    "accessed": "2026-10-03",
+    "sections": [
+      "2.1",
+      "2.2.1.1"
+    ],
+    "paraphrase": "Every non-root node has one parent. The root has no node-name or unit-address."
+  }
+]

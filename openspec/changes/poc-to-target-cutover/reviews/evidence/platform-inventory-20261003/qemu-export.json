@@ -1,0 +1,23 @@
+{
+  "utc": "2026-10-03T13:06:49.467870+00:00",
+  "argv": [
+    "/opt/homebrew/bin/qemu-system-riscv64",
+    "-machine",
+    "virt,dumpdtb=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/qemu-virt-256M-1.dtb",
+    "-m",
+    "256M",
+    "-smp",
+    "1",
+    "-nographic",
+    "-bios",
+    "none"
+  ],
+  "returncode": 0,
+  "version": "QEMU emulator version 11.1.1",
+  "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "scope": "QEMU resource-description export only; QEMU exits after dumpdtb; no OS image or guest boot executed",
+  "dtb_file": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/qemu-virt-256M-1.dtb",
+  "dtb_bytes": 5044,
+  "dtb_sha256": "cbe097b0302f8bc75d5f087ddded7371da80132147f8a0ea31040901ca208139"
+}

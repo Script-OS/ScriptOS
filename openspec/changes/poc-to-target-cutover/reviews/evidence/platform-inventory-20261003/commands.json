@@ -1,0 +1,289 @@
+[
+  {
+    "label": "link",
+    "argv": [
+      "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+      "--edition=2021",
+      "--target",
+      "aarch64-apple-darwin",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer.rs",
+      "--extern",
+      "platform_host=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-cargo/aarch64-apple-darwin/debug/deps/libplatform_host-a54f7bfb80022219.rlib",
+      "--extern",
+      "shared=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-cargo/aarch64-apple-darwin/debug/deps/libshared-41e98780b00c6cd3.rlib",
+      "-L",
+      "dependency=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-cargo/aarch64-apple-darwin/debug/deps",
+      "-o",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "valid-minimal",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "valid-minimal",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/valid-minimal.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "e11052efb51115a2cfc84c29dc74cab6fd5f2ce6da12b2a5efff8c6740bf0435",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "named-root",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "named-root",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/named-root.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "573e03be4f571925a57321f40b9a06e26c3c0e78863372b250ac1aec008127c0",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "two-roots",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "two-roots",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/two-roots.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "4160cb6af69168634a763c87bd8de478f4df0335fa19e9cbabd0a09bc3d385a3",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "end-hidden-resource-tail",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "end-hidden-resource-tail",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/end-hidden-resource-tail.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "3e66d33a2eb1ebee930d7727f7bfb499d7377eb74221e13766598c321426c0b9",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "duplicate-end",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "duplicate-end",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/duplicate-end.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "ac2467d068be58e9acba59189c9a268d3039e38f13c217a425ed007ae101b06d",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "nonzero-node-padding",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "nonzero-node-padding",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/nonzero-node-padding.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "8cd06d88c71fc1ebdf9f0fdf1b4ffcde7d85789bedf415931dc7d94d119ae112",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "nonzero-property-padding",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "nonzero-property-padding",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/nonzero-property-padding.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "a57b4de97e9596ad36628912d362019891baacb0977824c15779cde7b2180f03",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "overlapping-memreserve",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "overlapping-memreserve",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/overlapping-memreserve.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "7d7bc2c4130e20682438eff220cbf8825ede1fa81945d06fddf7b63c0be7e278",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "adjacent-ram-header-reservation",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "adjacent-ram-header-reservation",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/adjacent-ram-header-reservation.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "2f80e712e0bc3325c5c9786b7167ecd73b62064bb27e4ba617c3ce1d9cdc6087",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "adjacent-ram-node-reservation",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "adjacent-ram-node-reservation",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/adjacent-ram-node-reservation.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "69347ef8d6682927e6b3d41647f2ae93eeb8fc06f2c6aa3c5ac5c06adfa50485",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "single-ram-reservation-control",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "single-ram-reservation-control",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/single-ram-reservation-control.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "096b495f59e7469b19362261a01cac5564c574622e4b7ec87e7bf6d15c734c33",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "ram-hole-reservation-control",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "ram-hole-reservation-control",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/ram-hole-reservation-control.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "65ac7c579b94b55eda6f0b8ffd1bfa0c8695c74aedb9c94b09f7c8b0cb66f771",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "irq-only-valid-parent",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "irq-only-valid-parent",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/irq-only-valid-parent.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "2b1a0128b2b41c33e972349171e6443a72abec3798f073e00a07d7264e6c9e9b",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "irq-only-unknown-parent",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "irq-only-unknown-parent",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/irq-only-unknown-parent.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "eb47fabe14306596d01bf76e13d874e7e7d5e99a530e8fa8911943aa3ef008ca",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "irq-reg-valid-parent-control",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "irq-reg-valid-parent-control",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/irq-reg-valid-parent-control.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "d8c1f3c80d4afdb45c38a74693d350d70a016fe47d6e0123302e470342fab7a7",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "irq-reg-unknown-parent-control",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "irq-reg-unknown-parent-control",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/irq-reg-unknown-parent-control.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "a6cfe35fa9b2d80401ba4902423605aa90b08b071d35ffd9ac2be5bf06d590d0",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "uart-inside-ram",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "uart-inside-ram",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/uart-inside-ram.dtb",
+      "project"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "737950458e16fa061d8ec6920db1fe4c84b0d0fd48dcfb7221142a8302444e0e",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "uart-outside-ram-control",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "uart-outside-ram-control",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/uart-outside-ram-control.dtb",
+      "project"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "715ae9e63965b139477fcf8f6b5d9ca1f014c83e851f39a7e94296b4c4f6f982",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "uart-mmio-page-conflict-control",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "uart-mmio-page-conflict-control",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/uart-mmio-page-conflict-control.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "23916801dea5d7d5382d1cc8e7e1d888c078c487328804c2d898103e361c4921",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "uart-rounded-page-overlaps-ram",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "uart-rounded-page-overlaps-ram",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/fixtures/uart-rounded-page-overlaps-ram.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "6379b9714e86d682624f3b66880be2ade345cef33bc50ab77ca905e1c1436db3",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "adjacent-ledger-control",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "adjacent-ledger-control"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "8620809de63fc6e66c15017c7eaa91dc21ebd0ce9bd9675279636ed036f6cace",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "label": "qemu-export-control",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/observer",
+      "qemu-export-control",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/platform-root/qemu-virt-256M-1.dtb"
+    ],
+    "returncode": 0,
+    "inputs_stable": true,
+    "stdout_sha256": "b400889a4ef56af4e47f7adc5554a9c2a0440bcc8684bad2a08a6617bb07e1d6",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+]

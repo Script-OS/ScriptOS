@@ -1,0 +1,8 @@
+{
+  "exit_code": 1,
+  "command": "python3 pack-evidence.py && python3 evidence/platform-inventory-20261003/verify.py --current",
+  "stdout": "{\"evidence_members\": 35, \"raw_members\": 99, \"source_slices\": 36, \"owned_documents\": 17, \"removed_bytes\": 269633504}\n",
+  "stderr": "Traceback (most recent call last):\n  File \"/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/platform-inventory-20261003/verify.py\", line 40, in <module>\n    check(set(names)==declared,'actual names vs declarations')\n    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/platform-inventory-20261003/verify.py\", line 9, in check\n    if not c:raise AssertionError(m)\n             ^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: actual names vs declarations\n",
+  "verifier_sha256": "624667bf9d75ab4f644976db12ce4fa551320d1c695c43a8201f3442f8515aa1",
+  "meaning": "Raw test output and current source were correct; preliminary source census had three invented shared test names. No test rerun or implementation edits."
+}
