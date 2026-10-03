@@ -1,0 +1,15 @@
+{
+  "argv": [
+    "git",
+    "diff",
+    "--cached",
+    "--check"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "start_utc": "2026-10-03T07:21:33.092203+00:00",
+  "end_utc": "2026-10-03T07:21:33.112364+00:00",
+  "rc": 2,
+  "stdout_sha256": "928c5076994299924624f0b43eacabe07cb265d0562b8ab1ef41abd0767c2d1f",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "interpretation": "Raw source slices include numbered blank lines, stdout and original diffs preserve source whitespace; editable files separately pass."
+}

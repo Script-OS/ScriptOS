@@ -1,0 +1,17 @@
+308: ### 6.2 Canonical write-set digest
+309: 
+310: write-set不建立额外manifest/Merkle实体。所有pair按unsigned byte offset严格升序、无重复，offset必须是
+311: proposed capacity内arena page且不得等于transaction self offset，digest必须nonzero：
+312: 
+313: `BLAKE3("ScriptOS RawStore WriteSet v1\0" || page_count_u64_le || concat(offset_u64_le || digest[32]))`。
+314: 
+315: 空集合不合法。commit路径从自己的private append/COW journal流式生成它；mount/recovery从base/new roots、
+316: object records与allocation变化重建同一ordered set后复算。只持有digest而不能给出exact pair序列，不构成
+317: write-set closure，也不能证明某页已flush或reachable。
+318: 
+319: 共享authority-free核心现已严格解析上述字段及八类session transition，并只在selected anchor的index、
+320: last-transaction pair、全部proposed facts/root pairs和intent digest同时匹配时返回selected-transaction data
+321: fact；write-set verifier要求exact count、严格offset升序、非零digest并排除transaction self page，错误输入
+322: 不推进journal。base anchor digest与base facts在runtime authoring时还必须对当前selected base逐字复核；
+323: mount时若旧anchor页已损坏，可使用transaction内受当前anchor引用的base snapshot重建old/new diff，但不能
+324: 把该历史snapshot当成仍存活的anchor authority。

@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/verify-evidence.py", line 57, in <module>
+    assert pre["cache_initially_absent"] and not post["cache_exists"]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError

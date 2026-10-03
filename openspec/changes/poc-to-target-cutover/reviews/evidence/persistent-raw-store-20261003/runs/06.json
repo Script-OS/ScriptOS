@@ -1,0 +1,73 @@
+{
+  "id": "06",
+  "target": "packaging",
+  "expected_count": 1,
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "argv": [
+    "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "packaging",
+    "--bin",
+    "provision-raw-store",
+    "tests::",
+    "--",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/persistent-raw-store-cargo",
+    "RUSTC": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T07:03:39.192828+00:00",
+  "end_utc": "2026-10-03T07:03:39.432183+00:00",
+  "rc": 0,
+  "stdout_file": "06.stdout",
+  "stderr_file": "06.stderr",
+  "stdout_sha256": "efffd3b5f38786de92b34bfdd7af9b3e2f1076e20cd6f72734eef61db6689cc4",
+  "stderr_sha256": "55cfd214f51497b3882ec79f72af822a9e367402ff13bd91e6dff5ffe5aef608",
+  "cargo_binary_lines": [
+    "unittests src/bin/provision-raw-store.rs"
+  ],
+  "running_lines": [
+    "running 1 test"
+  ],
+  "result_lines": [
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+  ],
+  "test_names": [
+    "tests::store_id_is_exact_hex"
+  ],
+  "test_lines": [
+    "test tests::store_id_is_exact_hex ... ok"
+  ],
+  "selected_count": 1,
+  "passed_count": 1,
+  "failed_count": 0,
+  "ignored_count": 0,
+  "filtered_count": 0,
+  "input_sha256_after": {
+    "crates/shared/src/raw_store.rs": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce",
+    "crates/shared/src/raw_store_service.rs": "53e146e1832d1a29a66c1321b10ffeb7cf59377055a5bf6ccf6cb695f1275372",
+    "crates/shared/tests/raw_store_authorization.rs": "ff258d99f540e5b5f01d433c0c1b8b451e7a8e114f08374639017a5834cdd46e",
+    "crates/system-services/src/bin/raw-store.rs": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092",
+    "crates/packaging/src/raw_store_image.rs": "c1e1ac032950d64916869763c2f625eb851c44f829f1bf3d78c938772e371fa4",
+    "crates/packaging/src/raw_store_mount.rs": "d008a02481bf55dd2ab57c193bf7b7791b478f001bf24e7ac542d4398608c034",
+    "crates/packaging/src/raw_store_seed.rs": "86e7fe319edda76da5719200162bdc8cba7d11b9ff2477d217e42acc98e42ddd",
+    "crates/packaging/tests/raw_store_seed.rs": "b437f1125a0d2ab9ed854951d336c5b030e8e14271c80f7c16f2d8f976f37b27",
+    "crates/packaging/tests/support/raw_store_mount.rs": "a0768627faa2111da4cc2a36934f39430ad8ded7f17043b1441335e60be59bce",
+    "crates/packaging/tests/support/raw_store_write.rs": "2fb2a93c7fe9368e836d65dd4b3093ed5e1817e68fa595c0e988eafeca18ba54",
+    "crates/packaging/tests/support/raw_store_observe.rs": "982d3b0cb329fc701dc5584339093a30b1a5f1231bdfec4999cea8b0ef6b1cd4",
+    "crates/packaging/src/bin/provision-raw-store.rs": "0489e7e7f4807d8777822f0fdc2ae9b47abdf01e515c2392e5418162911188a4",
+    "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+    "crates/packaging/src/lib.rs": "029c4845a43d492e6ff46c145bd1a9bf2e5fc5e1a5c3cec3d38c5aac0d7be739",
+    "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+    "crates/packaging/Cargo.toml": "ebaa07028df1d0e9b0d268e133220e81122746225995b075ea5bf6108e306234",
+    "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+  },
+  "head_after": "0bf5c98dd1c1c102b95276a21f875a72e1a57c40"
+}

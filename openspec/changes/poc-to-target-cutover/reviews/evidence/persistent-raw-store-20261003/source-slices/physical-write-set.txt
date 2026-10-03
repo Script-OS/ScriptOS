@@ -1,0 +1,25 @@
+3336: fn verify_physical_generation(
+3337:     geometry: RawStoreGeometry,
+3338:     read_buffer: RawHandle,
+3339:     selected: RawStoreSelectedTransaction<'_>,
+3340:     physical: RawStorePhysicalPageLedger<'static>,
+3341: ) -> Result<RawStoreAdmittedGeneration<'static>, RawStoreFormatError> {
+3342:     let write_set = {
+3343:         let mut verifier = RawStorePhysicalWriteSetVerifier::new(&physical, selected)?;
+3344:         while let Some(request) = verifier.next_request()? {
+3345:             read_page_into_owner_buffer(
+3346:                 geometry,
+3347:                 read_buffer,
+3348:                 request.offset(),
+3349:                 RawStoreBootstrapFailureStage::WriteSetRead,
+3350:             );
+3351:             // SAFETY: the terminal block completion returned the exact owner mapping. The
+3352:             // verifier consumes this page before it can issue another request or reuse Buffer.
+3353:             verifier.consume(request, unsafe { &*BLOCK_READ_BUFFER.0.get() })?;
+3354:         }
+3355:         verifier.finish()?
+3356:     };
+3357:     physical.finish_generation(selected, write_set)
+3358: }
+3359: 
+3360: #[cfg(target_os = "scriptos")]

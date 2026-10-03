@@ -1,0 +1,67 @@
+2272:             return Err(RawStoreFormatError::InvalidPageDigest);
+2273:         }
+2274:         Ok(view)
+2275:     }
+2276: 
+2277:     fn validate_transition(self) -> Result<(), RawStoreFormatError> {
+2278:         let base_session = self.base_session_sequence();
+2279:         let proposed_session = self.proposed_session_sequence();
+2280:         let base_clean = self.base_clean_session_sequence();
+2281:         let proposed_clean = self.proposed_clean_session_sequence();
+2282:         let base_unclean = self.base_unclean_recovery_count();
+2283:         let proposed_unclean = self.proposed_unclean_recovery_count();
+2284:         let base_capacity = self.base_committed_capacity_bytes();
+2285:         let proposed_capacity = self.proposed_committed_capacity_bytes();
+2286:         let same_open_session = matches!(
+2287:             self.base_session_state,
+2288:             RawStoreSessionState::Open | RawStoreSessionState::RecoveredOpen
+2289:         ) && self.base_session_state == self.proposed_session_state
+2290:             && base_session == proposed_session
+2291:             && base_clean == proposed_clean
+2292:             && base_unclean == proposed_unclean;
+2293: 
+2294:         let valid = match self.operation {
+2295:             RawStoreTransactionOperation::ObjectPut
+2296:             | RawStoreTransactionOperation::RefCompareExchange
+2297:             | RawStoreTransactionOperation::ObjectRelease
+2298:             | RawStoreTransactionOperation::CleanSegment
+2299:             | RawStoreTransactionOperation::ReclaimSegment => {
+2300:                 same_open_session && base_capacity == proposed_capacity
+2301:             }
+2302:             RawStoreTransactionOperation::Open => {
+2303:                 self.base_session_state == RawStoreSessionState::Closed
+2304:                     && self.proposed_session_state == RawStoreSessionState::Open
+2305:                     && base_session.checked_add(1) == Some(proposed_session)
+2306:                     && base_clean == proposed_clean
+2307:                     && base_unclean == proposed_unclean
+2308:                     && base_capacity == proposed_capacity
+2309:             }
+2310:             RawStoreTransactionOperation::RecoverOpen => {
+2311:                 matches!(
+2312:                     self.base_session_state,
+2313:                     RawStoreSessionState::Open | RawStoreSessionState::RecoveredOpen
+2314:                 ) && self.proposed_session_state == RawStoreSessionState::RecoveredOpen
+2315:                     && base_session.checked_add(1) == Some(proposed_session)
+2316:                     && base_clean == proposed_clean
+2317:                     && base_unclean.checked_add(1) == Some(proposed_unclean)
+2318:                     && base_capacity == proposed_capacity
+2319:             }
+2320:             RawStoreTransactionOperation::Close => {
+2321:                 matches!(
+2322:                     self.base_session_state,
+2323:                     RawStoreSessionState::Open | RawStoreSessionState::RecoveredOpen
+2324:                 ) && self.proposed_session_state == RawStoreSessionState::Closed
+2325:                     && base_session == proposed_session
+2326:                     && proposed_clean == proposed_session
+2327:                     && base_unclean == proposed_unclean
+2328:                     && base_capacity == proposed_capacity
+2329:             }
+2330:             RawStoreTransactionOperation::Grow => {
+2331:                 same_open_session && proposed_capacity > base_capacity
+2332:             }
+2333:         };
+2334:         if valid {
+2335:             Ok(())
+2336:         } else {
+2337:             Err(RawStoreFormatError::InvalidSession)
+2338:         }

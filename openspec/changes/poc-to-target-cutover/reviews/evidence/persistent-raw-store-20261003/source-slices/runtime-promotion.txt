@@ -1,0 +1,57 @@
+2418: fn commit_runtime_generation_plan<'ledger, P, C, R, M>(
+2419:     geometry: RawStoreGeometry,
+2420:     write_buffer: RawHandle,
+2421:     plan: P,
+2422:     context: C,
+2423:     deadline: AbsoluteDeadline,
+2424:     mounted_slot: &mut Option<RawStoreAdmittedGeneration<'ledger>>,
+2425:     recover: R,
+2426:     promote: M,
+2427: ) -> RawStoreCommitOutcome<C>
+2428: where
+2429:     P: RawStoreDurableGenerationPlan,
+2430:     R: FnOnce(P) -> RawStoreAdmittedGeneration<'ledger>,
+2431:     M: FnOnce(
+2432:         P,
+2433:         &mut [u8; RAW_STORE_PAGE_BYTES],
+2434:     ) -> Result<RawStoreAdmittedGeneration<'ledger>, RawStoreFormatError>,
+2435: {
+2436:     match commit_generation_plan(
+2437:         geometry,
+2438:         write_buffer,
+2439:         &plan,
+2440:         CommitGenerationMode::Runtime { deadline },
+2441:     ) {
+2442:         Ok(()) => {}
+2443:         Err(RawStoreGenerationError::Provider(status)) => {
+2444:             let mounted = recover(plan);
+2445:             if mounted_slot.is_some() {
+2446:                 drop(mounted);
+2447:                 return RawStoreCommitOutcome::Fatal;
+2448:             }
+2449:             *mounted_slot = Some(mounted);
+2450:             return RawStoreCommitOutcome::Provider { status, context };
+2451:         }
+2452:         Err(RawStoreGenerationError::Fatal) => {
+2453:             drop(plan);
+2454:             return RawStoreCommitOutcome::Fatal;
+2455:         }
+2456:     }
+2457:     // SAFETY: both Flushes and all Write invocation cleanup succeeded. The sole owner can now
+2458:     // reuse its returned mapping as scratch; promotion reconstructs bytes from the plan itself.
+2459:     let mounted = match promote(plan, unsafe { &mut *BLOCK_WRITE_BUFFER.0.get() }) {
+2460:         Ok(v) => v,
+2461:         Err(_) => return RawStoreCommitOutcome::Fatal,
+2462:     };
+2463:     if mounted_slot.is_some() {
+2464:         drop(mounted);
+2465:         return RawStoreCommitOutcome::Fatal;
+2466:     }
+2467:     let generation = mounted.anchor().anchor_generation;
+2468:     *mounted_slot = Some(mounted);
+2469:     RawStoreCommitOutcome::Durable {
+2470:         generation,
+2471:         context,
+2472:     }
+2473: }
+2474: 

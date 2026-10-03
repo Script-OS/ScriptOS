@@ -1,0 +1,18 @@
+7173: ### STORE-1 persistent raw store 与 BootSession
+7174: 
+7175: - **Status**：`ACTIVE`
+7176: - **Architecture**：`docs/architecture/storage/persistent-raw-store.md`；线级格式为
+7177:   `docs/interfaces/storage-formats/raw-store-v1.1.md`。
+7178: - **Evidence limit**：当前 `DiskBackend` 仅存在 host 去重/分区/重挂载机制证据（QEMU 生产接入已于 2026-08-23 撤回）；尚未证明 typed block data plane、单一权威、boot recovery 与 durable receipt，因此不是 `VERIFIED`。
+7179: - **Profile hard cut（2026-08-30）**：C3 raw-store只mount/recovery，canonical caller binding为空，
+7180:   ObjectPut staging slot/page count为零，ELF只保留read/write两块exact bulk mapping。十项
+7181:   `SOSRAWST/v1`格式、operation-id/Receipt和mount core可保留为无权威机制，但C3 resolver
+7182:   对所有caller恒返回`NotAuthorized`，业务handler与staging均不可达。C4必须以新
+7183:   raw-store PackageRevision/ReadyContract/RootImagePlan与exact十根generation原子加入
+7184:   Package/Identity/Credential/assembler四domain和四槽staging。下文2026-08-29历史记录中的
+7185:   “C3四domain”、“mapping 5 staging”及对应image/revision只是被本hard cut取代的中间证据，
+7186:   不是当前C3生产契约；不得因为保留这些历史将Package candidate计为完成。
+7187: - **Progress（2026-08-23，生产接入撤回）**：按用户裁决撤回 37e2bb1 的 raw virtio DiskBackend 生产接入（service-store/service-blk 接线与 run.sh 第二台 lore raw 盘），`pid_message_ipc` 债务回落至基线；lore raw disk 仅保留 host 侧机制证据（lore-store host tests），正式路径（EndpointHandle + DeviceHandle/BufferHandle）完成前不再进入生产 QEMU 服务链。
+7188: - **Decision（2026-08-28，raw-store v1 authority/format/root closure）**：NORMAL绝不自动format未知介质；
+7189:   raw store只消费block provider发布的normal namespace，且只能通过只对exact raw-store root开放的
+7190:   `DescribeNamespace`取得`[capacity_blocks,logical_block_bytes]`，不接触physical start、Device或boot

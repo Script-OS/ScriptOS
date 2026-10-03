@@ -1,0 +1,73 @@
+4448: fn call_block_once(
+4449:     request: BlockEndpointRequest,
+4450:     deadline: AbsoluteDeadline,
+4451: ) -> Result<BlockServiceReply, KernelCallError> {
+4452:     let (invocation, snapshot_close_error) = start_block_invocation(request, deadline)?;
+4453:     let result = take_invocation_result(invocation, deadline).and_then(|envelope| {
+4454:         match BlockServiceReply::decode(envelope) {
+4455:             Ok(reply) => Ok(reply),
+4456:             Err(
+4457:                 BlockServiceProtocolError::Transport(status)
+4458:                 | BlockServiceProtocolError::Delivery(status),
+4459:             ) => Err(KernelCallError::Kernel(status)),
+4460:             Err(_) => Err(KernelCallError::NonCanonicalSuccess),
+4461:         }
+4462:     });
+4463:     finish_block_invocation(invocation, snapshot_close_error, result)
+4464: }
+4465: 
+4466: #[cfg(target_os = "scriptos")]
+4467: fn start_block_invocation(
+4468:     request: BlockEndpointRequest,
+4469:     deadline: AbsoluteDeadline,
+4470: ) -> Result<(RawHandle, Option<KernelCallError>), KernelCallError> {
+4471:     let snapshot = match request.encode_buffer_descriptor(deadline) {
+4472:         Some(bytes) => Some(snapshot_control(&bytes, deadline)?),
+4473:         None if request.attachment_count() == 0 => None,
+4474:         None => return Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor)),
+4475:     };
+4476:     let descriptor = snapshot
+4477:         .map(ControlBufferSnapshot::handle)
+4478:         .unwrap_or(RawHandle::INVALID);
+4479:     let start = TrapCall::block_service_invoke_start(
+4480:         raw_store_block_endpoint_handle(),
+4481:         request,
+4482:         descriptor,
+4483:         deadline,
+4484:     )
+4485:     .map_err(KernelCallError::Kernel);
+4486:     let result = start
+4487:         .and_then(invoke)
+4488:         .and_then(InvocationStartResult::from_call_success)
+4489:         .map(InvocationStartResult::invocation);
+4490:     let close_result = match snapshot {
+4491:         Some(snapshot) => close_snapshot(snapshot),
+4492:         None => Ok(()),
+4493:     };
+4494:     match (result, close_result) {
+4495:         (Ok(invocation), close_result) => Ok((invocation, close_result.err())),
+4496:         (Err(error), Ok(())) => Err(error),
+4497:         (Err(_), Err(_)) => Err(KernelCallError::NonCanonicalSuccess),
+4498:     }
+4499: }
+4500: 
+4501: #[cfg(target_os = "scriptos")]
+4502: fn finish_block_invocation<T>(
+4503:     invocation: RawHandle,
+4504:     snapshot_close_error: Option<KernelCallError>,
+4505:     result: Result<T, KernelCallError>,
+4506: ) -> Result<T, KernelCallError> {
+4507:     let result = close_invocation_result(invocation, result);
+4508:     match snapshot_close_error {
+4509:         // The descriptor snapshot is part of the same custody chain.  Report its close failure
+4510:         // after the invocation has been collected and closed, even if the operation already had
+4511:         // a provider or timeout error.
+4512:         Some(_error) => Err(KernelCallError::NonCanonicalSuccess),
+4513:         None => result,
+4514:     }
+4515: }
+4516: 
+4517: #[cfg(target_os = "scriptos")]
+4518: fn snapshot_control(
+4519:     bytes: &[u8],
+4520:     deadline: AbsoluteDeadline,

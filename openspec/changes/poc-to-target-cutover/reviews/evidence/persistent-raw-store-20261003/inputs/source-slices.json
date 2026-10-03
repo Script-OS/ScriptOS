@@ -1,0 +1,210 @@
+[
+  {
+    "path": "crates/shared/src/raw_store.rs",
+    "start": 492,
+    "end": 552,
+    "output": "source-slices/anchor-selection.txt",
+    "sha256": "f280ee99d0c8b88531e044ca83eacf254eaa7c8f737b76a0a3f3695a83986ae7",
+    "source_sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce"
+  },
+  {
+    "path": "crates/shared/src/raw_store.rs",
+    "start": 1378,
+    "end": 1412,
+    "output": "source-slices/transaction-operations.txt",
+    "sha256": "528a8917d79239ce90f3dce4ff84ce33e0e8ab616682bc341eb2c4493b31a964",
+    "source_sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce"
+  },
+  {
+    "path": "crates/shared/src/raw_store.rs",
+    "start": 2272,
+    "end": 2338,
+    "output": "source-slices/session-validation.txt",
+    "sha256": "13bb9f3d5a67353ec8db0aec642c11fe9fd0fb8c69fbfd5742b3f659115631d7",
+    "source_sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce"
+  },
+  {
+    "path": "crates/shared/src/raw_store.rs",
+    "start": 3523,
+    "end": 3605,
+    "output": "source-slices/linear-owner.txt",
+    "sha256": "4d9c3b7827c39f1041e5861c045027b5b8a6c99973425989b9c9cdb6a250e1a4",
+    "source_sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce"
+  },
+  {
+    "path": "crates/shared/src/raw_store.rs",
+    "start": 4874,
+    "end": 4979,
+    "output": "source-slices/ledger-final.txt",
+    "sha256": "9496d15e245e7b20adb69c57447c4712930223d55da138740d0b9e3963b47d76",
+    "source_sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce"
+  },
+  {
+    "path": "crates/shared/src/raw_store.rs",
+    "start": 5234,
+    "end": 5310,
+    "output": "source-slices/boot-plan.txt",
+    "sha256": "517f602c169c6f8ece9f98e4d21853c053e21187c556ed08fb2aff3813a522e3",
+    "source_sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce"
+  },
+  {
+    "path": "crates/shared/src/raw_store.rs",
+    "start": 6422,
+    "end": 6516,
+    "output": "source-slices/segment-authoring.txt",
+    "sha256": "54ddb9db44c346016f488f1adc1b11a28d808f4d1c98ecbc82218ad7c1ca3cf1",
+    "source_sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce"
+  },
+  {
+    "path": "crates/shared/src/raw_store.rs",
+    "start": 12263,
+    "end": 12418,
+    "output": "source-slices/receipt-admission.txt",
+    "sha256": "d3b29f61e09587068696a22d041f6b07cc1191d73b8c406659c0a0e1937a38e5",
+    "source_sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce"
+  },
+  {
+    "path": "crates/shared/src/raw_store_service.rs",
+    "start": 1965,
+    "end": 2040,
+    "output": "source-slices/typed-replay.txt",
+    "sha256": "4a9a12eefad19dbaf138c372e34652da6c7b516304caced80479c05f8d18b868",
+    "source_sha256": "53e146e1832d1a29a66c1321b10ffeb7cf59377055a5bf6ccf6cb695f1275372"
+  },
+  {
+    "path": "crates/system-services/src/bin/raw-store.rs",
+    "start": 1378,
+    "end": 1440,
+    "output": "source-slices/runtime-read.txt",
+    "sha256": "473a958256492926fbac60e1184e68cf88dd14eb24133471b3165e61d7e688bc",
+    "source_sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092"
+  },
+  {
+    "path": "crates/system-services/src/bin/raw-store.rs",
+    "start": 1790,
+    "end": 1895,
+    "output": "source-slices/runtime-ready.txt",
+    "sha256": "281c33e0ec528a21b3b13ef98110030603efc8e91b0e09efd5412fe47ee907b2",
+    "source_sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092"
+  },
+  {
+    "path": "crates/system-services/src/bin/raw-store.rs",
+    "start": 2418,
+    "end": 2474,
+    "output": "source-slices/runtime-promotion.txt",
+    "sha256": "c12f17274f9abb85f397047653ea3776fa118cdfc283d1db5cb937f445f5e84b",
+    "source_sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092"
+  },
+  {
+    "path": "crates/system-services/src/bin/raw-store.rs",
+    "start": 2789,
+    "end": 2896,
+    "output": "source-slices/entry-mount-owner.txt",
+    "sha256": "dcc6c2e4cdac1d96f31a3bb15196667939fa8747e4a5d313ab2a3cca01260cd0",
+    "source_sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092"
+  },
+  {
+    "path": "crates/system-services/src/bin/raw-store.rs",
+    "start": 2962,
+    "end": 3074,
+    "output": "source-slices/mount-closure.txt",
+    "sha256": "4a4920835565d3a30c3297b105099a84eece9c1b39a7d9b1e84011bc0239d0d0",
+    "source_sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092"
+  },
+  {
+    "path": "crates/system-services/src/bin/raw-store.rs",
+    "start": 3164,
+    "end": 3340,
+    "output": "source-slices/durable-executor.txt",
+    "sha256": "d54cd4cc7f69ea7b3901f6986d0cfec472f1a694584989719c84ee9114634828",
+    "source_sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092"
+  },
+  {
+    "path": "crates/system-services/src/bin/raw-store.rs",
+    "start": 3336,
+    "end": 3360,
+    "output": "source-slices/physical-write-set.txt",
+    "sha256": "155ec3d8fed25c9dca064ab8222dc77cc5ce1b2c979dcc835c2ecd7e48c32b99",
+    "source_sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092"
+  },
+  {
+    "path": "crates/system-services/src/bin/raw-store.rs",
+    "start": 4448,
+    "end": 4520,
+    "output": "source-slices/block-custody.txt",
+    "sha256": "ad00783b220c62e68f9dbe8a77f0d91a3afcff474208d4c509df23542f8bd2af",
+    "source_sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092"
+  },
+  {
+    "path": "crates/packaging/src/raw_store_seed.rs",
+    "start": 1,
+    "end": 85,
+    "output": "source-slices/offline-seed.txt",
+    "sha256": "b53b53f456720e1a809d8a20d75bf4358154cf875105f251a400604d649687a0",
+    "source_sha256": "86e7fe319edda76da5719200162bdc8cba7d11b9ff2477d217e42acc98e42ddd"
+  },
+  {
+    "path": "docs/architecture/storage/persistent-raw-store.md",
+    "start": 995,
+    "end": 1026,
+    "output": "source-slices/architecture-current.txt",
+    "sha256": "e05d7327b3a9577f7ceefdc2af94634dd0d113a5ab77e0d46738aedc4c917feb",
+    "source_sha256": "cce73808168bc8fd0966d419fd9ad45634799f7427fed3948ec11057b203c74c"
+  },
+  {
+    "path": "docs/architecture/storage/persistent-raw-store.md",
+    "start": 1225,
+    "end": 1234,
+    "output": "source-slices/architecture-generation.txt",
+    "sha256": "a55184f783689519b1af39530565277215d22b737252ec4ea09eebeafd193353",
+    "source_sha256": "cce73808168bc8fd0966d419fd9ad45634799f7427fed3948ec11057b203c74c"
+  },
+  {
+    "path": "docs/interfaces/storage-formats/raw-store-v1.1.md",
+    "start": 571,
+    "end": 607,
+    "output": "source-slices/format-generation.txt",
+    "sha256": "fe1f47bcb92754f1b24b03f35be3969b7fcb0feb672c55de119c64ac08db3d39",
+    "source_sha256": "b491750f5370d16d989e9e3c9ed17dd3c8af10c2f3b079ac900bfd82c24672c0"
+  },
+  {
+    "path": "docs/interfaces/storage-formats/raw-store-v1.1.md",
+    "start": 308,
+    "end": 324,
+    "output": "source-slices/format-count.txt",
+    "sha256": "e0fded7e84e3e391dab5844e5b7ff194d4f1e260bbf5fe287fb4a59ad0056f1e",
+    "source_sha256": "b491750f5370d16d989e9e3c9ed17dd3c8af10c2f3b079ac900bfd82c24672c0"
+  },
+  {
+    "path": "openspec/changes/poc-to-target-cutover/plan.md",
+    "start": 7173,
+    "end": 7190,
+    "output": "source-slices/store-task-current.txt",
+    "sha256": "7093fd3d439754b0684bb36f8bffad64dd85f36eace5e47928d351c8c89ec8bc",
+    "source_sha256": "bcdf4b6e67f95f1eab156d4ab7d525b27fe49931f24823136a4457985126ef7b"
+  },
+  {
+    "path": "docs/architecture/storage/persistent-raw-store.md",
+    "start": 943,
+    "end": 954,
+    "output": "source-slices/architecture-receipt-order.txt",
+    "sha256": "283199cfe64577d603b92b2ffb6cfd043fbf43754357670dbadc1623184b6aba",
+    "source_sha256": "cce73808168bc8fd0966d419fd9ad45634799f7427fed3948ec11057b203c74c"
+  },
+  {
+    "path": "crates/system-services/src/bin/raw-store.rs",
+    "start": 1520,
+    "end": 1563,
+    "output": "source-slices/runtime-receipt-admission.txt",
+    "sha256": "4de6a95f2bd313054861c3828692751087a5d61b4319a8c882fa3db632527725",
+    "source_sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092"
+  },
+  {
+    "path": "crates/shared/src/raw_store.rs",
+    "start": 12204,
+    "end": 12262,
+    "output": "source-slices/receipt-root-read.txt",
+    "sha256": "a3ec19e7ec4d8b5fadd3b994825a5ca6ea6e52cb3bd9a23f5f21a3344ebecb25",
+    "source_sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce"
+  }
+]

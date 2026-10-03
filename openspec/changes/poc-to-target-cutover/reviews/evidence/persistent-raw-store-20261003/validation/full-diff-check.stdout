@@ -1,0 +1,173 @@
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/inputs/README.md.owned.diff:15: trailing whitespace.
++ 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/inputs/plan.md.owned.diff:5: trailing whitespace.
++ 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/inputs/plan.md.owned.diff:10: trailing whitespace.
++ 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/inputs/plan.md.owned.diff:12: trailing whitespace.
++ 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/inputs/plan.md.owned.diff:12: new blank line at EOF.
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/runs/01.stdout:76: new blank line at EOF.
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/runs/02.stdout:22: new blank line at EOF.
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/runs/03.stdout:10: new blank line at EOF.
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/runs/04.stdout:10: new blank line at EOF.
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/runs/05.stdout:7: new blank line at EOF.
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/runs/06.stdout:6: new blank line at EOF.
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/anchor-selection.txt:4: trailing whitespace.
++495: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/anchor-selection.txt:9: trailing whitespace.
++500: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/anchor-selection.txt:60: trailing whitespace.
++551: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/architecture-current.txt:4: trailing whitespace.
++998: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/architecture-current.txt:11: trailing whitespace.
++1005: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/architecture-current.txt:16: trailing whitespace.
++1010: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/architecture-current.txt:27: trailing whitespace.
++1021: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/architecture-generation.txt:4: trailing whitespace.
++1228: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/architecture-generation.txt:9: trailing whitespace.
++1233: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/architecture-receipt-order.txt:3: trailing whitespace.
++945: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/block-custody.txt:18: trailing whitespace.
++4465: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/block-custody.txt:53: trailing whitespace.
++4500: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/block-custody.txt:69: trailing whitespace.
++4516: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/boot-plan.txt:33: trailing whitespace.
++5266: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/boot-plan.txt:60: trailing whitespace.
++5293: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/durable-executor.txt:40: trailing whitespace.
++3203: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/durable-executor.txt:76: trailing whitespace.
++3239: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/durable-executor.txt:114: trailing whitespace.
++3277: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/durable-executor.txt:156: trailing whitespace.
++3319: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/durable-executor.txt:171: trailing whitespace.
++3334: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/entry-mount-owner.txt:29: trailing whitespace.
++2817: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/entry-mount-owner.txt:39: trailing whitespace.
++2827: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/entry-mount-owner.txt:49: trailing whitespace.
++2837: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/entry-mount-owner.txt:70: trailing whitespace.
++2858: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/format-count.txt:2: trailing whitespace.
++309: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/format-count.txt:5: trailing whitespace.
++312: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/format-count.txt:7: trailing whitespace.
++314: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/format-count.txt:11: trailing whitespace.
++318: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/format-generation.txt:2: trailing whitespace.
++572: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/format-generation.txt:7: trailing whitespace.
++577: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/format-generation.txt:10: trailing whitespace.
++580: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/format-generation.txt:25: trailing whitespace.
++595: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/format-generation.txt:30: trailing whitespace.
++600: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/format-generation.txt:35: trailing whitespace.
++605: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/ledger-final.txt:35: trailing whitespace.
++4908: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/ledger-final.txt:59: trailing whitespace.
++4932: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/ledger-final.txt:99: trailing whitespace.
++4972: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/ledger-final.txt:106: trailing whitespace.
++4979: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/linear-owner.txt:5: trailing whitespace.
++3527: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/linear-owner.txt:11: trailing whitespace.
++3533: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/linear-owner.txt:15: trailing whitespace.
++3537: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/linear-owner.txt:30: trailing whitespace.
++3552: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/linear-owner.txt:34: trailing whitespace.
++3556: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/linear-owner.txt:38: trailing whitespace.
++3560: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/linear-owner.txt:42: trailing whitespace.
++3564: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/linear-owner.txt:55: trailing whitespace.
++3577: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/linear-owner.txt:69: trailing whitespace.
++3591: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/linear-owner.txt:83: trailing whitespace.
++3605: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/mount-closure.txt:14: trailing whitespace.
++2975: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/mount-closure.txt:112: trailing whitespace.
++3073: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/offline-seed.txt:3: trailing whitespace.
++3: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/offline-seed.txt:9: trailing whitespace.
++9: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/offline-seed.txt:16: trailing whitespace.
++16: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/offline-seed.txt:53: trailing whitespace.
++53: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/offline-seed.txt:79: trailing whitespace.
++79: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/physical-write-set.txt:24: trailing whitespace.
++3359: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/receipt-admission.txt:16: trailing whitespace.
++12278: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/receipt-admission.txt:35: trailing whitespace.
++12297: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/receipt-admission.txt:71: trailing whitespace.
++12333: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/receipt-admission.txt:121: trailing whitespace.
++12383: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/receipt-admission.txt:154: trailing whitespace.
++12416: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/receipt-root-read.txt:45: trailing whitespace.
++12248: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/receipt-root-read.txt:59: trailing whitespace.
++12262: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/runtime-promotion.txt:57: trailing whitespace.
++2474: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/runtime-read.txt:61: trailing whitespace.
++1438: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/runtime-ready.txt:11: trailing whitespace.
++1800: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/runtime-ready.txt:20: trailing whitespace.
++1809: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/runtime-ready.txt:39: trailing whitespace.
++1828: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/runtime-ready.txt:66: trailing whitespace.
++1855: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/runtime-ready.txt:79: trailing whitespace.
++1868: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/runtime-ready.txt:104: trailing whitespace.
++1893: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/runtime-receipt-admission.txt:33: trailing whitespace.
++1552: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/segment-authoring.txt:93: trailing whitespace.
++6514: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/session-validation.txt:5: trailing whitespace.
++2276: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/session-validation.txt:22: trailing whitespace.
++2293: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/store-task-current.txt:2: trailing whitespace.
++7174: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/transaction-operations.txt:12: trailing whitespace.
++1389: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/transaction-operations.txt:30: trailing whitespace.
++1407: 
+openspec/changes/poc-to-target-cutover/reviews/evidence/persistent-raw-store-20261003/source-slices/typed-replay.txt:43: trailing whitespace.
++2007: 

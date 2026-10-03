@@ -1,0 +1,10 @@
+
+running 5 tests
+test all_raw_operations_are_explicitly_known ... ok
+test boot_identity_and_direct_sender_context_are_required ... ok
+test identity_raw_read_operations_are_allowed_and_every_other_operation_is_denied ... ok
+test noncanonical_bindings_are_rejected_before_authorization ... ok
+test raw_store_operation_masks_reject_noncanonical_operation_lists ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

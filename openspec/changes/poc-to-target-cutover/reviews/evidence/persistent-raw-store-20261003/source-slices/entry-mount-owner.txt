@@ -1,0 +1,108 @@
+2789: fn initialize_raw_store(
+2790:     context: StartupContext<'static>,
+2791: ) -> RawStoreServiceOwner<'static, 'static, 'static, 'static> {
+2792:     let data = context.data();
+2793:     let header = data.header();
+2794:     if header.entry_contract != RAW_STORE_ENTRY_CONTRACT_ID
+2795:         || header.argv_count != 0
+2796:         || header.environment != StartupEnvironment::NoEnvironment
+2797:         || data.require_absent_provisioning().is_err()
+2798:     {
+2799:         fail_before_ready(
+2800:             RawStoreBootstrapFailureStage::EntryContract,
+2801:             KernelStatus::AbiRevisionMismatch,
+2802:         );
+2803:     }
+2804:     let _ = now().unwrap_or_else(|error| {
+2805:         fail_before_ready(
+2806:             RawStoreBootstrapFailureStage::Clock,
+2807:             kernel_call_failure_status(error),
+2808:         )
+2809:     });
+2810:     let boot_context = describe_boot_context();
+2811:     if boot_context.root_role() != C3_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize] {
+2812:         fail_before_ready(
+2813:             RawStoreBootstrapFailureStage::EntryContract,
+2814:             KernelStatus::OperationDenied,
+2815:         );
+2816:     }
+2817: 
+2818:     let read_request = MmSystemMemoryRequest::AcquireBulkBufferWindow {
+2819:         request: request_id(1),
+2820:         profile_key: RAW_STORE_BLOCK_READ_PROFILE_KEY,
+2821:     };
+2822:     let read_buffer = acquire_bulk_buffer(
+2823:         read_request,
+2824:         BLOCK_READ_BUFFER.0.get() as u64,
+2825:         RawStoreBootstrapFailureStage::ReadBuffer,
+2826:     );
+2827: 
+2828:     let write_request = MmSystemMemoryRequest::AcquireBulkBufferWindow {
+2829:         request: request_id(2),
+2830:         profile_key: RAW_STORE_BLOCK_WRITE_PROFILE_KEY,
+2831:     };
+2832:     let write_buffer = acquire_bulk_buffer(
+2833:         write_request,
+2834:         BLOCK_WRITE_BUFFER.0.get() as u64,
+2835:         RawStoreBootstrapFailureStage::WriteBuffer,
+2836:     );
+2837: 
+2838:     let namespace = describe_namespace();
+2839:     let capacity_blocks = namespace.normal_capacity_blocks().unwrap_or_else(|| {
+2840:         fail_before_ready(
+2841:             RawStoreBootstrapFailureStage::BlockNamespace,
+2842:             block_provider_failure_status(namespace.status()),
+2843:         )
+2844:     });
+2845:     let logical_block_bytes = namespace.logical_block_bytes().unwrap_or_else(|| {
+2846:         fail_before_ready(
+2847:             RawStoreBootstrapFailureStage::BlockNamespace,
+2848:             KernelStatus::AbiRevisionMismatch,
+2849:         )
+2850:     });
+2851:     let geometry = RawStoreGeometry::from_blocks(capacity_blocks, logical_block_bytes)
+2852:         .unwrap_or_else(|_| {
+2853:             fail_before_ready(
+2854:                 RawStoreBootstrapFailureStage::BlockNamespace,
+2855:                 KernelStatus::InvalidDescriptor,
+2856:             )
+2857:         });
+2858: 
+2859:     let admitted = verify_mount(geometry, read_buffer);
+2860:     let mounted = commit_boot_session(geometry, write_buffer, admitted);
+2861:     #[cfg(not(feature = "c4-memory-import"))]
+2862:     let staging_pages: &'static mut [[u8; PAGE_BYTES]] = &mut [];
+2863:     // SAFETY: the declared Secret range belongs only to this root; the arena retains its only
+2864:     // mutable borrow and scrubs it on construction and Drop. No client receives this mapping.
+2865:     #[cfg(feature = "c4-memory-import")]
+2866:     let staging_pages: &mut [[u8; PAGE_BYTES]] = unsafe { &mut *OBJECT_PUT_STAGING.0.get() };
+2867:     // SAFETY: this Secret scratch is private to the same sole root thread. The service owner keeps
+2868:     // the only mutable reference and scrubs it before releasing the owner.
+2869:     let transfer_scratch = unsafe { &mut *TRANSFER_SCRATCH.0.get() };
+2870:     // SAFETY: initialization is performed exactly once after entry validation and before any
+2871:     // mutation scratch access; the owner then retains the only mutable reference.
+2872:     let mutation_scratch = unsafe {
+2873:         let slot = &mut *MUTATION_SCRATCH.0.get();
+2874:         slot.write(RawStoreMutationScratch::new());
+2875:         slot.assume_init_mut()
+2876:     };
+2877:     let owner = RawStoreServiceOwner::new(
+2878:         boot_context,
+2879:         geometry,
+2880:         read_buffer,
+2881:         write_buffer,
+2882:         mounted,
+2883:         staging_pages,
+2884:         transfer_scratch,
+2885:         mutation_scratch,
+2886:         // SAFETY: entry runs once, and the service retains the sole initialized table borrow.
+2887:         unsafe { &mut *STREAM_STORAGE.0.get() },
+2888:     )
+2889:     .unwrap_or_else(|_| {
+2890:         fail_before_ready(
+2891:             RawStoreBootstrapFailureStage::Ready,
+2892:             KernelStatus::InvalidDescriptor,
+2893:         )
+2894:     });
+2895:     owner
+2896: }

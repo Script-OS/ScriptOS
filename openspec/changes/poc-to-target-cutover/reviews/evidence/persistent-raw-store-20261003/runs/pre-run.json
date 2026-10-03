@@ -1,0 +1,75 @@
+{
+  "utc": "2026-10-03T07:03:05.768343+00:00",
+  "head": "0bf5c98dd1c1c102b95276a21f875a72e1a57c40",
+  "input_sha256": {
+    "crates/shared/src/raw_store.rs": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce",
+    "crates/shared/src/raw_store_service.rs": "53e146e1832d1a29a66c1321b10ffeb7cf59377055a5bf6ccf6cb695f1275372",
+    "crates/shared/tests/raw_store_authorization.rs": "ff258d99f540e5b5f01d433c0c1b8b451e7a8e114f08374639017a5834cdd46e",
+    "crates/system-services/src/bin/raw-store.rs": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092",
+    "crates/packaging/src/raw_store_image.rs": "c1e1ac032950d64916869763c2f625eb851c44f829f1bf3d78c938772e371fa4",
+    "crates/packaging/src/raw_store_mount.rs": "d008a02481bf55dd2ab57c193bf7b7791b478f001bf24e7ac542d4398608c034",
+    "crates/packaging/src/raw_store_seed.rs": "86e7fe319edda76da5719200162bdc8cba7d11b9ff2477d217e42acc98e42ddd",
+    "crates/packaging/tests/raw_store_seed.rs": "b437f1125a0d2ab9ed854951d336c5b030e8e14271c80f7c16f2d8f976f37b27",
+    "crates/packaging/tests/support/raw_store_mount.rs": "a0768627faa2111da4cc2a36934f39430ad8ded7f17043b1441335e60be59bce",
+    "crates/packaging/tests/support/raw_store_write.rs": "2fb2a93c7fe9368e836d65dd4b3093ed5e1817e68fa595c0e988eafeca18ba54",
+    "crates/packaging/tests/support/raw_store_observe.rs": "982d3b0cb329fc701dc5584339093a30b1a5f1231bdfec4999cea8b0ef6b1cd4",
+    "crates/packaging/src/bin/provision-raw-store.rs": "0489e7e7f4807d8777822f0fdc2ae9b47abdf01e515c2392e5418162911188a4",
+    "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+    "crates/packaging/src/lib.rs": "029c4845a43d492e6ff46c145bd1a9bf2e5fc5e1a5c3cec3d38c5aac0d7be739",
+    "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+    "crates/packaging/Cargo.toml": "ebaa07028df1d0e9b0d268e133220e81122746225995b075ea5bf6108e306234",
+    "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+  },
+  "inventory_sha256": "d068c9fbdc68e88570e64784b73cc42e64ec4bad14b8ac395b004bd428d967b3",
+  "cargo": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+  "cargo_version": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+  "rustc": "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+  "rustc_version": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "cache_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/persistent-raw-store-cargo",
+  "cache_initially_absent": true,
+  "inventory_groups": [
+    {
+      "target": "shared lib",
+      "filter": "raw_store::tests::",
+      "declaration_count": 71,
+      "feature": "raw-store-format includes the 62 feature-gated declarations; 9 are unconditional."
+    },
+    {
+      "target": "shared lib",
+      "filter": "raw_store_service::tests::",
+      "declaration_count": 17,
+      "feature": "raw-store-format includes the 6 feature-gated stream/replay declarations; 11 are unconditional."
+    },
+    {
+      "target": "shared integration-test raw_store_authorization",
+      "filter": "",
+      "declaration_count": 5,
+      "feature": "Raw-store authorization helper fixture uses synthetic Receive observations."
+    },
+    {
+      "target": "packaging lib",
+      "filter": "raw_store_image::tests::",
+      "declaration_count": 5,
+      "feature": "host temporary-file formatter/image tests."
+    },
+    {
+      "target": "packaging integration-test raw_store_seed",
+      "filter": "",
+      "declaration_count": 2,
+      "feature": "host temporary-file seed/remount integration fixture."
+    },
+    {
+      "target": "packaging bin provision-raw-store",
+      "filter": "tests::",
+      "declaration_count": 1,
+      "feature": "CLI parse helper only."
+    },
+    {
+      "target": "scriptos-system-services bin scriptos-raw-store",
+      "filter": "",
+      "declaration_count": 0,
+      "feature": "runtime source exists under target_os=scriptos; this source has no test declarations."
+    }
+  ]
+}

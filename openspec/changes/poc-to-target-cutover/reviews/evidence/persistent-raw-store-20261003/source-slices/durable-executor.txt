@@ -1,0 +1,177 @@
+3164: fn commit_generation_plan(
+3165:     geometry: RawStoreGeometry,
+3166:     write_buffer: RawHandle,
+3167:     plan: &impl RawStoreDurableGenerationPlan,
+3168:     mode: CommitGenerationMode,
+3169: ) -> Result<(), RawStoreGenerationError> {
+3170:     let mut write_effect = false;
+3171:     for ordinal in 0..plan.write_set_page_count() {
+3172:         // SAFETY: this sole owner renders before Start transfers the page exclusively. No local
+3173:         // access occurs while block owns it; TakeResult/Close must succeed before the next render.
+3174:         let output = unsafe { &mut *BLOCK_WRITE_BUFFER.0.get() };
+3175:         let authored = match plan.render_write_set_page(ordinal, output) {
+3176:             Ok(authored) => authored,
+3177:             Err(_) => match mode {
+3178:                 CommitGenerationMode::Bootstrap => fail_before_ready(
+3179:                     RawStoreBootstrapFailureStage::SessionPlan,
+3180:                     KernelStatus::InvalidDescriptor,
+3181:                 ),
+3182:                 CommitGenerationMode::Runtime { .. } => return Err(RawStoreGenerationError::Fatal),
+3183:             },
+3184:         };
+3185:         match mode {
+3186:             CommitGenerationMode::Bootstrap => write_owner_buffer_page(
+3187:                 geometry,
+3188:                 write_buffer,
+3189:                 authored.offset(),
+3190:                 RawStoreBootstrapFailureStage::WriteSetWrite,
+3191:             ),
+3192:             CommitGenerationMode::Runtime { deadline } => {
+3193:                 write_effect = write_runtime_page(
+3194:                     geometry,
+3195:                     write_buffer,
+3196:                     authored.offset(),
+3197:                     deadline,
+3198:                     write_effect,
+3199:                 )?;
+3200:             }
+3201:         }
+3202:     }
+3203: 
+3204:     // SAFETY: no write invocation is live; the transaction bytes remain unchanged until the
+3205:     // terminal collection and Close return the original WriteTransferred owner mapping.
+3206:     if plan
+3207:         .render_transaction_page(unsafe { &mut *BLOCK_WRITE_BUFFER.0.get() })
+3208:         .is_err()
+3209:     {
+3210:         match mode {
+3211:             CommitGenerationMode::Bootstrap => fail_before_ready(
+3212:                 RawStoreBootstrapFailureStage::SessionPlan,
+3213:                 KernelStatus::InvalidDescriptor,
+3214:             ),
+3215:             CommitGenerationMode::Runtime { .. } => return Err(RawStoreGenerationError::Fatal),
+3216:         }
+3217:     }
+3218:     match mode {
+3219:         CommitGenerationMode::Bootstrap => write_owner_buffer_page(
+3220:             geometry,
+3221:             write_buffer,
+3222:             plan.transaction_offset(),
+3223:             RawStoreBootstrapFailureStage::TransactionWrite,
+3224:         ),
+3225:         CommitGenerationMode::Runtime { deadline } => {
+3226:             write_effect = write_runtime_page(
+3227:                 geometry,
+3228:                 write_buffer,
+3229:                 plan.transaction_offset(),
+3230:                 deadline,
+3231:                 write_effect,
+3232:             )?;
+3233:         }
+3234:     }
+3235:     match mode {
+3236:         CommitGenerationMode::Bootstrap => flush_block(RawStoreBootstrapFailureStage::DataFlush),
+3237:         CommitGenerationMode::Runtime { deadline } => flush_runtime_block(deadline)?,
+3238:     }
+3239: 
+3240:     // SAFETY: the first Flush is terminal and successful. Only now may the sole root thread stage
+3241:     // the exact inactive anchor in the owner mapping.
+3242:     if plan
+3243:         .render_inactive_anchor_page(unsafe { &mut *BLOCK_WRITE_BUFFER.0.get() })
+3244:         .is_err()
+3245:     {
+3246:         match mode {
+3247:             CommitGenerationMode::Bootstrap => fail_before_ready(
+3248:                 RawStoreBootstrapFailureStage::SessionPlan,
+3249:                 KernelStatus::InvalidDescriptor,
+3250:             ),
+3251:             CommitGenerationMode::Runtime { .. } => return Err(RawStoreGenerationError::Fatal),
+3252:         }
+3253:     }
+3254:     match mode {
+3255:         CommitGenerationMode::Bootstrap => write_owner_buffer_page(
+3256:             geometry,
+3257:             write_buffer,
+3258:             plan.inactive_anchor_offset(),
+3259:             RawStoreBootstrapFailureStage::AnchorWrite,
+3260:         ),
+3261:         CommitGenerationMode::Runtime { deadline } => {
+3262:             let _ = write_runtime_page(
+3263:                 geometry,
+3264:                 write_buffer,
+3265:                 plan.inactive_anchor_offset(),
+3266:                 deadline,
+3267:                 write_effect,
+3268:             )?;
+3269:         }
+3270:     }
+3271:     match mode {
+3272:         CommitGenerationMode::Bootstrap => flush_block(RawStoreBootstrapFailureStage::AnchorFlush),
+3273:         CommitGenerationMode::Runtime { deadline } => flush_runtime_block(deadline)?,
+3274:     }
+3275:     Ok(())
+3276: }
+3277: 
+3278: #[cfg(target_os = "scriptos")]
+3279: fn write_runtime_page(
+3280:     geometry: RawStoreGeometry,
+3281:     buffer: RawHandle,
+3282:     absolute_offset: u64,
+3283:     deadline: AbsoluteDeadline,
+3284:     write_effect: bool,
+3285: ) -> Result<bool, RawStoreGenerationError> {
+3286:     let (lba, block_count) =
+3287:         page_block_range(geometry, absolute_offset).ok_or(RawStoreGenerationError::Fatal)?;
+3288:     let request = BlockEndpointRequest::write(lba, block_count, 0, buffer)
+3289:         .ok_or(RawStoreGenerationError::Fatal)?;
+3290:     loop {
+3291:         match call_block_once(request, deadline) {
+3292:             Ok(reply) => match reply.status() {
+3293:                 BlockServiceProviderStatus::Success => return Ok(true),
+3294:                 BlockServiceProviderStatus::QueueExhausted => yield_once(),
+3295:                 BlockServiceProviderStatus::Cancelled | BlockServiceProviderStatus::Unavailable
+3296:                     if !write_effect =>
+3297:                 {
+3298:                     return Err(RawStoreGenerationError::Provider(match reply.status() {
+3299:                         BlockServiceProviderStatus::Cancelled => RawStoreProviderStatus::Cancelled,
+3300:                         BlockServiceProviderStatus::Unavailable => {
+3301:                             RawStoreProviderStatus::Unavailable
+3302:                         }
+3303:                         _ => unreachable!(),
+3304:                     }));
+3305:                 }
+3306:                 BlockServiceProviderStatus::Cancelled
+3307:                 | BlockServiceProviderStatus::Unavailable
+3308:                 | BlockServiceProviderStatus::DeviceError
+3309:                 | BlockServiceProviderStatus::CompletionUnknown
+3310:                 | BlockServiceProviderStatus::InvalidRequest
+3311:                 | BlockServiceProviderStatus::NotAuthorized => {
+3312:                     return Err(RawStoreGenerationError::Fatal)
+3313:                 }
+3314:             },
+3315:             Err(_) => return Err(RawStoreGenerationError::Fatal),
+3316:         }
+3317:     }
+3318: }
+3319: 
+3320: #[cfg(target_os = "scriptos")]
+3321: fn flush_runtime_block(deadline: AbsoluteDeadline) -> Result<(), RawStoreGenerationError> {
+3322:     // QueueExhausted is transport backpressure and can retry with the exact same deadline. Any
+3323:     // other non-success means the durability boundary is unknown and is therefore terminal.
+3324:     loop {
+3325:         match call_block_once(BlockEndpointRequest::Flush, deadline) {
+3326:             Ok(reply) if reply.status() == BlockServiceProviderStatus::Success => return Ok(()),
+3327:             Ok(reply) if reply.status() == BlockServiceProviderStatus::QueueExhausted => {
+3328:                 yield_once()
+3329:             }
+3330:             Ok(_) | Err(_) => return Err(RawStoreGenerationError::Fatal),
+3331:         }
+3332:     }
+3333: }
+3334: 
+3335: #[cfg(target_os = "scriptos")]
+3336: fn verify_physical_generation(
+3337:     geometry: RawStoreGeometry,
+3338:     read_buffer: RawHandle,
+3339:     selected: RawStoreSelectedTransaction<'_>,
+3340:     physical: RawStorePhysicalPageLedger<'static>,

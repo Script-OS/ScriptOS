@@ -1,0 +1,22 @@
+
+running 17 tests
+test raw_store_service::tests::begin_object_put_over_capacity_fails_closed_without_truncation ... ok
+test raw_store_service::tests::boot_domain_resolution_uses_only_kernel_observed_identity ... ok
+test raw_store_service::tests::delegation_caller_drift_and_unknown_operations_are_rejected ... ok
+test raw_store_service::tests::direct_receipt_replay_is_strict_and_scalar_free_on_failures ... ok
+test raw_store_service::tests::failure_replies_carry_no_scalar_or_handle_side_channel ... ok
+test raw_store_service::tests::invalid_requests_fail_closed_before_encoder_can_publish_shape ... ok
+test raw_store_service::tests::mutation_identity_and_create_pair_fail_closed ... ok
+test raw_store_service::tests::object_put_commit_readmission_replays_or_scrubs_stale_streams ... ok
+test raw_store_service::tests::object_put_durable_replay_never_restores_staging_bytes ... ok
+test raw_store_service::tests::object_put_stream_retries_freeze_and_durable_scrub_are_exact ... ok
+test raw_store_service::tests::object_put_stream_table_scrub_closes_domains_without_scrubbing_arena_payload ... ok
+test raw_store_service::tests::object_put_streams_are_domain_local_and_invalid_payload_stays_abortable ... ok
+test raw_store_service::tests::observations_round_trip_and_reject_noncanonical_bytes ... ok
+test raw_store_service::tests::raw_store_buffer_windows_bind_exact_request_range_and_observation ... ok
+test raw_store_service::tests::read_and_stream_shapes_are_exact_and_directional ... ok
+test raw_store_service::tests::replies_are_operation_bound_and_fail_closed ... ok
+test raw_store_service::tests::request_encoders_are_canonical_and_round_trip ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 268 filtered out; finished in 0.01s
+

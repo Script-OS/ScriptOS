@@ -1,0 +1,44 @@
+{
+  "baseline": "0bf5c98dd1c1c102b95276a21f875a72e1a57c40",
+  "files": [
+    {
+      "path": "openspec/changes/README.md",
+      "operations": [
+        {
+          "kind": "insert_after",
+          "anchor": "| [`dma-binding-key-generation-integrity/`](dma-binding-key-generation-integrity/proposal.md) | Device generation内DMA binding key递增与全等重试 | PROPOSED；第二pin的同/低key本地准入缺口已观察，主线未修；无第二HS bind/普通用户可达证明。 |\n",
+          "content": "| [`raw-store-current-evidence-reconciliation/`](raw-store-current-evidence-reconciliation/proposal.md) | STORE-1完整mount/Ready与transaction范围当前证据同步 | PROPOSED；仅限定状态段，两处八类说明待同步，正文/实现未改。 |\n| [`raw-store-segment-generation-contract-reconciliation/`](raw-store-segment-generation-contract-reconciliation/proposal.md) | RawStore Free/Active的segment代际递增时机 | PROPOSED；架构回收时递增与格式激活时递增冲突，仅副本同步，不实施GC。 |\n| [`raw-store-receipt-admission-order-contract-reconciliation/`](raw-store-receipt-admission-order-contract-reconciliation/proposal.md) | RawStore Receipt准入自身metadata Read与业务效果顺序 | PROPOSED；限定准入I/O措辞，保持业务/Caller payload/COW/Write前置门，未实施。 |\n"
+        },
+        {
+          "kind": "append",
+          "content": "\n[Persistent RawStore逐项审计](poc-to-target-cutover/reviews/20261003-persistent-raw-store.md)核对STORE-1、C3 task2.5、C4 task5.1/5.2/5.8与格式27项，未确认新的实现缺陷；过期当前证据、segment代际时机和Receipt准入I/O措辞分别立项、均PROPOSED未实施。六组101项唯一既有host tests通过，ScriptOS bin只静态核对；没有新guest/ELF/签名或普通用户执行。专属Cargo缓存650112KiB已清理，长期STORE-1/C5 apply不推进；并行M1设计改动不并入本次审计提交。\n"
+        }
+      ],
+      "owned_marker": "Persistent RawStore逐项审计",
+      "working_before_sha256": "2c4d862b7c0cf3c59866a5ad737024985d7f24305c14db546504826cc89d830e",
+      "working_after_sha256": "74cf83db11618b4100e99cf22271e206ab8a047fc09144dd87bcbd4f1ec557e9",
+      "candidate_sha256": "52ba69017f1b3c94b9dc2139dca203afc3ff94153687bb30fce2f7aa9f686a09",
+      "candidate_file": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/persistent-raw-store-candidates/README.md.candidate",
+      "candidate_git_blob": "2a69428283455ac3404de372886ddd1fa4dec29b",
+      "owned_patch": "inputs/README.md.owned.diff"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "operations": [
+        {
+          "kind": "insert_before",
+          "anchor": "\n**当前独立审计（2026-10-03，Device/IRQ/DMA）**",
+          "content": "\n**当前独立审计（2026-10-03，Persistent RawStore）**：按STORE-1、task2.5/5.1/5.2/5.8与RawStore架构/格式核对27项，未确认新的实现缺陷；[当前证据](../raw-store-current-evidence-reconciliation/proposal.md)、[segment代际时机](../raw-store-segment-generation-contract-reconciliation/proposal.md)、[Receipt准入I/O边界](../raw-store-receipt-admission-order-contract-reconciliation/proposal.md)分别PROPOSED未实施。六组101项host tests通过，正式bin仅静态核对两Flush/owner/Ready链；完整[报告与证据](reviews/20261003-persistent-raw-store.md)分开原C3/C4 guest与本轮host结果。未改Rust/权威规格/ABI/预算/lock/task勾选，专属缓存650112KiB已清理，不代签Grow/Close/GC、普通登录/shell/app/deps或C5 apply；并行设计增量不整体入库。\n\n"
+        }
+      ],
+      "owned_marker": "当前独立审计（2026-10-03，Persistent RawStore）",
+      "working_before_sha256": "bcdf4b6e67f95f1eab156d4ab7d525b27fe49931f24823136a4457985126ef7b",
+      "working_after_sha256": "deb09780fe214ae19878f0dd1188ecc85d01fd5a27da6d5c05f5ded75243ebbf",
+      "candidate_sha256": "5c5601309652e01359adb2b81ea5dc27c994ad404151ad7bd4f6212eab877d34",
+      "candidate_file": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/persistent-raw-store-candidates/plan.md.candidate",
+      "candidate_git_blob": "a81edcc911b44db9ec8266415138d695cd95d231",
+      "owned_patch": "inputs/plan.md.owned.diff"
+    }
+  ],
+  "rule": "Index candidates are baseline plus owned operations only; foreign worktree deltas excluded."
+}

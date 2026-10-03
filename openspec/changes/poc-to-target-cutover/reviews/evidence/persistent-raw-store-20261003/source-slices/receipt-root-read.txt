@@ -1,0 +1,59 @@
+12204:             )
+12205:         } else {
+12206:             let tree = receipt_tree.ok_or(RawStoreFormatError::InvalidRoot)?;
+12207:             if tree.kind() != RawStoreTreeKind::Receipt
+12208:                 || tree.root_offset() != root.offset()
+12209:                 || tree.root_digest() != root.digest()
+12210:                 || !offset_digest_pair_is_valid(
+12211:                     root.offset(),
+12212:                     root.digest(),
+12213:                     anchor.committed_capacity_bytes,
+12214:                     false,
+12215:                 )
+12216:             {
+12217:                 return Err(RawStoreFormatError::InvalidRoot);
+12218:             }
+12219:             (
+12220:                 Some(RawStoreTreePageExpectation {
+12221:                     offset: root.offset(),
+12222:                     digest: root.digest(),
+12223:                     expected_level: 0,
+12224:                     has_expected_level: false,
+12225:                     lower: [0; 40],
+12226:                     has_lower: false,
+12227:                     upper: [0; 40],
+12228:                     has_upper: false,
+12229:                 }),
+12230:                 false,
+12231:                 None,
+12232:             )
+12233:         };
+12234:         Ok(Self {
+12235:             anchor_generation: anchor.anchor_generation,
+12236:             committed_capacity_bytes: anchor.committed_capacity_bytes,
+12237:             root,
+12238:             intent,
+12239:             pending,
+12240:             path_scratch,
+12241:             path_page_count: 0,
+12242:             target_entry_index: 0,
+12243:             replaces_existing: false,
+12244:             finished,
+12245:             admission,
+12246:         })
+12247:     }
+12248: 
+12249:     pub fn next_request(&self) -> Result<Option<RawStoreTreePageRequest>, RawStoreFormatError> {
+12250:         if self.finished {
+12251:             return Ok(None);
+12252:         }
+12253:         self.pending
+12254:             .map(|expected| {
+12255:                 Some(RawStoreTreePageRequest {
+12256:                     offset: expected.offset,
+12257:                     digest: expected.digest,
+12258:                 })
+12259:             })
+12260:             .ok_or(RawStoreFormatError::TreeLookupWrongState)
+12261:     }
+12262: 

@@ -16,6 +16,9 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`entropy-random-quality-rejection-contract/`](entropy-random-quality-rejection-contract/proposal.md) | 生产Random合法quality/profile不匹配的拒绝分类 | PROPOSED；codec合法Test quality应由provider返回NotAuthorized，现返回InvalidRequest；主线未改，无普通用户可达证明。 |
 | [`random-secret-reclaim-evidence-reconciliation/`](random-secret-reclaim-evidence-reconciliation/proposal.md) | Random规范当前D90 secret回收证据同步 | PROPOSED；仅一段过期raw receipt/未逐页scrub陈述，保留generic typed owner与证据范围。 |
 | [`dma-binding-key-generation-integrity/`](dma-binding-key-generation-integrity/proposal.md) | Device generation内DMA binding key递增与全等重试 | PROPOSED；第二pin的同/低key本地准入缺口已观察，主线未修；无第二HS bind/普通用户可达证明。 |
+| [`raw-store-current-evidence-reconciliation/`](raw-store-current-evidence-reconciliation/proposal.md) | STORE-1完整mount/Ready与transaction范围当前证据同步 | PROPOSED；仅限定状态段，两处八类说明待同步，正文/实现未改。 |
+| [`raw-store-segment-generation-contract-reconciliation/`](raw-store-segment-generation-contract-reconciliation/proposal.md) | RawStore Free/Active的segment代际递增时机 | PROPOSED；架构回收时递增与格式激活时递增冲突，仅副本同步，不实施GC。 |
+| [`raw-store-receipt-admission-order-contract-reconciliation/`](raw-store-receipt-admission-order-contract-reconciliation/proposal.md) | RawStore Receipt准入自身metadata Read与业务效果顺序 | PROPOSED；限定准入I/O措辞，保持业务/Caller payload/COW/Write前置门，未实施。 |
 | [`wait-terminal-snapshot-integrity/`](wait-terminal-snapshot-integrity/proposal.md) | 普通发布进入 Terminal 保留序号、ordinary ACK 清终态 level | PROPOSED；两处隔离 host 复现已保全，主线修正未实施。 |
 | [`wait-contract-evidence-reconciliation/`](wait-contract-evidence-reconciliation/proposal.md) | WAIT-1 当前证据与恢复时返回 snapshot 契约同步 | PROPOSED；限定文档修正范围，不新增 runtime 语义或 C5 apply。 |
 | [`capability-current-evidence-reconciliation/`](capability-current-evidence-reconciliation/proposal.md) | AUTH-1 object routing、Native VU 与 D90 当前证据同步 | PROPOSED；历史切片与受限正式路径分开，正文和实现未改。 |
@@ -98,3 +101,5 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 [标准流、terminal与pipeline实现边界审计](poc-to-target-cutover/reviews/20261003-stream-terminal.md)核对20项STREAM-1/TERM-1/SHELL-1合同，未确认新缺陷。Byte tags、EntryContract与装配检查尚不构成ByteChannel/TerminalSession运行机制；新执行16项shared codec tests通过，8项packaging checks明确复用旧证据并核源码/fixture未变。legacy getchar、固定PID/共享块和临时文件顺序管道不代签M1并发pipeline；单seat/session不依赖后置FOCUS。已有C5 stream/shell提案覆盖运行缺口，不重复立项、不开放apply。
 
 [Entropy/RNG逐项审计](poc-to-target-cutover/reviews/20261003-entropy-rng.md)核对22项，确认生产quality拒绝分类偏差与Random§9当前D90证据过期，分别立项、均未实施。六条实际命令共40项host core/codec/helper/source checks通过，分开记录3项既有KAT和1项include_str；不代签guest源熵、物理scrub、enrollment/login或普通Native/WASI消费者。专属Cargo缓存451272KiB已清理；C5 apply未开。
+
+[Persistent RawStore逐项审计](poc-to-target-cutover/reviews/20261003-persistent-raw-store.md)核对STORE-1、C3 task2.5、C4 task5.1/5.2/5.8与格式27项，未确认新的实现缺陷；过期当前证据、segment代际时机和Receipt准入I/O措辞分别立项、均PROPOSED未实施。六组101项唯一既有host tests通过，ScriptOS bin只静态核对；没有新guest/ELF/签名或普通用户执行。专属Cargo缓存650112KiB已清理，长期STORE-1/C5 apply不推进；并行M1设计改动不并入本次审计提交。

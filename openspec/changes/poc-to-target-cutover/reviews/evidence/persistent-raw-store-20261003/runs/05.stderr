@@ -1,0 +1,15 @@
+   Compiling packaging v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/packaging)
+warning: method `records` is never used
+   --> crates/system-services/src/package_recovery.rs:202:19
+    |
+ 43 | impl RecoveredJournal {
+    | --------------------- method in this implementation
+...
+202 |     pub(crate) fn records(&self) -> Option<&[[u8; journal::BYTES]]> {
+    |                   ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scriptos-system-services` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.25s
+     Running tests/raw_store_seed.rs (target/os-review-20261003/persistent-raw-store-cargo/debug/deps/raw_store_seed-f1c3babd510b6b0c)

@@ -1,0 +1,1950 @@
+{
+  "inventory": "Persistent RawStore source and test declaration inventory",
+  "baseline": {
+    "repository": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "head": "0bf5c98dd1c1c102b95276a21f875a72e1a57c40",
+    "expected_head_from_request": "0bf5c98dd1c1c102b95276a21f875a72e1a57c40",
+    "head_matches_requested": true
+  },
+  "execution": {
+    "cargo_run_by_this_agent": false,
+    "guest_run_by_this_agent": false,
+    "declaration_only": true,
+    "interpretation": "Test declarations and names are inventory evidence only; they are not reports of passing tests, Native reachability, or guest execution."
+  },
+  "physical_inputs": [
+    {
+      "path": "crates/shared/src/raw_store.rs",
+      "sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce",
+      "role": "authority-free on-disk format core and unit-test declarations"
+    },
+    {
+      "path": "crates/shared/src/raw_store_service.rs",
+      "sha256": "53e146e1832d1a29a66c1321b10ffeb7cf59377055a5bf6ccf6cb695f1275372",
+      "role": "RawStore service wire/request/reply codecs and staging/stream helper tests"
+    },
+    {
+      "path": "crates/shared/tests/raw_store_authorization.rs",
+      "sha256": "ff258d99f540e5b5f01d433c0c1b8b451e7a8e114f08374639017a5834cdd46e",
+      "role": "synthetic caller observations and raw-store authorization integration test declarations"
+    },
+    {
+      "path": "crates/system-services/src/bin/raw-store.rs",
+      "sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092",
+      "role": "scriptos-raw-store runtime target and host fallback; no unit test declarations"
+    },
+    {
+      "path": "crates/packaging/src/raw_store_image.rs",
+      "sha256": "c1e1ac032950d64916869763c2f625eb851c44f829f1bf3d78c938772e371fa4",
+      "role": "host image formatter, seeded image builder and unit-test declarations"
+    },
+    {
+      "path": "crates/packaging/src/raw_store_mount.rs",
+      "sha256": "d008a02481bf55dd2ab57c193bf7b7791b478f001bf24e7ac542d4398608c034",
+      "role": "host Read+Seek mount-admission replay adapter"
+    },
+    {
+      "path": "crates/packaging/src/raw_store_seed.rs",
+      "sha256": "86e7fe319edda76da5719200162bdc8cba7d11b9ff2477d217e42acc98e42ddd",
+      "role": "host file-backed seed authoring helpers"
+    },
+    {
+      "path": "crates/packaging/tests/raw_store_seed.rs",
+      "sha256": "b437f1125a0d2ab9ed854951d336c5b030e8e14271c80f7c16f2d8f976f37b27",
+      "role": "temporary-file integration fixtures for seeded raw images"
+    },
+    {
+      "path": "crates/packaging/tests/support/raw_store_mount.rs",
+      "sha256": "a0768627faa2111da4cc2a36934f39430ad8ded7f17043b1441335e60be59bce",
+      "role": "test-only byte-image mount/read helper"
+    },
+    {
+      "path": "crates/packaging/tests/support/raw_store_write.rs",
+      "sha256": "2fb2a93c7fe9368e836d65dd4b3093ed5e1817e68fa595c0e988eafeca18ba54",
+      "role": "test-only COW-plan-to-Write/Flush event renderer and lookup helpers"
+    },
+    {
+      "path": "crates/packaging/tests/support/raw_store_observe.rs",
+      "sha256": "982d3b0cb329fc701dc5584339093a30b1a5f1231bdfec4999cea8b0ef6b1cd4",
+      "role": "test-only event-prefix/crash snapshot and observation helpers"
+    },
+    {
+      "path": "crates/packaging/src/bin/provision-raw-store.rs",
+      "sha256": "0489e7e7f4807d8777822f0fdc2ae9b47abdf01e515c2392e5418162911188a4",
+      "role": "provision-raw-store command and CLI parser unit-test declaration"
+    },
+    {
+      "path": "crates/shared/src/lib.rs",
+      "sha256": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+      "role": "shared lib module inclusion / automatic target root"
+    },
+    {
+      "path": "crates/packaging/src/lib.rs",
+      "sha256": "029c4845a43d492e6ff46c145bd1a9bf2e5fc5e1a5c3cec3d38c5aac0d7be739",
+      "role": "packaging lib module inclusion / automatic target root"
+    },
+    {
+      "path": "crates/shared/Cargo.toml",
+      "sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+      "role": "shared package, library and feature declarations"
+    },
+    {
+      "path": "crates/packaging/Cargo.toml",
+      "sha256": "ebaa07028df1d0e9b0d268e133220e81122746225995b075ea5bf6108e306234",
+      "role": "packaging package and explicit binary target declarations"
+    },
+    {
+      "path": "crates/system-services/Cargo.toml",
+      "sha256": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+      "role": "system-services package and scriptos-raw-store binary target declaration"
+    }
+  ],
+  "atlas": {
+    "workflow": "Atlas project(open) on this checkout, then file/directory-scoped symbol searches; no CLI index was run.",
+    "scopes": [
+      "crates/shared/src/raw_store.rs",
+      "crates/shared/src/raw_store_service.rs",
+      "crates/shared/tests/raw_store_authorization.rs",
+      "crates/system-services/src/bin/raw-store.rs",
+      "crates/packaging/src/raw_store_image.rs",
+      "crates/packaging/src/raw_store_mount.rs",
+      "crates/packaging/src/raw_store_seed.rs",
+      "crates/packaging/tests/raw_store_seed.rs",
+      "crates/packaging/tests/support/raw_store_mount.rs",
+      "crates/packaging/tests/support/raw_store_write.rs",
+      "crates/packaging/tests/support/raw_store_observe.rs",
+      "crates/packaging/src/bin/provision-raw-store.rs"
+    ],
+    "limitation": "Atlas results are local to each scoped query. Physical source is authoritative for line numbers; an empty scoped result is not a repository-wide absence finding."
+  },
+  "cargo_targets": [
+    {
+      "package": "shared",
+      "kind": "lib",
+      "name": "shared",
+      "manifest": "crates/shared/Cargo.toml",
+      "test_modules": [
+        "raw_store::tests",
+        "raw_store_service::tests"
+      ],
+      "feature_notes": "raw_store-format enables 62 raw_store core tests and 6 raw_store_service tests; the other declarations in those modules are not individually feature-gated."
+    },
+    {
+      "package": "shared",
+      "kind": "integration-test",
+      "name": "raw_store_authorization",
+      "manifest": "crates/shared/Cargo.toml",
+      "module": "crate root",
+      "test_count": 5
+    },
+    {
+      "package": "packaging",
+      "kind": "lib",
+      "name": "packaging",
+      "manifest": "crates/packaging/Cargo.toml",
+      "test_modules": [
+        "raw_store_image::tests"
+      ],
+      "test_count": 5
+    },
+    {
+      "package": "packaging",
+      "kind": "integration-test",
+      "name": "raw_store_seed",
+      "manifest": "crates/packaging/Cargo.toml",
+      "module": "crate root",
+      "test_count": 2
+    },
+    {
+      "package": "packaging",
+      "kind": "bin",
+      "name": "provision-raw-store",
+      "manifest": "crates/packaging/Cargo.toml",
+      "module": "tests",
+      "test_count": 1
+    },
+    {
+      "package": "scriptos-system-services",
+      "kind": "bin",
+      "name": "scriptos-raw-store",
+      "manifest": "crates/system-services/Cargo.toml",
+      "source": "crates/system-services/src/bin/raw-store.rs",
+      "test_declaration_count": 0,
+      "host_compile_note": "runtime service implementation is cfg(target_os = \"scriptos\"); host fallback main is empty."
+    }
+  ],
+  "source_inventory": [
+    {
+      "layer": "shared RawStore core",
+      "source": "crates/shared/src/raw_store.rs",
+      "physical_facts": [
+        "Module documentation says authority-free persistent raw-store v1 admission format; it validates geometry, anchors, tree pages and selected transactions and performs no I/O, device selection, caller authentication or mount/service authority publication (lines 1-6).",
+        "Constants include 4096-byte pages, 1 MiB segments, 256 KiB maximum object payload, 64 KiB transfer ceiling, 16 MiB minimum capacity, dual anchor offsets and arena offset (lines 10-25).",
+        "Core functions include RawStoreGeometry::from_blocks (233), RawStoreAnchor::parse/encode (292/358), select_newest_anchor (501), ReservedPrefixVerifier::observe/finish (566/590), and gated mutation/object/ledger verifiers. This is the pure format/admission mechanism, not a block-device service."
+      ],
+      "unit_test_target": "shared lib, raw_store::tests"
+    },
+    {
+      "layer": "shared service contract/codecs",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "physical_facts": [
+        "Module docs say provider derives StoreDomainId from kernel-authenticated caller identity, request payload excludes domain/PID/workspace/device/physical offset, calls are direct Start invocations and delegation/caller drift are rejected before business state lookup (lines 1-5).",
+        "Typed request decode/encode, boot-domain authorization, buffer window binding/revalidation, commit admission/replay, reply/session observations and staging/stream table types are defined here (for example authorization at 184; endpoint decode at 505; bind_buffer_window at 770; stream state/table near 997/1250). This source is not the SYSTEM service loop."
+      ],
+      "unit_test_target": "shared lib, raw_store_service::tests"
+    },
+    {
+      "layer": "SYSTEM raw-store binary",
+      "source": "crates/system-services/src/bin/raw-store.rs",
+      "cargo_target": "scriptos-system-services bin scriptos-raw-store",
+      "physical_helpers": {
+        "RawStoreServiceOwner::new": "218",
+        "RawStoreServiceOwner::authorize_request": "273",
+        "RawStoreServiceOwner::serve": "1810",
+        "raw_store_main": "2781",
+        "initialize_raw_store": "2789",
+        "verify_mount": "2901",
+        "commit_boot_session": "3077",
+        "commit_generation_plan": "3164",
+        "write_runtime_page": "3279",
+        "flush_runtime_block": "3321",
+        "verify_physical_generation": "3336"
+      },
+      "facts": [
+        "Target source documents block endpoint admission, physical-ledger write-set replay, two-Flush BootSession commit and durable-owner promotion as the boot protocol; mount readiness is separate from a durable anchor or authority-free owner (lines 1-10).",
+        "RawStoreServiceOwner holds the promoted generation plus buffers, staging, stream table and scratch; Receive/service dispatch is behind cfg(target_os = \"scriptos\").",
+        "The target file contains no #[test] declaration. On host, the file has an empty main; no host unit declaration here reaches the target_os runtime."
+      ]
+    },
+    {
+      "layer": "packaging host mount / seed / image",
+      "sources": [
+        "crates/packaging/src/raw_store_image.rs",
+        "crates/packaging/src/raw_store_mount.rs",
+        "crates/packaging/src/raw_store_seed.rs"
+      ],
+      "physical_facts": [
+        "raw_store_mount::mount takes Read+Seek, validates exact live length, anchors and reserved prefix, allocation, selected transaction, object/ref/receipt relations and canonical write set, then returns an admitted-generation view (mount starts at line 45).",
+        "raw_store_image::build_raw_store_image formats a new file, verifies a formatter mount-admission replay and atomically publishes a new artifact; seeded builder is at line 133 and prepares initial ObjectPut/Ref plans.",
+        "raw_store_seed::populate/put_new/insert_ref write the generated durable plan into the local file; it is a host provisioning helper, not the privileged service runtime."
+      ]
+    },
+    {
+      "layer": "packaging test supports",
+      "sources": [
+        "crates/packaging/tests/support/raw_store_mount.rs",
+        "crates/packaging/tests/support/raw_store_write.rs",
+        "crates/packaging/tests/support/raw_store_observe.rs"
+      ],
+      "physical_facts": [
+        "mount support wraps byte slices in Cursor and invokes host packaging::raw_store_mount.",
+        "write support renders a durable plan as in-memory Write/Flush events; its module comment says rendering does not perform I/O and snapshots are remounted from bytes.",
+        "observe support constructs crash-prefix byte snapshots over Write/Flush events. These helpers are used by prior durable consumer tests (Package/Identity/Credential and related suites); this inventory does not count those consumer test declarations as rerun."
+      ]
+    },
+    {
+      "layer": "provision utility",
+      "source": "crates/packaging/src/bin/provision-raw-store.rs",
+      "cargo_target": "packaging bin provision-raw-store",
+      "physical_facts": [
+        "CLI parses output, capacity, logical block size and store id, then calls build_raw_store_image (lines 13-30).",
+        "Its unit test checks exact hexadecimal store-id parsing (fn line 89); source has no signing key, signing invocation or QEMU call."
+      ]
+    }
+  ],
+  "test_declarations": [
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::store_domains_and_logical_object_charge_are_canonical",
+      "crate_qualified_name": "shared::raw_store::tests::store_domains_and_logical_object_charge_are_canonical",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 17108,
+      "classification": "pure_format_mechanism",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::mutation_intents_bind_semantics_but_not_stream_chunking",
+      "crate_qualified_name": "shared::raw_store::tests::mutation_intents_bind_semantics_but_not_stream_chunking",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 17135,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_put_payload_binds_exact_pages_tail_and_whole_identity",
+      "crate_qualified_name": "shared::raw_store::tests::object_put_payload_binds_exact_pages_tail_and_whole_identity",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 17203,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_put_claim_match_distinguishes_authenticated_presence_and_absence",
+      "crate_qualified_name": "shared::raw_store::tests::object_put_claim_match_distinguishes_authenticated_presence_and_absence",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 17335,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_put_new_requires_both_authenticated_absence_paths_and_keeps_payload",
+      "crate_qualified_name": "shared::raw_store::tests::object_put_new_requires_both_authenticated_absence_paths_and_keeps_payload",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 17473,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_put_new_record_recover_before_device_effect",
+      "crate_qualified_name": "shared::raw_store::tests::object_put_new_record_recover_before_device_effect",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 17615,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_put_new_commit_succeeds_with_one_record_fitting_committed_capacity",
+      "crate_qualified_name": "shared::raw_store::tests::object_put_new_commit_succeeds_with_one_record_fitting_committed_capacity",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 17909,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_put_new_commit_rejects_exhausted_committed_capacity",
+      "crate_qualified_name": "shared::raw_store::tests::object_put_new_commit_rejects_exhausted_committed_capacity",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 18018,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_put_new_object_cow_splits_a_full_leaf_twenty_one_twenty_one",
+      "crate_qualified_name": "shared::raw_store::tests::object_put_new_object_cow_splits_a_full_leaf_twenty_one_twenty_one",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 18122,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_put_existing_claim_recover_before_device_effect",
+      "crate_qualified_name": "shared::raw_store::tests::object_put_existing_claim_recover_before_device_effect",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 18327,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_put_existing_object_recover_before_device_effect",
+      "crate_qualified_name": "shared::raw_store::tests::object_put_existing_object_recover_before_device_effect",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 18636,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::geometry_is_checked_and_exposes_only_complete_segments",
+      "crate_qualified_name": "shared::raw_store::tests::geometry_is_checked_and_exposes_only_complete_segments",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 18885,
+      "classification": "pure_format_mechanism",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::formatter_anchor_round_trips_and_one_valid_anchor_wins",
+      "crate_qualified_name": "shared::raw_store::tests::formatter_anchor_round_trips_and_one_valid_anchor_wins",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 18907,
+      "classification": "pure_format_mechanism",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::selection_requires_unique_monotonic_store_history",
+      "crate_qualified_name": "shared::raw_store::tests::selection_requires_unique_monotonic_store_history",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 18920,
+      "classification": "pure_format_mechanism",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::anchor_rejects_crc_padding_marker_pointer_and_capacity_drift",
+      "crate_qualified_name": "shared::raw_store::tests::anchor_rejects_crc_padding_marker_pointer_and_capacity_drift",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 18967,
+      "classification": "pure_format_mechanism",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::anchor_rejects_unknown_session_flags",
+      "crate_qualified_name": "shared::raw_store::tests::anchor_rejects_unknown_session_flags",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 19029,
+      "classification": "pure_format_mechanism",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::session_and_root_pairs_are_exact",
+      "crate_qualified_name": "shared::raw_store::tests::session_and_root_pairs_are_exact",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 19043,
+      "classification": "pure_format_mechanism",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::only_business_transactions_require_a_new_receipt_root",
+      "crate_qualified_name": "shared::raw_store::tests::only_business_transactions_require_a_new_receipt_root",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 19073,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::reserved_prefix_requires_one_contiguous_complete_zero_observation",
+      "crate_qualified_name": "shared::raw_store::tests::reserved_prefix_requires_one_contiguous_complete_zero_observation",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 19112,
+      "classification": "pure_format_mechanism",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::anchor_encode_into_replaces_dirty_page_and_preserves_canonical_bytes",
+      "crate_qualified_name": "shared::raw_store::tests::anchor_encode_into_replaces_dirty_page_and_preserves_canonical_bytes",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 19418,
+      "classification": "pure_format_mechanism",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::compact_transaction_reconstructs_independent_wire_and_rejects_tampering",
+      "crate_qualified_name": "shared::raw_store::tests::compact_transaction_reconstructs_independent_wire_and_rejects_tampering",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 19438,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::segment_digest_stream_matches_independent_complete_pages",
+      "crate_qualified_name": "shared::raw_store::tests::segment_digest_stream_matches_independent_complete_pages",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 19807,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::tree_page_envelope_and_object_leaf_are_exact",
+      "crate_qualified_name": "shared::raw_store::tests::tree_page_envelope_and_object_leaf_are_exact",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 19861,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::tree_page_rejects_digest_tail_order_and_value_drift",
+      "crate_qualified_name": "shared::raw_store::tests::tree_page_rejects_digest_tail_order_and_value_drift",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 19885,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::each_leaf_key_and_value_shape_is_closed",
+      "crate_qualified_name": "shared::raw_store::tests::each_leaf_key_and_value_shape_is_closed",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 19964,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::internal_page_accepts_only_bounded_nonself_children",
+      "crate_qualified_name": "shared::raw_store::tests::internal_page_accepts_only_bounded_nonself_children",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 20135,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::transaction_page_binds_selected_anchor_without_a_digest_cycle",
+      "crate_qualified_name": "shared::raw_store::tests::transaction_page_binds_selected_anchor_without_a_digest_cycle",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 20153,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::transaction_rejects_transition_reserved_and_anchor_drift",
+      "crate_qualified_name": "shared::raw_store::tests::transaction_rejects_transition_reserved_and_anchor_drift",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 20197,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::every_transaction_operation_has_one_exact_session_transition",
+      "crate_qualified_name": "shared::raw_store::tests::every_transaction_operation_has_one_exact_session_transition",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 20246,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::segment_header_binds_store_index_offset_and_generation_lineage",
+      "crate_qualified_name": "shared::raw_store::tests::segment_header_binds_store_index_offset_and_generation_lineage",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 20323,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::allocation_leaf_distinguishes_live_from_physically_charged_pages",
+      "crate_qualified_name": "shared::raw_store::tests::allocation_leaf_distinguishes_live_from_physically_charged_pages",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 20362,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::allocation_closure_joins_every_index_header_and_anchor_charge",
+      "crate_qualified_name": "shared::raw_store::tests::allocation_closure_joins_every_index_header_and_anchor_charge",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 20401,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::physical_page_ledger_requires_exact_bounded_scratch_and_rejects_duplicate_claims",
+      "crate_qualified_name": "shared::raw_store::tests::physical_page_ledger_requires_exact_bounded_scratch_and_rejects_duplicate_claims",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 20848,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::physical_page_ledger_rejects_tree_and_inventory_generation_drift",
+      "crate_qualified_name": "shared::raw_store::tests::physical_page_ledger_rejects_tree_and_inventory_generation_drift",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 20879,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::physical_page_ledger_joins_selected_transaction_and_current_base_trees",
+      "crate_qualified_name": "shared::raw_store::tests::physical_page_ledger_joins_selected_transaction_and_current_base_trees",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 20920,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::physical_page_ledger_rejects_future_non_target_receipt_in_current_root",
+      "crate_qualified_name": "shared::raw_store::tests::physical_page_ledger_rejects_future_non_target_receipt_in_current_root",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 21039,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::physical_page_ledger_rejects_receipt_newer_than_base_root",
+      "crate_qualified_name": "shared::raw_store::tests::physical_page_ledger_rejects_receipt_newer_than_base_root",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 21045,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::physical_page_ledger_applies_base_ceiling_to_shared_receipt_root",
+      "crate_qualified_name": "shared::raw_store::tests::physical_page_ledger_applies_base_ceiling_to_shared_receipt_root",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 21051,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::physical_page_ledger_rejects_transaction_tree_role_alias",
+      "crate_qualified_name": "shared::raw_store::tests::physical_page_ledger_rejects_transaction_tree_role_alias",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 21057,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::physical_page_ledger_binds_current_object_entry_header_and_record_slots",
+      "crate_qualified_name": "shared::raw_store::tests::physical_page_ledger_binds_current_object_entry_header_and_record_slots",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 21129,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::physical_ledger_reconstructs_the_exact_new_write_set_in_offset_order",
+      "crate_qualified_name": "shared::raw_store::tests::physical_ledger_reconstructs_the_exact_new_write_set_in_offset_order",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 21266,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_merge_is_linear_and_distinguishes_existing_changed_and_base_only_entries",
+      "crate_qualified_name": "shared::raw_store::tests::object_merge_is_linear_and_distinguishes_existing_changed_and_base_only_entries",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 21849,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::allocation_closure_rejects_segment_index_gaps_before_header_reads",
+      "crate_qualified_name": "shared::raw_store::tests::allocation_closure_rejects_segment_index_gaps_before_header_reads",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 22025,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::tree_key_order_decodes_little_endian_numeric_components",
+      "crate_qualified_name": "shared::raw_store::tests::tree_key_order_decodes_little_endian_numeric_components",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 22085,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_record_closes_exact_offsets_pages_tail_and_whole_id",
+      "crate_qualified_name": "shared::raw_store::tests::object_record_closes_exact_offsets_pages_tail_and_whole_id",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 22116,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::empty_object_is_one_zero_page_but_hashes_zero_payload_bytes",
+      "crate_qualified_name": "shared::raw_store::tests::empty_object_is_one_zero_page_but_hashes_zero_payload_bytes",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 22157,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_record_rejects_cross_segment_unused_digest_tail_and_id_drift",
+      "crate_qualified_name": "shared::raw_store::tests::object_record_rejects_cross_segment_unused_digest_tail_and_id_drift",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 22172,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_range_requires_exact_claim_and_full_identity_before_exposing_staging",
+      "crate_qualified_name": "shared::raw_store::tests::object_range_requires_exact_claim_and_full_identity_before_exposing_staging",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 22231,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_range_rejects_late_payload_drift_and_scrubs_verified_prefix",
+      "crate_qualified_name": "shared::raw_store::tests::object_range_rejects_late_payload_drift_and_scrubs_verified_prefix",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 22383,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::business_ref_read_is_bound_to_exact_domain_and_current_root",
+      "crate_qualified_name": "shared::raw_store::tests::business_ref_read_is_bound_to_exact_domain_and_current_root",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 22459,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::anchor_rooted_walk_closes_ranges_and_levels_from_internal_dag",
+      "crate_qualified_name": "shared::raw_store::tests::anchor_rooted_walk_closes_ranges_and_levels_from_internal_dag",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 22517,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_lookup_follows_one_authenticated_path_and_rejects_missing_keys",
+      "crate_qualified_name": "shared::raw_store::tests::object_lookup_follows_one_authenticated_path_and_rejects_missing_keys",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 22633,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::ref_lookup_follows_closed_root_and_finds_exact_internal_claim",
+      "crate_qualified_name": "shared::raw_store::tests::ref_lookup_follows_closed_root_and_finds_exact_internal_claim",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 22711,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::ref_cas_match_retains_only_success_path_and_requires_exact_desired_claim",
+      "crate_qualified_name": "shared::raw_store::tests::ref_cas_match_retains_only_success_path_and_requires_exact_desired_claim",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 22776,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::ref_cow_shape_splits_full_leaf_and_collapses_unary_root",
+      "crate_qualified_name": "shared::raw_store::tests::ref_cow_shape_splits_full_leaf_and_collapses_unary_root",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 23020,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::domain_charge_scans_only_exact_claim_range_and_binds_every_object",
+      "crate_qualified_name": "shared::raw_store::tests::domain_charge_scans_only_exact_claim_range_and_binds_every_object",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 23337,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_release_authority_binds_claim_absence_object_and_charge",
+      "crate_qualified_name": "shared::raw_store::tests::object_release_authority_binds_claim_absence_object_and_charge",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 23603,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::domain_charge_closes_empty_and_nonintersecting_ranges_without_object_facts",
+      "crate_qualified_name": "shared::raw_store::tests::domain_charge_closes_empty_and_nonintersecting_ranges_without_object_facts",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 23865,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::tree_walk_rejects_alias_range_drift_without_leaf_cross_edges",
+      "crate_qualified_name": "shared::raw_store::tests::tree_walk_rejects_alias_range_drift_without_leaf_cross_edges",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 23936,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::receipt_tree_allows_only_one_terminal_entry_per_domain",
+      "crate_qualified_name": "shared::raw_store::tests::receipt_tree_allows_only_one_terminal_entry_per_domain",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 24025,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::mutation_admission_is_fresh_replay_or_stale_from_current_receipt",
+      "crate_qualified_name": "shared::raw_store::tests::mutation_admission_is_fresh_replay_or_stale_from_current_receipt",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 24094,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::fresh_mutation_operation_id_is_generation_bounded_and_domain_local",
+      "crate_qualified_name": "shared::raw_store::tests::fresh_mutation_operation_id_is_generation_bounded_and_domain_local",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 24234,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::object_put_begin_admission_scrubs_the_non_authoring_path",
+      "crate_qualified_name": "shared::raw_store::tests::object_put_begin_admission_scrubs_the_non_authoring_path",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 24448,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::mutation_admission_retains_only_the_authenticated_receipt_cow_path",
+      "crate_qualified_name": "shared::raw_store::tests::mutation_admission_retains_only_the_authenticated_receipt_cow_path",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 24480,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::receipt_cow_shape_is_canonical_for_split_and_terminal_kind",
+      "crate_qualified_name": "shared::raw_store::tests::receipt_cow_shape_is_canonical_for_split_and_terminal_kind",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 24641,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::receipt_cow_layout_authors_empty_root_from_exact_owner",
+      "crate_qualified_name": "shared::raw_store::tests::receipt_cow_layout_authors_empty_root_from_exact_owner",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 24744,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::receipt_cow_layout_activates_only_free_segment_data_page_one",
+      "crate_qualified_name": "shared::raw_store::tests::receipt_cow_layout_activates_only_free_segment_data_page_one",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 24849,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::receipt_cow_layout_replaces_leaf_and_parent_without_split",
+      "crate_qualified_name": "shared::raw_store::tests::receipt_cow_layout_replaces_leaf_and_parent_without_split",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 24905,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::receipt_cow_layout_splits_full_leaf_twenty_nineteen",
+      "crate_qualified_name": "shared::raw_store::tests::receipt_cow_layout_splits_full_leaf_twenty_nineteen",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 25080,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::ref_cow_layout_follows_receipt_and_replaces_exact_leaf",
+      "crate_qualified_name": "shared::raw_store::tests::ref_cow_layout_follows_receipt_and_replaces_exact_leaf",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 25205,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store::tests::ref_cow_layout_deletes_the_last_leaf_without_an_empty_page",
+      "crate_qualified_name": "shared::raw_store::tests::ref_cow_layout_deletes_the_last_leaf_without_an_empty_page",
+      "source": "crates/shared/src/raw_store.rs",
+      "fn_line": 25397,
+      "classification": "pure_format_mechanism",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::object_put_stream_retries_freeze_and_durable_scrub_are_exact",
+      "crate_qualified_name": "shared::raw_store_service::tests::object_put_stream_retries_freeze_and_durable_scrub_are_exact",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 2742,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::object_put_stream_table_scrub_closes_domains_without_scrubbing_arena_payload",
+      "crate_qualified_name": "shared::raw_store_service::tests::object_put_stream_table_scrub_closes_domains_without_scrubbing_arena_payload",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 2898,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::object_put_streams_are_domain_local_and_invalid_payload_stays_abortable",
+      "crate_qualified_name": "shared::raw_store_service::tests::object_put_streams_are_domain_local_and_invalid_payload_stays_abortable",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 2974,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::object_put_commit_readmission_replays_or_scrubs_stale_streams",
+      "crate_qualified_name": "shared::raw_store_service::tests::object_put_commit_readmission_replays_or_scrubs_stale_streams",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 3047,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::object_put_durable_replay_never_restores_staging_bytes",
+      "crate_qualified_name": "shared::raw_store_service::tests::object_put_durable_replay_never_restores_staging_bytes",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 3181,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::raw_store_buffer_windows_bind_exact_request_range_and_observation",
+      "crate_qualified_name": "shared::raw_store_service::tests::raw_store_buffer_windows_bind_exact_request_range_and_observation",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 3233,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::read_and_stream_shapes_are_exact_and_directional",
+      "crate_qualified_name": "shared::raw_store_service::tests::read_and_stream_shapes_are_exact_and_directional",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 3301,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::request_encoders_are_canonical_and_round_trip",
+      "crate_qualified_name": "shared::raw_store_service::tests::request_encoders_are_canonical_and_round_trip",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 3374,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::invalid_requests_fail_closed_before_encoder_can_publish_shape",
+      "crate_qualified_name": "shared::raw_store_service::tests::invalid_requests_fail_closed_before_encoder_can_publish_shape",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 3614,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::mutation_identity_and_create_pair_fail_closed",
+      "crate_qualified_name": "shared::raw_store_service::tests::mutation_identity_and_create_pair_fail_closed",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 3695,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::begin_object_put_over_capacity_fails_closed_without_truncation",
+      "crate_qualified_name": "shared::raw_store_service::tests::begin_object_put_over_capacity_fails_closed_without_truncation",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 3868,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::delegation_caller_drift_and_unknown_operations_are_rejected",
+      "crate_qualified_name": "shared::raw_store_service::tests::delegation_caller_drift_and_unknown_operations_are_rejected",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 3897,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::boot_domain_resolution_uses_only_kernel_observed_identity",
+      "crate_qualified_name": "shared::raw_store_service::tests::boot_domain_resolution_uses_only_kernel_observed_identity",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 3925,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::replies_are_operation_bound_and_fail_closed",
+      "crate_qualified_name": "shared::raw_store_service::tests::replies_are_operation_bound_and_fail_closed",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 4013,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::failure_replies_carry_no_scalar_or_handle_side_channel",
+      "crate_qualified_name": "shared::raw_store_service::tests::failure_replies_carry_no_scalar_or_handle_side_channel",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 4225,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::observations_round_trip_and_reject_noncanonical_bytes",
+      "crate_qualified_name": "shared::raw_store_service::tests::observations_round_trip_and_reject_noncanonical_bytes",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 4267,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "lib",
+        "name": "shared"
+      },
+      "cargo_display_name": "raw_store_service::tests::direct_receipt_replay_is_strict_and_scalar_free_on_failures",
+      "crate_qualified_name": "shared::raw_store_service::tests::direct_receipt_replay_is_strict_and_scalar_free_on_failures",
+      "source": "crates/shared/src/raw_store_service.rs",
+      "fn_line": 4328,
+      "classification": "pure_service_codec_or_helper",
+      "required_feature": "raw-store-format",
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "integration-test",
+        "name": "raw_store_authorization"
+      },
+      "cargo_display_name": "identity_raw_read_operations_are_allowed_and_every_other_operation_is_denied",
+      "crate_qualified_name": "raw_store_authorization::identity_raw_read_operations_are_allowed_and_every_other_operation_is_denied",
+      "source": "crates/shared/tests/raw_store_authorization.rs",
+      "fn_line": 88,
+      "classification": "synthetic_authorization_fixture",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "integration-test",
+        "name": "raw_store_authorization"
+      },
+      "cargo_display_name": "boot_identity_and_direct_sender_context_are_required",
+      "crate_qualified_name": "raw_store_authorization::boot_identity_and_direct_sender_context_are_required",
+      "source": "crates/shared/tests/raw_store_authorization.rs",
+      "fn_line": 130,
+      "classification": "synthetic_authorization_fixture",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "integration-test",
+        "name": "raw_store_authorization"
+      },
+      "cargo_display_name": "noncanonical_bindings_are_rejected_before_authorization",
+      "crate_qualified_name": "raw_store_authorization::noncanonical_bindings_are_rejected_before_authorization",
+      "source": "crates/shared/tests/raw_store_authorization.rs",
+      "fn_line": 218,
+      "classification": "synthetic_authorization_fixture",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "integration-test",
+        "name": "raw_store_authorization"
+      },
+      "cargo_display_name": "raw_store_operation_masks_reject_noncanonical_operation_lists",
+      "crate_qualified_name": "raw_store_authorization::raw_store_operation_masks_reject_noncanonical_operation_lists",
+      "source": "crates/shared/tests/raw_store_authorization.rs",
+      "fn_line": 291,
+      "classification": "synthetic_authorization_fixture",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "kind": "integration-test",
+        "name": "raw_store_authorization"
+      },
+      "cargo_display_name": "all_raw_operations_are_explicitly_known",
+      "crate_qualified_name": "raw_store_authorization::all_raw_operations_are_explicitly_known",
+      "source": "crates/shared/tests/raw_store_authorization.rs",
+      "fn_line": 315,
+      "classification": "synthetic_authorization_fixture",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "packaging",
+        "kind": "lib",
+        "name": "packaging"
+      },
+      "cargo_display_name": "raw_store_image::tests::allocation_tree_fanout_boundaries_are_exact",
+      "crate_qualified_name": "packaging::raw_store_image::tests::allocation_tree_fanout_boundaries_are_exact",
+      "source": "crates/packaging/src/raw_store_image.rs",
+      "fn_line": 680,
+      "classification": "host_image_builder_fixture",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "packaging",
+        "kind": "lib",
+        "name": "packaging"
+      },
+      "cargo_display_name": "raw_store_image::tests::data_page_offsets_bind_the_complete_page_to_committed_capacity",
+      "crate_qualified_name": "packaging::raw_store_image::tests::data_page_offsets_bind_the_complete_page_to_committed_capacity",
+      "source": "crates/packaging/src/raw_store_image.rs",
+      "fn_line": 702,
+      "classification": "host_image_builder_fixture",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "packaging",
+        "kind": "lib",
+        "name": "packaging"
+      },
+      "cargo_display_name": "raw_store_image::tests::formatter_image_round_trips_single_and_multi_leaf_trees",
+      "crate_qualified_name": "packaging::raw_store_image::tests::formatter_image_round_trips_single_and_multi_leaf_trees",
+      "source": "crates/packaging/src/raw_store_image.rs",
+      "fn_line": 726,
+      "classification": "host_image_builder_fixture",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "packaging",
+        "kind": "lib",
+        "name": "packaging"
+      },
+      "cargo_display_name": "raw_store_image::tests::invalid_geometry_store_id_and_reserved_prefix_fail_before_publication",
+      "crate_qualified_name": "packaging::raw_store_image::tests::invalid_geometry_store_id_and_reserved_prefix_fail_before_publication",
+      "source": "crates/packaging/src/raw_store_image.rs",
+      "fn_line": 751,
+      "classification": "host_image_builder_fixture",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "packaging",
+        "kind": "lib",
+        "name": "packaging"
+      },
+      "cargo_display_name": "raw_store_image::tests::publish_indeterminate_is_not_reported_as_existing_output",
+      "crate_qualified_name": "packaging::raw_store_image::tests::publish_indeterminate_is_not_reported_as_existing_output",
+      "source": "crates/packaging/src/raw_store_image.rs",
+      "fn_line": 805,
+      "classification": "host_image_builder_fixture",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "packaging",
+        "kind": "integration-test",
+        "name": "raw_store_seed"
+      },
+      "cargo_display_name": "seeded_images_remount_and_verify_objects_refs_and_open_session",
+      "crate_qualified_name": "raw_store_seed::seeded_images_remount_and_verify_objects_refs_and_open_session",
+      "source": "crates/packaging/tests/raw_store_seed.rs",
+      "fn_line": 152,
+      "classification": "host_seeded_image_fixture",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "packaging",
+        "kind": "integration-test",
+        "name": "raw_store_seed"
+      },
+      "cargo_display_name": "seed_validation_and_publication_are_atomic",
+      "crate_qualified_name": "raw_store_seed::seed_validation_and_publication_are_atomic",
+      "source": "crates/packaging/tests/raw_store_seed.rs",
+      "fn_line": 170,
+      "classification": "host_seeded_image_fixture",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    },
+    {
+      "cargo_target": {
+        "package": "packaging",
+        "kind": "bin",
+        "name": "provision-raw-store"
+      },
+      "cargo_display_name": "tests::store_id_is_exact_hex",
+      "crate_qualified_name": "provision_raw_store::tests::store_id_is_exact_hex",
+      "source": "crates/packaging/src/bin/provision-raw-store.rs",
+      "fn_line": 89,
+      "classification": "pure_cli_helper",
+      "required_feature": null,
+      "ignored": false,
+      "requires_native_fixture": false,
+      "attempts_signing_or_qemu": false
+    }
+  ],
+  "test_summary": {
+    "declaration_count": 101,
+    "by_source": {
+      "crates/shared/src/raw_store.rs": 71,
+      "crates/shared/src/raw_store_service.rs": 17,
+      "crates/shared/tests/raw_store_authorization.rs": 5,
+      "crates/packaging/src/raw_store_image.rs": 5,
+      "crates/packaging/tests/raw_store_seed.rs": 2,
+      "crates/packaging/src/bin/provision-raw-store.rs": 1
+    },
+    "ignored_declaration_count": 0,
+    "requires_native_fixture_count": 0,
+    "attempts_signing_or_qemu_count": 0,
+    "system_raw_store_binary_declaration_count": 0
+  },
+  "fixture_and_execution_classification": {
+    "pure_codec_or_format_helper": "shared raw_store and raw_store_service unit tests; they validate format, admission, wire shapes, authorization observations, or staging/stream helpers in host Rust tests.",
+    "host_mechanism": "packaging raw_store_image unit tests create host temporary files and exercise formatter publication; these are host filesystem mechanisms.",
+    "host_integration_fixture": "packaging tests/raw_store_seed creates local temporary raw-image files, seeds canonical objects/references, remounts bytes with the host packaging mount adapter and checks recovered open session. It does not require an actual Native package/ELF fixture.",
+    "ignored": "None of the enumerated #[test] declarations has a directly attached #[ignore] attribute; declaration only.",
+    "native_fixture": "None of the 101 enumerated tests is classified as requiring an actual signed Native fixture.",
+    "signing_or_qemu": "No enumerated raw-store test source contains a signing invocation, QEMU invocation, or Command::new; the provision-raw-store test only exercises a parser helper. The Native image builder is a separate target and is outside these RawStore test groups.",
+    "guest_evidence": "No guest tests were run. Host tests/support and the target_os=scriptos runtime source are not guest evidence."
+  },
+  "available_targeted_test_groups": [
+    {
+      "target": "shared lib",
+      "filter": "raw_store::tests::",
+      "declaration_count": 71,
+      "feature": "raw-store-format includes the 62 feature-gated declarations; 9 are unconditional."
+    },
+    {
+      "target": "shared lib",
+      "filter": "raw_store_service::tests::",
+      "declaration_count": 17,
+      "feature": "raw-store-format includes the 6 feature-gated stream/replay declarations; 11 are unconditional."
+    },
+    {
+      "target": "shared integration-test raw_store_authorization",
+      "filter": "",
+      "declaration_count": 5,
+      "feature": "Raw-store authorization helper fixture uses synthetic Receive observations."
+    },
+    {
+      "target": "packaging lib",
+      "filter": "raw_store_image::tests::",
+      "declaration_count": 5,
+      "feature": "host temporary-file formatter/image tests."
+    },
+    {
+      "target": "packaging integration-test raw_store_seed",
+      "filter": "",
+      "declaration_count": 2,
+      "feature": "host temporary-file seed/remount integration fixture."
+    },
+    {
+      "target": "packaging bin provision-raw-store",
+      "filter": "tests::",
+      "declaration_count": 1,
+      "feature": "CLI parse helper only."
+    },
+    {
+      "target": "scriptos-system-services bin scriptos-raw-store",
+      "filter": "",
+      "declaration_count": 0,
+      "feature": "runtime source exists under target_os=scriptos; this source has no test declarations."
+    }
+  ],
+  "scope_boundary_note": "Per parent-provided prior-pass context, Package/Identity/Credential already covered Raw consumer durable snapshots. This inventory records the shared test support relationship but does not count that prior work as re-run or as execution evidence.",
+  "findings": [
+    "The core format/admission module, service wire/staging helpers, SYSTEM raw-store runtime, and packaging host mount/seed utilities are separate layers.",
+    "The SYSTEM runtime source is target_os=scriptos gated and has no test declarations in its bin file.",
+    "The RawStore-focused declarations total 101 across six test targets; 62 core and 6 service tests are individually gated by raw-store-format.",
+    "Packaging formatter and seed declarations use host temporary files; the seeded fixture remounts generated raw bytes and is not a signed Native package fixture.",
+    "No enumerated raw-store test is ignored or invokes signing/QEMU; declaration inventory does not establish pass status or runtime reachability.",
+    "Previous Package/Identity/Credential Raw consumer durable snapshots are not treated as re-run by this audit."
+  ]
+}

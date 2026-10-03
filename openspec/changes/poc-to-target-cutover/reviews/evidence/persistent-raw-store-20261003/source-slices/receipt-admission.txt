@@ -1,0 +1,156 @@
+12263:     pub fn consume(&mut self, page: &[u8]) -> Result<(), RawStoreFormatError> {
+12264:         if self.finished {
+12265:             return Err(RawStoreFormatError::TreeLookupWrongState);
+12266:         }
+12267:         let expected = self
+12268:             .pending
+12269:             .ok_or(RawStoreFormatError::TreeLookupWrongState)?;
+12270:         let view = RawStoreTreePageView::parse(page, self.committed_capacity_bytes)?;
+12271:         if view.kind() != RawStoreTreeKind::Receipt
+12272:             || view.self_offset() != expected.offset
+12273:             || !constant_time_eq::constant_time_eq_32(&view.page_digest(), &expected.digest)
+12274:             || expected.has_expected_level && view.level() != expected.expected_level
+12275:         {
+12276:             return Err(RawStoreFormatError::TreeLookupOutOfOrder);
+12277:         }
+12278: 
+12279:         let first_key: [u8; 40] = view.entry(0)[..40]
+12280:             .try_into()
+12281:             .expect("validated entry has a complete key");
+12282:         let last_key: [u8; 40] = view.entry(view.entry_count() as usize - 1)[..40]
+12283:             .try_into()
+12284:             .expect("validated entry has a complete key");
+12285:         if expected.has_lower
+12286:             && compare_tree_keys(RawStoreTreeKind::Receipt, &first_key, &expected.lower)
+12287:                 != core::cmp::Ordering::Greater
+12288:             || expected.has_upper && last_key != expected.upper
+12289:         {
+12290:             return Err(RawStoreFormatError::TreeWalkRange);
+12291:         }
+12292:         if self.path_page_count >= self.path_scratch.len()
+12293:             || self.path_page_count == 0 && usize::from(view.level()) + 1 > self.path_scratch.len()
+12294:         {
+12295:             return Err(RawStoreFormatError::TreeWalkCapacity);
+12296:         }
+12297: 
+12298:         let lower = raw_store_receipt_domain_bound(self.intent.domain(), false);
+12299:         let lower_bound_index = (0..view.entry_count() as usize).find(|index| {
+12300:             compare_tree_keys(RawStoreTreeKind::Receipt, view.entry(*index), &lower)
+12301:                 != core::cmp::Ordering::Less
+12302:         });
+12303:         if view.level() != 0 {
+12304:             let child_index = lower_bound_index.unwrap_or(view.entry_count() as usize - 1);
+12305:             let entry = view.entry(child_index);
+12306:             let (has_lower, child_lower) = if child_index == 0 {
+12307:                 (expected.has_lower, expected.lower)
+12308:             } else {
+12309:                 (
+12310:                     true,
+12311:                     view.entry(child_index - 1)[..40]
+12312:                         .try_into()
+12313:                         .expect("validated entry has a complete key"),
+12314:                 )
+12315:             };
+12316:             let child_upper: [u8; 40] = entry[..40]
+12317:                 .try_into()
+12318:                 .expect("validated entry has a complete key");
+12319:             self.path_scratch[self.path_page_count].copy_from_slice(page);
+12320:             self.path_page_count += 1;
+12321:             self.pending = Some(RawStoreTreePageExpectation {
+12322:                 offset: read_u64(entry, 40),
+12323:                 digest: read_array(entry, 48),
+12324:                 expected_level: view.level() - 1,
+12325:                 has_expected_level: true,
+12326:                 lower: child_lower,
+12327:                 has_lower,
+12328:                 upper: child_upper,
+12329:                 has_upper: true,
+12330:             });
+12331:             return Ok(());
+12332:         }
+12333: 
+12334:         let target_entry_index = lower_bound_index.unwrap_or(view.entry_count() as usize);
+12335:         let (admission, replaces_existing) = if target_entry_index < view.entry_count() as usize
+12336:             && read_u64(view.entry(target_entry_index), 0) == self.intent.domain().raw()
+12337:         {
+12338:             let entry = view.entry(target_entry_index);
+12339:             let receipt = RawStoreWalkedReceiptEntry {
+12340:                 root: self.root,
+12341:                 domain_id: read_u64(entry, 0),
+12342:                 operation_id: read_u64(entry, 8),
+12343:                 request_digest: read_array(entry, 40),
+12344:                 operation: RawStoreTransactionOperation::from_raw(read_u16(entry, 72))?,
+12345:                 provider_status: read_u32(entry, 76),
+12346:                 result0: read_u64(entry, 80),
+12347:                 result1: read_u64(entry, 88),
+12348:                 anchor_generation: read_u64(entry, 96),
+12349:             };
+12350:             if receipt.anchor_generation() > self.anchor_generation {
+12351:                 return Err(RawStoreFormatError::InvalidGeneration);
+12352:             }
+12353:             match receipt.operation_id().cmp(&self.intent.operation_id()) {
+12354:                 core::cmp::Ordering::Less => (
+12355:                     RawStoreMutationAdmissionState::Fresh(self.fresh_mutation()?),
+12356:                     true,
+12357:                 ),
+12358:                 core::cmp::Ordering::Greater => (RawStoreMutationAdmissionState::Stale, false),
+12359:                 core::cmp::Ordering::Equal
+12360:                     if receipt.operation() == self.intent.operation()
+12361:                         && constant_time_eq::constant_time_eq_32(
+12362:                             &receipt.request_digest(),
+12363:                             &self.intent.request_digest(),
+12364:                         ) =>
+12365:                 {
+12366:                     (RawStoreMutationAdmissionState::Replay(receipt), false)
+12367:                 }
+12368:                 core::cmp::Ordering::Equal => (RawStoreMutationAdmissionState::Stale, false),
+12369:             }
+12370:         } else {
+12371:             (
+12372:                 RawStoreMutationAdmissionState::Fresh(self.fresh_mutation()?),
+12373:                 false,
+12374:             )
+12375:         };
+12376:         self.path_scratch[self.path_page_count].copy_from_slice(page);
+12377:         self.path_page_count += 1;
+12378:         self.target_entry_index = target_entry_index as u16;
+12379:         self.replaces_existing = replaces_existing;
+12380:         self.close(admission);
+12381:         Ok(())
+12382:     }
+12383: 
+12384:     pub fn finish(self) -> Result<RawStoreMutationAdmission<'path>, RawStoreFormatError> {
+12385:         if !self.finished || self.pending.is_some() {
+12386:             return Err(RawStoreFormatError::TreeLookupWrongState);
+12387:         }
+12388:         match self
+12389:             .admission
+12390:             .ok_or(RawStoreFormatError::TreeLookupWrongState)?
+12391:         {
+12392:             RawStoreMutationAdmissionState::Fresh(fresh) => {
+12393:                 let page_count = self.path_page_count;
+12394:                 let pages = &self.path_scratch[..page_count];
+12395:                 Ok(RawStoreMutationAdmission::Fresh(RawStoreReceiptCowPath {
+12396:                     fresh,
+12397:                     pages,
+12398:                     target_entry_index: self.target_entry_index,
+12399:                     replaces_existing: self.replaces_existing,
+12400:                 }))
+12401:             }
+12402:             RawStoreMutationAdmissionState::Replay(receipt) => {
+12403:                 for page in self.path_scratch[..self.path_page_count].iter_mut() {
+12404:                     page.fill(0);
+12405:                 }
+12406:                 Ok(RawStoreMutationAdmission::Replay(receipt))
+12407:             }
+12408:             RawStoreMutationAdmissionState::Stale => {
+12409:                 for page in self.path_scratch[..self.path_page_count].iter_mut() {
+12410:                     page.fill(0);
+12411:                 }
+12412:                 Ok(RawStoreMutationAdmission::Stale)
+12413:             }
+12414:         }
+12415:     }
+12416: 
+12417:     /// Finish the Begin-time high-water check without retaining a COW path across IPC calls.
+12418:     /// Commit must run the ordinary admission again and keep that later path for its generation.

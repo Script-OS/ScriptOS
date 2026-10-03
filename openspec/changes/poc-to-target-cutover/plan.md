@@ -61,6 +61,9 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-03，Persistent RawStore）**：按STORE-1、task2.5/5.1/5.2/5.8与RawStore架构/格式核对27项，未确认新的实现缺陷；[当前证据](../raw-store-current-evidence-reconciliation/proposal.md)、[segment代际时机](../raw-store-segment-generation-contract-reconciliation/proposal.md)、[Receipt准入I/O边界](../raw-store-receipt-admission-order-contract-reconciliation/proposal.md)分别PROPOSED未实施。六组101项host tests通过，正式bin仅静态核对两Flush/owner/Ready链；完整[报告与证据](reviews/20261003-persistent-raw-store.md)分开原C3/C4 guest与本轮host结果。未改Rust/权威规格/ABI/预算/lock/task勾选，专属缓存650112KiB已清理，不代签Grow/Close/GC、普通登录/shell/app/deps或C5 apply；并行设计增量不整体入库。
+
+
 **当前独立审计（2026-10-03，Device/IRQ/DMA）**：按DEV-1、tasks 2.1/2.2/2.3/2.4与Device/D121/D124/IRQ规格核对22项。确认[DMA binding key代内约束缺口](../dma-binding-key-generation-integrity/proposal.md)，PROPOSED、未实施；IRQ active external抢占文字同因补入[原scheduler同步项](../scheduler-readiness-preemption-contract/proposal.md)。五条主线host命令73项通过，另1项隔离错误现状观察确认first key55后第二pin接受55/54；未第二次HS bind，未证明C4多pin/普通用户可达。53项HiveBase声明因host架构编译阻挡未执行，明确stable工具链的RV64 cross check通过不算tests。完整[报告与证据](reviews/20261003-device-irq-dma.md)保留初次编译失败、工具链重试、parser correction及Git输入；两个owned Cargo target共1,577,204KiB已清理。主线Rust/ABI/预算/权威正文/原tasks勾选与C5 apply未改，未跑签名/QEMU；并行M1设计保留。
 
 **当前独立审计（2026-10-03，标准流、terminal与pipeline）**：按STREAM-1/TERM-1/SHELL-1与M1第8项逐项核对20条，未确认新的实现缺陷。现有ByteSource/ByteSink tags、EntryContract和InitialCapabilityBindings仅固定静态输入；正式ByteChannel数据面、credit/EOF/BrokenStream、trusted TerminalSession/ControllerReady与ordinary并发pipeline仍归已有[C5 stream](../c5-stream-terminal-foundation/tasks.md)/[shell](../c5-native-shell-experience/tasks.md)后续门。新跑shared两条命令共16项codec tests通过，8项packaging checks复用上一轮且source/fixture相同，不计作本轮执行。完整[报告与证据](reviews/20261003-stream-terminal.md)区分AuditStream、legacy交互与M1单seat/session，不将后置FOCUS变为前置；owned Cargo target清理前76856KiB，已删除。未改Rust/ABI/原tasks勾选、normative正文或C5 apply；并行M1设计保留。
