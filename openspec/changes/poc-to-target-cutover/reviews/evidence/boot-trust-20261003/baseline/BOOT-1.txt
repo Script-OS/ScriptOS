@@ -1,0 +1,69 @@
+### BOOT-1 machine/workspace generation 与 BootServiceSet
+
+- **Status**：`ACTIVE`
+- **Progress（2026-08-24，C3 入口）**：C1/C2 phase exit 已闭合；当前第一条实现切片是
+  raw boot-slot bundle schema + host parser/verifier + authenticity-receipt seam。它必须先以
+  普通持久块输入闭合 canonical 格式、边界、对象摘要、PM/root DAG 与失败原子性，再接
+  boot-only reader；内层结构通过只产生 `StructurallyVerifiedBootBundle`。外层签名/rollback
+  与 kernel bootstrap plan、三个 root plan 子格式都通过后才允许 exact BootGeneration bind，不得借用 QEMU loader
+  bytes、旧 PM image table 或 runtime mode branch 获取证据。
+- **Progress（2026-08-24，inner bundle/auth seam）**：`shared::boot_bundle` 已实现 v1
+  authority-free canonical decoder：显式 little-endian、checked range/ceiling、zero
+  padding/reserved、唯一 PM、typed object refs、dependency coverage/duplicate/cycle 均
+  fail closed。SoS `boot_generation` 只从 authenticity receipt seam 消费 exact bytes，重算
+  domain-separated bundle/object BLAKE3-256、constant-time 比较并核对 exact ABI；成功值仍
+  不是 `BootGenerationId`/StartPermit。外层 slot 签名/rollback 与 RootImagePlan、
+  ExecutionContext、InitialHandlePlan 三个子格式是下一门，未完成前 inventory 保持
+  `Discovered`。
+- **Progress（2026-08-24，outer slot contract）**：v1 采用两个等长 SYSTEM-reserved A/B
+  slot；每槽 4096-byte canonical header 由 HiveBase machine-generation trust roster 中的
+  Ed25519 key strict 验签，签名覆盖 exact slot generation/sequence/bounds/key id/bundle
+  digest。更新顺序固定为 inactive bundle→flush→完整 header→flush→boot-control candidate
+  state→flush；选择只在两个独立验证成功的候选间执行。QEMU M1 没有硬件 monotonic
+  counter，因此只宣称 signed integrity + persistent best-effort rollback floor，明确不承诺
+  抵抗离线整盘 replay。header/roster/signature/receipt 门已经在下一项闭合；boot-control
+  exact encoding 与 protected-range authority 由 D123 固定，不再等待普通 STORE-1 superblock
+  替它决定启动布局。
+- **Progress（2026-08-24，outer authentication mechanism）**：
+  `shared::boot_slot` 已实现 4096-byte header 的 exact parser、bounded/unique trust roster、
+  Ed25519 `verify_strict`、domain-separated bundle BLAKE3-256、inner sequence/length 对账与
+  authenticity receipt 铸造。crypto 由 `boot-auth` optional feature 隔离，只在 HiveBase
+  consumer build 启用；普通 ABI/shared consumer 不承担该依赖。host 对抗测试与 HiveBase
+  RISC-V/no_std cross build 已通过。仍未实现 raw block reader、machine key roster 注入、
+  A/B boot-control state/selector 或 generation bind；这些缺口不能用测试 key/内存 bytes
+  桥接 production runtime。
+- **Decision（2026-08-25，D123 protected boot store）**：HiveBase machine generation 内嵌
+  exact `BootMachinePolicy`，只从 D121 已发现 block resources 中按 canonical resource digest
+  唯一选择 boot device，并绑定 logical block size、双 control page、A/B ranges、trust roster、
+  attempt ceiling 与 policy digest；disk/slot/枚举顺序不得选择或扩张这些事实。boot-control v1
+  固定为两个 4096-byte canonical full-state page，inactive full write + durable flush 是唯一提交点；
+  恢复只取唯一最高 valid record generation，同 generation/双坏/policy mismatch 均 recovery。
+  HiveBase 独占 protected reader/control authority，普通 block/VFS 永远排除 protected ranges；
+  driver 已运行时的 candidate/accept/fail 写入必须先 quiesce并归还 exact device lease，不允许双
+  queue owner，也不新增 ABI HandleType。当前实施顺序为 `wire decoder -> policy/selector/source
+  authority -> exact DTB block adapter -> source gateway/inventory bind`，任一 host fixture不能
+  提前宣称 raw production boot。
+- **Decision（2026-08-25，D125 machine-generation manifest/default workspace）**：formal boot
+  工件在构建期只消费唯一 canonical `MachineGenerationManifest`；它固定 exact platform resource
+  descriptor/digest、logical block size、双 control page、A/B protected slot、attempt ceiling、
+  policy epoch与Ed25519 public trust roster，并同时驱动嵌入HiveBase的typed policy和raw image
+  provisioning。signing private key只由外部builder handle持有且必须与roster对账，不得进入仓库、
+  manifest或工件。host builder与HiveBase共用一份canonical resource digest纯机制；runtime仍以
+  D121/D124事实独立复核。M1 production默认一个normal workspace，SYSTEM boot workspace不计作
+  第二个；旧guest/workspace A/B只属测试，不能写死进manifest、BootServiceSet、bootstrap ABI或
+  scheduler。这里的A/B boot slot与workspace无关。
+- **Progress（2026-08-25，control/policy/source mechanism）**：`shared::boot_control` 已固定
+  4096-byte v1 canonical encoder/decoder、CRC32C/marker/reserved/identity/in-flight 门和严格双页
+  newest selection；HiveBase `boot_store` 已实现 exact machine policy/device geometry admission、
+  policy-bound page recovery、A/B authenticity reconciliation、Candidate budget/LastGood fallback、
+  inactive full-page write+flush 线性点，以及 success/rollback 分型、失败保留 lease、exact retry
+  的 source closure authority。v1 固定一 attempt 一 lease 且
+  `source_lease_epoch = boot_attempt`。host authority fixture、shared corruption tests 与 HiveBase
+  RISC-V/no_std cross check 已通过。真实 DTB resource digest producer与boot-reserved queue backing
+  已接线；selected-source reservation与policy-bound reader现已由下述切片接入D123/D124生产类型
+  边界，policy-bound writer机制也已由下述切片完成，但尚未由完整启动编排调用。SoS private
+  gateway与 inventory
+  Bound/Frozen仍未接线，因此这里仍只是production-shaped mechanism，不是raw production boot。
+- **Decision（2026-08-25，D124 modern boot transport）**：production boot block adapter只接受
+  VirtIO MMIO `Version == 2`，不实现 Version=1/fallback/双 dispatcher。设备必须提供
+  `VERSION_1 | BLK_SIZE | FLUSH`且非 RO；M1 固定 queue 0、8-entry split ring与 direct

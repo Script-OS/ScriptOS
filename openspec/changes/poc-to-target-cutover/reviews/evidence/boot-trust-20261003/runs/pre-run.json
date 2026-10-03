@@ -1,0 +1,702 @@
+{
+  "utc": "2026-10-03T00:40:07.621143+00:00",
+  "baseline_head": "2706a0d70cdd232656a2a61047bf7146b5dcbdc8",
+  "head_before": "2706a0d70cdd232656a2a61047bf7146b5dcbdc8",
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01) (Homebrew)",
+  "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05) (Homebrew)",
+  "host_uname_m": "arm64",
+  "tracked_status_before": "",
+  "target": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+  "target_initial_absent": true,
+  "initial_du_rc": 1,
+  "env_allowlist": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "commands": [
+    [
+      "cargo",
+      "test",
+      "-p",
+      "shared",
+      "--lib",
+      "--features",
+      "machine-generation",
+      "boot_slot::tests::",
+      "--",
+      "--nocapture",
+      "--test-threads=1"
+    ],
+    [
+      "cargo",
+      "test",
+      "-p",
+      "shared",
+      "--lib",
+      "--features",
+      "machine-generation",
+      "boot_bundle::tests::",
+      "--",
+      "--nocapture",
+      "--test-threads=1"
+    ],
+    [
+      "cargo",
+      "test",
+      "-p",
+      "shared",
+      "--lib",
+      "--features",
+      "machine-generation",
+      "boot_control::tests::",
+      "--",
+      "--nocapture",
+      "--test-threads=1"
+    ],
+    [
+      "cargo",
+      "test",
+      "-p",
+      "shared",
+      "--lib",
+      "--features",
+      "machine-generation",
+      "machine_generation::tests::",
+      "--",
+      "--nocapture",
+      "--test-threads=1"
+    ],
+    [
+      "cargo",
+      "test",
+      "-p",
+      "shared",
+      "--lib",
+      "--features",
+      "machine-generation",
+      "build_provenance::tests::",
+      "--",
+      "--nocapture",
+      "--test-threads=1"
+    ],
+    [
+      "cargo",
+      "test",
+      "-p",
+      "packaging",
+      "--lib",
+      "boot_bundle::tests::",
+      "--",
+      "--nocapture",
+      "--test-threads=1"
+    ],
+    [
+      "cargo",
+      "test",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "--features",
+      "formal-c3,c4-memory-import",
+      "boot_generation::tests::exact_receipt_and_all_object_digests_verify",
+      "--",
+      "--exact",
+      "--nocapture",
+      "--test-threads=1"
+    ],
+    [
+      "cargo",
+      "test",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "--features",
+      "formal-c3,c4-memory-import",
+      "boot_generation::tests::receipt_cannot_be_replayed_over_different_bytes_length_or_sequence",
+      "--",
+      "--exact",
+      "--nocapture",
+      "--test-threads=1"
+    ],
+    [
+      "cargo",
+      "test",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "--features",
+      "formal-c3,c4-memory-import",
+      "boot_generation::tests::equal_shaped_but_wrong_receipt_digest_fails_constant_time_gate",
+      "--",
+      "--exact",
+      "--nocapture",
+      "--test-threads=1"
+    ],
+    [
+      "cargo",
+      "test",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "--features",
+      "formal-c3,c4-memory-import",
+      "boot_generation::tests::object_tamper_is_distinct_from_receipt_tamper",
+      "--",
+      "--exact",
+      "--nocapture",
+      "--test-threads=1"
+    ],
+    [
+      "cargo",
+      "test",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "--features",
+      "formal-c3,c4-memory-import",
+      "boot_generation::tests::root_abi_is_checked_after_authenticated_object_closure",
+      "--",
+      "--exact",
+      "--nocapture",
+      "--test-threads=1"
+    ],
+    [
+      "cargo",
+      "test",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "--features",
+      "formal-c3,c4-memory-import",
+      "boot_generation::tests::materialization_source_requires_the_exact_live_source_lease",
+      "--",
+      "--exact",
+      "--nocapture",
+      "--test-threads=1"
+    ],
+    [
+      "cargo",
+      "test",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "--features",
+      "formal-c3,c4-memory-import",
+      "boot_generation::tests::production_boot_producer_rejects_source_bytes_that_do_not_match_presented_digest",
+      "--",
+      "--exact",
+      "--nocapture",
+      "--test-threads=1"
+    ]
+  ],
+  "command_count": 13,
+  "source_sha256": {
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+    "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+    "crates/shared/src/lib.rs": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+    "crates/shared/src/boot_slot.rs": "0fb090b0ca57dca22f4606fa01647d4a664a9c620b24957e57eb1ff7365808bb",
+    "crates/shared/src/boot_bundle.rs": "7448db0a1d561a41af18729714a812f024a31769d3a26870313bf46563e0b458",
+    "crates/shared/src/boot_control.rs": "52eee8b15288f9d5e72429b9d3797dab4e2d6e9f52b8594331cb5c5fb2bb4a8b",
+    "crates/shared/src/machine_generation.rs": "f934f670e27790c33085596fbcc59052eb008340831d0bccdadb8d065e74fbc6",
+    "crates/shared/src/build_provenance.rs": "74dc0bcf5dca141fed071bc2311b038a63ca954d810ae7ac6e1b2844dd312bf4",
+    "crates/packaging/Cargo.toml": "ebaa07028df1d0e9b0d268e133220e81122746225995b075ea5bf6108e306234",
+    "crates/packaging/src/lib.rs": "029c4845a43d492e6ff46c145bd1a9bf2e5fc5e1a5c3cec3d38c5aac0d7be739",
+    "crates/packaging/src/boot_bundle.rs": "82cafc33ed79124237b472c76f77311c94b0cbedff781e361932c3d9f2990415",
+    "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+    "crates/sos-kernel/src/lib.rs": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+    "crates/sos-kernel/src/boot_generation.rs": "93a869bba92c0b178baafe52b40104c497c91f3cf54d8e7dffeec39fdf5d780f",
+    "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+    "crates/sos-kernel/src/boot_import_window.rs": "50261f0905658025209973c9163771e82ef37382bf22a96007118ce35dacc20a",
+    "crates/sos-kernel/src/boot_layout.rs": "0a1d2fd2e15f366cf30d572234afe12e3da6efdc498ee7ba16538154abf284d3",
+    "crates/sos-kernel/src/boot_machine_facets.rs": "0fe00e0f2bed3897fdff967c215afb2c1ffdf6f1d870b9966930b780e5c3b5ab",
+    "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+    "crates/sos-kernel/src/boot_memory_handoff.rs": "117a9f1617e4701a3cb1e969cef265618e1d555af6c555b6f0924f6cb6ae51ba",
+    "crates/hivebase/Cargo.toml": "2534caa26c5034558daf879298dd650e149018737433ef2605757a47734d3319",
+    "crates/hivebase/src/lib.rs": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+    "crates/hivebase/src/boot_store.rs": "8d8e61d148d4f6fbdef5d716277f9b1bccb612f4f3aedbee00f3608b02deac85",
+    "crates/hivebase/src/boot_kernel.rs": "4f64fb3aba1b193ab02bfd0b5510fd5aa3e5e78a14b87ceffbf798b4dd8eaf00",
+    "crates/hivebase/src/boot_kernel_entry.S": "62ccff48b5f357ed3d55fddcc88e72a3de58bef58d25e9f848f167b35caf38ac",
+    "crates/hivebase/src/boot_private_handoff.rs": "3e288d7dd57d6338c59fb891384cdbbfe49790867f981b15e59f0e12ccedc18a"
+  },
+  "features": {
+    "shared": "machine-generation implies platform-resource + boot-auth; boot-auth implies boot-handoff",
+    "packaging": "Cargo.toml dependency enables shared/machine-generation transitively; no explicit feature needed",
+    "sos-kernel": "formal-c3,c4-memory-import exactly as requested"
+  },
+  "selected_static_counts": {
+    "shared.boot_slot": 5,
+    "shared.boot_bundle": 7,
+    "shared.boot_control": 5,
+    "shared.machine_generation": 11,
+    "shared.build_provenance": 2,
+    "packaging.boot_bundle": 4,
+    "sos-kernel.boot_generation_exact": 7
+  },
+  "static_test_count": 41,
+  "declarations": {
+    "shared.boot_slot": {
+      "source": "crates/shared/src/boot_slot.rs",
+      "test_count": 5,
+      "tests": [
+        {
+          "name": "canonical_header_rejects_capacity_flags_and_nonzero_padding",
+          "test_attr_line": 410,
+          "fn_line": 411,
+          "attrs": []
+        },
+        {
+          "name": "trust_roster_rejects_zero_duplicate_and_unbounded_keys",
+          "test_attr_line": 438,
+          "fn_line": 439,
+          "attrs": []
+        },
+        {
+          "name": "strict_header_authentication_precedes_payload_verification",
+          "test_attr_line": 467,
+          "fn_line": 468,
+          "attrs": []
+        },
+        {
+          "name": "unknown_key_signature_and_bundle_tamper_fail_distinctly",
+          "test_attr_line": 481,
+          "fn_line": 482,
+          "attrs": []
+        },
+        {
+          "name": "signed_outer_and_inner_sequences_must_match",
+          "test_attr_line": 515,
+          "fn_line": 516,
+          "attrs": []
+        }
+      ]
+    },
+    "shared.boot_bundle": {
+      "source": "crates/shared/src/boot_bundle.rs",
+      "test_count": 7,
+      "tests": [
+        {
+          "name": "canonical_bundle_decodes_without_native_layout",
+          "test_attr_line": 978,
+          "fn_line": 979,
+          "attrs": []
+        },
+        {
+          "name": "noncanonical_offsets_padding_and_reserved_bits_fail_closed",
+          "test_attr_line": 992,
+          "fn_line": 993,
+          "attrs": []
+        },
+        {
+          "name": "roles_pm_and_object_kinds_are_exact",
+          "test_attr_line": 1019,
+          "fn_line": 1020,
+          "attrs": []
+        },
+        {
+          "name": "kernel_pair_is_global_unique_and_mandatory",
+          "test_attr_line": 1049,
+          "fn_line": 1050,
+          "attrs": []
+        },
+        {
+          "name": "header_version_flags_capacity_and_digest_presence_fail_closed",
+          "test_attr_line": 1087,
+          "fn_line": 1088,
+          "attrs": []
+        },
+        {
+          "name": "dependency_self_duplicate_and_cycle_fail_closed",
+          "test_attr_line": 1129,
+          "fn_line": 1130,
+          "attrs": []
+        },
+        {
+          "name": "receipt_rejects_zero_authority_facts",
+          "test_attr_line": 1198,
+          "fn_line": 1199,
+          "attrs": []
+        }
+      ]
+    },
+    "shared.boot_control": {
+      "source": "crates/shared/src/boot_control.rs",
+      "test_count": 5,
+      "tests": [
+        {
+          "name": "round_trip_and_crc32c_vector",
+          "test_attr_line": 469,
+          "fn_line": 470,
+          "attrs": []
+        },
+        {
+          "name": "rejects_header_marker_crc_padding_and_flags",
+          "test_attr_line": 475,
+          "fn_line": 476,
+          "attrs": []
+        },
+        {
+          "name": "rejects_semantic_identity_and_inflight_errors",
+          "test_attr_line": 510,
+          "fn_line": 511,
+          "attrs": []
+        },
+        {
+          "name": "parser_rejects_noncanonical_header_and_absent_identity_bytes",
+          "test_attr_line": 551,
+          "fn_line": 552,
+          "attrs": []
+        },
+        {
+          "name": "newest_selection_is_strict",
+          "test_attr_line": 591,
+          "fn_line": 592,
+          "attrs": []
+        }
+      ]
+    },
+    "shared.machine_generation": {
+      "source": "crates/shared/src/machine_generation.rs",
+      "test_count": 11,
+      "tests": [
+        {
+          "name": "provenance_policy_rejects_roster_shape_and_invalid_keys",
+          "test_attr_line": 686,
+          "fn_line": 687,
+          "attrs": []
+        },
+        {
+          "name": "provenance_policy_rejects_boot_role_collisions",
+          "test_attr_line": 728,
+          "fn_line": 729,
+          "attrs": []
+        },
+        {
+          "name": "provenance_policy_preimage_and_machine_digest_are_complete_and_sensitive",
+          "test_attr_line": 737,
+          "fn_line": 738,
+          "attrs": []
+        },
+        {
+          "name": "policy_digest_binds_each_bootstrap_catalog_binding_component",
+          "test_attr_line": 833,
+          "fn_line": 834,
+          "attrs": []
+        },
+        {
+          "name": "generic_manifest_keeps_catalog_encoding_checked_without_c4_shape",
+          "test_attr_line": 858,
+          "fn_line": 859,
+          "attrs": []
+        },
+        {
+          "name": "canonical_manifest_validates_resource_and_roster",
+          "test_attr_line": 879,
+          "fn_line": 880,
+          "attrs": []
+        },
+        {
+          "name": "policy_digest_binds_kernel_bootstrap_windows",
+          "test_attr_line": 890,
+          "fn_line": 891,
+          "attrs": []
+        },
+        {
+          "name": "policy_digest_binds_device_aperture_and_reserves_its_root_branch",
+          "test_attr_line": 923,
+          "fn_line": 924,
+          "attrs": []
+        },
+        {
+          "name": "policy_digest_binds_the_complete_boot_service_set_profile",
+          "test_attr_line": 975,
+          "fn_line": 976,
+          "attrs": []
+        },
+        {
+          "name": "generated_resource_digest_drift_fails_closed",
+          "test_attr_line": 1006,
+          "fn_line": 1007,
+          "attrs": []
+        },
+        {
+          "name": "static_policy_shape_rejects_overlap_and_ambiguous_trust_roster",
+          "test_attr_line": 1034,
+          "fn_line": 1035,
+          "attrs": []
+        }
+      ]
+    },
+    "shared.build_provenance": {
+      "source": "crates/shared/src/build_provenance.rs",
+      "test_count": 2,
+      "tests": [
+        {
+          "name": "detached_signature_binds_revision_policy_and_every_build_digest",
+          "test_attr_line": 462,
+          "fn_line": 463,
+          "attrs": []
+        },
+        {
+          "name": "parser_rejects_reserved_signature_and_roster_ambiguity",
+          "test_attr_line": 505,
+          "fn_line": 506,
+          "attrs": []
+        }
+      ]
+    },
+    "packaging.boot_bundle": {
+      "source": "crates/packaging/src/boot_bundle.rs",
+      "test_count": 4,
+      "tests": [
+        {
+          "name": "legal_two_root_bundle_roundtrips_and_digests",
+          "test_attr_line": 467,
+          "fn_line": 468,
+          "attrs": []
+        },
+        {
+          "name": "wrong_root_plan_reference_is_rejected_without_output",
+          "test_attr_line": 483,
+          "fn_line": 484,
+          "attrs": []
+        },
+        {
+          "name": "caller_object_order_is_preserved_when_references_remain_typed",
+          "test_attr_line": 495,
+          "fn_line": 496,
+          "attrs": []
+        },
+        {
+          "name": "encoding_is_deterministic",
+          "test_attr_line": 507,
+          "fn_line": 508,
+          "attrs": []
+        }
+      ]
+    },
+    "hivebase.boot_store": {
+      "source": "crates/hivebase/src/boot_store.rs",
+      "test_count": 12,
+      "tests": [
+        {
+          "name": "policy_binds_canonical_keys_ranges_and_digest",
+          "test_attr_line": 2217,
+          "fn_line": 2218,
+          "attrs": []
+        },
+        {
+          "name": "policy_read_plans_cover_only_exact_fixed_regions_and_selected_payload_prefix",
+          "test_attr_line": 2299,
+          "fn_line": 2300,
+          "attrs": []
+        },
+        {
+          "name": "control_commit_digest_and_completion_facts_are_exact",
+          "test_attr_line": 2361,
+          "fn_line": 2362,
+          "attrs": []
+        },
+        {
+          "name": "machine_manifest_rejects_overlap_wrong_geometry_and_unbounded_slots",
+          "test_attr_line": 2435,
+          "fn_line": 2436,
+          "attrs": []
+        },
+        {
+          "name": "device_admission_is_exact_and_precedes_io",
+          "test_attr_line": 2497,
+          "fn_line": 2498,
+          "attrs": []
+        },
+        {
+          "name": "control_recovery_filters_policy_and_rejects_ambiguous_generation",
+          "test_attr_line": 2525,
+          "fn_line": 2526,
+          "attrs": []
+        },
+        {
+          "name": "boot_attempt_never_wraps_the_native_clock_epoch",
+          "test_attr_line": 2552,
+          "fn_line": 2553,
+          "attrs": []
+        },
+        {
+          "name": "candidate_attempt_changes_only_after_durable_flush",
+          "test_attr_line": 2584,
+          "fn_line": 2585,
+          "attrs": []
+        },
+        {
+          "name": "exhausted_candidate_falls_back_and_payload_alias_fails_closed",
+          "test_attr_line": 2610,
+          "fn_line": 2611,
+          "attrs": []
+        },
+        {
+          "name": "payload_cannot_be_verified_before_durable_inflight_or_against_bad_bytes",
+          "test_attr_line": 2639,
+          "fn_line": 2640,
+          "attrs": []
+        },
+        {
+          "name": "authenticated_header_cannot_cross_machine_policy_authority",
+          "test_attr_line": 2676,
+          "fn_line": 2677,
+          "attrs": []
+        },
+        {
+          "name": "source_closure_preflight_is_effect_free_and_terminal_outcomes_are_disjoint",
+          "test_attr_line": 2697,
+          "fn_line": 2698,
+          "attrs": []
+        }
+      ]
+    },
+    "hivebase.boot_kernel": {
+      "source": "crates/hivebase/src/boot_kernel.rs",
+      "test_count": 4,
+      "tests": [
+        {
+          "name": "formal_time_plan_rejects_wrong_eid_fid_and_sepc_overflow_without_commit",
+          "test_attr_line": 2023,
+          "fn_line": 2024,
+          "attrs": []
+        },
+        {
+          "name": "formal_time_plan_has_canonical_reply_and_continuation",
+          "test_attr_line": 2061,
+          "fn_line": 2062,
+          "attrs": []
+        },
+        {
+          "name": "formal_rfence_reply_keeps_host_ack_private_and_preserves_other_registers",
+          "test_attr_line": 2083,
+          "fn_line": 2084,
+          "attrs": []
+        },
+        {
+          "name": "formal_stip_plan_preserves_pc_and_rmw_helpers_touch_only_vstip",
+          "test_attr_line": 2100,
+          "fn_line": 2101,
+          "attrs": []
+        }
+      ]
+    },
+    "hivebase.boot_private_handoff": {
+      "source": "crates/hivebase/src/boot_private_handoff.rs",
+      "test_count": 10,
+      "tests": [
+        {
+          "name": "runtime_materialization_zeros_whole_extent_once_and_revalidates_original_mapping",
+          "test_attr_line": 2089,
+          "fn_line": 2090,
+          "attrs": []
+        },
+        {
+          "name": "real_aperture_partial_decommit_preserves_recommitted_hole",
+          "test_attr_line": 2447,
+          "fn_line": 2448,
+          "attrs": []
+        },
+        {
+          "name": "resident_workspace_must_match_tables_before_any_leaf_is_published",
+          "test_attr_line": 2630,
+          "fn_line": 2631,
+          "attrs": []
+        },
+        {
+          "name": "resident_workspace_is_rechecked_before_and_after_source_closure",
+          "test_attr_line": 2658,
+          "fn_line": 2659,
+          "attrs": []
+        },
+        {
+          "name": "source_control_and_resident_publish_on_one_private_branch_then_source_closes",
+          "test_attr_line": 2693,
+          "fn_line": 2694,
+          "attrs": []
+        },
+        {
+          "name": "conflict_or_corruption_never_partially_mutates_tables",
+          "test_attr_line": 2760,
+          "fn_line": 2761,
+          "attrs": []
+        },
+        {
+          "name": "backing_alias_misalignment_and_oversize_are_rejected",
+          "test_attr_line": 2786,
+          "fn_line": 2787,
+          "attrs": []
+        },
+        {
+          "name": "session_correlates_bind_terminal_and_returns_exact_retry_bytes",
+          "test_attr_line": 2858,
+          "fn_line": 2859,
+          "attrs": []
+        },
+        {
+          "name": "session_rejects_uncorrelated_stale_and_cross_phase_requests",
+          "test_attr_line": 2898,
+          "fn_line": 2899,
+          "attrs": []
+        },
+        {
+          "name": "private_doorbell_functions_are_exact_and_require_zero_register_payload",
+          "test_attr_line": 2936,
+          "fn_line": 2937,
+          "attrs": []
+        }
+      ]
+    }
+  },
+  "boot_generation_exact_declarations": [
+    {
+      "name": "exact_receipt_and_all_object_digests_verify",
+      "test_attr_line": 6152,
+      "fn_line": 6153,
+      "attrs": []
+    },
+    {
+      "name": "receipt_cannot_be_replayed_over_different_bytes_length_or_sequence",
+      "test_attr_line": 6160,
+      "fn_line": 6161,
+      "attrs": []
+    },
+    {
+      "name": "equal_shaped_but_wrong_receipt_digest_fails_constant_time_gate",
+      "test_attr_line": 6193,
+      "fn_line": 6194,
+      "attrs": []
+    },
+    {
+      "name": "object_tamper_is_distinct_from_receipt_tamper",
+      "test_attr_line": 6204,
+      "fn_line": 6205,
+      "attrs": []
+    },
+    {
+      "name": "root_abi_is_checked_after_authenticated_object_closure",
+      "test_attr_line": 6217,
+      "fn_line": 6218,
+      "attrs": []
+    },
+    {
+      "name": "materialization_source_requires_the_exact_live_source_lease",
+      "test_attr_line": 6422,
+      "fn_line": 6423,
+      "attrs": []
+    },
+    {
+      "name": "production_boot_producer_rejects_source_bytes_that_do_not_match_presented_digest",
+      "test_attr_line": 16738,
+      "fn_line": 16739,
+      "attrs": []
+    }
+  ],
+  "hivebase_host_candidates": {
+    "boot_store": 12,
+    "boot_kernel": 4,
+    "boot_private_handoff": 10,
+    "status": "not selected for execution: hivebase lib unconditionally includes boot_kernel.rs, whose line 44 expands RV64 boot_kernel_entry.S without target_arch cfg; on this arm64 host the RV64 assembly is a structural host-compile blocker. This is a source-based assessment, not an observed assembler failure."
+  }
+}

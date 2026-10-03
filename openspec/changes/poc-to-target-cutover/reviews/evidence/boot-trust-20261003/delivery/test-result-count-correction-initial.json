@@ -1,0 +1,102 @@
+{
+  "command": "python3 - (read 13 files, parse regex; no Cargo/verifier execution)",
+  "argv": [
+    "python3",
+    "-"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "started_utc": "2026-10-03T00:58:02.092394+00:00",
+  "finished_utc": "2026-10-03T00:58:02.092951+00:00",
+  "rc": 0,
+  "stdin_script": "Read runs/01.stdout through runs/13.stdout; regex r\"test result:\\s*(\\d+) passed;\\s*(\\d+) failed;\\s*(\\d+) ignored\"; emit per-file tuples.",
+  "stdout_file_sha256": {
+    "runs/01.stdout": "76cc38db3e0ed1f404859bde560397ab577425324afc2bc3bc2605347971a10b",
+    "runs/02.stdout": "08b6c1a6f10183f63a604868a6b3a9b9fe9cb36341ee6b198216972c4f7d2d1c",
+    "runs/03.stdout": "eed214f21d71a994a5a72bfd751b479fbd28b3c6c8923b85ed0819adda1fee9a",
+    "runs/04.stdout": "f6e2355f69345e269bf20e716e7266363e3538d8befb904e1753a3e67005600c",
+    "runs/05.stdout": "6d3d82d10be2a56a328bbb9ced80996aafcc68e1e3b82a508454a9e3ba6078e1",
+    "runs/06.stdout": "a4c6d167e68324190d2ce874054665bd5154c99d9e9a737c002e80f06df311e7",
+    "runs/07.stdout": "b38dcd14aed83bc7bbd6c7d286bccb40d279969c3107a638591b122ca16230d1",
+    "runs/08.stdout": "dafb63e9c56433ad27cb69429fbfd2c04eb4f205931a3c3d7ff333d2fbccfaf5",
+    "runs/09.stdout": "850e15d5eda43cb6df6df1c89297e1945fed3fb01c607f00a6d946b1fa04d0de",
+    "runs/10.stdout": "8783af16fa3ddad9db81656b4c2e0de6c1bf04ce8fe028bb85f17e6b4bf0282f",
+    "runs/11.stdout": "9a74bf92f1db1c369501f1dc64f1aa55f78dca389efa94a92cc05c53a4912eda",
+    "runs/12.stdout": "35535cf7e4fe48f16122f7914074277e5c96329cce08b132aa02e6275a5460a7",
+    "runs/13.stdout": "eb56ca21ab758701c587c30ff5725c961d44b1e1c3fe9bd1ada76b6a4fb0f830"
+  },
+  "files": [
+    {
+      "file": "runs/01.stdout",
+      "parsed_rows": [],
+      "match_count": 0
+    },
+    {
+      "file": "runs/02.stdout",
+      "parsed_rows": [],
+      "match_count": 0
+    },
+    {
+      "file": "runs/03.stdout",
+      "parsed_rows": [],
+      "match_count": 0
+    },
+    {
+      "file": "runs/04.stdout",
+      "parsed_rows": [],
+      "match_count": 0
+    },
+    {
+      "file": "runs/05.stdout",
+      "parsed_rows": [],
+      "match_count": 0
+    },
+    {
+      "file": "runs/06.stdout",
+      "parsed_rows": [],
+      "match_count": 0
+    },
+    {
+      "file": "runs/07.stdout",
+      "parsed_rows": [],
+      "match_count": 0
+    },
+    {
+      "file": "runs/08.stdout",
+      "parsed_rows": [],
+      "match_count": 0
+    },
+    {
+      "file": "runs/09.stdout",
+      "parsed_rows": [],
+      "match_count": 0
+    },
+    {
+      "file": "runs/10.stdout",
+      "parsed_rows": [],
+      "match_count": 0
+    },
+    {
+      "file": "runs/11.stdout",
+      "parsed_rows": [],
+      "match_count": 0
+    },
+    {
+      "file": "runs/12.stdout",
+      "parsed_rows": [],
+      "match_count": 0
+    },
+    {
+      "file": "runs/13.stdout",
+      "parsed_rows": [],
+      "match_count": 0
+    }
+  ],
+  "total_result_rows": 0,
+  "aggregate": {
+    "passed": 0,
+    "failed": 0,
+    "ignored": 0
+  },
+  "preserved_pre_correction_delivery_checks": "delivery/delivery-checks-before-result-count-correction.json",
+  "preserved_sha256": "3b615a556dc99104fa5af6a4b7812ed9d3e0d91eac1d9b851d69d5e5d15e2bde"
+}

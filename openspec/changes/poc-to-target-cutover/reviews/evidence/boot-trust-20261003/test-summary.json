@@ -1,0 +1,1159 @@
+{
+  "baseline_head": "2706a0d70cdd232656a2a61047bf7146b5dcbdc8",
+  "head_before": "2706a0d70cdd232656a2a61047bf7146b5dcbdc8",
+  "head_after": "2706a0d70cdd232656a2a61047bf7146b5dcbdc8",
+  "source_sha256_unchanged": true,
+  "command_count": 13,
+  "actual_test_count": 41,
+  "unique_test_key": "(package,name)",
+  "unique_test_count": 41,
+  "passed": 41,
+  "failed": 0,
+  "ignored": 0,
+  "commands": [
+    {
+      "index": 1,
+      "package": "shared",
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "shared",
+        "--lib",
+        "--features",
+        "machine-generation",
+        "boot_slot::tests::",
+        "--",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:40:07.622591+00:00",
+      "utc_end": "2026-10-03T00:40:11.123139+00:00",
+      "rc": 0,
+      "stdout": "runs/01.stdout",
+      "stdout_sha256": "76cc38db3e0ed1f404859bde560397ab577425324afc2bc3bc2605347971a10b",
+      "stderr": "runs/01.stderr",
+      "stderr_sha256": "fdb4341c1eedbbef9aa4b2413def27af99f383265bef3eab731ca433ab95aa63",
+      "observed_tests": [
+        {
+          "package": "shared",
+          "name": "boot_slot::tests::authenticated::signed_outer_and_inner_sequences_must_match",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_slot.rs",
+            "fn_line": 516,
+            "test_attr_line": 515,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "boot_slot::tests::authenticated::strict_header_authentication_precedes_payload_verification",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_slot.rs",
+            "fn_line": 468,
+            "test_attr_line": 467,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "boot_slot::tests::authenticated::unknown_key_signature_and_bundle_tamper_fail_distinctly",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_slot.rs",
+            "fn_line": 482,
+            "test_attr_line": 481,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "boot_slot::tests::canonical_header_rejects_capacity_flags_and_nonzero_padding",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_slot.rs",
+            "fn_line": 411,
+            "test_attr_line": 410,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "boot_slot::tests::trust_roster_rejects_zero_duplicate_and_unbounded_keys",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_slot.rs",
+            "fn_line": 439,
+            "test_attr_line": 438,
+            "attrs": []
+          }
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "package": "shared",
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "shared",
+        "--lib",
+        "--features",
+        "machine-generation",
+        "boot_bundle::tests::",
+        "--",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:40:11.123459+00:00",
+      "utc_end": "2026-10-03T00:40:11.151402+00:00",
+      "rc": 0,
+      "stdout": "runs/02.stdout",
+      "stdout_sha256": "08b6c1a6f10183f63a604868a6b3a9b9fe9cb36341ee6b198216972c4f7d2d1c",
+      "stderr": "runs/02.stderr",
+      "stderr_sha256": "3c8746e377d8db05e3f1edb16b98865f796dee03514cd25c6983fb8218818164",
+      "observed_tests": [
+        {
+          "package": "shared",
+          "name": "boot_bundle::tests::canonical_bundle_decodes_without_native_layout",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_bundle.rs",
+            "fn_line": 979,
+            "test_attr_line": 978,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "boot_bundle::tests::dependency_self_duplicate_and_cycle_fail_closed",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_bundle.rs",
+            "fn_line": 1130,
+            "test_attr_line": 1129,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "boot_bundle::tests::header_version_flags_capacity_and_digest_presence_fail_closed",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_bundle.rs",
+            "fn_line": 1088,
+            "test_attr_line": 1087,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "boot_bundle::tests::kernel_pair_is_global_unique_and_mandatory",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_bundle.rs",
+            "fn_line": 1050,
+            "test_attr_line": 1049,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "boot_bundle::tests::noncanonical_offsets_padding_and_reserved_bits_fail_closed",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_bundle.rs",
+            "fn_line": 993,
+            "test_attr_line": 992,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "boot_bundle::tests::receipt_rejects_zero_authority_facts",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_bundle.rs",
+            "fn_line": 1199,
+            "test_attr_line": 1198,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "boot_bundle::tests::roles_pm_and_object_kinds_are_exact",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_bundle.rs",
+            "fn_line": 1020,
+            "test_attr_line": 1019,
+            "attrs": []
+          }
+        }
+      ]
+    },
+    {
+      "index": 3,
+      "package": "shared",
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "shared",
+        "--lib",
+        "--features",
+        "machine-generation",
+        "boot_control::tests::",
+        "--",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:40:11.151765+00:00",
+      "utc_end": "2026-10-03T00:40:11.180649+00:00",
+      "rc": 0,
+      "stdout": "runs/03.stdout",
+      "stdout_sha256": "eed214f21d71a994a5a72bfd751b479fbd28b3c6c8923b85ed0819adda1fee9a",
+      "stderr": "runs/03.stderr",
+      "stderr_sha256": "3c8746e377d8db05e3f1edb16b98865f796dee03514cd25c6983fb8218818164",
+      "observed_tests": [
+        {
+          "package": "shared",
+          "name": "boot_control::tests::newest_selection_is_strict",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_control.rs",
+            "fn_line": 592,
+            "test_attr_line": 591,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "boot_control::tests::parser_rejects_noncanonical_header_and_absent_identity_bytes",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_control.rs",
+            "fn_line": 552,
+            "test_attr_line": 551,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "boot_control::tests::rejects_header_marker_crc_padding_and_flags",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_control.rs",
+            "fn_line": 476,
+            "test_attr_line": 475,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "boot_control::tests::rejects_semantic_identity_and_inflight_errors",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_control.rs",
+            "fn_line": 511,
+            "test_attr_line": 510,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "boot_control::tests::round_trip_and_crc32c_vector",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/boot_control.rs",
+            "fn_line": 470,
+            "test_attr_line": 469,
+            "attrs": []
+          }
+        }
+      ]
+    },
+    {
+      "index": 4,
+      "package": "shared",
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "shared",
+        "--lib",
+        "--features",
+        "machine-generation",
+        "machine_generation::tests::",
+        "--",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:40:11.180984+00:00",
+      "utc_end": "2026-10-03T00:40:11.216819+00:00",
+      "rc": 0,
+      "stdout": "runs/04.stdout",
+      "stdout_sha256": "f6e2355f69345e269bf20e716e7266363e3538d8befb904e1753a3e67005600c",
+      "stderr": "runs/04.stderr",
+      "stderr_sha256": "3c8746e377d8db05e3f1edb16b98865f796dee03514cd25c6983fb8218818164",
+      "observed_tests": [
+        {
+          "package": "shared",
+          "name": "machine_generation::tests::canonical_manifest_validates_resource_and_roster",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/machine_generation.rs",
+            "fn_line": 880,
+            "test_attr_line": 879,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "machine_generation::tests::generated_resource_digest_drift_fails_closed",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/machine_generation.rs",
+            "fn_line": 1007,
+            "test_attr_line": 1006,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "machine_generation::tests::generic_manifest_keeps_catalog_encoding_checked_without_c4_shape",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/machine_generation.rs",
+            "fn_line": 859,
+            "test_attr_line": 858,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "machine_generation::tests::policy_digest_binds_device_aperture_and_reserves_its_root_branch",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/machine_generation.rs",
+            "fn_line": 924,
+            "test_attr_line": 923,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "machine_generation::tests::policy_digest_binds_each_bootstrap_catalog_binding_component",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/machine_generation.rs",
+            "fn_line": 834,
+            "test_attr_line": 833,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "machine_generation::tests::policy_digest_binds_kernel_bootstrap_windows",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/machine_generation.rs",
+            "fn_line": 891,
+            "test_attr_line": 890,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "machine_generation::tests::policy_digest_binds_the_complete_boot_service_set_profile",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/machine_generation.rs",
+            "fn_line": 976,
+            "test_attr_line": 975,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "machine_generation::tests::provenance_policy_preimage_and_machine_digest_are_complete_and_sensitive",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/machine_generation.rs",
+            "fn_line": 738,
+            "test_attr_line": 737,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "machine_generation::tests::provenance_policy_rejects_boot_role_collisions",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/machine_generation.rs",
+            "fn_line": 729,
+            "test_attr_line": 728,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "machine_generation::tests::provenance_policy_rejects_roster_shape_and_invalid_keys",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/machine_generation.rs",
+            "fn_line": 687,
+            "test_attr_line": 686,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "machine_generation::tests::static_policy_shape_rejects_overlap_and_ambiguous_trust_roster",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/machine_generation.rs",
+            "fn_line": 1035,
+            "test_attr_line": 1034,
+            "attrs": []
+          }
+        }
+      ]
+    },
+    {
+      "index": 5,
+      "package": "shared",
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "shared",
+        "--lib",
+        "--features",
+        "machine-generation",
+        "build_provenance::tests::",
+        "--",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:40:11.217169+00:00",
+      "utc_end": "2026-10-03T00:40:11.245403+00:00",
+      "rc": 0,
+      "stdout": "runs/05.stdout",
+      "stdout_sha256": "6d3d82d10be2a56a328bbb9ced80996aafcc68e1e3b82a508454a9e3ba6078e1",
+      "stderr": "runs/05.stderr",
+      "stderr_sha256": "3c8746e377d8db05e3f1edb16b98865f796dee03514cd25c6983fb8218818164",
+      "observed_tests": [
+        {
+          "package": "shared",
+          "name": "build_provenance::tests::detached_signature_binds_revision_policy_and_every_build_digest",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/build_provenance.rs",
+            "fn_line": 463,
+            "test_attr_line": 462,
+            "attrs": []
+          }
+        },
+        {
+          "package": "shared",
+          "name": "build_provenance::tests::parser_rejects_reserved_signature_and_roster_ambiguity",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/shared/src/build_provenance.rs",
+            "fn_line": 506,
+            "test_attr_line": 505,
+            "attrs": []
+          }
+        }
+      ]
+    },
+    {
+      "index": 6,
+      "package": "packaging",
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "packaging",
+        "--lib",
+        "boot_bundle::tests::",
+        "--",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:40:11.245697+00:00",
+      "utc_end": "2026-10-03T00:40:16.038696+00:00",
+      "rc": 0,
+      "stdout": "runs/06.stdout",
+      "stdout_sha256": "a4c6d167e68324190d2ce874054665bd5154c99d9e9a737c002e80f06df311e7",
+      "stderr": "runs/06.stderr",
+      "stderr_sha256": "2596fb9732a42177106f97f43a052d18f340ed85c6e678df02154bac77944d71",
+      "observed_tests": [
+        {
+          "package": "packaging",
+          "name": "boot_bundle::tests::caller_object_order_is_preserved_when_references_remain_typed",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/packaging/src/boot_bundle.rs",
+            "fn_line": 496,
+            "test_attr_line": 495,
+            "attrs": []
+          }
+        },
+        {
+          "package": "packaging",
+          "name": "boot_bundle::tests::encoding_is_deterministic",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/packaging/src/boot_bundle.rs",
+            "fn_line": 508,
+            "test_attr_line": 507,
+            "attrs": []
+          }
+        },
+        {
+          "package": "packaging",
+          "name": "boot_bundle::tests::legal_two_root_bundle_roundtrips_and_digests",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/packaging/src/boot_bundle.rs",
+            "fn_line": 468,
+            "test_attr_line": 467,
+            "attrs": []
+          }
+        },
+        {
+          "package": "packaging",
+          "name": "boot_bundle::tests::wrong_root_plan_reference_is_rejected_without_output",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/packaging/src/boot_bundle.rs",
+            "fn_line": 484,
+            "test_attr_line": 483,
+            "attrs": []
+          }
+        }
+      ]
+    },
+    {
+      "index": 7,
+      "package": "sos-kernel",
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "--features",
+        "formal-c3,c4-memory-import",
+        "boot_generation::tests::exact_receipt_and_all_object_digests_verify",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:40:16.039081+00:00",
+      "utc_end": "2026-10-03T00:40:31.811743+00:00",
+      "rc": 0,
+      "stdout": "runs/07.stdout",
+      "stdout_sha256": "b38dcd14aed83bc7bbd6c7d286bccb40d279969c3107a638591b122ca16230d1",
+      "stderr": "runs/07.stderr",
+      "stderr_sha256": "e1a1c0e6e1b88dd6b553fc8ac78fdc3cdf168dfac99c28d359726a36c7a22086",
+      "observed_tests": [
+        {
+          "package": "sos-kernel",
+          "name": "boot_generation::tests::exact_receipt_and_all_object_digests_verify",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/sos-kernel/src/boot_generation.rs",
+            "fn_line": 6153,
+            "test_attr_line": 6152,
+            "attrs": []
+          }
+        }
+      ]
+    },
+    {
+      "index": 8,
+      "package": "sos-kernel",
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "--features",
+        "formal-c3,c4-memory-import",
+        "boot_generation::tests::receipt_cannot_be_replayed_over_different_bytes_length_or_sequence",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:40:31.812145+00:00",
+      "utc_end": "2026-10-03T00:40:31.880652+00:00",
+      "rc": 0,
+      "stdout": "runs/08.stdout",
+      "stdout_sha256": "dafb63e9c56433ad27cb69429fbfd2c04eb4f205931a3c3d7ff333d2fbccfaf5",
+      "stderr": "runs/08.stderr",
+      "stderr_sha256": "0fe43d3e1b3db43b258e0f94d9a2f10d5430f66599fceaa9f7b3f74546cf9f7a",
+      "observed_tests": [
+        {
+          "package": "sos-kernel",
+          "name": "boot_generation::tests::receipt_cannot_be_replayed_over_different_bytes_length_or_sequence",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/sos-kernel/src/boot_generation.rs",
+            "fn_line": 6161,
+            "test_attr_line": 6160,
+            "attrs": []
+          }
+        }
+      ]
+    },
+    {
+      "index": 9,
+      "package": "sos-kernel",
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "--features",
+        "formal-c3,c4-memory-import",
+        "boot_generation::tests::equal_shaped_but_wrong_receipt_digest_fails_constant_time_gate",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:40:31.881034+00:00",
+      "utc_end": "2026-10-03T00:40:31.913877+00:00",
+      "rc": 0,
+      "stdout": "runs/09.stdout",
+      "stdout_sha256": "850e15d5eda43cb6df6df1c89297e1945fed3fb01c607f00a6d946b1fa04d0de",
+      "stderr": "runs/09.stderr",
+      "stderr_sha256": "9ac6dc951694b2ad702977a9aa8d9fe8b0bbcf37b966e398962791449cdc496b",
+      "observed_tests": [
+        {
+          "package": "sos-kernel",
+          "name": "boot_generation::tests::equal_shaped_but_wrong_receipt_digest_fails_constant_time_gate",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/sos-kernel/src/boot_generation.rs",
+            "fn_line": 6194,
+            "test_attr_line": 6193,
+            "attrs": []
+          }
+        }
+      ]
+    },
+    {
+      "index": 10,
+      "package": "sos-kernel",
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "--features",
+        "formal-c3,c4-memory-import",
+        "boot_generation::tests::object_tamper_is_distinct_from_receipt_tamper",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:40:31.914236+00:00",
+      "utc_end": "2026-10-03T00:40:31.946512+00:00",
+      "rc": 0,
+      "stdout": "runs/10.stdout",
+      "stdout_sha256": "8783af16fa3ddad9db81656b4c2e0de6c1bf04ce8fe028bb85f17e6b4bf0282f",
+      "stderr": "runs/10.stderr",
+      "stderr_sha256": "9ac6dc951694b2ad702977a9aa8d9fe8b0bbcf37b966e398962791449cdc496b",
+      "observed_tests": [
+        {
+          "package": "sos-kernel",
+          "name": "boot_generation::tests::object_tamper_is_distinct_from_receipt_tamper",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/sos-kernel/src/boot_generation.rs",
+            "fn_line": 6205,
+            "test_attr_line": 6204,
+            "attrs": []
+          }
+        }
+      ]
+    },
+    {
+      "index": 11,
+      "package": "sos-kernel",
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "--features",
+        "formal-c3,c4-memory-import",
+        "boot_generation::tests::root_abi_is_checked_after_authenticated_object_closure",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:40:31.946886+00:00",
+      "utc_end": "2026-10-03T00:40:31.979259+00:00",
+      "rc": 0,
+      "stdout": "runs/11.stdout",
+      "stdout_sha256": "9a74bf92f1db1c369501f1dc64f1aa55f78dca389efa94a92cc05c53a4912eda",
+      "stderr": "runs/11.stderr",
+      "stderr_sha256": "9ac6dc951694b2ad702977a9aa8d9fe8b0bbcf37b966e398962791449cdc496b",
+      "observed_tests": [
+        {
+          "package": "sos-kernel",
+          "name": "boot_generation::tests::root_abi_is_checked_after_authenticated_object_closure",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/sos-kernel/src/boot_generation.rs",
+            "fn_line": 6218,
+            "test_attr_line": 6217,
+            "attrs": []
+          }
+        }
+      ]
+    },
+    {
+      "index": 12,
+      "package": "sos-kernel",
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "--features",
+        "formal-c3,c4-memory-import",
+        "boot_generation::tests::materialization_source_requires_the_exact_live_source_lease",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:40:31.979600+00:00",
+      "utc_end": "2026-10-03T00:40:32.016572+00:00",
+      "rc": 0,
+      "stdout": "runs/12.stdout",
+      "stdout_sha256": "35535cf7e4fe48f16122f7914074277e5c96329cce08b132aa02e6275a5460a7",
+      "stderr": "runs/12.stderr",
+      "stderr_sha256": "8d4bf2879f881142a00f5bbdcdc17c12eff9e6b721bd39fac14e885ca505153d",
+      "observed_tests": [
+        {
+          "package": "sos-kernel",
+          "name": "boot_generation::tests::materialization_source_requires_the_exact_live_source_lease",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/sos-kernel/src/boot_generation.rs",
+            "fn_line": 6423,
+            "test_attr_line": 6422,
+            "attrs": []
+          }
+        }
+      ]
+    },
+    {
+      "index": 13,
+      "package": "sos-kernel",
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "--features",
+        "formal-c3,c4-memory-import",
+        "boot_generation::tests::production_boot_producer_rejects_source_bytes_that_do_not_match_presented_digest",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "utc_start": "2026-10-03T00:40:32.016960+00:00",
+      "utc_end": "2026-10-03T00:40:32.052424+00:00",
+      "rc": 0,
+      "stdout": "runs/13.stdout",
+      "stdout_sha256": "eb56ca21ab758701c587c30ff5725c961d44b1e1c3fe9bd1ada76b6a4fb0f830",
+      "stderr": "runs/13.stderr",
+      "stderr_sha256": "9ac6dc951694b2ad702977a9aa8d9fe8b0bbcf37b966e398962791449cdc496b",
+      "observed_tests": [
+        {
+          "package": "sos-kernel",
+          "name": "boot_generation::tests::production_boot_producer_rejects_source_bytes_that_do_not_match_presented_digest",
+          "status": "ok",
+          "declaration": {
+            "source": "crates/sos-kernel/src/boot_generation.rs",
+            "fn_line": 16739,
+            "test_attr_line": 16738,
+            "attrs": []
+          }
+        }
+      ]
+    }
+  ],
+  "host": {
+    "uname_m": "arm64",
+    "execution_scope": "host tests only; existing shared crypto fixtures sign in memory with test seeds. No external key-file read, ELF generation, signed raw-image build, QEMU or guest execution."
+  },
+  "hivebase_candidates": {
+    "boot_store": 12,
+    "boot_kernel": 4,
+    "boot_private_handoff": 10,
+    "executed": false,
+    "limitation": "Source-based assessment only: Hivebase lib unconditionally includes boot_kernel.rs:44 global_asm of RV64 assembly. No Cargo compile was attempted on this arm64 host; this is not an observed assembler failure."
+  },
+  "raw_run_files_count": 54,
+  "raw_run_files": [
+    {
+      "path": "runs/01.meta.json",
+      "bytes": 1563,
+      "sha256": "bc097cea128d250d89869e1fa90ac47fcdd2db12304885872208a227a7bbf5ef"
+    },
+    {
+      "path": "runs/01.stderr",
+      "bytes": 1942,
+      "sha256": "fdb4341c1eedbbef9aa4b2413def27af99f383265bef3eab731ca433ab95aa63"
+    },
+    {
+      "path": "runs/01.stdout",
+      "bytes": 584,
+      "sha256": "76cc38db3e0ed1f404859bde560397ab577425324afc2bc3bc2605347971a10b"
+    },
+    {
+      "path": "runs/02.meta.json",
+      "bytes": 1730,
+      "sha256": "404881fdacc77d8bc228f7f643336f8ee554ee0dbe671c41ca6df8a6a4c8991f"
+    },
+    {
+      "path": "runs/02.stderr",
+      "bytes": 1156,
+      "sha256": "3c8746e377d8db05e3f1edb16b98865f796dee03514cd25c6983fb8218818164"
+    },
+    {
+      "path": "runs/02.stdout",
+      "bytes": 671,
+      "sha256": "08b6c1a6f10183f63a604868a6b3a9b9fe9cb36341ee6b198216972c4f7d2d1c"
+    },
+    {
+      "path": "runs/03.meta.json",
+      "bytes": 1469,
+      "sha256": "67f3a6ce9858d72f53e3fd49a5669dc9ad210d31874f32a3a867fc3da0ea6e8e"
+    },
+    {
+      "path": "runs/03.stderr",
+      "bytes": 1156,
+      "sha256": "3c8746e377d8db05e3f1edb16b98865f796dee03514cd25c6983fb8218818164"
+    },
+    {
+      "path": "runs/03.stdout",
+      "bytes": 487,
+      "sha256": "eed214f21d71a994a5a72bfd751b479fbd28b3c6c8923b85ed0819adda1fee9a"
+    },
+    {
+      "path": "runs/04.meta.json",
+      "bytes": 2393,
+      "sha256": "98e7c0275b3c483d211abcc195e7b1209e3776aafc79c24a3600c5394fad8dfc"
+    },
+    {
+      "path": "runs/04.stderr",
+      "bytes": 1156,
+      "sha256": "3c8746e377d8db05e3f1edb16b98865f796dee03514cd25c6983fb8218818164"
+    },
+    {
+      "path": "runs/04.stdout",
+      "bytes": 1173,
+      "sha256": "f6e2355f69345e269bf20e716e7266363e3538d8befb904e1753a3e67005600c"
+    },
+    {
+      "path": "runs/05.meta.json",
+      "bytes": 1177,
+      "sha256": "24c4bf4a5942bc64821f87a0b3b56499b4c64d13ffa2df423bf93b36eb12dbb4"
+    },
+    {
+      "path": "runs/05.stderr",
+      "bytes": 1156,
+      "sha256": "3c8746e377d8db05e3f1edb16b98865f796dee03514cd25c6983fb8218818164"
+    },
+    {
+      "path": "runs/05.stdout",
+      "bytes": 308,
+      "sha256": "6d3d82d10be2a56a328bbb9ced80996aafcc68e1e3b82a508454a9e3ba6078e1"
+    },
+    {
+      "path": "runs/06.meta.json",
+      "bytes": 1330,
+      "sha256": "c9df1ad9b6253dd6c260c7d39cd8615a437e6cea95404bbb74481f222d2340a3"
+    },
+    {
+      "path": "runs/06.stderr",
+      "bytes": 2094,
+      "sha256": "2596fb9732a42177106f97f43a052d18f340ed85c6e678df02154bac77944d71"
+    },
+    {
+      "path": "runs/06.stdout",
+      "bytes": 429,
+      "sha256": "a4c6d167e68324190d2ce874054665bd5154c99d9e9a737c002e80f06df311e7"
+    },
+    {
+      "path": "runs/07.meta.json",
+      "bytes": 1094,
+      "sha256": "73c2e43cf92115bae7537c12d4a3eec8f911c6af7469f54bcb3b8914de19db21"
+    },
+    {
+      "path": "runs/07.stderr",
+      "bytes": 69572,
+      "sha256": "e1a1c0e6e1b88dd6b553fc8ac78fdc3cdf168dfac99c28d359726a36c7a22086"
+    },
+    {
+      "path": "runs/07.stdout",
+      "bytes": 195,
+      "sha256": "b38dcd14aed83bc7bbd6c7d286bccb40d279969c3107a638591b122ca16230d1"
+    },
+    {
+      "path": "runs/08.meta.json",
+      "bytes": 1140,
+      "sha256": "ec0f2abfab28b28a733f9cb3f20659cdd8bd5527359d246446174d99ef91557b"
+    },
+    {
+      "path": "runs/08.stderr",
+      "bytes": 68778,
+      "sha256": "0fe43d3e1b3db43b258e0f94d9a2f10d5430f66599fceaa9f7b3f74546cf9f7a"
+    },
+    {
+      "path": "runs/08.stdout",
+      "bytes": 218,
+      "sha256": "dafb63e9c56433ad27cb69429fbfd2c04eb4f205931a3c3d7ff333d2fbccfaf5"
+    },
+    {
+      "path": "runs/09.meta.json",
+      "bytes": 1132,
+      "sha256": "35352f7da54b117e428519fcae62851f6665a9391f752e85716876413ab8363d"
+    },
+    {
+      "path": "runs/09.stderr",
+      "bytes": 68778,
+      "sha256": "9ac6dc951694b2ad702977a9aa8d9fe8b0bbcf37b966e398962791449cdc496b"
+    },
+    {
+      "path": "runs/09.stdout",
+      "bytes": 214,
+      "sha256": "850e15d5eda43cb6df6df1c89297e1945fed3fb01c607f00a6d946b1fa04d0de"
+    },
+    {
+      "path": "runs/10.meta.json",
+      "bytes": 1099,
+      "sha256": "a180fae6ee2e69d24eb5695081dcb8240e577c204af79ca5f75177b5b0dfa535"
+    },
+    {
+      "path": "runs/10.stderr",
+      "bytes": 68778,
+      "sha256": "9ac6dc951694b2ad702977a9aa8d9fe8b0bbcf37b966e398962791449cdc496b"
+    },
+    {
+      "path": "runs/10.stdout",
+      "bytes": 197,
+      "sha256": "8783af16fa3ddad9db81656b4c2e0de6c1bf04ce8fe028bb85f17e6b4bf0282f"
+    },
+    {
+      "path": "runs/11.meta.json",
+      "bytes": 1117,
+      "sha256": "71bdee26a6cf834abeacb537dcc830262fa8ed4549c59423cba4e69f21468133"
+    },
+    {
+      "path": "runs/11.stderr",
+      "bytes": 68778,
+      "sha256": "9ac6dc951694b2ad702977a9aa8d9fe8b0bbcf37b966e398962791449cdc496b"
+    },
+    {
+      "path": "runs/11.stdout",
+      "bytes": 206,
+      "sha256": "9a74bf92f1db1c369501f1dc64f1aa55f78dca389efa94a92cc05c53a4912eda"
+    },
+    {
+      "path": "runs/12.meta.json",
+      "bytes": 1127,
+      "sha256": "2edd17c5a16f7314348b75143f7fbc1a3f7d44181f29103218dde51e3e48e05b"
+    },
+    {
+      "path": "runs/12.stderr",
+      "bytes": 68778,
+      "sha256": "8d4bf2879f881142a00f5bbdcdc17c12eff9e6b721bd39fac14e885ca505153d"
+    },
+    {
+      "path": "runs/12.stdout",
+      "bytes": 211,
+      "sha256": "35535cf7e4fe48f16122f7914074277e5c96329cce08b132aa02e6275a5460a7"
+    },
+    {
+      "path": "runs/13.meta.json",
+      "bytes": 1169,
+      "sha256": "e395a7144a5a5e746e2e132e4f9b04077624ab0a7d22f3f1d04b8bb8210a524c"
+    },
+    {
+      "path": "runs/13.stderr",
+      "bytes": 68778,
+      "sha256": "9ac6dc951694b2ad702977a9aa8d9fe8b0bbcf37b966e398962791449cdc496b"
+    },
+    {
+      "path": "runs/13.stdout",
+      "bytes": 232,
+      "sha256": "eb56ca21ab758701c587c30ff5725c961d44b1e1c3fe9bd1ada76b6a4fb0f830"
+    },
+    {
+      "path": "runs/cleanup-du.meta.json",
+      "bytes": 240,
+      "sha256": "86fa6bf2339218aeccddd633fec88ee9493f452647a6c93b63bef1b921f33596"
+    },
+    {
+      "path": "runs/cleanup-du.stderr",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runs/cleanup-du.stdout",
+      "bytes": 90,
+      "sha256": "1daf20be83998034ee3e28c752a8d7c249868fae9515ad5e8ebb80ed56e3cd5d"
+    },
+    {
+      "path": "runs/cleanup-rm.stderr",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runs/cleanup-rm.stdout",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runs/cleanup.json",
+      "bytes": 490,
+      "sha256": "84316ba8e7a7b9a8f9052c95e95c16618ab936851cd05e6d5332fe812a1a5581"
+    },
+    {
+      "path": "runs/commands.json",
+      "bytes": 18700,
+      "sha256": "58d25eb952f630e0d291419180728f32862cda47d4b346c4e8c5c8b32d2e7739"
+    },
+    {
+      "path": "runs/final.json",
+      "bytes": 19450,
+      "sha256": "c593532a7834569005031660b0c7c3073eb235418d7119584e55164be6e2faf3"
+    },
+    {
+      "path": "runs/initial-target-du.meta.json",
+      "bytes": 218,
+      "sha256": "e4c4a8665cd010ce9ae21e93fd32d89b3a0c16a31572618eb2bef305518e4052"
+    },
+    {
+      "path": "runs/initial-target-du.stderr",
+      "bytes": 113,
+      "sha256": "6887eb5fb66788b3469cd52e03346489a2b83a3a3d808d6fb102de4e95003c9e"
+    },
+    {
+      "path": "runs/initial-target-du.stdout",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runs/pre-run.json",
+      "bytes": 21377,
+      "sha256": "c2555fdbe89dc754b6b4886cd074f3cc6af83d41250ef6f5f8119709c6676d25"
+    },
+    {
+      "path": "runs/runner-final.json",
+      "bytes": 18276,
+      "sha256": "da551ba14ee91f60a7f66eef7711bf8cc7e32b072ba0b5ee9a50156354748689"
+    },
+    {
+      "path": "runs/runner.py",
+      "bytes": 8978,
+      "sha256": "def265ec3aa1fd4823d88c516760bb06bf9e9a5c787f998458cb6bb1be968ebd"
+    },
+    {
+      "path": "runs/test-inventory.txt",
+      "bytes": 6155,
+      "sha256": "d4d2143e3c5214ec0ed0689687932d3bef0f37e04a12dcaa399287922a29f1ef"
+    }
+  ],
+  "copy_source": "target/os-review-20261003/boot-trust-checks, byte-for-byte copy; no source raw file changed"
+}

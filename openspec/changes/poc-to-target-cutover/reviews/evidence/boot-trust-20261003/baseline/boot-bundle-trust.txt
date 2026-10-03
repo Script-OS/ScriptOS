@@ -1,0 +1,181 @@
+# BootService bundle v1.1
+
+> 状态：**versioned normative specification**。本文固定 persistent raw boot slot 中
+> `BootServiceSet` 的 canonical **内层**编码。外层 slot 的签名、key roster、A/B durable
+> commit 与 rollback floor 由 [`boot-slot-v1.1.md`](boot-slot-v1.1.md) 固定；实现不得因为
+> 内层 digest 通过就宣称 bundle 已认证。
+>
+> 当前边界（2026-08-30）：§2.6 固定的RootImagePlan v3/SystemSecret与KernelABIRevision 5已经完成
+> closed-world格式硬切。Rust producer/decoder只接受v3，五个已构建root也已用显式
+> `MemorySecurityClass::Ordinary`重建；v1/v2 plan不保留decoder。这个事实只证明格式和当前五份
+> 普通artifact闭合。另有一份固定ReadyFailed、未进入roster的Entropy SystemSecret哨兵artifact，只证明
+> 专用ELF/plan/machine-policy静态形态。C3的目标是PM/MM/block/virtio-rng/raw-store/Entropy exact六根，
+> 但当前仍须先闭合D90 production closure与Entropy真实Ready/service loop，再形成六根aggregate、signed
+> bundle与runtime；不能把哨兵计为已Ready。Package Store/Identity/Credential/bootstrap assembler只在C4
+> 的新generation中与前六根原子形成exact十根并闭合首个普通workspace。
+
+发布名遵循 [`../versioning.md`](../versioning.md)。header `version = 1` 与 digest domain
+中的 `v1` 都表示 major family 1；本次命名为 v1.1 不改变 bundle bytes。
+
+唯一 Rust wire source 为 `crates/shared/src/boot_bundle.rs`；SoS 的真实性/对象完整性
+consumer 为 `crates/sos-kernel/src/boot_generation.rs`。两者都不是 slot 签名权威。
+
+## 1. 信任与状态边界
+
+启动链必须严格分为四步：
+
+```text
+raw slot bytes
+  -> HiveBase slot bounds + authenticity/rollback verification
+  -> read-only boot source lease + BootBundleAuthenticityReceipt(exact digest/attempt/slot/trust)
+  -> HiveBase canonical KernelBootstrapPlan verification + exact kernel materialization
+  -> decision-hart-pinned SoS kernel entry from the same signed source
+  -> SoS canonical structure/object/root-plan verification + local BootGenerationId mint
+  -> private inventory Bind(exact generation + source/policy/inventory provenance)
+  -> bounded capacity preflight + resident root materialization receipt
+  -> source release/boot reader closure + complete authority reconciliation + inventory Frozen
+  -> PM-first local BootGeneration publication
+```
+
+- bundle 中不存在可自行声明 authority 的 `BootGenerationId`。header 的
+  `generation_sequence` 是被签名的 rollback-policy 输入；它不是 handle，也不能单独防止
+  回滚。
+- `BootGenerationId` 由 SoS generation authority 在真实性与全部语义验证通过后铸造，
+  并永久绑定 receipt 的完整 256-bit bundle digest。内核现有 `u64` 值只是 boot attempt
+  内的 opaque generational identity，不是 digest 截断值，也不得从磁盘字段直接构造。
+- `BootBundleAuthenticityReceipt` 只能从 HiveBase→SoS 的认证私有 handoff 消费；VU bytes、
+  Native ABI、普通 IPC 或一个同值 Rust struct 都不能铸造 receipt。
+- bundle 全局必须恰有一份 `KernelBootstrapPlan` 和一份 `KernelImageBytes`。HiveBase 只解释
+  这两个对象的 canonical load-ready/W^X/bootstrap 语义，并以 machine policy 物化当前 SoS
+  kernel；`RootProcessSpec`、initial grant 和服务 DAG 仍只由已经运行的 SoS 解释。SoS 随后对
+  exact same source 独立重算 kernel pair 与全部 root 语义，不能因为 HiveBase 已启动 kernel
+  就跳过 bundle/object digest 或 policy 绑定。
+- authenticity receipt 不是 immutable-memory lease。HiveBase 必须让 exact bundle source 在
+  SoS root 物化期间保持 boot-only/read-only、普通 VU 不可见且不受设备 DMA 写入；SoS 以
+  借用的 `BootGenerationMaterializationSource` 从这些 exact bytes 复制并 seal。blueprint
+  不含 bytes/offset，绝不能在 source 释放后触发二次 disk/package/QEMU-loader 读取。
+- 私有 handoff 另行铸造 `BootBundleSourceLeaseReceipt(boot_attempt,
+  physical_slot_generation, source_lease_epoch, bundle_bytes, bundle_digest)`；其中 epoch 是
+  HiveBase runtime lease identity，不写入本格式。SoS 要求它与 authenticity receipt 的其它
+  四项全等。Rust materialization source 不实现 Clone/Copy，由短生命周期
+  `BootGenerationMaterialization<'source, 'ledger>` 事务独占；事务成功产生 resident receipt
+  后消费 source 并结束，长期 ledger 不携带 source lifetime，buffer 才能真实回收。这只能
+  防普通内存生命周期错误，DMA/read-only 性仍必须由 HiveBase lease authority 保证。
+  SoS 在 boot attempt 内保留已消费 epoch 的单调高水位；pre-publication rollback 不回退它，
+  后续 begin 拒绝 `epoch <= high_water` 并把未消费 source 返还给 handoff owner。
+- 全部 Wired root 的 page/PTE/layout/object identity 联合提交并产生绑定 source epoch 与
+  bundle/root digest 的 resident materialization receipt 后，HiveBase 才可撤销 source lease
+  和 boot reader。中途失败先撤销未发布 materialization 并 scrub 私有页，不能以重新 hash
+  当前磁盘内容补造回执。
+- HiveBase 只认证 exact slot/range/bytes 与 machine trust/rollback policy；SoS 才解释
+  `RootProcessSpec`、对象类型、DAG、ABI、布局与 initial grants。语义验证失败发生在 `Bound`
+  以前；绑定后的物化/closure/reconciliation失败则使同一 inventory 进入 `Failed(reason)`。
+  只有 exact `Frozen` receipt 才允许 PM handoff 或普通 driver/lease。
+
+## 2. 基本编码
+
+- 全部整数为 little-endian unsigned integer；不允许 native-layout transmute。
+- v1 只接受本文定义的 exact `version/size/flags`；unknown flag、非零 reserved、额外尾部、
+  表重排和非 canonical padding 全部拒绝。ScriptOS 不为旧格式保留兼容 parser。
+- 所有 checked arithmetic 在形成 slice 前完成。v1 M1 ceiling：bundle ≤ 64 MiB、root
+  1..=16、dependency ≤ 64、object 6..=64。六个对象的下界来自至少一个 root 所需的三种
+  plan、一份 `RootImageBytes` 与全局唯一 kernel pair；不能通过 kernel/root object alias 降低。
+- metadata 表 8-byte 对齐，payload 起点 4096-byte 对齐；canonical padding 必须全零。
+
+### 2.1 Header（96 bytes）
+
+| offset | bytes | field | v1 rule |
+|---:|---:|---|---|
+| 0 | 8 | magic | ASCII `SOSBNDL1` |
+| 8 | 2 | version | `1` |
+| 10 | 2 | header_bytes | `96` |
+| 12 | 4 | flags | `0` |
+| 16 | 8 | bundle_bytes | 必须等于收到的 exact byte slice 长度 |
+| 24 | 8 | generation_sequence | 非零；只作为已认证 rollback 输入 |
+| 32 | 4 | root_count | `1..=16` |
+| 36 | 4 | dependency_count | `0..=64` |
+| 40 | 4 | object_count | `6..=64` |
+| 44 | 4 | reserved | `0` |
+| 48 | 8 | root_table_offset | canonical 值 `96` |
+| 56 | 8 | dependency_table_offset | root table exact end |
+| 64 | 8 | object_table_offset | dependency table exact end |
+| 72 | 8 | payload_offset | object table end 向上对齐到 4096 |
+| 80 | 8 | payload_bytes | `bundle_bytes - payload_offset`，非零 |
+| 88 | 8 | reserved | `0` |
+
+### 2.2 RootProcessSpec record（64 bytes）
+
+| offset | bytes | field | v1 rule |
+|---:|---:|---|---|
+| 0 | 8 | root_role_id | generation 内唯一、非零；不是路径/包名/PID |
+| 8 | 4 | flags | bit0=`PM_GENESIS`；其它 bit 必须 0 |
+| 12 | 4 | kernel_abi_revision | 必须由 SoS 与当前 exact ABI 核对 |
+| 16 | 4 | root_image_plan_object | 必须引用 `RootImagePlan` object |
+| 20 | 4 | execution_context_object | 必须引用 `ExecutionContext` object |
+| 24 | 4 | initial_handle_plan_object | 必须引用 `InitialHandlePlan` object |
+| 28 | 4 | first_dependency | 本 root 在 dependency table 的 canonical 起点 |
+| 32 | 4 | dependency_count | 本 root 的 `StartAfter` 项数 |
+| 36 | 28 | reserved | 全零 |
+
+root table 必须恰有一个 `PM_GENESIS`。PM 的 dependency_count 必须为 0；其它 root 即使
+没有服务依赖，也只能在 PM 已 StartCommit 后由 PM 持有的 exact permit 启动。role ID、
+object index 和依赖均不允许靠字符串或表外 fallback 解析。
+
+### 2.3 Dependency record（8 bytes）
+
+| offset | bytes | field | v1 rule |
+|---:|---:|---|---|
+| 0 | 4 | depends_on_root_index | root table index；不得指向自身、越界或在同一 root 内重复 |
+| 4 | 4 | reserved | `0` |
+
+各 root 的 `[first_dependency, count)` 必须按 root table 顺序无空洞、无重叠地覆盖整个
+dependency table；完整 `StartAfter` 图必须无环。表顺序不是调度策略，只是 canonical
+编码。
+
+### 2.4 Object record（64 bytes）
+
+| offset | bytes | field | v1 rule |
+|---:|---:|---|---|
+| 0 | 2 | kind | `1=RootImagePlan`、`2=ExecutionContext`、`3=InitialHandlePlan`、`4=RootImageBytes`、`5=KernelBootstrapPlan`、`6=KernelImageBytes` |
+| 2 | 2 | flags | `0` |
+| 4 | 4 | reserved | `0` |
+| 8 | 8 | offset | 位于 payload；8-byte 对齐 |
+| 16 | 8 | bytes | 非零，checked end 不越 bundle |
+| 24 | 32 | object_digest | 下述 domain-separated BLAKE3-256；不得全零 |
+| 56 | 8 | reserved | `0` |
+
+object records 必须按 offset 严格递增。第一个对象从 `payload_offset` 开始；后续对象从
+前一对象 end 向上对齐到 8 bytes 后开始；对象间及末尾对齐 padding 全零，最后一个对象的
+aligned end 必须恰等于 `bundle_bytes`。因此同一语义只有一个 canonical byte image，不能
+用重叠、别名、隐藏尾部或 parser 差异制造 polyglot bundle。
+
+object digest 的 exact 输入为：
+
+```text
+BLAKE3-256(
+  "ScriptOS BootObject v1\0" ||
+  kind:u16-le || bytes:u64-le || exact_object_bytes
+)
+```
+
+object table 中必须恰有一个 kind 5 与一个 kind 6；`KernelBootstrapPlan` 只能引用该
+`KernelImageBytes`，root plan 只能引用 kind 4，任何 kernel/root 交叉引用或同 index alias 都失败。
+每个 root 引用的三种 plan object 必须与字段规定的 kind 完全一致。root 对象的唯一
+Rust decoder source 为 `crates/shared/src/boot_root.rs`，kernel 对象的唯一 decoder source 为
+`crates/shared/src/boot_kernel.rs`；下列 schema 与 cross-object
+语义全部通过才产生 `SemanticallyVerifiedBootBundle`。该值仍**不能**自行产生
+StartPermit、`BootGenerationId` 或 inventory binding：resident/handle/object capacity
+必须先由真实 authority 全量 preflight，实际对象 generation 与 InitialGrantDigest 也只能
+在不可失败 commit 中铸造。
+
+### 2.5 KernelBootstrapPlan object
+
+SoS kernel 的构建输入可以是 ScriptOS Native ELF。进入slot的是position-independent page template；
+HiveBase不解析ELF、不查symbol也不应用relocation。kernel image可保留一张由image digest覆盖、由
+formal `_start`在任何Rust前应用的canonical `R_RISCV_RELATIVE`表；它只修正kernel内部静态指针，
+不解析依赖、不绑定外部symbol，也不授权普通root使用runtime relocation。builder必须证明所有
+source-bearing mapping在任意获准group base下仍保持正确相对引用。
+
+当前canonical offline builder只接受ELF64 little-endian、RISC-V integer `lp64`、zero-based
+`ET_DYN`，entry必须落在唯一RX load segment；拒绝`ET_EXEC`、imports、symbol relocation及除
+`symbol=0, R_RISCV_RELATIVE`以外的任意section/dynamic relocation。允许表必须不超过4096项、24字节

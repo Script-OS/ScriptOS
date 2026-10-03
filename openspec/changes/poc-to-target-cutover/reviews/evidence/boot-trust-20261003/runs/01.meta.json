@@ -1,0 +1,51 @@
+{
+  "index": 1,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "shared",
+    "--lib",
+    "--features",
+    "machine-generation",
+    "boot_slot::tests::",
+    "--",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "utc_start": "2026-10-03T00:40:07.622591+00:00",
+  "utc_end": "2026-10-03T00:40:11.123139+00:00",
+  "rc": 0,
+  "stdout_file": "01.stdout",
+  "stderr_file": "01.stderr",
+  "stdout_sha256": "76cc38db3e0ed1f404859bde560397ab577425324afc2bc3bc2605347971a10b",
+  "stderr_sha256": "fdb4341c1eedbbef9aa4b2413def27af99f383265bef3eab731ca433ab95aa63",
+  "actual_tests": [
+    {
+      "name": "boot_slot::tests::authenticated::signed_outer_and_inner_sequences_must_match",
+      "status": "ok"
+    },
+    {
+      "name": "boot_slot::tests::authenticated::strict_header_authentication_precedes_payload_verification",
+      "status": "ok"
+    },
+    {
+      "name": "boot_slot::tests::authenticated::unknown_key_signature_and_bundle_tamper_fail_distinctly",
+      "status": "ok"
+    },
+    {
+      "name": "boot_slot::tests::canonical_header_rejects_capacity_flags_and_nonzero_padding",
+      "status": "ok"
+    },
+    {
+      "name": "boot_slot::tests::trust_roster_rejects_zero_duplicate_and_unbounded_keys",
+      "status": "ok"
+    }
+  ],
+  "stdout_sha256_verified": "76cc38db3e0ed1f404859bde560397ab577425324afc2bc3bc2605347971a10b"
+}

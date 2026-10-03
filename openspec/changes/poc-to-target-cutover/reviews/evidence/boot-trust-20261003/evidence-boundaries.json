@@ -1,0 +1,9 @@
+{
+  "correction": "Original runs/final.json says no signing operation. Existing boot_slot/build_provenance unit fixtures call SigningKey::sign in memory. This means no external PKCS#8 key read or production raw-image signing, not absence of cryptographic signing inside unit tests.",
+  "sources": [
+    "crates/shared/src/boot_slot.rs:461",
+    "crates/shared/src/build_provenance.rs:457"
+  ],
+  "raw_metadata_preserved": true,
+  "no_test_rerun": true
+}

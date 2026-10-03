@@ -28,6 +28,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`identity-recovery-contract-reconciliation/`](identity-recovery-contract-reconciliation/proposal.md) | Identity recovery descriptor、Ready/窗口与当前控制面证据同步 | PROPOSED；限定两份文档，恢复实现与C5登录门不变。 |
 | [`credential-recovery-contract-reconciliation/`](credential-recovery-contract-reconciliation/proposal.md) | Credential Ready、调用窗口与当前恢复接线同步 | PROPOSED；限定三份文档，保留秘密生命周期与C5认证门。 |
 | [`package-catalog-contract-reconciliation/`](package-catalog-contract-reconciliation/proposal.md) | Package/assembler Ready、catalog Buffer预算与当前C4证据同步 | PROPOSED；限定合同/当前状态段，用户Promote与C5执行门不变。 |
+| [`boot-slot-negative-corpus-completion/`](boot-slot-negative-corpus-completion/proposal.md) | Boot slot key/signature 与 header/range 专项负例补全 | PROPOSED；限定现有测试模块，未确认认证绕过，尚未新增测试或改实现。 |
 
 逐项审计记录：[Native host 加载路径](poc-to-target-cutover/reviews/20261003-native-load-path.md)、[Buffer custody 与 D130](poc-to-target-cutover/reviews/20261003-buffer-custody-d130.md)、[WaitCore / Invocation / D90](poc-to-target-cutover/reviews/20261003-wait-core.md)、[Capability / IPC 授权链](poc-to-target-cutover/reviews/20261003-capability-authority.md)、[Native uaccess / copyout](poc-to-target-cutover/reviews/20261003-native-uaccess.md)。Buffer、capability 与 uaccess 审计没有确认新的实现修正；wait 审计确认两处机制边界缺陷及文档冲突，已分别立项，尚未实施。capability 文档同步另立项，49 个既有 tests 与一个隔离 Borrow Duplicate 补验通过不代签完整 AUTH-1；uaccess 的14项host tests也不代表真实fault/CSR验收，范围与消费者说明另立项。新增提案不改变唯一 ActiveBatch 或 apply 状态。
 
@@ -48,6 +49,8 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 [Credential enrollment/只读恢复逐项审计](poc-to-target-cutover/reviews/20261003-credential-recovery.md)核对24项固定记录、单Head、Identity来源、秘密页分类与owner收尾、真实Entry及专用准入，未确认新的实现缺陷。8命令34个唯一既有host tests通过，formal ELF 1项ignored；本轮durable测试检查64个CAS快照。Ready/调用窗口及过期当前接线说明归限定文档项，PROPOSED未实施；专属Cargo缓存已清理，不代签KDF、登录/admission或普通`/app`/`/deps`。
 
 [Package Store/catalog逐项审计](poc-to-target-cutover/reviews/20261003-package-catalog.md)核对26项record/映射、完整journal与非catalog历史闭包、独立current trust、原Invocation收尾、实际Entry及assembler消费，未确认新的实现缺陷。14命令142项唯一既有host tests通过，formal ELF1项ignored；publication durable corpus实核606次Write/Flush快照与RecoverOpen。Buffer预算/两根Ready版本及过期当前状态另立限定文档项，PROPOSED未实施；专属Cargo缓存已清理，不代签用户Promote、登录/shell或普通`/app`/`/deps`。
+
+[BOOT-1 / slot/source trust逐项审计](poc-to-target-cutover/reviews/20261003-boot-trust.md)核对24项签名/control/source/kernel pair与实际SoS准入条款，未确认新的认证绕过。13条命令41项既有host tests通过；HiveBase26项候选未执行，不宣称实际编译失败或新guest证据。slot owner的weak/malformed key、noncanonical signature与header/range语料缺口独立立项，PROPOSED未实施；原C4实际signature-bit证据与早期magic样例分开。专属Cargo缓存已删除，不改实现、启动信任根或C5 apply。
 
 C4 审计修复子 change 已完成，保留现路径及证据引用；当前[出口复核](c4-runtime-acceptance-evidence/post-repair-acceptance.md)取代旧现在时状态，不改写历史输入：
 

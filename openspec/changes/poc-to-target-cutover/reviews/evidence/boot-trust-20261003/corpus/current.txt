@@ -1,0 +1,46 @@
+# Boot trust §7 required-negative corpus 对账
+
+基线：`2706a0d70cdd232656a2a61047bf7146b5dcbdc8`。以下是声明和物理源码的只读索引；未运行测试、脚本或构建。它不判断实现是否安全，也不将限定集合里的未定位项外推为全仓不存在或 OS 漏洞。
+
+## 权威条款
+
+[boot-slot-v1.1.md](../../docs/interfaces/storage-formats/boot-slot-v1.1.md) §7，物理标题为 `## 7. 失败门`（206）；具体要求在208–214：头部格式与范围/key/signature/bundle 校验、撕裂写、A/B 选择与候选耗尽、control page canonicality、generation/attempt 溢出、flush 与 DMA quiesce 失败、protected-range overlap；任何拒绝不得产生 receipt、`BootGenerationId`、inventory bind、driver lease 或普通 block 写权限。此处按该契约组织语料，不据源码倒推或改写架构权威。
+
+## 限定检查范围与解释
+
+物理检查了 `crates/shared/src/boot_slot.rs`、`boot_control.rs` 的全部 inline `#[test]` 声明与对应解析/认证函数；`crates/hivebase/src/boot_store.rs` 测试模块内相关 policy、选择、durability、payload、source-closure 测试；`crates/hivebase/src/boot_block.rs` quiesce/flush 测试；`crates/packaging/src/raw_image.rs` 全部相关 raw image 测试；以及 `git ls-files '*.sh' '*.py'` 枚举到的 `crates/boot` formal 脚本/测试。没有审计其余全仓测试、所有调用路径、硬件行为或历史证据原件。Atlas 仅用于先 open 后的 scoped 导航；其旧/空索引结果不作为缺失证据，表内行号以本次物理文件为准。
+
+| §7 语料项 | 当前限定范围内的源码/声明证据 | 语料对账与边界 |
+|---|---|---|
+| wrong magic/version/algorithm/flags/reserved、capacity | `BootSlotHeaderView::parse` 检查 magic/version/algorithm/flags/reserved/capacity：`boot_slot.rs:74–93,111–113`。测试 `canonical_header_rejects_capacity_flags_and_nonzero_padding`：`410–435`，变异 capacity 字段 byte 16..24、flags byte 14、末尾 padding byte 4095。 | capacity、flags、reserved 有显式断言；此测试未变异 magic/version/algorithm。control page 独立有 `rejects_header_marker_crc_padding_and_flags`：`boot_control.rs:475–509`，变异 page magic byte 0、version byte 8、flags byte 14、marker 4088、reserved 320、CRC 4080；不能替代 slot header 的逐项语料。Slot algorithm 拒绝分支存在，限定测试中未定位对应变异断言。 |
+| slot 截断、长度溢出、最大 bundle 边界 | Slot parser 对 `<4096` 返回 Truncated、非4096 返回 InvalidHeader：`boot_slot.rs:67–73`；长度上限、checked-add 与末端容量检查：`117–126`。 | 在所检查的 slot 测试声明中未定位短/长 header、checked-add overflow、`MAX_BOOT_BUNDLE_BYTES` 边界变异。`boot_control.rs:511–514` 有 `MAX_BOOT_BUNDLE_BYTES+1` 的 `BootSlotIdentity::new` 语义拒绝；它不是 slot header range parser 的 max/overflow 断言。 |
+| roster unknown/duplicate 与 malformed/weak public key | roster/key 校验：`boot_slot.rs:202–217`；认证时找 key、解析 `VerifyingKey`、`verify_strict`：`224–242`。`trust_roster_rejects_zero_duplicate_and_unbounded_keys`：`438–450` 测零 key id、重复条目、全零 key id。 | `unknown_key_signature_and_bundle_tamper_fail_distinctly`：`481–500` 对未知 key id 作断言。限定 shared boot-slot corpus 未见 malformed/weak public key 的专门输入与断言，也未见 `validate_verifying_keys` 对应测试。实现使用 `VerifyingKey::from_bytes`，selected key 使用 `verify_strict`；此实现事实不等于已有负例语料。这里只记 owner-side 显式语料定位情况，不据此判定全系统漏洞。 |
+| noncanonical signature 与普通 signature mismatch | 签名解析及 `verify_strict` 调用：`boot_slot.rs:238–241`。`unknown_key_signature_and_bundle_tamper_fail_distinctly`：`494–500` 将签名首 byte `header[128] ^= 1`，期待 `SignatureMismatch`。 | 已有一般 mismatch 变异；没有在该测试中构造/断言 noncanonical scalar/signature 编码。不能以字节翻转代替指定的 noncanonical case。 |
+| bundle digest/length/sequence mismatch | `verify_boot_slot_payload` 在 slot 测试模块中；`unknown_key_signature_and_bundle_tamper_fail_distinctly`：`502–512` 翻 payload 最后一 byte，期待 `BundleDigestMismatch`；`signed_outer_and_inner_sequences_must_match`：`515–529` 将 inner sequence 写为 12，外层签名头仍含 11，期待 `BundleSequenceMismatch`。 | digest 与 sequence 有明确测试；所列测试未定位单独 length mismatch 变异。 |
+| A/B 一真一假、alias、candidate exhaustion | `BootControlPage::select_newest` 相关测试 `newest_selection_is_strict`：`boot_control.rs:591–613`，同 generation ambiguous、单个有效 control page 配一个坏 magic page选有效页、两页皆坏返回 BothInvalid。`exhausted_candidate_falls_back_and_payload_alias_fails_closed`：`boot_store.rs:2610–2637`，candidate attempts=3 后选择 LastGood，并检测 identity alias。 | control page 的单好单坏不是 A/B slot header 的 authenticated A/B 变异。boot_store exhaustion 与 alias 有明确 host fixture；限定范围未定位“两份 A/B slot 中一份认证有效、一份认证无效”的专门组合测试。 |
+| policy、attempt/generation 边界及拒绝后效应 | `machine_manifest_rejects_overlap_wrong_geometry_and_unbounded_slots`：`boot_store.rs:2435–2495`；`boot_attempt_never_wraps_the_native_clock_epoch`：`2552–2582`；`rejects_semantic_identity_and_inflight_errors`：`boot_control.rs:511–549`；`payload_cannot_be_verified_before_durable_inflight_or_against_bad_bytes`：`boot_store.rs:2639–2674`。 | 对应声明覆盖 manifest 几何/overlap、clock epoch 上限、identity/inflight 语义、非 durable transition 与 bad payload 的 fail-closed。不要把名称或 fixture 当成未列输入的额外变异覆盖。 |
+| header/bundle torn write | 契约规定写入顺序及 torn write 的失效语义：boot-slot §2/§7（52–54、208–212）。`boot_store.rs` 的 `candidate_attempt_changes_only_after_durable_flush`：`2584–2608` 测 flush 前不提交状态。 | 限定 suite 未定位按 header/payload 字节中断写入并重启恢复的 power-cut/torn-write 变异。raw image fixture 是 host 文件产物，不是设备掉电模拟。 |
+| flush unsupported/failure | boot block flush 传输相关测试位于 `boot_block.rs:1632–1779`；boot store `candidate_attempt_changes_only_after_durable_flush`：`2584–2608`，`MemoryControlIo.fail_flush=true` 后返回 `BootIoFailed` 且 authority attempt 仍为12；control completion 检查位于 `boot_store.rs:2413–2432`。 | 有 semantic host fixture 的失败及提交点断言；不是硬件 flush 故障执行证据。 |
+| DMA quiesce failure | boot block `quiesce_stops_admission_drains_exact_request_and_closes_interrupt_path`：`boot_block.rs:1782–1817` 覆盖停止接收、排空 exact request、清中断后 close；`unknown_interrupt_status_cannot_mint_quiesce_fact`：`1819–1829` 注入 interrupt status `0b100`，期望 `InterruptClosureFailed`。 | 有 quiesce 正常路径和未知中断拒绝 fixture；限定集合未定位 DMA quiesce/reset 本身失败注入。不得将 interrupt-close 拒绝改述为 DMA failure 覆盖。 |
+| packaging 与 formal gate | `raw_image.rs` 正向 `signed_header_round_trips_the_shared_authenticator`：`421–443`；`fixture_preflight_and_key_failures_create_no_raw_file`：`596–655` 测 image alignment、invalid bundle digest、untrusted signing key 及无输出。`crates/boot/test-formal-c3-qemu.py` 的 `test_success_preserves_signed_input`、`test_failure_overrides_anchor_in_same_observation`、`test_exit_without_anchor_is_failure`：`60–74`；配套 `verify-formal-c3-qemu.sh`：`23,86–132`。 | raw image tests 是 host producer/preflight，未在此定位 malformed/weak public key 或坏签名验收。C3 Python/shell 是 stage-only harness verdict/输入保全，不是 boot-slot negative corpus。`test-formal-c4-verdict.py` 的测试是 C4 多角色 verdict，不属 slot parser/auth 变异。 |
+
+## 既有 owner 侧证据备注
+
+`task-spec-audit.md:120` 是初审记录：其中当时的 guest `badsig` 只翻转 `SOSSLOT1` header magic，不构成签名负例。后续当前证据 `post-repair-acceptance.md:34` 明确记录了实际签名字节单 bit 变异、原公钥验证由 0 变为 1、并由 HS protected-store 拒绝；这是修复后独立的坏签名 guest 证据，不能被初审的旧 magic 样例覆盖或抹去。该 post-repair 索引仅静态读取，没有读取 key/raw/ELF 或解包归档，也没有重跑。两份证据都没有描述 dedicated weak/malformed-key 或 noncanonical-signature vector；本表所检查的 shared slot parser 测试也未定位这两类专项变异。
+
+## 输入 SHA-256
+
+SHA-256 针对本次读取的当前文件内容；索引没有纳入仓库密钥，也没有读取任何私钥文件。
+
+| 文件 | SHA-256 |
+|---|---|
+| `docs/interfaces/storage-formats/boot-slot-v1.1.md` | `b820ae427e56c4e7ebf8e4dfeeb7c39bfa7dfa602a88552104119124f20cf2fa` |
+| `crates/shared/src/boot_slot.rs` | `0fb090b0ca57dca22f4606fa01647d4a664a9c620b24957e57eb1ff7365808bb` |
+| `crates/shared/src/boot_control.rs` | `52eee8b15288f9d5e72429b9d3797dab4e2d6e9f52b8594331cb5c5fb2bb4a8b` |
+| `crates/hivebase/src/boot_store.rs` | `8d8e61d148d4f6fbdef5d716277f9b1bccb612f4f3aedbee00f3608b02deac85` |
+| `crates/hivebase/src/boot_block.rs` | `f3233fd46090db5c47556e52f63ce3e7b6d3c048e25fa2261531484d4a150ace` |
+| `crates/packaging/src/raw_image.rs` | `a6ed2d582cbde83797bff03c5fa903b76245a88afc93fb1a9e62af12a24780c0` |
+| `crates/boot/verify-formal-c3-qemu.sh` | `b4057d80e31b39d577c222fa39cd2e68b1324cd56d6ffe64f21525de066d0ccf` |
+| `crates/boot/test-formal-c3-qemu.py` | `bda11accbe16602abc309e6fdc0fc8002b7f9e65f3aa2c5f04db40babca0cc52` |
+| `openspec/changes/c4-runtime-acceptance-evidence/task-spec-audit.md` | `6b960b4c58239b1a1181a97752b19a50c69ffe392ac9692feb2f9f52e1e1237d` |
+| `openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md` | `e0dd4ce2f4538de8239b745fb84d6f988eee08fb392054a4f320281fd2c6fbe6` |

@@ -1,0 +1,179 @@
+{
+  "command": "python3 - (read 13 stdout files and parse test result rows)",
+  "argv": [
+    "python3",
+    "-"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "started_utc": "2026-10-03T00:58:29.377780+00:00",
+  "finished_utc": "2026-10-03T00:58:29.378408+00:00",
+  "rc": 0,
+  "parser": "Read each runs/01.stdout through runs/13.stdout and match test result:\\s*(?:ok\\.\\s*)?(\\d+) passed;\\s*(\\d+) failed;\\s*(\\d+) ignored.",
+  "files": [
+    {
+      "file": "runs/01.stdout",
+      "sha256": "76cc38db3e0ed1f404859bde560397ab577425324afc2bc3bc2605347971a10b",
+      "parsed_rows": [
+        {
+          "passed": 5,
+          "failed": 0,
+          "ignored": 0
+        }
+      ],
+      "match_count": 1
+    },
+    {
+      "file": "runs/02.stdout",
+      "sha256": "08b6c1a6f10183f63a604868a6b3a9b9fe9cb36341ee6b198216972c4f7d2d1c",
+      "parsed_rows": [
+        {
+          "passed": 7,
+          "failed": 0,
+          "ignored": 0
+        }
+      ],
+      "match_count": 1
+    },
+    {
+      "file": "runs/03.stdout",
+      "sha256": "eed214f21d71a994a5a72bfd751b479fbd28b3c6c8923b85ed0819adda1fee9a",
+      "parsed_rows": [
+        {
+          "passed": 5,
+          "failed": 0,
+          "ignored": 0
+        }
+      ],
+      "match_count": 1
+    },
+    {
+      "file": "runs/04.stdout",
+      "sha256": "f6e2355f69345e269bf20e716e7266363e3538d8befb904e1753a3e67005600c",
+      "parsed_rows": [
+        {
+          "passed": 11,
+          "failed": 0,
+          "ignored": 0
+        }
+      ],
+      "match_count": 1
+    },
+    {
+      "file": "runs/05.stdout",
+      "sha256": "6d3d82d10be2a56a328bbb9ced80996aafcc68e1e3b82a508454a9e3ba6078e1",
+      "parsed_rows": [
+        {
+          "passed": 2,
+          "failed": 0,
+          "ignored": 0
+        }
+      ],
+      "match_count": 1
+    },
+    {
+      "file": "runs/06.stdout",
+      "sha256": "a4c6d167e68324190d2ce874054665bd5154c99d9e9a737c002e80f06df311e7",
+      "parsed_rows": [
+        {
+          "passed": 4,
+          "failed": 0,
+          "ignored": 0
+        }
+      ],
+      "match_count": 1
+    },
+    {
+      "file": "runs/07.stdout",
+      "sha256": "b38dcd14aed83bc7bbd6c7d286bccb40d279969c3107a638591b122ca16230d1",
+      "parsed_rows": [
+        {
+          "passed": 1,
+          "failed": 0,
+          "ignored": 0
+        }
+      ],
+      "match_count": 1
+    },
+    {
+      "file": "runs/08.stdout",
+      "sha256": "dafb63e9c56433ad27cb69429fbfd2c04eb4f205931a3c3d7ff333d2fbccfaf5",
+      "parsed_rows": [
+        {
+          "passed": 1,
+          "failed": 0,
+          "ignored": 0
+        }
+      ],
+      "match_count": 1
+    },
+    {
+      "file": "runs/09.stdout",
+      "sha256": "850e15d5eda43cb6df6df1c89297e1945fed3fb01c607f00a6d946b1fa04d0de",
+      "parsed_rows": [
+        {
+          "passed": 1,
+          "failed": 0,
+          "ignored": 0
+        }
+      ],
+      "match_count": 1
+    },
+    {
+      "file": "runs/10.stdout",
+      "sha256": "8783af16fa3ddad9db81656b4c2e0de6c1bf04ce8fe028bb85f17e6b4bf0282f",
+      "parsed_rows": [
+        {
+          "passed": 1,
+          "failed": 0,
+          "ignored": 0
+        }
+      ],
+      "match_count": 1
+    },
+    {
+      "file": "runs/11.stdout",
+      "sha256": "9a74bf92f1db1c369501f1dc64f1aa55f78dca389efa94a92cc05c53a4912eda",
+      "parsed_rows": [
+        {
+          "passed": 1,
+          "failed": 0,
+          "ignored": 0
+        }
+      ],
+      "match_count": 1
+    },
+    {
+      "file": "runs/12.stdout",
+      "sha256": "35535cf7e4fe48f16122f7914074277e5c96329cce08b132aa02e6275a5460a7",
+      "parsed_rows": [
+        {
+          "passed": 1,
+          "failed": 0,
+          "ignored": 0
+        }
+      ],
+      "match_count": 1
+    },
+    {
+      "file": "runs/13.stdout",
+      "sha256": "eb56ca21ab758701c587c30ff5725c961d44b1e1c3fe9bd1ada76b6a4fb0f830",
+      "parsed_rows": [
+        {
+          "passed": 1,
+          "failed": 0,
+          "ignored": 0
+        }
+      ],
+      "match_count": 1
+    }
+  ],
+  "total_result_rows": 13,
+  "aggregate": {
+    "passed": 41,
+    "failed": 0,
+    "ignored": 0
+  },
+  "initial_incorrect_parse_preserved": "delivery/test-result-count-correction-initial.json",
+  "initial_parse_sha256": "84cd1bba7ecebe33b2d9a8897babea8905be59755a4f1a4c37714762307b2a5f",
+  "correction": "Initial regex omitted the “ok.” status token after “test result:”; corrected regex observes one result row from each stdout file."
+}

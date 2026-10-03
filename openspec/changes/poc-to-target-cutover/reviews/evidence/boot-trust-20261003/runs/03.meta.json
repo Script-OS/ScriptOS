@@ -1,0 +1,51 @@
+{
+  "index": 3,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "shared",
+    "--lib",
+    "--features",
+    "machine-generation",
+    "boot_control::tests::",
+    "--",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "utc_start": "2026-10-03T00:40:11.151765+00:00",
+  "utc_end": "2026-10-03T00:40:11.180649+00:00",
+  "rc": 0,
+  "stdout_file": "03.stdout",
+  "stderr_file": "03.stderr",
+  "stdout_sha256": "eed214f21d71a994a5a72bfd751b479fbd28b3c6c8923b85ed0819adda1fee9a",
+  "stderr_sha256": "3c8746e377d8db05e3f1edb16b98865f796dee03514cd25c6983fb8218818164",
+  "actual_tests": [
+    {
+      "name": "boot_control::tests::newest_selection_is_strict",
+      "status": "ok"
+    },
+    {
+      "name": "boot_control::tests::parser_rejects_noncanonical_header_and_absent_identity_bytes",
+      "status": "ok"
+    },
+    {
+      "name": "boot_control::tests::rejects_header_marker_crc_padding_and_flags",
+      "status": "ok"
+    },
+    {
+      "name": "boot_control::tests::rejects_semantic_identity_and_inflight_errors",
+      "status": "ok"
+    },
+    {
+      "name": "boot_control::tests::round_trip_and_crc32c_vector",
+      "status": "ok"
+    }
+  ],
+  "stdout_sha256_verified": "eed214f21d71a994a5a72bfd751b479fbd28b3c6c8923b85ed0819adda1fee9a"
+}

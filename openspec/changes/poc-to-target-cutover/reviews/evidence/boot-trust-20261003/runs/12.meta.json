@@ -1,0 +1,36 @@
+{
+  "index": 12,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "sos-kernel",
+    "--lib",
+    "--features",
+    "formal-c3,c4-memory-import",
+    "boot_generation::tests::materialization_source_requires_the_exact_live_source_lease",
+    "--",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "utc_start": "2026-10-03T00:40:31.979600+00:00",
+  "utc_end": "2026-10-03T00:40:32.016572+00:00",
+  "rc": 0,
+  "stdout_file": "12.stdout",
+  "stderr_file": "12.stderr",
+  "stdout_sha256": "35535cf7e4fe48f16122f7914074277e5c96329cce08b132aa02e6275a5460a7",
+  "stderr_sha256": "8d4bf2879f881142a00f5bbdcdc17c12eff9e6b721bd39fac14e885ca505153d",
+  "actual_tests": [
+    {
+      "name": "boot_generation::tests::materialization_source_requires_the_exact_live_source_lease",
+      "status": "ok"
+    }
+  ],
+  "stdout_sha256_verified": "35535cf7e4fe48f16122f7914074277e5c96329cce08b132aa02e6275a5460a7"
+}

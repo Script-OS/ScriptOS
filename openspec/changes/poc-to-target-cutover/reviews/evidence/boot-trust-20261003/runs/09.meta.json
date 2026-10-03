@@ -1,0 +1,36 @@
+{
+  "index": 9,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "sos-kernel",
+    "--lib",
+    "--features",
+    "formal-c3,c4-memory-import",
+    "boot_generation::tests::equal_shaped_but_wrong_receipt_digest_fails_constant_time_gate",
+    "--",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "utc_start": "2026-10-03T00:40:31.881034+00:00",
+  "utc_end": "2026-10-03T00:40:31.913877+00:00",
+  "rc": 0,
+  "stdout_file": "09.stdout",
+  "stderr_file": "09.stderr",
+  "stdout_sha256": "850e15d5eda43cb6df6df1c89297e1945fed3fb01c607f00a6d946b1fa04d0de",
+  "stderr_sha256": "9ac6dc951694b2ad702977a9aa8d9fe8b0bbcf37b966e398962791449cdc496b",
+  "actual_tests": [
+    {
+      "name": "boot_generation::tests::equal_shaped_but_wrong_receipt_digest_fails_constant_time_gate",
+      "status": "ok"
+    }
+  ],
+  "stdout_sha256_verified": "850e15d5eda43cb6df6df1c89297e1945fed3fb01c607f00a6d946b1fa04d0de"
+}

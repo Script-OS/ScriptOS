@@ -1,0 +1,7 @@
+
+running 2 tests
+test build_provenance::tests::detached_signature_binds_revision_policy_and_every_build_digest ... ok
+test build_provenance::tests::parser_rejects_reserved_signature_and_roster_ambiguity ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 267 filtered out; finished in 0.00s
+

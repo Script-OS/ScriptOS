@@ -1,0 +1,36 @@
+{
+  "index": 8,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "sos-kernel",
+    "--lib",
+    "--features",
+    "formal-c3,c4-memory-import",
+    "boot_generation::tests::receipt_cannot_be_replayed_over_different_bytes_length_or_sequence",
+    "--",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "utc_start": "2026-10-03T00:40:31.812145+00:00",
+  "utc_end": "2026-10-03T00:40:31.880652+00:00",
+  "rc": 0,
+  "stdout_file": "08.stdout",
+  "stderr_file": "08.stderr",
+  "stdout_sha256": "dafb63e9c56433ad27cb69429fbfd2c04eb4f205931a3c3d7ff333d2fbccfaf5",
+  "stderr_sha256": "0fe43d3e1b3db43b258e0f94d9a2f10d5430f66599fceaa9f7b3f74546cf9f7a",
+  "actual_tests": [
+    {
+      "name": "boot_generation::tests::receipt_cannot_be_replayed_over_different_bytes_length_or_sequence",
+      "status": "ok"
+    }
+  ],
+  "stdout_sha256_verified": "dafb63e9c56433ad27cb69429fbfd2c04eb4f205931a3c3d7ff333d2fbccfaf5"
+}

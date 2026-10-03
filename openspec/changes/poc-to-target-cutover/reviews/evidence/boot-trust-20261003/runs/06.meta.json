@@ -1,0 +1,45 @@
+{
+  "index": 6,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "packaging",
+    "--lib",
+    "boot_bundle::tests::",
+    "--",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "utc_start": "2026-10-03T00:40:11.245697+00:00",
+  "utc_end": "2026-10-03T00:40:16.038696+00:00",
+  "rc": 0,
+  "stdout_file": "06.stdout",
+  "stderr_file": "06.stderr",
+  "stdout_sha256": "a4c6d167e68324190d2ce874054665bd5154c99d9e9a737c002e80f06df311e7",
+  "stderr_sha256": "2596fb9732a42177106f97f43a052d18f340ed85c6e678df02154bac77944d71",
+  "actual_tests": [
+    {
+      "name": "boot_bundle::tests::caller_object_order_is_preserved_when_references_remain_typed",
+      "status": "ok"
+    },
+    {
+      "name": "boot_bundle::tests::encoding_is_deterministic",
+      "status": "ok"
+    },
+    {
+      "name": "boot_bundle::tests::legal_two_root_bundle_roundtrips_and_digests",
+      "status": "ok"
+    },
+    {
+      "name": "boot_bundle::tests::wrong_root_plan_reference_is_rejected_without_output",
+      "status": "ok"
+    }
+  ],
+  "stdout_sha256_verified": "a4c6d167e68324190d2ce874054665bd5154c99d9e9a737c002e80f06df311e7"
+}

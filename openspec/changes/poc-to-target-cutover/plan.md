@@ -105,6 +105,8 @@ C4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体
 
 **当前独立审计（2026-10-03，Package Store / catalog）**：按PKG-1、task4.1–4.5/5.1/5.3及record/object/journal/catalog核对26项，未确认新的实现修正。已补的非catalog成功历史在Ready前遍历完整闭包，错误invalidate；current trust保持独立。catalog文档的Buffer ceiling0/现行1、Package grant/Ready4/现行5、assembler5/现行6及服务未接/C4未达的当前说明，归[限定合同/证据同步项](../package-catalog-contract-reconciliation/proposal.md)，PROPOSED未实施。14命令142项唯一既有host tests通过、formal ELF1 ignored；原publication durable两项中的606个Write/Flush快照与RecoverOpen仍为host盘模型，不代签Promote Endpoint或物理掉电。[逐项报告及保全证据](reviews/20261003-package-catalog.md)保存原日志、baseline输入、声明与清理；专属target初始不存在、清理前702280KiB，已删除。无Rust/权威正文/新测试/ELF/签名链/QEMU/cross/worktree改动，不重复原C4出口，不授首用户登录/shell、普通`/app`/`/deps`或长期PKG-1 VERIFIED；C5设计门/apply不变。
 
+**当前独立审计（2026-10-03，BOOT-1 / slot/source trust）**：按D123/D125/D131及slot/bundle合同核对24项外层认证、control选择、source lease、kernel pair与实际SoS准入，未确认新的认证绕过。13命令41项既有host tests通过，无失败/ignored；HiveBase26项候选仅有声明、未执行，arm64/RV64汇编结构判断不作实际编译失败。slot owner专项key/signature与header/range验证缺口归[语料补全项](../boot-slot-negative-corpus-completion/proposal.md)，PROPOSED、未新增测试或改实现。早期magic负例与post-repair实际signature-bit/HS拒绝证据已分开，[逐项报告及Git证据](reviews/20261003-boot-trust.md)保全原始/更正库存、日志、基线及清理；专属target初始不存在、清理前1087044KiB、已删除。没有新签名raw/ELF/QEMU或硬件DMA/flush验收，不重开C4、不授完整BOOT-1 VERIFIED或登录/shell、普通`/app`/`/deps`，C5设计门/apply不变。
+
 **范围闸门（2026-09-09，临时§137）**：允许分别构建并验证四新root工件；只有四domain/staging、
 catalog/profile、初始授权、内核准入/回收和实际资源预算共同闭合后，才运行exact十一根test generation。
 所有新格式共用host/VU的单一wire source，不在kernel引入包解析、依赖求解或业务authority。

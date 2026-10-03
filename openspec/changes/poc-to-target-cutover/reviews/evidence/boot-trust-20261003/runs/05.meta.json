@@ -1,0 +1,39 @@
+{
+  "index": 5,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "shared",
+    "--lib",
+    "--features",
+    "machine-generation",
+    "build_provenance::tests::",
+    "--",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-trust-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "utc_start": "2026-10-03T00:40:11.217169+00:00",
+  "utc_end": "2026-10-03T00:40:11.245403+00:00",
+  "rc": 0,
+  "stdout_file": "05.stdout",
+  "stderr_file": "05.stderr",
+  "stdout_sha256": "6d3d82d10be2a56a328bbb9ced80996aafcc68e1e3b82a508454a9e3ba6078e1",
+  "stderr_sha256": "3c8746e377d8db05e3f1edb16b98865f796dee03514cd25c6983fb8218818164",
+  "actual_tests": [
+    {
+      "name": "build_provenance::tests::detached_signature_binds_revision_policy_and_every_build_digest",
+      "status": "ok"
+    },
+    {
+      "name": "build_provenance::tests::parser_rejects_reserved_signature_and_roster_ambiguity",
+      "status": "ok"
+    }
+  ],
+  "stdout_sha256_verified": "6d3d82d10be2a56a328bbb9ced80996aafcc68e1e3b82a508454a9e3ba6078e1"
+}

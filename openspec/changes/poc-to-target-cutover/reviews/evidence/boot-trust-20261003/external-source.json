@@ -1,0 +1,12 @@
+{
+  "source": "/Users/lordcasser/.cargo/registry/src/mirrors.ustc.edu.cn-38d0e5eb5da2abae/ed25519-dalek-3.0.0/src/verifying.rs",
+  "crate": "ed25519-dalek",
+  "version": "3.0.0",
+  "source_bytes": 26908,
+  "source_sha256": "f3cd43f2968f09f513591c9e2ebc8939e2d578ff5492c6b9e4f72e89366667e5",
+  "first_line": 367,
+  "last_line": 390,
+  "output": "baseline/dalek-verify-strict.txt",
+  "slice_sha256": "6cf471e91493b513657f706329937d4a5d3dc2dd5ca39d35f61d6d9ffd5ce0c9",
+  "boundary": "Local dependency source read only; not a newly executed weak-key fixture."
+}

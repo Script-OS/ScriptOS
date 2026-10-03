@@ -1,0 +1,30 @@
+[
+  {
+    "command": "openspec validate boot-slot-negative-corpus-completion --strict",
+    "argv": [
+      "openspec",
+      "validate",
+      "boot-slot-negative-corpus-completion",
+      "--strict"
+    ],
+    "rc": 0,
+    "started_utc": "2026-10-03T00:53:19.360822+00:00",
+    "finished_utc": "2026-10-03T00:53:19.603948+00:00",
+    "stdout_file": "delivery/strict-child.stdout",
+    "stderr_file": "delivery/strict-child.stderr"
+  },
+  {
+    "command": "openspec validate poc-to-target-cutover --strict",
+    "argv": [
+      "openspec",
+      "validate",
+      "poc-to-target-cutover",
+      "--strict"
+    ],
+    "rc": 0,
+    "started_utc": "2026-10-03T00:53:19.604211+00:00",
+    "finished_utc": "2026-10-03T00:53:19.743376+00:00",
+    "stdout_file": "delivery/strict-umbrella.stdout",
+    "stderr_file": "delivery/strict-umbrella.stderr"
+  }
+]
