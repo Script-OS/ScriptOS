@@ -1,0 +1,33 @@
+{
+  "number": 2,
+  "checkout": "root",
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "package": "sos-kernel",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "sos-kernel",
+    "--lib",
+    "--features",
+    "formal-c3,c4-memory-import",
+    "memory_control::tests::active_dispatch_projects_observes_cancels_and_acknowledges_exact_reservation",
+    "--",
+    "--exact",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-runtime-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T03:17:47Z",
+  "end_utc": "2026-10-03T03:18:02Z",
+  "rc": 0,
+  "diagnostic_observation": false,
+  "stdout_file": "02.stdout",
+  "stderr_file": "02.stderr",
+  "stdout_sha256": "2cd7fbf29acc25d622779ee702c943ef9f76c4aedc5b867853ecea2da9baf31d",
+  "stderr_sha256": "23e275072339d88f9bbdfc63659b7529108c26221bb3ef592a757af285336f6a"
+}

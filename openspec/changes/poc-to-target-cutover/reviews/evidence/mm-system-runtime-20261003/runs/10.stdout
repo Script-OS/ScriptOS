@@ -1,0 +1,8 @@
+
+running 1 test
+test boot_generation::tests::review_bulk_profile_second_request_observation ... KERNEL_BULK_PROFILE_DIAGNOSTIC status=0 request_id=2 profile_key=17
+KERNEL_BULK_PROFILE_DIAGNOSTIC distinct_buffers=true same_owner_mapping=true first_deadline=1150 second_deadline=1155 provider_mappings=2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1092 filtered out; finished in 0.07s
+

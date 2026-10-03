@@ -1,0 +1,32 @@
+{
+  "number": 1,
+  "checkout": "root",
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "package": "scriptos-system-services",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "scriptos-system-services",
+    "--lib",
+    "--features",
+    "c4-memory-import",
+    "mm_registry::tests::",
+    "--",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-runtime-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T03:17:39Z",
+  "end_utc": "2026-10-03T03:17:47Z",
+  "rc": 0,
+  "diagnostic_observation": false,
+  "stdout_file": "01.stdout",
+  "stderr_file": "01.stderr",
+  "stdout_sha256": "33b79271f3c3557868e4bdac28d290317c7abfccecd91330efbfbb360bc68b86",
+  "stderr_sha256": "dcac334e382c18f1216d3813c94c93256d0f89666eecaa79c73e5ac23783bf49"
+}

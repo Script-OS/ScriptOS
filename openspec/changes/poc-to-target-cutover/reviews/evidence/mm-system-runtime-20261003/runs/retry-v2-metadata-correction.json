@@ -1,0 +1,25 @@
+{
+  "utc": "2026-10-03T03:32:04.691219+00:00",
+  "reason": "The first derived selected-test parser incorrectly required an exact whole stdout line; libtest appends println output to the test status line. Raw stdout/stderr are unchanged.",
+  "previous_summary_sha256": "0f980b09358bda1830f81423133d6c0969c04271ab5000ab85b054d9bda04ae7",
+  "initial_summary_file": "retry-v2-summary.initial.json",
+  "corrected_files": [
+    {
+      "file": "09.json",
+      "previous_sha256": "619f3ef7dcb7762373224dddde798d83ce22891835f6beffd2f9c975a28c8b85",
+      "corrected_sha256": "9a6769743d9a80258527ef3d9512363f0bc57271cbe3ed747497dccda5952259",
+      "selected": true,
+      "passed": false,
+      "diagnostic_seen": false
+    },
+    {
+      "file": "10.json",
+      "previous_sha256": "bf6e68a9e3e89fde8d072637fa2b9ff72bd91bf92eb1f75db05192212d57a55d",
+      "corrected_sha256": "ceabc3f71a5b366c1343fb5061ef4ac27b5168964d935204de066bcf77b1193f",
+      "selected": true,
+      "passed": true,
+      "diagnostic_seen": true
+    }
+  ],
+  "corrected_summary_sha256": "cf4a21c221c280371a8dee4d570166e4b24986f39f5cd76368fb3f6b2c83a2ef"
+}

@@ -1,0 +1,50 @@
+{
+  "head": "277731d4afc15872a4e798809cbfee8bfc568925",
+  "openspec_cli_version": "1.11.0",
+  "commands_run_sequentially": true,
+  "validated_changes": [
+    "bulk-profile-single-publication",
+    "poc-to-target-cutover"
+  ],
+  "input_sha256": {
+    "openspec/changes/bulk-profile-single-publication/proposal.md": "698388f9a0aebb1cdd3a680ad8761a725c728f04a9dde6dcb1513500dfdd7b19",
+    "openspec/changes/bulk-profile-single-publication/design.md": "5510a4ae4ccdda04b669ca49d5bc734c1cb0835d40996fc555392a482ec0df68",
+    "openspec/changes/bulk-profile-single-publication/tasks.md": "70dc39eef61bee544d6305ffe13e948ed33d4c22920605db29cff097f422732d"
+  },
+  "script": "delivery-check.py",
+  "script_sha256": "fb53dfcab8e9c0961d188ecc35f01f6ff37271d2595f5b48871dff2abff52135",
+  "runs": [
+    {
+      "argv": [
+        "openspec",
+        "validate",
+        "bulk-profile-single-publication",
+        "--strict"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "start_utc": "2026-10-03T03:47:48Z",
+      "end_utc": "2026-10-03T03:47:48Z",
+      "rc": 0,
+      "stdout_file": "validate-bulk-profile-single-publication.stdout",
+      "stdout_sha256": "e6f91253f919f2738359e228afd1a41c49e9b3ee4260b1c973578e23d7f34766",
+      "stderr_file": "validate-bulk-profile-single-publication.stderr",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "argv": [
+        "openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "start_utc": "2026-10-03T03:47:48Z",
+      "end_utc": "2026-10-03T03:47:48Z",
+      "rc": 0,
+      "stdout_file": "validate-poc-to-target-cutover.stdout",
+      "stdout_sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440",
+      "stderr_file": "validate-poc-to-target-cutover.stderr",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ]
+}

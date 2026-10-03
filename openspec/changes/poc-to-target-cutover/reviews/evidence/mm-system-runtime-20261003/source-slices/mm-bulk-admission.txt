@@ -1,0 +1,177 @@
+    pub fn prepare_degraded_bulk_buffer_window_reservation(
+        &mut self,
+        caller: ReceivedCallerIdentity,
+        request: MmSystemMemoryRequestId,
+        profile_key: BulkBufferProfileKey,
+    ) -> Result<MmRuntimeLayoutReserveDecision, MmRuntimeLayoutError> {
+        if self.phase != MmBootRegistryPhase::Active {
+            return Err(MmRuntimeLayoutError::NotActive);
+        }
+        let (owner_layout_index, requester) = self.resolve_requester(caller)?;
+        let header = self
+            .header
+            .expect("an Active registry always retains its import header");
+
+        for slot in self.runtime_layouts.iter().copied() {
+            let record = match slot {
+                MmRuntimeLayoutSlot::Projecting(record)
+                | MmRuntimeLayoutSlot::Reserved(record)
+                | MmRuntimeLayoutSlot::ReleasePending(record) => record,
+                MmRuntimeLayoutSlot::Vacant { .. } | MmRuntimeLayoutSlot::Retired => continue,
+            };
+            if record.requester != requester || record.request != request {
+                continue;
+            }
+            if record
+                .bulk_buffer_target()
+                .is_none_or(|target| target.profile.profile_key != profile_key.raw())
+            {
+                return Err(MmRuntimeLayoutError::StaleRequest);
+            }
+            let target = self.bulk_buffer_window_target(caller, profile_key)?;
+            if !bulk_runtime_request_matches(record, target) {
+                return Err(MmRuntimeLayoutError::StaleRequest);
+            }
+            return match slot {
+                MmRuntimeLayoutSlot::Projecting(_) => Ok(MmRuntimeLayoutReserveDecision::Project(
+                    PreparedMmRuntimeLayoutProjection { record },
+                )),
+                MmRuntimeLayoutSlot::Reserved(_) if record.bulk_buffer_handle().is_some() => {
+                    Ok(MmRuntimeLayoutReserveDecision::Ready(record))
+                }
+                MmRuntimeLayoutSlot::Reserved(_) | MmRuntimeLayoutSlot::ReleasePending(_) => {
+                    Err(MmRuntimeLayoutError::WrongPhase)
+                }
+                MmRuntimeLayoutSlot::Vacant { .. } | MmRuntimeLayoutSlot::Retired => unreachable!(),
+            };
+        }
+        if self
+            .last_runtime_releases
+            .iter()
+            .flatten()
+            .any(|record| record.requester == requester && record.request == request)
+        {
+            return Err(MmRuntimeLayoutError::StaleRequest);
+        }
+        if self.runtime_layouts.iter().copied().any(|slot| {
+            matches!(
+                slot,
+                MmRuntimeLayoutSlot::Projecting(record)
+                    | MmRuntimeLayoutSlot::ReleasePending(record)
+                    if record.requester == requester
+            )
+        }) {
+            return Err(MmRuntimeLayoutError::WrongPhase);
+        }
+        if self.next_layout_operation == 0 {
+            return Err(MmRuntimeLayoutError::CapacityExceeded);
+        }
+        #[cfg(feature = "c4-memory-import")]
+        self.require_no_pending_anonymous(requester)?;
+        let target = self.bulk_buffer_window_target(caller, profile_key)?;
+        if target.requester != requester {
+            return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+        }
+
+        let owner_layout = self.layouts[owner_layout_index]
+            .as_ref()
+            .expect("the authenticated owner layout must exist");
+        if owner_layout
+            .requester
+            .is_some_and(|bound| bound != requester)
+        {
+            return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+        }
+        let aborted = owner_layout.retryable_abort;
+        if let Some(aborted) =
+            aborted.filter(|aborted| aborted.requester == requester && aborted.request == request)
+        {
+            if !bulk_runtime_request_matches(aborted, target) {
+                return Err(MmRuntimeLayoutError::StaleRequest);
+            }
+        } else if request.raw() <= owner_layout.request_high_water {
+            return Err(MmRuntimeLayoutError::StaleRequest);
+        }
+
+        let slot_index = self
+            .runtime_layouts
+            .iter()
+            .position(|slot| matches!(slot, MmRuntimeLayoutSlot::Vacant { .. }))
+            .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
+        let generation = match self.runtime_layouts[slot_index] {
+            MmRuntimeLayoutSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("the selected runtime layout slot must be vacant"),
+        };
+        let profile = target.profile;
+        let provider_layout_index = profile.provider_root_index as usize;
+        if provider_layout_index == owner_layout_index {
+            return Err(MmRuntimeLayoutError::WrongPhase);
+        }
+        #[cfg(feature = "c4-memory-import")]
+        let memory_usage =
+            self.preflight_runtime_virtual_charge(owner_layout_index, target.length())?;
+        let (mut rng, entropy_binding_digest) = degraded_bulk_layout_rng(
+            header,
+            requester,
+            request,
+            target,
+            profile.provider_address_space,
+            profile.provider_layout_generation,
+        );
+        let provider_layout = self
+            .layouts
+            .get_mut(provider_layout_index)
+            .and_then(Option::as_mut)
+            .ok_or(MmRuntimeLayoutError::WrongPhase)?;
+        let region = provider_layout
+            .regions
+            .place(
+                RegionKind::Shared,
+                target.length(),
+                layout_core::PAGE_SIZE,
+                MM_BULK_BUFFER_LAYOUT_GUARD_BYTES,
+                MM_BULK_BUFFER_LAYOUT_GUARD_BYTES,
+                provider_layout.window_start,
+                provider_layout.window_end,
+                &mut rng,
+            )
+            .map_err(runtime_layout_error)?;
+        let operation = MmLayoutOperationId(self.next_layout_operation);
+        self.next_layout_operation = self.next_layout_operation.checked_add(1).unwrap_or(0);
+        let previous_request_high_water = self.layouts[owner_layout_index]
+            .as_ref()
+            .expect("the authenticated owner layout must remain present")
+            .request_high_water;
+        let record = MmRuntimeLayoutReservation {
+            id: VirtualLayoutReservationId::new(slot_index as u32, generation)
+                .expect("vacant runtime layout generations are never zero"),
+            operation,
+            requester,
+            request,
+            previous_request_high_water,
+            boot_generation: header.generation,
+            request_address_space: target.owner_address_space,
+            address_space: profile.provider_address_space,
+            layout_generation: profile.provider_layout_generation,
+            region,
+            purpose: MmRuntimeLayoutPurpose::BulkBuffer {
+                target,
+                buffer: None,
+            },
+            entropy_quality: 0,
+            entropy_binding_digest,
+        };
+        let owner_layout = self.layouts[owner_layout_index]
+            .as_mut()
+            .expect("the authenticated owner layout must remain present");
+        owner_layout.requester = Some(requester);
+        owner_layout.request_high_water = request.raw();
+        owner_layout.retryable_abort = None;
+        #[cfg(feature = "c4-memory-import")]
+        {
+            owner_layout.memory_usage = memory_usage;
+        }
+        self.runtime_layouts[slot_index] = MmRuntimeLayoutSlot::Projecting(record);
+        Ok(MmRuntimeLayoutReserveDecision::Project(
+            PreparedMmRuntimeLayoutProjection { record },
+        ))

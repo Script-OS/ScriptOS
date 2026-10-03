@@ -1,0 +1,6 @@
+{
+  "run": "11.json",
+  "pre": "11-pre.json",
+  "post": "11-post.json",
+  "executed_and_expected_diagnostic": false
+}

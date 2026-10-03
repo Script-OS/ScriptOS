@@ -1,0 +1,13 @@
+{
+  "utc": "2026-10-03T03:31:10.616897+00:00",
+  "head": "277731d4afc15872a4e798809cbfee8bfc568925",
+  "sources_sha256": {
+    "crates/system-services/src/mm_registry.rs": "8a2f6cbe859d3acb9748c3bfaf3f26a0eacab592943b635790fb9967a8d8522c",
+    "crates/sos-kernel/src/boot_generation.rs": "632957f4dddd4d9fea258bd7430065122126fd81687a907424a1db88851a77a8",
+    "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+    "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+  },
+  "target": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-runtime-audit-observation-owned-cargo",
+  "target_exists": true
+}

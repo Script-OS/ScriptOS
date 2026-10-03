@@ -1,0 +1,45 @@
+{
+  "number": 9,
+  "cwd": "/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "scriptos-system-services",
+    "--lib",
+    "--features",
+    "c4-memory-import",
+    "mm_registry::tests::review_bulk_profile_second_request_observation",
+    "--",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-runtime-audit-observation-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T03:31:10.657680+00:00",
+  "end_utc": "2026-10-03T03:31:14.589588+00:00",
+  "rc": 101,
+  "stdout_file": "09.stdout",
+  "stderr_file": "09.stderr",
+  "stdout_sha256": "220299e162f581b501c09946285729e36dac28c0ded8bfa1a8ac94ff7bb4b76d",
+  "stderr_sha256": "78ffc5b48dfc5adca1351634090cc37c2183c431bab2d9ee0546f281f6347ff9",
+  "running_lines": [
+    "running 1 test"
+  ],
+  "test_lines": [
+    "test mm_registry::tests::review_bulk_profile_second_request_observation ... FAILED",
+    "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 265 filtered out; finished in 0.00s"
+  ],
+  "result_lines": [
+    "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 265 filtered out; finished in 0.00s"
+  ],
+  "diagnostic_lines": [],
+  "selected_one_target_test": true,
+  "diagnostic_seen": false,
+  "test_passed": false
+}

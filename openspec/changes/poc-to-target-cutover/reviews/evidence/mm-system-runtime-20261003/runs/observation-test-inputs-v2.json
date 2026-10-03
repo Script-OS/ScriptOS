@@ -1,0 +1,17 @@
+{
+  "utc": "2026-10-03T03:30:20.592086+00:00",
+  "worktree": "/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS",
+  "base": "277731d4afc15872a4e798809cbfee8bfc568925",
+  "before_sha256": {
+    "crates/system-services/src/mm_registry.rs": "ca9c9168b0b35ec64ccc4da37ea3ef794b37dbca248c9fd9c9ae5d2cc334f0b2",
+    "crates/sos-kernel/src/boot_generation.rs": "886b05224ed47562384989c3bdd452649141bb22e346cbd80c1a84d2667cbddf"
+  },
+  "sha256": {
+    "crates/system-services/src/mm_registry.rs": "8a2f6cbe859d3acb9748c3bfaf3f26a0eacab592943b635790fb9967a8d8522c",
+    "crates/sos-kernel/src/boot_generation.rs": "632957f4dddd4d9fea258bd7430065122126fd81687a907424a1db88851a77a8"
+  },
+  "patch_sha256": "12929d5d778f1fec199dd4a8653d446294dd99d8556b069e323fc588f6cf4309",
+  "change": "Only qualify three diagnostic print macros with std::; no production implementation or diagnostic condition changes",
+  "test_only": true,
+  "diagnostics_not_repairs": true
+}

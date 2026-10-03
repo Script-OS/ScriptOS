@@ -1,0 +1,10 @@
+{
+  "utc": "2026-10-03T03:36:31.550036+00:00",
+  "reason": "libtest appends the diagnostic println to the test status line; the original derived parser expected status to end in ok. Raw stdout/stderr are unchanged.",
+  "initial_run_metadata": "11.json.initial.json",
+  "initial_summary": "11-summary.json.initial.json",
+  "run_metadata_original_sha256": "642e831e34c23e2a532c30822bb23ae2063798ed39f103fb2c3195267ca088bc",
+  "run_metadata_corrected_sha256": "9f6ff6d83d23ce70634207d285fe3be6b488de6a7310550597a00fd2d7a7c380",
+  "corrected_passed": true,
+  "diagnostic_owner_virtual_pages_7": true
+}

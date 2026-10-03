@@ -1,0 +1,15 @@
+{
+  "root": "/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS",
+  "status": "protected_not_archived",
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"type\":\"error\",\"message\":\"This worktree is protected by a pinned task or workspace.\"}"
+      }
+    ],
+    "isError": true
+  },
+  "patches_and_final_sources_preserved": true,
+  "cargo_targets_outside_worktree_removed": true
+}

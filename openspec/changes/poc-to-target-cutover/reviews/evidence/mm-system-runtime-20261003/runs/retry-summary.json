@@ -1,0 +1,98 @@
+{
+  "preflight": "observation-retry-preflight.json",
+  "pre": {
+    "head": "277731d4afc15872a4e798809cbfee8bfc568925",
+    "sources_before": {
+      "crates/system-services/src/mm_registry.rs": "ca9c9168b0b35ec64ccc4da37ea3ef794b37dbca248c9fd9c9ae5d2cc334f0b2",
+      "crates/sos-kernel/src/boot_generation.rs": "886b05224ed47562384989c3bdd452649141bb22e346cbd80c1a84d2667cbddf",
+      "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+      "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+      "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+    },
+    "target": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-runtime-audit-observation-owned-cargo",
+    "target_initially_absent": true
+  },
+  "runs": [
+    {
+      "number": 7,
+      "cwd": "/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS",
+      "argv": [
+        "cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "scriptos-system-services",
+        "--lib",
+        "--features",
+        "c4-memory-import",
+        "mm_registry::tests::review_bulk_profile_second_request_observation",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-runtime-audit-observation-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T03:28:24.563382+00:00",
+      "end_utc": "2026-10-03T03:28:32.019969+00:00",
+      "rc": 101,
+      "stdout_file": "07.stdout",
+      "stderr_file": "07.stderr",
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "afa2095aa1d005806e818923987e1bd09ec5592a32dc356584c471c24761e434",
+      "running_line": null,
+      "result_line": null,
+      "matched_test_lines": []
+    },
+    {
+      "number": 8,
+      "cwd": "/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS",
+      "argv": [
+        "cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "--features",
+        "formal-c3,c4-memory-import",
+        "boot_generation::tests::review_bulk_profile_second_request_observation",
+        "--",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-runtime-audit-observation-owned-cargo",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "start_utc": "2026-10-03T03:28:32.020523+00:00",
+      "end_utc": "2026-10-03T03:28:40.457948+00:00",
+      "rc": 101,
+      "stdout_file": "08.stdout",
+      "stderr_file": "08.stderr",
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "9cc8d29b25ff88a0593745041f68c720ca15f96ab2ee56a7c880fa50193c7060",
+      "running_line": null,
+      "result_line": null,
+      "matched_test_lines": []
+    }
+  ],
+  "post": {
+    "head": "277731d4afc15872a4e798809cbfee8bfc568925",
+    "sources_after": {
+      "crates/system-services/src/mm_registry.rs": "ca9c9168b0b35ec64ccc4da37ea3ef794b37dbca248c9fd9c9ae5d2cc334f0b2",
+      "crates/sos-kernel/src/boot_generation.rs": "886b05224ed47562384989c3bdd452649141bb22e346cbd80c1a84d2667cbddf",
+      "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+      "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+      "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+    },
+    "target": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-runtime-audit-observation-owned-cargo",
+    "target_exists": true
+  },
+  "all_expected_selected": false
+}

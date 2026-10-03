@@ -1,0 +1,34 @@
+{
+  "number": 5,
+  "checkout": "worktree",
+  "cwd": "/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS",
+  "package": "scriptos-system-services",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "scriptos-system-services",
+    "--lib",
+    "--features",
+    "c4-memory-import",
+    "mm_registry::tests::review_bulk_profile_second_request_observation",
+    "--",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-runtime-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T03:18:03Z",
+  "end_utc": "2026-10-03T03:18:03Z",
+  "rc": 0,
+  "diagnostic_observation": true,
+  "stdout_file": "05.stdout",
+  "stderr_file": "05.stderr",
+  "stdout_sha256": "129cd470dfa15940dfdff9f50b38f82984cabcbb2bcd1d2903895cdfdf9623c3",
+  "stderr_sha256": "14a2841032a07fbe6768ad8d9456fe8100ab6d8e47806b0b87bb2e46e5790b03"
+}

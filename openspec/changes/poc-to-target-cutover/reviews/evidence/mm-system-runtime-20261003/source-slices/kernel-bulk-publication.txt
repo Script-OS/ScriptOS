@@ -1,0 +1,433 @@
+    fn publish_bulk_buffer_window_inner<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const BUFFERS: usize,
+        const BUFFER_BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENTS: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+        const FAULT_VIEWS: usize,
+    >(
+        &self,
+        ledger: &BootGenerationLedger,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        current_start: StartFact,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident: &ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+        fault: &mut crate::fault::FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FAULT_VIEWS>,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> Result<[u64; 3], KernelStatus> {
+        validate_request_shape(request, now)?;
+        if request.control.operation() != MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        let required = Rights::from_bits(MEMORY_CONTROL_RIGHT_PUBLISH_BULK_BUFFER_WINDOW);
+        let requested_deadline =
+            Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
+        let (active, descriptor_words) = {
+            let table = lifecycle.handles(current_start.process)?;
+            let control_capability =
+                *table.resolve(request.target, HandleType::MemoryControl, required)?;
+            let current_revocation = self.current_revocation_for(control_capability.object)?;
+            control_capability
+                .grant
+                .permits(required, requested_deadline, 0, current_revocation)
+                .map_err(map_grant_use_error)?;
+            let active = self.active_fact(control_capability.object, current_start)?;
+            ledger.validate_active_memory_control(active)?;
+            let words = read_descriptor_words(
+                table,
+                &*objects,
+                request.descriptor,
+                MEMORY_CONTROL_PUBLISH_BULK_BUFFER_WINDOW_DESCRIPTOR_WORDS,
+                now,
+            )?;
+            (active, words)
+        };
+        let decoded = MemoryControlPublishBulkBufferWindowRequest::decode(
+            &descriptor_words[..MEMORY_CONTROL_PUBLISH_BULK_BUFFER_WINDOW_DESCRIPTOR_WORDS],
+        )?;
+        let owner = process_object(decoded.owner_process())?;
+        let owner_address_space = address_space_id(decoded.owner_address_space())?;
+        let owner_start = lifecycle.start_fact(owner)?;
+        if owner == current_start.process || owner_start.address_space != owner_address_space {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let (owner_blueprint, owner_receipt) =
+            ledger.active_pre_ready_root_runtime_facts(owner_start)?;
+        if owner_receipt.address_space() != owner_address_space {
+            return Err(KernelStatus::StalePermit);
+        }
+        let sealed =
+            self.bulk_profile_binding(active, owner_blueprint.root_index, decoded.profile_key())?;
+        if sealed.policy_set_digest() != owner_blueprint.bulk_buffer_window_policy_digest() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let profile = sealed.profile();
+        let page_count =
+            usize::try_from(profile.page_count).map_err(|_| KernelStatus::InvalidDescriptor)?;
+        if page_count == 0 || page_count > MAX_BULK_BUFFER_MAPPING_PAGES {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let endpoint_capability = lifecycle.handles(owner)?.occupied_capability_at_slot(
+            profile.endpoint_client_slot,
+            HandleType::Endpoint,
+            ENDPOINT_INVOKE,
+        )?;
+        if endpoint_capability.object != sealed.endpoint() {
+            return Err(KernelStatus::StalePermit);
+        }
+        endpoint_capability
+            .grant
+            .permits(
+                ENDPOINT_INVOKE,
+                now,
+                0,
+                endpoints.current_revocation(endpoint_capability.object)?,
+            )
+            .map_err(map_grant_use_error)?;
+        let route = endpoints.route(endpoint_capability.object)?;
+        if route.provider == owner || route.provider == current_start.process {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let provider_start = lifecycle.start_fact(route.provider)?;
+        let (provider_blueprint, provider_receipt) =
+            ledger.active_started_root_runtime_facts(provider_start)?;
+        if provider_receipt.address_space() != provider_start.address_space {
+            return Err(KernelStatus::StalePermit);
+        }
+
+        let mut resident_ids = [None; MAX_BULK_BUFFER_MAPPING_PAGES];
+        let owner_mapping = lifecycle.resolve_boot_owned_window(
+            owner_start,
+            owner_address_space,
+            owner_receipt.final_layout_digest(),
+            profile.owner_mapping_index,
+            page_count,
+            &mut resident_ids,
+        )?;
+        for (page_index, resident_id) in resident_ids.iter().copied().take(page_count).enumerate() {
+            let resident_id = resident_id.ok_or(KernelStatus::StalePermit)?;
+            let fact = resident
+                .boot_fact(resident_id)
+                .ok_or(KernelStatus::StalePermit)?;
+            let identity = fact.identity();
+            if fact.page().resident_id() != resident_id
+                || fact.source() != ResidentPageSource::OwnedInitialized
+                || identity.generation() != owner_receipt.generation()
+                || identity.root_index() != owner_blueprint.root_index
+                || identity.mapping_index() != profile.owner_mapping_index
+                || identity.page_index() as usize != page_index
+                || identity.source_lease_epoch() != owner_receipt.source_lease_epoch()
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        let mode = match profile.mode {
+            MachineBulkBufferMode::ReadBorrowed => PageShareMode::ReadBorrowed,
+            MachineBulkBufferMode::WriteTransferred => PageShareMode::WriteTransferred,
+        };
+        let provider_mapping = self.derive_bulk_provider_mapping_for_binding(
+            lifecycle,
+            owner_blueprint,
+            owner_mapping,
+            sealed,
+            provider_blueprint,
+            provider_start,
+            route,
+            decoded.provider_reservation(),
+            decoded.provider_gva(),
+            mode,
+        )?;
+        if provider_mapping.size != (profile.page_count as u64) * crate::vm::PAGE_SIZE {
+            return Err(KernelStatus::StalePermit);
+        }
+        let rights = match mode {
+            PageShareMode::ReadBorrowed => BUFFER_READ,
+            PageShareMode::WriteTransferred => BUFFER_READ_WRITE,
+            PageShareMode::Private => unreachable!("machine bulk profiles exclude Private"),
+        };
+
+        if let Some((buffer, found_binding)) = objects.bulk_buffer_for_request(
+            owner_receipt.generation(),
+            owner,
+            decoded.request_id(),
+        )? {
+            let expected = crate::buffer::BulkBufferBinding::from_mm_authority(
+                owner_receipt.generation(),
+                decoded.request_id(),
+                decoded.profile_key(),
+                found_binding.grant_deadline(),
+                owner,
+                owner_address_space,
+                owner_mapping,
+                0,
+                owner_mapping.size,
+                endpoint_capability.object,
+                route.endpoint_epoch,
+                route.publication,
+                route.provider,
+                provider_start.address_space,
+                decoded.provider_reservation(),
+                provider_mapping,
+                mode,
+            )?;
+            if expected != found_binding
+                || lifecycle
+                    .bulk_layout_reservation(buffer, decoded.provider_reservation())?
+                    .provider_mapping()
+                    != provider_mapping
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let view = fault
+                .published_view_observation(provider_start.address_space, provider_mapping.id)?;
+            if !view.matches_record(provider_mapping)
+                || view.state != crate::fault::MappingViewState::Active
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let buffer_revocation = objects.current_revocation(buffer)?;
+            let (handle, capability) = lifecycle
+                .handles(current_start.process)?
+                .unique_occupied_handle_for_object(buffer)?
+                .ok_or(KernelStatus::StalePermit)?;
+            if capability.is_borrowed()
+                || capability.is_coordinator_pinned()
+                || capability.grant.bounds.rights != rights
+                || capability.grant.bounds.deadline != found_binding.grant_deadline()
+                || capability.grant.bounds.operation_budget_ceiling
+                    != profile.buffer_operation_budget
+                || capability.grant.bounds.delegation_depth != 1
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            capability
+                .grant
+                .permits(rights, now, 0, buffer_revocation)
+                .map_err(map_grant_use_error)?;
+            return Ok([handle.raw(), owner_mapping.base, owner_mapping.size]);
+        }
+
+        if lifecycle.handles(current_start.process)?.available() == 0 {
+            return Err(KernelStatus::HandleTableFull);
+        }
+        if objects.buffer_available() == 0 {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        let grant_deadline = Deadline::new(
+            now.ticks
+                .checked_add(profile.buffer_deadline_window_ticks)
+                .ok_or(KernelStatus::ResourceExhausted)?,
+            now.clock_epoch,
+        );
+        let binding = crate::buffer::BulkBufferBinding::from_mm_authority(
+            owner_receipt.generation(),
+            decoded.request_id(),
+            decoded.profile_key(),
+            grant_deadline,
+            owner,
+            owner_address_space,
+            owner_mapping,
+            0,
+            owner_mapping.size,
+            endpoint_capability.object,
+            route.endpoint_epoch,
+            route.publication,
+            route.provider,
+            provider_start.address_space,
+            decoded.provider_reservation(),
+            provider_mapping,
+            mode,
+        )?;
+        let provider_view = fault.preflight_custody_latent_view_install(
+            provider_start.address_space,
+            provider_start.process,
+            provider_mapping,
+        )?;
+        let prepared_buffer = objects
+            .reserve_bulk_buffer(decoded.provider_reservation())
+            .map_err(|status| {
+                if status == KernelStatus::AlreadyCompleted {
+                    KernelStatus::StalePermit
+                } else {
+                    status
+                }
+            })?;
+        if let Err(status) =
+            lifecycle.project_bulk_layout_reservation(fault, &prepared_buffer, binding)
+        {
+            objects.abort_bulk_buffer(prepared_buffer);
+            return Err(if status == KernelStatus::AlreadyCompleted {
+                KernelStatus::StalePermit
+            } else {
+                status
+            });
+        }
+        // All fallible work is complete under the same runtime mutation gate. The lifecycle
+        // projection checked both AS generations and mutation slots; this view is still PTE-free.
+        fault.commit_dynamic_view_install(provider_view);
+        let buffer = objects.commit_bulk_buffer(prepared_buffer, binding);
+        let buffer_revocation = objects
+            .current_revocation(buffer)
+            .expect("committed bulk Buffer must expose its exact revocation stamp");
+        let grant = GrantCeiling::new(
+            GrantBounds::new(rights, grant_deadline, profile.buffer_operation_budget, 1),
+            buffer_revocation,
+        );
+        let handle = lifecycle
+            .live_handles(current_start.process)
+            .expect("bulk publication preflight fixed the live MM HandleTable")
+            .issue(buffer, grant)
+            .expect("bulk publication preflight fixed one MM HandleTable slot");
+        Ok([handle.raw(), owner_mapping.base, owner_mapping.size])
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn dispatch_device_layout_inner<
+        O: ObjectAccess,
+        V: FnOnce(ActiveMemoryControlFact) -> Result<(), KernelStatus>,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const CALLER_HANDLES: usize,
+        const FAULT_VIEWS: usize,
+    >(
+        &self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        current_start: StartFact,
+        caller_table: &HandleTable<CALLER_HANDLES>,
+        objects: &O,
+        fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FAULT_VIEWS>,
+        request: CapInvokeRequest,
+        now: Deadline,
+        validate_active: V,
+    ) -> Result<[u64; 3], KernelStatus> {
+        validate_request_shape(request, now)?;
+        let (required_right, descriptor_words) = operation_contract(request.control.operation())?;
+        let capability =
+            *caller_table.resolve(request.target, HandleType::MemoryControl, required_right)?;
+        let requested_deadline =
+            Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
+        let current_revocation = self.current_revocation_for(capability.object)?;
+        capability
+            .grant
+            .permits(required_right, requested_deadline, 0, current_revocation)
+            .map_err(map_grant_use_error)?;
+        let active = self.active_fact(capability.object, current_start)?;
+        validate_active(active)?;
+
+        let words = read_descriptor_words(
+            caller_table,
+            objects,
+            request.descriptor,
+            descriptor_words,
+            now,
+        )?;
+        if request.control.operation() == MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW {
+            // The v3 wire and grant are intentionally live before the composite mutation. A
+            // canonical descriptor still fails closed until the policy/import/resident/device
+            // transaction can publish the Buffer atomically; no layout or pin effect occurred.
+            MemoryControlPublishPinnedDmaWindowRequest::decode(&words[..descriptor_words])?;
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        if request.control.operation() == MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW {
+            // The target projection has to come from SYSTEM MM's sealed profile import. Until
+            // that bridge is wired into this production owner, canonical op6 remains effect-free.
+            MemoryControlPublishBulkBufferWindowRequest::decode(&words[..descriptor_words])?;
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        let decoded = MemoryControlDeviceLayoutRequest::decode(
+            request.control.operation(),
+            &words[..descriptor_words],
+        )?;
+        capability
+            .grant
+            .permits(
+                required_right,
+                requested_deadline,
+                decoded.operation_units(),
+                current_revocation,
+            )
+            .map_err(map_grant_use_error)?;
+
+        match decoded {
+            MemoryControlDeviceLayoutRequest::Project {
+                address_space,
+                reservation,
+                gva,
+                length,
+                writable,
+            } => {
+                lifecycle.project_device_layout_reservation(
+                    fault,
+                    address_space_id(address_space)?,
+                    reservation,
+                    gva,
+                    length,
+                    writable,
+                )?;
+                Ok([0; 3])
+            }
+            MemoryControlDeviceLayoutRequest::Cancel {
+                address_space,
+                reservation,
+            } => {
+                lifecycle.release_unconsumed_device_layout_reservation(
+                    address_space_id(address_space)?,
+                    reservation,
+                )?;
+                Ok([0; 3])
+            }
+            MemoryControlDeviceLayoutRequest::Observe {
+                address_space,
+                reservation,
+            } => Ok(lifecycle
+                .observe_device_layout_reservation(address_space_id(address_space)?, reservation)?
+                .to_result_words()),
+            MemoryControlDeviceLayoutRequest::AcknowledgeRelease {
+                address_space,

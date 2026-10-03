@@ -1,0 +1,97 @@
+{
+  "head": "277731d4afc15872a4e798809cbfee8bfc568925",
+  "input_sha256": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-system-runtime.md": "53a9412ff2cef5bd06553b689d9b1922826d9011c92f0e33e631d063baeeeb86",
+    "openspec/changes/bulk-profile-single-publication/proposal.md": "698388f9a0aebb1cdd3a680ad8761a725c728f04a9dde6dcb1513500dfdd7b19",
+    "openspec/changes/bulk-profile-single-publication/design.md": "5510a4ae4ccdda04b669ca49d5bc734c1cb0835d40996fc555392a482ec0df68",
+    "openspec/changes/bulk-profile-single-publication/tasks.md": "70dc39eef61bee544d6305ffe13e948ed33d4c22920605db29cff097f422732d",
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-system-runtime-20261003/README.md": "626e10a098d2aa93dc06278efcd10e351bf7ac6c4103dc62c6a4c492e7d89dbd"
+  },
+  "scope": [
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-system-runtime.md",
+    "openspec/changes/bulk-profile-single-publication/proposal.md",
+    "openspec/changes/bulk-profile-single-publication/design.md",
+    "openspec/changes/bulk-profile-single-publication/tasks.md",
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-system-runtime-20261003/README.md"
+  ],
+  "report_rows": {
+    "expected": 18,
+    "actual": 18,
+    "ids": [
+      "R01",
+      "R02",
+      "R03",
+      "R04",
+      "R05",
+      "R06",
+      "R07",
+      "R08",
+      "R09",
+      "R10",
+      "R11",
+      "R12",
+      "R13",
+      "R14",
+      "R15",
+      "R16",
+      "R17",
+      "R18"
+    ]
+  },
+  "tasks": {
+    "unchecked_expected": 4,
+    "unchecked_actual": 4,
+    "checked_expected": 0,
+    "checked_actual": 0
+  },
+  "relative_markdown_links": {
+    "checked": 8,
+    "missing": [],
+    "entries": [
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-system-runtime.md",
+        "target": "20261003-mm-core.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-system-runtime.md",
+        "target": "20261003-mm-handoff.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-system-runtime.md",
+        "target": "../../../../docs/architecture/system-services/memory-service.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-system-runtime.md",
+        "target": "../../bulk-profile-single-publication/proposal.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-system-runtime.md",
+        "target": "evidence/mm-system-runtime-20261003/README.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/bulk-profile-single-publication/proposal.md",
+        "target": "../poc-to-target-cutover/reviews/20261003-mm-system-runtime.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-system-runtime-20261003/README.md",
+        "target": "../../20261003-mm-system-runtime.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-system-runtime-20261003/README.md",
+        "target": "../../../../bulk-profile-single-publication/proposal.md",
+        "exists": true
+      }
+    ],
+    "fenced_code_blocks_excluded": true,
+    "cleanup_archive_verifier_code_paths_are_not_markdown_links": true
+  },
+  "script": "delivery-check.py",
+  "script_sha256": "fb53dfcab8e9c0961d188ecc35f01f6ff37271d2595f5b48871dff2abff52135"
+}

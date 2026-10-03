@@ -1,0 +1,43 @@
+{
+  "number": 11,
+  "cwd": "/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "scriptos-system-services",
+    "--lib",
+    "--features",
+    "c4-memory-import",
+    "mm_registry::tests::review_bulk_profile_second_request_observation",
+    "--",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-runtime-audit-observation-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T03:36:14.539821+00:00",
+  "end_utc": "2026-10-03T03:36:15.520120+00:00",
+  "rc": 0,
+  "stdout_sha256": "3ab2f845b0d66a19d018a743984447fc2d6760c09ebd61f1392fcb6e2e90ebd5",
+  "stderr_sha256": "b5caceacd93e64c7fa3a645e2ef61dd1db93b0fa499c1b1601655747a4dfeccd",
+  "stdout_file": "11.stdout",
+  "stderr_file": "11.stderr",
+  "running_one_test": true,
+  "selected_test_lines": [
+    "test mm_registry::tests::review_bulk_profile_second_request_observation ... MM_BULK_PROFILE_DIAGNOSTIC accepted_second_request=true declared_owner_virtual_pages=7 runtime_layouts=2 first_slot=0 second_slot=1 profile_key=17"
+  ],
+  "result_lines": [
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 265 filtered out; finished in 0.00s"
+  ],
+  "diagnostic_lines": [
+    "test mm_registry::tests::review_bulk_profile_second_request_observation ... MM_BULK_PROFILE_DIAGNOSTIC accepted_second_request=true declared_owner_virtual_pages=7 runtime_layouts=2 first_slot=0 second_slot=1 profile_key=17"
+  ],
+  "declared_owner_virtual_pages_7_seen": true,
+  "passed": false
+}

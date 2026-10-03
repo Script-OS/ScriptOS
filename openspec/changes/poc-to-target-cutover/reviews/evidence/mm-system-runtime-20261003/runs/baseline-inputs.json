@@ -1,0 +1,126 @@
+{
+  "head": "277731d4afc15872a4e798809cbfee8bfc568925",
+  "scope": "Selected audited source, mechanism consumers, manifests/lock and authoritative task/spec inputs. Not a repository-wide test coverage claim.",
+  "inputs": {
+    "Cargo.lock": {
+      "sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+      "bytes": 11919,
+      "git_blob": "78f7ab2356cf480aacf07a379c2f57fe2ba50405"
+    },
+    "Cargo.toml": {
+      "sha256": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+      "bytes": 878,
+      "git_blob": "273ea5afd315ee0ed728c93eb7187f4f5e395efe"
+    },
+    "crates/layout-core/Cargo.toml": {
+      "sha256": "668ccddc4861a7cdcd10410ddb4b70b881f9bfa2cbcff2e075e732632e6fc360",
+      "bytes": 313,
+      "git_blob": "df0462d472e48c620beba126b4143f5f56b66105"
+    },
+    "crates/layout-core/src/lib.rs": {
+      "sha256": "d44baff9be551542300319fdcb3d7acdd956283a23a16089027c5234d1ebdf33",
+      "bytes": 25726,
+      "git_blob": "30edaa884a07842745c453cda132c2e643454251"
+    },
+    "crates/runtime-native/Cargo.toml": {
+      "sha256": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+      "bytes": 622,
+      "git_blob": "c9a07d84c0d8822f2e9390494d178c95f2b5b3f7"
+    },
+    "crates/shared/Cargo.toml": {
+      "sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+      "bytes": 968,
+      "git_blob": "c98bc81a40f35efc9996fe9b768429b003f66ce7"
+    },
+    "crates/shared/src/memory_service.rs": {
+      "sha256": "8541540b56590c24f9915f3de600ec5abd17faffe7b36e5fd3bf9d2624e6cca0",
+      "bytes": 48290,
+      "git_blob": "544e03052ba17c162441daec59fa4da53e3ad41e"
+    },
+    "crates/shared/src/system_boot.rs": {
+      "sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+      "bytes": 163739,
+      "git_blob": "d5d9daa11e00448941f460215cca3e9698faa972"
+    },
+    "crates/sos-kernel/Cargo.toml": {
+      "sha256": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+      "bytes": 1657,
+      "git_blob": "2e95dce81f126017252fc11e0bea2361f4392d9d"
+    },
+    "crates/sos-kernel/src/boot_generation.rs": {
+      "sha256": "93a869bba92c0b178baafe52b40104c497c91f3cf54d8e7dffeec39fdf5d780f",
+      "bytes": 855824,
+      "git_blob": "a1f7474ea43a208ef0f0f4f3cb7a5d156d959416"
+    },
+    "crates/sos-kernel/src/buffer.rs": {
+      "sha256": "07d3f4fce839ce5758ed9c6b3203b92e7d37cbfc295060459710dca2c54ea7ad",
+      "bytes": 139886,
+      "git_blob": "3d476c5ce0a376e6d48b5f595aed6a2d8d1c2c73"
+    },
+    "crates/sos-kernel/src/lifecycle.rs": {
+      "sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92",
+      "bytes": 1561483,
+      "git_blob": "4803f54dbd524ab8229e0ba30079e890d4a5d811"
+    },
+    "crates/sos-kernel/src/memory_control.rs": {
+      "sha256": "8b28e227a9fff96cf6f34ac7a4e5b3a0459edbce9c86ee7b48afee7fa52d0b94",
+      "bytes": 227603,
+      "git_blob": "6dc3652f491debe6e1544fed6eb762457cf047fb"
+    },
+    "crates/sos-kernel/src/objects.rs": {
+      "sha256": "fd7b2276c430d8a93589ef1422d84fbcd488fb5c7b7f1bc0fefe4ca1693d9b51",
+      "bytes": 22993,
+      "git_blob": "9a1bc56942739d46e474e103656da708deaa9bdb"
+    },
+    "crates/sos-kernel/src/production_runtime.rs": {
+      "sha256": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+      "bytes": 854118,
+      "git_blob": "39304fa4d429da8c38719373617a507c207231cf"
+    },
+    "crates/system-services/Cargo.toml": {
+      "sha256": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+      "bytes": 1879,
+      "git_blob": "4ecc6934f01d441347304f96375b391ac07f780c"
+    },
+    "crates/system-services/src/bin/memory-manager.rs": {
+      "sha256": "ee0dba40c1e8871680af214e05ac2526d273e7460df6030ec331b2ce1928a76c",
+      "bytes": 55152,
+      "git_blob": "233c1fb53150b6fce8116c4f1a76fbed1e4ef686"
+    },
+    "crates/system-services/src/mm_registry.rs": {
+      "sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+      "bytes": 116597,
+      "git_blob": "ed142269bf668e16b2a132490cd76623c39a9c94"
+    },
+    "crates/system-services/src/mm_registry_anonymous.rs": {
+      "sha256": "491efa6e618aa7b099542b92aeb2e703f896e775d23cf1946d0df2fa46f3dade",
+      "bytes": 70068,
+      "git_blob": "09a308be18b975b9334d565e41573176122a0c16"
+    },
+    "docs/architecture/system-services/memory-service.md": {
+      "sha256": "5681df668b914208c7c071eddb045d74de41a688e81661f80eeab5e3e795c5d7",
+      "bytes": 202716,
+      "git_blob": "a246e55b843d47562894ef220e20c6ded09d8034"
+    },
+    "docs/roadmap/milestones/m1.md": {
+      "sha256": "92f37d32bc9610c63a5c5eb4e49ff1ee141f0ebc6602e1266f7d12b2789ee5f3",
+      "bytes": 22805,
+      "git_blob": "d12676516ccae7f078a461533d57aeb0844d7d73"
+    },
+    "openspec/changes/README.md": {
+      "sha256": "fe862e964e9ca95897c32d129b35f1b5922498bdd7a7d3314acf09f9d18590eb",
+      "bytes": 16539,
+      "git_blob": "3b608f28a4eccf1209aa2f560cb9f1a59432a161"
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "sha256": "01b5a744190432ccc96b7c1f11444909eb4dc8e55c26c5111225ba3d9b2600d8",
+      "bytes": 992953,
+      "git_blob": "eaa7853cc3f0d69ed601b89957a5065fba80f1d3"
+    },
+    "openspec/changes/poc-to-target-cutover/tasks.md": {
+      "sha256": "dfcac6da43b9304e567359896acc1bb3f4153ce96422708b35dada4d5777cb74",
+      "bytes": 320582,
+      "git_blob": "4f99946f6a5a5f7acfba833aefcc0234ef028eb9"
+    }
+  }
+}

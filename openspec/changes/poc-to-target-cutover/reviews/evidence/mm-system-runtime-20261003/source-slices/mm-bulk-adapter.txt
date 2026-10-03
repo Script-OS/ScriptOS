@@ -1,0 +1,191 @@
+                #[cfg(not(feature = "c4-memory-import"))]
+                if result.outcome() == 1 {
+                    runtime_native::entry_contract_failure();
+                }
+                return;
+            }
+            Err(KernelCallError::Kernel(status)) => {
+                if action == FaultReplyAction::InstallAnonymous
+                    && status == KernelStatus::WrongState
+                {
+                    // The exact Virtual still exists but the kernel has no current committed
+                    // source for this page. A post-discard touch is an ordinary rejected fault.
+                    terminal_action = Some(FaultReplyAction::Reject);
+                    deadline = service_deadline(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS)
+                        .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+                    continue;
+                }
+                let failure = if action == FaultReplyAction::InstallAnonymous {
+                    match status {
+                        KernelStatus::DeadlineExceeded
+                        | KernelStatus::ClockEpochMismatch
+                        | KernelStatus::ResourceExhausted => {
+                            Some(FaultReplyFailure::BackingUnavailable)
+                        }
+                        KernelStatus::OperationDenied => {
+                            Some(FaultReplyFailure::IntegrityViolation)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(failure) = failure {
+                    // Preserve the exact delivered capability and all uncertain backing; a
+                    // terminal failure chooses D90, never a refund or a new fault generation.
+                    terminal_action = Some(FaultReplyAction::Fail(failure));
+                    deadline = service_deadline(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS)
+                        .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+                    continue;
+                }
+                match status {
+                    KernelStatus::WouldBlock
+                    | KernelStatus::AuditUnavailable
+                    | KernelStatus::ReentrantCall
+                    | KernelStatus::HandleTableFull
+                    | KernelStatus::ResourceExhausted => yield_once(),
+                    // This includes terminal deadline/epoch failure and AlreadyCompleted.
+                    // A duplicate outcome must never become a second successful charge.
+                    _ => runtime_native::entry_contract_failure(),
+                }
+            }
+            Err(_) => runtime_native::entry_contract_failure(),
+        }
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn handle_reserve(
+    registry: &mut SystemMmBootRegistry,
+    caller: ReceivedCallerIdentity,
+    request: MmSystemMemoryRequestId,
+    spec: MmDeviceLayoutSpec,
+    deadline: AbsoluteDeadline,
+) -> MmSystemMemoryReply {
+    let decision = match registry.prepare_degraded_device_layout_reservation(caller, request, spec)
+    {
+        Ok(decision) => decision,
+        Err(error) => {
+            return MmSystemMemoryReply::Failed(mm_runtime_layout_failure_status(error));
+        }
+    };
+
+    match decision {
+        MmRuntimeLayoutReserveDecision::Ready(record) => reserved_reply(record),
+        MmRuntimeLayoutReserveDecision::Project(prepared) => {
+            reconcile_or_project(registry, caller, request, prepared, deadline)
+        }
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn handle_acquire_pinned_dma_window(
+    registry: &SystemMmBootRegistry,
+    caller: ReceivedCallerIdentity,
+    request: MmSystemMemoryRequestId,
+    profile_key: shared::kernel_abi::DmaWindowProfileKey,
+    deadline: AbsoluteDeadline,
+) -> MmSystemMemoryReply {
+    let (requester, address_space) = match registry.driver_dma_window_target(caller) {
+        Ok(target) => target,
+        Err(error) => {
+            return MmSystemMemoryReply::Failed(mm_runtime_layout_failure_status(error));
+        }
+    };
+    let address_space =
+        MemoryControlAddressSpaceIdentity::new(address_space.slot, address_space.generation)
+            .unwrap_or_else(|| runtime_native::entry_contract_failure());
+    let process = requester.process();
+    let process = MemoryControlProcessIdentity::new(process.slot, process.generation)
+        .unwrap_or_else(|| runtime_native::entry_contract_failure());
+    let request = MemoryControlPublishPinnedDmaWindowRequest::new(
+        address_space,
+        process,
+        request.raw(),
+        profile_key,
+    )
+    .unwrap_or_else(|| runtime_native::entry_contract_failure());
+
+    match invoke_pinned_dma_window(request, deadline) {
+        Ok(publication) => MmSystemMemoryReply::PinnedDmaWindow {
+            buffer: publication.buffer(),
+            gva: publication.gva(),
+            length: publication.length(),
+        },
+        Err(KernelCallError::Kernel(status)) => MmSystemMemoryReply::Failed(
+            recoverable_memory_control_status(status)
+                .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+        ),
+        Err(_) => runtime_native::entry_contract_failure(),
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn handle_acquire_bulk_buffer_window(
+    registry: &mut SystemMmBootRegistry,
+    caller: ReceivedCallerIdentity,
+    request: MmSystemMemoryRequestId,
+    profile_key: shared::kernel_abi::BulkBufferProfileKey,
+    deadline: AbsoluteDeadline,
+) -> MmSystemMemoryReply {
+    let decision = match registry.prepare_degraded_bulk_buffer_window_reservation(
+        caller,
+        request,
+        profile_key,
+    ) {
+        Ok(decision) => decision,
+        Err(error) => {
+            return MmSystemMemoryReply::Failed(mm_runtime_layout_failure_status(error));
+        }
+    };
+    match decision {
+        MmRuntimeLayoutReserveDecision::Ready(record) => bulk_buffer_reply(record),
+        MmRuntimeLayoutReserveDecision::Project(prepared) => {
+            let record = prepared.record();
+            let target = record
+                .bulk_buffer_target()
+                .unwrap_or_else(|| runtime_native::entry_contract_failure());
+            let requester = target.requester().process();
+            let owner_address_space = target.owner_address_space();
+            let profile = target.profile();
+            let descriptor = MemoryControlPublishBulkBufferWindowRequest::new(
+                MemoryControlAddressSpaceIdentity::new(
+                    owner_address_space.slot,
+                    owner_address_space.generation,
+                )
+                .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+                MemoryControlProcessIdentity::new(requester.slot, requester.generation)
+                    .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+                record.request().raw(),
+                shared::kernel_abi::BulkBufferProfileKey::new(profile.profile_key)
+                    .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+                record.id(),
+                record.region().start(),
+            )
+            .unwrap_or_else(|| runtime_native::entry_contract_failure());
+            match invoke_bulk_buffer_window(descriptor, deadline) {
+                Ok(publication) => {
+                    if publication.gva() != target.owner_gva()
+                        || publication.length() != target.length()
+                    {
+                        runtime_native::entry_contract_failure();
+                    }
+                    let published = registry.commit_bulk_buffer_window_publication(
+                        prepared,
+                        publication.buffer(),
+                        publication.gva(),
+                        publication.length(),
+                    );
+                    bulk_buffer_reply(published)
+                }
+                Err(KernelCallError::Kernel(status)) => {
+                    let provider = recoverable_memory_control_status(status)
+                        .unwrap_or_else(|| runtime_native::entry_contract_failure());
+                    // The kernel op6 contract returns errors only after either zero mutation or
+                    // complete rollback of its invisible reservation. The local provider range
+                    // can therefore be released only on this typed status path.
+                    registry.abort_runtime_layout_projection(prepared);
+                    MmSystemMemoryReply::Failed(provider)
+                }
+                Err(_) => runtime_native::entry_contract_failure(),
+            }

@@ -1,0 +1,50 @@
+{
+  "utc": "2026-10-03T03:17:38Z",
+  "expected_head": "277731d4afc15872a4e798809cbfee8bfc568925",
+  "checkouts": {
+    "root": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "worktree": "/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS"
+  },
+  "head_before": {
+    "root": "277731d4afc15872a4e798809cbfee8bfc568925",
+    "worktree": "277731d4afc15872a4e798809cbfee8bfc568925"
+  },
+  "source_sha256_before": {
+    "root": {
+      "crates/system-services/src/mm_registry.rs": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+      "crates/sos-kernel/src/memory_control.rs": "8b28e227a9fff96cf6f34ac7a4e5b3a0459edbce9c86ee7b48afee7fa52d0b94",
+      "crates/sos-kernel/src/boot_generation.rs": "93a869bba92c0b178baafe52b40104c497c91f3cf54d8e7dffeec39fdf5d780f",
+      "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+      "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+      "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+    },
+    "worktree": {
+      "crates/system-services/src/mm_registry.rs": "ca9c9168b0b35ec64ccc4da37ea3ef794b37dbca248c9fd9c9ae5d2cc334f0b2",
+      "crates/sos-kernel/src/memory_control.rs": "8b28e227a9fff96cf6f34ac7a4e5b3a0459edbce9c86ee7b48afee7fa52d0b94",
+      "crates/sos-kernel/src/boot_generation.rs": "886b05224ed47562384989c3bdd452649141bb22e346cbd80c1a84d2667cbddf",
+      "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+      "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+      "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+    }
+  },
+  "worktree_changed_paths": [
+    "crates/sos-kernel/src/boot_generation.rs",
+    "crates/system-services/src/mm_registry.rs"
+  ],
+  "worktree_added_review_test_names": [
+    "mm_registry::tests::review_bulk_profile_second_request_observation",
+    "boot_generation::tests::review_bulk_profile_second_request_observation"
+  ],
+  "target_initially_absent": true,
+  "disk_before": "Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on\n/dev/disk3s1   460Gi   383Gi    44Gi    90%    4.1M  465M    1%   /System/Volumes/Data",
+  "toolchain": {
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01) (Homebrew)",
+    "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05) (Homebrew)"
+  },
+  "environment_allowlist": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-runtime-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864",
+    "cargo_locked": true,
+    "cargo_offline": true
+  }
+}

@@ -1,0 +1,412 @@
+diff --git a/crates/sos-kernel/src/boot_generation.rs b/crates/sos-kernel/src/boot_generation.rs
+index a1f7474e..1975edec 100644
+--- a/crates/sos-kernel/src/boot_generation.rs
++++ b/crates/sos-kernel/src/boot_generation.rs
+@@ -21300,4 +21300,374 @@ mod tests {
+         core::mem::forget(boot);
+         core::mem::forget(resident);
+     }
++    #[test]
++    fn review_bulk_profile_second_request_observation() {
++        let FrozenProductionThreeRootBoot {
++            mut ledger,
++            mut boot,
++            mut resident,
++            mut fault,
++            mut lifecycle,
++            mut endpoint_arena,
++            mut endpoint_waits,
++            mut publication_permits,
++            mut memory_control,
++            mut objects,
++        } = freeze_production_three_root_bulk_boot();
++        let generation = ledger.generation().unwrap();
++        let pm_process = boot.initial_handle_object(0, 0).unwrap();
++        let mm_permit = boot.initial_handle_object(0, 1).unwrap();
++        let owner_permit = boot.initial_handle_object(0, 2).unwrap();
++        let mm_process = boot.initial_handle_object(1, 0).unwrap();
++        let owner_process = boot.initial_handle_object(2, 0).unwrap();
++        let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
++        let mut audit_invocations = InvocationArena::<4>::new();
++        let (transport, _calls) = FixtureBootDeviceGateway::new();
++        let mut device_owner = DeviceGenerationOwnerSlot::vacant();
++        device_owner
++            .arm(
++                generation,
++                ledger.issue_device_gateway_operations().unwrap(),
++                DeviceGatewaySession::new(transport),
++                SharedDmaControlPage(Rc::new(RefCell::new([0u8; DMA_CONTROL_PAGE_BYTES]))),
++            )
++            .unwrap();
++
++        boot.start_production_pm(
++            &mut ledger,
++            lifecycle.as_mut(),
++            &mut endpoints,
++            &mut publication_permits,
++            &mut memory_control,
++            objects.devices_mut(),
++            &mut fault,
++            &mut resident,
++            Deadline::new(1_001, 9),
++        )
++        .unwrap();
++        let _ = publish_production_boot_root_ready(
++            &mut ledger,
++            lifecycle.as_mut(),
++            endpoints.wait_core_mut(),
++            pm_process,
++            [0xA6; 32],
++        )
++        .unwrap();
++        let _ = boot
++            .start_production_mm(
++                &mut ledger,
++                lifecycle.as_mut(),
++                &mut endpoints,
++                &mut publication_permits,
++                &mut memory_control,
++                objects.devices_mut(),
++                &mut fault,
++                &mut resident,
++                mm_permit,
++                Deadline::new(1_001, 9),
++                &mut new_boot_start_scratch::<3>(),
++            )
++            .unwrap();
++        let _ = boot
++            .commit_production_mm_ready_with_gateway_outcome(
++                &mut ledger,
++                lifecycle.as_mut(),
++                &mut resident,
++                &mut memory_control,
++                endpoints.wait_core_mut(),
++                &mut FixtureBootResidentGateway::new(),
++                mm_process,
++                [0x73; 32],
++                &mut MaybeUninit::uninit(),
++            )
++            .unwrap();
++        let _ = boot
++            .start_production_post_mm_root(
++                &mut ledger,
++                lifecycle.as_mut(),
++                &mut endpoints,
++                &mut publication_permits,
++                &mut audit_invocations,
++                objects.devices_mut(),
++                &mut fault,
++                &mut resident,
++                &mut device_owner,
++                pm_process,
++                owner_permit,
++                Deadline::new(1_001, 9),
++                &mut new_boot_start_scratch::<3>(),
++            )
++            .unwrap();
++
++        let mm_start = lifecycle.start_fact(mm_process).unwrap();
++        let owner_start = lifecycle.start_fact(owner_process).unwrap();
++        let memory_control_handle = RawHandle::new(3, 1, HandleType::MemoryControl).unwrap();
++        let reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
++        let provider_gva = 0x0000_6000_0000;
++        let request = MemoryControlPublishBulkBufferWindowRequest::new(
++            MemoryControlAddressSpaceIdentity::new(
++                owner_start.address_space.slot,
++                owner_start.address_space.generation,
++            )
++            .unwrap(),
++            MemoryControlProcessIdentity::new(owner_process.slot, owner_process.generation)
++                .unwrap(),
++            1,
++            BulkBufferProfileKey::new(17).unwrap(),
++            reservation,
++            provider_gva,
++        )
++        .unwrap();
++        let encode = |request: MemoryControlPublishBulkBufferWindowRequest| {
++            let mut bytes = [0u8; 48];
++            for (encoded, word) in bytes.chunks_exact_mut(8).zip(request.to_words()) {
++                encoded.copy_from_slice(&word.to_le_bytes());
++            }
++            bytes
++        };
++        let descriptor_object = objects.mint_buffer(&encode(request)).unwrap();
++        let descriptor_revocation = objects.current_revocation(descriptor_object).unwrap();
++        let descriptor = lifecycle
++            .live_handles(mm_process)
++            .unwrap()
++            .issue(
++                descriptor_object,
++                GrantCeiling::new(
++                    GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
++                    descriptor_revocation,
++                ),
++            )
++            .unwrap();
++        let invoke = |descriptor| CapInvokeRequest {
++            target: memory_control_handle,
++            control: CapInvokeControl::new(
++                MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW,
++                InvokeMode::Blocking,
++                0,
++                0,
++            )
++            .unwrap(),
++            deadline: AbsoluteDeadline::new(1_100, 9),
++            inline_words: [0, 0],
++            descriptor,
++        };
++
++        let mut capacity_handles = [RawHandle::INVALID; 2];
++        for (index, handle) in capacity_handles.iter_mut().enumerate() {
++            let object = objects.mint_buffer(&[index as u8]).unwrap();
++            let revocation = objects.current_revocation(object).unwrap();
++            *handle = lifecycle
++                .live_handles(mm_process)
++                .unwrap()
++                .issue(
++                    object,
++                    GrantCeiling::new(
++                        GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
++                        revocation,
++                    ),
++                )
++                .unwrap();
++        }
++        assert_eq!(lifecycle.handles(mm_process).unwrap().available(), 0);
++        let capacity_rejected = memory_control.publish_bulk_buffer_window(
++            &ledger,
++            lifecycle.as_mut(),
++            mm_start,
++            &mut endpoints,
++            &mut objects,
++            resident.authority_mut().unwrap(),
++            &mut fault,
++            invoke(descriptor),
++            Deadline::new(1_050, 9),
++        );
++        assert_eq!(
++            capacity_rejected.words[0],
++            KernelStatus::HandleTableFull as u64
++        );
++        assert!(objects
++            .bulk_buffer_for_request(generation, owner_process, 1)
++            .unwrap()
++            .is_none());
++        for handle in capacity_handles {
++            lifecycle
++                .live_handles(mm_process)
++                .unwrap()
++                .close(handle, &mut objects)
++                .unwrap();
++        }
++
++        let invalid_request = MemoryControlPublishBulkBufferWindowRequest::new(
++            request.owner_address_space(),
++            request.owner_process(),
++            request.request_id(),
++            request.profile_key(),
++            request.provider_reservation(),
++            crate::vm::PAGE_SIZE,
++        )
++        .unwrap();
++        let invalid_object = objects.mint_buffer(&encode(invalid_request)).unwrap();
++        let invalid_revocation = objects.current_revocation(invalid_object).unwrap();
++        let invalid_descriptor = lifecycle
++            .live_handles(mm_process)
++            .unwrap()
++            .issue(
++                invalid_object,
++                GrantCeiling::new(
++                    GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
++                    invalid_revocation,
++                ),
++            )
++            .unwrap();
++        let invalid = memory_control.publish_bulk_buffer_window(
++            &ledger,
++            lifecycle.as_mut(),
++            mm_start,
++            &mut endpoints,
++            &mut objects,
++            resident.authority_mut().unwrap(),
++            &mut fault,
++            invoke(invalid_descriptor),
++            Deadline::new(1_050, 9),
++        );
++        assert_eq!(invalid.words[0], KernelStatus::OperationDenied as u64);
++        assert!(objects
++            .bulk_buffer_for_request(generation, owner_process, 1)
++            .unwrap()
++            .is_none());
++        lifecycle
++            .live_handles(mm_process)
++            .unwrap()
++            .close(invalid_descriptor, &mut objects)
++            .unwrap();
++
++        let provider_space = lifecycle.start_fact(pm_process).unwrap().address_space;
++        let provider_mapping_id = crate::lifecycle::MappingId::from_runtime_layout(reservation);
++        assert_eq!(
++            fault.published_view_observation(provider_space, provider_mapping_id),
++            Err(KernelStatus::InvalidHandle)
++        );
++        let mut missing_views = TestFaultAuthority::<3, 3>::unarmed();
++        let missing = memory_control.publish_bulk_buffer_window(
++            &ledger,
++            lifecycle.as_mut(),
++            mm_start,
++            &mut endpoints,
++            &mut objects,
++            resident.authority_mut().unwrap(),
++            &mut missing_views,
++            invoke(descriptor),
++            Deadline::new(1_050, 9),
++        );
++        assert_eq!(missing.words[0], KernelStatus::StaleHandle as u64);
++        assert!(objects
++            .bulk_buffer_for_request(generation, owner_process, 1)
++            .unwrap()
++            .is_none());
++
++        let published = memory_control.publish_bulk_buffer_window(
++            &ledger,
++            lifecycle.as_mut(),
++            mm_start,
++            &mut endpoints,
++            &mut objects,
++            resident.authority_mut().unwrap(),
++            &mut fault,
++            invoke(descriptor),
++            Deadline::new(1_050, 9),
++        );
++        assert_eq!(published.words[0], KernelStatus::Success as u64);
++        assert_eq!(published.words[3], 2 * crate::vm::PAGE_SIZE);
++        let provider_buffer_handle = RawHandle::from_raw_unchecked(published.words[1]);
++        let provider_buffer_capability = *lifecycle
++            .handles(mm_process)
++            .unwrap()
++            .resolve(
++                provider_buffer_handle,
++                HandleType::Buffer,
++                BUFFER_READ_WRITE,
++            )
++            .unwrap();
++        assert_eq!(
++            provider_buffer_capability.grant.bounds.deadline,
++            Deadline::new(1_150, 9)
++        );
++        assert_eq!(
++            provider_buffer_capability
++                .grant
++                .bounds
++                .operation_budget_ceiling,
++            8
++        );
++        assert_eq!(provider_buffer_capability.grant.bounds.delegation_depth, 1);
++        let (buffer, binding) = objects
++            .bulk_buffer_for_request(generation, owner_process, 1)
++            .unwrap()
++            .unwrap();
++        assert_eq!(buffer, provider_buffer_capability.object);
++        assert_eq!(binding.owner_mapping().base, published.words[2]);
++        assert_eq!(binding.provider_mapping().base, provider_gva);
++        assert_eq!(binding.provider_reservation(), reservation);
++        let projection = lifecycle
++            .bulk_layout_reservation(buffer, reservation)
++            .unwrap();
++        assert_eq!(projection.owner_mapping().base, published.words[2]);
++        assert_eq!(projection.provider_mapping().base, provider_gva);
++        let provider_view = fault
++            .published_view_observation(provider_space, provider_mapping_id)
++            .unwrap();
++        assert!(provider_view.matches_record(binding.provider_mapping()));
++        assert_eq!(provider_view.state, crate::fault::MappingViewState::Active);
++        assert!(
++            matches!(
++                fault.preflight_dynamic_view_install(
++                    provider_space,
++                    pm_process,
++                    binding.provider_mapping(),
++                    crate::fault::MappingViewState::Active,
++                ),
++                Err(KernelStatus::OperationDenied)
++            ),
++            "BootWired roots still reject ordinary dynamic view installation"
++        );
++        let mut non_latent = binding.provider_mapping();
++        non_latent.population = crate::lifecycle::MappingPopulation::FullyMapped;
++        assert!(matches!(
++            fault.preflight_custody_latent_view_install(provider_space, pm_process, non_latent),
++            Err(KernelStatus::InvalidDescriptor)
++        ));
++
++        // Observe a higher request ID for the same already provisioned profile. This is not
++        // a correctness regression or an actual device/data-plane execution.
++        lifecycle.live_handles(mm_process).unwrap().close(descriptor, &mut objects).unwrap();
++        let second_request = MemoryControlPublishBulkBufferWindowRequest::new(
++            request.owner_address_space(), request.owner_process(), 2, request.profile_key(),
++            VirtualLayoutReservationId::new(1, 1).unwrap(), provider_gva + 0x10000).unwrap();
++        let second_descriptor_object = objects.mint_buffer(&encode(second_request)).unwrap();
++        let second_revocation = objects.current_revocation(second_descriptor_object).unwrap();
++        let second_descriptor = lifecycle.live_handles(mm_process).unwrap().issue(
++            second_descriptor_object,
++            GrantCeiling::new(GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0), second_revocation)).unwrap();
++        let second = memory_control.publish_bulk_buffer_window(
++            &ledger, lifecycle.as_mut(), mm_start, &mut endpoints, &mut objects,
++            resident.authority_mut().unwrap(), &mut fault,
++            invoke(second_descriptor), Deadline::new(1_055, 9));
++        std::println!("KERNEL_BULK_PROFILE_DIAGNOSTIC status={} request_id=2 profile_key=17", second.words[0]);
++        if second.words[0] == KernelStatus::Success as u64 {
++            let (second_buffer, second_binding) = objects.bulk_buffer_for_request(generation, owner_process, 2).unwrap().unwrap();
++            assert_ne!(buffer, second_buffer);
++            assert_eq!(binding.profile_key(), second_binding.profile_key());
++            assert_eq!(binding.owner_mapping(), second_binding.owner_mapping());
++            assert_ne!(binding.provider_reservation(), second_binding.provider_reservation());
++            assert_eq!(binding.grant_deadline(), Deadline::new(1_150, 9));
++            assert_eq!(second_binding.grant_deadline(), Deadline::new(1_155, 9));
++            let second_handle = RawHandle::from_raw_unchecked(second.words[1]);
++            let second_capability = lifecycle.handles(mm_process).unwrap().resolve(second_handle, HandleType::Buffer, BUFFER_READ_WRITE).unwrap();
++            assert_eq!(second_capability.object, second_buffer);
++            assert_eq!(second_capability.grant.bounds.deadline, second_binding.grant_deadline());
++            std::println!("KERNEL_BULK_PROFILE_DIAGNOSTIC distinct_buffers=true same_owner_mapping=true first_deadline=1150 second_deadline=1155 provider_mappings=2");
++        }
++        core::mem::forget(boot);
++        core::mem::forget(resident);
++    }
++
+ }
+diff --git a/crates/system-services/src/mm_registry.rs b/crates/system-services/src/mm_registry.rs
+index ed142269..646dcc0d 100644
+--- a/crates/system-services/src/mm_registry.rs
++++ b/crates/system-services/src/mm_registry.rs
+@@ -2990,4 +2990,28 @@ mod tests {
+             Err(MmRuntimeLayoutError::WrongPhase)
+         );
+     }
++
++    // Audit diagnostic only: accepted second provisioning is the current behavior, not a fix.
++    #[test]
++    fn review_bulk_profile_second_request_observation() {
++        let mut registry = MmBootRegistry::<2, 2, 2>::new();
++        registry.stage(BootMemoryImportStreamView::parse(&bulk_fixture()).unwrap()).unwrap();
++        registry.mark_ready().unwrap();
++        let caller = bulk_caller();
++        let key = BulkBufferProfileKey::new(17).unwrap();
++        let first = projection(registry.prepare_degraded_bulk_buffer_window_reservation(caller, request(1), key).unwrap());
++        let first_record = first.record();
++        let first = registry.commit_bulk_buffer_window_publication(first,
++            RawHandle::new(7, 1, HandleType::Buffer).unwrap(),
++            first_record.bulk_buffer_target().unwrap().owner_gva(),
++            first_record.bulk_buffer_target().unwrap().length());
++        let second = projection(registry.prepare_degraded_bulk_buffer_window_reservation(caller, request(2), key).unwrap());
++        let second_record = second.record();
++        assert_ne!(first.id(), second_record.id());
++        assert_ne!(first.region().start(), second_record.region().start());
++        assert_eq!(first.bulk_buffer_target(), second_record.bulk_buffer_target());
++        assert_eq!(registry.runtime_layout_count(), 2);
++        std::println!("MM_BULK_PROFILE_DIAGNOSTIC accepted_second_request=true runtime_layouts=2 first_slot={} second_slot={} profile_key=17",
++            first.id().slot(), second_record.id().slot());
++    }
+ }
