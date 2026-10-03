@@ -1,0 +1,447 @@
+{
+  "schema_version": 1,
+  "checked_utc": "2026-10-03T09:46:13Z",
+  "expected_head": "21247d932d5d9a0593e3f8080c51aebb207aef2f",
+  "current_head": "21247d932d5d9a0593e3f8080c51aebb207aef2f",
+  "strict_validation": [
+    {
+      "name": "capability-current-evidence-reconciliation",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "capability-current-evidence-reconciliation",
+        "--strict"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "started_utc": "2026-10-03T09:41:35Z",
+      "ended_utc": "2026-10-03T09:41:35Z",
+      "rc": 0,
+      "stdout_file": "01-capability-current-evidence-reconciliation.stdout",
+      "stderr_file": "01-capability-current-evidence-reconciliation.stderr",
+      "stdout_sha256": "7321d44b69cdc88ef6d2012e3f17445d21d583f63acf3496e437c2cd4c2a2a95",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "poc-to-target-cutover",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "started_utc": "2026-10-03T09:41:35Z",
+      "ended_utc": "2026-10-03T09:41:35Z",
+      "rc": 0,
+      "stdout_file": "02-poc-to-target-cutover.stdout",
+      "stderr_file": "02-poc-to-target-cutover.stderr",
+      "stdout_sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "local_links": {
+    "source_paths": [
+      "openspec/changes/poc-to-target-cutover/reviews/20261003-ipc-lifecycle.md",
+      "openspec/changes/capability-current-evidence-reconciliation/proposal.md",
+      "openspec/changes/capability-current-evidence-reconciliation/design.md",
+      "openspec/changes/capability-current-evidence-reconciliation/tasks.md"
+    ],
+    "checked": 5,
+    "broken": [],
+    "resolved": [
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-ipc-lifecycle.md",
+        "target": "../../capability-current-evidence-reconciliation/proposal.md",
+        "resolved_path": "openspec/changes/capability-current-evidence-reconciliation/proposal.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-ipc-lifecycle.md",
+        "target": "evidence/ipc-lifecycle-20261003/README.md",
+        "resolved_path": "openspec/changes/poc-to-target-cutover/reviews/evidence/ipc-lifecycle-20261003/README.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/capability-current-evidence-reconciliation/proposal.md",
+        "target": "../../../docs/architecture/kernel/ipc.md",
+        "resolved_path": "docs/architecture/kernel/ipc.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/capability-current-evidence-reconciliation/proposal.md",
+        "target": "../poc-to-target-cutover/reviews/20261003-capability-authority.md",
+        "resolved_path": "openspec/changes/poc-to-target-cutover/reviews/20261003-capability-authority.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/capability-current-evidence-reconciliation/proposal.md",
+        "target": "../poc-to-target-cutover/reviews/20261003-ipc-lifecycle.md",
+        "resolved_path": "openspec/changes/poc-to-target-cutover/reviews/20261003-ipc-lifecycle.md",
+        "exists": true
+      }
+    ]
+  },
+  "report_rows": {
+    "count": 28,
+    "ids": [
+      "I01",
+      "I02",
+      "I03",
+      "I04",
+      "I05",
+      "I06",
+      "I07",
+      "I08",
+      "I09",
+      "I10",
+      "I11",
+      "I12",
+      "I13",
+      "I14",
+      "I15",
+      "I16",
+      "I17",
+      "I18",
+      "I19",
+      "I20",
+      "I21",
+      "I22",
+      "I23",
+      "I24",
+      "I25",
+      "I26",
+      "I27",
+      "I28"
+    ],
+    "exact_unique_I01_I28": true
+  },
+  "tasks": {
+    "checkbox_states_current": [
+      "x",
+      "x",
+      " ",
+      " ",
+      " "
+    ],
+    "checkbox_states_proposal_before": [
+      "x",
+      "x",
+      " ",
+      " ",
+      " "
+    ],
+    "match": true,
+    "implementation_unchecked": true,
+    "checked_count": 2,
+    "checker_correction": "Expected states are two completed audit checkboxes plus three unchecked implementation checkboxes; implementation tasks are all unchecked and full current state sequence matches proposal-before.json."
+  },
+  "commands": {
+    "metadata_path": "openspec/changes/poc-to-target-cutover/reviews/evidence/ipc-lifecycle-20261003/commands.json",
+    "run_count": 53,
+    "unique_exact_filters": 53,
+    "summary": {
+      "requested": 53,
+      "executed": 53,
+      "selected": 53,
+      "passed": 53,
+      "failed": 0,
+      "ignored": 0,
+      "stopped": null,
+      "classification_counts": {
+        "host_mechanism": 52,
+        "host_mechanism_fixture": 1
+      },
+      "not_run_overlap_count": 19
+    },
+    "bad_runs": []
+  },
+  "raw_host_archive": {
+    "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/ipc-lifecycle-20261003/openspec/changes/poc-to-target-cutover/reviews/evidence/ipc-lifecycle-20261003/raw-host-logs.zip",
+    "archive_sha256": "e132bf8948abf13ea3adf7f4904308d788326d0db726ec61e148662767734de7",
+    "expected_members": 106,
+    "actual_members": 106,
+    "manifest_member_mismatches": [],
+    "unexpected_members": [],
+    "all_member_sha256_and_bytes_match": true
+  },
+  "input_head_stability": {
+    "pre_head": "21247d932d5d9a0593e3f8080c51aebb207aef2f",
+    "post_head": "21247d932d5d9a0593e3f8080c51aebb207aef2f",
+    "current_head": "21247d932d5d9a0593e3f8080c51aebb207aef2f",
+    "pre_post_input_sha_equal": true,
+    "input_count": 26,
+    "current_working_tree_mismatches_after_post_capture": [
+      {
+        "path": "docs/architecture/kernel/ipc.md",
+        "post_run_sha256": "a392bd08ab07af6aa0cdc338c0fd7a3535c72e1b932db830ea5f4865c87197b4",
+        "current_sha256": "f8a71f84ff7e3e8b2d042c9d5d397fbbcc398f696c8f78fcee38b274f3cba7e7"
+      },
+      {
+        "path": "openspec/changes/poc-to-target-cutover/plan.md",
+        "post_run_sha256": "6b9f74a47f43f35c7b7fb25da1c8402549094f1447e4b5c430f0e77286144b94",
+        "current_sha256": "c6dc181d3ccccf31071c3016fa402d2e694c4f2a309931d04799363031545e78"
+      },
+      {
+        "path": "openspec/changes/capability-current-evidence-reconciliation/proposal.md",
+        "post_run_sha256": "16023ee40fb4d7ce48d092acdf9459adeab43e8da47fa8f37bd26be7b1652b90",
+        "current_sha256": "040d49876228b4c210b513be8034c6daa4a76cd3d498bb2c21824fbac1c06216"
+      },
+      {
+        "path": "openspec/changes/capability-current-evidence-reconciliation/design.md",
+        "post_run_sha256": "51820d5c4a5f04e9e48f02941dc90b145dbc562a0d93c50ac4717f0f3ac8d99a",
+        "current_sha256": "073b3d712266b63d5b1d28754807d41efd22cd442fb3aaa989d2ea0fbb93e5a9"
+      }
+    ],
+    "publication_before_path": "target/os-review-20261003/ipc-lifecycle-root/publication-before.json",
+    "publication_before_operations": [
+      {
+        "path": "openspec/changes/poc-to-target-cutover/plan.md",
+        "placement": "before_line",
+        "working_before_sha256": "6b9f74a47f43f35c7b7fb25da1c8402549094f1447e4b5c430f0e77286144b94",
+        "working_after_sha256": "c6dc181d3ccccf31071c3016fa402d2e694c4f2a309931d04799363031545e78",
+        "owned_text": "**当前独立审计（2026-10-03，IPC生命周期）**：按IPC-1、AUTH-1/LIFE-1接缝与IPC正文核对28项，未确认新的实现缺陷；同因旧现在时扩展既有Capability证据同步提案，未改权威正文。[报告与证据](reviews/20261003-ipc-lifecycle.md)区分正式bounded Receive整批事务、generic Blocking/Send机制、Reply/Cancel/deadline终局和one-shot结果交付。53条exact host命令各通过1项唯一测试，另19项声明未运行；原始106份日志保全、专属755,004KiB Cargo缓存已清理，没有新guest/QEMU证据，长期task与C5 apply状态不变。\n\n"
+      },
+      {
+        "path": "openspec/changes/README.md",
+        "placement": "before_line",
+        "working_before_sha256": "23a1e9a048080d533df14e8638f16f74e546a62551f5c7223f13f376aaefa982",
+        "working_after_sha256": "13d3549abb1c67fd10e4b754d53aee03b5f759fef81319675eaaacb7726e44b3",
+        "owned_text": "[IPC生命周期逐项审计](poc-to-target-cutover/reviews/20261003-ipc-lifecycle.md)核对28项Start/FIFO、Receive、Reply、Cancel/deadline、结果与provider死亡边界，未确认新的实现缺陷；IPC无日期的composite/registry/receipt缺失陈述纳入原Capability当前证据同步提案，PROPOSED未实施。53条exact host命令通过53项唯一测试，19项声明未运行；106份原始日志保全，专属Cargo缓存已清理，不代签VU/普通应用或C5 apply。\n\n"
+      }
+    ],
+    "mismatch_attribution_note": "Current physical working-tree input drift is listed without assigning authorship. The publication metadata describes only its two shared index insertions; input SHA pre/post and HEAD stability are checked separately.",
+    "current_document_drift_observations": [
+      {
+        "path": "docs/architecture/kernel/ipc.md",
+        "current_sha256": "f8a71f84ff7e3e8b2d042c9d5d397fbbcc398f696c8f78fcee38b274f3cba7e7",
+        "publication_relation": "matches publication foreign_before_sha256",
+        "owned_index_operation_text": null,
+        "note": "observed document working-tree drift only; do not attribute to root changes without publication ownership"
+      },
+      {
+        "path": "openspec/changes/poc-to-target-cutover/plan.md",
+        "current_sha256": "c6dc181d3ccccf31071c3016fa402d2e694c4f2a309931d04799363031545e78",
+        "publication_relation": "matches publication working_after_sha256",
+        "owned_index_operation_text": "**当前独立审计（2026-10-03，IPC生命周期）**：按IPC-1、AUTH-1/LIFE-1接缝与IPC正文核对28项，未确认新的实现缺陷；同因旧现在时扩展既有Capability证据同步提案，未改权威正文。[报告与证据](reviews/20261003-ipc-lifecycle.md)区分正式bounded Receive整批事务、generic Blocking/Send机制、Reply/Cancel/deadline终局和one-shot结果交付。53条exact host命令各通过1项唯一测试，另19项声明未运行；原始106份日志保全、专属755,004KiB Cargo缓存已清理，没有新guest/QEMU证据，长期task与C5 apply状态不变。\n\n",
+        "note": "observed document working-tree drift only; do not attribute to root changes without publication ownership"
+      },
+      {
+        "path": "openspec/changes/capability-current-evidence-reconciliation/proposal.md",
+        "current_sha256": "040d49876228b4c210b513be8034c6daa4a76cd3d498bb2c21824fbac1c06216",
+        "publication_relation": "not listed as an owned operation or foreign_before path; authorship unassigned",
+        "owned_index_operation_text": null,
+        "note": "observed document working-tree drift only; do not attribute to root changes without publication ownership"
+      },
+      {
+        "path": "openspec/changes/capability-current-evidence-reconciliation/design.md",
+        "current_sha256": "073b3d712266b63d5b1d28754807d41efd22cd442fb3aaa989d2ea0fbb93e5a9",
+        "publication_relation": "not listed as an owned operation or foreign_before path; authorship unassigned",
+        "owned_index_operation_text": null,
+        "note": "observed document working-tree drift only; do not attribute to root changes without publication ownership"
+      }
+    ],
+    "publication_scope_note": "publication-before.json records exactly two shared-index insertions (README.md and plan.md). Do not attribute other post-run document hash differences to those owned edits; unassigned differences remain unattributed."
+  },
+  "source_slices": {
+    "count": 31,
+    "all_current_sha_and_line_text_match": true,
+    "mismatched_paths": []
+  },
+  "physical_line_references": {
+    "checks": [
+      {
+        "path": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 8515,
+        "expected_prefix_or_text": "impl InterfacePolicyAccess for BootGenerationLedger",
+        "actual": "impl InterfacePolicyAccess for BootGenerationLedger {",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 8516,
+        "expected_prefix_or_text": "fn authorize(",
+        "actual": "fn authorize(",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 8538,
+        "expected_prefix_or_text": "fn authorize_recorded(",
+        "actual": "fn authorize_recorded(",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/ipc_core.rs",
+        "line": 1291,
+        "expected_prefix_or_text": "unsafe fn prepare_invoke_start_live_into<",
+        "actual": "unsafe fn prepare_invoke_start_live_into<",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/ipc_core.rs",
+        "line": 1485,
+        "expected_prefix_or_text": "pub(crate) unsafe fn commit_prepared_invoke_start_in_place<",
+        "actual": "pub(crate) unsafe fn commit_prepared_invoke_start_in_place<",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/endpoint.rs",
+        "line": 1217,
+        "expected_prefix_or_text": "pub(crate) fn preflight_receive_prefix<",
+        "actual": "pub(crate) fn preflight_receive_prefix<const PREFIX: usize>(",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/ipc_core.rs",
+        "line": 3097,
+        "expected_prefix_or_text": "pub(crate) unsafe fn prepare_bounded_receive_into<",
+        "actual": "pub(crate) unsafe fn prepare_bounded_receive_into<",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/ipc_core.rs",
+        "line": 3394,
+        "expected_prefix_or_text": "pub(crate) unsafe fn abort_bounded_receive_in_place<",
+        "actual": "pub(crate) unsafe fn abort_bounded_receive_in_place<",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/ipc_core.rs",
+        "line": 3405,
+        "expected_prefix_or_text": "pub(crate) fn revalidate_bounded_receive<",
+        "actual": "pub(crate) fn revalidate_bounded_receive<",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/production_runtime.rs",
+        "line": 9027,
+        "expected_prefix_or_text": "ipc.prepare_bounded_receive_into::<_, MAX_HANDLES_PER_PROCESS, 4, 6>",
+        "actual": "ipc.prepare_bounded_receive_into::<_, MAX_HANDLES_PER_PROCESS, 4, 6>(",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/ipc_core.rs",
+        "line": 3656,
+        "expected_prefix_or_text": "pub(crate) unsafe fn commit_bounded_receive_in_place<",
+        "actual": "pub(crate) unsafe fn commit_bounded_receive_in_place<",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/formal_runtime.rs",
+        "line": 7596,
+        "expected_prefix_or_text": "unsafe fn formal_provider_receive_path(",
+        "actual": "unsafe fn formal_provider_receive_path(",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/formal_runtime.rs",
+        "line": 7848,
+        "expected_prefix_or_text": "&RECEIVED_INVOCATION_ENVELOPE_REVISION.to_le_bytes(),",
+        "actual": "&RECEIVED_INVOCATION_ENVELOPE_REVISION.to_le_bytes(),",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/ipc_core.rs",
+        "line": 4331,
+        "expected_prefix_or_text": "pub(crate) unsafe fn prepare_reply_attempt_into<",
+        "actual": "pub(crate) unsafe fn prepare_reply_attempt_into<",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/ipc_core.rs",
+        "line": 4720,
+        "expected_prefix_or_text": "pub(crate) unsafe fn prepare_cancel_attempt_into<",
+        "actual": "pub(crate) unsafe fn prepare_cancel_attempt_into<",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/ipc_core.rs",
+        "line": 4869,
+        "expected_prefix_or_text": "pub fn invocation_result<const HANDLES: usize>",
+        "actual": "pub fn invocation_result<const HANDLES: usize>(",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/ipc_core.rs",
+        "line": 4887,
+        "expected_prefix_or_text": "fn prepare_take_result_facts<const HANDLES: usize>",
+        "actual": "fn prepare_take_result_facts<const HANDLES: usize>(",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/ipc_core.rs",
+        "line": 5030,
+        "expected_prefix_or_text": "pub(crate) fn prepare_take_result_delivery<",
+        "actual": "pub(crate) fn prepare_take_result_delivery<O: ObjectAccess, const HANDLES: usize>(",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/ipc_core.rs",
+        "line": 5129,
+        "expected_prefix_or_text": "pub(crate) fn commit_take_result_delivery<",
+        "actual": "pub(crate) fn commit_take_result_delivery<O: ObjectAccess, const HANDLES: usize>(",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/ipc_core.rs",
+        "line": 5197,
+        "expected_prefix_or_text": "pub(crate) fn prepare_invocation_close<",
+        "actual": "pub(crate) fn prepare_invocation_close<const HANDLES: usize>(",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/ipc_core.rs",
+        "line": 5286,
+        "expected_prefix_or_text": "pub(crate) fn commit_invocation_close<",
+        "actual": "pub(crate) fn commit_invocation_close<O: ObjectAccess, const HANDLES: usize>(",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/ipc_core.rs",
+        "line": 5796,
+        "expected_prefix_or_text": "pub(crate) fn finish_provider_death<",
+        "actual": "pub(crate) fn finish_provider_death<O: ObjectAccess, const PROVIDER_HANDLES: usize>(",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 18886,
+        "expected_prefix_or_text": "pub fn record_ipc_reclaim_receipt(",
+        "actual": "pub fn record_ipc_reclaim_receipt(",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/reply.rs",
+        "line": 113,
+        "expected_prefix_or_text": "pub fn binding_for_use(",
+        "actual": "pub fn binding_for_use(",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/reply.rs",
+        "line": 141,
+        "expected_prefix_or_text": "pub fn commit_consumed(",
+        "actual": "pub fn commit_consumed(&mut self, reply: ObjectRef) -> Result<ObjectRef, KernelStatus> {",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/reply.rs",
+        "line": 169,
+        "expected_prefix_or_text": "pub fn release(",
+        "actual": "pub fn release(&mut self, reply: ObjectRef) -> Result<Option<ObjectRef>, KernelStatus> {",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/formal_runtime.rs",
+        "symbol": "formal_provider_receive_path",
+        "production_first_occurrence": 7596,
+        "later_same_name_occurrences": [
+          15140
+        ],
+        "matches_report_line_7596": true
+      }
+    ],
+    "all_match": true
+  },
+  "issues": []
+}

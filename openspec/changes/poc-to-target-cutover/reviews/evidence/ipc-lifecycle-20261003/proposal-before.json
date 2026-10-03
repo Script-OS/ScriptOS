@@ -1,0 +1,20 @@
+{
+  "head": "21247d932d5d9a0593e3f8080c51aebb207aef2f",
+  "files": {
+    "tasks.md": {
+      "sha256": "b69aaf23787df078b3b92448dc1752fa6897af77df179e1da279e8c8c6b5ad6c",
+      "bytes": 791,
+      "text": "## 1. 审计与提案\n\n- [x] 1.1 按授权收窄、ClockEpoch、revocation、slot generation、transfer/borrow 和 typed release 条款核对实现及调用边界。\n- [x] 1.2 复验现有 security/capability 与定向 IPC 场景，区分静态、host 和既有 C4 guest 证据，交付限定文档修正提案。\n\n## 2. 文档修正（尚未实施）\n\n- [ ] 2.1 将 AUTH-1 与 meta dispatcher 的过期现在时限定为历史切片，同步已核实的受限 formal 输入、路由和回收证据。\n- [ ] 2.2 保留完整 D70、ordinary user/DataGrant、File/VFS、SMP 和 C5 未完成门，不修改现有授权语义或有日期历史记录。\n- [ ] 2.3 执行 OpenSpec strict validation、链接与范围检查，确认没有修改 Rust、ABI、预算、phase 或任务完成状态。\n"
+    },
+    "design.md": {
+      "sha256": "51820d5c4a5f04e9e48f02941dc90b145dbc562a0d93c50ac4717f0f3ac8d99a",
+      "bytes": 2276,
+      "text": "## Context\n\n当前 authority 仍按 shared wire、security 纯规则、kernel HandleTable/object arenas、lifecycle/可信 CallContext 分层。`HandleTableSnapshotId`、`InitialGrantDigest` 和 `InvocationGrantDigest` 是证据，不代替当前 slot/right/revocation 检查；本项不把实现或测试反向定义为目标架构。\n\n## Goals / Non-Goals\n\n让读者能区分第一机制切片、legacy 路径、受限正式 runtime 与完整目标。只同步无日期的过期现在时，不调整安全语义、ABI、quota、支持集、C5 身份设计、通用 File/VFS 或跨 workspace grant。\n\n## Decisions\n\n1. 将“尚未接入 production object authority/没有实体输入”“D114/C3 尚不能铸造 Native 进程”等第一切片限制保留为明确历史，当前事实引用 `ObjectAuthority` 的 Buffer/Device 路由、IPC Endpoint/Invocation/Reply 路由、真实正式对象创建/关闭路径与 C4 出口输入。\n2. 明确 `dispatch_cap_invoke` 是 generic meta mechanism helper，其非 meta 返回 UnsupportedOperation 仍成立；不能因此写成当前 formal IPC dispatcher 整体没有 operation consumer。legacy `create_process` 只产生空表的事实仍限于 legacy 路径，不能与 StartCommit/D90 的正式路径混为一谈。\n3. `GrantCeiling` 的 rights/deadline/budget/depth/revocation 纯收窄规则保持；execution subject 来自 sealed lifecycle，dispatch context 来自当前 HandleTable 与 endpoint/parent authority。已有 CallContext/provenance 不等于所有 D70 授权政策完成；用户/DataGrant、普通应用、跨边界和多 hart 证据继续按原任务推进。\n4. grant 截止 tick 当刻允许使用与 operation 到期使用 `now >= deadline` 的分层保持原文，不把两个不同期限改成统一比较符；Close 的 local release 不读取期限或使用授权，保留 typed terminal 特例。\n\n## Risks / Trade-offs\n\n现有 host fixture 的 File/Directory ObjectRef 由 FakeObjects 支撑，不证明 production File arena/VFS 已实现；D90 无失败 hook 与实际 guest 资源关闭须分别引用原验收。本轮新增 Borrow scope 场景只补 mechanism 证据，不开新的生产测试入口。文档修正时不做全仓“未完成”替换，也不替换有日期旧报告。\n"
+    },
+    "proposal.md": {
+      "sha256": "16023ee40fb4d7ce48d092acdf9459adeab43e8da47fa8f37bd26be7b1652b90",
+      "bytes": 1805,
+      "text": "# Capability 当前证据同步\n\n## Why\n\n[IPC 正文 AUTH-1](../../../docs/architecture/kernel/ipc.md)仍把 Buffer production object 输入、D90 引用回收和 Native VU 接线写成当前缺失；同章随后又描述 `ObjectAuthority::install_live`、真实 D90 `close_all` 和正式 trap 接入。当前 C4 对实际 SYSTEM roots、MM-backed 数据面、provider 退出与整代 D90/D130 已有真实验收。这些没有日期的现在时混入第一机制切片说明，会把历史限制当成下一阶段仍需从零补建的 authority。\n\n`GrantCeiling` 本身仍不是完整 D70 Grant；通用用户授权、DataGrant 与 AUTH-1 全部后置验收并未由 C4 证明。修正当前证据不能把它们标为完成。\n\n## What Changes\n\n立项限定文档修正：为 AUTH-1 与 meta dispatcher 的第一机制切片限制标明历史范围，并引用当前受限正式对象/释放路由和 C4 验收。明确“generic meta helper 只处理 meta operation”“legacy create 的空表”和“受限 formal runtime 已运行”分别是哪一条路径，保留当前真正未完成的门。\n\n当前仅交付提案与审计；权威正文和实现未修改。此项不重开 C4、不开 C5 apply，不修改授权、deadline、委托或 revocation 语义。\n\n## Capabilities\n\n`skip_specs: true`；同步既有事实和证据，不新增机制或重复规格权威。\n\n## Impact\n\n拟修改 `docs/architecture/kernel/ipc.md` AUTH-1 的 object/production/退出状态段和 generic meta dispatcher 的证据段。实施计划中已经明确带日期的历史 checkpoint 保留，AUTH-1 长期状态不凭 host test 数量勾选。证据见[本轮逐项审计](../poc-to-target-cutover/reviews/20261003-capability-authority.md)。Wait/Native 其它已立项文档问题仍由原 change 持有。\n"
+    }
+  }
+}

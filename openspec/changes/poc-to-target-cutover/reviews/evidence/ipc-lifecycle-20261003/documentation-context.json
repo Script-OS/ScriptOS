@@ -1,0 +1,468 @@
+{
+  "captured_utc": "2026-10-03T09:39:09.363303+00:00",
+  "snapshots": [
+    {
+      "path": "docs/architecture/kernel/ipc.md",
+      "file_sha256": "f8a71f84ff7e3e8b2d042c9d5d397fbbcc398f696c8f78fcee38b274f3cba7e7",
+      "bytes": 162251,
+      "start": 444,
+      "end": 478,
+      "lines": [
+        [
+          444,
+          "Cancel通过grant检查后，仍须由Invocation authority按同一operation deadline仲裁："
+        ],
+        [
+          445,
+          "`now >= deadline`生成Deadline终局，只有deadline之前才生成Cancelled。grant在截止tick当刻"
+        ],
+        [
+          446,
+          "仍允许使用，不代表操作尚未到期。Cancel入口复用同一prepared terminal、request cleanup和"
+        ],
+        [
+          447,
+          "joint wake事务；prepare/drop不改变Pending，已提交的Reply/Deadline/Cancel终局不再改写。"
+        ],
+        [
+          448,
+          ""
+        ],
+        [
+          449,
+          "operation deadline始终是request中唯一决定Reply、expiry与Cancel竞争的期限；InvocationHandle"
+        ],
+        [
+          450,
+          "的观察授权期限与它分离。Start在prepare时把当时已核验的exact Endpoint grant deadline固定为"
+        ],
+        [
+          451,
+          "Invocation的effective observation deadline，供Wait、Cancel与TakeResult共同检查。DelegatedCall"
+        ],
+        [
+          452,
+          "还必须与已核验的parent Reply grant deadline取同一ClockEpoch内的较早值；epoch不同直接拒绝，"
+        ],
+        [
+          453,
+          "不能只比较ticks。源Endpoint/Reply handle随后Close或Restrict不回溯修改已经mint的Invocation"
+        ],
+        [
+          454,
+          "grant，也不能刷新或延长它。Close仍是无deadline的local observation release，不读取grant；"
+        ],
+        [
+          455,
+          "现有formal provenance重验与Unhealthy限制不因观察期限分层而放宽。Send不产生观察handle，digest"
+        ],
+        [
+          456,
+          "以operation deadline作为确定的observation deadline编码值。"
+        ],
+        [
+          457,
+          ""
+        ],
+        [
+          458,
+          "这证明 host-testable composite path 已经能够传 request attachment，并以 result"
+        ],
+        [
+          459,
+          "Move/Delegate/DelegateExact + one-shot TakeResult 完成反向所有权交付；它还不是 VU production"
+        ],
+        [
+          460,
+          "IPC。Process-local table、Live SealedCaller、formal trap 和 D90 lifecycle 已经存在；"
+        ],
+        [
+          461,
+          "未闭合的是 Endpoint/Invocation/Reply 的 production composite arena、由"
+        ],
+        [
+          462,
+          "BootGeneration/assembler 提供的 immutable operation-policy registry、provider-death"
+        ],
+        [
+          463,
+          "IPC receipt 与完整 delegation/audit/resource-charge provenance。"
+        ],
+        [
+          464,
+          ""
+        ],
+        [
+          465,
+          "当前内核是单 hart，trap 临界区已经提供上述 gate 的独占性；这不是 SMP 语义的"
+        ],
+        [
+          466,
+          "替代。T5 必须让 close/invoke/move/revoke/D90 freeze 在同一个 per-Process"
+        ],
+        [
+          467,
+          "authority/lifecycle gate 上竞争，并证明 publish 线性化，禁止另做一套“多核快"
+        ],
+        [
+          468,
+          "路径”。同理，现有旧进程创建接口没有 StartCommit、可信 ExecutionContext 或"
+        ],
+        [
+          469,
+          "InitialHandleTable，因此只创建空表，不按 PID、镜像位置或 well-known 服务角色"
+        ],
+        [
+          470,
+          "偷偷补 capability。正式可用仍取决于 StartCommit 原子绑定"
+        ],
+        [
+          471,
+          "`(UserId, WorkspaceId, PackageInstanceId, ProcessId)`、当前 HandleTable provenance 和"
+        ],
+        [
+          472,
+          "initial handles，以及 formal `cap_invoke` 对 production trap、production composite object"
+        ],
+        [
+          473,
+          "authority 和首个 typed object operation 的接入。"
+        ],
+        [
+          474,
+          ""
+        ],
+        [
+          475,
+          "##### IPC-1 当前 Endpoint 切片：publication 引用、epoch 与 bounded FIFO"
+        ],
+        [
+          476,
+          ""
+        ],
+        [
+          477,
+          "当前 `sos-kernel::endpoint` 已经实现 fixed-capacity typed generational Endpoint"
+        ],
+        [
+          478,
+          "arena。对象状态严格单向："
+        ]
+      ],
+      "kind": "working_context_not_implementation_baseline"
+    },
+    {
+      "path": "docs/architecture/kernel/ipc.md",
+      "file_sha256": "f8a71f84ff7e3e8b2d042c9d5d397fbbcc398f696c8f78fcee38b274f3cba7e7",
+      "bytes": 162251,
+      "start": 862,
+      "end": 883,
+      "lines": [
+        [
+          862,
+          "未获可见性授权的 lookup 返回 `NotVisible`，不能通过 `NotFound`、版本差异或时间差泄漏 endpoint 是否存在。调用者曾合法持有的 handle 若随后失效，可以返回精确的 `StaleHandle`、`ProviderDead`、`GrantRevoked` 或 `GrantExpired`，以便可靠恢复。"
+        ],
+        [
+          863,
+          ""
+        ],
+        [
+          864,
+          "### 2.16.5 operation 的三种调用语义"
+        ],
+        [
+          865,
+          ""
+        ],
+        [
+          866,
+          "一个 versioned interface schema 必须为每个 `OperationId` 声明 request/reply schema、调用模式、允许的 handle attachment 类型与 transfer mode、inline 上限、错误集合、deadline/cancel、幂等/重放要求、stream credits、所需 rights 和审计类别。目标支持三种模式，但共享同一 endpoint、身份和授权模型："
+        ],
+        [
+          867,
+          ""
+        ],
+        [
+          868,
+          "- `Invoke`：有界 request/reply。调用方逻辑任务在得到 reply、error、cancel 或 deadline 前等待；同一微内核内满足条件时可走 direct handoff，否则进入有界请求队列；"
+        ],
+        [
+          869,
+          "- `Send`：异步单向事件。发布成功只表示进入受限队列，不表示 provider 已完成；必须定义丢弃禁止、背压和确认语义；"
+        ],
+        [
+          870,
+          "- `Stream`：先用受鉴权的 control call 建立 stream，再以 `BufferHandle`/ring 和 credit 流动数据；控制、关闭、错误和 ownership 仍走 typed IPC。"
+        ],
+        [
+          871,
+          ""
+        ],
+        [
+          872,
+          "小参数使用固定上限的 inline payload 或寄存器 ABI；大对象、文件页、块、网络帧和媒体数据使用 typed handle attachment。禁止为绕过 schema 把任意大 payload 塞入内核消息，也禁止让所有调用强制异步或强制同步。libOS 可以把 `Invoke` 包装成 future、阻塞函数或语言 runtime task，但不能改变底层 deadline、取消和错误语义。"
+        ],
+        [
+          873,
+          ""
+        ],
+        [
+          874,
+          "调用者提交的最小请求逻辑为："
+        ],
+        [
+          875,
+          ""
+        ],
+        [
+          876,
+          "```text"
+        ],
+        [
+          877,
+          "EndpointHandle"
+        ],
+        [
+          878,
+          "ExpectedInterfaceRevision"
+        ],
+        [
+          879,
+          "OperationId"
+        ],
+        [
+          880,
+          "Mode / flags"
+        ],
+        [
+          881,
+          "Deadline"
+        ],
+        [
+          882,
+          "InlinePayload"
+        ],
+        [
+          883,
+          "HandleAttachments[]"
+        ]
+      ],
+      "kind": "working_context_not_implementation_baseline"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "file_sha256": "6b9f74a47f43f35c7b7fb25da1c8402549094f1447e4b5c430f0e77286144b94",
+      "bytes": 1006569,
+      "start": 3952,
+      "end": 3969,
+      "lines": [
+        [
+          3952,
+          "### IPC-1 EndpointHandle capability IPC"
+        ],
+        [
+          3953,
+          ""
+        ],
+        [
+          3954,
+          "- **Status**：`ACTIVE`"
+        ],
+        [
+          3955,
+          "- **Progress（2026-08-24，capability slow-path 纵切）**："
+        ],
+        [
+          3956,
+          "  - 已建立 fixed-capacity、typed generational `InvocationArena`。`CallId` 由内核对象"
+        ],
+        [
+          3957,
+          "    exact slot/generation 产生；对象同时绑定 caller Process、provider Process、"
+        ],
+        [
+          3958,
+          "    Endpoint ObjectRef、非零 EndpointEpoch、有限 BootMonotonic deadline 与"
+        ],
+        [
+          3959,
+          "    RevocationStamp，payload 不能重写这些身份。"
+        ],
+        [
+          3960,
+          "  - 创建同时分配唯一 WaitSource，过期或 ClockEpoch 不匹配在任何 arena/source"
+        ],
+        [
+          3961,
+          "    mutation 前失败。初始引用由 caller handle 与内核 Pending continuation 分别持有；"
+        ],
+        [
+          3962,
+          "    Close 最后一个用户 handle 只释放观察权，不暗中 Cancel，operation 可以继续，"
+        ],
+        [
+          3963,
+          "    terminal 后无人观察时对象和 source 才立即推进 generation 回收。"
+        ],
+        [
+          3964,
+          "  - Reply 的内部提交原语要求可信调度路径提供的 exact provider Process、Endpoint"
+        ],
+        [
+          3965,
+          "    generation 与 EndpointEpoch 全部匹配；猜中 CallId 或从 payload 自报 PID 都不足以"
+        ],
+        [
+          3966,
+          "    回复。Reply、显式 Cancel、deadline/ClockEpoch、provider death 竞争唯一"
+        ],
+        [
+          3967,
+          "    `Pending -> Terminal`，后到者得到 `AlreadyCompleted`，既有 result 不被覆盖。"
+        ],
+        [
+          3968,
+          "  - Invocation 自身已实现 `WaitObjectAccess`：只有带 Invocation.Wait right 且 interest"
+        ],
+        [
+          3969,
+          "    mask 仅含 Terminal 的 grant 才能取得 source。terminal readiness、Waiting Thread"
+        ]
+      ],
+      "kind": "working_context_not_implementation_baseline"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "file_sha256": "cdbcc838267480722e8459086d5cee13a81c79912a51381a4bdaa300c26da1c0",
+      "bytes": 322419,
+      "start": 45,
+      "end": 59,
+      "lines": [
+        [
+          45,
+          "## 2. C3 启动、运行与失败闭包"
+        ],
+        [
+          46,
+          ""
+        ],
+        [
+          47,
+          "2026-09-08：用户授权按推荐采用D131；目标改为七根，现有六根运行记录仍只是历史证据。"
+        ],
+        [
+          48,
+          "取舍见[临时决策记录](decision-review-2026-09-08.md)。2.6–2.8是2.2的启动审计前置；"
+        ],
+        [
+          49,
+          "持久化递归协议不混入当前收集实现，作为C5首次用户激活前硬门。"
+        ],
+        [
+          50,
+          ""
+        ],
+        [
+          51,
+          "- [x] 2.1 独立关闭 Device StartCommit local tail：在首个 HS effect 前准备 exact WaitSource，或按已定契约保持同一 reconciliation owner。验证：WaitSource 容量耗尽时 HS 调用为零；lease-success 重入时 operation/Device/StartPermit 保持一致，不伪造 StartFailed 清理；对应 ELF 栈门保持通过。细节见 plan 的 Split P0。"
+        ],
+        [
+          52,
+          "- [x] 2.2 B3d：在适用的启动安全与栈门及D131收集前置通过、合法外部 signing key 可用后，走正式 build 链生成并回读认证 exact-seven signed raw image，再运行 stage-only harness。验证：PM-first、MM Ready、Audit CollectingReady、block/rng/raw-store/Entropy 真实运行与 CryptoReady；记录 raw image/ELF/profile 身份及 QEMU 输入，不把 happy-path 当故障恢复完成。"
+        ],
+        [
+          53,
+          "**2026-09-09 2.2完成核对**：§74确认v52/formal67真实七根ELF、signed raw回读认证与用户授权"
+        ],
+        [
+          54,
+          "测试key；§72无注入stage-only运行的PM-first、MM→Audit、全部Ready/mount/CryptoReady、"
+        ],
+        [
+          55,
+          "301条Drain及冻结输入身份通过，2.6–2.8前置已完成。此项只收口正常签名启动，不代签2.3–2.5。"
+        ],
+        [
+          56,
+          ""
+        ],
+        [
+          57,
+          "- [x] 2.3 B3e：将 ordinary SYSTEM root terminal 的既有 host 语义接入同一 dispatcher，闭合 source Thread 栈预检、idle 栈上的不可失败 D90/publication/AS 尾段和 scratch 清理。验证：原 host 对抗门、真实 ELF 两个栈域证明与正式入口故障证据；不在此项扩张 PM 整代 teardown。代码、host 和 ELF 已通过；正式入口已有 Audit Exit/Fault（启动期及全Ready后）和首次Ready前的ReadyFailed，包含跨栈/D90/scratch、PM自然终止与整代回收证据（临时§56–57、§61–62）；§68–70及§73已补不同successor与RNG/Entropy/Block实际入口；§75逐项复核后完成本项。"
+        ],
+        [
+          58,
+          "- [x] 2.4 在 2.3 后闭合 PM whole-generation teardown：处理 MM/ordinary root 已启动后的 PM 丢失及 Unhealthy 收尾，按既有 ledger 事实有界推进。验证：所有 WaitSource/Endpoint/AS/device/completion closure，禁止用户 Thread 在 barrier 后再次 Running；不新增公开 phase 或 teardown cursor。"
+        ],
+        [
+          59,
+          "**2026-09-09 2.4完成核对**：§75逐项核对原资源闭包，并补v52七根全Ready后的PM真实"
+        ]
+      ],
+      "kind": "working_context_not_implementation_baseline"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "file_sha256": "cdbcc838267480722e8459086d5cee13a81c79912a51381a4bdaa300c26da1c0",
+      "bytes": 322419,
+      "start": 782,
+      "end": 794,
+      "lines": [
+        [
+          782,
+          "## 6. C5 设计门（当前窗口；生产 apply 未开）"
+        ],
+        [
+          783,
+          ""
+        ],
+        [
+          784,
+          "- [x] 6.0 按2026-10-03用户请求盘点M1十二项、既有代码/证据与缺口，形成[M1端到端分解](m1-e2e-plan.md)和后续changes；完成的是立项/裁决草案，不代表架构已批准、精确wire已定或实现可开。"
+        ],
+        [
+          785,
+          "- [ ] 6.1 完成 [durable Audit 最小协议](../c5-durable-audit-delivery/design.md)：D136已确认异步业务保证与容量背压，继续收敛批次/持久确认/额度复用及失败路径；按实验性OS范围简化，不追求零损失或精确丢失统计。"
+        ],
+        [
+          786,
+          "- [ ] 6.2 在 6.1 完成后固定权威正文/ADR、wire/codec 和真实 C5 generation/domain/页/IO 预算，再投影登录、shell、普通 Native 与 `/app`/`/deps` 的可执行最小切片；当前不启动这些生产实现。"
+        ],
+        [
+          787,
+          "- [ ] 6.3 按已确认D132–D138完成[M1工程设计](m1-architecture-decisions.md)：normal VM/本机调用与服务自举、fork/静止快照恢复和最小关机接口；物理回收后置。范围选择不再逐项询问，必要合同完成后投影逐片交付清单，生产apply仍须明确开窗。"
+        ],
+        [
+          788,
+          "  - 2026-10-03：D2本机每SoS实例PM/MM/Audit范围已确认并同步D132；D4存储CoW原则已同步D133。assembler交接、clone可见对象/回收范围、D1与D5仍未确认，6.3不勾选。"
+        ],
+        [
+          789,
+          "  - 同日D3：已整理[启动蓝图设计](../c5-service-startup-blueprint/design.md)，D134确认下一次启动替换；D135确认基础OSReady与上层服务编排分阶段。C4 roots重分类、基础交接、执行器/激活承载、声明化深度/可信选择仍未决，6.3不勾选。"
+        ],
+        [
+          790,
+          "  - 后续D135补充：可替换末项、自定格式、最小交接、坏配置显式恢复已定；本轮进一步确认受限配置入口先就绪、独立常驻、必需目标可用判据/工件保留、M1服务级编排。精确存储/发布/入口/停止/恢复合同仍待闭合；D1/D4/D5未确认，6.3不勾选。"
+        ],
+        [
+          791,
+          ""
+        ],
+        [
+          792,
+          "  - D1后续确认：D136与IPC正文已记录异步审计、断电有界丢失和容量压力先暂停新业务；详细接口/资源仍待完成，6.1–6.3不因此勾选。"
+        ],
+        [
+          793,
+          ""
+        ],
+        [
+          794,
+          "  - D4/D5后续确认：D137、D138与D135故障策略补充已落正文；本轮范围选择完成，剩余为最小工程合同。fork不等于新workspace/用户，raw物理回收不再作为M1前置；6.3不冒充已完成。"
+        ]
+      ],
+      "kind": "working_context_not_implementation_baseline"
+    }
+  ],
+  "authority_note": "Snapshots preserve current parallel working context; they do not amend or replace the originals."
+}

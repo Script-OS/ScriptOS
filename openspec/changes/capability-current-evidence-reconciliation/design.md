@@ -12,6 +12,7 @@
 2. 明确 `dispatch_cap_invoke` 是 generic meta mechanism helper，其非 meta 返回 UnsupportedOperation 仍成立；不能因此写成当前 formal IPC dispatcher 整体没有 operation consumer。legacy `create_process` 只产生空表的事实仍限于 legacy 路径，不能与 StartCommit/D90 的正式路径混为一谈。
 3. `GrantCeiling` 的 rights/deadline/budget/depth/revocation 纯收窄规则保持；execution subject 来自 sealed lifecycle，dispatch context 来自当前 HandleTable 与 endpoint/parent authority。已有 CallContext/provenance 不等于所有 D70 授权政策完成；用户/DataGrant、普通应用、跨边界和多 hart 证据继续按原任务推进。
 4. grant 截止 tick 当刻允许使用与 operation 到期使用 `now >= deadline` 的分层保持原文，不把两个不同期限改成统一比较符；Close 的 local release 不读取期限或使用授权，保留 typed terminal 特例。
+5. 同步 §2.16.3 机制切片结尾的受限 composite IPC 状态：正式 Receive 使用现有 arenas 的有界 prepare/revalidate/commit、当前代 BootGeneration registry 提供已安装操作政策，D90 只消费 IPC authority 在资源闭包后出具的 exact provider receipt。引用受限 SYSTEM 路由与原 C3/C4 验收，不据此宣称完整通用 registry、Send/delegation 的全部正式支持或 ordinary 应用已运行。旧逐项 Receive 与 Blocking helper 的 host 路径保留其范围，不能替代正式批次事务或实际 trap 证据。
 
 ## Risks / Trade-offs
 

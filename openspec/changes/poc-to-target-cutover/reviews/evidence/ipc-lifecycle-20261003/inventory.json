@@ -1,0 +1,1365 @@
+{
+  "inventory_id": "ipc-lifecycle-inventory",
+  "baseline": {
+    "head": "21247d932d5d9a0593e3f8080c51aebb207aef2f",
+    "requested_head_match": true,
+    "working_tree_note": "Hashes cover current physical working-tree inputs. This task creates only the specified JSON output."
+  },
+  "method": {
+    "atlas": "Atlas project(open) completed, followed by scoped searches within crates/sos-kernel/src and focused files. Atlas reported bounded/partial empty results in parts of the scope; these are not whole-repository absence evidence.",
+    "physical_source": "rg --files located the relevant arena/object/formal-dispatch sources. Physical Rust source is authoritative for names and 1-based fn declaration lines.",
+    "execution": "No Cargo, QEMU/guest, signer or test command was run; test rows are declarations only."
+  },
+  "cargo_target": {
+    "package": "sos-kernel",
+    "manifest": "crates/sos-kernel/Cargo.toml",
+    "library_target": {
+      "kind": "lib",
+      "cargo_test_target": "sos_kernel",
+      "path": "src/lib.rs"
+    },
+    "formal_binary_target": {
+      "kind": "bin",
+      "name": "sos-kernel-formal-c3",
+      "path": "src/bin/formal-c3.rs",
+      "required_features": [
+        "formal-c3"
+      ]
+    },
+    "features": {
+      "formal-c3": "shared/machine-generation; enables formal-c3 binary",
+      "c4-memory-import": "shared/c4-memory-import and scriptos-system-services/c4-memory-import"
+    },
+    "cfg": "Selected unit tests are #[cfg(test)] library tests. formal_runtime module is cfg(any(test, feature=\"formal-c3\")); hardware entry code is additionally target_arch=\"riscv64\". Host unit tests do not execute RV64 trap entry."
+  },
+  "inputs": [
+    {
+      "path": "crates/sos-kernel/Cargo.toml",
+      "sha256": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+      "sha_basis": "current physical working-tree bytes"
+    },
+    {
+      "path": "crates/sos-kernel/src/lib.rs",
+      "sha256": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+      "sha_basis": "current physical working-tree bytes"
+    },
+    {
+      "path": "crates/sos-kernel/src/main.rs",
+      "sha256": "5b5dc61c5b5d3a847a7b6c1d972b3246b78b416b29570aeba1733744c955eb64",
+      "sha_basis": "current physical working-tree bytes"
+    },
+    {
+      "path": "crates/sos-kernel/src/trap.rs",
+      "sha256": "f2297521b35dd1f47818f8f430a2c1440ce045f8efd2a88dd8c84857e7bc6d56",
+      "sha_basis": "current physical working-tree bytes"
+    },
+    {
+      "path": "crates/sos-kernel/src/endpoint.rs",
+      "sha256": "4ae2af170a2a599d875cbde71847a511c6e50937520591b116595a16dbe43034",
+      "sha_basis": "current physical working-tree bytes"
+    },
+    {
+      "path": "crates/sos-kernel/src/invocation.rs",
+      "sha256": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+      "sha_basis": "current physical working-tree bytes"
+    },
+    {
+      "path": "crates/sos-kernel/src/ipc_core.rs",
+      "sha256": "a4d2057f7aa7c751961220362c607c6cdab37ea0b17298fe9b8592f15d4c3b94",
+      "sha_basis": "current physical working-tree bytes"
+    },
+    {
+      "path": "crates/sos-kernel/src/reply.rs",
+      "sha256": "c2b13ef51dfea2ac04b2a2c0f33c8ca3d56366ad274d217d0c2274f17fbfd9f9",
+      "sha_basis": "current physical working-tree bytes"
+    },
+    {
+      "path": "crates/sos-kernel/src/production_runtime.rs",
+      "sha256": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+      "sha_basis": "current physical working-tree bytes"
+    },
+    {
+      "path": "crates/sos-kernel/src/formal_runtime.rs",
+      "sha256": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+      "sha_basis": "current physical working-tree bytes"
+    },
+    {
+      "path": "crates/sos-kernel/src/lifecycle.rs",
+      "sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92",
+      "sha_basis": "current physical working-tree bytes"
+    },
+    {
+      "path": "crates/sos-kernel/src/wait.rs",
+      "sha256": "0ee4fc4a2f8ec09efbd4babb739851fdf0dd992a75217c82fa9ccc5be9241840",
+      "sha_basis": "current physical working-tree bytes"
+    },
+    {
+      "path": "crates/sos-kernel/src/capability.rs",
+      "sha256": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+      "sha_basis": "current physical working-tree bytes"
+    },
+    {
+      "path": "crates/sos-kernel/src/objects.rs",
+      "sha256": "fd7b2276c430d8a93589ef1422d84fbcd488fb5c7b7f1bc0fefe4ca1693d9b51",
+      "sha_basis": "current physical working-tree bytes"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-capability-authority.md",
+      "sha256": "37cc76f8f898a6a82c4ee4d1bb35308a92ce75c1ffef78e820c092188b8c95ee",
+      "sha_basis": "current physical working-tree bytes"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-wait-core.md",
+      "sha256": "4ebb86579455a94db5c2420e96bb8db53041813dae7acd4722de293a9eeade9f",
+      "sha_basis": "current physical working-tree bytes"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-audit-collection.md",
+      "sha256": "b8528eaa3360530bd4feb95766bb813aa4d292f897be33b4e1829cf694e44f8f",
+      "sha_basis": "current physical working-tree bytes"
+    }
+  ],
+  "production_paths": [
+    {
+      "name": "endpoint_invocation_core",
+      "classification": "host-callable kernel state machine",
+      "locations": [
+        {
+          "path": "crates/sos-kernel/src/endpoint.rs",
+          "line": 517,
+          "symbol": "EndpointArena"
+        },
+        {
+          "path": "crates/sos-kernel/src/endpoint.rs",
+          "line": 885,
+          "symbol": "EndpointAuthority"
+        },
+        {
+          "path": "crates/sos-kernel/src/endpoint.rs",
+          "line": 1369,
+          "symbol": "EndpointAuthority::enqueue_bound_invocation"
+        },
+        {
+          "path": "crates/sos-kernel/src/endpoint.rs",
+          "line": 1490,
+          "symbol": "EndpointAuthority::receive"
+        },
+        {
+          "path": "crates/sos-kernel/src/endpoint.rs",
+          "line": 1833,
+          "symbol": "EndpointAuthority::provider_died"
+        },
+        {
+          "path": "crates/sos-kernel/src/reply.rs",
+          "line": 48,
+          "symbol": "ReplyArena"
+        },
+        {
+          "path": "crates/sos-kernel/src/reply.rs",
+          "line": 141,
+          "symbol": "ReplyArena::commit_consumed"
+        },
+        {
+          "path": "crates/sos-kernel/src/invocation.rs",
+          "line": 918,
+          "symbol": "InvocationArena"
+        },
+        {
+          "path": "crates/sos-kernel/src/invocation.rs",
+          "line": 2390,
+          "symbol": "InvocationAuthority::reply"
+        },
+        {
+          "path": "crates/sos-kernel/src/invocation.rs",
+          "line": 2444,
+          "symbol": "InvocationAuthority::cancel"
+        },
+        {
+          "path": "crates/sos-kernel/src/invocation.rs",
+          "line": 2524,
+          "symbol": "InvocationAuthority::provider_died"
+        },
+        {
+          "path": "crates/sos-kernel/src/invocation.rs",
+          "line": 2680,
+          "symbol": "InvocationAuthority::next_deadline"
+        }
+      ]
+    },
+    {
+      "name": "ipc_composition",
+      "classification": "IpcAuthority host mechanism",
+      "locations": [
+        {
+          "path": "crates/sos-kernel/src/ipc_core.rs",
+          "line": 1067,
+          "symbol": "IpcAuthority::invoke_start"
+        },
+        {
+          "path": "crates/sos-kernel/src/ipc_core.rs",
+          "line": 3040,
+          "symbol": "IpcAuthority::receive"
+        },
+        {
+          "path": "crates/sos-kernel/src/ipc_core.rs",
+          "line": 3764,
+          "symbol": "IpcAuthority::receive_with_sink"
+        },
+        {
+          "path": "crates/sos-kernel/src/ipc_core.rs",
+          "line": 4091,
+          "symbol": "IpcAuthority::reply"
+        },
+        {
+          "path": "crates/sos-kernel/src/ipc_core.rs",
+          "line": 4677,
+          "symbol": "IpcAuthority::cancel"
+        },
+        {
+          "path": "crates/sos-kernel/src/ipc_core.rs",
+          "line": 5322,
+          "symbol": "IpcAuthority::take_result"
+        },
+        {
+          "path": "crates/sos-kernel/src/ipc_core.rs",
+          "line": 5638,
+          "symbol": "IpcAuthority::expire_provider_due"
+        },
+        {
+          "path": "crates/sos-kernel/src/ipc_core.rs",
+          "line": 5872,
+          "symbol": "IpcAuthority::provider_died"
+        }
+      ]
+    },
+    {
+      "name": "formal_dispatch_and_d90",
+      "classification": "formal production seams and process-lifecycle IPC reclamation",
+      "locations": [
+        {
+          "path": "crates/sos-kernel/src/trap.rs",
+          "line": 562,
+          "symbol": "formal_cap_invoke"
+        },
+        {
+          "path": "crates/sos-kernel/src/trap.rs",
+          "line": 630,
+          "symbol": "dispatch_formal_cap_invoke callsite"
+        },
+        {
+          "path": "crates/sos-kernel/src/formal_runtime.rs",
+          "line": 8599,
+          "symbol": "formal_handle_ordinary_invoke_start"
+        },
+        {
+          "path": "crates/sos-kernel/src/formal_runtime.rs",
+          "line": 8785,
+          "symbol": "formal_handle_ordinary_invocation_take_result"
+        },
+        {
+          "path": "crates/sos-kernel/src/production_runtime.rs",
+          "line": 5114,
+          "symbol": "progress_generation_ipc_reclaim"
+        },
+        {
+          "path": "crates/sos-kernel/src/lifecycle.rs",
+          "line": 888,
+          "symbol": "D90IpcReclaimProgress"
+        },
+        {
+          "path": "crates/sos-kernel/src/lifecycle.rs",
+          "line": 11136,
+          "symbol": "reclaim_provider_ipc_step"
+        },
+        {
+          "path": "crates/sos-kernel/src/lifecycle.rs",
+          "line": 18095,
+          "symbol": "prepare_d90_exit_freeze"
+        },
+        {
+          "path": "crates/sos-kernel/src/lifecycle.rs",
+          "line": 18471,
+          "symbol": "commit_d90_exit_freeze"
+        }
+      ]
+    }
+  ],
+  "test_declarations": [
+    {
+      "cargo_display_name": "sos_kernel::endpoint::tests::publish_enqueue_wait_and_receive_share_one_readiness_source",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/endpoint.rs",
+      "fn_line": 2145,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "EndpointArena/EndpointAuthority in-memory state-machine test; readiness cases overlap WaitCore; rights case overlaps capability authority."
+    },
+    {
+      "cargo_display_name": "sos_kernel::endpoint::tests::fifo_changes_preserve_other_source_readiness_through_narrowed_receive",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/endpoint.rs",
+      "fn_line": 2212,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "EndpointArena/EndpointAuthority in-memory state-machine test; readiness cases overlap WaitCore; rights case overlaps capability authority."
+    },
+    {
+      "cargo_display_name": "sos_kernel::endpoint::tests::bounded_receive_prefix_rejects_wrong_provider_epoch_generation_and_capacity_without_mutation",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/endpoint.rs",
+      "fn_line": 2366,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "EndpointArena/EndpointAuthority in-memory state-machine test; readiness cases overlap WaitCore; rights case overlaps capability authority."
+    },
+    {
+      "cargo_display_name": "sos_kernel::endpoint::tests::queue_exhaustion_is_effect_free",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/endpoint.rs",
+      "fn_line": 2430,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "EndpointArena/EndpointAuthority in-memory state-machine test; readiness cases overlap WaitCore; rights case overlaps capability authority."
+    },
+    {
+      "cargo_display_name": "sos_kernel::endpoint::tests::provider_death_invalidates_epoch_drains_and_wakes_receive_waiter",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/endpoint.rs",
+      "fn_line": 2498,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "EndpointArena/EndpointAuthority in-memory state-machine test; readiness cases overlap WaitCore; rights case overlaps capability authority."
+    },
+    {
+      "cargo_display_name": "sos_kernel::endpoint::tests::provider_closing_batch_state_only_commit_preserves_fifo_and_wait_source_until_wait_commit",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/endpoint.rs",
+      "fn_line": 2607,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "EndpointArena/EndpointAuthority in-memory state-machine test; readiness cases overlap WaitCore; rights case overlaps capability authority."
+    },
+    {
+      "cargo_display_name": "sos_kernel::endpoint::tests::provider_closing_batch_revalidation_checks_every_item_before_any_write",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/endpoint.rs",
+      "fn_line": 2711,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "EndpointArena/EndpointAuthority in-memory state-machine test; readiness cases overlap WaitCore; rights case overlaps capability authority."
+    },
+    {
+      "cargo_display_name": "sos_kernel::endpoint::tests::provider_death_closing_reference_preserves_fifo_after_last_handle_close",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/endpoint.rs",
+      "fn_line": 3038,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "EndpointArena/EndpointAuthority in-memory state-machine test; readiness cases overlap WaitCore; rights case overlaps capability authority."
+    },
+    {
+      "cargo_display_name": "sos_kernel::endpoint::tests::wait_requires_both_receive_and_wait_rights",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/endpoint.rs",
+      "fn_line": 3091,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "EndpointArena/EndpointAuthority in-memory state-machine test; readiness cases overlap WaitCore; rights case overlaps capability authority."
+    },
+    {
+      "cargo_display_name": "sos_kernel::invocation::tests::exact_reply_wakes_once_and_inline_result_survives_duplicate_handles",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/invocation.rs",
+      "fn_line": 3525,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "InvocationArena state-machine/helper test; no trap execution. Forged context/right assertion overlaps capability-authority review."
+    },
+    {
+      "cargo_display_name": "sos_kernel::invocation::tests::prepare_reply_uses_provider_reply_cause_before_deadline_even_with_nonzero_status",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/invocation.rs",
+      "fn_line": 3666,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "InvocationArena state-machine/helper test; no trap execution. Forged context/right assertion overlaps capability-authority review."
+    },
+    {
+      "cargo_display_name": "sos_kernel::invocation::tests::prepare_reply_uses_deadline_cause_for_expired_and_epoch_mismatched_now",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/invocation.rs",
+      "fn_line": 3703,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "InvocationArena state-machine/helper test; no trap execution. Forged context/right assertion overlaps capability-authority review."
+    },
+    {
+      "cargo_display_name": "sos_kernel::invocation::tests::closing_last_user_handle_does_not_cancel_pending_work",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/invocation.rs",
+      "fn_line": 4948,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "InvocationArena state-machine/helper test; no trap execution. Forged context/right assertion overlaps capability-authority review."
+    },
+    {
+      "cargo_display_name": "sos_kernel::invocation::tests::cancel_deadline_and_provider_death_each_win_one_terminal_transition",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/invocation.rs",
+      "fn_line": 4983,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "InvocationArena state-machine/helper test; no trap execution. Forged context/right assertion overlaps capability-authority review."
+    },
+    {
+      "cargo_display_name": "sos_kernel::invocation::tests::cancel_at_or_after_operation_deadline_uses_deadline_terminal",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/invocation.rs",
+      "fn_line": 5053,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "InvocationArena state-machine/helper test; no trap execution. Forged context/right assertion overlaps capability-authority review."
+    },
+    {
+      "cargo_display_name": "sos_kernel::invocation::tests::forged_reply_context_and_missing_wait_right_are_effect_free",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/invocation.rs",
+      "fn_line": 5090,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "InvocationArena state-machine/helper test; no trap execution. Forged context/right assertion overlaps capability-authority review."
+    },
+    {
+      "cargo_display_name": "sos_kernel::invocation::tests::full_terminal_audit_slots_do_not_emit_capacity_failure",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/invocation.rs",
+      "fn_line": 4284,
+      "classification": "overlap_audit_collection",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "Invocation Terminal/AuditStream side of IPC lifecycle; overlaps the existing audit-collection inventory/review and is not counted as IPC-only evidence."
+    },
+    {
+      "cargo_display_name": "sos_kernel::invocation::tests::audit_source_publishes_only_first_terminal_and_last_drain_clears_it",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/invocation.rs",
+      "fn_line": 4395,
+      "classification": "overlap_audit_collection",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "Invocation Terminal/AuditStream side of IPC lifecycle; overlaps the existing audit-collection inventory/review and is not counted as IPC-only evidence."
+    },
+    {
+      "cargo_display_name": "sos_kernel::invocation::tests::audit_capsule_is_reserved_before_dispatch_and_survives_invocation_reclaim",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/invocation.rs",
+      "fn_line": 4553,
+      "classification": "overlap_audit_collection",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "Invocation Terminal/AuditStream side of IPC lifecycle; overlaps the existing audit-collection inventory/review and is not counted as IPC-only evidence."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::receive_sink_failure_preserves_pending_head_and_revision_publish_is_last",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 9365,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::invoke_receive_and_one_shot_reply_form_one_capability_roundtrip",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 9444,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::duplicate_reply_handles_share_one_object_level_consumption",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 9942,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::receive_discards_cancelled_queue_entry_and_releases_its_reference",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 10030,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::provider_death_drains_queue_and_terminals_every_invocation",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 10239,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::direct_reply_preflight_rejects_non_control_buffer_before_terminal_prepare",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 10390,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::descriptor_attachments_publish_on_receive_and_borrow_ends_on_reply",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 10418,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::deadline_before_receive_releases_move_without_reviving_sender",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 11049,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::transport_terminal_prepare_abort_preserves_borrow_and_exact_failure_cause",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 11139,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::provider_death_releases_undelivered_borrow_once",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 11351,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::result_move_and_exact_delegate_are_delivered_by_one_object_level_take",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 11427,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::revoked_result_delivery_is_released_and_consumed_once",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 11600,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged.",
+      "overlap_tags": [
+        "overlap_capability_authority"
+      ],
+      "overlap_notes": [
+        "IPC attachment/revocation or admission boundary overlaps the existing capability-authority review; this inventory does not count it as a fresh authorization test."
+      ]
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::successful_result_is_abandoned_when_caller_closed_its_last_observer",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 11708,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::deadline_winning_reply_restores_unpublished_result_move",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 11813,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::denied_policy_does_not_allocate_invocation_or_touch_queue",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 11935,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged.",
+      "overlap_tags": [
+        "overlap_capability_authority"
+      ],
+      "overlap_notes": [
+        "IPC attachment/revocation or admission boundary overlaps the existing capability-authority review; this inventory does not count it as a fresh authorization test."
+      ]
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::send_enqueues_without_caller_handle_and_receive_has_no_reply",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 12048,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::send_queue_full_is_backpressure_and_does_not_drop",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 12235,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::receive_delivers_send_then_invoke_from_the_same_queue",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 12513,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::receive_atomically_expires_zero_attachment_queue_head",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 12611,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::bounded_receive_bulk_delivery_prepare_and_abort_are_invisible_then_commit_attachment",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 12690,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::bounded_receive_bulk_terminal_classification_never_commits_the_fifo",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 12853,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::bounded_receive_stops_before_bulk_terminal_then_cleans_completed_head_and_continues",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 12978,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::bounded_receive_abort_then_commits_expired_completed_and_live_prefix_atomically",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 13136,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::bounded_receive_joint_batch_rejects_registering_then_wakes_wait_many_once_in_fifo_order",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 13324,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::bounded_receive_revalidation_rejects_audit_drain_without_fifo_effects",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 13658,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged.",
+      "overlap_tags": [
+        "overlap_audit_collection"
+      ],
+      "overlap_notes": [
+        "IPC/Audit admission or drain interaction; overlaps audit-collection review."
+      ]
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::revalidate_reply_attempt_rejects_provider_and_caller_snapshot_drift",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 14287,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::reply_result_attachments_fail_before_terminal_when_caller_table_is_full",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 14934,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::invoke_blocking_waits_then_matches_split_take_result",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 15077,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged.",
+      "overlap_tags": [
+        "overlap_wait_core"
+      ],
+      "overlap_notes": [
+        "IPC-specific composition of WaitCore; underlying registration, cancellation, wake and timeout invariants overlap the existing WaitCore report."
+      ]
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::invoke_blocking_deadline_terminals_wait_and_invocation_together",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 15178,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged.",
+      "overlap_tags": [
+        "overlap_wait_core"
+      ],
+      "overlap_notes": [
+        "IPC-specific composition of WaitCore; underlying registration, cancellation, wake and timeout invariants overlap the existing WaitCore report."
+      ]
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::invoke_blocking_provider_death_completes_with_provider_dead",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 15234,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged."
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::wait_many_on_endpoint_wakes_when_invoke_is_enqueued",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 15358,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged.",
+      "overlap_tags": [
+        "overlap_wait_core"
+      ],
+      "overlap_notes": [
+        "IPC-specific composition of WaitCore; underlying registration, cancellation, wake and timeout invariants overlap the existing WaitCore report."
+      ]
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::begin_provider_death_uses_canonical_destroy_source_order_for_wait_many",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 15429,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged.",
+      "overlap_tags": [
+        "overlap_wait_core"
+      ],
+      "overlap_notes": [
+        "IPC-specific composition of WaitCore; underlying registration, cancellation, wake and timeout invariants overlap the existing WaitCore report."
+      ]
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::begin_provider_death_rejects_registering_source_without_mutation",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 15560,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged.",
+      "overlap_tags": [
+        "overlap_wait_core"
+      ],
+      "overlap_notes": [
+        "IPC-specific composition of WaitCore; underlying registration, cancellation, wake and timeout invariants overlap the existing WaitCore report."
+      ]
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::receive_blocking_waits_then_delivers_the_queued_request",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 15649,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged.",
+      "overlap_tags": [
+        "overlap_wait_core"
+      ],
+      "overlap_notes": [
+        "IPC-specific composition of WaitCore; underlying registration, cancellation, wake and timeout invariants overlap the existing WaitCore report."
+      ]
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::d90_freeze_stops_blocking_caller_without_cancelling_the_invocation",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 15771,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged.",
+      "overlap_tags": [
+        "overlap_wait_core"
+      ],
+      "overlap_notes": [
+        "IPC-specific composition of WaitCore; underlying registration, cancellation, wake and timeout invariants overlap the existing WaitCore report."
+      ]
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::wait_cancel_and_timeout_do_not_cancel_pending_invocations",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 15975,
+      "classification": "host_mechanism",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IpcAuthority composition fixture over in-memory arenas, handle tables and test ObjectAccess implementations; exercises prepare/commit/helper seams, not the hardware trap or guest syscall path. Wait, capability and Audit intersections are separately tagged.",
+      "overlap_tags": [
+        "overlap_wait_core"
+      ],
+      "overlap_notes": [
+        "IPC-specific composition of WaitCore; underlying registration, cancellation, wake and timeout invariants overlap the existing WaitCore report."
+      ]
+    },
+    {
+      "cargo_display_name": "sos_kernel::ipc_core::tests::audit_pressure_rejects_send_before_queue_or_handle_effects",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/ipc_core.rs",
+      "fn_line": 12428,
+      "classification": "overlap_audit_collection",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "IPC/Audit admission or drain interaction; overlaps audit-collection review."
+    },
+    {
+      "cargo_display_name": "sos_kernel::formal_runtime::tests::formal_ordinary_invocation_take_result_leaf_commits_before_final_revision",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/formal_runtime.rs",
+      "fn_line": 14993,
+      "classification": "source_assertion",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "Host unit tests inspect source text/route seams around formal dispatch and copyout; not execution of RV64 trap entry or user ecall.",
+      "cfg": "formal_runtime module cfg(any(test, feature=\"formal-c3\")); hardware entry separately cfg(target_arch=\"riscv64\")."
+    },
+    {
+      "cargo_display_name": "sos_kernel::formal_runtime::tests::formal_ordinary_invocation_close_leaf_stays_typed_and_skips_generic_close",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/formal_runtime.rs",
+      "fn_line": 15030,
+      "classification": "source_assertion",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "Host unit tests inspect source text/route seams around formal dispatch and copyout; not execution of RV64 trap entry or user ecall.",
+      "cfg": "formal_runtime module cfg(any(test, feature=\"formal-c3\")); hardware entry separately cfg(target_arch=\"riscv64\")."
+    },
+    {
+      "cargo_display_name": "sos_kernel::formal_runtime::tests::formal_active_provider_receive_route_preflights_future_wakes_and_copyout_before_commit",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/formal_runtime.rs",
+      "fn_line": 15137,
+      "classification": "source_assertion",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "Host unit tests inspect source text/route seams around formal dispatch and copyout; not execution of RV64 trap entry or user ecall.",
+      "cfg": "formal_runtime module cfg(any(test, feature=\"formal-c3\")); hardware entry separately cfg(target_arch=\"riscv64\")."
+    },
+    {
+      "cargo_display_name": "sos_kernel::formal_runtime::tests::formal_active_mm_reply_route_revalidates_once_and_returns_terminal_transport_status",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/formal_runtime.rs",
+      "fn_line": 15206,
+      "classification": "source_assertion",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "Host unit tests inspect source text/route seams around formal dispatch and copyout; not execution of RV64 trap entry or user ecall.",
+      "cfg": "formal_runtime module cfg(any(test, feature=\"formal-c3\")); hardware entry separately cfg(target_arch=\"riscv64\")."
+    },
+    {
+      "cargo_display_name": "sos_kernel::formal_runtime::tests::formal_cancel_closes_bulk_before_terminal_and_future_wake_publication",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/formal_runtime.rs",
+      "fn_line": 14862,
+      "classification": "source_assertion",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "Host unit tests inspect source text/route seams around formal dispatch and copyout; not execution of RV64 trap entry or user ecall.",
+      "cfg": "formal_runtime module cfg(any(test, feature=\"formal-c3\")); hardware entry separately cfg(target_arch=\"riscv64\")."
+    },
+    {
+      "cargo_display_name": "sos_kernel::production_runtime::tests::formal_active_provider_receive_request_uses_the_exact_provider_endpoint",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/production_runtime.rs",
+      "fn_line": 15858,
+      "classification": "host_route_helper",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "Formal route/call-builder helpers or in-memory integration fixture; no actual trap entry."
+    },
+    {
+      "cargo_display_name": "sos_kernel::production_runtime::tests::formal_ordinary_invocation_wait_commit_preserves_wait_core_semantics",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/production_runtime.rs",
+      "fn_line": 17237,
+      "classification": "host_helper_fixture",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "Formal route/call-builder helpers or in-memory integration fixture; no actual trap entry."
+    },
+    {
+      "cargo_display_name": "sos_kernel::production_runtime::tests::formal_mm_op1_core_fixture_closes_start_receive_reply_wait_take_and_close",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/production_runtime.rs",
+      "fn_line": 18336,
+      "classification": "host_mechanism_fixture",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "Formal route/call-builder helpers or in-memory integration fixture; no actual trap entry."
+    },
+    {
+      "cargo_display_name": "sos_kernel::production_runtime::tests::formal_ordinary_take_result_uses_delivery_prepare_and_commit_seams",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/production_runtime.rs",
+      "fn_line": 19519,
+      "classification": "source_assertion",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "Formal route/call-builder helpers or in-memory integration fixture; no actual trap entry."
+    },
+    {
+      "cargo_display_name": "sos_kernel::production_runtime::tests::formal_ordinary_invocation_cancel_request_is_exact_canonical_wire",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/production_runtime.rs",
+      "fn_line": 15606,
+      "classification": "typed_wire_helper",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "Formal route/call-builder helpers or in-memory integration fixture; no actual trap entry."
+    },
+    {
+      "cargo_display_name": "sos_kernel::lifecycle::tests::d90_typed_exit_freeze_closes_published_and_pager_dead_domains_and_replays_exactly",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/lifecycle.rs",
+      "fn_line": 27620,
+      "classification": "host_mechanism_or_source_assertion",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "D90 lifecycle/Wait freeze helpers. Tests of exit freeze/reclamation prerequisites are not equivalent to running the full formal IPC D90 reclaim route."
+    },
+    {
+      "cargo_display_name": "sos_kernel::lifecycle::tests::d90_typed_exit_freeze_rejects_missing_wait_and_fail_stops_on_live_frozen_split",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/lifecycle.rs",
+      "fn_line": 27709,
+      "classification": "host_mechanism_or_source_assertion",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "D90 lifecycle/Wait freeze helpers. Tests of exit freeze/reclamation prerequisites are not equivalent to running the full formal IPC D90 reclaim route."
+    },
+    {
+      "cargo_display_name": "sos_kernel::lifecycle::tests::exact_d90_commit_source_has_no_fallible_legacy_freeze_tail",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/lifecycle.rs",
+      "fn_line": 27757,
+      "classification": "host_mechanism_or_source_assertion",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "D90 lifecycle/Wait freeze helpers. Tests of exit freeze/reclamation prerequisites are not equivalent to running the full formal IPC D90 reclaim route."
+    },
+    {
+      "cargo_display_name": "sos_kernel::lifecycle::tests::exact_d90_precommit_rejects_wait_state_drift_before_fault_or_lifecycle_mutation",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/lifecycle.rs",
+      "fn_line": 27814,
+      "classification": "host_mechanism_or_source_assertion",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "D90 lifecycle/Wait freeze helpers. Tests of exit freeze/reclamation prerequisites are not equivalent to running the full formal IPC D90 reclaim route."
+    },
+    {
+      "cargo_display_name": "sos_kernel::lifecycle::tests::exact_d90_publication_wait_crosscheck_is_bidirectional_and_effect_free",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/lifecycle.rs",
+      "fn_line": 27867,
+      "classification": "host_mechanism_or_source_assertion",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "D90 lifecycle/Wait freeze helpers. Tests of exit freeze/reclamation prerequisites are not equivalent to running the full formal IPC D90 reclaim route."
+    },
+    {
+      "cargo_display_name": "sos_kernel::lifecycle::tests::live_d90_requires_exact_wait_binding_but_start_failed_does_not",
+      "target": {
+        "kind": "lib_test",
+        "package": "sos-kernel",
+        "target_name": "sos_kernel"
+      },
+      "source": "crates/sos-kernel/src/lifecycle.rs",
+      "fn_line": 31705,
+      "classification": "host_mechanism_or_source_assertion",
+      "evidence_status": "declared_only_not_run",
+      "scope_note": "D90 lifecycle/Wait freeze helpers. Tests of exit freeze/reclamation prerequisites are not equivalent to running the full formal IPC D90 reclaim route."
+    }
+  ],
+  "test_inventory_counts": {
+    "unique_declarations": 72,
+    "by_source": {
+      "endpoint.rs": 9,
+      "invocation.rs": 10,
+      "ipc_core.rs": 37,
+      "formal_runtime.rs": 5,
+      "production_runtime.rs": 5,
+      "lifecycle.rs": 6
+    },
+    "evidence_status_all": "declared_only_not_run",
+    "overlap_handling": "Each physical #[test] declaration appears once; review overlaps are carried in overlap_tags."
+  },
+  "overlap_with_existing_reviews": [
+    {
+      "review": "openspec/changes/poc-to-target-cutover/reviews/20261003-capability-authority.md",
+      "review_baseline": "d12b3a52d53afb1f59f99b198c56a77f148952c5",
+      "overlap": "IPC attachment/revocation/admission cases, including revoked_attachment_rejects_queue_head_and_wakes_caller and revoked_result_delivery_is_released_and_consumed_once; those are historical review evidence, not fresh current-HEAD authorization results."
+    },
+    {
+      "review": "openspec/changes/poc-to-target-cutover/reviews/20261003-wait-core.md",
+      "review_baseline": "6d8a5a0b3a86361657c042026039acc4a05a670c",
+      "overlap": "IPC-level queue readiness, wait registration, cancel/timeout and D90 registration crosschecks overlap WaitCore invariants. They are composition tests and should not be recounted as standalone WaitCore proof."
+    },
+    {
+      "review": "openspec/changes/poc-to-target-cutover/reviews/20261003-audit-collection.md",
+      "review_baseline": "9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f",
+      "overlap": "Invocation terminal capsule, source/drain and admission rows tagged overlap_audit_collection overlap the prior AuditStream inventory; that report distinguishes arena evidence from real trap/copyout execution."
+    }
+  ],
+  "scope_limits": {
+    "host_mechanism": "Endpoint/Invocation/IpcAuthority tests execute in-memory kernel state machines with test objects/fixtures, not hardware trap entry, scheduler transition or guest syscalls.",
+    "source_assertions": "formal_runtime source_assertion tests inspect source text/route seams; helper/codec tests do not prove real trap execution.",
+    "not_inferred": "No inference from scoped Atlas empty results to repository-wide absence; no claim that every native/service IPC route or the complete D90 sequence has direct test coverage."
+  },
+  "recommended_targeted_groups": [
+    {
+      "command": "cargo test -p sos-kernel --lib endpoint::tests::",
+      "selected_declaration_rows": 9,
+      "note": "Endpoint host mechanism and WaitSource interactions."
+    },
+    {
+      "command": "cargo test -p sos-kernel --lib invocation::tests::",
+      "selected_declaration_rows": 10,
+      "note": "Selected IPC terminal state and Audit-overlap declarations; broad module filter."
+    },
+    {
+      "command": "cargo test -p sos-kernel --lib ipc_core::tests::",
+      "selected_declaration_rows": 37,
+      "note": "Selected queue/receive/reply/cancel/deadline/result/provider-death cases; group includes unrelated tests."
+    },
+    {
+      "command": "cargo test -p sos-kernel --lib formal_runtime::tests::",
+      "selected_declaration_rows": 5,
+      "note": "Formal source assertions and helper seams, not hardware trap execution."
+    },
+    {
+      "command": "cargo test -p sos-kernel --lib lifecycle::tests::",
+      "selected_declaration_rows": 6,
+      "note": "D90 freeze/Wait crosscheck declarations; group includes unrelated lifecycle tests."
+    }
+  ],
+  "conclusion_lines": [
+    "The inventory contains 72 unique selected test declarations at the requested HEAD; all are marked declared only, not run.",
+    "EndpointArena, InvocationArena and IpcAuthority tests provide in-memory host mechanism coverage of queue→receive→reply/cancel/provider-death paths.",
+    "Formal route rows are separated into source assertions, helper/codec and fixture categories; none implies actual RV64 trap execution.",
+    "D90 freezes lifecycle state before bounded IPC reclamation; provider endpoint closure and each invocation terminal are separate progress steps.",
+    "Capability, Wait and Audit prior review overlaps are tagged and tied to their older source baselines rather than counted as new current-HEAD evidence."
+  ]
+}

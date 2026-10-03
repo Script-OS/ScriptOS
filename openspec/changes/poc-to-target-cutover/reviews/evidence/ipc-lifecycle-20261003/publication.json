@@ -1,0 +1,281 @@
+{
+  "baseline": "21247d932d5d9a0593e3f8080c51aebb207aef2f",
+  "captured_utc": "2026-10-03T09:40:42.881430+00:00",
+  "foreign_before_sha256": {
+    "docs/architecture/foundations/authority-and-trust.md": "24fb246ab4ebda8f8ae7b04ed8fb11c60ee6c13c14fefc348ebb3f046033d4c6",
+    "docs/architecture/index.md": "8394918922e13076a09d40559a9ffaa0f2b0724f86192276cb79da5d86ca5f0f",
+    "docs/architecture/kernel/ipc.md": "f8a71f84ff7e3e8b2d042c9d5d397fbbcc398f696c8f78fcee38b274f3cba7e7",
+    "docs/architecture/lifecycle/boot-and-initialization.md": "44c802655b2653b022b843a4403f9b38cf753417ff293ebaea08dac65ebd92cd",
+    "docs/architecture/lifecycle/service-startup.md": "4b50d17baa516409e1326c6b779e3b1bb74e130fc8c053d146e838869afaf366",
+    "docs/architecture/lifecycle/shutdown-and-reboot.md": "bf587877523850e2295911d40ccc9ea72c00a33d9bacd9c7d54cee06dcebcd3a",
+    "docs/architecture/storage/hivebase-layout.md": "6c9475cd3a394e5b86892167d8456f07af7f2036a8a97a7dcf2c3e929e8aa7a5",
+    "docs/architecture/storage/persistent-raw-store.md": "b40d5c2c7d34565161f618ad20b4e71731e47c37ed9ff945a013a845eb9844f6",
+    "docs/architecture/system-model/layer-model.md": "7cac1bc7c958239d0fb0ab3ae1f9afa4f624c96d11c2124373dd2d92128f566d",
+    "docs/architecture/system-services/identity-and-credentials.md": "6ccfdc3d4d0e225d50ffc96d7bba364036fcf0573f07e74ca9fb84ab7e322d67",
+    "docs/architecture/system-services/memory-service.md": "2dfa37a7acb24ecafe2a8276c23d074a92ea850fed8ff51d59d26763f140ff39",
+    "docs/architecture/system-services/process-manager.md": "7ac6d3a448f33f7f436eacf06d21c081aecbd55a032eb82e3a05ca351297d068",
+    "docs/architecture/system-services/workspace-environment.md": "9149e409c8a3b6b67349c53f0b7e3431eb1189415707d3a5615194fd6e11441e",
+    "docs/architecture/workspace/lifecycle.md": "b0c3b873e6acb251f33edc124529b08bd3e4e75477cb1832cdc67bd2e6b3cd56",
+    "docs/decisions/D125-machine-generation-manifest.md": "8abd5c35f3a983f3b21846e2586fd9959ff2db05c9401957921e59d21c273bc0",
+    "docs/decisions/D128-interactive-activation.md": "9c1d2a87d3ed361dd84521abbd8dfe53f0214089db03b5d8907dd21f07c66fe7",
+    "docs/decisions/D131-startup-audit-collection.md": "efa8b69ce3d1083fed7778b411f201befaf97f5a665767cbb1b636cca4f60ec2",
+    "docs/decisions/index.md": "2f5cb0fb33be4a9947e2ade91bac618490ef4854f0a98151853440a693e6b4dc",
+    "docs/roadmap/milestones/m1.md": "f4951b5bf9b1641b58be19777d97e9d3b95a4085d83c7c9b2691dca4cc08d5b4",
+    "openspec/changes/README.md": "23a1e9a048080d533df14e8638f16f74e546a62551f5c7223f13f376aaefa982",
+    "openspec/changes/c5-durable-audit-delivery/design.md": "452deb659d17952946b204793ae7b9467f618a7695124532aa6f65852ec60703",
+    "openspec/changes/c5-durable-audit-delivery/proposal.md": "15508a30073c1cb940d1f2c7e8ec261d7cc674ca1e5db81181be1b512bd6f63e",
+    "openspec/changes/c5-durable-audit-delivery/tasks.md": "119fea20d983ef3dbbe5fc0a5d0d0d4d01f894a6f6c6312e7b7825a3d88cf7ef",
+    "openspec/changes/poc-to-target-cutover/design.md": "88838388bbb157b886739fb7f0187a6722033317f745b57bcca808bb709c2db7",
+    "openspec/changes/poc-to-target-cutover/plan.md": "6b9f74a47f43f35c7b7fb25da1c8402549094f1447e4b5c430f0e77286144b94",
+    "openspec/changes/poc-to-target-cutover/proposal.md": "127a21aafe5c8324b0d19b7ec9479bb781485e8ddc046ba883d53165705665de",
+    "openspec/changes/poc-to-target-cutover/tasks.md": "cdbcc838267480722e8459086d5cee13a81c79912a51381a4bdaa300c26da1c0",
+    "openspec/project.md": "6c47046f0dbd1747bab70d5b4f0f7a291a11db0e9410a43692f38fcf4e25757d"
+  },
+  "operations": [
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "anchor": "**当前独立审计（2026-10-03，Power / shutdown）**：",
+      "placement": "before_line",
+      "insertion": "**当前独立审计（2026-10-03，IPC生命周期）**：按IPC-1、AUTH-1/LIFE-1接缝与IPC正文核对28项，未确认新的实现缺陷；同因旧现在时扩展既有Capability证据同步提案，未改权威正文。[报告与证据](reviews/20261003-ipc-lifecycle.md)区分正式bounded Receive整批事务、generic Blocking/Send机制、Reply/Cancel/deadline终局和one-shot结果交付。53条exact host命令各通过1项唯一测试，另19项声明未运行；原始106份日志保全、专属755,004KiB Cargo缓存已清理，没有新guest/QEMU证据，长期task与C5 apply状态不变。\n\n",
+      "working_before_sha256": "6b9f74a47f43f35c7b7fb25da1c8402549094f1447e4b5c430f0e77286144b94",
+      "working_after_sha256": "c6dc181d3ccccf31071c3016fa402d2e694c4f2a309931d04799363031545e78",
+      "head_sha256": "e8a7f05a16974acb171cb9b46481d7c7107049940d7c14fbc8742273223070b6",
+      "index_candidate_sha256": "effc463b7edf249066e902ac305e72fd75dec7fd9674bb2903e66fa1c23db54e",
+      "index_candidate_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/ipc-lifecycle-root/index-content/plan.md"
+    },
+    {
+      "path": "openspec/changes/README.md",
+      "anchor": "PowerControl、关机/重启已按POWER-1/2/3、",
+      "placement": "before_line",
+      "insertion": "[IPC生命周期逐项审计](poc-to-target-cutover/reviews/20261003-ipc-lifecycle.md)核对28项Start/FIFO、Receive、Reply、Cancel/deadline、结果与provider死亡边界，未确认新的实现缺陷；IPC无日期的composite/registry/receipt缺失陈述纳入原Capability当前证据同步提案，PROPOSED未实施。53条exact host命令通过53项唯一测试，19项声明未运行；106份原始日志保全，专属Cargo缓存已清理，不代签VU/普通应用或C5 apply。\n\n",
+      "working_before_sha256": "23a1e9a048080d533df14e8638f16f74e546a62551f5c7223f13f376aaefa982",
+      "working_after_sha256": "13d3549abb1c67fd10e4b754d53aee03b5f759fef81319675eaaacb7726e44b3",
+      "head_sha256": "44e26a5a43c36acf974b9958794311e666c0acd43c580ded9e093eeaebdcccca",
+      "index_candidate_sha256": "b4e436929ea83d0ec467a085f73fc75f3817b3ca598bfa76bea3a48209494beb",
+      "index_candidate_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/ipc-lifecycle-root/index-content/README.md"
+    }
+  ],
+  "note": "Only the exact two-line audit insertion is applied to each shared index. Index candidates start at HEAD and exclude parallel modifications.",
+  "immutable_inputs_verified": [
+    "crates/sos-kernel/src/endpoint.rs",
+    "crates/sos-kernel/src/invocation.rs",
+    "crates/sos-kernel/src/ipc_core.rs",
+    "crates/sos-kernel/src/ipc.rs",
+    "crates/sos-kernel/src/invocation_policy.rs",
+    "crates/sos-kernel/src/production_runtime.rs",
+    "crates/sos-kernel/src/formal_runtime.rs",
+    "crates/sos-kernel/src/lifecycle.rs",
+    "crates/sos-kernel/src/wait.rs",
+    "crates/sos-kernel/src/capability.rs",
+    "crates/shared/src/kernel_abi.rs",
+    "Cargo.toml",
+    "Cargo.lock",
+    "crates/sos-kernel/Cargo.toml",
+    "crates/sos-kernel/src/objects.rs",
+    "crates/sos-kernel/src/reply.rs",
+    "crates/sos-kernel/src/boot_generation_ledger.rs"
+  ],
+  "foreign_after_comparison": {
+    "docs/architecture/foundations/authority-and-trust.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "24fb246ab4ebda8f8ae7b04ed8fb11c60ee6c13c14fefc348ebb3f046033d4c6",
+      "captured_before_sha256": "24fb246ab4ebda8f8ae7b04ed8fb11c60ee6c13c14fefc348ebb3f046033d4c6"
+    },
+    "docs/architecture/index.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "8394918922e13076a09d40559a9ffaa0f2b0724f86192276cb79da5d86ca5f0f",
+      "captured_before_sha256": "8394918922e13076a09d40559a9ffaa0f2b0724f86192276cb79da5d86ca5f0f"
+    },
+    "docs/architecture/kernel/ipc.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "f8a71f84ff7e3e8b2d042c9d5d397fbbcc398f696c8f78fcee38b274f3cba7e7",
+      "captured_before_sha256": "f8a71f84ff7e3e8b2d042c9d5d397fbbcc398f696c8f78fcee38b274f3cba7e7"
+    },
+    "docs/architecture/lifecycle/boot-and-initialization.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "44c802655b2653b022b843a4403f9b38cf753417ff293ebaea08dac65ebd92cd",
+      "captured_before_sha256": "44c802655b2653b022b843a4403f9b38cf753417ff293ebaea08dac65ebd92cd"
+    },
+    "docs/architecture/lifecycle/service-startup.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "4b50d17baa516409e1326c6b779e3b1bb74e130fc8c053d146e838869afaf366",
+      "captured_before_sha256": "4b50d17baa516409e1326c6b779e3b1bb74e130fc8c053d146e838869afaf366"
+    },
+    "docs/architecture/lifecycle/shutdown-and-reboot.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "bf587877523850e2295911d40ccc9ea72c00a33d9bacd9c7d54cee06dcebcd3a",
+      "captured_before_sha256": "bf587877523850e2295911d40ccc9ea72c00a33d9bacd9c7d54cee06dcebcd3a"
+    },
+    "docs/architecture/storage/hivebase-layout.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "6c9475cd3a394e5b86892167d8456f07af7f2036a8a97a7dcf2c3e929e8aa7a5",
+      "captured_before_sha256": "6c9475cd3a394e5b86892167d8456f07af7f2036a8a97a7dcf2c3e929e8aa7a5"
+    },
+    "docs/architecture/storage/persistent-raw-store.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "b40d5c2c7d34565161f618ad20b4e71731e47c37ed9ff945a013a845eb9844f6",
+      "captured_before_sha256": "b40d5c2c7d34565161f618ad20b4e71731e47c37ed9ff945a013a845eb9844f6"
+    },
+    "docs/architecture/system-model/layer-model.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "7cac1bc7c958239d0fb0ab3ae1f9afa4f624c96d11c2124373dd2d92128f566d",
+      "captured_before_sha256": "7cac1bc7c958239d0fb0ab3ae1f9afa4f624c96d11c2124373dd2d92128f566d"
+    },
+    "docs/architecture/system-services/identity-and-credentials.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "6ccfdc3d4d0e225d50ffc96d7bba364036fcf0573f07e74ca9fb84ab7e322d67",
+      "captured_before_sha256": "6ccfdc3d4d0e225d50ffc96d7bba364036fcf0573f07e74ca9fb84ab7e322d67"
+    },
+    "docs/architecture/system-services/memory-service.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "2dfa37a7acb24ecafe2a8276c23d074a92ea850fed8ff51d59d26763f140ff39",
+      "captured_before_sha256": "2dfa37a7acb24ecafe2a8276c23d074a92ea850fed8ff51d59d26763f140ff39"
+    },
+    "docs/architecture/system-services/process-manager.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "7ac6d3a448f33f7f436eacf06d21c081aecbd55a032eb82e3a05ca351297d068",
+      "captured_before_sha256": "7ac6d3a448f33f7f436eacf06d21c081aecbd55a032eb82e3a05ca351297d068"
+    },
+    "docs/architecture/system-services/workspace-environment.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "9149e409c8a3b6b67349c53f0b7e3431eb1189415707d3a5615194fd6e11441e",
+      "captured_before_sha256": "9149e409c8a3b6b67349c53f0b7e3431eb1189415707d3a5615194fd6e11441e"
+    },
+    "docs/architecture/workspace/lifecycle.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "b0c3b873e6acb251f33edc124529b08bd3e4e75477cb1832cdc67bd2e6b3cd56",
+      "captured_before_sha256": "b0c3b873e6acb251f33edc124529b08bd3e4e75477cb1832cdc67bd2e6b3cd56"
+    },
+    "docs/decisions/D125-machine-generation-manifest.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "8abd5c35f3a983f3b21846e2586fd9959ff2db05c9401957921e59d21c273bc0",
+      "captured_before_sha256": "8abd5c35f3a983f3b21846e2586fd9959ff2db05c9401957921e59d21c273bc0"
+    },
+    "docs/decisions/D128-interactive-activation.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "9c1d2a87d3ed361dd84521abbd8dfe53f0214089db03b5d8907dd21f07c66fe7",
+      "captured_before_sha256": "9c1d2a87d3ed361dd84521abbd8dfe53f0214089db03b5d8907dd21f07c66fe7"
+    },
+    "docs/decisions/D131-startup-audit-collection.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "efa8b69ce3d1083fed7778b411f201befaf97f5a665767cbb1b636cca4f60ec2",
+      "captured_before_sha256": "efa8b69ce3d1083fed7778b411f201befaf97f5a665767cbb1b636cca4f60ec2"
+    },
+    "docs/decisions/index.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "2f5cb0fb33be4a9947e2ade91bac618490ef4854f0a98151853440a693e6b4dc",
+      "captured_before_sha256": "2f5cb0fb33be4a9947e2ade91bac618490ef4854f0a98151853440a693e6b4dc"
+    },
+    "docs/roadmap/milestones/m1.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "f4951b5bf9b1641b58be19777d97e9d3b95a4085d83c7c9b2691dca4cc08d5b4",
+      "captured_before_sha256": "f4951b5bf9b1641b58be19777d97e9d3b95a4085d83c7c9b2691dca4cc08d5b4"
+    },
+    "openspec/changes/README.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "23a1e9a048080d533df14e8638f16f74e546a62551f5c7223f13f376aaefa982",
+      "captured_before_sha256": "23a1e9a048080d533df14e8638f16f74e546a62551f5c7223f13f376aaefa982"
+    },
+    "openspec/changes/c5-durable-audit-delivery/design.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "452deb659d17952946b204793ae7b9467f618a7695124532aa6f65852ec60703",
+      "captured_before_sha256": "452deb659d17952946b204793ae7b9467f618a7695124532aa6f65852ec60703"
+    },
+    "openspec/changes/c5-durable-audit-delivery/proposal.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "15508a30073c1cb940d1f2c7e8ec261d7cc674ca1e5db81181be1b512bd6f63e",
+      "captured_before_sha256": "15508a30073c1cb940d1f2c7e8ec261d7cc674ca1e5db81181be1b512bd6f63e"
+    },
+    "openspec/changes/c5-durable-audit-delivery/tasks.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "119fea20d983ef3dbbe5fc0a5d0d0d4d01f894a6f6c6312e7b7825a3d88cf7ef",
+      "captured_before_sha256": "119fea20d983ef3dbbe5fc0a5d0d0d4d01f894a6f6c6312e7b7825a3d88cf7ef"
+    },
+    "openspec/changes/poc-to-target-cutover/design.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "88838388bbb157b886739fb7f0187a6722033317f745b57bcca808bb709c2db7",
+      "captured_before_sha256": "88838388bbb157b886739fb7f0187a6722033317f745b57bcca808bb709c2db7"
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "6b9f74a47f43f35c7b7fb25da1c8402549094f1447e4b5c430f0e77286144b94",
+      "captured_before_sha256": "6b9f74a47f43f35c7b7fb25da1c8402549094f1447e4b5c430f0e77286144b94"
+    },
+    "openspec/changes/poc-to-target-cutover/proposal.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "127a21aafe5c8324b0d19b7ec9479bb781485e8ddc046ba883d53165705665de",
+      "captured_before_sha256": "127a21aafe5c8324b0d19b7ec9479bb781485e8ddc046ba883d53165705665de"
+    },
+    "openspec/changes/poc-to-target-cutover/tasks.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "cdbcc838267480722e8459086d5cee13a81c79912a51381a4bdaa300c26da1c0",
+      "captured_before_sha256": "cdbcc838267480722e8459086d5cee13a81c79912a51381a4bdaa300c26da1c0"
+    },
+    "openspec/project.md": {
+      "preserved": true,
+      "current_without_owned_insertion_sha256": "6c47046f0dbd1747bab70d5b4f0f7a291a11db0e9410a43692f38fcf4e25757d",
+      "captured_before_sha256": "6c47046f0dbd1747bab70d5b4f0f7a291a11db0e9410a43692f38fcf4e25757d"
+    }
+  },
+  "verified_utc": "2026-10-03T09:42:25.834269+00:00",
+  "proposal_after": {
+    "proposal.md": "040d49876228b4c210b513be8034c6daa4a76cd3d498bb2c21824fbac1c06216",
+    "design.md": "073b3d712266b63d5b1d28754807d41efd22cd442fb3aaa989d2ea0fbb93e5a9",
+    "tasks.md": "d93bd6f120ea0026a4270de1298042e849c53aec1d784446a0c2a1c4831b72fb"
+  },
+  "scope": "Audit report/evidence, same-cause existing proposal extension and two minimal index insertions only.",
+  "later_foreign_observations": {
+    "utc": "2026-10-03T09:49:18.233213+00:00",
+    "changes": [
+      {
+        "path": "openspec/changes/c5-durable-audit-delivery/design.md",
+        "earlier_capture_sha256": "452deb659d17952946b204793ae7b9467f618a7695124532aa6f65852ec60703",
+        "current_sha256": "fdf8f14d40cea0911bd08d33e1a90d0790b8eae87d99e56a6d116aa4de04455f",
+        "note": "Concurrent foreign document drift after the earlier successful preservation check. This path is outside owned mutations and excluded from the staged audit."
+      },
+      {
+        "path": "openspec/changes/c5-durable-audit-delivery/proposal.md",
+        "earlier_capture_sha256": "15508a30073c1cb940d1f2c7e8ec261d7cc674ca1e5db81181be1b512bd6f63e",
+        "current_sha256": "22e08c01d9a0920129d23c5d695503938f68eba96f210cf29e26e8d3a6ea0f2d",
+        "note": "Concurrent foreign document drift after the earlier successful preservation check. This path is outside owned mutations and excluded from the staged audit."
+      },
+      {
+        "path": "openspec/changes/c5-durable-audit-delivery/tasks.md",
+        "earlier_capture_sha256": "119fea20d983ef3dbbe5fc0a5d0d0d4d01f894a6f6c6312e7b7825a3d88cf7ef",
+        "current_sha256": "05b401a94479d91015db0f0124ff28a8737e9ae30b726c7d3091d7817841c192",
+        "note": "Concurrent foreign document drift after the earlier successful preservation check. This path is outside owned mutations and excluded from the staged audit."
+      }
+    ],
+    "current_without_owned_insertions_sha256": {
+      "docs/architecture/foundations/authority-and-trust.md": "24fb246ab4ebda8f8ae7b04ed8fb11c60ee6c13c14fefc348ebb3f046033d4c6",
+      "docs/architecture/index.md": "8394918922e13076a09d40559a9ffaa0f2b0724f86192276cb79da5d86ca5f0f",
+      "docs/architecture/kernel/ipc.md": "f8a71f84ff7e3e8b2d042c9d5d397fbbcc398f696c8f78fcee38b274f3cba7e7",
+      "docs/architecture/lifecycle/boot-and-initialization.md": "44c802655b2653b022b843a4403f9b38cf753417ff293ebaea08dac65ebd92cd",
+      "docs/architecture/lifecycle/service-startup.md": "4b50d17baa516409e1326c6b779e3b1bb74e130fc8c053d146e838869afaf366",
+      "docs/architecture/lifecycle/shutdown-and-reboot.md": "bf587877523850e2295911d40ccc9ea72c00a33d9bacd9c7d54cee06dcebcd3a",
+      "docs/architecture/storage/hivebase-layout.md": "6c9475cd3a394e5b86892167d8456f07af7f2036a8a97a7dcf2c3e929e8aa7a5",
+      "docs/architecture/storage/persistent-raw-store.md": "b40d5c2c7d34565161f618ad20b4e71731e47c37ed9ff945a013a845eb9844f6",
+      "docs/architecture/system-model/layer-model.md": "7cac1bc7c958239d0fb0ab3ae1f9afa4f624c96d11c2124373dd2d92128f566d",
+      "docs/architecture/system-services/identity-and-credentials.md": "6ccfdc3d4d0e225d50ffc96d7bba364036fcf0573f07e74ca9fb84ab7e322d67",
+      "docs/architecture/system-services/memory-service.md": "2dfa37a7acb24ecafe2a8276c23d074a92ea850fed8ff51d59d26763f140ff39",
+      "docs/architecture/system-services/process-manager.md": "7ac6d3a448f33f7f436eacf06d21c081aecbd55a032eb82e3a05ca351297d068",
+      "docs/architecture/system-services/workspace-environment.md": "9149e409c8a3b6b67349c53f0b7e3431eb1189415707d3a5615194fd6e11441e",
+      "docs/architecture/workspace/lifecycle.md": "b0c3b873e6acb251f33edc124529b08bd3e4e75477cb1832cdc67bd2e6b3cd56",
+      "docs/decisions/D125-machine-generation-manifest.md": "8abd5c35f3a983f3b21846e2586fd9959ff2db05c9401957921e59d21c273bc0",
+      "docs/decisions/D128-interactive-activation.md": "9c1d2a87d3ed361dd84521abbd8dfe53f0214089db03b5d8907dd21f07c66fe7",
+      "docs/decisions/D131-startup-audit-collection.md": "efa8b69ce3d1083fed7778b411f201befaf97f5a665767cbb1b636cca4f60ec2",
+      "docs/decisions/index.md": "2f5cb0fb33be4a9947e2ade91bac618490ef4854f0a98151853440a693e6b4dc",
+      "docs/roadmap/milestones/m1.md": "f4951b5bf9b1641b58be19777d97e9d3b95a4085d83c7c9b2691dca4cc08d5b4",
+      "openspec/changes/README.md": "23a1e9a048080d533df14e8638f16f74e546a62551f5c7223f13f376aaefa982",
+      "openspec/changes/c5-durable-audit-delivery/design.md": "fdf8f14d40cea0911bd08d33e1a90d0790b8eae87d99e56a6d116aa4de04455f",
+      "openspec/changes/c5-durable-audit-delivery/proposal.md": "22e08c01d9a0920129d23c5d695503938f68eba96f210cf29e26e8d3a6ea0f2d",
+      "openspec/changes/c5-durable-audit-delivery/tasks.md": "05b401a94479d91015db0f0124ff28a8737e9ae30b726c7d3091d7817841c192",
+      "openspec/changes/poc-to-target-cutover/design.md": "88838388bbb157b886739fb7f0187a6722033317f745b57bcca808bb709c2db7",
+      "openspec/changes/poc-to-target-cutover/plan.md": "6b9f74a47f43f35c7b7fb25da1c8402549094f1447e4b5c430f0e77286144b94",
+      "openspec/changes/poc-to-target-cutover/proposal.md": "127a21aafe5c8324b0d19b7ec9479bb781485e8ddc046ba883d53165705665de",
+      "openspec/changes/poc-to-target-cutover/tasks.md": "cdbcc838267480722e8459086d5cee13a81c79912a51381a4bdaa300c26da1c0",
+      "openspec/project.md": "6c47046f0dbd1747bab70d5b4f0f7a291a11db0e9410a43692f38fcf4e25757d"
+    },
+    "note": "The previous foreign_after_comparison is a time-bounded observation. Do not infer unchanged foreign files across subsequent independent writing."
+  }
+}

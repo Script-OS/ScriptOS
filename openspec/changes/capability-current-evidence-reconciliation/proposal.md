@@ -6,9 +6,11 @@
 
 `GrantCeiling` 本身仍不是完整 D70 Grant；通用用户授权、DataGrant 与 AUTH-1 全部后置验收并未由 C4 证明。修正当前证据不能把它们标为完成。
 
+同章 §2.16.3 机制切片结尾仍无日期地称 production composite arena、BootGeneration 的 immutable operation-policy registry 和 provider-death IPC receipt 缺失，并把正式 trap/首个 typed operation 接入写为未来条件。IPC 生命周期逐项审计确认，当前受限正式路径已组合现有 Endpoint/Invocation/Reply arenas，按当前代 registry 校验操作，并由原 D90 消费 exact provider receipt；这些事实与完整通用 delegation/provenance 的剩余目标须分开。同因旧现在时纳入本项，不另立重复 change。
+
 ## What Changes
 
-立项限定文档修正：为 AUTH-1 与 meta dispatcher 的第一机制切片限制标明历史范围，并引用当前受限正式对象/释放路由和 C4 验收。明确“generic meta helper 只处理 meta operation”“legacy create 的空表”和“受限 formal runtime 已运行”分别是哪一条路径，保留当前真正未完成的门。
+立项限定文档修正：为 AUTH-1、meta dispatcher 与 §2.16.3 composite IPC 的第一机制切片限制标明历史范围，并引用当前受限正式对象/释放路由和 C4 验收。明确“generic meta helper 只处理 meta operation”“legacy create 的空表”“generic Blocking helper 的 host 机制”和“受限 formal runtime 已运行”分别是哪一条路径，保留当前真正未完成的门。
 
 当前仅交付提案与审计；权威正文和实现未修改。此项不重开 C4、不开 C5 apply，不修改授权、deadline、委托或 revocation 语义。
 
@@ -18,4 +20,4 @@
 
 ## Impact
 
-拟修改 `docs/architecture/kernel/ipc.md` AUTH-1 的 object/production/退出状态段和 generic meta dispatcher 的证据段。实施计划中已经明确带日期的历史 checkpoint 保留，AUTH-1 长期状态不凭 host test 数量勾选。证据见[本轮逐项审计](../poc-to-target-cutover/reviews/20261003-capability-authority.md)。Wait/Native 其它已立项文档问题仍由原 change 持有。
+拟修改 `docs/architecture/kernel/ipc.md` AUTH-1 的 object/production/退出状态段、generic meta dispatcher 的证据段，以及 §2.16.3 机制切片结尾的 composite/registry/receipt 与正式接入状态。实施计划中已经明确带日期的历史 checkpoint 保留，AUTH-1/IPC-1 长期状态不凭 host test 数量勾选。证据见[授权链审计](../poc-to-target-cutover/reviews/20261003-capability-authority.md)与[IPC 生命周期审计](../poc-to-target-cutover/reviews/20261003-ipc-lifecycle.md)。Wait/Native 其它已立项文档问题仍由原 change 持有。
