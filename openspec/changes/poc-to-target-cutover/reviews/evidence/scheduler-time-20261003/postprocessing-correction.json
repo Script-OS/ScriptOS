@@ -1,0 +1,7 @@
+{
+  "initial_failure": "baseline collector requested b988f96f:rust-toolchain.toml, which does not exist; git rev-parse exited 128 before baseline-inputs write and cache cleanup",
+  "correction": "Removed the nonexistent guessed input; continued from baseline phase without rerunning Cargo or replacing saved raw logs",
+  "scope": "evidence postprocessing only; all 28 actual Cargo commands previously returned RC 0",
+  "first_readonly_verifier_failure": "KeyError for openspec/changes/README.md: shared index baseline is stored in shared-index-scope rather than the 20-input source table",
+  "verifier_correction": "Read the saved shared baseline Git blob and verify it against the baseline revision and saved SHA; no Cargo rerun or raw-log changes"
+}

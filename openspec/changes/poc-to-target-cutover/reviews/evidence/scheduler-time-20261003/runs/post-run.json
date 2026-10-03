@@ -1,0 +1,14 @@
+{
+  "utc": "2026-10-03T05:12:33.910868+00:00",
+  "head": "b988f96ff0f27ccdd16380100b55623c77000d56",
+  "source_sha256": {
+    "crates/sos-kernel/src/formal_runtime.rs": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+    "crates/sos-kernel/src/wait.rs": "0ee4fc4a2f8ec09efbd4babb739851fdf0dd992a75217c82fa9ccc5be9241840",
+    "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+    "crates/sos-kernel/src/lifecycle.rs": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92",
+    "crates/sos-kernel/src/boot_generation.rs": "93a869bba92c0b178baafe52b40104c497c91f3cf54d8e7dffeec39fdf5d780f",
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+  },
+  "cache": "/Users/lordcasser/workspace/projects/ScriptOS/target/scheduler-time-root-owned-cargo",
+  "cache_exists": true
+}

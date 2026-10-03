@@ -1,0 +1,42 @@
+{
+  "captured_utc": "2026-10-03T05:25:06.832184+00:00",
+  "note": "并行 M1 设计工作树快照，不是本轮任务完成或 apply 授权",
+  "snapshots": [
+    {
+      "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "bytes": 321559,
+      "working_sha256": "50b04207a5dec80fe5ea6685e3312a3578a90b3b75338b2ab5c6c1528f7ef41b",
+      "first_line": 1,
+      "last_line": 9,
+      "text": "# Tasks: poc-to-target-cutover\n\n> 本文件投影当前唯一 **C5-FIRST-USER-ACTIVATION** ActiveBatch；当前只有 C5 设计门，生产 apply 未开。\n> §1–5 保留已完成 C3/C4 设计、实施、审计修复与验收证据。2026-10-03 C4 phase exit 达成：最终官方 clean gate、新盘/同盘重启、两个真实 consumer、五份原 mount 对照，以及四新根/PM/Block Read/Flush/持久损坏的 D90/D130/Audit 闭包通过；详见 [C4 出口复核](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)。旧 §441–§442 与带日期日志保留当时输入，当前结论以该复核为准。\n> C4 exit 不表示长期 task VERIFIED 或 M1。当前没有登录、shell、普通应用或 `/app`/`/deps` 的运行闭包；C5 durable Audit/self-accounting 待裁决，D130 ordinary live owner、trusted terminal/KDF/auth/admission 门保留。\n> 缩放授权仍见 §422/§438；不改授权常量。开工先读 [plan §2](plan.md#2-任务状态和证据等级)、[phase 游标](milestones/closed-world-cutover.md#1521-当前-phase-游标2026-10-03) 与 [M1 归属](../../../docs/roadmap/milestones/m1.md)。\n> 只能推进前置门已满足的切片；完成时同次回填状态与证据。缺少架构决策只暂停依赖切片，不新增旁路或制造授权。\n\n## 1. C3 栈与调用图证明（ABI-5 / BOOT-1 / LIFE-1）\n",
+      "text_sha256": "af35e5135b450d1d77316d3200fa62997137d7e79cbc0fe01c7fa299ef7a8348"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "bytes": 997367,
+      "working_sha256": "edb8ba24b2a3b1aba30b2e78c46cd516b696a90807f29d5c685676f7d002b362",
+      "first_line": 62,
+      "last_line": 85,
+      "text": "## 2. 任务状态和证据等级\n\n2026-10-03设计进展：用户确认[D132本机每SoS实例PM/MM/Audit](../../../docs/decisions/D132-local-sos-authority.md)及[D133持久CoW原则](../../../docs/decisions/D133-storage-cow-principle.md)。权威正文与ADR已同步；本机bootstrap/assembler交接、D1持久Audit、D4 clone对象/回收范围及D5关机保证仍为设计门，生产apply未开。\n\n同日D3讨论新增[服务启动蓝图提案](../c5-service-startup-blueprint/proposal.md)，吸收Cordis、Linux登录阶段与现有root/ordinary服务边界。[D134](../../../docs/decisions/D134-startup-blueprint-switch-boundary.md)只确认整套蓝图替换在下一次启动生效；执行器归属、声明化深度、可信选择与精确闭包仍待讨论，不批准root热替换或变更D128。\n\n任务状态只使用五种值：\n\n| 状态 | 含义 |\n|---|---|\n| `TODO` | 尚未开始，或只有旧 POC 证据 |\n| `ACTIVE` | 属于当前唯一 ActiveBatch、正在共同形成同一个不可拆 runtime 边界；不允许出现未列入该 batch 的第二条活跃主线 |\n| `IMPLEMENTED` | 代码路径已经实现，但还没有完成该任务要求的全部运行/故障证据 |\n| `VERIFIED` | 所有验收门通过，旧路径已删除，文档和状态表已回填 |\n| `BLOCKED` | 架构输入或外部条件确实缺失；必须写明证据，不能用来代替困难实现 |\n\n当前唯一 `ActiveBatch = C5-FIRST-USER-ACTIVATION`，当前窗口只进行 C5 设计门；C3、C4 phase exit 已达。C4 审计修复与补验收已闭合，最终 clean-checkout 官方 gate RC=0，最终 signed input 的新盘、同盘重启与两个真实 consumer 均 RC=0。原 mount 的五份精确快照确认 anchor 19→20→22→22→23、preparation Head/396B 内容与重启 Object/Ref roots 幂等，Identity verified empty recovery。Package/Identity/Credential/assembler 逐根死亡、PM loss、Block Read/Flush 回复前退出、持久页损坏均完成十一根原 D90/D130 与 Audit issued/drained/retained 对账；实际 raw committed-capacity exhaustion 由原 ObjectPut/COW 模型直接验证。范围与最终输入见 [C4 出口复核](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)，完整成功及失败日志已在 Git 归档。\n\nC4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体删除仍在 C7/M1。当前 C5 apply 未开：D131 尚未落定持久 Audit/self-accounting 递归交付及额度确认协议；[具体候选](../c5-durable-audit-delivery/design.md)待用户裁决，不能用草案授予启动业务权限。只暂停依赖该决策的切片。下一步依次固定权威 ADR/接口/真实预算，再接 trusted enrollment/login、exact admission、普通 Native 装配、env/namespace、terminal/shell 与 `/app`/`/deps`。D130 首个普通长作用域 ReadBorrowed consumer 的 live owner 核验仍是前置门。\n\n当前实现事实：Package Entry 的 MMNativeHeap scratch 在 Ready 前核全历史成功闭包与当前 catalog/current trust；assembler preparation 的 heap 在 Ready 前 dealloc/decommit/release。正常消费者与 all-Ready 后 assembler 退出均有直接 Native 证据；该事实不授予用户激活。\n\n**M1 端到端设计分解（2026-10-03）**：按本次用户请求新增 [C4→M1 实施分解](m1-e2e-plan.md)及[架构裁决稿](m1-architecture-decisions.md)，将既有 Audit change 与十个后续 change 按真实消费者和提交边界关联到 D111 十二项。新增提案均为 PROPOSED，任务状态仍由本 plan 持有；不更新 C3/C4 历史证据，不开放 C5 apply。除 Audit 外，normal VM 控制权威作用域/gateway、Environment/Terminal/UART 自举、clone 投影范围、shutdown 与审计尾部保证仍须确认；各精确 wire/真实预算作为对应 change 的实施前置门。\n\n",
+      "text_sha256": "109e6603f98b39f2838fb25ef19f87501ed594aa6e16004b1161736df0688bb9"
+    },
+    {
+      "path": "openspec/changes/c5-normal-workspace-runtime/tasks.md",
+      "bytes": 1382,
+      "working_sha256": "3b83e3b18538db96f83a367b78c48b0cc21d7aad00be2576d7c76e611b9a951e",
+      "first_line": 1,
+      "last_line": 18,
+      "text": "# C5 normal workspace 的真实执行容器与跨域服务 — 任务\n\n> 后续窗口；目前只进行设计。实施由唯一plan/tasks开窗；设计缺口不得交给实现agent猜定。每项交付回填plan，host/cross/guest/恢复证据分开。\n\n## 1. Ordered slices\n\n- [x] 1.1a D2本机PM/MM/Audit作用域已获2026-10-03用户确认，D132与对应权威正文已同步；只完成作用域，不代签runtime。\n- [ ] 1.1b 完成D3及bootstrap/runtime assembler交接、唯一Head writer/issuer和失败策略，先写入正文/ADR。\n- [ ] 1.2 固定normal bootstrap/gateway wire、transfer/replay/close矩阵及正反向量。\n- [ ] 1.3 生成每VM exact roster、grants、Ready/stop DAG与容量推导，联合A冻结Audit作用域。\n- [ ] 1.4 复用现有物化/handoff建立无用户normal VM，验证source/BackingLive/G-stage失败回收。\n- [ ] 1.5 实现最小gateway transport与typed转移，验证deadline、取消、unknown与peer death无双提交/退款。\n- [ ] 1.6 贯通已确认PM/MM/assembler拓扑，以真实normal进程消费SYSTEM服务；最终身份由D提供。\n- [ ] 1.7 完成fault/heap/guard/D90、SMP与跨域故障证据，回填plan。\n\n## 2. Handoff gate\n\n- [ ] 2.1 核对M1映射、失败/重放/恢复证据及未闭门；保全输入commit和命令，清理本任务独占cargo产物；不提前宣称长期VERIFIED或M1完成。\n",
+      "text_sha256": "3b83e3b18538db96f83a367b78c48b0cc21d7aad00be2576d7c76e611b9a951e"
+    },
+    {
+      "path": "openspec/changes/c5-native-application-launch/tasks.md",
+      "bytes": 1159,
+      "working_sha256": "14aa9ee890d2c588478a37f8bd12d610552be622b3d0c12d8a668819a8acb542",
+      "first_line": 1,
+      "last_line": 16,
+      "text": "# C5 普通用户的包发布、装配与 Native 执行 — 任务\n\n> 后续窗口；目前只进行设计。实施由唯一plan/tasks开窗；设计缺口不得交给实现agent猜定。每项交付回填plan，host/cross/guest/恢复证据分开。\n\n## 1. Ordered slices\n\n- [ ] 1.1 核对ordinary launch周边代码和审计缺陷，固定完整Assembly/Head、Promote/Action wire及初始handle清单。\n- [ ] 1.2 以真实admission、已有verified package完成single-member普通StartCommit/first-entry/completion最小闭环。\n- [ ] 1.3 接用户staging→Promote及current trust/recovery，证明发布和装配分离。\n- [ ] 1.4 接唯一AssemblyHead/CAS、Action/Namespace/EnvView/stdio/Service绑定与更新旧引用pin。\n- [ ] 1.5 运行真实multi-member/多版本/非RELATIVE依赖调用，覆盖malformed与错绑定。\n- [ ] 1.6 完成ordinary heap/stack/fault/D90及加载各失败点实际资源对账，向G交付SDK和可运行Action。\n\n## 2. Handoff gate\n\n- [ ] 2.1 核对M1映射、失败/重放/恢复证据及未闭门；保全输入commit和命令，清理本任务独占cargo产物；不提前宣称长期VERIFIED或M1完成。\n",
+      "text_sha256": "14aa9ee890d2c588478a37f8bd12d610552be622b3d0c12d8a668819a8acb542"
+    }
+  ]
+}

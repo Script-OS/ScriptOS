@@ -1,0 +1,48 @@
+{
+  "number": 18,
+  "name": "formal_runtime::tests::formal_readiness_preemption_switches_to_lowest_waking_slot_not_current",
+  "kind": "host publication/WaitCore fixture",
+  "declaration_file": "crates/sos-kernel/src/formal_runtime.rs",
+  "declaration_line": 12812,
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "sos-kernel",
+    "--features",
+    "formal-c3,c4-memory-import",
+    "--lib",
+    "formal_runtime::tests::formal_readiness_preemption_switches_to_lowest_waking_slot_not_current",
+    "--",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/scheduler-time-root-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T05:12:33.491877+00:00",
+  "end_utc": "2026-10-03T05:12:33.531223+00:00",
+  "rc": 0,
+  "stdout_file": "18.stdout",
+  "stderr_file": "18.stderr",
+  "stdout_sha256": "dbdcec24a42fba51f762430030faca54d7e87a8778df3b4b5c8703c4c3cb8194",
+  "stderr_sha256": "2ccbd58ee46a1c6ada9127d4a999ca40a5053f2977a1f927b5554b6dfd65832c",
+  "running_lines": [
+    "running 1 test"
+  ],
+  "test_lines": [
+    "test formal_runtime::tests::formal_readiness_preemption_switches_to_lowest_waking_slot_not_current ... ok",
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s"
+  ],
+  "result_lines": [
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s"
+  ],
+  "selected_count": 1,
+  "passed_count": 1,
+  "failed_count": 0
+}

@@ -1,0 +1,48 @@
+{
+  "number": 13,
+  "name": "wait::tests::next_deadline_and_expire_due_distinguish_registering_from_waiting",
+  "kind": "host WaitCore state fixture",
+  "declaration_file": "crates/sos-kernel/src/wait.rs",
+  "declaration_line": 4146,
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "sos-kernel",
+    "--features",
+    "formal-c3,c4-memory-import",
+    "--lib",
+    "wait::tests::next_deadline_and_expire_due_distinguish_registering_from_waiting",
+    "--",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/scheduler-time-root-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T05:12:33.302262+00:00",
+  "end_utc": "2026-10-03T05:12:33.336833+00:00",
+  "rc": 0,
+  "stdout_file": "13.stdout",
+  "stderr_file": "13.stderr",
+  "stdout_sha256": "b1f0e11aa31ab5dfad2f3e5f1303eb8e5f5e45b29dd453a906a71570723b9d1c",
+  "stderr_sha256": "2ccbd58ee46a1c6ada9127d4a999ca40a5053f2977a1f927b5554b6dfd65832c",
+  "running_lines": [
+    "running 1 test"
+  ],
+  "test_lines": [
+    "test wait::tests::next_deadline_and_expire_due_distinguish_registering_from_waiting ... ok",
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s"
+  ],
+  "result_lines": [
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s"
+  ],
+  "selected_count": 1,
+  "passed_count": 1,
+  "failed_count": 0
+}

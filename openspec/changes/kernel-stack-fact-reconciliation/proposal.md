@@ -17,3 +17,5 @@ Native load recipe 和 plan §2 的当前范围段仍写 Thread/idle 256KiB、ru
 ## Impact
 
 拟修改 `openspec/changes/poc-to-target-cutover/plan.md` §2 的当前范围段，以及 `docs/interfaces/storage-formats/native-load-recipe-v1.0.md` 的 GNU_STACK 说明。完整证据见 [Native host 审计](../poc-to-target-cutover/reviews/20261003-native-load-path.md#5-当前-revision-与证据同步反例)。
+
+2026-10-03 [调度审计](../poc-to-target-cutover/reviews/20261003-scheduler-time.md)另核实 `docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.2 的当前 formal 段和 dispatcher 描述仍无条件使用256/240KiB。同因范围补入本项，按已批准 C3/C4 分档核对；带日期旧进度不全局替换，正文尚未修改。

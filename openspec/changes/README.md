@@ -12,6 +12,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`native-version-chain-contract/`](native-version-chain-contract/proposal.md) | Native 版本 header/aux 范围规范冲突 | PROPOSED；审计及既有测试复验已交付，正文与实现未改。 |
 | [`native-interface-state-reconciliation/`](native-interface-state-reconciliation/proposal.md) | Native 当前 Kernel ABI 与 host/runtime 证据分层同步 | PROPOSED；限定文档修正范围，尚未实施，不开 C5 apply。 |
 | [`kernel-stack-fact-reconciliation/`](kernel-stack-fact-reconciliation/proposal.md) | 当前 C4 kernel 栈预算与 Native recipe 数字副本同步 | PROPOSED；已有裁决/source/ELF 已核对，不调整预算或实现。 |
+| [`scheduler-readiness-preemption-contract/`](scheduler-readiness-preemption-contract/proposal.md) | 正式调度选择与既有事件就绪抢占规则同步 | PROPOSED；18项逐项审计与28项既有host/helper/source checks已保全，正文与实现未改。 |
 | [`wait-terminal-snapshot-integrity/`](wait-terminal-snapshot-integrity/proposal.md) | 普通发布进入 Terminal 保留序号、ordinary ACK 清终态 level | PROPOSED；两处隔离 host 复现已保全，主线修正未实施。 |
 | [`wait-contract-evidence-reconciliation/`](wait-contract-evidence-reconciliation/proposal.md) | WAIT-1 当前证据与恢复时返回 snapshot 契约同步 | PROPOSED；限定文档修正范围，不新增 runtime 语义或 C5 apply。 |
 | [`capability-current-evidence-reconciliation/`](capability-current-evidence-reconciliation/proposal.md) | AUTH-1 object routing、Native VU 与 D90 当前证据同步 | PROPOSED；历史切片与受限正式路径分开，正文和实现未改。 |
@@ -88,3 +89,5 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 ## 里程碑事实的位置
 
 - M1 范围裁决（D111 验收集/明确不验收/任务归属）与演进触发条件属于**事实**，不在 changes 内维护：见 `docs/roadmap/milestones/m1.md` 与 `docs/roadmap/deferred/index.md`。
+
+[Formal 调度、计时与 idle 逐项审计](poc-to-target-cutover/reviews/20261003-scheduler-time.md)核对18项CORE-1/WAIT-1/Thread-time条款，未确认新的实现缺陷。28项exact tests通过，分别为21项host状态fixture、2项helper、5项源码/汇编字符串断言，不代签guest CSR/WFI/SMP或普通调度。正文缺少plan §389已选定的受限readiness preemption，另立文档同步项；C3/C4栈预算副本补入既有提案。两项均PROPOSED、未实施，不开放C5 apply。

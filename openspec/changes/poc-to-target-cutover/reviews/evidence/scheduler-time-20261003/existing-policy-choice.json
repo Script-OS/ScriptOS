@@ -1,0 +1,8 @@
+{
+  "head": "b988f96ff0f27ccdd16380100b55623c77000d56",
+  "path": "openspec/changes/poc-to-target-cutover/plan.md",
+  "first_line": 293,
+  "text": "**2026-09-30 选定就绪抢占，不放宽 100ms（临时§389）**：用户选了 §340 的第一边。非空 future wake 切到该批最小槽，空批仍回当前 root。`1_000_000` 与 machine epoch 不动。实现结果：就绪抢占尾部已接 InvokeStart / 外部中断 / provider reply / provider receive（拷贝后 Delivered restore），宿主测试 `cargo test -p sos-kernel --lib formal_readiness_preemption -- --test-threads=8` 1 passed / 0 failed（细节见 decision-review §389 实现结果）。签名与计数见临时§390。**5.1–5.9 保持未勾。**\n",
+  "text_sha256": "b429a38e8a707b8d71451891ff33f6ae60c9272a70c3e2f834a7cf4d98714a02",
+  "meaning": "既有用户选择；不是本轮新增策略或 apply authority"
+}

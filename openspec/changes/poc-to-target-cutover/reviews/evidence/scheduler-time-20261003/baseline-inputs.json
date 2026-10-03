@@ -1,0 +1,145 @@
+{
+  "head": "b988f96ff0f27ccdd16380100b55623c77000d56",
+  "inputs": {
+    "Cargo.toml": {
+      "git_blob": "273ea5afd315ee0ed728c93eb7187f4f5e395efe",
+      "bytes": 878,
+      "sha256": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+      "working_sha256_at_capture": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+      "working_matches_git": true
+    },
+    "Cargo.lock": {
+      "git_blob": "78f7ab2356cf480aacf07a379c2f57fe2ba50405",
+      "bytes": 11919,
+      "sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+      "working_sha256_at_capture": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+      "working_matches_git": true
+    },
+    "crates/sos-kernel/Cargo.toml": {
+      "git_blob": "2e95dce81f126017252fc11e0bea2361f4392d9d",
+      "bytes": 1657,
+      "sha256": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+      "working_sha256_at_capture": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+      "working_matches_git": true
+    },
+    "crates/shared/Cargo.toml": {
+      "git_blob": "c98bc81a40f35efc9996fe9b768429b003f66ce7",
+      "bytes": 968,
+      "sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+      "working_sha256_at_capture": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+      "working_matches_git": true
+    },
+    "crates/security/Cargo.toml": {
+      "git_blob": "6b308ed43039d97f8a5ebcdb381310ed20a9e29b",
+      "bytes": 63,
+      "sha256": "d840aef6f82fb40795ebddfffdaf95e20f35bdd1d94d0f7f92ae82c73cb4cc50",
+      "working_sha256_at_capture": "d840aef6f82fb40795ebddfffdaf95e20f35bdd1d94d0f7f92ae82c73cb4cc50",
+      "working_matches_git": true
+    },
+    "crates/sos-kernel/src/formal_runtime.rs": {
+      "git_blob": "00db9be5c903a1f533f419dd02dbf7bf5fc1e882",
+      "bytes": 675432,
+      "sha256": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+      "working_sha256_at_capture": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+      "working_matches_git": true
+    },
+    "crates/sos-kernel/src/wait.rs": {
+      "git_blob": "9bf4a1fb31ea36dabcec0296d1cac058be451041",
+      "bytes": 183856,
+      "sha256": "0ee4fc4a2f8ec09efbd4babb739851fdf0dd992a75217c82fa9ccc5be9241840",
+      "working_sha256_at_capture": "0ee4fc4a2f8ec09efbd4babb739851fdf0dd992a75217c82fa9ccc5be9241840",
+      "working_matches_git": true
+    },
+    "crates/sos-kernel/src/production_runtime.rs": {
+      "git_blob": "39304fa4d429da8c38719373617a507c207231cf",
+      "bytes": 854118,
+      "sha256": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+      "working_sha256_at_capture": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+      "working_matches_git": true
+    },
+    "crates/sos-kernel/src/lifecycle.rs": {
+      "git_blob": "4803f54dbd524ab8229e0ba30079e890d4a5d811",
+      "bytes": 1561483,
+      "sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92",
+      "working_sha256_at_capture": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92",
+      "working_matches_git": true
+    },
+    "crates/sos-kernel/src/boot_generation.rs": {
+      "git_blob": "a1f7474ea43a208ef0f0f4f3cb7a5d156d959416",
+      "bytes": 855824,
+      "sha256": "93a869bba92c0b178baafe52b40104c497c91f3cf54d8e7dffeec39fdf5d780f",
+      "working_sha256_at_capture": "93a869bba92c0b178baafe52b40104c497c91f3cf54d8e7dffeec39fdf5d780f",
+      "working_matches_git": true
+    },
+    "crates/sos-kernel/src/formal_trap.S": {
+      "git_blob": "fd081fcafb70a986d1a290e21fa97626b7d49cef",
+      "bytes": 13185,
+      "sha256": "7e93c531180263f3b5a6f9af782935525530c086964fef66ee919ea6baba1197",
+      "working_sha256_at_capture": "7e93c531180263f3b5a6f9af782935525530c086964fef66ee919ea6baba1197",
+      "working_matches_git": true
+    },
+    "crates/sos-kernel/src/formal_entry.S": {
+      "git_blob": "2b8fa47cb79df221424a335097a2af69adbb3b68",
+      "bytes": 7775,
+      "sha256": "2cfb1cdf6be2a5a41cc7e585c970f3f110ad0594502919af37216c701b9bad2b",
+      "working_sha256_at_capture": "2cfb1cdf6be2a5a41cc7e585c970f3f110ad0594502919af37216c701b9bad2b",
+      "working_matches_git": true
+    },
+    "crates/sos-kernel/src/boot_machine_facets.rs": {
+      "git_blob": "b9df850dc4dfd7813d2217fddd4653a8fc8d7fe2",
+      "bytes": 30903,
+      "sha256": "0fe00e0f2bed3897fdff967c215afb2c1ffdf6f1d870b9966930b780e5c3b5ab",
+      "working_sha256_at_capture": "0fe00e0f2bed3897fdff967c215afb2c1ffdf6f1d870b9966930b780e5c3b5ab",
+      "working_matches_git": true
+    },
+    "docs/architecture/kernel/process-thread-and-scheduling.md": {
+      "git_blob": "5f314fc853ea2b679e393cedf2dcc94295ea1d5c",
+      "bytes": 73382,
+      "sha256": "e83d1077c05d48ee15603bd62967704f2d89697912565e690979f299a49c4e29",
+      "working_sha256_at_capture": "e83d1077c05d48ee15603bd62967704f2d89697912565e690979f299a49c4e29",
+      "working_matches_git": true
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "git_blob": "d40a5d315b9d9e0fa7f2b3aaf1919089c404f9e6",
+      "bytes": 995969,
+      "sha256": "6674ead75cf3f90d8eb795c17002ee9686368a85825d78e73da57125b66e5f6a",
+      "working_sha256_at_capture": "edb8ba24b2a3b1aba30b2e78c46cd516b696a90807f29d5c685676f7d002b362",
+      "working_matches_git": false
+    },
+    "openspec/changes/poc-to-target-cutover/tasks.md": {
+      "git_blob": "4f99946f6a5a5f7acfba833aefcc0234ef028eb9",
+      "bytes": 320582,
+      "sha256": "dfcac6da43b9304e567359896acc1bb3f4153ce96422708b35dada4d5777cb74",
+      "working_sha256_at_capture": "50b04207a5dec80fe5ea6685e3312a3578a90b3b75338b2ab5c6c1528f7ef41b",
+      "working_matches_git": false
+    },
+    "openspec/changes/wait-contract-evidence-reconciliation/design.md": {
+      "git_blob": "29b2888021e4c8f1afa3fc6a9c37ec05e2363c7e",
+      "bytes": 2509,
+      "sha256": "d4df08e0d45c40f5175b5901ee3a23874ed5dc20d92bd008533a33c5865acfd4",
+      "working_sha256_at_capture": "d4df08e0d45c40f5175b5901ee3a23874ed5dc20d92bd008533a33c5865acfd4",
+      "working_matches_git": true
+    },
+    "openspec/changes/kernel-stack-fact-reconciliation/proposal.md": {
+      "git_blob": "3367487d196536f015161744ede037c0cc307a2d",
+      "bytes": 1332,
+      "sha256": "3c73b7029d99bb869b907f4c768560a6bec945c9e0c03661440a13d5ae72af91",
+      "working_sha256_at_capture": "a47d4723bd1718e965f1d56f11032a05491c97bdb17b5b3fc68efe2943a56e1a",
+      "working_matches_git": false
+    },
+    "openspec/changes/kernel-stack-fact-reconciliation/design.md": {
+      "git_blob": "ac3355c52b34a1ddb44877536ce980c7dfde7763",
+      "bytes": 1076,
+      "sha256": "1cce9c8935f08f4850ea089cd1ce6b047e17682d7f789582c52a19238b9f848d",
+      "working_sha256_at_capture": "102858fbfe005fc94c408d32dd7b6837ffb3ef1d73905655f84da98ec86ec527",
+      "working_matches_git": false
+    },
+    "openspec/changes/kernel-stack-fact-reconciliation/tasks.md": {
+      "git_blob": "40c015fe417b9ee8b58cd61d00e9f9987975fed7",
+      "bytes": 545,
+      "sha256": "d5caa324ce0b3a6e90d5cf4480d5ef0555fddcce143305c1f192efff910740f5",
+      "working_sha256_at_capture": "ca9c853e53ef5f8e8246f2a40bc827421537659314e8b7e3f92f9db734507ed5",
+      "working_matches_git": false
+    }
+  }
+}

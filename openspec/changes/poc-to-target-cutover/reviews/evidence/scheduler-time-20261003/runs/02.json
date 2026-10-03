@@ -1,0 +1,48 @@
+{
+  "number": 2,
+  "name": "formal_runtime::tests::formal_terminal_no_candidate_selects_resumable_idle",
+  "kind": "host state fixture",
+  "declaration_file": "crates/sos-kernel/src/formal_runtime.rs",
+  "declaration_line": 13484,
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "sos-kernel",
+    "--features",
+    "formal-c3,c4-memory-import",
+    "--lib",
+    "formal_runtime::tests::formal_terminal_no_candidate_selects_resumable_idle",
+    "--",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/scheduler-time-root-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T05:12:32.853955+00:00",
+  "end_utc": "2026-10-03T05:12:32.927566+00:00",
+  "rc": 0,
+  "stdout_file": "02.stdout",
+  "stderr_file": "02.stderr",
+  "stdout_sha256": "9fbfc8b1586d31c19658584ed7d1a48fd7e0762399ac9678d4bf21d035e91d7d",
+  "stderr_sha256": "7431098b3ee20d561a6ca4566f9feb05f096ff5fb8694b59597a7b2f015f53fd",
+  "running_lines": [
+    "running 1 test"
+  ],
+  "test_lines": [
+    "test formal_runtime::tests::formal_terminal_no_candidate_selects_resumable_idle ... ok",
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s"
+  ],
+  "result_lines": [
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s"
+  ],
+  "selected_count": 1,
+  "passed_count": 1,
+  "failed_count": 0
+}

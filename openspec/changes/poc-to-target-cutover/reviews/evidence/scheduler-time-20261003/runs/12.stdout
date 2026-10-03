@@ -1,0 +1,6 @@
+
+running 1 test
+test wait::tests::zero_spec_waitmany_sleep_uses_only_deadline_and_never_reads_a_buffer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s
+

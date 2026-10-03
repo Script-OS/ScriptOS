@@ -1,0 +1,53 @@
+[
+  {
+    "change": "poc-to-target-cutover",
+    "argv": [
+      "openspec",
+      "validate",
+      "poc-to-target-cutover",
+      "--strict"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "start_utc": "2026-10-03T05:28:11.455224+00:00",
+    "end_utc": "2026-10-03T05:28:11.720891+00:00",
+    "rc": 0,
+    "stdout_file": "01.stdout",
+    "stdout_sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440",
+    "stderr_file": "01.stderr",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "change": "scheduler-readiness-preemption-contract",
+    "argv": [
+      "openspec",
+      "validate",
+      "scheduler-readiness-preemption-contract",
+      "--strict"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "start_utc": "2026-10-03T05:28:11.721274+00:00",
+    "end_utc": "2026-10-03T05:28:11.898408+00:00",
+    "rc": 0,
+    "stdout_file": "02.stdout",
+    "stdout_sha256": "7c3155f3ef3f5a0ce2a44382b236dd7d3669e6eccc8929570a715b504110c5db",
+    "stderr_file": "02.stderr",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "change": "kernel-stack-fact-reconciliation",
+    "argv": [
+      "openspec",
+      "validate",
+      "kernel-stack-fact-reconciliation",
+      "--strict"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "start_utc": "2026-10-03T05:28:11.898762+00:00",
+    "end_utc": "2026-10-03T05:28:12.055569+00:00",
+    "rc": 0,
+    "stdout_file": "03.stdout",
+    "stdout_sha256": "f11a16aeb4de5525f80f26ff61df237ecb4a015e831203015770cbec3215037d",
+    "stderr_file": "03.stderr",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+]

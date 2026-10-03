@@ -1,0 +1,48 @@
+{
+  "number": 15,
+  "name": "wait::tests::deadline_epoch_is_part_of_wait_authority",
+  "kind": "host WaitCore helper fixture",
+  "declaration_file": "crates/sos-kernel/src/wait.rs",
+  "declaration_line": 4426,
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "sos-kernel",
+    "--features",
+    "formal-c3,c4-memory-import",
+    "--lib",
+    "wait::tests::deadline_epoch_is_part_of_wait_authority",
+    "--",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/scheduler-time-root-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T05:12:33.373411+00:00",
+  "end_utc": "2026-10-03T05:12:33.408943+00:00",
+  "rc": 0,
+  "stdout_file": "15.stdout",
+  "stderr_file": "15.stderr",
+  "stdout_sha256": "fc11eb6190ea28cb0ac6b950888d3601d1c2239cdba486ca2afe1c1d1a43c769",
+  "stderr_sha256": "2ccbd58ee46a1c6ada9127d4a999ca40a5053f2977a1f927b5554b6dfd65832c",
+  "running_lines": [
+    "running 1 test"
+  ],
+  "test_lines": [
+    "test wait::tests::deadline_epoch_is_part_of_wait_authority ... ok",
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s"
+  ],
+  "result_lines": [
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s"
+  ],
+  "selected_count": 1,
+  "passed_count": 1,
+  "failed_count": 0
+}

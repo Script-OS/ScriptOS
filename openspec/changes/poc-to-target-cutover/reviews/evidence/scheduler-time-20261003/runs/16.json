@@ -1,0 +1,48 @@
+{
+  "number": 16,
+  "name": "production_runtime::tests::formal_mm_deadline_admission_closes_pm_wake_race_before_registration",
+  "kind": "pure helper fixture",
+  "declaration_file": "crates/sos-kernel/src/production_runtime.rs",
+  "declaration_line": 17925,
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "sos-kernel",
+    "--features",
+    "formal-c3,c4-memory-import",
+    "--lib",
+    "production_runtime::tests::formal_mm_deadline_admission_closes_pm_wake_race_before_registration",
+    "--",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/scheduler-time-root-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T05:12:33.409492+00:00",
+  "end_utc": "2026-10-03T05:12:33.446673+00:00",
+  "rc": 0,
+  "stdout_file": "16.stdout",
+  "stderr_file": "16.stderr",
+  "stdout_sha256": "909b7dbf45767ccf1f6e5129c54ac40ddba83a08655a692e0a74bb088cc56721",
+  "stderr_sha256": "2ccbd58ee46a1c6ada9127d4a999ca40a5053f2977a1f927b5554b6dfd65832c",
+  "running_lines": [
+    "running 1 test"
+  ],
+  "test_lines": [
+    "test production_runtime::tests::formal_mm_deadline_admission_closes_pm_wake_race_before_registration ... ok",
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s"
+  ],
+  "result_lines": [
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s"
+  ],
+  "selected_count": 1,
+  "passed_count": 1,
+  "failed_count": 0
+}

@@ -5,5 +5,5 @@
 
 ## 2. 文档修正（尚未实施）
 
-- [ ] 2.1 同步 plan 当前范围段，从 Native recipe 移除无关 kernel budget 副本并指向 runtime policy。
+- [ ] 2.1 同步 plan 当前范围段与调度正文 §2.21.2 的当前 formal/dispatcher budget；从 Native recipe 移除无关 kernel budget 副本并指向 runtime policy，保留 legacy 和带日期 checkpoint。
 - [ ] 2.2 检查 OpenSpec/链接及历史 checkpoint 保留情况；确认源码、容量和启动工件未改。
