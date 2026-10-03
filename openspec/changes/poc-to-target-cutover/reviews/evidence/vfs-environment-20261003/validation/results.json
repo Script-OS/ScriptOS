@@ -1,0 +1,521 @@
+{
+  "generated_utc": "2026-10-03T10:53:17.596540+00:00",
+  "scope": "validation only; no source/report/proposal/index changes",
+  "commands": [
+    {
+      "argv": [
+        "openspec",
+        "validate",
+        "ramfs-live-inode-retention",
+        "--strict",
+        "--no-interactive"
+      ],
+      "started_utc": "2026-10-03T10:51:09.114244+00:00",
+      "finished_utc": "2026-10-03T10:51:09.368856+00:00",
+      "rc": 0,
+      "stdout_file": "ramfs-live-inode-retention.stdout",
+      "stderr_file": "ramfs-live-inode-retention.stderr"
+    },
+    {
+      "argv": [
+        "openspec",
+        "validate",
+        "ramfs-file-offset-integrity",
+        "--strict",
+        "--no-interactive"
+      ],
+      "started_utc": "2026-10-03T10:51:09.369217+00:00",
+      "finished_utc": "2026-10-03T10:51:09.532095+00:00",
+      "rc": 0,
+      "stdout_file": "ramfs-file-offset-integrity.stdout",
+      "stderr_file": "ramfs-file-offset-integrity.stderr"
+    },
+    {
+      "argv": [
+        "openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict",
+        "--no-interactive"
+      ],
+      "started_utc": "2026-10-03T10:51:09.532384+00:00",
+      "finished_utc": "2026-10-03T10:51:09.690717+00:00",
+      "rc": 0,
+      "stdout_file": "poc-to-target-cutover.stdout",
+      "stderr_file": "poc-to-target-cutover.stderr"
+    }
+  ],
+  "checks": {
+    "openspec_validation_all_rc0": {
+      "ok": true,
+      "detail": [
+        {
+          "argv": [
+            "openspec",
+            "validate",
+            "ramfs-live-inode-retention",
+            "--strict",
+            "--no-interactive"
+          ],
+          "started_utc": "2026-10-03T10:51:09.114244+00:00",
+          "finished_utc": "2026-10-03T10:51:09.368856+00:00",
+          "rc": 0,
+          "stdout_file": "ramfs-live-inode-retention.stdout",
+          "stderr_file": "ramfs-live-inode-retention.stderr"
+        },
+        {
+          "argv": [
+            "openspec",
+            "validate",
+            "ramfs-file-offset-integrity",
+            "--strict",
+            "--no-interactive"
+          ],
+          "started_utc": "2026-10-03T10:51:09.369217+00:00",
+          "finished_utc": "2026-10-03T10:51:09.532095+00:00",
+          "rc": 0,
+          "stdout_file": "ramfs-file-offset-integrity.stdout",
+          "stderr_file": "ramfs-file-offset-integrity.stderr"
+        },
+        {
+          "argv": [
+            "openspec",
+            "validate",
+            "poc-to-target-cutover",
+            "--strict",
+            "--no-interactive"
+          ],
+          "started_utc": "2026-10-03T10:51:09.532384+00:00",
+          "finished_utc": "2026-10-03T10:51:09.690717+00:00",
+          "rc": 0,
+          "stdout_file": "poc-to-target-cutover.stdout",
+          "stderr_file": "poc-to-target-cutover.stderr"
+        }
+      ]
+    },
+    "evidence_verify_rc0": {
+      "ok": true,
+      "detail": {
+        "argv": [
+          "python3",
+          "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/vfs-environment-20261003/verify.py"
+        ],
+        "started_utc": "2026-10-03T10:51:09.691032+00:00",
+        "finished_utc": "2026-10-03T10:51:09.981765+00:00",
+        "rc": 0,
+        "stdout": "{\"evidence_members\": 13, \"clauses\": 26, \"immutable_inputs\": 24, \"test_declarations\": 32, \"actual_unique_tests\": 27, \"raw_members\": 14, \"observations\": 10}\n",
+        "stderr": ""
+      }
+    },
+    "new_changes_each_five_unchecked": {
+      "ok": true,
+      "detail": {
+        "ramfs-live-inode-retention": {
+          "total": 5,
+          "unchecked": 5,
+          "status_proposed": true,
+          "unchecked_items": [
+            "- [ ] 1.1 沿所有RamInode/ino→index消费者复核当前对象与容量生命周期，保留本轮错误观察的输入与输出。",
+            "- [ ] 1.2 在现有backend内分离名称删除与live inode保留，直到最后引用关闭再允许node/content复用。",
+            "- [ ] 1.3 调整必要的旧provider内部写入口，避免由metadata ordinal重建另一对象；不接入formal服务或新权限旁路。",
+            "- [ ] 1.4 增加旧文件/旧目录引用、同名/异名重建、邻居不变、最后close与容量拒绝回归，执行既有fs corpus并清理专属缓存。",
+            "- [ ] 1.5 完成OpenSpec strict与范围复核，分别回填backend事实、C5 E2迁移边界和未运行guest门。"
+          ]
+        },
+        "ramfs-file-offset-integrity": {
+          "total": 5,
+          "unchecked": 5,
+          "status_proposed": true,
+          "unchecked_items": [
+            "- [ ] 1.1 复核FileOps与旧helper/service的offset、append和容量合同，沿原源码重现截断现状。",
+            "- [ ] 1.2 在FileOps入口保留u64并checked验证offset+length，拒绝不可表示范围；不允许整数offset命中append sentinel。",
+            "- [ ] 1.3 增加普通/边界/最大整数/加法溢出回归，拒绝时检查原bytes、len与mtime，明确空write和旧整内容替换范围。",
+            "- [ ] 1.4 执行定向offset与既有fs测试，单独核对旧内部append消费者，清理本项专属Cargo缓存。",
+            "- [ ] 1.5 完成OpenSpec strict与证据分层回填，不据此勾选VFS-1/4、普通应用或C5 apply。"
+          ]
+        }
+      }
+    },
+    "report_current_worktree_links_exist": {
+      "ok": true,
+      "detail": [
+        {
+          "link": "../../ramfs-live-inode-retention/proposal.md",
+          "exists": true,
+          "resolved": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/ramfs-live-inode-retention/proposal.md"
+        },
+        {
+          "link": "../../ramfs-file-offset-integrity/proposal.md",
+          "exists": true,
+          "resolved": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/ramfs-file-offset-integrity/proposal.md"
+        },
+        {
+          "link": "../../../../docs/architecture/system-services/filesystem-and-namespace.md",
+          "exists": true,
+          "resolved": "/Users/lordcasser/workspace/projects/ScriptOS/docs/architecture/system-services/filesystem-and-namespace.md"
+        },
+        {
+          "link": "../../../../docs/architecture/storage/namespace-layout.md",
+          "exists": true,
+          "resolved": "/Users/lordcasser/workspace/projects/ScriptOS/docs/architecture/storage/namespace-layout.md"
+        },
+        {
+          "link": "../../../../docs/architecture/workspace/app-deps-safe-data.md",
+          "exists": true,
+          "resolved": "/Users/lordcasser/workspace/projects/ScriptOS/docs/architecture/workspace/app-deps-safe-data.md"
+        },
+        {
+          "link": "../../../../docs/architecture/system-services/workspace-environment.md",
+          "exists": true,
+          "resolved": "/Users/lordcasser/workspace/projects/ScriptOS/docs/architecture/system-services/workspace-environment.md"
+        },
+        {
+          "link": "../../../../docs/architecture/lifecycle/m1-runtime-composition.md#7-vfsenvironment与持久版本",
+          "exists": true,
+          "resolved": "/Users/lordcasser/workspace/projects/ScriptOS/docs/architecture/lifecycle/m1-runtime-composition.md"
+        },
+        {
+          "link": "20261003-namespace-identity.md",
+          "exists": true,
+          "resolved": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/20261003-namespace-identity.md"
+        },
+        {
+          "link": "evidence/vfs-environment-20261003/manifest.json",
+          "exists": true,
+          "resolved": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/vfs-environment-20261003/manifest.json"
+        }
+      ]
+    },
+    "manifest_13_evidence_plus_manifest_14_archive": {
+      "ok": true,
+      "detail": {
+        "manifest_evidence_files": 13,
+        "zip_members": 14
+      }
+    },
+    "zip_members_match_raw_list": {
+      "ok": true,
+      "detail": [
+        "host/01.stderr",
+        "host/01.stdout",
+        "host/02.stderr",
+        "host/02.stdout",
+        "host/03.stderr",
+        "host/03.stdout",
+        "host/runner.py",
+        "host/summary.json",
+        "observation/build.stderr",
+        "observation/build.stdout",
+        "observation/metadata.json",
+        "observation/observe.stderr",
+        "observation/observe.stdout",
+        "observation/observer.rs"
+      ]
+    },
+    "actual_27_test_names_match_original_stdout": {
+      "ok": true,
+      "detail": [
+        {
+          "stdout_file": "01.stdout",
+          "actual_count": 18,
+          "declared_count": 18,
+          "names_match": true,
+          "rc": 0,
+          "names": [
+            "fs_impls::fatfs::live::storage_write_tests::blkstorage_write_roundtrip",
+            "fs_impls::fatfs::live::storage_write_tests::fat_boot_sector_is_superfloppy",
+            "fs_impls::fatfs::live::storage_write_tests::mbr_partition_lba_is_detected",
+            "fs_impls::ramfs::tests::arena_full_boundary_allows_exact_capacity_and_rejects_one_more",
+            "fs_impls::ramfs::tests::arena_full_on_large_write",
+            "fs_impls::ramfs::tests::failed_rewrite_keeps_old_bytes_len_and_mtime",
+            "fs_impls::ramfs::tests::ino_stable_and_root_is_one",
+            "fs_impls::ramfs::tests::node_table_full",
+            "fs_impls::ramfs::tests::small_write_roundtrip",
+            "fs_impls::ramfs::tests::unlink_reuses_hole_without_changing_neighbors",
+            "tests::init_is_idempotent_enough_for_scaffold",
+            "tests::planned_backend_names",
+            "vfs::fake_fs_tests::file_defaults_enotdir",
+            "vfs::fake_fs_tests::format_ls_line",
+            "vfs::fake_fs_tests::walk_ok_and_reject_dotdot",
+            "vfs::mounts::tests::longest_prefix",
+            "vfs::mounts::tests::parent_split",
+            "vfs::walk::tests::strip_tmp_prefix"
+          ]
+        },
+        {
+          "stdout_file": "02.stdout",
+          "actual_count": 5,
+          "declared_count": 5,
+          "names_match": true,
+          "rc": 0,
+          "names": [
+            "bare_format_options_are_not_fat32_on_64mib",
+            "blkstorage_cache_lists_readme",
+            "format_64mib_with_explicit_options_is_fat32_and_lists_lfn",
+            "remount_sees_nested_bin_file",
+            "remount_sees_written_file"
+          ]
+        },
+        {
+          "stdout_file": "03.stdout",
+          "actual_count": 4,
+          "declared_count": 4,
+          "names_match": true,
+          "rc": 0,
+          "names": [
+            "an_empty_allowlist_still_requires_the_environment_mode",
+            "caller_view_enforces_key_count_and_block_capacity_boundaries",
+            "caller_view_rejects_case_unknown_invalid_order_and_duplicate_keys",
+            "complete_and_sparse_caller_views_are_checked_without_requiring_values"
+          ]
+        }
+      ]
+    },
+    "startupdata_five_declared_not_in_actual_runs": {
+      "ok": true,
+      "detail": [
+        {
+          "name": "no_environment_header_round_trips",
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/startup_abi.rs",
+          "line": 589,
+          "cfg_feature": [],
+          "cfg_test_module": true
+        },
+        {
+          "name": "canonical_arguments_and_action_display_are_bounded",
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/startup_abi.rs",
+          "line": 618,
+          "cfg_feature": [],
+          "cfg_test_module": true
+        },
+        {
+          "name": "reserved_ambiguous_and_environment_fields_fail_closed",
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/startup_abi.rs",
+          "line": 660,
+          "cfg_feature": [],
+          "cfg_test_module": true
+        },
+        {
+          "name": "package_and_assembler_provisioning_round_trip_and_reject_cross_kind",
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/startup_abi.rs",
+          "line": 721,
+          "cfg_feature": [],
+          "cfg_test_module": true
+        },
+        {
+          "name": "truncated_policy_zero_epoch_and_gap_fail_closed",
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/startup_abi.rs",
+          "line": 757,
+          "cfg_feature": [],
+          "cfg_test_module": true
+        }
+      ]
+    },
+    "24_immutable_current_sha_matches_baseline": {
+      "ok": true,
+      "detail": [
+        {
+          "path": "Cargo.toml",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "Cargo.lock",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/fs/Cargo.toml",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/fs/src/bin/fatimg.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/fs/src/fs_impls/fatfs/mod.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/fs/src/fs_impls/lorefs/mod.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/fs/src/fs_impls/mod.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/fs/src/fs_impls/tmpfs.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/fs/src/lib.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/fs/src/vfs/file_system.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/fs/src/vfs/inode.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/fs/src/vfs/mod.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/fs/src/vfs/mounts.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/fs/src/vfs/registry.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/fs/src/vfs/walk.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/fs/tests/fat32_format.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/shared/src/environment_policy.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/shared/tests/environment_policy.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/shared/src/entry_contract.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/shared/src/startup_abi.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/sos-services/src/bin/service_vfs.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/sos-services/src/lib.rs",
+          "baseline_sha_matches": true
+        },
+        {
+          "path": "crates/system-services/src/lib.rs",
+          "baseline_sha_matches": true
+        }
+      ]
+    },
+    "critical_source_loci_contain_expected_substrings": {
+      "ok": true,
+      "detail": {
+        "RamInode.idx": {
+          "path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+          "matches": [
+            {
+              "line": 109,
+              "text": "idx: usize,"
+            },
+            {
+              "line": 126,
+              "text": "idx: usize,"
+            }
+          ]
+        },
+        "write_at_offset_u32": {
+          "path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+          "matches": [
+            {
+              "line": 230,
+              "text": "match fs.write_bytes(self.idx, offset as u32, buf, ARENA) {"
+            }
+          ]
+        },
+        "slot_reuse_Node_EMPTY": {
+          "path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+          "matches": [
+            {
+              "line": 56,
+              "text": "let mut nodes = [Node::EMPTY; NODES];"
+            },
+            {
+              "line": 350,
+              "text": "g.nodes[idx] = Node::EMPTY;"
+            },
+            {
+              "line": 353,
+              "text": "g.nodes[idx] = Node::EMPTY;"
+            }
+          ]
+        },
+        "fat_read_open_file_each_path": {
+          "path": "crates/fs/src/fs_impls/fatfs/mod.rs",
+          "matches": [
+            {
+              "line": 349,
+              "text": ".open_file(fat_path(&self.rel))"
+            },
+            {
+              "line": 370,
+              "text": ".open_file(fat_path(&self.rel))"
+            },
+            {
+              "line": 546,
+              "text": ".open_file(fat_path(&self.rel))"
+            }
+          ]
+        }
+      }
+    },
+    "fat_read_write_resize_reopen_rel_path": {
+      "ok": true,
+      "detail": {
+        "read_at": [
+          "w();\n            let mut file = fs\n                .root_dir()\n                .open_file(fat_path(&self.rel))\n                .map_err(map_fat)?;\n            Seek::seek(&mut file, SeekFrom:"
+        ],
+        "write_at": [
+          "w();\n            let mut file = fs\n                .root_dir()\n                .open_file(fat_path(&self.rel))\n                .map_err(map_fat)?;\n            let cur = Seek::seek(&mut file,"
+        ],
+        "resize": [
+          "w();\n            let mut file = fs\n                .root_dir()\n                .open_file(fat_path(&self.rel))\n                .map_err(map_fat)?;\n            let cur = Seek::seek(&mut file,"
+        ]
+      }
+    },
+    "observations_10_and_exit_zero": {
+      "ok": true,
+      "detail": {
+        "count": 10,
+        "exit_codes": [
+          0,
+          0
+        ]
+      }
+    },
+    "runtime_observation_labelled_as_bug_reproduction": {
+      "ok": true,
+      "detail": "Explicitly characterized as reproduced broken behavior, not repair pass."
+    },
+    "cargo_cache_and_observer_binary_absent": {
+      "ok": true,
+      "detail": {
+        "cache_exists": false,
+        "observer_exists": false
+      }
+    },
+    "foreign_D139_untracked_context_present": {
+      "ok": true,
+      "detail": "?? docs/architecture/lifecycle/m1-runtime-composition.md"
+    }
+  },
+  "summary": {
+    "passed": 15,
+    "failed": 0,
+    "check_count": 15
+  }
+}

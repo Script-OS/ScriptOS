@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-03，VFS/Environment）**：按VFS-1–4、ENV-1与C5 E1–E4核对27项。[报告与证据](reviews/20261003-vfs-environment.md)确认RamFS live引用跨unlink/slot复用偷换对象、FileOps u64 offset缩窄错误写入，另确认FAT可见目录offset错位，分别立[生命周期保留](../ramfs-live-inode-retention/proposal.md)、[完整offset](../ramfs-file-offset-integrity/proposal.md)与[可见目录offset](../fat-directory-visible-offset/proposal.md)，PROPOSED、未实施。27项唯一既有host tests通过，另5项StartupData声明未运行；首轮10项+补充5项fs/fatfs真实rlib观察只证明旧backend，FAT path-reopen仍归原C5 E2迁移。24项源码/Cargo输入保持，两专属缓存共165724KiB及两个observer binary已清理；未改OS实现或原tasks，D139并行设计已冻结为输入而未暂存，不开放formal VFS/Env或C5 apply。
+
 **当前独立审计（2026-10-03，WASM runtime）**：按WASM-1、D46→D91/D92、双轨格式与FINAL-1核对22项。[报告与证据](reviews/20261003-wasm-runtime.md)确认旧MVP两个signed division对MIN/-1返回Ok(5)、独立engine应trap，另立[限定P2修正](../wasm-signed-division-semantics/proposal.md)，尚未实施。5项唯一既有host tests通过；metadata首次CLI参数错误RC1/0项与正确补跑分开，8个有效模块仅核对trap/return分类。runtime-wasm占位、WASM-1 TODO/M1后置和正式Core/Component门保持；两专属Cargo缓存及observer binary已清理，没有新guest、Native普通应用或C5 apply证据。
 
 **当前独立审计（2026-10-03，IPC生命周期）**：按IPC-1、AUTH-1/LIFE-1接缝与IPC正文核对28项，未确认新的实现缺陷；同因旧现在时扩展既有Capability证据同步提案，未改权威正文。[报告与证据](reviews/20261003-ipc-lifecycle.md)区分正式bounded Receive整批事务、generic Blocking/Send机制、Reply/Cancel/deadline终局和one-shot结果交付。53条exact host命令各通过1项唯一测试，另19项声明未运行；原始106份日志保全、专属755,004KiB Cargo缓存已清理，没有新guest/QEMU证据，长期task与C5 apply状态不变。

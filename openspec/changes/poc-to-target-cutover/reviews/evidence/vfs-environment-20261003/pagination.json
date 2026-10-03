@@ -1,0 +1,127 @@
+{
+  "head": "2413650191bdf65e447920196a98489bb3e428b7",
+  "source_sha256": "31e971058631dbd9e068416a6ada7434e5589d1be45459cf48f20cca392b9244",
+  "runs": [
+    {
+      "name": "build",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+        "build",
+        "-p",
+        "fs",
+        "--lib",
+        "--features",
+        "fatimg",
+        "--locked",
+        "--offline"
+      ],
+      "start_utc": "2026-10-03T10:53:07.786239+00:00",
+      "end_utc": "2026-10-03T10:53:09.819564+00:00",
+      "exit_code": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "9583c23ad8a117a7ea19b94f2332ad081a0cea22a5fa532c5fa3b2036296a36a"
+    },
+    {
+      "name": "link",
+      "argv": [
+        "/Users/lordcasser/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        "--edition=2021",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/vfs-pagination-observation/observer.rs",
+        "-L",
+        "dependency=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/vfs-pagination-cargo/debug/deps",
+        "--extern",
+        "fs=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/vfs-pagination-cargo/debug/deps/libfs-118c9559316c74bf.rlib",
+        "--extern",
+        "fatfs=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/vfs-pagination-cargo/debug/deps/libfatfs-5cf17a93f99d4d87.rlib",
+        "-o",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/vfs-pagination-observation/observer"
+      ],
+      "start_utc": "2026-10-03T10:53:28.146191+00:00",
+      "end_utc": "2026-10-03T10:53:28.246219+00:00",
+      "exit_code": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "observe",
+      "argv": [
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/vfs-pagination-observation/observer"
+      ],
+      "start_utc": "2026-10-03T10:53:28.248354+00:00",
+      "end_utc": "2026-10-03T10:53:28.251955+00:00",
+      "exit_code": 0,
+      "stdout_sha256": "ecb8532b5ddbcc342f86164f143e1a0aa6fcfa7ee446cfb9caa9a1caf08f9e30",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "cases": [
+    {
+      "offset": 0,
+      "entries": [
+        "a.txt:File",
+        "b.txt:File",
+        "c.txt:File"
+      ],
+      "expected": [
+        "a.txt:File",
+        "b.txt:File",
+        "c.txt:File"
+      ],
+      "matches_expected": true
+    },
+    {
+      "offset": 1,
+      "entries": [
+        "a.txt:File",
+        "b.txt:File",
+        "c.txt:File"
+      ],
+      "expected": [
+        "b.txt:File",
+        "c.txt:File"
+      ],
+      "matches_expected": false
+    },
+    {
+      "offset": 2,
+      "entries": [
+        "a.txt:File",
+        "b.txt:File",
+        "c.txt:File"
+      ],
+      "expected": [
+        "c.txt:File"
+      ],
+      "matches_expected": false
+    },
+    {
+      "offset": 3,
+      "entries": [
+        "b.txt:File",
+        "c.txt:File"
+      ],
+      "expected": [],
+      "matches_expected": false
+    },
+    {
+      "offset": 4,
+      "entries": [
+        "c.txt:File"
+      ],
+      "expected": [],
+      "matches_expected": false
+    }
+  ],
+  "cleanup": {
+    "cargo_target_allocated_kib": 36776,
+    "binary_bytes": 1319704,
+    "reported": {
+      "cargo_target_exists": false,
+      "observer_binary_exists": false,
+      "owned_evidence_dir_preserved": true
+    },
+    "currently_cargo_target_absent": true,
+    "currently_binary_absent": true
+  },
+  "scope": "Additional isolated single-thread in-memory FAT; cargo build is not a test. Visible results confirm logical offset disagreement. Raw dot entries were not directly observed. Original source/argv/logs retained; no execution script snapshot."
+}

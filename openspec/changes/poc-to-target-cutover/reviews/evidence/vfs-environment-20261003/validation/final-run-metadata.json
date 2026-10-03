@@ -1,0 +1,45 @@
+{
+  "commands": [
+    {
+      "argv": [
+        "openspec",
+        "validate",
+        "fat-directory-visible-offset",
+        "--strict",
+        "--no-interactive"
+      ],
+      "started_utc": "2026-10-03T11:00:00.292287+00:00",
+      "finished_utc": "2026-10-03T11:00:00.536983+00:00",
+      "rc": 0,
+      "stdout_file": "final-fat-directory-visible-offset.stdout",
+      "stderr_file": "final-fat-directory-visible-offset.stderr"
+    },
+    {
+      "argv": [
+        "openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict",
+        "--no-interactive"
+      ],
+      "started_utc": "2026-10-03T11:00:00.537252+00:00",
+      "finished_utc": "2026-10-03T11:00:00.684117+00:00",
+      "rc": 0,
+      "stdout_file": "final-poc-to-target-cutover.stdout",
+      "stderr_file": "final-poc-to-target-cutover.stderr"
+    }
+  ],
+  "verify": {
+    "argv": [
+      "python3",
+      "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/vfs-environment-20261003/verify.py"
+    ],
+    "started_utc": "2026-10-03T11:00:00.684398+00:00",
+    "finished_utc": "2026-10-03T11:00:00.948220+00:00",
+    "rc": 0,
+    "stdout_file": "final-verify.stdout",
+    "stderr_file": "final-verify.stderr",
+    "stdout": "{\"evidence_members\": 26, \"clauses\": 27, \"immutable_inputs\": 24, \"test_declarations\": 32, \"actual_unique_tests\": 27, \"raw_members\": 14, \"observations\": 10, \"pagination_raw_members\": 30, \"pagination_offsets\": 5}\n",
+    "stderr": ""
+  }
+}

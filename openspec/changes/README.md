@@ -23,6 +23,9 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`raw-store-receipt-admission-order-contract-reconciliation/`](raw-store-receipt-admission-order-contract-reconciliation/proposal.md) | RawStore Receipt准入自身metadata Read与业务效果顺序 | PROPOSED；限定准入I/O措辞，保持业务/Caller payload/COW/Write前置门，未实施。 |
 | [`wait-terminal-snapshot-integrity/`](wait-terminal-snapshot-integrity/proposal.md) | 普通发布进入 Terminal 保留序号、ordinary ACK 清终态 level | PROPOSED；两处隔离 host 复现已保全，主线修正未实施。 |
 | [`wait-contract-evidence-reconciliation/`](wait-contract-evidence-reconciliation/proposal.md) | WAIT-1 当前证据与恢复时返回 snapshot 契约同步 | PROPOSED；限定文档修正范围，不新增 runtime 语义或 C5 apply。 |
+| [`ramfs-live-inode-retention/`](ramfs-live-inode-retention/proposal.md) | RamFS unlink后live inode内容/身份保留与最后close回收 | PROPOSED；旧引用读写replacement已复现，未改OS实现；FAT adapter归C5 E2。 |
+| [`ramfs-file-offset-integrity/`](ramfs-file-offset-integrity/proposal.md) | RamFS FileOps u64偏移缩窄为u32的错误写入 | PROPOSED；4GiB覆盖及最大值append已复现，未改OS实现，不开formal VFS。 |
+| [`fat-directory-visible-offset/`](fat-directory-visible-offset/proposal.md) | FAT子目录枚举先skip后过滤点目录项导致可见offset错位 | PROPOSED；五offset真实后端观察已确认，未改实现，不引入formal cookie。 |
 | [`wasm-signed-division-semantics/`](wasm-signed-division-semantics/proposal.md) | 旧MVP i32/i64 signed division对MIN/-1的错误成功终局 | PROPOSED；合法Core模块双引擎观察确认，尚未修正，不开正式WASM或C5 apply。 |
 | [`capability-current-evidence-reconciliation/`](capability-current-evidence-reconciliation/proposal.md) | AUTH-1 object routing、Native VU 与 D90 当前证据同步 | PROPOSED；历史切片与受限正式路径分开，正文和实现未改。 |
 | [`native-uaccess-contract-reconciliation/`](native-uaccess-contract-reconciliation/proposal.md) | 通用/typed uaccess 范围与完整/分段 helper 消费者说明 | PROPOSED；限定文档和注释，不扩大通用480B或改变事务。 |
@@ -110,6 +113,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 Block数据面已按DEV-1、tasks 2.1/2.2/2.3/2.4/2.8/5.2/5.8与D123/D124核对24项，见[报告](poc-to-target-cutover/reviews/20261003-block-data-plane.md)。确认idx→MMIO通知顺序缺口，独立PROPOSED未实施；post-I/O Buffer复核疑点未证明正式成功Reply/RawStore恢复可达，不混入实现项目。8组host命令34项通过（27主范围+7辅助，原33项声明与额外filter命中差异保留），简化RV64 lowering编译RC0不等于正式block ELF/guest。专属926064KiB Cargo缓存已清理，主源码/权威正文/原task勾选/C5 apply未改。
 
 Audit collection已按AUDIT-1、tasks 2.6/2.7/2.8/5.8与D131/record/Native ABI核对25项，见[报告](poc-to-target-cutover/reviews/20261003-audit-collection.md)。未确认新实现缺陷，record当前接线/证据说明过期独立PROPOSED未实施。32条host命令42项通过（14 codec/helper、27 arena/ledger机制、1 capability机制），另外6项Wait/uaccess overlap未运行；Audit host空main不作collector证据。没有新guest/copyout/fault/签名验证；专属934548KiB Cargo缓存已清理，原Rust/ABI/预算/权威正文/task勾选/C5 apply保持原状。
+
+[VFS/Environment逐项审计](poc-to-target-cutover/reviews/20261003-vfs-environment.md)核对27项backend/open/路径、durable与env边界；确认RamFS live inode复用、u64写偏移及FAT可见目录offset三个限定P2，独立提案未实施。27项唯一既有host tests通过，另5项StartupData声明未运行；首轮10项+补充5项隔离观察不证明formal handles/guest。FAT path-reopen迁移归原C5 E2，正式VFS/Env仍未实施，两专属缓存共165724KiB与两个observer binary已清理。
 
 [WASM runtime逐项审计](poc-to-target-cutover/reviews/20261003-wasm-runtime.md)核对22项格式/closure、实例与host-call、数值trap和退出边界；当前正式runtime为占位、WASM-1/M1后置边界保持。两项合法MIN/-1模块确认旧MVP signed division错误成功，独立P2提案PROPOSED未实施。5项既有host测试通过，metadata参数错误的RC1与补跑成功分开保全；8个模块双引擎只对照trap/return，专属缓存与observer binary已清理。
 

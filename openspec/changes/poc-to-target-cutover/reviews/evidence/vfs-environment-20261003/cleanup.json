@@ -1,0 +1,16 @@
+{
+  "utc": "2026-10-03T10:37:48.588945+00:00",
+  "cache": {
+    "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/vfs-runtime-cargo",
+    "allocated_kib": 128948,
+    "removed": true
+  },
+  "observer_binary": {
+    "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/vfs-runtime-observation/observer",
+    "bytes": 1355240,
+    "sha256": "07804b82969fdd48d960a8fdfe09bd4f634a4e086bc6d52c550897d035a9cca2",
+    "removed": true
+  },
+  "immutable_inputs_stable": 24,
+  "scope": "Only the two owned paths above were deleted."
+}

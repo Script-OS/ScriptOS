@@ -1,0 +1,69 @@
+{
+  "operations": [
+    {
+      "path": "openspec/changes/README.md",
+      "worktree_before_sha256": "f4d9f8a622ad2419c9274d86709e19d27f979dd217f006d53d2f1dda4a90fedf",
+      "worktree_after_sha256": "de36f9362e7bdb594d309c6a51edcd6d16ca1ec518401aa55ef13eb712593320",
+      "candidate_sha256": "ade199741772ab55aff27b472aa9fcb6c9bca2fe13895fae39f3f98ff1a37d09",
+      "insertions": [
+        {
+          "anchor": "| [`wasm-signed-division-semantics/`]",
+          "text": "| [`ramfs-live-inode-retention/`](ramfs-live-inode-retention/proposal.md) | RamFS unlink后live inode内容/身份保留与最后close回收 | PROPOSED；旧引用读写replacement已复现，未改OS实现；FAT adapter归C5 E2。 |\n| [`ramfs-file-offset-integrity/`](ramfs-file-offset-integrity/proposal.md) | RamFS FileOps u64偏移缩窄为u32的错误写入 | PROPOSED；4GiB覆盖及最大值append已复现，未改OS实现，不开formal VFS。 |\n| [`fat-directory-visible-offset/`](fat-directory-visible-offset/proposal.md) | FAT子目录枚举先skip后过滤点目录项导致可见offset错位 | PROPOSED；五offset真实后端观察已确认，未改实现，不引入formal cookie。 |\n"
+        },
+        {
+          "anchor": "[WASM runtime逐项审计]",
+          "text": "[VFS/Environment逐项审计](poc-to-target-cutover/reviews/20261003-vfs-environment.md)核对27项backend/open/路径、durable与env边界；确认RamFS live inode复用、u64写偏移及FAT可见目录offset三个限定P2，独立提案未实施。27项唯一既有host tests通过，另5项StartupData声明未运行；首轮10项+补充5项隔离观察不证明formal handles/guest。FAT path-reopen迁移归原C5 E2，正式VFS/Env仍未实施，两专属缓存共165724KiB与两个observer binary已清理。\n\n"
+        }
+      ]
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "worktree_before_sha256": "bb5f99bd5d5842f5db9b2385c5e8a3a52a00a2a3536ea6a57c1407fa04b8fbdb",
+      "worktree_after_sha256": "1c4587ea0d1b2227f3bae41aedcc84649a20fdebb8c38be57ed7e91a9af9bd08",
+      "candidate_sha256": "bbe6f87ef1965e2ff86dcf586d65307929232fbdf76fea794053c1ad48c064d7",
+      "insertions": [
+        {
+          "anchor": "**当前独立审计（2026-10-03，WASM runtime）**",
+          "text": "**当前独立审计（2026-10-03，VFS/Environment）**：按VFS-1–4、ENV-1与C5 E1–E4核对27项。[报告与证据](reviews/20261003-vfs-environment.md)确认RamFS live引用跨unlink/slot复用偷换对象、FileOps u64 offset缩窄错误写入，另确认FAT可见目录offset错位，分别立[生命周期保留](../ramfs-live-inode-retention/proposal.md)、[完整offset](../ramfs-file-offset-integrity/proposal.md)与[可见目录offset](../fat-directory-visible-offset/proposal.md)，PROPOSED、未实施。27项唯一既有host tests通过，另5项StartupData声明未运行；首轮10项+补充5项fs/fatfs真实rlib观察只证明旧backend，FAT path-reopen仍归原C5 E2迁移。24项源码/Cargo输入保持，两专属缓存共165724KiB及两个observer binary已清理；未改OS实现或原tasks，D139并行设计已冻结为输入而未暂存，不开放formal VFS/Env或C5 apply。\n\n"
+        }
+      ]
+    }
+  ],
+  "foreign_capture": {
+    "docs/architecture/execution/shell-and-command-execution.md": "a314d9c654dcee1e47e8687713e6bd27681d5d961e59c3aa0f9f22e584103375",
+    "docs/architecture/foundations/authority-and-trust.md": "24fb246ab4ebda8f8ae7b04ed8fb11c60ee6c13c14fefc348ebb3f046033d4c6",
+    "docs/architecture/index.md": "4a4256cd9f4dcc79e93ddb168650670b6ba0495745f9e1a9dcbddc8702a8c0e9",
+    "docs/architecture/kernel/ipc.md": "f8a71f84ff7e3e8b2d042c9d5d397fbbcc398f696c8f78fcee38b274f3cba7e7",
+    "docs/architecture/lifecycle/boot-and-initialization.md": "44c802655b2653b022b843a4403f9b38cf753417ff293ebaea08dac65ebd92cd",
+    "docs/architecture/lifecycle/service-startup.md": "4b50d17baa516409e1326c6b779e3b1bb74e130fc8c053d146e838869afaf366",
+    "docs/architecture/lifecycle/shutdown-and-reboot.md": "bf587877523850e2295911d40ccc9ea72c00a33d9bacd9c7d54cee06dcebcd3a",
+    "docs/architecture/storage/hivebase-layout.md": "8ad23926c22b3fc5083a939046e827a4a258b3dc15e5be928069a869886caa3a",
+    "docs/architecture/storage/persistent-raw-store.md": "b40d5c2c7d34565161f618ad20b4e71731e47c37ed9ff945a013a845eb9844f6",
+    "docs/architecture/system-model/layer-model.md": "7cac1bc7c958239d0fb0ab3ae1f9afa4f624c96d11c2124373dd2d92128f566d",
+    "docs/architecture/system-services/filesystem-and-namespace.md": "60ea6012a848dc1dd66433427ec25b20af79e0fa3992306d858b09e188e482bd",
+    "docs/architecture/system-services/identity-and-credentials.md": "6ccfdc3d4d0e225d50ffc96d7bba364036fcf0573f07e74ca9fb84ab7e322d67",
+    "docs/architecture/system-services/memory-service.md": "2dfa37a7acb24ecafe2a8276c23d074a92ea850fed8ff51d59d26763f140ff39",
+    "docs/architecture/system-services/process-manager.md": "e59acc9d9f5bd744278ec6a2ae2e7b93dc4cf253cd9e54ee86fea3e5bef0aae3",
+    "docs/architecture/system-services/terminal-and-io.md": "7d5a38eec9de659470049b93c2b083cfb267452187d9ddf591bb4aaafa0df8e7",
+    "docs/architecture/system-services/workspace-environment.md": "9149e409c8a3b6b67349c53f0b7e3431eb1189415707d3a5615194fd6e11441e",
+    "docs/architecture/workspace/app-deps-safe-data.md": "11535b4ad474195d030e87d0e05de311d1765fc56f9eab05679f1ad5e3b8f57a",
+    "docs/architecture/workspace/lifecycle.md": "b0c3b873e6acb251f33edc124529b08bd3e4e75477cb1832cdc67bd2e6b3cd56",
+    "docs/decisions/D113-startcommit-wire.md": "0a69b810801a21eab30371e1776a366523d33297480b61241fd7c3fc5c1c914f",
+    "docs/decisions/D125-machine-generation-manifest.md": "8abd5c35f3a983f3b21846e2586fd9959ff2db05c9401957921e59d21c273bc0",
+    "docs/decisions/D128-interactive-activation.md": "9c1d2a87d3ed361dd84521abbd8dfe53f0214089db03b5d8907dd21f07c66fe7",
+    "docs/decisions/D131-startup-audit-collection.md": "efa8b69ce3d1083fed7778b411f201befaf97f5a665767cbb1b636cca4f60ec2",
+    "docs/decisions/index.md": "091452ae04b80a8cf2e798d7b9780dc588eab475bb703d308cfb3e48ebd6d22c",
+    "docs/roadmap/milestones/m1.md": "475dcc061af43e051e1543651141f389395d08e72a20a389a935651a4192d1cd",
+    "openspec/changes/README.md": "f4d9f8a622ad2419c9274d86709e19d27f979dd217f006d53d2f1dda4a90fedf",
+    "openspec/changes/c5-durable-audit-delivery/design.md": "fdf8f14d40cea0911bd08d33e1a90d0790b8eae87d99e56a6d116aa4de04455f",
+    "openspec/changes/c5-durable-audit-delivery/proposal.md": "22e08c01d9a0920129d23c5d695503938f68eba96f210cf29e26e8d3a6ea0f2d",
+    "openspec/changes/c5-durable-audit-delivery/tasks.md": "05b401a94479d91015db0f0124ff28a8737e9ae30b726c7d3091d7817841c192",
+    "openspec/changes/poc-to-target-cutover/design.md": "88838388bbb157b886739fb7f0187a6722033317f745b57bcca808bb709c2db7",
+    "openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md": "1196ef0b2c633fe144791ca697f3c65124a0dc632e66d447a3eb9902d01611bc",
+    "openspec/changes/poc-to-target-cutover/plan.md": "bb5f99bd5d5842f5db9b2385c5e8a3a52a00a2a3536ea6a57c1407fa04b8fbdb",
+    "openspec/changes/poc-to-target-cutover/proposal.md": "127a21aafe5c8324b0d19b7ec9479bb781485e8ddc046ba883d53165705665de",
+    "openspec/changes/poc-to-target-cutover/tasks.md": "4492d4bd9ef12f888201341d82a69c2b9dc19ba432a9d6774bd7c235aaf21e1c",
+    "openspec/project.md": "95341511f34e9736c64f91247567b8f4e840e8611f059f4f39854f50ef460c4f"
+  },
+  "scope": "HEAD plus exactly three proposal rows, one report paragraph and one plan paragraph; foreign contents retained only in worktree."
+}
