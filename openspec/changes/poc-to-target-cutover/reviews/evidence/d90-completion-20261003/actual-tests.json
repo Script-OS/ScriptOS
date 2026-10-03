@@ -1,0 +1,217 @@
+{
+  "command_count": 11,
+  "existing_passed": 9,
+  "observations": 1,
+  "compile_failures": 1,
+  "commands": [
+    {
+      "number": 1,
+      "rc": 0,
+      "selected": 1,
+      "names": [
+        "lifecycle::tests::completion_ack_gates_reuse_and_is_exactly_idempotent"
+      ],
+      "declarations": [
+        {
+          "name": "lifecycle::tests::completion_ack_gates_reuse_and_is_exactly_idempotent",
+          "line": 26155,
+          "declaration": "fn completion_ack_gates_reuse_and_is_exactly_idempotent() {",
+          "source_sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92"
+        }
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.01s"
+      ],
+      "kind": "existing_test"
+    },
+    {
+      "number": 2,
+      "rc": 0,
+      "selected": 1,
+      "names": [
+        "lifecycle::tests::acknowledged_completion_requires_exact_vacant_predecessor_for_reuse"
+      ],
+      "declarations": [
+        {
+          "name": "lifecycle::tests::acknowledged_completion_requires_exact_vacant_predecessor_for_reuse",
+          "line": 26287,
+          "declaration": "fn acknowledged_completion_requires_exact_vacant_predecessor_for_reuse() {",
+          "source_sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92"
+        }
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "kind": "existing_test"
+    },
+    {
+      "number": 3,
+      "rc": 0,
+      "selected": 1,
+      "names": [
+        "lifecycle::tests::boot_root_reservation_skips_unacknowledged_completion_tombstone"
+      ],
+      "declarations": [
+        {
+          "name": "lifecycle::tests::boot_root_reservation_skips_unacknowledged_completion_tombstone",
+          "line": 26318,
+          "declaration": "fn boot_root_reservation_skips_unacknowledged_completion_tombstone() {",
+          "source_sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92"
+        }
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "kind": "existing_test"
+    },
+    {
+      "number": 4,
+      "rc": 0,
+      "selected": 1,
+      "names": [
+        "lifecycle::tests::start_prepare_retains_an_acknowledged_tombstone_after_occupation"
+      ],
+      "declarations": [
+        {
+          "name": "lifecycle::tests::start_prepare_retains_an_acknowledged_tombstone_after_occupation",
+          "line": 26365,
+          "declaration": "fn start_prepare_retains_an_acknowledged_tombstone_after_occupation() {",
+          "source_sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92"
+        }
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "kind": "existing_test"
+    },
+    {
+      "number": 5,
+      "rc": 0,
+      "selected": 1,
+      "names": [
+        "lifecycle::tests::max_generation_completion_ack_retains_retirement"
+      ],
+      "declarations": [
+        {
+          "name": "lifecycle::tests::max_generation_completion_ack_retains_retirement",
+          "line": 26408,
+          "declaration": "fn max_generation_completion_ack_retains_retirement() {",
+          "source_sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92"
+        }
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "kind": "existing_test"
+    },
+    {
+      "number": 6,
+      "rc": 0,
+      "selected": 1,
+      "names": [
+        "lifecycle::tests::published_final_handle_preflight_rejects_unsupported_prepared_permit_and_live_memory_without_effects"
+      ],
+      "declarations": [
+        {
+          "name": "lifecycle::tests::published_final_handle_preflight_rejects_unsupported_prepared_permit_and_live_memory_without_effects",
+          "line": 27012,
+          "declaration": "fn published_final_handle_preflight_rejects_unsupported_prepared_permit_and_live_memory_without_effects(",
+          "source_sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92"
+        }
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "kind": "existing_test"
+    },
+    {
+      "number": 7,
+      "rc": 0,
+      "selected": 1,
+      "names": [
+        "lifecycle::tests::d90_typed_exit_freeze_closes_published_and_pager_dead_domains_and_replays_exactly"
+      ],
+      "declarations": [
+        {
+          "name": "lifecycle::tests::d90_typed_exit_freeze_closes_published_and_pager_dead_domains_and_replays_exactly",
+          "line": 27620,
+          "declaration": "fn d90_typed_exit_freeze_closes_published_and_pager_dead_domains_and_replays_exactly() {",
+          "source_sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92"
+        }
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "kind": "existing_test"
+    },
+    {
+      "number": 8,
+      "rc": 0,
+      "selected": 1,
+      "names": [
+        "lifecycle::tests::d90_typed_exit_freeze_rejects_missing_wait_and_fail_stops_on_live_frozen_split"
+      ],
+      "declarations": [
+        {
+          "name": "lifecycle::tests::d90_typed_exit_freeze_rejects_missing_wait_and_fail_stops_on_live_frozen_split",
+          "line": 27709,
+          "declaration": "fn d90_typed_exit_freeze_rejects_missing_wait_and_fail_stops_on_live_frozen_split() {",
+          "source_sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92"
+        }
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "kind": "existing_test"
+    },
+    {
+      "number": 9,
+      "rc": 0,
+      "selected": 1,
+      "names": [
+        "lifecycle::tests::formal_route_close_start_permit_pre_and_post_commit"
+      ],
+      "declarations": [
+        {
+          "name": "lifecycle::tests::formal_route_close_start_permit_pre_and_post_commit",
+          "line": 38149,
+          "declaration": "fn formal_route_close_start_permit_pre_and_post_commit() {",
+          "source_sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92"
+        }
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+      ],
+      "kind": "existing_test"
+    },
+    {
+      "number": 10,
+      "rc": 101,
+      "selected": 0,
+      "names": [],
+      "declarations": [],
+      "result_lines": [],
+      "kind": "compile_failure"
+    },
+    {
+      "number": 11,
+      "rc": 0,
+      "selected": 1,
+      "names": [
+        "lifecycle::tests::review_retained_permit_after_typed_d90_completion_current_behavior"
+      ],
+      "declarations": [
+        {
+          "name": "lifecycle::tests::review_retained_permit_after_typed_d90_completion_current_behavior",
+          "line": 38290,
+          "declaration": "fn review_retained_permit_after_typed_d90_completion_current_behavior() {",
+          "source_sha256": "b23ef41bd9c0c542a16cd462ecb49ab26d422b4443ee88ddec04e7404a9ca98f"
+        }
+      ],
+      "result_lines": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 997 filtered out; finished in 0.01s"
+      ],
+      "kind": "current_behavior_observation"
+    }
+  ]
+}

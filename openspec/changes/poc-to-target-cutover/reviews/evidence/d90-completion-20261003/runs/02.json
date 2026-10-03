@@ -1,0 +1,38 @@
+{
+  "number": 2,
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "sos-kernel",
+    "--lib",
+    "lifecycle::tests::acknowledged_completion_requires_exact_vacant_predecessor_for_reuse",
+    "--",
+    "--exact",
+    "--nocapture"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/d90-completion-root-owned-cargo"
+  },
+  "start_utc": "2026-10-03T04:23:24.982743+00:00",
+  "end_utc": "2026-10-03T04:23:25.044246+00:00",
+  "rc": 0,
+  "source_sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92",
+  "stdout_file": "02.stdout",
+  "stderr_file": "02.stderr",
+  "stdout_sha256": "d42f7c175d1399241b25d2852f5aa93f985ce52baa79a22ca58218ea0b8eedc9",
+  "stderr_sha256": "495aaadee8c3825a62461d051287530f5aaacc7aac1d4ca9cafdc12fbd557f40",
+  "running_lines": [
+    "running 1 test"
+  ],
+  "selected_test_lines": [
+    "test lifecycle::tests::acknowledged_completion_requires_exact_vacant_predecessor_for_reuse ... ok"
+  ],
+  "result_lines": [
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s"
+  ],
+  "selected_count": 1,
+  "passed_count": 1,
+  "failed_count": 0
+}

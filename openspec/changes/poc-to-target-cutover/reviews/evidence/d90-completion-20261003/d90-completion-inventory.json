@@ -1,0 +1,758 @@
+{
+  "title": "D90 completion / slot reuse 源码与测试定位",
+  "head": "17a5a4a02e9209c02ebb65ec742b8e45f49bd985",
+  "read_only_scope": {
+    "primary_file": "crates/sos-kernel/src/lifecycle.rs",
+    "searched_directories": [
+      "crates/sos-kernel/src",
+      "crates/system-services/src"
+    ],
+    "search_argv": [
+      "rg",
+      "-n",
+      "acknowledge_completion|completion_record|DeathJournal|AcknowledgeCompletion",
+      "crates/sos-kernel/src",
+      "crates/system-services/src"
+    ],
+    "whole_repo_absence_claim": false
+  },
+  "test_inventory_note": "仅由 #[test] 声明与测试正文人工判读夹具触达边界；未执行测试，不推断缺陷或全路径覆盖。",
+  "tests": [
+    {
+      "category": "completion_ack",
+      "test_name": "completion_ack_gates_reuse_and_is_exactly_idempotent",
+      "declaration_line": 26155,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "uses completion_for_ack_test synthetic record; directly overwrites private process slot and tombstones; later calls commit_typed_completion_record directly with synthetic closure, not final-release preflight",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "completion_ack",
+      "test_name": "acknowledged_completion_requires_exact_vacant_predecessor_for_reuse",
+      "declaration_line": 26287,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "synthetic completion helper plus direct private ProcessSlot/tombstone seed; then mutates generation to check reuse gate",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "completion_ack",
+      "test_name": "boot_root_reservation_skips_unacknowledged_completion_tombstone",
+      "declaration_line": 26318,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "direct private ProcessSlot/tombstone seed, then exercises boot-root reservation admission and acknowledge_completion",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "completion_ack",
+      "test_name": "start_prepare_retains_an_acknowledged_tombstone_after_occupation",
+      "declaration_line": 26365,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "direct private ProcessSlot/tombstone seed and ACK; subsequent start_prepare uses launch fixture",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "completion_ack",
+      "test_name": "max_generation_completion_ack_retains_retirement",
+      "declaration_line": 26408,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "synthetic completion plus direct private ProcessSlot::Retired/tombstone seed; checks max generation cannot be reused",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "completion_ack",
+      "test_name": "reserve_failure_does_not_consume_an_acknowledged_completion",
+      "declaration_line": 37585,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "direct private ProcessSlot/tombstone seed and ACK; actual start_prepare failure/retry path is exercised afterward",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "final_release",
+      "test_name": "unpublished_final_release_rejects_occupied_table_without_mutation",
+      "declaration_line": 26457,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "isolated HandleTable state; directly tests preflight_unpublished_quiescent_handle_table, not a Process D90 final-release transaction",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "final_release",
+      "test_name": "unpublished_final_release_wait_preflight_rejects_active_waiter_without_mutation",
+      "declaration_line": 26480,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "live lifecycle + real WaitCore wait fixture; directly calls preflight_unbind_waiters only, not full final release",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "final_release",
+      "test_name": "published_final_handle_preflight_rejects_unsupported_prepared_permit_and_live_memory_without_effects",
+      "declaration_line": 27012,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "constructs runtime-shaped IPC/object authorities and a prepared Process; calls published final-handle preflight only",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "final_release",
+      "test_name": "published_final_handle_preflight_counts_all_references_to_one_object",
+      "declaration_line": 27098,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "uses ObjectAuthority and HandleTable, directly calls final-handle preflight then closes local plans; not full D90 closure",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "final_release",
+      "test_name": "published_final_release_replay_helper_returns_exact_completion_and_rejects_different_exit",
+      "declaration_line": 28002,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "actual prepare/commit Start fixture, but manually constructs AddressSpaceClosureFact and CompletionRecord; invokes production_runtime replay helper, not lifecycle typed final-release transaction",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "ordinary_d90_freeze",
+      "test_name": "d90_typed_exit_freeze_closes_published_and_pager_dead_domains_and_replays_exactly",
+      "declaration_line": 27620,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "d130_two_live_shared_fixture + FaultDispatchAuthority/WaitCore; invokes prepare, revalidate, commit typed D90 freeze for Published and PagerDead processes, including exact replay; stops at ExitPending",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "ordinary_d90_freeze",
+      "test_name": "d90_typed_exit_freeze_rejects_missing_wait_and_fail_stops_on_live_frozen_split",
+      "declaration_line": 27709,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "real fixture-backed typed D90 prepare negative cases: missing WaitCore binding and fault domain pre-frozen; no final release/completion",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "ordinary_d90_freeze",
+      "test_name": "exact_d90_commit_source_has_no_fallible_legacy_freeze_tail",
+      "declaration_line": 27757,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "include_str source-text assertion on commit_d90_exit_freeze body; not runtime state-machine evidence",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "ordinary_d90_freeze",
+      "test_name": "exact_d90_precommit_rejects_wait_state_drift_before_fault_or_lifecycle_mutation",
+      "declaration_line": 27814,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "typed D90 prepare then mutate WaitCore and revalidate; asserts no lifecycle/fault phase change; no final release",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "ordinary_d90_freeze",
+      "test_name": "exact_d90_publication_wait_crosscheck_is_bidirectional_and_effect_free",
+      "declaration_line": 27867,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "synthetic PreparedProcessThreadFreeze and WaitCore fixture exercises crosscheck helper only",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "ordinary_freeze",
+      "test_name": "freeze_stops_threads_and_publishes_termination_fact",
+      "declaration_line": 29333,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "real Start fixture with staged moved handle; calls declare_exit and observes termination/thread freeze; generic legacy exit path, not typed D90 closure/final release",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    },
+    {
+      "category": "ordinary_d90_freeze",
+      "test_name": "live_d90_requires_exact_wait_binding_but_start_failed_does_not",
+      "declaration_line": 31705,
+      "attribute": "#[test]",
+      "fixture_touch_boundary": "live process via helper and prepared StartFailed process; calls declare_exit_with_waits; real wait-gate path but does not produce completion record",
+      "source": "crates/sos-kernel/src/lifecycle.rs"
+    }
+  ],
+  "scoped_search": {
+    "needle": "acknowledge_completion|completion_record|DeathJournal|AcknowledgeCompletion",
+    "return_code": 0,
+    "match_count": 114,
+    "hit_file_count": 5,
+    "hit_files": [
+      "crates/sos-kernel/src/boot_generation.rs",
+      "crates/sos-kernel/src/boot_generation_ledger.rs",
+      "crates/sos-kernel/src/boot_materializer.rs",
+      "crates/sos-kernel/src/lifecycle.rs",
+      "crates/sos-kernel/src/production_runtime.rs"
+    ],
+    "matches": [
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 8951,
+        "text": "        if let Ok(completion) = self.completion_record(process) {"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 8991,
+        "text": "        if self.completion_record(process).is_ok() {"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 14693,
+        "text": "        if let Ok(completion) = self.completion_record(root.process()) {"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 14748,
+        "text": "                let completion = self.completion_record(root.process())?;"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 19059,
+        "text": "    fn commit_published_typed_completion_record<O: ObjectAccess>("
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 19148,
+        "text": "    fn commit_typed_completion_record<O: ObjectAccess>("
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 19228,
+        "text": "    fn commit_unpublished_typed_completion_record("
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 19850,
+        "text": "        self.commit_published_typed_completion_record("
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 19936,
+        "text": "        let completion = self.commit_unpublished_typed_completion_record("
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 19959,
+        "text": "    pub fn completion_record(&self, process: ObjectRef) -> Result<CompletionRecord, KernelStatus> {"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 19969,
+        "text": "        let completion = self.completion_record(process)?;"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 19988,
+        "text": "    pub(crate) fn acknowledge_completion("
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26174,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26186,
+        "text": "            auth.acknowledge_completion(process, ExitOperationId::new(exit.raw() + 1).unwrap()),"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26191,
+        "text": "            auth.acknowledge_completion(wrong_generation, exit),"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26194,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26196,
+        "text": "        assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26198,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26199,
+        "text": "        assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26200,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26206,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26208,
+        "text": "            auth.acknowledge_completion(process, exit),"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26222,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26223,
+        "text": "        assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26241,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26242,
+        "text": "        assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26249,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26250,
+        "text": "        assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26257,
+        "text": "        let committed = auth.commit_typed_completion_record("
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26265,
+        "text": "            auth.completion_record(process),"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26269,
+        "text": "            auth.acknowledge_completion(process, exit),"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26273,
+        "text": "        assert_eq!(auth.completion_record(next), Ok(next_completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26279,
+        "text": "        assert_eq!(auth.acknowledge_completion(next, next_exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26280,
+        "text": "        assert_eq!(auth.acknowledge_completion(next, next_exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26305,
+        "text": "        assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26348,
+        "text": "        assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26349,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26360,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26361,
+        "text": "        assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26383,
+        "text": "        assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26384,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26403,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26404,
+        "text": "        assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26423,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26425,
+        "text": "            auth.acknowledge_completion(process, ExitOperationId::new(exit.raw() + 1).unwrap()),"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26428,
+        "text": "        assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26429,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26430,
+        "text": "        assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 26431,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 37601,
+        "text": "        assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 37624,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 37625,
+        "text": "        assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 37648,
+        "text": "        assert_eq!(auth.completion_record(process), Ok(completion));"
+      },
+      {
+        "file": "crates/sos-kernel/src/lifecycle.rs",
+        "line": 37649,
+        "text": "        assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_materializer.rs",
+        "line": 8836,
+        "text": "                .acknowledge_completion(completion.process, completion.exit)"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_materializer.rs",
+        "line": 9228,
+        "text": "                .acknowledge_completion(completion.process, completion.exit)"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 1543,
+        "text": "    pub(crate) fn root_completion_record("
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 1547,
+        "text": "        self.ledger.root_completion_record(root_index)"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 1696,
+        "text": "    root_completion_records: [Option<CompletionRecord>; MAX_BOOT_ROOTS],"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 1740,
+        "text": "            root_completion_records: [None; MAX_BOOT_ROOTS],"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 1797,
+        "text": "            core::ptr::addr_of_mut!((*this).root_completion_records).write([None; MAX_BOOT_ROOTS]);"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 2712,
+        "text": "        assert!(self.root_completion_records[root_count..]"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 6251,
+        "text": "                    || self.root_completion_records[index].is_some()"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 6982,
+        "text": "    pub(crate) fn root_completion_record("
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 6992,
+        "text": "        Ok(self.root_completion_records[root_index])"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 7099,
+        "text": "        if self.root_completion_records[root_index].is_some()"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 7177,
+        "text": "        if self.root_completion_records[root_index] != Some(completion) {"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 7217,
+        "text": "        match self.root_completion_records[root_index] {"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 7241,
+        "text": "        match self.root_completion_records[root_index] {"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 7245,
+        "text": "                self.root_completion_records[root_index] = Some(completion);"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 7671,
+        "text": "            || self.root_completion_records[index].is_some()"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 7685,
+        "text": "            }) || self.root_completion_records[other].is_some_and(|found| {"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 7705,
+        "text": "            || self.root_completion_records[index] != Some(completion)"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 7795,
+        "text": "        let completion = self.root_completion_records[root_index]"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 7867,
+        "text": "        assert!(self.root_completion_records[root_index].is_none());"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 7873,
+        "text": "        self.root_completion_records[root_index] = Some(completion);"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 7893,
+        "text": "        let completion = self.root_completion_records[root_index]"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 8292,
+        "text": "            }) || self.root_completion_records[index].is_some_and(|existing| {"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 8302,
+        "text": "            self.root_completion_records[root_index],"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 8337,
+        "text": "        if self.root_completion_records[root_index] != Some(completion)"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 8340,
+        "text": "            if self.root_completion_records[root_index].is_some() {"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 8344,
+        "text": "            self.root_completion_records[root_index] = Some(completion);"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 8374,
+        "text": "            && self.root_completion_records[..root_count]"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 8377,
+        "text": "            && self.root_completion_records[root_count..]"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 8400,
+        "text": "            self.root_completion_records[root_index],"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 8470,
+        "text": "        self.root_completion_records = [None; MAX_BOOT_ROOTS];"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 12511,
+        "text": "        assert!(lifecycle.completion_record(child_plan.process()).is_err());"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 12526,
+        "text": "            assert_eq!(ledger.root_completion_records[child_index], None);"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 12626,
+        "text": "            assert_eq!(ledger.root_completion_records[child_index], None);"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 12648,
+        "text": "            .acknowledge_completion(child_completion.process, child_completion.exit)"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation_ledger.rs",
+        "line": 12664,
+        "text": "            ledger.root_completion_records[child_index],"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 7543,
+        "text": "                .root_completion_record(root_index)"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 7669,
+        "text": "                .root_completion_record(root_index)"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 12320,
+        "text": "        assert_eq!(ledger.root_completion_record(1), Ok(None));"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 12823,
+        "text": "            assert_eq!(ledger.root_completion_record(root_index), Ok(None));"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 13088,
+        "text": "            assert_eq!(transaction.root_completion_record(root_index), Ok(None));"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 13139,
+        "text": "        assert_eq!(transaction.root_completion_record(0), Ok(None));"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 13154,
+        "text": "        let root_zero_completion = transaction.root_completion_record(0).unwrap();"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 13174,
+        "text": "        assert_eq!(transaction.root_completion_record(0), Ok(None));"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 13176,
+        "text": "            transaction.root_completion_record(0),"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 13231,
+        "text": "                .root_completion_record(root_index)"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 13311,
+        "text": "                .root_completion_record(root_index)"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 13412,
+        "text": "                    .root_completion_record(0)"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 13495,
+        "text": "                    transaction.root_completion_record(0),"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 13595,
+        "text": "                .root_completion_record(root_index)"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 13637,
+        "text": "                transaction.root_completion_record(root_index),"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 14295,
+        "text": "            assert_eq!(ledger.root_completion_record(root_index), Ok(None));"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 14730,
+        "text": "            assert_eq!(ledger.root_completion_record(root_index), Ok(None));"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 14761,
+        "text": "                .root_completion_record(root_index)"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 16062,
+        "text": "        assert_eq!(ledger.root_completion_record(1), Ok(Some(completion)));"
+      },
+      {
+        "file": "crates/sos-kernel/src/boot_generation.rs",
+        "line": 16082,
+        "text": "        assert_eq!(ledger.root_completion_record(1), Ok(Some(completion)));"
+      },
+      {
+        "file": "crates/sos-kernel/src/production_runtime.rs",
+        "line": 4386,
+        "text": "        if let Ok(completion) = lifecycle.completion_record(process) {"
+      },
+      {
+        "file": "crates/sos-kernel/src/production_runtime.rs",
+        "line": 5597,
+        "text": "            if let Ok(completion) = lifecycle.completion_record(termination.process) {"
+      },
+      {
+        "file": "crates/sos-kernel/src/production_runtime.rs",
+        "line": 5814,
+        "text": "                .acknowledge_completion(completion.process, completion.exit)"
+      }
+    ]
+  },
+  "source_sha256": {
+    "crates/sos-kernel/src/boot_generation.rs": "93a869bba92c0b178baafe52b40104c497c91f3cf54d8e7dffeec39fdf5d780f",
+    "crates/sos-kernel/src/boot_generation_ledger.rs": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+    "crates/sos-kernel/src/boot_materializer.rs": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+    "crates/sos-kernel/src/lifecycle.rs": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92",
+    "crates/sos-kernel/src/production_runtime.rs": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226"
+  }
+}

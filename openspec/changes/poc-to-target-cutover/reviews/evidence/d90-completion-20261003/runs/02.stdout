@@ -1,0 +1,6 @@
+
+running 1 test
+test lifecycle::tests::acknowledged_completion_requires_exact_vacant_predecessor_for_reuse ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s
+

@@ -77,6 +77,8 @@ C4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体
 
 当前实现事实：Package Entry 的 MMNativeHeap scratch 在 Ready 前核全历史成功闭包与当前 catalog/current trust；assembler preparation 的 heap 在 Ready 前 dealloc/decommit/release。正常消费者与 all-Ready 后 assembler 退出均有直接 Native 证据；该事实不授予用户激活。
 
+**当前独立审计（2026-10-03，D90 completion）**：按退出/终结、D130-K和typed Close逐项核对14项，确认target finalization提前回收StartPermit，使仍持有的终态观察不能关闭，已立[限定修正项](../start-permit-terminal-observation-lifetime/proposal.md)，PROPOSED、未实施。[逐项报告与证据](reviews/20261003-d90-completion.md)保全9项既有host tests、1项走过typed freeze/D130/6页fixture scrub/final release的错误现状观察，以及初版编译失败。ACK前后Close均StalePermit；holder D90后续影响为静态核对，真实普通PM/DeathJournal/Native ACK接线沿既有C5 Native launch/shell项目，不重复立项。host证据不代签QEMU或用户启动，C4出口和C5 apply状态不变。
+
 **当前独立审计（2026-10-03，SystemMemory请求身份）**：按tasks 5.1/5.2/5.8补查12项跨operation身份边界，确认Pinned DMA adapter未接入原MM请求高水位/受理事实，已立[限定修正项](../mm-pinned-dma-request-identity/proposal.md)，PROPOSED、未实施。[逐项报告与证据](reviews/20261003-mm-request-identity.md)保全13项既有host tests、一项三case错误现状观察、编译失败及摘要更正。观察限于MM authorization/decode/target；独立kernel三根fixture不代签完整MM binary、十一根C4或硬件。两个专属Cargo target共1270556KiB已清理；旧观察保留但本轮过滤，工作树继续受pinned保护。ordinary D90、完整用户启动及C5 apply另行验收。
 
 **当前独立审计（2026-10-03，Ready后普通SYSTEM MM请求）**：按tasks 5.1/5.2/5.8与MM-2/DEV-1核对18项，确认换用新request id可再次发布同一bulk profile，已立[单次发布修正项](../bulk-profile-single-publication/proposal.md)，PROPOSED、未实施。[逐项报告与证据](reviews/20261003-mm-system-runtime.md)保存15项既有host tests、两项独立错误现状观察及全部零选/编译/额度拒绝记录。MM合法7页输入和kernel三根host夹具分别证明admission/publication缺口，不代签真实十一根C4、硬件或C5登录/shell/`/app`/`/deps`。本轮仅增审计与提案，保留并行M1架构文档；两个专属Cargo target共1820068KiB已清理，test-only工作树因pinned保护继续保留。

@@ -1,0 +1,100 @@
+{
+  "head": "17a5a4a02e9209c02ebb65ec742b8e45f49bd985",
+  "inputs": {
+    "Cargo.toml": {
+      "git_blob": "273ea5afd315ee0ed728c93eb7187f4f5e395efe",
+      "sha256": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+      "bytes": 878
+    },
+    "Cargo.lock": {
+      "git_blob": "78f7ab2356cf480aacf07a379c2f57fe2ba50405",
+      "sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+      "bytes": 11919
+    },
+    "crates/sos-kernel/Cargo.toml": {
+      "git_blob": "2e95dce81f126017252fc11e0bea2361f4392d9d",
+      "sha256": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+      "bytes": 1657
+    },
+    "crates/sos-kernel/src/lifecycle.rs": {
+      "git_blob": "4803f54dbd524ab8229e0ba30079e890d4a5d811",
+      "sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92",
+      "bytes": 1561483
+    },
+    "crates/sos-kernel/src/capability.rs": {
+      "git_blob": "1f4f369e3c33ca5fdadee62f01bc2946d80cfd28",
+      "sha256": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+      "bytes": 208203
+    },
+    "crates/sos-kernel/src/production_runtime.rs": {
+      "git_blob": "39304fa4d429da8c38719373617a507c207231cf",
+      "sha256": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+      "bytes": 854118
+    },
+    "crates/sos-kernel/src/fault.rs": {
+      "git_blob": "a4ba714c48bda9a2f3d34c3657e692c99de9bf0d",
+      "sha256": "4949098ea4f8824243ef4c5c8fa3860479e8c0168f1b63fa86a1303bf382db29",
+      "bytes": 727566
+    },
+    "crates/sos-kernel/src/wait.rs": {
+      "git_blob": "9bf4a1fb31ea36dabcec0296d1cac058be451041",
+      "sha256": "0ee4fc4a2f8ec09efbd4babb739851fdf0dd992a75217c82fa9ccc5be9241840",
+      "bytes": 183856
+    },
+    "crates/sos-kernel/src/boot_generation.rs": {
+      "git_blob": "a1f7474ea43a208ef0f0f4f3cb7a5d156d959416",
+      "sha256": "93a869bba92c0b178baafe52b40104c497c91f3cf54d8e7dffeec39fdf5d780f",
+      "bytes": 855824
+    },
+    "crates/sos-kernel/src/boot_generation_ledger.rs": {
+      "git_blob": "06e8760a3ffac09e3ec0bcefe1b2717b43e5ef53",
+      "sha256": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+      "bytes": 536296
+    },
+    "crates/sos-kernel/src/boot_materializer.rs": {
+      "git_blob": "859715f368c33d5b4c2bc34dd4d679f0279f0d6b",
+      "sha256": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+      "bytes": 499430
+    },
+    "docs/architecture/execution/startup-and-exit.md": {
+      "git_blob": "a92b9960840bc36bfc2ba1245c5633ce5daf24ad",
+      "sha256": "26ce1cb7e4a8bfbb26bcd5983bff10dedb746e961dd1244f7d1d0d4506cf2e35",
+      "bytes": 257647
+    },
+    "docs/interfaces/kernel-abi/native-abi-v9.1.md": {
+      "git_blob": "fe2807520a652ba51c94c43b739463f5dade61cf",
+      "sha256": "a1ff18d8565324dd963b9056e552c928c6c74cce3a8da869716337e052467b82",
+      "bytes": 130804
+    },
+    "docs/interfaces/kernel-abi/native-abi-v10.0.md": {
+      "git_blob": "9516225d0656869f9c39c295f038dfb4d3aebedf",
+      "sha256": "2e7503e2649a07f8ac6caf3b29f4c2a5ef3ff89e04783b6cdcc9eee9329e03ae",
+      "bytes": 6319
+    },
+    "docs/decisions/D130-address-space-reclaim.md": {
+      "git_blob": "d33d978b34336dd06214bd58f180d45e885e5119",
+      "sha256": "ccfad64e5d4a8a8c7187efae02ab2be9a1bbd4d32d37b8f93a41289ce12decd9",
+      "bytes": 53909
+    },
+    "docs/architecture/system-services/process-manager.md": {
+      "git_blob": "3d8ba786faccffa2061690ba8bfc092a4c4de80c",
+      "sha256": "39d846b0132f691e958530f87fb20f6df3de225c529d729355ca955ec90dbd0d",
+      "bytes": 31935
+    },
+    "openspec/changes/poc-to-target-cutover/tasks.md": {
+      "git_blob": "4f99946f6a5a5f7acfba833aefcc0234ef028eb9",
+      "sha256": "dfcac6da43b9304e567359896acc1bb3f4153ce96422708b35dada4d5777cb74",
+      "bytes": 320582
+    },
+    "openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md": {
+      "git_blob": "843098c0e59a405cf49134db78c81e0c1f6a11be",
+      "sha256": "a9701ad19eb071a8691f7e6d32c3da4e10018066b122ea0931065602a2892c8d",
+      "bytes": 23524
+    },
+    "crates/system-services/src/mm_registry.rs": {
+      "git_blob": "ed142269bf668e16b2a132490cd76623c39a9c94",
+      "sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+      "bytes": 116597
+    }
+  }
+}

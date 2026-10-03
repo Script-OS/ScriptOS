@@ -1,0 +1,34 @@
+{
+  "baseline": "17a5a4a02e9209c02ebb65ec742b8e45f49bd985",
+  "report_rows": 14,
+  "unimplemented_tasks": 4,
+  "relative_links": [
+    {
+      "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-d90-completion.md",
+      "target": "20261003-mm-request-identity.md"
+    },
+    {
+      "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-d90-completion.md",
+      "target": "../../start-permit-terminal-observation-lifetime/proposal.md"
+    },
+    {
+      "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-d90-completion.md",
+      "target": "evidence/d90-completion-20261003/README.md"
+    },
+    {
+      "source": "openspec/changes/start-permit-terminal-observation-lifetime/proposal.md",
+      "target": "../poc-to-target-cutover/reviews/20261003-d90-completion.md"
+    },
+    {
+      "source": "openspec/changes/poc-to-target-cutover/reviews/evidence/d90-completion-20261003/README.md",
+      "target": "../../20261003-d90-completion.md"
+    },
+    {
+      "source": "openspec/changes/poc-to-target-cutover/reviews/evidence/d90-completion-20261003/README.md",
+      "target": "../../../../start-permit-terminal-observation-lifetime/proposal.md"
+    }
+  ],
+  "production_source_manifest_lock_unchanged": true,
+  "staged_shared_files_only_our_insertions": true,
+  "parallel_m1_excluded": true
+}
