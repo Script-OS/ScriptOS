@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-03，Native客户端trap边界）**：按tasks2.2/2.3/5.3与NATIVE-1核对26项。[报告与证据](reviews/20261003-native-client.md)确认raw invoke的safe API未表达Rust对象寿命/别名义务，已立[限定P2修正](../native-trap-rust-safety-boundary/proposal.md)，PROPOSED未实施。54项原host tests通过，两个构造器函数只编译未执行；E0514编译失败与同compiler补跑保全，不代签guest访存、kernel授权绕过或完整Native支持。未改OS实现/原tasks/权威正文，独占缓存已清理，C5 apply与登录/shell/普通/app/deps运行门不变。
+
 **当前独立审计（2026-10-03，Native notes/profile/provenance）**：按tasks4.2/4.3、5.3及接口核对26项。[逐项报告与原始证据](reviews/20261003-native-provenance.md)未确认新的实现缺陷；来源证明当前machine digest v4/v5域与corpus状态漂移补入原Native接口同步提案，仍PROPOSED未实施。33项唯一既有host tests通过，38个非harness package tuple与根锁一致；原配置失败/feature零匹配保全，不以局部host准入代签publication、ordinary launch、登录/shell或/app/deps运行。OS实现、原任务与权威正文未改，C5 apply不变。
 
 **当前独立审计（2026-10-03，Boot ELF）**：按BOOT-1、tasks2.2/5.8与D126/boot-bundle/kernel-bootstrap核对26项。[逐项报告与原始证据](reviews/20261003-boot-elf.md)确认分配前有界准入及formal入口aligned bounds两个P2，分别PROPOSED未实施；Root当前ABI数字补入原文档同步项目。49项唯一既有host tests通过、1项真实ELF ignored，13条原producer/allocator观察保全；入口补零来源仅记policy待明确，不混入确认修复。未改OS实现、原tasks或权威正文，无QEMU/签名/普通用户运行，C5 apply不变。

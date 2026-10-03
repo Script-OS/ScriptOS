@@ -1,0 +1,52 @@
+[
+  {
+    "name": "change-strict",
+    "argv": [
+      "openspec",
+      "validate",
+      "native-trap-rust-safety-boundary",
+      "--strict"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "started_utc": "2026-10-03T15:54:24.144401+00:00",
+    "ended_utc": "2026-10-03T15:54:24.452555+00:00",
+    "returncode": 0,
+    "logs": {
+      "stdout": {
+        "path": "change-strict.stdout",
+        "bytes": 51,
+        "sha256": "d3a6694e766287626906f3ba919ff49a195f7297a0cb707428874addc4d92c52"
+      },
+      "stderr": {
+        "path": "change-strict.stderr",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    }
+  },
+  {
+    "name": "umbrella-strict",
+    "argv": [
+      "openspec",
+      "validate",
+      "poc-to-target-cutover",
+      "--strict"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "started_utc": "2026-10-03T15:54:24.453056+00:00",
+    "ended_utc": "2026-10-03T15:54:24.637717+00:00",
+    "returncode": 0,
+    "logs": {
+      "stdout": {
+        "path": "umbrella-strict.stdout",
+        "bytes": 40,
+        "sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440"
+      },
+      "stderr": {
+        "path": "umbrella-strict.stderr",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    }
+  }
+]

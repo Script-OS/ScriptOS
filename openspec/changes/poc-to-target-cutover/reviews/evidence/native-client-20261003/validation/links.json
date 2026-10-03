@@ -1,0 +1,62 @@
+{
+  "checked": 11,
+  "missing": [],
+  "initial_check": "Before manifest creation the report manifest link was pending; final check performed after actual manifest publication. No source or tests rerun.",
+  "links": [
+    {
+      "document": "openspec/changes/poc-to-target-cutover/reviews/20261003-native-client.md",
+      "target": "../../../../docs/interfaces/kernel-abi/native-abi-v10.0.md",
+      "resolved": "docs/interfaces/kernel-abi/native-abi-v10.0.md"
+    },
+    {
+      "document": "openspec/changes/poc-to-target-cutover/reviews/20261003-native-client.md",
+      "target": "../../../../docs/interfaces/kernel-abi/native-abi-v9.1.md",
+      "resolved": "docs/interfaces/kernel-abi/native-abi-v9.1.md"
+    },
+    {
+      "document": "openspec/changes/poc-to-target-cutover/reviews/20261003-native-client.md",
+      "target": "../../native-trap-rust-safety-boundary/proposal.md",
+      "resolved": "openspec/changes/native-trap-rust-safety-boundary/proposal.md"
+    },
+    {
+      "document": "openspec/changes/poc-to-target-cutover/reviews/20261003-native-client.md",
+      "target": "evidence/native-client-20261003/README.md",
+      "resolved": "openspec/changes/poc-to-target-cutover/reviews/evidence/native-client-20261003/README.md"
+    },
+    {
+      "document": "openspec/changes/poc-to-target-cutover/reviews/20261003-native-client.md",
+      "target": "../../native-trap-rust-safety-boundary/proposal.md",
+      "resolved": "openspec/changes/native-trap-rust-safety-boundary/proposal.md"
+    },
+    {
+      "document": "openspec/changes/poc-to-target-cutover/reviews/20261003-native-client.md",
+      "target": "evidence/native-client-20261003/manifest.json",
+      "resolved": "openspec/changes/poc-to-target-cutover/reviews/evidence/native-client-20261003/manifest.json"
+    },
+    {
+      "document": "openspec/changes/poc-to-target-cutover/reviews/20261003-native-client.md",
+      "target": "evidence/native-client-20261003/cleanup.json",
+      "resolved": "openspec/changes/poc-to-target-cutover/reviews/evidence/native-client-20261003/cleanup.json"
+    },
+    {
+      "document": "openspec/changes/native-trap-rust-safety-boundary/proposal.md",
+      "target": "../poc-to-target-cutover/reviews/20261003-native-client.md",
+      "resolved": "openspec/changes/poc-to-target-cutover/reviews/20261003-native-client.md"
+    },
+    {
+      "document": "openspec/changes/native-trap-rust-safety-boundary/proposal.md",
+      "target": "../../../docs/interfaces/kernel-abi/native-abi-v10.0.md",
+      "resolved": "docs/interfaces/kernel-abi/native-abi-v10.0.md"
+    },
+    {
+      "document": "openspec/changes/poc-to-target-cutover/reviews/evidence/native-client-20261003/README.md",
+      "target": "../../20261003-native-client.md",
+      "resolved": "openspec/changes/poc-to-target-cutover/reviews/20261003-native-client.md"
+    },
+    {
+      "document": "openspec/changes/poc-to-target-cutover/reviews/evidence/native-client-20261003/README.md",
+      "target": "../../../../native-trap-rust-safety-boundary/proposal.md",
+      "resolved": "openspec/changes/native-trap-rust-safety-boundary/proposal.md"
+    }
+  ]
+}

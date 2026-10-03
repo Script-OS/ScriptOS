@@ -1,0 +1,143 @@
+{
+  "files": [
+    {
+      "path": "crates/runtime-native/src/trap.rs",
+      "bytes": 167239,
+      "sha256": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+      "match": true
+    },
+    {
+      "path": "crates/runtime-native/src/lib.rs",
+      "bytes": 6712,
+      "sha256": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+      "match": true
+    },
+    {
+      "path": "crates/runtime-native/src/bin/contract-probe.rs",
+      "bytes": 816,
+      "sha256": "cab79203d2dfc6e1824043d4a333c59c97fc2d6d75984826a63f95725fdeb16a",
+      "match": true
+    },
+    {
+      "path": "crates/runtime-native/Cargo.toml",
+      "bytes": 622,
+      "sha256": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+      "match": true
+    },
+    {
+      "path": "crates/shared/src/kernel_abi.rs",
+      "bytes": 192699,
+      "sha256": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+      "match": true
+    },
+    {
+      "path": "crates/shared/Cargo.toml",
+      "bytes": 968,
+      "sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+      "match": true
+    },
+    {
+      "path": "crates/packaging/src/lib.rs",
+      "bytes": 2389,
+      "sha256": "029c4845a43d492e6ff46c145bd1a9bf2e5fc5e1a5c3cec3d38c5aac0d7be739",
+      "match": true
+    },
+    {
+      "path": "docs/interfaces/kernel-abi/native-abi-v10.0.md",
+      "bytes": 6319,
+      "sha256": "2e7503e2649a07f8ac6caf3b29f4c2a5ef3ff89e04783b6cdcc9eee9329e03ae",
+      "match": true
+    },
+    {
+      "path": "docs/interfaces/kernel-abi/native-abi-v9.1.md",
+      "bytes": 130804,
+      "sha256": "a1ff18d8565324dd963b9056e552c928c6c74cce3a8da869716337e052467b82",
+      "match": true
+    },
+    {
+      "path": "docs/interfaces/kernel-abi/native-abi-v8.1.md",
+      "bytes": 129849,
+      "sha256": "6b6b356268a8c5d103d5116ff8bd875aab4c5b3ce8ac5139ef07b79790b0cf06",
+      "match": true
+    },
+    {
+      "path": "docs/architecture/execution/startup-and-exit.md",
+      "bytes": 257647,
+      "sha256": "26ce1cb7e4a8bfbb26bcd5983bff10dedb746e961dd1244f7d1d0d4506cf2e35",
+      "match": true
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "bytes": 1012837,
+      "sha256": "40c41bdcf0f56d5ecfac4bac4458e1da4f28ee796fbd8c326169285de40a1573",
+      "match": true
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "bytes": 321680,
+      "sha256": "4492d4bd9ef12f888201341d82a69c2b9dc19ba432a9d6774bd7c235aaf21e1c",
+      "match": true
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-native-uaccess.md",
+      "bytes": 12308,
+      "sha256": "4dc2e9375c7cc3e3d66a273f746a50fcb7705dd4806d444d951437202ba2779f",
+      "match": true
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-start-transaction.md",
+      "bytes": 13287,
+      "sha256": "2accf83aff2f4cd4675e9a95f2b2f7b7c322295c23c323cc1635d52fa2231b8a",
+      "match": true
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-wait-core.md",
+      "bytes": 15723,
+      "sha256": "4ebb86579455a94db5c2420e96bb8db53041813dae7acd4722de293a9eeade9f",
+      "match": true
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-stream-terminal.md",
+      "bytes": 9119,
+      "sha256": "e734e09edcc67c53ef2a86d43ec5fdcacfd35638682064904fb928bfbae30544",
+      "match": true
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-anonymous-operation.md",
+      "bytes": 12263,
+      "sha256": "a5cd102ea4cd34a4c03332e2b5627273cf29c6682eee796ee94c01bae677e8ab",
+      "match": true
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-device-irq-dma.md",
+      "bytes": 13698,
+      "sha256": "b83ede96bc80286bacec7c003aeba9e544aa77e0f18d81d71028c53986b2e6f2",
+      "match": true
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-request-identity.md",
+      "bytes": 4671,
+      "sha256": "3195402349725b844a380b73f501e4ad712795bce9ac0860de700fdbd0696ce5",
+      "match": true
+    },
+    {
+      "path": "docs/decisions/D066-ipc-and-original-design.md",
+      "bytes": 37280,
+      "sha256": "38884f1b6726ea6c435184c81a6b2a30235b2c8bf49a68515f44dc63a359722b",
+      "match": true
+    },
+    {
+      "path": "docs/decisions/index.md",
+      "bytes": 22663,
+      "sha256": "091452ae04b80a8cf2e798d7b9780dc588eab475bb703d308cfb3e48ebd6d22c",
+      "match": true
+    },
+    {
+      "path": "docs/decisions/D125-machine-generation-manifest.md",
+      "bytes": 59846,
+      "sha256": "8abd5c35f3a983f3b21846e2586fd9959ff2db05c9401957921e59d21c273bc0",
+      "match": true
+    }
+  ],
+  "test_declarations_checked": 54
+}

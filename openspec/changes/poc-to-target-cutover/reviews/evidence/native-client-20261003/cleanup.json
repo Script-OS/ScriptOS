@@ -1,0 +1,18 @@
+{
+  "utc": "2026-10-03T15:50:13.093464+00:00",
+  "paths": [
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/native-client-cargo",
+      "initially_absent": true,
+      "before_cleanup_kib": 16480,
+      "absent_after": true
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/native-client-root/observer-artifacts",
+      "initially_absent": true,
+      "before_cleanup_kib": 480,
+      "absent_after": true
+    }
+  ],
+  "scope": "Only the exact cargo cache and observer-artifacts created by this audit; KiB is a pre-cleanup reading, not peak."
+}

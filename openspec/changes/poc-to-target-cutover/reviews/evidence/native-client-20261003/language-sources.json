@@ -1,0 +1,14 @@
+{
+  "accessed_date": "2026-10-03",
+  "sources": [
+    {
+      "url": "https://doc.rust-lang.org/stable/reference/behavior-considered-undefined.html",
+      "use": "Safe clients of unsafe implementation must preserve validity and aliasing; live shared references prevent overlapping mutation outside UnsafeCell. Exact Rust aliasing model is not claimed complete."
+    },
+    {
+      "url": "https://doc.rust-lang.org/stable/reference/inline-assembly.html#rules-for-inline-assembly",
+      "use": "Inline assembly memory accesses have the same allowed locations as FFI; omitting nomem/readonly is not an aliasing or lifetime exemption."
+    }
+  ],
+  "full_webpage_text_archived": false
+}

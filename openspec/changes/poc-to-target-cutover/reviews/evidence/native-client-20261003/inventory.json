@@ -1,0 +1,1587 @@
+{
+  "scope": "Read-only physical inventory of Native client/trap boundary, current ABI authority, tests and prior-audit coverage.",
+  "method": {
+    "physical_source_authoritative": true,
+    "atlas": "Project opened then scoped symbol/caller queries for TrapCall, invoke, KernelCallSuccess. Atlas returned no incoming caller for invoke/TrapCall within queried scope; this is recorded as bounded index evidence only, not absence. Physical rg/source inspection identified production consumers."
+  },
+  "files": [
+    {
+      "path": "crates/runtime-native/src/trap.rs",
+      "bytes": 167239,
+      "sha256": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+      "lines": 4373
+    },
+    {
+      "path": "crates/runtime-native/src/lib.rs",
+      "bytes": 6712,
+      "sha256": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+      "lines": 183
+    },
+    {
+      "path": "crates/runtime-native/src/bin/contract-probe.rs",
+      "bytes": 816,
+      "sha256": "cab79203d2dfc6e1824043d4a333c59c97fc2d6d75984826a63f95725fdeb16a",
+      "lines": 26
+    },
+    {
+      "path": "crates/runtime-native/Cargo.toml",
+      "bytes": 622,
+      "sha256": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+      "lines": 24
+    },
+    {
+      "path": "crates/shared/src/kernel_abi.rs",
+      "bytes": 192699,
+      "sha256": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+      "lines": 5140
+    },
+    {
+      "path": "crates/shared/Cargo.toml",
+      "bytes": 968,
+      "sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+      "lines": 22
+    },
+    {
+      "path": "crates/packaging/src/lib.rs",
+      "bytes": 2389,
+      "sha256": "029c4845a43d492e6ff46c145bd1a9bf2e5fc5e1a5c3cec3d38c5aac0d7be739",
+      "lines": 75
+    },
+    {
+      "path": "docs/interfaces/kernel-abi/native-abi-v10.0.md",
+      "bytes": 6319,
+      "sha256": "2e7503e2649a07f8ac6caf3b29f4c2a5ef3ff89e04783b6cdcc9eee9329e03ae",
+      "lines": 102
+    },
+    {
+      "path": "docs/interfaces/kernel-abi/native-abi-v9.1.md",
+      "bytes": 130804,
+      "sha256": "a1ff18d8565324dd963b9056e552c928c6c74cce3a8da869716337e052467b82",
+      "lines": 1851
+    },
+    {
+      "path": "docs/interfaces/kernel-abi/native-abi-v8.1.md",
+      "bytes": 129849,
+      "sha256": "6b6b356268a8c5d103d5116ff8bd875aab4c5b3ce8ac5139ef07b79790b0cf06",
+      "lines": 1838
+    },
+    {
+      "path": "docs/architecture/execution/startup-and-exit.md",
+      "bytes": 257647,
+      "sha256": "26ce1cb7e4a8bfbb26bcd5983bff10dedb746e961dd1244f7d1d0d4506cf2e35",
+      "lines": 2868
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "bytes": 1012837,
+      "sha256": "40c41bdcf0f56d5ecfac4bac4458e1da4f28ee796fbd8c326169285de40a1573",
+      "lines": 8698
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "bytes": 321680,
+      "sha256": "4492d4bd9ef12f888201341d82a69c2b9dc19ba432a9d6774bd7c235aaf21e1c",
+      "lines": 803
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-native-uaccess.md",
+      "bytes": 12308,
+      "sha256": "4dc2e9375c7cc3e3d66a273f746a50fcb7705dd4806d444d951437202ba2779f",
+      "lines": 56
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-start-transaction.md",
+      "bytes": 13287,
+      "sha256": "2accf83aff2f4cd4675e9a95f2b2f7b7c322295c23c323cc1635d52fa2231b8a",
+      "lines": 69
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-wait-core.md",
+      "bytes": 15723,
+      "sha256": "4ebb86579455a94db5c2420e96bb8db53041813dae7acd4722de293a9eeade9f",
+      "lines": 87
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-stream-terminal.md",
+      "bytes": 9119,
+      "sha256": "e734e09edcc67c53ef2a86d43ec5fdcacfd35638682064904fb928bfbae30544",
+      "lines": 30
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-anonymous-operation.md",
+      "bytes": 12263,
+      "sha256": "a5cd102ea4cd34a4c03332e2b5627273cf29c6682eee796ee94c01bae677e8ab",
+      "lines": 58
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-device-irq-dma.md",
+      "bytes": 13698,
+      "sha256": "b83ede96bc80286bacec7c003aeba9e544aa77e0f18d81d71028c53986b2e6f2",
+      "lines": 57
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-request-identity.md",
+      "bytes": 4671,
+      "sha256": "3195402349725b844a380b73f501e4ad712795bce9ac0860de700fdbd0696ce5",
+      "lines": 22
+    },
+    {
+      "path": "docs/decisions/D066-ipc-and-original-design.md",
+      "bytes": 37280,
+      "sha256": "38884f1b6726ea6c435184c81a6b2a30235b2c8bf49a68515f44dc63a359722b",
+      "lines": 178
+    },
+    {
+      "path": "docs/decisions/index.md",
+      "bytes": 22663,
+      "sha256": "091452ae04b80a8cf2e798d7b9780dc588eab475bb703d308cfb3e48ebd6d22c",
+      "lines": 102
+    },
+    {
+      "path": "docs/decisions/D125-machine-generation-manifest.md",
+      "bytes": 59846,
+      "sha256": "8abd5c35f3a983f3b21846e2586fd9959ff2db05c9401957921e59d21c273bc0",
+      "lines": 682
+    }
+  ],
+  "tests": {
+    "crates/runtime-native/src/trap.rs": [
+      {
+        "attribute_line": 2113,
+        "fn_line": 2114,
+        "name": "audit_stream_calls_and_success_are_exact"
+      },
+      {
+        "attribute_line": 2168,
+        "fn_line": 2169,
+        "name": "memory_control_anonymous_uses_selected_operation_roster_and_typed_boundaries"
+      },
+      {
+        "attribute_line": 2237,
+        "fn_line": 2238,
+        "name": "wait_decoders_preserve_sequence_changes_with_cleared_readiness"
+      },
+      {
+        "attribute_line": 2274,
+        "fn_line": 2275,
+        "name": "fault_endpoint_calls_and_results_have_exact_shapes"
+      },
+      {
+        "attribute_line": 2355,
+        "fn_line": 2356,
+        "name": "endpoint_wait_accepts_the_full_mm_fault_bitmap"
+      },
+      {
+        "attribute_line": 2407,
+        "fn_line": 2408,
+        "name": "typed_calls_round_trip_through_the_shared_decoder"
+      },
+      {
+        "attribute_line": 3447,
+        "fn_line": 3448,
+        "name": "wait_many_round_trips_and_zero_count_stays_reserved_for_sleep_until"
+      },
+      {
+        "attribute_line": 3497,
+        "fn_line": 3498,
+        "name": "sleep_until_round_trips_and_rejects_noncanonical_deadlines"
+      },
+      {
+        "attribute_line": 3526,
+        "fn_line": 3527,
+        "name": "wait_many_result_is_count_bound_and_authority_free"
+      },
+      {
+        "attribute_line": 3577,
+        "fn_line": 3578,
+        "name": "client_rejects_noncanonical_typed_structs_and_unknown_results"
+      },
+      {
+        "attribute_line": 4000,
+        "fn_line": 4001,
+        "name": "random_service_wrappers_are_typed_and_shape_bound"
+      },
+      {
+        "attribute_line": 4097,
+        "fn_line": 4098,
+        "name": "random_service_rejection_reply_is_operation_bound_and_scalar_free"
+      },
+      {
+        "attribute_line": 4183,
+        "fn_line": 4184,
+        "name": "raw_store_wrappers_are_typed_and_shape_bound"
+      },
+      {
+        "attribute_line": 4354,
+        "fn_line": 4355,
+        "name": "boot_fault_reply_key_trap_roundtrips_and_rejects_bad_source"
+      }
+    ],
+    "crates/runtime-native/src/lib.rs": [
+      {
+        "attribute_line": 173,
+        "fn_line": 174,
+        "name": "canonical_startup_context_is_authority_free_and_exact_revision"
+      }
+    ],
+    "crates/runtime-native/src/bin/contract-probe.rs": [],
+    "crates/runtime-native/Cargo.toml": [],
+    "crates/shared/src/kernel_abi.rs": [
+      {
+        "attribute_line": 3348,
+        "fn_line": 3349,
+        "name": "handle_round_trips_all_fields"
+      },
+      {
+        "attribute_line": 3362,
+        "fn_line": 3363,
+        "name": "handle_rejects_invalid_generation_and_type"
+      },
+      {
+        "attribute_line": 3373,
+        "fn_line": 3374,
+        "name": "v6_handle_type_partitions_are_exact_and_reserved_tags_fail_closed"
+      },
+      {
+        "attribute_line": 3395,
+        "fn_line": 3396,
+        "name": "audit_stream_drain_has_one_exact_receive_shape"
+      },
+      {
+        "attribute_line": 3448,
+        "fn_line": 3449,
+        "name": "process_boot_context_observation_requires_three_nonzero_sealed_ids"
+      },
+      {
+        "attribute_line": 3466,
+        "fn_line": 3467,
+        "name": "buffer_local_window_observation_is_page_aligned_and_access_exact"
+      },
+      {
+        "attribute_line": 3495,
+        "fn_line": 3496,
+        "name": "memory_control_descriptors_and_observations_are_canonical"
+      },
+      {
+        "attribute_line": 3590,
+        "fn_line": 3591,
+        "name": "memory_control_v3_window_descriptors_contain_only_exact_selectors"
+      },
+      {
+        "attribute_line": 3675,
+        "fn_line": 3676,
+        "name": "device_mmio_map_descriptor_is_exact_little_endian_and_fail_closed"
+      },
+      {
+        "attribute_line": 3713,
+        "fn_line": 3714,
+        "name": "device_dma_bind_descriptor_accepts_only_typed_aligned_buffer_windows"
+      },
+      {
+        "attribute_line": 3772,
+        "fn_line": 3773,
+        "name": "device_block_namespace_observation_is_a_canonical_policy_projection"
+      },
+      {
+        "attribute_line": 3800,
+        "fn_line": 3801,
+        "name": "audit_and_reentrancy_statuses_remain_exact_v6_transport_errors"
+      },
+      {
+        "attribute_line": 3817,
+        "fn_line": 3818,
+        "name": "cap_control_rejects_unknown_or_oversized_values"
+      },
+      {
+        "attribute_line": 3833,
+        "fn_line": 3834,
+        "name": "wait_control_requires_zero_reserved_bits"
+      },
+      {
+        "attribute_line": 3842,
+        "fn_line": 3843,
+        "name": "wire_layouts_are_stable"
+      },
+      {
+        "attribute_line": 3927,
+        "fn_line": 3928,
+        "name": "grant_restriction_has_canonical_little_endian_encoding"
+      },
+      {
+        "attribute_line": 3943,
+        "fn_line": 3944,
+        "name": "invocation_descriptor_records_have_canonical_little_endian_encoding"
+      },
+      {
+        "attribute_line": 4002,
+        "fn_line": 4003,
+        "name": "exact_delegate_descriptor_has_one_zero_restriction_attachment"
+      },
+      {
+        "attribute_line": 4037,
+        "fn_line": 4038,
+        "name": "wait_spec_has_canonical_little_endian_encoding"
+      },
+      {
+        "attribute_line": 4055,
+        "fn_line": 4056,
+        "name": "request_decoder_accepts_canonical_cap_invoke"
+      },
+      {
+        "attribute_line": 4074,
+        "fn_line": 4075,
+        "name": "request_decoder_rejects_dirty_inline_and_epoch_bits"
+      },
+      {
+        "attribute_line": 4098,
+        "fn_line": 4099,
+        "name": "request_decoder_enforces_kernel_intrinsic_operation_shapes"
+      },
+      {
+        "attribute_line": 4206,
+        "fn_line": 4207,
+        "name": "request_decoder_enforces_process_control_snapshot_shape"
+      },
+      {
+        "attribute_line": 4254,
+        "fn_line": 4255,
+        "name": "request_decoder_enforces_boot_memory_import_window_shape"
+      },
+      {
+        "attribute_line": 4302,
+        "fn_line": 4303,
+        "name": "request_decoder_enforces_memory_control_register_shape"
+      },
+      {
+        "attribute_line": 4371,
+        "fn_line": 4372,
+        "name": "meta_operations_require_their_canonical_shape"
+      },
+      {
+        "attribute_line": 4430,
+        "fn_line": 4431,
+        "name": "grant_restriction_rejects_reserved_bytes"
+      },
+      {
+        "attribute_line": 4448,
+        "fn_line": 4449,
+        "name": "request_decoder_requires_typed_wait_buffer"
+      },
+      {
+        "attribute_line": 4473,
+        "fn_line": 4474,
+        "name": "request_decoder_accepts_only_the_canonical_inline_wait_one_shape"
+      },
+      {
+        "attribute_line": 4533,
+        "fn_line": 4534,
+        "name": "wait_observation_word_round_trips_both_exact_halves"
+      },
+      {
+        "attribute_line": 4540,
+        "fn_line": 4541,
+        "name": "request_decoder_checks_atomic_and_current_execution_shapes"
+      },
+      {
+        "attribute_line": 4692,
+        "fn_line": 4693,
+        "name": "endpoint_receive_requires_the_canonical_copyout_shape"
+      },
+      {
+        "attribute_line": 4736,
+        "fn_line": 4737,
+        "name": "endpoint_fault_receive_requires_zero_deadline_and_exact_envelope_copyout"
+      },
+      {
+        "attribute_line": 4768,
+        "fn_line": 4769,
+        "name": "endpoint_fault_reply_requires_blocking_zero_deadline_and_buffer_snapshot"
+      },
+      {
+        "attribute_line": 4803,
+        "fn_line": 4804,
+        "name": "native_ipc_intrinsics_have_one_canonical_wire_shape"
+      },
+      {
+        "attribute_line": 4919,
+        "fn_line": 4920,
+        "name": "received_invocation_envelope_round_trips_and_rejects_forged_identity_bytes"
+      },
+      {
+        "attribute_line": 5024,
+        "fn_line": 5025,
+        "name": "invocation_result_envelope_keeps_terminal_and_delivery_status_distinct"
+      },
+      {
+        "attribute_line": 5093,
+        "fn_line": 5094,
+        "name": "memory_control_c3_c4_facts_are_fixed_and_operation_seven_is_feature_bound"
+      },
+      {
+        "attribute_line": 5110,
+        "fn_line": 5111,
+        "name": "boot_fault_reply_key_current_execution_has_exact_shape"
+      }
+    ]
+  },
+  "test_counts": {
+    "crates/runtime-native/src/trap.rs": 14,
+    "crates/runtime-native/src/lib.rs": 1,
+    "crates/runtime-native/src/bin/contract-probe.rs": 0,
+    "crates/runtime-native/Cargo.toml": 0,
+    "crates/shared/src/kernel_abi.rs": 39
+  },
+  "public_trap_declarations": [
+    {
+      "line": 45,
+      "kind": "struct",
+      "name": "TrapCall",
+      "visibility": "pub"
+    },
+    {
+      "line": 118,
+      "kind": "fn",
+      "name": "audit_stream_drain",
+      "visibility": "pub"
+    },
+    {
+      "line": 133,
+      "kind": "fn",
+      "name": "clock_now",
+      "visibility": "pub"
+    },
+    {
+      "line": 147,
+      "kind": "fn",
+      "name": "snapshot_control_buffer",
+      "visibility": "pub"
+    },
+    {
+      "line": 181,
+      "kind": "fn",
+      "name": "process_describe_boot_context",
+      "visibility": "pub"
+    },
+    {
+      "line": 207,
+      "kind": "fn",
+      "name": "buffer_describe_local_window",
+      "visibility": "pub"
+    },
+    {
+      "line": 233,
+      "kind": "fn",
+      "name": "endpoint_receive",
+      "visibility": "pub"
+    },
+    {
+      "line": 261,
+      "kind": "fn",
+      "name": "endpoint_fault_receive",
+      "visibility": "pub"
+    },
+    {
+      "line": 286,
+      "kind": "fn",
+      "name": "endpoint_fault_reply",
+      "visibility": "pub"
+    },
+    {
+      "line": 345,
+      "kind": "fn",
+      "name": "endpoint_invoke_start",
+      "visibility": "pub"
+    },
+    {
+      "line": 371,
+      "kind": "fn",
+      "name": "mm_system_memory_invoke_start",
+      "visibility": "pub"
+    },
+    {
+      "line": 395,
+      "kind": "fn",
+      "name": "block_service_invoke_start",
+      "visibility": "pub"
+    },
+    {
+      "line": 418,
+      "kind": "fn",
+      "name": "entropy_source_invoke_start",
+      "visibility": "pub"
+    },
+    {
+      "line": 440,
+      "kind": "fn",
+      "name": "random_service_invoke_start",
+      "visibility": "pub"
+    },
+    {
+      "line": 470,
+      "kind": "fn",
+      "name": "raw_store_service_invoke_start",
+      "visibility": "pub"
+    },
+    {
+      "line": 499,
+      "kind": "fn",
+      "name": "endpoint_send",
+      "visibility": "pub"
+    },
+    {
+      "line": 522,
+      "kind": "fn",
+      "name": "invocation_cancel",
+      "visibility": "pub"
+    },
+    {
+      "line": 536,
+      "kind": "fn",
+      "name": "invocation_take_result",
+      "visibility": "pub"
+    },
+    {
+      "line": 568,
+      "kind": "fn",
+      "name": "close_invocation",
+      "visibility": "pub"
+    },
+    {
+      "line": 583,
+      "kind": "fn",
+      "name": "reply_commit",
+      "visibility": "pub"
+    },
+    {
+      "line": 618,
+      "kind": "fn",
+      "name": "block_service_reply_commit",
+      "visibility": "pub"
+    },
+    {
+      "line": 627,
+      "kind": "fn",
+      "name": "block_namespace_reply_commit",
+      "visibility": "pub"
+    },
+    {
+      "line": 642,
+      "kind": "fn",
+      "name": "raw_store_reply_commit",
+      "visibility": "pub"
+    },
+    {
+      "line": 663,
+      "kind": "fn",
+      "name": "raw_store_rejection_reply_commit",
+      "visibility": "pub"
+    },
+    {
+      "line": 684,
+      "kind": "fn",
+      "name": "entropy_source_reply_commit",
+      "visibility": "pub"
+    },
+    {
+      "line": 705,
+      "kind": "fn",
+      "name": "random_service_reply_commit",
+      "visibility": "pub"
+    },
+    {
+      "line": 725,
+      "kind": "fn",
+      "name": "random_service_rejection_reply_commit",
+      "visibility": "pub"
+    },
+    {
+      "line": 749,
+      "kind": "fn",
+      "name": "start_commit",
+      "visibility": "pub"
+    },
+    {
+      "line": 774,
+      "kind": "fn",
+      "name": "close_start_permit",
+      "visibility": "pub"
+    },
+    {
+      "line": 789,
+      "kind": "fn",
+      "name": "close_control_buffer",
+      "visibility": "pub"
+    },
+    {
+      "line": 803,
+      "kind": "fn",
+      "name": "boot_memory_import_window_describe",
+      "visibility": "pub"
+    },
+    {
+      "line": 844,
+      "kind": "fn",
+      "name": "memory_control_transact_anonymous",
+      "visibility": "pub"
+    },
+    {
+      "line": 862,
+      "kind": "fn",
+      "name": "memory_control_project_device_layout",
+      "visibility": "pub"
+    },
+    {
+      "line": 876,
+      "kind": "fn",
+      "name": "memory_control_cancel_device_layout",
+      "visibility": "pub"
+    },
+    {
+      "line": 890,
+      "kind": "fn",
+      "name": "memory_control_observe_device_layout",
+      "visibility": "pub"
+    },
+    {
+      "line": 904,
+      "kind": "fn",
+      "name": "memory_control_acknowledge_device_layout_release",
+      "visibility": "pub"
+    },
+    {
+      "line": 919,
+      "kind": "fn",
+      "name": "memory_control_publish_pinned_dma_window",
+      "visibility": "pub"
+    },
+    {
+      "line": 935,
+      "kind": "fn",
+      "name": "memory_control_publish_bulk_buffer_window",
+      "visibility": "pub"
+    },
+    {
+      "line": 951,
+      "kind": "fn",
+      "name": "device_map_mmio",
+      "visibility": "pub"
+    },
+    {
+      "line": 973,
+      "kind": "fn",
+      "name": "device_unmap_mmio",
+      "visibility": "pub"
+    },
+    {
+      "line": 990,
+      "kind": "fn",
+      "name": "device_bind_dma",
+      "visibility": "pub"
+    },
+    {
+      "line": 1013,
+      "kind": "fn",
+      "name": "device_describe_block_namespace",
+      "visibility": "pub"
+    },
+    {
+      "line": 1038,
+      "kind": "fn",
+      "name": "device_acknowledge_interrupt",
+      "visibility": "pub"
+    },
+    {
+      "line": 1113,
+      "kind": "fn",
+      "name": "yield_now",
+      "visibility": "pub"
+    },
+    {
+      "line": 1119,
+      "kind": "fn",
+      "name": "wait_many",
+      "visibility": "pub"
+    },
+    {
+      "line": 1143,
+      "kind": "fn",
+      "name": "sleep_until",
+      "visibility": "pub"
+    },
+    {
+      "line": 1179,
+      "kind": "fn",
+      "name": "wait_start_permit",
+      "visibility": "pub"
+    },
+    {
+      "line": 1195,
+      "kind": "fn",
+      "name": "wait_invocation_terminal",
+      "visibility": "pub"
+    },
+    {
+      "line": 1207,
+      "kind": "fn",
+      "name": "wait_audit_stream_readable",
+      "visibility": "pub"
+    },
+    {
+      "line": 1221,
+      "kind": "fn",
+      "name": "wait_endpoint_request",
+      "visibility": "pub"
+    },
+    {
+      "line": 1240,
+      "kind": "fn",
+      "name": "wait_endpoint_request_with_interests",
+      "visibility": "pub"
+    },
+    {
+      "line": 1260,
+      "kind": "fn",
+      "name": "wait_device",
+      "visibility": "pub"
+    },
+    {
+      "line": 1273,
+      "kind": "fn",
+      "name": "thread_exit",
+      "visibility": "pub"
+    },
+    {
+      "line": 1278,
+      "kind": "fn",
+      "name": "process_exit_declare",
+      "visibility": "pub"
+    },
+    {
+      "line": 1289,
+      "kind": "fn",
+      "name": "boot_root_ready",
+      "visibility": "pub"
+    },
+    {
+      "line": 1298,
+      "kind": "fn",
+      "name": "boot_root_ready_failed",
+      "visibility": "pub"
+    },
+    {
+      "line": 1312,
+      "kind": "fn",
+      "name": "boot_mm_initialization_failed",
+      "visibility": "pub"
+    },
+    {
+      "line": 1327,
+      "kind": "fn",
+      "name": "boot_install_fault_reply_key",
+      "visibility": "pub"
+    },
+    {
+      "line": 1331,
+      "kind": "fn",
+      "name": "call",
+      "visibility": "pub"
+    },
+    {
+      "line": 1335,
+      "kind": "fn",
+      "name": "words",
+      "visibility": "pub"
+    },
+    {
+      "line": 1364,
+      "kind": "enum",
+      "name": "KernelCallError",
+      "visibility": "pub"
+    },
+    {
+      "line": 1372,
+      "kind": "struct",
+      "name": "KernelCallSuccess",
+      "visibility": "pub"
+    },
+    {
+      "line": 1377,
+      "kind": "struct",
+      "name": "AuditStreamDrainSuccess",
+      "visibility": "pub"
+    },
+    {
+      "line": 1382,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1391,
+      "kind": "fn",
+      "name": "copied_bytes",
+      "visibility": "pub"
+    },
+    {
+      "line": 1396,
+      "kind": "fn",
+      "name": "process_boot_context_from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1408,
+      "kind": "struct",
+      "name": "ControlBufferSnapshot",
+      "visibility": "pub"
+    },
+    {
+      "line": 1414,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1434,
+      "kind": "fn",
+      "name": "handle",
+      "visibility": "pub"
+    },
+    {
+      "line": 1438,
+      "kind": "fn",
+      "name": "byte_count",
+      "visibility": "pub"
+    },
+    {
+      "line": 1445,
+      "kind": "struct",
+      "name": "InvocationStartResult",
+      "visibility": "pub"
+    },
+    {
+      "line": 1450,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1460,
+      "kind": "fn",
+      "name": "invocation",
+      "visibility": "pub"
+    },
+    {
+      "line": 1467,
+      "kind": "struct",
+      "name": "InvocationTakeResultDelivery",
+      "visibility": "pub"
+    },
+    {
+      "line": 1472,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1485,
+      "kind": "fn",
+      "name": "envelope_bytes",
+      "visibility": "pub"
+    },
+    {
+      "line": 1493,
+      "kind": "struct",
+      "name": "RawStoreInvocation",
+      "visibility": "pub"
+    },
+    {
+      "line": 1499,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1513,
+      "kind": "fn",
+      "name": "request",
+      "visibility": "pub"
+    },
+    {
+      "line": 1517,
+      "kind": "fn",
+      "name": "invocation",
+      "visibility": "pub"
+    },
+    {
+      "line": 1521,
+      "kind": "fn",
+      "name": "take_result",
+      "visibility": "pub"
+    },
+    {
+      "line": 1525,
+      "kind": "fn",
+      "name": "decode_result",
+      "visibility": "pub"
+    },
+    {
+      "line": 1532,
+      "kind": "fn",
+      "name": "close",
+      "visibility": "pub"
+    },
+    {
+      "line": 1539,
+      "kind": "struct",
+      "name": "EndpointReceiveDelivery",
+      "visibility": "pub"
+    },
+    {
+      "line": 1545,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1566,
+      "kind": "fn",
+      "name": "reply",
+      "visibility": "pub"
+    },
+    {
+      "line": 1570,
+      "kind": "fn",
+      "name": "envelope_bytes",
+      "visibility": "pub"
+    },
+    {
+      "line": 1577,
+      "kind": "struct",
+      "name": "FaultReceiveDelivery",
+      "visibility": "pub"
+    },
+    {
+      "line": 1580,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1597,
+      "kind": "struct",
+      "name": "FaultReplySuccess",
+      "visibility": "pub"
+    },
+    {
+      "line": 1603,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1620,
+      "kind": "fn",
+      "name": "outcome",
+      "visibility": "pub"
+    },
+    {
+      "line": 1624,
+      "kind": "fn",
+      "name": "detail",
+      "visibility": "pub"
+    },
+    {
+      "line": 1630,
+      "kind": "struct",
+      "name": "BootMonotonicInstant",
+      "visibility": "pub"
+    },
+    {
+      "line": 1638,
+      "kind": "struct",
+      "name": "StartCommitResult",
+      "visibility": "pub"
+    },
+    {
+      "line": 1646,
+      "kind": "struct",
+      "name": "BootMemoryImportWindowDescription",
+      "visibility": "pub"
+    },
+    {
+      "line": 1655,
+      "kind": "struct",
+      "name": "MemoryControlDeviceLayoutObservation",
+      "visibility": "pub"
+    },
+    {
+      "line": 1660,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1666,
+      "kind": "fn",
+      "name": "get",
+      "visibility": "pub"
+    },
+    {
+      "line": 1675,
+      "kind": "struct",
+      "name": "BufferLocalWindowObservation",
+      "visibility": "pub"
+    },
+    {
+      "line": 1678,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1684,
+      "kind": "fn",
+      "name": "get",
+      "visibility": "pub"
+    },
+    {
+      "line": 1692,
+      "kind": "struct",
+      "name": "MemoryControlBufferWindowPublication",
+      "visibility": "pub"
+    },
+    {
+      "line": 1699,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1717,
+      "kind": "fn",
+      "name": "buffer",
+      "visibility": "pub"
+    },
+    {
+      "line": 1721,
+      "kind": "fn",
+      "name": "gva",
+      "visibility": "pub"
+    },
+    {
+      "line": 1725,
+      "kind": "fn",
+      "name": "length",
+      "visibility": "pub"
+    },
+    {
+      "line": 1731,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1750,
+      "kind": "fn",
+      "name": "window_gva",
+      "visibility": "pub"
+    },
+    {
+      "line": 1754,
+      "kind": "fn",
+      "name": "exact_byte_count",
+      "visibility": "pub"
+    },
+    {
+      "line": 1758,
+      "kind": "fn",
+      "name": "schema_revision",
+      "visibility": "pub"
+    },
+    {
+      "line": 1766,
+      "kind": "struct",
+      "name": "StartPermitWaitResult",
+      "visibility": "pub"
+    },
+    {
+      "line": 1773,
+      "kind": "struct",
+      "name": "WaitManyResult",
+      "visibility": "pub"
+    },
+    {
+      "line": 1781,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1800,
+      "kind": "fn",
+      "name": "user_key",
+      "visibility": "pub"
+    },
+    {
+      "line": 1804,
+      "kind": "fn",
+      "name": "readiness_sequence",
+      "visibility": "pub"
+    },
+    {
+      "line": 1808,
+      "kind": "fn",
+      "name": "spec_index",
+      "visibility": "pub"
+    },
+    {
+      "line": 1812,
+      "kind": "fn",
+      "name": "readiness",
+      "visibility": "pub"
+    },
+    {
+      "line": 1820,
+      "kind": "struct",
+      "name": "DeviceWaitResult",
+      "visibility": "pub"
+    },
+    {
+      "line": 1826,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1837,
+      "kind": "fn",
+      "name": "readiness_sequence",
+      "visibility": "pub"
+    },
+    {
+      "line": 1841,
+      "kind": "fn",
+      "name": "readiness",
+      "visibility": "pub"
+    },
+    {
+      "line": 1845,
+      "kind": "fn",
+      "name": "interrupt_pending",
+      "visibility": "pub"
+    },
+    {
+      "line": 1849,
+      "kind": "fn",
+      "name": "terminal",
+      "visibility": "pub"
+    },
+    {
+      "line": 1856,
+      "kind": "struct",
+      "name": "IpcWaitResult",
+      "visibility": "pub"
+    },
+    {
+      "line": 1876,
+      "kind": "fn",
+      "name": "from_invocation_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1882,
+      "kind": "fn",
+      "name": "from_endpoint_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1886,
+      "kind": "fn",
+      "name": "from_endpoint_call_success_with_interests",
+      "visibility": "pub"
+    },
+    {
+      "line": 1898,
+      "kind": "fn",
+      "name": "from_audit_stream_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1904,
+      "kind": "fn",
+      "name": "readiness_sequence",
+      "visibility": "pub"
+    },
+    {
+      "line": 1910,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1921,
+      "kind": "fn",
+      "name": "readiness_sequence",
+      "visibility": "pub"
+    },
+    {
+      "line": 1925,
+      "kind": "fn",
+      "name": "readiness",
+      "visibility": "pub"
+    },
+    {
+      "line": 1929,
+      "kind": "fn",
+      "name": "commit_eligible",
+      "visibility": "pub"
+    },
+    {
+      "line": 1933,
+      "kind": "fn",
+      "name": "terminal",
+      "visibility": "pub"
+    },
+    {
+      "line": 1939,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1949,
+      "kind": "fn",
+      "name": "lifecycle_epoch",
+      "visibility": "pub"
+    },
+    {
+      "line": 1953,
+      "kind": "fn",
+      "name": "start_commit_sequence",
+      "visibility": "pub"
+    },
+    {
+      "line": 1959,
+      "kind": "fn",
+      "name": "from_call_success",
+      "visibility": "pub"
+    },
+    {
+      "line": 1969,
+      "kind": "fn",
+      "name": "checked_add_ticks",
+      "visibility": "pub"
+    },
+    {
+      "line": 1975,
+      "kind": "fn",
+      "name": "ticks",
+      "visibility": "pub"
+    },
+    {
+      "line": 1979,
+      "kind": "fn",
+      "name": "clock_epoch",
+      "visibility": "pub"
+    },
+    {
+      "line": 1985,
+      "kind": "fn",
+      "name": "from_result_words",
+      "visibility": "pub"
+    },
+    {
+      "line": 2000,
+      "kind": "fn",
+      "name": "expect_empty",
+      "visibility": "pub"
+    },
+    {
+      "line": 2010,
+      "kind": "fn",
+      "name": "expect_device_mmio_map",
+      "visibility": "pub"
+    },
+    {
+      "line": 2024,
+      "kind": "fn",
+      "name": "expect_device_mmio_unmap",
+      "visibility": "pub"
+    },
+    {
+      "line": 2037,
+      "kind": "fn",
+      "name": "expect_device_dma_bind",
+      "visibility": "pub"
+    },
+    {
+      "line": 2054,
+      "kind": "fn",
+      "name": "expect_device_block_namespace",
+      "visibility": "pub"
+    },
+    {
+      "line": 2062,
+      "kind": "fn",
+      "name": "expect_device_interrupt_ack",
+      "visibility": "pub"
+    },
+    {
+      "line": 2081,
+      "kind": "fn",
+      "name": "invoke",
+      "visibility": "pub"
+    }
+  ],
+  "invoke_assembly": {
+    "path": "crates/runtime-native/src/trap.rs",
+    "line": 2081,
+    "guard": "#[cfg(target_os = \"scriptos\")]",
+    "asm_line": 2091,
+    "instruction": "ecall",
+    "registers": [
+      "a0",
+      "a1",
+      "a2",
+      "a3",
+      "a4",
+      "a5",
+      "a6",
+      "a7"
+    ],
+    "call_selector": "a7 = call.call as u64",
+    "result_decoder": "KernelCallSuccess::from_result_words([a0,a1,a2,a3])"
+  },
+  "public_entry_surface": [
+    {
+      "path": "crates/runtime-native/src/lib.rs",
+      "line": 14,
+      "name": "pub mod trap"
+    },
+    {
+      "path": "crates/runtime-native/src/lib.rs",
+      "line": 98,
+      "name": "scriptos_native_entry! macro"
+    },
+    {
+      "path": "crates/runtime-native/src/lib.rs",
+      "line": 35,
+      "name": "StartupContext::parse"
+    },
+    {
+      "path": "crates/runtime-native/src/lib.rs",
+      "line": 56,
+      "name": "StartupContext::from_entry_registers"
+    },
+    {
+      "path": "crates/runtime-native/src/lib.rs",
+      "line": 78,
+      "name": "entry_contract_failure"
+    }
+  ],
+  "return_decoder_surface": [
+    {
+      "line": 1985,
+      "name": "KernelCallSuccess::from_result_words"
+    },
+    {
+      "line": 2000,
+      "name": "KernelCallSuccess::expect_empty"
+    },
+    {
+      "line": 1382,
+      "name": "from_call_success (typed decoders; repeated across result types)"
+    },
+    {
+      "line": 1525,
+      "name": "InvocationTakeResultDelivery::decode_result"
+    },
+    {
+      "line": 1876,
+      "name": "IpcWaitResult::from_invocation_call_success"
+    },
+    {
+      "line": 1882,
+      "name": "IpcWaitResult::from_endpoint_call_success"
+    },
+    {
+      "line": 1898,
+      "name": "IpcWaitResult::from_audit_stream_call_success"
+    }
+  ],
+  "consumers": [
+    {
+      "path": "crates/system-services/src/bin/assembler.rs",
+      "lines": [
+        78,
+        159,
+        173,
+        207,
+        286,
+        295
+      ],
+      "evidence": "imports invoke and calls typed TrapCall constructors/results"
+    },
+    {
+      "path": "crates/system-services/src/bin/package.rs",
+      "lines": [
+        144,
+        296,
+        317,
+        346,
+        387,
+        407
+      ],
+      "evidence": "physical calls to imported invoke in production package service"
+    },
+    {
+      "path": "crates/system-services/src/identity_runtime.rs",
+      "lines": [
+        26,
+        104
+      ],
+      "evidence": "passes runtime_native::trap::invoke into identity helpers"
+    },
+    {
+      "path": "crates/system-services/src/assembler_prepare.rs",
+      "lines": [
+        57
+      ],
+      "evidence": "passes invoke callback"
+    },
+    {
+      "path": "crates/runtime-native/src/memory.rs",
+      "lines": [
+        179
+      ],
+      "evidence": "passes trap invoke into memory helper (feature-gated production module)"
+    },
+    {
+      "path": "crates/runtime-native/src/heap.rs",
+      "lines": [
+        204
+      ],
+      "evidence": "passes trap invoke into heap helper (feature-gated production module)"
+    },
+    {
+      "path": "crates/runtime-native/src/bin/contract-probe.rs",
+      "lines": [
+        19
+      ],
+      "evidence": "probe-only target-gated invocation, not ordinary production service"
+    }
+  ],
+  "packaging_path_correction": {
+    "path": "crates/packaging/src/lib.rs",
+    "line": 37,
+    "actual": "pub use package_native_core::{...};",
+    "nonexistent_assumed_wrapper_paths": [
+      "crates/packaging/src/native_elf.rs",
+      "crates/packaging/src/native_profile.rs",
+      "crates/packaging/src/package_record.rs"
+    ],
+    "physical_existence_checked": true
+  },
+  "contract_inheritance": [
+    {
+      "path": "docs/interfaces/kernel-abi/native-abi-v10.0.md",
+      "line": 9,
+      "text": "says unlisted register/trap/capability/descriptor/deadline and other wire clauses follow v9.1; current Native revision replaced by 10, exact revision required"
+    },
+    {
+      "path": "docs/interfaces/kernel-abi/native-abi-v9.1.md",
+      "line": 3,
+      "text": "major 9 exact hard cut, no negotiation/fallback; shared kernel_abi.rs is executable wire definition"
+    },
+    {
+      "path": "docs/interfaces/kernel-abi/native-abi-v8.1.md",
+      "line": 3,
+      "text": "historical superseded; current spec v9.1"
+    }
+  ],
+  "startup_and_task_authority": [
+    {
+      "path": "docs/architecture/execution/startup-and-exit.md",
+      "scope": "startup/entry contract architecture; file hash recorded"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "line": 9,
+      "scope": "ABI-5 / BOOT-1 / LIFE-1 current C3 stack/call-graph task; task file header states C5 design gate/apply not open"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "line": 3437,
+      "scope": "ABI-5 status ACTIVE and historical progression; plan documents current implementation/activation distinction"
+    },
+    {
+      "path": "docs/decisions/D92-ordinary-package-requirements-and-provenance.md",
+      "scope": "D92 ordinary package requirements/provenance decision if path exists; included in hashes when physically present"
+    },
+    {
+      "path": "docs/decisions/D066-ipc-and-original-design.md",
+      "line": 36,
+      "scope": "D92 decision row and sections beginning line 99 and 171 record package/provenance and dependency boundaries."
+    },
+    {
+      "path": "docs/decisions/D125-machine-generation-manifest.md",
+      "line": 315,
+      "scope": "Current machine-generation decision cross-references D92-B package revision/provenance split."
+    }
+  ],
+  "prior_audit_boundaries": [
+    {
+      "review": "20261003-native-uaccess.md",
+      "boundary": "typed trap/uaccess copying, Receive/TakeResult/AuditStream and fault copyout; does not constitute complete audit of all wrapper encoders/result decoders or startup client API."
+    },
+    {
+      "review": "20261003-start-transaction.md",
+      "boundary": "StartCommit transaction/entry startup and selected consumer stack evidence; does not inventory complete trap wrapper API."
+    },
+    {
+      "review": "20261003-wait-core.md",
+      "boundary": "WaitCore readiness/terminal semantics; Native wait wrappers are supporting typed-call evidence, not full all-call client audit."
+    },
+    {
+      "review": "20261003-stream-terminal.md",
+      "boundary": "stream/terminal/shell integration and selected tests; not full syscall client inventory."
+    },
+    {
+      "review": "20261003-anonymous-operation.md",
+      "boundary": "MemoryControl anonymous op7 journal/ACK/release; does not cover entire Native ABI client surface."
+    },
+    {
+      "review": "20261003-device-irq-dma.md",
+      "boundary": "device/IRQ/DMA operations and selected typed wrappers; not all wrapper surface."
+    },
+    {
+      "review": "20261003-mm-request-identity.md",
+      "boundary": "SystemMemory request admission identity and DMA route; Native invoke is adapter evidence, not complete ABI client review."
+    }
+  ],
+  "fixture_inventory": {
+    "literal_include_macros_checked_in": [
+      "crates/runtime-native/src/trap.rs",
+      "crates/runtime-native/src/lib.rs",
+      "crates/runtime-native/src/bin/contract-probe.rs",
+      "crates/shared/src/kernel_abi.rs"
+    ],
+    "result": "No include_bytes!/include_str! occurrences in checked scope; test values/fixtures are inline source declarations. No separate filesystem fixtures attributed to these test modules."
+  },
+  "dependency_surface": {
+    "path": "crates/runtime-native/Cargo.toml",
+    "dependencies": [
+      "shared (path ../shared)",
+      "mem (path ../mem, optional)"
+    ],
+    "features": [
+      "c4-memory-import = shared/c4-memory-import + dep:mem"
+    ],
+    "shared_kernel_abi_path": "crates/shared/Cargo.toml (hashed above)"
+  },
+  "limitations": [
+    "Inventory only; no tests/builds executed.",
+    "Prior audit report descriptions summarize the explicit scope/bounds and do not claim complete test rerun.",
+    "Public declaration extraction lists declarations directly in trap.rs; private helpers and reexports outside the module are excluded."
+  ]
+}

@@ -1,0 +1,4 @@
+{
+  "initial_verifier_failure": "Compared qualified raw stdout names with root-summary source declaration names without deriving module prefix; both archive/current modes stopped at this assertion.",
+  "correction": "Derive qualified name from declaration file and function name, then compare every declaration field with frozen inventory and raw stdout. Original root-summary, commands, sources and tests unchanged."
+}
