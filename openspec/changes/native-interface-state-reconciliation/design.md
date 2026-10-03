@@ -14,6 +14,10 @@ Boot ELF E21补充同因的RootImagePlan producer当前字段：boot-bundle §2.
 
 证据段按当前 task 4.2 和 C4 出口引用已有完整 self/profile/provenance、合法 host provider closure、source-bound unsealed LoadPlan/identity corpus。保留真正未完成的 runtime MM 安装/封页、ordinary launch/initial handles、namespace/VFS、登录与 shell，以及 NATIVE-1 后置支持集。不得把 host materialized buffer 或静态 `/app`/`/deps` 描述视为执行授权。
 
+PN24 补充来源证明接口的当前摘要副本：`build-provenance-v1.1.md` §5 应引用唯一 `SOS.boot-machine-policy.v5\0` 及 machine provenance 设计，完整顺序末尾保留 CatalogBinding 的104-byte分量。provenance epoch/roster 仍是同一 generation 输入，自己的80–528-byte分量没有独立摘要域；不修复为第二个可回退算法，不重算产物。
+
+PN25 补充同文结尾的当前证据段：真实六组 Native 包已通过支持gate与current provenance检查，tasks 4.2/4.3的host设计门已关闭；早期fixture未准入与当时门开放属于有日期的历史。当前33项定向host复验只能核对notes、attributes、完整self和验签，不能重新宣称QEMU、ordinary publication、MM seal、User登录或/app/deps运行完成。
+
 ## Risks / Trade-offs
 
 不做全仓数字替换。旧 ABI 文档和有日期 checkpoint 仍表达历史；只修当前入口。当前 corpus note 的字节提取用于证明声明值，不替代完整 self/profile/provenance 或 QEMU 验证。本轮未重新运行 QEMU。

@@ -1,0 +1,58 @@
+{
+  "commands": [
+    {
+      "change": "native-interface-state-reconciliation",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "native-interface-state-reconciliation",
+        "--strict",
+        "--no-interactive"
+      ],
+      "started_utc": "2026-10-03T15:00:58.428955+00:00",
+      "finished_utc": "2026-10-03T15:00:58.660672+00:00",
+      "returncode": 0,
+      "stdout_file": "native-interface-state-reconciliation.stdout",
+      "stderr_file": "native-interface-state-reconciliation.stderr",
+      "stdout_sha256": "243d82e974bdd4f69cae38a189236f1ab28927413fe052ff382232d0bf8daa7a",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "change": "poc-to-target-cutover",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict",
+        "--no-interactive"
+      ],
+      "started_utc": "2026-10-03T15:00:58.660911+00:00",
+      "finished_utc": "2026-10-03T15:00:58.814909+00:00",
+      "returncode": 0,
+      "stdout_file": "poc-to-target-cutover.stdout",
+      "stderr_file": "poc-to-target-cutover.stderr",
+      "stdout_sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "files_sha256_before": {
+    "openspec/changes/native-interface-state-reconciliation/proposal.md": "17ad4baf46363efe6d84237f1489c905c6b35f4ea586002ca85d1b99f0bbb7b5",
+    "openspec/changes/native-interface-state-reconciliation/design.md": "b037dff97da4bcad494544cd50d0f739ec66ade13445ea3d56d72b5ea842ccec",
+    "openspec/changes/native-interface-state-reconciliation/tasks.md": "d362ba3cf52e6bae2cb5e586d9e7effacdfbc430fd826646f34107b49ec04874",
+    "openspec/changes/native-interface-state-reconciliation/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/poc-to-target-cutover/proposal.md": "127a21aafe5c8324b0d19b7ec9479bb781485e8ddc046ba883d53165705665de",
+    "openspec/changes/poc-to-target-cutover/design.md": "88838388bbb157b886739fb7f0187a6722033317f745b57bcca808bb709c2db7",
+    "openspec/changes/poc-to-target-cutover/tasks.md": "4492d4bd9ef12f888201341d82a69c2b9dc19ba432a9d6774bd7c235aaf21e1c",
+    "openspec/changes/poc-to-target-cutover/.openspec.yaml": "3b90c55cd2bb25d5e53571040ef124edf84c8f3ca0dd96b2906abe0c6d11eb38"
+  },
+  "files_sha256_after": {
+    "openspec/changes/native-interface-state-reconciliation/proposal.md": "17ad4baf46363efe6d84237f1489c905c6b35f4ea586002ca85d1b99f0bbb7b5",
+    "openspec/changes/native-interface-state-reconciliation/design.md": "b037dff97da4bcad494544cd50d0f739ec66ade13445ea3d56d72b5ea842ccec",
+    "openspec/changes/native-interface-state-reconciliation/tasks.md": "d362ba3cf52e6bae2cb5e586d9e7effacdfbc430fd826646f34107b49ec04874",
+    "openspec/changes/native-interface-state-reconciliation/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/poc-to-target-cutover/proposal.md": "127a21aafe5c8324b0d19b7ec9479bb781485e8ddc046ba883d53165705665de",
+    "openspec/changes/poc-to-target-cutover/design.md": "88838388bbb157b886739fb7f0187a6722033317f745b57bcca808bb709c2db7",
+    "openspec/changes/poc-to-target-cutover/tasks.md": "4492d4bd9ef12f888201341d82a69c2b9dc19ba432a9d6774bd7c235aaf21e1c",
+    "openspec/changes/poc-to-target-cutover/.openspec.yaml": "3b90c55cd2bb25d5e53571040ef124edf84c8f3ca0dd96b2906abe0c6d11eb38"
+  }
+}

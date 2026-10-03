@@ -1,0 +1,21 @@
+{
+  "baseline_head": "7e3f797e77971d7076acbf99c3e68c3fe32bcf4c",
+  "insertions": {
+    "openspec/changes/README.md": "\n[Native notes/profile/provenance逐项审计](poc-to-target-cutover/reviews/20261003-native-provenance.md)核对26项，33项唯一既有host tests通过；未确认新的实现缺陷。来源证明当前machine v4/v5域与corpus状态漂移补入原接口同步提案，PROPOSED未实施；完整self/profile/current proof与publication/执行授权分开。137项输入、原日志和harness配置失败/feature零匹配均保全，不代签登录/shell或普通/app/deps运行。\n",
+    "openspec/changes/poc-to-target-cutover/plan.md": "**当前独立审计（2026-10-03，Native notes/profile/provenance）**：按tasks4.2/4.3、5.3及接口核对26项。[逐项报告与原始证据](reviews/20261003-native-provenance.md)未确认新的实现缺陷；来源证明当前machine digest v4/v5域与corpus状态漂移补入原Native接口同步提案，仍PROPOSED未实施。33项唯一既有host tests通过，38个非harness package tuple与根锁一致；原配置失败/feature零匹配保全，不以局部host准入代签publication、ordinary launch、登录/shell或/app/deps运行。OS实现、原任务与权威正文未改，C5 apply不变。\n\n"
+  },
+  "candidates": {
+    "openspec/changes/README.md": {
+      "head_sha256": "af9af2ffd2c3577815c89ccbd6dca47834291ca90ee3cbebba75cac3846a673f",
+      "sha256": "831ac413546f3689e4536621fd4f5090e5134f22882d6887f87ecfb5a5a5d251",
+      "working_sha256": "670a9118892813025a0cae50cd5ad5548e7786c5a0b48177d4daa259e93e7c9f",
+      "mode": "100644"
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "head_sha256": "73d9c2e863802cbf26996633992c98330609889aed1d00c14c15392100e7b3d2",
+      "sha256": "c70bbe62b1e02fdda74c0299bd4262d070445aee610cc22bd4b6cf584db4ab0f",
+      "working_sha256": "40c41bdcf0f56d5ecfac4bac4458e1da4f28ee796fbd8c326169285de40a1573",
+      "mode": "100644"
+    }
+  }
+}

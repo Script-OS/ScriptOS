@@ -1,0 +1,13 @@
+{
+  "observation": "Inventory initial consumer descriptions named packaging wrapper files that do not exist; source actually directly reexports core modules.",
+  "invalid_paths": [
+    "crates/packaging/src/native_elf.rs",
+    "crates/packaging/src/native_profile.rs",
+    "crates/packaging/src/package_record.rs"
+  ],
+  "actual_path": "crates/packaging/src/lib.rs",
+  "actual_line": 37,
+  "actual_sha256": "029c4845a43d492e6ff46c145bd1a9bf2e5fc5e1a5c3cec3d38c5aac0d7be739",
+  "preservation": "Initial tool record contains reported descriptions; complete initial inventory JSON was not separately archived before correction. Final corrected inventory is archived.",
+  "test_counts": "Root physically verified 49 original declarations and 54 fixture hashes before execution; this correction changes consumer metadata only."
+}

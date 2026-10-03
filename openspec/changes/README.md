@@ -147,3 +147,5 @@ Audit collection已按AUDIT-1、tasks 2.6/2.7/2.8/5.8与D131/record/Native ABI�
 PowerControl、关机/重启已按POWER-1/2/3、D99及最新D136/D138核对24项，见[报告](poc-to-target-cutover/reviews/20261003-power-shutdown.md)。正式受权poweroff/reboot与持久关闭协议尚未实现，既有C5 orderly-shutdown覆盖这些缺口，本轮没有重复立项。formal HS未知扩展失败关闭、旧SRST级联、D90后WFI与盘格式Closed分别记录；5项相邻测试声明未运行。最小关机保证已确认，精确wire/停止依赖/资源继续设计，生产apply未开；未生成Cargo缓存。
 
 [Boot ELF离线准入与page template逐项审计](poc-to-target-cutover/reviews/20261003-boot-elf.md)核对26项，确认分配前有界准入、formal入口边界一致性两个P2，分别PROPOSED未实施；Root当前ABI数字漂移补入原文档同步提案。49项唯一既有host tests通过、1项ignored，13条实际producer/allocator观察保全；首次harness配置/锁/metadata失败与OBS提取修正原样保存。没有guest/签名或普通/app/deps执行证据，C5 apply未开。
+
+[Native notes/profile/provenance逐项审计](poc-to-target-cutover/reviews/20261003-native-provenance.md)核对26项，33项唯一既有host tests通过；未确认新的实现缺陷。来源证明当前machine v4/v5域与corpus状态漂移补入原接口同步提案，PROPOSED未实施；完整self/profile/current proof与publication/执行授权分开。137项输入、原日志和harness配置失败/feature零匹配均保全，不代签登录/shell或普通/app/deps运行。

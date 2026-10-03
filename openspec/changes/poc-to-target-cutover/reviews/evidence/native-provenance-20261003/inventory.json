@@ -1,0 +1,1005 @@
+{
+  "scope": "ordinary Native package self-content, supported-profile/notes/ISA-attributes gate, detached build-provenance verification, and stored-record/current-policy admission; inventory only",
+  "atlas": {
+    "opened_project": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "method": "project(open), scoped search/calls around verify_package_provenance/check_package/check_native_candidate",
+    "evidence": [
+      {
+        "query": "verify_package_provenance incoming",
+        "matched": 2,
+        "callers": [
+          "crates/packaging/tests/native_code_variants.rs::Fixture::provider_with_two_variants",
+          "crates/packaging/examples/support/provenance.rs::finish"
+        ],
+        "scope_note": "Focus closure only; Atlas aggregated same-name core/packaging symbols. Physical rg found more callers below."
+      },
+      {
+        "query": "check_package incoming",
+        "callers": [
+          "crates/packaging/src/package_record.rs::check_native_candidate",
+          "crates/package-native-core/src/package_record.rs::check_native_record_current",
+          "crates/packaging/tests/native_code_variants.rs::Fixture::provider_with_two_variants"
+        ],
+        "scope_note": "Focus closure only."
+      },
+      {
+        "query": "check_native_candidate incoming",
+        "callers": [
+          "crates/packaging/src/bootstrap_provision.rs::prepare_image",
+          "crates/packaging/tests/package_record.rs::native_storage_reader_uses_reusable_bounded_scratch",
+          "crates/packaging/tests/package_record.rs::check",
+          "crates/packaging/tests/package_record.rs::trust_content_and_evidence_fail_before_storage_reads"
+        ],
+        "scope_note": "Focus closure only."
+      },
+      {
+        "query": "ProvenanceTrustPolicy",
+        "status": "failed",
+        "detail": "Atlas Focus returned focus_structural_failed after failing to read crates/packaging/src/native_elf.rs; source exists on disk. No consumer absence inferred."
+      }
+    ]
+  },
+  "physical_sources": [
+    {
+      "path": "crates/package-native-core/Cargo.toml",
+      "bytes": 453,
+      "sha256": "9b01b148f2dcf45ec94dc4c5d756d744b26125c68fe1430cd6ed6e0f150b86a5"
+    },
+    {
+      "path": "crates/package-native-core/src/native_attributes.rs",
+      "bytes": 11273,
+      "sha256": "7a85fa9264ef3b937651ffe0a5e8c00ef020cc609a577bbe29ba27cac555aa0c"
+    },
+    {
+      "path": "crates/package-native-core/src/native_elf.rs",
+      "bytes": 15505,
+      "sha256": "16d449fd904bb673e7421df15d3960bb6a0d47da7b1a0b2e7b97a2cf5eae05e2"
+    },
+    {
+      "path": "crates/package-native-core/src/native_profile.rs",
+      "bytes": 1648,
+      "sha256": "a3683704489fda06cb7276312689879615863149ecf9dc2d38c0ce7baf50301b"
+    },
+    {
+      "path": "crates/package-native-core/src/package_record.rs",
+      "bytes": 5957,
+      "sha256": "fd604fb2eea488e76fd1198425531f872774d87651b83cfe6a70773fab170fad"
+    },
+    {
+      "path": "crates/packaging/Cargo.toml",
+      "bytes": 829,
+      "sha256": "ebaa07028df1d0e9b0d268e133220e81122746225995b075ea5bf6108e306234"
+    },
+    {
+      "path": "crates/packaging/src/bootstrap_provision.rs",
+      "bytes": 8603,
+      "sha256": "cfd955162548ab81aec19c927234ce1cc01d0ae6f89514632371f78caaff7dfa"
+    },
+    {
+      "path": "crates/packaging/src/dependency_bindings.rs",
+      "bytes": 32779,
+      "sha256": "20e3ab7da17ee7ac4196bdcb6794d4b28ebe88bd0432f4967300ee11ca3deebf"
+    },
+    {
+      "path": "crates/packaging/src/lib.rs",
+      "bytes": 2389,
+      "sha256": "029c4845a43d492e6ff46c145bd1a9bf2e5fc5e1a5c3cec3d38c5aac0d7be739"
+    },
+    {
+      "path": "crates/packaging/tests/native_notes.rs",
+      "bytes": 9468,
+      "sha256": "ad774e99cdfb3c0cc6c0f2f18971e305d4a513e44d922b1ab4fb66ac0b18dc24"
+    },
+    {
+      "path": "crates/packaging/tests/native_package_contents.rs",
+      "bytes": 14261,
+      "sha256": "c3cca3b727a70d1e9f2c20f0bf73c7e0306e973502e74f966072089e4506386a"
+    },
+    {
+      "path": "crates/packaging/tests/native_provenance.rs",
+      "bytes": 14290,
+      "sha256": "c094ed52672b9b9fd4f24e7e68bcb7b198a9b2f9611100378d1c4e0c1110450b"
+    },
+    {
+      "path": "crates/packaging/tests/package_record.rs",
+      "bytes": 28993,
+      "sha256": "cc2dddd9dbb7fcd0b87bfa15ff0ce37326448c8db480518b5e71d714d82ce1e3"
+    },
+    {
+      "path": "crates/shared/src/build_provenance.rs",
+      "bytes": 19275,
+      "sha256": "74dc0bcf5dca141fed071bc2311b038a63ca954d810ae7ac6e1b2844dd312bf4"
+    },
+    {
+      "path": "crates/shared/src/machine_generation.rs",
+      "bytes": 41897,
+      "sha256": "f934f670e27790c33085596fbcc59052eb008340831d0bccdadb8d065e74fbc6"
+    },
+    {
+      "path": "crates/shared/src/native_notes.rs",
+      "bytes": 22077,
+      "sha256": "95586216e6f1fa12272bc8ccb577e8e73ef3d73eb9999da4d7fe1e41451a4e72"
+    },
+    {
+      "path": "crates/shared/src/native_profile.rs",
+      "bytes": 4921,
+      "sha256": "3aea671bc7edcf963d448c840bd560fe90e76f900c1cee22368d148beaa20468"
+    },
+    {
+      "path": "crates/shared/src/package_record.rs",
+      "bytes": 8795,
+      "sha256": "90833d492573cbbc516a30f65e9c5d52ca81a332c52cdd8276764d7e13bae41a"
+    },
+    {
+      "path": "crates/system-services/src/package_raw.rs",
+      "bytes": 42370,
+      "sha256": "a5006f2119f4673c05edf8359a394a990537bc6f2bb85300c92d268dbc3acef0"
+    },
+    {
+      "path": "docs/architecture/execution/native-elf.md",
+      "bytes": 26272,
+      "sha256": "ddec1a8a682000813585f8744d9430bc52ffe475966d134344e44834cb4e9603"
+    },
+    {
+      "path": "docs/architecture/storage/immutable-package-store.md",
+      "bytes": 17199,
+      "sha256": "d6ed9927288e2d1a5258448b5999ab52942802a281fd05c3c57b8d7f7f5906df"
+    },
+    {
+      "path": "docs/decisions/D066-ipc-and-original-design.md",
+      "bytes": 37280,
+      "sha256": "38884f1b6726ea6c435184c81a6b2a30235b2c8bf49a68515f44dc63a359722b"
+    },
+    {
+      "path": "docs/interfaces/storage-formats/build-provenance-v1.1.md",
+      "bytes": 10755,
+      "sha256": "22582aac30c7c00d5243d17ebd2413b9c65d09187bedc7f4da59e1e4a6565087"
+    },
+    {
+      "path": "docs/interfaces/storage-formats/native-notes-v1.0.md",
+      "bytes": 10965,
+      "sha256": "2949d3ae548ceb59cdbf8b1a3445f6f3f4fddaf20b9861bc727dba084fb4e1e2"
+    },
+    {
+      "path": "docs/interfaces/storage-formats/native-semantic-profile-v1.0.md",
+      "bytes": 7593,
+      "sha256": "bad2b6d6f878bd41c2591404c70fc9c200471604ab6d48d03364149b54f4872f"
+    },
+    {
+      "path": "docs/interfaces/storage-formats/package-manifest-v2.0.md",
+      "bytes": 12573,
+      "sha256": "a6f7fc0e2f699b94ac1482fde0316f0f180e6ea724781ada4ad6fef0cbcd3bad"
+    },
+    {
+      "path": "docs/interfaces/storage-formats/package-object-storage-v1.0.md",
+      "bytes": 5405,
+      "sha256": "f6991799a2a4e48e20c4428765f531876f1ed25c680e1cadac8721a581580400"
+    },
+    {
+      "path": "docs/interfaces/storage-formats/package-record-v1.0.md",
+      "bytes": 6727,
+      "sha256": "d2aa8d386657ac5ee9f380a8f295b879b8feb160626cbda1bba39592d2f18e85"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/machine-provenance-design.md",
+      "bytes": 6628,
+      "sha256": "d6482292f5343b7180d45c46ec8052b37167d65cdafc83befedff3a7c1200984"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "bytes": 1012219,
+      "sha256": "f670f8374a347ef77fde03ab16064a4fd7740b8f8cc1ecad69effbbea65e48c1"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-native-load-path.md",
+      "bytes": 12910,
+      "sha256": "1f74c7b292ce4cb68de500663fe0cd4a6ad0bf2a5c03c76cc27ea133ceb82751"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-package-catalog.md",
+      "bytes": 12067,
+      "sha256": "a6e1193b83bea75e6e4f0099a201d1fb2ab69ce54063eb1357a79b01c36581f9"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "bytes": 321680,
+      "sha256": "4492d4bd9ef12f888201341d82a69c2b9dc19ba432a9d6774bd7c235aaf21e1c"
+    }
+  ],
+  "tests": [
+    {
+      "file": "crates/package-native-core/src/native_attributes.rs",
+      "attribute_line": 229,
+      "attribute": "#[test]",
+      "fn_line": 230,
+      "name": "actual_full_and_sectionless_attributes_pass"
+    },
+    {
+      "file": "crates/package-native-core/src/native_attributes.rs",
+      "attribute_line": 237,
+      "attribute": "#[test]",
+      "fn_line": 238,
+      "name": "envelope_and_length_boundaries_reject"
+    },
+    {
+      "file": "crates/package-native-core/src/native_attributes.rs",
+      "attribute_line": 254,
+      "attribute": "#[test]",
+      "fn_line": 255,
+      "name": "attributes_are_strict_and_defaults_are_explicit"
+    },
+    {
+      "file": "crates/package-native-core/src/native_attributes.rs",
+      "attribute_line": 286,
+      "attribute": "#[test]",
+      "fn_line": 287,
+      "name": "isa_tokens_versions_and_rvc_are_bounded"
+    },
+    {
+      "file": "crates/package-native-core/src/native_attributes.rs",
+      "attribute_line": 302,
+      "attribute": "#[test]",
+      "fn_line": 303,
+      "name": "program_header_geometry_and_missing_or_duplicate_attributes_reject"
+    },
+    {
+      "file": "crates/packaging/tests/native_notes.rs",
+      "attribute_line": 48,
+      "attribute": "#[test]",
+      "fn_line": 49,
+      "name": "linked_rv64_notes_survive_removal_of_all_section_headers"
+    },
+    {
+      "file": "crates/packaging/tests/native_notes.rs",
+      "attribute_line": 69,
+      "attribute": "#[test]",
+      "fn_line": 70,
+      "name": "header_and_program_header_fail_closed"
+    },
+    {
+      "file": "crates/packaging/tests/native_notes.rs",
+      "attribute_line": 112,
+      "attribute": "#[test]",
+      "fn_line": 113,
+      "name": "note_segment_bounds_padding_owner_and_required_set_are_checked"
+    },
+    {
+      "file": "crates/packaging/tests/native_notes.rs",
+      "attribute_line": 172,
+      "attribute": "#[test]",
+      "fn_line": 173,
+      "name": "manifest_checks_exact_object_and_executable_declarations"
+    },
+    {
+      "file": "crates/packaging/tests/native_notes.rs",
+      "attribute_line": 215,
+      "attribute": "#[test]",
+      "fn_line": 216,
+      "name": "nonempty_requirements_are_exact_subsets_not_chosen_providers"
+    },
+    {
+      "file": "crates/packaging/tests/native_package_contents.rs",
+      "attribute_line": 111,
+      "attribute": "#[test]",
+      "fn_line": 112,
+      "name": "actual_notes_manifests_contracts_and_relocations_form_consistent_self_inputs"
+    },
+    {
+      "file": "crates/packaging/tests/native_package_contents.rs",
+      "attribute_line": 176,
+      "attribute": "#[test]",
+      "fn_line": 177,
+      "name": "whole_object_set_and_raw_identity_are_mandatory"
+    },
+    {
+      "file": "crates/packaging/tests/native_package_contents.rs",
+      "attribute_line": 215,
+      "attribute": "#[test]",
+      "fn_line": 216,
+      "name": "mutually_matching_declarations_cannot_override_real_dynamic_facts"
+    },
+    {
+      "file": "crates/packaging/tests/native_package_contents.rs",
+      "attribute_line": 266,
+      "attribute": "#[test]",
+      "fn_line": 267,
+      "name": "entry_roles_and_load_permissions_are_joint_constraints"
+    },
+    {
+      "file": "crates/packaging/tests/native_package_contents.rs",
+      "attribute_line": 311,
+      "attribute": "#[test]",
+      "fn_line": 312,
+      "name": "supported_profile_gate_requires_matching_supported_declarations_and_real_attributes"
+    },
+    {
+      "file": "crates/packaging/tests/native_provenance.rs",
+      "attribute_line": 33,
+      "attribute": "#[test]",
+      "fn_line": 34,
+      "name": "actual_build_records_bind_six_self_revisions_and_preserve_one_to_many_provenance"
+    },
+    {
+      "file": "crates/packaging/tests/native_provenance.rs",
+      "attribute_line": 206,
+      "attribute": "#[test]",
+      "fn_line": 207,
+      "name": "current_policy_and_computed_revision_cannot_be_selected_by_attestation"
+    },
+    {
+      "file": "crates/packaging/tests/native_provenance.rs",
+      "attribute_line": 273,
+      "attribute": "#[test]",
+      "fn_line": 274,
+      "name": "valid_signatures_cannot_bypass_self_checks_or_revision_namespace"
+    },
+    {
+      "file": "crates/packaging/tests/native_provenance.rs",
+      "attribute_line": 316,
+      "attribute": "#[test]",
+      "fn_line": 317,
+      "name": "full_entry_description_is_package_content_and_signatures_cannot_replace_validation"
+    },
+    {
+      "file": "crates/packaging/tests/package_record.rs",
+      "attribute_line": 194,
+      "attribute": "#[test]",
+      "fn_line": 195,
+      "name": "six_actual_native_records_recheck_every_object_and_signed_proof"
+    },
+    {
+      "file": "crates/packaging/tests/package_record.rs",
+      "attribute_line": 255,
+      "attribute": "#[test]",
+      "fn_line": 256,
+      "name": "record_full_golden_framing_and_encoder_zero_write"
+    },
+    {
+      "file": "crates/packaging/tests/package_record.rs",
+      "attribute_line": 355,
+      "attribute": "#[test]",
+      "fn_line": 356,
+      "name": "trust_content_and_evidence_fail_before_storage_reads"
+    },
+    {
+      "file": "crates/packaging/tests/package_record.rs",
+      "attribute_line": 445,
+      "attribute": "#[test]",
+      "fn_line": 446,
+      "name": "current_record_check_keeps_old_snapshot_but_requires_current_trust_and_bytes"
+    },
+    {
+      "file": "crates/packaging/tests/package_record.rs",
+      "attribute_line": 583,
+      "attribute": "#[test]",
+      "fn_line": 584,
+      "name": "actual_storage_must_match_the_same_verified_candidate"
+    },
+    {
+      "file": "crates/packaging/tests/package_record.rs",
+      "attribute_line": 619,
+      "attribute": "#[test]",
+      "fn_line": 620,
+      "name": "native_storage_reader_uses_reusable_bounded_scratch"
+    },
+    {
+      "file": "crates/packaging/tests/package_record.rs",
+      "attribute_line": 712,
+      "attribute": "#[test]",
+      "fn_line": 713,
+      "name": "several_histories_from_one_key_are_ordered_and_all_verified"
+    },
+    {
+      "file": "crates/packaging/tests/package_record.rs",
+      "attribute_line": 750,
+      "attribute": "#[test]",
+      "fn_line": 751,
+      "name": "proof_collection_can_cross_raw_object_capacity_without_growing_record"
+    },
+    {
+      "file": "crates/packaging/tests/package_record.rs",
+      "attribute_line": 774,
+      "attribute": "#[test]",
+      "fn_line": 775,
+      "name": "honest_rehash_and_resign_do_not_skip_native_self_validation"
+    },
+    {
+      "file": "crates/packaging/tests/package_record.rs",
+      "attribute_line": 810,
+      "attribute": "#[test]",
+      "fn_line": 811,
+      "name": "large_declared_evidence_count_is_metadata_not_an_allocation_request"
+    },
+    {
+      "file": "crates/shared/src/build_provenance.rs",
+      "attribute_line": 462,
+      "attribute": "#[test]",
+      "fn_line": 463,
+      "name": "detached_signature_binds_revision_policy_and_every_build_digest"
+    },
+    {
+      "file": "crates/shared/src/build_provenance.rs",
+      "attribute_line": 505,
+      "attribute": "#[test]",
+      "fn_line": 506,
+      "name": "parser_rejects_reserved_signature_and_roster_ambiguity"
+    },
+    {
+      "file": "crates/shared/src/machine_generation.rs",
+      "attribute_line": 686,
+      "attribute": "#[test]",
+      "fn_line": 687,
+      "name": "provenance_policy_rejects_roster_shape_and_invalid_keys"
+    },
+    {
+      "file": "crates/shared/src/machine_generation.rs",
+      "attribute_line": 728,
+      "attribute": "#[test]",
+      "fn_line": 729,
+      "name": "provenance_policy_rejects_boot_role_collisions"
+    },
+    {
+      "file": "crates/shared/src/machine_generation.rs",
+      "attribute_line": 737,
+      "attribute": "#[test]",
+      "fn_line": 738,
+      "name": "provenance_policy_preimage_and_machine_digest_are_complete_and_sensitive"
+    },
+    {
+      "file": "crates/shared/src/machine_generation.rs",
+      "attribute_line": 833,
+      "attribute": "#[test]",
+      "fn_line": 834,
+      "name": "policy_digest_binds_each_bootstrap_catalog_binding_component"
+    },
+    {
+      "file": "crates/shared/src/machine_generation.rs",
+      "attribute_line": 858,
+      "attribute": "#[test]",
+      "fn_line": 859,
+      "name": "generic_manifest_keeps_catalog_encoding_checked_without_c4_shape"
+    },
+    {
+      "file": "crates/shared/src/machine_generation.rs",
+      "attribute_line": 879,
+      "attribute": "#[test]",
+      "fn_line": 880,
+      "name": "canonical_manifest_validates_resource_and_roster"
+    },
+    {
+      "file": "crates/shared/src/machine_generation.rs",
+      "attribute_line": 890,
+      "attribute": "#[test]",
+      "fn_line": 891,
+      "name": "policy_digest_binds_kernel_bootstrap_windows"
+    },
+    {
+      "file": "crates/shared/src/machine_generation.rs",
+      "attribute_line": 923,
+      "attribute": "#[test]",
+      "fn_line": 924,
+      "name": "policy_digest_binds_device_aperture_and_reserves_its_root_branch"
+    },
+    {
+      "file": "crates/shared/src/machine_generation.rs",
+      "attribute_line": 975,
+      "attribute": "#[test]",
+      "fn_line": 976,
+      "name": "policy_digest_binds_the_complete_boot_service_set_profile"
+    },
+    {
+      "file": "crates/shared/src/machine_generation.rs",
+      "attribute_line": 1006,
+      "attribute": "#[test]",
+      "fn_line": 1007,
+      "name": "generated_resource_digest_drift_fails_closed"
+    },
+    {
+      "file": "crates/shared/src/machine_generation.rs",
+      "attribute_line": 1034,
+      "attribute": "#[test]",
+      "fn_line": 1035,
+      "name": "static_policy_shape_rejects_overlap_and_ambiguous_trust_roster"
+    },
+    {
+      "file": "crates/shared/src/native_notes.rs",
+      "attribute_line": 376,
+      "attribute": "#[test]",
+      "fn_line": 377,
+      "name": "abi_roundtrip_and_failure_does_not_write"
+    },
+    {
+      "file": "crates/shared/src/native_notes.rs",
+      "attribute_line": 427,
+      "attribute": "#[test]",
+      "fn_line": 428,
+      "name": "short_output_and_late_invalid_records_never_write"
+    },
+    {
+      "file": "crates/shared/src/native_notes.rs",
+      "attribute_line": 490,
+      "attribute": "#[test]",
+      "fn_line": 491,
+      "name": "imports_empty_and_ordinal_zero_based_roundtrip"
+    },
+    {
+      "file": "crates/shared/src/native_notes.rs",
+      "attribute_line": 510,
+      "attribute": "#[test]",
+      "fn_line": 511,
+      "name": "imports_reject_optional_resource_bad_ordinals_and_tail"
+    },
+    {
+      "file": "crates/shared/src/native_notes.rs",
+      "attribute_line": 536,
+      "attribute": "#[test]",
+      "fn_line": 537,
+      "name": "imports_cover_full_capacity_truncation_unaligned_and_header_drift"
+    },
+    {
+      "file": "crates/shared/src/native_notes.rs",
+      "attribute_line": 574,
+      "attribute": "#[test]",
+      "fn_line": 575,
+      "name": "digest_domains_are_distinct"
+    },
+    {
+      "file": "crates/shared/src/native_profile.rs",
+      "attribute_line": 73,
+      "attribute": "#[test]",
+      "fn_line": 74,
+      "name": "support_is_exact_and_does_not_select_application_entry_contracts"
+    }
+  ],
+  "fixtures": [
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/README.md",
+      "bytes": 7643,
+      "sha256": "bd92494bfd75621781988ceb39be1182b878bad7937deefa8e5d3f1290259336",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/answer.contract",
+      "bytes": 535,
+      "sha256": "566f4200607385c97ac90e0c364d3db0cccfb0924af0d378eb7727cb5ce2966a",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/consumer-no-sections.elf",
+      "bytes": 10275,
+      "sha256": "e12e95fbc93529fcbe0fe2380ad0913d072ab265ebda5afd0cdf5e5b3a9cd2ea",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/consumer-no-sections.manifest",
+      "bytes": 1656,
+      "sha256": "6b9e16ef6c28d938c36e8f7cea9a820dac789bac8c2d7fcb7a9e2f8f7118be52",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/consumer.elf",
+      "bytes": 19928,
+      "sha256": "c6f096992edbf000f40b1798212aa0f3a25a32a060287853e3bc6ee361a13c6f",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/consumer.entry-contract",
+      "bytes": 192,
+      "sha256": "363e74b8bda410af718b25c5ddee09bd9707e1d0c8e81b1237fe102620797e05",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/consumer.manifest",
+      "bytes": 1656,
+      "sha256": "2236ce575a74c3221d0cf407c0c70454171fdffa79b005c16f79298334a70b5c",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider1-no-sections.elf",
+      "bytes": 1356,
+      "sha256": "babde56b21f469f5dab177e82b08590ce3dded4de0b7ed83a2184f4f5643721c",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider1-no-sections.manifest",
+      "bytes": 1128,
+      "sha256": "f53271f55663d176110c69d682c8e37d2fc2bedd82cc4f0fe7989dfcc21787c8",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider1.elf",
+      "bytes": 2808,
+      "sha256": "dfe6af6dd40736b80ebe117eec0c9907c855453f688d7f4a3c76509fe51ccc26",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider1.manifest",
+      "bytes": 1128,
+      "sha256": "6858666f030372f5e7d9a53fefb43dac2aadc4dc28090730d3a8a2eb0b73a60e",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider2-no-sections.elf",
+      "bytes": 1356,
+      "sha256": "e47818f376e0827df785489a82949b05605b716cb528e1429fbb7e74cdb11806",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider2-no-sections.manifest",
+      "bytes": 1128,
+      "sha256": "89754610d09ff287ba9a7648c463cf67365c022943a29ee2524a63dde0e97a0e",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider2.elf",
+      "bytes": 2808,
+      "sha256": "1726bc2d45f3aa9f3eb25494f29bbf3f4efa01a41a1bc035872810ce6adcb0ae",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider2.manifest",
+      "bytes": 1128,
+      "sha256": "07b63a0f5ba587394b7ca9c67fe2f113c313949a5565e7049a72f87aa0b478e4",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/run-startup.py",
+      "bytes": 10501,
+      "sha256": "37db356e8fa99ab551bfce4ea5092f0bc723f4fbcc9e5a15bc9d81a17a19ea82",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/answer.contract",
+      "bytes": 535,
+      "sha256": "566f4200607385c97ac90e0c364d3db0cccfb0924af0d378eb7727cb5ce2966a",
+      "origin": "include_bytes/include_str literal"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/consumer-no-sections.elf",
+      "bytes": 10275,
+      "sha256": "e12e95fbc93529fcbe0fe2380ad0913d072ab265ebda5afd0cdf5e5b3a9cd2ea",
+      "origin": "include_bytes/include_str literal"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/consumer-no-sections.manifest",
+      "bytes": 1656,
+      "sha256": "6b9e16ef6c28d938c36e8f7cea9a820dac789bac8c2d7fcb7a9e2f8f7118be52",
+      "origin": "include_bytes/include_str literal"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/consumer.elf",
+      "bytes": 19928,
+      "sha256": "c6f096992edbf000f40b1798212aa0f3a25a32a060287853e3bc6ee361a13c6f",
+      "origin": "include_bytes/include_str literal"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/consumer.entry-contract",
+      "bytes": 192,
+      "sha256": "363e74b8bda410af718b25c5ddee09bd9707e1d0c8e81b1237fe102620797e05",
+      "origin": "include_bytes/include_str literal"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/consumer.manifest",
+      "bytes": 1656,
+      "sha256": "2236ce575a74c3221d0cf407c0c70454171fdffa79b005c16f79298334a70b5c",
+      "origin": "include_bytes/include_str literal"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider1-no-sections.elf",
+      "bytes": 1356,
+      "sha256": "babde56b21f469f5dab177e82b08590ce3dded4de0b7ed83a2184f4f5643721c",
+      "origin": "include_bytes/include_str literal"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider1-no-sections.manifest",
+      "bytes": 1128,
+      "sha256": "f53271f55663d176110c69d682c8e37d2fc2bedd82cc4f0fe7989dfcc21787c8",
+      "origin": "include_bytes/include_str literal"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider1.elf",
+      "bytes": 2808,
+      "sha256": "dfe6af6dd40736b80ebe117eec0c9907c855453f688d7f4a3c76509fe51ccc26",
+      "origin": "include_bytes/include_str literal"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider1.manifest",
+      "bytes": 1128,
+      "sha256": "6858666f030372f5e7d9a53fefb43dac2aadc4dc28090730d3a8a2eb0b73a60e",
+      "origin": "include_bytes/include_str literal"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider2-no-sections.elf",
+      "bytes": 1356,
+      "sha256": "e47818f376e0827df785489a82949b05605b716cb528e1429fbb7e74cdb11806",
+      "origin": "include_bytes/include_str literal"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider2-no-sections.manifest",
+      "bytes": 1128,
+      "sha256": "89754610d09ff287ba9a7648c463cf67365c022943a29ee2524a63dde0e97a0e",
+      "origin": "include_bytes/include_str literal"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider2.elf",
+      "bytes": 2808,
+      "sha256": "1726bc2d45f3aa9f3eb25494f29bbf3f4efa01a41a1bc035872810ce6adcb0ae",
+      "origin": "include_bytes/include_str literal"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-content/provider2.manifest",
+      "bytes": 1128,
+      "sha256": "07b63a0f5ba587394b7ca9c67fe2f113c313949a5565e7049a72f87aa0b478e4",
+      "origin": "include_bytes/include_str literal"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-notes/carrier-no-sections.elf",
+      "bytes": 1249,
+      "sha256": "6dc5285857bee6df7a5cda5976801ac8b79a5960ff6d39a05b81073d0625fd07",
+      "origin": "include_bytes/include_str literal"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-notes/carrier.elf",
+      "bytes": 2600,
+      "sha256": "43dfdaa877749b75cd4ffb0ee0b3463ed9bfc2ab2d52164d0b9713d10abff9ac",
+      "origin": "include_bytes/include_str literal"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/README.md",
+      "bytes": 5886,
+      "sha256": "b020d888cca20a45832a7ca6d6d6d858153b2bcab5d4acfe12d50dbc96917b8c",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/builder.pub",
+      "bytes": 32,
+      "sha256": "52ee5225c1a3be7bd84636aec491363395ff720a3cdc0be32fa4bccd5be53360",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/builder.record",
+      "bytes": 136,
+      "sha256": "f0c0d897a4013f4c1f63763dbc3adece76742742c65dcbfd579b4b12943f64b9",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/cargo.record",
+      "bytes": 803,
+      "sha256": "72aff3cbfe9f9186497dcfdb7da331c25e72337944894a223a4a6f284b0610be",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/codegen.record",
+      "bytes": 4906,
+      "sha256": "8f9160e81be554ec74e924a2f900783a7636023905c438a55f6570b622432ae5",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/compiler.record",
+      "bytes": 1327,
+      "sha256": "733348186783416558ee069721211dc101b4bcc186ee6505a6590a7225ab1d64",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/consumer-no-sections.provenance",
+      "bytes": 512,
+      "sha256": "461267f8fe2c3ac558bcf3c68dccb9ee631aeef1ebac6b7bf5b86def84bb069c",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/consumer.provenance",
+      "bytes": 512,
+      "sha256": "7fd3ac54fd4d21b4153830b55236aaa48e4b2370289dfe3d538148febb101310",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/environment.record",
+      "bytes": 291,
+      "sha256": "f503904289b340a66092feb18e3489219ab9e1cc3faae1dde7ff3cc9ea8c4c17",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/linker-script.record",
+      "bytes": 167,
+      "sha256": "08fda1f5bd493b23df718400003f9ca6ba0f491eb938fc2eaa1a112399865893",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/provider1-no-sections.provenance",
+      "bytes": 512,
+      "sha256": "89035047c01d277db5b4576bf40fd06e673954d1b1302aa50556b6f59bf3bb4b",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/provider1.provenance",
+      "bytes": 512,
+      "sha256": "babeebac81b349dc7e2ae7d65f004ffea7472d954036b391f34aedbb1a53321d",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/provider2-no-sections.provenance",
+      "bytes": 512,
+      "sha256": "4c225600de44ef7ed94d7d7d8ba377812dede47853d211aa016b823264ecfe9c",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/provider2.provenance",
+      "bytes": 512,
+      "sha256": "b6c17f58111d891dfe6fde35908b4c47be7a723e72cca79beebd34aca435f6c3",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/second-cargo.record",
+      "bytes": 803,
+      "sha256": "89d947754400f3ce038ddc7fffdafeb82ec756f9777721aa944f520e3bd33311",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/second-codegen.record",
+      "bytes": 4906,
+      "sha256": "23e0a9a485a27b86e97928c8948535eead132db35e8295be3f5990d50a84c8dd",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/second-consumer.provenance",
+      "bytes": 512,
+      "sha256": "4a4bf16742fb53419e59abbfea58d66cc397b464680a89650cd6842bfa446d7b",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/second-environment.record",
+      "bytes": 291,
+      "sha256": "9be619a419fcd31b19538b9da75fa19241dfedd77facbf812ac1a2c40f0cece5",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/source-content.record",
+      "bytes": 49223,
+      "sha256": "03ded500d2cc10b4a31b0d1f0d0808d780eac5e2ba585e804f76c75e9a3c3567",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/source-revision.record",
+      "bytes": 1722,
+      "sha256": "ed85984d9017f6cb109d7e98e866787fd555e44e9ab73f632fc4d5b4154da533",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-provenance/target-spec.record",
+      "bytes": 912,
+      "sha256": "566dd3a2610bad81f67883fc3d8700ec634ccdff8a42e0d1260319c36fef14a3",
+      "origin": "macro-expanded fixture directory"
+    },
+    {
+      "path": "crates/shared/tests/fixtures/package-manifest-v2.bin",
+      "bytes": 2672,
+      "sha256": "9007717e9616221732dfc23ca39f76172a03645e26ebdc93037f5beac23fe75f",
+      "origin": "include_bytes/include_str literal"
+    }
+  ],
+  "fixture_macro_directories": [
+    "crates/packaging/tests/fixtures/native-content/ (macro-expanded names; see listed corpus directory)",
+    "crates/packaging/tests/fixtures/native-provenance/ (macro-expanded names; see listed corpus directory)"
+  ],
+  "consumers": [
+    {
+      "path": "crates/package-native-core/src/package_record.rs",
+      "entrypoints": [
+        "check_native_candidate",
+        "check_native_record_current"
+      ],
+      "next": "shared no_std implementation; full immutable self objects undergo profile gate; attestations verify against independently supplied current policy/revision; checks package object and provenance mappings."
+    },
+    {
+      "path": "crates/packaging/src/bootstrap_provision.rs",
+      "entrypoint": "prepare_image",
+      "next": "calls packaging::package_record::check_native_candidate."
+    },
+    {
+      "path": "crates/packaging/src/dependency_bindings.rs",
+      "entrypoint": "dependency binding admission",
+      "next": "for each parsed input calls native_profile::check_package and verify_package_provenance with generation epoch/keys before graph binding."
+    },
+    {
+      "path": "crates/system-services/src/package_raw.rs",
+      "entrypoint": "winner record provenance path",
+      "next": "when current_trust is Some checks package_native_core::native_profile::check_package; adjacent AttestationWalk validates each provenance blob using independent current trust."
+    },
+    {
+      "path": "crates/package-native-core/src/native_elf.rs",
+      "entrypoint": "check_package_contents",
+      "next": "same full immutable self object set: manifest object hash checks; ELF declarations/notes-vs-manifest, load recipe, dynamic/import/contract/export and entry-role checks; does not itself establish profile admission or provenance."
+    },
+    {
+      "path": "crates/packaging/src/lib.rs",
+      "entrypoints": [
+        "pub use package_native_core::{native_dynamic, native_elf, native_load, native_profile, package_record};"
+      ],
+      "next": "Packaging exposes the package-native-core modules directly via re-export; there are no crates/packaging/src/native_elf.rs, native_profile.rs, or package_record.rs wrapper files. Callers in packaging use these re-exported APIs; implementations are in crates/package-native-core."
+    }
+  ],
+  "cargo": {
+    "package-native-core": "no_std shared core dependencies: blake3 default-features=false; object 0.36.7 default-features=false features read_core,elf,unaligned; shared path with machine-generation, raw-store-format, package-format features.",
+    "packaging": "depends on package-native-core path, blake3, ed25519-dalek pkcs8, object 0.36.7 default-features=false with read_core,elf,unaligned; shared with machine-generation, raw-store-format, package-format; dev-dependency scriptos-system-services. No feature-gated optional dependency declaration in these manifests."
+  },
+  "contracts": [
+    {
+      "path": "docs/interfaces/storage-formats/build-provenance-v1.1.md",
+      "role": "canonical detached attestation encoding, trust verification and provenance separation from PackageRevision; §3 and §5 ordinary Native call boundary."
+    },
+    {
+      "path": "docs/interfaces/storage-formats/native-notes-v1.0.md",
+      "role": "ELF note carrier/descriptor and self-content cross-check; §134 onward joint self-content checks; declaration acceptance is separate from profile/provenance."
+    },
+    {
+      "path": "docs/interfaces/storage-formats/native-semantic-profile-v1.0.md",
+      "role": "supported ordinary profile and actual RISC-V attributes; profile gate composition and result boundary."
+    },
+    {
+      "path": "docs/interfaces/storage-formats/package-record-v1.0.md",
+      "role": "stored record schema and revision-bound current checks."
+    },
+    {
+      "path": "docs/interfaces/storage-formats/package-object-storage-v1.0.md",
+      "role": "object mappings/read verification interface."
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/machine-provenance-design.md",
+      "role": "provenance trust policy design and generation/current-trust boundary."
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "role": "D92/NATIVE-1 overall program contract and current implementation/status ledger; package-native-core architecture in plan section."
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "role": "authoritative task sequence; implementation/design status and related task acceptance."
+    },
+    {
+      "path": "docs/decisions/D066-ipc-and-original-design.md",
+      "role": "D92 decision authority; ordinary package identity/provenance boundary. Package-catalog audit cites this file as D92 source."
+    },
+    {
+      "path": "docs/architecture/storage/immutable-package-store.md",
+      "role": "Package Store architectural contract, current record and verification layering."
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-native-load-path.md",
+      "role": "prior audit boundary and parser/load-plan findings; audit says packaging reexports package_native_core and points to this core for parser source."
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-package-catalog.md",
+      "role": "prior package catalog review boundary; P05/P14 and record current gate overlap."
+    }
+  ],
+  "prior_audit_overlap": {
+    "package-catalog-20261003": "P05/P14 inventory/report covers stored record/current catalog gate and record policy/current support at catalog boundary. This inventory references overlap and does not restate catalog 143 test corpus.",
+    "native-load-path-20261003": "prior load-path evidence addresses parser/recipe/load execution path. This inventory boundary is host/core package self-content and profile admission before/alongside provenance, including notes and attributes fact consumers.",
+    "dependency-native-load-20261003": "prior dependency-native-load report covers dependency graph/load closure consumers. This inventory only records dependency binding call sites to ordinary profile/provenance gate as a consumer edge.",
+    "boot-trust-20261003": "prior boot-trust report covers boot trust and boot evidence; this inventory covers independent build-provenance roster/epoch inputs and ordinary package trust policy use, without re-auditing boot trust.",
+    "next_nonduplicative_scope": "Joint review of notes/profile/ISA attributes and full-self provenance admission, including real host and Native consumers; distinguish ordinary package checks from publication/catalog/boot authority."
+  },
+  "limitations": [
+    "Atlas results are Focus/closure bounded; physical rg and source reads establish additional call sites.",
+    "No tests, compilation, source/docs/Git edits, key reads, or cache cleanup were performed."
+  ],
+  "corrections": [
+    {
+      "reason": "physical path audit correction",
+      "removed_nonexistent_paths": [
+        "crates/packaging/src/native_elf.rs",
+        "crates/packaging/src/native_profile.rs",
+        "crates/packaging/src/package_record.rs"
+      ],
+      "physical_reexport": "crates/packaging/src/lib.rs:37-39",
+      "lib_sha256": "029c4845a43d492e6ff46c145bd1a9bf2e5fc5e1a5c3cec3d38c5aac0d7be739",
+      "lib_bytes": 2389
+    }
+  ],
+  "host_verification": {
+    "harness": "../provenance-host/",
+    "results": "../provenance-host/test-summary.json",
+    "source_lock_and_command_capture": "../provenance-host/runs.json"
+  },
+  "physical_path_correction_note": "crates/packaging/src/lib.rs directly pub uses package_native_core modules; there are no packaging/src/native_elf.rs, native_profile.rs, or package_record.rs wrapper files."
+}

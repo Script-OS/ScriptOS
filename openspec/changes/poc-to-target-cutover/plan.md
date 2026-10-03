@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-03，Native notes/profile/provenance）**：按tasks4.2/4.3、5.3及接口核对26项。[逐项报告与原始证据](reviews/20261003-native-provenance.md)未确认新的实现缺陷；来源证明当前machine digest v4/v5域与corpus状态漂移补入原Native接口同步提案，仍PROPOSED未实施。33项唯一既有host tests通过，38个非harness package tuple与根锁一致；原配置失败/feature零匹配保全，不以局部host准入代签publication、ordinary launch、登录/shell或/app/deps运行。OS实现、原任务与权威正文未改，C5 apply不变。
+
 **当前独立审计（2026-10-03，Boot ELF）**：按BOOT-1、tasks2.2/5.8与D126/boot-bundle/kernel-bootstrap核对26项。[逐项报告与原始证据](reviews/20261003-boot-elf.md)确认分配前有界准入及formal入口aligned bounds两个P2，分别PROPOSED未实施；Root当前ABI数字补入原文档同步项目。49项唯一既有host tests通过、1项真实ELF ignored，13条原producer/allocator观察保全；入口补零来源仅记policy待明确，不混入确认修复。未改OS实现、原tasks或权威正文，无QEMU/签名/普通用户运行，C5 apply不变。
 
 **当前独立审计（2026-10-03，D121平台清单）**：按DEV-1/MM-1/BOOT-1接缝核对28项。[报告与证据](reviews/20261003-platform-inventory.md)确认DTB严格准入、相邻RAM联集保留区、拓扑/IRQ节点保留及MMIO owner隔离四组P2，均PROPOSED未实施。21项既有host tests与22条真实parser/pure-ledger观察；真实QEMU DTB仅导出/解析，不代签OS启动或C6资源矩阵。未改OS实现、原tasks或权威正文，C5 apply不变。
