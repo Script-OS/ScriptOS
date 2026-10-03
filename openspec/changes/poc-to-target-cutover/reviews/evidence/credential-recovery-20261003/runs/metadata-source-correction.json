@@ -1,0 +1,17 @@
+{
+  "utc": "2026-10-03T00:00:43.160897+00:00",
+  "head": "e20740efc55f5a0ef5e3bed14fcf189632c7a6da",
+  "correction": "The pre-run FILES list named crates/shared/src/credential_boot.rs, which does not exist. Its recorded null value is absence metadata, not a SHA-256 digest or source-integrity proof. The credential boot contract constants are in crates/shared/src/system_boot.rs.",
+  "missing_path": "crates/shared/src/credential_boot.rs",
+  "missing_path_sha256": null,
+  "actual_related_source": "crates/shared/src/system_boot.rs",
+  "actual_related_source_sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+  "cargo_rerun": false,
+  "raw_logs_modified": false,
+  "original_metadata_preserved": [
+    "pre-run.json",
+    "runner.py",
+    "runner-final.json",
+    "commands.json"
+  ]
+}

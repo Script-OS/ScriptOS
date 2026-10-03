@@ -1,0 +1,86 @@
+{
+  "raw_files_checked": 50,
+  "raw_byte_files": 50,
+  "raw_eof_diagnostics": [
+    {
+      "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/decision-160-input.md",
+      "rc": 3,
+      "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/decision-160-input.md:60: new blank line at EOF.",
+      "stderr": ""
+    },
+    {
+      "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/decision-165-input.md",
+      "rc": 3,
+      "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/decision-165-input.md:45: new blank line at EOF.",
+      "stderr": ""
+    },
+    {
+      "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/decision-422-input.md",
+      "rc": 3,
+      "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/decision-422-input.md:10: new blank line at EOF.",
+      "stderr": ""
+    },
+    {
+      "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/decision-438-input.md",
+      "rc": 3,
+      "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/decision-438-input.md:8: new blank line at EOF.",
+      "stderr": ""
+    },
+    {
+      "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/identity-1-task-input.md",
+      "rc": 3,
+      "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/identity-1-task-input.md:12: new blank line at EOF.",
+      "stderr": ""
+    },
+    {
+      "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/runs/01.stdout",
+      "rc": 3,
+      "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/runs/01.stdout:13: new blank line at EOF.",
+      "stderr": ""
+    },
+    {
+      "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/runs/02.stdout",
+      "rc": 3,
+      "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/runs/02.stdout:11: new blank line at EOF.",
+      "stderr": ""
+    },
+    {
+      "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/runs/03.stdout",
+      "rc": 3,
+      "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/runs/03.stdout:7: new blank line at EOF.",
+      "stderr": ""
+    },
+    {
+      "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/runs/04.stdout",
+      "rc": 3,
+      "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/runs/04.stdout:7: new blank line at EOF.",
+      "stderr": ""
+    },
+    {
+      "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/runs/05.stdout",
+      "rc": 3,
+      "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/runs/05.stdout:10: new blank line at EOF.",
+      "stderr": ""
+    },
+    {
+      "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/runs/06.stdout",
+      "rc": 3,
+      "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/runs/06.stdout:11: new blank line at EOF.",
+      "stderr": ""
+    },
+    {
+      "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/runs/07.stdout",
+      "rc": 3,
+      "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/runs/07.stdout:6: new blank line at EOF.",
+      "stderr": ""
+    },
+    {
+      "file": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/runs/08.stdout",
+      "rc": 3,
+      "stdout": "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/runs/08.stdout:10: new blank line at EOF.",
+      "stderr": ""
+    }
+  ],
+  "nonraw_text_files_checked": 10,
+  "nonraw_findings": []
+}

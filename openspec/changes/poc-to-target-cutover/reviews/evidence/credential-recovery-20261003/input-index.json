@@ -1,0 +1,372 @@
+{
+  "input_head": "e20740efc55f5a0ef5e3bed14fcf189632c7a6da",
+  "git_blob_references": [
+    {
+      "source_path": "Cargo.lock",
+      "bytes": 11919,
+      "sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/packaging/Cargo.toml",
+      "bytes": 829,
+      "sha256": "ebaa07028df1d0e9b0d268e133220e81122746225995b075ea5bf6108e306234",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/packaging/src/credential_root.rs",
+      "bytes": 12898,
+      "sha256": "67b70b922f7446e29a592977bc7f85fc65f0f2ac52b1d44215108d7b2ed1d15a",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/packaging/src/credential_root_tests.rs",
+      "bytes": 15837,
+      "sha256": "0864ed0a9954600492527c09748e00d84c4025333754ecbaa166951827e6acb1",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/packaging/src/root_elf.rs",
+      "bytes": 94378,
+      "sha256": "70076b6ee1d9bb1b4a8bbecd6cd4974d275f8b1ae341f952b1b801761712d176",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/packaging/tests/credential_enrollment_durable.rs",
+      "bytes": 16278,
+      "sha256": "d4f374e64ad5af5244306803a32f8b389e94db6313ccf40db27ec9f569bd352f",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/runtime-native/credential-linker.ld",
+      "bytes": 2894,
+      "sha256": "3b076f49f90b6937006a8cd63fbed6dad727c6a0e08f3b2187dc935188d6bf3c",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/shared/Cargo.toml",
+      "bytes": 968,
+      "sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/shared/src/credential_enrollment.rs",
+      "bytes": 10421,
+      "sha256": "a0d423b9044a81d2400de45a0a4f6adf8c0bb28a1f030efd94d6898a615ed4bd",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/shared/src/credential_record.rs",
+      "bytes": 10044,
+      "sha256": "2d8789f503649a227999f08852d8d9e70589c6249c010d64f736d512c93d2033",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/shared/src/identity_creation.rs",
+      "bytes": 14090,
+      "sha256": "a4b9c0a20d1efddebab003922eb88cb5a0c18ee52c0f8af03f25b174793e3fe7",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/shared/src/kernel_abi.rs",
+      "bytes": 192699,
+      "sha256": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/shared/src/memory_security.rs",
+      "bytes": 731,
+      "sha256": "8f3f1c270cbc4bb1b36159d8298b7790d04d6581639aedef4420707162ad8f1a",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/shared/src/raw_store_service.rs",
+      "bytes": 168796,
+      "sha256": "53e146e1832d1a29a66c1321b10ffeb7cf59377055a5bf6ccf6cb695f1275372",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/shared/src/system_boot.rs",
+      "bytes": 163739,
+      "sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/shared/tests/credential_boot.rs",
+      "bytes": 5891,
+      "sha256": "98ca973142e0b3c86a6394996687ea0d8df21bbb066f75545c417dd64618008d",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/shared/tests/credential_enrollment.rs",
+      "bytes": 21452,
+      "sha256": "1303d3317b34a28d17099cccd16fa0d134d7a82bbac284227c5afd90ebab529c",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/shared/tests/credential_identity_binding.rs",
+      "bytes": 5614,
+      "sha256": "2c3d6f100215b00a6baf8a769d540b52a32470faf6f27c3fffe281f7b3f78db5",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/shared/tests/credential_record.rs",
+      "bytes": 13775,
+      "sha256": "92add02a63bffce5d16cafc1b2153d3d810b1d10a84c8187fe5733ba17809839",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/sos-kernel/src/boot_generation.rs",
+      "bytes": 855824,
+      "sha256": "93a869bba92c0b178baafe52b40104c497c91f3cf54d8e7dffeec39fdf5d780f",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/sos-kernel/src/memory_control.rs",
+      "bytes": 227603,
+      "sha256": "8b28e227a9fff96cf6f34ac7a4e5b3a0459edbce9c86ee7b48afee7fa52d0b94",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/sos-kernel/src/production_runtime.rs",
+      "bytes": 854118,
+      "sha256": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/sos-kernel/src/production_runtime_c4.rs",
+      "bytes": 10332,
+      "sha256": "e0b7dd4961e60a36c109b714a71f8582914f1be27b46f7b8054889c1d920ded7",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/system-services/Cargo.toml",
+      "bytes": 1879,
+      "sha256": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/system-services/src/bin/credential.rs",
+      "bytes": 7980,
+      "sha256": "cdcc3de7decaa32d70a55808c54e4b6175cb53997a68695af28a96f61c3398c2",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/system-services/src/bin/raw-store.rs",
+      "bytes": 196129,
+      "sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/system-services/src/boot_invocation.rs",
+      "bytes": 7453,
+      "sha256": "337864400ca8ab131ff9ccd3c88d4dbeaf543b4f31253664876da46064db6c7a",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/system-services/src/credential_recovery.rs",
+      "bytes": 10601,
+      "sha256": "04cae1982f3911dfabeb7d7f2d833d9609b1b20fcf73e5e3129f68bbe7d62073",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/system-services/src/credential_recovery_tests.rs",
+      "bytes": 14154,
+      "sha256": "3b91ca019d228e86950044d5e71bc88ebb6a655837eca4914f2b94e847e83ef4",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/system-services/src/credential_runtime.rs",
+      "bytes": 18532,
+      "sha256": "36171b7683bde0fd6b20ece0926156f17ff99003a6474f2b3990309e1e7d28d9",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "crates/system-services/src/credential_runtime_tests.rs",
+      "bytes": 28087,
+      "sha256": "ea5f1c4df504d677c542d2620e086e9d00486e0cf4906b52f40d1df1c8cd274a",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "docs/architecture/index.md",
+      "bytes": 21260,
+      "sha256": "756b37ce087994fbd07df524687ceb7a84ced9634090b9a8458eda0f06eb8998",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "docs/architecture/system-services/identity-and-credentials.md",
+      "bytes": 34616,
+      "sha256": "aa256091aa3e816412fd6c38d3af198582386066da488b3151535aeca45faf1b",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "docs/decisions/D117-identity-and-credentials.md",
+      "bytes": 3570,
+      "sha256": "f23e599bca59e0a72c28c0da414b4c53d153c4b886ed3d54393809f7b0223c77",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "docs/decisions/D128-interactive-activation.md",
+      "bytes": 3251,
+      "sha256": "1b75aaf962d0b0d17db638911c7fcb3f07f3aaa04edfe24045e0d1b0d85a5c53",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "docs/interfaces/service-protocols/credential-security-v1.0.md",
+      "bytes": 9396,
+      "sha256": "a0ef860f7133e13af4eefec94d2342483197992414b3d3e3c3752de57f36c368",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "docs/interfaces/storage-formats/credential-enrollment-journal-v1.0.md",
+      "bytes": 5955,
+      "sha256": "3aa04262a872cbd8a8092eea5cfc5d01f226e5aa3e7ca27bd6aa0c07bfea40ed",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "docs/interfaces/storage-formats/credential-record-v1.0.md",
+      "bytes": 5383,
+      "sha256": "f7a6e685d8b6af330104240024d729981c53e8042b76b259860bd51945d627f8",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "docs/roadmap/milestones/m1.md",
+      "bytes": 22805,
+      "sha256": "92f37d32bc9610c63a5c5eb4e49ff1ee141f0ebc6602e1266f7d12b2789ee5f3",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "machines/qemu-virt-m1-c3.rs",
+      "bytes": 95141,
+      "sha256": "c67e11397dc84fbae3f08d2e00917323dc64c50f1c8090c194afd72a3d6a3185",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md",
+      "bytes": 10803,
+      "sha256": "e0dd4ce2f4538de8239b745fb84d6f988eee08fb392054a4f320281fd2c6fbe6",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "openspec/changes/poc-to-target-cutover/decision-review-2026-09-08.md",
+      "bytes": 1517329,
+      "sha256": "70bd72d99b4f1777f8c34503e70e688e2af18d144607c6c223b40818fa1b9395",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md",
+      "bytes": 23524,
+      "sha256": "a9701ad19eb071a8691f7e6d32c3da4e10018066b122ea0931065602a2892c8d",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "bytes": 986848,
+      "sha256": "bce78a9a0d663ba1bb4f757ac9b62ec694f005a146607b0c0c1fb7bab597975d",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "bytes": 320582,
+      "sha256": "dfcac6da43b9304e567359896acc1bb3f4153ce96422708b35dada4d5777cb74",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "openspec/config.yaml",
+      "bytes": 1752,
+      "sha256": "91002cd104247c208c046152a28c40560f0ffdee2574f7690e129c70560cb39d",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "openspec/dev/implementation-guidelines.md",
+      "bytes": 13505,
+      "sha256": "b157404214ff4bf27bbcbe39030b97d6ba154ce90413a702504e95afd67955b9",
+      "storage": "baseline Git blob reference"
+    },
+    {
+      "source_path": "openspec/project.md",
+      "bytes": 3740,
+      "sha256": "ac0b102a608d77c5df52959ce6d6e3c3d1d24815a257a504d0d13a75747d2df5",
+      "storage": "baseline Git blob reference"
+    }
+  ],
+  "preserved_original_documents": [
+    {
+      "source_path": "docs/interfaces/service-protocols/credential-security-v1.0.md",
+      "evidence_path": "inputs/docs/interfaces/service-protocols/credential-security-v1.0.md",
+      "bytes": 9396,
+      "sha256": "a0ef860f7133e13af4eefec94d2342483197992414b3d3e3c3752de57f36c368"
+    },
+    {
+      "source_path": "docs/interfaces/storage-formats/credential-record-v1.0.md",
+      "evidence_path": "inputs/docs/interfaces/storage-formats/credential-record-v1.0.md",
+      "bytes": 5383,
+      "sha256": "f7a6e685d8b6af330104240024d729981c53e8042b76b259860bd51945d627f8"
+    },
+    {
+      "source_path": "docs/architecture/system-services/identity-and-credentials.md",
+      "evidence_path": "inputs/docs/architecture/system-services/identity-and-credentials.md",
+      "bytes": 34616,
+      "sha256": "aa256091aa3e816412fd6c38d3af198582386066da488b3151535aeca45faf1b"
+    }
+  ],
+  "source_slices": [
+    {
+      "source_path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "evidence_path": "identity-1-task-input.md",
+      "start_marker": "### IDENTITY-1 ",
+      "stop_marker": "### PKG-1 ",
+      "full_source_sha256": "bce78a9a0d663ba1bb4f757ac9b62ec694f005a146607b0c0c1fb7bab597975d",
+      "bytes": 2150,
+      "sha256": "8f6e58d28b529236f9edd6772c73873552d580cc3832d16e76ecb2d7bb8d3790"
+    },
+    {
+      "source_path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "evidence_path": "task-5.4-input.md",
+      "start_marker": "- [x] 5.4 ",
+      "stop_marker": "- [x] 5.5 ",
+      "full_source_sha256": "dfcac6da43b9304e567359896acc1bb3f4153ce96422708b35dada4d5777cb74",
+      "bytes": 60943,
+      "sha256": "fd08c918260b184e4de83e54e51c64b25c7432975931f0f83b7dd0201f5bda8c"
+    },
+    {
+      "source_path": "openspec/changes/poc-to-target-cutover/decision-review-2026-09-08.md",
+      "evidence_path": "decision-160-input.md",
+      "start_marker": "## 160. ",
+      "stop_marker": "## 161. ",
+      "full_source_sha256": "70bd72d99b4f1777f8c34503e70e688e2af18d144607c6c223b40818fa1b9395",
+      "bytes": 5197,
+      "sha256": "64bf40cc1618a39de98ad148812ce98b60d8c9922b5aa84d6f0c36165eaaa820"
+    },
+    {
+      "source_path": "openspec/changes/poc-to-target-cutover/decision-review-2026-09-08.md",
+      "evidence_path": "decision-165-input.md",
+      "start_marker": "## 165. ",
+      "stop_marker": "## 166. ",
+      "full_source_sha256": "70bd72d99b4f1777f8c34503e70e688e2af18d144607c6c223b40818fa1b9395",
+      "bytes": 3797,
+      "sha256": "f04252118b5898f019532e17b8bf039f0c23f26040b156d5f9e00c7048d8c676"
+    },
+    {
+      "source_path": "openspec/changes/poc-to-target-cutover/decision-review-2026-09-08.md",
+      "evidence_path": "decision-422-input.md",
+      "start_marker": "## 422. ",
+      "stop_marker": "## 423. ",
+      "full_source_sha256": "70bd72d99b4f1777f8c34503e70e688e2af18d144607c6c223b40818fa1b9395",
+      "bytes": 2216,
+      "sha256": "b028da4558c3fd8eca6a905259bd965b2226903cb1e9e33ef8fa1244c733daa2"
+    },
+    {
+      "source_path": "openspec/changes/poc-to-target-cutover/decision-review-2026-09-08.md",
+      "evidence_path": "decision-438-input.md",
+      "start_marker": "## 438. ",
+      "stop_marker": "## 439. ",
+      "full_source_sha256": "70bd72d99b4f1777f8c34503e70e688e2af18d144607c6c223b40818fa1b9395",
+      "bytes": 1674,
+      "sha256": "6115a8bbe560f7a4e19d4a1dcaa9cc1b6ab523589061755cebebdc4d5a96d9d5"
+    }
+  ],
+  "missing_original_runner_source_paths": [
+    "crates/shared/src/credential_boot.rs"
+  ]
+}

@@ -1,0 +1,13 @@
+
+running 8 tests
+test independently_assembled_golden_record_parses ... ok
+test encode_preflights_without_modifying_output ... ok
+test encode_round_trip_and_empty_window_are_canonical ... ok
+test parse_rejects_unknown_or_noncanonical_profile_values ... ok
+test parse_rejects_length_magic_revision_type_and_reserved_bytes ... ok
+test parse_rejects_zero_required_references_and_identifiers ... ok
+test window_boundaries_and_state_rules_are_enforced ... ok
+test successor_state_matrix_and_immutable_revision_rules ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

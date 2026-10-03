@@ -1,0 +1,48 @@
+{
+  "index": 5,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "scriptos-system-services",
+    "--lib",
+    "credential_recovery::tests::",
+    "--",
+    "--nocapture"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/credential-recovery-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "utc_start": "2026-10-02T23:52:53.191969+00:00",
+  "utc_end": "2026-10-02T23:52:59.218125+00:00",
+  "rc": 0,
+  "stdout_file": "05.stdout",
+  "stderr_file": "05.stderr",
+  "stdout_sha256": "6e506e457bcca24e25700a0584c736dc55a894f50ce2d02b84f48a5dcf0662d5",
+  "stderr_sha256": "4c323e9358b3fb289151d2ab68c2f1b84509010eefc2fe71432bbc13a288f550",
+  "actual_test_cases": [
+    {
+      "name": "credential_recovery::tests::wrong_object_hash_lengths_and_corrupt_credential_fail_closed",
+      "status": "ok"
+    },
+    {
+      "name": "credential_recovery::tests::identity_store_event_and_snapshot_must_match_every_reply",
+      "status": "ok"
+    },
+    {
+      "name": "credential_recovery::tests::head_budget_is_enforced_before_child_reads_and_never_returns_empty",
+      "status": "ok"
+    },
+    {
+      "name": "credential_recovery::tests::every_source_failure_erases_old_and_partially_written_secret_state",
+      "status": "ok"
+    },
+    {
+      "name": "credential_recovery::tests::complete_prefix_preserves_pending_terminal_and_capacity",
+      "status": "ok"
+    }
+  ],
+  "stdout_sha256_verified": "6e506e457bcca24e25700a0584c736dc55a894f50ce2d02b84f48a5dcf0662d5"
+}

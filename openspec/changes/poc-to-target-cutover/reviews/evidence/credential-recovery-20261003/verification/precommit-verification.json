@@ -1,0 +1,13 @@
+{
+  "argv": [
+    "python3",
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/verify-evidence.py"
+  ],
+  "start_utc": "2026-10-03T00:08:51.840448+00:00",
+  "end_utc": "2026-10-03T00:08:52.570541+00:00",
+  "rc": 0,
+  "stdout": "{\"verified\": true, \"files\": 68, \"git_input_references\": 48, \"commands\": 8, \"passed_unique_existing_tests\": 34, \"ignored_tests\": 1, \"durable_cas_snapshots\": 64, \"clause_rows\": 24, \"owned_target_absent\": true, \"new_tests\": 0, \"hardware_run\": false}\n",
+  "stderr": "",
+  "observed_manifest_sha256": "6bd992e64c80191c1bcda8339fa474d3f1288f187b35b620cbc2c09b257434e6",
+  "scope": "Read-only verification before adding this observation. Manifest is regenerated afterward and reverified; no Cargo, guest, formal ELF or cross execution."
+}

@@ -1,0 +1,11 @@
+
+running 6 tests
+test credential_runtime::tests::mm_pending_is_bounded_same_request_and_each_window_has_distinct_binding ... ok
+test credential_runtime::tests::identity_timeout_and_close_errors_reap_same_invocation_and_reject_late_success ... ok
+test credential_runtime::tests::failed_snapshot_erases_owned_control_metadata_without_starting_a_provider ... ok
+test credential_runtime::tests::failed_terminal_never_reads_or_scrubs_unknown_raw_owner ... ok
+test credential_runtime::tests::actual_descriptors_restore_empty_and_prepared_histories_and_erase_both_pages ... ok
+test credential_runtime::tests::credential_raw_hash_and_identity_observation_errors_cannot_publish_recovery ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 195 filtered out; finished in 0.01s
+

@@ -1,0 +1,132 @@
+{
+  "status": "passed within explicit raw-byte EOF exclusions",
+  "openspec_strict": [
+    {
+      "command": "openspec validate credential-recovery-contract-reconciliation --strict",
+      "argv": [
+        "openspec",
+        "validate",
+        "credential-recovery-contract-reconciliation",
+        "--strict"
+      ],
+      "rc": 0,
+      "started_utc": "2026-10-03T00:04:25.417420+00:00",
+      "finished_utc": "2026-10-03T00:04:25.638966+00:00",
+      "stdout_file": "delivery/strict-child.stdout",
+      "stderr_file": "delivery/strict-child.stderr"
+    },
+    {
+      "command": "openspec validate poc-to-target-cutover --strict",
+      "argv": [
+        "openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict"
+      ],
+      "rc": 0,
+      "started_utc": "2026-10-03T00:04:25.639232+00:00",
+      "finished_utc": "2026-10-03T00:04:25.781346+00:00",
+      "stdout_file": "delivery/strict-umbrella.stdout",
+      "stderr_file": "delivery/strict-umbrella.stderr"
+    }
+  ],
+  "report_rows": {
+    "count": 24,
+    "exact_C01_through_C24": true
+  },
+  "local_links": {
+    "checked": 21,
+    "broken": [],
+    "sources": [
+      "openspec/changes/poc-to-target-cutover/reviews/20261003-credential-recovery.md",
+      "openspec/changes/credential-recovery-contract-reconciliation/proposal.md",
+      "openspec/changes/credential-recovery-contract-reconciliation/design.md",
+      "openspec/changes/credential-recovery-contract-reconciliation/tasks.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/credential-recovery-evidence-inventory.md",
+      "openspec/changes/README.md added lines",
+      "openspec/changes/README.md added lines",
+      "openspec/changes/README.md added lines",
+      "openspec/changes/poc-to-target-cutover/plan.md added lines",
+      "openspec/changes/poc-to-target-cutover/plan.md added lines"
+    ],
+    "README_plan_added_lines": {
+      "openspec/changes/README.md": 3,
+      "openspec/changes/poc-to-target-cutover/plan.md": 2
+    },
+    "anchors_checked": false
+  },
+  "test_summary_reconciliation": {
+    "matched": true,
+    "commands": 8,
+    "passed": 34,
+    "ignored": 1,
+    "new_tests": 0,
+    "ignored_test_name": "formal_credential_elf_builds_the_complete_original_root_artifact",
+    "raw_stdout_contains_ignored_name": true,
+    "ignore_source_declaration_present": true,
+    "raw_stderr_contains_64_CAS": true,
+    "durable_boundary": "64 Credential Head CAS snapshots observed; report does not claim provider/service reply-loss retry evidence."
+  },
+  "scope": {
+    "crates_docs_tracked_staged_no_diff": true,
+    "source_doc_diffs": [],
+    "tracked_changed_paths": [
+      "openspec/changes/README.md",
+      "openspec/changes/poc-to-target-cutover/plan.md"
+    ],
+    "staged_paths": [],
+    "proposal_tasks_unchecked": 4,
+    "proposal_tasks_checked": 0,
+    "no_new_apply": true,
+    "untracked_project_paths": [
+      "openspec/changes/credential-recovery-contract-reconciliation/",
+      "openspec/changes/poc-to-target-cutover/reviews/20261003-credential-recovery.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/"
+    ]
+  },
+  "whitespace": {
+    "tracked_checks": [
+      {
+        "command": "git diff --check",
+        "rc": 0,
+        "started_utc": "2026-10-03T00:07:11.456532+00:00",
+        "finished_utc": "2026-10-03T00:07:11.469367+00:00",
+        "stdout_file": "delivery/tracked-worktree.stdout",
+        "stderr_file": "delivery/tracked-worktree.stderr"
+      },
+      {
+        "command": "git diff --cached --check",
+        "rc": 0,
+        "started_utc": "2026-10-03T00:07:11.469545+00:00",
+        "finished_utc": "2026-10-03T00:07:11.478250+00:00",
+        "stdout_file": "delivery/tracked-index.stdout",
+        "stderr_file": "delivery/tracked-index.stderr"
+      },
+      {
+        "command": "git diff --check -- openspec/changes/README.md openspec/changes/poc-to-target-cutover/plan.md",
+        "rc": 0,
+        "started_utc": "2026-10-03T00:07:11.478396+00:00",
+        "finished_utc": "2026-10-03T00:07:11.490185+00:00",
+        "stdout_file": "delivery/readme-plan-index.stdout",
+        "stderr_file": "delivery/readme-plan-index.stderr"
+      }
+    ],
+    "raw_byte_preserved": {
+      "files": 50,
+      "source_slices": 6,
+      "input_documents": 3,
+      "run_files": 41,
+      "checked_text_files": 50
+    },
+    "raw_eof_diagnostics_file": "delivery/whitespace-diagnostics.json",
+    "raw_eof_diagnostic_count": 13,
+    "nonraw_text_files_checked": 10,
+    "nonraw_findings": [],
+    "noindex_rc1_means_added_diff": true
+  },
+  "verifier": {
+    "status": "not run by this delivery check",
+    "root_agent_reported_rc": 0
+  },
+  "generated_at_utc": "2026-10-03T00:07:11.570670+00:00"
+}

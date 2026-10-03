@@ -1,0 +1,10 @@
+
+running 5 tests
+test credential_recovery::tests::wrong_object_hash_lengths_and_corrupt_credential_fail_closed ... ok
+test credential_recovery::tests::identity_store_event_and_snapshot_must_match_every_reply ... ok
+test credential_recovery::tests::head_budget_is_enforced_before_child_reads_and_never_returns_empty ... ok
+test credential_recovery::tests::every_source_failure_erases_old_and_partially_written_secret_state ... ok
+test credential_recovery::tests::complete_prefix_preserves_pending_terminal_and_capacity ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 196 filtered out; finished in 0.10s
+

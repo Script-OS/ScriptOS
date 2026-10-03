@@ -1,0 +1,52 @@
+{
+  "index": 6,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "scriptos-system-services",
+    "--lib",
+    "credential_runtime::tests::",
+    "--",
+    "--nocapture"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/credential-recovery-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "utc_start": "2026-10-02T23:52:59.218590+00:00",
+  "utc_end": "2026-10-02T23:52:59.264219+00:00",
+  "rc": 0,
+  "stdout_file": "06.stdout",
+  "stderr_file": "06.stderr",
+  "stdout_sha256": "cf036933c4216a0c0b5b56da778a16af3c77be6d0cfacc3f94da0566738d3257",
+  "stderr_sha256": "91502836846d82fa0d4815849e383c6b891e2b981dbeeb72dbffddc176e848e2",
+  "actual_test_cases": [
+    {
+      "name": "credential_runtime::tests::mm_pending_is_bounded_same_request_and_each_window_has_distinct_binding",
+      "status": "ok"
+    },
+    {
+      "name": "credential_runtime::tests::identity_timeout_and_close_errors_reap_same_invocation_and_reject_late_success",
+      "status": "ok"
+    },
+    {
+      "name": "credential_runtime::tests::failed_snapshot_erases_owned_control_metadata_without_starting_a_provider",
+      "status": "ok"
+    },
+    {
+      "name": "credential_runtime::tests::failed_terminal_never_reads_or_scrubs_unknown_raw_owner",
+      "status": "ok"
+    },
+    {
+      "name": "credential_runtime::tests::actual_descriptors_restore_empty_and_prepared_histories_and_erase_both_pages",
+      "status": "ok"
+    },
+    {
+      "name": "credential_runtime::tests::credential_raw_hash_and_identity_observation_errors_cannot_publish_recovery",
+      "status": "ok"
+    }
+  ],
+  "stdout_sha256_verified": "cf036933c4216a0c0b5b56da778a16af3c77be6d0cfacc3f94da0566738d3257"
+}

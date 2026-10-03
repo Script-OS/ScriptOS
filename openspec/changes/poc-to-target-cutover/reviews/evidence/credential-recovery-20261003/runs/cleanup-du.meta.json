@@ -1,0 +1,10 @@
+{
+  "utc_start": "2026-10-02T23:53:42.622038+00:00",
+  "utc_end": "2026-10-02T23:53:42.629501+00:00",
+  "argv": [
+    "du",
+    "-sk",
+    "/Users/lordcasser/workspace/projects/ScriptOS/target/credential-recovery-audit-owned-cargo"
+  ],
+  "rc": 0
+}

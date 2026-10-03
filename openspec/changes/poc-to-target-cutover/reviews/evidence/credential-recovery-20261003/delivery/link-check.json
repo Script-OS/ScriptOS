@@ -1,0 +1,16 @@
+{
+  "checked": 21,
+  "broken": [],
+  "sources": [
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-credential-recovery.md",
+    "openspec/changes/credential-recovery-contract-reconciliation/proposal.md",
+    "openspec/changes/credential-recovery-contract-reconciliation/design.md",
+    "openspec/changes/credential-recovery-contract-reconciliation/tasks.md",
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/credential-recovery-evidence-inventory.md",
+    "openspec/changes/README.md added lines",
+    "openspec/changes/README.md added lines",
+    "openspec/changes/README.md added lines",
+    "openspec/changes/poc-to-target-cutover/plan.md added lines",
+    "openspec/changes/poc-to-target-cutover/plan.md added lines"
+  ]
+}

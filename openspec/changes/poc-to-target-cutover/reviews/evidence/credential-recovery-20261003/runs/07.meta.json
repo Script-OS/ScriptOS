@@ -1,0 +1,32 @@
+{
+  "index": 7,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "packaging",
+    "--test",
+    "credential_enrollment_durable",
+    "--",
+    "--nocapture"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/credential-recovery-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "utc_start": "2026-10-02T23:52:59.264597+00:00",
+  "utc_end": "2026-10-02T23:53:02.308594+00:00",
+  "rc": 0,
+  "stdout_file": "07.stdout",
+  "stderr_file": "07.stderr",
+  "stdout_sha256": "1f723ca03e42e5607211fac5eeab8b7c1105c855e98ddbb03984625d9e4416ec",
+  "stderr_sha256": "91d3cbd9e5cee0c2d0aa2244395c25b1e24ed9979efb4c95b7be5af321952565",
+  "actual_test_cases": [
+    {
+      "name": "both_heads_control_enrollment_abort_and_activation_across_all_credential_commits",
+      "status": "ok"
+    }
+  ],
+  "stdout_sha256_verified": "1f723ca03e42e5607211fac5eeab8b7c1105c855e98ddbb03984625d9e4416ec"
+}

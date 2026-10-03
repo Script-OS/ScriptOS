@@ -1,0 +1,62 @@
+{
+  "index": 1,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "shared",
+    "--features",
+    "boot-handoff,raw-store-format",
+    "--test",
+    "credential_record",
+    "--",
+    "--nocapture"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/credential-recovery-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "utc_start": "2026-10-02T23:52:49.366415+00:00",
+  "utc_end": "2026-10-02T23:52:52.784335+00:00",
+  "rc": 0,
+  "stdout_file": "01.stdout",
+  "stderr_file": "01.stderr",
+  "stdout_sha256": "dc6552b5d406703c865c368b23f328ae790c8ca94dc405981cf265a300fc482a",
+  "stderr_sha256": "adf16054520545edb91db4ef31a8ef4f5a3bd0582e0d3000c5719393332fbb2c",
+  "actual_test_cases": [
+    {
+      "name": "independently_assembled_golden_record_parses",
+      "status": "ok"
+    },
+    {
+      "name": "encode_preflights_without_modifying_output",
+      "status": "ok"
+    },
+    {
+      "name": "encode_round_trip_and_empty_window_are_canonical",
+      "status": "ok"
+    },
+    {
+      "name": "parse_rejects_unknown_or_noncanonical_profile_values",
+      "status": "ok"
+    },
+    {
+      "name": "parse_rejects_length_magic_revision_type_and_reserved_bytes",
+      "status": "ok"
+    },
+    {
+      "name": "parse_rejects_zero_required_references_and_identifiers",
+      "status": "ok"
+    },
+    {
+      "name": "window_boundaries_and_state_rules_are_enforced",
+      "status": "ok"
+    },
+    {
+      "name": "successor_state_matrix_and_immutable_revision_rules",
+      "status": "ok"
+    }
+  ],
+  "stdout_sha256_verified": "dc6552b5d406703c865c368b23f328ae790c8ca94dc405981cf265a300fc482a"
+}
