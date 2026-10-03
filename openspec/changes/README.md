@@ -63,6 +63,8 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 
 [BOOT-1/MM import window与handoff逐项审计](poc-to-target-cutover/reviews/20261003-mm-handoff.md)核对24项stream/profile、Candidate、整窗PTE/fence、scrub/recycle、sole ownership、Ready与丢回复边界。20条既有host命令RC0，27次成功执行、25项唯一通过，0failed/ignored；C3数值只静态核，C4 exact容量已运行。两处P2合同漂移各立PROPOSED，transport内容前cleanup同因扩展沿既有P1，均未实施。自有target按root实际967300KiB观测清理；没有新测试/签名/raw/ELF/QEMU或登录/shell、普通`/app`/`/deps`验收，C5门不变。
 
+[依赖森林/Native装配逐项审计](poc-to-target-cutover/reviews/20261003-dependency-native-load.md)核对18项forest、direct exports、成员拓扑、精确符号/重定位、同源LoadPlan和placement边界，未确认新的实现缺陷。两条命令五个binary的102项既有host tests通过；两个包版本的替代选择与同版多成员拓扑分开，未代签同进程多版本运行。专属Cargo缓存已清理，没有新测试补丁/提案或普通StartCommit、运行期`/app`/`/deps`证据；现有C5 Native launch/VFS门不变。
+
 C4 审计修复子 change 已完成，保留现路径及证据引用；当前[出口复核](c4-runtime-acceptance-evidence/post-repair-acceptance.md)取代旧现在时状态，不改写历史输入：
 
 | Change | 完成范围 |

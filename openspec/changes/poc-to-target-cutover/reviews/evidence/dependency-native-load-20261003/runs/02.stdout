@@ -1,0 +1,9 @@
+
+running 4 tests
+test reads_independent_golden_with_alias_roots_sharing_resource_and_cycle ... ok
+test rejects_hidden_nodes_and_noncanonical_bfs_but_never_interns_hashes ... ok
+test rejects_all_truncations_trailing_bytes_and_malformed_references ... ok
+test validates_numeric_edge_order_and_maximum_component_without_heap_in_parser ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

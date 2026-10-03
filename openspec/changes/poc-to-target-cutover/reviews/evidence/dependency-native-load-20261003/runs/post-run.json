@@ -1,0 +1,14 @@
+{
+  "utc": "2026-10-03T04:45:55.729155+00:00",
+  "head": "b855a8840a3a16889e3d8a00dafc90b0dd4d443a",
+  "source_sha256": {
+    "crates/packaging/tests/dependency_bindings.rs": "a49e4a98a20ffde1031eecd5acdd24e2413bed82f8c0953003765419e144e417",
+    "crates/packaging/tests/dependency_resources_services.rs": "143df3b8bafa91ecbc778bf4687573208ac01c14f164c3ea2010c6f70df5437e",
+    "crates/packaging/tests/native_code_variants.rs": "8a232b59640d9ce5b57e8d478fe89f93a88213230ca6d118932379262e023e88",
+    "crates/packaging/tests/native_code_closure_corpus.rs": "799e2b7b3f5ca59aaa9f78b397e38e1656a80f75d5a66b907e749233f3db7d36",
+    "crates/shared/tests/dependency_forest.rs": "f58052834edd95e2d0de199f8ef7bc67830afa5d9238af97cba4ab98aebbc7d7",
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+  },
+  "cache": "/Users/lordcasser/workspace/projects/ScriptOS/target/dependency-load-root-owned-cargo",
+  "cache_exists": true
+}

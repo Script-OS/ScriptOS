@@ -1,0 +1,4 @@
+{
+  "utc": "2026-10-03T04:56:14.095739+00:00",
+  "reason": "Root declaration-map generation initially selected argv[6] instead of package value argv[5], producing a nonexistent shared/dependency_bindings path. It stopped before writing actual-tests.json or cleanup; package extraction corrected and independently checked. This was postprocessing, not a failed Cargo run; original logs/metadata unchanged."
+}

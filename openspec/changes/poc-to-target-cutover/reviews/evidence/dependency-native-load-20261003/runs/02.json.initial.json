@@ -1,0 +1,25 @@
+{
+  "number": "02",
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "shared",
+    "--test",
+    "dependency_forest"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/dependency-load-root-owned-cargo"
+  },
+  "start_utc": "2026-10-03T04:45:54.205876+00:00",
+  "end_utc": "2026-10-03T04:45:55.728791+00:00",
+  "rc": 0,
+  "stdout_file": "02.stdout",
+  "stderr_file": "02.stderr",
+  "stdout_sha256": "96ec9e18f2e5ec23d90feedba51ec906ae388491a69157d2dfb824a1208e8d6b",
+  "stderr_sha256": "c878e4f7e5799ad61291dd016302d43981d5116de459c1ef4cd4d39bb70aa494",
+  "binaries": []
+}

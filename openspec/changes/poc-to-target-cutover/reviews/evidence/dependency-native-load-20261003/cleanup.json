@@ -1,0 +1,10 @@
+{
+  "utc": "2026-10-03T04:56:15.005490+00:00",
+  "cache_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/dependency-load-root-owned-cargo",
+  "initially_absent": true,
+  "du_before_kib": 567416,
+  "du_raw": "567416\t/Users/lordcasser/workspace/projects/ScriptOS/target/dependency-load-root-owned-cargo\n",
+  "removed": true,
+  "raw_logs_retained": true,
+  "limited_to_owned_target": true
+}

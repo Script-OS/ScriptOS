@@ -1,0 +1,17 @@
+{
+  "argv": [
+    "rg",
+    "-n",
+    "NativeLoadPlan|NativeLoadPlanProjection|DependencyBindings|content_mounts|native_code_closure",
+    "crates/system-services/src",
+    "crates/packaging/src/bootstrap_catalog.rs",
+    "crates/packaging/src/native_selection_import.rs",
+    "crates/packaging/src/namespace_bindings.rs"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "utc": "2026-10-03T04:56:14.418640+00:00",
+  "rc": 0,
+  "stdout_sha256": "d8f7a5e855e82d300f4f41c56c8681793bae6955d77602be5f1aa39c7cdcb8d4",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "limit": "Physical symbol query in named roots/files only; no absent-global-runtime inference."
+}
