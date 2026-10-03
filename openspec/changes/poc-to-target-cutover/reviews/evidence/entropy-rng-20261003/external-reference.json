@@ -1,0 +1,12 @@
+{
+  "accessed_utc": "2026-10-03T06:07:11.727379+00:00",
+  "title": "NIST SP 800-90A Revision 1",
+  "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-90Ar1.pdf",
+  "sections": [
+    "10.1.2.2",
+    "10.1.2.3",
+    "10.1.2.4",
+    "10.1.2.5"
+  ],
+  "scope": "read official specification for algorithm-order comparison; no independent validation of fixture provenance, source entropy or crypto library"
+}

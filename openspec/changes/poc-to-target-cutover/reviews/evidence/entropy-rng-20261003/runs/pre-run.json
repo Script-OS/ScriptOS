@@ -1,0 +1,341 @@
+{
+  "utc": "2026-10-03T06:00:32.791978+00:00",
+  "head": "bf1f7af1e2e2c5f353a8c175902f77ffdfd13730",
+  "input_sha256": {
+    "crates/entropy-core/src/lib.rs": "8108eaa07a58c84bf562bfda018b1255eb154f49d9149eee62a57657279b9279",
+    "crates/shared/src/random_service.rs": "1fc5e7233dc7d82bedb070a566e11d9d61912364848f31a881599388d9884879",
+    "crates/shared/src/entropy_source.rs": "87bda2855a3888d0cff776ef5d043ffc2512f8fe40647bfdb73f8739ddb2e185",
+    "crates/system-services/src/bin/entropy.rs": "1f19fe51e996898a9c73f743a26298c117fcb103bcf55d890bd561ba1cfe819f",
+    "crates/system-services/src/bin/rng-driver.rs": "642e4d3827f6a26d831bd0c469690dcab8b3a8d7eec2b5581a855da4b2a8715a",
+    "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+    "crates/entropy-core/Cargo.toml": "d4908c6930d8124adf3d2e8f01c82d61ca529d19d98b7dcf42b87d79999dbcd0",
+    "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+    "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+  },
+  "inventory_sha256": "3f967a471ba89cf66de3827698eba9ae0e175ba36c1a8c92b144849e7e3a94e2",
+  "cache": "/Users/lordcasser/workspace/projects/ScriptOS/target/entropy-rng-root-owned-cargo",
+  "cache_initially_absent": true,
+  "declared_tests": [
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::mechanism_state_is_bounded",
+      "fn_line": 1059,
+      "category": "mechanism_state_machine",
+      "crate_qualified_name": "entropy_core::tests::mechanism_state_is_bounded"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::deterministic_and_slot_zero",
+      "fn_line": 1106,
+      "category": "deterministic_mechanism",
+      "crate_qualified_name": "entropy_core::tests::deterministic_and_slot_zero"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::production_and_loss_no_reuse",
+      "fn_line": 1143,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::production_and_loss_no_reuse"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::boot_fault_key_uses_same_guards_without_touching_output_on_failure",
+      "fn_line": 1185,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::boot_fault_key_uses_same_guards_without_touching_output_on_failure"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::boot_fault_key_is_domain_separated_but_shares_counters",
+      "fn_line": 1218,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::boot_fault_key_is_domain_separated_but_shares_counters"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::boot_fault_key_respects_reseed_and_exhaustion_limits",
+      "fn_line": 1263,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::boot_fault_key_respects_reseed_and_exhaustion_limits"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::hostile_is_atomic",
+      "fn_line": 1304,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::hostile_is_atomic"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::gap_and_new_epoch_require_two_batch_recovery",
+      "fn_line": 1318,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::gap_and_new_epoch_require_two_batch_recovery"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::current_epoch_screen_failure_quarantines_and_provider_loss_is_terminal",
+      "fn_line": 1371,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::current_epoch_screen_failure_quarantines_and_provider_loss_is_terminal"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::source_unavailable_is_degraded_and_idempotent",
+      "fn_line": 1394,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::source_unavailable_is_degraded_and_idempotent"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::source_unavailable_preserves_pending_pair",
+      "fn_line": 1411,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::source_unavailable_preserves_pending_pair"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::source_unavailable_preserves_ready_drbg_and_counters",
+      "fn_line": 1440,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::source_unavailable_preserves_ready_drbg_and_counters"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::source_unavailable_differs_from_provider_loss_and_fails_when_exhausted",
+      "fn_line": 1499,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::source_unavailable_differs_from_provider_loss_and_fails_when_exhausted"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::clock_epoch_and_age_stop_before_output_effect",
+      "fn_line": 1523,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::clock_epoch_and_age_stop_before_output_effect"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::counter_preflight_is_terminal_and_context_is_sealed",
+      "fn_line": 1695,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::counter_preflight_is_terminal_and_context_is_sealed"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::replay_digest_quarantines_current_epoch",
+      "fn_line": 1723,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::replay_digest_quarantines_current_epoch"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::old_epoch_and_repeated_sequence_each_quarantine",
+      "fn_line": 1740,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::old_epoch_and_repeated_sequence_each_quarantine"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::exact_call_and_byte_budgets_have_one_last_success",
+      "fn_line": 1776,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::exact_call_and_byte_budgets_have_one_last_success"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::higher_epoch_recovery_requires_consecutive_pair_and_provider_loss_sticks",
+      "fn_line": 1891,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::higher_epoch_recovery_requires_consecutive_pair_and_provider_loss_sticks"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::repeated_words_and_sequence_wrap_quarantine",
+      "fn_line": 1919,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::repeated_words_and_sequence_wrap_quarantine"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::digest_ring_evicts_the_ninth_accepted_batch",
+      "fn_line": 1950,
+      "category": "production_state_machine",
+      "crate_qualified_name": "entropy_core::tests::digest_ring_evicts_the_ninth_accepted_batch"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::nist_hmac_drbg_sha256_count_zero_with_reseed",
+      "fn_line": 1988,
+      "category": "crypto_known_answer",
+      "crate_qualified_name": "entropy_core::tests::nist_hmac_drbg_sha256_count_zero_with_reseed"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::nist_hmac_drbg_sha256_example_pdf",
+      "fn_line": 2006,
+      "category": "crypto_known_answer",
+      "crate_qualified_name": "entropy_core::tests::nist_hmac_drbg_sha256_example_pdf"
+    },
+    {
+      "target": "entropy-core lib test module",
+      "source": "crates/entropy-core/src/lib.rs",
+      "module_qualified_name": "tests::nist_hmac_drbg_sha256_additional_input",
+      "fn_line": 2022,
+      "category": "crypto_known_answer",
+      "crate_qualified_name": "entropy_core::tests::nist_hmac_drbg_sha256_additional_input"
+    },
+    {
+      "target": "shared lib test module",
+      "source": "crates/shared/src/random_service.rs",
+      "module_qualified_name": "random_service::tests::request_shape_is_closed_and_identity_bound",
+      "fn_line": 499,
+      "category": "pure_codec",
+      "crate_qualified_name": "shared::random_service::tests::request_shape_is_closed_and_identity_bound"
+    },
+    {
+      "target": "shared lib test module",
+      "source": "crates/shared/src/random_service.rs",
+      "module_qualified_name": "random_service::tests::describe_and_fill_reply_facts_are_strict",
+      "fn_line": 614,
+      "category": "pure_codec",
+      "crate_qualified_name": "shared::random_service::tests::describe_and_fill_reply_facts_are_strict"
+    },
+    {
+      "target": "shared lib test module",
+      "source": "crates/shared/src/entropy_source.rs",
+      "module_qualified_name": "entropy_source::tests::fill_batch_uses_one_exact_writable_borrow",
+      "fn_line": 285,
+      "category": "pure_codec",
+      "crate_qualified_name": "shared::entropy_source::tests::fill_batch_uses_one_exact_writable_borrow"
+    },
+    {
+      "target": "shared lib test module",
+      "source": "crates/shared/src/entropy_source.rs",
+      "module_qualified_name": "entropy_source::tests::provider_decode_rejects_delegation_caller_drift_and_shape_drift",
+      "fn_line": 309,
+      "category": "pure_codec",
+      "crate_qualified_name": "shared::entropy_source::tests::provider_decode_rejects_delegation_caller_drift_and_shape_drift"
+    },
+    {
+      "target": "shared lib test module",
+      "source": "crates/shared/src/entropy_source.rs",
+      "module_qualified_name": "entropy_source::tests::reply_success_requires_epoch_sequence_and_failure_is_scalar_free",
+      "fn_line": 335,
+      "category": "pure_codec",
+      "crate_qualified_name": "shared::entropy_source::tests::reply_success_requires_epoch_sequence_and_failure_is_scalar_free"
+    },
+    {
+      "target": "scriptos-entropy binary test module",
+      "source": "crates/system-services/src/bin/entropy.rs",
+      "module_qualified_name": "tests::state_core_fits_the_exact_linker_page",
+      "fn_line": 1700,
+      "category": "runtime_helper",
+      "crate_qualified_name": "scriptos_entropy::tests::state_core_fits_the_exact_linker_page"
+    },
+    {
+      "target": "scriptos-entropy binary test module",
+      "source": "crates/system-services/src/bin/entropy.rs",
+      "module_qualified_name": "tests::source_failure_classes_keep_temporary_and_lost_distinct",
+      "fn_line": 1707,
+      "category": "runtime_helper",
+      "crate_qualified_name": "scriptos_entropy::tests::source_failure_classes_keep_temporary_and_lost_distinct"
+    },
+    {
+      "target": "scriptos-entropy binary test module",
+      "source": "crates/system-services/src/bin/entropy.rs",
+      "module_qualified_name": "tests::random_window_rounding_is_exact_and_bounded_by_caller_validation",
+      "fn_line": 1735,
+      "category": "runtime_helper",
+      "crate_qualified_name": "scriptos_entropy::tests::random_window_rounding_is_exact_and_bounded_by_caller_validation"
+    },
+    {
+      "target": "scriptos-entropy binary test module",
+      "source": "crates/system-services/src/bin/entropy.rs",
+      "module_qualified_name": "tests::random_window_failures_separate_caller_terminal_and_kernel_corruption",
+      "fn_line": 1769,
+      "category": "runtime_helper",
+      "crate_qualified_name": "scriptos_entropy::tests::random_window_failures_separate_caller_terminal_and_kernel_corruption"
+    },
+    {
+      "target": "scriptos-entropy binary test module",
+      "source": "crates/system-services/src/bin/entropy.rs",
+      "module_qualified_name": "tests::random_operation_policy_is_closed",
+      "fn_line": 1808,
+      "category": "runtime_helper",
+      "crate_qualified_name": "scriptos_entropy::tests::random_operation_policy_is_closed"
+    },
+    {
+      "target": "scriptos-entropy binary test module",
+      "source": "crates/system-services/src/bin/entropy.rs",
+      "module_qualified_name": "tests::production_source_uses_exact_ready_contract_without_writable_carriers",
+      "fn_line": 1818,
+      "category": "static_source_assertion",
+      "crate_qualified_name": "scriptos_entropy::tests::production_source_uses_exact_ready_contract_without_writable_carriers"
+    },
+    {
+      "target": "scriptos-entropy binary test module",
+      "source": "crates/system-services/src/bin/entropy.rs",
+      "module_qualified_name": "tests::wait_round_time_expired_distinguishes_time_faults_from_other_errors",
+      "fn_line": 1869,
+      "category": "runtime_helper",
+      "crate_qualified_name": "scriptos_entropy::tests::wait_round_time_expired_distinguishes_time_faults_from_other_errors"
+    },
+    {
+      "target": "scriptos-system-services lib test module",
+      "source": "crates/system-services/src/lib.rs",
+      "module_qualified_name": "tests::bootstrap_retry_exhaustion_has_no_fifth_attempt_or_final_yield",
+      "fn_line": 247,
+      "category": "pure_transport_helper",
+      "crate_qualified_name": "scriptos_system_services::tests::bootstrap_retry_exhaustion_has_no_fifth_attempt_or_final_yield"
+    },
+    {
+      "target": "scriptos-system-services lib test module",
+      "source": "crates/system-services/src/lib.rs",
+      "module_qualified_name": "tests::bootstrap_retry_can_succeed_on_the_fourth_attempt",
+      "fn_line": 265,
+      "category": "pure_transport_helper",
+      "crate_qualified_name": "scriptos_system_services::tests::bootstrap_retry_can_succeed_on_the_fourth_attempt"
+    },
+    {
+      "target": "scriptos-system-services lib test module",
+      "source": "crates/system-services/src/lib.rs",
+      "module_qualified_name": "tests::bootstrap_retry_propagates_fatal_error_immediately",
+      "fn_line": 283,
+      "category": "pure_transport_helper",
+      "crate_qualified_name": "scriptos_system_services::tests::bootstrap_retry_propagates_fatal_error_immediately"
+    },
+    {
+      "target": "scriptos-system-services lib test module",
+      "source": "crates/system-services/src/lib.rs",
+      "module_qualified_name": "tests::rng_completion_accepts_partial_progress_but_never_zero_or_overrun",
+      "fn_line": 362,
+      "category": "pure_transport_helper",
+      "crate_qualified_name": "scriptos_system_services::tests::rng_completion_accepts_partial_progress_but_never_zero_or_overrun"
+    }
+  ]
+}

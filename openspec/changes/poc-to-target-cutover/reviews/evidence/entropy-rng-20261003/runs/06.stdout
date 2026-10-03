@@ -1,0 +1,6 @@
+
+running 1 test
+test tests::rng_completion_accepts_partial_progress_but_never_zero_or_overrun ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 200 filtered out; finished in 0.00s
+

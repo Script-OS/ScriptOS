@@ -1,0 +1,11 @@
+{
+  "inventory_initial_preserved": true,
+  "change": "shared test module/crate qualified names corrected to random_service/entropy_source; physical fn locations, 40 declarations and nine input hashes unchanged",
+  "production_change": false,
+  "verifier_correction": {
+    "initial_rc": 1,
+    "reason": "Expected all six commands to have command01 trailing harness flags, but original argv shows only01 has them",
+    "change": "Exact original argv and per-command suffix verified; no test rerun or source change",
+    "raw_files": "verification-initial/"
+  }
+}

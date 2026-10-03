@@ -1,0 +1,29 @@
+
+running 24 tests
+test tests::boot_fault_key_is_domain_separated_but_shares_counters ... ok
+test tests::boot_fault_key_respects_reseed_and_exhaustion_limits ... ok
+test tests::boot_fault_key_uses_same_guards_without_touching_output_on_failure ... ok
+test tests::clock_epoch_and_age_stop_before_output_effect ... ok
+test tests::counter_preflight_is_terminal_and_context_is_sealed ... ok
+test tests::current_epoch_screen_failure_quarantines_and_provider_loss_is_terminal ... ok
+test tests::deterministic_and_slot_zero ... ok
+test tests::digest_ring_evicts_the_ninth_accepted_batch ... ok
+test tests::exact_call_and_byte_budgets_have_one_last_success ... ok
+test tests::gap_and_new_epoch_require_two_batch_recovery ... ok
+test tests::higher_epoch_recovery_requires_consecutive_pair_and_provider_loss_sticks ... ok
+test tests::hostile_is_atomic ... ok
+test tests::mechanism_state_is_bounded ... ok
+test tests::nist_hmac_drbg_sha256_additional_input ... ok
+test tests::nist_hmac_drbg_sha256_count_zero_with_reseed ... ok
+test tests::nist_hmac_drbg_sha256_example_pdf ... ok
+test tests::old_epoch_and_repeated_sequence_each_quarantine ... ok
+test tests::production_and_loss_no_reuse ... ok
+test tests::repeated_words_and_sequence_wrap_quarantine ... ok
+test tests::replay_digest_quarantines_current_epoch ... ok
+test tests::source_unavailable_differs_from_provider_loss_and_fails_when_exhausted ... ok
+test tests::source_unavailable_is_degraded_and_idempotent ... ok
+test tests::source_unavailable_preserves_pending_pair ... ok
+test tests::source_unavailable_preserves_ready_drbg_and_counters ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+

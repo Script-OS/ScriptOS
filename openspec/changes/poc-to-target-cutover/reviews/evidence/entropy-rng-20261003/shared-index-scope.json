@@ -1,0 +1,37 @@
+{
+  "baseline": "bf1f7af1e2e2c5f353a8c175902f77ffdfd13730",
+  "files": [
+    {
+      "path": "openspec/changes/README.md",
+      "baseline_blob": "49bee5642edd01b3070983c954b848f3da565357",
+      "baseline_sha256": "e576b33ce504a08614671c9061540f2c21ce52a165f778e4e8966153799d2fd3",
+      "edits": [
+        {
+          "kind": "after",
+          "marker": "| [`scheduler-readiness-preemption-contract/`](scheduler-readiness-preemption-contract/proposal.md) | 正式调度选择与既有事件就绪抢占规则同步 | PROPOSED；18项逐项审计与28项既有host/helper/source checks已保全，正文与实现未改。 |\n",
+          "addition": "| [`entropy-random-quality-rejection-contract/`](entropy-random-quality-rejection-contract/proposal.md) | 生产Random合法quality/profile不匹配的拒绝分类 | PROPOSED；codec合法Test quality应由provider返回NotAuthorized，现返回InvalidRequest；主线未改，无普通用户可达证明。 |\n| [`random-secret-reclaim-evidence-reconciliation/`](random-secret-reclaim-evidence-reconciliation/proposal.md) | Random规范当前D90 secret回收证据同步 | PROPOSED；仅一段过期raw receipt/未逐页scrub陈述，保留generic typed owner与证据范围。 |\n"
+        },
+        {
+          "kind": "append",
+          "addition": "\n[Entropy/RNG逐项审计](poc-to-target-cutover/reviews/20261003-entropy-rng.md)核对22项，确认生产quality拒绝分类偏差与Random§9当前D90证据过期，分别立项、均未实施。六条实际命令共40项host core/codec/helper/source checks通过，分开记录3项既有KAT和1项include_str；不代签guest源熵、物理scrub、enrollment/login或普通Native/WASI消费者。专属Cargo缓存451272KiB已清理；C5 apply未开。\n"
+        }
+      ],
+      "candidate_file": "target/os-review-20261003/entropy-rng-README.md.index-candidate",
+      "candidate_sha256": "41f06ef26133d8e6bb0b2071e90445a4289797cb5dd7bc7d8117afc6883ffba8"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "baseline_blob": "d9ab735ff1f62547e40b98db6500aead54467312",
+      "baseline_sha256": "289788e42aab4419955daf7e9e2d85f3104eaa21ab96630bbfd5fecd16f3ee9a",
+      "edits": [
+        {
+          "kind": "after",
+          "marker": "**当前独立审计（2026-10-03，标准流、terminal与pipeline）**：按STREAM-1/TERM-1/SHELL-1与M1第8项逐项核对20条，未确认新的实现缺陷。现有ByteSource/ByteSink tags、EntryContract和InitialCapabilityBindings仅固定静态输入；正式ByteChannel数据面、credit/EOF/BrokenStream、trusted TerminalSession/ControllerReady与ordinary并发pipeline仍归已有[C5 stream](../c5-stream-terminal-foundation/tasks.md)/[shell](../c5-native-shell-experience/tasks.md)后续门。新跑shared两条命令共16项codec tests通过，8项packaging checks复用上一轮且source/fixture相同，不计作本轮执行。完整[报告与证据](reviews/20261003-stream-terminal.md)区分AuditStream、legacy交互与M1单seat/session，不将后置FOCUS变为前置；owned Cargo target清理前76856KiB，已删除。未改Rust/ABI/原tasks勾选、normative正文或C5 apply；并行M1设计保留。\n",
+          "addition": "\n**当前独立审计（2026-10-03，Entropy/RNG）**：按RNG-1、tasks 2.2/2.7g/5.4/5.7/5.8/6和RandomInterface逐项核对22条。确认[生产quality拒绝分类偏差](../entropy-random-quality-rejection-contract/proposal.md)与[Random§9当前D90证据过期](../random-secret-reclaim-evidence-reconciliation/proposal.md)，分别PROPOSED、未实施。六条实际命令共40项通过（24core、5codec、6Entropy helper、1source assertion、4transport helper）；包括3项既有KAT，不证明approved源熵或NIST/FIPS认证。完整[报告与证据](reviews/20261003-entropy-rng.md)记录原日志、25份Git输入、typed scrub/current文档对照和可达性限制。专属Cargo缓存451272KiB已清理；未改Rust/ABI/预算/权威正文/原task勾选，未运行签名/QEMU或普通用户consumer，不开放C5 apply；并行M1改动保留。\n"
+        }
+      ],
+      "candidate_file": "target/os-review-20261003/entropy-rng-plan.md.index-candidate",
+      "candidate_sha256": "f41bc17d91a55e4136526ba10295f9443b357d9ba6d1e663d78919d0738e00ae"
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "snapshots": [
+    {
+      "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "first_line": 782,
+      "last_line": 787,
+      "file_sha256": "4cb1e2ddf29697629fbe3ee22ddafb21ecb15baf8196a95ebd600572009fbf8b",
+      "text": "## 6. C5 设计门（当前窗口；生产 apply 未开）\n\n- [x] 6.0 按2026-10-03用户请求盘点M1十二项、既有代码/证据与缺口，形成[M1端到端分解](m1-e2e-plan.md)和后续changes；完成的是立项/裁决草案，不代表架构已批准、精确wire已定或实现可开。\n- [ ] 6.1 裁决 [durable Audit/self-accounting 候选](../c5-durable-audit-delivery/design.md)，落定已闭合前缀、未知后缀、exact replay 与额度确认权威；草案不能代替 ADR 或授权业务。\n- [ ] 6.2 在 6.1 完成后固定权威正文/ADR、wire/codec 和真实 C5 generation/domain/页/IO 预算，再投影登录、shell、普通 Native 与 `/app`/`/deps` 的可执行最小切片；当前不启动这些生产实现。\n- [ ] 6.3 逐项闭合[架构裁决稿D2–D5](m1-architecture-decisions.md)，消歧normal VM管理域、gateway与服务自举、clone验收和关机审计尾部；先回写权威正文/ADR，再将已满足前置的设计/实现切片投影为唯一当前窗口。各后续change中的清单现在只是有依赖的backlog。\n",
+      "text_sha256": "d60008c247e22452b8ea0e6913a57deec7497d919541b0aa15c648cb9175eefe",
+      "scope": "working task/design snapshot; not Git baseline nor approval"
+    },
+    {
+      "path": "openspec/changes/c5-trusted-user-activation/tasks.md",
+      "first_line": 1,
+      "last_line": 15,
+      "file_sha256": "89dc977c525bd2f0300a7a03c962e12dd7c5929101c5fe02ccb7094f5a705709",
+      "text": "# C5 首用户、认证与 exact workspace admission — 任务\n\n> 后续窗口；目前只进行设计。实施由唯一plan/tasks开窗；设计缺口不得交给实现agent猜定。每项交付回填plan，host/cross/guest/恢复证据分开。\n\n## 1. Ordered slices\n\n- [ ] 1.1 消歧SecretBuffer Move/Borrow，固定runtime协议/rights/对象及gateway转移，更新正文/ADR。\n- [ ] 1.2 接真实KDF/secret内存路径，验证资源上界、失败等价性与scrub。\n- [ ] 1.3 实现bootstrap enrollment唯一事务和actual raw恢复，固定原token，成功回登录。\n- [ ] 1.4 实现VerifyLogin、session、admission与LaunchAuthority来源，联合disable/rotate/revoke epoch。\n- [ ] 1.5 接assembler可重入attempt和trusted presentation；业务拒绝不使健康代Unhealthy。\n- [ ] 1.6 真实generation覆盖空库/已有库、无熵、错密、掉电/reply-loss/撤销及泄漏负例，与F/G验证最终User context。\n\n## 2. Handoff gate\n\n",
+      "text_sha256": "754051cfeb965d8bad814c1f1f3ec7efc856a55f33b084585b0bfda0dfb84db3",
+      "scope": "working task/design snapshot; not Git baseline nor approval"
+    },
+    {
+      "path": "openspec/changes/c5-trusted-user-activation/design.md",
+      "first_line": 1,
+      "last_line": 20,
+      "file_sha256": "c71654d2e080fc584f22e5b8b02e5d18644439f17471e60dfaf0b7302bd74630",
+      "text": "# C5 首用户、认证与 exact workspace admission — 设计\n\n## Status\n\nPROPOSED；现有权威继续有效。建议在对应架构/规格门关闭前不能作为生产实现授权。\n\n## Context\n权威：[identity](../../../docs/architecture/system-services/identity-and-credentials.md)、[credential profile](../../../docs/interfaces/service-protocols/credential-security-v1.0.md)、既有creation/enrollment/membership格式与D128。\n前置A/B/C。secret合同先消歧：identity §2.25.3写Borrow，§2.25.11/D128写只能Move；不能实现两种可选语义。\n[D3蓝图讨论](../c5-service-startup-blueprint/design.md)按D135将本项放在基础OSReady后的系统服务/激活阶段。建议保留D128 typed attempt安全顺序；交互门发布者、循环承载位置与可替换认证边界待定。D134只规定下次启动替换，不允许绕过认证/admission/StartCommit门。\n\n## Decisions\n推荐Terminal采集到一次性Sensitive/NoDump/NoClone/ScrubOnRelease buffer，launcher不可映射；owner通过Move交Credential，KDF内部仅借用受保护映射；完成/失败/取消/D90皆scrub。该消歧必须先确认并回写正文。\n1. Credential经窄Identity resolver解析用户名；unknown-user/bad-password按已定profile等价失败。KDF参数消费既有规格，不另选算法或无界并发。\n2. Enrollment核空库、trusted seat、CryptoReady、exact初始normal generation及bootstrap permit。Credential Prepared→Identity Head CAS提交UserCreatedFact/初始membership并消费permit→Credential Active。丢回复查原journal，不新建UserId。\n3. enroll成功返回正常登录；已有verifier验证不误加CryptoReady前置，rotation/enrollment仍需安全熵。\n4. session绑定UserId、credential/authentication/endpoint/machine epoch、seat/deadline/assurance；跨gateway重封局部引用，不能持久token恢复权限。\n5. Identity在admission消费点联合核账户state/session/direct membership/exact generation。disable/revoke先提交则拒绝；admission先提交不伪造进程回滚，后续敏感操作重核epoch。\n6. assembler消费一次性admission派生窄LaunchAuthority，PM不填身份，shell不获完整认证session或bootstrap permit。loop的控制逻辑承载位置按D135与D3重新裁定，不能预设仍在bootstrap assembler。\n7. attempt可变控制状态由选定执行器在内存管理，业务授权仍由原owner handles表达，持久的只有业务提交。pre-Start撤prepare并scrub；post-Start经F/G走D90，不回滚已提交用户。\n",
+      "text_sha256": "bcac46a27e7de92ff079825ae8a7a254bb2414285520082cd2ac5b7a56b51f9b",
+      "scope": "working task/design snapshot; not Git baseline nor approval"
+    }
+  ]
+}

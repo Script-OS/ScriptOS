@@ -1,0 +1,11 @@
+Traceback (most recent call last):
+  File "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/entropy-rng-20261003/verify-evidence.py", line 93, in <module>
+    require(run['rc'] == 0 and run['argv'] == ['cargo', 'test', '--locked', '--offline', *selector,
+    ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                             '--', '--nocapture', '--test-threads=1']
+                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            and run['env']['CARGO_TARGET_DIR'] == pre['cache'] and run['cwd'] == str(R), 'actual command')
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/entropy-rng-20261003/verify-evidence.py", line 25, in require
+    raise AssertionError(message)
+AssertionError: actual command

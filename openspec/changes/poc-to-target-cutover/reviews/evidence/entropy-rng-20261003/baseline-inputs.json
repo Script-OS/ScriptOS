@@ -1,0 +1,131 @@
+{
+  "head": "bf1f7af1e2e2c5f353a8c175902f77ffdfd13730",
+  "inputs_count": 25,
+  "inputs": {
+    "crates/entropy-core/src/lib.rs": {
+      "git_blob": "06294d05bc7263a55b2657b2de670615005b4d7a",
+      "bytes": 73099,
+      "sha256": "8108eaa07a58c84bf562bfda018b1255eb154f49d9149eee62a57657279b9279"
+    },
+    "crates/shared/src/random_service.rs": {
+      "git_blob": "dcf1defd92fa23209bc86dda81ae5599ed4b5de8",
+      "bytes": 27248,
+      "sha256": "1fc5e7233dc7d82bedb070a566e11d9d61912364848f31a881599388d9884879"
+    },
+    "crates/shared/src/entropy_source.rs": {
+      "git_blob": "0140dd579039e9ade84e6404bbb2d45f41a6fa44",
+      "bytes": 13476,
+      "sha256": "87bda2855a3888d0cff776ef5d043ffc2512f8fe40647bfdb73f8739ddb2e185"
+    },
+    "crates/system-services/src/bin/entropy.rs": {
+      "git_blob": "ea60756e8b3dc43538f692b6f9d9ed209c3cd896",
+      "bytes": 75138,
+      "sha256": "1f19fe51e996898a9c73f743a26298c117fcb103bcf55d890bd561ba1cfe819f"
+    },
+    "crates/system-services/src/bin/rng-driver.rs": {
+      "git_blob": "e3fa9b0bafc3aa3d4187e2b1dd46645f9be4149a",
+      "bytes": 39558,
+      "sha256": "642e4d3827f6a26d831bd0c469690dcab8b3a8d7eec2b5581a855da4b2a8715a"
+    },
+    "crates/system-services/src/lib.rs": {
+      "git_blob": "e790f008d1e1ea497ef6f9ee9ac5b9d3d8f467ab",
+      "bytes": 12644,
+      "sha256": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae"
+    },
+    "crates/entropy-core/Cargo.toml": {
+      "git_blob": "4651df3f44e734ff0b1db7e8388185cba477e542",
+      "bytes": 372,
+      "sha256": "d4908c6930d8124adf3d2e8f01c82d61ca529d19d98b7dcf42b87d79999dbcd0"
+    },
+    "crates/shared/Cargo.toml": {
+      "git_blob": "c98bc81a40f35efc9996fe9b768429b003f66ce7",
+      "bytes": 968,
+      "sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d"
+    },
+    "crates/system-services/Cargo.toml": {
+      "git_blob": "4ecc6934f01d441347304f96375b391ac07f780c",
+      "bytes": 1879,
+      "sha256": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807"
+    },
+    "Cargo.toml": {
+      "git_blob": "273ea5afd315ee0ed728c93eb7187f4f5e395efe",
+      "bytes": 878,
+      "sha256": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349"
+    },
+    "Cargo.lock": {
+      "git_blob": "78f7ab2356cf480aacf07a379c2f57fe2ba50405",
+      "bytes": 11919,
+      "sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+    },
+    "crates/shared/src/system_boot.rs": {
+      "git_blob": "d5d9daa11e00448941f460215cca3e9698faa972",
+      "bytes": 163739,
+      "sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869"
+    },
+    "crates/packaging/src/entropy_root.rs": {
+      "git_blob": "1a18950a333c6d25506d888816f591562d26f982",
+      "bytes": 28481,
+      "sha256": "32afa02b2538acf87ebf2eb4b9654480dbcd46b508da31f75f73112c657df935"
+    },
+    "crates/packaging/src/root_elf.rs": {
+      "git_blob": "a74b5377f7164503062041dd3c0ce43023dda1a6",
+      "bytes": 94378,
+      "sha256": "70076b6ee1d9bb1b4a8bbecd6cd4974d275f8b1ae341f952b1b801761712d176"
+    },
+    "crates/runtime-native/entropy-linker.ld": {
+      "git_blob": "fb6757889d38eb436be4124fae4b782235b488e5",
+      "bytes": 2926,
+      "sha256": "7e83356fb6c68e1dbdaff6ee3ba385f7325efa4fb99bc55c1e6db244e27ca12b"
+    },
+    "crates/sos-kernel/src/lifecycle.rs": {
+      "git_blob": "4803f54dbd524ab8229e0ba30079e890d4a5d811",
+      "bytes": 1561483,
+      "sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92"
+    },
+    "crates/sos-kernel/src/production_runtime.rs": {
+      "git_blob": "39304fa4d429da8c38719373617a507c207231cf",
+      "bytes": 854118,
+      "sha256": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226"
+    },
+    "docs/architecture/kernel/time-and-entropy.md": {
+      "git_blob": "db44d0ed121600b9cccb54bac1c97dc58e6ca157",
+      "bytes": 25871,
+      "sha256": "98241fe246d81f3d9695638c1632760ac33dcc582626e724e2f95d47ed95f60d"
+    },
+    "docs/interfaces/service-protocols/random-interface-v1.1.md": {
+      "git_blob": "cc33f0ed834bc8f32c31f095c9204bccff463b79",
+      "bytes": 30180,
+      "sha256": "4ee57c48a5c61922d5a04218c0daa251726e5006d704042cd8adc155530a0d1b"
+    },
+    "openspec/changes/poc-to-target-cutover/tasks.md": {
+      "git_blob": "4f99946f6a5a5f7acfba833aefcc0234ef028eb9",
+      "bytes": 320582,
+      "sha256": "dfcac6da43b9304e567359896acc1bb3f4153ce96422708b35dada4d5777cb74"
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "git_blob": "d9ab735ff1f62547e40b98db6500aead54467312",
+      "bytes": 997881,
+      "sha256": "289788e42aab4419955daf7e9e2d85f3104eaa21ab96630bbfd5fecd16f3ee9a"
+    },
+    "openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md": {
+      "git_blob": "843098c0e59a405cf49134db78c81e0c1f6a11be",
+      "bytes": 23524,
+      "sha256": "a9701ad19eb071a8691f7e6d32c3da4e10018066b122ea0931065602a2892c8d"
+    },
+    "openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md": {
+      "git_blob": "a675e193712b31d30e4e695df0049669f7d0738e",
+      "bytes": 10803,
+      "sha256": "e0dd4ce2f4538de8239b745fb84d6f988eee08fb392054a4f320281fd2c6fbe6"
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-d90-completion.md": {
+      "git_blob": "0fc8774ebde60672f25f24400b586f1bb1287127",
+      "bytes": 5641,
+      "sha256": "f02a0b096cab52205b088c742ae9fd4337d381b19b89262794d0f3b893a88086"
+    },
+    "openspec/changes/README.md": {
+      "git_blob": "49bee5642edd01b3070983c954b848f3da565357",
+      "bytes": 19221,
+      "sha256": "e576b33ce504a08614671c9061540f2c21ce52a165f778e4e8966153799d2fd3"
+    }
+  }
+}

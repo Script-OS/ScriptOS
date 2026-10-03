@@ -1,0 +1,15 @@
+{
+  "argv": [
+    "openspec",
+    "validate",
+    "entropy-random-quality-rejection-contract",
+    "--strict"
+  ],
+  "start_utc": "2026-10-03T06:10:49.483220+00:00",
+  "end_utc": "2026-10-03T06:10:49.630721+00:00",
+  "rc": 0,
+  "stdout_file": "02.stdout",
+  "stderr_file": "02.stderr",
+  "stdout_sha256": "708b5f9efe4a1254b36e430870c57ea41ffe678f94a3847ded0cc95ee5a28016",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}

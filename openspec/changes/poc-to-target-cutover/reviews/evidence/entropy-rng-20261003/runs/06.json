@@ -1,0 +1,67 @@
+{
+  "number": "06",
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "scriptos-system-services",
+    "--lib",
+    "tests::rng_completion_"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/entropy-rng-root-owned-cargo"
+  },
+  "start_utc": "2026-10-03T06:00:42.937057+00:00",
+  "end_utc": "2026-10-03T06:00:42.967512+00:00",
+  "rc": 0,
+  "stdout_file": "06.stdout",
+  "stderr_file": "06.stderr",
+  "stdout_sha256": "9c70bad2e61b431af294597dc2ab65195f825a3f801b135e7fddfffb2d28defd",
+  "stderr_sha256": "47ca5a856713d32c2757240e256cb049c4248a8e7bbdc79f1734a1af9116e193",
+  "running_lines": [
+    "running 1 test"
+  ],
+  "test_lines": [
+    "test tests::rng_completion_accepts_partial_progress_but_never_zero_or_overrun ... ok"
+  ],
+  "result_lines": [
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 200 filtered out; finished in 0.00s"
+  ],
+  "binaries": [
+    {
+      "running": "running 1 test",
+      "tests": [
+        "test tests::rng_completion_accepts_partial_progress_but_never_zero_or_overrun ... ok"
+      ],
+      "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 200 filtered out; finished in 0.00s",
+      "binary": "unittests src/lib.rs",
+      "selected_count": 1,
+      "passed_count": 1,
+      "failed_count": 0,
+      "ignored_count": 0,
+      "filtered_count": 200,
+      "test_names": [
+        "tests::rng_completion_accepts_partial_progress_but_never_zero_or_overrun"
+      ]
+    }
+  ],
+  "source_sha256_after": {
+    "crates/entropy-core/src/lib.rs": "8108eaa07a58c84bf562bfda018b1255eb154f49d9149eee62a57657279b9279",
+    "crates/shared/src/random_service.rs": "1fc5e7233dc7d82bedb070a566e11d9d61912364848f31a881599388d9884879",
+    "crates/shared/src/entropy_source.rs": "87bda2855a3888d0cff776ef5d043ffc2512f8fe40647bfdb73f8739ddb2e185",
+    "crates/system-services/src/bin/entropy.rs": "1f19fe51e996898a9c73f743a26298c117fcb103bcf55d890bd561ba1cfe819f",
+    "crates/system-services/src/bin/rng-driver.rs": "642e4d3827f6a26d831bd0c469690dcab8b3a8d7eec2b5581a855da4b2a8715a",
+    "crates/system-services/src/lib.rs": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+    "crates/entropy-core/Cargo.toml": "d4908c6930d8124adf3d2e8f01c82d61ca529d19d98b7dcf42b87d79999dbcd0",
+    "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+    "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+  },
+  "head_after": "bf1f7af1e2e2c5f353a8c175902f77ffdfd13730",
+  "selected_count": 1,
+  "passed_count": 1,
+  "failed_count": 0
+}

@@ -1,0 +1,10 @@
+{
+  "pre": "pre-run.json",
+  "post": "post-run.json",
+  "requested_commands": 6,
+  "executed_commands": 6,
+  "selected": 40,
+  "passed": 40,
+  "failed": 0,
+  "stopped": null
+}

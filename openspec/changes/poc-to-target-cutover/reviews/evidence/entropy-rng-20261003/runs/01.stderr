@@ -1,0 +1,16 @@
+   Compiling typenum v1.20.1
+   Compiling zeroize v1.9.0
+   Compiling cmov v0.5.4
+   Compiling libc v0.2.189
+   Compiling cfg-if v1.0.4
+   Compiling ctutils v0.4.2
+   Compiling hybrid-array v0.4.14
+   Compiling block-buffer v0.12.1
+   Compiling crypto-common v0.2.2
+   Compiling cpufeatures v0.3.0
+   Compiling digest v0.11.3
+   Compiling sha2 v0.11.0
+   Compiling hmac v0.13.0
+   Compiling entropy-core v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/entropy-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.51s
+     Running unittests src/lib.rs (target/entropy-rng-root-owned-cargo/debug/deps/entropy_core-27f1137590bbb0f9)
