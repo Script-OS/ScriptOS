@@ -1,0 +1,38 @@
+    entropy: &mut E,
+    clock: &mut C,
+    gateway: &mut G,
+) -> Result<(), KernelStatus> {
+    reserve_boot_root_layouts(materializer, transaction, lifecycle, resident, entropy)?;
+    materializer
+        .complete_object_registry()
+        .map_err(materializer_status)?;
+    materializer
+        .prepare_mapping_records(lifecycle)
+        .map_err(materializer_status)?;
+    materializer
+        .prepare_initial_view_tokens(fault)
+        .map_err(materializer_status)?;
+    while !materializer
+        .materialize_next_backing(transaction, gateway, resident)
+        .map_err(materializer_status)?
+    {}
+    while !materializer
+        .prepare_next_page_install(transaction, lifecycle, fault, gateway, resident)
+        .map_err(materializer_status)?
+    {}
+    materializer
+        .publish_prepared_pages(transaction, lifecycle, fault, resident)
+        .map_err(materializer_status)?;
+    while !materializer
+        .materialize_next_import_window(transaction, lifecycle, gateway, resident)
+        .map_err(materializer_status)?
+    {}
+    materializer
+        .seal_published_layouts(lifecycle)
+        .map_err(materializer_status)?;
+    materializer
+        .seal_root_launch_drafts(transaction, clock, lifecycle)
+        .map_err(materializer_status)?;
+    Ok(())
+}
+

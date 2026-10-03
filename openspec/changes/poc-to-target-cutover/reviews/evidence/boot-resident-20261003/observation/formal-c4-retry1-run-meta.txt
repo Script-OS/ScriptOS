@@ -1,0 +1,12 @@
+started_utc=2026-10-03T01:17:17Z
+cwd=/Users/lordcasser/workspace/projects/ScriptOS
+argv=cargo test --offline --manifest-path /Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation-overlay/Cargo.toml -p sos-kernel --lib --features formal-c3,c4-memory-import observes_current_scrub_backing_rejects_backing_live -- --test-threads=1
+CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo
+RUST_MIN_STACK=67108864
+overlay_machine_inputs=symlinked qemu-virt-m1-c3.rs and qemu-virt-m1-profile.rs only; no machines catalog binary
+exit_code=0
+finished_utc=2026-10-03T01:17:29Z
+stdout_sha256=7687991d763818c7d9eba14cdd8e771fced62ccd72a25128a409fc7e9c7eb535
+stderr_sha256=92ff0ba7c8098af0beda782738732da7210b48bd261617dbb98c85d876b46e5a
+stdout_bytes=359
+stderr_bytes=68939

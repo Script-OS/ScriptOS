@@ -1,0 +1,15 @@
+{
+  "correction": "Derived metadata source path only; no test result or raw evidence changed.",
+  "reason": "The previous source_file used a nonexistent nested fixture/crates/sos-kernel/src/boot_resident_gateway.rs path. The preserved overlay source is fixture/boot_resident_gateway.overlay.rs; the append-only patch is observation/boot-resident-observation-tests.diff.",
+  "rows_corrected": 4,
+  "declaration_lines_unchanged": [
+    2237,
+    2260
+  ],
+  "before_sha256": "c9224b52958b75577981b1c4d971b9bfbec15cb313deffa6581e7f9e83594b89",
+  "after_sha256": "5ec9c74595ea7d9f791a528da4c552a55bb96cf0592eca80e13bb876513aebf9",
+  "initial_copy": "test-summary.initial.json",
+  "utc": "2026-10-03T01:25:17Z",
+  "raw_logs_modified": false,
+  "cargo_verifier_manifest_run": false
+}

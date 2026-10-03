@@ -1,0 +1,65 @@
+[
+  {
+    "path": "source/01.txt",
+    "source": "crates/sos-kernel/src/boot_materializer.rs",
+    "start": 2270,
+    "end": 2345,
+    "sha256": "2fb62685ad616c6188e4a9adf5cfece9cf6bb6015911e08eb649d8ee7a4526d5"
+  },
+  {
+    "path": "source/02.txt",
+    "source": "crates/sos-kernel/src/boot_materializer.rs",
+    "start": 2346,
+    "end": 2492,
+    "sha256": "73140a9581adc4972a056b2d7c436831090edae671b64f3f4fbd7c9ee38c99c9"
+  },
+  {
+    "path": "source/03.txt",
+    "source": "crates/sos-kernel/src/boot_materializer.rs",
+    "start": 9821,
+    "end": 9846,
+    "sha256": "bb279913c81fd995d42541e54ea00783ca93dfd55bed866cd83f81a1286e7ea7"
+  },
+  {
+    "path": "source/04.txt",
+    "source": "crates/sos-kernel/src/boot_resident_gateway.rs",
+    "start": 965,
+    "end": 1048,
+    "sha256": "d69e6ceb738a4c31795d0d8392ea87f135f6521848fa76cc45df5cec77f3447c"
+  },
+  {
+    "path": "source/05.txt",
+    "source": "crates/sos-kernel/src/boot_resident_gateway.rs",
+    "start": 1185,
+    "end": 1205,
+    "sha256": "7de0864d68e87b8c98670b70049b255a819c9b681b836685b4beffa019fa4c03"
+  },
+  {
+    "path": "source/06.txt",
+    "source": "crates/sos-kernel/src/boot_runtime.rs",
+    "start": 3350,
+    "end": 3387,
+    "sha256": "41997dbf3cd418bc7d9fb30261426b695e12d04991268e79451aa09c5c4be950"
+  },
+  {
+    "path": "source/07.txt",
+    "source": "crates/sos-kernel/src/production_runtime.rs",
+    "start": 4650,
+    "end": 4679,
+    "sha256": "fd5955287a098580f14d3f336d95512481164b1cac384947243e327b349a06b0"
+  },
+  {
+    "path": "source/08.txt",
+    "source": "docs/architecture/execution/startup-and-exit.md",
+    "start": 1617,
+    "end": 1684,
+    "sha256": "fad70fa5ca0b2ab735d5bebf4a8492d98d95537ce0d7aa726edf8d1cb4b50dc3"
+  },
+  {
+    "path": "source/09.txt",
+    "source": "docs/interfaces/kernel-abi/boot-resident-gateway-v1.1.md",
+    "start": 125,
+    "end": 174,
+    "sha256": "ce788bf0930b3d5c53d883619a9db24837be2d791d404deac6702c300bbd511d"
+  }
+]

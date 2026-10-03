@@ -1,0 +1,236 @@
+{
+  "baseline": "2905e7d0ccf6cfc042fdf8ad04ce417e8e52c6b0",
+  "unchanged_kernel_files": [
+    {
+      "path": "crates/sos-kernel/src/bin/formal-c3.rs",
+      "sha256": "1736b9bbede090efc18221dd9312479466c8ce9cc564d24b9daa7aa2a8094b46"
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_generation.rs",
+      "sha256": "93a869bba92c0b178baafe52b40104c497c91f3cf54d8e7dffeec39fdf5d780f"
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_generation_ledger.rs",
+      "sha256": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd"
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_import_window.rs",
+      "sha256": "50261f0905658025209973c9163771e82ef37382bf22a96007118ce35dacc20a"
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_layout.rs",
+      "sha256": "0a1d2fd2e15f366cf30d572234afe12e3da6efdc498ee7ba16538154abf284d3"
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_machine_facets.rs",
+      "sha256": "0fe00e0f2bed3897fdff967c215afb2c1ffdf6f1d870b9966930b780e5c3b5ab"
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_materializer.rs",
+      "sha256": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c"
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_memory_handoff.rs",
+      "sha256": "117a9f1617e4701a3cb1e969cef265618e1d555af6c555b6f0924f6cb6ae51ba"
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_private_handoff.rs",
+      "sha256": "403eb54341a696149fc4a0327bcd92daeda6abe9480b064b64cec5262458c54f"
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_runtime.rs",
+      "sha256": "2956cbffb3774ffc2bbde01c106d5d15e9e9b6320492310d764082fd02a604f1"
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_start.rs",
+      "sha256": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da"
+    },
+    {
+      "path": "crates/sos-kernel/src/buffer.rs",
+      "sha256": "07d3f4fce839ce5758ed9c6b3203b92e7d37cbfc295060459710dca2c54ea7ad"
+    },
+    {
+      "path": "crates/sos-kernel/src/capability.rs",
+      "sha256": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e"
+    },
+    {
+      "path": "crates/sos-kernel/src/console.rs",
+      "sha256": "87b722f2c42642f25d92cfe15d965fee3f7d6f8c4cf91f6688dc6b41a854c90d"
+    },
+    {
+      "path": "crates/sos-kernel/src/csr.rs",
+      "sha256": "abe2edc250068f89e883f77b963f79a76319a1e6e05131dea1a2a6aa6898c274"
+    },
+    {
+      "path": "crates/sos-kernel/src/device.rs",
+      "sha256": "5fdf9e1362c57790ebba141a0bab798b215f2f0838b5e62a6e9636b11e749ff4"
+    },
+    {
+      "path": "crates/sos-kernel/src/device_gateway.rs",
+      "sha256": "860c38746720fd4d8050b9ac9e7ceb3ca382b5e71f3083601c2b51ebc0a4e0bf"
+    },
+    {
+      "path": "crates/sos-kernel/src/endpoint.rs",
+      "sha256": "4ae2af170a2a599d875cbde71847a511c6e50937520591b116595a16dbe43034"
+    },
+    {
+      "path": "crates/sos-kernel/src/entry.S",
+      "sha256": "70ca83da8ef4697c733c8407d99804cc3434f74adba620fbe3ab8c33725a48c6"
+    },
+    {
+      "path": "crates/sos-kernel/src/fault.rs",
+      "sha256": "4949098ea4f8824243ef4c5c8fa3860479e8c0168f1b63fa86a1303bf382db29"
+    },
+    {
+      "path": "crates/sos-kernel/src/fault_anonymous_tests.rs",
+      "sha256": "cabc6d1d77056fb048f762200678c118aa07417b69a8bf179a7db33f3398f375"
+    },
+    {
+      "path": "crates/sos-kernel/src/fault_ipc_tests.rs",
+      "sha256": "293d5b297fba0d1288e2a1bc869a338f85a1eeee3e0db0a4c94cd4f57b629079"
+    },
+    {
+      "path": "crates/sos-kernel/src/formal_bootstrap.rs",
+      "sha256": "a1ccbbb72286a3035470d391d881791ee4bb33ae12ac6b836bb3ffb9e399e748"
+    },
+    {
+      "path": "crates/sos-kernel/src/formal_entry.S",
+      "sha256": "2cfb1cdf6be2a5a41cc7e585c970f3f110ad0594502919af37216c701b9bad2b"
+    },
+    {
+      "path": "crates/sos-kernel/src/formal_runtime.rs",
+      "sha256": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65"
+    },
+    {
+      "path": "crates/sos-kernel/src/formal_trap.S",
+      "sha256": "7e93c531180263f3b5a6f9af782935525530c086964fef66ee919ea6baba1197"
+    },
+    {
+      "path": "crates/sos-kernel/src/invocation.rs",
+      "sha256": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa"
+    },
+    {
+      "path": "crates/sos-kernel/src/invocation_policy.rs",
+      "sha256": "2323f0d336d6e1d2de361e7218597c11c19e559e9191dd5fc62e64b3e21acd1e"
+    },
+    {
+      "path": "crates/sos-kernel/src/ipc.rs",
+      "sha256": "005706d86c448f936a7c833908c54df158c9c6d14fbb18df27e250364cbe9d6e"
+    },
+    {
+      "path": "crates/sos-kernel/src/ipc_core.rs",
+      "sha256": "a4d2057f7aa7c751961220362c607c6cdab37ea0b17298fe9b8592f15d4c3b94"
+    },
+    {
+      "path": "crates/sos-kernel/src/lib.rs",
+      "sha256": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9"
+    },
+    {
+      "path": "crates/sos-kernel/src/lifecycle.rs",
+      "sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92"
+    },
+    {
+      "path": "crates/sos-kernel/src/lifecycle_anonymous.rs",
+      "sha256": "e58be5d8174dd45ff7a163240795e169790b0e167fcbd7859893da39a9a9eb32"
+    },
+    {
+      "path": "crates/sos-kernel/src/lifecycle_anonymous_tests.rs",
+      "sha256": "8f611ed06fbdbc5869c9da0800582696f7408c2c251f186026ab6517189e66b5"
+    },
+    {
+      "path": "crates/sos-kernel/src/main.rs",
+      "sha256": "5b5dc61c5b5d3a847a7b6c1d972b3246b78b416b29570aeba1733744c955eb64"
+    },
+    {
+      "path": "crates/sos-kernel/src/memory_control.rs",
+      "sha256": "8b28e227a9fff96cf6f34ac7a4e5b3a0459edbce9c86ee7b48afee7fa52d0b94"
+    },
+    {
+      "path": "crates/sos-kernel/src/memory_control_anonymous.rs",
+      "sha256": "5fdd034787cd5ea67c199d3b1325db420ed0c8dec6e5eb9e802061cc67207481"
+    },
+    {
+      "path": "crates/sos-kernel/src/memory_control_anonymous_tests.rs",
+      "sha256": "ed53fd7b17a230e3aff2033a798db52b967c1e33e558b5b8bc3b29a5a2cd0cb8"
+    },
+    {
+      "path": "crates/sos-kernel/src/mmu.rs",
+      "sha256": "917db05843af91e5f9716f179a0c8d6490768818ae7e154bd2b0248a867671b7"
+    },
+    {
+      "path": "crates/sos-kernel/src/objects.rs",
+      "sha256": "fd7b2276c430d8a93589ef1422d84fbcd488fb5c7b7f1bc0fefe4ca1693d9b51"
+    },
+    {
+      "path": "crates/sos-kernel/src/p1.S",
+      "sha256": "3a3debc454911a994eee0fdc9bc6599374e8cea3b71e12b19fb25af8f5b0e66b"
+    },
+    {
+      "path": "crates/sos-kernel/src/p2.S",
+      "sha256": "82aae17cd25500322eb860e2ae43c0ea05c2b02869a34c2410145b1de85e8c2f"
+    },
+    {
+      "path": "crates/sos-kernel/src/proc.rs",
+      "sha256": "99e98ee760ee376aa5e1b9ed6f8e47582c9bd5394836641f73caccc48935cce3"
+    },
+    {
+      "path": "crates/sos-kernel/src/production_runtime.rs",
+      "sha256": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226"
+    },
+    {
+      "path": "crates/sos-kernel/src/production_runtime_c4.rs",
+      "sha256": "e0b7dd4961e60a36c109b714a71f8582914f1be27b46f7b8054889c1d920ded7"
+    },
+    {
+      "path": "crates/sos-kernel/src/production_runtime_c4_tests.rs",
+      "sha256": "4c58dd99f292c3b3403838a37172f48f02e3ad9251b162285bf37d7f77f1dac4"
+    },
+    {
+      "path": "crates/sos-kernel/src/reply.rs",
+      "sha256": "c2b13ef51dfea2ac04b2a2c0f33c8ca3d56366ad274d217d0c2274f17fbfd9f9"
+    },
+    {
+      "path": "crates/sos-kernel/src/trap.rs",
+      "sha256": "f2297521b35dd1f47818f8f430a2c1440ce045f8efd2a88dd8c84857e7bc6d56"
+    },
+    {
+      "path": "crates/sos-kernel/src/uaccess.S",
+      "sha256": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7"
+    },
+    {
+      "path": "crates/sos-kernel/src/uaccess.rs",
+      "sha256": "28c5c84026ab1590368912ba5dec442ceee5e69ccb0b1be5c566e85b564ac7c8"
+    },
+    {
+      "path": "crates/sos-kernel/src/vm.rs",
+      "sha256": "0ad6b8260b34819448ef2a3dd7be2d2b053bf001d86c37b1255f425b43a231f0"
+    },
+    {
+      "path": "crates/sos-kernel/src/wait.rs",
+      "sha256": "0ee4fc4a2f8ec09efbd4babb739851fdf0dd992a75217c82fa9ccc5be9241840"
+    },
+    {
+      "path": "crates/sos-kernel/src/workspace_memory_gateway_tests.rs",
+      "sha256": "cedcaa92ca891d7e2108dfdb52e270bce87c1420384161b8eaa4d0ca5dfe1a85"
+    }
+  ],
+  "baseline_gateway_sha256": "3a12079cc37aa7ec97fe316ba6cc0e5748015f446278fa1f305e97e02eb0bc19",
+  "overlay_gateway_sha256": "6adb1533f2877d0589a60a108dbd23f3c29b83d79e5510bc0a63215d86e5e7f0",
+  "root_manifest_sha256": "a6b83a4795de98f54b26eb48015353347ab14c18eff7ef7fa4942b5df6732ff8",
+  "machine_symlinks": [
+    {
+      "path": "machines/qemu-virt-m1-c3.rs",
+      "target": "/Users/lordcasser/workspace/projects/ScriptOS/machines/qemu-virt-m1-c3.rs",
+      "sha256": "c67e11397dc84fbae3f08d2e00917323dc64c50f1c8090c194afd72a3d6a3185"
+    },
+    {
+      "path": "machines/qemu-virt-m1-profile.rs",
+      "target": "/Users/lordcasser/workspace/projects/ScriptOS/machines/qemu-virt-m1-profile.rs",
+      "sha256": "c620fc87905694e505c2be577ddfc7bbc0285c19bceaf49ebc784f303a7b1dd0"
+    }
+  ],
+  "kernel_manifest_matches_baseline": true,
+  "lock_matches_baseline": false,
+  "default_target_initial_snapshot": false,
+  "default_target_added_bytes": "unknown; not eligible for wholesale cleanup"
+}

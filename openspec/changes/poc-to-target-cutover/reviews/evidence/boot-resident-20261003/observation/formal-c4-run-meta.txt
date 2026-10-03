@@ -1,0 +1,11 @@
+started_utc=2026-10-03T01:16:31Z
+cwd=/Users/lordcasser/workspace/projects/ScriptOS
+argv=cargo test --offline --manifest-path /Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation-overlay/Cargo.toml -p sos-kernel --lib --features formal-c3,c4-memory-import observes_current_scrub_backing_rejects_backing_live -- --test-threads=1
+CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo
+RUST_MIN_STACK=67108864
+exit_code=101
+finished_utc=2026-10-03T01:16:31Z
+stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+stderr_sha256=d4699278ab45ec4fff06727dd164e2ba57f8ac710d7f73ff75a066dadb023c5f
+stdout_bytes=0
+stderr_bytes=1333

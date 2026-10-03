@@ -1,0 +1,234 @@
+[
+  {
+    "number": 1,
+    "argv": [
+      "cargo",
+      "test",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "--features",
+      "formal-c3,c4-memory-import",
+      "lifecycle::tests::initial_mapping_slots_are_real_capacity_and_block_ambient_mutation",
+      "--",
+      "--exact",
+      "--test-threads=1"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "env": {
+      "RUST_MIN_STACK": "67108864",
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo"
+    },
+    "start_utc": "2026-10-03T01:12:15Z",
+    "end_utc": "2026-10-03T01:12:15Z",
+    "rc": 0,
+    "stdout_file": "01.stdout",
+    "stderr_file": "01.stderr",
+    "stdout_sha256": "4fee7222bd01fdcd07c471448e7332abc5f83c4150582cb40f206c5b17ab60d1",
+    "stderr_sha256": "fb9163b3c65aa71fdd54f4ef6215113d2448699caa0b2855ea7c37b1f9638b98",
+    "expected_exact_test": "lifecycle::tests::initial_mapping_slots_are_real_capacity_and_block_ambient_mutation"
+  },
+  {
+    "number": 2,
+    "argv": [
+      "cargo",
+      "test",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "--features",
+      "formal-c3,c4-memory-import",
+      "lifecycle::tests::mapping_record_becomes_live_only_after_every_prepared_page_commits",
+      "--",
+      "--exact",
+      "--test-threads=1"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "env": {
+      "RUST_MIN_STACK": "67108864",
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo"
+    },
+    "start_utc": "2026-10-03T01:12:15Z",
+    "end_utc": "2026-10-03T01:12:15Z",
+    "rc": 0,
+    "stdout_file": "02.stdout",
+    "stderr_file": "02.stderr",
+    "stdout_sha256": "f7c5ddcc850b6b4d82c02371efe960e96e6dbc672bef564b5ea5321493d373b4",
+    "stderr_sha256": "0dc6bd715ce93274de6983b0f7d7287c4596347f989f3b6bde6d95f15d9d7daa",
+    "expected_exact_test": "lifecycle::tests::mapping_record_becomes_live_only_after_every_prepared_page_commits"
+  },
+  {
+    "number": 3,
+    "argv": [
+      "cargo",
+      "test",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "--features",
+      "formal-c3,c4-memory-import",
+      "lifecycle::tests::live_initial_mapping_removal_is_exact_abortable_and_publishes_record_last",
+      "--",
+      "--exact",
+      "--test-threads=1"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "env": {
+      "RUST_MIN_STACK": "67108864",
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo"
+    },
+    "start_utc": "2026-10-03T01:12:15Z",
+    "end_utc": "2026-10-03T01:12:15Z",
+    "rc": 0,
+    "stdout_file": "03.stdout",
+    "stderr_file": "03.stderr",
+    "stdout_sha256": "f63d391e41cf7ec4240e07c61d7e3981f2bc35dceb35f35febd4ad3077b2ecb0",
+    "stderr_sha256": "fb9163b3c65aa71fdd54f4ef6215113d2448699caa0b2855ea7c37b1f9638b98",
+    "expected_exact_test": "lifecycle::tests::live_initial_mapping_removal_is_exact_abortable_and_publishes_record_last"
+  },
+  {
+    "number": 4,
+    "argv": [
+      "cargo",
+      "test",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "--features",
+      "formal-c3,c4-memory-import",
+      "lifecycle::tests::boot_capacity_abort_returns_the_exact_token_on_preflight_failure",
+      "--",
+      "--exact",
+      "--test-threads=1"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "env": {
+      "RUST_MIN_STACK": "67108864",
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo"
+    },
+    "start_utc": "2026-10-03T01:12:15Z",
+    "end_utc": "2026-10-03T01:12:15Z",
+    "rc": 0,
+    "stdout_file": "04.stdout",
+    "stderr_file": "04.stderr",
+    "stdout_sha256": "1d6b92e5774a8b63630a3ded89c3b89b945a913a98443584479e510ebf5764b6",
+    "stderr_sha256": "fb9163b3c65aa71fdd54f4ef6215113d2448699caa0b2855ea7c37b1f9638b98",
+    "expected_exact_test": "lifecycle::tests::boot_capacity_abort_returns_the_exact_token_on_preflight_failure"
+  },
+  {
+    "number": 5,
+    "argv": [
+      "cargo",
+      "test",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "--features",
+      "formal-c3,c4-memory-import",
+      "fault::tests::boot_materializing_abort_requires_exact_scrub_and_advances_generation",
+      "--",
+      "--exact",
+      "--test-threads=1"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "env": {
+      "RUST_MIN_STACK": "67108864",
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo"
+    },
+    "start_utc": "2026-10-03T01:12:15Z",
+    "end_utc": "2026-10-03T01:12:15Z",
+    "rc": 0,
+    "stdout_file": "05.stdout",
+    "stderr_file": "05.stderr",
+    "stdout_sha256": "b07d90888d1e4dd5bffe499b8d948a86d231ebe816fc6422807b9d6ff989873d",
+    "stderr_sha256": "fb9163b3c65aa71fdd54f4ef6215113d2448699caa0b2855ea7c37b1f9638b98",
+    "expected_exact_test": "fault::tests::boot_materializing_abort_requires_exact_scrub_and_advances_generation"
+  },
+  {
+    "number": 6,
+    "argv": [
+      "cargo",
+      "test",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "--features",
+      "formal-c3,c4-memory-import",
+      "vm::tests::wrong_resident_bind_returns_the_linear_reservation_for_abort",
+      "--",
+      "--exact",
+      "--test-threads=1"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "env": {
+      "RUST_MIN_STACK": "67108864",
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo"
+    },
+    "start_utc": "2026-10-03T01:12:15Z",
+    "end_utc": "2026-10-03T01:12:15Z",
+    "rc": 0,
+    "stdout_file": "06.stdout",
+    "stderr_file": "06.stderr",
+    "stdout_sha256": "8c9b807f4626803831a461159574cb8508abaec8ab2fa97b89b383d2b1f80725",
+    "stderr_sha256": "fb9163b3c65aa71fdd54f4ef6215113d2448699caa0b2855ea7c37b1f9638b98",
+    "expected_exact_test": "vm::tests::wrong_resident_bind_returns_the_linear_reservation_for_abort"
+  },
+  {
+    "number": 7,
+    "argv": [
+      "cargo",
+      "test",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "--features",
+      "formal-c3,c4-memory-import",
+      "vm::tests::aborting_prepared_mapping_restores_reserved_capacity_and_empty_path",
+      "--",
+      "--exact",
+      "--test-threads=1"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "env": {
+      "RUST_MIN_STACK": "67108864",
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo"
+    },
+    "start_utc": "2026-10-03T01:12:15Z",
+    "end_utc": "2026-10-03T01:12:15Z",
+    "rc": 0,
+    "stdout_file": "07.stdout",
+    "stderr_file": "07.stderr",
+    "stdout_sha256": "e6793bc973dcfb1c2783d2ae8fa37419abe36f792285c049f5ca21e9124f8a27",
+    "stderr_sha256": "fb9163b3c65aa71fdd54f4ef6215113d2448699caa0b2855ea7c37b1f9638b98",
+    "expected_exact_test": "vm::tests::aborting_prepared_mapping_restores_reserved_capacity_and_empty_path"
+  },
+  {
+    "number": 8,
+    "argv": [
+      "cargo",
+      "test",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "--features",
+      "formal-c3,c4-memory-import",
+      "vm::tests::attachment_exhaustion_does_not_build_an_unreserved_path",
+      "--",
+      "--exact",
+      "--test-threads=1"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "env": {
+      "RUST_MIN_STACK": "67108864",
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo"
+    },
+    "start_utc": "2026-10-03T01:12:15Z",
+    "end_utc": "2026-10-03T01:12:15Z",
+    "rc": 0,
+    "stdout_file": "08.stdout",
+    "stderr_file": "08.stderr",
+    "stdout_sha256": "d2d591cbd1316d62c1c604abe75ccf2820b5b0fb41497f643185e24e2e96b199",
+    "stderr_sha256": "fb9163b3c65aa71fdd54f4ef6215113d2448699caa0b2855ea7c37b1f9638b98",
+    "expected_exact_test": "vm::tests::attachment_exhaustion_does_not_build_an_unreserved_path"
+  }
+]

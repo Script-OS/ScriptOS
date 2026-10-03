@@ -1,0 +1,12 @@
+{
+  "argv": [
+    "python3",
+    "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/verify-evidence.py"
+  ],
+  "start_utc": "2026-10-03T01:34:34.829781+00:00",
+  "end_utc": "2026-10-03T01:34:36.531433+00:00",
+  "rc": 1,
+  "stdout": "",
+  "stderr": "Traceback (most recent call last):\n  File \"/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/verify-evidence.py\", line 148, in <module>\n    assert [row['label'] for row in experiments] == ['default', 'formal-c4', 'formal-c4-retry1']\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError\n",
+  "manifest_sha256": "6d54e29eb2fda4fa8da95e7a1caed6a693823dcb3bc387bccb5a735ba10db251"
+}

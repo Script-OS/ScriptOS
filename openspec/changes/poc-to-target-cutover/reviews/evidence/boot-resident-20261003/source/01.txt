@@ -1,0 +1,76 @@
+    pub(crate) fn materialize_next_backing<
+        G: BootResidentGateway,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        gateway: &mut G,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) -> Result<bool, BootMaterializerError> {
+        if !matches!(
+            self.phase,
+            BootMaterializerPhase::MappingsPrepared | BootMaterializerPhase::BackingMaterializing
+        ) {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        self.require_transaction(transaction)?;
+        let index = self.next_backing_page;
+        if index >= self.reserved_page_count
+            || self.page_phases[index] != BootPageJournalPhase::CapacityReserved
+        {
+            self.phase = BootMaterializerPhase::MaterializationFailed;
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let location = self.page_locations[index].ok_or(BootMaterializerError::WrongPhase)?;
+        let identity = self.page_identity(location)?;
+        let object = self.object_for_location(location)?;
+        let (claims, policy) = page_claims_and_policy(object, location.page_index)?;
+        // SAFETY: CapacityReserved proves the exact resident token remains initialized.
+        let resident_token = unsafe { self.resident_tokens[index].assume_init_ref() };
+        let receipt = match gateway.acquire_backing(BootBackingRequest {
+            identity,
+            page: resident_token.page(),
+            workspace: object.workspace,
+        }) {
+            Ok(receipt) => receipt,
+            Err(status) => {
+                self.phase = BootMaterializerPhase::MaterializationFailed;
+                return Err(BootMaterializerError::AuthorityRejected(status));
+            }
+        };
+        self.acquired_backing_tokens[index].write(receipt);
+        self.page_phases[index] = BootPageJournalPhase::BackingAcquired;
+        // SAFETY: phase was set only after the gateway receipt was moved into this slot.
+        let receipt = unsafe { self.acquired_backing_tokens[index].assume_init_ref() };
+        if let Err(status) =
+            resident.preflight_reserved_boot_backing(resident_token, receipt, claims, policy)
+        {
+            self.phase = BootMaterializerPhase::MaterializationFailed;
+            return Err(BootMaterializerError::AuthorityRejected(status));
+        }
+
+        // SAFETY: successful preflight leaves both exact tokens initialized and exclusively owned
+        // by this journal. The two reads consume them once into the infallible authority commit.
+        let reserved = unsafe { self.resident_tokens[index].assume_init_read() };
+        let receipt = unsafe { self.acquired_backing_tokens[index].assume_init_read() };
+        let materializing =
+            resident.commit_reserved_boot_backing(reserved, receipt, claims, policy);
+        self.materializing_tokens[index].write(materializing);
+        self.resident_claims[index] = Some(claims);
+        self.content_policies[index] = Some(policy);
+        self.page_phases[index] = BootPageJournalPhase::Materializing;
+        self.next_backing_page += 1;
+        let complete = self.next_backing_page == self.reserved_page_count;
+        self.phase = if complete {
+            BootMaterializerPhase::BackingsComplete
+        } else {
+            BootMaterializerPhase::BackingMaterializing
+        };
+        Ok(complete)
+    }
+
+    /// Consume trusted content evidence and prepare one resident attachment + PTE plan. The VM
+    /// leaf is bound before content becomes Live; MappingRecord page progress advances only after
+    /// both move-only install tokens are safely journaled.
+    #[allow(clippy::too_many_arguments)]

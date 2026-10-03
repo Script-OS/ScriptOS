@@ -107,6 +107,8 @@ C4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体
 
 **当前独立审计（2026-10-03，BOOT-1 / slot/source trust）**：按D123/D125/D131及slot/bundle合同核对24项外层认证、control选择、source lease、kernel pair与实际SoS准入，未确认新的认证绕过。13命令41项既有host tests通过，无失败/ignored；HiveBase26项候选仅有声明、未执行，arm64/RV64汇编结构判断不作实际编译失败。slot owner专项key/signature与header/range验证缺口归[语料补全项](../boot-slot-negative-corpus-completion/proposal.md)，PROPOSED、未新增测试或改实现。早期magic负例与post-repair实际signature-bit/HS拒绝证据已分开，[逐项报告及Git证据](reviews/20261003-boot-trust.md)保全原始/更正库存、日志、基线及清理；专属target初始不存在、清理前1087044KiB、已删除。没有新签名raw/ELF/QEMU或硬件DMA/flush验收，不重开C4、不授完整BOOT-1 VERIFIED或登录/shell、普通`/app`/`/deps`，C5设计门/apply不变。
 
+**当前独立审计（2026-10-03，BOOT-1 / resident容量与物化）**：按task/spec核对22项容量、内容提交、PTE发布、联合回执与回滚owner，确认内容提交前BackingLive经materializer正式cleanup trait被固定Scrub拒绝的P1断点，已立[限定修复项](../boot-precontent-backing-cleanup/proposal.md)，PROPOSED未实施。25项唯一既有host tests通过；两项隔离错误现状观察经formal-c3,c4-memory-import复验通过，首次默认配置及缺machine include的编译失败日志保留，不能代签guest。完整[逐项报告与原始证据](reviews/20261003-boot-resident.md)区分低层helper覆盖和实际trait入口；专属Cargo及隔离源码副本按ownership清理，原target未知新增量不猜删。主线Rust/authority/wire未改，没有新raw/ELF/签名/QEMU，不重开C4正常出口，不授完整BOOT-1 VERIFIED或登录/shell、普通`/app`/`/deps`，C5设计门/apply不变。
+
 **范围闸门（2026-09-09，临时§137）**：允许分别构建并验证四新root工件；只有四domain/staging、
 catalog/profile、初始授权、内核准入/回收和实际资源预算共同闭合后，才运行exact十一根test generation。
 所有新格式共用host/VU的单一wire source，不在kernel引入包解析、依赖求解或业务authority。

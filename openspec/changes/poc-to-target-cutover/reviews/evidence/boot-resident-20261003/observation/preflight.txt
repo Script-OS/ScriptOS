@@ -1,0 +1,86 @@
+# Boot resident scrub observation preflight
+
+基线按 root 提供为 `2905e7d0ccf6cfc042fdf8ad04ce417e8e52c6b0`；本准备阶段未调用 Git 验证；初始准备时未运行 Cargo。收到 root 执行指令后，仅运行下述隔离副本的两项 host fixture 观察。工作仅位于 ignored `target/os-review-20261003/`，不作实现或架构裁决。
+
+## 只读因果定位
+
+- `crates/sos-kernel/src/boot_materializer.rs:9821–9841`：materializer 在 `Materializing` / `VmBoundMaterializing` 阶段通过 `gateway.scrub_backing(ResidentScrubRequest::new(...))` 请求外部 scrub；失败时保留错误路径状态。`BackingAcquired` 另在 `9880–9886` 调用 `abort_acquired_backing`。
+- `crates/sos-kernel/src/boot_resident_gateway.rs:1185–1205`：adapter 的 trait `scrub_backing` 固定选择 `ResidentGatewayOperation::Scrub`，委托 `release_page_classified`。
+- `crates/sos-kernel/src/boot_resident_gateway.rs:990–1009`：`AbortAcquire` 对应 `BackingLive`；`Scrub` 对应 `ContentLive`；其他当前阶段返回 `WrongState`。此处所说“对应”仅记录当前源码条件。
+- `crates/sos-kernel/src/boot_resident_gateway.rs:1157–1175`：`abort_acquired_backing` 经 `AbortAcquire` 释放入口。
+- 现有 `cleanup_translation_uses_abort_before_content_and_scrub_after_content`（原文件 `1612–1664`）通过私有 `release_page` 直接调用两种操作，并手动把记录相位设为 `ContentLive`；它不经过 trait 的 `scrub_backing`。现有 `authenticated_initialize_rejection_allows_exact_abort_with_higher_operation`（原文件 `1684–1728`）展示 acquire 后构造 Initialize 请求、收到认证拒绝并保持 `BackingLive`，随后走 abort。
+
+以上是待观察的当前源码控制流索引，不是执行证明，也不据此单独作缺陷结论。
+
+## 隔离副本与变更
+
+副本根目录：`target/os-review-20261003/boot-resident-observation-overlay/`。
+
+- `crates/sos-kernel/src/` 是物理复制的 kernel 源目录；`crates/sos-kernel/Cargo.toml` 与根 `Cargo.lock` 也是副本。
+- overlay 根 `Cargo.toml` 是仅含 resolver 和 `crates/sos-kernel` member 的隔离 workspace 清单。
+- 其余 `crates/*` 路径以符号链接指向当前 checkout，用于满足 path dependency 与测试源码引用；未复制原始/ELF/大型证据材料。
+- `boot_resident_gateway.rs.baseline` 保存追加前字节；其 SHA 与 checkout 中基线源文件相同。`boot-resident-observation-tests.diff` 是唯一源码差异记录。
+
+追加的测试声明位于副本 `crates/sos-kernel/src/boot_resident_gateway.rs:2236` 与 `2259`：
+
+1. `observes_current_scrub_backing_rejects_backing_live_after_acquire`：用真实 adapter `acquire_semantic` 生成 receipt，断言记录处于 `BackingLive`；经 trait `scrub_backing` 观察 `Err(WrongState)`，并断言 transport operation count 未增加、记录仍为 `BackingLive`。
+2. `observes_current_scrub_backing_rejects_backing_live_after_authenticated_initialize_rejection`：同样先 acquire，再复用已有测试构造 Initialize request 的字段及 fixture authenticated rejection route，确认拒绝后记录仍 `BackingLive`；然后经同一 trait 入口观察返回值、operation count 与相位。两个测试均不手写更改 journal phase。
+
+预期观察是测试断言所描述的值；此文件不把预期表述为测试结果。
+
+## 待授权的执行命令
+
+root 随后授权执行。实际从仓库根目录顺序运行以下 host-only 过滤测试；使用共享 `target` 复用 Cargo 构建缓存，`--no-default-features`，未请求硬件/QEMU：
+
+```sh
+CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target cargo test --offline \
+  --manifest-path /Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation-overlay/Cargo.toml \
+  -p sos-kernel --lib --no-default-features \
+  observes_current_scrub_backing_rejects_backing_live -- --test-threads=1
+```
+
+实际结果为两项通过。该 host fixture 只观察 adapter 行为，不是 production guest/硬件执行证明，也不推出普遍启动或回滚结果。
+
+## SHA-256
+
+| 输入/准备文件 | SHA-256 |
+|---|---|
+| 基线 `crates/sos-kernel/src/boot_resident_gateway.rs`（与 `boot_resident_gateway.rs.baseline` 相同） | `3a12079cc37aa7ec97fe316ba6cc0e5748015f446278fa1f305e97e02eb0bc19` |
+| `crates/sos-kernel/src/boot_materializer.rs` | `c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c` |
+| `crates/sos-kernel/src/fault.rs` | `4949098ea4f8824243ef4c5c8fa3860479e8c0168f1b63fa86a1303bf382db29` |
+| `crates/sos-kernel/src/lib.rs` | `32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9` |
+| `crates/sos-kernel/Cargo.toml`（与 overlay 副本一致） | `e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813` |
+| `Cargo.lock`（overlay 副本一致） | `68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe` |
+| overlay 根 `Cargo.toml` | `a6b83a4795de98f54b26eb48015353347ab14c18eff7ef7fa4942b5df6732ff8` |
+| 追加后 overlay `boot_resident_gateway.rs` | `6adb1533f2877d0589a60a108dbd23f3c29b83d79e5510bc0a63215d86e5e7f0` |
+| `boot-resident-observation-tests.diff` | `60b0ea50723f5a8044645af1780204fcb75cf0df49b205006f00676d2dd21b89` |
+
+
+## 执行记录
+
+- UTC：`2026-10-03T01:14:31Z` 开始，`2026-10-03T01:14:42Z` 结束；退出码 `0`。
+- 环境：`CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target`；离线 host Cargo test；`--no-default-features`；串行 `--test-threads=1`。未运行额外测试。
+- 实际结果：2 passed、0 failed、0 ignored、996 filtered out。两个精确测试名见上文及原始 stdout。
+- 原始输出完整保存在 [stdout](</Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation.stdout>)、[stderr](</Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation.stderr>) 与 [run metadata](</Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation-run-meta.txt>)。stderr 为编译 warning 流，未截断保存。
+- stdout SHA-256：`dc2a5a2ae68bb79e87106adf9ec7ae91e55ee82261eaedb16451cbd04ed85204`（358 bytes）；stderr SHA-256：`d72ecd831d84ca36b7d0c32cceec7fa81e907589d5ad447e98d98e7b613c4a03`（68,356 bytes）。测试补丁 SHA-256：`60b0ea50723f5a8044645af1780204fcb75cf0df49b205006f00676d2dd21b89`；追加后副本 SHA-256：`6adb1533f2877d0589a60a108dbd23f3c29b83d79e5510bc0a63215d86e5e7f0`。
+- 额外边界定位：production runtime `crates/sos-kernel/src/production_runtime.rs:4656–4667` 对 rollback 进度 `Err(_)` 调用 `production_boot_fatal()`；该静态定位不能被解释为 guest 实测或一般启动失败结论。
+
+## 按指定 features / owned target 的复验补记
+
+首次运行实际使用了仓库原有 `/Users/lordcasser/workspace/projects/ScriptOS/target`，并带 `--no-default-features`；这与后来指定的隔离缓存和 features 不同。首次记录仍完整保留在 `boot-resident-observation.stdout`、`boot-resident-observation.stderr`、`boot-resident-observation-run-meta.txt`，不覆盖、不清理。首次报告中的 2-pass 结果只描述那次配置。
+
+按指定参数复验时，第一轮使用 owned target 和 `formal-c3,c4-memory-import`，但编译在运行测试前因 overlay 未提供 `machines/qemu-virt-m1-c3.rs` 而退出 101。其 stdout、stderr、meta 独立保存为 `boot-resident-observation-formal-c4.*`。随后只在 overlay 增加 `machines/` 目录下这两个源码符号链接：`qemu-virt-m1-c3.rs` 和它的 `qemu-virt-m1-profile.rs` include；没有链接/复制 `qemu-virt-m1-catalog.bin`。这两个源文件 SHA 分别为 `c67e11397dc84fbae3f08d2e00917323dc64c50f1c8090c194afd72a3d6a3185`、`c620fc87905694e505c2be577ddfc7bbc0285c19bceaf49ebc784f303a7b1dd0`。
+
+源码链接补齐后，以同一命令参数重跑：
+
+```sh
+CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo \
+RUST_MIN_STACK=67108864 cargo test --offline \
+  --manifest-path /Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation-overlay/Cargo.toml \
+  -p sos-kernel --lib --features formal-c3,c4-memory-import \
+  observes_current_scrub_backing_rejects_backing_live -- --test-threads=1
+```
+
+重跑记录：`2026-10-03T01:17:17Z` 开始、`2026-10-03T01:17:29Z` 结束，RC=0；2 passed、0 failed、0 ignored、1092 filtered out。原始日志为 [stdout](</Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation-formal-c4-retry1.stdout>)、[stderr](</Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation-formal-c4-retry1.stderr>)、[run metadata](</Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation-formal-c4-retry1-run-meta.txt>)。对应 SHA-256：stdout `7687991d763818c7d9eba14cdd8e771fced62ccd72a25128a409fc7e9c7eb535`（359 bytes）；stderr `92ff0ba7c8098af0beda782738732da7210b48bd261617dbb98c85d876b46e5a`（68,939 bytes）；meta `8a29aca91000d28108d5d19a4793f09029717a92875badd31670d7fb970ea929`。失败首轮 stdout SHA `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`（0 bytes），stderr SHA `d4699278ab45ec4fff06727dd164e2ba57f8ac710d7f73ff75a066dadb023c5f`（1,333 bytes）；meta SHA `979689d8a99b7c9c3f5cd02cf30254ea679d4e6ba28ab01bac4cfdbc58460ae1`。
+
+owned Cargo target 当前目录总占用约 `1.1G`；这不是本次新增量。对首次使用的原 `/target` 没有运行前快照，无法安全分辨本次新增缓存字节，因此该增量未知；不通过文件时间推测，也未删除任何缓存。owner 指定由 root 最后统一清理 owned target。测试结果仍只限 host adapter fixture，不是 guest/hardware 观察，不能推出普遍启动失败或成功结论。

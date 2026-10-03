@@ -1,0 +1,29 @@
+{
+  "number": 1,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "sos-kernel",
+    "--lib",
+    "--features",
+    "formal-c3,c4-memory-import",
+    "lifecycle::tests::initial_mapping_slots_are_real_capacity_and_block_ambient_mutation",
+    "--",
+    "--exact",
+    "--test-threads=1"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "RUST_MIN_STACK": "67108864",
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo"
+  },
+  "start_utc": "2026-10-03T01:12:15Z",
+  "end_utc": "2026-10-03T01:12:15Z",
+  "rc": 0,
+  "stdout_file": "01.stdout",
+  "stderr_file": "01.stderr",
+  "stdout_sha256": "4fee7222bd01fdcd07c471448e7332abc5f83c4150582cb40f206c5b17ab60d1",
+  "stderr_sha256": "fb9163b3c65aa71fdd54f4ef6215113d2448699caa0b2855ea7c37b1f9638b98",
+  "expected_exact_test": "lifecycle::tests::initial_mapping_slots_are_real_capacity_and_block_ambient_mutation"
+}

@@ -1,0 +1,26 @@
+            let scrub_phase = match self.page_phases[index] {
+                BootPageJournalPhase::Materializing
+                | BootPageJournalPhase::VmBoundMaterializing => {
+                    // SAFETY: both phases retain the exact Materializing token.
+                    let page = unsafe { self.materializing_tokens[index].assume_init_ref() };
+                    let scrub = match gateway.scrub_backing(
+                        ResidentScrubRequest::new(page.page(), page.backing_operation())
+                            .expect("materializing page retains non-zero backing operation"),
+                    ) {
+                        Ok(receipt) => require_scrub_complete(receipt)?,
+                        Err(status) => {
+                            self.phase = BootMaterializerPhase::MaterializationFailed;
+                            return Err(BootMaterializerError::AuthorityRejected(status));
+                        }
+                    };
+                    self.prepared_scrub_tokens[index].write(scrub);
+                    if self.page_phases[index] == BootPageJournalPhase::Materializing {
+                        BootPageJournalPhase::ScrubReadyMaterializing
+                    } else {
+                        BootPageJournalPhase::ScrubReadyVmBoundMaterializing
+                    }
+                }
+                BootPageJournalPhase::LiveVmPrepared | BootPageJournalPhase::InstallPrepared => {
+                    let fact = self.live_page_facts[index]
+                        .expect("live journal phase must retain exact resident fact");
+                    let scrub = match gateway.scrub_backing(

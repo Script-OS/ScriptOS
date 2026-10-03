@@ -1,0 +1,27 @@
+{
+  "number": 2,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "sos-kernel",
+    "--lib",
+    "--features",
+    "formal-c3,c4-memory-import",
+    "boot_materializer::resident_budget_tests::",
+    "--",
+    "--test-threads=1"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "RUST_MIN_STACK": "67108864",
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo"
+  },
+  "start_utc": "2026-10-03T01:10:50Z",
+  "end_utc": "2026-10-03T01:10:50Z",
+  "rc": 0,
+  "stdout_file": "02.stdout",
+  "stderr_file": "02.stderr",
+  "stdout_sha256": "c86389a3756124421b77cf9948f13869bf9301563c96d5cd7f729a33730c96b6",
+  "stderr_sha256": "8f39c1645f1144c00659908494aeda5a40e81f10608ca51411be3e3cd8dc7105"
+}

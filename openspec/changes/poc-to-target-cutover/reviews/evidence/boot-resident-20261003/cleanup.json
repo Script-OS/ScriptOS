@@ -1,0 +1,58 @@
+{
+  "started_utc": "2026-10-03T01:22:55.656089+00:00",
+  "default_target_retained": true,
+  "default_target_incremental_bytes": "unknown; no initial snapshot",
+  "c4_fixture_preserved": true,
+  "original_untracked_preserved": {
+    ".agent": true,
+    ".claude": true,
+    ".codebuddy": true,
+    ".codex": true,
+    ".continue": true,
+    ".cursor": true,
+    ".gemini": true,
+    ".github": true,
+    ".kiro": true,
+    ".opencode": true,
+    ".qoder": true,
+    ".roo": true,
+    ".trae": true,
+    ".windsurf": true
+  },
+  "removed": [
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo",
+      "du_argv": [
+        "du",
+        "-sk",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo"
+      ],
+      "du_rc": 0,
+      "du_stdout": "1192124\t/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo\n",
+      "du_stderr": "",
+      "removed_kib": 1192124,
+      "rm_method": "Python shutil.rmtree exact owned path; does not follow symlinks",
+      "started_utc": "2026-10-03T01:22:55.661868+00:00",
+      "finished_utc": "2026-10-03T01:22:55.809205+00:00",
+      "after_absent": true
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation-overlay",
+      "du_argv": [
+        "du",
+        "-sk",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation-overlay"
+      ],
+      "du_rc": 0,
+      "du_stdout": "9700\t/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation-overlay\n",
+      "du_stderr": "",
+      "removed_kib": 9700,
+      "rm_method": "Python shutil.rmtree exact owned path; does not follow symlinks",
+      "started_utc": "2026-10-03T01:22:55.812129+00:00",
+      "finished_utc": "2026-10-03T01:22:55.814739+00:00",
+      "after_absent": true
+    }
+  ],
+  "finished_utc": "2026-10-03T01:22:55.814754+00:00",
+  "df": "Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on\n/dev/disk3s1   460Gi   379Gi    48Gi    89%    4.1M  507M    1%   /System/Volumes/Data\n"
+}

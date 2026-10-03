@@ -1,0 +1,84 @@
+    fn release_page_classified(
+        &mut self,
+        page: vm::ResidentPageId,
+        backing_operation: u64,
+        expected_operation: ResidentGatewayOperation,
+        expected_identity: ExpectedReleaseIdentity,
+    ) -> Result<(), ClassifiedReleaseFailure> {
+        let index = page.slot_for_authority() as usize;
+        let record = *self
+            .records
+            .get(index)
+            .ok_or(ClassifiedReleaseFailure::Fatal(KernelStatus::StalePermit))?;
+        if record.resident_generation != page.generation_for_authority()
+            || record.acquire_operation != backing_operation
+        {
+            return Err(ClassifiedReleaseFailure::Fatal(KernelStatus::StalePermit));
+        }
+        if !release_identity_matches(
+            record.identity,
+            expected_identity,
+            self.generation,
+            self.source_lease_epoch,
+        ) {
+            return Err(ClassifiedReleaseFailure::Fatal(KernelStatus::StalePermit));
+        }
+        let (live_phase, terminal_phase) = match expected_operation {
+            ResidentGatewayOperation::AbortAcquire => (
+                CorrelationPhase::BackingLive,
+                CorrelationPhase::TerminalAbortAcquire,
+            ),
+            ResidentGatewayOperation::Scrub => (
+                CorrelationPhase::ContentLive,
+                CorrelationPhase::TerminalScrub,
+            ),
+            _ => {
+                return Err(ClassifiedReleaseFailure::Fatal(
+                    KernelStatus::InvalidDescriptor,
+                ))
+            }
+        };
+        if record.phase == terminal_phase {
+            return Ok(());
+        }
+        if record.phase != live_phase {
+            return Err(ClassifiedReleaseFailure::Fatal(KernelStatus::WrongState));
+        }
+        let page_kind = match record.identity {
+            CorrelationIdentity::Semantic { .. } => ResidentGatewayPageKind::Semantic,
+            CorrelationIdentity::Transport { .. } => ResidentGatewayPageKind::Transport,
+            CorrelationIdentity::Empty => {
+                return Err(ClassifiedReleaseFailure::Fatal(KernelStatus::StalePermit))
+            }
+        };
+        let mut request = self.base_request(expected_operation, page_kind);
+        request.target_operation = backing_operation;
+        set_release_identity(&mut request, page, record.identity);
+        self.exchange_request_classified(request)
+            .map_err(|failure| match failure {
+                WireExchangeFailure::Uncertain => ClassifiedReleaseFailure::Retry,
+                WireExchangeFailure::AuthenticatedRejected(status)
+                | WireExchangeFailure::Fatal(status) => ClassifiedReleaseFailure::Fatal(status),
+                WireExchangeFailure::Quarantine => {
+                    ClassifiedReleaseFailure::Fatal(KernelStatus::ProviderDead)
+                }
+            })?;
+        self.records[index].phase = terminal_phase;
+        Ok(())
+    }
+
+    fn release_page(
+        &mut self,
+        page: vm::ResidentPageId,
+        backing_operation: u64,
+        expected_operation: ResidentGatewayOperation,
+        expected_identity: ExpectedReleaseIdentity,
+    ) -> Result<(), KernelStatus> {
+        self.release_page_classified(
+            page,
+            backing_operation,
+            expected_operation,
+            expected_identity,
+        )
+        .map_err(|failure| match failure {
+            ClassifiedReleaseFailure::Retry => KernelStatus::WouldBlock,

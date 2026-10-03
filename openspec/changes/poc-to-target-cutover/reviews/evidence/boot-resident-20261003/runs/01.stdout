@@ -1,0 +1,20 @@
+
+running 15 tests
+test boot_resident_gateway::tests::abort_replay_is_local_and_rejects_cross_kind_or_stale_identity ... ok
+test boot_resident_gateway::tests::authenticated_conflict_quarantines_the_session ... ok
+test boot_resident_gateway::tests::authenticated_initialize_rejection_allows_exact_abort_with_higher_operation ... ok
+test boot_resident_gateway::tests::cleanup_translation_uses_abort_before_content_and_scrub_after_content ... ok
+test boot_resident_gateway::tests::completed_first_page_is_recoverable_while_second_page_cleanup_is_pending ... ok
+test boot_resident_gateway::tests::corrected_initialize_requires_the_same_backing_and_identity ... ok
+test boot_resident_gateway::tests::malformed_authenticated_response_fails_without_publishing_local_state ... ok
+test boot_resident_gateway::tests::operation_exhaustion_does_not_erase_an_uncertain_exact_retry ... ok
+test boot_resident_gateway::tests::scrub_receipt_loss_replays_exact_terminal_without_transport ... ok
+test boot_resident_gateway::tests::scrub_transport_uncertainty_returns_exact_retry_then_completes ... ok
+test boot_resident_gateway::tests::seal_rejection_only_allows_same_binding_transport_scrub_cleanup ... ok
+test boot_resident_gateway::tests::seal_rejection_replays_locally_and_rejects_binding_content_drift ... ok
+test boot_resident_gateway::tests::semantic_acquires_bind_one_authenticated_physical_workspace ... ok
+test boot_resident_gateway::tests::transport_fatal_quarantines_before_an_exact_retry_can_be_sent ... ok
+test boot_resident_gateway::tests::transport_uncertainty_keeps_the_exact_pending_request ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 1077 filtered out; finished in 0.02s
+

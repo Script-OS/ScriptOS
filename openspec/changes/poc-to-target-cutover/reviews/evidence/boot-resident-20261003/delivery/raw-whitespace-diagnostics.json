@@ -1,0 +1,112 @@
+{
+  "raw_files_count": 66,
+  "raw_text_files_checked": 66,
+  "raw_byte_classes": {
+    "copy_inventory_paths": 58,
+    "source_slices": 9
+  },
+  "eof_blankline_whitelist": [
+    {
+      "file": "observation/default.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/observation/default.stdout:7: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "observation/formal-c4-retry1.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/observation/formal-c4-retry1.stdout:7: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/01.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/runs/01.stdout:20: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/02.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/runs/02.stdout:7: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/authority-exact/01.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/runs/authority-exact/01.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/authority-exact/02.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/runs/authority-exact/02.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/authority-exact/03.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/runs/authority-exact/03.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/authority-exact/04.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/runs/authority-exact/04.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/authority-exact/05.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/runs/authority-exact/05.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/authority-exact/06.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/runs/authority-exact/06.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/authority-exact/07.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/runs/authority-exact/07.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "runs/authority-exact/08.stdout",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/runs/authority-exact/08.stdout:6: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "source/06.txt",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/source/06.txt:38: new blank line at EOF."
+      ]
+    },
+    {
+      "file": "source/08.txt",
+      "rc": 3,
+      "diagnostics": [
+        "openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/source/08.txt:68: new blank line at EOF."
+      ]
+    }
+  ],
+  "other_raw_diagnostics": [],
+  "nonraw_text_files_checked": 17,
+  "nonraw_findings": [],
+  "note": "RC1 from git diff --no-index is ordinary added-file diff; only nonempty diagnostics count as whitespace."
+}

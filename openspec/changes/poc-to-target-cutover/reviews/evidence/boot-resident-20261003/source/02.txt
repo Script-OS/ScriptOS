@@ -1,0 +1,147 @@
+    pub(crate) fn prepare_next_page_install<
+        G: BootResidentGateway,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+        gateway: &mut G,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) -> Result<bool, BootMaterializerError> {
+        if !matches!(
+            self.phase,
+            BootMaterializerPhase::BackingsComplete | BootMaterializerPhase::InstallPreparing
+        ) {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        self.require_transaction(transaction)?;
+        let index = self.next_content_page;
+        if index >= self.reserved_page_count
+            || self.page_phases[index] != BootPageJournalPhase::Materializing
+        {
+            self.phase = BootMaterializerPhase::MaterializationFailed;
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let location = self.page_locations[index].ok_or(BootMaterializerError::WrongPhase)?;
+        let object_slot = self.object_slot_for_location(location)?;
+        let record = self.mapping_records[object_slot].ok_or(BootMaterializerError::WrongPhase)?;
+        let root_index = location.root_index as usize;
+        if root_index >= self.initial_view_token_count {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let token = self
+            .initial_view_tokens
+            .get(root_index)
+            .expect("view token count bounds the root index");
+        // SAFETY: root view tokens are initialized as one canonical prefix before page prepare.
+        let token = unsafe { token.assume_init_ref() };
+        let view = fault
+            .initial_view(token, record.id)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let claims = self.resident_claims[index].ok_or(BootMaterializerError::WrongPhase)?;
+        let policy = self.content_policies[index].ok_or(BootMaterializerError::WrongPhase)?;
+        let identity = self.page_identity(location)?;
+        // SAFETY: RecordPrepared and Materializing phases keep both tokens initialized.
+        let mapping = unsafe { self.prepared_mapping_tokens[object_slot].assume_init_ref() };
+        if let Err(status) = lifecycle.preflight_initial_mapping_page(mapping, location.gva) {
+            self.phase = BootMaterializerPhase::MaterializationFailed;
+            return Err(BootMaterializerError::AuthorityRejected(status));
+        }
+        let materializing = unsafe { self.materializing_tokens[index].assume_init_ref() };
+        // SAFETY: Materializing retains the original leaf reservation until this exact take.
+        let leaf = unsafe { self.leaf_tokens[index].assume_init_read() };
+        let prepared_map = match lifecycle.bind_initial_mapping_leaf(leaf, materializing.resolved())
+        {
+            Ok(prepared) => prepared,
+            Err((status, leaf)) => {
+                self.leaf_tokens[index].write(leaf);
+                self.phase = BootMaterializerPhase::MaterializationFailed;
+                return Err(BootMaterializerError::AuthorityRejected(status));
+            }
+        };
+        self.prepared_page_maps[index].write(prepared_map);
+        self.page_phases[index] = BootPageJournalPhase::VmBoundMaterializing;
+
+        let root = transaction
+            .root(location.root_index as usize)
+            .map_err(|_| BootMaterializerError::WrongTransaction)?;
+        let source_bytes = content_source_bytes(root.image_bytes, policy)?;
+        let content = match gateway.initialize_content(BootContentRequest {
+            identity,
+            page: materializing.page(),
+            backing_operation: materializing.backing_operation(),
+            object: claims.object,
+            object_page_index: claims.object_page_index,
+            policy,
+            source_bytes,
+        }) {
+            Ok(receipt) => receipt,
+            Err(status) => {
+                self.phase = BootMaterializerPhase::MaterializationFailed;
+                return Err(BootMaterializerError::AuthorityRejected(status));
+            }
+        };
+        let prepared_content = match resident.prepare_boot_content(materializing, content) {
+            Ok(prepared) => prepared,
+            Err(status) => {
+                self.phase = BootMaterializerPhase::MaterializationFailed;
+                return Err(BootMaterializerError::AuthorityRejected(status));
+            }
+        };
+        // SAFETY: prepare_boot_content only borrows the token and marks its exact resident slot;
+        // the token remains initialized until this immediate infallible commit consumes it.
+        let materializing = unsafe { self.materializing_tokens[index].assume_init_read() };
+        let fact = resident.commit_boot_content(materializing, prepared_content);
+        self.live_page_facts[index] = Some(fact);
+        self.page_phases[index] = BootPageJournalPhase::LiveVmPrepared;
+
+        let resident_install = match resident.prepare_initial_install(
+            fact.page(),
+            mapping.address_space(),
+            record,
+            view,
+            location.gva,
+        ) {
+            Ok(prepared) => prepared,
+            Err(status) => {
+                self.phase = BootMaterializerPhase::MaterializationFailed;
+                return Err(BootMaterializerError::AuthorityRejected(status));
+            }
+        };
+        self.resident_install_tokens[index].write(resident_install);
+        lifecycle.commit_initial_mapping_page_prepared(mapping, location.gva);
+        self.page_phases[index] = BootPageJournalPhase::InstallPrepared;
+        self.next_content_page += 1;
+        let complete = self.next_content_page == self.reserved_page_count;
+        self.phase = if complete {
+            BootMaterializerPhase::InstallPrepared
+        } else {
+            BootMaterializerPhase::InstallPreparing
+        };
+        Ok(complete)
+    }
+
+    /// Publish the complete prepared page set without another allocation or authority lookup.
+    /// Every fallible capacity/content/install decision is already represented by an exact token
+    /// in this journal. The commit order is canonical and fixed: resident attachment, VM owner
+    /// ledger with PTE V last, mapping page progress, then the live MappingRecord.
+    #[allow(clippy::too_many_arguments)]

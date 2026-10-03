@@ -1,0 +1,339 @@
+{
+  "status": "passed within explicit raw-byte EOF exclusions",
+  "openspec_strict": [
+    {
+      "command": "openspec validate boot-precontent-backing-cleanup --strict",
+      "argv": [
+        "openspec",
+        "validate",
+        "boot-precontent-backing-cleanup",
+        "--strict"
+      ],
+      "rc": 0,
+      "started_utc": "2026-10-03T01:24:27.711907+00:00",
+      "finished_utc": "2026-10-03T01:24:27.945303+00:00",
+      "stdout_file": "delivery/strict-child.stdout",
+      "stderr_file": "delivery/strict-child.stderr"
+    },
+    {
+      "command": "openspec validate poc-to-target-cutover --strict",
+      "argv": [
+        "openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict"
+      ],
+      "rc": 0,
+      "started_utc": "2026-10-03T01:24:27.945575+00:00",
+      "finished_utc": "2026-10-03T01:24:28.084700+00:00",
+      "stdout_file": "delivery/strict-umbrella.stdout",
+      "stderr_file": "delivery/strict-umbrella.stderr"
+    }
+  ],
+  "report_rows": {
+    "count": 22,
+    "exact_R01_through_R22": true
+  },
+  "proposal": {
+    "tasks_unchecked": 4,
+    "tasks_checked": 0,
+    "proposed_unapplied": true,
+    "C5_apply_opened": false
+  },
+  "local_links": {
+    "checked": 23,
+    "broken": [],
+    "deferred_manifest": [],
+    "sources": [
+      "openspec/changes/poc-to-target-cutover/reviews/20261003-boot-resident.md",
+      "openspec/changes/boot-precontent-backing-cleanup/proposal.md",
+      "openspec/changes/boot-precontent-backing-cleanup/design.md",
+      "openspec/changes/boot-precontent-backing-cleanup/tasks.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/README.md",
+      "openspec/changes/README.md added-line-1",
+      "openspec/changes/README.md added-line-2",
+      "openspec/changes/README.md added-line-3",
+      "openspec/changes/poc-to-target-cutover/plan.md added-line-1",
+      "openspec/changes/poc-to-target-cutover/plan.md added-line-2"
+    ],
+    "README_plan_added_lines": {
+      "openspec/changes/README.md": 3,
+      "openspec/changes/poc-to-target-cutover/plan.md": 2
+    },
+    "anchors_checked": false
+  },
+  "test_reconciliation": {
+    "matched": true,
+    "baseline_commands": 10,
+    "baseline_passed": 25,
+    "baseline_unique": 25,
+    "experiments": 3,
+    "experiment_records": [
+      {
+        "label": "default",
+        "argv": "cargo test --offline --manifest-path /Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation-overlay/Cargo.toml -p sos-kernel --lib --no-default-features observes_current_scrub_backing_rejects_backing_live -- --test-threads=1",
+        "started_utc": "2026-10-03T01:14:31Z",
+        "finished_utc": "2026-10-03T01:14:42Z",
+        "rc": 0,
+        "stdout_file": "observation/default.stdout",
+        "stderr_file": "observation/default.stderr",
+        "stdout_sha256_match": true,
+        "stderr_sha256_match": true,
+        "result_rows": [
+          {
+            "passed": 2,
+            "failed": 0,
+            "ignored": 0
+          }
+        ]
+      },
+      {
+        "label": "formal-c4-failed-compile",
+        "argv": "cargo test --offline --manifest-path /Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation-overlay/Cargo.toml -p sos-kernel --lib --features formal-c3,c4-memory-import observes_current_scrub_backing_rejects_backing_live -- --test-threads=1",
+        "started_utc": "2026-10-03T01:16:31Z",
+        "finished_utc": "2026-10-03T01:16:31Z",
+        "rc": 101,
+        "stdout_file": "observation/formal-c4.stdout",
+        "stderr_file": "observation/formal-c4.stderr",
+        "stdout_sha256_match": true,
+        "stderr_sha256_match": true,
+        "result_rows": []
+      },
+      {
+        "label": "formal-c4-retry1",
+        "argv": "cargo test --offline --manifest-path /Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation-overlay/Cargo.toml -p sos-kernel --lib --features formal-c3,c4-memory-import observes_current_scrub_backing_rejects_backing_live -- --test-threads=1",
+        "started_utc": "2026-10-03T01:17:17Z",
+        "finished_utc": "2026-10-03T01:17:29Z",
+        "rc": 0,
+        "stdout_file": "observation/formal-c4-retry1.stdout",
+        "stderr_file": "observation/formal-c4-retry1.stderr",
+        "stdout_sha256_match": true,
+        "stderr_sha256_match": true,
+        "result_rows": [
+          {
+            "passed": 2,
+            "failed": 0,
+            "ignored": 0
+          }
+        ]
+      }
+    ],
+    "total_unique": 27,
+    "successful_invocations": 29,
+    "compile_failure_tests_executed": 0,
+    "raw_baseline_stdout_result_lines": [
+      {
+        "file": "runs/01.stdout",
+        "rows": [
+          {
+            "passed": 15,
+            "failed": 0,
+            "ignored": 0
+          }
+        ]
+      },
+      {
+        "file": "runs/02.stdout",
+        "rows": [
+          {
+            "passed": 2,
+            "failed": 0,
+            "ignored": 0
+          }
+        ]
+      },
+      {
+        "file": "runs/authority-exact/03.stdout",
+        "rows": [
+          {
+            "passed": 1,
+            "failed": 0,
+            "ignored": 0
+          }
+        ]
+      },
+      {
+        "file": "runs/authority-exact/01.stdout",
+        "rows": [
+          {
+            "passed": 1,
+            "failed": 0,
+            "ignored": 0
+          }
+        ]
+      },
+      {
+        "file": "runs/authority-exact/05.stdout",
+        "rows": [
+          {
+            "passed": 1,
+            "failed": 0,
+            "ignored": 0
+          }
+        ]
+      },
+      {
+        "file": "runs/authority-exact/07.stdout",
+        "rows": [
+          {
+            "passed": 1,
+            "failed": 0,
+            "ignored": 0
+          }
+        ]
+      },
+      {
+        "file": "runs/authority-exact/02.stdout",
+        "rows": [
+          {
+            "passed": 1,
+            "failed": 0,
+            "ignored": 0
+          }
+        ]
+      },
+      {
+        "file": "runs/authority-exact/04.stdout",
+        "rows": [
+          {
+            "passed": 1,
+            "failed": 0,
+            "ignored": 0
+          }
+        ]
+      },
+      {
+        "file": "runs/authority-exact/08.stdout",
+        "rows": [
+          {
+            "passed": 1,
+            "failed": 0,
+            "ignored": 0
+          }
+        ]
+      },
+      {
+        "file": "runs/authority-exact/06.stdout",
+        "rows": [
+          {
+            "passed": 1,
+            "failed": 0,
+            "ignored": 0
+          }
+        ]
+      }
+    ],
+    "result_parser": "test result:\\s*(?:ok\\.\\s*)?(\\d+) passed;\\s*(\\d+) failed;\\s*(\\d+) ignored",
+    "no_test_rerun": true
+  },
+  "copy_integrity": {
+    "copy_count": 58,
+    "inventory_rows": 58,
+    "actual_sha_size_mismatches": [],
+    "source_slices": 9,
+    "baseline_git_inputs": 81
+  },
+  "scope": {
+    "tracked_paths": [
+      "openspec/changes/README.md",
+      "openspec/changes/poc-to-target-cutover/plan.md"
+    ],
+    "staged_paths": [],
+    "project_status_paths": [
+      " M openspec/changes/README.md",
+      " M openspec/changes/poc-to-target-cutover/plan.md",
+      "?? openspec/changes/boot-precontent-backing-cleanup/",
+      "?? openspec/changes/poc-to-target-cutover/reviews/20261003-boot-resident.md",
+      "?? openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/"
+    ],
+    "crates_docs_specs_diff_paths": [],
+    "README_plan_numstat": [
+      "3\t0\topenspec/changes/README.md",
+      "2\t0\topenspec/changes/poc-to-target-cutover/plan.md"
+    ],
+    "authority_implementation_wire_unchanged": true,
+    "original_14_untracked_dirs_present": true,
+    "removed_owned_paths": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/boot-resident-observation-overlay"
+    ],
+    "owned_paths_absent": true,
+    "C5_apply_opened": false,
+    "C5_boundary_evidence": [
+      "report R01: 不打开 C5 apply",
+      "proposal: C5 apply 均未改变",
+      "task 1.4: C5 apply 不由本项打开"
+    ],
+    "raw_c4_fixture": {
+      "path": "target/c4-audit-20261002/formal-c4.raw",
+      "exists": true,
+      "cleanup_recorded_preserved": true
+    },
+    "managed_c4_fixture": {
+      "path": "/Users/lordcasser/.codex/worktrees/c4-exit-fixtures/ScriptOS",
+      "exists": true,
+      "is_directory": true
+    }
+  },
+  "whitespace": {
+    "tracked_checks": [
+      {
+        "command": "git diff --check",
+        "argv": [
+          "git",
+          "diff",
+          "--check"
+        ],
+        "rc": 0,
+        "started_utc": "2026-10-03T01:30:14.427805+00:00",
+        "finished_utc": "2026-10-03T01:30:14.440441+00:00",
+        "stdout_file": "delivery/tracked-worktree.stdout",
+        "stderr_file": "delivery/tracked-worktree.stderr"
+      },
+      {
+        "command": "git diff --cached --check",
+        "argv": [
+          "git",
+          "diff",
+          "--cached",
+          "--check"
+        ],
+        "rc": 0,
+        "started_utc": "2026-10-03T01:30:14.440601+00:00",
+        "finished_utc": "2026-10-03T01:30:14.449156+00:00",
+        "stdout_file": "delivery/tracked-index.stdout",
+        "stderr_file": "delivery/tracked-index.stderr"
+      }
+    ],
+    "raw_files_count": 66,
+    "raw_text_files_checked": 66,
+    "raw_eof_diagnostic_count": 14,
+    "raw_non_eof_diagnostics": [],
+    "raw_diagnostics_file": "delivery/raw-whitespace-diagnostics.json",
+    "nonraw_text_files_checked": 17,
+    "nonraw_findings": []
+  },
+  "verifier": {
+    "status": "not run by this delivery check; root will generate manifest and verify later"
+  },
+  "generated_utc": "2026-10-03T01:30:14.449734+00:00",
+  "corrections": [
+    {
+      "field": "proposal.C5_apply_opened",
+      "initial_value": true,
+      "corrected_value": false,
+      "reason": "Proposal is PROPOSED/unimplemented and states C5 apply remains unchanged; align this field with the existing scope value."
+    },
+    {
+      "field": "scope.C5_apply_opened",
+      "initial_value": false,
+      "corrected_value": false,
+      "reason": "Reconfirmed the scope field and recorded the matching proposal field; report R01, proposal and task 1.4 all state C5 apply remains closed."
+    }
+  ],
+  "corrections_backup": {
+    "file": "delivery/initial-final-c5-proposal.json",
+    "sha256": "e63247b6c3e928b8f36ddfb2f5dc47e02cec8ea96791a388878468b8c3c9f7d4",
+    "byte_exact": true
+  }
+}

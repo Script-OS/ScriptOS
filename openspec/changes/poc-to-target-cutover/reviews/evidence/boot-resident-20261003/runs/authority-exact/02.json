@@ -1,0 +1,29 @@
+{
+  "number": 2,
+  "argv": [
+    "cargo",
+    "test",
+    "-p",
+    "sos-kernel",
+    "--lib",
+    "--features",
+    "formal-c3,c4-memory-import",
+    "lifecycle::tests::mapping_record_becomes_live_only_after_every_prepared_page_commits",
+    "--",
+    "--exact",
+    "--test-threads=1"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "RUST_MIN_STACK": "67108864",
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/boot-resident-audit-owned-cargo"
+  },
+  "start_utc": "2026-10-03T01:12:15Z",
+  "end_utc": "2026-10-03T01:12:15Z",
+  "rc": 0,
+  "stdout_file": "02.stdout",
+  "stderr_file": "02.stderr",
+  "stdout_sha256": "f7c5ddcc850b6b4d82c02371efe960e96e6dbc672bef564b5ea5321493d373b4",
+  "stderr_sha256": "0dc6bd715ce93274de6983b0f7d7287c4596347f989f3b6bde6d95f15d9d7daa",
+  "expected_exact_test": "lifecycle::tests::mapping_record_becomes_live_only_after_every_prepared_page_commits"
+}
