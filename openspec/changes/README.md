@@ -15,6 +15,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`platform-mmio-owner-isolation/`](platform-mmio-owner-isolation/proposal.md) | rounded MMIO页对RAM/资源owner独占 | PROPOSED；真实parser+纯ledger相交观察，非guest/MMIO，未实施。 |
 | [`native-version-chain-contract/`](native-version-chain-contract/proposal.md) | Native 版本 header/aux 范围规范冲突 | PROPOSED；审计及既有测试复验已交付，正文与实现未改。 |
 | [`native-interface-state-reconciliation/`](native-interface-state-reconciliation/proposal.md) | Native 当前 Kernel ABI 与 host/runtime 证据分层同步 | PROPOSED；限定文档修正范围，尚未实施，不开 C5 apply。 |
+| [`raw-store-cli-input-validation/`](raw-store-cli-input-validation/proposal.md) | RawStore formatter CLI 的十六进制输入完整拒绝 | PROPOSED；原CLI三类UTF-8边界panic已保全，byte parser与必要回归未实施。 |
 | [`native-trap-rust-safety-boundary/`](native-trap-rust-safety-boundary/proposal.md) | 原始Native trap执行的Rust访存安全契约 | PROPOSED；26项审计、54项原host tests及仅编译观察已保全，unsafe边界与调用点修正未实施。 |
 | [`kernel-stack-fact-reconciliation/`](kernel-stack-fact-reconciliation/proposal.md) | 当前 C4 kernel 栈预算与 Native recipe 数字副本同步 | PROPOSED；已有裁决/source/ELF 已核对，不调整预算或实现。 |
 | [`scheduler-readiness-preemption-contract/`](scheduler-readiness-preemption-contract/proposal.md) | 正式调度选择与既有事件就绪抢占规则同步 | PROPOSED；原18项审计/28项checks保全，Device审计追加IRQ active external同因段落；正文与实现未改。 |
@@ -148,5 +149,7 @@ Audit collection已按AUDIT-1、tasks 2.6/2.7/2.8/5.8与D131/record/Native ABI�
 PowerControl、关机/重启已按POWER-1/2/3、D99及最新D136/D138核对24项，见[报告](poc-to-target-cutover/reviews/20261003-power-shutdown.md)。正式受权poweroff/reboot与持久关闭协议尚未实现，既有C5 orderly-shutdown覆盖这些缺口，本轮没有重复立项。formal HS未知扩展失败关闭、旧SRST级联、D90后WFI与盘格式Closed分别记录；5项相邻测试声明未运行。最小关机保证已确认，精确wire/停止依赖/资源继续设计，生产apply未开；未生成Cargo缓存。
 
 [Boot ELF离线准入与page template逐项审计](poc-to-target-cutover/reviews/20261003-boot-elf.md)核对26项，确认分配前有界准入、formal入口边界一致性两个P2，分别PROPOSED未实施；Root当前ABI数字漂移补入原文档同步提案。49项唯一既有host tests通过、1项ignored，13条实际producer/allocator观察保全；首次harness配置/锁/metadata失败与OBS提取修正原样保存。没有guest/签名或普通/app/deps执行证据，C5 apply未开。
+
+[宿主启动与存储产物逐项审计](poc-to-target-cutover/reviews/20261004-artifact-publication.md)核对26项；28项原host tests通过，6项原helper文件系统与9项原CLI观察另计。确认formatter CLI的UTF-8边界panic并新立限定修正，当前构建指南漂移补入既有phase同步项；均PROPOSED未实施，不代签掉电、guest或登录/shell/普通/app/deps。
 
 [Native notes/profile/provenance逐项审计](poc-to-target-cutover/reviews/20261003-native-provenance.md)核对26项，33项唯一既有host tests通过；未确认新的实现缺陷。来源证明当前machine v4/v5域与corpus状态漂移补入原接口同步提案，PROPOSED未实施；完整self/profile/current proof与publication/执行授权分开。137项输入、原日志和harness配置失败/feature零匹配均保全，不代签登录/shell或普通/app/deps运行。

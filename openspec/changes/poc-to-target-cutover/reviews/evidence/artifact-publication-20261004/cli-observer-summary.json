@@ -1,0 +1,190 @@
+{
+  "cases": [
+    {
+      "name": "valid_ascii_missing_capacity",
+      "argv": [
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-cargo/debug/provision-raw-store",
+        "--output",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-observer-artifacts/cli-outputs/valid_ascii_missing_capacity.raw",
+        "--store-id",
+        "5151515151515151515151515151515151515151515151515151515151515151"
+      ],
+      "input_utf8_hex": "35313531353135313531353135313531353135313531353135313531353135313531353135313531353135313531353135313531353135313531353135313531",
+      "input_utf8_bytes": 64,
+      "input_characters": 64,
+      "returncode": 2,
+      "stdout": "",
+      "stderr": "provision-raw-store: missing --capacity-blocks\nusage: provision-raw-store --output PATH --capacity-blocks BLOCKS --logical-block-bytes 512|1024|2048|4096 --store-id 64_HEX_DIGITS\n",
+      "expected_returncode": 2,
+      "expected_stderr_contains": "missing --capacity-blocks",
+      "output_directory_entries": [],
+      "checked_utc": "2026-10-03T16:23:11.081452+00:00"
+    },
+    {
+      "name": "short_ascii",
+      "argv": [
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-cargo/debug/provision-raw-store",
+        "--output",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-observer-artifacts/cli-outputs/short_ascii.raw",
+        "--store-id",
+        "51"
+      ],
+      "input_utf8_hex": "3531",
+      "input_utf8_bytes": 2,
+      "input_characters": 2,
+      "returncode": 2,
+      "stdout": "",
+      "stderr": "provision-raw-store: --store-id must contain exactly 64 hexadecimal digits\nusage: provision-raw-store --output PATH --capacity-blocks BLOCKS --logical-block-bytes 512|1024|2048|4096 --store-id 64_HEX_DIGITS\n",
+      "expected_returncode": 2,
+      "expected_stderr_contains": "exactly 64 hexadecimal digits",
+      "output_directory_entries": [],
+      "checked_utc": "2026-10-03T16:23:11.083879+00:00"
+    },
+    {
+      "name": "invalid_ascii",
+      "argv": [
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-cargo/debug/provision-raw-store",
+        "--output",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-observer-artifacts/cli-outputs/invalid_ascii.raw",
+        "--store-id",
+        "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg"
+      ],
+      "input_utf8_hex": "67676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767",
+      "input_utf8_bytes": 64,
+      "input_characters": 64,
+      "returncode": 2,
+      "stdout": "",
+      "stderr": "provision-raw-store: --store-id must contain exactly 64 hexadecimal digits\nusage: provision-raw-store --output PATH --capacity-blocks BLOCKS --logical-block-bytes 512|1024|2048|4096 --store-id 64_HEX_DIGITS\n",
+      "expected_returncode": 2,
+      "expected_stderr_contains": "exactly 64 hexadecimal digits",
+      "output_directory_entries": [],
+      "checked_utc": "2026-10-03T16:23:11.086259+00:00"
+    },
+    {
+      "name": "aligned_two_byte_unicode",
+      "argv": [
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-cargo/debug/provision-raw-store",
+        "--output",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-observer-artifacts/cli-outputs/aligned_two_byte_unicode.raw",
+        "--store-id",
+        "éaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "input_utf8_hex": "c3a96161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "input_utf8_bytes": 64,
+      "input_characters": 63,
+      "returncode": 2,
+      "stdout": "",
+      "stderr": "provision-raw-store: --store-id must contain exactly 64 hexadecimal digits\nusage: provision-raw-store --output PATH --capacity-blocks BLOCKS --logical-block-bytes 512|1024|2048|4096 --store-id 64_HEX_DIGITS\n",
+      "expected_returncode": 2,
+      "expected_stderr_contains": "exactly 64 hexadecimal digits",
+      "output_directory_entries": [],
+      "checked_utc": "2026-10-03T16:23:11.088318+00:00"
+    },
+    {
+      "name": "split_three_byte_unicode",
+      "argv": [
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-cargo/debug/provision-raw-store",
+        "--output",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-observer-artifacts/cli-outputs/split_three_byte_unicode.raw",
+        "--store-id",
+        "a€aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "input_utf8_hex": "61e282ac616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "input_utf8_bytes": 64,
+      "input_characters": 62,
+      "returncode": 101,
+      "stdout": "",
+      "stderr": "\nthread 'main' (30605656) panicked at crates/packaging/src/bin/provision-raw-store.rs:79:42:\nend byte index 2 is not a char boundary; it is inside '€' (bytes 1..4 of string)\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+      "expected_returncode": 101,
+      "expected_stderr_contains": "not a char boundary",
+      "output_directory_entries": [],
+      "checked_utc": "2026-10-03T16:23:11.090470+00:00"
+    },
+    {
+      "name": "split_four_byte_unicode",
+      "argv": [
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-cargo/debug/provision-raw-store",
+        "--output",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-observer-artifacts/cli-outputs/split_four_byte_unicode.raw",
+        "--store-id",
+        "a😀aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "input_utf8_hex": "61f09f98806161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "input_utf8_bytes": 64,
+      "input_characters": 61,
+      "returncode": 101,
+      "stdout": "",
+      "stderr": "\nthread 'main' (30605658) panicked at crates/packaging/src/bin/provision-raw-store.rs:79:42:\nend byte index 2 is not a char boundary; it is inside '😀' (bytes 1..5 of string)\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+      "expected_returncode": 101,
+      "expected_stderr_contains": "not a char boundary",
+      "output_directory_entries": [],
+      "checked_utc": "2026-10-03T16:23:11.092593+00:00"
+    },
+    {
+      "name": "first_three_byte_unicode",
+      "argv": [
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-cargo/debug/provision-raw-store",
+        "--output",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-observer-artifacts/cli-outputs/first_three_byte_unicode.raw",
+        "--store-id",
+        "€aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "input_utf8_hex": "e282ac61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "input_utf8_bytes": 64,
+      "input_characters": 62,
+      "returncode": 101,
+      "stdout": "",
+      "stderr": "\nthread 'main' (30605660) panicked at crates/packaging/src/bin/provision-raw-store.rs:79:42:\nend byte index 2 is not a char boundary; it is inside '€' (bytes 0..3 of string)\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+      "expected_returncode": 101,
+      "expected_stderr_contains": "not a char boundary",
+      "output_directory_entries": [],
+      "checked_utc": "2026-10-03T16:23:11.094562+00:00"
+    },
+    {
+      "name": "root_digest_unicode_control",
+      "argv": [
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-cargo/debug/build-system-root-artifact",
+        "--source-revision-digest",
+        "a€aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "input_utf8_hex": "61e282ac616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "input_utf8_bytes": 64,
+      "input_characters": 62,
+      "returncode": 1,
+      "stdout": "",
+      "stderr": "build-system-root-artifact: source revision digest must be hexadecimal\n",
+      "expected_returncode": 1,
+      "expected_stderr_contains": "must be hexadecimal",
+      "output_directory_entries": [],
+      "checked_utc": "2026-10-03T16:23:11.099238+00:00"
+    },
+    {
+      "name": "root_digest_ascii_missing_elf",
+      "argv": [
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-cargo/debug/build-system-root-artifact",
+        "--source-revision-digest",
+        "5151515151515151515151515151515151515151515151515151515151515151"
+      ],
+      "input_utf8_hex": "35313531353135313531353135313531353135313531353135313531353135313531353135313531353135313531353135313531353135313531353135313531",
+      "input_utf8_bytes": 64,
+      "input_characters": 64,
+      "returncode": 1,
+      "stdout": "",
+      "stderr": "build-system-root-artifact: missing --elf\n",
+      "expected_returncode": 1,
+      "expected_stderr_contains": "missing --elf",
+      "output_directory_entries": [],
+      "checked_utc": "2026-10-03T16:23:11.101338+00:00"
+    }
+  ],
+  "counts": {
+    "cases": 9,
+    "original_cli_panic_observed": 3,
+    "structured_rejections": 6
+  },
+  "binaries": {
+    "provision-raw-store": "2bc1c70cf351949b7c11214a593f469af2256abc00ae83f611af7fe49ed48f0c",
+    "build-system-root-artifact": "f687bb0f456abf23ed0ecfa1528ee612c5a7a7feee5cd9499e9a812475f81fe8"
+  },
+  "limits": "Original host CLI only. Parsing fails before file/key I/O; no private key, raw image, guest or post-fix assertion."
+}

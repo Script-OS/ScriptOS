@@ -1,0 +1,12 @@
+{
+  "initial_returncode": 1,
+  "error": "StopIteration: README did not contain assumed native-client report link",
+  "completed_before_error": "Three original strict validations passed; no navigation mutation or staging performed",
+  "correction": "Select a physically present README audit paragraph as insertion anchor, reuse saved strict results instead of rerunning.",
+  "second_preparation_error": {
+    "returncode": 1,
+    "error": "NameError reading result after switching to existing saved strict record",
+    "correction": "Assert record.returncode on both saved and new strict result paths",
+    "navigation_or_index_changed": false
+  }
+}

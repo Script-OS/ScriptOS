@@ -1,0 +1,18 @@
+[
+  {
+    "path": "target/os-review-20261004/artifact-publication-cargo",
+    "initially_absent": true,
+    "physical_kib_before": 141780,
+    "files_before": 456,
+    "logical_bytes_before": 143797231,
+    "removed": true
+  },
+  {
+    "path": "target/os-review-20261004/artifact-publication-observer-artifacts",
+    "initially_absent": true,
+    "physical_kib_before": 540,
+    "files_before": 5,
+    "logical_bytes_before": 535547,
+    "removed": true
+  }
+]

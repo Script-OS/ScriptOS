@@ -1,0 +1,90 @@
+[
+  {
+    "source": "openspec/changes/phase-current-evidence-reconciliation/proposal.md",
+    "link": "../../../docs/roadmap/milestones/m1.md"
+  },
+  {
+    "source": "openspec/changes/phase-current-evidence-reconciliation/proposal.md",
+    "link": "../poc-to-target-cutover/proposal.md"
+  },
+  {
+    "source": "openspec/changes/phase-current-evidence-reconciliation/proposal.md",
+    "link": "../../dev/build-and-toolchain.md"
+  },
+  {
+    "source": "openspec/changes/phase-current-evidence-reconciliation/proposal.md",
+    "link": "../native-heap-consumer-evidence-reconciliation/proposal.md"
+  },
+  {
+    "source": "openspec/changes/phase-current-evidence-reconciliation/proposal.md",
+    "link": "../poc-to-target-cutover/reviews/20261003-native-heap.md"
+  },
+  {
+    "source": "openspec/changes/phase-current-evidence-reconciliation/proposal.md",
+    "link": "../poc-to-target-cutover/milestones/closed-world-cutover.md"
+  },
+  {
+    "source": "openspec/changes/phase-current-evidence-reconciliation/proposal.md",
+    "link": "../c4-runtime-acceptance-evidence/post-repair-acceptance.md"
+  },
+  {
+    "source": "openspec/changes/phase-current-evidence-reconciliation/proposal.md",
+    "link": "../poc-to-target-cutover/reviews/20261004-artifact-publication.md"
+  },
+  {
+    "source": "openspec/changes/poc-to-target-cutover/reviews/20261004-artifact-publication.md",
+    "link": "../../raw-store-cli-input-validation/proposal.md"
+  },
+  {
+    "source": "openspec/changes/poc-to-target-cutover/reviews/20261004-artifact-publication.md",
+    "link": "../../phase-current-evidence-reconciliation/proposal.md"
+  },
+  {
+    "source": "openspec/changes/poc-to-target-cutover/reviews/20261004-artifact-publication.md",
+    "link": "../../../../docs/interfaces/storage-formats/raw-store-v1.1.md"
+  },
+  {
+    "source": "openspec/changes/poc-to-target-cutover/reviews/20261004-artifact-publication.md",
+    "link": "../../../../docs/interfaces/storage-formats/build-provenance-v1.1.md"
+  },
+  {
+    "source": "openspec/changes/poc-to-target-cutover/reviews/20261004-artifact-publication.md",
+    "link": "../../../../docs/interfaces/storage-formats/boot-bundle-v1.1.md"
+  },
+  {
+    "source": "openspec/changes/poc-to-target-cutover/reviews/20261004-artifact-publication.md",
+    "link": "../../../../docs/decisions/D125-machine-generation-manifest.md"
+  },
+  {
+    "source": "openspec/changes/poc-to-target-cutover/reviews/20261004-artifact-publication.md",
+    "link": "../tasks.md"
+  },
+  {
+    "source": "openspec/changes/poc-to-target-cutover/reviews/20261004-artifact-publication.md",
+    "link": "../milestones/closed-world-cutover.md"
+  },
+  {
+    "source": "openspec/changes/poc-to-target-cutover/reviews/20261004-artifact-publication.md",
+    "link": "../../c4-runtime-acceptance-evidence/post-repair-acceptance.md"
+  },
+  {
+    "source": "openspec/changes/poc-to-target-cutover/reviews/20261004-artifact-publication.md",
+    "link": "20261003-boot-elf.md"
+  },
+  {
+    "source": "openspec/changes/poc-to-target-cutover/reviews/20261004-artifact-publication.md",
+    "link": "20261003-package-catalog.md"
+  },
+  {
+    "source": "openspec/changes/poc-to-target-cutover/reviews/20261004-artifact-publication.md",
+    "link": "20261003-persistent-raw-store.md"
+  },
+  {
+    "source": "openspec/changes/raw-store-cli-input-validation/proposal.md",
+    "link": "../poc-to-target-cutover/reviews/20261004-artifact-publication.md"
+  },
+  {
+    "source": "openspec/changes/raw-store-cli-input-validation/proposal.md",
+    "link": "../../../docs/interfaces/storage-formats/raw-store-v1.1.md"
+  }
+]

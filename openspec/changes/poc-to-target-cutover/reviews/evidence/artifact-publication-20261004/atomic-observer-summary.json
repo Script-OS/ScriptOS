@@ -1,0 +1,38 @@
+{
+  "commands": [
+    {
+      "argv": [
+        "/opt/homebrew/bin/rustc",
+        "--edition=2021",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-root/atomic_observer.rs",
+        "-o",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-observer-artifacts/atomic-observer"
+      ],
+      "returncode": 0,
+      "stdout": "",
+      "stderr": "",
+      "checked_utc": "2026-10-03T16:20:45.115973+00:00"
+    },
+    {
+      "argv": [
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-observer-artifacts/atomic-observer",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/artifact-publication-observer-artifacts/filesystem"
+      ],
+      "returncode": 0,
+      "stdout": "OBS success_publish_bytes_and_temporary_cleanup ok\nOBS drop_unpublished_removes_owned_temporary ok\nOBS destination_created_after_precheck_is_preserved ok\nOBS preexisting_destination_is_preserved ok\nOBS preexisting_temporary_is_preserved ok\nOBS missing_parent_creates_no_output ok\n",
+      "stderr": "",
+      "checked_utc": "2026-10-03T16:20:45.138341+00:00"
+    }
+  ],
+  "observations": [
+    "OBS success_publish_bytes_and_temporary_cleanup ok",
+    "OBS drop_unpublished_removes_owned_temporary ok",
+    "OBS destination_created_after_precheck_is_preserved ok",
+    "OBS preexisting_destination_is_preserved ok",
+    "OBS preexisting_temporary_is_preserved ok",
+    "OBS missing_parent_creates_no_output ok"
+  ],
+  "original_source": "crates/packaging/src/atomic_file.rs",
+  "original_source_sha256": "29aca3450cabe8cb03e065a6d06058b4d42d3102732f4baa68a31ee95e6d24be",
+  "limits": "Original helper on owned host files only; no filesystem fault injection, power-loss or guest proof."
+}
