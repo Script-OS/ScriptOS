@@ -1,0 +1,159 @@
+{
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "openspec_executable": "/Users/lordcasser/Library/npm-global/bin/openspec",
+  "changes": [
+    {
+      "name": "legacy-lore-fs-root-provenance",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "legacy-lore-fs-root-provenance",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "started_utc": "2026-10-03T12:40:12.578582+00:00",
+      "ended_utc": "2026-10-03T12:40:12.835554+00:00",
+      "returncode": 0,
+      "stdout_file": "01-legacy-lore-fs-root-provenance.stdout.log",
+      "stderr_file": "01-legacy-lore-fs-root-provenance.stderr.log"
+    },
+    {
+      "name": "legacy-lore-rollback-publication",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "legacy-lore-rollback-publication",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "started_utc": "2026-10-03T12:40:12.835581+00:00",
+      "ended_utc": "2026-10-03T12:40:12.994144+00:00",
+      "returncode": 0,
+      "stdout_file": "02-legacy-lore-rollback-publication.stdout.log",
+      "stderr_file": "02-legacy-lore-rollback-publication.stderr.log"
+    },
+    {
+      "name": "legacy-lore-tree-namespace-validation",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "legacy-lore-tree-namespace-validation",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "started_utc": "2026-10-03T12:40:12.994166+00:00",
+      "ended_utc": "2026-10-03T12:40:13.152807+00:00",
+      "returncode": 0,
+      "stdout_file": "03-legacy-lore-tree-namespace-validation.stdout.log",
+      "stderr_file": "03-legacy-lore-tree-namespace-validation.stderr.log"
+    },
+    {
+      "name": "legacy-lore-disk-mount-admission",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "legacy-lore-disk-mount-admission",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "started_utc": "2026-10-03T12:40:13.152829+00:00",
+      "ended_utc": "2026-10-03T12:40:13.312176+00:00",
+      "returncode": 0,
+      "stdout_file": "04-legacy-lore-disk-mount-admission.stdout.log",
+      "stderr_file": "04-legacy-lore-disk-mount-admission.stderr.log"
+    },
+    {
+      "name": "poc-to-target-cutover",
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "started_utc": "2026-10-03T12:40:13.312200+00:00",
+      "ended_utc": "2026-10-03T12:40:13.472448+00:00",
+      "returncode": 0,
+      "stdout_file": "05-poc-to-target-cutover.stdout.log",
+      "stderr_file": "05-poc-to-target-cutover.stderr.log"
+    }
+  ],
+  "files_sha256_before": {
+    "openspec/changes/legacy-lore-fs-root-provenance/proposal.md": "0b2300beb41a22513a46f71dc0e0369c06bb270dc7d0ee8ae498b9e599b3bc19",
+    "openspec/changes/legacy-lore-fs-root-provenance/design.md": "bc670a0401e54694fa2a8bea0531817a3b3532e0409731a10f52292f3782559c",
+    "openspec/changes/legacy-lore-fs-root-provenance/tasks.md": "53ccb75ef5dd12c9e74093bd01a55cd78318c2e6bd77d7d76297452d0436fb0a",
+    "openspec/changes/legacy-lore-fs-root-provenance/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/legacy-lore-rollback-publication/proposal.md": "319a7299498ebeafe752990e5dc97fdf6921896018a98ee003eb06254400f82c",
+    "openspec/changes/legacy-lore-rollback-publication/design.md": "b04651314e83c6ee3a3f63e324794506d4a8775fdaefb09e7775e1dce4952105",
+    "openspec/changes/legacy-lore-rollback-publication/tasks.md": "e696f264ddbb519c179e79c71fc76d7da6e5a6164f895842d801ea7f783641c8",
+    "openspec/changes/legacy-lore-rollback-publication/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/legacy-lore-tree-namespace-validation/proposal.md": "029c4725c82acd85c42d55eaa32a2877983c06906bd83242e39667fa77633b3f",
+    "openspec/changes/legacy-lore-tree-namespace-validation/design.md": "5b9d75902c04846bfefa517ea1aaad01decc18efa28f2619ef7afae6f5e145c5",
+    "openspec/changes/legacy-lore-tree-namespace-validation/tasks.md": "ad8a03c0614cc5fce0efd31fb01454097a64481945b9257ecc8c8904f7896775",
+    "openspec/changes/legacy-lore-tree-namespace-validation/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/legacy-lore-disk-mount-admission/proposal.md": "b9d8752f6ee1145170fdac2bfdc92bfd62454005a0f706d746f7565f525d890f",
+    "openspec/changes/legacy-lore-disk-mount-admission/design.md": "931d58a0902936be96465b0f2b129dc9899f56f6245e891206f7f1d5ba3da43d",
+    "openspec/changes/legacy-lore-disk-mount-admission/tasks.md": "f1799276b4cb1399d5773b07e2e60d826ddbd79ac1128a7a706594780812c2c9",
+    "openspec/changes/legacy-lore-disk-mount-admission/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/poc-to-target-cutover/.openspec.yaml": "3b90c55cd2bb25d5e53571040ef124edf84c8f3ca0dd96b2906abe0c6d11eb38",
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-lore-store.md": "90f2bf84d2a6261469b9eef2709b6ef493a5c00a02faa12b9b9fa3c45a398c63"
+  },
+  "files_sha256_after": {
+    "openspec/changes/legacy-lore-fs-root-provenance/proposal.md": "0b2300beb41a22513a46f71dc0e0369c06bb270dc7d0ee8ae498b9e599b3bc19",
+    "openspec/changes/legacy-lore-fs-root-provenance/design.md": "bc670a0401e54694fa2a8bea0531817a3b3532e0409731a10f52292f3782559c",
+    "openspec/changes/legacy-lore-fs-root-provenance/tasks.md": "53ccb75ef5dd12c9e74093bd01a55cd78318c2e6bd77d7d76297452d0436fb0a",
+    "openspec/changes/legacy-lore-fs-root-provenance/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/legacy-lore-rollback-publication/proposal.md": "319a7299498ebeafe752990e5dc97fdf6921896018a98ee003eb06254400f82c",
+    "openspec/changes/legacy-lore-rollback-publication/design.md": "b04651314e83c6ee3a3f63e324794506d4a8775fdaefb09e7775e1dce4952105",
+    "openspec/changes/legacy-lore-rollback-publication/tasks.md": "e696f264ddbb519c179e79c71fc76d7da6e5a6164f895842d801ea7f783641c8",
+    "openspec/changes/legacy-lore-rollback-publication/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/legacy-lore-tree-namespace-validation/proposal.md": "029c4725c82acd85c42d55eaa32a2877983c06906bd83242e39667fa77633b3f",
+    "openspec/changes/legacy-lore-tree-namespace-validation/design.md": "5b9d75902c04846bfefa517ea1aaad01decc18efa28f2619ef7afae6f5e145c5",
+    "openspec/changes/legacy-lore-tree-namespace-validation/tasks.md": "ad8a03c0614cc5fce0efd31fb01454097a64481945b9257ecc8c8904f7896775",
+    "openspec/changes/legacy-lore-tree-namespace-validation/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/legacy-lore-disk-mount-admission/proposal.md": "b9d8752f6ee1145170fdac2bfdc92bfd62454005a0f706d746f7565f525d890f",
+    "openspec/changes/legacy-lore-disk-mount-admission/design.md": "931d58a0902936be96465b0f2b129dc9899f56f6245e891206f7f1d5ba3da43d",
+    "openspec/changes/legacy-lore-disk-mount-admission/tasks.md": "f1799276b4cb1399d5773b07e2e60d826ddbd79ac1128a7a706594780812c2c9",
+    "openspec/changes/legacy-lore-disk-mount-admission/.openspec.yaml": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+    "openspec/changes/poc-to-target-cutover/.openspec.yaml": "3b90c55cd2bb25d5e53571040ef124edf84c8f3ca0dd96b2906abe0c6d11eb38",
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-lore-store.md": "90f2bf84d2a6261469b9eef2709b6ef493a5c00a02faa12b9b9fa3c45a398c63"
+  },
+  "all_tracked_files_unchanged": true,
+  "new_change_proposal_task_state": [
+    {
+      "name": "legacy-lore-fs-root-provenance",
+      "proposed_marker": true,
+      "task_checkbox_lines": 5,
+      "unchecked_tasks": 5,
+      "checked_tasks": 0
+    },
+    {
+      "name": "legacy-lore-rollback-publication",
+      "proposed_marker": true,
+      "task_checkbox_lines": 5,
+      "unchecked_tasks": 5,
+      "checked_tasks": 0
+    },
+    {
+      "name": "legacy-lore-tree-namespace-validation",
+      "proposed_marker": true,
+      "task_checkbox_lines": 5,
+      "unchecked_tasks": 5,
+      "checked_tasks": 0
+    },
+    {
+      "name": "legacy-lore-disk-mount-admission",
+      "proposed_marker": true,
+      "task_checkbox_lines": 5,
+      "unchecked_tasks": 5,
+      "checked_tasks": 0
+    }
+  ],
+  "tasks_unchecked_total": 20,
+  "tasks_checked_total": 0
+}

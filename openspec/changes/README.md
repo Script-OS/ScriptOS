@@ -23,6 +23,10 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`raw-store-receipt-admission-order-contract-reconciliation/`](raw-store-receipt-admission-order-contract-reconciliation/proposal.md) | RawStore Receipt准入自身metadata Read与业务效果顺序 | PROPOSED；限定准入I/O措辞，保持业务/Caller payload/COW/Write前置门，未实施。 |
 | [`wait-terminal-snapshot-integrity/`](wait-terminal-snapshot-integrity/proposal.md) | 普通发布进入 Terminal 保留序号、ordinary ACK 清终态 level | PROPOSED；两处隔离 host 复现已保全，主线修正未实施。 |
 | [`wait-contract-evidence-reconciliation/`](wait-contract-evidence-reconciliation/proposal.md) | WAIT-1 当前证据与恢复时返回 snapshot 契约同步 | PROPOSED；限定文档修正范围，不新增 runtime 语义或 C5 apply。 |
+| [`legacy-lore-fs-root-provenance/`](legacy-lore-fs-root-provenance/proposal.md) | lorefs恢复根的成功发布身份 | PROPOSED；retained库P2立项，未修改实现，不代签正式RawStore/VFS。 |
+| [`legacy-lore-rollback-publication/`](legacy-lore-rollback-publication/proposal.md) | lorefs回滚先验证根再切换 | PROPOSED；retained库P2立项，未修改实现，不代签正式RawStore/VFS。 |
+| [`legacy-lore-tree-namespace-validation/`](legacy-lore-tree-namespace-validation/proposal.md) | lorefs恢复树路径与父目录闭包 | PROPOSED；retained库P2立项，未修改实现，不代签正式RawStore/VFS。 |
+| [`legacy-lore-disk-mount-admission/`](legacy-lore-disk-mount-admission/proposal.md) | 旧lore磁盘完整准入后落claim | PROPOSED；retained库P2立项，未修改实现，不代签正式RawStore/VFS。 |
 | [`legacy-workspace-dynamic-slot-selection/`](legacy-workspace-dynamic-slot-selection/proposal.md) | 动态workspace跳过保留槽选择 | PROPOSED；限定审计立项，未改OS实现，不代签正式create/focus或M1。 |
 | [`legacy-workspace-scatter-prefix-integrity/`](legacy-workspace-scatter-prefix-integrity/proposal.md) | workspace散帧与连续前缀完整性 | PROPOSED；限定审计立项，未改OS实现，不代签正式create/focus或M1。 |
 | [`legacy-workspace-restart-contract-reconciliation/`](legacy-workspace-restart-contract-reconciliation/proposal.md) | restart的first-fit说明与实际接口一致 | PROPOSED；限定审计立项，未改OS实现，不代签正式create/focus或M1。 |
@@ -121,6 +125,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 Block数据面已按DEV-1、tasks 2.1/2.2/2.3/2.4/2.8/5.2/5.8与D123/D124核对24项，见[报告](poc-to-target-cutover/reviews/20261003-block-data-plane.md)。确认idx→MMIO通知顺序缺口，独立PROPOSED未实施；post-I/O Buffer复核疑点未证明正式成功Reply/RawStore恢复可达，不混入实现项目。8组host命令34项通过（27主范围+7辅助，原33项声明与额外filter命中差异保留），简化RV64 lowering编译RC0不等于正式block ELF/guest。专属926064KiB Cargo缓存已清理，主源码/权威正文/原task勾选/C5 apply未改。
 
 Audit collection已按AUDIT-1、tasks 2.6/2.7/2.8/5.8与D131/record/Native ABI核对25项，见[报告](poc-to-target-cutover/reviews/20261003-audit-collection.md)。未确认新实现缺陷，record当前接线/证据说明过期独立PROPOSED未实施。32条host命令42项通过（14 codec/helper、27 arena/ledger机制、1 capability机制），另外6项Wait/uaccess overlap未运行；Audit host空main不作collector证据。没有新guest/copyout/fault/签名验证；专属934548KiB Cargo缓存已清理，原Rust/ABI/预算/权威正文/task勾选/C5 apply保持原状。
+
+[Lore-store内容/树根/旧磁盘逐项审计](poc-to-target-cutover/reviews/20261003-lore-store.md)核对26项，确认根身份、rollback发布顺序、树namespace与旧磁盘准入四项P2，分别立项未实施。16项既有tests一次通过，14个真实rlib现状观察保全；不证明guest/掉电或正式VFS/RawStore，DiskBackend仍退役，C5 apply未开。
 
 [Workspace创建/focus/membership逐项审计](poc-to-target-cutover/reviews/20261003-workspace-focus-membership.md)核对24项FOCUS-1/IDENTITY-2与legacy生命周期条款，确认动态槽选择、散帧/连续前缀两项P2及restart说明债务，分别立项未实施。16项既有shared tests通过，8条同源host模型观察保全；非guest/真实MMU，group codec不代签授权，多workspace/group仍M1后置。
 

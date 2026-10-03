@@ -1,0 +1,339 @@
+{
+  "kind": "read-only lore-store inventory; descriptive facts only",
+  "source_basis": {
+    "workspace": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "git_head": "e7c67970b24755fbf7c9c9a45a8db3a25d250f76",
+    "line_and_sha_authority": "physical working-tree bytes at inventory time; SHA-256",
+    "atlas": {
+      "action": "project(open) then scoped search",
+      "scope": "crates/lore-store/src",
+      "result": "scoped coverage complete for 2 files, 0 symbol matches; broader crates query partial with closure_boundary",
+      "caveat": "Atlas cache may be stale/incomplete; do not use it as source line/hash authority"
+    }
+  },
+  "crate": {
+    "manifest": "crates/lore-store/Cargo.toml",
+    "manifest_sha256": "ba9b07723ee2b43173a96e28f8f8d2062ccac059c92f007f7b3e65e25dbbe670",
+    "package": {
+      "name": "lore-store",
+      "version": "0.1.0",
+      "edition": "2021",
+      "description": "lore semantic subset; no_std + alloc",
+      "dependencies": {
+        "blake3": {
+          "version": "1.8.6",
+          "default-features": false
+        }
+      },
+      "features_declared": [],
+      "feature_note": "No [features] section; crate root has #![no_std], extern crate alloc."
+    },
+    "rust_files": [
+      {
+        "path": "crates/lore-store/Cargo.toml",
+        "sha256": "ba9b07723ee2b43173a96e28f8f8d2062ccac059c92f007f7b3e65e25dbbe670",
+        "lines": 12
+      },
+      {
+        "path": "crates/lore-store/src/backend.rs",
+        "sha256": "ba0161570266672054266da3a93c2127d30f383c61aa2e066f0a09307da36cd7",
+        "lines": 547
+      },
+      {
+        "path": "crates/lore-store/src/chunker.rs",
+        "sha256": "d95f95b4d737b9b3285a24b701d47d82b7afab7f882f042089b1bca61408298b",
+        "lines": 97
+      },
+      {
+        "path": "crates/lore-store/src/fs.rs",
+        "sha256": "038be164fa3b686aa2baa99a938be046ad8b96fe758e813ca3e162c1eec784ae",
+        "lines": 670
+      },
+      {
+        "path": "crates/lore-store/src/hash.rs",
+        "sha256": "0eae2e20df18b5474b14794d35ad41bf10f3a513e356daab539e4c556aa43a7a",
+        "lines": 48
+      },
+      {
+        "path": "crates/lore-store/src/lib.rs",
+        "sha256": "d53f07890779b33c33a2b0af36745a9ec3ce41419cf3e72cafb17f798f59f782",
+        "lines": 39
+      },
+      {
+        "path": "crates/lore-store/src/object.rs",
+        "sha256": "181e48f525c48ee74cec20418df4798197a6a74b10e91ac33cf24ace543f37b0",
+        "lines": 104
+      },
+      {
+        "path": "crates/lore-store/src/store.rs",
+        "sha256": "8b78e9cb0a8d32ad2984f7b80d8bf0c7719e201c299e9237894cd7c1a7768132",
+        "lines": 325
+      },
+      {
+        "path": "crates/lore-store/tests/disk_backend.rs",
+        "sha256": "367ec095495acd78942e1e1f305a92b978f0028307392bdc30521da9eac42f5e",
+        "lines": 80
+      },
+      {
+        "path": "crates/lore-store/tests/e1_semantics.rs",
+        "sha256": "552d3da84881e3a7ee62c748c15438d44cbac0eb66a28e2a5d82eccf616f3509",
+        "lines": 445
+      },
+      {
+        "path": "crates/lore-store/tests/fs_semantics.rs",
+        "sha256": "54b1c270a10f025b2a4b292f543060aff49f9c2ab89e8c1a67a3325e585fae51",
+        "lines": 443
+      }
+    ]
+  },
+  "tests": {
+    "integration_target_count": 3,
+    "integration_targets": {
+      "disk_backend.rs": {
+        "path": "crates/lore-store/tests/disk_backend.rs",
+        "sha256": "367ec095495acd78942e1e1f305a92b978f0028307392bdc30521da9eac42f5e",
+        "targets": 1,
+        "tests": [
+          {
+            "attribute_line": 14,
+            "attribute": "#[test]",
+            "fn_line": 15,
+            "fn": "disk_shared_mem_two_parts"
+          },
+          {
+            "attribute_line": 49,
+            "attribute": "#[test]",
+            "fn_line": 50,
+            "fn": "disk_dedup_and_attach_remount"
+          }
+        ]
+      },
+      "e1_semantics.rs": {
+        "path": "crates/lore-store/tests/e1_semantics.rs",
+        "sha256": "552d3da84881e3a7ee62c748c15438d44cbac0eb66a28e2a5d82eccf616f3509",
+        "targets": 1,
+        "tests": [
+          {
+            "attribute_line": 79,
+            "attribute": "#[test]",
+            "fn_line": 80,
+            "fn": "content_addressing_deduplicates_objects"
+          },
+          {
+            "attribute_line": 150,
+            "attribute": "#[test]",
+            "fn_line": 151,
+            "fn": "revision_chain_traverses_to_root"
+          },
+          {
+            "attribute_line": 200,
+            "attribute": "#[test]",
+            "fn_line": 201,
+            "fn": "branches_commit_independently"
+          },
+          {
+            "attribute_line": 280,
+            "attribute": "#[test]",
+            "fn_line": 281,
+            "fn": "checkout_materializes_and_verifies"
+          },
+          {
+            "attribute_line": 336,
+            "attribute": "#[test]",
+            "fn_line": 337,
+            "fn": "chunking_crosses_boundaries_and_dedupes"
+          },
+          {
+            "attribute_line": 406,
+            "attribute": "#[test]",
+            "fn_line": 407,
+            "fn": "chunker_is_deterministic_and_bounded"
+          }
+        ]
+      },
+      "fs_semantics.rs": {
+        "path": "crates/lore-store/tests/fs_semantics.rs",
+        "sha256": "54b1c270a10f025b2a4b292f543060aff49f9c2ab89e8c1a67a3325e585fae51",
+        "targets": 1,
+        "tests": [
+          {
+            "attribute_line": 28,
+            "attribute": "#[test]",
+            "fn_line": 29,
+            "fn": "fs_edits_walk_and_read"
+          },
+          {
+            "attribute_line": 86,
+            "attribute": "#[test]",
+            "fn_line": 87,
+            "fn": "fs_commits_are_content_addressed_and_deduplicated"
+          },
+          {
+            "attribute_line": 147,
+            "attribute": "#[test]",
+            "fn_line": 148,
+            "fn": "fs_snapshot_branch_isolation_and_rollback"
+          },
+          {
+            "attribute_line": 193,
+            "attribute": "#[test]",
+            "fn_line": 194,
+            "fn": "fs_bootstrap_skips_blob_commits"
+          },
+          {
+            "attribute_line": 226,
+            "attribute": "#[test]",
+            "fn_line": 227,
+            "fn": "fs_errors_are_structured"
+          },
+          {
+            "attribute_line": 334,
+            "attribute": "#[test]",
+            "fn_line": 335,
+            "fn": "fs_tree_serialization_is_canonical"
+          },
+          {
+            "attribute_line": 362,
+            "attribute": "#[test]",
+            "fn_line": 363,
+            "fn": "fs_mtime_roundtrip_and_v0_compat"
+          },
+          {
+            "attribute_line": 412,
+            "attribute": "#[test]",
+            "fn_line": 413,
+            "fn": "fs_virtual_ino_path_and_object_rules"
+          }
+        ]
+      }
+    },
+    "internal_test_markers": [],
+    "internal_tests": "No #[cfg(test)] or #[test] markers in crates/lore-store/src/*.rs.",
+    "invocation": "cargo test -p lore-store (not run in this inventory)",
+    "count": 16
+  },
+  "architecture_facts": {
+    "public_modules": [
+      "backend",
+      "chunker",
+      "fs",
+      "hash",
+      "object",
+      "store"
+    ],
+    "backend_contract": "StoreBackend exposes get/put/has/stats; put reports deduplication. MemBackend stores Vec<(Hash,Vec<u8>)>. DiskBackend is generic over SectorIo with 512-byte sector callbacks.",
+    "disk_backend_shape": "backend.rs documents DiskBackend as host-tested only; LBA0 superblock, two halves with first-free claim slot, append object log and in-memory Vec index; mount initializes magic/version on mismatch; attach reopens a claimed half. Legacy format constants LORE_DISK_MAGIC and LORE_DISK_VERSION are exported.",
+    "repo_semantics": "BLAKE3-addressed chunk/manifest/commit model, chunking, immutable commit parent/tree/sequence, branch tip operations, checkout verifies object hashes; see lib.rs lines 3-14 and store.rs.",
+    "fs_semantics": "FsBackend adapts FsStore abstraction and Repo; VFS integration uses IPC-backed StoreIpc backend (service_vfs.rs), with branch operations and filesystem paths.",
+    "ownership": "service-store contains Repo/backend owner and legacy store protocol service; service-vfs implements FsStore over StoreIpc. lore-store itself is no_std+alloc and generic over backend / SectorIo; no direct block driver or raw-store protocol dependency found in crate source."
+  },
+  "consumers": [
+    {
+      "path": "crates/sos-services/src/bin/service_store.rs",
+      "sha256": "77f8fae473cad4b3cc79115a4a430c7df004e8b9de710d82572cd6cb25d954d1",
+      "reference_lines": [
+        44,
+        45,
+        900
+      ],
+      "reference_line_count": 3
+    },
+    {
+      "path": "crates/sos-services/src/bin/service_vfs.rs",
+      "sha256": "28c9793bc62315bff3c94e1ea317014d1a3e8b6581c7f5567bf0cd2074ec144f",
+      "reference_lines": [
+        14,
+        69,
+        70,
+        71,
+        181,
+        185,
+        190,
+        192,
+        198,
+        199,
+        201,
+        224,
+        232,
+        276,
+        280,
+        284,
+        303,
+        328,
+        502,
+        508,
+        511,
+        517,
+        645,
+        647,
+        648,
+        652,
+        656,
+        799,
+        801,
+        804
+      ],
+      "reference_line_count": 30
+    },
+    {
+      "path": "crates/sos-services/Cargo.toml",
+      "sha256": "a2b55981568c669ac530744fa9af51864da58a1aba41d02359fbdc9ed8328752",
+      "reference_lines": [
+        9,
+        14
+      ],
+      "reference_line_count": 2
+    },
+    {
+      "path": "crates/fs/src/fs_impls/lorefs/mod.rs",
+      "sha256": "d789f611e7519e78f29ac39e352101bb9c3f47b0188b065091ae851deab3a3e6",
+      "reference_lines": [
+        1,
+        3,
+        5
+      ],
+      "reference_line_count": 3
+    },
+    {
+      "path": "crates/fs/Cargo.toml",
+      "sha256": "238005c820b17cba07b3b992bc5b16206fd6287681bf3681a89fbfef5f8c3028",
+      "reference_lines": [
+        8,
+        9
+      ],
+      "reference_line_count": 2
+    },
+    {
+      "path": "crates/apps/Cargo.toml",
+      "sha256": "60926eda2ccfa83fbfe01e6a5c9828cbf818cec1484dda540937a7d3539c4419",
+      "reference_lines": [
+        9,
+        11
+      ],
+      "reference_line_count": 2
+    }
+  ],
+  "production_image_status": {
+    "persistent_raw_store_doc": "docs/architecture/storage/persistent-raw-store.md lines 1240-1243 explicitly characterize lore-store::DiskBackend, SectorIo, half claim, 512-byte superblock, automatic magic write, Vec index, and legacy PID/Message store service as host-mechanism evidence; says they do not parse raw-store v1, attach production block Endpoint, enter raw image, or act as fallback.",
+    "hivebase_layout": "docs/architecture/storage/hivebase-layout.md lines 10-17 state system lore is no_std semantic subset while lore upstream is host CLI/server; persistent raw store is authoritative medium; old DiskBackend details are legacy.",
+    "scope_limit": "This is a documentation/source status statement. No build or image inspection performed here."
+  },
+  "legacy_E1_E2_E3_status": {
+    "E1": "src/lib.rs lines 3-14 label implemented host semantic subset: content-addressing/dedup, immutable revision chain, branches, checkout verification, plus chunking; tests/e1_semantics.rs carries six #[test] functions. This is crate-internal test semantics, not evidence of current STORE-1 completion.",
+    "E2": "lib.rs lines 10-11 and backend.rs lines 1-6 frame StoreBackend/MemBackend as E2b service RAM backend boundary; service-store consumes Repo and StoreBackend. Disk backend is separately documented host-tested only.",
+    "E3": "No E3-named crate feature or integration target exists in Cargo.toml/tests. Legacy E1/E2/E3 labels should be interpreted from old proposal/task documents rather than inferred from crate features.",
+    "authoritative_status": "20261003-persistent-raw-store.md R24/R27 says STORE-1 remains ACTIVE; current append authoring is partial and C5 long-term gates remain; that audit also notes old DiskBackend-only evidence statement is stale relative to present raw-store producer/runtime evidence. Thus historical lore E1/E2/E3 is not current production authority."
+  },
+  "coverage_distinction": {
+    "persistent_raw_store_audit": "openspec/changes/poc-to-target-cutover/reviews/20261003-persistent-raw-store.md says audit scope covers STORE-1, C3 task2.5, C4 tasks5.1/5.2/5.8, RawStore architecture/wire format and host/formal runtime evidence; R27 distinguishes partial current production authoring, Release logical-only and future Close/shutdown, growth, physical reclaim, ordinary login/shell/app/deps gates.",
+    "vfs_audit": "VFS/workspace audit scope concerns filesystem namespace/path semantics, VFS service, rights/capability, operations and persistence-facing consumer behavior. lore-store inventory only maps current consumer integration and legacy persistence substrate; it does not replace VFS operation/authentication/mount/restart coverage.",
+    "not_equivalent": "Legacy Repo/branch/COW tree/512-byte DiskBackend semantics do not represent RawStore v1 object/ref/receipt/transaction/session/index wire, nor the VFS authorization, handle, namespace and lifecycle contracts."
+  },
+  "not_performed": [
+    "tests",
+    "build",
+    "atlas indexing",
+    "implementation/spec/proposal edits"
+  ],
+  "written_file": "target/os-review-20261003/lore-inventory/inventory.json"
+}

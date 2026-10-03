@@ -1,0 +1,12 @@
+[
+  {
+    "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/lore-cargo",
+    "bytes_before": 29856020,
+    "removed_utc": "2026-10-03T12:43:58.707547+00:00"
+  },
+  {
+    "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/lore-root/observer",
+    "bytes_before": 1172088,
+    "removed_utc": "2026-10-03T12:43:58.721497+00:00"
+  }
+]
